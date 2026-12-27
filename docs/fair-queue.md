@@ -96,8 +96,8 @@ against that same deque. A rejected direct send returns the original
 value. A successful direct operation leaves every reservation backed
 by a value or free slot. Moving a selected callback preserves the
 live-key union and keeps waiting and selected owners disjoint.
-Tracking owners across separate mutex acquisitions, the payload builder
-and delivery of callbacks remain assumptions.
+Tracking owners across separate mutex acquisitions and delivery of
+callbacks remain assumptions.
 The argument excludes withdrawals of unconsumed rendezvous offers and
 closing the channel.
 
@@ -176,6 +176,26 @@ exactly one unit and erases only the granted ticket's reservation. These
 are obligations for the temporal projection. The proofs do not establish
 that every caller preserves supply coverage across locks or that a
 callback leads to another poll.
+
+## Deferred message construction
+
+A sender can provide an internal converter so that a rejected call
+returns the initial input. The conversion boundary is observable at the
+same lock cut as admission. `try_build` checks direct sends and
+`poll_build` checks queued senders, including the race where room appears
+between the fast path and the second lock acquisition. The latter
+passes a turn while room remains even if it never needed a ticket.
+The proof includes losing retries, budget deferrals and terminal replies
+under the coverage invariant.
+The proofs require a callable converter only on an open grant. A blocked
+poll leaves both input and converter in place. Rejection returns the
+input, and success appends the converter's result to the same deque
+whose length determined admission.
+
+The [source checks](../scripts/fair-queue.py) cover both conversion sites
+and delivery after unlocking. They assume the internal builder neither
+reenters the queue nor unwinds and that it satisfies its own contract.
+No claim is made about arbitrary user code running under the lock.
 
 ## Rendezvous ownership
 

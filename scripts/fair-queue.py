@@ -204,6 +204,36 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         crate::primitives::retire_observer(old);
         if let Some(wake)=forward{crate::primitives::wake_selected(wake)}
     """)
+    producer = channel.partition("impl<T>Producers<T>{")[2].partition("impl<T>Sender<T>{")[0]
+    exact(producer, "fn try_send_with<P>(", """
+        let shared=&self.shared;
+        let mut state=shared.state.lock().unwrap();
+        let available=state.available(true,shared.limit);
+        let free=state.writers.unreserved(available);
+        let input=admit_input(state.closed,free,input)?;
+        let Ok(wake)=shared.push(&mut state,build(input),false)else{
+            unreachable!("capacity was checked under the same lock")
+        };
+        drop(state);
+        wake.deliver(&shared.available);
+        Ok(())
+    """)
+    exact(channel, "async fn send_with<P>(", """
+        let shared=self.shared();
+        let mut waiting=Subscription::<_,_,true>{shared,pending:suspend(input),};
+        let mut build=Some(build);
+        let result=std::future::poll_fn(|cx|{
+            waiting.retry(cx,|shared,state,input,waited|{
+                if state.closed{return Err(SendError(input));}
+                let build=build.take().expect("sent once");
+                match shared.push(state,build(input),waited){
+                    Ok(wake)=>Ok(wake),
+                    Err(_)=>unreachable!("writer rechecked under the same lock"),
+                }
+            })
+        }).await;
+        result.map(|wake|wake.deliver(&shared.available))
+    """)
     exact(channel, "fn wait_readable(", """
         let mut state=self.state.lock().unwrap();
         loop{
@@ -244,7 +274,6 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         (mailbox, "reclaim(&mut slots.values,id)};if metered{crate::coop::spend();}self.writable.notify_guarded();"),
         (channel, "if self.ready_first(&mut state){if crate::coop::exhausted(){drop(state);return crate::coop::defer(cx);}crate::coop::spend();return Poll::Ready(operation("),
         (channel, "if start_writer(before,shared.limit){state.writers.select()}else{None}"),
-        (channel, "let available=state.available(true,shared.limit);let free=state.writers.unreserved(available);let input=admit_input(state.closed,free,input)?;let Ok(wake)=shared.push(&mut state,build(input),false)"),
         (channel, "if !detach_batch(&mut state.queue,out){return Err(RecvError);}shared.hint.publish(shared.limit,state.queue.len());"),
         (channel, "let free=state.readers.unreserved(state.queue.len());if !permit_read(state.closed,free){return Err(TryRecvError::Empty);}let(value,writer)=shared.pop(&mut state)?;"),
         (rendezvous, "let accepted=!offers.contains_key(&id);if accepted||*closed{if crate::coop::exhausted(){drop(state);retire_committed(Some(wake));return crate::coop::defer(cx);}crate::coop::spend();}if accepted{"),
@@ -311,6 +340,11 @@ if __name__ == "__main__":
         (2, "readers.unreserved(queue.len()),*closed", "queue.len(),*closed"),
         (2, "resume(&mutstate.sleepers);", ""),
         (2, "self.available.wait(state).unwrap();", "self.available.wait(state).unwrap();returnstate;"),
+        (2, "ifstate.closed{returnErr(SendError(input));}", ""),
+        (2, "shared.push(state,build(input),waited)", "shared.push(state,build(input),false)"),
+        (2, "letbuild=build.take().expect", "letbuild=build.as_ref().expect"),
+        (2, "letmutbuild=Some(build);", "letmutbuild=Some(build(input));"),
+        (2, "drop(state);wake.deliver(&shared.available);", "wake.deliver(&shared.available);drop(state);"),
         (2, "ifturn.granted", "if!turn.granted"),
         (2, "drop(state);returncrate::coop::defer(cx);", "returncrate::coop::defer(cx);"),
         (5, "!waiting.contains_key(&id)", "true"),

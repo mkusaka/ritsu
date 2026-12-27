@@ -218,6 +218,134 @@ fn direct_send<T,W>(fifo:&mut VecDeque<T>,limit:usize,value:T,reserved:usize,
     (sent,reader)
 }
 
+// The internal converter is callable only when a unit belongs to this
+// input. Rejection therefore cannot require even a well-defined builder.
+// Its contract is about its return value. Unwind and reentry while the
+// mutex is held remain outside this transaction.
+fn try_build<P,T,W,F:FnOnce(P)->T>(
+    fifo:&mut VecDeque<T>,limit:usize,closed:bool,input:P,build:F,reserved:usize,
+    readers:&mut BTreeMap<u128,W>,Ghost(r):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
+    ->(out:(Result<(),payload_transfer::TrySendError<P>>,Option<(u128,W)>))
+    requires btree_map_wf(old(readers)),old(fifo)@.len()<=limit,reserved==overdue.len(),
+        !closed ==> state(old(readers)@,r,false,old(fifo)@.len() as usize,limit),
+        !closed && old(fifo)@.len()+overdue.len()<limit ==> build.requires((input,)),
+    ensures btree_map_wf(final(readers)),
+        out.0.is_ok()==(!closed && old(fifo)@.len()+overdue.len()<limit),
+        if out.0.is_ok() {
+            let k=old(fifo)@.len() as int;
+            &&& final(fifo)@.len()==k+1
+            &&& final(fifo)@==old(fifo)@.push(final(fifo)@[k])
+            &&& build.ensures((input,),final(fifo)@[k])
+            &&& update(old(readers)@,final(readers)@,r,out.1,false,final(fifo)@.len() as usize,limit)
+        } else {
+            &&& final(fifo)@==old(fifo)@ && final(readers)@==old(readers)@ && out.1.is_none()
+            &&& out.0==Err::<(),_>(if closed {payload_transfer::TrySendError::Closed(input)}
+                else {payload_transfer::TrySendError::Full(input)})
+        },
+{
+    let used=fifo.len();
+    let available=limit-used;
+    let free=unreserved(available,reserved);
+    let input=match payload_transfer::admit_input(closed,free,input) {
+        Ok(v)=>v,
+        Err(e)=>return (Err(e),None),
+    };
+    let value=build(input);
+    let sent=payload_transfer::send(fifo,false,limit,value);
+    assert(sent.is_ok());
+    assert(fifo@[used as int]==value);
+    let reader=supply(readers,false,used,limit,Ghost(r));
+    (Ok(()),reader)
+}
+
+// The queued path may observe newly available space before it has
+// registered. Production passes waited=true on this path too, so a fresh
+// grant can select a writer even though it did not consume a selection.
+fn fresh_handoff<W>(writers:&mut BTreeMap<u128,W>,used:usize,limit:usize,
+    Ghost(w):Ghost<Set<u128>>)->(out:Option<(u128,W)>)
+    requires btree_map_wf(old(writers)),used<limit,
+        state(old(writers)@,w,true,used,limit),
+    ensures btree_map_wf(final(writers)),
+        update(old(writers)@,final(writers)@,w,out,true,(used+1) as usize,limit),
+{
+    if super::pass_writer(true,used+1,limit) {
+        assert(covers(writers@.dom(),w,0));
+        super::select_retry(writers,Ghost(w),Ghost(0nat))
+    } else {None}
+}
+
+// An unselected or selected sender retains both the input and the
+// uncalled converter across deferral or retry. Closure consumes only
+// the input and returns it unchanged to the sender.
+fn poll_build<P,T,W,F:FnOnce(P)->T>(
+    fifo:&mut VecDeque<T>,limit:usize,closed:bool,input:&mut Option<P>,build:&mut Option<F>,
+    readers:&mut BTreeMap<u128,W>,writers:&mut BTreeMap<u128,W>,next:&mut u128,
+    ticket:&mut Option<u128>,wake:W,older:usize,reserved:usize,left:u32,
+    Ghost(overdue):Ghost<Set<u128>>,Ghost(r):Ghost<Set<u128>>,Ghost(w):Ghost<Set<u128>>)
+    ->(out:(Option<Result<(),P>>,Option<W>,Option<(u128,W)>,Option<(u128,W)>,u32))
+    requires btree_map_wf(old(readers)),btree_map_wf(old(writers)),
+        old(input).is_some(),old(build).is_some(),old(fifo)@.len()<=limit,
+        old(ticket).is_some() ==> old(writers)@.dom().union(w).contains(old(ticket).unwrap()),
+        old(ticket).is_none() ==> *old(next)<u128::MAX,
+        live_ok(old(writers)@,old(writers)@.dom().union(w),*old(next)),
+        overdue.subset_of(old(writers)@.dom().union(w)),reserved==overdue.len(),
+        old(ticket).is_some() ==> older==reserved_before(overdue,old(ticket).unwrap()).len(),
+        state(old(readers)@,r,false,old(fifo)@.len() as usize,limit),
+        state(old(writers)@,w,true,old(fifo)@.len() as usize,limit),
+        !closed && left>0 && entitled(old(writers)@,*old(ticket),
+            (limit-old(fifo)@.len()) as usize,closed,overdue) ==>
+            old(build).unwrap().requires((old(input).unwrap(),)),
+    ensures btree_map_wf(final(readers)),btree_map_wf(final(writers)),
+        out.0.is_some()==(left>0 && entitled(old(writers)@,*old(ticket),
+            (limit-old(fifo)@.len()) as usize,closed,overdue)),
+        out.4+(if out.0.is_some() {1int} else {0int})==left,
+        if out.0.is_none() {
+            &&& *final(input)==*old(input) && *final(build)==*old(build)
+            &&& old(ticket).is_some() ==> *final(ticket)==*old(ticket)
+            &&& final(ticket).is_none() ==> left==0 && old(ticket).is_none()
+            &&& final(fifo)@==old(fifo)@ && final(readers)@==old(readers)@
+        } else if closed {
+            &&& out.0==Some(Err::<(),_>(old(input).unwrap()))
+            &&& final(input).is_none() && final(ticket).is_none() && *final(build)==*old(build)
+            &&& final(fifo)@==old(fifo)@ && final(readers)@==old(readers)@
+        } else {
+            let k=old(fifo)@.len() as int;
+            &&& out.0==Some(Ok::<(),P>(()))
+            &&& final(ticket).is_none() && final(input).is_none() && final(build).is_none()
+            &&& final(fifo)@.len()==k+1 && final(fifo)@==old(fifo)@.push(final(fifo)@[k])
+            &&& old(build).unwrap().ensures((old(input).unwrap(),),final(fifo)@[k])
+            &&& update(old(readers)@,final(readers)@,r,out.2,false,final(fifo)@.len() as usize,limit)
+            &&& update(old(writers)@,final(writers)@,remove_ticket(w,*old(ticket)),out.3,
+                true,final(fifo)@.len() as usize,limit)
+        },
+{
+    let used=fifo.len();
+    let prior=*ticket;
+    let ghost live=writers@.dom().union(w);
+    assert(live.difference(writers@.dom()) =~= w);
+    let turn=tracked_poll(writers,next,ticket,wake,limit-used,closed,reserved,older,left,
+        Ghost(live),Ghost(overdue),Ghost(true));
+    if !turn.2 {
+        return (None,turn.3,None,turn.4,turn.0);
+    }
+    let item=input.take().unwrap();
+    if closed {return (Some(Err(item)),turn.3,None,None,turn.0);}
+    let convert=build.take().unwrap();
+    let value=convert(item);
+    let result=payload_transfer::send(fifo,false,limit,value);
+    assert(result.is_ok());
+    assert(fifo@[used as int]==value);
+    let reader=supply(readers,false,used,limit,Ghost(r));
+    let writer=match prior {
+        Some(id)=>{
+            assert(w.contains(id));
+            finish_turn(writers,true,used,limit,id,Ghost(w))
+        },
+        None=>fresh_handoff(writers,used,limit,Ghost(w)),
+    };
+    (Some(Ok(())),turn.3,reader,writer,turn.0)
+}
+
 // Open-queue nonblocking receive. A successful dequeue leaves all
 // overdue reservations backed by actual payloads.
 fn direct_receive<T,W>(fifo:&mut VecDeque<T>,limit:usize,reserved:usize,
@@ -374,6 +502,8 @@ fn tracked_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Opti
         out.1==(left==0 && entitled(old(waiting)@,*old(ticket),available,closed,overdue)),
         out.2==(left>0 && entitled(old(waiting)@,*old(ticket),available,closed,overdue)),
         out.0+(if out.2 {1int} else {0int})==left,
+        old(ticket).is_some() && !out.2 ==> *final(ticket)==*old(ticket),
+        !out.1 && !out.2 ==> final(ticket).is_some(),
         out.2 ==> final(ticket).is_none() && final(waiting)@==old(waiting)@
             && *final(next)==*old(next) && out.3==Some(wake) && out.4.is_none()
             && out.5@==remove_ticket(overdue,*old(ticket)),

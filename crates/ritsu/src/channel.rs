@@ -1029,6 +1029,69 @@ mod budget_tests {
     }
 
     #[test]
+    fn builders_run_only_after_an_open_grant() {
+        let (tx, rx) = bounded(1);
+        let calls = std::cell::Cell::new(0);
+        let convert = |n| {
+            calls.set(calls.get() + 1);
+            n + 10
+        };
+        tx.try_send(1).unwrap();
+        assert_eq!(tx.try_send_with(2, convert), Err(TrySendError::Full(2)));
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut waiting = std::pin::pin!(tx.send_with(3, convert));
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(rx.try_recv(), Ok(1));
+        // The first selection loses to a direct sender. Its retry
+        // reserves the next free slot, including across quota deferral.
+        tx.try_send(4).unwrap();
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(rx.try_recv(), Ok(4));
+        exhausted(|| assert!(waiting.as_mut().poll(&mut cx).is_pending()));
+        assert_eq!(tx.try_send_with(5, convert), Err(TrySendError::Full(5)));
+        assert_eq!(calls.get(), 0);
+        assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+        assert_eq!(rx.try_recv(), Ok(13));
+        tx.try_send_with(6, convert).unwrap();
+        let mut closing = std::pin::pin!(tx.send_with(7, convert));
+        assert!(closing.as_mut().poll(&mut cx).is_pending());
+        tx.close();
+        assert_eq!(closing.as_mut().poll(&mut cx), Poll::Ready(Err(SendError(7))));
+        assert_eq!(tx.try_send_with(8, convert), Err(TrySendError::Closed(8)));
+        assert_eq!(calls.get(), 2);
+        assert_eq!(rx.try_recv(), Ok(16));
+    }
+
+    #[test]
+    fn first_queued_grant_can_pass_a_writer_turn_before_registration() {
+        let (tx, rx) = bounded(2);
+        tx.try_send(1).unwrap();
+        tx.try_send(2).unwrap();
+        let mut older = std::pin::pin!(tx.send(3));
+        let mut next = std::pin::pin!(tx.send(4));
+        let mut cx = Context::from_waker(Waker::noop());
+        let count = Arc::new(Count::default());
+        let waker = Waker::from(count.clone());
+        let mut other = Context::from_waker(&waker);
+        assert!(older.as_mut().poll(&mut cx).is_pending());
+        assert!(next.as_mut().poll(&mut other).is_pending());
+        let mut fresh = tx.0.send(5);
+        // Reproduce the second lock acquisition after two concurrent
+        // receives. Only the first receiver selected a waiting writer.
+        assert_eq!(rx.try_recv(), Ok(1));
+        assert_eq!(rx.try_recv(), Ok(2));
+        assert_eq!(count.0.load(Ordering::Relaxed), 0);
+        let Poll::Ready(Ok(wake)) = fresh.queued(&mut cx, Shared::push) else {
+            panic!("unreserved slot must admit the queued sender");
+        };
+        wake.deliver(&tx.shared().available);
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
+        assert_eq!(next.as_mut().poll(&mut other), Poll::Ready(Ok(())));
+        assert_eq!(rx.try_recv(), Ok(5));
+        assert_eq!(rx.try_recv(), Ok(4));
+    }
+
+    #[test]
     fn selected_receiver_and_sender_yield_before_committing() {
         let (tx, rx) = bounded(1);
         let mut receiving = std::pin::pin!(rx.recv());
