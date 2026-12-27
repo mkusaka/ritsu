@@ -2227,3 +2227,19 @@ cross-platform checks are separate gates.
 - The weak run exposed a missing ViewSeen import in strong_retry. The
   standalone root now imports it. The longer retry, reclamation and
   ownership compositions still require a successful combined weak run.
+
+## 2026-12-27 — Poll limit and occupancy evidence
+
+- [I/O controls](https://github.com/mkusaka/ritsu/actions/runs/52044880453/job/160921994058)
+  rejected removing either poll trigger, dropping a deferred observer
+  on a retained ticket and discarding a stale offer after selection.
+- The first relaxed occupancy witness panicked in a child during Loom
+  teardown. The reader now returns its sample before the parent checks it.
+  [Models](https://github.com/mkusaka/ritsu/actions/runs/52045568483/job/160924221407)
+  passed all 65 memory and 216 runtime tests. The Acquire observation
+  saw the publication. Relaxing it admitted the expected stale value.
+  This precedes the two new cross-word and recheck tests.
+- The queue mark check distinguishes producer sets after a clear from
+  the owner's repair after a nonempty observation. The iRC11 client
+  and new controls still need CI. A full cyclic scan and the scheduler
+  decision to sleep remain separate obligations.

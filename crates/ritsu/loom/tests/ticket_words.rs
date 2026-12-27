@@ -623,3 +623,52 @@ fn unmarked_words_are_empty_or_leave_a_token() {
         owner.join().unwrap();
     });
 }
+
+// A stale bit can force a clear while a producer sets a neighboring
+// lane in the same word. A second, stable lane is across the boundary.
+#[test]
+fn retire_preserves_adjacent_publish_and_wrapping_scan() {
+    loom::model(|| {
+        let map = Arc::new(Marks::new(65));
+        map.set(63);
+        map.set(64);
+        let peer = map.clone();
+        let writer = thread::spawn(move || peer.set(62));
+        assert!(!map.retire(63, || true));
+        assert_eq!(map.next(63), Some(64));
+        writer.join().unwrap();
+        assert!(!map.retire(64, || true));
+        assert_eq!(map.next(63), Some(62));
+        assert_eq!(map.next(64), Some(62));
+        assert_eq!(map.next(62), Some(62));
+        assert!(!map.retire(62, || true));
+        assert!(!map.any());
+    });
+}
+
+// The owner is entitled to clear only after an empty observation. The
+// writer may publish before that clear, during recheck or after return.
+#[test]
+fn marked_lane_rechecks_the_same_queue_before_sleep() {
+    loom::model(|| {
+        let lane = Arc::new(tickets::Word::new());
+        let marks = Arc::new(Marks::new(65));
+        marks.set(64);
+        assert!(lane.is_empty());
+        let peer = lane.clone();
+        let pending = marks.clone();
+        let writer = thread::spawn(move || {
+            peer.try_send(42).unwrap();
+            pending.set(64);
+        });
+        let repaired = marks.retire(64, || lane.is_empty());
+        if repaired {
+            assert_eq!(marks.next(0), Some(64));
+        }
+        writer.join().unwrap();
+        assert_eq!(marks.next(0), Some(64));
+        assert_eq!(lane.try_recv(), Ok(42));
+        assert!(!marks.retire(64, || lane.is_empty()));
+        assert!(!marks.any());
+    });
+}
