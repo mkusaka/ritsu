@@ -410,3 +410,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/retirement_deliv
     exit 1
 fi
 echo 'Rejected losing later retirement tickets after a callback fault.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/retirement_delivery.rs --cfg premature_delivery_control --verify-root --verify-function scan_delivery >"$tmp/premature" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/premature" ||
+   ! grep -Fq 'let live=members(*final(head),final(q)@)' "$tmp/premature"; then
+    cat "$tmp/premature" >&2
+    exit 1
+fi
+echo 'Rejected detaching the monitor while loans are outstanding.'

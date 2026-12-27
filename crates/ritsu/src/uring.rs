@@ -853,6 +853,62 @@ mod monitor_tests {
     }
 
     #[test]
+    fn retirement_batch_preserves_live_callbacks_across_partial_scans() {
+        use std::sync::mpsc;
+
+        struct Observer(usize, mpsc::Sender<usize>);
+        impl std::task::Wake for Observer {
+            fn wake(self: Arc<Self>) {
+                self.1.send(self.0).unwrap();
+                if self.0.is_multiple_of(5) {
+                    panic!("isolated retirement callback");
+                }
+            }
+        }
+
+        let monitor = Recovery::default();
+        let mut status = RecoveryStatus {
+            batch: 4,
+            consumed: 4,
+            unresolved: 4,
+            deferred: true,
+            drain_armed: true,
+            retired_by_drain: 0,
+        };
+        monitor.report(status);
+        let (tx, rx) = mpsc::channel();
+        let mut waits = Vec::new();
+        let mut expected = Vec::new();
+        for id in 0..32 {
+            let mut wait = Box::pin(monitor.wait_for_retirement());
+            for key in [id + 32, id] {
+                let waker = Waker::from(Arc::new(Observer(key, tx.clone())));
+                let mut cx = Context::from_waker(&waker);
+                assert!(wait.as_mut().poll(&mut cx).is_pending());
+            }
+            if id % 3 != 1 {
+                waits.push(wait);
+                expected.push(id);
+            }
+        }
+        for left in (1..4).rev() {
+            status.unresolved = left;
+            status.retired_by_drain = 4 - left;
+            monitor.observe(status, Some(false));
+            assert!(rx.try_recv().is_err());
+        }
+        status.unresolved = 0;
+        status.retired_by_drain = 4;
+        monitor.observe(status, Some(false));
+        monitor.report(status);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), expected);
+        let mut cx = Context::from_waker(Waker::noop());
+        for mut wait in waits {
+            assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(Some(status)));
+        }
+    }
+
+    #[test]
     fn retirement_waits_do_not_keep_abandoned_listeners() {
         let monitor = Recovery::default();
         let mut cx = Context::from_waker(Waker::noop());

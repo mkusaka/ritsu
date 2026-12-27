@@ -1168,3 +1168,9 @@ result even after a contained fault. An unpolled ticket has an empty receipt.
 The recursive client describes a traversal, not the runtime's stack usage.
 It starts after detachment and assumes the zero report and total callback
 adapter. The two-listener client separately checks physical pointer extraction.
+
+The `scan_delivery` client composes the slot count, detach and finite
+traversal. A nonzero slot count preserves the live map and produces no
+receipts. A zero count empties the live map and returns all receipts. The
+slot slice is stable during the scan. The proof does not establish that
+kernel completions populate that slice faithfully.

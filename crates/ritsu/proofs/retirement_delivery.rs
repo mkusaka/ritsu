@@ -54,7 +54,7 @@ verus! {
 // The ghost map records the result at each original identity, including None.
 fn deliver_batch<W,F:Fn(W,usize)->bool>(mut h:Head<Option<W>>,mut t:Tail<Option<W>>,invoke:F)
     ->(receipts:Ghost<Map<u128,Option<bool>>>)
-    requires btree_map_wf(&t),fifo(h,t@),members(h,t@).dom().finite(),
+    requires btree_map_wf(&t),fifo(h,t@),
         forall|w:W| #[trigger] invoke.requires((w,0usize)),
     ensures receipts@.dom()==members(h,t@).dom(),
         forall|id:u128| #[trigger] receipts@.contains_key(id) ==> (
@@ -94,5 +94,43 @@ fn deliver_batch<W,F:Fn(W,usize)->bool>(mut h:Head<Option<W>>,mut t:Tail<Option<
             Ghost(all)
         },
     }
+}
+}
+
+verus! {
+// Scan the live slot image before transferring any listener. The live queue
+// is untouched while there is debt. A zero image transfers every ticket.
+fn scan_delivery<T,W,F:Fn(W,usize)->bool>(
+    slots:&[Option<T>],head:&mut Head<Option<W>>,q:&mut Tail<Option<W>>,invoke:F)
+    ->(out:(usize,Ghost<Map<u128,Option<bool>>>))
+    requires btree_map_wf(old(q)),fifo(*old(head),old(q)@),
+        forall|w:W| #[trigger] invoke.requires((w,0usize)),
+    ensures btree_map_wf(final(q)),fifo(*final(head),final(q)@),
+        out.0==remaining(slots@,slots@.len()),
+        out.0==0 <==> forall|k:int|0<=k<slots.len() ==> (#[trigger] slots@[k]).is_none(),
+        ({
+            let initial=members(*old(head),old(q)@);
+            let live=members(*final(head),final(q)@);
+            let calls=out.1@;
+            if out.0>0 {
+                live==initial && calls==Map::<u128,Option<bool>>::empty()
+            } else {
+                &&& live==Map::<u128,Option<W>>::empty()
+                &&& calls.dom()==initial.dom()
+                &&& forall|id:u128| #[trigger] calls.contains_key(id) ==> (
+                    match initial[id] {
+                        None=>calls[id].is_none(),
+                        Some(w)=>calls[id].is_some() && invoke.ensures((w,0usize),calls[id].unwrap()),
+                    })
+            }
+        }),
+{
+    let count=outstanding(slots);
+    if count>0 && !cfg!(premature_delivery_control) {
+        return (count,Ghost(Map::empty()));
+    }
+    let (h,t)=detach_event(head,q);
+    let calls=deliver_batch(h,t,invoke);
+    (count,calls)
 }
 }
