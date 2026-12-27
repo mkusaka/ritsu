@@ -1,0 +1,302 @@
+//! Can the recorded operations be explained by some order of single steps?
+//!
+//! The search follows Wing and Gong with the cache of Lowe: choose an event that
+//! no unexplained event precedes, apply it to the abstract state and go on.
+//! A pair of explained events and state is visited once.
+//!
+//! An asynchronous operation is not one event but a short chain of them: it joins
+//! its line, may lose a unit, takes effect or leaves. Each has a point inside
+//! its own interval.
+use crate::{Dropped, End, History, Interval, Rule, Spec};
+use std::{
+    collections::HashSet,
+    fmt::{self, Debug},
+};
+
+/// Search steps after which a history counts as too wide to check.
+pub const SEARCH_LIMIT: usize = 2_000_000;
+
+/// Why no order explains a history.
+#[derive(Clone, Debug)]
+pub struct Violation(String);
+
+impl fmt::Display for Violation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    // The first pending poll.
+    Join,
+    // A wake was used up without a unit.
+    Lose,
+    // The value that the caller saw.
+    Return,
+    // Dropped or unfinished. Nothing is known about an effect.
+    Perhaps,
+    // The place in the line is given up.
+    Leave,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Event {
+    record: usize,
+    kind: Kind,
+    at: Interval,
+    after: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct World<S> {
+    spec: S,
+    // Waiting operations with their line, in the order in which they joined.
+    waiting: Vec<Waiting>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Waiting {
+    record: usize,
+    line: u8,
+    overdue: bool,
+}
+
+/// Explain a history from an initial state.
+///
+/// # Errors
+/// Describes the longest explained prefix if no order explains all of it.
+///
+/// # Panics
+/// Panics if the search exceeds [`SEARCH_LIMIT`], because then nothing is known.
+pub fn check<S: Spec>(initial: &S, history: &History<S::Op, S::Ret>) -> Result<(), Violation> {
+    let events = events(initial, history);
+    let mut search = Search {
+        history,
+        events: &events,
+        seen: HashSet::new(),
+        order: Vec::new(),
+        longest: Vec::new(),
+        reason: String::from("no first event is possible"),
+        steps: 0,
+    };
+    let world = World {
+        spec: initial.clone(),
+        waiting: Vec::new(),
+    };
+    if search.explain(vec![0; events.len().div_ceil(64)], world) {
+        return Ok(());
+    }
+    let mut text = format!("no order of single steps explains this history of {initial:?}\n");
+    text += &history.to_string();
+    text += "longest explained order:";
+    for &event in &search.longest {
+        let Event { record, kind, .. } = events[event];
+        text += &format!(" #{record} {kind:?},").to_lowercase();
+    }
+    text += &format!("\nthen {}", search.reason);
+    Err(Violation(text))
+}
+
+fn events<S: Spec>(initial: &S, history: &History<S::Op, S::Ret>) -> Vec<Event> {
+    let mut events: Vec<Event> = Vec::new();
+    for (record, call) in history.records.iter().enumerate() {
+        let mut after = None;
+        let mut add = |kind, at| {
+            events.push(Event {
+                record,
+                kind,
+                at,
+                after,
+            });
+            after = Some(events.len() - 1);
+        };
+        // Whether a type has lines at all does not depend on its state.
+        let line = initial.line(&call.op);
+        if let (Some(line), Some((first, later))) = (line, call.pending.split_first()) {
+            add(Kind::Join, first.at);
+            if line.rule == Rule::OvertakenOnce {
+                for poll in later.iter().filter(|poll| poll.woken) {
+                    add(Kind::Lose, poll.at);
+                }
+            }
+        }
+        let since = |at: Interval| Interval {
+            start: call.start,
+            ..at
+        };
+        match &call.end {
+            // With this rule the unit is taken in the poll and not before.
+            End::Ready(at, _) if line.is_some_and(|l| l.rule == Rule::OvertakenOnce) => {
+                add(Kind::Return, *at);
+            }
+            End::Ready(at, _) => add(Kind::Return, since(*at)),
+            End::Dropped(at) => {
+                if initial.dropped(&call.op) == Dropped::EitherWay {
+                    add(Kind::Perhaps, since(*at));
+                }
+                if line.is_some() {
+                    add(Kind::Leave, *at);
+                }
+            }
+            End::Open => {
+                let end = u64::MAX;
+                add(Kind::Perhaps, since(Interval { start: 0, end }));
+            }
+            End::Stuck => {}
+        }
+    }
+    events
+}
+
+struct Search<'a, S: Spec> {
+    history: &'a History<S::Op, S::Ret>,
+    events: &'a [Event],
+    seen: HashSet<(Vec<u64>, World<S>)>,
+    order: Vec<usize>,
+    longest: Vec<usize>,
+    reason: String,
+    steps: usize,
+}
+
+fn contains(done: &[u64], event: usize) -> bool {
+    done[event / 64] & (1 << (event % 64)) != 0
+}
+
+impl<S: Spec> Search<'_, S> {
+    fn explain(&mut self, done: Vec<u64>, world: World<S>) -> bool {
+        self.steps += 1;
+        assert!(
+            self.steps <= SEARCH_LIMIT,
+            "history too wide to check, use fewer overlapping operations\n{}",
+            self.history
+        );
+        let open = || (0..self.events.len()).filter(|&event| !contains(&done, event));
+        // Nothing that started after this point can come next.
+        let Some(deadline) = open().map(|event| self.events[event].at.end).min() else {
+            return self.finished(&world);
+        };
+        let mut next: Vec<usize> = open()
+            .filter(|&event| self.events[event].at.start < deadline)
+            .filter(|&event| self.events[event].after.is_none_or(|e| contains(&done, e)))
+            .collect();
+        next.sort_by_key(|&event| self.events[event].at.end);
+        for event in next {
+            let mut outcomes = Vec::new();
+            let refused = self.apply(&world, event, &mut outcomes);
+            if let Some(refused) = refused.filter(|_| self.order.len() >= self.longest.len()) {
+                self.longest.clone_from(&self.order);
+                self.reason = refused;
+            }
+            for outcome in outcomes {
+                let mut done = done.clone();
+                done[event / 64] |= 1 << (event % 64);
+                if self.seen.insert((done.clone(), outcome.clone())) {
+                    self.order.push(event);
+                    if self.explain(done, outcome) {
+                        return true;
+                    }
+                    self.order.pop();
+                }
+            }
+        }
+        false
+    }
+
+    fn finished(&mut self, world: &World<S>) -> bool {
+        for (id, record) in self.history.records.iter().enumerate() {
+            if record.end == End::Stuck {
+                if let Some(ret) = world.spec.clone().step(&record.op) {
+                    self.longest.clone_from(&self.order);
+                    self.reason = format!(
+                        "#{id} {:?} waits forever, although it could return {ret:?} from {:?}",
+                        record.op, world.spec
+                    );
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    // Add every state that can follow, or say why there is none.
+    fn apply(&self, world: &World<S>, event: usize, out: &mut Vec<World<S>>) -> Option<String> {
+        let Event { record, kind, .. } = self.events[event];
+        let call = &self.history.records[record];
+        let mut world = world.clone();
+        let line = world.spec.line(&call.op);
+        let place = world.waiting.iter().position(|w| w.record == record);
+        // Units that belong to operations further ahead.
+        let claimed = line.map_or(0, |line| {
+            world.waiting[..place.unwrap_or(world.waiting.len())]
+                .iter()
+                .filter(|w| w.line == line.id && (w.overdue || line.rule == Rule::Fifo))
+                .count()
+        });
+        let entitled = line.is_none_or(|line| line.units > claimed);
+        match kind {
+            Kind::Join => world.waiting.push(Waiting {
+                record,
+                line: line.expect("only lines are joined").id,
+                overdue: false,
+            }),
+            Kind::Lose => {
+                if entitled {
+                    return Some(format!(
+                        "#{record} {:?} was woken and stayed pending, although a unit was free \
+                         for it in {:?}",
+                        call.op, world.spec
+                    ));
+                }
+                world.waiting[place.expect("joined")].overdue = true;
+            }
+            Kind::Return => {
+                let End::Ready(_, seen) = &call.end else {
+                    unreachable!("only a ready operation returns")
+                };
+                let before = world.spec.clone();
+                let expected = if claimed > 0 && !entitled {
+                    // A call that does not wait sees reserved units as absent.
+                    let refusal = world.spec.set_aside(&call.op);
+                    if refusal.is_none() {
+                        return Some(format!(
+                            "#{record} {:?} returned {seen:?} and passed {claimed} earlier \
+                             operations that {before:?} has to serve first",
+                            call.op
+                        ));
+                    }
+                    refusal
+                } else {
+                    world.spec.step(&call.op)
+                };
+                if expected.as_ref() != Some(seen) {
+                    let instead = match expected {
+                        Some(ret) => format!("{ret:?}"),
+                        None => String::from("waiting"),
+                    };
+                    return Some(format!(
+                        "#{record} {:?} returned {seen:?} instead of {instead} from {before:?} \
+                         with {claimed} units set aside",
+                        call.op
+                    ));
+                }
+                if let Some(place) = place {
+                    world.waiting.remove(place);
+                }
+            }
+            Kind::Perhaps => {
+                out.push(world.clone());
+                if entitled && world.spec.step(&call.op).is_none() {
+                    return None;
+                }
+            }
+            Kind::Leave => {
+                if let Some(place) = place {
+                    world.waiting.remove(place);
+                }
+            }
+        }
+        out.push(world);
+        None
+    }
+}

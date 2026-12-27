@@ -1,7 +1,7 @@
 # One specification, every check
 
 Design of `ritsu-check`, a development crate that is not published and that no
-published crate depends on outside its tests. Not implemented yet.
+published crate depends on outside its tests. The [state](#state) says what exists.
 
 **Goal:** the author of a concurrent type writes its sequential behavior once. All
 kinds of tests follow from that, and CI fails for a type without a specification. A
@@ -39,6 +39,11 @@ A failure prints a seed and one command that repeats it.
   the documentation promises that nothing happened. Then only that is accepted.
 - A lost wake shows as an operation that the model allows to finish and that stays
   pending when nothing else can run.
+- An order among waiting operations is part of the specification. `Spec::line` names
+  the line of an operation, the free units and the rule: strict FIFO, or passed once
+  at most. The checker then also orders the polls that returned pending, because
+  joining a line and losing a unit happen in them. Without a line, a checker of whole
+  operations cannot see an unfair order at all.
 - Payloads count their drops, so that a loss or a duplicate is found without a
   special test.
 
@@ -55,3 +60,26 @@ A list names every public concurrent type with its specification, or with a reas
 and a date why it has none. CI compares it with the public interface and fails for a
 missing entry. This works like the coverage of the proofs, and the same sequential
 model should later be the abstract state of the Verus contract.
+
+## The checker
+
+It is our own, about 350 lines after Wing and Gong with the cache of Lowe. These
+crates were read first:
+
+| Crate | Why not |
+| --- | --- |
+| porcupine-rs 0.3 | Has the cache, but one next state per step and a result for every operation. Nothing for a dropped, pending or blocked one |
+| stateright 0.31 | Accepts unfinished operations that may have taken effect. No cache, no way to forbid an effect, no blocked operations |
+| lincheck 0.2 | Finished operations only, no cache, last change in 2023 |
+
+None knows lines. The tests compare our checker with a list of all orders on 10,000
+small random histories, with every rule for drops and lines.
+
+## State
+
+| Step | State |
+| --- | --- |
+| Specification, history, checker | Done |
+| Bounded channel | Open |
+| Module for atomics, locks and time | Open |
+| Further types, gate, nightly jobs | Open |

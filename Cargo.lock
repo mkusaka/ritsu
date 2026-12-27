@@ -790,6 +790,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ritsu-check"
+version = "0.1.0"
+
+[[package]]
 name = "ritsu-compat"
 version = "0.1.0"
 dependencies = [
