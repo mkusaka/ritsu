@@ -488,3 +488,28 @@ allows up to five seconds from wave start for the descriptor count to
 settle and includes this delay in wave timing. It does not start another
 wave above baseline. The report checker requires the four completed lane
 counts and total to agree. Previous two-lane reports still use --paired.
+
+[Linux job 160892643742](https://github.com/mkusaka/ritsu/actions/runs/52035750100/job/160892643742)
+passed at `b4d4298e`. All three preflights passed before the concurrent
+workloads, including the check against replaying an unentered tail.
+
+| Workload | Waves | Recoveries | Elapsed (ms) | Worst wave (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Six lanes | 7,920 | 47,520 | 1,800,046 | 229 |
+| Four rings under descriptor pressure | 7,920 | 31,680 | 1,800,057 | 229 |
+
+The six-lane wave p50, p95 and p99 were all 227 ms. None reached ten
+seconds. Of 31,680 double losses, the maximum was 229 ms with a reaper
+and 227 ms with local recovery. For 15,840 delayed data completions the
+maxima were 109 and 108 ms. Each of the four pressure combinations
+completed 7,920 requests.
+
+Both processes returned to six descriptors and two threads. The 30
+six-lane checkpoints recorded 6–7 descriptors and 3–6 threads. The
+pressure process sampled at most six idle descriptors. These periodic
+samples cannot rule out larger transient peaks. This tests injected
+notification loss and delay on native rings. It gives no upper bound
+for a kernel that never supplies a safe reclamation witness.
+
+Replay the [records](../perf/uring-recovery-b4d4298e.txt) with
+`python3 scripts/fault-report.py perf/uring-recovery-b4d4298e.txt 1800 perf/uring-recovery-b4d4298e.txt --mixed`.

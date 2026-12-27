@@ -20,6 +20,16 @@ class Summary(unittest.TestCase):
         self.assertIn("7,946 six-lane waves", check["report"](records, 1800))
         self.assertIn("15,892 recoveries", check["pressure_report"](records, 1800, True))
 
+    def test_mixed_recovery_archive(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        check = runpy.run_path(str(root / "scripts/fault-report.py"))
+        records = (root / "perf/uring-recovery-b4d4298e.txt").read_text()
+        self.assertEqual(records.count("fault_progress waves="), 30)
+        self.assertIn("7,920 six-lane waves", check["report"](records, 1800))
+        self.assertIn("31,680 recoveries", check["pressure_report"](records, 1800, mixed=True))
+        with self.assertRaises(ValueError):
+            check["report"](records.split("\n", 1)[1], 1800)
+
     def test_scheduler(self):
         self.assertIn("ticket-stealing", report(SAMPLE, 7200))
         atomic = SAMPLE.replace("ticket", "atomic")
