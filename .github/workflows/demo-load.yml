@@ -1,0 +1,54 @@
+# Repeats the mixed load test of the demo to catch rare failures.
+name: Demo load repeats
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Commit to test, empty for the selected branch
+        default: ''
+      test_from:
+        description: Commit whose load.rs replaces the one under test
+        default: ''
+      rounds:
+        description: Runs per job, about 20 seconds each
+        default: '25'
+permissions:
+  contents: read
+jobs:
+  load:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      TEST_FROM: ${{ inputs.test_from }}
+      ROUNDS: ${{ inputs.rounds }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal
+      - run: |
+          if [ -n "$TEST_FROM" ]; then git checkout "$TEST_FROM" -- crates/ritsu-demo/tests/load.rs; fi
+          git log -1 --oneline; git status --short
+          cargo +stable test --locked -p ritsu-demo --all-features --test load --no-run
+      - run: |
+          mkdir logs; failed=0
+          for round in $(seq "$ROUNDS"); do
+            if cargo +stable test --locked -p ritsu-demo --all-features --test load > "logs/$round.txt" 2>&1; then
+              rm "logs/$round.txt"
+            else
+              failed=$((failed + 1)); echo "round $round failed"
+              grep -A30 'panicked at' "logs/$round.txt" | head -60
+            fi
+          done
+          echo "$failed of $ROUNDS runs failed"; [ "$failed" = 0 ]
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-load-${{ matrix.shard }}
+          path: logs
