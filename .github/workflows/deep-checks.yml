@@ -27,8 +27,12 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
-      # A failure prints its seed and the command that repeats it.
-      - run: cargo +stable test --locked -p ritsu-check
+      # Seeds that no night before has used. A failure prints its seed and the command that repeats it.
+      - run: |
+          night=$(($(date +%s) / 86400))
+          export RITSU_CHECK_FIRST=${night}000000
+          echo "First seed: $RITSU_CHECK_FIRST"
+          cargo +stable test --locked -p ritsu-check
   # Every simulated program of the task core with one thread at a time held up for long, with
   # seeds that no night before has used. See docs/task-core-idle.md.
   stalls:
@@ -44,7 +48,8 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       # A failure prints its seed and the command that repeats it.
       - run: |
-          export RITSU_CHECK_FIRST=$(($(date +%s) / 86400 * 1000000))
+          night=$(($(date +%s) / 86400))
+          export RITSU_CHECK_FIRST=${night}000000
           echo "First seed: $RITSU_CHECK_FIRST"
           cargo +stable test --locked -p ritsu-core-proto --features lazy-role,ritsu-core-shuttle/lazy-role --test runtime_shuttle
   thread-sanitizer:
@@ -65,6 +70,8 @@ jobs:
   # test notices fails the job unless docs/mutation-gaps.txt explains it.
   mutations:
     strategy:
+      # The account has a limit of jobs, and Checks needs them too.
+      max-parallel: 2
       fail-fast: false
       matrix:
         include:
