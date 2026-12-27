@@ -441,3 +441,86 @@ proptest! {
         initialization(&steps);
     }
 }
+
+// A selected signal and a stored signal are distinct. Only the stored
+// signal coalesces. Cancelling a selected waiter may have to do either.
+fn signals(mut stored: bool, steps: &[(u8, usize, usize)]) {
+    use State::*;
+
+    let flag = ritsu::sync::AutoResetEvent::new(stored);
+    let mut calls = [const { None }; CLIENTS];
+    let mut states = [Idle; CLIENTS];
+    let mut queue = VecDeque::new();
+    let counters: [Arc<Count>; CLIENTS] = std::array::from_fn(|_| Arc::default());
+    let mut observers = [0; CLIENTS];
+    let mut expected = [0; CLIENTS];
+    let cleanup = (0..CLIENTS).map(|id| (0, id, 0));
+    for (op, id, index) in steps.iter().copied().chain(cleanup) {
+        let mut issue = false;
+        match op {
+            0 | 1 => {
+                calls[id] = None;
+                issue = states[id] == Selected;
+                queue.retain(|&client| client != id);
+                states[id] = Idle;
+                if op == 1 {
+                    calls[id] = Some(flag.wait());
+                    states[id] = New;
+                }
+            }
+            2 | 3 => {
+                let call = calls[id].get_or_insert_with(|| flag.wait());
+                let waker = Waker::from(counters[index].clone());
+                let result = Pin::new(call).poll(&mut Context::from_waker(&waker));
+                assert_eq!(result.is_ready(), states[id] == Selected || stored);
+                if result.is_ready() {
+                    if states[id] != Selected {
+                        stored = false;
+                    }
+                    calls[id] = None;
+                    states[id] = Idle;
+                } else {
+                    if states[id] != Pending {
+                        queue.push_back(id);
+                    }
+                    observers[id] = index;
+                    states[id] = Pending;
+                }
+            }
+            4 => {
+                assert_eq!(flag.try_wait(), stored);
+                stored = false;
+            }
+            _ => {
+                flag.set();
+                issue = true;
+            }
+        }
+        if issue {
+            if let Some(chosen) = queue.pop_front() {
+                states[chosen] = Selected;
+                expected[observers[chosen]] += 1;
+            } else {
+                stored = true;
+            }
+        }
+        assert_eq!(flag.is_set(), stored);
+        for (i, counter) in counters.iter().enumerate() {
+            assert_eq!(counter.0.load(Ordering::Relaxed), expected[i]);
+            let held = queue.iter().filter(|&&k| observers[k] == i).count();
+            assert_eq!(Arc::strong_count(counter), 1 + held);
+        }
+    }
+    assert_eq!(flag.try_wait(), stored);
+    assert!(!flag.try_wait());
+}
+
+proptest! {
+    #[test]
+    fn selected_signal_follows_cancellation_and_only_free_signals_merge(
+        raised in any::<bool>(),
+        steps in prop::collection::vec((0u8..7, 0usize..CLIENTS, 0usize..CLIENTS), 1..160)
+    ) {
+        signals(raised, &steps);
+    }
+}
