@@ -296,6 +296,22 @@ def check_retirement(runtime, future, stream, supervisor, reply):
         Some(result)
     """):
         raise ValueError("review ordered child retirement against the group proof")
+    # Abort requests disarm the worker without consuming the receipt.
+    exact(group, "fn abort_all(", """
+        for child in &self.children {child.abort();}
+    """)
+    if reply.count(compact("""
+        pub fn abort(&self) {
+            if let Some(handle)=self.0.as_ref() {handle.request();}
+        }
+    """)) != 1:
+        raise ValueError("review abort dispatch to the current group receipt")
+    exact(reply, "impl<T, O> Cancel for Mutex<Pair<T, O>>", """
+        fn request(&self) {
+            let waiter=disarm(&mut self.lock().unwrap().worker);
+            if let Some(waker)=waiter {waker.wake();}
+        }
+    """)
     # The prefix proof assumes no suspension between a successful join and
     # its insertion into the guard, and removal before observer destruction.
     exact(group, "fn join_all(", """
@@ -371,6 +387,8 @@ if __name__ == "__main__":
         (0, "self.children.push_back(self.spawner.spawn(future)?);"),
         (0, "self.children.push_back(child);"),
         (0, "results.0.push(result);"),
+        (0, "child.abort();"),
+        (4, "disarm(&mutself.lock().unwrap().worker)"),
         (4, "letwait=Borrowed{child:self};"),
         (4, "verus_async::join::unregister"),
         (0, "verus_async::completion_queue::take_ready(&mutself.children,)"),
@@ -390,7 +408,7 @@ if __name__ == "__main__":
         except ValueError:
             continue
         raise ValueError(f"retirement mutation unexpectedly succeeded: {operation}")
-    print("Output retirement cuts matched, fifteen source mutations rejected")
+    print("Output retirement cuts matched, seventeen source mutations rejected")
 
 
 def check_elastic(text):

@@ -1004,3 +1004,22 @@ the caller. They also pin creation of the borrowed wait guard and the
 unregister statement before the observer destructor. Three mutations
 remove the append, guard creation or unregister call. These textual
 checks protect the projection and leave async lowering trusted.
+
+### Repeated group cancellation
+
+The per-member request uses the shared `disarm` operation, so its return
+value and the fields left in the deque can be checked. `request_all`
+projects the traversal onto mutable indices, logging a possible worker
+wake at each position. `repeated_requests` immediately repeats the pass
+and proves the second pass owes no wake while all results and observers
+remain available for withdrawal. Source controls pin iteration, receipt
+dispatch, disarming before wake, and the method that performs the wake.
+
+These passes assume a supplied receipt cut for each position and no
+intervening receipt edits between the two passes. Callback execution,
+weak upgrades, mutex acquisition and actual delivery remain trusted.
+
+`repeated_group_abort_keeps_results_across_a_busy_owner` exercises a
+published panic, a suspended child with an escaped waker, a busy poll and
+an unstarted child in the same group. It checks the original panic payload,
+the busy poll's successful result and both cancellations in submission order.

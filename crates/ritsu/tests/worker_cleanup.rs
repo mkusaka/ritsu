@@ -1114,3 +1114,57 @@ fn worker_finishes_during_borrowed_group_observer_drop() {
     assert_eq!(outcome.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     assert_eq!(disposed.try_recv(), Err(mpsc::TryRecvError::Disconnected));
 }
+
+#[test]
+fn repeated_group_abort_keeps_results_across_a_busy_owner() {
+    use std::{future::poll_fn, task::Poll};
+
+    let rt = Runtime::new(1, 4).unwrap();
+    let mut group = rt.group::<usize>();
+    group.spawn(async { panic!("prefix") }).unwrap();
+    let (published, escaped) = mpsc::channel();
+    group
+        .spawn(poll_fn(move |cx| {
+            published.send(cx.waker().clone()).unwrap();
+            Poll::Pending
+        }))
+        .unwrap();
+    let stale = escaped.recv_timeout(LIMIT).unwrap();
+    let (started, active) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    group
+        .spawn(async move {
+            started.send(()).unwrap();
+            gate.recv_timeout(LIMIT).unwrap();
+            42
+        })
+        .unwrap();
+    active.recv_timeout(LIMIT).unwrap();
+    let (began, unexpected) = mpsc::channel();
+    group
+        .spawn(async move {
+            began.send(()).unwrap();
+            87
+        })
+        .unwrap();
+    // The panic has been published, one child is suspended, one poll is
+    // running and the last child is still waiting for its first poll.
+    group.abort_all();
+    stale.wake_by_ref();
+    group.abort_all();
+    assert_eq!(group.len(), 4);
+    assert_eq!(rt.outstanding_tasks(), 3);
+    resume.send(()).unwrap();
+    let mut results = rt.block_on(group.join_all()).into_iter();
+    let panic = results.next().unwrap().unwrap_err().into_panic();
+    assert_eq!(panic.downcast_ref(), Some(&"prefix"));
+    assert!(results.next().unwrap().unwrap_err().is_cancelled());
+    assert_eq!(results.next().unwrap(), Ok(42));
+    assert!(results.next().unwrap().unwrap_err().is_cancelled());
+    assert!(results.next().is_none());
+    stale.wake();
+    rt.shutdown();
+    assert_eq!(unexpected.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    let status = escaped.try_recv().err();
+    assert_eq!(status, Some(mpsc::TryRecvError::Disconnected));
+}

@@ -373,5 +373,81 @@ fn abandon_pending<B,R,O>(entry:Member<B,R,O>,observer:O,early:bool,middle:bool)
     let token=withdraw_member(((worker,slot,later),job));
     (previous,released,signal,removed,token)
 }
+
+// abort_all visits each receipt but keeps the deque intact. A release may
+// have already consumed the worker route at the cut for a particular member.
+spec fn requested<B,R,O>(old_member:Member<B,R,O>,current:Member<B,R,O>,wake:Option<B>)->bool {
+    &&& current.0.0.is_none()
+    &&& current.0.1==old_member.0.1 && current.0.2==old_member.0.2
+    &&& current.1==old_member.1
+    &&& wake==match old_member.0.0 {Some(w)=>w,None=>None}
+}
+
+#[verifier::spinoff_prover]
+fn request_all<B,R,O>(handles:&mut VecDeque<Member<B,R,O>>)->(log:Vec<Option<B>>)
+    ensures final(handles)@.len()==old(handles)@.len(),log.len()==old(handles)@.len(),
+        forall|i:int|0<=i<log.len() ==>
+            #[trigger] requested(old(handles)@[i],final(handles)@[i],log@[i]),
+{
+    let ghost source=handles@;
+    let mut log=Vec::<Option<B>>::new();
+    while log.len()<handles.len()
+        invariant source==old(handles)@,source.len()==handles@.len(),log.len()<=source.len(),
+            forall|i:int|0<=i<log.len() ==> #[trigger] requested(source[i],handles@[i],log@[i]),
+            forall|i:int|log.len()<=i<source.len() ==> #[trigger] handles@[i]==source[i],
+        decreases source.len()-log.len(),
+    {
+        let ghost prior=handles@;
+        let ghost before=log@;
+        let index=log.len();
+        assert(prior[index as int]==source[index as int]);
+        let child=&mut handles[index];
+        let wake=disarm(&mut child.0.0);
+        log.push(wake);
+        proof {
+            assert forall|i:int|0<=i<log.len() implies
+                #[trigger] requested(source[i],handles@[i],log@[i]) by {
+                if i<index {
+                    assert(requested(source[i],prior[i],before[i]));
+                    assert(handles@[i]==prior[i]);
+                } else {
+                    assert(i==index && log@[i]==wake);
+                }
+            }
+            assert forall|i:int|log.len()<=i<source.len() implies #[trigger] handles@[i]==source[i] by {
+                assert(prior[i]==source[i]);
+            }
+        }
+    }
+    log
+}
+
+// Repeated requests cannot produce a second wake. Subsequent withdrawal
+// still owns the original observer, result and late worker payload.
+#[verifier::spinoff_prover]
+fn repeated_requests<B,R,O>(handles:&mut VecDeque<Member<B,R,O>>)
+    ->(out:(Vec<Option<B>>,Vec<Option<B>>))
+    requires forall|i:int|0<=i<old(handles)@.len() ==> #[trigger] complete(old(handles)@[i]),
+    ensures out.0.len()==old(handles)@.len(),out.1.len()==out.0.len(),
+        final(handles)@.len()==old(handles)@.len(),
+        forall|i:int|0<=i<out.0.len() ==> (
+            #[trigger] requested(old(handles)@[i],final(handles)@[i],out.0@[i])
+            && complete(final(handles)@[i]) && out.1@[i].is_none()),
+{
+    let ghost source=handles@;
+    let first=request_all(handles);
+    let ghost mid=handles@;
+    let second=request_all(handles);
+    proof {
+        assert forall|i:int|0<=i<source.len() implies
+            #[trigger] requested(source[i],handles@[i],first@[i])
+            && complete(handles@[i]) && second@[i].is_none() by {
+            assert(complete(source[i]));
+            assert(requested(source[i],mid[i],first@[i]));
+            assert(requested(mid[i],handles@[i],second@[i]));
+        }
+    }
+    (first,second)
+}
 }
 }
