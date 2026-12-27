@@ -1,7 +1,12 @@
 // One logical group CAS through an independent physical node share.
 include!("strong_create.rs");
 include!("../src/slab_header.rs");
-include!("../src/count_steps.rs");
+// Keep the logical debit distinct from Strong's physical decrement.
+mod group_count {
+    use vstd::prelude::*;
+    include!("../src/count_steps.rs");
+}
+use self::group_count::{decrement as down,increment,release_right};
 include!("../src/group_steps.rs");
 use vstd::resource::map::{GhostMapAuth,GhostPointsTo};
 macro_rules! header {
@@ -15,25 +20,6 @@ macro_rules! header {
     };
 }
 slab_header!(header);
-macro_rules! counts {
-    (fn increment($m:ident:usize)->Option<usize> $inc:block
-     fn decrement($n:ident:usize)->Option<usize> $dec:block
-     fn release_right<T>($p:ident:usize,$k:ident:T)->Option<T> $body:block) => {
-        verus! {
-            fn increment($m:usize)->(out:Option<usize>)
-                ensures out.is_some()==(0<$m<usize::MAX),out.is_some() ==> out.unwrap()==$m+1,
-            $inc
-            fn down($n:usize)->(out:Option<usize>)
-                ensures out.is_some()==($n>0),out.is_some() ==> out.unwrap()+1==$n,
-            $dec
-            fn release_right<T>($p:usize,$k:T)->(out:Option<T>)
-                ensures out==if $p==1 {Some($k)} else {None},
-            $body
-        }
-    };
-}
-count_steps!(counts);
-
 verus! {
 type Key=(usize,usize,u64);
 type Group=GhostPointsTo<nat,Key>;

@@ -20,7 +20,6 @@ include!("commit.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
-strong_steps!(rust_items);
 include!("anchor_steps.rs");
 anchor_steps!(rust_items);
 

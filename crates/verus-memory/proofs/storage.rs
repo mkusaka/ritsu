@@ -1,55 +1,6 @@
 use vstd::prelude::*;
 include!("../src/storage_steps.rs");
 include!("../src/count_steps.rs");
-macro_rules! checked {
-    (pub(super) fn physical($h:ident: usize,$i:ident: usize,$c:ident: usize) -> usize $index:block
-     pub(super) fn place<T>($slot:ident: &mut Option<T>, $value:ident: T) $write:block
-     pub(super) fn remove<T>($cell:ident: &mut Option<T>) -> Option<T> $read:block
-     pub(super) fn advance($g:ident: u64) -> Option<u64> $next:block
-     pub(super) fn matches_generation($a:ident: u64, $b:ident: u64) -> bool $eq:block) => {
-        verus! {
-            fn physical($h:usize,$i:usize,$c:usize) -> (out:usize)
-                requires $h < $c, $i <= $c,
-                ensures out < $c, out as int == if $h + $i < $c {
-                    $h as int + $i
-                } else { $h as int + $i - $c },
-            $index
-            fn place<T>($slot:&mut Option<T>, $value:T)
-                requires old($slot).is_none(),
-                ensures *final($slot) == Some($value),
-            $write
-            fn remove<T>($cell:&mut Option<T>) -> (out:Option<T>)
-                ensures out == *old($cell), final($cell).is_none(),
-            $read
-            fn advance($g:u64) -> (out:Option<u64>)
-                ensures out.is_some() <==> $g < u64::MAX,
-                    out.is_some() ==> out.unwrap() == $g + 1,
-            $next
-            fn matches_generation($a:u64, $b:u64) -> (out:bool)
-                ensures out <==> $a == $b,
-            $eq
-        }
-    };
-    (fn increment($n:ident:usize) -> Option<usize> $plus:block
-     fn decrement($m:ident:usize) -> Option<usize> $minus:block
-     fn release_right<T>($prev:ident:usize,$key:ident:T) -> Option<T> $last:block) => {
-        verus! {
-            fn increment($n:usize) -> (out:Option<usize>)
-                ensures out.is_some() <==> 0 < $n < usize::MAX,
-                    out.is_some() ==> out.unwrap() == $n + 1,
-            $plus
-            fn decrement($m:usize) -> (out:Option<usize>)
-                ensures out.is_some() <==> $m > 0,
-                    out.is_some() ==> out.unwrap() + 1 == $m,
-            $minus
-            fn release_right<T>($prev:usize,$key:T) -> (out:Option<T>)
-                ensures out == if $prev == 1 { Some($key) } else { None },
-            $last
-        }
-    };
-}
-storage_steps!(checked);
-count_steps!(checked);
 
 verus! {
 // Every offset addresses a different cell including across wrap.

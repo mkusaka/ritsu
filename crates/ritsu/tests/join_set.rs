@@ -309,3 +309,75 @@ fn escaped_waker_and_stale_abort_leave_successor_live() {
         rt.shutdown();
     }
 }
+
+#[test]
+fn repeated_bulk_abort_visits_sparse_and_reused_members_once() {
+    for rt in pools() {
+        let ex = LocalExecutor::new();
+        let mut set = rt.join_set();
+        let mut keys: Vec<_> = (0..8)
+            .map(|_| set.spawn(pending::<usize>()).unwrap())
+            .collect();
+        let mut stale = Vec::new();
+        for index in [6, 4, 2, 0] {
+            let key = keys.remove(index);
+            let handle = set.compact_abort_handle(key).unwrap();
+            handle.abort();
+            assert_eq!(
+                ex.run_until(set.join_next()),
+                Some((key, Err(Cancelled.into())))
+            );
+            stale.push((key, handle));
+        }
+        for _ in 0..2 {
+            keys.push(set.spawn(pending::<usize>()).unwrap());
+        }
+        for (key, handle) in stale {
+            handle.abort();
+            assert!(set.abort_handle(key).is_none());
+        }
+        set.abort_all();
+        set.abort_all();
+        while let Some((key, outcome)) = ex.run_until(set.join_next()) {
+            assert_eq!(outcome, Err(Cancelled.into()));
+            let index = keys.iter().position(|k| *k == key).unwrap();
+            keys.swap_remove(index);
+            assert_eq!(set.len(), keys.len());
+        }
+        assert!(keys.is_empty());
+        rt.shutdown();
+    }
+}
+
+#[test]
+fn dropping_set_reclaims_pending_and_unpolled_children_before_shutdown() {
+    // Closing each sender makes the corresponding drop observable.
+    for rt in pools() {
+        let ex = LocalExecutor::new();
+        let mut set = rt.join_set();
+        let parent = Arc::new(Counter::default());
+        let (first, first_gone) = ritsu::oneshot::channel::<()>();
+        let (second, second_gone) = ritsu::oneshot::channel::<()>();
+        set.spawn(async move {
+            let held = first;
+            pending::<()>().await;
+            held
+        })
+        .unwrap();
+        {
+            let mut wait = std::pin::pin!(set.join_next());
+            let waker = Waker::from(parent.clone());
+            assert!(wait
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+        }
+        set.spawn(std::future::ready(second)).unwrap();
+        drop(set);
+        assert!(ex.run_until(first_gone).is_err());
+        assert!(ex.run_until(second_gone).is_err());
+        assert_eq!(parent.0.load(Ordering::Relaxed), 0);
+        assert_eq!(Arc::strong_count(&parent), 1);
+        rt.shutdown();
+    }
+}

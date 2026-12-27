@@ -2,7 +2,6 @@ include!("storage_steps.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
-storage_steps!(rust_items);
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT_ARENA: AtomicUsize = AtomicUsize::new(0);
@@ -18,7 +17,6 @@ pub struct Key {
 include!("arena_steps.rs");
 arena_steps!(rust_items);
 include!("arena_lookup.rs");
-arena_lookup!(rust_items);
 include!("arena_claim.rs");
 arena_claim!(rust_items);
 

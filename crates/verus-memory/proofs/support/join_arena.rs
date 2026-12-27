@@ -358,26 +358,7 @@ fn worker_complete<H,T,B>(tasks:&mut Arena<Member<(H,Option<Option<B>>),T>>,queu
         }
         assert(queue_ok(tasks,old(queue)@));
     }
-    let wake=match notification {
-        Ok(Some(callback))=>{
-            assert(callback==key && !old(queue)@.contains(key));
-            proof {
-                assert forall|i:int| #![trigger old(queue)@[i]] 0<=i<old(queue)@.len()
-                    implies old(queue)@[i].index!=key.index by {
-                    let other=old(queue)@[i];
-                    assert(probeable(old(tasks),other));
-                    if other.index==key.index {assert(other==key);assert(false);}
-                }
-                add_probe(tasks,old(queue)@,key);
-            }
-            let notified=push_key(queue,waiter,callback);
-            assert(queue@.len()==old(queue)@.len()+1);
-            assert(queue@[queue@.len()-1]==key);
-            notified
-        },
-        Ok(None)=>None,
-        Err(_)=>{assert(false);None},
-    };
+    let wake=NATIVE_POST_UNLOCK;
     (retired,wake)
 }
 }
@@ -718,5 +699,192 @@ fn abort_snapshot<B,T>(members:Vec<&SharedMember<B,T>>,
         i+=1;
     }
     wakes
+}
+}
+
+verus! {
+proof fn occupied_rank<T>(slots:Seq<super::Cell<T>>,n:int,k:int)->(j:int)
+    requires 0<=n<=slots.len(),0<=k<super::occupied_before(slots,n),
+    ensures 0<=j<n,slots[j].value.is_some(),super::occupied_before(slots,j)==k,
+    decreases n,
+{
+    if n==0 {assert(false);0}
+    else if k<super::occupied_before(slots,n-1) {
+        occupied_rank(slots,n-1,k)
+    } else {n-1}
+}
+
+#[verifier::spinoff_prover]
+fn abort_all<B,T>(tasks:&Arena<SharedMember<B,T>>,
+    Ghost(free):Ghost<Seq<usize>>,Ghost(live):Ghost<Set<usize>>,
+    Tracked(perms):Tracked<&mut Signals<B>>)->(out:Vec<Option<B>>)
+    requires consistent(tasks,free,live),
+        forall|j:int| 0<=j<tasks.slots.len() && (#[trigger] tasks.slots@[j]).value.is_some() ==>
+            supports_member(*old(perms),super::occupied_before(tasks.slots@,j) as int,
+                tasks.slots@[j].value.unwrap()),
+    ensures out.len()==tasks.len,final(perms).dom()==old(perms).dom(),
+        forall|j:int| 0<=j<tasks.slots.len() && (#[trigger] tasks.slots@[j]).value.is_some() ==>
+            super::occupied_before(tasks.slots@,j)<out.len() &&
+            delivered(*old(perms),*final(perms),out@,super::occupied_before(tasks.slots@,j) as int),
+        forall|i:int| old(perms).dom().contains(i) && !(0<=i<out.len()) ==>
+            #[trigger] final(perms)[i]==old(perms)[i],
+{
+    let members=tasks.collect_values();
+    proof {
+        super::count_live(tasks.slots@,tasks.slots.len() as int,live);
+        assert(members.len()==tasks.len);
+        assert forall|i:int| #![trigger members@[i]] 0<=i<members.len() implies
+            supports_member(*perms,i,*members@[i]) by {
+            let j=occupied_rank(tasks.slots@,tasks.slots.len() as int,i);
+            assert(Some(*members@[i])==tasks.slots@[j].value);
+        }
+    }
+    let signals=abort_snapshot(members,Tracked(perms));
+    assert forall|j:int| 0<=j<tasks.slots.len() && (#[trigger] tasks.slots@[j]).value.is_some()
+        implies super::occupied_before(tasks.slots@,j)<signals.len() &&
+            delivered(*old(perms),*perms,signals@,super::occupied_before(tasks.slots@,j) as int) by {
+        let k=super::occupied_before(tasks.slots@,j) as int;
+        assert(0<=k<signals.len());
+        assert(delivered(*old(perms),*perms,signals@,k));
+    }
+    signals
+}
+}
+
+verus! {
+// A second bulk request without intervening re-arming must not return
+// a worker signal twice, even when the result remains unobserved.
+#[verifier::spinoff_prover]
+fn abort_twice<B,T>(tasks:&Arena<SharedMember<B,T>>,
+    Ghost(free):Ghost<Seq<usize>>,Ghost(live):Ghost<Set<usize>>,
+    Tracked(perms):Tracked<&mut Signals<B>>)->(out:(Vec<Option<B>>,Vec<Option<B>>))
+    requires consistent(tasks,free,live),
+        forall|j:int| 0<=j<tasks.slots.len() && (#[trigger] tasks.slots@[j]).value.is_some() ==>
+            supports_member(*old(perms),super::occupied_before(tasks.slots@,j) as int,
+                tasks.slots@[j].value.unwrap()),
+    ensures out.0.len()==tasks.len,out.1.len()==tasks.len,
+        forall|i:int| 0<=i<tasks.len ==> (#[trigger] out.1@[i]).is_none() &&
+            delivered(*old(perms),*final(perms),out.0@,i),
+{
+    let first=abort_all(tasks,Ghost(free),Ghost(live),Tracked(&mut *perms));
+    let ghost once=*perms;
+    proof {
+        super::count_live(tasks.slots@,tasks.slots.len() as int,live);
+        assert forall|j:int| 0<=j<tasks.slots.len() && (#[trigger] tasks.slots@[j]).value.is_some() implies
+            supports_member(once,super::occupied_before(tasks.slots@,j) as int,
+                tasks.slots@[j].value.unwrap()) by {
+            let i=super::occupied_before(tasks.slots@,j) as int;
+            assert(delivered(*old(perms),once,first@,i));
+        }
+    }
+    let second=abort_all(tasks,Ghost(free),Ghost(live),Tracked(&mut *perms));
+    assert forall|i:int| 0<=i<tasks.len implies (#[trigger] second@[i]).is_none() &&
+        delivered(*old(perms),*perms,first@,i) by {
+        let j=occupied_rank(tasks.slots@,tasks.slots.len() as int,i);
+        assert(tasks.slots@[j].value.is_some());
+        assert(delivered(*old(perms),once,first@,i));
+        assert(delivered(once,*perms,second@,i));
+    }
+    (first,second)
+}
+}
+
+verus! {
+// The shared Pair remains reachable through the worker's own right.
+// The observer releases its receipt after handling both outputs.
+fn take_withdrawal<H,B,T>(member:&mut Member<(H,Signal<B>),T>)
+    ->(out:Option<(Option<B>,Slot<T,Key>)>)
+    ensures match old(member).0 {
+        None=>out.is_none() && *final(member)==*old(member),
+        Some((owner,worker))=> {
+            &&& final(member).0==Some((owner,None))
+            &&& final(member).1==Slot::<T,Key>::Taken
+            &&& out==Some((match worker {Some(w)=>w,None=>None},old(member).1))
+        },
+    },
+{
+    let captured={
+        NATIVE_WITHDRAW_MEMBER
+    };
+    assert(member.1==Slot::<T,Key>::Taken);
+    captured
+}
+}
+
+verus! {
+// The pending child's callback belongs to the worker only when
+// settlement wins. Otherwise receipt withdrawal discards it.
+#[verifier::spinoff_prover]
+fn withdrawal_race<H,B,T>(member:&mut Member<(H,Signal<B>),T>,
+    key:Key,value:T,worker_first:bool)
+    ->(out:(Option<B>,Option<Key>,Result<Slot<T,Key>,T>))
+    requires old(member).0.is_some(),old(member).1==Slot::<T,Key>::Waiting(Some(key)),
+    ensures final(member).0==Some((old(member).0.unwrap().0,None)),
+        final(member).1==Slot::<T,Key>::Taken,
+        out.0==match old(member).0.unwrap().1 {Some(w)=>w,None=>None},
+        if worker_first {
+            out.1==Some(key) && out.2==Ok(Slot::<T,Key>::Finished(value))
+        } else {
+            out.1.is_none() && out.2==Err(value)
+        },
+{
+    if worker_first {
+        let held=member.0.as_mut().unwrap();
+        let (signal,callback)=settle_worker(&mut held.1,&mut member.1,value);
+        let (duplicate,abandoned)=take_withdrawal(member).unwrap();
+        assert(duplicate.is_none());
+        assert(abandoned==Slot::<T,Key>::Finished(value));
+        let notify=match callback {
+            Ok(observer)=>observer,
+            Err(_)=>{assert(false);None},
+        };
+        (signal,notify,Ok(abandoned))
+    } else {
+        let (signal,abandoned)=take_withdrawal(member).unwrap();
+        assert(abandoned==Slot::<T,Key>::Waiting(Some(key)));
+        let held=member.0.as_mut().unwrap();
+        let (duplicate,rejected)=settle_worker(&mut held.1,&mut member.1,value);
+        assert(duplicate.is_none());
+        assert(rejected==Err(value));
+        match rejected {
+            Err(payload)=>(signal,None,Err(payload)),
+            Ok(unexpected)=>{assert(false);(signal,unexpected,Ok(abandoned))},
+        }
+    }
+}
+}
+
+verus! {
+// Destruct one pending and one still-queued child. When the worker
+// already captured the callback it may enqueue into a retained Ready
+// after both withdrawals, but the abandoned parent must stay gone.
+#[verifier::spinoff_prover]
+fn abandon_pair<H,T>(mut tasks:Arena<Member<(H,Signal<u64>),T>>,first:H,peer:H,
+    value:T,worker_first:bool)->(out:(H,H,Result<Slot<T,Key>,T>,usize))
+    requires consistent(&tasks,Seq::empty(),Set::empty()),tasks.slots.len()==0,
+    ensures out.0==first,out.1==peer,
+        if worker_first {
+            out.2==Ok(Slot::<T,Key>::Finished(value)) && out.3==2
+        } else {out.2==Err(value) && out.3==1},
+{
+    let mut queue=VecDeque::<Key>::new();
+    let (left,right)=enroll_pair(&mut tasks,&mut queue,(first,Some(Some(1u64))),(peer,Some(Some(2u64))));
+    let ghost before=tasks.slots@[right.index as int];
+    let child=tasks.get_mut(left).unwrap();
+    let (wake,callback,payload)=withdrawal_race(child,left,value,worker_first);
+    assert(wake==Some(1u64));
+    let (released,_)=child.0.take().unwrap();
+    assert(tasks.slots@[right.index as int]==before);
+    let other=tasks.get_mut(right).unwrap();
+    let (notify,discarded)=take_withdrawal(other).unwrap();
+    assert(notify==Some(2u64) && discarded==Slot::<T,Key>::Waiting(None));
+    let (remaining,_)=other.0.take().unwrap();
+    if let Some(key)=callback {
+        let mut parent=None::<u8>;
+        let late=push_key(&mut queue,&mut parent,key);
+        assert(late.is_none());
+        assert(queue@ =~= seq![right,left]);
+    }
+    (released,remaining,payload,queue.len())
 }
 }

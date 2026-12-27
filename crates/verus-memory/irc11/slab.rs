@@ -4,25 +4,6 @@
 include!("retry.rs");
 include!("../src/count_steps.rs");
 
-macro_rules! checked_count {
-    (fn increment($m:ident:usize)->Option<usize> $inc:block
-     fn decrement($n:ident:usize)->Option<usize> $dec:block
-     fn release_right<T>($p:ident:usize,$k:ident:T)->Option<T> $body:block) => {
-        verus! {
-            fn increment($m:usize)->(out:Option<usize>)
-                ensures out.is_some()==(0<$m<usize::MAX),out.is_some() ==> out.unwrap()==$m+1,
-            $inc
-            fn decrement($n:usize)->(out:Option<usize>)
-                ensures out.is_some()==($n>0),out.is_some() ==> out.unwrap()+1==$n,
-            $dec
-            fn release_right<T>($p:usize,$k:T)->(out:Option<T>)
-                ensures out==if $p==1 {Some($k)} else {None},
-            $body
-        }
-    };
-}
-count_steps!(checked_count);
-
 verus! {
 spec fn retiring(cuts:Seq<Rmw<usize>>,retire:int,last:int)->bool {
     &&& chain(cuts,retire,last)

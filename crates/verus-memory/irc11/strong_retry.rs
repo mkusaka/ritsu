@@ -15,18 +15,6 @@ macro_rules! retain_order {
     };
 }
 strong_orders!(retain_order);
-macro_rules! checked {
-    (fn retained($n:ident:usize)->Option<usize> $body:block $unused:item) => {
-        verus! {
-            fn retained($n:usize)->(out:Option<usize>)
-                ensures out.is_some()==(0<$n<usize::MAX),
-                    out.is_some() ==> out.unwrap()==$n+1,
-            $body
-        }
-    };
-}
-strong_steps!(checked);
-
 verus! {
 use retry::Attempt;
 fn miss(mut previous:usize,actual:usize,Ghost(a):Ghost<Attempt<usize>>)->(out:usize)

@@ -6124,3 +6124,142 @@ have not changed. The caller recovers the same permission domain.
 Each processed worker is disarmed, and entries outside the visited
 range remain untouched. The ordering link to occupied Arena slots
 is the next obligation.
+
+### B543. Connect bulk cancellation to the Arena iterator
+
+The projected loop consumes collect_values from the public values
+filter. An induction locates the occupied slot at every output rank,
+including sparse layouts and holes left by retired generations.
+Each live slot's own rank receives the displaced worker signal.
+The return count equals the Arena live count, while permissions beyond
+it remain unchanged. The checked traversal collects signals where
+production invokes them. Their effects between iterations are outside
+the serialized claim.
+
+### B544. Exclude replay on a repeated bulk request
+
+Reusing the exact worker permissions from a completed bulk request
+keeps every live member eligible for another call. A second pass
+without intervening worker changes returns only empty signals and
+preserves the original correspondence for the first pass. The proof
+quantifies over arbitrary live counts, including zero, while both
+result slots and queued probes stay under shared borrow.
+
+### B545. Exercise sparse and repeated bulk abort in the runtime
+
+The native regression retires alternate children, admits two more,
+replays the old compact abort handles, then cancels the live cohort
+twice. Before runtime shutdown it checks exactly one cancelled result
+per expected key and the live count after each join. This covers a
+mix of holes, reused slots, pending observers and queued probes.
+
+### B546. Require both the physical debit and the returned signal
+
+Two verifier regressions cover opposite mistakes. Leaving the worker
+cell armed must fail its immediate permission check. Disarming it but
+dropping the returned signal must fail the per-position delivery check.
+
+### B547. Feasibility of JoinSet destruction under worker publication
+
+Dropping a borrowed join_next future only withdraws a parent observer.
+Dropping the set itself releases every resident Handle. The immediate
+gap is the race between Handle::take_withdrawal and worker settlement
+on a child that already registered a Completion. Both locked bodies
+can be projected onto the same Pair fields and checked in either
+serialization. The claim concerns callback suppression and unique
+payload ownership. Rust drop glue, mutex acquisition, actual wake
+code and destructor isolation still need separate evidence.
+
+### B548. Project the actual receipt withdrawal
+
+The generator imports take_withdrawal and checks the subsequent
+Handle destructor dispatch. An absent receipt leaves the member
+intact. Otherwise withdrawal returns precisely the old result or
+observer and the armed worker signal, leaving the result Taken and
+the worker disarmed. Pair access is exclusive for the serialized
+step. Both returned values leave the step for post-unlock processing.
+
+### B549. Serialize removal before or after worker publication
+
+For a child with a registered callback, withdrawal first takes that
+callback and settlement later returns the untouched payload to the
+worker. Publication first instead returns the callback to the worker
+and withdrawal owns the finished payload. Both paths retire the
+worker signal once and leave the member Taken. The callback is still
+allowed to run late when publication already captured it.
+
+### B550. Withdraw the two enrolled peers
+
+The composition takes a pending child and an unpolled peer directly
+from the two-admission client. Both handles release their own worker
+signals and owner receipts. The unpolled peer has no callback. A
+callback previously captured by the worker can still publish to the
+retained Ready queue after both withdrawals, but cannot wake an absent
+parent. The proof models explicit field destruction and a retained
+queue, not the compiler-generated Arena drop glue.
+
+### B551. Observe actual set destruction before shutdown
+
+The native test drops a registered parent wait, admits an unpolled
+peer, then drops the entire set. One-shot sender destruction witnesses
+release of each child, whether the second sender is still held in a
+future or has become a finished result. The test waits for both
+releases and checks that the old parent is neither retained nor
+woken, all before shutdown can force cancellation.
+
+### B552. Reject withdrawing from the wrong slot and re-arming
+
+One mutation takes a different result field while disarming the real
+worker. Another reopens a withdrawn observer before a late worker
+settles. The checker requires failures at the original member's Taken
+assertion and at rejection of the late payload respectively.
+
+### B553. Use the native post-unlock dispatch in worker completion
+
+The generated client now imports the result match from reply::resolve
+as well as its guarded prefix. The successful observer arm projects
+the actual signal to publication on the ready queue and consumes the
+exact callback selected by resolve_pair. The unregistered arm does
+nothing. Rejection is unreachable for this live waiting member,
+while the withdrawal race checks the separate abandoned-result path.
+
+### B554. Put the key lookup contract on the native function
+
+The lookup takes ordinary slices in all clients and needs no modeled
+atomic receiver. The pinned tools can therefore check a direct
+verus_spec contract on locate. Removing the native emitter and the
+proof signature matcher leaves a single definition. The existing
+include keeps the function in the same module as Cell and the
+foreign-key mutation in the weak resident_slot verification scope.
+The branch order and occupancy check are unchanged.
+
+### B555. Direct contracts on the storage operations
+
+The ring offset calculation and the four pure slot and generation
+operations share ordinary Rust parameter types in both proof roots.
+Direct contracts replace the native storage_steps emitter and its
+proof matcher. Each contract keeps the earlier preconditions and
+postconditions with native parameter names. The storage control
+still removes generation advancement and requires a verifier failure
+at the increment postcondition. Reference-count arithmetic remains
+in its existing independent wrapper.
+
+### B556. Share one checked logical count implementation
+
+The slab's increment, decrement and release_right take identical
+Rust operands under SC and iRC11. Each function now carries its own
+contract. The three proof-side signature matchers disappear. The
+node client scopes logical counts separately from the Strong physical
+decrement. The early retirement mutation changes only executable code
+and must still fail against the original release-right contract.
+
+### B557. One source for Strong retain and final-owner decisions
+
+The arithmetic decisions depend only on the previous count.
+Both memory models can check them directly on the production
+functions, leaving the CAS invocation macro separate. The SC,
+weak retry, weak release and weak allocation clients no longer
+restate those contracts. Allocation reuses the definitions from
+the included release client. The final-owner mutation changes only
+the executable comparison and checks the same contract diagnostic.
+Unsafe operations, release ordering and allocation layout are unchanged.

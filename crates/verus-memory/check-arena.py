@@ -748,6 +748,7 @@ def join_client(exact):
         ("self.0.as_ref()", "member.0.as_ref()"),
         ("handle.request();", """
             let mut field=handle.replace(Tracked(permission),None);
+            assert(permission.value().is_none());
             let result=request_worker(&mut field);
             assert(field.is_none());
             return result;
@@ -785,6 +786,50 @@ def join_client(exact):
         ("let Pair { worker, result } = &mut *pair;", ""),
         ("let (old, outcome)", "let (retired, outcome)"),
         ("drop(pair);", "proof {paired=false;}"),
+    ))
+    dispatch_outcome = resolution[resolution.index("match outcome"):]
+    client = project_next("NATIVE_POST_UNLOCK", dispatch_outcome, (
+        ("match outcome", "match notification"),
+        ("Ok(Some(waiter))", "Ok(Some(callback))"),
+        ("let _ = isolated(|| waiter.signal());", """
+            assert(callback==key && !old(queue)@.contains(key));
+            proof {
+                assert forall|i:int| #![trigger old(queue)@[i]] 0<=i<old(queue)@.len()
+                    implies old(queue)@[i].index!=key.index by {
+                    let other=old(queue)@[i];
+                    assert(probeable(old(tasks),other));
+                    if other.index==key.index {assert(other==key);assert(false);}
+                }
+                add_probe(tasks,old(queue)@,key);
+            }
+            let notified=push_key(queue,waiter,callback);
+            assert(queue@.len()==old(queue)@.len()+1);
+            assert(queue@[queue@.len()-1]==key);
+            notified
+        """),
+        ("Ok(None) => {}", "Ok(None) => None,"),
+        ("Err(value) => discard(value),", "Err(_)=>{assert(false);None},"),
+    ))
+    withdraw_member = exact(reply, "take_withdrawal", """
+        let mut pair=self.0.as_ref()?.state().lock().unwrap();
+        let Pair{worker,result}=&mut *pair;
+        Some(withdraw_pair(worker,result))
+    """)
+    handle_drop = reply.split("impl<T, O> Drop for Handle<T, O> {", 1)[1]
+    handle_drop = handle_drop.split("impl<T> Future for Handle<T, Waker>", 1)[0]
+    exact(handle_drop, "drop", """
+        let Some((waiter,previous))=self.take_withdrawal() else {return;};
+        if let Some(waker)=waiter {
+            waker.wake();
+        }
+        discard(previous);
+    """)
+    client = project_next("NATIVE_WITHDRAW_MEMBER", withdraw_member, (
+        ("let mut pair = self.0.as_ref()?.state().lock().unwrap();", """
+            let Some(held)=member.0.as_mut() else {return None;};
+        """),
+        ("let Pair { worker, result } = &mut *pair;",
+         "let worker=&mut held.1; let result=&mut member.1;"),
     ))
     join_next = exact(join_set, "join_next", """
         while !self.tasks.is_empty() {
@@ -959,6 +1004,16 @@ def verify(directory, verifier, owner, exact):
         ("reused_abort", "let member=tasks.get(key).unwrap();",
          "let _=request_worker(&mut tasks.get_mut(key).unwrap().0.as_mut().unwrap().1); "
          "let member=tasks.get(key).unwrap();", "assert(member.0.unwrap().1==Some(Some(third)))"),
+        ("abort_member", "let mut field=handle.replace(Tracked(permission),None);",
+         "let mut field=None::<Option<B>>;", "assert(permission.value().is_none())"),
+        ("abort_snapshot", "wakes.push(signal);", "wakes.push(None::<B>);",
+         "assert(delivered(*old(perms),*perms,wakes@,i as int))"),
+        ("take_withdrawal", "Some(withdraw_pair(worker, result))",
+         "let mut wrong=Slot::<T,Key>::Taken; Some(withdraw_pair(worker,&mut wrong))",
+         "assert(member.1==Slot::<T,Key>::Taken)"),
+        ("withdrawal_race", "let (duplicate,rejected)=settle_worker",
+         "member.1=Slot::Waiting(Some(key)); let (duplicate,rejected)=settle_worker",
+         "assert(rejected==Err(value))"),
         ("after_join", "let direct=tasks.get(old_key);", "let direct=tasks.get(current);",
          "assert(direct.is_none())"),
     ):
@@ -1002,5 +1057,5 @@ def verify(directory, verifier, owner, exact):
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or
                 expected not in mutant.stdout or "verification results::" not in mutant.stdout):
             raise RuntimeError(f"unexpected {function} result for {before}: {mutant.stdout}")
-    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, eleven JoinSet regressions, reopened claim "
+    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, fifteen JoinSet regressions, reopened claim "
           f"and {len(controls)} physical owner mutations rejected.")

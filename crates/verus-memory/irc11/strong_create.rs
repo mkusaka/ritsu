@@ -4,18 +4,6 @@ include!("strong_drop.rs");
 include!("../src/commit.rs");
 use vstd::raw_ptr::{allocate,ptr_mut_write};
 use vstd::layout::layout_for_type_is_valid;
-include!("../src/strong_steps.rs");
-macro_rules! clone_decision {
-    (fn retained($n:ident:usize)->Option<usize> $body:block $unused:item) => {
-        verus! {
-            fn retained($n:usize)->(out:Option<usize>)
-                ensures out.is_some()==(0<$n<usize::MAX),
-                    out.is_some() ==> out.unwrap()==$n+1,
-            $body
-        }
-    };
-}
-strong_steps!(clone_decision);
 macro_rules! clone_orders {
     ($retain:ident,$release:ident,$observe:ident,$read:ident) => {
         verus! {

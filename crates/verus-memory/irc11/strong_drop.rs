@@ -83,21 +83,7 @@ proof fn contiguous(c:Cut,base:nat,last:nat,n:usize,order:Ordering)
 }
 
 #[allow(unused_macros)]
-mod decisions {
-use super::*;
 include!("../src/strong_steps.rs");
-macro_rules! last_release {
-    ($unused:item fn owns_allocation($m:ident:usize)->bool $body:block) => {
-        verus! {
-            pub(super) fn owns_allocation($m:usize)->(out:bool)
-                ensures out==($m==1),
-            $body
-        }
-    };
-}
-strong_steps!(last_release);
-}
-use decisions::owns_allocation;
 
 verus! {
 proof fn imported(c:Cut)

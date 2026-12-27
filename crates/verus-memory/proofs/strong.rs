@@ -5,22 +5,6 @@ use vstd::simple_pptr::PPtr;
 use vstd::atomic::PAtomicUsize;
 include!("../src/strong_steps.rs");
 
-macro_rules! checked {
-    (fn retained($n:ident:usize) -> Option<usize> $body:block
-     fn owns_allocation($m:ident:usize) -> bool $test:block) => {
-        verus! {
-            fn retained($n:usize) -> (out:Option<usize>)
-                ensures out.is_some() <==> 0 < $n < usize::MAX,
-                    out.is_some() ==> out.unwrap() == $n + 1,
-            $body
-            fn owns_allocation($m:usize) -> (out:bool)
-                ensures out == ($m == 1),
-            $test
-        }
-    };
-}
-strong_steps!(checked);
-
 verus! {
 // The pointer permission is linear. Retain and nonfinal release may
 // borrow it but only the final release consumes it. The sequence below

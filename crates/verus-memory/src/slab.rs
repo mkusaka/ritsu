@@ -8,7 +8,6 @@ include!("count_steps.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
-count_steps!(rust_items);
 include!("group_steps.rs");
 group_steps!(rust_items);
 
