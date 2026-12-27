@@ -7,10 +7,8 @@ direct  crates/ritsu-check/src/sequence.rs poll_slot
 direct  crates/ritsu-check/src/sequence.rs wake
 direct  crates/ritsu-check/src/subject.rs drop
 direct  crates/ritsu-check/src/subject.rs payload
-direct  crates/ritsu-core-proto/src/driver.rs alarm
-direct  crates/ritsu-core-proto/src/driver.rs cancel
+direct  crates/ritsu-core-proto/src/driver.rs close
 direct  crates/ritsu-core-proto/src/driver.rs park
-direct  crates/ritsu-core-proto/src/driver.rs renew
 direct  crates/ritsu-core-proto/src/driver.rs unpark
 direct  crates/ritsu-core-proto/src/marks.rs add
 direct  crates/ritsu-core-proto/src/marks.rs aim
@@ -54,6 +52,10 @@ direct  crates/ritsu-core-proto/src/source.rs clear
 direct  crates/ritsu-core-proto/src/source.rs set
 direct  crates/ritsu-core-proto/src/source.rs wait
 direct  crates/ritsu-core-proto/src/task.rs join
+direct  crates/ritsu-core-proto/src/timers.rs cancel
+direct  crates/ritsu-core-proto/src/timers.rs publish
+direct  crates/ritsu-core-proto/src/timers.rs renew
+direct  crates/ritsu-core-proto/src/timers.rs take_due
 direct  crates/ritsu-demo/src/log.rs event
 direct  crates/ritsu-demo/src/log.rs run
 direct  crates/ritsu-demo/src/metrics.rs add
@@ -121,6 +123,7 @@ no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
 no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
 no-proof  crates/ritsu-core-proto/src/marks.rs
 no-proof  crates/ritsu-core-proto/src/sys/alarm.rs
+no-proof  crates/ritsu-core-proto/src/timers.rs
 no-proof  crates/ritsu/src/io/plain.rs
 no-proof  crates/ritsu/src/runtime/returns.rs
 no-proof  crates/ritsu/src/runtime/vacancy.rs

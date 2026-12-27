@@ -1,0 +1,129 @@
+//! Every order in which threads add and cancel timers in one store. The store is production code.
+#![cfg(not(miri))]
+use loom::{
+    sync::{
+        atomic::{AtomicUsize, Ordering::SeqCst},
+        Arc,
+    },
+    thread,
+};
+use std::{
+    task::Waker,
+    time::{Duration, Instant},
+};
+
+#[path = "../src/timers.rs"]
+#[allow(dead_code)]
+mod timers;
+// What it takes from the crate.
+mod sys {
+    pub use loom::sync;
+    pub mod time {
+        static START: std::sync::LazyLock<std::time::Instant> =
+            std::sync::LazyLock::new(std::time::Instant::now);
+        pub fn now() -> std::time::Instant {
+            *START
+        }
+    }
+}
+
+fn after(seconds: u64) -> Instant {
+    sys::time::now() + Duration::from_secs(seconds)
+}
+
+/// Timers beside the count of what needs the event queue, as in the driver.
+struct Counted(timers::Timers<One>, AtomicUsize);
+struct One;
+impl Counted {
+    fn new() -> Arc<Self> {
+        Arc::new(Self(timers::Timers::new(1), AtomicUsize::new(0)))
+    }
+    fn add(&self, seconds: u64) -> timers::Alarm {
+        let take = || {
+            self.1.fetch_add(1, SeqCst);
+            One
+        };
+        let waker = Waker::noop().clone();
+        self.0.add(Some(0), after(seconds), waker, take).0
+    }
+    fn end(&self, _: One) {
+        self.1.fetch_sub(1, SeqCst);
+    }
+    fn cancel(&self, alarm: timers::Alarm) {
+        if let Some(one) = self.0.cancel(alarm) {
+            self.end(one);
+        }
+    }
+    fn used(&self) -> usize {
+        self.1.load(SeqCst)
+    }
+}
+
+/// Whoever has a timer finds it counted, and nothing stays when all are gone.
+#[test]
+fn a_store_is_counted_while_it_has_a_timer() {
+    loom::model(|| {
+        let shared = Counted::new();
+        let threads: Vec<_> = (1..=2)
+            .map(|seconds| {
+                let shared = shared.clone();
+                thread::spawn(move || {
+                    let alarm = shared.add(seconds);
+                    assert_ne!(shared.used(), 0);
+                    assert!(shared.0.first().unwrap() <= after(seconds));
+                    shared.cancel(alarm);
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(shared.used(), 0);
+        assert!(shared.0.first().is_none());
+    });
+}
+
+/// A waiter that sees a deadline is counted on, so it must not see it without the count.
+#[test]
+fn no_deadline_is_visible_without_the_count() {
+    loom::model(|| {
+        let shared = Counted::new();
+        let other = shared.clone();
+        // The other way round, Loom never lets the first look come after the timer.
+        let looking = thread::spawn(move || {
+            // The timer stays, so once it is visible it is counted for good.
+            if other.0.first().is_some() {
+                assert_eq!(other.used(), 1, "visible, but not counted");
+            }
+        });
+        let alarm = shared.add(1);
+        looking.join().unwrap();
+        let other = shared.clone();
+        let cancelling = thread::spawn(move || other.cancel(alarm));
+        // Nothing is added now, so without a count there is no deadline any more.
+        if shared.used() == 0 {
+            assert!(shared.0.first().is_none(), "visible, but not counted");
+        }
+        cancelling.join().unwrap();
+        assert_eq!(shared.used(), 0);
+    });
+}
+
+/// One thread fires what is due while another one cancels it.
+#[test]
+fn a_timer_is_fired_or_cancelled_and_leaves_no_count() {
+    loom::model(|| {
+        let shared = Counted::new();
+        let alarm = shared.add(0);
+        let other = shared.clone();
+        let firing = thread::spawn(move || {
+            let mut wakers = Vec::new();
+            other.0.take_due(&mut wakers, |one| other.end(one));
+            wakers.len()
+        });
+        shared.cancel(alarm);
+        assert!(firing.join().unwrap() <= 1);
+        assert_eq!(shared.used(), 0);
+        assert!(shared.0.first().is_none());
+    });
+}

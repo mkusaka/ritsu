@@ -20,15 +20,16 @@ use crate::{
         self,
         events::{Buffer, Queue},
         sync::{
-            atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::SeqCst},
+            atomic::{AtomicBool, AtomicU8, Ordering::SeqCst},
             Mutex, MutexGuard,
         },
         Event,
     },
 };
-use std::{collections::BTreeMap, io, sync::Arc, task::Waker, time::Instant};
+use std::{io, sync::Arc, task::Waker, time::Instant};
 
-use crate::source::Readiness;
+pub(crate) use crate::timers::Alarm;
+use crate::{source::Readiness, timers::Timers};
 
 const EMPTY: u8 = 0;
 const PARKED: u8 = 1;
@@ -115,20 +116,12 @@ struct Sources {
 
 const SLOT_BITS: u32 = 24;
 
-#[derive(Default)]
-struct Timers {
-    waiting: BTreeMap<(Instant, u64), (Waker, Use)>,
-    next: u64,
-}
-
 pub(crate) struct Driver {
     /// Who sleeps, and who waits in the queue.
     pub(crate) duty: Duty,
     queue: Queue,
     sources: Mutex<Sources>,
-    timers: Mutex<Timers>,
-    /// Only a hint whether the clock has to be read.
-    timed: AtomicUsize,
+    timers: Timers<Use>,
     seats: Box<[Seat]>,
     closed: AtomicBool,
 }
@@ -151,10 +144,6 @@ impl Scratch {
     }
 }
 
-/// The name of a timer.
-#[derive(Clone, Copy)]
-pub(crate) struct Alarm((Instant, u64));
-
 impl Driver {
     pub(crate) fn new(workers: usize, duty: Duty) -> io::Result<Self> {
         let seat = || {
@@ -171,8 +160,7 @@ impl Driver {
                 live: Slab::default(),
                 next: 0,
             }),
-            timers: Mutex::default(),
-            timed: AtomicUsize::new(0),
+            timers: Timers::new(workers),
             seats: (0..workers).map(|_| seat()).collect::<io::Result<_>>()?,
             closed: AtomicBool::new(false),
         })
@@ -180,14 +168,6 @@ impl Driver {
 
     fn sources(&self) -> MutexGuard<'_, Sources> {
         lock_counted(&self.sources, Count::SourceLocks, Count::SourcesContended)
-    }
-
-    fn next_deadline(&self) -> Option<Instant> {
-        if self.timed.load(SeqCst) == 0 {
-            return None;
-        }
-        let timers = self.timers.lock().unwrap();
-        timers.waiting.first_key_value().map(|(key, _)| key.0)
     }
 
     /// Deliver what `wait` returned, then the timers that are due. Wakers run without
@@ -210,19 +190,8 @@ impl Driver {
                 source.set(&event, |waker| scratch.wakers.push(waker));
             }
         }
-        if self.timed.load(SeqCst) != 0 {
-            let now = sys::time::now();
-            let mut timers = self.timers.lock().unwrap();
-            while let Some(first) = timers.waiting.first_entry() {
-                if first.key().0 > now {
-                    break;
-                }
-                let (waker, one) = first.remove();
-                scratch.wakers.push(waker);
-                self.timed.fetch_sub(1, SeqCst);
-                self.duty.remove(one);
-            }
-        }
+        let end = |one| self.duty.remove(one);
+        self.timers.take_due(&mut scratch.wakers, end);
         for waker in scratch.wakers.drain(..) {
             crate::task::call(waker);
         }
@@ -269,7 +238,7 @@ impl Driver {
             // A timer that is added later and is due earlier moves the alarm or sets the token.
             let (raw, events) = (&mut scratch.raw, &mut scratch.events);
             self.queue
-                .wait(raw, events, false, || self.next_deadline(), limit);
+                .wait(raw, events, false, || self.timers.first(), limit);
         } else {
             seat.bell.wait(&seat.token, limit, scratch);
         }
@@ -278,7 +247,8 @@ impl Driver {
             self.duty.end_role(me);
             // After the limit alone the worker still counts as asleep.
             let due = || {
-                self.next_deadline()
+                self.timers
+                    .first()
                     .is_some_and(|due| due <= sys::time::now())
             };
             if woken || !scratch.events.is_empty() || due() {
@@ -322,7 +292,7 @@ impl Driver {
         if current == Some(waiter) {
             return;
         }
-        if !self.queue.set_alarm(|| self.next_deadline()) {
+        if !self.queue.set_alarm(|| self.timers.first()) {
             self.unpark(waiter);
         }
     }
@@ -364,43 +334,30 @@ impl Driver {
     /// Wake at `due`. Whoever waits in the queue is told if this is earlier than all
     /// others.
     pub(crate) fn alarm(&self, current: Option<usize>, due: Instant, waker: Waker) -> Alarm {
-        let mut timers = self.timers.lock().unwrap();
-        timers.next += 1;
-        let key = (due, timers.next);
-        let first = timers
-            .waiting
-            .first_key_value()
-            .is_none_or(|(first, _)| *first > key);
-        let (one, by) = self.duty.add();
-        timers.waiting.insert(key, (waker, one));
-        self.timed.fetch_add(1, SeqCst);
-        drop(timers);
-        if first {
+        let mut by = None;
+        let (alarm, first) = self.timers.add(current, due, waker, || {
+            let (one, attend) = self.duty.add();
+            by = Some(attend);
+            one
+        });
+        // Another store can have an earlier one.
+        if first && self.timers.first().is_none_or(|first| first >= due) {
             self.hasten(current);
         }
-        self.attend(Some(by));
-        Alarm(key)
+        // Only the first timer of a store can be the first thing that needs a waiter.
+        if by.is_some() {
+            self.attend(by);
+        }
+        alarm
     }
 
     /// Replace the waker. Returns false if the timer has fired.
     pub(crate) fn renew(&self, alarm: Alarm, waker: &Waker) -> bool {
-        let mut old = None;
-        let mut timers = self.timers.lock().unwrap();
-        let Some(slot) = timers.waiting.get_mut(&alarm.0) else {
-            return false;
-        };
-        if !slot.0.will_wake(waker) {
-            old = Some(std::mem::replace(&mut slot.0, waker.clone()));
-        }
-        drop(timers);
-        drop(old);
-        true
+        self.timers.renew(alarm, waker)
     }
 
     pub(crate) fn cancel(&self, alarm: Alarm) {
-        let removed = self.timers.lock().unwrap().waiting.remove(&alarm.0);
-        if let Some((_, one)) = removed {
-            self.timed.fetch_sub(1, SeqCst);
+        if let Some(one) = self.timers.cancel(alarm) {
             self.duty.remove(one);
         }
     }
@@ -426,12 +383,8 @@ impl Driver {
                 .map(|(_, source, _)| source.clone())
                 .collect()
         };
-        // The count of the timers stays, because nobody reads it any more.
-        let mut wakers: Vec<_> = {
-            let mut timers = self.timers.lock().unwrap();
-            let waiting = std::mem::take(&mut timers.waiting);
-            waiting.into_values().map(|(waker, _)| waker).collect()
-        };
+        let mut wakers = Vec::new();
+        self.timers.take_all(&mut wakers);
         for source in sources {
             let event = Event {
                 key: 0,

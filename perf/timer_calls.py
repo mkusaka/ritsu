@@ -3,8 +3,13 @@
     python3 perf/timer_calls.py PROGRAM     PROGRAM is the example `timers`
 
 Prints the median of three differences between N and 2N operations, for each call.
+
+    python3 perf/timer_calls.py cpu ONE OTHER     two builds of it
+
+Compares the processor time of a request, without strace. The builds take turns.
 """
 from pathlib import Path
+import resource
 import statistics
 import subprocess
 import sys
@@ -24,7 +29,32 @@ def traced(program, work, count):
         return {name: calls for name, (calls, _) in counts(output).items()}
 
 
+def cpu(program, work, count):
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    subprocess.run([program, work, str(count)], check=True, timeout=300)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+
+
+def compare(programs):
+    count = 50_000
+    print("| Work | First, µs | Second, µs | Median of the ratios | Least / most |")
+    print("| --- | ---: | ---: | ---: | ---: |")
+    for work in ("request-timeout", "many"):
+        rounds = []
+        for turn in range(15):
+            order = programs if turn % 2 else programs[::-1]
+            times = {program: cpu(program, work, count) / count * 1e6 for program in order}
+            rounds.append([times[program] for program in programs])
+        first, second = (statistics.median(times) for times in zip(*rounds))
+        ratios = [second / first for first, second in rounds]
+        print(f"| {work} | {first:.2f} | {second:.2f} | {statistics.median(ratios):.3f} |"
+              f" {min(ratios):.3f} / {max(ratios):.3f} |", flush=True)
+
+
 def main():
+    if sys.argv[1] == "cpu":
+        return compare(sys.argv[2:4])
     print("| Work | Calls per operation | Each |\n| --- | ---: | --- |")
     for work in WORK:
         rounds = []

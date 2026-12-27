@@ -156,6 +156,24 @@ fn main() {
         let each = median(results.iter().map(|result| result.1).collect());
         println!("| {threads} | {one:.0} ns | {each:.0} ns |");
     }
+    println!("| Threads | A shared counter that each request raises and lowers |\n| ---: | ---: |");
+    let counter = AtomicUsize::new(0);
+    for threads in [1, 2, 4] {
+        let begin = Instant::now();
+        thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    for _ in 0..10 * ROUNDS {
+                        counter.fetch_add(1, SeqCst);
+                        counter.fetch_sub(1, SeqCst);
+                    }
+                });
+            }
+        });
+        // How long the counter is busy with one request, whoever makes it.
+        let nanos = begin.elapsed().as_secs_f64() * 1e9 / (10 * ROUNDS * threads) as f64;
+        println!("| {threads} | {nanos:.0} ns |");
+    }
     #[cfg(target_os = "linux")]
     println!("E, the event queue for an event: {:.0} ns", events::time());
 }

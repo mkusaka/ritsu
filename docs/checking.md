@@ -344,6 +344,12 @@ written for it. Loom finds it in 0.01 seconds in a
 [model](../crates/ritsu-core-proto/tests/alarm_loom.rs) with two threads, the alarm and a clock that
 moves once. So give a small part with its own rule a small model, even if a simulation covers it.
 
+**Loom can skip the order that a test is about.** In 16,000 orders of a
+[test](../crates/ritsu-core-proto/tests/timers_loom.rs), the first load of the main thread never came after the store of a
+thread that it had just started. The wrong version that the test was written for passed. With the
+two roles exchanged Loom finds it. The cause in Loom 0.7.3 is not known. So put the fault in, and
+see the test fail, before you trust it.
+
 ### What these checks cannot see
 
 | Kind of fault | Why | What sees it |

@@ -12,6 +12,8 @@ publish = false
 wake-slot = []
 # No wake when the worker in the event queue leaves it.
 lazy-role = []
+# Each worker keeps its own timers. See the rule for it in docs/task-core-prototype.md.
+timer-stores = []
 # Count moves, wakes and sleeps.
 counters = []
 

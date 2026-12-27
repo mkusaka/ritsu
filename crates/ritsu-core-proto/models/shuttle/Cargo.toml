@@ -21,6 +21,7 @@ ritsu-check = { path = "../../../ritsu-check" }
 [features]
 wake-slot = []
 lazy-role = []
+timer-stores = []
 counters = []
 
 [lints.rust]
