@@ -1,6 +1,7 @@
 """Check that a failing proof cannot be hidden by other successful workers."""
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -8,6 +9,15 @@ import unittest
 
 
 class Runner(unittest.TestCase):
+    def test_generated_clients_start_early(self):
+        module = runpy.run_path(str(Path(__file__).with_name("run-proofs.py")))
+        base = Path("crates/ritsu/proofs")
+        paths = [base / "abort.rs", base / "process.rs", Path("other/vacancy.rs"),
+                 base / "shutdown.rs", base / "vacancy.rs", base / "worker.rs"]
+        self.assertEqual(module["schedule"](paths, 1), paths)
+        self.assertEqual(module["schedule"](paths, 2), [paths[i] for i in (1, 3, 4, 0, 2, 5)])
+        self.assertEqual(module["command"](paths[4]), [sys.executable, "scripts/vacancy-proof.py"])
+
     def test_all_exit_codes(self):
         runner = Path(__file__).with_name("run-proofs.py")
         with tempfile.TemporaryDirectory() as tmp:

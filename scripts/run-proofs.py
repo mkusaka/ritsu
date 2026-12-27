@@ -7,11 +7,22 @@ import sys
 import time
 
 
-def command(path):
-    # These templates receive their executable bodies from Rust source.
-    if path.parent == Path("crates/ritsu/proofs") and path.stem in {
+def projected(path):
+    return path.parent == Path("crates/ritsu/proofs") and path.stem in {
         "process", "vacancy", "shutdown"
-    }:
+    }
+
+
+def schedule(paths, jobs):
+    # Generated clients also run mutation controls. Start them early so
+    # another worker can consume ordinary roots during the longer runs.
+    if jobs == 1:
+        return paths
+    return sorted(paths, key=lambda path: not projected(path))
+
+
+def command(path):
+    if projected(path):
         return [sys.executable, f"scripts/{path.stem}-proof.py"]
     return [os.environ.get("VERUS") or ".tools/verus-x86-linux/verus", str(path)]
 
@@ -28,7 +39,7 @@ def run(paths, jobs):
     start = time.monotonic()
     failures = []
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        runs = {pool.submit(verify, path): path for path in paths}
+        runs = {pool.submit(verify, path): path for path in schedule(paths, jobs)}
         for task in as_completed(runs):
             path = runs[task]
             code, log, elapsed = task.result()
