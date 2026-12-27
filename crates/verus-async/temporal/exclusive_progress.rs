@@ -113,17 +113,17 @@ spec fn exclusive_next()->ActionPred<Attempt> {
 }
 spec fn poll_turn()->ActionPred<Attempt> { |s:Attempt,t:Attempt| s.stage==Retry::Selected(0) && t.polled }
 spec fn blocked_call()->StatePred<Attempt> { |s:Attempt| s.stage==Retry::Waiting(0,0) }
-spec fn eligible()->StatePred<Attempt> { |s:Attempt| s.stage==Retry::Selected(0) }
+spec fn eligible_retry()->StatePred<Attempt> { |s:Attempt| s.stage==Retry::Selected(0) }
 spec fn complete_turn()->StatePred<Attempt> { |s:Attempt| s.stage==Retry::Finished }
 
 proof fn exclusive_service(model:TempPred<Attempt>)
     requires model.entails(always(lift_action(exclusive_next()))),
         model.entails(weak_fairness(poll_turn())),
-    ensures model.entails(lift_state(eligible()).leads_to(lift_state(complete_turn()))),
-        model.entails(lift_state(blocked_call()).leads_to(lift_state(eligible()))) ==>
+    ensures model.entails(lift_state(eligible_retry()).leads_to(lift_state(complete_turn()))),
+        model.entails(lift_state(blocked_call()).leads_to(lift_state(eligible_retry()))) ==>
             model.entails(lift_state(blocked_call()).leads_to(lift_state(complete_turn()))),
 {
-    let p=eligible();
+    let p=eligible_retry();
     let q=complete_turn();
     assert forall|s:Attempt| #[trigger] p(s) implies enabled(poll_turn())(s) by {
         assert(poll_turn()(s,Attempt{stage:Retry::Finished,polled:true}));
