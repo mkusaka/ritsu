@@ -205,6 +205,43 @@ fn an_owner_leaving_park_ends_the_rest() {
     });
 }
 
+// Both owners can pass the load in disturb before either exchanges.
+// One interrupt must cover both departures if the scan accepts the rest.
+#[test]
+fn two_owners_compete_for_one_watchdog_interrupt() {
+    bounded(|| {
+        let rest = Arc::new(Rest::new());
+        let tokens = Arc::new([Token::new(), Token::new()]);
+        let watchdog = Arc::new(Kernel::default());
+        let mut owners = Vec::new();
+        for index in 0..2 {
+            assert!(tokens[index].prepare());
+            let tokens = tokens.clone();
+            let rest = rest.clone();
+            let watchdog = watchdog.clone();
+            owners.push(thread::spawn(move || {
+                tokens[index].resume();
+                let won = rest.disturb();
+                if won {
+                    watchdog.interrupt();
+                }
+                won
+            }));
+        }
+        let sleeping = rest.begin(|| tokens.iter().all(Token::parked));
+        if sleeping {
+            assert!(watchdog.wait().interrupt);
+            assert!(rest.end());
+        }
+        let mut claims = 0;
+        for owner in owners {
+            claims += usize::from(owner.join().unwrap());
+        }
+        assert!(claims <= 1);
+        assert_eq!(watchdog.poll().interrupt, !sleeping && claims == 1);
+    });
+}
+
 // Where the descriptor is registered. HERE and THREAD are always served, OWNER
 // only by a thread that stays. An event for a queue without owner reaches nobody.
 const HERE: usize = 0;
