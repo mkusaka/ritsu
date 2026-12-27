@@ -22,7 +22,7 @@ puts shipped behavior ahead of further abstract clients.
 
 | Order | Work | Accept when |
 | --- | --- | --- |
-| 3 | Decide the default I/O driver. [Worker-driven readiness](driver.md) is opt-in on main. On Linux it lowered the worker_tcp median from 34.3 to 21.2 µs and p99 from 45.1 to 28.5 µs, level with split Tokio | First explain the rare TLS echo stall below. Review [128-socket samples](driver.md#128-live-sockets-on-linux), longer idle CPU windows and Linux stress with worker polling. Make it the default or record why not |
+| 3 | Decide the default I/O driver. [Worker-driven readiness](driver.md) is opt-in on main. On Linux it lowered the worker_tcp median from 34.3 to 21.2 µs and p99 from 45.1 to 28.5 µs, level with split Tokio | Review [128-socket samples](driver.md#128-live-sockets-on-linux), longer idle CPU windows and Linux stress with worker polling. Make it the default or record why not |
 | 4 | Choose one default worker backend. The builder hides the others behind an experimental enum. Bounded embedded wakes are the candidate, since Tokio also colocates small tasks and boxes large futures | One default, a measured size limit and item 3 resolved |
 | 5 | Prepare for publication | A license, documented public items (316 missing_docs warnings at a834982) and a small HTTP service under sustained load |
 
@@ -137,8 +137,7 @@ proofs. The Linux parked-worker experiment stays in the test harness.
 **Incident explained.** The rare 120 s stall of crates/ritsu-tls/tests/duplex.rs
 was a rhythm deadlock in the Unsplit adapter of ritsu-tls: with 20 ms write and
 read turns, a read never obtained the stream. Virtual time reproduces it, and
-755e350 (rebased) fixes it. It was not a lost wake in the core. The loaded
-Linux workflow for TLS and plain TCP has to confirm this.
+755e350 (rebased) fixes it. It was not a lost wake in the core. The [loaded Linux replay](driver.md#alternating-duplex-replay) passed all six cases.
 
 No files are reserved at the moment. Large Group L branches will be
 announced here before they land.

@@ -303,3 +303,20 @@ The checker verifies the source bridge to queue.interrupt. It assumes
 a live queue for the parked owner, publication before notify and a
 queue check on resumption. It does not prove acquire/release visibility,
 kernel wakeups or watchdog progress. Loom runs the production atomics.
+
+### Alternating duplex replay
+
+[Linux run 52032672045](https://github.com/mkusaka/ritsu/actions/runs/52032672045)
+on `5c7985fc` ran 16 concurrent copies per job for six minutes.
+Every copy completed. The table sums each job's finished rounds.
+
+| Alternating echo | Reactor thread | Worker |
+| --- | ---: | ---: |
+| Plain TCP | 6,396 | 8,425 |
+| TLS | 3,158 | 4,181 |
+| Unsplit TLS | 3,267 | 5,278 |
+
+The virtual clock test isolates starvation when the read window repeatedly
+misses the handoff. The loaded replay saw no timeout in 30,705 runs. These
+are independent stress jobs with different scheduling. Their counts are
+not comparative throughput measures.
