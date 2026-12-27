@@ -77,13 +77,8 @@ impl Queue {
         look: bool,
         deadline: Option<Instant>,
     ) {
-        const DAY: Duration = Duration::from_secs(86_400);
-        let limit = match deadline {
-            _ if look => Some(Duration::ZERO),
-            None => None,
-            Some(due) => Some(due.saturating_duration_since(super::time::now()).min(DAY)),
-        };
         raw.clear();
+        let limit = super::limit(look, deadline);
         match kevent(&self.0, &[], spare_capacity(raw), limit) {
             Ok(_) | Err(Errno::INTR) => {}
             Err(error) => panic!("kevent failed: {error}"),

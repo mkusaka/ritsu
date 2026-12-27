@@ -57,18 +57,9 @@ impl Queue {
         look: bool,
         deadline: Option<Instant>,
     ) {
-        let limit = match deadline {
-            _ if look => Some(Timespec::default()),
-            None => None,
-            // Rounded up to a millisecond by epoll_wait.
-            Some(due) => {
-                let left = due.saturating_duration_since(super::time::now());
-                Some(Timespec::try_from(left).unwrap_or(Timespec {
-                    tv_sec: 1 << 20,
-                    tv_nsec: 0,
-                }))
-            }
-        };
+        // epoll_wait rounds up to a millisecond.
+        let limit = super::limit(look, deadline);
+        let limit = limit.map(|limit| Timespec::try_from(limit).expect("at most a day"));
         raw.clear();
         match epoll::wait(&self.epoll, spare_capacity(raw), limit.as_ref()) {
             Ok(_) | Err(Errno::INTR) => {}
