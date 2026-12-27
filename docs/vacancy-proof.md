@@ -58,7 +58,7 @@ that order constrains the enclosing fences. Both reads cannot miss
 while the waiter remains registered and a valid slot remains available.
 A later removal or capacity claim may change that result. This is a
 conditional coherence argument, not an iRC11 verification of SeqCst
-fences. The five Loom tests compile the real vacancy logic. The spawn
+fences. The Loom tests compile the real vacancy logic. The spawn
 integration suite checks rejected ownership, queue position, shutdown,
 cancellation, concurrent submissions and detach across backends.
 
@@ -1228,3 +1228,36 @@ the transfer or skip the shutdown swap. The surrounding source checks
 retain the lock, fence and callback ordering. Loom compiles the same
 functions with the real queue. The positive root loads the source by
 path. Only the negative controls edit a private copy.
+
+### From production map edits to fair service
+
+The temporal vacancy client can check the initial rank directly.
+`shutdown_snapshot` executes the shared map swap and uses its returned
+keys for the fair shutdown theorem. Each key contributes two obligations,
+one dispatch and one scan or cancellation. `leave` executes the shared
+withdrawal and uses the map length and returned forwarding decision.
+With a release in progress, a missing key represents the selected waiter.
+Its cancellation transfers the outstanding retry without changing the
+number parked. Removing a parked waiter reduces that number by one.
+
+These are conditional progress statements. The model must follow the
+fixed-cohort transition relation and serve enabled work fairly. The
+withdrawal argument assumes the ticket is live and treats closure in
+the separate shutdown model. Lock acquisition, callback execution and
+eventual rescheduling remain external.
+
+### Mutex retry and the publication fence
+
+The locked scheduler has a pending credit count. Its values need no
+seven-bit bound. `locked_scan` projects just zero versus positive onto
+the existing fence proof and runs the checked admission attempt. A
+Pending result leaves the original future untouched and implies the
+retry drained zero credits. Given a concurrent return, a later drain
+to zero, a prior notification or an offer to this or an older ticket
+must account for that retry opportunity. A control drops the chosen
+observer. Accepted and closed attempts retain the original ownership
+contracts. Only a pending attempt is paired with the release check.
+
+The client requires a count history, its observed read indices and the
+existing order constraints on the two fences. It does not derive those
+constraints from compiler lowering or prove that a notified task runs.

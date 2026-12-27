@@ -1546,3 +1546,73 @@ fn failed_cohort<W>(queue:&mut Queue<W>,start:u64,limit:u64,turns:Vec<(u64,W)>,l
     (log,selected)
 }
 }
+
+// The mutex scheduler publishes returned reservations as a count. Only
+// the distinction between zero and nonzero is needed by the fence proof.
+verus! {
+spec fn visible_returns(posted:Seq<usize>)->Seq<u8> {
+    Seq::new(posted.len(),|i:int|if posted[i]==0 {0u8} else {1u8})
+}
+
+spec fn drained_after(posted:Seq<usize>,p:Pair)->bool {
+    exists|i:int|p.returned<i<posted.len() && #[trigger] posted[i]==0
+}
+
+#[verifier::spinoff_prover]
+fn locked_scan<F,W,H>(queue:&mut Queue<W>,inbox:&mut Locked<F,H>,capacity:usize,
+        returned:usize,directory:bool,pending:&mut Option<F>,join:u64,observed:usize,id:u64,
+        Ghost(h):Ghost<Line<W>>,Ghost(posted):Ghost<Seq<usize>>)
+        ->(out:(Poll<Result<u64,SpawnError<F>>>,Option<H>,Option<(u64,W)>))
+    requires old(inbox).live<=capacity,old(inbox).queue.len()+returned<=old(inbox).live,
+        old(inbox).movable<=old(inbox).queue.len(),old(pending).is_some(),
+        valid(*old(queue)),fenced(h.pair),
+        0<=h.pair.registered<h.updates.len(),0<=h.pair.seen_count<=h.tip<h.updates.len(),
+        observed==h.updates[h.pair.seen_count].len(),h.updates[h.pair.registered].contains_key(id),
+        old(queue).parked@==h.updates[h.tip],
+        h.pair.registered<=h.tip ==> active(h.updates,h.edits,id,h.pair.registered,h.tip),
+        0<=h.pair.returned<posted.len(),0<=h.pair.seen_mask<posted.len(),
+        posted[h.pair.returned]>0,returned==posted[h.pair.seen_mask],
+    ensures valid(*final(queue)),final(queue).next==old(queue).next,
+        match out.0 {
+            Poll::Pending=>{
+                &&& returned==0 && *final(pending)==*old(pending) && *final(inbox)==*old(inbox)
+                &&& out.1.is_none()
+                &&& drained_after(posted,h.pair) || offered_line(h,id,out.2)
+            },
+            Poll::Ready(Ok(token))=>{
+                &&& token==join && final(pending).is_none() && out.1==old(inbox).waiter
+                &&& final(inbox).queue@==old(inbox).queue@.push((false,old(pending).unwrap(),join))
+                &&& out.2.is_none() && *final(queue)==*old(queue)
+            },
+            Poll::Ready(Err(e))=>{
+                &&& e==(SpawnError{kind:SpawnErrorKind::Closed,future:old(pending).unwrap()})
+                &&& final(pending).is_none() && *final(inbox)==*old(inbox)
+                &&& out.1.is_none() && out.2.is_none() && *final(queue)==*old(queue)
+            },
+        },
+{
+    let (result,wake)=locked_retry(inbox,capacity,returned,false,directory,pending,join);
+    let signal=match result {
+        Poll::Pending=>{
+            assert(returned==0);
+            let ghost bits=visible_returns(posted);
+            assert(bits[h.pair.returned]!=0 && bits[h.pair.seen_mask]==0);
+            assert forall|i:int|0<=i<bits.len() implies #[trigger] bits[i]<128 by {
+                assert(bits[i]==if posted[i]==0 {0u8} else {1u8});
+            }
+            let picked=release_check(queue,observed,id,Ghost(h.updates),Ghost(h.edits),
+                Ghost(bits),Ghost(h.pair),Ghost(h.tip));
+            proof {
+                if depleted(bits,h.pair.returned) {
+                    let i=choose|i:int|h.pair.returned<i<bits.len() && #[trigger] bits[i]==0;
+                    assert(posted[i]==0);
+                    assert(drained_after(posted,h.pair));
+                } else {assert(offered_line(h,id,picked));}
+            }
+            picked
+        },
+        Poll::Ready(_)=>None,
+    };
+    (result,wake,signal)
+}
+}

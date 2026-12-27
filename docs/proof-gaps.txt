@@ -87,5 +87,4 @@ no-proof  crates/ritsu/src/runtime/vacancy.rs
 no-proof  crates/verus-memory/src/slot.rs
 no-source  crates/ritsu/proofs/process.rs
 no-source  crates/ritsu/proofs/shutdown.rs
-no-source  crates/verus-async/temporal/vacancy.rs
 no-source  crates/verus-memory/irc11/message_passing.rs

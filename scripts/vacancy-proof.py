@@ -517,6 +517,7 @@ if __name__ == '__main__':
             ('(selected.1,wake,advance)', '(selected.1,None,advance)',
              'reentrant_failure', 'postcondition not satisfied'),
             ('failed = id;', 'failed = limit;', 'retry_release', 'postcondition not satisfied'),
+            ('(result,wake,signal)', '(result,wake,None)', 'locked_scan', 'postcondition not satisfied'),
             ('(log,selected)', '(log,None)', 'failed_cohort', 'postcondition not satisfied'),
             ('if error.is_full() => Some(error.into_inner())', 'if !error.is_full() => Some(error.into_inner())',
              'begin_wait', 'postcondition not satisfied'),
