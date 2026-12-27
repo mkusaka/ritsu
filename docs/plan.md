@@ -55,7 +55,7 @@ These rules shape the design. The prototype of the task core must follow them.
 | A stale wake or handle can never reach another task or socket. Identity comes from ownership or a generation that does not repeat, never from a bare index | Reuse would leak data between clients | Held for sockets, timers and tasks |
 | One place decides who may poll, and polling needs an exclusive right | Two threads polling one task corrupt memory | Held. A started task that moves needs a new argument |
 | Work belongs to a scope with limits on tasks and time, and the end of the scope ends the work. A spawn that never fails needs such a scope around untrusted input | Otherwise one client can use all memory | Open. Limits are per worker, not per client |
-| Shared pools are divided by class of work | One client with slow files can occupy every blocking thread | Open. One pool of 512 threads serves the process |
+| Shared pools are divided by class of work | One client with slow files can occupy every blocking thread | Separate queues for general work, files and name resolution. [Capacity and pressure tests](blocking-comparison.md#shared-worker-isolation). Clients within a class still share its budget |
 | One stuck task does not stop its neighbours | One expensive input stops all clients of a worker | Open. The prototype has to measure it |
 | Bytes become a validated type at the boundary, and later layers accept only that type | A missed check cannot be repeated in every caller | Held in HTTP heads and fields |
 | Secrets do not reach logs, and reused buffers are cleared | Data of one client must not appear elsewhere | Buffers are cleared. Debug output of HTTP fields shows credentials |
@@ -199,10 +199,7 @@ target the encoder and iRC11 proofs of the actual rescan and return
 operations. Preserve these when integrating the corresponding Group L
 proofs. The Linux parked-worker experiment stays in the test harness.
 
-Cloud is separating shared file and resolver work from general blocking
-closures in crates/ritsu/src/fs.rs and blocking/shared.rs, with a small
-internal re-export in blocking.rs. Private FileSystem instances keep
-their configured pool. Large Group L branches will be announced here
+Large Group L branches will be announced here
 before they land.
 
 | Group L scope | Paths |

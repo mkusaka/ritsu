@@ -1316,3 +1316,27 @@ normal driver leaves that loop after the first invalid tag.
 original depth until exit and final retirement. A control that returns
 one credit while reducing the charge by one conserves the sum but fails
 the exact depth condition.
+
+### Disconnection after a typed claim
+
+[The typed client](../crates/ritsu/proofs/active_descriptor.rs) now carries
+an arbitrary slot image across a normal claim and a sequence of recovery
+scans. A miss leaves the image intact. A hit returns the exact descriptor,
+buffer and status class, and that slot stays empty. Each remaining live
+slot carries its own initialized descriptor permission.
+
+[The scan proof](../crates/ritsu/proofs/support/drain_batch.rs) requires a
+disposal callback valid for every occupied entry, including survivors of
+prior windows. A late matching token and a confirmed drain both use this
+callback. The typed instance thaws the header, consumes the descriptor
+permission and checks the returned buffer against the original pair.
+Any surviving entry is unchanged. The original depth remains charged
+until both owner exit and an empty slot image. The negative control
+substitutes an unconditional refund after the scan.
+
+The callback type is copyable. The descriptor and payload permissions
+move with a claimed entry. [Verus](https://github.com/mkusaka/ritsu/actions/runs/52099187348/job/161095840634)
+checks the callback body, its preconditions and the scan transitions.
+This is a proof client of the production token, status, thaw and refund
+steps. It does not verify the kernel, the OS close operation, the complete
+driver loop, Rust drop glue or eventual delivery of a completion.

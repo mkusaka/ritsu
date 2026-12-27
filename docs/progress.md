@@ -2724,3 +2724,21 @@ recovery workload separate from these user-space proofs.
 - The [buffer mutation harness](https://github.com/mkusaka/ritsu/actions/runs/52097431550)
   now mirrors the proof support directory so payload and descriptor modules
   are present before checking that the mutated program fails for the expected reason.
+
+## 2026-12-27 — Recovery and capacity changes
+
+- [Typed recovery](uring.md#disconnection-after-a-typed-claim) connects
+  an active descriptor claim to repeated windows and exact depth retention.
+  Liveness still assumes a terminal witness and fair reaping.
+- Raising the general blocking limit used to leave accepted jobs behind
+  [a busy worker](https://github.com/mkusaka/ritsu/actions/runs/52098493427/job/161093662821)
+  until another submission. The pool now attempts only the missing launches
+  up to the new ceiling. A refused launch keeps the queued job and permit.
+  [Verus and Loom](https://github.com/mkusaka/ritsu/actions/runs/52098809021)
+  check the deficit and the race with submission. OS thread creation is
+  still external. Existing busy workers must eventually return.
+- The [initializer comparison](https://github.com/mkusaka/ritsu/actions/runs/52099220658)
+  favors keeping the ready check in the outer future. Moving it into a
+  separate ready enum or delegating to the fallible initializer increased
+  steady-state cost on both hosts. The protected slow path costs more
+  on first initialization. Recheck it separately from repeated reads.
