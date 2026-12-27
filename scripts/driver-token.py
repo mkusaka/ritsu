@@ -122,6 +122,25 @@ def cadence(worker, template):
     return template.replace("// TURN", turn[:-5] + "(false,left)")
 
 
+def marks_projection(template):
+    source = compact((ROOT / "crates/ritsu/src/marks.rs").read_text())
+    if "constWIDTH:usize=u64::BITSasusize;" not in source:
+        raise ValueError("review mark width")
+    lane = "self.0[queue/WIDTH]"
+    mask = "1<<(queue%WIDTH)"
+    if body(source, "fn set(") != lane + ".fetch_or(" + mask + ",Ordering::Release);":
+        raise ValueError("review marked publication")
+    clear = lane + ".fetch_and(!(" + mask + "),Ordering::AcqRel);"
+    retire = body(source, "fn retire(")
+    if retire != clear + "ifempty(){returnfalse;}self.set(queue);true":
+        raise ValueError("review clear, recheck and repair")
+    step = (retire.replace(clear, "let cleared=word & !mask;")
+            .replace("ifempty()", "if empty ")
+            .replace("returnfalse;", "return (false,cleared | concurrent);")
+            .replace("self.set(queue);true", "(true,(cleared | concurrent) | mask)"))
+    return template.replace("// RETIRE_MARK", step)
+
+
 def project():
     source = (IO / "parker.rs").read_text()
     text = compact(source)
@@ -143,7 +162,7 @@ def project():
         template = template.replace("// " + name.upper(), code)
     worker = compact((IO / "worker.rs").read_text())
     check_owner_edges(worker)
-    template = cadence(worker, template)
+    template = marks_projection(cadence(worker, template))
     expected = "ifself.token.notify(){ifletSome(queue)=self.queue.upgrade(){queue.interrupt();}}"
     if body(worker, "fn unpark(") != expected:
         raise ValueError("review notification to interrupt binding")
@@ -185,6 +204,8 @@ def verify():
         path.write_text(code)
         subprocess.run([verus, path], check=True)
         for before, after in [
+            ("(true,(cleared | concurrent) | mask)", "(true,cleared | concurrent)"),
+            ("(false,cleared | concurrent)", "(false,cleared)"),
             ("left==0||elapsed_us>=50", "left==0"),
             ("left==0||elapsed_us>=50", "elapsed_us>=50"),
             ("swap(cell,NOTIFIED)==PARKED", "swap(cell,NOTIFIED)==EMPTY"),

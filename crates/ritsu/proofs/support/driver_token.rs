@@ -6,6 +6,24 @@ fn main() {}
 verus! {
 // CONSTANTS
 
+// Concurrent producers may set any lanes, including this one, after
+// the clear. No other retire is modeled in this interval.
+fn retire_mark(word:u64,mask:u64,concurrent:u64,empty:bool)->(out:(bool,u64))
+    ensures out.0 == !empty,
+        out.1==if empty { (word & !mask) | concurrent }
+               else { ((word & !mask) | concurrent) | mask },
+        (out.1 & concurrent)==concurrent,
+        (out.1 & !mask)==((word | concurrent) & !mask),
+        !empty ==> (out.1 & mask)==mask,
+{
+    assert((((word & !mask) | concurrent) & concurrent)==concurrent) by(bit_vector);
+    assert(((((word & !mask) | concurrent) | mask) & concurrent)==concurrent) by(bit_vector);
+    assert((((word & !mask) | concurrent) & !mask)==((word | concurrent) & !mask)) by(bit_vector);
+    assert(((((word & !mask) | concurrent) | mask) & !mask)==((word | concurrent) & !mask)) by(bit_vector);
+    assert(((((word & !mask) | concurrent) | mask) & mask)==mask) by(bit_vector);
+    // RETIRE_MARK
+}
+
 // An unsuccessful wait still counts as an attempt. The clock and OS
 // are external. No claim bounds the length of a single task poll.
 fn turn(initial:u8,elapsed_us:u128)->(out:(bool,u8))

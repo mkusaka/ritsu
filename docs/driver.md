@@ -375,3 +375,11 @@ service and resets the count. Removing either trigger must fail.
 The input is the elapsed time at that boundary, rounded down to whole
 microseconds. Clock accuracy, calls to turn, the end of a running poll,
 a healthy queue and successful delivery are separate obligations.
+
+The same check projects the scheduler's queue mark retirement from
+marks.rs. It models a single owner clear and recheck with arbitrary
+producer sets in between. The word retains those sets, preserves other
+lanes and restores its own bit if work was found. No overlapping owner
+clear is allowed in this interval. The mask is arbitrary, so this check
+does not establish the queue index, the scan or visibility of the queue
+payload. The weak-memory argument is separate.
