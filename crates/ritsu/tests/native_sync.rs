@@ -1848,3 +1848,46 @@ fn rendezvous_close_visits_both_sides_of_a_reused_numeric_ticket() {
     let result = once(writer.as_mut());
     assert_eq!(result, Poll::Ready(Err(channel::SendError(2))));
 }
+
+#[test]
+fn last_consumer_finishes_guarded_wakes_before_the_first_fifo_panic_escapes() {
+    type Log = Arc<std::sync::Mutex<Vec<u8>>>;
+
+    struct Fail(Log);
+    impl Wake for Fail {
+        fn wake(self: Arc<Self>) {
+            self.0.lock().unwrap().push(0);
+            std::panic::panic_any(0u8);
+        }
+    }
+
+    struct Item(u8, Log);
+    impl Drop for Item {
+        fn drop(&mut self) {
+            self.1.lock().unwrap().push(self.0);
+            if self.0 < 3 {
+                std::panic::panic_any(self.0);
+            }
+        }
+    }
+
+    let log = Log::default();
+    let (tx, rx) = channel::bounded(3);
+    for i in 1..=3 {
+        assert!(tx.try_send(Item(i, log.clone())).is_ok());
+    }
+    let mut waiting = std::pin::pin!(tx.send(Item(4, log.clone())));
+    let wake = Waker::from(Arc::new(Fail(log.clone())));
+    let mut cx = Context::from_waker(&wake);
+    assert!(waiting.as_mut().poll(&mut cx).is_pending());
+
+    let failure = std::panic::catch_unwind(|| drop(rx)).unwrap_err();
+    assert_eq!(failure.downcast_ref::<u8>(), Some(&1));
+    assert_eq!(*log.lock().unwrap(), [0, 1, 2, 3]);
+    let Poll::Ready(Err(channel::SendError(rejected))) = once(waiting.as_mut()) else {
+        panic!("missing rejected send");
+    };
+    assert_eq!(rejected.0, 4);
+    drop(rejected);
+    assert_eq!(*log.lock().unwrap(), [0, 1, 2, 3, 4]);
+}

@@ -333,10 +333,25 @@ the dispatcher throughout. Reentrant activity may use the live registry.
 
 The ordered map iterator, unwind capture, callback termination and
 eventual scheduling of each outstanding callback remain assumptions.
-The model returns secondary panic payloads to the external adapter.
+On explicit close, the saved failure is identified by its original
+side and key. Every other fault follows that key in dispatch order and
+has a receipt from the disposal adapter. Guarded close saves no fault
+and requires a disposal receipt for every fault. A second negative
+control skips disposal and must fail at the missing receipt.
 The `dispatch_all` loop returns an empty rights table for both sides,
 plus a ghost receipt for each original registration. A negative control
 stops at the end of the reader map, leaving writer callbacks unpaid.
 The two sides can have the same numeric ticket and same underlying
 waker. A regression test covers this case with two failing callbacks
 and checks that the sender still receives its unmatched payload.
+
+`close_and_dispatch` connects the bounded close operation to this
+loop. It keeps the discarded FIFO values alive while all callbacks
+run. `retire_last_consumer` follows every discarded
+value through the shared batch loop in FIFO order, including after a
+prior explicit close. It checks the first eligible payload failure and
+each required disposal after the guarded wake pass.
+`dispatch_after_ack` covers a rendezvous close in which a sender
+exhausts its budget, retries and recovers its unmatched offer before
+the detached maps run. The receipt for that exact writer remains
+necessary even when a reader has already failed.

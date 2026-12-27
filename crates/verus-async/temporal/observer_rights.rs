@@ -145,3 +145,65 @@ fn observed_close<T,W>(pair:&mut Pair<T,PPtr<W>>,Tracked(b):Tracked<Book<W>>,kin
     (r,w,values,guarded,Tracked(fresh),Tracked(b))
 }
 }
+
+verus! {
+// Keep the old book separate from live registrations until every
+// detached reader and writer has surrendered its permission. Values
+// discarded on the consumer path stay owned throughout callback delivery.
+fn close_and_dispatch<T,W,F,A:Fn(W)->Option<F> + Copy,D:Fn(F)>(
+    pair:&mut Pair<T,PPtr<W>>,Tracked(b):Tracked<Book<W>>,kind:CloseKind,invoke:A,dispose:D)
+    ->(out:(Tracked<Book<W>>,Option<Vec<T>>,Option<F>,Ghost<ReceiptLog<F>>,Ghost<Option<VisitKey>>))
+    requires old(pair).valid(),recorded(&old(pair).channel,&old(pair).session@,&b),
+        forall|observer:W| #[trigger] invoke.requires((observer,)),
+        forall|f:F| #[trigger] dispose.requires((f,)),
+    ensures final(pair).valid(),final(pair).channel.closed,
+        recorded(&final(pair).channel,&final(pair).session@,&out.0@),
+        out.0@.readers.is_empty(),out.0@.writers.is_empty(),
+        out.1.is_some()==(kind==CloseKind::ConsumersGone),
+        out.1.is_some() ==> out.1.unwrap()@==view_values(old(pair).session@.rights.fifo),
+        out.1.is_some() ==> out.2.is_none(),
+        recorded_visits(b.readers,out.0@.readers,true,out.3@,invoke),
+        recorded_visits(b.writers,out.0@.writers,false,out.3@,invoke),
+        out.3@.dom().len()==b.readers.dom().len()+b.writers.dom().len(),
+        call_disposition(out.3@,out.2,out.4@,kind!=CloseKind::Explicit,dispose),
+{
+    let (mut r,mut w,values,guarded,fresh,Tracked(mut detached))=observed_close(pair,Tracked(b),kind);
+    let (saved,log,primary)=dispatch_all(&mut r,&mut w,Tracked(&mut detached.readers),
+        Tracked(&mut detached.writers),guarded,invoke,dispose);
+    assert(detached.readers =~= fresh@.readers);
+    assert(detached.writers =~= fresh@.writers);
+    (fresh,values,saved,log,primary)
+}
+}
+
+include!("../../ritsu/proofs/shared/visits.rs");
+
+verus! {
+// The last consumer drains the old queue even after an earlier explicit
+// close. Guarded notifications cannot escape before all payloads run.
+fn retire_last_consumer<T,W,F,A:Fn(W)->Option<F> + Copy,D:Fn(F) + Copy,R:Fn(T)->Outcome<F>>(
+    pair:&mut Pair<T,PPtr<W>>,Tracked(b):Tracked<Book<W>>,invoke:A,dispose:D,retire:R)
+    ->(out:(Tracked<Book<W>>,Ghost<ReceiptLog<F>>,Option<F>,Ghost<Seq<Outcome<F>>>))
+    requires old(pair).valid(),recorded(&old(pair).channel,&old(pair).session@,&b),
+        forall|observer:W| #[trigger] invoke.requires((observer,)),
+        forall|f:F| #[trigger] dispose.requires((f,)),
+        forall|v:T| #[trigger] retire.requires((v,)),
+    ensures final(pair).valid(),final(pair).channel.closed,
+        recorded(&final(pair).channel,&final(pair).session@,&out.0@),
+        out.0@.readers.is_empty(),out.0@.writers.is_empty(),
+        recorded_visits(b.readers,out.0@.readers,true,out.1@,invoke),
+        recorded_visits(b.writers,out.0@.writers,false,out.1@,invoke),
+        out.1@.dom().len()==b.readers.dom().len()+b.writers.dom().len(),
+        call_disposition(out.1@,None,None,true,dispose),
+        traversed(retire,view_values(old(pair).session@.rights.fifo),out.3@),
+        out.3@.len()==view_values(old(pair).session@.rights.fifo).len(),
+        first_failure(out.3@,out.2),disposed(dispose,out.3@),
+{
+    let (live,values,failure,callbacks,primary)=close_and_dispatch(
+        pair,Tracked(b),CloseKind::ConsumersGone,invoke,dispose);
+    assert(failure.is_none() && primary@.is_none());
+    let (saved,log)=visit_all(values.unwrap(),retire,dispose);
+    proof {earliest(log@);}
+    (live,callbacks,saved,log)
+}
+}

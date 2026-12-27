@@ -197,6 +197,54 @@ mod live_offer {
         (a,b,Tracked(rr),Tracked(wr),first,second,result)
     }
 
+    // The sender may complete both its deferred and its admitted polls
+    // before either detached observer runs. Its offer right remains
+    // independent of a reader callback reporting a panic.
+    fn dispatch_after_ack<T,W,F,A:Fn(W)->Option<F> + Copy,D:Fn(F)>(
+        writers:&mut Callbacks<W>,readers:&mut Callbacks<W>,
+        offers:&mut BTreeMap<u128,PPtr<T>>,ticket:&mut Option<u128>,first:W,second:W,
+        Tracked(r):Tracked<&mut Claims<T>>,Tracked(rr):Tracked<Claims<W>>,Tracked(wr):Tracked<Claims<W>>,
+        guarded:bool,invoke:A,dispose:D)
+        ->(out:(W,W,Result<(),T>,Option<F>,Ghost<ReceiptLog<F>>,Ghost<Option<VisitKey>>))
+        requires claim_table(old(offers)@,*old(r)),claim_table(old(readers)@,rr),
+            claim_table(old(writers)@,wr),btree_map_wf(old(writers)),btree_map_wf(old(readers)),
+            btree_map_wf(old(offers)),old(ticket).is_some(),old(writers)@.dom()==old(offers)@.dom(),
+            forall|observer:W| #[trigger] invoke.requires((observer,)),
+            forall|f:F| #[trigger] dispose.requires((f,)),
+        ensures btree_map_wf(final(readers)),btree_map_wf(final(writers)),btree_map_wf(final(offers)),
+            final(readers)@.is_empty(),final(writers)@.is_empty(),final(ticket).is_none(),
+            out.0==first,out.1==second,claim_table(final(offers)@,*final(r)),
+            recorded_visits(rr,Map::empty(),true,out.4@,invoke),
+            recorded_visits(wr,Map::empty(),false,out.4@,invoke),
+            out.4@.dom().len()==rr.dom().len()+wr.dom().len(),
+            call_disposition(out.4@,out.3,out.5@,guarded,dispose),
+            ({
+                let id=old(ticket).unwrap();
+                &&& if old(r).contains_key(id) {
+                    &&& out.2==Err::<(),T>(old(r)[id].value()) && *final(r)==old(r).remove(id)
+                    &&& wr.contains_key(id) && out.4@.contains_key((false,id))
+                    &&& invoke.ensures((wr[id].value(),),out.4@[(false,id)])
+                } else {
+                    &&& out.2==Ok::<(),T>(()) && *final(r)==*old(r) && !wr.contains_key(id)
+                }
+            }),
+    {
+        let (mut a,mut b,Tracked(mut ra),Tracked(mut rb),u,v,result)=
+            seal_receipts(writers,readers,offers,ticket,first,second,Tracked(r),Tracked(rr),Tracked(wr));
+        let (saved,log,primary)=dispatch_all(&mut a,&mut b,Tracked(&mut ra),Tracked(&mut rb),
+            guarded,invoke,dispose);
+        assert(ra =~= Map::empty());
+        assert(rb =~= Map::empty());
+        proof {
+            let id=old(ticket).unwrap();
+            if old(r).contains_key(id) {
+                assert(wr.contains_key(id));
+                assert(log@.contains_key((false,id)));
+            }
+        }
+        (u,v,result,saved,log,primary)
+    }
+
     pub(super) fn put<T>(offers:&mut BTreeMap<u128,T>,id:u128,value:T)
         requires btree_map_wf(old(offers)),!old(offers)@.contains_key(id),
         ensures btree_map_wf(final(offers)),final(offers)@==old(offers)@.insert(id,value),

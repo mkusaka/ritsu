@@ -145,10 +145,37 @@ spec fn recorded_visits<W,F,A:Fn(W)->Option<F>>(
     }
 }
 
+// Readers precede writers. A ticket number may appear on both sides.
+type VisitKey=(bool,u128);
+
+spec fn earlier_visit(a:VisitKey,b:VisitKey)->bool {
+    if a.0==b.0 {a.1<b.1} else {a.0}
+}
+
+#[verifier::prophetic]
+spec fn call_disposition<F,D:Fn(F)>(log:ReceiptLog<F>,saved:Option<F>,primary:Option<VisitKey>,
+    guarded:bool,dispose:D)->bool {
+    &&& guarded ==> saved.is_none()
+    &&& saved.is_some()==primary.is_some()
+    &&& primary.is_some() ==> log.contains_key(primary.unwrap()) && log[primary.unwrap()]==saved
+    &&& forall|e:VisitKey| #[trigger] log.contains_key(e) ==>
+        log[e].is_some() && primary!=Some(e) ==> {
+            &&& guarded || (primary.is_some() && earlier_visit(primary.unwrap(),e))
+            &&& dispose.ensures((log[e].unwrap(),),())
+        }
+}
+
+spec fn before_tail<W>(primary:Option<VisitKey>,rr:WakeRights<W>,wr:WakeRights<W>)->bool {
+    primary.is_some() ==> {
+        &&& forall|k:u128| #[trigger] rr.contains_key(k) ==> earlier_visit(primary.unwrap(),(true,k))
+        &&& forall|k:u128| #[trigger] wr.contains_key(k) ==> earlier_visit(primary.unwrap(),(false,k))
+    }
+}
+
 fn dispatch_all<W,F,A:Fn(W)->Option<F> + Copy,D:Fn(F)>(
     r:&mut Callbacks<W>,w:&mut Callbacks<W>,
     Tracked(rr):Tracked<&mut WakeRights<W>>,Tracked(wr):Tracked<&mut WakeRights<W>>,
-    guarded:bool,invoke:A,dispose:D)->(out:(Option<F>,Ghost<ReceiptLog<F>>))
+    guarded:bool,invoke:A,dispose:D)->(out:(Option<F>,Ghost<ReceiptLog<F>>,Ghost<Option<VisitKey>>))
     requires btree_map_wf(old(r)),btree_map_wf(old(w)),
         witnesses(old(r)@,*old(rr)),witnesses(old(w)@,*old(wr)),
         forall|observer:W| #[trigger] invoke.requires((observer,)),
@@ -158,17 +185,18 @@ fn dispatch_all<W,F,A:Fn(W)->Option<F> + Copy,D:Fn(F)>(
         recorded_visits(*old(rr),*final(rr),true,out.1@,invoke),
         recorded_visits(*old(wr),*final(wr),false,out.1@,invoke),
         out.1@.dom().len()==old(rr).dom().len()+old(wr).dom().len(),
-        guarded ==> out.0.is_none(),
+        guarded ==> out.0.is_none(),call_disposition(out.1@,out.0,out.2@,guarded,dispose),
 {
     let mut saved:Option<F>=None;
     let ghost mut log:ReceiptLog<F>=Map::empty();
+    let ghost mut primary:Option<VisitKey>=None;
     while !r.is_empty() || (!cfg!(skip_detached_writers) && !w.is_empty())
         invariant
             btree_map_wf(r),btree_map_wf(w),witnesses(r@,*rr),witnesses(w@,*wr),
             recorded_visits(*old(rr),*rr,true,log,invoke),
             recorded_visits(*old(wr),*wr,false,log,invoke),
             log.dom().len()+rr.dom().len()+wr.dom().len()==old(rr).dom().len()+old(wr).dom().len(),
-            guarded ==> saved.is_none(),
+            call_disposition(log,saved,primary,guarded,dispose),before_tail(primary,*rr,*wr),
             forall|observer:W| #[trigger] invoke.requires((observer,)),
             forall|f:F| #[trigger] dispose.requires((f,)),
         decreases rr.dom().len()+wr.dom().len(),
@@ -176,8 +204,14 @@ fn dispatch_all<W,F,A:Fn(W)->Option<F> + Copy,D:Fn(F)>(
         let ghost from_reader=!r@.is_empty();
         let ghost before_r=*rr;
         let ghost before_w=*wr;
+        let ghost prior=saved;
         let (k,secondary,fault)=dispatch_one(r,w,Tracked(rr),Tracked(wr),&mut saved,guarded,invoke);
+        let ghost discarded=secondary;
+        if !cfg!(leak_secondary_control) {
+            if let Some(payload)=secondary {dispose(payload);}
+        }
         proof {
+            let visit=(from_reader,k);
             if from_reader {
                 assert(before_r.contains_key(k));
                 assert(old(rr).contains_key(k));
@@ -195,12 +229,38 @@ fn dispatch_all<W,F,A:Fn(W)->Option<F> + Copy,D:Fn(F)>(
             assert(next.dom().len()==log.dom().len()+1);
             assert(recorded_visits(*old(rr),*rr,true,next,invoke));
             assert(recorded_visits(*old(wr),*wr,false,next,invoke));
+            let prior_key=primary;
+            if prior.is_none() && saved.is_some() {
+                primary=Some(visit);
+                if from_reader {
+                    assert(smallest(before_r,k));
+                } else {
+                    assert(smallest(before_w,k));
+                    assert(before_r.is_empty());
+                }
+            }
+            assert(before_tail(primary,*rr,*wr));
+            assert forall|e:VisitKey| #[trigger] next.contains_key(e)
+                && next[e].is_some() && primary!=Some(e) implies {
+                    &&& guarded || (primary.is_some() && earlier_visit(primary.unwrap(),e))
+                    &&& dispose.ensures((next[e].unwrap(),),())
+                } by {
+                if e==visit {
+                    assert(discarded==next[e]);
+                    assert(dispose.ensures((discarded.unwrap(),),()));
+                } else {
+                    assert(log.contains_key(e));
+                    assert(log[e]==next[e]);
+                    assert(prior_key!=Some(e));
+                    assert(guarded || prior_key.is_some());
+                }
+            }
+            assert(call_disposition(next,saved,primary,guarded,dispose));
             log=next;
         }
-        if let Some(payload)=secondary {dispose(payload);}
     }
     assert(w@.is_empty());
     proof {no_wake_rights(r,w,*rr,*wr,false,saved.is_some(),guarded);}
-    (saved,Ghost(log))
+    (saved,Ghost(log),Ghost(primary))
 }
 }
