@@ -1,0 +1,36 @@
+name: Randomized stress
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/stress.yml'
+      - 'crates/ritsu/src/io/**'
+      - 'crates/ritsu/src/runtime/**'
+      - 'crates/ritsu/src/executor.rs'
+      - 'crates/ritsu-stress/**'
+concurrency:
+  group: stress-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        io: [thread, worker]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo +stable test --locked -p ritsu-stress --features test-clock --no-run
+      - name: Run every suite with fresh seeds
+        env:
+          RITSU_STRESS_IO: ${{ matrix.io }}
+          RITSU_STRESS_SECS: "5"
+          RITSU_STRESS_BASE: ${{ github.run_id }}
+          RITSU_STRESS_TCP: "0"
+        run: cargo +stable test --locked -p ritsu-stress --features test-clock --no-fail-fast
