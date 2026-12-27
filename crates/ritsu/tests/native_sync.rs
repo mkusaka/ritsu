@@ -2870,3 +2870,16 @@ mod exclusive_orphan {
         assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
     }
 }
+
+#[test]
+fn blocking_unpolled_capture() {
+    #[cfg(not(miri))]
+    if !drop_child("blocking_unpolled_capture") {
+        return;
+    }
+    let pool = ritsu::blocking::Pool::new(1, 1).unwrap();
+    cancel_sender(false, |value| pool.submit_wait(move || drop(value)));
+    let next = pool.submit(|| 42).unwrap();
+    pool.shutdown();
+    assert_eq!(LocalExecutor::new().run_until(next), Ok(42));
+}

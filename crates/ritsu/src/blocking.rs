@@ -274,22 +274,29 @@ impl Pool {
     /// Dropping this future before admission drops the closure unrun. After
     /// admission the job runs to completion regardless of the receiver.
     /// It is rejected only when the pool closes.
-    pub async fn submit_wait<T, F>(&self, f: F) -> Result<Receiver<T>, Rejected<F>>
+    pub fn submit_wait<T, F>(
+        &self,
+        f: F,
+    ) -> impl Future<Output = Result<Receiver<T>, Rejected<F>>> + '_
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let (reply, rx) = channel();
-        self.tx
-            .as_ref()
-            .unwrap()
-            .send_with(f, |f| pack(f, reply))
-            .await
-            .map_err(|error| Rejected {
-                kind: RejectedKind::Closed,
-                job: error.into_inner(),
-            })?;
-        Ok(rx)
+        // Install the guard before the future owns the unpolled closure.
+        let mut input = crate::channel::SendInput(Some(f));
+        async move {
+            let (reply, rx) = channel();
+            self.tx
+                .as_ref()
+                .unwrap()
+                .send_with(input.take(), |f| pack(f, reply))
+                .await
+                .map_err(|error| Rejected {
+                    kind: RejectedKind::Closed,
+                    job: error.into_inner(),
+                })?;
+            Ok(rx)
+        }
     }
     /// Queue reading a whole file, without waiting for capacity. A rejection
     /// returns the path.
