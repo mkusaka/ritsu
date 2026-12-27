@@ -243,7 +243,8 @@ fn depart<W>(now:&mut Queue<W>,later:&mut Queue<W>,id:u64,first_now:Option<u64>)
 verus! {
 fn detach_cohort<W>(queue:&mut Queue<W>)->(out:BTreeMap<u64,W>)
     requires valid(*old(queue)),
-    ensures btree_map_wf(&out),out@==old(queue).parked@,final(queue).parked@==Map::<u64,W>::empty(),
+    ensures valid(*final(queue)),final(queue).next==old(queue).next,
+        btree_map_wf(&out),out@==old(queue).parked@,final(queue).parked@==Map::<u64,W>::empty(),
         separate(detached(out@.dom())),debt(detached(out@.dom()))==2*old(queue).parked@.len(),
 {
     close(queue)
@@ -273,7 +274,9 @@ fn after_close<F,W>(queue:&mut Queue<W>,ticket:&mut Option<u64>,wake:W,future:&m
     requires valid(*old(queue)),old(future).is_some(),separate(s),
         old(ticket).is_some(),0<old(ticket).unwrap()<=old(queue).next,s.ready.contains(old(ticket).unwrap()),
         forall|i:int|0<=i<offers.len() ==> #[trigger] offers@[i]==Offer::Closed,
-    ensures final(future).is_none(),*final(ticket)==*old(ticket),
+    ensures final(future).is_none(),*final(ticket)==*old(ticket),valid(*final(queue)),
+        final(queue).parked@==old(queue).parked@.insert(old(ticket).unwrap(),wake),
+        !old(queue).parked@.contains_key(old(ticket).unwrap()) ==> out.0.is_none(),
         out.1==Poll::Ready(Err(SpawnError{kind:SpawnErrorKind::Closed,future:old(future).unwrap()})),
         ({
             let id=old(ticket).unwrap();
@@ -464,5 +467,84 @@ fn paired_release<W>(any:&mut Queue<W>,local:&mut Queue<W>,a:usize,b:usize,i:u64
 {
     // RELEASE_LINES
     (general,pinned)
+}
+}
+
+verus! {
+enum Admission<F> {
+    Settled(Result<F,SpawnError<F>>),
+    Waiting(u64,F),
+}
+
+spec fn resolved<F>(input:F,outcome:Option<SpawnErrorKind>,id:u64)->Admission<F> {
+    match outcome {
+        None=>Admission::Settled(Ok(input)),
+        Some(SpawnErrorKind::Full)=>Admission::Waiting(id,input),
+        Some(kind)=>Admission::Settled(Err(SpawnError{kind,future:input})),
+    }
+}
+
+// Begin after the budget checkpoint. Both scans may observe completely
+// different offers. This cut has no external map removal between calls.
+fn begin_wait<F,W>(queue:&mut Queue<W>,wake:W,future:F,initial:&Vec<Offer>,again:&Vec<Offer>)
+    ->(out:Admission<F>)
+    requires valid(*old(queue)),old(queue).next<u64::MAX,
+    ensures valid(*final(queue)),({
+        let id=(old(queue).next+1) as u64;
+        let slow=verdict(initial@)==Some(SpawnErrorKind::Full);
+        let second=verdict(again@);
+        &&& out==resolved(future,if slow {second} else {verdict(initial@)},id)
+        &&& final(queue).next==if slow {id} else {old(queue).next}
+        &&& final(queue).parked@==if slow && second==Some(SpawnErrorKind::Full) {
+            old(queue).parked@.insert(id,wake)
+        } else {old(queue).parked@}
+    }),
+{
+    let ghost before=queue.parked@;
+    // ENTRY
+    let mut ticket=None;
+    let displaced=register(queue,&mut ticket,wake);
+    let id=ticket.unwrap();
+    assert(displaced.is_none());
+    match retry(&mut future,again) {
+        Poll::Ready(done)=>{
+            let (observer,due)=cancel(queue,ticket);
+            assert(observer==Some(wake) && !due);
+            assert(before.insert(id,wake).remove(id) =~= before);
+            Admission::Settled(done)
+        }
+        Poll::Pending=>Admission::Waiting(id,future.unwrap()),
+    }
+}
+}
+
+verus! {
+// One key of an arbitrary detached map, through the end of the retry.
+// Wakers are returned at the callback and disposal boundaries.
+fn close_member<W,F>(queue:&mut Queue<W>,id:u64,wake:W,payload:F,offers:&Vec<Offer>)
+    ->(out:(BTreeMap<u64,W>,W,W,Poll<Result<F,SpawnError<F>>>))
+    requires valid(*old(queue)),old(queue).parked@.contains_key(id),
+        forall|i:int|0<=i<offers.len() ==> #[trigger] offers@[i]==Offer::Closed,
+    ensures valid(*final(queue)),final(queue).parked@==Map::<u64,W>::empty(),
+        out.0@==old(queue).parked@.remove(id),out.1==old(queue).parked@[id],out.2==wake,
+        out.3==Poll::Ready(Err(SpawnError{kind:SpawnErrorKind::Closed,future:payload})),
+        debt(detached(out.0@.dom()))+2==debt(detached(old(queue).parked@.dom())),
+{
+    let mut batch=detach_cohort(queue);
+    let ghost start=detached(batch@.dom());
+    let deliver=yield_waker(&mut batch,id,Ghost(start));
+    let ghost sent=Batch{queued:batch@.dom(),ready:start.ready.insert(id)};
+    let mut pending=Some(payload);
+    let mut ticket=Some(id);
+    let (displaced,done,_)=after_close(queue,&mut ticket,wake,&mut pending,offers,Ghost(sent));
+    assert(displaced.is_none());
+    let (dispose,forward)=cancel(queue,ticket);
+    assert(!forward);
+    proof {
+        assert(finished(sent,id).ready =~= Set::<u64>::empty());
+        assert(finished(sent,id)==detached(batch@.dom()));
+        assert(queue.parked@ =~= Map::<u64,W>::empty());
+    }
+    (batch,deliver,dispose.unwrap(),done)
 }
 }

@@ -180,3 +180,28 @@ uses the real waiter queues and a synchronous global callback that
 takes the only credit immediately. Cancellation of the first pinned
 waiter races that release. Its successor must be notified, fail to
 acquire the occupied slot, register again and acquire the next release.
+
+## Entry to the first retry
+
+The production `admit_wait` starts with a checkpoint and a fast
+submission before constructing a ticket. At the cut after that checkpoint,
+the two finite offer scans can be composed. A terminal first scan must
+skip registration. Full on the first scan must enter the registration
+path with the original future, and a second Full must preserve it next
+to a fresh ticket. A successful retry or observed closure must consume
+the ticket. For the contiguous projection, no worker removes the key
+between insertion and cancellation. The forwarding proof above covers
+intervening removal separately. Future construction, the checkpoint and
+compiler-generated async storage remain external.
+
+## Closing a selected member
+
+`close_member` composes detachment, consuming-iterator yield, the retry
+that observes closure and final withdrawal for one arbitrary original key.
+It returns the old callback at delivery, the newly registered callback
+at disposal, the exact unstarted payload with Closed, and the untouched
+remainder of the detached cohort. The live queue is empty after withdrawal
+and the temporal debt drops by two. A mutation exchanging the two callback
+identities must fail. This composition assumes no intervening edit to the
+live queue. Concurrent selection and cancellation use the separate relay
+and issue-history checks above.

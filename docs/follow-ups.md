@@ -12,7 +12,12 @@
 - Discharge the temporal proof’s delivery, publication and service assumptions for a concrete worker. Account for wake coalescing, cancellation and lock contention.
 - Keep the mutex publication path until an optimized implementation establishes the iRC11 premises, lifetime and reclamation for real allocations. Audit the experimental verifier before making it a release gate.
 - Connect the io_uring gate to actual buffer lifetimes and driver teardown. Investigate kernel cancellation and fatal driver errors before expanding beyond positional file I/O.
-- Poll panics in remote jobs become cancellation. A distinct panic result is the first [current priority](plan.md#current-priorities). Include a policy for panicking destructors. A blocking poll still delays shutdown. Groups own static futures. Borrowing scopes would need a separate lifetime argument.
+- Remote jobs distinguish panic payloads from cancellation in `JoinError`.
+  Keep hostile destructor and callback tests alongside the settlement proofs.
+  [Bounded shutdown](shutdown-proof.md) can report and detach a worker
+  blocked in a poll. It cannot interrupt that poll or guarantee a deadline
+  for callbacks and thread-local destructors. Groups still own static
+  futures. Borrowing scopes need a separate lifetime argument.
 
 ## Performance and usability
 

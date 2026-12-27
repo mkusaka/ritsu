@@ -71,6 +71,9 @@ def project():
           'fn answer_waiters(&self) {self.vacancy.closed(); for id in 0..self.worker_count()'
           '{self.pinned(id).expect("worker index").closed();}}')
     admission = split(SPAWN, 'async fn admit_wait<')[1]
+    initial = body(admission, 'crate::coop::checkpoint().await;', 'let mut ticket = Ticket::new(vacancy.clone());')
+    initial = change(initial, 'submit(future)', 'submit(future,initial)')
+    initial = change(initial, 'return done', 'return Admission::Settled(done)')
     retry = body(admission.split('\n}', 1)[0], 'poll_fn(|cx| {', '\n    })')
     if not retry.strip().startswith('ticket.register(cx.waker().clone());'):
         raise ValueError('attempt without prior registration')
@@ -112,7 +115,7 @@ def project():
                        f'let {out}=release_check({queue},{count},{key},Ghost({h}.updates),'
                        f'Ghost({h}.edits),Ghost(masks),Ghost({h}.pair),Ghost({h}.tip));')
     code = change(code, '// RELEASE_LINES', lines)
-    for key, text in [('INIT', init), ('STEP', step), ('REGISTER', reg), ('CANCEL', cancel), ('RETRY', retry),
+    for key, text in [('ENTRY', initial), ('INIT', init), ('STEP', step), ('REGISTER', reg), ('CANCEL', cancel), ('RETRY', retry),
                       ('FULL', body(ERROR, 'pub fn is_full(&self) -> bool {', '\n    }')),
                       ('INNER', body(ERROR, 'pub fn into_inner(self) -> F {', '\n    }'))]:
         code = change(code, '// ' + key, text)
@@ -127,6 +130,10 @@ if __name__ == '__main__':
         verus = os.getenv('VERUS', '.tools/verus-x86-linux/verus')
         subprocess.run([verus, path], check=True)
         controls = [
+            ('if error.is_full() => Some(error.into_inner())', 'if !error.is_full() => Some(error.into_inner())',
+             'begin_wait', 'postcondition not satisfied'),
+            ('(batch,deliver,dispose.unwrap(),done)', '(batch,dispose.unwrap(),deliver,done)',
+             'close_member', 'postcondition not satisfied'),
             ('(general,pinned)', '(general,None)', 'paired_release', 'postcondition not satisfied'),
             ('None => (None,true)', 'None => (None,false)', 'cancel', 'postcondition not satisfied'),
             ('*future = Some(error.into_inner());', '', 'retry', 'postcondition not satisfied'),
