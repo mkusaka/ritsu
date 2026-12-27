@@ -110,6 +110,16 @@ workspace this took 183 instead of 316 CPU seconds and 0.8 instead of 3.6 GB
 on 2026-12-27. There is no cache of build results. Third-party crates are only
 59 of the 183 seconds, about 15 seconds of a job before the download.
 
+## Measurements
+
+Workflows such as `timers.yml` start only by hand and are not part of the selection. That
+one prints how late timers of the prototype fire on Linux and macOS, how long a task waits
+behind a long turn, and counts system calls on Linux:
+
+```sh
+gh workflow run timers.yml
+```
+
 ## Changing the selection
 
 [scripts/test-ci-select.py](../scripts/test-ci-select.py) holds a table of
