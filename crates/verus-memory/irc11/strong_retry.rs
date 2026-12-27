@@ -87,6 +87,7 @@ fn retry_from_load(counter:&PAtomicWeakUsize,expected:usize,Tracked(p):Tracked<&
         let a=out.1@;
         &&& a.expected==expected && a.order==observe() && a.points==*p && a.post==*p
         &&& a.start==old(vs)@ && a.end==final(vs)@
+        &&& load_relaxed(a.points,a.start,a.end,a.acquire,a.actual,a.op.load_timestamp,a.op.load_message_view)
         &&& p.hist().get(a.op.load_timestamp)==Some((a.actual,a.op.load_message_view))
         &&& match out.0 {
             None=>a.actual==expected,
@@ -102,5 +103,51 @@ fn retry_from_load(counter:&PAtomicWeakUsize,expected:usize,Tracked(p):Tracked<&
     proof {excludes_expected(a);}
     let next=miss(expected,actual,Ghost(a));
     (Some(next),Ghost(a))
+}
+}
+
+verus! {
+// Fixed-history executable projection of the failure side. A matching
+// image may still be stale. The caller must attempt the real CAS.
+fn read_until_match(counter:&PAtomicWeakUsize,Tracked(p):Tracked<&AtomicPointsTo<usize>>,
+    Tracked(vs):Tracked<&mut ViewSeen>,Ghost(last):Ghost<nat>)
+    ->(out:(usize,Ghost<nat>,Ghost<nat>,Ghost<nat>))
+    requires counter.loc()==p.loc(),p.hist().is_max_timestamp(last),
+    ensures out.1@+out.3@<=out.2@<=last,
+        p.hist().get(out.2@).is_some(),p.hist().get(out.2@).unwrap().0==out.0,
+        p.get_timestamp(final(vs)@).is_some(),p.get_timestamp(final(vs)@).unwrap()>=out.2@,
+        final(vs)@.contains(old(vs)@),
+{
+    let (mut current,_,Ghost(ld))=counter.load(READ,Tracked(&mut *vs),Tracked(p));
+    let ghost first=ld.timestamp;
+    let ghost mut at=first;
+    let ghost mut misses=0nat;
+    assert(p.hist().contains_timestamp(at));
+    while current>0 && current<usize::MAX
+        invariant
+            counter.loc()==p.loc(),p.hist().is_max_timestamp(last),
+            first+misses<=at<=last,
+            p.hist().get(at).is_some(),p.hist().get(at).unwrap().0==current,
+            p.get_timestamp(vs@).is_some(),p.get_timestamp(vs@).unwrap()>=at,
+            vs@.contains(old(vs)@),
+        decreases last-at,
+    {
+        let ghost prior=vs@;
+        let (next,Ghost(a))=retry_from_load(counter,current,Tracked(p),Tracked(&mut *vs));
+        proof {
+            ThreadView::contains_trans(vs@,prior,old(vs)@);
+            assert(p.hist().contains_timestamp(a.op.load_timestamp));
+            assert(a.op.load_timestamp>=at);
+        }
+        match next {
+            None=>return (current,Ghost(first),Ghost(a.op.load_timestamp),Ghost(misses)),
+            Some(n)=>{
+                assert(a.op.load_timestamp>at);
+                current=n;
+                proof {at=a.op.load_timestamp; misses=misses+1;}
+            },
+        }
+    }
+    (current,Ghost(first),Ghost(at),Ghost(misses))
 }
 }

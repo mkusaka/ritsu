@@ -106,14 +106,18 @@ fn retry_push<T>(q:&Physical<T>,fifo:&PAtomicWeakU64,expected:u64,id:u8,local:bo
                 && ticket(id)(spec_u64_from_le_bytes(after@)) && final(s).b.ledger.auth@[id]==Phase::Published,
             AfterRefresh::Rollback(t)=>retry::missed(out.1@) && out.1@.end==final(vs)@
                 && final(s).word==old(s).word && final(s).fifo==old(s).fifo && final(s).word[7]>=8
-                && held(&final(s).b.ledger,&t@,id,Phase::Claimed) && final(s).b.edges[id]==Edge::Aborting,
+                && held(&final(s).b.ledger,&t@,id,Phase::Claimed) && final(s).b.edges[id]==Edge::Aborting
+                && final(s).b.ledger.auth@[id]==Phase::Claimed,
         },
 {
     let (image,read,result)=publication_loss::<T>(fifo,expected,id,Tracked(&mut *s),
         Tracked(token),Tracked(&mut *vs));
     proof {unchanged_cells(q,*p,&old(s).b,&s.b);}
     match result {
-        Ok(t)=>(AfterRefresh::Rollback(t),read),
+        Ok(t)=>{
+            proof {t.borrow().agree(&s.b.ledger.auth);}
+            (AfterRefresh::Rollback(t),read)
+        },
         Err(t)=>match image {
             None=>(AfterRefresh::Unchanged(t),read),
             Some(before)=>{
@@ -134,7 +138,7 @@ fn finish_rollback<T>(q:&Physical<T>,mask:&PAtomicWeakU8,id:u8,Tracked(p):Tracke
     requires live(old(s)),capacity(old(s)),mirrors(q,*old(p),&old(s).b),
         mask.loc()==old(s).b.layout.mask,held(&old(s).b.ledger,&token,id,Phase::Claimed),
         old(s).b.edges[id]==Edge::Aborting,old(s).word[7]>=8,
-        retry::missed(read),read.points==old(s).fifo.p,read.end.contains(old(s).b.cells[id].last.end),
+        retry::missed(read),read.points.loc()==old(s).fifo.p.loc(),read.end.contains(old(s).b.cells[id].last.end),
         valid(take),take.order==exchange(),take.next==ptr_null_mut::<T>(),
         old(s).b.cells[id].last.after==take.before,old(vs)@.contains(take.end),take.start.contains(read.end),
     ensures live(final(s)),capacity(final(s)),mirrors(q,*final(p),&final(s).b),

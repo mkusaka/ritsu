@@ -3799,6 +3799,28 @@ credit restored. The mutation conflates repeated contention and equality.
 
 This is a pair of cuts at a caller-supplied exchange. The exclusive
 PCell projection still requires agreement with native AtomicPtr, and
-the first mismatch remains a read projection as in B312. An unchanged
-FIFO permission at the continuation is required here. The generic
-reclaimer separately supports a ledger after interference.
+the first mismatch remains a read projection as in B312. The continuation uses
+the same FIFO location and the view acquired at rejection.
+
+### B316. Rejection after unrelated board changes
+
+`retry_push` now establishes agreement between the private rollback
+lease and the authoritative phase. `box_rollback.rs::delayed_reclaim`
+accepts a sequence of isolated board changes on other cells. It recovers
+the original edge, physical exchange predecessor and payload, even if
+the FIFO or free mask has since advanced. The execution still requires
+a live sealed machine with matching physical pointers when it resumes,
+and a supplied pointer exchange after the rejection view. The control
+allows the protected slot itself to change during suspension.
+
+### B317. Executing finite strong failure prefixes
+
+`irc11/strong_retry.rs::read_until_match` holds a single history
+permission and executes repeated relaxed observations. Each mismatch
+runs the retain retry decision, advances the timestamp strictly and
+charges one step. The loop stops at zero, saturation or a matching
+observation, with a bound from the first read to the returned timestamp.
+The control charges two steps per mismatch. This checks termination
+of the read projection over a fixed history. A matching observation
+may still be stale, and growing histories still need a progress
+assumption for an individual caller.

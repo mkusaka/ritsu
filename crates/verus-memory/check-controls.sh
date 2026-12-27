@@ -859,6 +859,15 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     cp crates/verus-memory/irc11/strong_retry.rs "$tmp/irc11/"
     echo 'Negative control passed: a failed read must carry the returned value.'
+    sed -i 's/misses=misses+1;/misses=misses+2;/' "$tmp/irc11/strong_retry.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_retry.rs" --verify-root --verify-function read_until_match >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'invariant not satisfied' "$tmp/log" ||
+       ! grep -Fq 'first+misses<=at<=last' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp crates/verus-memory/irc11/strong_retry.rs "$tmp/irc11/"
+    echo 'Negative control passed: each mismatch consumes at least one timestamp.'
     sed -i 's/\$current = winner;/\$current = 0;/' "$tmp/src/commit.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_retry.rs" --verify-root --verify-function miss >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -1623,6 +1632,15 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: rollback reads the private placement before recycling.'
+    cp crates/verus-memory/irc11/box_rollback.rs "$tmp/irc11/"
+    sed -i 's/actions\[k\]!=id/actions[k]!=255/' "$tmp/irc11/box_rollback.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_rollback.rs" --verify-root --verify-function delayed_reclaim >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'delay(boards,actions,id,token' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: delayed rollback excludes changes to its own slot.'
 fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then

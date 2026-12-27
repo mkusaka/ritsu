@@ -29,3 +29,34 @@ fn rollback_owned<T>(q:&Physical<T>,mask:&PAtomicWeakU8,id:u8,Tracked(p):Tracked
     value
 }
 }
+
+verus! {
+// The receipt fixes the original cell. Another cell's publication,
+// removal or recycling need not preserve the global FIFO permission.
+fn delayed_reclaim<T>(q:&Physical<T>,mask:&PAtomicWeakU8,id:u8,Tracked(p):Tracked<&mut Pointers<T>>,
+    Tracked(s):Tracked<&mut Machine<T>>,Tracked(token):Tracked<Lease>,Tracked(vs):Tracked<&mut ViewSeen>,
+    Ghost(read):Ghost<retry::Attempt<u64>>,Ghost(take):Ghost<Rmw<*mut T>>,
+    Ghost(boards):Ghost<Seq<Board<T>>>,Ghost(actions):Ghost<Seq<u8>>)->(out:T)
+    requires live(old(s)),capacity(old(s)),mirrors(q,*old(p),&old(s).b),
+        mask.loc()==old(s).b.layout.mask,old(s).word[7]>=8,
+        boards.len()==actions.len()+1,boards.last()==old(s).b,ready(&boards[0]),
+        boards[0].cells.dom().contains(id),held(&boards[0].ledger,&token,id,Phase::Claimed),
+        boards[0].ledger.auth@[id]==Phase::Claimed,boards[0].edges[id]==Edge::Aborting,
+        retry::missed(read),read.points.loc()==boards[0].layout.fifo,
+        read.end.contains(boards[0].cells[id].last.end),
+        forall|k:int|0<=k<actions.len() ==> #[trigger] actions[k]!=id &&
+            isolated(&boards[k],&boards[k+1],actions[k]) && ready(&boards[k+1]),
+        valid(take),take.order==exchange(),take.next==ptr_null_mut::<T>(),
+        boards[0].cells[id].last.after==take.before,old(vs)@.contains(take.end),take.start.contains(read.end),
+    ensures live(final(s)),capacity(final(s)),mirrors(q,*final(p),&final(s).b),
+        released_cell(*old(s),*final(s),id,take),final(s).fifo==old(s).fifo,final(s).word==old(s).word,
+        final(s).bits==old(s).bits|(1u8<<id),*final(p)[id].value()==ptr_null_mut::<T>(),
+        out==boards[0].cells[id].value.unwrap().payload.body.value(),
+{
+    proof {
+        delay(boards,actions,id,token,Phase::Claimed,actions.len() as int);
+        assert(boards[0].cells[id]==s.b.cells[id]);
+    }
+    finish_rollback::<T>(q,mask,id,Tracked(p),Tracked(s),Tracked(token),Tracked(vs),Ghost(read),Ghost(take))
+}
+}
