@@ -42,9 +42,40 @@ All three warm medians moved together. Cold Ritsu medians rose 2.8%
 and 4.4% respectively while Tokio rose 2.5%. The ranges overlap.
 The four runs per revision share two machines, so they cannot resolve
 small changes or establish a speedup. This benchmark uses submit, not
-the waiting admission path. Saturated submission, a pinned host and a
-matched cancellation workload remain open.
+the waiting admission path. The next experiment isolates cancellation before admission.
+Repeat both experiments on a pinned host before drawing deployment conclusions.
 
 Run `python3 perf/blocking_report.py` to check coverage and reproduce
 the summary in nanoseconds. Allocation counts include the measured
 process activity during each region.
+
+## Cancelling a job before admission
+
+The [probe](../perf/src/bin/blocking_cancel.rs) occupies a single worker
+and fills its one waiting slot. It cancels another closure before polling,
+after enrollment or after one observer refresh. Each round times 4,096
+captures including an Arc clone and drop. Every round checks the captured
+owner count. After shutdown the worker must have run both admitted jobs
+and none of the cancelled jobs. The two runs used separate release builds,
+a shared locked dependency list and the same benchmark source within
+each job. The two A/B comparisons use different runners.
+
+| A to B | Runner and order | Before poll | Registered | Refreshed |
+| --- | --- | ---: | ---: | ---: |
+| [8366206c to 8df7548c](https://github.com/mkusaka/ritsu/actions/runs/52089075683) | Xeon 8573C, BAAB | 37 → 49 | 227 → 227 | 254 → 256 |
+| Same | Xeon 6973P-C, ABBA | 30 → 40 | 179 → 179 | 200 → 200.5 |
+| [c93ed0cc to 735e2f6a](https://github.com/mkusaka/ritsu/actions/runs/52089309060) | Xeon 6975P-C, BAAB | 42 → 33 | 175.5 → 173.5 | 199 → 196 |
+| Same | EPYC 7763, ABBA | 50 → 30 | 140 → 140 | 181 → 161 |
+
+Values are medians of 18 round p50s per side, in nanoseconds. The first
+comparison includes the change to guard an unpolled job and unrelated
+changes. The second isolates the guard optimization. Ordinary field drop
+propagates the first panic. During unwinding the guard still isolates a
+secondary panic. With only two processes per revision per runner, timer
+cost and scheduling noise matter at this scale.
+
+The future occupied 176 bytes on each runner. Unpolled jobs made no heap
+allocation. The first registration round incurred one additional 368-byte
+allocation per process. Subsequent rounds averaged one allocation of 56
+bytes per polled job. The [raw data](../perf/blocking-cancel.csv) include
+all warmups and p99s. The report checks warmup costs separately.

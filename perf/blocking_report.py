@@ -37,7 +37,37 @@ def report(kind):
             print(kind, rev, engine, len(values), median(values), tail, *costs, min(runs), max(runs))
 
 
+def cancellation():
+    with Path(__file__).with_name("blocking-cancel.csv").open() as source:
+        rows = list(csv.DictReader(source))
+    jobs = {"161063290111": "BAAB", "161063290157": "ABBA",
+            "161064063327": "BAAB", "161064063361": "ABBA"}
+    expected = Counter((job, position, rev, polls, r) for job, order in jobs.items()
+                       for position, rev in enumerate(order, 1) for polls in range(3)
+                       for r in range(10))
+    actual = Counter((r["job"], int(r["position"]), r["revision"], int(r["polls"]),
+                      int(r["round"])) for r in rows)
+    if actual != expected:
+        raise ValueError("Invalid cancellation samples")
+    for r in rows:
+        first = int(r["round"] == "0" and r["polls"] == "1")
+        n = 4096 if int(r["polls"]) else 0
+        if tuple(int(r[k]) for k in ("iterations", "frame_bytes", "allocations", "bytes")) != (
+            4096, 176, n + first, n * 56 + first * 368
+        ):
+            raise ValueError(f"Unexpected capture costs: {r}")
+    print("job revision polls median_ns tail_ns")
+    for job in jobs:
+        for rev in "AB":
+            for polls in "012":
+                group = [r for r in rows if r["job"] == job and r["revision"] == rev
+                         and r["polls"] == polls and int(r["round"]) > 0]
+                print(job, rev, polls, *(median(int(r[k]) for r in group)
+                                        for k in ("p50_ns", "p99_ns")))
+
+
 if __name__ == "__main__":
     print("case revision engine samples median_ns tail_ns allocations bytes run_min_ns run_max_ns")
     for case in ("warm", "cold"):
         report(case)
+    cancellation()
