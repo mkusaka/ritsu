@@ -18,11 +18,6 @@ on:
         description: Shutdowns under load, each followed by a check of all pastes
         type: string
         default: '10'
-      backend:
-        description: Worker backend of the server
-        type: choice
-        options: [mutex, ticket, inline, atomic, atomic-slots, embedded]
-        default: mutex
   push:
     branches: [main]
     paths:
@@ -60,7 +55,6 @@ jobs:
           RITSU_DEMO_SECONDS: ${{ inputs.seconds || '300' }}
           RITSU_DEMO_CLIENTS: ${{ inputs.clients || '4' }}
           RITSU_DEMO_RESTARTS: ${{ inputs.restarts || '10' }}
-          RITSU_DEMO_BACKEND: ${{ inputs.backend || 'mutex' }}
           TMPDIR: ${{ runner.temp }}
         shell: bash
         run: |

@@ -1,11 +1,8 @@
 //! Eight-byte loopback ping-pong with fixed endpoints and reactor controls.
 #![forbid(unsafe_code)]
-#[path = "../../../crates/ritsu/tests/support/backends.rs"]
-mod backends;
-use ritsu::{
-    io::{IoDriver, Listener, Stream},
-    runtime::ExperimentalBackend as Backend,
-};
+#[path = "../../../crates/ritsu/tests/support/runtimes.rs"]
+mod runtimes;
+use ritsu::io::{IoDriver, Listener, Stream};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{alloc::System, io, net::SocketAddr, thread, time::Instant};
 use tokio::{
@@ -133,13 +130,11 @@ async fn measure(mut socket: Socket, round: usize, label: &str) {
     );
 }
 // Like the fixed controls, with readiness polled by the parked workers.
-fn worker(backend: Backend) -> io::Result<ritsu::Runtime> {
+fn worker(stealing: bool) -> io::Result<ritsu::Runtime> {
     ritsu::Runtime::builder()
         .workers(2)
         .capacity(8)
-        .work_stealing(backend != Backend::Mutex)
-        .experimental_backend(backend)
-        .max_embedded_size(usize::MAX)
+        .work_stealing(stealing)
         .io_driver(IoDriver::Worker)
         .build()
 }
@@ -185,11 +180,10 @@ fn sample(round: usize, label: &'static str) {
         return tokio_sample(label, echo(server), client(addr, true, round, label));
     }
     let rt = match label {
-        "fixed-native" => backends::fixed(2, 8),
-        "atomic-native" => backends::slots(2, 8),
-        "embedded-native" => backends::embedded(2, 8),
-        "fixed-worker" => worker(Backend::Mutex),
-        "embedded-worker" => worker(Backend::Embedded),
+        "fixed-native" => runtimes::fixed(2, 8),
+        "stealing-native" => runtimes::stealing(2, 8),
+        "fixed-worker" => worker(false),
+        "stealing-worker" => worker(true),
         _ => unreachable!(),
     }
     .unwrap();
@@ -393,15 +387,14 @@ fn main() {
     let mut labels = [
         "fixed-native",
         "split-tokio",
-        "embedded-native",
+        "stealing-native",
         "shared-native",
-        "atomic-native",
         "shared-tokio",
         "split-native",
         "shared-dedicated",
         "fixed-worker",
         "split-dedicated",
-        "embedded-worker",
+        "stealing-worker",
     ];
     for round in 0..labels.len() {
         for label in labels {

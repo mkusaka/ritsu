@@ -65,10 +65,8 @@ def verify_samples(lines, values, trend, samples, slope):
     require(math.isclose(fit, slope, abs_tol=0.01, rel_tol=0.001), "Wrong RSS trend")
 
 
-def report(log, seconds, scheduler="ticket-stealing", stall_ms=None):
+def report(log, seconds, stall_ms=None):
     lines = log.splitlines()
-    require(scheduler in ("atomic-stealing", "ticket-stealing", "work-stealing"), "Unsupported scheduler")
-    require(fields(lines, "scheduler") == {"scheduler": scheduler}, "Wrong scheduler")
     if stall_ms is not None:
         require(int(stall_ms) > 0 and fields(lines, "stall_ms") == {"stall_ms": str(stall_ms)},
                 "Wrong native stall timeout")
@@ -88,7 +86,7 @@ def report(log, seconds, scheduler="ticket-stealing", stall_ms=None):
     slope = float(trend["rss_kib_per_hour"].removeprefix("Some(").removesuffix(")"))
     require(math.isfinite(slope), "Missing RSS trend")
     verify_samples(lines, values, trend, samples, slope)
-    return f"""## Native endurance with {scheduler}
+    return f"""## Native endurance
 
 | Metric | Result |
 | --- | ---: |

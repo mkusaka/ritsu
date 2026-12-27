@@ -1,6 +1,6 @@
 //! Measure admission while a single worker is stalled before it can install jobs.
-#[path = "../../../crates/ritsu/tests/support/backends.rs"]
-mod backends;
+#[path = "../../../crates/ritsu/tests/support/runtimes.rs"]
+mod runtimes;
 use ritsu::{runtime::AbortHandle, LocalExecutor, Runtime};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{
@@ -14,12 +14,11 @@ static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 const N: usize = 256;
 
 fn main() {
-    println!("backend,round,phase,tasks,allocations,bytes,ns");
-    run("separate", backends::ticket(1, N + 1).unwrap(), 2);
-    run("inline", backends::inline(1, N + 1).unwrap(), 1);
-    run("atomic", backends::atomic(1, N + 1).unwrap(), 1);
+    println!("runtime,round,phase,tasks,allocations,bytes,ns");
+    run("fixed", runtimes::fixed(1, N + 1).unwrap());
+    run("stealing", runtimes::stealing(1, N + 1).unwrap());
 }
-fn run(backend: &str, rt: Runtime, expected: usize) {
+fn run(name: &str, rt: Runtime) {
     let local = LocalExecutor::new();
     for round in 0..=10 {
         let mut jobs = Vec::with_capacity(N);
@@ -52,15 +51,15 @@ fn run(backend: &str, rt: Runtime, expected: usize) {
             assert_eq!(local.run_until(job), Ok(id));
         }
         drop(handles);
-        // The worker cannot install jobs inside either measured window. The
-        // atomic inbox allocates its seats during the first round.
+        // The worker cannot install jobs inside either measured window. Each
+        // task has a job and a reply. The queue grows in the first round.
         if round > 0 {
-            assert_eq!(spawn.allocations, expected * N);
+            assert_eq!(spawn.allocations, 2 * N);
         }
         assert_eq!(abort.allocations, 0);
-        for (name, stats, ns) in [("submit", spawn, elapsed), ("split", abort, split)] {
+        for (phase, stats, ns) in [("submit", spawn, elapsed), ("split", abort, split)] {
             println!(
-                "{backend},{round},{name},{N},{},{},{ns}",
+                "{name},{round},{phase},{N},{},{},{ns}",
                 stats.allocations, stats.bytes_allocated
             );
         }

@@ -1,12 +1,6 @@
 name: Native endurance
 on:
   workflow_dispatch:
-    inputs:
-      scheduler:
-        description: Worker scheduler
-        type: choice
-        options: [atomic-stealing, ticket-stealing]
-        default: atomic-stealing
   push:
     branches: [main]
     paths: ['.github/workflows/native-soak.yml']
@@ -29,19 +23,13 @@ jobs:
       - name: Exercise pooled native I/O and stealing for two hours
         env:
           RITSU_REQUIRE_URING: "1"
-          SCHEDULER: ${{ inputs.scheduler || 'atomic-stealing' }}
           RITSU_STALL_MS: "3000"
           RITSU_SOAK_SECONDS: "7200"
         shell: bash
         run: |
           set -euo pipefail
-          case "$SCHEDULER" in
-            atomic-stealing) export RITSU_ATOMIC_STEALING=1 ;;
-            ticket-stealing) export RITSU_TICKET_STEALING=1 ;;
-            *) exit 2 ;;
-          esac
           timeout 7500s target/release/examples/soak |& tee native-soak.log
-          python3 scripts/soak-report.py native-soak.log "$RITSU_SOAK_SECONDS" "$SCHEDULER" "$RITSU_STALL_MS" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/soak-report.py native-soak.log "$RITSU_SOAK_SECONDS" "$RITSU_STALL_MS" >> "$GITHUB_STEP_SUMMARY"
       - name: Recheck dropped completion recovery after endurance
         env:
           RITSU_REQUIRE_URING: "1"

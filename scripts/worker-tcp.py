@@ -13,8 +13,8 @@ import sys
 import time
 
 LABELS = {
-    "fixed-native", "atomic-native", "embedded-native",
-    "fixed-worker", "embedded-worker",
+    "fixed-native", "stealing-native",
+    "fixed-worker", "stealing-worker",
     "split-native", "split-tokio", "split-dedicated",
     "shared-native", "shared-tokio", "shared-dedicated",
 }

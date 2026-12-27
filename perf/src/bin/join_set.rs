@@ -1,7 +1,7 @@
 //! Measure ordered abort and collection of pending tasks and already
 //! finished sets. Build the set outside the timed region.
-#[path = "../../../crates/ritsu/tests/support/backends.rs"]
-mod backends;
+#[path = "../../../crates/ritsu/tests/support/runtimes.rs"]
+mod runtimes;
 use ritsu::{Cancelled, JoinError, LocalExecutor};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{alloc::System, future::pending, time::Instant};
@@ -58,7 +58,7 @@ fn main() {
     println!("engine,round,tasks,aborted,ns,allocations,bytes");
     for n in [32usize, 256, 1024] {
         let ex = LocalExecutor::new();
-        let rt = backends::inline(1, n + 1).unwrap();
+        let rt = runtimes::fixed(1, n + 1).unwrap();
         for round in 0..=8 {
             for aborted in [false, true] {
                 macro_rules! sample {

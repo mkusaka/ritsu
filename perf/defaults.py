@@ -1,4 +1,4 @@
-"""Compare candidate defaults, such as worker backends and I/O drivers.
+"""Compare candidate defaults, such as I/O drivers.
 
 Runs one group of scenarios. Every round visits all variants of a scenario
 before the next one starts, in an order that rotates by one each round. The
@@ -34,7 +34,7 @@ import time
 
 ROOT = Path(__file__).resolve().parent
 BIN = ROOT / "target" / "release"
-VARIANTS = "mutex,atomic-slots,tokio"
+VARIANTS = "ritsu-thread,ritsu-worker,tokio"
 HOSTS = (1, 2)
 DEFAULT_CAPACITY, LARGE_CAPACITY = 1024, 4096
 SMALL, LARGE = 64, 16384

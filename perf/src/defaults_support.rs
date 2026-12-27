@@ -1,10 +1,9 @@
 //! Runtimes shared by the binaries that compare candidate defaults.
 //!
-//! A label is `tokio` or a Ritsu backend, `mutex`, `atomic-slots` or
-//! `embedded`. The suffix `-thread` or `-worker` selects the I/O driver.
-//! Without it the runtime keeps its default.
+//! A label is `tokio` or `ritsu`. The suffix `-thread` or `-worker` selects
+//! the I/O driver. Without it the runtime keeps its default.
 #![allow(dead_code)]
-use ritsu::{io::IoDriver, runtime::ExperimentalBackend as Backend};
+use ritsu::io::IoDriver;
 
 /// Start the Ritsu runtime of a label. The Tokio label has no such runtime.
 pub fn ritsu_runtime(
@@ -13,23 +12,16 @@ pub fn ritsu_runtime(
     capacity: usize,
     stealing: bool,
 ) -> ritsu::Runtime {
-    let (backend, driver) = if let Some(backend) = label.strip_suffix("-thread") {
-        (backend, Some(IoDriver::ReactorThread))
-    } else if let Some(backend) = label.strip_suffix("-worker") {
-        (backend, Some(IoDriver::Worker))
-    } else {
-        (label, None)
+    let driver = match label {
+        "ritsu" => None,
+        "ritsu-thread" => Some(IoDriver::ReactorThread),
+        "ritsu-worker" => Some(IoDriver::Worker),
+        _ => panic!("unknown runtime {label}"),
     };
     let mut builder = ritsu::Runtime::builder()
         .workers(workers)
         .capacity(capacity)
-        .work_stealing(stealing)
-        .experimental_backend(match backend {
-            "mutex" => Backend::Mutex,
-            "atomic-slots" => Backend::AtomicSlots,
-            "embedded" => Backend::Embedded,
-            _ => panic!("unknown backend {backend}"),
-        });
+        .work_stealing(stealing);
     if let Some(driver) = driver {
         builder = builder.io_driver(driver);
     }

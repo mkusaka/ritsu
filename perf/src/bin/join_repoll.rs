@@ -1,8 +1,8 @@
 //! Repeated spurious polls of a set with no completed children. The
 //! scan comparator performs the former Arena key walk without the
 //! cooperative checkpoint, favoring the comparator.
-#[path = "../../../crates/ritsu/tests/support/backends.rs"]
-mod backends;
+#[path = "../../../crates/ritsu/tests/support/runtimes.rs"]
+mod runtimes;
 use std::{
     future::{pending, Future},
     pin::Pin,
@@ -15,7 +15,7 @@ const POLLS: usize = 512;
 fn main() {
     println!("tasks,round,polls,scan_ns,fifo_ns");
     for count in [32, 256, 1024] {
-        let rt = backends::inline(1, count * 2 + 1).unwrap();
+        let rt = runtimes::fixed(1, count * 2 + 1).unwrap();
         let mut set = rt.join_set();
         let mut arena = Arena::new();
         let mut keys = Vec::new();

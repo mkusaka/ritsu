@@ -61,12 +61,11 @@ fn main() {
         .unwrap();
     let set = tokio::task::LocalSet::new();
     let local = ritsu::LocalExecutor::new();
-    let compact = ritsu::compact::Executor::with_capacity(8);
     println!("round,engine,case,n,p50_ns,p95_ns,p99_ns,max_ns,allocations,bytes");
     for round in 0..=12 {
         for close in [false, true] {
-            for step in 0..5 {
-                let index = (step + round) % 5;
+            for step in 0..4 {
+                let index = (step + round) % 4;
                 let region = Region::new(GLOBAL);
                 let mut samples = match index {
                     0 => set.block_on(&rt, async {
@@ -85,7 +84,7 @@ fn main() {
                             |job| local.spawn_local(job)
                         )
                     }),
-                    3 => set.block_on(&rt, async {
+                    2 => set.block_on(&rt, async {
                         trial!(
                             close,
                             ritsu::oneshot::Sender<usize>,
@@ -93,7 +92,7 @@ fn main() {
                             tokio::task::spawn_local
                         )
                     }),
-                    4 => local.run_until(async {
+                    3 => local.run_until(async {
                         trial!(
                             close,
                             tokio::sync::oneshot::Sender<usize>,
@@ -101,19 +100,12 @@ fn main() {
                             |job| local.spawn_local(job)
                         )
                     }),
-                    _ => compact.run_until(async {
-                        trial!(
-                            close,
-                            ritsu::oneshot::Sender<usize>,
-                            ritsu::oneshot::channel(),
-                            |job| compact.spawn_local(job)
-                        )
-                    }),
+                    _ => unreachable!(),
                 };
                 let stats = region.change();
                 samples.sort_unstable();
                 let q = |p: usize| samples[(p * N).div_ceil(100) - 1];
-                let name = ["tokio", "local", "compact", "tokio_ritsu", "local_tokio"][index];
+                let name = ["tokio", "local", "tokio_ritsu", "local_tokio"][index];
                 let case = if close { "close" } else { "send" };
                 println!(
                     "{round},{name},{case},{N},{},{},{},{},{},{}",

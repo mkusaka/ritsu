@@ -1,8 +1,8 @@
 //! Count exact storage retained by escaped weak cancellation rights after
 //! every worker has stopped. The measurement includes no handle-vector drop.
-#[path = "../../../crates/ritsu/tests/support/backends.rs"]
-mod backends;
-use ritsu::{runtime::AbortHandle, LocalExecutor, Runtime};
+#[path = "../../../crates/ritsu/tests/support/runtimes.rs"]
+mod runtimes;
+use ritsu::{runtime::AbortHandle, LocalExecutor};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{alloc::System, hint::black_box};
 
@@ -11,7 +11,7 @@ static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 const N: usize = 256;
 
 fn main() {
-    println!("layout,capture,rights_per_job,jobs,first_release,final_release,final_bytes");
+    println!("right,capture,rights_per_job,jobs,first_release,final_release,final_bytes");
     for clones in [1, 16] {
         trial::<0>(clones);
         trial::<4096>(clones);
@@ -19,19 +19,8 @@ fn main() {
 }
 
 fn trial<const SIZE: usize>(clones: usize) {
-    for (layout, start, compact) in [
-        (
-            "separate",
-            backends::ticket as fn(usize, usize) -> std::io::Result<Runtime>,
-            false,
-        ),
-        ("inline", backends::inline, false),
-        ("atomic", backends::atomic, false),
-        ("separate-relay", backends::ticket, true),
-        ("inline-relay", backends::inline, true),
-        ("atomic-relay", backends::atomic, true),
-    ] {
-        let rt = start(1, N).unwrap();
+    for (layout, compact) in [("direct", false), ("relay", true)] {
+        let rt = runtimes::fixed(1, N).unwrap();
         let local = LocalExecutor::new();
         let mut tasks = Vec::with_capacity(N);
         let mut last = Vec::<AbortHandle>::with_capacity(N);

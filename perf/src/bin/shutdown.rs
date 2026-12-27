@@ -1,7 +1,6 @@
 //! Shutdown cost with retained handles and a known count of started tasks.
-#[path = "../../../crates/ritsu/tests/support/backends.rs"]
-mod backends;
-
+#[path = "../../../crates/ritsu/tests/support/runtimes.rs"]
+mod runtimes;
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{
     alloc::System,
@@ -89,12 +88,9 @@ fn sample(name: &str, workers: usize, tasks: usize, round: usize) {
         let batch = prepare(tasks, |body| rt.spawn(body));
         measure(name, workers, round, batch, || rt.shutdown_timeout(LIMIT));
     } else {
-        let start: backends::Start = match name {
-            "fixed" => backends::fixed,
-            #[cfg(target_has_atomic = "64")]
-            "embedded" => backends::embedded,
-            #[cfg(target_has_atomic = "64")]
-            "atomic" => backends::atomic,
+        let start: runtimes::Start = match name {
+            "fixed" => runtimes::fixed,
+            "stealing" => runtimes::stealing,
             _ => unreachable!(),
         };
         let rt = start(workers, CAPACITY).unwrap();
@@ -116,15 +112,8 @@ fn sample(name: &str, workers: usize, tasks: usize, round: usize) {
 }
 
 fn main() {
-    let mut names = [
-        "tokio",
-        "fixed",
-        #[cfg(target_has_atomic = "64")]
-        "embedded",
-        #[cfg(target_has_atomic = "64")]
-        "atomic",
-    ];
-    println!("backend,workers,started_tasks,round,shutdown_ns,allocations,allocated_bytes");
+    let mut names = ["tokio", "fixed", "stealing"];
+    println!("runtime,workers,started_tasks,round,shutdown_ns,allocations,allocated_bytes");
     for workers in [1, 4] {
         for tasks in [0, workers * CAPACITY] {
             for round in 0..8 {

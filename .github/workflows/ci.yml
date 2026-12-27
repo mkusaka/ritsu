@@ -27,7 +27,7 @@ jobs:
           - io-controls
           - storage-controls
           - comparison
-          - compact
+          - features
           - uring
           - miri-memory
           - miri-tasks

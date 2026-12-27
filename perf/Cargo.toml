@@ -8,7 +8,7 @@ publish = false
 edition = "2021"
 
 [dependencies]
-ritsu = { path = "../crates/ritsu", features = ["compact"] }
+ritsu = { path = "../crates/ritsu" }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
 smol = "2"
 async-task = "4"

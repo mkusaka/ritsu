@@ -25,7 +25,7 @@ fn main() {
         .build()
         .unwrap();
     let local = tokio::task::LocalSet::new();
-    let ex = ritsu::compact::Executor::with_capacity(N);
+    let ex = ritsu::LocalExecutor::new();
     println!("round,variant,ns");
     for round in 0..=12 {
         for pos in 0..3 {
@@ -65,7 +65,7 @@ fn main() {
             if round != 0 {
                 println!(
                     "{round},{},{elapsed}",
-                    ["tokio_yield", "compact_yield", "compact_charge"][mode]
+                    ["tokio_yield", "local_yield", "local_charge"][mode]
                 );
             }
         }

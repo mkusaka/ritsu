@@ -1,6 +1,6 @@
-//! Bounded ticket pool. Separate rejection and steady batch throughput.
-#[path = "../../../crates/ritsu/tests/support/backends.rs"]
-mod backends;
+//! Bounded admission. Separate rejection and steady batch throughput.
+#[path = "../../../crates/ritsu/tests/support/runtimes.rs"]
+mod runtimes;
 use ritsu::{runtime::SpawnErrorKind, LocalExecutor};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{alloc::System, future::pending, hint::black_box, time::Instant};
@@ -9,7 +9,7 @@ static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 const N: usize = 128;
 const BATCHES: usize = 128;
 fn main() {
-    let rt = backends::ticket(1, N).unwrap();
+    let rt = runtimes::stealing(1, N).unwrap();
     let ex = LocalExecutor::new();
     let held: Vec<_> = (0..N).map(|_| rt.spawn(pending::<()>()).unwrap()).collect();
     let marker = rt.spawner();

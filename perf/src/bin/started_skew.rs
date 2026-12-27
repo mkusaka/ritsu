@@ -1,7 +1,7 @@
 //! Active subsets selected after admission, initial steals and first poll.
 #![forbid(unsafe_code)]
-#[path = "../../../crates/ritsu/tests/support/backends.rs"]
-mod backends;
+#[path = "../../../crates/ritsu/tests/support/runtimes.rs"]
+mod runtimes;
 use ritsu::{coop, oneshot, LocalExecutor};
 use std::{
     future::{poll_fn, Future},
@@ -34,14 +34,8 @@ fn assign(first: usize) -> Vec<usize> {
     order
 }
 
-fn sample(label: &str, round: usize, first: usize, work: usize) {
-    let rt = match label {
-        "steal" => backends::stealing(2, SLOTS),
-        #[cfg(target_has_atomic = "64")]
-        "slots" => backends::slots(2, SLOTS),
-        _ => unreachable!(),
-    }
-    .unwrap();
+fn sample(round: usize, first: usize, work: usize) {
+    let rt = runtimes::stealing(2, SLOTS).unwrap();
     let ex = LocalExecutor::new();
     let sp = rt.spawner();
     let owners = [0, 1].map(|id| {
@@ -128,7 +122,7 @@ fn sample(label: &str, round: usize, first: usize, work: usize) {
     assert_eq!(n, SLOTS * TURNS);
     samples.sort_unstable();
     println!(
-        "{label},{round},{work},{first},{},{n},{},{},{},{}",
+        "{round},{work},{first},{},{n},{},{},{},{}",
         SLOTS - first,
         samples[n / 2],
         samples[n * 99 / 100],
@@ -138,20 +132,14 @@ fn sample(label: &str, round: usize, first: usize, work: usize) {
 }
 
 fn main() {
-    println!("scheduler,round,work,first,second,yields,p50_ns,p99_ns,p999_ns,elapsed_ns");
+    println!("round,work,first,second,yields,p50_ns,p99_ns,p999_ns,elapsed_ns");
     for round in 0..=9 {
         for work in [0, 512, 4096] {
             let mut loads = [8, 12, 16];
             loads.rotate_left(round % 3);
             for load in loads {
                 let first = if round % 2 == 0 { load } else { SLOTS - load };
-                for label in [
-                    "steal",
-                    #[cfg(target_has_atomic = "64")]
-                    "slots",
-                ] {
-                    sample(label, round, first, work);
-                }
+                sample(round, first, work);
             }
         }
     }

@@ -1,7 +1,7 @@
 //! One worker, one producer, bounded outstanding task bodies. The same
 //! controller polls both admission futures and joins in submission order.
-#[path = "../../../crates/ritsu/tests/support/backends.rs"]
-mod backends;
+#[path = "../../../crates/ritsu/tests/support/runtimes.rs"]
+mod runtimes;
 use ritsu::LocalExecutor;
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{
@@ -82,18 +82,17 @@ async fn batch<F, H, E>(
     reason = "collect admitted handles before joining any task"
 )]
 fn main() {
-    println!("backend,capacity,work,round,tasks,pending_submissions,pending_polls,submit_ns,total_ns,p50_ns,p99_ns,max_ns,allocations,allocated_bytes");
+    println!("runtime,capacity,work,round,tasks,pending_submissions,pending_polls,submit_ns,total_ns,p50_ns,p99_ns,max_ns,allocations,allocated_bytes");
     let controller = LocalExecutor::new();
     for work in [0, 2048] {
         for capacity in [1, 32, TASKS] {
             for round in 0..=6 {
-                let mut cases: [(&str, Option<backends::Start>); 4] = [
-                    ("fixed", Some(backends::fixed)),
-                    ("inline", Some(backends::inline)),
-                    ("bounded", Some(|w, c| backends::bounded(w, c, 512))),
+                let mut cases: [(&str, Option<runtimes::Start>); 3] = [
+                    ("fixed", Some(runtimes::fixed)),
+                    ("stealing", Some(runtimes::stealing)),
                     ("tokio", None),
                 ];
-                cases.rotate_left(round % 4);
+                cases.rotate_left(round % 3);
                 for (name, build) in cases {
                     if let Some(build) = build {
                         let runtime = build(1, capacity).unwrap();

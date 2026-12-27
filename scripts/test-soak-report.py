@@ -1,11 +1,10 @@
-"""Exercise the native scheduler gates without a kernel ring."""
+"""Exercise the native soak gate without a kernel ring."""
 import pathlib
 import runpy
 import unittest
 
 report = runpy.run_path(str(pathlib.Path(__file__).with_name("soak-report.py")))["report"]
-SAMPLE = """scheduler=ticket-stealing
-ms=32000 rounds=256 file_cancel=3 sampled_peak_fd=6 rss_kib=Some(2000)
+SAMPLE = """ms=32000 rounds=256 file_cancel=3 sampled_peak_fd=6 rss_kib=Some(2000)
 ms=2432000 rounds=512 file_cancel=4 sampled_peak_fd=7 rss_kib=Some(2001)
 post_warmup_samples=2 rss_kib_per_hour=Some(1.5) first_kib=Some(2000) latest_kib=Some(2001)
 backend=Native ms=7200000 rounds=512 jobs=8192 files=12288 aborted_jobs=4096 cancelled_files=4 fd_before=Some(5) fd_after=Some(5) sampled_peak_fd=7 sampled_peak_rss_kib=Some(2001)
@@ -41,16 +40,8 @@ class Summary(unittest.TestCase):
         self.assertIn("7,932 six-lane waves", check["report"](records, 1800, checkpoints=True))
         self.assertIn("31,728 recoveries", check["pressure_report"](records, 1800, mixed=True))
 
-    def test_scheduler(self):
-        self.assertIn("ticket-stealing", report(SAMPLE, 7200))
-        default = SAMPLE.replace("ticket-stealing", "work-stealing")
-        self.assertIn("work-stealing", report(default, 7200, "work-stealing"))
-        with self.assertRaises(ValueError):
-            report(default.replace("fd_after=Some(5)", "fd_after=Some(7)"), 7200, "work-stealing")
-        atomic = SAMPLE.replace("ticket", "atomic")
-        self.assertIn("atomic-stealing", report(atomic, 7200, "atomic-stealing"))
-        with self.assertRaises(ValueError):
-            report(atomic, 7200)
+    def test_complete_run(self):
+        self.assertIn("8,192", report(SAMPLE, 7200))
 
     def test_stall_policy(self):
         bounded = SAMPLE + "stall_ms=3000\n"
@@ -74,7 +65,6 @@ class Summary(unittest.TestCase):
             SAMPLE.replace("fd_after=Some(5)", "fd_after=Some(6)"),
             SAMPLE.replace("Some(1.5)", "Some(nan)"),
             SAMPLE.replace("Some(1.5)", "Some(0.5)"),
-            SAMPLE + "scheduler=atomic-stealing\n",
         ):
             with self.subTest(log=broken), self.assertRaises(ValueError):
                 report(broken, 7200)

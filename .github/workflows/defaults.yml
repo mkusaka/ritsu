@@ -1,4 +1,4 @@
-name: Default driver and backend
+name: Default driver
 on:
   workflow_dispatch:
     inputs:
@@ -7,7 +7,7 @@ on:
         default: '5'
       variants:
         description: Current default, candidate and further labels
-        default: 'mutex,atomic-slots,tokio'
+        default: 'ritsu-thread,ritsu-worker,tokio'
   push:
     branches: [main]
     paths:
@@ -22,7 +22,7 @@ concurrency:
   group: defaults-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 env:
-  VARIANTS: ${{ inputs.variants || 'mutex,atomic-slots,tokio' }}
+  VARIANTS: ${{ inputs.variants || 'ritsu-thread,ritsu-worker,tokio' }}
 jobs:
   limits:
     runs-on: ubuntu-24.04

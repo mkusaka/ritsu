@@ -36,9 +36,7 @@ case "${1:-all}" in
         withdrawal_during_transfer busy_abort_and_stale_wakes pinned_reentry_can_cancel \
         stale_wakes_and_abort_handles shutdown_retires_sparse graceful_close_attempts \
         failed_release_observes
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test ticket_executor delayed_result_callbacks
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test inline --test atomic_pool --test ticket_pool --test cancellation --test reset --test drain --test future --test join_set --test alignment --test groups --test initialization --test worker_cleanup --test join --test poll_cleanup --test teardown
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib close_between_steal_and_install
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test remote_task --test stealing --test cancellation --test reset --test drain --test future --test join_set --test alignment --test groups --test initialization --test worker_cleanup --test join --test poll_cleanup --test teardown
     ;;
   miri-sync)
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test blocking --test fanout --test rendezvous --test pipe --test phaser --test priority --test actor --test committed --test mailbox --test future_set --test stream --test task_local --test supervisor --test time
@@ -60,21 +58,16 @@ case "${1:-all}" in
     MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features uring uring::owner
     MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test fs independent_loans
     ;;
-  compact)
+  features)
     bash scripts/dependencies.sh
     cargo +stable clippy --locked --workspace --all-features --all-targets -- -D warnings
-    cargo +stable nextest run --locked -p ritsu --features compact --test compact
     cargo +stable nextest run --locked -p ritsu --features process --test signal --test process
     cargo +stable nextest run --locked -p ritsu --features process --lib process::
     cargo +stable nextest run --locked -p ritsu --features test-clock --test test_clock --test timer_properties
     cargo +stable test --locked -p ritsu --features test-clock --doc test_clock
-    cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin cold
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin publication
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin remote
-    cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin ticket_reuse
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin retirement
-    cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin burst
-    cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin compact_signals
     ;;
   uring)
     python3 scripts/test-soak-report.py
@@ -82,8 +75,8 @@ case "${1:-all}" in
     RITSU_REQUIRE_DIRECT=1 RITSU_REQUIRE_URING=1 cargo +stable nextest run --success-output immediate --locked -p ritsu --features uring --lib --test uring --test files --test byte_stream
     cargo +stable test --locked -p ritsu --example soak
     cargo +stable build --locked -p ritsu --features uring --example soak
-    RITSU_TICKET_STEALING=1 RITSU_SOAK_SECONDS=160 RITSU_REQUIRE_URING=1 timeout 250s target/debug/examples/soak
-    RITSU_STALL_MS=3000 RITSU_ATOMIC_STEALING=1 RITSU_SOAK_SECONDS=30 RITSU_REQUIRE_URING=1 timeout 70s target/debug/examples/soak
+    RITSU_SOAK_SECONDS=160 RITSU_REQUIRE_URING=1 timeout 250s target/debug/examples/soak
+    RITSU_STALL_MS=3000 RITSU_SOAK_SECONDS=30 RITSU_REQUIRE_URING=1 timeout 70s target/debug/examples/soak
     ;;
   models)
     bash scripts/memory.sh
@@ -154,7 +147,7 @@ case "${1:-all}" in
     bash "$0" proofs
     ;;
   extended)
-    for suite in all models temporal comparison compact; do bash scripts/check.sh "$suite"; done
+    for suite in all models temporal comparison features; do bash scripts/check.sh "$suite"; done
     ;;
-  *) echo "Usage: bash scripts/check.sh [miri|miri-memory|miri-tasks|miri-sync|miri-io|fast|stable|compact|uring|affected|proofs|runtime-proofs|library-proofs|models|temporal|liveness|runtime-controls|io-controls|storage-controls|comparison|all|extended]" >&2; exit 2 ;;
+  *) echo "Usage: bash scripts/check.sh [miri|miri-memory|miri-tasks|miri-sync|miri-io|fast|stable|features|uring|affected|proofs|runtime-proofs|library-proofs|models|temporal|liveness|runtime-controls|io-controls|storage-controls|comparison|all|extended]" >&2; exit 2 ;;
 esac
