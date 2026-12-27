@@ -18,6 +18,50 @@ mod queue {
     include!("support/paused.rs");
 
     #[test]
+    fn close_after_snapshot_forwards_the_sealed_word_before_rollback() {
+        use super::{thread, Arc};
+        use std::cell::Cell as Counter;
+
+        for local in [false, true] {
+            loom::model(move || {
+                let q = Arc::new(BoxQueue::new());
+                let id = q.0.reserve().unwrap();
+                let value = Box::new(42u8);
+                let address = std::ptr::from_ref(value.as_ref());
+                q.0.cells[id].store(value);
+
+                // Pause apply_word after its load but before its first CAS.
+                // The second step must use the actual winner of that CAS.
+                let calls = Counter::new(0);
+                let accepted = q.0.fifo.apply_word(|word| {
+                    let step = push_word(word, id as u8, local);
+                    match calls.get() {
+                        0 => {
+                            assert_eq!(word, 0);
+                            assert!(step.1);
+                            let closer = q.clone();
+                            assert!(thread::spawn(move || closer.close()).join().unwrap());
+                        }
+                        1 => assert_eq!((word, step), (8u64 << 56, (word, false))),
+                        _ => panic!("a sealed snapshot cannot need another CAS"),
+                    }
+                    calls.set(calls.get() + 1);
+                    step
+                });
+                assert!(!accepted);
+                assert_eq!(calls.get(), 2);
+                assert!(q.try_pop().is_none());
+                assert_eq!(mask(&q), 254);
+                let returned = q.0.release(id);
+                assert_eq!(address, std::ptr::from_ref(returned.as_ref()));
+                assert_eq!(*returned, 42);
+                assert_eq!(mask(&q), 255);
+                assert!(q.0.reserve().is_none());
+            });
+        }
+    }
+
+    #[test]
     fn counted_loan_survives_predecessor_release_during_rollback() {
         use super::{strong::Strong, sync::atomic::AtomicUsize, thread, Arc};
 
@@ -439,6 +483,36 @@ fn counted_steal_racing_close_preserves_the_sealed_balance() {
             assert_eq!(loan.0.load(Ordering::Relaxed), 0);
             drop(pinned);
             assert_eq!(drops.load(Ordering::Relaxed), 1);
+        });
+    }
+}
+
+#[test]
+fn racing_closers_return_the_first_box_once() {
+    for pinned in [false, true] {
+        loom::model(move || {
+            let q = Arc::new(BoxQueue::new());
+            let peer = q.clone();
+            let value = Box::new(42);
+            let original = std::ptr::from_ref(value.as_ref());
+            let publisher = thread::spawn(move || {
+                let rejected = if pinned {
+                    peer.try_push_local(value).err()
+                } else {
+                    peer.try_push(value).err()
+                };
+                (rejected, peer.close())
+            });
+            let won = q.close();
+            let claimed = q.try_pop();
+            let (rejected, other) = publisher.join().unwrap();
+            assert_ne!(won, other);
+            assert_ne!(rejected.is_some(), claimed.is_some());
+            let returned = rejected.or(claimed).unwrap();
+            assert_eq!(original, std::ptr::from_ref(returned.as_ref()));
+            assert!(!q.close());
+            assert!(q.try_pop().is_none());
+            assert_eq!(queue::mask(&q), 255);
         });
     }
 }

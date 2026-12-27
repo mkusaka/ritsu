@@ -5075,3 +5075,219 @@ word. A second call on the same view must report an already
 closed queue and preserve the original closure timestamp before
 reservation and rollback. The argument uses the pinned verifier's
 history insertion and timestamp monotonicity lemmas.
+
+### B433. Admit the first live FIFO ticket before closure
+
+The same weak FIFO can begin open, observe its initial word and
+attempt the actual first publication using either affinity. On
+success the two-image history is valid input to the close proof.
+The production push calculation retains the selected slot under
+the affinity bit. A CAS loss keeps the original empty history.
+No physical grant follows from setting the FIFO word alone.
+
+### B434. Route a closed FIFO ticket to the original slot
+
+The owner that observes the closed, nonempty word must pop the
+original slot even for a pinned ticket. The native pop calculation
+clears the lane and preserves closure. A successful CAS leaves a
+sealed empty word. A loss changes neither FIFO history nor slot
+ownership. The required lower bound on the reader's view is the
+one produced by a winning close.
+
+### B435. Preserve a ticket through FIFO and mask closure
+
+The successful publication, close, mask seal and owner pop can
+run against the same permissions. The timestamp from closing the
+FIFO survives the intervening mask operations. Only a winning
+withdrawal returns the selected slot. Losses return distinct retry
+points with the precise FIFO and mask frontier for each one.
+
+### B436. Spend the withdrawal on a typed physical receipt
+
+The owner consumes the index returned by the real FIFO claim to
+exchange the pointer, return the slot bit and recover exactly the
+recorded payload. The resulting free mask remains sealed. At any
+retry point the caller retains the entire unchanged array of
+physical permissions, including the still-live box receipt.
+
+### B437. Start from allocation and return the actual suspended state
+
+The one-payload weak client now creates every cell and both words
+before reserving the slot. On a full successful path it recovers
+the same value, an empty cell and a sealed all-free mask. A lost
+initial reservation returns the untouched input. A later CAS loss
+returns a typed suspended state containing the physical receipt,
+the two words and their permissions, the view and the retry
+position. All other cells remain empty. There is one caller in
+this schedule and no claim of progress after a lost attempt.
+
+### B438. Keep enough history to enter the recorded retry stage
+
+All three stage predicates now cover the permissions needed by
+the next call. A close loss keeps the valid header history. A
+withdrawal loss preserves a view reaching the closed FIFO word.
+The same routing function accepts any of the three stages and
+cannot return an earlier stage on failure. This avoids publishing
+or closing twice when a caller retries withdrawal.
+
+### B439. Re-enter delivery with the exact original physical receipt
+
+The resumed operation borrows the same mask and FIFO permissions
+and uses the slot id retained on suspension. Another failure must
+return the same cell array and identical typed receipts, with
+the same word locations and no regression in retry stage. The
+function accepts no replacement payload, pointer or mask image.
+
+### B440. Bound effective retries without assuming a CAS winner
+
+The bounded client counts calls that actually advance the retry
+stage, including final delivery. At most three calls can advance
+a single delivery. Unchanged retries spend the supplied budget
+and can occur arbitrarily often. On exhaustion the same physical
+receipt, cells and atomic locations remain available for the next
+budget. The client does not promise a bound on total retries.
+
+### B441. Reject hidden withdrawal and spurious progress
+
+Two controls now target the distinction between a changed FIFO
+and an unchanged retry. Suppressing a real claim must violate the
+preserved-history contract. Counting an unchanged retry as progress
+must violate the remaining-stage bound.
+
+### B442. Race publication against two real closers
+
+The Loom test shares one queue between its publisher and a
+competing closer. Either affinity must produce one winning close
+and one original box, returned on rejection or removed by the
+owner pop. No repeated close can win and all seven credits must
+be present under the closing bit after both threads finish.
+
+### B443. Bind publication, withdrawal and retry to their move sites
+
+The queue checker now mutates eight more source cuts. These cover
+the actual slot and affinity passed to publication, both word CAS
+arguments, the selected withdrawal index and physical receipt,
+and the stage used on entry and retry. The report derives its
+mutation count directly from the tested table.
+
+### B444. Export the release message consumed by a winning close
+
+The publishing RMW now records a message covering the sender's
+view before its snapshot. A winning close imports the preceding
+FIFO message even when an older observation led to its CAS.
+The proof uses the actual AcqRel operation, without joining
+the two threads' views by hand.
+
+### B445. Split sender and owner views in the delivery client
+
+Placement and publication now run with the sender's weak view.
+Closure, mask sealing, withdrawal and physical consumption use a
+second supplied view. A close immediately following publication
+must import the sender's pre-publication view through the FIFO
+message. A suspension returns both thread permissions separately.
+The calls are serialized cuts with separate views, not simultaneous
+borrows of the same physical permission.
+
+### B446. Carry placement visibility through suspended delivery
+
+The successful pointer exchange identifies the exact message at the selected
+cell's last timestamp. A failed ticket publication preserves the sender's
+view. After publication the FIFO history carries that message across failed
+close attempts. After close the worker retains it through sealing and failed
+withdrawals. The withdrawal entry assertion applies to both initial and resumed
+delivery. This single-box client owns both tokens during suspension and does
+not model arbitrary third-party writes between retries.
+
+### B447. Export placement visibility at physical retirement
+
+The withdrawal CAS preserves the reader view on both outcomes. The exact
+message that entered through the FIFO is present when the worker removes the
+pointer. Its final view and the released free bit both contain that message.
+The guarded call in the index-attempt macro still runs the original CAS. Only
+the success-view proof is inserted between the call and the returned result.
+
+### B448. Stale publication after a competing close
+
+A sender can observe either timestamp in the two-entry empty-to-closed
+history. Observing the close rejects directly. A stale empty observation
+takes the actual packed push and CAS path. It can only report a retry,
+with unchanged FIFO permission. No freshness or value correspondence is
+inferred from a failed CAS. The client does not treat a stale failure as
+authorization to reclaim the private box.
+
+### B449. Close between placement and publication
+
+A competing worker now takes a suspended publisher's initially empty
+FIFO through close and mask seal. It returns all physical receipts,
+the cell array and the publisher's view unchanged. A failed close
+preserves the normal publication retry. A successful close retains
+the old empty entry needed for the stale sender proof. The two
+permissions are borrowed in sequence at this cut.
+
+### B450. Recover the unpublished allocation after a racing close
+
+The sender reuses the same suspended physical receipt. A stale CAS
+loss returns the unchanged cells and words for retry. A confirmed
+rejection removes the original pointer, restores the sealed all-free
+mask and extracts exactly the supplied value. All seven receipts are
+then empty. A view already reaching the close cannot take the retry
+branch. Eventual observation of that timestamp remains conditional.
+
+### B451. Guard the competing close and rollback argument flow
+
+Seven additional source mutations redirect the sender's stale publication
+and CAS, alter the closing FIFO or view, or substitute rollback arguments
+and receipts. The checker binds these call sites to the previously checked
+atomic, packed-word and extraction bodies.
+
+### B452. Feed the losing CAS result directly to the next push
+
+After a stale snapshot, the production refresh macro discards the
+candidate response and forwards the returned word. When it matches
+the single competing close, another packed push rejects without
+another load or CAS. This resolves rollback even when the initial
+snapshot was stale. Other unequal values remain possible in the
+pinned verifier contract. Those outcomes retain the physical loan
+and do not grant a release. Three source mutations guard the refresh
+and second step.
+
+### B453. Exercise the native losing CAS under Loom
+
+A packed step pauses after the actual FIFO load and joins a competing
+closer before the CAS. Both affinity modes must run exactly two steps,
+with the sealed word supplied to the second. The staged box is never
+visible through pop. Physical rollback must preserve its address and
+restore all seven credits under the closed bit. This tests one forced
+interleaving at the failed-CAS contract boundary.
+
+### B454. Recover both public sender allocations across close
+
+A native test starts two publishers and a closer with six pinned entries
+and a single remaining credit. One publisher can also request affinity.
+After close the oldest thief must be refused. The owner recovers the
+accepted identities in order.
+Both senders' allocations survive queue destruction whether rejected or
+detached, and all eight destructors run exactly once. This test uses the
+public interface and is suitable for the existing BoxQueue Miri target.
+
+### B455. Feasibility of repeated live weak handoff
+
+The native owner projection already checks the slot under its permission,
+the two retains, the shared debit probe, its guarded fallback and the final
+field release. These cuts can establish that a succession of upgraded
+handles preserves both physical allocation identities while each successor
+borrows across its predecessor's retirement. This needs no extra assumption
+about a stale probe. The SC permission serializes the counter cuts and the
+slot permission stands for lock ownership. Arbitrary lock scheduling,
+unwinding and the native allocator remain outside this claim.
+
+### B456. Carry a live observer and one owner through repeated upgrades
+
+The generated owner client now runs an arbitrary finite sequence before
+its final close. Every step uses the observed slot, upgrades into both
+allocations and borrows the new payload during its predecessor's physical
+debit and anchor release. The input supplies an arbitrary count observation
+to select the fast or locked path. The surviving pair must restore both
+counts to two, keep the original slot credit and preserve each allocation's
+resource and deallocator. The caller then performs the existing final close,
+denied upgrade and observer drain.

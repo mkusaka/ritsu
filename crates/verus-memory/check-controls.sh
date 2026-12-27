@@ -3122,6 +3122,42 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: a close cannot win again on an unchanged word.'
+    cp crates/verus-memory/irc11/box_address.rs "$tmp/irc11/"
+    sed -i 's/Some(index)=>Ok(index)/Some(_)=>Ok(7u8)/' "$tmp/irc11/box_address.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_address.rs" --verify-root --verify-function route_ticket >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'function box_address::route_ticket (selected functions)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: closing and draining cannot redirect a ticket.'
+    cp crates/verus-memory/irc11/box_address.rs "$tmp/irc11/"
+    sed -i 's/base:Ghost(base),id,local,stage/base:Ghost(base),id:7u8,local,stage/' "$tmp/irc11/box_address.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_address.rs" --verify-root --verify-function deliver_first >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'function box_address::deliver_first (selected functions)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a suspended delivery must retain its physical slot.'
+    cp crates/verus-memory/irc11/box_address.rs "$tmp/irc11/"
+    sed -i 's/Ok(delivered)=>delivered,/Ok(_)=>None,/' "$tmp/irc11/box_address.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_address.rs" --verify-root --verify-function withdraw_closed >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'function box_address::withdraw_closed (selected functions)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a winning withdrawal cannot report contention.'
+    cp crates/verus-memory/irc11/box_address.rs "$tmp/irc11/"
+    sed -i 's/if steps_left(pending.stage)<before/if steps_left(pending.stage)<=before/' "$tmp/irc11/box_address.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_address.rs" --verify-root --verify-function retry_budget >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'invariant not satisfied' "$tmp/log" ||
+       ! grep -Fq 'steps_left(pending.stage)+advances<=steps_left(state.stage)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: unchanged retries cannot be counted as stage advances.'
 fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then

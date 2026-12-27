@@ -555,6 +555,73 @@ fn retire_observers<T>(weak:Counted<Slot<T>>,trace:Vec<(bool,usize,usize)>,Track
     assert(visits<=2*trace.len() && spent<=3*trace.len()+1);
 }
 
+
+// Both allocation identities survive each handoff. The slot's own credit
+// and the observer's root are fixed while their peers rotate.
+spec fn active_rights<T>(weak:&Counted<Slot<T>>,anchor:&Counted<Slot<T>>,owner:&Counted<T>,
+    roots:&Pool<Slot<T>>,owners:&Pool<T>,
+    permit:&vstd::cell::pcell::PointsTo<Option<Counted<T>>>)->bool {
+    &&& linked(weak.ptr.as_ptr(),roots) && roots.count.value()==2
+    &&& linked(owner.ptr.as_ptr(),owners) && owners.count.value()==2
+    &&& anchor.ptr.as_ptr()==weak.ptr.as_ptr()
+    &&& owns(roots,&weak.ownership@) && owns(roots,&anchor.ownership@)
+    &&& permit.id()==roots.credit.resource().value().value.id()
+    &&& permit.value().is_some() && permit.value().unwrap().ptr.as_ptr()==owner.ptr.as_ptr()
+    &&& owns(owners,&owner.ownership@) && owns(owners,&permit.value().unwrap().ownership@)
+}
+
+#[verifier::spinoff_prover]
+fn live_handoffs<T>(weak:&Counted<Slot<T>>,initial:Counted<Slot<T>>,first_owner:Counted<T>,
+    trace:&Vec<(bool,usize,usize)>,Tracked(initial_roots):Tracked<Pool<Slot<T>>>,
+    Tracked(initial_owners):Tracked<Pool<T>>,
+    Tracked(permit):Tracked<&mut vstd::cell::pcell::PointsTo<Option<Counted<T>>>>)
+    ->(out:(Counted<Slot<T>>,Counted<T>,Tracked<Pool<Slot<T>>>,Tracked<Pool<T>>))
+    requires active_rights(weak,&initial,&first_owner,&initial_roots,&initial_owners,old(permit)),
+    ensures active_rights(weak,&out.0,&out.1,&out.2@,&out.3@,final(permit)),
+        out.1.ptr.as_ptr()==first_owner.ptr.as_ptr(),final(permit).value()==old(permit).value(),
+        out.2@.credit.resource()==initial_roots.credit.resource(),out.2@.free==initial_roots.free,
+        out.3@.credit.resource()==initial_owners.credit.resource(),out.3@.free==initial_owners.free,
+{
+    let tracked mut owners=initial_owners;
+    let tracked mut roots=initial_roots;
+    let p=first_owner.as_ptr();
+    let mut owner=first_owner;
+    let mut anchor=initial;
+    let mut i=0usize;
+    while i<trace.len()
+        invariant i<=trace.len(),active_rights(weak,&anchor,&owner,&roots,&owners,permit),
+            owner.ptr.as_ptr()==p,p==first_owner.ptr.as_ptr(),permit.value()==old(permit).value(),
+            roots.credit.resource()==initial_roots.credit.resource(),roots.free==initial_roots.free,
+            owners.credit.resource()==initial_owners.credit.resource(),owners.free==initial_owners.free,
+        decreases trace.len()-i,
+    {
+        let seen=trace[i].2;
+        proof {weak.ownership.borrow().agree(&roots.credit);}
+        let slot=weak.deref();
+        let occupied=slot.borrow(Tracked(&*permit));
+        let (Tracked(expanded),pair)=retain_pair(weak,Tracked(roots),occupied,Tracked(&mut owners));
+        let next=match pair {
+            Upgrade::Active(a,h)=>Some((a,h)),
+            _=>None,
+        };
+        let (new_anchor,new_owner)=next.unwrap();
+        assert(expanded.count.value()==3 && owners.count.value()==3);
+        proof {new_owner.ownership.borrow().agree(&owners.credit);}
+        let held=new_owner.deref();
+        let (removed,Tracked(rest))=drop_active(slot.borrow_mut(Tracked(&mut *permit)),
+            p,owner,seen,Tracked(owners));
+        assert(removed.is_none());
+        let Tracked(left)=anchor.release(Tracked(expanded),|_:Slot<T>| ()).unwrap_err();
+        let still_live=use_ref(held);
+        assert(*still_live==initial_owners.credit.resource().value().value);
+        proof {roots=left;owners=rest;}
+        owner=new_owner;
+        anchor=new_anchor;
+        i+=1;
+    }
+    (anchor,owner,Tracked(roots),Tracked(owners))
+}
+
 // Both allocation receipts originate here. A real observer remains
 // live across the detached payload's callback and is the last root.
 #[verifier::spinoff_prover]
@@ -607,8 +674,8 @@ fn checked_cycle<T>(value:T,trace:Vec<(bool,usize,usize)>)->(out:T)
     assert(owns(&owners,&successor.ownership@));
     let held=use_ref(live);
     assert(*held==value);
-    let owner=successor;
-    let anchor=replacement;
+    let (anchor,owner,Tracked(roots),Tracked(owners))=live_handoffs(&weak,replacement,successor,
+        &trace,Tracked(roots),Tracked(owners),Tracked(&mut permit));
     let (last,remaining)=drop_active(observer.borrow_mut(Tracked(&mut permit)),p,owner,3,Tracked(owners));
     let detached=last.unwrap();
     let payload=detached.as_ptr();

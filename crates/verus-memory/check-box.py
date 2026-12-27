@@ -203,6 +203,35 @@ def check(compact, exact, ordered):
         require(address, "close_transport!(true,flag,verus_exec_expr!({ let (_,Ghost(event))=set_bits(mask,flag,Tracked(&mut *bits), Tracked(&mut *owner),Ghost(base),Ghost(last),Ghost(before));")
         require(address, "let (observed,_,Ghost(read))=queue_atomic!(available mask, verus_exec_expr!(Tracked(&mut *owner)),verus_exec_expr!(Tracked(&*bits)));")
         require(address, "let choice=reserve_mask(observed);")
+        require(address, "let (candidate,allowed)=push_word(observed,id,local);")
+        require(address, "let attempt_result=attempt(a,observed,candidate,Tracked(&mut *p),Tracked(&mut *view),Ghost(base),Ghost(base),Ghost(0u64));")
+        require(address, "let (candidate,result)=pop_word(word);")
+        require(address, """index_attempt!(word,candidate,result,verus_exec_expr!({
+        let cas=attempt(fifo,word,candidate,Tracked(&mut *point),Tracked(&mut *reader),
+            Ghost(base),Ghost(last),Ghost(one_word(id,local)|(8u64<<56)));
+        proof {
+            if cas.is_ok() {
+                let c=cas.unwrap()@;
+                ThreadView::contains_strict_contains(c.end,c.op.intermediate_thread_view);
+                ThreadView::contains_trans(c.end,c.op.intermediate_thread_view,c.start);
+            }
+        }
+        cas
+    }))""")
+        require(address, "let (p,owned,Ghost(taken))=retire_at(cells,index,Tracked(&mut *states),Tracked(&mut *view),mask,Tracked(&mut *bits),Ghost(base),Ghost(last+1),Ghost(before|128u8));")
+        require(address, "Ok(box_extract!(p,consume(p,owned)).unwrap())")
+        require(address, "let result=deliver_cell(RetryPoint::Publish,&cells,id,local,Tracked(&mut states),")
+        require(address, "let result=deliver_cell(stage,&cells,id,local,Tracked(&mut states),")
+        require(address, "if let Some(response)=refresh_word!(current,answer) { return Ok(response); }")
+        require(address, "let (updated,accepted)=push_word(current,id,local);")
+        require(address, "index_attempt!(current,updated,accepted,verus_exec_expr!(attempt(fifo,current,updated,Tracked(&mut *point),Tracked(&mut *sender),Ghost(head),Ghost(head+1),Ghost(8u64<<56))))")
+        require(address, "let (next,granted)=push_word(seen,id,local);")
+        require(address, "index_attempt!(seen,next,granted,verus_exec_expr!(attempt(fifo,seen,next,Tracked(&mut *point),Tracked(&mut *sender),Ghost(head),Ghost(head+1),Ghost(8u64<<56))))")
+        require(address, "let result=close_word(&fifo,Tracked(&mut point),Tracked(&mut view),head,head,Ghost(0u64));")
+        require(address, "seal_returned(&mask,Tracked(&mut bits),Tracked(&mut view),base,Ghost(base@+1),Ghost(choose_slot(127).1));")
+        require(address, "let result=closed_publish_retry(&fifo,id,local,Tracked(&mut point),Tracked(&mut sender),head);")
+        require(address, "let (p,receipt,Ghost(removal))=retire_at(&cells,id,Tracked(&mut states),Tracked(&mut sender),&mask,Tracked(&mut bits),base,Ghost(base@+2),Ghost(left|128u8));")
+        require(address, "Ok(box_extract!(p,consume(p,receipt)).unwrap())")
         require(transfer, "let value = $take; let _ = $release; value")
         require(transfer, """
             match $ticket {
@@ -288,7 +317,7 @@ def check(compact, exact, ordered):
                         "release_slot(&q.mask,Tracked(&mut r.bits),id,")
 
     project(*sources)
-    for index, before, after in (
+    mutations = (
         (0, "Box::from_raw(value)", "Box::from_raw(ptr::null_mut())"),
         (0, "Box::into_raw(value)", "ptr::null_mut()"),
         (0, "drop(self.take());", ""),
@@ -336,7 +365,26 @@ def check(compact, exact, ordered):
         (8, "set_bits(mask,flag,", "set_bits(mask,0u8,"),
         (8, "available mask,", "available other,"),
         (8, "reserve_mask(observed)", "reserve_mask(0)"),
-    ):
+        (8, "push_word(observed,id,local)", "push_word(observed,id,false)"),
+        (8, "attempt(a,observed,candidate,", "attempt(a,candidate,observed,"),
+        (8, "pop_word(word);", "pop_word(0);"),
+        (8, "index_attempt!(word,candidate,result,", "index_attempt!(word,word,result,"),
+        (8, "retire_at(cells,index,", "retire_at(cells,0,"),
+        (8, "consume(p,owned)", "consume(p,other)"),
+        (8, "deliver_cell(RetryPoint::Publish,", "deliver_cell(RetryPoint::Close,"),
+        (8, "deliver_cell(stage,&cells,id,local", "deliver_cell(stage,&cells,id,false"),
+        (8, "refresh_word!(current,answer)", "refresh_word!(seen,answer)"),
+        (8, "push_word(current,id,local)", "push_word(current,id,false)"),
+        (8, "index_attempt!(current,updated,accepted,", "index_attempt!(current,updated,granted,"),
+        (8, "push_word(seen,id,local)", "push_word(seen,id,false)"),
+        (8, "attempt(fifo,seen,next,", "attempt(fifo,next,seen,"),
+        (8, "let result=close_word(&fifo,", "let result=close_word(&other,"),
+        (8, "seal_returned(&mask,Tracked(&mut bits),Tracked(&mut view),", "seal_returned(&mask,Tracked(&mut bits),Tracked(&mut sender),"),
+        (8, "closed_publish_retry(&fifo,id,local,", "closed_publish_retry(&fifo,id,false,"),
+        (8, "let (p,receipt,Ghost(removal))=retire_at(&cells,id,", "let (p,receipt,Ghost(removal))=retire_at(&cells,0,"),
+        (8, "Ok(box_extract!(p,consume(p,receipt))", "Ok(box_extract!(p,consume(p,other))"),
+    )
+    for index, before, after in mutations:
         changed = sources.copy()
         changed[index] = changed[index].replace(before, after, 1)
         try:
@@ -344,7 +392,7 @@ def check(compact, exact, ordered):
         except ValueError:
             continue
         raise ValueError(f"BoxQueue mutation survived: {before}")
-    return "BoxQueue source sites matched. Forty-seven mutations rejected."
+    return f"BoxQueue source sites matched. {len(mutations)} mutations rejected."
 
 
 def projection(owner):

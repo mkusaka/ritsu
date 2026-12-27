@@ -497,3 +497,54 @@ fn counted_cell_bursts_recover_every_share() {
     drop(root);
     assert_eq!(drops.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn two_publishers_racing_close_return_each_allocation_once() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    for local in [false, true] {
+        let q = BoxQueue::new();
+        for id in 0..6 {
+            let item = Box::new((id, Probe(drops.clone())));
+            assert!(q.try_push_local(item).is_ok());
+        }
+        let a = Box::new((6, Probe(drops.clone())));
+        let b = Box::new((7, Probe(drops.clone())));
+        let first = std::ptr::from_ref(a.as_ref());
+        let second = std::ptr::from_ref(b.as_ref());
+        let start = std::sync::Barrier::new(3);
+        let (left, right) = thread::scope(|scope| {
+            let left = scope.spawn(|| {
+                start.wait();
+                q.try_push(a)
+            });
+            let right = scope.spawn(|| {
+                start.wait();
+                if local {
+                    q.try_push_local(b)
+                } else {
+                    q.try_push(b)
+                }
+            });
+            start.wait();
+            assert!(q.close());
+            (left.join().unwrap(), right.join().unwrap())
+        });
+        assert!(left.is_err() || right.is_err());
+        // Closing excludes thieves even when the accepted item is movable.
+        assert!(q.try_steal_oldest().is_none());
+        for id in 0..6 {
+            assert_eq!(q.try_pop().unwrap().0, id);
+        }
+        let mut winner = q.try_pop();
+        let a = left.err().unwrap_or_else(|| winner.take().unwrap());
+        let b = right.err().unwrap_or_else(|| winner.take().unwrap());
+        assert!(winner.is_none());
+        assert!(q.try_pop().is_none());
+        assert_eq!(first, std::ptr::from_ref(a.as_ref()));
+        assert_eq!(second, std::ptr::from_ref(b.as_ref()));
+        drop(q);
+        assert_eq!(drops.load(Ordering::Relaxed), 6);
+        drop((a, b));
+        assert_eq!(drops.swap(0, Ordering::Relaxed), 8);
+    }
+}
