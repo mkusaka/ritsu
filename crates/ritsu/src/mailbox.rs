@@ -176,7 +176,7 @@ impl<T> Receiver<T> {
                 return done.ok_or(RecvError);
             }
             if let Some(wait) = listener.take() {
-                wait.await;
+                crate::channel::wait_for_retry(wait).await;
             } else {
                 listener = Some(self.inner.readable.listen());
             }

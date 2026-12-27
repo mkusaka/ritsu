@@ -247,7 +247,7 @@ impl<T> Receiver<T> {
             match self.recv_now(true) {
                 Ok(pair) => return Ok(pair),
                 Err(TryRecvError::Closed) => return Err(RecvError),
-                Err(TryRecvError::Empty) => listener.await,
+                Err(TryRecvError::Empty) => super::wait_for_retry(listener).await,
             }
         }
     }

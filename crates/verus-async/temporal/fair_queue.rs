@@ -3,6 +3,7 @@
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
 mod progress { include!("role_progress.rs"); }
+mod quota { include!("../proofs/budget.rs"); }
 
 
 // Reuse the full registration body and its checked contract. The
@@ -61,8 +62,8 @@ mod live_offer {
     // A closed channel has detached writer observers, not private offers.
     // An exhausted acknowledgement retains both the ticket and all rights.
     fn acknowledge_owned<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,PPtr<T>>,
-        ticket:&mut Option<u128>,wake:W,closed:bool,exhausted:bool,Tracked(r):Tracked<&mut Claims<T>>)
-        ->(out:(Option<Result<(),T>>,Option<W>,bool))
+        ticket:&mut Option<u128>,wake:W,closed:bool,left:u32,Tracked(r):Tracked<&mut Claims<T>>)
+        ->(out:(Option<Result<(),T>>,Option<W>,bool,u32))
         requires claim_table(old(offers)@,*old(r)),btree_map_wf(old(writers)),btree_map_wf(old(offers)),
             old(ticket).is_some(),
             if closed {old(writers)@.is_empty()} else {old(writers)@.dom()==old(offers)@.dom()},
@@ -71,6 +72,8 @@ mod live_offer {
             ({
                 let id=old(ticket).unwrap();
                 let accepted=!old(r).contains_key(id);
+                let exhausted=left==0;
+                &&& out.3+(if out.0.is_some() {1int} else {0int})==left
                 &&& out.2==(exhausted && (accepted || closed))
                 &&& out.0.is_some()==(!exhausted && (accepted || closed))
                 &&& out.0.is_none() ==> *final(ticket)==*old(ticket) && *final(r)==*old(r)
@@ -92,6 +95,9 @@ mod live_offer {
             }),
     {
         let id=ticket.unwrap();
+        let exhausted=left==0;
+        let terminal=!offers.contains_key(&id) || closed;
+        let after=if terminal && !exhausted {super::quota::charge(left).0} else {left};
         let (out,observer,deferred)=acknowledge(writers,offers,ticket,wake,closed,exhausted);
         let result=match out {
             None=>None,
@@ -108,7 +114,7 @@ mod live_offer {
                 Some(Err(ptr.into_inner(Tracked(right))))
             },
         };
-        (result,observer,deferred)
+        (result,observer,deferred,after)
     }
 
     // Keep the detached observer batches outstanding while the original
@@ -137,10 +143,12 @@ mod live_offer {
     {
         let a=detach(readers);
         let b=detach(writers);
-        let (pending,unused,yielded)=acknowledge_owned(writers,offers,ticket,first,true,true,Tracked(r));
+        let (pending,unused,yielded,left)=acknowledge_owned(writers,offers,ticket,first,true,0,Tracked(r));
+        assert(left==0);
         assert(yielded && pending.is_none() && *ticket==*old(ticket));
         assert(*r==*old(r) && offers@==old(offers)@);
-        let (answer,retired,_)=acknowledge_owned(writers,offers,ticket,second,true,false,Tracked(r));
+        let (answer,retired,_,remaining)=acknowledge_owned(writers,offers,ticket,second,true,1,Tracked(r));
+        assert(remaining==0);
         (a,b,unused.unwrap(),retired.unwrap(),answer.unwrap())
     }
 
@@ -1161,10 +1169,10 @@ fn publish_offer<T,W>(writers:&mut BTreeMap<u128,W>,next:&mut u128,observer:W,
 
 verus! {
 fn accept_selected<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,T>,
-    readers:&mut BTreeMap<u128,W>,id:u128,wake:W,used:usize,older:usize,
+    readers:&mut BTreeMap<u128,W>,id:u128,wake:W,used:usize,older:usize,left:u32,
     Ghost(q):Ghost<Prefix>,Ghost(selected):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
-    ->(out:((W,T),W,Option<(u128,W)>,Ghost<Turn>))
-    requires btree_map_wf(old(writers)),btree_map_wf(old(offers)),btree_map_wf(old(readers)),
+    ->(out:((W,T),W,Option<(u128,W)>,Ghost<Turn>,u32))
+    requires left>0,btree_map_wf(old(writers)),btree_map_wf(old(offers)),btree_map_wf(old(readers)),
         old(writers)@.dom()==old(offers)@.dom(),old(offers)@.dom().len()==used,
         valid(q),q.live.contains(q.target),!q.writer,q.available==used,id==q.target,
         older==ahead(overdue,id).len(),older<used,selected.contains(id),
@@ -1174,7 +1182,7 @@ fn accept_selected<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,
         q.live==through(old(readers)@.dom().union(selected),q.target),
         q.selected==through(selected,q.target),q.overdue==through(overdue,q.target),
     ensures btree_map_wf(final(writers)),btree_map_wf(final(offers)),btree_map_wf(final(readers)),
-        final(writers)@.dom()==final(offers)@.dom(),out.1==wake,
+        final(writers)@.dom()==final(offers)@.dom(),out.1==wake,out.4+1==left,
         live_offer::taken(old(writers)@,old(offers)@,final(writers)@,final(offers)@,out.0),
         final(offers)@.dom().len()==out.3@.q.available,
         terminal(true)(Turn{q,last:Event::Other},out.3@),
@@ -1182,6 +1190,8 @@ fn accept_selected<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,
     let (ok,old_wake,forward,t)=physical_selected(readers,false,used,usize::MAX,
         id,wake,used,older,Ghost(q),Ghost(selected),Ghost(overdue));
     assert(ok);
+    let (after_charge,yielded)=quota::charge(left);
+    assert(!yielded);
     let pair=live_offer::take(writers,offers);
     let ghost after=Turn{q:t@,last:Event::Poll(id)};
     proof {
@@ -1191,7 +1201,7 @@ fn accept_selected<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,
         assert(done()(after));
         crossing(before,after,true);
     }
-    (pair,old_wake.unwrap(),forward,Ghost(after))
+    (pair,old_wake.unwrap(),forward,Ghost(after),after_charge)
 }
 }
 
@@ -1245,9 +1255,9 @@ fn reserve_offer<T,W>(writers:&mut BTreeMap<u128,W>,next:&mut u128,observer:W,
 
 fn consume_offer<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,OfferPtr<T>>,
     Tracked(r):Tracked<&mut Claims<T>>,
-    readers:&mut BTreeMap<u128,W>,id:u128,wake:W,used:usize,older:usize,
+    readers:&mut BTreeMap<u128,W>,id:u128,wake:W,used:usize,older:usize,left:u32,
     Ghost(q):Ghost<Prefix>,Ghost(selected):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
-    ->(out:((W,T),W,Option<(u128,W)>,Ghost<Turn>))
+    ->(out:(Option<(W,T)>,W,Option<(u128,W)>,Ghost<Turn>,u32))
     requires claim_table(old(offers)@,*old(r)),btree_map_wf(old(writers)),btree_map_wf(old(offers)),btree_map_wf(old(readers)),
         old(writers)@.dom()==old(offers)@.dom(),old(offers)@.dom().len()==used,
         valid(q),q.live.contains(q.target),!q.writer,q.available==used,id==q.target,
@@ -1261,16 +1271,25 @@ fn consume_offer<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,Of
         btree_map_wf(final(writers)),btree_map_wf(final(offers)),btree_map_wf(final(readers)),
         final(writers)@.dom()==final(offers)@.dom(),out.1==wake,
         final(offers)@.dom().len()==out.3@.q.available,
-        terminal(true)(Turn{q,last:Event::Other},out.3@),
-        exists|k:u128| {
+        out.0.is_some()==(left>0),out.4+(if out.0.is_some() {1int} else {0int})==left,
+        left==0 ==> {
+            &&& *final(r)==*old(r) && final(writers)@==old(writers)@ && out.2.is_none()
+            &&& final(offers)@==old(offers)@ && final(readers)@==old(readers)@
+            &&& out.3@.q==q && step(q,out.3@.q,out.3@.last)
+        },
+        left>0 ==> terminal(true)(Turn{q,last:Event::Other},out.3@),
+        left>0 ==> exists|k:u128| {
             &&& old(r).contains_key(k) && *final(r)==#[trigger] old(r).remove(k)
-            &&& out.0==(old(writers)@[k],old(r)[k].value())
+            &&& out.0==Some((old(writers)@[k],old(r)[k].value()))
             &&& final(writers)@==old(writers)@.remove(k)
             &&& forall|j:u128| #[trigger] old(r).contains_key(j) ==> k<=j
         },
 {
-    let ((observer,ptr),old_wake,forward,t)=accept_selected(writers,offers,readers,id,wake,
-        used,older,Ghost(q),Ghost(selected),Ghost(overdue));
+    if left==0 && admits(used,older) {
+        return (None,wake,None,Ghost(Turn{q,last:Event::Other}),left);
+    }
+    let ((observer,ptr),old_wake,forward,t,remaining)=accept_selected(writers,offers,readers,id,wake,
+        used,older,left,Ghost(q),Ghost(selected),Ghost(overdue));
     let ghost k=choose|k:u128| {
         &&& old(writers)@.contains_key(k) && (observer,ptr)==(old(writers)@[k],old(offers)@[k])
         &&& writers@==#[trigger] old(writers)@.remove(k) && offers@==old(offers)@.remove(k)
@@ -1288,7 +1307,7 @@ fn consume_offer<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,Of
     }
     let value=ptr.into_inner(Tracked(right));
     assert(*r==old(r).remove(k));
-    ((observer,value),old_wake,forward,t)
+    (Some((observer,value)),old_wake,forward,t,remaining)
 }
 }
 

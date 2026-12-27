@@ -150,8 +150,10 @@ They take the reader identity sets and reservation count from the caller.
 Closure and delivery of the returned observers remain separate steps.
 
 The `reserve_offer`, `consume_offer` and `reclaim_offer` clients also
-thread a tracked permission table through the same operations. A successful
-receiver consumes the oldest writer's permission. The sending future can
+thread a tracked permission table through the same operations. The receiver's
+admission check leaves the entire table intact and returns the unused
+observer at zero budget. A successful receiver charges one unit before
+extracting the oldest writer's offer and consuming its permission. The sending future can
 withdraw only an unmatched value, so a later cancellation of a matched
 sender cannot consume the same permission twice. Other live offers retain
 their own permissions. The proof pointers represent ownership, without
@@ -161,7 +163,10 @@ The `acknowledge_owned` cut also handles closure after detaching all
 writer observers. A failed send consumes only its own unmatched value.
 A successful send finds no claim left to consume. A quota deferral
 preserves both the ticket and every claim in the map. This covers the
-sender's decision at the mutex boundary. `seal_then_acknowledge`
+sender's decision at the mutex boundary. The projection uses
+the shared charge function. A completed acknowledgement always costs
+one unit, including a closed error. A blocked refresh or quota deferral
+costs none. The initial publication has its own checkpoint. `seal_then_acknowledge`
 holds the two observer batches while the sender first defers and then
 completes. Both unused poll observers are returned separately. Dispatch
 of the detached batches remains an independent obligation. The

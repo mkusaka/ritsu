@@ -500,6 +500,22 @@ impl<T> Future for Subscription<'_, T, (), false> {
     }
 }
 
+// A notification is a hint. A peer may take the unit before the next
+// check. If the listener was already ready, the loop did not suspend
+// and must pay for its retry. Sleeping and refreshing remain free.
+pub(crate) async fn wait_for_retry(mut listener: impl Future<Output = ()> + Unpin) {
+    let mut immediate = true;
+    std::future::poll_fn(|cx| {
+        let result = Pin::new(&mut listener).poll(cx);
+        if immediate && result.is_ready() {
+            crate::coop::spend();
+        }
+        immediate = false;
+        result
+    })
+    .await;
+}
+
 // Priority and mailbox waits own both a listener and an unsent value.
 // Taking the value on success disarms the cancellation batch.
 pub(crate) async fn wait_with_input<T, F>(value: T, listener: F) -> T
@@ -522,7 +538,7 @@ where
     }
 
     let mut waiting = Waiting(Some(listener), Some(value));
-    waiting.0.as_mut().unwrap().await;
+    wait_for_retry(waiting.0.as_mut().unwrap()).await;
     waiting.1.take().unwrap()
 }
 
@@ -1025,6 +1041,51 @@ mod budget_tests {
                 coop::spend();
             }
             run();
+        });
+    }
+
+    #[test]
+    fn immediate_retry_notifications_cannot_spin_past_the_poll_budget() {
+        let event = crate::primitives::DeferredEvent::default();
+        let signal = Arc::new(Count::default());
+        let waker = Waker::from(signal.clone());
+        let mut cx = Context::from_waker(&waker);
+        let attempts = std::cell::Cell::new(0);
+        let mut retry = std::pin::pin!(async {
+            let mut value = String::from("retained");
+            for _ in 0..=coop::DEFAULT_BUDGET {
+                std::future::poll_fn(coop::poll_available).await;
+                let wait = event.listen();
+                // Another caller takes the unit after notification but
+                // before this waiter retries. The input remains private.
+                event.notify_guarded();
+                attempts.set(attempts.get() + 1);
+                value = wait_with_input(value, wait).await;
+            }
+            value
+        });
+        assert!(coop::scoped(|| retry.as_mut().poll(&mut cx)).is_pending());
+        assert_eq!(attempts.get(), coop::DEFAULT_BUDGET);
+        assert_eq!(signal.0.load(Ordering::Relaxed), 1);
+        let ready = coop::scoped(|| retry.as_mut().poll(&mut cx));
+        assert_eq!(ready, Poll::Ready(String::from("retained")));
+    }
+
+    #[test]
+    fn suspended_retry_preserves_the_resuming_turns_last_unit() {
+        let event = crate::primitives::DeferredEvent::default();
+        let mut wait = std::pin::pin!(wait_for_retry(event.listen()));
+        let mut cx = Context::from_waker(Waker::noop());
+        exhausted(|| assert!(wait.as_mut().poll(&mut cx).is_pending()));
+        event.notify_guarded();
+        coop::scoped(|| {
+            for _ in 1..coop::DEFAULT_BUDGET {
+                coop::spend();
+            }
+            assert!(wait.as_mut().poll(&mut cx).is_ready());
+            assert!(!coop::exhausted());
+            coop::spend();
+            assert!(coop::exhausted());
         });
     }
 

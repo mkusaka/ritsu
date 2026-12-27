@@ -201,6 +201,16 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         crate::primitives::retire_observer(Some(old));
         return Poll::Pending;
     """)
+    # A notify-before-poll race can repeat even if no transfer commits.
+    exact(channel, "fn wait_for_retry(", """
+        let mut immediate=true;
+        std::future::poll_fn(|cx|{
+            let result=Pin::new(&mut listener).poll(cx);
+            if immediate&&result.is_ready(){crate::coop::spend();}
+            immediate=false;
+            result
+        }).await;
+    """)
     check_admission(primitives, locks)
     check_withdrawal(primitives, locks)
     exact(hint, "fn publish(", """
@@ -494,6 +504,11 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
     exact(mailbox, "fn try_send(", "self.send_now(value,false)")
     exact(mailbox, "fn try_recv(", "self.inner.recv_now(false)")
     for text, operation in [
+        (channel, "wait_for_retry(waiting.0.as_mut().unwrap()).await;waiting.1.take().unwrap()"),
+        (priority, "value=super::wait_with_input(value,listener).await;"),
+        (priority, "Err(TryRecvError::Empty)=>super::wait_for_retry(listener).await,"),
+        (mailbox, "value=crate::channel::wait_with_input(value,wait).await;"),
+        (mailbox, "crate::channel::wait_for_retry(wait).await;"),
         (priority, "loop{std::future::poll_fn(crate::coop::poll_available).await;value=match self.send_now(priority,value,true){"),
         (priority, "loop{std::future::poll_fn(crate::coop::poll_available).await;match self.recv_now(true){"),
         (priority, "let listener=self.shared().writable.listen();match self.send_now(priority,value,true){"),
@@ -510,6 +525,7 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         (channel, "if start_writer(before,shared.limit){state.writers.select()}else{None}"),
         (channel, "if !detach_batch(&mut state.queue,out){return Err(RecvError);}shared.hint.publish(shared.limit,state.queue.len());"),
         (channel, "let free=state.readers.unreserved(state.queue.len());if !permit_read(state.closed,free){return Err(TryRecvError::Empty);}let(value,writer)=shared.pop(&mut state)?;"),
+        (rendezvous, "pub async fn send(&self,value:T)->Result<(),SendError<T>>{crate::coop::checkpoint().await;let mut offer=Offer{"),
         (rendezvous, "if crate::coop::exhausted()&&readers.grantable(request.ticket,offers.len(),*closed){drop(state);retire_committed(Some(wake));return crate::coop::defer(cx);}let turn=readers.poll("),
         (rendezvous, """
             let id=book(writers,next,wake);
@@ -553,6 +569,12 @@ if __name__ == "__main__":
     )]
     check(*inputs)
     changes = [
+        (2, "immediate&&result.is_ready()", "result.is_ready()"),
+        (2, "immediate=false;", ""),
+        (2, "wait_for_retry(waiting.0.as_mut().unwrap()).await;", "waiting.0.as_mut().unwrap().await;"),
+        (7, "super::wait_for_retry(listener).await", "listener.await"),
+        (8, "crate::channel::wait_for_retry(wait).await", "wait.await"),
+        (3, "crate::coop::checkpoint().await;", ""),
         (3, "letwriters=detach(&mutstate.writers);", "letwriters=detach(&mutstate.offers);"),
         (3, "drop(state);super::close_observers", "super::close_observers"),
         (3, "ifaccepted{offer.ticket=None;", "if*closed{offer.ticket=None;"),
