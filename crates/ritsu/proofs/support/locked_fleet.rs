@@ -670,12 +670,19 @@ spec fn owes_result(f:Fleet,j:Job,w:nat)->bool {
     &&& f.jobs[j].rights==polling_right()
 }
 
+spec fn requested_during(events:Seq<(Job,Action)>,n:nat,j:Job)->bool
+    decreases n,
+{
+    n>0 && (requested_during(events,(n-1) as nat,j) || events[n-1]==(j,Action::Request))
+}
+
 #[verifier::spinoff_prover]
 proof fn release_interval(states:Seq<Fleet>,events:Seq<(Job,Action)>,n:nat,j:Job,w:nat,cap:nat)
     requires states.len()==events.len()+1,n<=events.len(),consistent(states[0],cap),
         follows(states,events,cap),owes_result(states[0],j,w),
         forall|i:int|0<=i<n ==> concurrent(j,events[i]),
     ensures consistent(states[n as int],cap),owes_result(states[n as int],j,w),
+        states[n as int].jobs[j].aborted==(states[0].jobs[j].aborted || requested_during(events,n,j)),
         !allowed(states[n as int],cap,j,Action::Release),
         !states[n as int].workers[w].held.contains(j),
     decreases n,
@@ -689,11 +696,14 @@ proof fn release_interval(states:Seq<Fleet>,events:Seq<(Job,Action)>,n:nat,j:Job
         preserve(pre,cap,k,a);
         no_reuse(pre,cap,k,a,j);
         assert(concurrent(j,events[i]));
+        assert(requested_during(events,n,j)==(requested_during(events,(n-1) as nat,j)
+            || events[i]==(j,Action::Request)));
         match a {
             Action::Stop(_)=>{},
             Action::Request=>{},
             _=>{assert(j!=k);}
         }
+        assert(states[i+1].jobs[j].aborted==(pre.jobs[j].aborted || events[i]==(j,Action::Request)));
     }
     assert(ties(states[n as int],w,j));
 }

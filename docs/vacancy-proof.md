@@ -529,3 +529,24 @@ destruction, fills the destination again, and checks stale wake and
 abort requests cannot reenter the retired body. It runs in the existing
 Miri task target. This is dynamic evidence for the pin and destructor
 boundary.
+
+### Worker overlap at two callback boundaries
+
+The physical client can join the existing fleet induction at two
+distinct cuts. After a concrete owner or thief has claimed a job, the
+vacancy callback can admit peers, transfer work or close other lanes.
+The successful poll branch requires that the selected worker stays
+open and the job remains unrequested through that callback. A request
+racing the already started poll can take the wake but cannot take
+its result, as exercised by the busy abort test in `tests/spawn.rs`. After the
+worker posts its credit, the second history can include requests,
+refill or shutdown. The destination must hold some other job by the
+time the result is published. The typed payload and the cleared
+allocation remain with the original task, even when the replacement
+consumes its old capacity. The final result observer takes the original
+value exactly once.
+
+These histories describe finite interference. The worker count at the
+return cut, the final request flag and the two histories are supplied
+as observations. Relating them to arbitrary OS schedules and mapping
+Rust destructor unwinding onto ownership events remain separate tasks.

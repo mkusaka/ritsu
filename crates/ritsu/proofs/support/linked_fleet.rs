@@ -717,3 +717,73 @@ fn repoll<B>(worker:&mut Option<Option<B>>,next:Option<B>,early:bool,
     }
 }
 }
+
+use super::{concurrent,follows,release_to_result,resolve_after_refill,disarm,observe,resolution};
+
+verus! {
+// The two histories bracket different callbacks. First the vacancy
+// callback may run after a steal. Later the returned seat can admit a
+// new job before the original result reaches its own observer.
+#[verifier::spinoff_prover]
+fn boxed_overlap<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observer:O,
+        busy:bool,requested:bool,count:usize,Ghost(w):Ghost<nat>,Ghost(d):Ghost<nat>,Ghost(cap):Ghost<nat>,
+        Ghost(j):Ghost<Job>,Ghost(other):Ghost<Job>,
+        Ghost(a):Ghost<Seq<Fleet>>,Ghost(b):Ghost<Seq<(Job,Action)>>,
+        Ghost(c):Ghost<Seq<Fleet>>,Ghost(e):Ghost<Seq<(Job,Action)>>)
+        ->(out:(u64,Option<B>,Option<B>,Option<O>,Option<T>,usize))
+    requires 0<cap<=usize::MAX,steal==(w!=d),steal ==> movable,
+        j==identity(w,(movable,(),serial)),
+        a.len()==b.len()+1,a[0]==installed(w,d,(movable,(),serial)),
+        follows(a,b,cap),forall|i:int|0<=i<b.len() ==> concurrent(j,b[i]),
+        !a.last().workers[d].closed,!a.last().jobs[j].aborted,
+        count==a.last().workers[d].live,
+        c.len()==e.len()+1,c[0]==evolve(if busy {
+            evolve(began(a.last(),j),j,Action::Request)
+        } else {began(a.last(),j)},j,Action::Release),
+        follows(c,e,cap),forall|i:int|0<=i<e.len() ==> concurrent(j,e[i]),
+        c.last().workers[d].held.contains(other),requested==c.last().jobs[j].aborted,
+    ensures requested==(busy || super::requested_during(e,e.len(),j)),
+        out.0==serial,out.3==Some(observer),out.4==Some(value),out.5+1==count,
+        if requested {out.1==Some(wake) && out.2.is_none()}
+        else {out.1.is_none() && out.2==Some(wake)},({
+            let published=evolve(c.last(),j,Action::Local(Event::Wake,resolution(polling_right())));
+            &&& consistent(published,cap) && !allowed(published,cap,j,Action::Release)
+            &&& published.jobs[other]==c.last().jobs[other]
+            &&& published.workers[d].held.contains(other)
+        }),
+{
+    let packet=(movable,Storage::create(value),serial);
+    let ghost address=packet.1.ptr;
+    let (entry,join,owner,thief)=issue_and_claim(packet,steal,Ghost(w),Ghost(d),Ghost(cap));
+    assert(a[0]==installed(w,d,packet));
+    assert(a.last()==a[b.len() as int]);
+    let mut worker=Some(None::<B>);
+    let started=begin_after_callback(&mut worker,wake,Ghost(a),Ghost(b),Ghost(cap),Ghost(j),Ghost(d));
+    assert(started.0);
+    let ghost started_poll=began(a.last(),j);
+    let early=if busy {abort(Ghost(started_poll),Ghost(cap),Ghost(j),&mut worker)} else {None};
+    let (output,cleared)=entry.1.clear(Ghost(value));
+    assert(cleared.ptr==address);
+    proof {
+        let run=if busy {evolve(started_poll,j,Action::Request)} else {started_poll};
+        preserve(run,cap,j,Action::Release);
+        release_to_result(run,cap,j,d);
+        assert(c[0].workers[d].live+1==count);
+        assert(c.last()==c[e.len() as int]);
+        super::release_interval(c,e,e.len(),j,d,cap);
+        assert(requested==(busy || super::requested_during(e,e.len(),j)));
+    }
+    let mut live=count;
+    let (posted,asked)=crate::live::post(false);
+    posted.drain(&mut live);
+    let signal=if requested && !busy {disarm(&mut worker)} else {early};
+    let (retired,parent,mut slot)=resolve_after_refill(&mut worker,output,observer,
+        Ghost(c),Ghost(e),Ghost(cap),Ghost(j),Ghost(d),Ghost(other));
+    cleared.reclaim();
+    let (taken,extra)=observe(&mut slot,None);
+    let (again,unused)=observe(&mut slot,None);
+    assert(again==Slot::<T,O>::Taken && slot==Slot::<T,O>::Taken);
+    let Slot::Finished(result)=taken else {assert(false);unreachable!()};
+    (join,signal,retired,parent,Some(result),live)
+}
+}

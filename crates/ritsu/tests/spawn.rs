@@ -1179,7 +1179,12 @@ fn pinned_reentry_can_cancel_before_the_owner_dispatches() {
 
 #[test]
 fn busy_abort_and_stale_wakes_preserve_the_result_and_refilled_inbox() {
-    bounded(|| {
+    ready_with_abort(false);
+    ready_with_abort(true);
+}
+
+fn ready_with_abort(during_refill: bool) {
+    bounded(move || {
         for start in [Runtime::new, Runtime::with_work_stealing] {
             let rt = start(1, 1).unwrap();
             let spawner = rt.spawner();
@@ -1209,6 +1214,13 @@ fn busy_abort_and_stale_wakes_preserve_the_result_and_refilled_inbox() {
                         pending::<()>().await;
                     })
                     .unwrap();
+                if during_refill {
+                    // The worker has returned its credit, but the original
+                    // join has not yet observed Ready. Only the old wake
+                    // registration may be disarmed.
+                    old.abort_handle().abort();
+                    assert!(parent.poll(Pin::new(&mut old)).is_pending());
+                }
                 sent.send((old, next)).unwrap();
             };
             let repoll = Repoll(std::sync::Mutex::new(Some(Box::new(action))));
@@ -1219,7 +1231,9 @@ fn busy_abort_and_stale_wakes_preserve_the_result_and_refilled_inbox() {
                 .poll(&mut Context::from_waker(&wake))
                 .is_pending());
 
-            abort.abort();
+            if !during_refill {
+                abort.abort();
+            }
             release.send(()).unwrap();
             let (done, next) = delivered.recv_timeout(LIMIT).unwrap();
             let output = rt.block_on(done).unwrap();
