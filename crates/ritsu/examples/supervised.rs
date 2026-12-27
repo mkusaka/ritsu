@@ -8,11 +8,11 @@ use ritsu::{
     time::{timeout, Backoff},
     LocalExecutor, Runtime,
 };
-use std::{pin::pin, time::Duration};
+use std::{io, pin::pin, time::Duration};
 
 const JOBS: u32 = 100;
 
-fn main() -> std::io::Result<()> {
+fn main() -> io::Result<()> {
     let rt = Runtime::with_work_stealing(2, 16)?;
     let stop = CancellationToken::new();
     let (jobs, queue) = mpmc::unbounded::<u32>();
@@ -21,30 +21,27 @@ fn main() -> std::io::Result<()> {
         backoff: Backoff::exponential(Duration::from_millis(1), Duration::from_millis(10)),
         ..ChildSpec::new(Restart::OnFailure)
     };
-    let group = Supervisor::new(stop.clone());
-    let spawner = rt.spawner();
+    let group = Supervisor::new(stop.clone()).on_restart(|id, event| {
+        println!("{id:?} restarts in {:?}: {:?}", event.delay, event.last);
+    });
     let mut run = 0;
-    group.add(policy, move |token| {
+    group.add_spawned(policy, &rt.spawner(), move |token| {
         run += 1;
         let (queue, done, crash) = (queue.clone(), done.clone(), run < 3);
-        let task = spawner.spawn(async move {
+        async move {
             if crash {
-                return Err("crashed");
+                return Err(io::Error::other("crashed"));
             }
             let mut jobs = pin!(stream::from_receiver(queue));
             loop {
                 ritsu::select! {
                     () = token.cancelled() => return Ok(()),
                     job = jobs.next() => match job {
-                        Some(job) => done.try_send(job).map_err(|_| "closed")?,
+                        Some(job) => done.try_send(job).map_err(|_| io::ErrorKind::BrokenPipe)?,
                         None => return Ok(()),
                     },
                 }
             }
-        });
-        async move {
-            let task = task.map_err(|_| "not admitted")?;
-            task.await.map_err(|_| "task lost")?
         }
     });
     for job in 0..JOBS {
@@ -61,7 +58,7 @@ fn main() -> std::io::Result<()> {
     };
     let (total, reports) = LocalExecutor::new()
         .run_until(timeout(Duration::from_secs(10), work))
-        .map_err(|_| std::io::ErrorKind::TimedOut)?;
+        .map_err(|_| io::ErrorKind::TimedOut)?;
     rt.shutdown();
     assert_eq!(total, (0..JOBS).sum());
     let (_, report) = &reports[0];

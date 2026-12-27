@@ -666,3 +666,155 @@ fn a_payload_that_panics_on_drop_is_contained() {
     ));
     assert_eq!((report.reason, report.restarts), (Reason::Completed, 2));
 }
+
+#[test]
+fn a_child_that_always_fails_leaves_its_siblings_alone_by_default() {
+    let clock = Clock::default();
+    let stop = CancellationToken::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let group = Supervisor::with_clock(stop.clone(), clock.clone()).on_restart(move |id, event| {
+        assert!(matches!(event.last, Err(Failure::Error("broken"))));
+        log.lock().unwrap().push((id, event.restarts, event.delay));
+    });
+    let policy = ChildSpec::new(Restart::OnFailure);
+    let broken = group.add(policy, |_| ready(Err("broken")));
+    let healthy = group.add(policy, |token| async move {
+        token.cancelled().await;
+        Ok(())
+    });
+    let mut run = Box::pin(group.run());
+    for _ in 0..200 {
+        assert!(poll(&mut run).is_pending());
+        clock.advance(10_000_000_000);
+    }
+    assert!(poll(&mut run).is_pending());
+    let seen = std::mem::take(&mut *seen.lock().unwrap());
+    assert!(seen.len() >= 200, "{}", seen.len());
+    for (n, event) in seen.iter().enumerate() {
+        let delay = Duration::from_millis(100 << n.min(7)).min(Duration::from_secs(10));
+        assert_eq!(*event, (broken, n as u64, delay));
+    }
+    stop.cancel();
+    let reports = done(poll(&mut run));
+    let reason = |id| reports.iter().find(|r| r.0 == id).unwrap().1.reason;
+    assert_eq!(reason(broken), Reason::Shutdown);
+    assert_eq!(reason(healthy), Reason::Shutdown);
+}
+
+#[test]
+fn an_explicit_limit_still_stops_the_group() {
+    let clock = Clock::default();
+    let group = Supervisor::with_clock(CancellationToken::new(), clock.clone());
+    let policy = ChildSpec {
+        backoff: NO_DELAY,
+        ..ChildSpec::new(Restart::OnFailure).give_up_after(3, Duration::from_secs(1))
+    };
+    let broken = group.add(policy, |_| ready(Err(())));
+    group.add(ChildSpec::new(Restart::OnFailure), |token| async move {
+        token.cancelled().await;
+        Ok(())
+    });
+    let reports = LocalExecutor::new().run_until(group.run());
+    assert_eq!(reports[0].0, broken);
+    assert_eq!(reports[0].1.reason, Reason::Exhausted);
+    assert_eq!(reports[1].1.reason, Reason::Shutdown);
+}
+
+#[test]
+fn spawned_children_run_as_tasks_and_report_every_kind_of_failure() {
+    use std::io;
+    let runtime = Runtime::new(2, 8).unwrap();
+    let stop = CancellationToken::new();
+    let failures = Arc::new(Mutex::new(Vec::new()));
+    let log = failures.clone();
+    let group = Supervisor::<io::Error>::new(stop.clone()).on_restart(move |_, event| {
+        log.lock().unwrap().push(match event.last {
+            Ok(()) => "ok".to_owned(),
+            Err(Failure::Error(error)) => error.to_string(),
+            Err(Failure::Panic(payload)) => format!("panic {:?}", payload.downcast_ref::<&str>()),
+            Err(Failure::Aborted) => "aborted".into(),
+        });
+    });
+    let main = std::thread::current().id();
+    let policy = ChildSpec {
+        backoff: NO_DELAY,
+        ..ChildSpec::new(Restart::OnFailure)
+    };
+    let mut run = 0;
+    group.add_spawned(policy, &runtime.spawner(), move |token| {
+        run += 1;
+        let (run, end) = (run, stop.clone());
+        async move {
+            assert_ne!(std::thread::current().id(), main);
+            match run {
+                1 => return Err(io::Error::other("first")),
+                2 => panic!("second"),
+                _ => {
+                    end.cancel();
+                    token.cancelled().await;
+                }
+            }
+            Ok(())
+        }
+    });
+    let reports = LocalExecutor::new()
+        .run_until(ritsu::io::timeout(Duration::from_secs(60), group.run()))
+        .unwrap();
+    assert_eq!(
+        *failures.lock().unwrap(),
+        ["first", "panic Some(\"second\")"]
+    );
+    assert_eq!(
+        (reports[0].1.reason, reports[0].1.restarts),
+        (Reason::Shutdown, 2)
+    );
+    assert!(matches!(reports[0].1.last, Some(Ok(()))));
+    runtime.shutdown();
+}
+
+#[test]
+fn spawned_children_are_aborted_after_the_grace_period_and_destroyed_first() {
+    use std::io;
+    struct Gone(Arc<AtomicUsize>);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let runtime = Runtime::new(1, 4).unwrap();
+    let stop = CancellationToken::new();
+    let gone = Arc::new(AtomicUsize::new(0));
+    let policy = ChildSpec {
+        grace: Some(Duration::from_millis(1)),
+        ..ChildSpec::new(Restart::OnFailure)
+    };
+    let group = Supervisor::<io::Error>::new(stop.clone());
+    let (count, end) = (gone.clone(), stop.clone());
+    group.add_spawned(policy, &runtime.spawner(), move |_| {
+        let (guard, end) = (Gone(count.clone()), end.clone());
+        async move {
+            let _guard = guard;
+            end.cancel();
+            pending().await
+        }
+    });
+    let ex = LocalExecutor::new();
+    let limit = Duration::from_secs(60);
+    let reports = ex
+        .run_until(ritsu::io::timeout(limit, group.run()))
+        .unwrap();
+    assert!(reports[0].1.aborted);
+    assert_eq!(gone.load(Ordering::SeqCst), 1);
+
+    // A closed runtime is an error of the child, not a panic.
+    let spawner = runtime.spawner();
+    runtime.shutdown();
+    let group = Supervisor::<io::Error>::new(CancellationToken::new());
+    group.add_spawned(ChildSpec::new(Restart::Never), &spawner, |_| ready(Ok(())));
+    let reports = ex
+        .run_until(ritsu::io::timeout(limit, group.run()))
+        .unwrap();
+    assert_eq!(reports[0].1.reason, Reason::Failed);
+    assert!(matches!(reports[0].1.last, Some(Err(Failure::Error(_)))));
+}

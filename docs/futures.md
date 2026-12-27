@@ -128,9 +128,8 @@ without changing either value.
 [supervise](../crates/ritsu/src/supervisor.rs) keeps one child running. The
 caller provides a start function that returns a future of Result. The future
 can do the work inline or await a spawned task, and the caller maps the join
-error to its own type. The module knows no executor and no join error. A
-panic in the start function, the child or its destructor counts as a failure
-and its payload is kept in the report.
+error to its own type. A panic in the start function, the child or its
+destructor counts as a failure and its payload is kept in the report.
 
 | Policy | Restart after success | Restart after failure |
 | --- | --- | --- |
@@ -141,6 +140,14 @@ and its payload is kept in the report.
 The restart limit counts restarts within a sliding window. The backoff
 counts consecutive restarts and resets after a run of at least healthy_after.
 A window shorter than the capped delays never fills, so choose both together.
+
+There is no limit unless you set one. Giving up affects more than the child: a
+Supervisor then stops all siblings, since it cannot provide what was asked of
+it. That is right for a child the program cannot work without, and wrong for a
+periodic cleanup. `ChildSpec::give_up_after(max, window)` asks for it. A child
+without a limit that always fails is started again every 10 seconds with the
+default backoff. Supervisor::on_restart reports each failed run while the
+supervisor continues, so log or count it there.
 
 A Supervisor runs several children as one scope. Children must be Send.
 
@@ -163,7 +170,10 @@ report, so use run_with for a long-lived supervisor.
 
 Children stop through a CancellationToken. ChildSpec::grace limits the time
 they may take. add_abortable and supervise_abortable take a hook for each run,
-for example the abort handle of a runtime task. The hook is called once after
+for example the abort handle of a runtime task. add_spawned does this for
+children that should run on a worker. It waits for capacity, reports a panic of
+the task as a panic of the child, and needs an error type that implements
+From<JoinError>, as io::Error does. The hook is called once after
 the grace period, and the supervisor then still waits for the run. A hook that
 does not end the run blocks shutdown. Without a hook the run is dropped, which
 ends inline work but not work it spawned. Without a grace period a child that

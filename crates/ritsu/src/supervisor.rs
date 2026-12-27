@@ -12,6 +12,7 @@
 use crate::{
     channel::mpsc,
     future::{either, Either, FutureSet, Member},
+    runtime::{JoinError, Spawner},
     sync::CancellationToken,
     time::{Backoff, Clock, Monotonic},
 };
@@ -19,7 +20,7 @@ use std::{
     any::Any,
     collections::{BTreeMap, VecDeque},
     future::{poll_fn, Future},
-    panic::{catch_unwind, AssertUnwindSafe},
+    panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
     pin::Pin,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -54,7 +55,8 @@ pub struct RestartLimit {
 pub struct ChildSpec {
     /// When to restart.
     pub restart: Restart,
-    /// When to give up. None restarts forever.
+    /// When to give up. None restarts forever. In a [Supervisor] a child
+    /// that gives up stops all its siblings too.
     pub limit: Option<RestartLimit>,
     /// The delay before each restart, by number of consecutive restarts.
     pub backoff: Backoff,
@@ -65,19 +67,43 @@ pub struct ChildSpec {
     pub grace: Option<Duration>,
 }
 impl ChildSpec {
-    /// Allow 5 restarts per minute, with delays from 100 ms up to 10 s and a
-    /// reset after a run of one minute. There is no limit on shutdown.
+    /// Restart without a limit, with delays from 100 ms up to 10 s and a reset
+    /// after a run of one minute. There is no limit on shutdown.
+    ///
+    /// A child that always fails is thus tried about every 10 seconds, and
+    /// its siblings do not notice. Watch it with [Supervisor::on_restart], or
+    /// choose [give_up_after](Self::give_up_after) if the program should
+    /// rather end than run without this child.
     pub const fn new(restart: Restart) -> Self {
         Self {
             restart,
-            limit: Some(RestartLimit {
-                max: 5,
-                window: Duration::from_secs(60),
-            }),
+            limit: None,
             backoff: Backoff::exponential(Duration::from_millis(100), Duration::from_secs(10)),
             healthy_after: Duration::from_secs(60),
             grace: None,
         }
+    }
+
+    /// Give up after more than `max` restarts within `window`.
+    ///
+    /// In a [Supervisor] this escalates: all children stop and
+    /// [Supervisor::run] returns, so that the caller can restart everything
+    /// or exit. The delays count towards the window. With the default backoff
+    /// a child that fails at once needs about 7 restarts in the first 10
+    /// seconds and 12 in the first minute. A higher limit is never reached.
+    ///
+    /// ```
+    /// use ritsu::supervisor::{ChildSpec, Restart};
+    /// use std::time::Duration;
+    ///
+    /// let spec = ChildSpec::new(Restart::OnFailure);
+    /// assert_eq!(spec.limit, None);
+    /// let spec = spec.give_up_after(5, Duration::from_secs(60));
+    /// assert_eq!(spec.limit.unwrap().max, 5);
+    /// ```
+    pub const fn give_up_after(mut self, max: u32, window: Duration) -> Self {
+        self.limit = Some(RestartLimit { max, window });
+        self
     }
 }
 
@@ -407,6 +433,19 @@ impl std::fmt::Display for SupervisorClosed {
 }
 impl std::error::Error for SupervisorClosed {}
 
+/// A failed or finished run that will be repeated. See
+/// [Supervisor::on_restart].
+#[derive(Debug)]
+pub struct Restarting<'a, E> {
+    /// How the run ended.
+    pub last: &'a Result<(), Failure<E>>,
+    /// How often the child was started again before this.
+    pub restarts: u64,
+    /// The time until its next start. A group restart can take longer.
+    pub delay: Duration,
+}
+
+type OnRestart<E> = Box<dyn FnMut(ChildId, Restarting<'_, E>) + Send>;
 type BoxRun<E> = Pin<Box<dyn Future<Output = Result<(), E>> + Send>>;
 type BoxAbort = Box<dyn FnOnce() + Send>;
 type BoxStart<E> = Box<dyn FnMut(CancellationToken) -> (BoxRun<E>, Option<BoxAbort>) + Send>;
@@ -470,6 +509,40 @@ impl<E: Send + 'static> SupervisorHandle<E> {
         )
     }
 
+    /// Add a child whose runs are tasks of a runtime.
+    ///
+    /// Each run waits for capacity like
+    /// [spawn_wait](crate::runtime::Spawner::spawn_wait). A panic is reported
+    /// as [Failure::Panic]. If the runtime shuts down, the run fails with an
+    /// error converted from [JoinError]. A run that exceeds
+    /// [ChildSpec::grace] is aborted, and the supervisor waits until its task
+    /// was destroyed, so a new run never overlaps with an old one. A task that
+    /// blocks its worker therefore also blocks the shutdown.
+    ///
+    /// Dropping the supervisor cancels the task without waiting. `start` is
+    /// called by the supervisor, not on a worker.
+    pub fn add_spawned<S, F>(
+        &self,
+        spec: ChildSpec,
+        spawner: &Spawner,
+        mut start: S,
+    ) -> Result<ChildId, SupervisorClosed>
+    where
+        S: FnMut(CancellationToken) -> F + Send + 'static,
+        F: Future<Output = Result<(), E>> + Send + 'static,
+        E: From<JoinError>,
+    {
+        let spawner = spawner.clone();
+        self.add_abortable(spec, move |stop| {
+            let aborted = CancellationToken::new();
+            let abort = aborted.clone();
+            let run = run_spawned(spawner.clone(), start(stop), aborted);
+            (run, move || {
+                abort.cancel();
+            })
+        })
+    }
+
     fn submit(&self, spec: ChildSpec, start: BoxStart<E>) -> Result<ChildId, SupervisorClosed> {
         let id = ChildId(self.next.fetch_add(1, Ordering::Relaxed));
         let start = Member(Some(start));
@@ -478,6 +551,31 @@ impl<E: Send + 'static> SupervisorHandle<E> {
             Ok(()) => Ok(id),
             Err(_) => Err(SupervisorClosed),
         }
+    }
+}
+
+/// Run a child on a worker. After an abort, wait until the task is gone.
+async fn run_spawned<E, F>(spawner: Spawner, child: F, aborted: CancellationToken) -> Result<(), E>
+where
+    E: From<JoinError> + Send + 'static,
+    F: Future<Output = Result<(), E>> + Send + 'static,
+{
+    let admitted = either(aborted.cancelled(), spawner.spawn_wait(child)).await;
+    let Either::Right(Ok(mut task)) = admitted else {
+        return Err(JoinError::from(crate::Cancelled).into());
+    };
+    let result = match either(&mut task, aborted.cancelled()).await {
+        Either::Left(result) => result,
+        Either::Right(()) => {
+            task.abort();
+            task.await
+        }
+    };
+    match result.map_err(JoinError::try_into_panic) {
+        Ok(result) => result,
+        // Caught and reported by the supervisor. This runs no panic hook.
+        Err(Ok(payload)) => resume_unwind(payload),
+        Err(Err(cancelled)) => Err(cancelled.into()),
     }
 }
 
@@ -501,6 +599,7 @@ pub struct Supervisor<E, C = Monotonic> {
     strategy: Strategy,
     handle: SupervisorHandle<E>,
     added: mpsc::Receiver<NewChild<E>>,
+    on_restart: Option<OnRestart<E>>,
 }
 
 impl<E: Send + 'static> Supervisor<E> {
@@ -528,7 +627,23 @@ where
                 next: Arc::default(),
             },
             added,
+            on_restart: None,
         }
+    }
+
+    /// Call this whenever a child will be restarted because its own run ended.
+    ///
+    /// Reports only contain the last run. This sees every one before, so a
+    /// service can log failures and count restarts while it runs. Siblings
+    /// restarted with that child are not announced. The end of a child goes to
+    /// [run_with](Self::run_with) instead. The callback must not block. If it
+    /// panics, the supervisor unwinds and its children are dropped.
+    pub fn on_restart(
+        mut self,
+        callback: impl FnMut(ChildId, Restarting<'_, E>) + Send + 'static,
+    ) -> Self {
+        self.on_restart = Some(Box::new(callback));
+        self
     }
 
     /// Choose which children restart together.
@@ -563,6 +678,17 @@ where
         added.expect("the queue is open before run")
     }
 
+    /// Add a child whose runs are tasks. See [SupervisorHandle::add_spawned].
+    pub fn add_spawned<S, F>(&self, spec: ChildSpec, spawner: &Spawner, start: S) -> ChildId
+    where
+        S: FnMut(CancellationToken) -> F + Send + 'static,
+        F: Future<Output = Result<(), E>> + Send + 'static,
+        E: From<JoinError>,
+    {
+        let added = self.handle.add_spawned(spec, spawner, start);
+        added.expect("the queue is open before run")
+    }
+
     /// Run until every child has ended and no [handle](Self::handle) is left,
     /// or until shutdown. Return reports in the order in which children ended.
     ///
@@ -589,6 +715,7 @@ where
             strategy,
             handle,
             mut added,
+            on_restart,
         } = self;
         // Only handles outside keep the queue open.
         drop(handle);
@@ -598,6 +725,7 @@ where
             children: BTreeMap::new(),
             runs: FutureSet::new(),
             ended: crate::runtime::Collected(Vec::new()),
+            on_restart,
             closing: false,
         };
         let mut open = true;
@@ -672,6 +800,7 @@ struct Group<E, C> {
     children: BTreeMap<ChildId, Child<E>>,
     runs: FutureSet<Run<E>>,
     ended: crate::runtime::Collected<(ChildId, Report<E>)>,
+    on_restart: Option<OnRestart<E>>,
     closing: bool,
 }
 
@@ -772,6 +901,15 @@ where
         match next {
             Ok(at) => {
                 child.phase = Phase::Waiting(at);
+                if let (Some(callback), Some(last)) = (&mut self.on_restart, &child.progress.last.0)
+                {
+                    let event = Restarting {
+                        last,
+                        restarts: child.progress.restarts,
+                        delay: at.saturating_sub(now),
+                    };
+                    callback(id, event);
+                }
                 let first = match self.strategy {
                     Strategy::OneForOne => return,
                     Strategy::OneForAll => ChildId(0),
