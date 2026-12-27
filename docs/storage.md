@@ -4041,3 +4041,14 @@ observer and the protected credit survive the round trip. The new
 negative control skips the provisional release after payload exhaustion.
 This is the quiescent cancellation path. Concurrent last releases still
 need the interleaving clients and their mutex assumptions.
+
+### B336. Native source projections over both allocation lifetimes
+
+`checked_cycle` extracts the constructor's `anchor_start!` and creates
+both typed allocation permissions. It downgrades, upgrades and cancels
+a successor, then invokes the projected locked release on the original
+owner. The detached payload is reclaimed with the weak observer still
+alive. A callback must see an empty anchor, a later upgrade must skip
+both retain operations, and the final weak release must recover an
+empty cell. This is a quiescent SC execution. Unwinding, actual mutex
+scheduling and the Box boundary retain the limitations above.

@@ -100,7 +100,7 @@ def project(text):
 
 def locked_projection(text):
     text = text.split("#[cfg(test)]", 1)[0]
-    exact(text, "new", """
+    constructor = exact(text, "new", """
         let owner = Strong::new(value);
         let anchor = anchor_start!(owner.clone(), entry, Mutex::new(entry), cell, Strong::new(cell),);
         Self { owner: Some(owner), anchor, }
@@ -141,6 +141,10 @@ def locked_projection(text):
             last => drop(last),
         );
     """)
+    init = compact(constructor).split("letanchor=", 1)[1].split(";", 1)[0]
+    init = (init.replace("owner.clone()", "verus_exec_expr!(owner.clone_once(Tracked(&mut owners)).unwrap())")
+            .replace("Mutex::new(entry)", "PCell::new(entry)")
+            .replace("Strong::new(cell)", "(first(cell.0),cell.1)"))
     pair = compact(upgrade).split("=", 2)[2].split("?", 1)[0]
     pair = (pair.replace("self.anchor.clone()",
                          """verus_exec_expr!({
@@ -152,7 +156,7 @@ def locked_projection(text):
             .replace("retain(payload)",
                      "verus_exec_expr!(payload.clone_once(Tracked(&mut *owners)))"))
     release = compact(locked).split(";", 1)[1]
-    return pair, (release.replace("drop(owner);", "let Tracked(rest)=nonfinal(p,Tracked(pool),owner.ownership);")
+    return init, pair, (release.replace("drop(owner);", "let Tracked(rest)=nonfinal(p,Tracked(pool),owner.ownership);")
             .replace("detach_then_unlock!(", "let detached=detach_then_unlock!(")
             .replace('observe(slot.as_ref().expect("activeanchor"))',
                      "verus_exec_expr!(slot.as_ref().unwrap().strong_count(Tracked(&rest)))")
@@ -210,7 +214,7 @@ impl<T> Counted<T> {
         assert(previous==seen);
         assert(seen<18446744073709551615);
         let tracked fresh=s.credit.split_to(unit());
-        let credit=Tracked(fresh);
+        let credit:Tracked<Share<T>>=Tracked(fresh);
         Some(CLONE_HANDLE)
     }
 }
@@ -308,6 +312,51 @@ fn cancel_upgrade<T>(weak:&Counted<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>
         _=>(current,false),
     }
 }
+// Both allocation receipts originate here. A real observer remains
+// live across the detached payload's callback and is the last root.
+fn checked_cycle<T>(value:T)->(out:T)
+    requires size_of::<Allocation<T>>()>0,size_of::<Allocation<Slot<T>>>()>0,
+    ensures out==value,
+{
+    let (p,Tracked(mut owners),initial)=first(value);
+    let owner=Counted{ptr:owner_pointer!(new p),ownership:initial};
+    let ((a,Tracked(mut roots),root),Tracked(mut permit))=INITIAL_SOURCE;
+    let anchor=Counted{ptr:owner_pointer!(new a),ownership:root};
+    let weak=anchor.clone_once(Tracked(&mut roots)).unwrap();
+    assert(owns(&roots,&anchor.ownership@));
+    assert(owns(&roots,&weak.ownership@));
+    assert(owns(&owners,&permit.value().unwrap().ownership@));
+    let (Tracked(roots),granted)=cancel_upgrade(&weak,Tracked(roots),Tracked(&permit),Tracked(&mut owners));
+    assert(granted);
+    assert(owners.count.value()==2 && roots.count.value()==2);
+    assert(owns(&roots,&anchor.ownership@));
+    assert(owns(&owners,&owner.ownership@));
+
+    proof {weak.ownership.borrow().agree(&roots.credit);}
+    let observer=weak.deref();
+    let ghost saved=*observer;
+    let (last,remaining)=release_locked(observer.borrow_mut(Tracked(&mut permit)),p,owner,Tracked(owners));
+    let detached=last.unwrap();
+    let payload=detached.as_ptr();
+    assert(payload==p);
+    let result=release_share(payload,remaining,detached.ownership,|v:T|->(x:T) ensures x==v, {
+        let closed=observer.borrow(Tracked(&permit));
+        assert(closed.is_none());
+        v
+    }).unwrap();
+    let Tracked(roots)=nonfinal(a,Tracked(roots),anchor.ownership);
+    let absent=observer.borrow(Tracked(&permit));
+    let refused=upgrade_pair!(absent,stored,
+        verus_exec_expr!({assert(false);a}),
+        verus_exec_expr!({assert(false);stored.as_ptr()})
+    );
+    assert(refused.is_none());
+    release_share(a,Tracked(roots),weak.ownership,|cell:Slot<T>| requires cell==saved, {
+        let removed=cell.into_inner(Tracked(permit));
+        assert(removed.is_none());
+    }).unwrap();
+    result
+}
 }
 """
 
@@ -328,7 +377,7 @@ def checked_source():
             continue
         raise ValueError(f"Strong mutation survived: {mutation}")
     weak = (HERE / "src/weak.rs").read_text()
-    pair, locked = locked_projection(weak)
+    init, pair, locked = locked_projection(weak)
     for old, new in [("drop(owner);", ""), ("drop(slot),", "(),"),
                      ("Strong::strong_count", "|_| 1")]:
         try:
@@ -336,7 +385,8 @@ def checked_source():
         except ValueError:
             continue
         raise ValueError(f"weak ownership mutation survived: {old}")
-    return projection.replace("LOCKED_SOURCE", locked).replace("UPGRADE_SOURCE", pair)
+    return (projection.replace("LOCKED_SOURCE", locked).replace("UPGRADE_SOURCE", pair)
+            .replace("INITIAL_SOURCE", init))
 
 
 def controls(source):
