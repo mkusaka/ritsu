@@ -244,3 +244,26 @@ round. The entries below are medians of round p50 / p99 in microseconds.
 Both Ritsu endpoints check that worker polling is active when requested.
 Every competitor must complete a turn. This measures a single connection
 on local executors. It cannot establish starvation freedom or idle cost.
+
+### 128 live sockets on Linux
+
+[Run b60c6425](https://github.com/mkusaka/ritsu/actions/runs/52030321613/job/160874951860)
+used a separate blocking client and a single server executor. After a
+warm-up exchange and one second idle, the client sent one distinct frame
+per socket and checked all 128 replies before starting another wave.
+Each [raw row](../perf/many-b60c6425.csv) covers 255 measured waves.
+A final untimed exchange keeps the server alive for CPU sampling.
+All modes use the same Ritsu join_all child set. These times include
+the client's serial work and do not measure individual socket latency.
+
+| Server | Median wave p50 (ms) | Median wave p99 (ms) | Median server CPU (ms) |
+| --- | ---: | ---: | ---: |
+| Ritsu reactor thread | 2.461 | 2.620 | 570 |
+| Ritsu worker | 1.166 | 1.662 | 270 |
+| Tokio current thread | 1.166 | 1.269 | 250 |
+
+The three rotations each used fresh processes. Idle CPU advanced by zero
+ticks on all nine rows at 100 ticks per second. Smaller differences are
+unresolved. Host load checks covered the preceding competition benchmark.
+Repeat with longer idle windows and independent client scheduling before
+making a default decision. Worker polling still trails Tokio at p99 here.
