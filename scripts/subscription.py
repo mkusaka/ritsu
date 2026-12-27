@@ -72,7 +72,7 @@ def project(code, poll=False):
     if poll:
         # An unresolved registration has no delivery witness yet.
         code = once(code, "queue=physical::settle(queue,attempt.after_poll,attempt.peer,wait,index,attempt.edits,false);",
-                    "if !attempt.pending {queue=physical::settle(queue,attempt.after_poll,attempt.peer,wait,index,attempt.edits,false);}")
+                    "")
     # The retry helper leaves a retained listener in place on failure.
     # Drop it on either terminal path. Pending keeps the slot instead.
     terminal = """if let Some(ticket)=listener {
@@ -86,7 +86,9 @@ def project(code, poll=False):
         code = code.replace(result, "{" + terminal + result + "}")
     if poll:
         code = once(code, "let mut queue=physical::initial();",
-                    "let mut hand=physical::empty_hand(); let mut queue=physical::initial();")
+                    "let mut hand=physical::empty_hand();")
+        code = once(code, "queue.fits(cursor),", "")
+        code = once(code, "proof { queue.advance(index); }", "")
         code = once(code, "listener==expected,",
                     "listener==expected,hand.agrees(cursor,listener),")
         code = once(code, "let attempt=trace[index];", """let attempt=trace[index];
@@ -95,11 +97,17 @@ def project(code, poll=False):
         code = once(code, "listener = Some(index);",
                     "hand=physical::enroll(hand,index,attempt.peer); listener = Some(index);")
         code = once(code, "assert(previous == Some(wait));", """assert(previous == Some(wait));
-            hand=physical::resume(hand,wait,index,attempt.peer,attempt.pending,false);""")
+            hand=physical::resume(hand,wait,index,attempt.peer,attempt.pending,false,attempt.edits);""")
         if code.count("assert(ticket<index);") != 3:
             raise ValueError("review poll retirement sites")
         code = code.replace("assert(ticket<index);", """assert(ticket<index);
-            let _closed=physical::resume(hand,ticket,index,attempt.peer,false,true);""")
+            let _closed=physical::resume(hand,ticket,index,attempt.peer,false,true,attempt.edits);""")
+        stale = "queue=physical::settle(queue,attempt.after_poll,attempt.peer,ticket,index,attempt.edits,true);"
+        if code.count(stale) != 3:
+            raise ValueError("review terminal hand history")
+        code = code.replace(stale, "")
+        if "queue=" in code or "physical::settle(" in code:
+            raise ValueError("duplicate hand history")
     if not poll:
         # Placement belongs to the subscribing syscall.
         for key, retiring in (("wait", "false"), ("ticket", "true")):

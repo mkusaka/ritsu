@@ -122,10 +122,16 @@ visits that observer on broadcast or withdraws it on a terminal return.
 An interrupted attempt preserves the slot. The negative control clears
 the observer during a pending refresh.
 
-This witness covers peer enrollment and terminal broadcast or withdrawal.
-The separate history projection allows arbitrary peer edits and a racing
-terminal notification. These witnesses share operation outcomes but do
-not yet require the same ordering of all peer actions. For a live ticket the hand projection now carries any finite sequence
+For a completed or terminal hand poll, the same physical head, overflow
+map, key and most recent observer enter the arbitrary history loop.
+The projection rejects a second registry or a fresh enrollment at the
+settlement boundary. One concurrent notifier can own the final observer.
+Otherwise the terminal drop withdraws it, or a completed wait receives
+a broadcast. The history also checks a stale poll after reuse. The
+bounded counter permits a full vector of peer operations plus two
+enrollments per trace step, even at the maximum 64-bit trace length.
+
+For a live ticket the hand projection carries any finite sequence
 of deferred poll wakers before the next attempt. The concrete refresh
 returns the previous observer each time. Neither the ticket nor the
 issuance counter changes. A later pending refresh, withdrawal or

@@ -72,7 +72,6 @@ fn history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut next:u1
         retiring && out.1==Some(out.2)
     },
 {
-    let ghost base=next;
     let key=subscribe_event(&mut head,&mut tail,&mut next,None);
     let mut latest=None;
     if after_poll {
@@ -81,10 +80,28 @@ fn history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut next:u1
         assert(prior==Ok::<Option<usize>,Option<usize>>(None));
         latest=Some(subscribed);
     }
+    finish_history(head,tail,next,key,latest,edits,rechecked,retiring)
+}
+
+// Resume an existing ticket. No new key or empty callback is substituted
+// when a hand-polled operation crosses the retry boundary.
+fn finish_history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut next:u128,
+    key:u128,mut latest:Option<usize>,edits:&Vec<Edit>,rechecked:usize,retiring:bool)
+    ->(out:(Option<Option<usize>>,Option<Option<usize>>,Option<usize>,Registry))
+    requires btree_map_wf(&tail), fifo(head,tail@), fresh(members(head,tail@),next),
+        key<next,next+edits.len()+1<=u128::MAX,
+        members(head,tail@).contains_key(key),members(head,tail@)[key]==latest,
+    ensures btree_map_wf(&out.3.tail),fifo(out.3.head,out.3.tail@),
+        fresh(members(out.3.head,out.3.tail@),out.3.next),
+        next<out.3.next<=next+edits.len()+1,
+        if out.0.is_some() {out.0==Some(out.2) && out.1.is_none()}
+        else {retiring && out.1==Some(out.2)},
+{
+    let ghost base=next;
     let mut captured=None;
     let mut i=0;
     while i<edits.len()
-        invariant i<=edits.len(),next<=base+i+1,base==key, next+edits.len()-i<u128::MAX, key<next,
+        invariant i<=edits.len(),next<=base+i, next+edits.len()-i<u128::MAX, key<next,
             fifo(head,tail@),btree_map_wf(&tail),fresh(members(head,tail@),next),
             if captured.is_none() {
                 members(head,tail@).contains_key(key) && members(head,tail@)[key]==latest
@@ -239,7 +256,7 @@ impl Hand {
         &&& btree_map_wf(&self.queue.tail)
         &&& fifo(self.queue.head,self.queue.tail@)
         &&& fresh(live,self.queue.next)
-        &&& self.queue.next<=2*at
+        &&& self.queue.next<=18446744073709551617int*at
         &&& match self.active {
             None=>origin.is_none(),
             Some((start,key,latest))=>origin==Some(start) && key<self.queue.next
@@ -269,7 +286,7 @@ pub fn enroll(h:Hand,at:usize,peer:bool)->(out:Hand)
     Hand{queue:Registry{head,tail,next},active:Some((at,key,None))}
 }
 
-pub fn resume(h:Hand,origin:usize,at:usize,peer:bool,pending:bool,retire:bool)->(out:Hand)
+pub fn resume(h:Hand,origin:usize,at:usize,peer:bool,pending:bool,retire:bool,edits:&Vec<Edit>)->(out:Hand)
     requires h.agrees(at,Some(origin)),at<usize::MAX,!(pending && retire),
     ensures out.agrees((at+1) as usize,if pending {Some(origin)} else {None}),
 {
@@ -285,19 +302,13 @@ pub fn resume(h:Hand,origin:usize,at:usize,peer:bool,pending:bool,retire:bool)->
         assert(members(head,tail@)[key]==Some(at));
         return Hand{queue:Registry{head,tail,next},active:Some((origin,key,Some(at)))};
     }
-    if retire {
-        let removed=cancel_event(&mut head,&mut tail,key);
-        assert(removed==Some(latest));
-    } else {
-        let (batch,rest)=detach_event(&mut head,&mut tail);
-        let selected=visit_history(batch,rest,key);
-        assert(selected==Some(latest));
-        let mut ticket=key;
-        let stale=refresh_event(&mut head,&mut tail,&mut ticket,Some(at));
-        assert(stale==Err::<Option<usize>,Option<usize>>(Some(at)));
-    }
-    assert(!members(head,tail@).contains_key(key));
-    Hand{queue:Registry{head,tail,next},active:None}
+    assert(next+edits.len()+1<=u128::MAX);
+    let saved=if cfg!(erase_latest_control) {None} else {latest};
+    assert(members(head,tail@)[key]==saved);
+    let (captured,withdrawn,last,queue)=finish_history(head,tail,next,key,saved,edits,at,retire);
+    assert(captured.is_some()!=withdrawn.is_some());
+    if !retire {assert(captured==Some(last));}
+    Hand{queue,active:None}
 }
 }
 

@@ -192,6 +192,13 @@ if "$verus" "$model" --cfg lost_budget_control --verify-root --verify-function d
     exit 1
 fi
 echo 'Rejected losing a deferred observer on a retained hand ticket.'
+if "$verus" "$model" --cfg erase_latest_control --verify-root --verify-function resume >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(members(head,tail@)[key]==saved)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected forgetting the carried observer at the start of concurrent settlement.'
 if "$verus" "$model" --cfg stale_pending_control --verify-root --verify-function resume >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'assert(members(head,tail@)[key]==Some(at))' "$tmp/log"; then
@@ -199,7 +206,7 @@ if "$verus" "$model" --cfg stale_pending_control --verify-root --verify-function
     exit 1
 fi
 echo 'Rejected a missing observer after a pending hand poll.'
-if "$verus" "$model" --cfg lost_batch_control --verify-root --verify-function history >"$tmp/log" 2>&1 ||
+if "$verus" "$model" --cfg lost_batch_control --verify-root --verify-function finish_history >"$tmp/log" 2>&1 ||
    ! grep -Fq 'invariant not satisfied' "$tmp/log" ||
    ! grep -Fq 'captured==Some(latest)' "$tmp/log"; then
     cat "$tmp/log" >&2
@@ -215,7 +222,7 @@ if "$verus" "$model" --cfg skip_visit_control --verify-root --verify-function vi
 fi
 echo 'Rejected skipping the selected ticket in an arbitrary detached batch.'
 
-if "$verus" "$model" --cfg lost_retirement_control --verify-root --verify-function history >"$tmp/log" 2>&1 ||
+if "$verus" "$model" --cfg lost_retirement_control --verify-root --verify-function finish_history >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'assert(withdrawn==Some(latest))' "$tmp/log"; then
     cat "$tmp/log" >&2
