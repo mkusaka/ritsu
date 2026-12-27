@@ -220,6 +220,37 @@ fn expiration_drops_pending_once_and_ties_return_the_owned_value() {
 }
 
 #[test]
+fn wrappers_store_their_future_once_and_drop_it_on_completion() {
+    async fn large() {
+        let bytes = [1_u8; 1000];
+        ritsu::coop::yield_now().await;
+        std::hint::black_box(&bytes);
+    }
+    let limit = size_of_val(&large()) + 200;
+    assert!(size_of_val(&io::timeout(LIMIT, large())) < limit);
+    assert!(size_of_val(&io::timeout_at(None, large())) < limit);
+    assert!(size_of_val(&ritsu::coop::unconstrained(large())) < limit);
+
+    LocalExecutor::new().run_until(async {
+        let held = Arc::new(());
+        let owner = held.clone();
+        let mut limited = std::pin::pin!(io::timeout(Duration::ZERO, async move {
+            pending::<()>().await;
+            drop(owner);
+        }));
+        assert_eq!(limited.as_mut().await, Err(io::Elapsed));
+        assert_eq!(Arc::strong_count(&held), 1);
+
+        let owner = held.clone();
+        let mut free = std::pin::pin!(ritsu::coop::unconstrained(std::future::poll_fn(
+            move |_| std::task::Poll::Ready(Arc::strong_count(&owner))
+        )));
+        assert_eq!(free.as_mut().await, 2);
+        assert_eq!(Arc::strong_count(&held), 1);
+    });
+}
+
+#[test]
 fn candidate_order_and_absolute_timeout() -> std::io::Result<()> {
     let local = LocalExecutor::new();
     let first = io::Listener::bind(([127, 0, 0, 1], 0).into())?;
@@ -229,6 +260,7 @@ fn candidate_order_and_absolute_timeout() -> std::io::Result<()> {
     let pool = ritsu::fs::FileSystem::new(1, 4)?;
     local.run_until(async {
         assert_eq!(io::timeout_at(Instant::now(), async { 7 }).await, Ok(7));
+        assert_eq!(io::timeout_at(None, async { 7 }).await, Ok(7));
         assert!(io::timeout_at(Instant::now(), pending::<()>())
             .await
             .is_err());

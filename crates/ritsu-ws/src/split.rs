@@ -1,11 +1,11 @@
 //! Independent receive and send handles over a divided stream.
 use crate::{
-    limit::{attempt, bounded},
     session::{receive, Chunk, Inbound, Link, Outbound, Stop, Waited},
     CloseFrame, Error, Message, Payload, WebSocket,
 };
 use ritsu::{
-    io::{AsyncRead, AsyncWrite},
+    coop::unconstrained,
+    io::{timeout_at, AsyncRead, AsyncWrite},
     primitives::Event,
 };
 use std::{
@@ -124,7 +124,7 @@ impl<W: AsyncWrite> Shared<W> {
                 Poll::Ready(result) => Poll::Ready(Some(result)),
                 Poll::Pending => changed.as_mut().poll(cx).map(|()| None),
             });
-            match bounded(end, either).await {
+            match timeout_at(end, either).await {
                 Ok(Some(result)) => return result,
                 Ok(None) => {}
                 Err(_) if probed => self.with(|out| out.halt(Stop::CloseTimeout)),
@@ -403,7 +403,7 @@ impl<R: AsyncRead, W: AsyncWrite> Link for Half<R, W> {
         // A blocked sender returns the port, because the connection has ended.
         let mut lease = self.shared.lease().await;
         if let Some(port) = &mut lease.port {
-            let _ = attempt(port.writer.close_write()).await;
+            let _ = unconstrained(port.writer.close_write()).await;
         }
     }
 
@@ -425,7 +425,7 @@ impl<R: AsyncRead, W: AsyncWrite> Link for Half<R, W> {
                 ritsu::coop::checkpoint().await;
             }
         });
-        let mut input = pin!(attempt(self.reader.read(buffer)));
+        let mut input = pin!(unconstrained(self.reader.read(buffer)));
         let both = poll_fn(|cx| {
             // Input gets the budget first, and output still gets a turn when
             // there is always input. Neither can starve the other.
@@ -436,6 +436,6 @@ impl<R: AsyncRead, W: AsyncWrite> Link for Half<R, W> {
                 Poll::Pending => changed.as_mut().poll(cx).map(|()| Waited::Changed),
             }
         });
-        bounded(wake, both).await.unwrap_or(Waited::Expired)
+        timeout_at(wake, both).await.unwrap_or(Waited::Expired)
     }
 }

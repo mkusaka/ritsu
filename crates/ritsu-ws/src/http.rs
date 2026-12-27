@@ -20,10 +20,9 @@
 use crate::{
     frame::Role,
     handshake::{ClientRequest, Rejection, ServerOptions, UpgradeRequest},
-    limit::bounded,
     Config, Error, WebSocket,
 };
-use ritsu::io::{AsyncRead, AsyncWrite};
+use ritsu::io::{timeout_at, AsyncRead, AsyncWrite};
 use ritsu_http::{
     proto::{Headers, ResponseHead, Status},
     ClientConnection, Error as HttpError, Exchange, Response, Upgrade,
@@ -115,7 +114,7 @@ pub async fn connect<S: AsyncRead + AsyncWrite>(
     let headers = Headers::from_pairs(headers)?;
     let limit = config.handshake_timeout;
     let end = limit.and_then(|limit| Instant::now().checked_add(limit));
-    let answer = bounded(end, connection.upgrade(handshake.target(), &headers)).await;
+    let answer = timeout_at(end, connection.upgrade(handshake.target(), &headers)).await;
     match answer.map_err(|_| Error::HandshakeTimeout)?? {
         Upgrade::Refused(head, connection) => Ok(Err(Refused { head, connection })),
         Upgrade::Accepted(head, upgraded) => {

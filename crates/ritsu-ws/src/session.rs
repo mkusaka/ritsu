@@ -4,10 +4,12 @@
 //! point, because what it has read or queued is already recorded here.
 use crate::{
     frame::{Decoder, Encoder, Event, Limits, Opcode, ProtocolError, Role},
-    limit::{attempt, bounded},
     CloseFrame, Error, Message, Payload,
 };
-use ritsu::io::{AsyncRead, AsyncWrite};
+use ritsu::{
+    coop::unconstrained,
+    io::{timeout_at, AsyncRead, AsyncWrite},
+};
 use std::{
     collections::VecDeque,
     future::Future,
@@ -147,10 +149,14 @@ impl Chunk {
         self.sent == self.bytes.len() && !self.unflushed
     }
 
+    // Operations of the stream run without a cooperative budget here and
+    // wherever this crate limits their time. The first poll then really tries,
+    // so an expired deadline is not mistaken for a silent peer. The loops
+    // around them have checkpoints.
     async fn step<W: AsyncWrite>(&self, writer: &mut W) -> io::Result<Sent> {
         match &self.bytes[self.sent..] {
-            [] => attempt(writer.flush()).await.map(|()| Sent::Flushed),
-            rest => attempt(writer.write(rest)).await.map(Sent::Bytes),
+            [] => unconstrained(writer.flush()).await.map(|()| Sent::Flushed),
+            rest => unconstrained(writer.write(rest)).await.map(Sent::Bytes),
         }
     }
 
@@ -169,7 +175,7 @@ impl Chunk {
         let end = since.checked_add(limit);
         // A caller that was away until now gives the peer another chance.
         for _ in 0..2 {
-            if let Ok(result) = bounded(end, self.step(writer)).await {
+            if let Ok(result) = timeout_at(end, self.step(writer)).await {
                 self.stalled = None;
                 return Some(result);
             }
@@ -636,7 +642,7 @@ impl Inbound {
                 Step::NeedInput => {
                     may_read = false;
                     let read = reader.read(&mut self.buffer);
-                    match bounded(Some(end), attempt(read)).await {
+                    match timeout_at(end, unconstrained(read)).await {
                         Err(_) => break,
                         Ok(result) => self.received(result),
                     }
@@ -734,7 +740,7 @@ pub(crate) async fn receive<L: Link>(
             Phase::Ending(outcome) => {
                 // Without this a TLS stream looks truncated.
                 let end = link.with_out(|out| out.end_deadline);
-                let _ = bounded(end, link.close_write()).await;
+                let _ = timeout_at(end, link.close_write()).await;
                 link.with_out(|out| out.outcome = Some(outcome));
                 continue;
             }

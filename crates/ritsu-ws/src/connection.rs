@@ -1,12 +1,14 @@
 use crate::{
     frame::Role,
     handshake::{ClientRequest, RequestReader, ServerOptions},
-    limit::{attempt, bounded},
     session::{receive, Chunk, Config, Inbound, Link, Outbound, Stop, Waited},
     split::{self, Receiver, Sender},
     CloseFrame, Error, Message, Payload,
 };
-use ritsu::io::{AsyncRead, AsyncWrite, Transfer};
+use ritsu::{
+    coop::unconstrained,
+    io::{timeout_at, AsyncRead, AsyncWrite, Transfer},
+};
 use std::{
     fmt, io,
     time::{Duration, Instant},
@@ -110,7 +112,7 @@ pub async fn accept<S: AsyncRead + AsyncWrite>(
     config.check()?;
     let end = deadline(&config);
     // Boxed, so that a server's connection futures stay small.
-    bounded(end, Box::pin(open_server(stream, options, config)))
+    timeout_at(end, Box::pin(open_server(stream, options, config)))
         .await
         .unwrap_or(Err(Error::HandshakeTimeout))
 }
@@ -164,7 +166,7 @@ pub async fn connect<S: AsyncRead + AsyncWrite>(
 ) -> Result<WebSocket<S>, Error> {
     config.check()?;
     let end = deadline(&config);
-    bounded(end, Box::pin(open_client(stream, request, config)))
+    timeout_at(end, Box::pin(open_client(stream, request, config)))
         .await
         .unwrap_or(Err(Error::HandshakeTimeout))
 }
@@ -283,7 +285,7 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
             match *self.link.turn.get_or_insert(first) {
                 Turn::Output { end, pause } => {
                     let end = deadline.map_or(end, |deadline| deadline.min(end));
-                    if let Ok(result) = bounded(Some(end), self.link.step()).await {
+                    if let Ok(result) = timeout_at(end, self.link.step()).await {
                         result?;
                         self.link.turn = None;
                     } else {
@@ -301,7 +303,7 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
                 }
                 Turn::Input { end } => {
                     // The deadline has passed, so this is a single attempt.
-                    if let Ok(result) = bounded(Some(now), self.link.step()).await {
+                    if let Ok(result) = timeout_at(now, self.link.step()).await {
                         result?;
                         if !self.link.load()? {
                             break;
@@ -449,7 +451,7 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
         // The first attempt may come late. Give the peer another chance.
         for _ in 0..2 {
             let end = self.out.output_deadline();
-            if bounded(end, self.pump()).await.is_ok() {
+            if timeout_at(end, self.pump()).await.is_ok() {
                 return;
             }
             ritsu::coop::yield_now().await;
@@ -458,7 +460,7 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
     }
 
     async fn close_write(&mut self) {
-        let _ = attempt(self.stream.close_write()).await;
+        let _ = unconstrained(self.stream.close_write()).await;
     }
 
     async fn wait(&mut self, buffer: &mut [u8], wake: Option<Instant>) -> Waited {
@@ -473,7 +475,7 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
                 // Attempt what is possible now. Waiting for the write would keep
                 // input from being read.
                 let before = self.out.written;
-                let done = bounded(Some(now), self.pump()).await.is_ok();
+                let done = timeout_at(now, self.pump()).await.is_ok();
                 self.retry = (!done).then(|| {
                     let pause = match pause {
                         Some(pause) if self.out.written == before => (pause * 2).min(SLICE),
@@ -485,7 +487,7 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
         }
         let retry = self.retry.map(|(at, _)| at);
         let end = wake.into_iter().chain(retry).min();
-        match bounded(end, attempt(self.stream.read(buffer))).await {
+        match timeout_at(end, unconstrained(self.stream.read(buffer))).await {
             Ok(result) => Waited::Read(result),
             Err(_) if wake.is_some_and(|wake| wake <= Instant::now()) && end == wake => {
                 Waited::Expired

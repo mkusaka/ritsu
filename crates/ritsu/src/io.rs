@@ -26,7 +26,7 @@ mod interval;
 mod time;
 pub use interval::{Interval, MissedTick};
 use std::{
-    future::{poll_fn, Future},
+    future::Future,
     io::{self, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     task::Poll,
@@ -91,10 +91,59 @@ impl std::error::Error for Elapsed {}
 
 /// Prefer the operation if both are ready. Expiration drops the future.
 /// Dropping a future does not roll back writes or stop running blocking jobs.
-pub async fn timeout<F: Future>(duration: Duration, future: F) -> Result<F::Output, Elapsed> {
-    let mut operation = std::pin::pin!(future);
-    let mut timer = Timer::after(duration);
-    poll_fn(|cx| poll_race(operation.as_mut(), &mut timer, cx)).await
+/// The time counts from the first poll.
+pub fn timeout<F: Future>(
+    duration: Duration,
+    future: F,
+) -> impl Future<Output = Result<F::Output, Elapsed>> {
+    Limited {
+        limit: Limit::After(duration),
+        operation: Some(future),
+    }
+}
+
+pin_project_lite::pin_project! {
+    // An async function that takes a future by value stores it twice, which
+    // would double the size of the enclosing futures at every level.
+    struct Limited<F> {
+        // Dropped before the operation, like the operation itself as soon as
+        // there is a result.
+        limit: Limit,
+        #[pin]
+        operation: Option<F>,
+    }
+}
+
+/// The timer starts with the first poll and uses the clock current then.
+enum Limit {
+    After(Duration),
+    At(Option<std::time::Instant>),
+    Running(Timer),
+}
+
+impl Limit {
+    fn timer(&mut self) -> &mut Timer {
+        let timer = match self {
+            Self::Running(timer) => return timer,
+            Self::After(duration) => Timer::after(*duration),
+            Self::At(deadline) => deadline.map_or_else(Timer::never, Timer::at),
+        };
+        *self = Self::Running(timer);
+        self.timer()
+    }
+}
+
+impl<F: Future> Future for Limited<F> {
+    type Output = Result<F::Output, Elapsed>;
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
+        let mut this = self.project();
+        let operation = this.operation.as_mut().as_pin_mut();
+        let operation = operation.expect("polled after completion");
+        let result = std::task::ready!(poll_race(operation, this.limit.timer(), cx));
+        *this.limit = Limit::At(None);
+        this.operation.set(None);
+        Poll::Ready(result)
+    }
 }
 
 include!("io/race_steps.rs");
@@ -122,13 +171,15 @@ fn poll_race<F: Future>(
 }
 
 /// Use an absolute deadline with the same operation-first tie rule as [timeout].
-pub async fn timeout_at<F: Future>(
-    deadline: std::time::Instant,
+/// Without a deadline, `None`, only the operation can end the wait.
+pub fn timeout_at<F: Future>(
+    deadline: impl Into<Option<std::time::Instant>>,
     future: F,
-) -> Result<F::Output, Elapsed> {
-    let mut operation = std::pin::pin!(future);
-    let mut timer = Timer::at(deadline);
-    poll_fn(|cx| poll_race(operation.as_mut(), &mut timer, cx)).await
+) -> impl Future<Output = Result<F::Output, Elapsed>> {
+    Limited {
+        limit: Limit::At(deadline.into()),
+        operation: Some(future),
+    }
 }
 
 include!("io/connect_steps.rs");

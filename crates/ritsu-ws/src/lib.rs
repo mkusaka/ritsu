@@ -16,7 +16,6 @@ pub mod handshake;
 mod head;
 #[cfg(feature = "http")]
 pub mod http;
-mod limit;
 mod message;
 mod session;
 mod split;

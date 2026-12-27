@@ -14,8 +14,8 @@
 use std::{
     cell::Cell,
     future::{poll_fn, Future},
-    pin::pin,
-    task::{Context, Poll},
+    pin::Pin,
+    task::{ready, Context, Poll},
 };
 /// Units of work available to one poll of a task or root future.
 pub const DEFAULT_BUDGET: u32 = 64;
@@ -124,7 +124,28 @@ pub async fn yield_now() {
 /// that nothing is ready rather than that the budget is spent. A long loop
 /// inside would starve other tasks. The budget of the enclosing task is
 /// neither used nor refilled. Dropping this drops the inner future.
-pub async fn unconstrained<F: Future>(future: F) -> F::Output {
-    let mut future = pin!(future);
-    poll_fn(|cx| with_budget(None, || future.as_mut().poll(cx))).await
+pub fn unconstrained<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    Unconstrained {
+        future: Some(future),
+    }
+}
+
+pin_project_lite::pin_project! {
+    // An async function would store the future twice.
+    struct Unconstrained<F> {
+        #[pin]
+        future: Option<F>,
+    }
+}
+
+impl<F: Future> Future for Unconstrained<F> {
+    type Output = F::Output;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let mut slot = self.project().future;
+        let future = slot.as_mut().as_pin_mut();
+        let future = future.expect("polled after completion");
+        let output = ready!(with_budget(None, || future.poll(cx)));
+        slot.set(None);
+        Poll::Ready(output)
+    }
 }

@@ -345,12 +345,7 @@ where
                 peers.remove(&key);
             }
         };
-        match cut.checked_add(config.cleanup) {
-            Some(deadline) => {
-                let _ = timeout_at(deadline, destroyed).await;
-            }
-            None => destroyed.await,
-        }
+        let _ = timeout_at(cut.checked_add(config.cleanup), destroyed).await;
         report.running = peers.into_values().collect();
     }
     report.failed = failed.load(Ordering::Relaxed);
