@@ -69,6 +69,7 @@ other child may never see EOF or a closed pipe.
 | Topic | Contract |
 | --- | --- |
 | Deadlock | `output` and `wait_with_output` drain both pipes concurrently. With `wait`, drain piped output yourself at the same time |
+| Memory | `output` collects everything. `output_limited(limit, overflow)` keeps a prefix of each stream, reports what was cut, and either discards the rest or kills the child |
 | Stdin | `wait` closes `child.stdin` unless you took it. `output` uses an empty stdin by default |
 | Cancelling `wait` | Loses nothing except the open stdin. Call it again, or kill the child |
 | Cancelling `status` or `output` | Drops the child. It keeps running unless `kill_on_drop(true)` was set |

@@ -159,9 +159,40 @@ impl Command {
     /// both reach EOF and the child exits. A descendant that keeps a pipe
     /// open delays this. Cancellation discards the collected output and
     /// treats the child like [Command::status].
+    ///
+    /// The child decides how much memory this takes. Use
+    /// [Command::output_limited] for a program that is not trusted.
     pub async fn output(&mut self) -> io::Result<Output> {
         let child = self.launch([Stdio::null, Stdio::piped, Stdio::piped])?;
         child.wait_with_output().await
+    }
+
+    /// Like [Command::output], but keep at most `limit` bytes of each stream.
+    ///
+    /// `overflow` decides what happens to a child that writes more. The
+    /// result says which streams were cut. Memory use is bounded by twice
+    /// the limit and a fixed buffer per stream. This does not limit the
+    /// time. Wrap the call in [timeout](crate::io::timeout) for that, with
+    /// [Command::kill_on_drop] set.
+    ///
+    /// ```
+    /// use ritsu::{process::{Command, Overflow}, LocalExecutor};
+    ///
+    /// let mut command = Command::new("sh");
+    /// command.args(["-c", "printf 123456; exit 3"]);
+    /// let output = command.output_limited(4, Overflow::Discard);
+    /// let output = LocalExecutor::new().run_until(output).unwrap();
+    /// assert_eq!(output.stdout, b"1234");
+    /// assert!(output.stdout_cut && !output.stderr_cut);
+    /// assert_eq!(output.status.code(), Some(3));
+    /// ```
+    pub async fn output_limited(
+        &mut self,
+        limit: usize,
+        overflow: Overflow,
+    ) -> io::Result<LimitedOutput> {
+        let child = self.launch([Stdio::null, Stdio::piped, Stdio::piped])?;
+        child.wait_with_limited_output(limit, overflow).await
     }
 
     fn launch(&mut self, defaults: [fn() -> Stdio; 3]) -> io::Result<Child> {
@@ -300,6 +331,68 @@ macro_rules! output_pipe {
 }
 output_pipe!(ChildStdout);
 output_pipe!(ChildStderr);
+
+/// What to do with a child that writes more than the caller wants to keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overflow {
+    /// Read and drop the rest, so that the child can finish normally. A child
+    /// that writes forever then keeps the call waiting forever.
+    Discard,
+    /// Kill the child at once, close both pipes and wait for its exit. The
+    /// status is that of the kill, unless the child was already gone.
+    Kill,
+}
+
+/// The result of [Command::output_limited].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitedOutput {
+    /// How the child ended.
+    pub status: ExitStatus,
+    /// The first bytes of stdout, up to the limit.
+    pub stdout: Vec<u8>,
+    /// The first bytes of stderr, up to the limit.
+    pub stderr: Vec<u8>,
+    /// The child wrote more to stdout than was kept.
+    pub stdout_cut: bool,
+    /// The child wrote more to stderr than was kept.
+    pub stderr_cut: bool,
+}
+
+#[derive(Default)]
+struct Capture {
+    bytes: Vec<u8>,
+    cut: bool,
+}
+
+/// Why reading stopped before EOF.
+enum Stopped {
+    Overflow,
+    Failed(io::Error),
+}
+
+/// Read until EOF. The caller keeps the pipe, because closing it early would
+/// end the child with SIGPIPE before a kill reaches it.
+async fn drain(
+    pipe: &Option<Async<File>>,
+    capture: &mut Capture,
+    limit: usize,
+    overflow: Overflow,
+) -> Result<(), Stopped> {
+    let Some(pipe) = pipe else { return Ok(()) };
+    loop {
+        let read = pipe.read_with(|file| append(file, &mut capture.bytes));
+        if read.await.map_err(Stopped::Failed)? == 0 {
+            return Ok(());
+        }
+        if capture.bytes.len() > limit {
+            capture.bytes.truncate(limit);
+            capture.cut = true;
+            if overflow == Overflow::Kill {
+                return Err(Stopped::Overflow);
+            }
+        }
+    }
+}
 
 /// Never leave padding in the vector, even if the caller stops waiting.
 fn append(mut file: &File, bytes: &mut Vec<u8>) -> io::Result<usize> {
@@ -497,28 +590,49 @@ impl Child {
     /// Close stdin, drain the remaining piped output concurrently and wait
     /// for the exit. Streams that were taken or not piped yield no bytes.
     /// Cancellation drops the child and the collected output.
-    pub async fn wait_with_output(mut self) -> io::Result<Output> {
-        self.stdin = None;
-        let (stdout, stderr) = (self.stdout.take(), self.stderr.take());
-        let stdout = async {
-            let mut bytes = Vec::new();
-            if let Some(mut pipe) = stdout {
-                pipe.read_to_end(&mut bytes).await?;
-            }
-            Ok::<_, io::Error>(bytes)
-        };
-        let stderr = async {
-            let mut bytes = Vec::new();
-            if let Some(mut pipe) = stderr {
-                pipe.read_to_end(&mut bytes).await?;
-            }
-            Ok::<_, io::Error>(bytes)
-        };
-        let (stdout, stderr) = try_join(stdout, stderr).await?;
-        Ok(Output {
-            status: self.wait().await?,
+    pub async fn wait_with_output(self) -> io::Result<Output> {
+        let output = self.wait_with_limited_output(usize::MAX, Overflow::Discard);
+        let LimitedOutput {
+            status,
             stdout,
             stderr,
+            ..
+        } = output.await?;
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    }
+
+    /// Like [Child::wait_with_output], but keep at most `limit` bytes of each
+    /// stream. See [Command::output_limited].
+    pub async fn wait_with_limited_output(
+        mut self,
+        limit: usize,
+        overflow: Overflow,
+    ) -> io::Result<LimitedOutput> {
+        self.stdin = None;
+        let stdout = self.stdout.take().map(|pipe| pipe.0);
+        let stderr = self.stderr.take().map(|pipe| pipe.0);
+        let (mut out, mut err) = (Capture::default(), Capture::default());
+        let done = try_join(
+            drain(&stdout, &mut out, limit, overflow),
+            drain(&stderr, &mut err, limit, overflow),
+        )
+        .await;
+        match done {
+            Ok(_) => {}
+            Err(Stopped::Overflow) => self.start_kill()?,
+            Err(Stopped::Failed(error)) => return Err(error),
+        }
+        drop((stdout, stderr));
+        Ok(LimitedOutput {
+            status: self.wait().await?,
+            stdout: out.bytes,
+            stderr: err.bytes,
+            stdout_cut: out.cut,
+            stderr_cut: err.cut,
         })
     }
 

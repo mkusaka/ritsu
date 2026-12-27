@@ -2,7 +2,7 @@
 use ritsu::{
     future::{join, try_join},
     io::{shutdown_idle_reactor, timeout, AsyncRead, AsyncWrite},
-    process::{Child, Command},
+    process::{Child, Command, Overflow},
     signal::SignalKind,
     LocalExecutor, Runtime,
 };
@@ -75,6 +75,34 @@ fn output_drains_both_pipes_beyond_their_capacity() {
     let output = within(shell(&script).output()).unwrap();
     assert!(output.status.success());
     assert_eq!((output.stdout.len(), output.stderr.len()), (LARGE, LARGE));
+}
+
+#[test]
+fn limited_output_keeps_a_prefix_and_lets_the_child_finish() {
+    let _guard = shared();
+    let script = format!("head -c {LARGE} /dev/zero; printf 12345 >&2; exit 3");
+    let output = within(shell(&script).output_limited(5, Overflow::Discard)).unwrap();
+    assert_eq!(output.stdout, [0; 5]);
+    // Exactly the limit is not cut.
+    assert_eq!(output.stderr, b"12345");
+    assert!(output.stdout_cut && !output.stderr_cut);
+    assert_eq!(output.status.code(), Some(3));
+    let output = within(shell("printf x").output_limited(0, Overflow::Discard)).unwrap();
+    assert!(output.stdout.is_empty() && output.stdout_cut && output.status.success());
+}
+
+#[test]
+fn limited_output_kills_an_endless_writer() {
+    let _guard = shared();
+    // The silent stream stays open, so only the kill can end this.
+    let output = within(shell("exec cat /dev/zero >&2").output_limited(100, Overflow::Kill));
+    let output = output.unwrap();
+    assert_eq!(output.stderr, [0; 100]);
+    assert!(output.stderr_cut && !output.stdout_cut);
+    assert_eq!(output.status.signal(), Some(9));
+    // Without an overflow nothing is killed.
+    let output = within(shell("printf ok").output_limited(2, Overflow::Kill)).unwrap();
+    assert!(output.status.success() && !output.stdout_cut);
 }
 
 #[test]
