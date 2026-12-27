@@ -75,3 +75,34 @@ for old, new in [
         continue
     raise ValueError(f"accepted HTTP field mutation at {old}")
 print("Checked HTTP field loops and rejected seven mutations.")
+
+
+def check_chunk(src):
+    expected = """
+        let (number, end) = chunk_prefix(line);
+        let size = number.ok_or(ParseError::InvalidChunkSize)?;
+        let extension = &line[end..];
+        if !valid_extensions(extension) {
+            return Err(ParseError::InvalidChunkExtension);
+        }
+        Ok((size, extension.len()))
+    """
+    if body(src, "fn chunk_size(") != compact(expected):
+        raise ValueError("review HTTP chunk size and extension split")
+
+
+proto = ROOT / "crates/ritsu-http/src/proto"
+chunk = compact((proto / "body.rs").read_text())
+check_chunk(chunk)
+for old, new in [
+    ("chunk_prefix(line)", "chunk_prefix(&line[1..])"),
+    ("&line[end..]", "&line[end+1..]"),
+    ("!valid_extensions(extension)", "false"),
+    ("Ok((size,extension.len()))", "Ok((size,0))"),
+]:
+    try:
+        check_chunk(chunk.replace(old, new))
+    except ValueError:
+        continue
+    raise ValueError(f"accepted HTTP chunk mutation at {old}")
+print("Checked the extension boundary and rejected four mutations.")

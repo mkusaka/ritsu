@@ -775,23 +775,46 @@ proof fn no_separator(v:u64)
     }
 }
 
+
+// Compare with splitting at the first semicolon, including an empty
+// field, invalid digit or overflow before an arbitrary extension.
+fn delimited_size(input:&[u8],end:usize)->(out:Option<u64>)
+    requires end<=input.len(),
+        end<input.len() ==> input@[end as int]==59,
+        forall|i:int|0<=i<end ==> (#[trigger] input@[i])!=59,
+    ensures out==if end==0 {None} else {bounded(magnitude(input@.take(end as int),16))},
+{
+    let prefix=&input[..end];
+    assert(prefix@ =~= input@.take(end as int));
+    let expected=number(prefix,16);
+    let (value,used)=chunk_prefix(input);
+    if used>end {
+        assert(input@[end as int]!=59);
+        assert(false);
+    }
+    if used<end {
+        assert(input@[used as int]!=59);
+        assert(used>0 && value.is_none());
+        proof {
+            assert(prefix@.take(used as int) =~= input@.take(used as int));
+            invalid_suffix(prefix@,used as nat,16);
+        }
+    }
+    assert(value==expected);
+    assert(value.is_some() ==> used==end);
+    value
+}
+
 fn encoded_size(line:&[u8],size:u64)->(out:u64)
     requires line@==render(size,16),
     ensures out==size,
 {
-    let (result,end)=chunk_prefix(line);
     proof {
         roundtrip(size,16);
         no_separator(size);
-        if end<line.len() {
-            assert(line@[end as int]!=59);
-            assert(end>0 && result.is_none());
-            invalid_suffix(line@,end as nat,16);
-            assert(false);
-        }
-        assert(line@.take(end as int) =~= line@);
+        assert(line@.take(line.len() as int) =~= line@);
     }
-    result.unwrap()
+    delimited_size(line,line.len()).unwrap()
 }
 
 // Feed the emitted chunk to the production scanner and chunk reader.

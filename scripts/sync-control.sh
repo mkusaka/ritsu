@@ -565,7 +565,8 @@ echo 'Rejected reporting end of body before consuming the final blank line.'
 sed "s/input\[i\] != b';'/input[i] != b':'/" crates/ritsu-http/src/proto/framing.rs >"$tmp/http/src/proto/framing.rs"
 if "$verus" "$tmp/http/proofs/framing.rs" --verify-only-module checked --verify-function chunk_prefix >"$tmp/log" 2>&1 ||
     ! grep -Fq 'assertion failed' "$tmp/log" ||
-    ! grep -Fq 'assert($hexbytes@[$hexpos as int]!=59)' "$tmp/log"; then
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq '==> $hexbytes@[out.1 as int]==59' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi

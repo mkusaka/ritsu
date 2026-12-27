@@ -133,3 +133,10 @@ encoded_size requires that the whole line is scanned. Separate tests
 exercise overflow, leading zeros, quoted semicolons and permanent
 error precedence. Quoted extension grammar remains outside the fold.
 No throughput claim follows from eliminating the preliminary scan.
+
+The delimited_size client takes the first semicolon index or the end
+of the line. It checks equality with the independent number call on
+that entire prefix. An earlier stop on an invalid digit or overflow
+implies the longer prefix is invalid too. Success requires the exact
+delimiter index. Source controls check extension validation and byte
+accounting at the parser call site.
