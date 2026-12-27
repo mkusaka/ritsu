@@ -118,6 +118,7 @@ def check_relay(shared):
             };
             self.selected=Some(id); self.waiting.remove(&id)
         """,
+        "fn register(": "self.0.lock().unwrap().waiting.insert(id,waker)",
         "fn drive(": """
             let mut observers=self.0.lock().unwrap();
             let old=observers.waiting.insert(id,waker);
@@ -163,7 +164,8 @@ if __name__ == "__main__":
     weak = source("crates/verus-memory/irc11/future_gate.rs")
     shared = source("crates/ritsu/src/future/shared.rs")
     check_relay(shared)
-    for mutation in ("observers.selected=None;observers.select()", "self.waiting.remove(&id)",
+    for mutation in ("self.0.lock().unwrap().waiting.insert(id,waker)",
+                     "observers.selected=None;observers.select()", "self.waiting.remove(&id)",
                      "std::mem::take(&mutobservers.notified)", "core.relay.register(self.id,waker)"):
         try:
             check_relay(shared.replace(mutation, "None"))

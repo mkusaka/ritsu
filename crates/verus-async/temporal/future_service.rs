@@ -278,7 +278,7 @@ proof fn shared_repoll(model:TempPred<Relay>,goal:nat)
 // unrelated keys and late wakes of removed children. The claim in the
 // budget guard is still the first logical queue entry.
 use std::collections::{BTreeMap,VecDeque};
-use vstd::std_specs::btree::btree_map_wf;
+use vstd::std_specs::btree::*;
 use vstd::atomic::{PAtomicBool,PermissionBool};
 
 verus! {
@@ -573,5 +573,164 @@ fn through_deferral<T>(value:T,remove:bool)->(out:T)
     };
     assert(!queue.child@.live && !queue.child@.polling);
     result.into_inner(owner)
+}
+}
+
+use vstd::std_specs::iter::IteratorSpec;
+
+
+verus! {
+// Active (non-terminal) map cuts. The selected clone's entry has
+// already left the map. The unique active driver may not withdraw.
+spec fn aligned<W>(q:Map<u64,W>,driver:Option<u64>,chosen:Option<u64>,s:Relay)->bool {
+    &&& relay_ok(s) && !s.done && q.dom().finite() && s.waiting==q.dom().len()
+    &&& s.selected==chosen.is_some()
+    &&& chosen.is_some() ==> !q.contains_key(chosen.unwrap())
+    &&& s.polling ==> driver.is_some() && if s.notified {
+        chosen==driver
+    } else {q.contains_key(driver.unwrap())}
+}
+
+// first_key_value is projected to the first key of the same ordered map.
+// Only membership and non-emptiness matter to this rank.
+fn relay_first<W>(q:&BTreeMap<u64,W>)->(out:Option<u64>)
+    requires btree_map_wf(q),
+    ensures match out {
+        Some(id)=>q@.contains_key(id),
+        None=>q@==Map::<u64,W>::empty(),
+    },
+{
+    let keys=q.keys();
+    let ghost seq=keys.remaining();
+    proof {
+        assert(key_obeys_cmp_spec::<u64>());
+        assert(seq.unref().to_set()==q@.dom());
+        if seq.len()>0 {
+            assert(seq.unref().to_set().contains(seq.unref()[0]));
+        } else {
+            assert(seq.unref() =~= Seq::<u64>::empty());
+            assert(q@ =~= Map::<u64,W>::empty());
+        }
+    }
+    let mut it=keys;
+    match it.next() {Some(id)=>Some(*id),None=>None}
+}
+
+// On a fresh wake or a selected withdrawal, remove exactly one real
+// observer if available. A repeated wake keeps the outstanding choice.
+fn relay_detach<W>(q:&mut BTreeMap<u64,W>,driver:Option<u64>,chosen:&mut Option<u64>,
+    pass:bool,notified:&mut bool,Ghost(s):Ghost<Relay>)->(out:Option<W>)
+    requires btree_map_wf(old(q)),aligned(old(q)@,driver,*old(chosen),s),
+        *old(notified)==s.notified,pass ==> can(s,Turn::Pass),
+    ensures btree_map_wf(final(q)),*final(notified),
+        aligned(final(q)@,driver,*final(chosen),advance(s,if pass {Turn::Pass}else{Turn::Wake})),
+        match out {
+            Some(w)=>final(chosen).is_some() && ({
+                let id=final(chosen).unwrap();
+                old(q)@.contains_key(id) && w==old(q)@[id] && final(q)@==old(q)@.remove(id)
+                && (driver.is_some() && old(q)@.contains_key(driver.unwrap()) ==> *final(chosen)==driver)
+            }),
+            None=>final(q)@==old(q)@ && (s.notified && !pass || s.waiting==0),
+        },
+{
+    proof {
+        if pass {relay_step(s,Turn::Pass);} else {relay_step(s,Turn::Wake);}
+    }
+    if pass { *chosen=None; }
+    else if *notified {return None;}
+    *notified=true;
+    let id=match driver {
+        Some(k) if q.contains_key(&k)=>k,
+        _=>match relay_first(q) {
+            None=>{
+                assert(q@.dom() =~= Set::<u64>::empty());
+                return None;
+            }
+            Some(k)=>k,
+        },
+    };
+    *chosen=Some(id);
+    let out=q.remove(&id);
+    assert(q@.dom() =~= old(q)@.dom().remove(id));
+    out
+}
+}
+
+verus! {
+// Concurrent busy peers can only register. An idle claim installs its
+// identity first, so the next Wake removes the driver's observation.
+fn relay_register<W>(q:&mut BTreeMap<u64,W>,driver:&mut Option<u64>,chosen:&mut Option<u64>,
+    id:u64,waker:W,busy:bool,notified:&mut bool,Ghost(s):Ghost<Relay>)->(out:(bool,Option<W>))
+    requires btree_map_wf(old(q)),aligned(old(q)@,*old(driver),*old(chosen),s),
+        *old(notified)==s.notified,busy==s.polling,busy ==> *old(driver)!=Some(id),
+        !old(q)@.contains_key(id) ==> s.waiting<u64::MAX,
+    ensures btree_map_wf(final(q)),out.0==(!busy && s.notified),
+        final(q)@==old(q)@.insert(id,waker),
+        out.1==if old(q)@.contains_key(id) {Some(old(q)@[id])}else{None},
+        ({
+            let prior=old(q)@.contains_key(id);
+            let a=if out.0 {if prior {Turn::Claim}else{Turn::ClaimNew}}
+                else {if prior {Turn::Refresh}else{Turn::Register}};
+            &&& can(s,a)
+            &&& *final(notified)==advance(s,a).notified
+            &&& aligned(final(q)@,*final(driver),*final(chosen),advance(s,a))
+        }),
+{
+    let old_waker=q.insert(id,waker);
+    let began=!busy && *notified;
+    if began {
+        *notified=false;
+        *driver=Some(id);
+        *chosen=None;
+    }
+    proof {
+        let prior=old(q)@.contains_key(id);
+        assert(q@.dom() =~= old(q)@.dom().insert(id));
+        let a=if began {if prior {Turn::Claim}else{Turn::ClaimNew}}
+            else {if prior {Turn::Refresh}else{Turn::Register}};
+        if prior { assert(old(q)@.dom().len()>0); }
+        relay_step(s,a);
+    }
+    (began,old_waker)
+}
+
+// Remove first, as in Relay::leave. On the forwarding path the clone is
+// absent from waiting, hence there is no old waker destructor ahead of
+// the successor's callback. Other withdrawals cannot lose the selection.
+fn relay_leave<W>(q:&mut BTreeMap<u64,W>,driver:Option<u64>,chosen:&mut Option<u64>,id:u64,
+    notified:&mut bool,Ghost(s):Ghost<Relay>)->(out:(Option<W>,Option<W>))
+    requires btree_map_wf(old(q)),aligned(old(q)@,driver,*old(chosen),s),
+        *old(notified)==s.notified,s.polling ==> driver!=Some(id),
+    ensures btree_map_wf(final(q)),*final(notified)==s.notified,
+        if *old(chosen)==Some(id) {
+            out.0.is_none() && out.1.is_some()==(s.waiting>0) &&
+            aligned(final(q)@,driver,*final(chosen),advance(s,Turn::Pass))
+        } else {
+            out.1.is_none() && *final(chosen)==*old(chosen) &&
+            aligned(final(q)@,driver,*final(chosen),
+                if old(q)@.contains_key(id) {advance(s,Turn::Withdraw)}else{s})
+        },
+{
+    let prior=q.remove(&id);
+    if *notified && *chosen==Some(id) {
+        assert(q@ =~= old(q)@);
+        if cfg!(lose_selection_control) {return (prior,None);}
+        let next=relay_detach(q,driver,chosen,true,notified,Ghost(s));
+        (prior,next)
+    } else {
+        proof {
+            if old(q)@.contains_key(id) {
+                assert(q@.dom() =~= old(q)@.dom().remove(id));
+                if s.polling && !s.selected {
+                    assert(q@.contains_key(driver.unwrap()));
+                    assert(q@.dom().len()>0);
+                }
+                relay_step(s,Turn::Withdraw);
+            } else {
+                assert(q@ =~= old(q)@);
+            }
+        }
+        (prior,None)
+    }
 }
 }

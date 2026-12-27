@@ -587,3 +587,11 @@ for change in 's/if empty && needs_budget(.*) {/if empty {/' 's/if empty && need
     fi
     echo "Rejected acquisition budget mutation $change"
 done
+
+if "$verus" "${tla_args[@]}" --cfg lose_selection_control --verify-root --verify-function relay_leave "$future_service" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out.1.is_some()==(s.waiting>0)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected withdrawal that strands a waiting clone of Shared.'

@@ -55,9 +55,17 @@ last handle. Keeping a selected clone forever without service can stall
 the future. The [race projection](../crates/ritsu/loom/tests/future_service.rs)
 checks registration, consumption and transfer competing with Pending.
 [Production Loom tests](../crates/ritsu/loom/tests/futures.rs) exercise
-the real relay. Queue cardinality and exclusive access by clone identity
-are still projection assumptions. The rank does not prove the map
-implementation, callback delivery or address stability.
+the real relay.
+
+The map client checks registered key counts, driver preference, coalescing,
+detachment, refresh and withdrawal against this projection. A selected key
+is absent from the map. Withdrawing it cannot retire another observer before
+dispatching the successor. A control skips the transfer on withdrawal.
+Source checks constrain the relay bodies and their call sites. The model
+projects the first key of the map to a key iterator and only relies on
+membership. The map API, exclusive access by clone identity, the bound on
+fresh identifiers, mutex serialization, callback delivery and stable
+addresses remain assumptions.
 
 The [weak-atomic proof](../crates/verus-memory/irc11/future_gate.rs)
 executes Boolean exchanges on a dense iRC11 history. Even a coalesced
