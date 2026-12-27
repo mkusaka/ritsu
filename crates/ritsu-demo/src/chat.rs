@@ -234,6 +234,11 @@ impl Room {
         let end = match end {
             Ok(end) => end,
             Err(error) => {
+                // While a send is blocked, nobody looks at the backlog. A
+                // client that reads nothing at all therefore ends here.
+                if matches!(error, ritsu_ws::Error::SendTimeout) {
+                    metrics.evicted.add(1);
+                }
                 log::event("info", "chat connection failed", &[("error", &error)]);
                 return Ok(());
             }

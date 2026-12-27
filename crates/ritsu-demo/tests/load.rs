@@ -2,7 +2,7 @@
 //!
 //! RITSU_DEMO_SECONDS sets the length of the main phase, RITSU_DEMO_CLIENTS
 //! the number of paste and chat clients of each kind, RITSU_DEMO_BACKEND the
-//! worker backend of the server.
+//! worker backend of the server. RITSU_DEMO_STEALING turns work stealing on.
 #![cfg(unix)]
 mod common;
 
@@ -616,7 +616,8 @@ fn load(driver: IoDriver) {
         "[ \"$PASTE_NAME\" = hang ] && exec sleep 60\necho \"$PASTE_NAME $PASTE_SIZE ${2##*/}\" >> \"$1\"\n",
     )
     .unwrap();
-    let args = [
+    let drain = DRAIN.as_millis().to_string();
+    let mut args = vec![
         "--io-driver",
         name,
         "--backend",
@@ -640,8 +641,11 @@ fn load(driver: IoDriver) {
         "--hook-jobs",
         "4",
         "--drain-ms",
-        &DRAIN.as_millis().to_string(),
+        &drain,
     ];
+    if std::env::var_os("RITSU_DEMO_STEALING").is_some() {
+        args.push("--work-stealing");
+    }
     let mut server = site.start(&args);
     let runtime = Runtime::builder()
         .workers(4)

@@ -1,1 +1,457 @@
+//! Behavior of the real binary, one feature at a time.
+#![cfg(unix)]
+mod common;
 
+use common::{metric, read, Server, Site, Web};
+use ritsu::{
+    io::{sleep, timeout, SocketBuilder, Stream},
+    stream::unfold,
+    LocalExecutor,
+};
+use ritsu_http::{
+    proto::{Headers, Method},
+    Body,
+};
+use ritsu_ws::{handshake::ClientRequest, CloseCode, CloseFrame, Config, Message, WebSocket};
+use std::{
+    future::Future,
+    time::{Duration, Instant},
+};
+
+const LIMIT: Duration = Duration::from_secs(60);
+
+fn run<T>(test: impl Future<Output = T>) -> T {
+    let limited = timeout(LIMIT * 2, test);
+    LocalExecutor::new().run_until(limited).expect("timeout")
+}
+
+struct Answer {
+    status: u16,
+    headers: Headers,
+    body: String,
+}
+
+async fn send(web: &Web, method: Method, url: &str, body: impl Into<Body>) -> Answer {
+    send_with(web, method, url, Headers::new(), body).await
+}
+
+async fn send_with(
+    web: &Web,
+    method: Method,
+    url: &str,
+    headers: Headers,
+    body: impl Into<Body>,
+) -> Answer {
+    let mut response = web.request(method, url, headers, body).await.unwrap();
+    let body = response.read_to_end(1 << 20).await.unwrap();
+    Answer {
+        status: response.head().status.code(),
+        headers: response.head().headers.clone(),
+        body: String::from_utf8(body).unwrap(),
+    }
+}
+
+/// Send bytes as they are and return everything until the end.
+async fn raw(server: &Server, text: &str) -> String {
+    let mut stream = Stream::connect(server.http).await.unwrap();
+    stream.write_all(text.as_bytes()).await.unwrap();
+    let (mut all, mut piece) = (Vec::new(), [0; 4096]);
+    while let Ok(n @ 1..) = stream.read(&mut piece).await {
+        all.extend_from_slice(&piece[..n]);
+    }
+    String::from_utf8(all).unwrap()
+}
+
+/// Poll the metrics until this one reaches a value.
+async fn reaches(web: &Web, server: &Server, name: &str, value: u64) {
+    loop {
+        let page = send(web, Method::Get, &server.url(false, "/metrics"), "").await;
+        if metric(&page.body, name) >= value {
+            return;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn join(server: &Server, name: &str) -> WebSocket<Stream> {
+    // A small window, so that a client that does not read is noticed early.
+    let socket = SocketBuilder::new().recv_buffer_size(4096);
+    let stream = socket.connect(server.http).await.unwrap();
+    let request = ClientRequest::new(server.http.to_string(), format!("/chat?name={name}"));
+    ritsu_ws::connect(stream, &request, Config::default())
+        .await
+        .unwrap()
+}
+
+async fn text(socket: &mut WebSocket<Stream>) -> Option<String> {
+    match socket.recv().await.unwrap() {
+        Some(Message::Text(text)) => Some(text),
+        None => None,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn pastes_over_both_listeners() {
+    let site = Site::new();
+    let server = site.start(&["--max-paste-bytes", "1000", "--max-pastes", "3"]);
+    let web = site.web();
+    run(async {
+        let plain = server.url(false, "/pastes/a");
+        let secure = server.url(true, "/pastes/a");
+        let first = send(&web, Method::Put, &plain, "one").await;
+        assert_eq!((first.status, &*first.body), (201, "a\n"));
+        let second = send(&web, Method::Put, &secure, "two").await;
+        assert_eq!(second.status, 200);
+        let answer = send(&web, Method::Get, &plain, "").await;
+        assert_eq!((answer.status, &*answer.body), (200, "two"));
+        assert_eq!(answer.headers.get("etag"), second.headers.get("etag"));
+        assert_ne!(answer.headers.get("etag"), first.headers.get("etag"));
+        let tag = [("If-None-Match", answer.headers.get("etag").unwrap())];
+        let tag = Headers::from_pairs(tag).unwrap();
+        let cached = send_with(&web, Method::Get, &plain, tag, "").await;
+        assert_eq!(cached.status, 304);
+
+        let posted = send(&web, Method::Post, &server.url(false, "/pastes"), "new").await;
+        assert_eq!(posted.status, 201);
+        let place = posted.headers.get_str("location").unwrap();
+        let answer = send(&web, Method::Get, &server.url(true, place), "").await;
+        assert_eq!(answer.body, "new");
+
+        // Exactly the limit fits, however the length is announced.
+        for (len, status) in [(1000, 201), (1001, 413)] {
+            let url = server.url(false, &format!("/pastes/size{len}"));
+            let known = send(&web, Method::Put, &url, vec![b'x'; len]).await;
+            assert_eq!(known.status, status);
+            let chunks = unfold(len, |left| async move {
+                let n = left.min(100);
+                (n > 0).then(|| (Ok(vec![b'x'; n]), left - n))
+            });
+            let chunked = send(&web, Method::Put, &url, Body::stream(None, chunks)).await;
+            assert_eq!(chunked.status, if status == 201 { 200 } else { 413 });
+        }
+        let full = send(&web, Method::Put, &server.url(false, "/pastes/b"), "").await;
+        assert_eq!(full.status, 507);
+
+        let list = send(&web, Method::Get, &server.url(false, "/pastes"), "").await;
+        assert_eq!(list.body.lines().count(), 3);
+        assert_eq!(send(&web, Method::Delete, &plain, "").await.status, 204);
+        assert_eq!(send(&web, Method::Delete, &plain, "").await.status, 404);
+        assert_eq!(send(&web, Method::Get, &plain, "").await.status, 404);
+        let wrong = send(&web, Method::Post, &plain, "").await;
+        assert_eq!(wrong.status, 405);
+        let allow = wrong.headers.get_str("allow");
+        assert_eq!(allow, Some("GET, HEAD, PUT, DELETE"));
+    });
+}
+
+#[test]
+fn hostile_requests_are_refused() {
+    let site = Site::new();
+    let server = site.start(&[]);
+    std::fs::write(site.root.join("secret"), "secret").unwrap();
+    let host = server.http;
+    run(async {
+        for path in [
+            "/pastes/../../secret",
+            "/pastes/..%2f..%2fsecret",
+            "/pastes/%2e%2e/secret",
+            "/pastes/..\\..\\secret",
+            "/pastes//etc/passwd",
+            "/pastes/.",
+            "/pastes/",
+            "/pastes/a%00",
+        ] {
+            let request =
+                format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+            let answer = raw(&server, &request).await;
+            assert!(answer.starts_with("HTTP/1.1 400"), "{path}: {answer}");
+        }
+        // Each hides a second request that must never be answered.
+        let hidden = format!("GET /healthz HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        for fields in [
+            "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n",
+            "Content-Length: 5\r\nContent-Length: 6\r\n",
+            "Content-Length: +5\r\n",
+            "Content-Length : 5\r\n",
+            "Transfer-Encoding: chunked, identity\r\n",
+            "Transfer-Encoding: xchunked\r\n",
+            "Transfer-Encoding:\u{b}chunked\r\n",
+            "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n",
+        ] {
+            let head = format!("PUT /pastes/smuggled HTTP/1.1\r\nHost: {host}\r\n{fields}\r\n");
+            let answer = raw(&server, &format!("{head}0\r\n\r\n{hidden}")).await;
+            let status = answer.get(9..12).unwrap_or("").to_owned();
+            assert!(status == "400" || status == "501", "{fields}: {answer}");
+            assert_eq!(answer.matches("HTTP/1.1").count(), 1, "{fields}: {answer}");
+        }
+        let web = site.web();
+        let url = server.url(false, "/pastes/smuggled");
+        assert_eq!(send(&web, Method::Get, &url, "").await.status, 404);
+
+        // Pages of other sites, by name and by origin.
+        let rebound = "GET / HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n";
+        assert!(raw(&server, rebound).await.starts_with("HTTP/1.1 421"));
+        for (origin, status) in [
+            ("http://evil.example", 421),
+            (&format!("http://{host}"), 201),
+        ] {
+            let origin = Headers::from_pairs([("Origin", origin)]).unwrap();
+            let url = server.url(false, "/pastes");
+            let answer = send_with(&web, Method::Post, &url, origin, "").await;
+            assert_eq!(answer.status, status);
+        }
+        let stream = Stream::connect(host).await.unwrap();
+        let request = ClientRequest::new(host.to_string(), "/chat?name=a");
+        let request = request.origin("http://evil.example");
+        let refused = ritsu_ws::connect(stream, &request, Config::default()).await;
+        assert!(refused.is_err());
+    });
+}
+
+#[test]
+fn clients_are_limited() {
+    let site = Site::new();
+    let server = site.start(&["--rate", "1", "--burst", "3"]);
+    let web = site.web();
+    run(async {
+        let url = server.url(false, "/healthz");
+        let mut statuses = Vec::new();
+        for _ in 0..8 {
+            let answer = send(&web, Method::Get, &url, "").await;
+            if answer.status == 429 {
+                assert!(answer.headers.contains("retry-after"));
+            }
+            statuses.push(answer.status);
+        }
+        assert_eq!(statuses[..3], [200; 3]);
+        assert!(statuses.contains(&429), "{statuses:?}");
+        let start = Instant::now();
+        while send(&web, Method::Get, &url, "").await.status != 200 {
+            assert!(start.elapsed() < LIMIT);
+            sleep(Duration::from_millis(200)).await;
+        }
+    });
+}
+
+#[test]
+fn commands_get_literal_arguments_and_the_request_id() {
+    let site = Site::new();
+    let (script, seen, trap) = (
+        site.root.join("hook.sh"),
+        site.root.join("seen"),
+        site.root.join("trap"),
+    );
+    // The first argument is code for a shell. Print arguments and environment.
+    let text = "for a in \"$@\"; do echo \"$a\"; done >\"$0.out\"\nenv >>\"$0.out\"\nmv \"$0.out\" \"$(dirname \"$0\")/seen\"\n";
+    std::fs::write(&script, text).unwrap();
+    let code = format!("$(touch {0}); `touch {0}` ; touch {0}", trap.display());
+    let script = script.to_str().unwrap();
+    let args = [
+        "--hook",
+        "/bin/sh",
+        "--hook-arg",
+        script,
+        "--hook-arg",
+        &code,
+    ];
+    let server = site.start(&args);
+    let web = site.web();
+    let id = run(async {
+        let answer = send(&web, Method::Put, &server.url(false, "/pastes/a"), "x").await;
+        reaches(&web, &server, "demo_hooks_ok_total", 1).await;
+        answer.headers.get_str("x-request-id").unwrap().to_owned()
+    });
+    let seen = read(&seen);
+    let mut lines = seen.lines();
+    assert_eq!(lines.next(), Some(&*code));
+    assert!(lines.next().unwrap().ends_with("/data/pastes/a"));
+    assert!(
+        seen.contains("PASTE_NAME=a\n") && !seen.contains("HOME="),
+        "{seen}"
+    );
+    assert!(!trap.exists());
+
+    let mark = format!("\"request\":\"{id}\"");
+    let start = Instant::now();
+    loop {
+        let log = read(&server.log);
+        let lines: Vec<_> = log.lines().filter(|line| line.contains(&mark)).collect();
+        if lines.len() == 2 {
+            assert!(lines
+                .iter()
+                .any(|line| line.contains("\"message\":\"hook\"")));
+            break;
+        }
+        assert!(start.elapsed() < LIMIT, "{log}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn old_pastes_expire() {
+    let site = Site::new();
+    let server = site.start(&["--ttl-seconds", "1", "--compact-ms", "50"]);
+    let web = site.web();
+    run(async {
+        let url = server.url(false, "/pastes/a");
+        assert_eq!(send(&web, Method::Put, &url, "x").await.status, 201);
+        reaches(&web, &server, "demo_expired_total", 1).await;
+        assert_eq!(send(&web, Method::Get, &url, "").await.status, 404);
+    });
+}
+
+#[test]
+fn presence_and_binary_messages() {
+    let site = Site::new();
+    let server = site.start(&[]);
+    run(async {
+        let mut a = join(&server, "ann").await;
+        assert_eq!(text(&mut a).await.unwrap(), "here 1 ann");
+        let mut b = join(&server, "bob").await;
+        assert_eq!(text(&mut b).await.unwrap(), "here 2 ann bob");
+        assert_eq!(text(&mut a).await.unwrap(), "here 2 ann bob");
+        a.send("hello there").await.unwrap();
+        for socket in [&mut a, &mut b] {
+            assert_eq!(text(socket).await.unwrap(), "msg 1 ann hello there");
+        }
+        b.send(&[1u8, 2][..]).await.unwrap();
+        assert_eq!(text(&mut b).await, None);
+        assert_eq!(b.peer_close().unwrap().code(), CloseCode::UNSUPPORTED);
+        assert_eq!(text(&mut a).await.unwrap(), "here 1 ann");
+        a.close(CloseFrame::from(CloseCode::NORMAL)).await.unwrap();
+    });
+}
+
+#[test]
+fn a_client_that_does_not_read_is_disconnected() {
+    let site = Site::new();
+    let server = site.start(&["--rate", "0"]);
+    let web = site.web();
+    run(async {
+        let mut deaf = join(&server, "deaf").await;
+        let mut fast = join(&server, "fast").await;
+        let long = "x".repeat(4000);
+        // More than the buffers of both sockets hold. The author is never
+        // affected.
+        let sent = 3000u64;
+        for n in 1..=sent {
+            fast.send(long.as_str()).await.unwrap();
+            loop {
+                let line = text(&mut fast).await.unwrap();
+                assert!(!line.starts_with("lagged"));
+                if line.starts_with("msg") {
+                    assert!(line.starts_with(&format!("msg {n} fast xxx")));
+                    break;
+                }
+            }
+        }
+        // Everything the deaf client gets is in order and gaps are announced.
+        let (mut last, mut skipped, mut lags) = (0, 0, 0);
+        while last < sent {
+            let line = text(&mut deaf).await.unwrap();
+            let mut words = line.split(' ');
+            let kind = words.next().unwrap().to_owned();
+            let n = words.next().unwrap().parse::<u64>().unwrap();
+            match &*kind {
+                "lagged" => (skipped, lags) = (skipped + n, lags + 1),
+                "msg" => {
+                    assert_eq!(n, last + 1 + skipped);
+                    (last, skipped) = (n, 0);
+                }
+                _ => {}
+            }
+        }
+        assert!(lags > 0);
+        // It stops again, now for good.
+        loop {
+            for _ in 0..100 {
+                fast.send(long.as_str()).await.unwrap();
+                while !text(&mut fast).await.unwrap().starts_with("msg") {}
+            }
+            let page = send(&web, Method::Get, &server.url(false, "/metrics"), "").await;
+            if metric(&page.body, "demo_chat_members") == 1 {
+                assert_eq!(metric(&page.body, "demo_chat_evicted_total"), 1);
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    });
+}
+
+/// A body that waits for its middle.
+fn paused(pause: Duration) -> Body {
+    Body::stream(
+        Some(20),
+        unfold(0, move |n| async move {
+            if n == 1 {
+                sleep(pause).await;
+            }
+            (n < 2).then(|| (Ok(vec![b'x'; 10]), n + 1))
+        }),
+    )
+}
+
+#[test]
+fn a_running_upload_survives_the_signal() {
+    let site = Site::new();
+    let mut server = site.start(&[]);
+    let web = site.web();
+    let answer = run(async {
+        let url = server.url(true, "/pastes/last");
+        let upload = send(&web, Method::Put, &url, paused(Duration::from_millis(1500)));
+        let stop = async {
+            let other = site.web();
+            reaches(&other, &server, "demo_active_requests", 2).await;
+            server.signal("-TERM");
+        };
+        ritsu::join!(upload, stop).0
+    });
+    assert_eq!(answer.status, 201);
+    assert_eq!(server.wait(LIMIT).code(), Some(0), "{}", read(&server.log));
+    assert_eq!(read(&site.data().join("pastes/last")), "x".repeat(20));
+}
+
+#[test]
+fn the_deadline_and_a_second_signal_end_a_stuck_upload() {
+    for second in [false, true] {
+        let site = Site::new();
+        let mut server = site.start(&["--drain-ms", if second { "50000" } else { "1000" }]);
+        let web = site.web();
+        let start = run(async {
+            let url = server.url(false, "/pastes/never");
+            let upload = web.request(Method::Put, &url, Headers::new(), paused(LIMIT * 2));
+            let stop = async {
+                let other = site.web();
+                reaches(&other, &server, "demo_active_requests", 2).await;
+                let start = Instant::now();
+                server.signal("-TERM");
+                if second {
+                    while !read(&server.log).contains("\"stopping\"") {
+                        sleep(Duration::from_millis(10)).await;
+                    }
+                    server.signal("-INT");
+                }
+                start
+            };
+            let (result, start) = ritsu::join!(upload, stop);
+            assert!(result.is_err());
+            start
+        });
+        let code = server.wait(Duration::from_secs(20)).code();
+        assert_eq!(code, Some(if second { 130 } else { 3 }));
+        assert!(start.elapsed() < Duration::from_secs(20));
+        assert!(!site.data().join("pastes/never").exists());
+    }
+}
+
+#[test]
+fn one_process_owns_the_directory() {
+    let site = Site::new();
+    let _server = site.start(&[]);
+    let mut second = std::process::Command::new(env!("CARGO_BIN_EXE_ritsu-demo"));
+    second.args(["--http", "127.0.0.1:0", "--data"]);
+    let output = second.arg(site.data()).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("in use"));
+}
