@@ -807,9 +807,11 @@ def check_init_input(cell):
         ("get_or_init", "value", "self.publish(Running{work}.await,permit)"),
         ("get_or_try_init", "Ok(value)", "Ok(self.publish(Running{work}.await?,permit))"),
     ]:
+        fast = "if let Some(value)=self.get(){return value;}" if name == "get_or_init" else ""
         exact(cell, "pub fn " + name + "<", """
             let mut init=crate::channel::SendInput(Some(init));
             async move {
+                FAST
                 let permit=match self.turn().await {
                     Ok(turn)=>turn,
                     Err(value)=>return EARLY,
@@ -817,7 +819,7 @@ def check_init_input(cell):
                 let work=start_work(init.take());
                 RESULT
             }
-        """.replace("EARLY", early).replace("RESULT", result))
+        """.replace("FAST", fast).replace("EARLY", early).replace("RESULT", result))
     exact(cell, "impl<F> PinnedDrop for Running<F>", """
         fn drop(this: Pin<&mut Self>) {
             if std::mem::needs_drop::<F>() && std::thread::panicking() {

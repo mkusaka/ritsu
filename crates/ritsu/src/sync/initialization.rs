@@ -174,6 +174,9 @@ impl<T> OnceCell<T> {
     {
         let mut init = crate::channel::SendInput(Some(init));
         async move {
+            if let Some(value) = self.get() {
+                return value;
+            }
             let permit = match self.turn().await {
                 Ok(turn) => turn,
                 Err(value) => return value,
