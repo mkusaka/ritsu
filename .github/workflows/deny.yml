@@ -1,0 +1,39 @@
+name: Dependencies
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/deny.yml'
+      - 'deny.toml'
+      - 'scripts/deny.sh'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+  # New advisories appear without a change here.
+  schedule:
+    - cron: '23 4 * * *'
+concurrency:
+  group: deny-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  deny:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      VERSION: 0.22.3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - id: tool
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-${{ env.VERSION }}-${{ runner.os }}
+      - if: steps.tool.outputs.cache-hit != 'true'
+        run: cargo +stable install cargo-deny --version "$VERSION" --locked
+      - run: bash scripts/deny.sh

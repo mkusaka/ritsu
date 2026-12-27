@@ -1,0 +1,59 @@
+# Checked by scripts/deny.sh for every lock file of the repository.
+# Each exception states its reason. Remove it once the reason is gone.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+unmaintained = "all"
+# An entry needs the id, why Ritsu is not affected and when to remove it.
+ignore = []
+
+[licenses]
+version = 2
+# Permissive licenses that only ask to keep a notice.
+allow = ["MIT", "Apache-2.0"]
+# Other permissive licenses are accepted crate by crate, so that a new one is
+# noticed.
+exceptions = [
+    # Cryptography and certificates of rustls. Used by ritsu-tls only.
+    { crate = "aws-lc-rs", allow = ["ISC"] },
+    { crate = "aws-lc-sys", allow = ["ISC", "BSD-3-Clause"] },
+    { crate = "ring", allow = ["ISC"] },
+    { crate = "rustls-webpki", allow = ["ISC"] },
+    { crate = "untrusted", allow = ["ISC"] },
+    { crate = "subtle", allow = ["BSD-3-Clause"] },
+    # Mozilla's root certificates are data. Optional features of ritsu-tls.
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+    # Unicode tables, used while compiling macros.
+    { crate = "unicode-ident", allow = ["Unicode-3.0"] },
+    # The fuzzing engine. Never part of a published crate.
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
+]
+# Our own crates are not published yet.
+private = { ignore = true }
+
+[bans]
+# Two versions of one crate cost build time, and an update can miss one.
+multiple-versions = "deny"
+wildcards = "deny"
+# Crates of this repository depend on each other by path.
+allow-wildcard-paths = true
+skip = [
+    { crate = "bitflags@1.3.2", reason = "io-uring 0.6, only with the uring feature on Linux" },
+    { crate = "getrandom@0.2.17", reason = "ring 0.17, only with the ring feature of ritsu-tls" },
+    { crate = "syn@2.0.119", reason = "jni-sys-macros 0.4, only while compiling the platform verifier for Android" },
+    { crate = "windows-sys@0.52.0", reason = "ring 0.17 on Windows" },
+    { crate = "windows-sys@0.61.2", reason = "errno, mio and rustls-platform-verifier on Windows. rustix and async-io have moved on" },
+    { crate = "windows-link@0.2.1", reason = "windows-sys 0.61" },
+    { crate = "windows-link@0.100.0", reason = "jni 0.22" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
