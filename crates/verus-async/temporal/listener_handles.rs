@@ -849,16 +849,14 @@ fn withdraw_and_drain<W,F,R:Fn(W)->Outcome<F>,D:Fn(F)>(
 // Enrollment::poll releases the guard before finishing its displaced
 // observer. A selected listener instead returns the unused new handle.
 // The isolated adapter catches a failure during an existing unwind.
-include!("../../ritsu/src/primitives/finish_steps.rs");
 include!("../../ritsu/proofs/shared/finish.rs");
-finish_steps!(check_finish);
 
 verus! {
 spec fn displaced<W>(prior:WakeRights<W>,interest:Interest,next:W)->Option<W> {
     if pending(interest) {value_of(right_at(prior,interest.target))} else {Some(next)}
 }
 
-fn refresh_and_retire<W,F,A:Fn(W)->Option<F>,B:Fn(W)->Option<F>>(
+fn refresh_and_retire<W,F,A:FnOnce(W)->Option<F>,B:FnOnce(W)->Option<F>>(
     q:&mut Listeners<W>,k:&mut u128,h:Tracked<ListenerKey>,next:W,
     unwinding:bool,isolated:A,ordinary:B,Ghost(s):Ghost<Service>,
 )->(out:(Tracked<Option<ListenerKey>>,Option<F>))
@@ -891,7 +889,7 @@ fn refresh_and_retire<W,F,A:Fn(W)->Option<F>,B:Fn(W)->Option<F>>(
 // Drop consumes the ticket. Only an observer still in the registry
 // gives the dropping caller work. A selected batch remains independent.
 verus! {
-fn withdraw_and_retire<W,F,A:Fn(W)->Option<F>,B:Fn(W)->Option<F>>(
+fn withdraw_and_retire<W,F,A:FnOnce(W)->Option<F>,B:FnOnce(W)->Option<F>>(
     q:&mut Listeners<W>,k:u128,h:Tracked<ListenerKey>,
     unwinding:bool,isolated:A,ordinary:B,Ghost(s):Ghost<Service>,
 )->(out:(Option<F>,Ghost<Service>))

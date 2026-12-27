@@ -81,16 +81,14 @@ macro_rules! grant_repoll {
 grant_repoll!(repoll_permit_history,Pool,poll_permit,same_pool,staged,held);
 grant_repoll!(repoll_signal_history,Signals,poll_signal,linked,armed,staged);
 
-include!("../../ritsu/src/primitives/finish_steps.rs");
 include!("../../ritsu/proofs/shared/finish.rs");
-finish_steps!(check_finish);
 
 verus! {
 spec fn acknowledged<P,W>(s:Grant<P,W>,w:W)->Grant<P,W>{
     Grant{debt:None,last:Change::Resolve(w),..s}
 }
 
-fn signal_recipient<P,W,F,A:Fn(W)->Option<F>,B:Fn(W)->Option<F>>(
+fn signal_recipient<P,W,F,A:FnOnce(W)->Option<F>,B:FnOnce(W)->Option<F>>(
     Ghost(s):Ghost<Grant<P,W>>,observer:W,unwinding:bool,guarded:A,ordinary:B)->(out:Option<F>)
     requires valid_grant(s),s.debt==Some(observer),
         if unwinding {guarded.requires((observer,))} else {ordinary.requires((observer,))},

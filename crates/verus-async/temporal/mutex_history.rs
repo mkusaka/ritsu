@@ -326,15 +326,13 @@ spec fn resolved<W>(s:Cut<W>)->Cut<W>{
 }
 }
 
-include!("../../ritsu/src/primitives/finish_steps.rs");
 include!("../../ritsu/proofs/shared/finish.rs");
-finish_steps!(check_finish);
 
 verus! {
 // The external adapter models a normal return or caught unwind. The
 // registered observer has left the queue. Completing its detached
 // callback cannot remove a new registration or spend another guard.
-fn resolve_history<W,F,A:Fn(W)->Option<F>,B:Fn(W)->Option<F>>(
+fn resolve_history<W,F,A:FnOnce(W)->Option<F>,B:FnOnce(W)->Option<F>>(
     Ghost(s):Ghost<Cut<W>>,observer:W,unwinding:bool,guarded:A,ordinary:B)->(out:Option<F>)
     requires sound(s),s.callback==Some(observer),
         if unwinding {guarded.requires((observer,))} else {ordinary.requires((observer,))},

@@ -165,13 +165,13 @@ fn overlapping<W>(a:W,b:W,c:W,wake:bool)->(out:(W,W,W))
 }
 }
 
-finish_steps!(check_finish);
+include!("../../ritsu/proofs/shared/finish.rs");
 
 verus! {
 // Model normal return or a caught panic with an optional failure.
 // The adapter's isolation guarantee is an explicit premise. Returning
 // a detached handle via take bypasses this operation.
-fn finish_detached<W,F,A:Fn((W,bool))->Option<F>,B:Fn((W,bool))->Option<F>>(
+fn finish_detached<W,F,A:FnOnce((W,bool))->Option<F>,B:FnOnce((W,bool))->Option<F>>(
     s:&mut History<W>,d:Detached<W>,unwinding:bool,guarded:A,ordinary:B)
     ->(out:Option<F>)
     requires old(s).valid(),old(s).owns(&d),

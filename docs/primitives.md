@@ -1896,6 +1896,11 @@ pipes and channels now remove the observer under lock and retire it
 outside. AtomicWaker takes its slot with exclusive access at destruction.
 Normal retirement propagates the destructor panic. During an existing
 unwind the shared helper isolates a second failure to preserve the first.
+The [adapter selection](../crates/ritsu/src/primitives/finish_steps.rs)
+and the observer, listener, permit and mutex clients verify the one-shot
+`FnOnce` bound. The chosen adapter receives the owned item and determines
+the return value. Detecting an active unwind, catching failures and
+destroying unused captures still rely on Rust.
 User message destructors keep normal Rust drop semantics. A failing panic
 hook or aborting build cannot be recovered this way.
 

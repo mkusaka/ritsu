@@ -88,7 +88,8 @@ mkdir -p "$tmp/temporal"
 sed '/temporal\/observer.rs/!s|include!("\.\./|include!("'"$PWD/$root/"'|g' \
     "$registration" >"$tmp/temporal/registration.rs"
 cp "$root/temporal/observer.rs" "$tmp/temporal/"
-sed 's/self.pending.borrow_mut().delete_points_to(token);/let _=token;/' \
+sed -e 's|include!("\.\./|include!("'"$PWD/$root/"'|g' \
+    -e 's/self.pending.borrow_mut().delete_points_to(token);/let _=token;/' \
     "$root/temporal/observer_history.rs" >"$tmp/temporal/observer_history.rs"
 if "$verus" "${tla_args[@]}" "$tmp/temporal/registration.rs" --verify-only-module observer \
     --verify-function '*complete*' >"$tmp/log" 2>&1 ||
@@ -98,7 +99,8 @@ if "$verus" "${tla_args[@]}" "$tmp/temporal/registration.rs" --verify-only-modul
     exit 1
 fi
 echo 'Rejected a completed observer with a live acknowledgement.'
-sed 's/t.input==Input::Acknowledge(k)$/t.input is Acknowledge/' \
+sed -e 's|include!("\.\./|include!("'"$PWD/$root/"'|g' \
+    -e 's/t.input==Input::Acknowledge(k)$/t.input is Acknowledge/' \
     "$root/temporal/observer_history.rs" >"$tmp/temporal/observer_history.rs"
 if "$verus" "${tla_args[@]}" "$tmp/temporal/registration.rs" --verify-only-module observer \
     --verify-function generation_progress >"$tmp/log" 2>&1 ||
@@ -512,13 +514,12 @@ fi
 echo 'Rejected a worker transition that discards a visit.'
 
 # Single-observer cleanup must use the isolated adapter during an unwind.
-sed -e 's|include!("../../ritsu/src/primitives/finish_steps.rs");|include!("finish_steps.rs");|' \
-    -e 's|include!("\.\./|include!("'"$PWD/$root/"'|g' "$registration" >"$tmp/finish.rs"
-sed 's/if unwinding/if !unwinding/' crates/ritsu/src/primitives/finish_steps.rs >"$tmp/finish_steps.rs"
-if "$verus" "${tla_args[@]}" "$tmp/finish.rs" --verify-only-module observer \
-    --verify-function '*finish_one*' >"$tmp/log" 2>&1 ||
+printf 'mod finish_steps;\nfn main() {}\n' >"$tmp/finish.rs"
+sed 's/^    if unwinding {/    if !unwinding {/' crates/ritsu/src/primitives/finish_steps.rs >"$tmp/finish_steps.rs"
+if "$verus" "$tmp/finish.rs" --verify-only-module finish_steps \
+    --verify-function finish_one >"$tmp/log" 2>&1 ||
     ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'ensures if $u {$guard.ensures' "$tmp/log"; then
+    ! grep -Fq 'ensures if unwinding { guarded.ensures' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi

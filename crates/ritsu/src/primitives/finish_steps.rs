@@ -1,13 +1,22 @@
-// An existing unwind selects the isolated callback adapter. Otherwise
-// use the ordinary adapter, which can propagate a new failure.
-macro_rules! finish_steps {
-    ($emit:ident) => {
-        $emit! {
-            #[inline]
-            fn finish_one<T,R>(item:T,unwinding:bool,
-                guarded:impl FnOnce(T)->R,ordinary:impl FnOnce(T)->R)->R {
-                if unwinding { guarded(item) } else { ordinary(item) }
-            }
-        }
-    };
+//! Choose one cleanup adapter and transfer the item to it exactly once.
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+/// During unwinding only the guarded adapter may receive the item.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires if unwinding { guarded.requires((item,)) } else { ordinary.requires((item,)) },
+    ensures if unwinding { guarded.ensures((item,), out) } else { ordinary.ensures((item,), out) },
+))]
+pub(super) fn finish_one<T, R, A: FnOnce(T) -> R, B: FnOnce(T) -> R>(
+    item: T,
+    unwinding: bool,
+    guarded: A,
+    ordinary: B,
+) -> R {
+    if unwinding {
+        guarded(item)
+    } else {
+        ordinary(item)
+    }
 }
