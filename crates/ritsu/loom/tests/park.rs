@@ -4,11 +4,12 @@
 use loom::sync::{Arc, Condvar, Mutex};
 use loom::thread;
 
-include!("../../src/turn.rs");
+#[path = "../../src/turn.rs"]
+mod turn;
+use turn::{choose, Turn};
 macro_rules! items {
     ($($i:item)*) => { $($i)* };
 }
-define_turn!(items);
 
 #[derive(Default)]
 struct Ready {

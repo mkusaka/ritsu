@@ -78,65 +78,13 @@ use task::{apply, retire, State, Event, Effect};
 #[path = "../../verus-async/src/waiter.rs"]
 mod waiter;
 use waiter::{claim,register};
-include!("../src/turn.rs");
-macro_rules! checks {
-    ($t:item fn choose($r:ident: bool, $q:ident: bool) -> Turn $body:block) => {
-        verus! {
-            $t
-            fn choose($r: bool, $q: bool) -> (out: Turn)
-                ensures (out == Turn::Task) <==> (!$r && $q),
-                    (out == Turn::Root) <==> $r,
-            $body
-        }
-    }
-}
-define_turn!(checks);
+#[path = "../src/turn.rs"]
+mod turn;
+pub(crate) use turn::{choose, Turn};
 use std::collections::VecDeque;
-include!("../src/dispatch_steps.rs");
-macro_rules! check_dispatch {
-    (fn enqueue_task<T>($tasks:ident: &mut VecDeque<T>, $signal:ident: T) $push:block
-     fn next_turn<T>($root:ident: bool, $q:ident: &mut VecDeque<T>) -> (Turn, Option<T>) $pop:block
-     fn take_job<T>($slot:ident: &mut Option<T>, $same:ident: bool) -> Option<T> $take:block
-     fn finish_pending<T>($at:ident: &mut Option<T>, $job:ident: T, $effect:ident: Effect) -> Option<T> $finish:block
-     fn release_index<T>($cell:ident: &Option<T>, $free:ident: &mut Vec<usize>, $id:ident: usize) $release:block) => {
-        verus! {
-            fn enqueue_task<T>($tasks: &mut VecDeque<T>, $signal: T)
-                ensures final($tasks)@ == old($tasks)@.push($signal),
-            $push
-
-            fn next_turn<T>($root: bool, $q: &mut VecDeque<T>) -> (out: (Turn, Option<T>))
-                ensures
-                    (out.0 == Turn::Root) <==> $root,
-                    (out.0 == Turn::Task) <==> (!$root && old($q)@.len() > 0),
-                    out.0 == Turn::Task ==> out.1 == Some(old($q)@[0])
-                        && final($q)@ == old($q)@.subrange(1, old($q)@.len() as int),
-                    out.0 != Turn::Task ==> out.1 == None::<T> && final($q)@ == old($q)@,
-            $pop
-
-            fn take_job<T>($slot: &mut Option<T>, $same: bool) -> (out: Option<T>)
-                ensures
-                    $same ==> out == *old($slot) && *final($slot) == None::<T>,
-                    !$same ==> out == None::<T> && *final($slot) == *old($slot),
-            $take
-
-            fn finish_pending<T>($at: &mut Option<T>, $job: T, $effect: Effect) -> (out: Option<T>)
-                requires *old($at) == None::<T>,
-                ensures
-                    $effect == Effect::Drop ==> out == Some($job) && *final($at) == None::<T>,
-                    $effect != Effect::Drop ==> out == None::<T> && *final($at) == Some($job),
-            $finish
-
-            fn release_index<T>($cell: &Option<T>, $free: &mut Vec<usize>, $id: usize)
-                ensures
-                    *$cell == None::<T> ==> final($free)@ == old($free)@.push($id),
-                    *$cell != None::<T> ==> final($free)@ == old($free)@,
-            $release
-        }
-    }
-}
-dispatch_steps!(check_dispatch);
-
-
+#[path = "../src/dispatch_steps.rs"]
+mod dispatch_steps;
+pub(crate) use dispatch_steps::{enqueue_task, finish_pending, next_turn, release_index, take_job};
 verus! {
 // Project one live signal to index 0. Queue elements stand for Arc identities,
 // and the slot token stands for the owner-only Job. The identity predicate

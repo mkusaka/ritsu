@@ -22,13 +22,15 @@ use std::task::{Context, Poll, Wake, Waker};
 mod output;
 pub(crate) use output::returning;
 
-include!("turn.rs");
+#[path = "turn.rs"]
+mod turn;
+use turn::{choose, Turn};
 macro_rules! turn_items {
     ($($i:item)*) => { $($i)* };
 }
-define_turn!(turn_items);
-include!("dispatch_steps.rs");
-dispatch_steps!(turn_items);
+#[path = "dispatch_steps.rs"]
+mod dispatch_steps;
+use dispatch_steps::{enqueue_task, finish_pending, next_turn, release_index, take_job};
 include!("notify_steps.rs");
 notify_steps!(turn_items);
 include!("hint_steps.rs");

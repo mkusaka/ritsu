@@ -2,8 +2,14 @@
 // the mutex before dispatch or sleep, even if every observation is stale.
 include!("channel_hint.rs");
 include!("../src/root_probe.rs");
-include!("../src/turn.rs");
-include!("../src/dispatch_steps.rs");
+#[path = "../src/turn.rs"]
+mod turn;
+pub(crate) use turn::{choose, Turn};
+include!("../../verus-async/src/machine.rs");
+define_machine!(verus, [open spec]);
+#[path = "../src/dispatch_steps.rs"]
+mod dispatch_steps;
+pub(crate) use dispatch_steps::{enqueue_task, finish_pending, next_turn, release_index, take_job};
 use std::collections::VecDeque;
 
 macro_rules! checked_probe {
@@ -23,31 +29,9 @@ macro_rules! checked_probe {
                     !ok && *old($k)<16383 ==> *final($k)==*old($k)+1,
             $check
         }
-    };
-    ($turn:item fn choose($r:ident:bool,$q:ident:bool)->Turn $choose:block) => {
-        verus! {
-            $turn
-            fn choose($r:bool,$q:bool)->(out:Turn)
-                ensures (out==Turn::Root)==$r,(out==Turn::Task)==(!$r && $q),
-            $choose
-        }
-    };
-    ($push:item fn next_turn<T>($r:ident:bool,$q:ident:&mut VecDeque<T>)->(Turn,Option<T>) $pop:block
-        $($other:item)*) => {
-        verus! {
-            fn next_turn<T>($r:bool,$q:&mut VecDeque<T>)->(out:(Turn,Option<T>))
-                ensures (out.0==Turn::Root)==$r,
-                    (out.0==Turn::Task)==(!$r && old($q)@.len()>0),
-                    if out.0==Turn::Task {out.1==Some(old($q)@[0])
-                        && final($q)@==old($q)@.drop_first()}
-                    else {out.1.is_none() && final($q)@==old($q)@},
-            $pop
-        }
     }
 }
 root_probe!(checked_probe);
-define_turn!(checked_probe);
-dispatch_steps!(checked_probe);
 
 verus! {
 // The root and task queue here are the real mutex-protected observations
