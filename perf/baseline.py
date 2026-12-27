@@ -52,7 +52,7 @@ RUST_RUNTIMES = RUNTIMES[:3]
 # same source, built into a directory of its own. Name them with --runtimes. A suffix as in
 # proto@2000 sets how often a worker looks at the others, in microseconds. b64 sets the most
 # events of one wait and h8 the most tasks that move at once, as in proto-lazy@b64:h8.
-# l1 evens out the queues of busy workers.
+# l0 leaves the queues of busy workers uneven.
 PROTOTYPES = {name: name for name in (
     "proto", "proto-lazy", "proto-lazy-slot", "proto-lazy-checked", "proto-lazy-boxed",
     "proto-lazy-plain", "proto-lazy-guards")}

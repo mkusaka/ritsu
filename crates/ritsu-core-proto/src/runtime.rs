@@ -1017,7 +1017,7 @@ impl Builder {
             watch: Some(WATCH),
             haul: HAUL,
             batch: BATCH,
-            level: false,
+            level: true,
         }
     }
 

@@ -513,3 +513,49 @@ The [evaluation](../perf/judge-prototype.py) was written before any result was r
 - **Half without a limit** stays if it is not worse than `@h32` with 1,000 connections in both payloads.
 - **Unsafe code:** typed rights against `plain-cells`, with the old rule: less than 3% in the server load and
   less than 10% in spawn and join.
+
+### Results
+
+All three runs measured `a1b4fe43`: latency [52156994881](https://github.com/mkusaka/ritsu/actions/runs/52156994881)
+and complete [52157004712](https://github.com/mkusaka/ritsu/actions/runs/52157004712) and
+[52157018132](https://github.com/mkusaka/ritsu/actions/runs/52157018132). They were read only after every job of
+Checks had passed at that commit, the last one, macOS, in [52162231409](https://github.com/mkusaka/ritsu/actions/runs/52162231409).
+Files: [latency](../perf/prototype-52156994881.csv), [first](../perf/prototype-52157004712.csv),
+[second](../perf/prototype-52157018132.csv). Ratios to Ritsu, and a miss is removed at 1.05 or less in every column.
+
+| Limit | Latency run | Complete runs | By the rule |
+| --- | ---: | ---: | --- |
+| p99, 1,000 connections, 16 KiB | 0.94 | 1.02 / 1.02 | **Removed** |
+| p99, 1,000 connections, 64 bytes | 1.07 | 1.02 / 1.02 | Not removed. It was 1.23 / 1.32 |
+| p99, 64 connections, 64 bytes | 1.31 | 1.00 / 1.02 | Not removed |
+| p99, 64 connections, 16 KiB | 1.29 | 1.03 / 1.00 | Not removed |
+| CPU per reply at 5,000 requests/s | | 1.07 / 1.16 | Not removed. It was 1.11 / 1.13 |
+| CPU per reply at 20,000 requests/s, 1,000 connections | | 1.09 / 1.07 | Not removed |
+| p99, 5,000 connections, 64 bytes | | 1.03 / 1.08 | Not removed |
+| Spawn and join of a local task | | 1.58 / 1.30 | Not removed. It was 1.66 / 1.39 |
+
+- **The p99 depends on the host.** Five of the eight latency hosts are an AMD EPYC 7763. The only such host for
+  these scenarios in the complete runs is over the limit as well: 1.23, 0.99, 1.48 and 1.40 for 64
+  connections and 1,000, each with 64 bytes and 16 KiB. The latency run also traces the kernel, and how much
+  that adds is not known.
+- **64 connections:** Tokio has the same distance there. The prototype has 0.94 and 0.91 of its p99 in the
+  latency run and 0.79 to 0.95 in the complete ones. That fits the price of one shared event queue, but
+  no test separates it from other causes.
+- **5,000 requests/s:** the extra wakes to watch are gone, 0.001 for each reply in place of 0.18. The limits that
+  run out are not, 0.33 in place of 0.25, and 0.20 sleepers are called. The CPU did not improve
+  clearly. A look every 5 ms in place of 1 saved only 0.7 µs in an earlier run.
+
+| Rule | Result |
+| --- | --- |
+| Typed rights against `plain-cells` | **Pass.** Server load within 1.6%, spawn and join on a worker 0.98 / 0.96, local 1.03 / 1.05 |
+| `held-guards`, `checked-cells` | Fail with 1.03 / 1.15 and 1.13 / 1.29 for spawn and join on a worker |
+| `@l1`, even queues | **Stays.** p99 with 1,000 connections 0.95 and 0.90 of that without it |
+| `@b8`, eight events | Goes. 1.01 and 1.01 with 64 connections |
+| Half without a limit | Not met in both payloads: 0.95 with 64 bytes, 1.03 with 16 KiB against `@h32`, hosts from 0.88 to 1.20 |
+
+System calls: 8.0 for a lone request (9.0 before, Ritsu 6.2) and 4.2 for a wake from outside (5.1 before,
+Ritsu 2.1). Two of the 8 are a futex call on each side, because the first worker that leaves its sleep wakes the
+one that watches.
+
+**Evening out busy queues, seen afterwards and not part of the rules:** with `@l1` the p99 to Ritsu is 1.00 and 0.88
+with 1,000 connections in the latency run, and it does not change that with 64.
