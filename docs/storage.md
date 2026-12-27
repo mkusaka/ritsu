@@ -6928,3 +6928,41 @@ relaxed flags immediately before release. The destructor records
 the flags before the join, so the join cannot supply missing
 visibility to the destructor. After both retire, the test checks
 a single finalization with both writes visible.
+
+### B621. Feasibility of replacing the slot PCell abstraction
+
+The existing AtomicSlot proof transfers a PCell permission at
+the successful CAS and restores it at publication. The native
+implementation calls UnsafeCell::get and replaces an Option
+through a raw pointer. Reuse the concurrent proof's exact
+macro expansion with a typed raw permission, splitting replace
+into one consuming read and one initializing write. Pin the
+native replacement site, state layout and constructor so the
+projection fails closed on changes. Disjointness of two
+permissions to the same address needs a nonzero Option size.
+Keep the existing PCell client for the general case.
+
+### B622. Check raw Option movement under the successful claim
+
+`python3 crates/verus-memory/check-owner.py --show slot` emits
+a second SC client for the public AtomicSlot API. It initializes
+caller-supplied uninitialized storage. The winner carries the
+only initialized raw permission out of the CAS, reads the old
+Option and writes the replacement before publishing the tag.
+A second permission to this nonzero-sized location contradicts
+raw-pointer disjointness. Controls remove the initializing write
+and the disjointness argument. The correspondence from a stable
+UnsafeCell address to the supplied storage and the lowering
+of replace to a read and write remain premises. No raw
+permission is assumed to survive a move of the containing slot.
+
+### B623. Restore the losing lease without touching the payload
+
+The leased swap uses the same raw movement as a winning CAS.
+The SC client derives the swap pattern from the existing
+exclusive lease proof. Encountering BUSY leaves the permission
+with the earlier caller. A different occupancy takes the raw
+permission temporarily, restores the original tag and returns
+the rejected input without a payload read. The mismatch control
+omits the disjointness proof on restoration. Each successful
+path separately rejects a missing initialization.
