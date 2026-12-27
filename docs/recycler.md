@@ -44,10 +44,12 @@ the real local executor with shrinkable histories. One oracle tracks
 task disposal, output ownership and the latest join observer after
 each public step. It covers cancellation and withdrawal during a
 poll on either side of a self-wake, plus detach and later delivery.
-The other compares each owner tick with a FIFO of four live tasks.
+A second compares each owner tick with a FIFO of four live tasks.
 Cancelling a resident triggers an immediate replacement once its
 cleanup turn completes. Wakers from retired occupants remain usable
-throughout the run. These checks cover sequential owner operations
+throughout the run. A third nests ticks to keep several leases live,
+then checks reverse return order through self-wakes and cancellation.
+These checks cover sequential owner operations
 and explicit callback interleavings. They do not explore all
 cross-thread schedules.
 

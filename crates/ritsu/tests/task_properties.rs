@@ -388,7 +388,96 @@ fn check_fifo(actions: Vec<Action>) {
     }
 }
 
+// Nested ticks leave several distinct poll leases live at once.
+// Each wake during a poll goes behind every nested arrival even when
+// the wake happened before the nested task was spawned.
+struct Stack {
+    owner: std::rc::Weak<LocalExecutor>,
+    schedule: Vec<(Control, bool)>,
+    tasks: RefCell<Vec<Option<Task<usize>>>>,
+    returned: RefCell<Vec<usize>>,
+    drops: Rc<Cell<usize>>,
+}
+
+impl Stack {
+    fn enter(self: &Rc<Self>, level: usize) {
+        let stack = self.clone();
+        let owner = self.owner.upgrade().unwrap();
+        let body = Count(self.drops.clone());
+        let mut first = true;
+        let job = owner.spawn_local(poll_fn(move |cx| {
+            let _live = &body;
+            if !std::mem::take(&mut first) {
+                stack.returned.borrow_mut().push(level);
+                return Poll::Ready(level);
+            }
+            let (control, early) = stack.schedule[level];
+            if early {
+                cx.waker().wake_by_ref();
+            }
+            if level + 1 < stack.schedule.len() {
+                stack.enter(level + 1);
+            }
+            let mut tasks = stack.tasks.borrow_mut();
+            match control {
+                Control::Keep => {}
+                Control::Abort => tasks[level].as_ref().unwrap().abort(),
+                Control::Drop => drop(tasks[level].take()),
+            }
+            if !early {
+                cx.waker().wake_by_ref();
+            }
+            Poll::Pending
+        }));
+        self.tasks.borrow_mut().push(Some(job));
+        assert!(owner.tick());
+    }
+}
+
+fn nested_ticks(schedule: Vec<(Control, bool)>) {
+    let owner = Rc::new(LocalExecutor::new());
+    let stack = Rc::new(Stack {
+        owner: Rc::downgrade(&owner),
+        schedule,
+        tasks: RefCell::new(Vec::new()),
+        returned: RefCell::new(Vec::new()),
+        drops: Rc::new(Cell::new(0)),
+    });
+    stack.enter(0);
+    for (level, &(control, _)) in stack.schedule.iter().enumerate().rev() {
+        if control == Control::Keep {
+            assert!(owner.tick());
+            assert_eq!(stack.returned.borrow_mut().pop(), Some(level));
+        }
+    }
+    assert!(!owner.tick());
+    assert_eq!(stack.drops.get(), stack.schedule.len());
+    let tasks = stack.tasks.take();
+    assert_eq!(tasks.len(), stack.schedule.len());
+    for (level, job) in tasks.into_iter().enumerate() {
+        match stack.schedule[level].0 {
+            Control::Keep => assert_eq!(owner.run_until(job.unwrap()), Ok(level)),
+            Control::Abort => assert_eq!(owner.run_until(job.unwrap()), Err(Cancelled)),
+            Control::Drop => assert!(job.is_none()),
+        }
+    }
+}
+
+fn nesting() -> impl Strategy<Value = Vec<(Control, bool)>> {
+    let control = prop_oneof![
+        3 => Just(Control::Keep),
+        1 => Just(Control::Abort),
+        1 => Just(Control::Drop),
+    ];
+    prop::collection::vec((control, any::<bool>()), 1..10)
+}
+
 proptest! {
+    #[test]
+    fn nested_polls_preserve_outer_leases(schedule in nesting()) {
+        nested_ticks(schedule);
+    }
+
     #[test]
     fn fifo_service_survives_repeated_slot_reuse(
         actions in prop::collection::vec(action(), 0..96)
