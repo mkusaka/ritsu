@@ -300,3 +300,39 @@ pub fn resume(h:Hand,origin:usize,at:usize,peer:bool,pending:bool,retire:bool)->
     Hand{queue:Registry{head,tail,next},active:None}
 }
 }
+
+verus! {
+// A scheduler may exhaust the poll budget repeatedly before the next
+// syscall. Each label is the new waker, in the order of those yields.
+pub fn defer_hand(h:Hand,at:usize,origin:Option<usize>,labels:&Vec<usize>)->(out:Hand)
+    requires h.agrees(at,origin),
+    ensures out.agrees(at,origin),
+        out.queue.next==h.queue.next,
+        out.active==if h.active.is_some() && labels.len()>0 {
+            Some((h.active.unwrap().0,h.active.unwrap().1,Some(labels@.last())))
+        } else {h.active},
+{
+    let Some((start,key,prior))=h.active else {return h;};
+    let Registry{mut head,mut tail,next}=h.queue;
+    let mut latest=prior;
+    let mut i=0usize;
+    while i<labels.len()
+        invariant i<=labels.len(),key<next,
+            fifo(head,tail@),btree_map_wf(&tail),fresh(members(head,tail@),next),
+            members(head,tail@).contains_key(key),members(head,tail@)[key]==latest,
+            latest==if i==0 {prior} else {Some(labels@[i-1])},
+        decreases labels.len()-i,
+    {
+        let mut ticket=key;
+        let stamp=labels[i];
+        let value=if cfg!(lost_budget_control) {None} else {Some(stamp)};
+        let old_waker=refresh_event(&mut head,&mut tail,&mut ticket,value);
+        assert(old_waker==Ok::<Option<usize>,Option<usize>>(latest));
+        assert(ticket==key);
+        assert(members(head,tail@)[key]==Some(stamp));
+        latest=Some(stamp);
+        i+=1;
+    }
+    Hand{queue:Registry{head,tail,next},active:Some((start,key,latest))}
+}
+}

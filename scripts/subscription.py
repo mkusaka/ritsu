@@ -90,6 +90,8 @@ def project(code, poll=False):
         code = once(code, "listener==expected,",
                     "listener==expected,hand.agrees(cursor,listener),")
         code = once(code, "queue.advance(index);", "queue.advance(index); hand.idle(index,listener);")
+        code = once(code, "let attempt=trace[index];", """let attempt=trace[index];
+            hand=physical::defer_hand(hand,cursor,listener,attempt.deferred);""")
         code = once(code, "listener = Some(index);",
                     "hand=physical::enroll(hand,index,attempt.peer); listener = Some(index);")
         code = once(code, "assert(previous == Some(wait));", """assert(previous == Some(wait));
@@ -126,7 +128,7 @@ enum Kind { Interrupted, Blocked, Done }
 #[derive(Copy,Clone)]
 struct Attempt<'a> {
     before:&'a Vec<embedded::EdgeEdit>, direct_edits:&'a Vec<embedded::EdgeEdit>,
-    edits:&'a Vec<physical::Edit>, kind:Kind, failure:Option<u8>, after_poll:bool, peer:bool, pending:bool }
+    deferred:&'a Vec<usize>, edits:&'a Vec<physical::Edit>, kind:Kind, failure:Option<u8>, after_poll:bool, peer:bool, pending:bool }
 enum End { Done(usize), Failed(usize), Prefix(Option<usize>) }
 
 fn run(trace:&Vec<Attempt<'_>>,use_inline:bool) -> (out:End)

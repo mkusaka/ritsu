@@ -125,5 +125,11 @@ the observer during a pending refresh.
 This witness covers peer enrollment and terminal broadcast or withdrawal.
 The separate history projection allows arbitrary peer edits and a racing
 terminal notification. These witnesses share operation outcomes but do
-not yet require the same ordering of all peer actions. Deferred budget
-refreshes and actual callback delivery remain separate checks.
+not yet require the same ordering of all peer actions. For a live ticket the hand projection now carries any finite sequence
+of deferred poll wakers before the next attempt. The concrete refresh
+returns the previous observer each time. Neither the ticket nor the
+issuance counter changes. A later pending refresh, withdrawal or
+broadcast consumes the final replacement. The harness supplies the
+yield labels and does not infer the scheduler's remaining budget.
+A notification that already removed the ticket is covered separately
+by the stale poll case. Callback delivery is still assumed.
