@@ -15,6 +15,8 @@ const LIMIT: Duration = Duration::from_secs(5);
 enum Finish {
     ReadyAfterAbort,
     PendingAfterAbort,
+    CleanupAfterAbort,
+    AbortThenWithdraw,
     Panic,
     Withdraw,
 }
@@ -57,26 +59,50 @@ fn controlled_transfer(rt: Runtime, finish: Finish) {
     let fixed = spawner.spawn_on(1, pending::<()>()).unwrap();
     let (release, resume) = mpsc::channel();
     let (notify, destroyed) = mpsc::channel();
-    let task = spawner
-        .spawn_preferred(0, async move {
+    let task = if matches!(finish, Finish::CleanupAfterAbort) {
+        struct FailCleanup(mpsc::Sender<ThreadId>, bool);
+        impl FailCleanup {
+            fn output(&mut self) -> Output {
+                self.1 = true;
+                Output(self.0.clone())
+            }
+        }
+        impl Drop for FailCleanup {
+            fn drop(&mut self) {
+                if self.1 {
+                    panic!("cleanup after Ready");
+                }
+            }
+        }
+        let mut payload = FailCleanup(notify, false);
+        let body = std::future::poll_fn(move |_| {
             started.send(thread::current().id()).unwrap();
             resume.recv_timeout(LIMIT).unwrap();
-            if matches!(finish, Finish::Panic) {
-                panic!("panic after transfer");
-            }
-            let output = Output(notify);
-            if matches!(finish, Finish::PendingAfterAbort) {
-                let mut polled = false;
-                std::future::poll_fn(|_| {
-                    assert!(!polled, "the cancelled body was polled again");
-                    polled = true;
-                    std::task::Poll::<()>::Pending
-                })
-                .await;
-            }
-            output
-        })
-        .unwrap();
+            std::task::Poll::Ready(payload.output())
+        });
+        spawner.spawn_preferred(0, body).unwrap()
+    } else {
+        spawner
+            .spawn_preferred(0, async move {
+                started.send(thread::current().id()).unwrap();
+                resume.recv_timeout(LIMIT).unwrap();
+                if matches!(finish, Finish::Panic) {
+                    panic!("panic after transfer");
+                }
+                let output = Output(notify);
+                if matches!(finish, Finish::PendingAfterAbort) {
+                    let mut polled = false;
+                    std::future::poll_fn(|_| {
+                        assert!(!polled, "the cancelled body was polled again");
+                        polled = true;
+                        std::task::Poll::<()>::Pending
+                    })
+                    .await;
+                }
+                output
+            })
+            .unwrap()
+    };
     let destination = owners.recv_timeout(LIMIT).unwrap();
     assert_ne!(source, destination);
     assert!(matches!(
@@ -107,12 +133,19 @@ fn controlled_transfer(rt: Runtime, finish: Finish) {
             let error = ex.run_until(task).err().unwrap();
             assert!(error.is_cancelled());
         }
+        Finish::CleanupAfterAbort => {
+            task.abort();
+            release.send(()).unwrap();
+            let error = ex.run_until(task).err().unwrap();
+            assert_eq!(error.to_string(), "task panicked: cleanup after Ready");
+            assert_eq!(destroyed.recv_timeout(LIMIT).unwrap(), destination);
+        }
         Finish::Panic => {
             release.send(()).unwrap();
             let error = ex.run_until(task).err().unwrap();
             assert_eq!(error.to_string(), "task panicked: panic after transfer");
         }
-        Finish::Withdraw => {
+        Finish::Withdraw | Finish::AbortThenWithdraw => {
             use std::{
                 future::Future,
                 pin::Pin,
@@ -136,6 +169,9 @@ fn controlled_transfer(rt: Runtime, finish: Finish) {
                 .is_pending());
             drop(waker);
             assert_eq!(Arc::strong_count(&parent), 2);
+            if matches!(finish, Finish::AbortThenWithdraw) {
+                task.abort();
+            }
             drop(task);
             assert_eq!(Arc::strong_count(&parent), 1);
             release.send(()).unwrap();
@@ -162,6 +198,16 @@ fn abort_after_cancel_check_can_lose_to_ready() {
 #[test]
 fn abort_during_a_stolen_poll_cleans_up_after_pending() {
     stolen_poll(Finish::PendingAfterAbort);
+}
+
+#[test]
+fn cleanup_panic_after_abort_discards_ready_on_the_destination() {
+    stolen_poll(Finish::CleanupAfterAbort);
+}
+
+#[test]
+fn withdrawal_after_abort_discards_ready_on_the_destination() {
+    stolen_poll(Finish::AbortThenWithdraw);
 }
 
 #[test]

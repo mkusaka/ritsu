@@ -240,6 +240,14 @@ if "$verus" --cfg duplicate_running_credit_control --verify-root \
     exit 1
 fi
 echo 'Rejected giving a cancellation seat to an interfering submitter.'
+if "$verus" --cfg lost_ready_after_abort_control --verify-only-module finish \
+   --verify-function ready_after_abort crates/ritsu/proofs/atomic_fleet.rs >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(seen.is_some())' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected losing an observed result when abort races an in-flight Ready.'
 
 VERUS="$verus" python3 scripts/process-proof.py
 VERUS="$verus" python3 scripts/drive-proof.py

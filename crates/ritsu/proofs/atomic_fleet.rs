@@ -668,6 +668,71 @@ fn suspend_then_cancel<F,T,B,W,H>(exit:Exit<F,T,B,W>,seat:Seat,handle:H,
     }
     (cleared,owner,value,wake,peers,Ghost(after))
 }
+
+#[verifier::spinoff_prover]
+fn ready_after_abort<F,T,B,W,H>(mut exit:Exit<F,T,B,W>,seat:Seat,handle:H,
+        value:T,clean:bool,withdrawn:bool,mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,
+        Ghost(name):Ghost<nat>,Ghost(parent):Ghost<Option<W>>,
+        Ghost(states):Ghost<Seq<Pool>>,Ghost(events):Ghost<Seq<Cut>>,Ghost(i):Ghost<int>)
+        ->(out:(Exit<F,T,B,W>,H,Option<B>,Option<W>,Option<Result<T,()>>))
+    requires exit.owns(),exit.locked,exit.perm@.value().is_some(),
+        exit.returned.is_none(),exit.sent.is_none(),exit.rejected.is_none(),
+        exit.worker.is_some(),exit.worker.unwrap().is_some(),
+        exit.slot==Slot::<Result<T,()>,W>::Waiting(parent),
+        states.len()==events.len()+1,steps(states,events),
+        consistent(states[0]),held_mode(states[0],seat,name,Mode::Polling),
+        forall|k:int|0<=k<events.len() ==> !touches(#[trigger] events[k],seat),
+        0<=i<events.len(),events[i]==Cut::Worker(seat,name,Operation::Abort),
+        old(bits).id()==mask.id(),old(bits).value()==states[events.len() as int].rows[seat.row].free,
+    ensures out.0.owns(),out.0.body==exit.body,out.0.perm@.value().is_none(),
+        out.0.returned==Some(seat.index as usize),!out.0.locked,out.0.worker.is_none(),
+        out.0.slot==Slot::<Result<T,()>,W>::Taken,out.1==handle,out.2==exit.worker.unwrap(),
+        out.0.rejected==if clean {None} else {Some(Ok(value))},
+        ({
+            let result=if clean {Ok(value)} else {Err(())};
+            &&& out.0.sent==Some((None,if withdrawn {Err(result)} else {Ok(parent)}))
+            &&& out.3==if withdrawn {parent} else {None}
+            &&& out.4==if withdrawn {None} else {Some(result)}
+        }),
+        final(bits).id()==mask.id(),
+        super::retired_serial(reclaimed(states[events.len() as int],seat,final(bits).value()),name),
+        consistent(reclaimed(states[events.len() as int],seat,final(bits).value())),
+{
+    let ghost last=states[events.len() as int];
+    proof {
+        callback_prefix(states,events,seat,name,Mode::Polling,events.len());
+        assert(super::follows(states[i],states[i+1],events[i]));
+        assert(states[i+1].jobs[seat].aborted);
+        assert(last.jobs[seat].aborted);
+        assert(linked_job(last,seat));
+        owner_operation(last,seat,name,Operation::Destroy);
+    }
+    let due=disarm(&mut exit.worker);
+    let removed=if withdrawn {
+        let (unused,prior)=withdraw_pair(&mut exit.worker,&mut exit.slot);
+        assert(unused.is_none());
+        let Slot::Waiting(w)=prior else {unreachable!()};
+        w
+    } else {None};
+    let mut credit=Some(seat);
+    let poll=Some(Ok(Poll::Ready(value)));
+    let done=poll_exit(&mut exit,&mut credit,poll,clean,mask,Tracked(bits),
+        Ghost(last),Ghost(seat),Ghost(name));
+    assert(done==Poll::Ready(()) && credit.is_none());
+    let mut receipt=Some(handle);
+    let (owner,seen)=if withdrawn {
+        (receipt.take().unwrap(),None)
+    } else {
+        let (prior,unused)=observe(&mut exit.slot,None);
+        let owner=release_receipt(&mut receipt,&prior).unwrap();
+        let Slot::Finished(result)=prior else {unreachable!()};
+        let seen=if cfg!(lost_ready_after_abort_control) {None} else {Some(result)};
+        assert(seen.is_some());
+        (owner,seen)
+    };
+    assert(receipt.is_none());
+    (exit,owner,due,removed,seen)
+}
 }
 }
 

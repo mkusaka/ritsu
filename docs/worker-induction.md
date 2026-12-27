@@ -630,3 +630,24 @@ job's seat. The control names that job as a winning peer instead.
 case in Loom. It races the final lease drop against two claims, allows
 the original position to be taken again, and checks the exact remaining
 bit, old source reuse and eventual return of both masks.
+
+## Ready after abort
+
+The same poll interval can end in Ready after a cancellation request.
+This race has a different observable outcome from Pending. The existing
+exit client and shared receipt operations can distinguish a retained
+joiner from withdrawal before publication. They should establish who
+owns the value, the armed worker callback and the displaced parent even
+when body cleanup fails. The user's poll outcome and destructor outcome
+remain inputs.
+
+`ready_after_abort` selects the armed worker once and uses the same
+terminal step to return the credit. With a live receipt and successful
+cleanup, the joiner observes the value. Withdrawal moves it to the
+undelivered result. Failed cleanup moves the value to the discard path
+and replaces the public result with an error. A control loses the
+joined result. The controlled-transfer tests check withdrawal after
+abort and a panic in the future destructor after returning Ready. Both
+require dropping the output on the thief and preserving the refilled
+source. The latter checks the specific panic message outside the
+unit-error projection.
