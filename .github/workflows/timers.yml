@@ -34,3 +34,6 @@ jobs:
               python3 perf/timer_calls.py target/release/examples/timers | tee -a "$GITHUB_STEP_SUMMARY"
             fi
           done
+          echo | tee -a "$GITHUB_STEP_SUMMARY"
+          nproc 2>/dev/null || sysctl -n hw.ncpu
+          cargo +1.101.0 run --locked --release -p ritsu-core-proto --example timer_locks | tee -a "$GITHUB_STEP_SUMMARY"
