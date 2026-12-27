@@ -709,5 +709,106 @@ fn issue_and_close<F,H,P,O>(body:F,serial:u64,waiter:Option<H>,destruction:Resul
     assert(super::super::retirement_entry(packets,order@,log@,0));
     (wake,receipt.0,receipt.1,receipt.2,receipt.3,receipt.4)
 }
+
+// Until the newly appended packet is selected, every earlier removal
+// is strictly before it. Its index is always the last remaining one.
+#[verifier::spinoff_prover]
+fn locate_tail<T>(order:&Vec<usize>,Ghost(before):Ghost<Seq<T>>,Ghost(packet):Ghost<T>)
+        ->(at:usize)
+    requires order.len()==before.len()+1,
+        forall|i:int| 0<=i<order.len() ==> #[trigger] order@[i]<order.len()-i,
+    ensures at<order.len(),({
+        let batch=super::super::pending_batch(before.push(packet),order@,at as nat);
+        &&& order@[at as int]<batch.len()
+        &&& batch[order@[at as int] as int]==packet
+    }),
+{
+    let ghost source=before.push(packet);
+    let mut i=0usize;
+    while i<order.len()-1
+        invariant source==before.push(packet),i<order.len(),({
+            let batch=super::super::pending_batch(source,order@,i as nat);
+            &&& batch.len()+i==order.len()
+            &&& batch[batch.len()-1]==packet
+        }),
+            forall|j:int| 0<=j<order.len() ==> #[trigger] order@[j]<order.len()-j,
+        decreases order.len()-i,
+    {
+        let key=order[i];
+        if key==order.len()-i-1 {
+            proof {
+                let batch=super::super::pending_batch(before.push(packet),order@,i as nat);
+                assert(order@[i as int]==key);
+                assert(key==batch.len()-1);
+                assert(batch[key as int]==packet);
+            }
+            return i;
+        }
+        proof {
+            let rest=super::super::pending_batch(source,order@,i as nat);
+            let next=super::super::pending_batch(source,order@,(i+1) as nat);
+            assert(key<rest.len()-1);
+            assert(next==rest.remove(key as int));
+            assert(next[next.len()-1]==rest[rest.len()-1]);
+        }
+        i+=1;
+    }
+    assert(order@[i as int]==0);
+    i
+}
+
+// Admit one fresh packet into an arbitrary consistent worker, then
+// close it without an intervening dispatch. The order may name any
+// sequence of valid removals, including storage order after slot reuse.
+#[verifier::spinoff_prover]
+fn append_and_close<F,H,P,O>(q:&mut super::AdmissionDeque<Retired<F>>,live:&mut usize,returned:usize,
+        order:&Vec<usize>,waiter:Option<H>,body:F,serial:u64,movable:bool,
+        destruction:Result<(),P>,observer:Option<O>,cancelled:bool,mode:Observation<O>,
+        Ghost(run):Ghost<Fleet>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>,
+        Ghost(s):Ghost<Seq<usize>>,Ghost(f):Ghost<Seq<usize>>,Ghost(m):Ghost<Seq<usize>>)
+        ->(out:(Vec<Retired<F>>,Option<H>,(u64,F,Sink<(),P>,Option<O>,Option<O>),Ghost<Fleet>))
+    requires consistent(run,cap),super::carries(old(q),s,f,m,run,w,*old(live),returned),
+        old(q).cells.len()<usize::MAX,!run.workers[w].closed,run.workers[w].live<cap,
+        !run.jobs.contains_key(super::identity(w,(movable,(),serial))),
+        order.len()==s.len()+1,
+        forall|i:int|0<=i<order.len() ==> #[trigger] order@[i]<order.len()-i,
+    ensures final(q).len==0,*final(live)+returned+s.len()==*old(live),out.0.len()==s.len(),
+        out.1==waiter,out.2.0==serial,out.2.1==body,selected(out.2.2,None,destruction),
+        (out.2.3,out.2.4)==expected_routes(observer,mode),
+        consistent(out.3@,cap),out.3@.workers.contains_key(w),out.3@.workers[w].queued.is_empty(),
+{
+    let ghost before=super::items(q,s);
+    let ghost slot=super::fresh(q);
+    let ghost original=body;
+    let packet=(movable,super::Storage::create(body),serial);
+    let ghost job=super::identity(w,packet);
+    let ghost admitted=evolve(run,job,Action::Admit);
+    let ghost stopped=evolve(admitted,job,Action::Stop(w));
+    let handle=super::issue_link(q,live,returned,packet,Ghost(s),Ghost(f),Ghost(m),
+        Ghost(run),Ghost(w),Ghost(cap));
+    let ghost ids=s.push(slot);
+    let ghost holes=super::remaining(f);
+    let ghost moves=super::added(s,m,slot,movable);
+    let mut lane=crate::Locked::<super::Storage<F>,H>{
+        refusing:false,closed:false,live:*live,movable:q.movable,queue:Vec::new(),
+        waiter:waiter,work:true,idle:false,
+    };
+    let wake=super::super::stop_entry(&mut lane);
+    let mut detached=super::start(Ghost(w));
+    std::mem::swap(q,&mut detached);
+    proof {
+        preserve(admitted,cap,job,Action::Stop(w));
+        assert(super::carries(&detached,ids,holes,moves,admitted,w,*live,0));
+        assert(super::super::retiring(lane,super::items(&detached,ids),stopped.workers[w],0));
+    }
+    let at=locate_tail::<Retired<F>>(order,Ghost(before),Ghost(packet));
+    let (others,asked,last,receipt,log)=close_to_receipt(&mut lane,&mut detached,order,
+        0,false,at,destruction,observer,cancelled,mode,Ghost(original),Ghost(stopped),
+        Ghost(w),Ghost(cap),Ghost(ids),Ghost(holes),Ghost(moves));
+    assert(super::super::retirement_entry(before.push(packet),order@,log@,at as int));
+    assert(receipt.0==handle);
+    *live=lane.live;
+    (others,wake,receipt,last)
+}
 }
 }

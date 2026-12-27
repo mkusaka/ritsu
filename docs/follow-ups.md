@@ -8,7 +8,11 @@
   sample both transfer cursors and the pending transport owner. The
   isolated repetitions on `068c4446` do not identify the cause.
 
-- Connect the verified join, retirement and turn operations to physical queue storage, poll leases and shutdown. Check destructor ordering, observer callbacks and detached results under unwinding.
+- Extend the [serialized linked shutdown proof](vacancy-proof.md#a-constructive-shutdown-trace)
+  to competing release and drain operations. Account for owner-local
+  poll leases and callbacks that run between closing and detachment.
+  The linked client proves storage and result ownership with supplied
+  destructor outcomes. Rust drop glue and unwinding remain trusted.
 - Discharge the temporal proof’s delivery, publication and service assumptions for a concrete worker. Account for wake coalescing, cancellation and lock contention.
 - Keep the mutex publication path until an optimized implementation establishes the iRC11 premises, lifetime and reclamation for real allocations. Audit the experimental verifier before making it a release gate.
 - Connect the io_uring gate to actual buffer lifetimes and driver teardown. Investigate kernel cancellation and fatal driver errors before expanding beyond positional file I/O.
@@ -35,7 +39,9 @@
 - Extend the one-generation ticket witness to all histories and prove
   preservation of the distinct-peer invariant. Test delayed publication across park and reuse.
   The mailbox still locks values and broadcasts to all waiting senders.
-- Relate two-worker cleanup to actual group drop and terminal releases.
+- Extend the [two-worker group regression](vacancy-proof.md#group-withdrawal-on-two-workers)
+  to a proof of grouped terminal releases. The test exercises borrowed
+  wait cancellation, busy polls, queued jobs and panicking destructors.
   Prove the native wait queue implementation and the mapping from byte
   tickets to payloads. Keep synchronization and destructor assumptions visible.
 - Repeat the paced workload for hours on native Linux. Track allocator

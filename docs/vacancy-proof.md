@@ -823,3 +823,32 @@ The physical deque represents the lane's queued jobs. Its detached
 view uses the empty queue field of the locked accounting projection.
 The proof covers a serialized trace without intervening callbacks.
 The storage and destructor assumptions above still apply.
+
+The same ownership claim for an existing lane can be proved without
+asking the caller which destructor receives the new packet. In
+`append_and_close` the admission decision accepts the fresh serial
+after draining previous returns. For every valid destruction order
+`locate_tail` identifies the first removal of the current tail.
+Until then earlier removals move the appended packet one place to
+the left. The linked drain and receipt proof consume this packet.
+The caller receives the other tokens and a live count reduced by
+the old queued jobs and the preceding returns. This includes lanes
+with free slots and nonempty owner-local work, provided the initial
+representation holds and neither a dispatcher nor another producer
+intervenes between admission and closure.
+
+A control returns position zero after scanning all earlier positions.
+That index is still in bounds, but may point at an older packet. The
+tail identity postcondition must reject the substitution.
+
+### Group withdrawal on two workers
+
+Group destruction and arbitrary child destructors rely on Rust unwind
+and collection behavior. The integration test abandons a borrowed
+`join_next`, drops the group with one running and one queued child
+per worker, and releases the two running polls. One poll returns an
+output and one returns Pending. All four cleanup callbacks panic.
+The test checks one disposal per child, no initial poll of either
+queued job and no notification of the retired listener. It then
+replays the escaped worker wakers after a refill and cancels both
+new tasks. These checks exercise callback boundaries outside Verus.

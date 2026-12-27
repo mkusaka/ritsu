@@ -447,6 +447,8 @@ if __name__ == '__main__':
                 raise RuntimeError(f'unexpected linked mutation result for {target}\n{run.stdout}')
             print(f'Rejected linked worker registration mutation in {target}')
         for target, old, new in [
+            ('locate_tail', 'assert(order@[i as int]==0);\n    i',
+             'assert(order@[i as int]==0);\n    0usize'),
             ('unstarted_result', '(serial,body,sink,removed,issued)',
              '(serial,body,sink,removed,None)'),
             ('replacement', '(released,cancel,observer,unused,None,false)',

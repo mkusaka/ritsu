@@ -788,3 +788,116 @@ fn stolen_pinned_storage_keeps_its_address_until_drop() {
         rt.block_on(home).unwrap();
     }
 }
+
+#[test]
+fn dropping_a_group_retires_both_busy_and_queued_children_on_their_workers() {
+    use std::{
+        future::{poll_fn, Future},
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
+        task::{Context, Poll, Wake, Waker},
+    };
+
+    struct Retire(usize, mpsc::Sender<(usize, ThreadId)>);
+    impl Drop for Retire {
+        fn drop(&mut self) {
+            let _ = self.1.send((self.0, thread::current().id()));
+            panic!("isolated worker cleanup");
+        }
+    }
+    #[derive(Default)]
+    struct Listener(AtomicUsize);
+    impl Wake for Listener {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let rt = Runtime::new(2, 2).unwrap();
+    let mut group = rt.group();
+    let (send, retired) = mpsc::channel();
+    let (notice, visits) = mpsc::channel();
+    let mut release = Vec::new();
+    let mut active = Vec::new();
+    for id in 0..2 {
+        let (resume, gate) = mpsc::channel();
+        release.push(resume);
+        let mut token = Some(Retire(id, send.clone()));
+        let announce = notice.clone();
+        group
+            .spawn(poll_fn(move |cx| {
+                let poll = (thread::current().id(), cx.waker().clone());
+                announce.send(poll).unwrap();
+                gate.recv_timeout(LIMIT).unwrap();
+                if id == 0 {
+                    Poll::Ready(token.take().unwrap())
+                } else {
+                    Poll::Pending
+                }
+            }))
+            .unwrap();
+        active.push(visits.recv_timeout(LIMIT).unwrap());
+    }
+    assert_ne!(active[0].0, active[1].0);
+    let starts = Arc::new(AtomicUsize::new(0));
+    for id in 2..4 {
+        let token = Retire(id, send.clone());
+        let polls = starts.clone();
+        group
+            .spawn(async move {
+                polls.fetch_add(1, Ordering::SeqCst);
+                token
+            })
+            .unwrap();
+    }
+    let listener = Arc::<Listener>::default();
+    {
+        let mut join = std::pin::pin!(group.join_next());
+        let wake = Waker::from(listener.clone());
+        let mut cx = Context::from_waker(&wake);
+        assert!(join.as_mut().poll(&mut cx).is_pending());
+    }
+    assert_eq!(Arc::strong_count(&listener), 1);
+    assert_eq!(group.len(), 4);
+    drop(group);
+    drop((send, notice));
+    for resume in release {
+        resume.send(()).unwrap();
+    }
+    let mut seen = [false; 4];
+    let mut queued = [0; 2];
+    for _ in 0..4 {
+        let (id, worker) = retired.recv_timeout(LIMIT).unwrap();
+        assert!(!seen[id]);
+        seen[id] = true;
+        if id < 2 {
+            assert_eq!(worker, active[id].0);
+        } else {
+            let owner = active.iter().position(|child| child.0 == worker).unwrap();
+            queued[owner] += 1;
+        }
+    }
+
+    assert_eq!(queued, [1, 1]);
+    // Refill the admission lanes before replaying both stale signals.
+    let spawner = rt.spawner();
+    let replacement = [0, 1].map(|id| {
+        let wait = spawner.spawn_on_wait(id, pending::<()>());
+        rt.block_on(wait).unwrap()
+    });
+    for (_, stale) in active {
+        stale.wake();
+    }
+    for handle in replacement {
+        handle.abort();
+        assert!(rt.block_on(handle).unwrap_err().is_cancelled());
+    }
+    rt.shutdown();
+    assert_eq!(starts.load(Ordering::SeqCst), 0);
+    assert_eq!(listener.0.load(Ordering::SeqCst), 0);
+    assert_eq!(retired.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    let status = visits.try_recv().err();
+    assert_eq!(status, Some(mpsc::TryRecvError::Disconnected));
+}
