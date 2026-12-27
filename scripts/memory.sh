@@ -698,3 +698,19 @@ if "$IRC11_VERUS" --cfg fresh_hint_control "$model" >"$log" 2>&1 ||
     exit 1
 fi
 echo "Rejected assuming a Relaxed occupancy hint is always fresh."
+
+model=crates/verus-memory/irc11/ticket_gate.rs
+for weakened in marks_set_relaxed marks_clear_release; do
+    if [[ "$weakened" == marks_set_relaxed ]]; then
+        anchor='assert(sends(events[publish]))'
+    else
+        anchor='assert(receives(events[retire]))'
+    fi
+    if "$IRC11_VERUS" --cfg "$weakened" --verify-only-module marks --verify-function erased "$model" >"$log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$log" ||
+       ! grep -Fq "$anchor" "$log"; then
+        cat "$log" >&2
+        exit 1
+    fi
+    echo "Rejected missing publication or retirement visibility ($weakened)."
+done

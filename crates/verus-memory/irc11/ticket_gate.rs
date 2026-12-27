@@ -112,3 +112,5 @@ proof fn no_revival(g:Seq<Rmw<u8>>,retire:int,last:int)
     visible(g,retire,last);
 }
 }
+
+include!("../proofs/support/marks.rs");

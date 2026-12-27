@@ -3870,3 +3870,20 @@ therefore differs, and the B312 read projection has zero remaining
 open retries. A mutation removes the observer's lower bound. Threads
 that have yet to observe the seal are still covered only by the
 conditional suffix bound.
+
+### B322. Physical mark retirement and the queue recheck
+
+The `marks` client of `irc11/ticket_gate.rs` executes the Release OR and
+AcqRel AND with permissioned weak atomics. Across arbitrary intervening
+RMWs, a clear after publication acquires the producer's prior queue
+update. The owner's second Acquire read cannot precede that update. At
+an unchanged queue frontier it returns the published word. Later queue
+removals can legitimately yield an empty queue. A later OR instead
+persists through unrelated clears and idempotent sets until the next
+clear of the selected bit. Controls independently weaken each side.
+
+`scripts/driver-token.py` checks the corresponding source decisions
+and orderings. The weak proof assumes the supplied histories belong to
+the selected queue and mark word, and that publication and callback
+views follow program order. It does not prove an atomic multiword scan
+or delivery by the operating system.
