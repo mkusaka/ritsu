@@ -87,6 +87,8 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
+      # The account has a limit of jobs, and Checks needs them too.
+      max-parallel: 3
       matrix:
         group: ${{ fromJSON(inputs.groups) }}
         host: ${{ fromJSON(inputs.hosts) }}
