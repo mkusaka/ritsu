@@ -1989,16 +1989,38 @@ mod tests {
         assert!(
             matches!(budget.open(1, None, Staging::Eager), Err(e) if e.kind()==io::ErrorKind::WouldBlock)
         );
-        resume.send(()).unwrap();
         let ex = LocalExecutor::new();
+        let driver = Driver {
+            handle: handle.clone(),
+            recovery: monitor.clone(),
+            worker: None,
+        };
+        // Owner exit is already visible. A caller deadline must not
+        // release the three unconfirmed loans or refund the ring.
+        for _ in 0..3 {
+            let wait = crate::io::timeout(Duration::from_millis(2), driver.drain());
+            assert!(ex.run_until(wait).is_err());
+            assert!(handle.tx.is_closed());
+            assert_eq!(monitor.snapshot().unwrap().unresolved, 3);
+            assert_eq!(budget.available(), 0);
+        }
         for (i, op) in operations.into_iter().enumerate() {
-            let result = ex.run_until(op);
+            let result = ex
+                .run_until(crate::io::timeout(Duration::from_secs(5), op))
+                .expect("reply still attached to parked reaper");
             if missing[i] {
                 assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
             } else {
                 assert_eq!(result?.result?, 512);
             }
         }
+        assert_eq!(pool.available(), 5);
+        resume.send(()).unwrap();
+        let error = ex
+            .run_until(crate::io::timeout(Duration::from_secs(5), driver.drain()))
+            .expect("drain failed to resume")
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         let state = ex
             .run_until(crate::io::timeout(
                 Duration::from_secs(5),
