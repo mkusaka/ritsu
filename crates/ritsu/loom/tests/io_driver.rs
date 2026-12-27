@@ -91,6 +91,11 @@ impl Owner {
             self.deliver(events);
         }
     }
+    /// Between two turns, without sleeping.
+    fn look(&self) {
+        let events = self.kernel.poll();
+        self.deliver(events);
+    }
     fn until(&self, done: impl Fn(&Self) -> bool) {
         while !done(self) {
             self.park();
@@ -145,6 +150,29 @@ fn a_waker_and_an_event_race_with_parking() {
             thread::spawn(move || owner.kernel.arrive())
         };
         owner.until(|o| o.has(0) && o.delivered.load(Ordering::Relaxed));
+        waker.join().unwrap();
+        socket.join().unwrap();
+    });
+}
+
+// A look can take the interrupt of a waker that saw an earlier park, or one
+// that is about to be sent. The next park must still end.
+#[test]
+fn looks_between_turns_race_with_a_waker_and_an_event() {
+    bounded(|| {
+        let owner = Owner::new();
+        let waker = {
+            let owner = owner.clone();
+            thread::spawn(move || owner.wake(0))
+        };
+        let socket = {
+            let owner = owner.clone();
+            thread::spawn(move || owner.kernel.arrive())
+        };
+        while !owner.has(0) || !owner.delivered.load(Ordering::Relaxed) {
+            owner.park();
+            owner.look();
+        }
         waker.join().unwrap();
         socket.join().unwrap();
     });

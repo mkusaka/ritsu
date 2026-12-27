@@ -18,6 +18,9 @@ use std::{
 
 /// Task turns between two looks at the queue without sleeping.
 const TURNS: u8 = 32;
+/// Look at the end of a turn if the last look is at least this old. A look
+/// costs about a microsecond, and short turns reach TURNS first.
+const PATIENCE: Duration = Duration::from_micros(50);
 /// How often the reactor thread looks for stuck owners.
 const CHECK: Duration = Duration::from_millis(10);
 /// Batches the reactor thread takes from a stuck owner at once.
@@ -223,6 +226,8 @@ pub(crate) struct Poller {
     driver: Driver,
     events: Events,
     left: u8,
+    // End of the last wait on the queue.
+    seen: Instant,
 }
 
 impl Poller {
@@ -231,6 +236,7 @@ impl Poller {
             driver,
             events: Events::with_capacity(256),
             left: TURNS,
+            seen: Instant::now(),
         }
     }
 
@@ -256,15 +262,21 @@ impl Poller {
         self.serve(None);
     }
 
-    /// Count one turn of a task. Looks at the queue once in a while.
-    /// Returns true if this turn entered the reactor and could run wakers.
+    /// Call at the end of every turn. Looks at the queue once in a while, by
+    /// count and by time, so that long turns delay an event by at most the
+    /// one that is running. Returns true
+    /// if this turn entered the reactor and could run wakers.
     pub(crate) fn turn(&mut self) -> bool {
         self.left -= 1;
-        if self.left == 0 {
+        if self.left == 0 || self.due() {
             self.serve(Some(Duration::ZERO));
             return true;
         }
         false
+    }
+
+    fn due(&self) -> bool {
+        self.seen.elapsed() >= PATIENCE
     }
 
     fn serve(&mut self, limit: Option<Duration>) {
@@ -275,6 +287,7 @@ impl Poller {
         } else {
             queue.wait(&mut self.events, limit)
         };
+        self.seen = Instant::now();
         if limit.is_none() {
             self.driver.parker.token.resume();
             self.driver.awake();

@@ -3,14 +3,18 @@
 use ritsu::{
     channel,
     coop::yield_now,
-    io::{sleep, timeout, IoDriver, Listener, Stream},
+    io::{sleep, timeout, IoDriver, Listener, Stream, UnixStream},
+    oneshot,
     runtime::ExperimentalBackend as Backend,
     LocalExecutor, Runtime,
 };
 use std::{
     future::{poll_fn, Future},
+    io::Write,
     net::SocketAddr,
+    os::fd::AsFd,
     pin::pin,
+    rc::Rc,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc, Arc, Mutex,
@@ -186,6 +190,86 @@ fn one_worker_mixes_sockets_timers_and_busy_tasks() {
         for task in busy {
             runtime.block_on(within(task)).unwrap();
         }
+    });
+}
+
+/// Four tasks take long turns. The first one makes a socket ready in one of
+/// them. Returns how many long turns start before the reader runs.
+async fn turns_before_reader(spawn: impl Fn(Box<dyn Future<Output = ()> + Send + Unpin>)) -> usize {
+    const BUSY: usize = 4;
+    // A local pair is readable as soon as the write returns.
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let turns = Arc::new(AtomicUsize::new(0));
+    let sent = Arc::new(AtomicUsize::new(usize::MAX));
+    let (reading, ready) = oneshot::channel();
+    let (done, result) = oneshot::channel();
+    let (seen, since) = (turns.clone(), sent.clone());
+    spawn(Box::new(Box::pin(async move {
+        let mut byte = [0];
+        let mut read = pin!(server.read_exact(&mut byte));
+        let mut reading = Some(reading);
+        poll_fn(|cx| {
+            let result = read.as_mut().poll(cx);
+            if let Some(reading) = reading.take() {
+                assert!(result.is_pending());
+                reading.send(()).unwrap();
+            }
+            result
+        })
+        .await
+        .unwrap();
+        let started = seen.load(Ordering::SeqCst) - since.load(Ordering::SeqCst);
+        done.send(started).unwrap();
+    })));
+    ready.await.unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut client = Some(client.as_fd().try_clone_to_owned().unwrap());
+    for id in 0..BUSY {
+        let (turns, sent, stop) = (turns.clone(), sent.clone(), stop.clone());
+        let mut client = if id == 0 { client.take() } else { None };
+        spawn(Box::new(Box::pin(async move {
+            for turn in 0.. {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                let count = turns.fetch_add(1, Ordering::SeqCst) + 1;
+                // Every task had a long turn before this one.
+                if turn == 2 {
+                    if let Some(client) = client.take() {
+                        std::os::unix::net::UnixStream::from(client)
+                            .write_all(b"x")
+                            .unwrap();
+                        sent.store(count, Ordering::SeqCst);
+                    }
+                }
+                // Longer than the owner may go without a look.
+                thread::sleep(Duration::from_millis(2));
+                yield_now().await;
+            }
+        })));
+    }
+    let started = result.await.unwrap();
+    stop.store(true, Ordering::SeqCst);
+    started
+}
+
+#[test]
+fn an_event_keeps_its_place_among_long_turns() {
+    // Three other tasks were queued before the event. The task that was
+    // running when it arrived comes after it.
+    let executor = Rc::new(local());
+    let spawner = executor.clone();
+    let turns = executor.run_until(within(async move {
+        turns_before_reader(|task| spawner.spawn_local(task).detach()).await
+    }));
+    assert_eq!(turns, 3);
+    every(2, |runtime| {
+        let spawner = runtime.spawner();
+        let turns = runtime.block_on(within(turns_before_reader(|task| {
+            spawner.spawn_on(0, task).unwrap().detach();
+        })));
+        // Ticket queues have an order of their own, but no long wait.
+        assert!(turns <= 8, "{turns} long turns before the event");
     });
 }
 

@@ -188,15 +188,18 @@ def check_sleeper(helpers, runtime):
     worker = compact((ROOT / 'crates/ritsu/src/io/worker.rs').read_text())
     exact(worker, 'fn turn(', """
         self.left -= 1;
-        if self.left == 0 {
+        if self.left == 0 || self.due() {
             self.serve(Some(Duration::ZERO));
             return true;
         }
         false
     """)
+    # Both services restart the clock that makes a turn due.
+    exact(worker, 'fn due(', 'self.seen.elapsed() >= PATIENCE')
+    split(worker, 'queue.wait(&mutself.events,limit)};self.seen=Instant::now();iflimit.is_none(){')
     split(worker, 'token.prepare()')
     split(worker, 'token.resume()')
-    split(worker, 'events:Events::with_capacity(256),left:TURNS,')
+    split(worker, 'events:Events::with_capacity(256),left:TURNS,seen:Instant::now(),')
     split(worker, 'if!token.prepare(){self.turn();return;}')
     split(worker, 'self.serve(None);')
     limit = re.search(r'constTURNS:u8=(\d+);', worker)
@@ -205,6 +208,7 @@ def check_sleeper(helpers, runtime):
     countdown = helpers['body'](worker, 'fn turn(')
     countdown = substitute(countdown, 'ifself.left', 'if self.left')
     countdown = substitute(countdown, 'self.serve(Some(Duration::ZERO));', '*left=SERVICE_LIMIT;')
+    countdown = substitute(countdown, 'self.due()', 'due')
     countdown = substitute(countdown, 'returntrue;', 'return true;')
     return limit[1], countdown.replace('self.left', '*left')
 
@@ -370,7 +374,7 @@ if __name__ == '__main__':
         subprocess.run([verus, path], check=True)
         controls = [
             ('*left=SERVICE_LIMIT;return true;', '*left=SERVICE_LIMIT;return false;',
-             'served==(*old(left)==1)'),
+             'served==(*old(left)==1 || due)'),
             ('if served&&closed{return false;} // atomic cut', 'if false{return false;} // atomic cut',
              'tick_allowed==!(served && closed)'),
             ('if scan&&job.is_some()&&closed', 'if false', 'out==if scan && job.is_some() && closed'),

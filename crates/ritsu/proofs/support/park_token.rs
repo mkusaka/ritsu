@@ -79,9 +79,11 @@ fn locked_after_pass(served:bool,closed:bool)->(tick_allowed:bool)
 
 const SERVICE_LIMIT:u8=/*LIMIT*/;
 
-fn service_turn(left:&mut u8)->(served:bool)
+// A turn is due when the clock says so, at any time. That can only
+// shorten the count between two services.
+fn service_turn(left:&mut u8,due:bool)->(served:bool)
     requires 1<=*old(left)<=SERVICE_LIMIT,
-    ensures served==(*old(left)==1),
+    ensures served==(*old(left)==1 || due),
         1<=*final(left)<=SERVICE_LIMIT,
         served ==> *final(left)==SERVICE_LIMIT,
         !served ==> *final(left)+1==*old(left),
@@ -92,15 +94,15 @@ fn service_turn(left:&mut u8)->(served:bool)
 // A returning park either served the reactor directly or took the same
 // countdown as a busy turn. Bound the suffix since the last service at
 // each prefix, allowing an arbitrary initial phase.
-fn service_trace(mut phase:u8,immediate:&[bool])->(serviced:bool)
-    requires 1<=phase<=SERVICE_LIMIT,
+fn service_trace(mut phase:u8,immediate:&[bool],due:&[bool])->(serviced:bool)
+    requires 1<=phase<=SERVICE_LIMIT,due@.len()==immediate@.len(),
     ensures immediate.len()>=SERVICE_LIMIT ==> serviced,
 {
     let mut any=false;
     let mut age=0u8;
     let mut i=0usize;
     while i<immediate.len()
-        invariant i<=immediate.len(),1<=phase<=SERVICE_LIMIT,
+        invariant i<=immediate.len(),due@.len()==immediate@.len(),1<=phase<=SERVICE_LIMIT,
             phase+age<=SERVICE_LIMIT,!any ==> age==i,
         decreases immediate.len()-i,
     {
@@ -109,7 +111,7 @@ fn service_trace(mut phase:u8,immediate:&[bool])->(serviced:bool)
             phase=SERVICE_LIMIT;
             age=0;
         } else {
-            let served=service_turn(&mut phase);
+            let served=service_turn(&mut phase,due[i]);
             if served {any=true;age=0;} else {age+=1;}
         }
         i+=1;

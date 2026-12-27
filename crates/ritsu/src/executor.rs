@@ -533,16 +533,22 @@ impl LocalExecutor {
 
     /// Process one queued task or cancellation. Return false when idle.
     pub fn tick(&self) -> bool {
+        self.step(|| ())
+    }
+
+    fn step(&self, look: impl FnOnce()) -> bool {
         // Never hold the queue lock or registry borrow across a poll or drop.
         let (_, next) = next_turn(false, &mut self.queue.ready.lock().unwrap().tasks);
         let Some(signal) = next else {
             return false;
         };
-        self.dispatch(signal);
+        self.dispatch(signal, look);
         true
     }
 
-    fn dispatch(&self, signal: Arc<Signal>) {
+    // The look can queue other tasks. It comes before a task that woke itself
+    // returns to the queue, so events keep their place ahead of that task.
+    fn dispatch(&self, signal: Arc<Signal>, look: impl FnOnce()) {
         let mut job = {
             let mut registry = self.jobs.borrow_mut();
             let slot = &mut registry.slots[signal.id];
@@ -550,7 +556,8 @@ impl LocalExecutor {
                 .as_ref()
                 .is_some_and(|job| Arc::ptr_eq(&job.signal, &signal));
             let Some(job) = take_job(slot, same) else {
-                return;
+                drop(registry);
+                return look();
             };
             job
         };
@@ -561,7 +568,9 @@ impl LocalExecutor {
         if signal.apply(Event::Begin) == Effect::Poll {
             let waker = Waker::from(signal);
             let mut cx = Context::from_waker(&waker);
-            match crate::coop::scoped(|| job.future.as_mut().poll(&mut cx)) {
+            let result = crate::coop::scoped(|| job.future.as_mut().poll(&mut cx));
+            look();
+            match result {
                 Poll::Ready(()) => {
                     job.signal.apply(Event::Ready);
                 }
@@ -573,6 +582,8 @@ impl LocalExecutor {
                     drop(discarded);
                 }
             }
+        } else {
+            look();
         }
     }
 
@@ -610,19 +621,23 @@ impl LocalExecutor {
         let mut future = std::pin::pin!(future);
         self.queue.wake_by_ref();
         loop {
-            if let Some(poller) = &mut poller {
-                poller.turn();
-            }
-            match self.queue.wait(budget, &mut misses, poller.as_deref_mut()) {
-                Dispatch::Task(signal) => self.dispatch(signal),
+            let next = self.queue.wait(budget, &mut misses, poller.as_deref_mut());
+            let mut look = || {
+                if let Some(poller) = &mut poller {
+                    poller.turn();
+                }
+            };
+            match next {
+                Dispatch::Task(signal) => self.dispatch(signal, look),
                 Dispatch::Root => {
                     if let Poll::Ready(value) =
                         crate::coop::scoped(|| future.as_mut().poll(&mut cx))
                     {
                         return value;
                     }
+                    look();
                     // Give a runnable peer a turn even if the root woke itself.
-                    self.tick();
+                    self.step(look);
                 }
             }
         }
