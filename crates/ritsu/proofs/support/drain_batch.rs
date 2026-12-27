@@ -671,10 +671,14 @@ fn reclaim_terminal<T>(x:Entry<FlightRight<T>>)
     assert(released==value);
 }
 
-fn disconnected_window<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
+// Both active and disconnected clients supply a consuming callback.
+// The callback must accept every live entry, including survivors of a prior scan.
+fn owned_window<T,D:Fn(Entry<FlightRight<T>>)+Copy>(slots:&mut [Option<Entry<FlightRight<T>>>],
     total:usize,pending:usize,pushed:bool,after_enter:usize,
-    events:&[(u64,i32)],Ghost(image):Ghost<Seq<T>>)->(out:(usize,usize))
-    requires size_of::<T>()>0,image.len()==old(slots).len(),
+    events:&[(u64,i32)],dispose:D,Ghost(image):Ghost<Seq<T>>)->(out:(usize,usize))
+    requires forall|j:int|0<=j<old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
+            ==> dispose.requires((old(slots)@[j].unwrap(),)),
+        size_of::<T>()>0,image.len()==old(slots).len(),
         forall|j:int|0<=j<old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
             ==> old(slots)@[j].unwrap().token<u64::MAX
                 && holds(old(slots)@[j].unwrap().payload,image[j]),
@@ -693,24 +697,44 @@ fn disconnected_window<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
     let prior=if queued {Marker::Queued} else {Marker::Absent};
     let armed=matches!(marker_state(prior,after_enter),Marker::Armed);
     assert(armed==(total==slots.len() && pending==0 && pushed && after_enter==0));
+    let (success,delivered)=dispatch_window(slots,armed,events,dispose);
+    assert forall|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some()
+        implies dispose.requires((slots@[j].unwrap(),)) by {
+        assert(slots@[j]==old(slots)@[j]);
+    }
+    let confirmed=if cfg!(armed_is_terminal_control) {armed} else {success};
+    assert(!confirmed || success);
+    let retired=retire_prefix(slots,confirmed,dispose);
+    proof { no_hidden(slots@,slots@.len()); }
+    (delivered,retired)
+}
+
+fn disconnected_window<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
+    total:usize,pending:usize,pushed:bool,after_enter:usize,
+    events:&[(u64,i32)],Ghost(image):Ghost<Seq<T>>)->(out:(usize,usize))
+    requires size_of::<T>()>0,image.len()==old(slots).len(),
+        forall|j:int|0<=j<old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
+            ==> old(slots)@[j].unwrap().token<u64::MAX
+                && holds(old(slots)@[j].unwrap().payload,image[j]),
+    ensures final(slots).len()==old(slots).len(),
+        out.0 as int+out.1+remaining(final(slots)@,final(slots)@.len())
+            ==remaining(old(slots)@,old(slots)@.len()),
+        forall|j:int|0<=j<old(slots).len() ==> #[trigger] final(slots)@[j]==
+            if (total==old(slots).len() && pending==0 && pushed && after_enter==0
+                && drain_seen(events@,events.len() as int))
+                || received(old(slots)@[j],j,tags(events@),events.len() as int)
+            {None} else {old(slots)@[j]},
+        forall|j:int|0<=j<final(slots).len() && (#[trigger] final(slots)@[j]).is_some()
+            ==> holds(final(slots)@[j].unwrap().payload,image[j]),
+{
     let finish=|x:Entry<FlightRight<T>>| requires releasable(x), {reclaim_terminal(x)};
     assert forall|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some()
         implies finish.requires((slots@[j].unwrap(),)) by {
         assert(releasable(slots@[j].unwrap()));
     }
-    let (success,delivered)=dispatch_window(slots,armed,events,finish);
-    let drain=|x:Entry<FlightRight<T>>| requires releasable(x), {reclaim_terminal(x)};
-    assert forall|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some()
-        implies drain.requires((slots@[j].unwrap(),)) by {
-        assert(slots@[j]==old(slots)@[j]);
-        assert(releasable(slots@[j].unwrap()));
-    }
-    let confirmed=if cfg!(armed_is_terminal_control) {armed} else {success};
-    assert(!confirmed || success);
-    let retired=retire_prefix(slots,confirmed,drain);
-    proof { no_hidden(slots@,slots@.len()); }
-    (delivered,retired)
+    owned_window(slots,total,pending,pushed,after_enter,events,finish,Ghost(image))
 }
+
 }
 
 verus! {
@@ -724,11 +748,13 @@ struct PhysicalScan {
 
 // One queued drain, possibly interrupted across several scans.
 // Once armed, further SQ observations cannot revoke the original fence.
-fn disconnected_history<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
+fn disconnected_history<T,D:Fn(Entry<FlightRight<T>>)+Copy>(slots:&mut [Option<Entry<FlightRight<T>>>],
     total:usize,pending:usize,pushed:bool,passes:&Vec<PhysicalScan>,
-    capacity:usize,depth:usize,exited:bool,Ghost(image):Ghost<Seq<T>>)
+    capacity:usize,depth:usize,exited:bool,dispose:D,Ghost(image):Ghost<Seq<T>>)
     ->(out:(usize,Option<usize>))
-    requires size_of::<T>()>0,image.len()==old(slots).len(),
+    requires forall|j:int|0<=j<old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
+            ==> dispose.requires((old(slots)@[j].unwrap(),)),
+        size_of::<T>()>0,image.len()==old(slots).len(),
         old(slots).len()<=total<=depth,0<depth<=capacity,
         forall|j:int|0<=j<old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
             ==> old(slots)@[j].unwrap().token<u64::MAX
@@ -751,7 +777,10 @@ fn disconnected_history<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
     let ghost mut charged=0nat;
     let ghost mut attempted=false;
     while i<passes.len()
-        invariant i<=passes.len(),slots.len()==old(slots).len(),
+        invariant
+            forall|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some()
+                ==> dispose.requires((slots@[j].unwrap(),)),
+            i<=passes.len(),slots.len()==old(slots).len(),
             size_of::<T>()>0,image.len()==slots.len(),
             scans+charged==5,attempted==(scans==0),
             backup!=Marker::Absent ==> state==Marker::Armed && attempted,
@@ -769,8 +798,8 @@ fn disconnected_history<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
         state=marker_state(prior,w.sq_depth);
         assert((state==Marker::Armed)==(live && depth_seen==0));
         let ghost prev=slots@;
-        let (data,bulk)=disconnected_window(slots,total,pending,live,depth_seen,
-            w.events.as_slice(),Ghost(image));
+        let (data,bulk)=owned_window(slots,total,pending,live,depth_seen,
+            w.events.as_slice(),dispose,Ghost(image));
         proof {
             released=released+data as nat+bulk as nat;
             assert forall|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some()

@@ -136,8 +136,13 @@ fn active_then_disconnected<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
             && holds(slots@[j].unwrap().payload,image[j]) by {
         assert(slots@[j]==old(slots)@[j]);
     }
+    let dispose=|x:Entry<FlightRight<T>>| requires releasable(x), {reclaim_terminal(x)};
+    assert forall|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some()
+        implies dispose.requires((slots@[j].unwrap(),)) by {
+        assert(releasable(slots@[j].unwrap()));
+    }
     let (free,retained)=disconnected_history(slots,total,pending,pushed,passes,
-        capacity,depth,exited,Ghost(image));
+        capacity,depth,exited,dispose,Ghost(image));
     assert forall|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some()
         implies slots@[j]==old(slots)@[j]
             && !received(old(slots)@[j],j,tags@,values.len() as int) by {

@@ -414,7 +414,7 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs -
 fi
 echo 'Rejected counting data receipts again as drained slots.'
 
-if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs --cfg armed_is_terminal_control --verify-root --verify-function disconnected_window >"$tmp/armed" 2>&1 ||
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs --cfg armed_is_terminal_control --verify-root --verify-function owned_window >"$tmp/armed" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/armed" ||
    ! grep -Fq 'assert(!confirmed || success)' "$tmp/armed"; then
     cat "$tmp/armed" >&2

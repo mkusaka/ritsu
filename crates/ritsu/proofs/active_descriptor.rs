@@ -96,3 +96,67 @@ fn paired_receipts<F,B>(first:F,second:F,a:B,b:B,err:i32,n:i32)
     (failed,success)
 }
 }
+
+verus! {
+// A late CQE or confirmed fence consumes both the raw header and the
+// descriptor permission. No ordinary Drop on Frozen can substitute for this.
+fn close_late<F,B>(x:Entry<FlightRight<Frozen<F,B>>>)
+    requires releasable(x),owns_descriptor(x.payload.bytes@.value()),
+{
+    let ghost original=x.payload.bytes@.value();
+    let header=release_payload(x.payload,Ghost(original));
+    let (fd,buf)=flight_pair::thaw_pair(header.pair);
+    let (closed,returned)=release_descriptor(fd,buf,header.permission);
+    assert(closed==original.permission@.value() && returned==original.pair@.1);
+}
+
+fn disconnect_after_claim<F,B>(slots:&mut [Option<Entry<FlightRight<Frozen<F,B>>>>],
+    mut left:usize,tag:u64,rc:i32,total:usize,pending:usize,pushed:bool,
+    scans:&Vec<PhysicalScan>,capacity:usize,depth:usize,exited:bool,
+    Ghost(image):Ghost<Seq<Frozen<F,B>>>)
+    ->(out:(Option<(F,B,Result<usize,i32>)>,usize,Option<usize>))
+    requires size_of::<Frozen<F,B>>()>0,image.len()==old(slots).len(),
+        left==remaining(old(slots)@,old(slots)@.len()),
+        old(slots).len()<=total<=depth,0<depth<=capacity,
+        forall|j:int|0<=j<old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
+            ==> old(slots)@[j].unwrap().token<u64::MAX
+                && holds(old(slots)@[j].unwrap().payload,image[j]) && owns_descriptor(image[j]),
+    ensures {
+        let i=tag as int%256;
+        let hit=i<old(slots).len() && old(slots)@[i].is_some()
+            && old(slots)@[i].unwrap().token==tag;
+        &&& out.0.is_some()==hit
+        &&& hit ==> final(slots)@[i].is_none()
+            && out.0.unwrap().0==image[i].permission@.value()
+            && out.0.unwrap().1==image[i].pair@.1
+            && out.0.unwrap().2.is_ok()==(rc>=0)
+    },
+    forall|j:int|0<=j<final(slots).len() && (#[trigger] final(slots)@[j]).is_some()
+        ==> final(slots)@[j]==old(slots)@[j]
+            && holds(final(slots)@[j].unwrap().payload,image[j]) && owns_descriptor(image[j]),
+    out.1+(if out.2.is_some(){out.2.unwrap() as int}else{0int})==capacity,
+    out.2.is_some() ==> out.2==Some(depth) && out.1==capacity-depth,
+    out.2.is_none() <==> exited &&
+        (forall|j:int|0<=j<final(slots).len() ==> (#[trigger] final(slots)@[j]).is_none()),
+{
+    let receipt=active_descriptor(slots,&mut left,tag,rc,Ghost(image));
+    let ghost cut=slots@;
+    let dispose=|x:Entry<FlightRight<Frozen<F,B>>>|
+        requires releasable(x),owns_descriptor(x.payload.bytes@.value()),
+        {close_late(x)};
+    assert forall|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some()
+        implies dispose.requires((slots@[j].unwrap(),)) && slots@[j].unwrap().token<u64::MAX by {
+        assert(slots@[j]==old(slots)@[j]);
+        assert(releasable(slots@[j].unwrap()));
+    }
+    let (free,charge)=disconnected_history(slots,total,pending,pushed,scans,
+        capacity,depth,exited,dispose,Ghost(image));
+    assert forall|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some()
+        implies slots@[j]==old(slots)@[j] && owns_descriptor(image[j]) by {
+        assert(slots@[j]==cut[j]);
+    }
+    let refund=if cfg!(early_typed_refund_control) {None} else {charge};
+    assert(refund.is_some() || exited);
+    (receipt,free,refund)
+}
+}
