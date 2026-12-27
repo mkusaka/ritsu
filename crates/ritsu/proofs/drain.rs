@@ -1,23 +1,10 @@
 include!("locks.rs");
-include!("../../verus-async/src/waiter.rs");
+#[path = "../../verus-async/src/waiter.rs"]
+mod waiter;
+use waiter::{claim,register};
 include!("../src/sync/drain_steps.rs");
 use vstd::atomic::PAtomicUsize;
 use vstd::simple_pptr::PPtr;
-
-macro_rules! observer_client {
-    (pub fn register<W>($q:ident:&mut Option<W>, $v:ident:W)->Option<W> $replace:block
-     pub fn claim<W>($s:ident:&mut Option<W>)->Option<W> $claim:block) => {
-        verus! {
-            fn register<W>($q:&mut Option<W>,$v:W)->(out:Option<W>)
-                ensures out==*old($q), *final($q)==Some($v),
-            $replace
-            fn claim<W>($s:&mut Option<W>)->(out:Option<W>)
-                ensures out==*old($s), final($s).is_none(),
-            $claim
-        }
-    }
-}
-waiter_transitions!(observer_client);
 
 macro_rules! checked_drain {
     (fn add_reader($r:ident:&mut usize) $add:block

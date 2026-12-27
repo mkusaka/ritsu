@@ -75,20 +75,11 @@ mod parent {
 
 use vstd::prelude::*;
 use task::{apply, retire, State, Event, Effect};
-include!("../../verus-async/src/waiter.rs");
+#[path = "../../verus-async/src/waiter.rs"]
+mod waiter;
+use waiter::{claim,register};
 include!("../src/turn.rs");
 macro_rules! checks {
-    (pub fn register<W>($c:ident: &mut Option<W>, $w:ident: W) -> Option<W> $reg:block
-     pub fn claim<W>($s:ident: &mut Option<W>) -> Option<W> $take:block) => {
-        verus! {
-            fn register<W>($c:&mut Option<W>, $w:W) -> (out: Option<W>)
-                ensures out == *old($c), *final($c) == Some($w),
-            $reg
-            fn claim<W>($s:&mut Option<W>) -> (out: Option<W>)
-                ensures out == *old($s), *final($s) == None::<W>,
-            $take
-        }
-    };
     ($t:item fn choose($r:ident: bool, $q:ident: bool) -> Turn $body:block) => {
         verus! {
             $t
@@ -99,7 +90,6 @@ macro_rules! checks {
         }
     }
 }
-waiter_transitions!(checks);
 define_turn!(checks);
 use std::collections::VecDeque;
 include!("../src/dispatch_steps.rs");

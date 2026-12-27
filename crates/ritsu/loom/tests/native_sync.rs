@@ -7,14 +7,15 @@ use loom::{
 use std::collections::VecDeque;
 include!("../../src/channel_steps.rs");
 include!("../../src/sync/lock_steps.rs");
-include!("../../../verus-async/src/waiter.rs");
+#[path = "../../../verus-async/src/waiter.rs"]
+mod waiter;
+use waiter::{claim, register};
 include!("../../src/permit_steps.rs");
 macro_rules! run {
     ($($i:item)*) => { $($i)* };
 }
 channel_steps!(run);
 lock_steps!(run);
-waiter_transitions!(run);
 permit_steps!(run);
 
 #[test]

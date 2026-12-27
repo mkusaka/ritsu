@@ -3,6 +3,8 @@ use loom::{
     thread,
 };
 use std::collections::BTreeMap;
+#[path = "../../../verus-async/src/waiter.rs"]
+mod waiter;
 include!("../../src/primitives/wait_steps.rs");
 include!("../../src/primitives/grant_steps.rs");
 include!("../../src/primitives/reset_steps.rs");
@@ -303,12 +305,11 @@ fn notify_rollback_races_publication_after_selection() {
 }
 
 mod conditional {
+    use super::waiter::{claim, register};
     use super::{free_turn, take_signal, thread, Arc, Mutex, State};
     include!("../../src/primitives/turn_steps.rs");
-    include!("../../../verus-async/src/waiter.rs");
     include!("../../src/sync/lock_steps.rs");
     include!("../../src/sync/drain_steps.rs");
-    waiter_transitions!(run);
     lock_steps!(run);
     drain_steps!(run);
 

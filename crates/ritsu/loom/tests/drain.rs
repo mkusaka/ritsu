@@ -2,13 +2,14 @@ use loom::{
     sync::{Arc, Mutex},
     thread,
 };
-include!("../../../verus-async/src/waiter.rs");
+#[path = "../../../verus-async/src/waiter.rs"]
+mod waiter;
+use waiter::{claim, register};
 include!("../../src/sync/lock_steps.rs");
 include!("../../src/sync/drain_steps.rs");
 macro_rules! run {
     ($($i:item)*) => { $($i)* };
 }
-waiter_transitions!(run);
 lock_steps!(run);
 drain_steps!(run);
 include!("../../src/sync/guard_steps.rs");

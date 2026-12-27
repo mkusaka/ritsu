@@ -49,22 +49,9 @@ proof fn preservation(s: Handshake, t: Handshake)
         t.phase == Phase::Waiting && t.resolved && !t.owed && !t.in_flight ==> t.notified,
 {}
 }
-include!("../src/waiter.rs");
-
-macro_rules! checked_waiter {
-    (pub fn register<W>($c:ident:&mut Option<W>, $w:ident:W)->Option<W> $register:block
-     pub fn claim<W>($q:ident:&mut Option<W>)->Option<W> $claim:block) => {
-        verus! {
-            fn register<W>($c:&mut Option<W>, $w:W)->(old_observer:Option<W>)
-                ensures old_observer==*old($c), *final($c)==Some($w),
-            $register
-            fn claim<W>($q:&mut Option<W>)->(out:Option<W>)
-                ensures out==*old($q), final($q).is_none(),
-            $claim
-        }
-    }
-}
-waiter_transitions!(checked_waiter);
+#[path = "../src/waiter.rs"]
+mod waiter;
+use waiter::{claim,register};
 
 verus! {
 // The physical observer slot and the abstract registration flag relate

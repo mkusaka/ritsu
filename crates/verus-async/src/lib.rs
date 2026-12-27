@@ -35,19 +35,7 @@ pub mod join {
     join_transitions!(documented);
 }
 
-/// Registration and notification transfer for a single waiting observer.
-pub mod waiter {
-    include!("waiter.rs");
-    macro_rules! documented {
-        ($f0:item $f1:item) => {
-            /// Store an observer and return the one it displaces.
-            $f0
-            /// Remove and return the stored observer.
-            $f1
-        };
-    }
-    waiter_transitions!(documented);
-}
+pub mod waiter;
 
 pub mod budget;
 
