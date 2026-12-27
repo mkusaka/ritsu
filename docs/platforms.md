@@ -75,3 +75,27 @@ rustup target add x86_64-pc-windows-msvc
 cargo +stable check --locked --target x86_64-pc-windows-msvc \
   -p ritsu -p verus-async -p verus-memory --all-targets
 ```
+
+## Statements about the operating systems
+
+The API documentation says what the kernel does in some cases. The test
+[platform.rs](../crates/ritsu/tests/platform.rs) checks these on every system in CI, the
+last three on Linux and macOS:
+
+- Dropping a listener resets connections that it did not accept
+- Dropping a stream with unread input resets the connection, and `close_gracefully` avoids it
+- Nagle's algorithm is on by default
+- A buffer that is too small cuts a packet, and only Windows reports it. A packet can be empty
+- A connected UDP socket ignores strangers and reports an earlier refusal
+- A Unix path outlives its listener, and the next bind fails
+- Connecting to a Unix listener with a full queue fails at once
+- `close_write` succeeds after the peer has gone
+
+Not tested:
+
+| Statement | Why |
+| --- | --- |
+| `Stream::connect` can try for more than a minute | It would take that long and needs an address that never answers |
+| After `accept` fails for lack of descriptors, the next call fails at once | The limit belongs to the whole test process. A test needs a process of its own |
+| `shutdown` and `peer_addr` can fail on macOS once the connection has ended | It depends on timing. `close_write` hides it, which is tested |
+| `sync_all` may not cover the directory entry of a new file | Needs a power failure |

@@ -455,8 +455,11 @@ impl UnixStream {
         let (a, b) = std::os::unix::net::UnixStream::pair()?;
         Ok((Self(Async::new(a)?), Self(Async::new(b)?)))
     }
-    /// Connect to the listener at a path. If its queue is full, Linux fails with
-    /// WouldBlock instead of waiting. Dropping the future closes the socket.
+    /// Connect to the listener at a path. Dropping the future closes the socket.
+    ///
+    /// **This does not wait if the queue of the listener is full.** Linux then fails
+    /// with WouldBlock, and macOS with ConnectionRefused as if nobody listened. Try
+    /// again after a pause.
     pub async fn connect(path: impl AsRef<std::path::Path>) -> io::Result<Self> {
         Async::<std::os::unix::net::UnixStream>::connect(path)
             .await

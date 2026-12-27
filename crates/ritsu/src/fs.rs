@@ -327,12 +327,17 @@ impl File<'_> {
             .run(move || lease.execute(|file| work(file)))
             .await
     }
-    /// Flush the standard library's file, which has no buffer of its own. Use
-    /// [`File::sync_all`] for durability.
+    /// **This does not reach the disk.** Use [`sync_all`](Self::sync_all) to make data
+    /// survive a power failure.
+    ///
+    /// A finished write has already reached the operating system, and this file has no
+    /// buffer of its own. So this only waits for the operations before it.
     pub async fn flush(&self) -> io::Result<()> {
         self.run(|mut f| f.flush()).await
     }
-    /// Ask the operating system to write data and metadata to storage.
+    /// Write data and metadata from the caches of the operating system to the disk, and
+    /// wait until it reports success. For a new file, the entry in its directory is not
+    /// covered on every file system.
     pub async fn sync_all(&self) -> io::Result<()> {
         self.run(|f| f.file().sync_all()).await
     }
