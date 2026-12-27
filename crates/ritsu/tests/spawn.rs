@@ -708,21 +708,46 @@ fn graceful_close_allows_synchronous_rescan_inside_the_detached_batch() {
 
 #[test]
 fn a_thief_stopped_inside_a_vacancy_callback_never_polls_its_new_job() {
-    transfer_callback(true);
+    transfer_callback(TransferEnd::Close);
 }
 
 #[test]
 fn abort_during_transfer_leaves_the_refilled_source_untouched() {
-    transfer_callback(false);
+    transfer_callback(TransferEnd::Abort);
 }
 
-fn transfer_callback(abandon: bool) {
+#[test]
+fn withdrawal_during_transfer_drops_the_body_with_an_escaped_abort_handle() {
+    transfer_callback(TransferEnd::Withdraw);
+}
+
+enum TransferEnd {
+    Close,
+    Abort,
+    Withdraw,
+}
+
+fn transfer_callback(end: TransferEnd) {
+    use std::cell::RefCell;
+
+    struct Cleanup(mpsc::Sender<()>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
     struct Gate {
         entered: mpsc::Sender<()>,
         resume: std::sync::Mutex<mpsc::Receiver<()>>,
+        retired: mpsc::Sender<()>,
     }
     impl Wake for Gate {
         fn wake(self: Arc<Self>) {
+            thread_local! {
+                static RETIRED: RefCell<Option<Cleanup>> = const { RefCell::new(None) };
+            }
+            RETIRED.with(|slot| *slot.borrow_mut() = Some(Cleanup(self.retired.clone())));
             self.entered.send(()).unwrap();
             self.resume.lock().unwrap().recv_timeout(LIMIT).unwrap();
         }
@@ -745,17 +770,22 @@ fn transfer_callback(abandon: bool) {
             let (victim, thief) = (hold(0), hold(1));
             let polls = Arc::new(AtomicUsize::new(0));
             let seen = polls.clone();
+            let (notify, cleaned) = mpsc::channel();
+            let cleanup = Cleanup(notify);
             let movable = spawner
                 .spawn_preferred(0, async move {
                     seen.fetch_add(1, Ordering::Relaxed);
+                    drop(cleanup);
                 })
                 .unwrap();
             let mut wait = Box::pin(spawner.spawn_on_wait(0, async {}));
             let (entered, inside) = mpsc::channel();
             let (release, resume) = mpsc::channel();
+            let (retired, exited) = mpsc::channel();
             let wake = Waker::from(Arc::new(Gate {
                 entered,
                 resume: std::sync::Mutex::new(resume),
+                retired,
             }));
             assert!(wait
                 .as_mut()
@@ -764,7 +794,7 @@ fn transfer_callback(abandon: bool) {
             thief.0.send(()).unwrap();
             inside.recv_timeout(LIMIT).unwrap();
 
-            if !abandon {
+            if matches!(end, TransferEnd::Abort) {
                 // The thief owns the held job, but has not installed it.
                 // Refill the original inbox before aborting through a
                 // separate handle, then repeat the request after cleanup.
@@ -788,10 +818,28 @@ fn transfer_callback(abandon: bool) {
             // Both workers remain blocked until shutdown has returned.
             let timeout = rt.shutdown_timeout(Duration::ZERO).unwrap_err();
             assert_eq!(timeout.workers().len(), 2);
-            release.send(()).unwrap();
-            victim.0.send(()).unwrap();
             let ex = LocalExecutor::new();
-            assert!(ex.run_until(movable).unwrap_err().is_cancelled());
+            if matches!(end, TransferEnd::Withdraw) {
+                let mut movable = movable;
+                let abort = movable.abort_handle();
+                let parent = Arc::<Parent>::default();
+                assert!(parent.poll(Pin::new(&mut movable)).is_pending());
+                drop(movable);
+                assert_eq!(Arc::strong_count(&parent), 1);
+                release.send(()).unwrap();
+                victim.0.send(()).unwrap();
+                cleaned.recv_timeout(LIMIT).unwrap();
+                // The worker stack and all task-owned references are gone
+                // before we try to upgrade the escaped handle again.
+                exited.recv_timeout(LIMIT).unwrap();
+                abort.abort();
+                assert_eq!(parent.wakes(), 0);
+                assert!(cleaned.try_recv().is_err());
+            } else {
+                release.send(()).unwrap();
+                victim.0.send(()).unwrap();
+                assert!(ex.run_until(movable).unwrap_err().is_cancelled());
+            }
             assert_eq!(polls.load(Ordering::Relaxed), 0);
             assert!(ex.run_until(wait).unwrap_err().is_closed());
             let _ = ex.run_until(victim.1);

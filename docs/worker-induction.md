@@ -698,3 +698,12 @@ extra thread view is supplied between reading the shutdown lane,
 returning the credit and reclaiming the body. This endpoint requires
 a withdrawn receipt and no escaped weak handles. The explicit weak
 case above assumes the worker view and returning lease event instead.
+
+The runtime check
+`withdrawal_during_transfer_drops_the_body_with_an_escaped_abort_handle`
+holds the thief in the release callback, closes admission, withdraws a
+registered parent and keeps an abort handle past body destruction.
+A thread-local guard signals after the worker stack has been unwound.
+A later abort must neither poll the removed job nor notify its parent.
+This checks the observable lifetime boundary on every stealing backend
+without relying on timing or a memory address.
