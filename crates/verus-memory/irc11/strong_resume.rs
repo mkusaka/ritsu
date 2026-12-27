@@ -119,6 +119,11 @@ fn measured_retain<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<&mut Pool<T>>,
         old(pool).count.get_timestamp(old(vs)@)==Some(old(pool).last) ==> out.1@==0,
         final(pool).free==old(pool).free,final(pool).credit.resource()==old(pool).credit.resource(),
         final(pool).seen==old(pool).seen,
+        old(pool).count.get_timestamp(old(vs)@).is_some() ==>
+            old(pool).count.get_timestamp(old(vs)@).unwrap()+out.1@<=old(pool).last,
+        out.0.is_some() ==> final(pool).count.get_timestamp(final(vs)@).is_some()
+            && final(pool).count.get_timestamp(final(vs)@).unwrap()>=final(pool).last,
+        final(pool).last==old(pool).last+if out.0.is_some() {1nat} else {0nat},
         match out.0 {
             None=>final(pool).n==old(pool).n && final(pool).count==old(pool).count,
             Some(new)=>final(pool).n==old(pool).n+1 && owns(final(pool),&new@),
@@ -240,14 +245,21 @@ fn measured_cycle<T>(value:T,worker_last:bool,Tracked(peer):Tracked<ViewSeen>)->
     (result,granted,Tracked(creator))
 }
 
+spec fn one_step_back(p:AtomicPointsTo<usize>,last:nat,view:ThreadView)->bool {
+    p.get_timestamp(view).is_some() && p.get_timestamp(view).unwrap()+1>=last
+}
+
 #[verifier::spinoff_prover]
 fn rotate_credit<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<Pool<T>>,
     Tracked(current):Tracked<Share<T>>,Tracked(active):Tracked<ViewSeen>,Tracked(standby):Tracked<ViewSeen>)
-    ->(out:(Tracked<Pool<T>>,Tracked<Share<T>>,Tracked<ViewSeen>,Tracked<ViewSeen>,bool,Ghost<ThreadView>))
+    ->(out:(Tracked<Pool<T>>,Tracked<Share<T>>,Tracked<ViewSeen>,Tracked<ViewSeen>,bool,Ghost<ThreadView>,Ghost<nat>))
     requires linked(p,&pool),owns(&pool,&current),pool.n==1,
+        one_step_back(pool.count,pool.last,active@),
     ensures linked(p,&out.0@),owns(&out.0@,&out.1@),out.0@.n==1,
         out.0@.free==pool.free,out.0@.credit.resource()==pool.credit.resource(),
-        out.2@@.contains(active@),
+        out.2@@.contains(active@),out.6@<=1,
+        one_step_back(out.0@.count,out.0@.last,out.2@@),
+        out.0@.last==pool.last+if out.4 {2nat} else {0nat},
         if out.4 {
             out.2@@.contains(standby@) && out.3@@.contains(out.5@) &&
             out.5@.contains(active@) && out.0@.seen==pool.seen.insert(out.5@)
@@ -257,9 +269,10 @@ fn rotate_credit<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<Pool<T>>,
 {
     let tracked mut state=pool;
     let tracked mut source=active;
-    let (trial,_)=measured_retain(p,Tracked(&mut state),Tracked(&current),Tracked(&mut source));
+    let (trial,misses)=measured_retain(p,Tracked(&mut state),Tracked(&current),Tracked(&mut source));
     let Some(offer)=trial else {
-        return (Tracked(state),Tracked(current),Tracked(source),Tracked(standby),false,Ghost(active@));
+        proof {state.count.get_timestamp_monotonic(source@,active@);}
+        return (Tracked(state),Tracked(current),Tracked(source),Tracked(standby),false,Ghost(active@),misses);
     };
     let ghost prepared=source@;
     let (received,Tracked(mut origin),recipient)=hand_over(p,offer,Tracked(source),Tracked(standby));
@@ -271,9 +284,15 @@ fn rotate_credit<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<Pool<T>>,
     }
     let loan=owner_value!(wrap_owner(p),[verus_exec_expr!(Tracked(received.borrow()))]);
     let Tracked(rest)=release(p,Tracked(state),Tracked(current),Tracked(&mut origin),|_ignored:T| ()).unwrap_err();
+    proof {
+        rest.count.get_timestamp_loc(state.count,prepared);
+        rest.count.get_timestamp_monotonic(departure,prepared);
+        rest.count.get_timestamp_monotonic(recipient@@,departure);
+        assert(one_step_back(rest.count,rest.last,recipient@@));
+    }
     let survivor=use_ref(loan);
     assert(*survivor==pool.credit.resource().value().value);
-    (Tracked(rest),received,recipient,Tracked(origin),true,Ghost(departure))
+    (Tracked(rest),received,recipient,Tracked(origin),true,Ghost(departure),misses)
 }
 
 #[verifier::spinoff_prover]
@@ -288,10 +307,12 @@ fn rotate_many<T>(value:T,budget:usize,Tracked(peer):Tracked<ViewSeen>)
     let tracked mut standby=peer;
     let ghost original=pool.credit.resource();
     let ghost free=pool.free;
+    let ghost start=pool.last;
     let ghost mut departed=Seq::<ThreadView>::empty();
     let mut i=0usize;
     while i<budget
-        invariant i<=budget,departed.len()<=i,
+        invariant one_step_back(pool.count,pool.last,active@),
+            i<=budget,departed.len()<=i,pool.last==start+2*departed.len(),
             linked(p,&pool),owns(&pool,&credit),pool.n==1,
             pool.credit.resource()==original,pool.free==free,original.value().value==value,
             departed.len()==0 ==> standby==peer,
@@ -301,9 +322,10 @@ fn rotate_many<T>(value:T,budget:usize,Tracked(peer):Tracked<ViewSeen>)
     {
         let ghost previous=active@;
         let ghost seen=pool.seen;
-        let (Tracked(next),Tracked(held),Tracked(caller),Tracked(other),sent,Ghost(debit))=
+        let (Tracked(next),Tracked(held),Tracked(caller),Tracked(other),sent,Ghost(debit),Ghost(misses))=
             rotate_credit(p,Tracked(pool),Tracked(credit),Tracked(active),Tracked(standby));
         proof {
+            assert(misses<=1);
             if departed.len()>0 {
                 ThreadView::contains_trans(caller@,previous,peer@);
             }
@@ -324,6 +346,8 @@ fn rotate_many<T>(value:T,budget:usize,Tracked(peer):Tracked<ViewSeen>)
         }
         i+=1;
     }
+    assert(pool.last==start+2*departed.len());
+    assert(pool.last<=start+2*budget);
     let ghost previous=active@;
     let (result,_)=retire_measured(p,Tracked(pool),Tracked(credit),Tracked(&mut active));
     proof {

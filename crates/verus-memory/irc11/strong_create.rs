@@ -71,6 +71,8 @@ fn retain_observed<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
     ensures linked(p,final(s)),owns(final(s),h),final(s).free==old(s).free,
         final(s).credit.resource()==old(s).credit.resource(),final(s).seen==old(s).seen,
         final(vs)@.contains(old(vs)@),
+        out.is_ok() && out.unwrap().is_some() ==> final(s).count.get_timestamp(final(vs)@).is_some()
+            && final(s).count.get_timestamp(final(vs)@).unwrap()>=final(s).last,
         final(s).last==old(s).last+if out.is_ok() && out.unwrap().is_some() {1nat} else {0nat},
         forall|t:nat| t<=old(s).last ==> #[trigger] final(s).count.hist().get(t)==old(s).count.hist().get(t),
         match out {
@@ -113,6 +115,8 @@ fn retain_observed<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
         assert(x*u <= (18446744073709551614 as real)*u) by(nonlinear_arith)
             requires x<=18446744073709551614 as real, u>0 as real;
         assert(unit()<s.credit.frac());
+        assert(c.after.get_timestamp(c.end).is_some());
+        assert(c.after.get_timestamp(c.end).unwrap()>=s.last+1);
         s.last=s.last+1;
         s.n=c.next;
     }
@@ -138,6 +142,8 @@ fn retain<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
     ensures linked(p,final(s)),owns(final(s),h),final(s).free==old(s).free,
         final(s).credit.resource()==old(s).credit.resource(),final(s).seen==old(s).seen,
         final(vs)@.contains(old(vs)@),
+        out.is_some() ==> final(s).count.get_timestamp(final(vs)@).is_some()
+            && final(s).count.get_timestamp(final(vs)@).unwrap()>=final(s).last,
         final(s).last==old(s).last+if out.is_some() {1nat} else {0nat},
         forall|t:nat| t<=old(s).last ==> #[trigger] final(s).count.hist().get(t)==old(s).count.hist().get(t),
         match out {

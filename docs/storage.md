@@ -5343,3 +5343,31 @@ A weak control substitutes the receiver's view for the physical debit
 view in the recorded sequence. The new sequence entry must match the
 predecessor's departure. The control requires a verifier assertion
 failure at that equality.
+
+### B463. Count handoffs against the actual modification order
+
+The nonfinal physical decrement increments its timestamp once. Measured
+retention advances it exactly on a grant. Before the retiring suffix the
+physical timestamp must therefore advance by exactly twice the departure
+sequence length, at most twice the supplied budget. This checks the
+accounting against counter history. It does not bound wall-clock time,
+failed loads or mailbox scheduling.
+
+### B464. Expose the successful retain timestamp
+
+The projected weak retain now exports the timestamp bound from the
+successful RMW. The measured caller also bounds failed refreshes by
+the distance from its input view to the current counter frontier
+whenever that timestamp exists. The bound counts the retry observations
+in the verified read loop, not failed CAS values supplied by the pinned
+wrapper.
+
+### B465. At most one stale refresh per isolated handoff
+
+In the alternating two-owner schedule the next holder sees at least
+the timestamp of its own retain. Only the predecessor release can
+intervene after the mailbox handoff. The view is at most one counter
+modification behind, including after an unsuccessful retain that leaves
+the counter untouched. This limits the measured stale-read loop to one
+failed refresh per call. Additional writers invalidate that distance
+bound and remain outside this client.

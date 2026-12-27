@@ -157,6 +157,7 @@ fn release<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,Tracked(s):Tracked<Pool<T>>,
                 && rest@.count.get_timestamp(final(vs)@).is_some()
                 && rest@.last<=rest@.count.get_timestamp(final(vs)@).unwrap()
                 && rest@.credit.resource()==s.credit.resource() && rest@.free==s.free
+                && rest@.base==s.base && rest@.last==s.last+1
                 && rest@.n+1==s.n && rest@.seen==s.seen.insert(old(vs)@),
         },
 {
