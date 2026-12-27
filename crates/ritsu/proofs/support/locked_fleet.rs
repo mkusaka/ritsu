@@ -807,10 +807,10 @@ proof fn surviving_rank(cuts:Seq<Seq<Job>>,edits:Seq<LaneEdit>,n:nat,j:Job,initi
         let m=(n-1) as nat;
         let i=n-1;
         surviving_rank(cuts,edits,m,j,initial);
-        let pos=choose|k:int|0<=k<cuts[i].len() && cuts[i][k]==j && k+head_claims(edits,m)<=initial;
+        let pos=choose|k:int|0<=k<cuts[i].len() && #[trigger] cuts[i][k]==j && k+head_claims(edits,m)<=initial;
         assert(changed(cuts[i],cuts[i+1],edits[i]));
         rank_step(cuts[i],cuts[i+1],edits[i],j,pos);
-        let next=choose|k:int|0<=k<cuts[i+1].len() && cuts[i+1][k]==j && k+head_cost(edits[i])<=pos;
+        let next=choose|k:int|0<=k<cuts[i+1].len() && #[trigger] cuts[i+1][k]==j && k+head_cost(edits[i])<=pos;
         assert(cuts[n as int][next]==j && next+head_claims(edits,n)<=initial);
     }
 }
@@ -824,5 +824,181 @@ proof fn fifo_service(cuts:Seq<Seq<Job>>,edits:Seq<LaneEdit>,j:Job,initial:int)
         surviving_rank(cuts,edits,edits.len(),j,initial);
         assert(false);
     }
+}
+}
+
+// At admission the number of earlier tasks is strictly below capacity.
+// Feed the returned serial straight into the history result. The later
+// lane edits are universally quantified, including arbitrary appends.
+verus! {
+#[verifier::spinoff_prover]
+fn admitted_service<F,H>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
+        movable:bool,directory:bool,future:F,serial:u64,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
+        Ghost(cuts):Ghost<Seq<Seq<Job>>>,Ghost(edits):Ghost<Seq<LaneEdit>>)
+        ->(out:(u64,Option<H>))
+    requires consistent(f,cap as nat),f.workers.contains_key(w),
+        lane_represents(*old(inbox),f.workers[w],returned),old(inbox).live<=cap,
+        !old(inbox).closed,!old(inbox).refusing,f.workers[w].live<cap,movable ==> directory,
+        !f.jobs.contains_key(identity(w,(movable,future,serial))),
+        lane_history(cuts,edits),head_claims(edits,edits.len())>=cap,
+        cuts[0]==queue_ids(w,old(inbox).queue@).push(identity(w,(movable,future,serial))),
+    ensures out==(serial,old(inbox).waiter),cuts[0]==queue_ids(w,final(inbox).queue@),({
+        let j=identity(w,(movable,future,out.0));
+        let after=evolve(f,j,Action::Admit);
+        &&& consistent(after,cap as nat)
+        &&& lane_represents(*final(inbox),after.workers[w],0)
+        &&& exists|i:int|0<=i<edits.len() && #[trigger] grants(cuts[i],edits[i],j)
+    }),
+{
+    let ghost j=identity(w,(movable,future,serial));
+    let ghost prior=queue_ids(w,old(inbox).queue@);
+    let out=checked_admit(inbox,cap,returned,movable,directory,future,serial,Ghost(f),Ghost(w));
+    proof {
+        assert(cuts[0][prior.len() as int]==j);
+        assert(prior.len()<cap);
+        fifo_service(cuts,edits,j,prior.len() as int);
+    }
+    out
+}
+}
+
+// Closing consumes the parked owner wake but preserves all payloads.
+// Owner::drop later detaches an entire queue under the same lock.
+verus! {
+#[verifier::spinoff_prover]
+fn checked_stop<F,H>(inbox:&mut Locked<F,H>,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
+        Ghost(cap):Ghost<nat>,Ghost(returns):Ghost<usize>,Ghost(label):Ghost<Job>)
+        ->(out:Option<H>)
+    requires consistent(f,cap),f.workers.contains_key(w),
+        lane_represents(*old(inbox),f.workers[w],returns),
+    ensures out==old(inbox).waiter,final(inbox).waiter.is_none(),final(inbox).closed,
+        final(inbox).queue@==old(inbox).queue@,final(inbox).live==old(inbox).live,({
+        let after=evolve(f,label,Action::Stop(w));
+        &&& consistent(after,cap) && after.jobs==f.jobs
+        &&& lane_represents(*final(inbox),after.workers[w],returns)
+        &&& forall|j:Job|j.home==w ==> !(#[trigger] allowed(after,cap,j,Action::Admit))
+    }),
+{
+    proof {preserve(f,cap,label,Action::Stop(w));}
+    // STOP_ENTRY
+}
+
+// The closed inbox still owns the physical credit count. The local
+// detached batch now represents the logical queued identities.
+spec fn retiring<F,H>(lane:Locked<F,H>,batch:Seq<(bool,F,u64)>,s:Inbox,returned:usize)->bool {
+    let ids=queue_ids(s.worker,batch);
+    &&& lane.closed && s.closed && lane.queue.len()==0
+    &&& lane.live==s.live+returned && batch.len()<=s.live
+    &&& ids.no_duplicates() && ids.to_set()==s.queued
+}
+
+fn detach_closed<F,H>(inbox:&mut Locked<F,H>,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
+        Ghost(cap):Ghost<nat>,Ghost(returns):Ghost<usize>)
+        ->(out:Vec<(bool,F,u64)>)
+    requires consistent(f,cap),f.workers.contains_key(w),old(inbox).closed,
+        lane_represents(*old(inbox),f.workers[w],returns),
+    ensures out@==old(inbox).queue@,final(inbox).live==old(inbox).live,
+        retiring(*final(inbox),out@,f.workers[w],returns),
+{
+    // DETACH_ENTRY
+    discarded
+}
+}
+
+// Unknown destruction order. Select one exact queued identity and
+// return the payload-retirement token to the external destructor.
+verus! {
+#[verifier::spinoff_prover]
+fn discard_closed<F,H>(lane:&Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,at:usize,
+        pending:crate::live::Closing,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
+        Ghost(cap):Ghost<nat>,Ghost(returns):Ghost<usize>)
+        ->(out:((bool,F,u64),crate::live::Closing,bool))
+    requires consistent(f,cap),f.workers.contains_key(w),
+        retiring(*lane,old(batch)@,f.workers[w],returns),pending.holds(returns),
+        at<old(batch).len(),
+    ensures out.0==old(batch)@[at as int],final(batch)@==old(batch)@.remove(at as int),
+        returns<usize::MAX,out.1.holds((returns+1) as usize),!out.1.armed(),out.2==pending.armed(),({
+            let j=identity(w,out.0);
+            let next=evolve(f,j,Action::Release);
+            &&& allowed(f,cap,j,Action::Release) && consistent(next,cap)
+            &&& next.workers.contains_key(w)
+            &&& retiring(*lane,final(batch)@,next.workers[w],(returns+1) as usize)
+            &&& next.jobs[j].owner==w && next.jobs[j].released
+            &&& !allowed(next,cap,j,Action::Release)
+            &&& next.jobs[j].rights==owner_retire(fresh())
+        }),
+{
+    proof {
+        let q=old(batch)@;
+        let j=identity(w,q[at as int]);
+        assert(queue_ids(w,q)[at as int]==j);
+        assert(f.workers[w].queued.contains(j));
+        assert(ties(f,w,j));
+        assert(sound(f.jobs[j]));
+        super::release(f.workers[w],j,cap);
+        preserve(f,cap,j,Action::Release);
+        remove_ids(w,q,at as int);
+    }
+    let token=batch.remove(at);
+    let (next,asked)=pending.add(Ghost(returns));
+    (token,next,asked)
+}
+}
+
+// A permutation is encoded by the index in the shrinking batch at each
+// step. This client retains the tokens instead of executing arbitrary
+// user destructors. The final serial drain can leave owner-local jobs.
+verus! {
+#[verifier::spinoff_prover]
+fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
+        order:&Vec<usize>,returns:usize,armed:bool,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
+        Ghost(cap):Ghost<nat>)->(out:(Vec<(bool,F,u64)>,bool,Ghost<Fleet>))
+    requires consistent(f,cap),f.workers.contains_key(w),
+        retiring(*old(lane),old(batch)@,f.workers[w],returns),
+        order.len()==old(batch).len(),
+        forall|i:int|0<=i<order.len() ==> #[trigger] order@[i]<order.len()-i,
+    ensures final(batch).len()==0,out.0.len()==old(batch).len(),
+        out.1==(armed && old(batch).len()>0),
+        final(lane).live+returns+old(batch).len()==old(lane).live,
+        consistent(out.2@,cap),out.2@.workers.contains_key(w),
+        retiring(*final(lane),final(batch)@,out.2@.workers[w],0),
+        out.2@.workers[w].queued.is_empty(),
+{
+    let mut pending=crate::live::Closing::window(returns,armed);
+    let mut tokens=Vec::new();
+    let mut asked=false;
+    let ghost mut due=returns;
+    let ghost mut current=f;
+    while batch.len()>0
+        invariant
+            consistent(current,cap),current.workers.contains_key(w),
+            retiring(*lane,batch@,current.workers[w],due),pending.holds(due),
+            lane.live==old(lane).live,
+            tokens.len()+batch.len()==old(batch).len(),order.len()==old(batch).len(),
+            due==returns+tokens.len(),asked==(armed && tokens.len()>0),
+            pending.armed()==(armed && tokens.len()==0),
+            forall|i:int|0<=i<order.len() ==> #[trigger] order@[i]<order.len()-i,
+        decreases batch.len(),
+    {
+        let index=tokens.len();
+        assert(order@[index as int]<order.len()-index);
+        let at=order[index];
+        let (token,next,wake)=discard_closed(lane,batch,at,pending,
+            Ghost(current),Ghost(w),Ghost(cap),Ghost(due));
+        proof {
+            current=evolve(current,identity(w,token),Action::Release);
+            due=(due+1) as usize;
+        }
+        assert(!(asked && wake));
+        asked=asked || wake;
+        pending=next;
+        tokens.push(token);
+    }
+    let drained=pending.drain(&mut lane.live,Ghost(due));
+    assert(drained.holds(0));
+    assert(current.workers[w].worker==w);
+    assert(queue_ids(w,batch@).len()==0);
+    assert(queue_ids(w,batch@).to_set() =~= Set::<Job>::empty());
+    (tokens,asked,Ghost(current))
 }
 }

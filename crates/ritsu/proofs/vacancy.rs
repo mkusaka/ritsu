@@ -909,7 +909,7 @@ fn reentrant_failure<W>(queue:&mut Queue<W>,failed:u64,replacement:W,newcomer:W,
 
 mod live {
 // LIVE_PATH
-use vstd::atomic::{PAtomicBool,PAtomicUsize,PermissionUsize};
+use vstd::atomic::{PAtomicBool,PAtomicUsize,PermissionUsize,PermissionBool};
 
 // Isolated return window. No other producer or drain intervenes.
 // Require the production orderings at the macro boundary.
@@ -959,6 +959,55 @@ pub(crate) fn post(armed:bool)->(out:(Posted,bool))
     let wake=publish_return!(single_credit,[pending,count,flag,parked]);
     assert(count.value()==1 && !parked.value());
     (Posted{pending,count:Tracked(count)},wake)
+}
+}
+
+// One closed shard with no further scan registrations. Keep both
+// permissions between publications instead of recreating the gate.
+verus! {
+pub(crate) struct Closing {
+    pending:PAtomicUsize,
+    count:Tracked<PermissionUsize>,
+    flag:PAtomicBool,
+    parked:Tracked<PermissionBool>,
+}
+
+impl Closing {
+    pub(crate) closed spec fn holds(&self,n:usize)->bool {
+        &&& self.pending.id()==self.count@.id() && self.count@.value()==n
+        &&& self.flag.id()==self.parked@.id()
+    }
+    pub(crate) closed spec fn armed(&self)->bool {
+        self.parked@.value()
+    }
+    pub(crate) fn window(n:usize,armed:bool)->(out:Self)
+        ensures out.holds(n),out.armed()==armed,
+    {
+        let (pending,count)=PAtomicUsize::new(n);
+        let (flag,parked)=PAtomicBool::new(armed);
+        Self{pending,count,flag,parked}
+    }
+    pub(crate) fn add(self,Ghost(n):Ghost<usize>)->(out:(Self,bool))
+        requires self.holds(n),n<usize::MAX,
+        ensures out.0.holds((n+1) as usize),!out.0.armed(),out.1==self.armed(),
+    {
+        let pending=self.pending;
+        let flag=self.flag;
+        let Tracked(mut count)=self.count;
+        let Tracked(mut parked)=self.parked;
+        let wake=publish_return!(single_credit,[pending,count,flag,parked]);
+        assert(count.value()==n+1);
+        (Self{pending,flag,count:Tracked(count),parked:Tracked(parked)},wake)
+    }
+    pub(crate) fn drain(self,live:&mut usize,Ghost(n):Ghost<usize>)->(out:Self)
+        requires self.holds(n),n<=*old(live),
+        ensures out.holds(0),out.armed()==self.armed(),*final(live)+n==*old(live),
+    {
+        let pending=self.pending;
+        let Tracked(mut count)=self.count;
+        drain_returns!(single_credit,[pending,count,flag,parked],live);
+        Self{pending,count:Tracked(count),flag:self.flag,parked:self.parked}
+    }
 }
 }
 

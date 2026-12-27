@@ -434,3 +434,22 @@ without physical progress counts as service. This is a conditional
 bound on a still-serviced lane. It assumes the worker remains available
 or another worker continues removing heads. Shutdown and the time until
 a claimed future finishes are separate obligations.
+
+The lane service control charges an unchanged queue and must fail. An
+admission client applies the service bound to the exact serial issued
+by the projected submit, using the inbox capacity as a uniform bound.
+
+## Closed lane disposal
+
+Closure moves the owner wake while retaining the queued identities.
+After any intervening callbacks, detaching the closed queue transfers
+those identities to the local destruction batch. A separate client
+allows any deletion order, supplied as valid indices into a shrinking
+batch. Each selected identity takes one logical release and one SC
+pending increment. The parked gate can request a wake only once. A
+final serial drain removes the previous pending credits and the full
+batch while preserving the separate live charges for owner-local jobs.
+The model exports retirement tokens in place of running destructors.
+This window assumes no other publisher, drain or scan interleaves with
+the batch and that the shard is still reachable. It is independent of
+the concurrent return-handshake proof.

@@ -101,6 +101,16 @@ def fleet_bridge():
     fleet = change(fleet, 'include!("stealing.rs");', f'include!("{proofs}/stealing.rs");')
     client = (CRATE / 'proofs/support/locked_fleet.rs').read_text()
     client = change(client, '// STEAL_ENTRY', steal_entry())
+    stop = body(SPAWN, '\nfn close(shard: &Shard) {', '\n}')
+    stop = body(stop, 'let mut inbox = shard.lock().unwrap();', '\n    };')
+    client = change(client, '// STOP_ENTRY', stop)
+    owner = body(SPAWN, 'impl Drop for Owner {', '\n}')
+    check(owner, 'close(&self.0); self.0.vacancy.closed(); self.0.pinned.closed();',
+          'let discarded=std::mem::take(&mut self.0.lock().unwrap().queue);drop(discarded);')
+    detached = body(owner, 'let discarded = ', 'drop(discarded);')
+    detached = change(detached, 'std::mem::take(&mut self.0.lock().unwrap().queue);',
+                      'let mut discarded=Vec::new(); std::mem::swap(&mut inbox.queue,&mut discarded);')
+    client = change(client, '// DETACH_ENTRY', detached)
     fleet = change(fleet, 'include!("remote.rs");', f'include!("{proofs}/remote.rs");\n' + client)
     return '\nmod fleet {\n' + fleet + '\n}\n'
 
@@ -261,6 +271,8 @@ if __name__ == '__main__':
         verus = os.getenv('VERUS', '.tools/verus-x86-linux/verus')
         subprocess.run([verus, path], check=True)
         controls = [
+            ('if edit==LaneEdit::Take(0)', 'if edit==LaneEdit::Keep',
+             'rank_step', 'assertion failed'),
             ('let binding=id;', 'let binding=victim;', 'checked_steal', 'postcondition not satisfied'),
             ('owner=Some(waker);', 'owner=None;', 'release_window', 'postcondition not satisfied'),
             ('posted.drain(&mut inbox.live);', '',
@@ -297,7 +309,10 @@ if __name__ == '__main__':
         for old, new, target, expected in controls:
             args = [] if old else ['--cfg', 'missing_register_fence_control']
             path.write_text(change(code, old, new) if old else code)
-            scope = ['--verify-only-module', 'fleet::execution'] if target == 'checked_steal' else ['--verify-root']
+            if target in {'checked_steal', 'rank_step'}:
+                scope = ['--verify-only-module', 'fleet::execution']
+            else:
+                scope = ['--verify-root']
             run = subprocess.run([verus, path, *scope, '--verify-function', target, *args],
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             if not run.returncode or expected not in run.stdout:
