@@ -77,7 +77,7 @@ macro_rules! engine {
         // Construction and destruction without any locking.
         let start = Instant::now();
         for _ in 0..ops {
-            drop(black_box(Mutex::new($make)));
+            let _ = black_box(Mutex::new($make));
         }
         row(
             $name,
