@@ -214,17 +214,20 @@ spec fn cancelled_cut(f:Fleet,j:Job,asked_early:bool)->Fleet {
 // before the observer sees cancellation or the destructor's panic.
 #[verifier::spinoff_prover]
 fn pending_cleanup<P,B,O>(worker:&mut Option<Option<B>>,live:&mut usize,observer:O,
-        destruction:Result<(),P>,asked_early:bool,early:bool,late:bool,
+        stack:Vec<(bool,Option<B>)>,destruction:Result<(),P>,asked_early:bool,early:bool,late:bool,
         Ghost(f):Ghost<Fleet>,Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
         Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(other):Ghost<Job>)
-        ->(out:(Option<B>,(Option<O>,Option<O>),Sink<(),P>,Destination))
+        ->(out:(Option<B>,(Option<O>,Option<O>),Sink<(),P>,Destination,Vec<B>))
     requires consistent(f,cap),super::running_owner(f,j,w),!f.jobs[j].aborted,
+        stack.len()>0 ==> !f.workers[w].closed,
         old(worker).is_some(),old(worker).unwrap().is_some(),*old(live)==f.workers[w].live,
         states.len()==events.len()+1,states[0]==cancelled_cut(f,j,asked_early),
         follows(states,events,cap),
         forall|i:int|0<=i<events.len() ==> concurrent(j,events[i]),
         states[events.len() as int].workers[w].held.contains(other),
-    ensures final(worker).is_none(),*final(live)+1==*old(live),out.0==old(worker).unwrap(),
+    ensures final(worker).is_none(),*final(live)+1==*old(live),out.0.is_some(),
+        out.4@.push(out.0.unwrap())==registrations(old(worker).unwrap().unwrap(),stack@,stack.len() as nat),
+        stack.len()==0 ==> out.0==old(worker).unwrap(),
         out.1==if early {(Some(observer),None)} else {(None,Some(observer))},
         out.2.result==Some(Err(destruction.err())),out.2.extra.is_none(),
         out.3==if early {Destination::Worker} else if late {Destination::Handle} else {Destination::Caller},
@@ -232,6 +235,9 @@ fn pending_cleanup<P,B,O>(worker:&mut Option<Option<B>>,live:&mut usize,observer
         settled(states[events.len() as int],j).jobs[j].rights==taken_right(),
         settled(states[events.len() as int],j).workers[w].held.contains(other),
 {
+    let retired=if stack.is_empty() {Vec::new()} else {
+        rearm_all(worker,stack,Ghost(f),Ghost(cap),Ghost(j),Ghost(w))
+    };
     let signal=super::request_across_pending(worker,asked_early,Ghost(f),Ghost(cap),Ghost(j),Ghost(w));
     proof {
         let held=super::delivered(f,j,asked_early);
@@ -245,7 +251,7 @@ fn pending_cleanup<P,B,O>(worker:&mut Option<Option<B>>,live:&mut usize,observer
     let (prior,marks,sink,who)=settle_refilled::<(),P,B,O>(worker,live,observer,None,destruction,
         early,late,Ghost(states),Ghost(events),Ghost(cap),Ghost(j),Ghost(w),Ghost(other));
     assert(prior.is_none());
-    (signal,marks,sink,who)
+    (signal,marks,sink,who,retired)
 }
 
 // A detached owner leaves the worker armed. A compact cancellation
@@ -422,6 +428,62 @@ fn recover<T,P>(wrapped:Result<T,JoinError<P>>,discarded:bool,Ghost(expected):Gh
             }
         }
     }
+}
+
+// The input is a stack of poll outcomes. A turn that reuses a waker
+// adds no ownership. A changed waker replaces the active one, which
+// moves to the ordered retirement list.
+spec fn registrations<B>(first:B,stack:Seq<(bool,Option<B>)>,n:nat)->Seq<B>
+    recommends n<=stack.len(),
+    decreases n,
+{
+    if n==0 {seq![first]} else {
+        let prior=registrations(first,stack,(n-1) as nat);
+        match stack[stack.len()-n].1 {Some(wake)=>prior.push(wake),None=>prior}
+    }
+}
+
+#[verifier::spinoff_prover]
+fn rearm_all<B>(worker:&mut Option<Option<B>>,mut stack:Vec<(bool,Option<B>)>,
+        Ghost(run):Ghost<Fleet>,Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>)
+        ->(retired:Vec<B>)
+    requires consistent(run,cap),super::running_owner(run,j,w),!run.jobs[j].aborted,
+        !run.workers[w].closed,old(worker).is_some(),old(worker).unwrap().is_some(),
+    ensures final(worker).is_some(),final(worker).unwrap().is_some(),
+        retired@.push(final(worker).unwrap().unwrap())==
+            registrations(old(worker).unwrap().unwrap(),stack@,stack.len() as nat),
+{
+    let ghost first=worker.unwrap().unwrap();
+    let ghost inputs=stack@;
+    let mut prior=Vec::<B>::new();
+    while !stack.is_empty()
+        invariant
+            consistent(run,cap),super::running_owner(run,j,w),!run.jobs[j].aborted,!run.workers[w].closed,
+            worker.is_some(),worker.unwrap().is_some(),
+            stack.len()<=inputs.len(),prior.len()+stack.len()<=inputs.len(),
+            forall|i:int|0<=i<stack.len() ==> #[trigger] stack@[i]==inputs[i],
+            prior@.push(worker.unwrap().unwrap())==
+                registrations(first,inputs,(inputs.len()-stack.len()) as nat),
+        decreases stack.len(),
+    {
+        let ghost n=(inputs.len()-stack.len()) as nat;
+        let ghost pre=stack@;
+        let ghost active=worker.unwrap().unwrap();
+        assert(pre[pre.len()-1]==inputs[pre.len()-1]);
+        let (early,replace)=stack.pop().unwrap();
+        let (started,obsolete)=super::repoll(worker,replace,early,Ghost(run),Ghost(j),Ghost(w),Ghost(cap));
+        assert(started);
+        assert(inputs[inputs.len()-(n+1)]==(early,replace));
+        assert forall|i:int|0<=i<stack.len() implies #[trigger] stack@[i]==inputs[i] by {
+            assert(pre[i]==inputs[i]);
+        }
+        if let Some(old)=obsolete {
+            assert(old==active && replace.is_some());
+            prior.push(old);
+        }
+        assert(prior@.push(worker.unwrap().unwrap())==registrations(first,inputs,n+1));
+    }
+    prior
 }
 }
 }

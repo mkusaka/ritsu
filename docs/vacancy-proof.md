@@ -524,8 +524,8 @@ empty storage and drains the credit.
 
 The runtime counterpart in `tests/worker_cleanup.rs` forces a steal of
 an over-aligned `!Unpin` future before its first poll. It compares
-the actual address and worker thread at two polls and at destruction
-for Ready and cancellation. The test retains both wakers through
+the actual address and worker thread at eight polls and at destruction
+for Ready and cancellation. The test retains all eight wakers through
 destruction, fills the destination again, and checks stale wake and
 abort requests cannot reenter the retired body. It runs in the existing
 Miri task target. This is dynamic evidence for the pin and destructor
@@ -666,3 +666,15 @@ The worker cleanup regression uses a Send-only payload containing
 `Cell<usize>` and checks consuming extraction after a capacity refill.
 The drop counters distinguish the first failure from the displaced
 output or secondary failure.
+
+### Repeated Pending turns
+
+A finite stack describes successful ordinary repolls before the final
+abort. Each entry gives the side of Pending where a wake arrives and
+either the new registration or an instruction to reuse the active one.
+The linked client executes the worker registration steps on every turn.
+The ordered retirement tokens followed by the cancellation wake equal
+the original registration followed by all replacements. The zero-turn
+case retains the direct cancellation contract. The stack describes
+a finite run with a stable owner. A stale or lost external notification
+and progress of arbitrary user code remain outside this claim.

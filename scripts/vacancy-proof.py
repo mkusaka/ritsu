@@ -419,7 +419,7 @@ if __name__ == '__main__':
             ('settle_refilled', 'let secondary=panics.later;', 'let secondary=None;'),
             ('recover', 'assert(failed);Err(Some(panic))', 'assert(failed);Err(None)'),
             ('detach_slot', 'observe(slot,Some(keep))', 'observe(slot,None)'),
-            ('pending_cleanup', '(signal,marks,sink,who)', '(None,marks,sink,who)'),
+            ('pending_cleanup', '(signal,marks,sink,who,retired)', '(None,marks,sink,who,retired)'),
             ('deliver', '(wake,(removed,None),Destination::Worker,value)',
              '(wake,(removed,None),Destination::Handle,value)'),
         ]:

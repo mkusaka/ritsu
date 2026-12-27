@@ -670,6 +670,8 @@ fn stolen_pinned_storage_keeps_its_address_until_drop() {
         task::{Context, Poll, Waker},
     };
 
+    const POLLS: u8 = 8;
+
     struct Visit {
         worker: ThreadId,
         address: usize,
@@ -701,7 +703,7 @@ fn stolen_pinned_storage_keeps_its_address_until_drop() {
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
             self.polls.set(self.polls.get() + 1);
             self.report(Some(cx.waker().clone()));
-            if self.ready && self.polls.get() == 2 {
+            if self.ready && self.polls.get() == POLLS {
                 Poll::Ready(())
             } else {
                 Poll::Pending
@@ -749,12 +751,15 @@ fn stolen_pinned_storage_keeps_its_address_until_drop() {
         assert_eq!(first.worker, owner);
         assert_eq!(first.address & 255, 0);
         assert_eq!(first.count, 1);
-        let stale = first.wake.unwrap();
-        stale.wake_by_ref();
-        let second = visits.recv_timeout(LIMIT).unwrap();
-        assert_eq!(second.worker, owner);
-        assert_eq!(second.address, first.address);
-        assert_eq!(second.count, 2);
+        let mut saved = vec![first.wake.unwrap()];
+        for count in 2..=POLLS {
+            saved.last().unwrap().wake_by_ref();
+            let visit = visits.recv_timeout(LIMIT).unwrap();
+            assert_eq!(visit.worker, owner);
+            assert_eq!(visit.address, first.address);
+            assert_eq!(visit.count, count);
+            saved.push(visit.wake.unwrap());
+        }
         if ready {
             rt.block_on(task).unwrap();
         } else {
@@ -766,11 +771,12 @@ fn stolen_pinned_storage_keeps_its_address_until_drop() {
         assert!(last.wake.is_none());
         assert_eq!(last.worker, owner);
         assert_eq!(last.address, first.address);
-        assert_eq!(last.count, 2);
+        assert_eq!(last.count, POLLS);
         let next = spawner.spawn_on(1, pending::<()>()).unwrap();
         let other = spawner.spawn_on(1, pending::<()>()).unwrap();
-        stale.wake();
-        second.wake.unwrap().wake();
+        for stale in saved {
+            stale.wake();
+        }
         abort.abort();
         let status = visits.try_recv().err();
         assert_eq!(status, Some(mpsc::TryRecvError::Disconnected));
