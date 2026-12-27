@@ -194,9 +194,13 @@ depends on it by default.
 
 ## What would change this
 
-Nothing here is implemented.
+The results above contain none of these changes.
 
 ### Worker driver
+
+Implemented after this run, with a clock read at every poll instead of an
+average. See [the bound](driver.md#while-the-owner-is-busy). The text below
+is the analysis from before. The comparison has not been repeated.
 
 A worker looks at its queue after 32 polls, however long they take. With
 polls of 100 µs an event waits up to 3.2 ms, which is the measured p99. With

@@ -33,12 +33,51 @@ competes for a queue that is being served.
 | Queue | Polled by |
 | --- | --- |
 | Shared | The reactor thread, always |
-| Private | Its owner when it parks, and without blocking after 32 scheduler iterations |
+| Private | Its owner when it parks, and without blocking after 32 turns or 50 µs, whichever comes first |
 | Private, owner stuck in one poll | The reactor thread, once every 10 ms |
 | Private, owner not running | Nobody. No wait may depend on it, see below |
 
-The bound counts completed scheduler iterations, not time. If no worker is parked, each
-still serves its own queue at that bound.
+### While the owner is busy
+
+A turn is one poll of a task or root, or one scheduler iteration of a ticket
+worker. The owner reads the clock at the end of each turn and looks at its
+queue if 32 turns or 50 µs have passed since the last look. An event is
+delivered in less than 50 µs plus the length of one turn. With turns of 50 µs
+or more that is the end of the running turn. Short turns reach 32 first, so
+they do not look more often than before.
+
+An average of past turns would need fewer clock reads. It reacts late when
+long turns follow short ones, and then this bound does not hold.
+
+**The place in the run queue matters as well.** Take four tasks that yield
+after turns of length T. The reactor thread queues a ready task during the
+running turn, so it waits for the rest of that turn and three more, at most
+4T. If the owner looks only after the running task is back in the queue, a
+fifth turn comes first. The local executor, and so the default backend, looks
+between the poll and that return. Events then keep their order of arrival. The
+ticket backends publish a task's own wake during its poll and cannot do this.
+They wait for one more turn.
+
+The table counts the long turns that start between an event and the poll of
+its reader, in 15 runs. It does not depend on the load of the machine.
+
+| Backends, driver | Without the time bound | With it |
+| --- | --- | --- |
+| mutex, reactor thread | 3 | 3 |
+| mutex, worker | 4 to 7 | 3 |
+| ticket backends, reactor thread | 3, once 4 | 3 |
+| ticket backends, worker | 3 to 8 | 4 |
+
+The turns took 2 ms, so the watchdog cut the numbers without the bound short.
+It no longer matters here. It only acts on a turn of more than 10 ms, and the
+tasks of an owner cannot run during its turn anyway.
+
+Tokio looks after 61 polls and still halves these delays in the
+[comparison](defaults.md#skew). According to its source, an idle worker waits
+in the shared queue, takes the event at once and runs the task itself. The
+price is that busy tasks delay every socket of the runtime. Going below 4T
+here needs started tasks that move, or ready tasks that overtake queued ones.
+Both change the scheduling contract and are not done.
 
 ## Parking
 
@@ -150,7 +189,9 @@ events for others by up to about 20 ms.
 3. A registration is added before the old one is removed.
 4. Whoever takes an event from a queue delivers it, including an interrupt.
 5. An owner sleeps only in its own queue, and only after its token was empty.
-6. The reactor thread sleeps without a timeout only if all owners are parked
+6. A busy owner looks at its queue at the end of the first turn that ends
+   50 µs or 32 turns after its last look.
+7. The reactor thread sleeps without a timeout only if all owners are parked
    or gone.
 
 1 and 2 give no lost wake across owners. Suppose a wait passes the home check
@@ -203,9 +244,10 @@ The Linux worker TCP workflow includes both rows.
 - Timers still wake an owner from their own thread.
 - A socket that moves between more than two threads stays on the reactor
   thread, even if it later settles on one worker.
-- The bound of 32 polls delays events by up to 3.2 ms with polls of 100 µs, and
-  by about 20 ms with polls of 1 ms. This keeps the option from becoming the
-  default. See the [comparison and a possible fix](defaults.md#worker-driver).
+- The ticket backends queue an event behind the task that just yielded.
+- The Linux [comparison](defaults.md) predates the time bound. Repeat it before
+  changing the default.
+- The bounds of 32 turns and 50 µs and the 10 ms check are not tuned.
 
 ### First Linux run
 
