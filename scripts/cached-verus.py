@@ -28,7 +28,7 @@ STORE = ROOT / ".tools/proof-cache/verus"
 # Change this to forget every stored answer.
 FORMAT = "1"
 # Options with and without a value that cannot change anything but the answer.
-VALUES = {"--verify-function", "--verify-only-module", "--verify-module", "--cfg", "--multiple-errors", "--crate-name"}
+VALUES = {"--verify-function", "--verify-only-module", "--verify-module", "--cfg", "--multiple-errors", "--crate-name", "--rlimit"}
 FLAGS = {"--verify-root", "--compile", "--crate-type=lib"}
 FILES = {"--extern", "--import"}
 OUTPUTS = {"--export", "--out-dir"}
@@ -76,10 +76,13 @@ def parse(arguments):
 
 class Names:
     """Replace the checkout and scratch directories, which differ between runs."""
-    def __init__(self, root):
-        parts = Path(os.path.abspath(root)).parent.parts
-        base = [i for i, part in enumerate(parts) if part in (".tools", Path(tempfile.gettempdir()).name)]
-        scratch = [p for p in parts[base[-1] + 1:] if SCRATCH.fullmatch(p)] if base else []
+    def __init__(self, paths):
+        scratch = []
+        for path in paths:
+            parts = Path(os.path.abspath(path)).parent.parts
+            base = [i for i, part in enumerate(parts) if part in (".tools", Path(tempfile.gettempdir()).name)]
+            new = [p for p in parts[base[-1] + 1:] if SCRATCH.fullmatch(p)] if base else []
+            scratch += [name for name in new if name not in scratch]
         self.pairs = [(str(ROOT), "<root>")] + [(name, f"<scratch{i}>") for i, name in enumerate(scratch)]
 
     def hide(self, data):
@@ -137,7 +140,7 @@ def note(word, arguments):
 def run(verifier, arguments):
     try:
         root, libraries, written = parse(arguments)
-        names, started = Names(root), time.time()
+        names, started = Names([root, *libraries, *written]), time.time()
         files = reached([os.path.abspath(root)], {})
         if not files:
             raise Uncacheable("the root does not exist")

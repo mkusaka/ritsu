@@ -17,6 +17,9 @@ permissions:
   # Look up stored passes and the jobs of this run
   actions: read
 env:
+  # Nothing reads this state in a fresh checkout. A panic names its line without it.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
   VERIFIED: runtime-proofs library-proofs liveness models runtime-controls io-controls storage-controls
   FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
 jobs:
@@ -61,23 +64,29 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - run: WITH_OHM=0 bash scripts/bootstrap.sh
-      - if: startsWith(matrix.suite, 'miri-')
+      # A run that was queued behind this one may have passed the same inputs since the decision.
+      # Saved after the last step, and only if every step passed.
+      - id: pass
+        uses: actions/cache@v4
+        with:
+          path: .tools/passed
+          key: ${{ matrix.key }}
+      - if: env.FULL == 'true' || steps.pass.outputs.cache-hit != 'true'
+        shell: bash
+        run: mkdir -p .tools/passed && echo "$GITHUB_SHA" > .tools/passed/commit && echo RUN=true >> "$GITHUB_ENV"
+      - if: env.RUN == 'true' && !startsWith(matrix.suite, 'miri-')
+        run: WITH_OHM=0 bash scripts/bootstrap.sh
+      - if: env.RUN == 'true' && (startsWith(matrix.suite, 'miri-'))
         run: rustup toolchain install nightly --profile minimal --component miri
       # Answers of the verifier, each under a hash of its input. An old entry is never wrong.
-      - if: contains(env.VERIFIED, matrix.suite)
+      - if: env.RUN == 'true' && (contains(env.VERIFIED, matrix.suite))
         uses: actions/cache/restore@v4
         with:
           path: .tools/proof-cache
           key: proofs-v2-${{ matrix.suite }}-${{ github.sha }}
           restore-keys: proofs-v2-${{ matrix.suite }}-
-      # Saved after the last step, and only if every step passed
-      - uses: actions/cache@v4
-        with:
-          path: .tools/passed
-          key: ${{ matrix.key }}
-      - run: mkdir -p .tools/passed && echo "$GITHUB_SHA" > .tools/passed/commit
-      - env:
+      - if: env.RUN == 'true'
+        env:
           RITSU_PROOF_FRESH: ${{ env.FULL == 'true' && '1' || '' }}
           RITSU_VERUS_LOG: ${{ runner.temp }}/verus.log
           AUDIT: ${{ inputs.audit }}
@@ -91,11 +100,11 @@ jobs:
           else
             bash scripts/check.sh "$SUITE"
           fi
-      - if: always() && contains(env.VERIFIED, matrix.suite)
+      - if: always() && env.RUN == 'true' && (contains(env.VERIFIED, matrix.suite))
         run: |
           [[ ! -f "$RUNNER_TEMP/verus.log" ]] ||
             { echo '```'; cut -f1 "$RUNNER_TEMP/verus.log" | sort | uniq -c; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
-      - if: always() && contains(env.VERIFIED, matrix.suite)
+      - if: always() && env.RUN == 'true' && (contains(env.VERIFIED, matrix.suite))
         uses: actions/cache/save@v4
         with:
           path: .tools/proof-cache
@@ -247,19 +256,27 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@v6
-        with:
-          go-version: 1.24.3
-          cache: false
-      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal --component clippy,rustfmt
-      - run: command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
-      # Saved after the last step, and only if every step passed
-      - uses: actions/cache@v4
+      # A run that was queued behind this one may have passed the same inputs since the decision.
+      # Saved after the last step, and only if every step passed.
+      - id: pass
+        uses: actions/cache@v4
         with:
           path: .tools/passed
           key: passed-counts-${{ fromJSON(needs.select.outputs.calls).counts.hash }}
-      - run: mkdir -p .tools/passed && echo "$GITHUB_SHA" > .tools/passed/commit
-      - name: Lint
+      - if: env.FULL == 'true' || steps.pass.outputs.cache-hit != 'true'
+        shell: bash
+        run: mkdir -p .tools/passed && echo "$GITHUB_SHA" > .tools/passed/commit && echo RUN=true >> "$GITHUB_ENV"
+      - if: env.RUN == 'true'
+        uses: actions/setup-go@v6
+        with:
+          go-version: 1.24.3
+          cache: false
+      - if: env.RUN == 'true'
+        run: rustup toolchain install "$BASELINE_RUST" --profile minimal --component clippy,rustfmt
+      - if: env.RUN == 'true'
+        run: command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
+      - if: env.RUN == 'true'
+        name: Lint
         working-directory: perf/baseline
         run: |
           cargo "+$BASELINE_RUST" fmt --all -- --check
@@ -267,12 +284,13 @@ jobs:
           cd go
           test -z "$(gofmt -l .)"
           go vet ./...
-      - name: Count and compare with the limits
+      - if: env.RUN == 'true'
+        name: Count and compare with the limits
         run: |
           set -o pipefail
           python3 perf/baseline.py counts --out results | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v6
-        if: always()
+        if: always() && env.RUN == 'true'
         with:
           name: baseline-counts
           path: results

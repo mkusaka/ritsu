@@ -30,6 +30,10 @@ if exactly the same inputs passed before, on main or on the same pull request.
   WebSocket crates are doc tests, so they count.
 - Without an answer from GitHub about stored passes, every suite runs.
 
+Pushes can follow each other faster than a suite runs. A queued job looks for a
+pass once more when it starts, and stops if the job before it passed the same
+inputs.
+
 GitHub deletes a stored pass that nothing used for seven days. The suite then
 runs once more.
 
@@ -64,6 +68,13 @@ python3 scripts/ci-select.py --explain origin/main
 `gh workflow run ci.yml -f audit=true` traces every suite with strace and fails
 if it opens a tracked file that is not among its inputs. Run it after a change
 of the rules.
+
+## Builds
+
+Jobs build without incremental state and debug info. For the tests of the
+workspace this took 183 instead of 316 CPU seconds and 0.8 instead of 3.6 GB
+on 2026-12-27. There is no cache of build results. Third-party crates are only
+59 of the 183 seconds, about 15 seconds of a job before the download.
 
 ## Changing the selection
 

@@ -10,6 +10,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  # Nothing reads this state in a fresh checkout. A panic names its line without it.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
 jobs:
   poll:
     runs-on: macos-15
@@ -18,23 +22,32 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component clippy
-      - name: Inspect native production graph
-        run: |
-          cargo +stable tree --locked -p ritsu --edges normal --prefix none > graph
-          cat graph
-          if grep -E '^(async-io|tokio|smol) ' graph; then exit 1; fi
-      - run: cargo +stable clippy --locked -p ritsu --lib -- -D warnings
-      - run: 'cargo +stable test --locked -p ritsu --lib io::'
-      - run: 'cargo +stable test --locked -p ritsu --lib --features inline-readiness io::'
-      - run: cargo +stable test --locked --workspace --all-features
-      - run: cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin network
-      # Saved after the last step, and only if every step passed
-      - if: inputs.hash != ''
-        run: mkdir -p .tools/passed && echo passed > .tools/passed/commit
-        shell: bash
-      - if: inputs.hash != ''
+      # A run that was queued behind this one may have passed the same inputs since the decision.
+      # Saved after the last step, and only if every step passed.
+      - id: pass
+        if: inputs.hash != ''
         uses: actions/cache@v4
         with:
           path: .tools/passed
           key: passed-macos-${{ inputs.hash }}
+      - if: github.event_name != 'push' || steps.pass.outputs.cache-hit != 'true'
+        shell: bash
+        run: mkdir -p .tools/passed && echo "$GITHUB_SHA" > .tools/passed/commit && echo RUN=true >> "$GITHUB_ENV"
+      - if: env.RUN == 'true'
+        run: rustup toolchain install stable --profile minimal --component clippy
+      - if: env.RUN == 'true'
+        name: Inspect native production graph
+        run: |
+          cargo +stable tree --locked -p ritsu --edges normal --prefix none > graph
+          cat graph
+          if grep -E '^(async-io|tokio|smol) ' graph; then exit 1; fi
+      - if: env.RUN == 'true'
+        run: cargo +stable clippy --locked -p ritsu --lib -- -D warnings
+      - if: env.RUN == 'true'
+        run: 'cargo +stable test --locked -p ritsu --lib io::'
+      - if: env.RUN == 'true'
+        run: 'cargo +stable test --locked -p ritsu --lib --features inline-readiness io::'
+      - if: env.RUN == 'true'
+        run: cargo +stable test --locked --workspace --all-features
+      - if: env.RUN == 'true'
+        run: cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin network

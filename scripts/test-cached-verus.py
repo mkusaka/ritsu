@@ -118,6 +118,15 @@ class Store(unittest.TestCase):
             shutil.rmtree(outputs)
             outputs.mkdir()
 
+    def test_library_in_scratch(self):
+        """A root of the repository can import a library that the script built in its scratch directory."""
+        for calls in (1, 1):
+            with tempfile.TemporaryDirectory(dir=self.root / ".tools") as folder:
+                (Path(folder) / "x.rlib").write_text("library")
+                subprocess.run([self.launcher, "--extern", f"x={folder}/x.rlib", "src/step.rs"], cwd=self.root,
+                               check=True, capture_output=True)
+            self.assertEqual(self.calls(), calls)
+
     def test_unknown_option(self):
         path = self.root / "src/step.rs"
         result = subprocess.run([self.launcher, str(path), "--emit=dep-info=x.d", "--unknown"], cwd=self.root, capture_output=True)

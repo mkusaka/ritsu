@@ -1153,8 +1153,8 @@ must fail verification.
 
 ### Running the negative checks
 
-Run `RITSU_VACANCY_JOBS=2 python3 scripts/vacancy-proof.py` to run two
-negative checks at a time after the two successful verification passes.
+`python3 scripts/vacancy-proof.py` runs four negative checks at a time after
+the two successful verification passes. `RITSU_VACANCY_JOBS` sets the number.
 Each verifier gets a private directory and the same crate name. Both
 workers share immutable source strings and construct their own mutated
 input when ready. Diagnostics print in the original order. The default
