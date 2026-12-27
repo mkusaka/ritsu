@@ -148,7 +148,8 @@ class Tree:
             below = self.under(folder)
             # A workspace inside the folder is a package of its own.
             nested = [p.rsplit("/", 1)[0] for p in below if p.endswith("/Cargo.lock") and p != f"{folder}/Cargo.lock"]
-            own = {p for p in below if not is_record(p)} - self.under(*nested, *(f"{folder}/{part}" for part in SEPARATE))
+            # Cargo reads no script, although a crate may keep its proof checks next to the sources.
+            own = {p for p in below if not is_record(p) and not p.endswith((".py", ".sh"))} - self.under(*nested, *(f"{folder}/{part}" for part in SEPARATE))
             manifest, near = tomllib.loads(self.read(f"{folder}/Cargo.toml")), []
             for table in (manifest, *manifest.get("target", {}).values()):
                 for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
@@ -227,8 +228,8 @@ class Tree:
                 roots = {p for p in self.files if re.match(r"crates/[^/]+/(?:proofs|temporal|irc11)/", p)}
                 found |= roots | self.reach(roots)
             words = set().union(*(self.named(p) for p in scripts))
-            # Scripts open production files and recorded measurements by name.
-            found |= {p for p in self.files if ("/src/" in p and rule.get("proves") or p.startswith(("perf/", "docs/")))
+            # Scripts open production files and recorded measurements by name. They mention pages only in messages.
+            found |= {p for p in self.files if ("/src/" in p and rule.get("proves") or p.startswith(("perf/", "docs/")) and not p.endswith(".md"))
                       and p.split("/")[-1] in words}
             self.chosen[suite] = found
         return self.chosen[suite]

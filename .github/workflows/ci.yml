@@ -89,7 +89,7 @@ jobs:
         env:
           RITSU_PROOF_FRESH: ${{ env.FULL == 'true' && '1' || '' }}
           RITSU_VERUS_LOG: ${{ runner.temp }}/verus.log
-          AUDIT: ${{ inputs.audit }}
+          AUDIT: ${{ inputs.audit || github.event_name == 'schedule' }}
           SUITE: ${{ matrix.suite }}
         run: |
           if [[ $AUDIT == true ]]; then

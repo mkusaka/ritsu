@@ -65,9 +65,22 @@ gh workflow run ci.yml
 python3 scripts/ci-select.py --explain origin/main
 ```
 
-`gh workflow run ci.yml -f audit=true` traces every suite with strace and fails
-if it opens a tracked file that is not among its inputs. Run it after a change
-of the rules.
+The daily run also traces the suites of `scripts/check.sh` with strace. A suite
+fails there if it opens a tracked file that is not among its inputs. After a
+change of the rules start it with `gh workflow run ci.yml -f audit=true`. The
+first audit on 2026-12-27 found one missing file in 15 suites.
+
+### Why not an existing tool
+
+- [guppy's determinator](https://github.com/guppy-rs/guppy/tree/main/tools/determinator)
+  selects packages in the same way. It ignores README files by default and
+  needs a rule for every file that a package includes from outside. Here these
+  are most Loom tests and proofs, and they live in separate workspaces.
+- nextest has the filter `rdeps()`. It selects packages, not changes.
+- [cargo-difftests](https://github.com/dnbln/cargo-difftests) selects tests by
+  coverage. It needs nightly and had no push since 2024. Coverage also misses
+  constants, types and the schedules that a changed atomic allows. A change in
+  `ritsu` therefore runs all tests of `ritsu`.
 
 ## Builds
 

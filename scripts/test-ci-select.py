@@ -59,7 +59,7 @@ class Table(unittest.TestCase):
 
     def test_records(self):
         self.check(NONE, edit=["docs/plan.md"])
-        self.check(NONE, edit=["docs/progress.md", "docs/decisions.md", "AGENTS.md", "LICENSE-MIT", "docs/proof-gaps.txt"])
+        self.check(NONE, edit=["docs/progress.md", "docs/decisions.md", "docs/proof-guide.md", "docs/memory.md", "AGENTS.md", "LICENSE-MIT", "docs/proof-gaps.txt"])
         self.check(NONE, add=["docs/new.md", "perf/new.csv"])
         self.check(NONE, remove=["docs/design.md"])
 
@@ -102,6 +102,8 @@ class Table(unittest.TestCase):
 
     def test_scripts(self):
         self.check({"liveness"}, edit=["scripts/temporal.sh"])
+        self.check({"storage-controls", "weak-memory"}, edit=["crates/verus-memory/check-controls.sh"])
+        self.check({"runtime-proofs", "library-proofs", "storage-controls", "weak-memory"}, edit=["crates/verus-memory/check-owner.py"])
         self.check({"uring"}, edit=["scripts/soak-report.py"])
         # Two suites start the proof runner, and one tests it.
         self.check({"runtime-proofs", "library-proofs", "stable"}, edit=["scripts/run-proofs.py"])
