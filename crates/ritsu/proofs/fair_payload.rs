@@ -75,6 +75,8 @@ fn push<T,W>(fifo:&mut VecDeque<T>,limit:usize,readers:&mut BTreeMap<u128,W>,
         state(old(readers)@,r,false,old(fifo)@.len() as usize,limit),
         state(old(writers)@,w,true,old(fifo)@.len() as usize,limit),
     ensures btree_map_wf(final(readers)),btree_map_wf(final(writers)),
+        super::minimum_claim(old(readers)@,final(readers)@,out.2),
+        super::claim_if(old(writers)@,final(writers)@,out.3,final(fifo)@.len()<limit),
         out.4+1==left,out.5@==overdue.remove(old(ticket).unwrap()),
         final(ticket).is_none(),*final(next)==*old(next),out.1==Some(wake),
         final(fifo)@==old(fifo)@.push(value),
@@ -124,6 +126,8 @@ fn deliver_push<T,W,R,A:Fn(W)->R>(fifo:&mut VecDeque<T>,limit:usize,readers:&mut
         state(old(writers)@,w,true,old(fifo)@.len() as usize,limit),
         forall|item:W| #[trigger] action.requires((item,)),
     ensures btree_map_wf(final(readers)),btree_map_wf(final(writers)),
+        super::minimum_claim(old(readers)@,final(readers)@,out.2@),
+        super::claim_if(old(writers)@,final(writers)@,out.3@,final(fifo)@.len()<limit),
         out.0==Some(wake),out.1+1==left,final(ticket).is_none(),*final(next)==*old(next),
         final(fifo)@==old(fifo)@.push(value),
         update(old(readers)@,final(readers)@,r,out.2@,false,final(fifo)@.len() as usize,limit),
@@ -202,6 +206,8 @@ fn pop<T,W>(fifo:&mut VecDeque<T>,limit:usize,readers:&mut BTreeMap<u128,W>,
         state(old(readers)@,r,false,old(fifo)@.len() as usize,limit),
         state(old(writers)@,w,true,old(fifo)@.len() as usize,limit),
     ensures btree_map_wf(final(readers)),btree_map_wf(final(writers)),
+        out.2.is_none() && final(readers)@==old(readers)@,
+        super::claim_if(old(writers)@,final(writers)@,out.3,old(fifo)@.len()==limit),
         out.4+1==left,out.5@==overdue.remove(old(ticket).unwrap()),
         final(ticket).is_none(),*final(next)==*old(next),out.1==Some(wake),
         out.0==old(fifo)@[0],final(fifo)@==old(fifo)@.subrange(1,old(fifo)@.len() as int),
@@ -237,6 +243,7 @@ fn drain<T,W>(fifo:&mut VecDeque<T>,out:&mut VecDeque<T>,limit:usize,
         state(old(writers)@,w,true,old(fifo)@.len() as usize,limit),
         covers(readers,r,old(fifo)@.len()),
     ensures btree_map_wf(final(writers)),result.0==(old(fifo)@.len()>reserved),
+        super::claim_if(old(writers)@,final(writers)@,result.1,result.0 && old(fifo)@.len()==limit),
         covers(readers,r,final(fifo)@.len()),
         update(old(writers)@,final(writers)@,w,result.1,true,final(fifo)@.len() as usize,limit),
         if result.0 {
@@ -288,6 +295,7 @@ fn direct_send<T,W>(fifo:&mut VecDeque<T>,limit:usize,value:T,reserved:usize,
     requires btree_map_wf(old(readers)),old(fifo)@.len()<=limit,reserved==overdue.len(),
         state(old(readers)@,r,false,old(fifo)@.len() as usize,limit),
     ensures btree_map_wf(final(readers)),out.0.is_ok()==(old(fifo)@.len()+overdue.len()<limit),
+        super::claim_if(old(readers)@,final(readers)@,out.1,out.0.is_ok()),
         update(old(readers)@,final(readers)@,r,out.1,false,final(fifo)@.len() as usize,limit),
         if out.0.is_ok() {
             final(fifo)@==old(fifo)@.push(value) && final(fifo)@.len()+overdue.len()<=limit
@@ -320,6 +328,7 @@ fn try_build<P,T,W,F:FnOnce(P)->T>(
         !closed ==> state(old(readers)@,r,false,old(fifo)@.len() as usize,limit),
         !closed && old(fifo)@.len()+overdue.len()<limit ==> build.requires((input,)),
     ensures btree_map_wf(final(readers)),
+        super::claim_if(old(readers)@,final(readers)@,out.1,out.0.is_ok()),
         out.0.is_ok()==(!closed && old(fifo)@.len()+overdue.len()<limit),
         if out.0.is_ok() {
             let k=old(fifo)@.len() as int;
@@ -356,6 +365,7 @@ fn fresh_handoff<W>(writers:&mut BTreeMap<u128,W>,used:usize,limit:usize,
     requires btree_map_wf(old(writers)),used<limit,
         state(old(writers)@,w,true,used,limit),
     ensures btree_map_wf(final(writers)),
+        super::claim_if(old(writers)@,final(writers)@,out,used+1<limit),
         update(old(writers)@,final(writers)@,w,out,true,(used+1) as usize,limit),
 {
     if super::pass_writer(true,used+1,limit) {
@@ -404,6 +414,8 @@ fn poll_build<P,T,W,F:FnOnce(P)->T>(
             &&& final(ticket).is_none() && final(input).is_none() && final(build).is_none()
             &&& final(fifo)@.len()==k+1 && final(fifo)@==old(fifo)@.push(final(fifo)@[k])
             &&& old(build).unwrap().ensures((old(input).unwrap(),),final(fifo)@[k])
+            &&& super::minimum_claim(old(readers)@,final(readers)@,out.2)
+            &&& super::claim_if(old(writers)@,final(writers)@,out.3,final(fifo)@.len()<limit)
             &&& update(old(readers)@,final(readers)@,r,out.2,false,final(fifo)@.len() as usize,limit)
             &&& update(old(writers)@,final(writers)@,remove_ticket(w,*old(ticket)),out.3,
                 true,final(fifo)@.len() as usize,limit)
@@ -444,6 +456,7 @@ fn direct_receive<T,W>(fifo:&mut VecDeque<T>,limit:usize,reserved:usize,
     requires btree_map_wf(old(writers)),old(fifo)@.len()<=limit,reserved==overdue.len(),
         state(old(writers)@,w,true,old(fifo)@.len() as usize,limit),
     ensures btree_map_wf(final(writers)),out.0.is_some()==(old(fifo)@.len()>overdue.len()),
+        super::claim_if(old(writers)@,final(writers)@,out.1,out.0.is_some() && old(fifo)@.len()==limit),
         update(old(writers)@,final(writers)@,w,out.1,true,final(fifo)@.len() as usize,limit),
         if out.0.is_some() {
             out.0==Some(old(fifo)@[0]) && final(fifo)@==old(fifo)@.subrange(1,old(fifo)@.len() as int)

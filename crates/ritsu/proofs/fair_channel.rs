@@ -325,6 +325,12 @@ spec fn minimum_claim<W>(before:Map<u128,W>,after:Map<u128,W>,picked:Option<(u12
     }
 }
 
+// Disabled transitions cannot silently consume a callback. On an
+// enabled transition only an empty registration map can return none.
+spec fn claim_if<W>(before:Map<u128,W>,after:Map<u128,W>,picked:Option<(u128,W)>,enabled:bool)->bool {
+    if enabled {minimum_claim(before,after,picked)} else {after==before && picked.is_none()}
+}
+
 fn select_retry<W>(waiting:&mut BTreeMap<u128,W>,Ghost(selected):Ghost<Set<u128>>,
     Ghost(n):Ghost<nat>)->(out:Option<(u128,W)>)
     requires btree_map_wf(old(waiting)),forall|j:u128| #[trigger] old(waiting)@.dom().contains(j) ==> !selected.contains(j),
@@ -544,7 +550,7 @@ fn supply<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
         forall|j:u128| #[trigger] old(waiting)@.dom().contains(j) ==> !selected.contains(j),
         covers(old(waiting)@.dom(),selected,service_count(writer,used,limit)),
     ensures btree_map_wf(final(waiting)),
-        !writer ==> minimum_claim(old(waiting)@,final(waiting)@,out),
+        claim_if(old(waiting)@,final(waiting)@,out,!writer || used==limit),
         ({
             let required=service_count(writer,if writer {(used-1) as usize} else {(used+1) as usize},limit);
             match out {
@@ -570,7 +576,7 @@ fn finish_turn<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usi
         forall|j:u128| #[trigger] old(waiting)@.dom().contains(j) ==> !selected.contains(j),
         covers(old(waiting)@.dom(),selected,service_count(writer,used,limit)),
     ensures btree_map_wf(final(waiting)),
-        !writer ==> out.is_none() && final(waiting)@==old(waiting)@,
+        claim_if(old(waiting)@,final(waiting)@,out,writer && used+1<limit),
         ({
             let required=service_count(writer,if writer {(used+1) as usize} else {(used-1) as usize},limit);
             match out {

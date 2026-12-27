@@ -2127,3 +2127,46 @@ fn writer_callback_can_transfer_the_selected_read_before_its_wake() {
     assert_eq!(rx.try_recv(), Ok(4));
     assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
 }
+
+#[test]
+fn writer_turn_starts_only_on_full_and_stops_on_refill() {
+    struct Mark(usize, Arc<std::sync::Mutex<Vec<usize>>>);
+    impl Wake for Mark {
+        fn wake(self: Arc<Self>) {
+            self.1.lock().unwrap().push(self.0);
+        }
+    }
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (tx, rx) = channel::bounded(3);
+    for n in 0..3 {
+        tx.try_send(n).unwrap();
+    }
+    let mut writes = [3, 4, 5, 6, 7].map(|n| Box::pin(tx.send(n)));
+    for (id, write) in writes.iter_mut().enumerate() {
+        let wake = Waker::from(Arc::new(Mark(id, log.clone())));
+        assert!(write
+            .as_mut()
+            .poll(&mut Context::from_waker(&wake))
+            .is_pending());
+    }
+    let [mut first, mut second, cancelled, mut fourth, mut fifth] = writes;
+    assert_eq!(rx.try_recv(), Ok(0));
+    assert_eq!(rx.try_recv(), Ok(1));
+    assert_eq!(*log.lock().unwrap(), [0]);
+    assert_eq!(once(first.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(*log.lock().unwrap(), [0, 1]);
+    assert_eq!(once(second.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(*log.lock().unwrap(), [0, 1]);
+    let mut batch = std::collections::VecDeque::new();
+    rx.recv_batch_blocking(&mut batch).unwrap();
+    assert_eq!(batch, [2, 3, 4]);
+    assert_eq!(*log.lock().unwrap(), [0, 1, 2]);
+    drop(cancelled);
+    assert_eq!(*log.lock().unwrap(), [0, 1, 2, 3]);
+    assert_eq!(once(fourth.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(*log.lock().unwrap(), [0, 1, 2, 3, 4]);
+    assert_eq!(once(fifth.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(rx.try_recv(), Ok(6));
+    assert_eq!(rx.try_recv(), Ok(7));
+    assert_eq!(*log.lock().unwrap(), [0, 1, 2, 3, 4]);
+}

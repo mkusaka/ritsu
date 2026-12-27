@@ -542,3 +542,11 @@ also lets the successor consume the payload before that callback runs.
 A runtime regression drops the selected receive from the writer callback.
 The successor wakes inside cancellation before the original reader's
 callback runs, then consumes the committed item exactly once.
+
+The `claim_if` contracts identify when a selection is required. A
+successful publication selects the minimum waiting reader. A queued
+publication passes the writer turn only while room remains. A receive
+or blocking drain starts the writer chain only on a full-to-writable
+transition. On disabled paths the observed map is unchanged and no
+callback is returned. These cuts concern an open queue. Close uses a
+separate broadcast.

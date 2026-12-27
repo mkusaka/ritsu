@@ -453,6 +453,20 @@ if "$verus" "$tmp/wake_order.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected sending writer and reader results to the opposite owner.'
 
+# A second dequeue while the queue is already writable must not
+# start a competing writer chain, even if existing coverage is enough.
+sed -e 's|include!("|include!("'"$PWD"'/crates/ritsu/proofs/|g' \
+    -e 's|path = "../src/|path = "'"$PWD"'/crates/ritsu/src/|g' \
+    -e 's/if !writer || start_writer(used,limit) {/if !writer || used>0 {/' \
+    crates/ritsu/proofs/fair_channel.rs >"$tmp/duplicate_writer.rs"
+if "$verus" "$tmp/duplicate_writer.rs" --verify-root --verify-function supply >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'claim_if(old(waiting)@,final(waiting)@,out,!writer || used==limit)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected starting another writer chain while already writable.'
+
 # The actual watch decision cannot accept a stale expected revision.
 sed 's/seen != revision/seen == revision/' crates/ritsu/src/channel/fanout/update.rs >"$tmp/watch_update.rs"
 printf 'include!("%s/crates/ritsu/proofs/versioned.rs");\nmod watch_update;\n' "$PWD" >"$tmp/watch_publish.rs"
