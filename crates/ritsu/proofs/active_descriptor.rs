@@ -110,26 +110,126 @@ fn close_late<F,B>(x:Entry<FlightRight<Frozen<F,B>>>)
     assert(closed==original.permission@.value() && returned==original.pair@.1);
 }
 
+spec fn live_tag<T>(v: Seq<Option<Entry<T>>>, t:u64)->bool {
+    let i=t as int%256;
+    i<v.len() && v[i].is_some() && v[i].unwrap().token==t
+}
+
+spec fn keeps_rights<F,B>(v:Seq<Option<Entry<FlightRight<Frozen<F,B>>>>>, image:Seq<Frozen<F,B>>)->bool {
+    &&& v.len()==image.len()
+    &&& forall|j:int|0<=j<v.len() && (#[trigger] v[j]).is_some()
+        ==> holds(v[j].unwrap().payload,image[j]) && owns_descriptor(image[j])
+}
+
+spec fn receipt<F,B>(initial:Seq<Option<Entry<FlightRight<Frozen<F,B>>>>>,
+    image:Seq<Frozen<F,B>>,tags:Seq<u64>,codes:Seq<i32>,k:int,value:(F,B,Result<usize,i32>))->bool {
+    let i=tags[k] as int%256;
+    let rc=codes[k];
+    &&& live_tag(initial,tags[k])
+    &&& value.0==image[i].permission@.value()
+    &&& value.1==image[i].pair@.1
+    &&& !received(initial[i],i,tags,k)
+    &&& if rc>=0 {value.2.is_ok() && value.2.unwrap()==rc}
+        else {value.2.is_err() && value.2.unwrap_err()==
+            (if rc==i32::MIN {i32::MAX as int} else {-(rc as int)})}
+}
+
+spec fn delivered<F,B>(initial:Seq<Option<Entry<FlightRight<Frozen<F,B>>>>>,image:Seq<Frozen<F,B>>,
+        tags:Seq<u64>,codes:Seq<i32>,values:Seq<(F,B,Result<usize,i32>)>)->bool {
+    forall|k:int|0<=k<values.len() ==> receipt(initial,image,tags,codes,k,#[trigger] values[k])
+}
+
+// The prefix length is the number of delivered values. A full window
+// may be empty (e.g. an interrupted enter). A short prefix is fatal.
+// The kernel must already have finished each matching operation.
+fn typed_prefix<F,B>(slots:&mut [Option<Entry<FlightRight<Frozen<F,B>>>>],left:&mut usize,
+    tags:&[u64],codes:&[i32],Ghost(image):Ghost<Seq<Frozen<F,B>>>)->(values:Vec<(F,B,Result<usize,i32>)>)
+    requires tags.len()==codes.len(),size_of::<Frozen<F,B>>()>0,keeps_rights(old(slots)@,image),
+        *old(left)==remaining(old(slots)@,old(slots)@.len()),
+    ensures keeps_rights(final(slots)@,image),
+        *final(left)==remaining(final(slots)@,final(slots)@.len()),
+        *final(left)+values.len()==*old(left),
+        values.len()<=tags.len(),
+        values.len()<tags.len() ==> !live_tag(final(slots)@,tags@[values.len() as int]),
+        delivered(old(slots)@,image,tags@,codes@,values@),
+        forall|j:int|0<=j<old(slots).len() ==> #[trigger] final(slots)@[j]==
+            if received(old(slots)@[j],j,tags@,values.len() as int) {None} else {old(slots)@[j]},
+{
+    let mut out=Vec::new();
+    let mut k=0usize;
+    while k<tags.len()
+        invariant tags.len()==codes.len(),size_of::<Frozen<F,B>>()>0, old(slots).len()==image.len(), k==out.len(), k<=tags.len(),keeps_rights(slots@,image),
+            *left==remaining(slots@,slots@.len()), *left+k==*old(left),
+            forall|h:int|0<=h<out@.len() ==> receipt(old(slots)@,image,tags@,codes@,h,#[trigger] out@[h]),
+            forall|j:int|0<=j<old(slots).len() ==> #[trigger] slots@[j]==
+                if received(old(slots)@[j],j,tags@,k as int) {None} else {old(slots)@[j]},
+        decreases tags.len()-k,
+    {
+        let t=tags[k];
+        let ghost i=t as int%256;
+        let ghost prior=slots@;
+        let status=if cfg!(late_status_control) && k>0 {codes[k-1]} else {codes[k]};
+        let fetched=active_descriptor(slots,left,t,status,Ghost(image));
+        if fetched.is_none() {
+            assert(slots@==prior);
+            return out;
+        }
+        assert(i<prior.len());
+        assert(prior[i].is_some());
+        assert(i<old(slots).len());
+        assert(prior[i]==old(slots)@[i]);
+        let value=fetched.unwrap();
+        let ghost previous=out@;
+        assert(live_tag(old(slots)@,t));
+        assert(!received(old(slots)@[i],i,tags@,k as int));
+        assert(receipt(old(slots)@,image,tags@,codes@,k as int,value));
+        out.push(value);
+        proof {
+            assert forall|h:int|0<=h<out@.len() implies receipt(old(slots)@,image,tags@,codes@,h,#[trigger] out@[h]) by {
+                if h<k {
+                    assert(out@[h]==previous[h]);
+                    assert(receipt(old(slots)@,image,tags@,codes@,h,previous[h]));
+                } else {
+                    assert(h==k && tags@[h]==t && out@[h]==value);
+                }
+            }
+        }
+        proof {
+            assert forall|j:int|0<=j<old(slots).len() implies #[trigger] slots@[j]==
+                if received(old(slots)@[j],j,tags@,k+1) {None} else {old(slots)@[j]} by {
+                let v=old(slots)@[j];
+                if j==i {
+                    assert(tags@[k as int]==v.unwrap().token);
+                    assert(received(v,j,tags@,k+1));
+                } else if received(v,j,tags@,k+1) {
+                    let h=choose|h:int|0<=h<k+1 && #[trigger] tags@[h]==v.unwrap().token;
+                    assert(h<k);
+                    assert(received(v,j,tags@,k as int));
+                }
+            }
+        }
+        k+=1;
+    }
+    out
+}
+}
+
+verus! {
 fn disconnect_after_claim<F,B>(slots:&mut [Option<Entry<FlightRight<Frozen<F,B>>>>],
-    mut left:usize,tag:u64,rc:i32,total:usize,pending:usize,pushed:bool,
+    mut left:usize,tags:&[u64],codes:&[i32],total:usize,pending:usize,pushed:bool,
     scans:&Vec<PhysicalScan>,capacity:usize,depth:usize,exited:bool,
     Ghost(image):Ghost<Seq<Frozen<F,B>>>)
-    ->(out:(Option<(F,B,Result<usize,i32>)>,usize,Option<usize>))
-    requires size_of::<Frozen<F,B>>()>0,image.len()==old(slots).len(),
+    ->(out:(Vec<(F,B,Result<usize,i32>)>,usize,Option<usize>))
+    requires tags.len()==codes.len(),size_of::<Frozen<F,B>>()>0,image.len()==old(slots).len(),
         left==remaining(old(slots)@,old(slots)@.len()),
         old(slots).len()<=total<=depth,0<depth<=capacity,
         forall|j:int|0<=j<old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
             ==> old(slots)@[j].unwrap().token<u64::MAX
                 && holds(old(slots)@[j].unwrap().payload,image[j]) && owns_descriptor(image[j]),
-    ensures {
-        let i=tag as int%256;
-        let hit=i<old(slots).len() && old(slots)@[i].is_some()
-            && old(slots)@[i].unwrap().token==tag;
-        &&& out.0.is_some()==hit
-        &&& hit ==> final(slots)@[i].is_none()
-            && out.0.unwrap().0==image[i].permission@.value()
-            && out.0.unwrap().1==image[i].pair@.1
-            && out.0.unwrap().2.is_ok()==(rc>=0)
+    ensures delivered(old(slots)@,image,tags@,codes@,out.0@),out.0.len()<=tags.len(),
+    forall|h:int|0<=h<out.0.len() ==> {
+        let i=(#[trigger] tags@[h]) as int%256;
+        i<final(slots).len() && final(slots)@[i].is_none()
     },
     forall|j:int|0<=j<final(slots).len() && (#[trigger] final(slots)@[j]).is_some()
         ==> final(slots)@[j]==old(slots)@[j]
@@ -139,7 +239,15 @@ fn disconnect_after_claim<F,B>(slots:&mut [Option<Entry<FlightRight<Frozen<F,B>>
     out.2.is_none() <==> exited &&
         (forall|j:int|0<=j<final(slots).len() ==> (#[trigger] final(slots)@[j]).is_none()),
 {
-    let receipt=active_descriptor(slots,&mut left,tag,rc,Ghost(image));
+    let results=typed_prefix(slots,&mut left,tags,codes,Ghost(image));
+    assert forall|h:int|0<=h<results.len() implies {
+        let i=(#[trigger] tags@[h]) as int%256;
+        i<slots.len() && slots@[i].is_none()
+    } by {
+        let i=tags@[h] as int%256;
+        assert(receipt(old(slots)@,image,tags@,codes@,h,results@[h]));
+        assert(received(old(slots)@[i],i,tags@,results.len() as int));
+    }
     let ghost cut=slots@;
     let dispose=|x:Entry<FlightRight<Frozen<F,B>>>|
         requires releasable(x),owns_descriptor(x.payload.bytes@.value()),
@@ -157,6 +265,6 @@ fn disconnect_after_claim<F,B>(slots:&mut [Option<Entry<FlightRight<Frozen<F,B>>
     }
     let refund=if cfg!(early_typed_refund_control) {None} else {charge};
     assert(refund.is_some() || exited);
-    (receipt,free,refund)
+    (results,free,refund)
 }
 }
