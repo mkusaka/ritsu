@@ -12,6 +12,7 @@ struct Process {
     next:Wait,
     later:Wait,
     sent:Ghost<nat>,
+    group_sent:Ghost<nat>,
     last_named:Option<i32>,
     result:Result<(),()>,
 }
@@ -35,6 +36,17 @@ impl Process {
     {
         self.checked=false;
         self.sent=Ghost(self.sent@+1);
+        self.result
+    }
+    // Stands for signal_led_group. The group number belongs to the leader
+    // until it is reaped, so no preceding wait is needed. The count of
+    // group signals is separate from signals sent to the PID.
+    fn signal_led_group(&mut self,signal:i32)->(out:Result<(),()>)
+        requires old(self).active,
+        ensures out==old(self).result,
+            *final(self)==(Process{group_sent:Ghost(old(self).group_sent@+1),..*old(self)}),
+    {
+        self.group_sent=Ghost(self.group_sent@+1);
         self.result
     }
     fn signal(&mut self,signal:i32)->(out:Result<(),()>)
@@ -121,10 +133,28 @@ impl Handle {
             old(self).status()==Ok(None) ==> final(self).child().last_named==Some(signal),
             old(self).state!=State::Running ==> *final(self)==*old(self),
     // SIGNAL
+    spec fn post_group(self)->Handle {
+        if self.leads_group && self.state==State::Running {
+            let p=self.child();
+            Handle{process:Some(Process{group_sent:Ghost(p.group_sent@+1),..p}),..self}
+        } else {self}
+    }
+    // Reaching the group does not reap its leader, and a reaped or lost
+    // leader is never used to reach it.
+    fn signal_group(&mut self,signal:i32)->(out:Result<(),()>)
+        requires old(self).valid(),
+        ensures final(self).valid(),*final(self)==old(self).post_group(),
+            out==(if old(self).leads_group && old(self).state==State::Running
+                {old(self).child().result} else {Err(())}),
+    // GROUP
+    fn kill_group(&mut self)
+        requires old(self).valid(),
+        ensures final(self).valid(),*final(self)==old(self).post_group(),
+    // ENDGROUP
     fn dispose(&mut self)->(out:Option<Process>)
         requires old(self).valid(),
         ensures ({
-            let p=if old(self).kill_on_drop {old(self).post_kill()} else {*old(self)};
+            let p=if old(self).kill_on_drop {old(self).post_group().post_kill()} else {*old(self)};
             let q=p.post_wait();
             &&& final(self).state==q.state
             &&& final(self).process.is_none()==out.is_some()
@@ -198,7 +228,7 @@ fn retain_child(child:&mut Process)->(keep:bool)
 fn drop_and_sweep(h:&mut Handle)->(retained:Option<Process>)
     requires old(h).valid(),
     ensures ({
-        let p=if old(h).kill_on_drop {old(h).post_kill()} else {*old(h)};
+        let p=if old(h).kill_on_drop {old(h).post_group().post_kill()} else {*old(h)};
         let q=p.post_wait();
         &&& retained.is_some()==(q.state==State::Running && q.child().next==Ok(None))
         &&& retained.is_some() ==> !final(h).valid() && final(h).process.is_none()

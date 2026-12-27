@@ -345,6 +345,84 @@ fn kill_on_drop_covers_handles_and_cancelled_output() {
     until_reaped(process);
 }
 
+/// Start a group whose leader reports the PID of a grandchild that keeps
+/// stdout open. The leader then runs `rest`.
+fn family(rest: &str) -> (Child, Pid) {
+    let mut child = shell(&format!("sleep 1000 & echo $!; {rest}"))
+        .stdout(Stdio::piped())
+        .new_process_group()
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.as_mut().unwrap();
+    let mut line = Vec::new();
+    while !line.ends_with(b"\n") {
+        let mut byte = [0];
+        assert_ne!(within(stdout.read(&mut byte)).unwrap(), 0);
+        line.push(byte[0]);
+    }
+    let grandchild = String::from_utf8(line).unwrap().trim().parse().unwrap();
+    (child, Pid::from_raw(grandchild).unwrap())
+}
+
+#[test]
+fn dropping_a_group_leader_kills_its_descendants() {
+    let _guard = shared();
+    let (child, grandchild) = family("wait");
+    let leader = pid(&child);
+    test_kill_process(grandchild).unwrap();
+    drop(child);
+    until_reaped(leader);
+    until_reaped(grandchild);
+
+    // The leader is a zombie and the grandchild keeps the output open.
+    let (child, grandchild) = family("exit 0");
+    let leader = pid(&child);
+    assert!(LocalExecutor::new()
+        .run_until(timeout(Duration::from_millis(50), child.wait_with_output()))
+        .is_err());
+    until_reaped(leader);
+    until_reaped(grandchild);
+}
+
+#[test]
+fn an_overflow_kills_the_group() {
+    let _guard = shared();
+    let (child, grandchild) = family("exec cat /dev/zero");
+    let output = within(child.wait_with_limited_output(8, Overflow::Kill)).unwrap();
+    assert_eq!((output.stdout.len(), output.stdout_cut), (8, true));
+    assert_eq!(output.status.signal(), Some(9));
+    until_reaped(grandchild);
+}
+
+#[test]
+fn a_group_is_signalled_only_until_its_leader_is_reaped() {
+    let _guard = shared();
+    let (mut child, grandchild) = family("wait");
+    child.signal_group(SignalKind::TERMINATE).unwrap();
+    assert_eq!(within(child.wait()).unwrap().signal(), Some(15));
+    until_reaped(grandchild);
+    let error = child.signal_group(SignalKind::TERMINATE).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+
+    // A leader that has exited alone is not an error before it is reaped.
+    let mut child = Command::new("cat")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .new_process_group()
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    assert_eq!(within(stdout.read(&mut [0])).unwrap(), 0);
+    child.signal_group(SignalKind::KILL).unwrap();
+    within(child.wait()).unwrap();
+
+    let mut child = Command::new("true").spawn().unwrap();
+    let error = child.signal_group(SignalKind::KILL).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    within(child.wait()).unwrap();
+}
+
 #[test]
 fn a_missing_program_is_an_error() {
     let _guard = shared();

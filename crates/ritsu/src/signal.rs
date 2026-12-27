@@ -40,6 +40,8 @@ impl SignalKind {
     pub const INTERRUPT: Self = Self(consts::SIGINT);
     /// SIGTERM, the conventional request to exit.
     pub const TERMINATE: Self = Self(consts::SIGTERM);
+    /// SIGKILL. A child can receive it, but [Signal::new] refuses it.
+    pub const KILL: Self = Self(consts::SIGKILL);
     /// SIGHUP, sent when a terminal closes and often used to reload.
     pub const HANGUP: Self = Self(consts::SIGHUP);
     /// SIGQUIT, sent by Ctrl-\ on a terminal.

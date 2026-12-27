@@ -40,8 +40,13 @@ def project():
     kill = block('fn kill(&mut self) -> io::Result<()>')
     signal = block('fn signal(&mut self, signal: rustix::process::Signal) -> io::Result<()>')
     send = block('pub fn send_signal(&mut self, kind: SignalKind) -> io::Result<()>')
-    if SOURCE.count('kill_process(') != 1 or 'kill_process(' in ORPHAN:
+    # test_kill_process sends nothing.
+    if len(re.findall(r'(?<!test_)kill_process\(', SOURCE)) != 1 or 'kill_process(' in ORPHAN:
         raise ValueError("review named signal paths")
+    group = block('fn signal_group(&mut self, signal: rustix::process::Signal) -> io::Result<()>')
+    killgroup = block('fn kill_group(&mut self)')
+    if SOURCE.count('kill_process_group(') != 1 or SOURCE.count('signal_led_group(') != 2:
+        raise ValueError("review group signal paths")
     pid = block('pub fn id(&self) -> Option<u32>')
     observe = block('pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>')
     start = block('pub fn start_kill(&mut self) -> io::Result<()>')
@@ -67,6 +72,12 @@ def project():
     signal = replace_once(signal, 'self.try_wait()?;', 'if let Err(())=self.try_wait() {return Err(());}')
     signal = replace_once(signal, 'Ok(kill_process(Pid::from_child(process), signal)?)',
                           'process.signal(signal)')
+    group = replace_once(group, 'self.running()', '(' + running + ')')
+    group = replace_once(group, 'io::ErrorKind::InvalidInput.into()', '()')
+    group = replace_once(group, 'io::ErrorKind::NotFound.into()', '()')
+    group = replace_once(group, 'signal_led_group(process, signal)', 'process.signal_led_group(signal)')
+    killgroup = replace_once(killgroup, '#[cfg(any(target_os = "linux", target_os = "macos"))]', '')
+    killgroup = replace_once(killgroup, 'rustix::process::Signal::KILL', '9')
     send = replace_once(send, 'rustix::process::Signal::from_named_raw(kind.as_raw())\n'
                         '            .ok_or(io::ErrorKind::InvalidInput)?',
                         'match kind {Some(s)=>s,None=>return Err(())}')
@@ -85,7 +96,7 @@ def project():
     drop = replace_once(drop, 'orphan::adopt(process);', 'return Some(process);')
     parts = {'TYPES': types, 'WAIT': wait, 'KILL': kill, 'DROP': drop[:-1] + 'None\n    }',
              'OBSERVE': observe, 'PID': pid, 'START': start, 'REQUEST': request, 'FIRST': first,
-             'SIGNAL': signal, 'SEND': send, 'SWEEP': '{' + retention[1] + '}'}
+             'GROUP': group, 'ENDGROUP': killgroup, 'SIGNAL': signal, 'SEND': send, 'SWEEP': '{' + retention[1] + '}'}
     code = TEMPLATE
     for key, val in parts.items():
         code = replace_once(code, '// ' + key, val)
@@ -101,6 +112,9 @@ def check(path, code):
         ('if let Err(())=self.try_wait() {return Err(());}', '', 'precondition not satisfied', 'process.signal(signal)'),
         ('self.handle.signal(signal)', 'self.handle.signal(0)', 'postcondition not satisfied', 'post_signal(sig)'),
         ('if self.start_kill().is_err() {return Err(());}', '', 'postcondition not satisfied', 'request_step()'),
+        # The leader is reaped before its group is killed.
+        ('self.kill_group();\n            let _ = self.kill();', 'let _ = self.kill();\n            self.kill_group();',
+         'postcondition not satisfied', 'final(self)==q'),
         ('self.watcher = None;', '', 'postcondition not satisfied', 'observed()'),
         ('self.state = State::Lost;', '', 'postcondition not satisfied', 'out==old(self).status()'),
         ('matches!(child.try_wait(), Ok(None))', 'true', 'postcondition not satisfied', 'keep=='),

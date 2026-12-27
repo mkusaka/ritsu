@@ -45,6 +45,7 @@ pub struct Command {
     // Whether the caller chose stdin, stdout and stderr.
     chosen: [bool; 3],
     kill_on_drop: bool,
+    leads_group: bool,
 }
 
 impl Command {
@@ -55,6 +56,7 @@ impl Command {
             inner: std::process::Command::new(program),
             chosen: [false; 3],
             kill_on_drop: false,
+            leads_group: false,
         }
     }
 
@@ -120,9 +122,35 @@ impl Command {
 
     /// Send SIGKILL when a [Child] is dropped before it was reaped. This
     /// includes cancelling [Command::status] and [Command::output]. Off by
-    /// default. Descendants of the child are not killed.
+    /// default. Descendants of the child are only killed together with
+    /// [Command::new_process_group].
     pub fn kill_on_drop(&mut self, kill: bool) -> &mut Self {
         self.kill_on_drop = kill;
+        self
+    }
+
+    /// Start each child as the leader of a new process group.
+    ///
+    /// Descendants belong to it unless they leave on purpose, as daemons and
+    /// interactive shells do for their jobs. The group makes them reachable:
+    ///
+    /// - [Command::kill_on_drop] and [Overflow::Kill] kill the whole group,
+    ///   even if the child itself has exited but was not reaped yet. A
+    ///   timeout around [Command::output] therefore leaves nothing behind.
+    /// - [Child::signal_group] signals it. [Child::send_signal],
+    ///   [Child::start_kill] and [Child::kill] still address the child only.
+    ///
+    /// Once the child is reaped, the group is out of reach. Its number may
+    /// belong to a new group by then. A command that exits normally and
+    /// leaves a background process behind is not cleaned up.
+    ///
+    /// The group also separates the child from the terminal. Ctrl-C reaches
+    /// only this program, which can then stop the child in its own time, and
+    /// reading from the terminal stops the child.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn new_process_group(&mut self) -> &mut Self {
+        std::os::unix::process::CommandExt::process_group(&mut self.inner, 0);
+        self.leads_group = true;
         self
     }
 
@@ -226,6 +254,7 @@ impl Command {
             process: Some(process),
             state: State::Running,
             kill_on_drop: true,
+            leads_group: self.leads_group,
         };
         let stdin = stdin.map(pipe).transpose()?.map(ChildStdin);
         let stdout = stdout.map(pipe).transpose()?.map(ChildStdout);
@@ -339,7 +368,8 @@ pub enum Overflow {
     /// that writes forever then keeps the call waiting forever.
     Discard,
     /// Kill the child at once, close both pipes and wait for its exit. The
-    /// status is that of the kill, unless the child was already gone.
+    /// status is that of the kill, unless the child was already gone. With
+    /// [Command::new_process_group] this includes its descendants.
     Kill,
 }
 
@@ -417,6 +447,7 @@ struct Handle {
     process: Option<std::process::Child>,
     state: State,
     kill_on_drop: bool,
+    leads_group: bool,
 }
 
 impl Handle {
@@ -471,9 +502,58 @@ impl Handle {
     }
 }
 
+/// Signal the group led by a child that was not reaped yet. It may have
+/// exited. A zombie keeps its PID, and the kernel gives a group number to no
+/// other process or group while either exists.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn signal_led_group(
+    leader: &std::process::Child,
+    signal: rustix::process::Signal,
+) -> io::Result<()> {
+    use rustix::{
+        io::Errno,
+        process::{kill_process_group, test_kill_process, waitid, Pid, WaitId, WaitIdOptions},
+    };
+    let pid = Pid::from_child(leader);
+    // Look without reaping. This fails if other code has reaped the leader.
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+    waitid(WaitId::Pid(pid), options)?;
+    match kill_process_group(pid, signal) {
+        // Nobody is left to signal.
+        Err(Errno::SRCH) => Ok(()),
+        // macOS also says this if only an exiting leader is left. That one
+        // may be signalled, unlike a leader that changed its user.
+        Err(Errno::PERM) if test_kill_process(pid) != Err(Errno::PERM) => Ok(()),
+        result => Ok(result?),
+    }
+}
+
+impl Handle {
+    /// Unlike the other methods this must not wait first. Reaping the leader
+    /// would release the number of the group.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn signal_group(&mut self, signal: rustix::process::Signal) -> io::Result<()> {
+        if !self.leads_group {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        match self.running() {
+            Some(process) => signal_led_group(process, signal),
+            None => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+
+    /// Kill the group if there is one. Call this before [Handle::kill], which
+    /// may reap the leader.
+    fn kill_group(&mut self) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let _ = self.signal_group(rustix::process::Signal::KILL);
+    }
+}
+
 impl Drop for Handle {
     fn drop(&mut self) {
         if self.kill_on_drop {
+            self.kill_group();
             let _ = self.kill();
         }
         if matches!(self.try_wait(), Ok(None)) {
@@ -623,7 +703,10 @@ impl Child {
         .await;
         match done {
             Ok(_) => {}
-            Err(Stopped::Overflow) => self.start_kill()?,
+            Err(Stopped::Overflow) => {
+                self.handle.kill_group();
+                self.start_kill()?;
+            }
             Err(Stopped::Failed(error)) => return Err(error),
         }
         drop((stdout, stderr));
@@ -640,12 +723,29 @@ impl Child {
     /// for an orderly exit. Succeeds without sending anything if the child
     /// has already exited. Numbers without a name, including zero and
     /// realtime signals, are refused with InvalidInput. The signal goes to
-    /// this process only, not to its descendants.
+    /// this process only, not to its descendants. See [Child::signal_group].
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn send_signal(&mut self, kind: SignalKind) -> io::Result<()> {
         let signal = rustix::process::Signal::from_named_raw(kind.as_raw())
             .ok_or(io::ErrorKind::InvalidInput)?;
         self.handle.signal(signal)
+    }
+
+    /// Send any named signal to every process in the group of a child started
+    /// with [Command::new_process_group].
+    ///
+    /// Works until the child is reaped by a wait, also if it has already
+    /// exited and only descendants are left. Afterwards this fails with
+    /// NotFound, because the number may belong to a stranger. To clean up
+    /// after a child that exits by itself, signal the group before waiting.
+    /// Fails with InvalidInput for a child without its own group and for
+    /// signals refused by [Child::send_signal]. A process that joins the group
+    /// at the same moment can miss the signal.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn signal_group(&mut self, kind: SignalKind) -> io::Result<()> {
+        let signal = rustix::process::Signal::from_named_raw(kind.as_raw())
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        self.handle.signal_group(signal)
     }
 
     /// Send SIGKILL without waiting. Succeeds without sending anything if
@@ -716,6 +816,7 @@ mod tests {
         assert!(child.start_kill().is_err());
         assert_eq!(child.id(), None);
         assert!(child.try_wait().is_err());
+        assert!(child.signal_group(SignalKind::KILL).is_err());
         let ex = LocalExecutor::new();
         assert!(ex
             .run_until(timeout(Duration::from_secs(60), child.wait()))

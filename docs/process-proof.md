@@ -71,3 +71,15 @@ background reaping and kill on drop. Reproduce with
 ```sh
 cargo nextest run -p ritsu --features process --lib --test process -E 'binary(process) | test(/^process::/)'
 ```
+
+## Process groups
+
+`signal_group` and `kill_group` are projected as well. The stand-in for
+`signal_led_group` requires an unreaped leader but no preceding wait, because
+the group number stays reserved until the leader is reaped. The proof shows
+that a group signal never follows an exit or loss known to the handle, does
+not reap, and comes first when a handle with `kill_on_drop` is dropped. The
+script checks that swapping the group signal and the kill is rejected, since
+the kill may reap the leader. That the kernel reserves the number, membership
+of the group and the lookup for a lost leader are assumptions. Tests cover a
+running leader, a zombie leader with a live descendant and a reaped leader.

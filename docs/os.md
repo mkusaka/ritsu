@@ -74,7 +74,8 @@ other child may never see EOF or a closed pipe.
 | Cancelling `wait` | Loses nothing except the open stdin. Call it again, or kill the child |
 | Cancelling `status` or `output` | Drops the child. It keeps running unless `kill_on_drop(true)` was set |
 | Signals | `send_signal(SignalKind::TERMINATE)` asks for an orderly exit. Realtime signals are refused |
-| Killing | `start_kill` only sends SIGKILL, `kill` also reaps. Descendants are not killed. Use `as_std_mut` to set a process group if you need one |
+| Killing | `start_kill` only sends SIGKILL, `kill` also reaps. Descendants survive unless the child leads a group |
+| Groups | `new_process_group()` makes the child lead its own group. `kill_on_drop`, and so a timeout around `output`, then kills all descendants that stayed in it. `signal_group` reaches them until the child is reaped. It also keeps Ctrl-C on a terminal away from the child |
 | Blocking | `spawn` blocks the calling thread until the program is loaded. Outside Linux, launches are serialized |
 
 **Exit notification.** Linux opens a pidfd on the first `wait` that has to
@@ -96,6 +97,13 @@ returns None and no method sends a signal. This breaks if the program
 ignores SIGCHLD or calls `waitpid(-1)` elsewhere. Ritsu checks for a lost
 child before each signal, which narrows that race but cannot close it.
 
+**Group numbers.** A group has the PID of its leader as its number. The kernel
+reuses neither while the leader is unreaped, even as a zombie. Ritsu therefore
+signals a group only before it reaps the leader, and refuses afterwards. A child
+that exits normally and leaves a background process behind is not cleaned up
+by `wait` or `output`. Processes that move to another group or session, as
+daemons do, are out of reach.
+
 **Pipe inheritance.** macOS cannot create a pipe that is closed on exec in one
 step. A launch at the same moment could pass it to an unrelated child, which
 then delays EOF until it exits. Ritsu serializes its own launches there.
@@ -106,7 +114,7 @@ until its exec completes. If you close a pipe at that moment, the peer sees EOF
 or a broken pipe slightly later. Do not rely on an immediate effect while
 other threads launch processes.
 
-Not provided: signals to process groups and pseudo-terminals.
+Not provided: pseudo-terminals.
 
 ## Standard streams
 
