@@ -131,6 +131,37 @@ def check(driver, budget, owner):
             ring.submission().len()
         })
     """)
+    exact(owner, "impl BackupDrain", """
+    fn new() -> Self {
+        Self {
+            #[cfg(test)]
+            interrupt_next: false,
+            scans: 5,
+            marker: Marker::Absent,
+        }
+    }
+    fn advance(&mut self, ring: &mut IoUring, total: usize, consumed: usize, first: Marker) {
+        self.marker = backup_step(first, self.marker, &mut self.scans, |prior| {
+            let marker = if matches!(prior, Marker::Absent) {
+                queue_marker(ring, total, consumed)
+            } else {
+                prior
+            };
+            if matches!(marker, Marker::Queued) {
+                submit_marker(ring, marker, |r| {
+                    #[cfg(test)]
+                    if std::mem::take(&mut self.interrupt_next) {
+                        assert_eq!(r.submission().len(), 1);
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    r.submit()
+                })
+            } else {
+                marker
+            }
+        });
+    }
+    """)
     exact(owner, "fn reap_visible(", """
         #[cfg(test)]
         {
@@ -286,6 +317,11 @@ def verify():
     files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs", "uring/owner.rs")]
     check(*files)
     for index, old, new in [
+        (2, "scans:5,marker:Marker::Absent", "scans:4,marker:Marker::Absent"),
+        (2, "backup_step(first,self.marker,", "backup_step(self.marker,first,"),
+        (2, "matches!(prior,Marker::Absent)", "matches!(prior,Marker::Queued)"),
+        (2, "queue_marker(ring,total,consumed)", "queue_marker(ring,total,total)"),
+        (2, "submit_marker(ring,marker,|r|", "submit_marker(ring,first,|r|"),
         (0, "entry.status=status;slot.settle();", "slot.settle();entry.status=status;"),
         (0, "if!thread::panicking(){letmutprogress=", "iftrue{letmutprogress="),
         (0, "progress.exited=true;progress.settle();", "progress.settle();progress.exited=true;"),
@@ -322,7 +358,7 @@ def verify():
                 raise
         else:
             raise ValueError(f"accepted ring mutation: {old}")
-    print("Checked ring settlement order and rejected twenty-four source mutations.")
+    print("Checked ring settlement order and rejected twenty-nine source mutations.")
 
 
 if __name__ == "__main__":

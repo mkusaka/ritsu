@@ -839,6 +839,7 @@ verus! {
 struct PhysicalScan {
     sq_depth:usize,
     backup_push:bool,
+    backup_before:usize,
     backup_depth:usize,
     events:Vec<(u64,i32)>,
 }
@@ -903,10 +904,13 @@ fn disconnected_history<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
             let queued=backup;
             let armed=matches!(state,Marker::Armed);
             if cfg!(early_backup_control) && armed && scans==5 {scans=4;}
-            backup=backup_step(state,queued,&mut scans,|kind:Marker| {
+            let issue=|kind:Marker| ->(out:Marker)
+                ensures kind==Marker::Absent && !w.backup_push ==> out==Marker::Absent,
+            {
                 if matches!(kind,Marker::Absent) && !w.backup_push {Marker::Absent}
-                else {marker_state(Marker::Queued,w.backup_depth)}
-            });
+                else {advance_marker(Marker::Queued,w.backup_before,|| w.backup_depth)}
+            };
+            backup=backup_step(state,queued,&mut scans,issue);
             proof {
                 if armed && old_left>0 {charged=charged+1;}
                 assert(scans+charged==5);
