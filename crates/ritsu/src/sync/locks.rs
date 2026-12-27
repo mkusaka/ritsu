@@ -381,7 +381,11 @@ impl<'a, T> Future for Drain<'a, T> {
         let value = if let Some(value) = reserve(&mut data.value, count) {
             value
         } else {
-            if data.writer.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+            if data
+                .writer
+                .as_ref()
+                .is_some_and(|w| w.will_wake(cx.waker()))
+            {
                 return Poll::Pending;
             }
             // Cloning can release the last reader. Register only after a
