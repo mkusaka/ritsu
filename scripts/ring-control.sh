@@ -306,3 +306,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs -
     exit 1
 fi
 echo 'Rejected refund on owner exit with a surviving frozen flight.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs --cfg negative_marker_control --verify-root --verify-function scan_marker >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(events@[i as int]==(u64::MAX,0i32))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected treating a failed marker as proof of a drained prefix.'

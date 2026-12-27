@@ -421,10 +421,50 @@ mod recovery_budget {
 }
 
 verus! {
+// Failed, duplicate or unrelated completions do not establish quiescence.
+// Assume the queued NOP follows the same frozen prefix and the observed
+// depth is the acquired SQ depth after its entry attempt.
+spec fn drain_seen(events:Seq<(u64,i32)>,end:int)->bool {
+    exists|i:int|0<=i<end && #[trigger] events[i]==(u64::MAX,0i32)
+}
+
+fn scan_marker(queued:bool,sq_depth:usize,events:&[(u64,i32)])->(confirmed:bool)
+    ensures confirmed <==> queued && sq_depth==0 &&
+        drain_seen(events@,events.len() as int),
+{
+    let prior=if queued {Marker::Queued} else {Marker::Absent};
+    let armed=matches!(marker_state(prior,sq_depth),Marker::Armed);
+    assert(armed==(queued && sq_depth==0));
+    let mut i=0usize;
+    let mut confirmed=false;
+    while i<events.len()
+        invariant i<=events.len(),confirmed==(armed && drain_seen(events@,i as int)),
+        decreases events.len()-i,
+    {
+        let (tag,rc)=events[i];
+        let result=if cfg!(negative_marker_control) {0i32} else {rc};
+        if witnessed(armed,tag,result) {
+            assert(events@[i as int]==(u64::MAX,0i32));
+            confirmed=true;
+        }
+        proof {
+            if armed && drain_seen(events@,i+1) {
+                let j=choose|j:int|0<=j<i+1 && #[trigger] events@[j]==(u64::MAX,0i32);
+                if j<i {assert(drain_seen(events@,i as int));}
+                else {assert(j==i);}
+            }
+            if confirmed {assert(drain_seen(events@,i+1));}
+        }
+        i+=1;
+    }
+    confirmed
+}
+
 // A prior snapshot is a verification witness. Derive its relation to
 // the final scan from the actual frozen cut, claims and drain.
 fn frozen_charge<T,F:Fn(Entry<T>),G:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],
-    entered:bool,pending:usize,early:&[u64],late:&[u64],marker:bool,tail:F,dispose:G,
+    entered:bool,pending:usize,early:&[u64],late:&[u64],queued:bool,sq_depth:usize,
+    events:&[(u64,i32)],tail:F,dispose:G,
     capacity:usize,depth:usize,exited:bool,prev:&[Option<Entry<T>>])->(refunded:bool)
     requires forall|x:Entry<T>| #[trigger] tail.requires((x,)),
         forall|x:Entry<T>| #[trigger] dispose.requires((x,)),
@@ -433,8 +473,10 @@ fn frozen_charge<T,F:Fn(Entry<T>),G:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],
             (#[trigger] prev@[i]).is_none() || !entered ||
             i>=consumed_prefix_spec(prev.len(),pending) ||
             received(prev@[i],i,early@,early.len() as int) ||
-            received(prev@[i],i,late@,late.len() as int) || (marker && pending==0)),
+            received(prev@[i],i,late@,late.len() as int) || (queued && sq_depth==0 && pending==0 &&
+                drain_seen(events@,events.len() as int))),
 {
+    let marker=scan_marker(queued,sq_depth,events);
     frozen_batch(slots,entered,pending,early,late,marker,tail,dispose);
     assert forall|i:int|0<=i<slots.len() && (#[trigger] slots@[i]).is_some()
         implies prev@[i]==slots@[i] by {}
@@ -447,20 +489,23 @@ fn frozen_charge<T,F:Fn(Entry<T>),G:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],
             (#[trigger] prev@[i]).is_none() || !entered ||
             i>=consumed_prefix_spec(prev.len(),pending) ||
             received(prev@[i],i,early@,early.len() as int) ||
-            received(prev@[i],i,late@,late.len() as int) || (marker && pending==0) by {
+            received(prev@[i],i,late@,late.len() as int) || (queued && sq_depth==0 && pending==0 &&
+                drain_seen(events@,events.len() as int)) by {
             assert(slots@[i].is_none());
         }
     } else if exited && (forall|i:int|0<=i<prev.len() ==>
             (#[trigger] prev@[i]).is_none() || !entered ||
             i>=consumed_prefix_spec(prev.len(),pending) ||
             received(prev@[i],i,early@,early.len() as int) ||
-            received(prev@[i],i,late@,late.len() as int) || (marker && pending==0)) {
+            received(prev@[i],i,late@,late.len() as int) || (queued && sq_depth==0 && pending==0 &&
+                drain_seen(events@,events.len() as int))) {
         assert forall|i:int|0<=i<slots.len() implies (#[trigger] slots@[i]).is_none() by {
             let original=prev@[i];
             assert(original.is_none() || !entered ||
                 i>=consumed_prefix_spec(prev.len(),pending) ||
                 received(original,i,early@,early.len() as int) ||
-                received(original,i,late@,late.len() as int) || (marker && pending==0));
+                received(original,i,late@,late.len() as int) || (queued && sq_depth==0 && pending==0 &&
+                drain_seen(events@,events.len() as int)));
         }
         assert(false);
     }
