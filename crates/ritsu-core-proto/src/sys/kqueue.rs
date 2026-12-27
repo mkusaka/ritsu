@@ -67,16 +67,24 @@ impl Queue {
         Ok(())
     }
 
-    /// Wait for events, a call of `notify` or the deadline. `look` does not wait.
+    /// See the version for epoll. A kqueue has timers that any thread can move, but they
+    /// ended about 4 ms late in a test in which the timeout of kevent ended 1 ms late.
+    pub fn set_alarm(&self, _: impl FnOnce() -> Option<Instant>) -> bool {
+        false
+    }
+
+    /// Wait for events, a call of `notify`, the first timer or the limit. `look` does not
+    /// wait.
     pub fn wait(
         &self,
         raw: &mut Buffer,
         events: &mut Vec<Event>,
         look: bool,
-        deadline: Option<Instant>,
+        first: impl FnOnce() -> Option<Instant>,
+        limit: Option<Instant>,
     ) {
         raw.clear();
-        let limit = super::limit(look, deadline);
+        let limit = super::limit(look, first().into_iter().chain(limit).min());
         super::waited(kevent(&self.0, &[], spare_capacity(raw), limit));
         events.extend(raw.iter().filter_map(translate));
     }

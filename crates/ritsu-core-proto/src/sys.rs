@@ -26,6 +26,10 @@ pub mod events;
 #[path = "sys/model.rs"]
 pub mod events;
 
+#[cfg(any(all(not(ritsu_model), target_os = "linux"), ritsu_model = "shuttle"))]
+#[path = "sys/alarm.rs"]
+mod alarm;
+
 /// An edge of one source.
 #[derive(Clone, Copy, Debug)]
 pub struct Event {
@@ -38,11 +42,13 @@ pub struct Event {
     pub urgent: bool,
 }
 
+/// Some kernels refuse very long waits. An early return is always allowed.
+#[cfg(not(ritsu_model))]
+const DAY: std::time::Duration = std::time::Duration::from_secs(86_400);
+
 /// How long a wait may take. A look takes no time.
 #[cfg(not(ritsu_model))]
 fn limit(look: bool, deadline: Option<std::time::Instant>) -> Option<std::time::Duration> {
-    // Some kernels refuse very long waits. An early return is always allowed.
-    const DAY: std::time::Duration = std::time::Duration::from_secs(86_400);
     if look {
         return Some(std::time::Duration::ZERO);
     }

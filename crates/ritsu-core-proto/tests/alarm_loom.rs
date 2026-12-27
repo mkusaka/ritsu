@@ -1,0 +1,91 @@
+//! Every order in which a waiter and a thread with an earlier timer set the alarm of a queue
+//! while time passes. The alarm is production code, and the timer of the kernel is modeled.
+#![cfg(not(miri))]
+use loom::{
+    sync::{
+        atomic::{AtomicU64, Ordering::SeqCst},
+        Arc, Mutex,
+    },
+    thread,
+};
+use std::time::{Duration, Instant};
+
+#[path = "../src/sys/alarm.rs"]
+mod alarm;
+// What it takes from its parent.
+use loom::sync;
+mod time {
+    pub fn now() -> std::time::Instant {
+        super::at(super::CLOCK.load(super::SeqCst))
+    }
+}
+
+static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+loom::lazy_static! {
+    /// Seconds since START.
+    static ref CLOCK: AtomicU64 = AtomicU64::new(0);
+}
+fn at(seconds: u64) -> Instant {
+    *START + Duration::from_secs(seconds)
+}
+
+#[derive(Default)]
+struct World {
+    alarm: alarm::Alarm,
+    timers: Mutex<Vec<u64>>,
+    /// When the timer of the kernel goes off. Setting it forgets an earlier time, also one
+    /// that has passed.
+    kernel: Mutex<Option<Instant>>,
+}
+impl World {
+    fn update(&self) {
+        let first = || self.timers.lock().unwrap().iter().min().map(|due| at(*due));
+        self.alarm.update(first, |due, left| {
+            assert!(!left.is_zero(), "that would switch it off");
+            *self.kernel.lock().unwrap() = Some(due);
+        });
+    }
+}
+
+#[test]
+fn the_alarm_never_ends_later_than_the_first_timer() {
+    for (later, earlier) in [(9, 1), (2, 1), (1, 1)] {
+        loom::model(move || {
+            let world = Arc::new(World::default());
+            world.timers.lock().unwrap().push(later);
+            let (waiter, adder) = (world.clone(), world.clone());
+            // Goes to sleep, with a timer that it has seen before.
+            let waiter = thread::spawn(move || waiter.update());
+            let adder = thread::spawn(move || {
+                adder.timers.lock().unwrap().push(earlier);
+                adder.update();
+            });
+            // Perhaps before the alarm is set, or between the two.
+            CLOCK.store(1, SeqCst);
+            waiter.join().unwrap();
+            adder.join().unwrap();
+            let kernel = *world.kernel.lock().unwrap();
+            assert!(kernel.is_some_and(|due| due <= at(earlier)), "{kernel:?}");
+        });
+    }
+}
+
+#[test]
+fn a_cancelled_timer_costs_no_call() {
+    loom::model(|| {
+        let world = World::default();
+        let mut calls = 0;
+        for due in [30, 31, 32] {
+            // Each request adds a timeout and cancels it.
+            world.alarm.update(|| Some(at(due)), |_, _| calls += 1);
+        }
+        world.alarm.update(|| None, |_, _| calls += 1);
+        assert_eq!(calls, 1);
+        CLOCK.store(30, SeqCst);
+        world.alarm.update(|| Some(at(60)), |_, _| calls += 1);
+        assert_eq!(calls, 2, "the first one has gone off");
+        world
+            .alarm
+            .update(|| Some(at(20)), |_, left| assert_eq!(left.as_nanos(), 1));
+    });
+}

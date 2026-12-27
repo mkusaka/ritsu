@@ -35,7 +35,7 @@ required-features = ["counters"]
 pin-project-lite = "0.2"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-rustix = { version = "1", features = ["event", "fs", "net"] }
+rustix = { version = "1", features = ["event", "fs", "net", "time"] }
 
 [dev-dependencies]
 ritsu-check = { path = "../ritsu-check" }

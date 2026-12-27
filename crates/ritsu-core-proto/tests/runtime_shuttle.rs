@@ -469,6 +469,45 @@ simulate!(
     |world, rng| timers(&world, rng, false)
 );
 
+// The clock moves while a timer is added and a worker goes to sleep, once for each timer.
+// Nothing else ends a sleep for good, so a lost alarm is a deadlock. In some orders the time
+// has passed before the alarm is set.
+simulate!(
+    an_earlier_timer_is_noticed_by_whoever_waits,
+    (100, 15),
+    CALM,
+    |world, rng| {
+        let mut rng = rng;
+        let runtime = Builder::new(1 + rng.below(2)).watch(None).build().unwrap();
+        let runtime = Arc::new(runtime);
+        // Whoever goes to sleep sets the alarm for this one, if there is no earlier one.
+        let later = (rng.below(4) != 0).then(|| runtime.spawn(sleep(Duration::from_secs(50))));
+        for _ in 0..3 {
+            let earlier = sleep(Duration::from_secs(1));
+            let outside = rng.below(2) == 0;
+            let here = runtime.clone();
+            let waiting = thread::spawn(move || {
+                if outside {
+                    here.block_on(earlier);
+                } else {
+                    here.block_on(here.spawn(earlier)).unwrap();
+                }
+            });
+            // Ends sleeps, so that another one begins.
+            let (here, wakes) = (runtime.clone(), rng.below(4));
+            let waking = thread::spawn(move || {
+                (0..wakes).for_each(|_| here.spawn(async {}).detach());
+            });
+            (0..rng.below(20)).for_each(|_| thread::yield_now());
+            world.advance(Duration::from_secs(1));
+            waiting.join().unwrap();
+            waking.join().unwrap();
+        }
+        drop(later);
+        drop(runtime);
+    }
+);
+
 simulate!(timers_of_local_tasks_fire, (150, 15), CALM, |world, rng| {
     timers(&world, rng, true)
 });

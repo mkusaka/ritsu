@@ -91,8 +91,13 @@ impl Bell {
     }
 
     fn wait(&self, _: &AtomicU8, deadline: Option<Instant>) {
-        self.0
-            .wait(&mut Queue::buffer(1), &mut Vec::new(), false, deadline);
+        self.0.wait(
+            &mut Queue::buffer(1),
+            &mut Vec::new(),
+            false,
+            || None,
+            deadline,
+        );
     }
 
     fn ring(&self) {
@@ -262,10 +267,10 @@ impl Driver {
             return true;
         }
         if in_queue {
-            // A timer that is added later and is due earlier sets the token.
-            let deadline = [self.next_deadline(), limit].into_iter().flatten().min();
+            // A timer that is added later and is due earlier moves the alarm or sets the token.
+            let (raw, events) = (&mut scratch.raw, &mut scratch.events);
             self.queue
-                .wait(&mut scratch.raw, &mut scratch.events, false, deadline);
+                .wait(raw, events, false, || self.next_deadline(), limit);
         } else {
             seat.bell.wait(&seat.token, limit);
         }
@@ -308,16 +313,20 @@ impl Driver {
             return;
         }
         self.queue
-            .wait(&mut scratch.raw, &mut scratch.events, true, None);
+            .wait(&mut scratch.raw, &mut scratch.events, true, || None, None);
         self.role.store(NOBODY, SeqCst);
         self.deliver(scratch);
     }
 
-    /// Whoever waits in the queue has to come back and look again. `current` is the
-    /// worker that calls this.
-    fn disturb(&self, current: Option<usize>) {
+    /// Whoever waits in the queue has to notice a new first timer. `current` is the worker
+    /// that calls this.
+    fn hasten(&self, current: Option<usize>) {
+        // Whoever takes the role later sees the timer.
         let waiter = self.role.load(SeqCst);
-        if waiter != NOBODY && current != Some(waiter) {
+        if waiter == NOBODY || current == Some(waiter) {
+            return;
+        }
+        if !self.queue.set_alarm(|| self.next_deadline()) {
             self.unpark(waiter);
         }
     }
@@ -370,7 +379,7 @@ impl Driver {
         self.used.fetch_add(1, SeqCst);
         drop(timers);
         if first {
-            self.disturb(current);
+            self.hasten(current);
         }
         Alarm(key)
     }

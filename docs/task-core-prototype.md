@@ -249,8 +249,26 @@ queue, had 352 µs, and the present core 289 µs.
 
 Everything else reads until the kernel would block.
 
-**Known gap:** on Linux a sleep that is limited by a timer is rounded up to a
-millisecond. The present driver has a timerfd for that.
+### Timers
+
+| System | What ends the wait | An earlier timer is added while somebody waits |
+| --- | --- | --- |
+| Linux | A timerfd in the event queue | Any thread moves it. Nobody wakes up |
+| macOS | The timeout of kevent | The waiter is woken, and waits again with a shorter timeout |
+
+- **Why a timerfd:** epoll_wait counts milliseconds. epoll_pwait2 has the slack of all timeouts, and
+  rustix chooses between the two when it is built, so there is no fallback for old kernels.
+  Above all, neither can be shortened while a thread waits.
+- **On macOS** a kqueue has timers that any thread could move. On a busy Mac they ended about 4 ms
+  late for waits from 100 ms to 1 s, and the timeout 1 ms.
+- **An alarm that is set earlier stays.** A server cancels nearly all of its timeouts, so it makes
+  one call for each length of a timeout and not one for each request.
+- The limit of the watcher stays a timeout of epoll_wait, which is precise enough for it.
+- **Trap:** setting a timerfd again forgets that it went off. A waiter that read the first timer before
+  could so replace an alarm that another thread had just set and that had passed. So the first
+  timer is read [under the lock of the alarm](../crates/ritsu-core-proto/src/sys/alarm.rs).
+  [Loom](../crates/ritsu-core-proto/tests/alarm_loom.rs) finds the version without that. The simulation
+  did not in 4,500 runs. It uses an alarm that moves in half of its runs.
 
 ### A fault in the first version
 
@@ -357,7 +375,7 @@ without a second look.
 
 Lines without comments, blank lines and unit tests. The prototype contains the code of
 all its variants. It has no JoinSet, no bounded admission with waiting, no TLS or Unix
-sockets, no precise timer on Linux and no diagnostics, so the difference will shrink.
+sockets and no diagnostics, so the difference will shrink.
 
 | Part | Present core | Prototype |
 | --- | ---: | ---: |
