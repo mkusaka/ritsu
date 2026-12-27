@@ -287,3 +287,66 @@ fn disconnect_after_claim<F,B>(slots:&mut [Option<Entry<FlightRight<Frozen<F,B>>
     (results,free,refund)
 }
 }
+
+// Project the exact exposed byte slice and its owner separately from the
+// backing allocation. AsRef and kernel access are outside this adapter.
+mod reply {
+    use vstd::prelude::*;
+    include!("../src/buffer_steps.rs");
+    macro_rules! checked_reply {
+        ($kind:item $route:item
+        pub(crate) fn checked_buffer<T: AsRef<[u8]>, E>($b:ident:T,$r:ident:Result<usize,E>,$e:ident:E)
+            -> (T,Result<usize,E>) $check:block) => {
+            verus! {
+                fn initialized<T>(loan:&(Vec<u8>,T))->(n:usize)
+                    ensures n==loan.0@.len(),
+                { loan.0.len() }
+                pub(super) fn checked_buffer<T,E>($b:(Vec<u8>,T),$r:Result<usize,E>,$e:E)
+                    ->(out:((Vec<u8>,T),Result<usize,E>))
+                    ensures out.0==$b, out.1==match $r {
+                        Ok(n)=>if n<=$b.0@.len() {Ok(n)} else {Err($e)},
+                        Err(e)=>Err(e),
+                    },
+                $check
+            }
+        }
+    }
+    buffer_steps!(checked_reply);
+}
+
+verus! {
+// Kernel errno values are positive after decoding. Zero represents the
+// separate InvalidData error synthesized by the driver's length check.
+fn bounded_receipt<F,T>(slots:&mut [Option<Entry<FlightRight<Frozen<F,(Vec<u8>,T)>>>>],
+    left:&mut usize,tag:u64,rc:i32,Ghost(image):Ghost<Seq<Frozen<F,(Vec<u8>,T)>>>)
+    ->(out:Option<(F,(Vec<u8>,T),Result<usize,i32>)>)
+    requires size_of::<Frozen<F,(Vec<u8>,T)>>()>0,keeps_rights(old(slots)@,image),
+        *old(left)==remaining(old(slots)@,old(slots)@.len()),
+    ensures keeps_rights(final(slots)@,image),
+        *final(left)==remaining(final(slots)@,final(slots)@.len()),
+        *final(left) as int+(if out.is_some(){1int}else{0int})==*old(left),
+        out.is_some()==live_tag(old(slots)@,tag),
+        final(slots)@==if out.is_some() {old(slots)@.update(tag as int%256,None)} else {old(slots)@},
+        out.is_some() ==> {
+            let i=tag as int%256;
+            let (file,loan,result)=out.unwrap();
+            &&& file==image[i].permission@.value()
+            &&& loan==image[i].pair@.1
+            &&& if rc<0 {
+                result.is_err() && result.unwrap_err()==
+                    (if rc==i32::MIN {i32::MAX as int} else {-(rc as int)})
+            } else if rc>loan.0@.len() {
+                result==Err::<usize,i32>(0)
+            } else {
+                result.is_ok() && result.unwrap()==rc && result.unwrap()<=loan.0@.len()
+            }
+        },
+{
+    let claimed=active_descriptor(slots,left,tag,rc,Ghost(image));
+    let (fd,loan,status)=match claimed {Some(v)=>v,None=>return None};
+    let (loan,bounded)=reply::checked_buffer(loan,status,0i32);
+    let sent=if cfg!(unchecked_count_control) {status} else {bounded};
+    assert(sent.is_ok() ==> sent.unwrap()<=loan.0@.len());
+    Some((fd,loan,sent))
+}
+}

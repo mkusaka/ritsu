@@ -555,3 +555,11 @@ for control in late_status_control skip_live_window_control; do
     fi
     echo "Rejected typed completion mutation $control."
 done
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/active_descriptor.rs --cfg unchecked_count_control --verify-root --verify-function bounded_receipt --multiple-errors 4 >"$tmp/typed" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/typed" ||
+   ! grep -Fq 'assert(sent.is_ok() ==> sent.unwrap()<=loan.0@.len())' "$tmp/typed"; then
+    cat "$tmp/typed" >&2
+    exit 1
+fi
+echo 'Rejected forwarding the unchecked count after descriptor release.'
