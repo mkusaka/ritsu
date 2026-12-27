@@ -1,8 +1,16 @@
-//! Clocks and time-based policies.
+//! Waiting, repeating and limiting by time.
 //!
-//! The timers in [crate::io] use the operating system clock. Policies here
-//! and in [crate::stream] take a [Clock], so tests can drive the same code
-//! with virtual time from [crate::sim].
+//! | Use | For |
+//! | --- | --- |
+//! | [`sleep`], [`Timer`] | A delay |
+//! | [`timeout`], [`timeout_at`] | A limit for an operation |
+//! | [`Interval`] | Regular work |
+//! | [`Retry`], [`Backoff`] | Repeating what failed, with growing delays |
+//! | [`RateLimiter`] | A limited number of operations per time |
+//!
+//! The first three rows are the items of [`crate::io`] and use the clock of the system.
+//! The policies below take a [`Clock`], so tests can run them with virtual time from
+//! [`crate::sim`].
 pub use crate::io::{
     shutdown_idle_timer, sleep, timeout, timeout_at, Elapsed, Interval, MissedTick, Timer,
 };

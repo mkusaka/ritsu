@@ -24,6 +24,20 @@ struct Bucket {
 /// Tokens for a waiter are accounted at the time they accrued, not when its
 /// task ran. A late task therefore does not lower the rate. If several tasks
 /// run late, their acquires can complete together.
+///
+/// ```
+/// use ritsu::{time::{Limited, RateLimiter}, LocalExecutor};
+/// use std::{num::NonZeroU32, time::Duration};
+///
+/// // Two at once, then one more every 10 ms.
+/// let limiter = RateLimiter::new(NonZeroU32::new(2).unwrap(), Duration::from_millis(10));
+/// LocalExecutor::new().run_until(async {
+///     limiter.acquire(2).await.unwrap();
+///     assert!(matches!(limiter.try_acquire(1), Err(Limited::RetryAfter(_))));
+///     // This waits.
+///     limiter.acquire(1).await.unwrap();
+/// });
+/// ```
 pub struct RateLimiter<C = Monotonic> {
     clock: C,
     capacity: NonZeroU32,
@@ -133,7 +147,7 @@ impl<C: Clock> RateLimiter<C> {
         Ok(())
     }
 
-    /// Take `n` tokens without waiting.
+    /// Take `n` tokens without waiting, or say why not. A failure takes none.
     pub fn try_acquire(&self, n: u32) -> Result<(), Limited> {
         if n > self.capacity.get() {
             return Err(Limited::ExceedsCapacity);
@@ -150,7 +164,7 @@ impl<C: Clock> RateLimiter<C> {
         })
     }
 
-    /// Wait for `n` tokens and take them.
+    /// Wait for `n` tokens and take them. Fails at once if `n` exceeds the capacity.
     ///
     /// Tokens are taken only when this completes. Dropping a pending acquire
     /// takes none, leaves the queue and lets the next waiter go on.
