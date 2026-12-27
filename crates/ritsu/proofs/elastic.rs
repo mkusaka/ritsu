@@ -1,41 +1,7 @@
 use std::collections::VecDeque;
 use vstd::prelude::*;
-include!("../src/blocking/elastic_steps.rs");
-
-macro_rules! checked_elastic {
-    (fn needs_worker($q:ident:usize,$i:ident:usize,$n:ident:usize,$m:ident:usize)->bool $grow:block
-     fn started_counts($t:ident:usize,$a:ident:usize)->(usize,usize) $start:block
-     fn retired_counts($r:ident:usize,$b:ident:usize)->(usize,usize) $retire:block
-     fn offer_job<J>($f:ident:&mut VecDeque<J>,$job:ident:J) $offer:block
-     fn take_job<J>($g:ident:&mut VecDeque<J>)->Option<J> $take:block
-     fn timeout_exit($x:ident:bool,$e:ident:bool)->bool $exit:block) => {
-        verus! {
-            fn needs_worker($q:usize,$i:usize,$n:usize,$m:usize)->(out:bool)
-                ensures out==($q>=$i && $n<$m),
-            $grow
-            fn started_counts($t:usize,$a:usize)->(out:(usize,usize))
-                requires $a<=$t<usize::MAX,
-                ensures out.0==$t+1,out.1==$a+1,
-            $start
-            fn retired_counts($r:usize,$b:usize)->(out:(usize,usize))
-                requires 0<$b<=$r,
-                ensures out.0+1==$r,out.1+1==$b,
-            $retire
-            fn offer_job<J>($f:&mut VecDeque<J>,$job:J)
-                ensures final($f)@==old($f)@.push($job),
-            $offer
-            pub(crate) fn take_job<J>($g:&mut VecDeque<J>)->(out:Option<J>)
-                ensures if old($g)@.len()>0 {
-                    out==Some(old($g)@[0]) && final($g)@==old($g)@.drop_first()
-                } else {out.is_none() && final($g)@==old($g)@},
-            $take
-            fn timeout_exit($x:bool,$e:bool)->(out:bool)
-                ensures out==($x && $e),
-            $exit
-        }
-    };
-}
-elastic_steps!(checked_elastic);
+mod steps { include!("../src/blocking/elastic_steps.rs"); }
+use steps::*;
 
 verus! {
 fn admit<J,P>(q:&mut VecDeque<(J,P)>,entry:(J,P),idle:usize,threads:usize,

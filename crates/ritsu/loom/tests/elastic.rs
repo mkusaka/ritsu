@@ -4,9 +4,37 @@ use loom::{
     thread,
 };
 use std::collections::VecDeque;
-include!("../../src/blocking/elastic_steps.rs");
-macro_rules! run { ($($item:item)*) => { $($item)* }; }
-elastic_steps!(run);
+#[path = "../../src/blocking/elastic_steps.rs"]
+mod steps;
+use steps::*;
+
+#[test]
+fn file_and_resolver_never_borrow_the_general_queue() {
+    for refused in [false, true] {
+        loom::model(move || {
+            let slots = Arc::new([0, 1, 2].map(|_| Mutex::new(VecDeque::new())));
+            let other = slots.clone();
+            let worker = thread::spawn(move || {
+                let general = route(Class::General, &other[0], &other[1], &other[2]);
+                let mut queue = general.lock().unwrap();
+                if !refused {
+                    offer_job(&mut queue, 0);
+                }
+            });
+            let publish = |class, id| {
+                let slot = route(class, &slots[0], &slots[1], &slots[2]);
+                offer_job(&mut slot.lock().unwrap(), id);
+            };
+            publish(Class::File, 1);
+            publish(Class::Resolver, 2);
+            worker.join().unwrap();
+            for (id, slot) in slots.iter().enumerate() {
+                let expected = (id != 0 || !refused).then_some(id);
+                assert_eq!(take_job(&mut slot.lock().unwrap()), expected);
+            }
+        });
+    }
+}
 
 #[test]
 fn timeout_cannot_strand_an_accepted_job() {

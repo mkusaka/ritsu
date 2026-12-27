@@ -642,14 +642,20 @@ echo 'Rejected swapping the replaced observer with terminal cleanup.'
 
 mkdir -p "$tmp/src/blocking"
 cp crates/ritsu/proofs/elastic.rs "$tmp/proofs/"
-sed 's/expired \&\& empty/expired/' crates/ritsu/src/blocking/elastic_steps.rs >"$tmp/src/blocking/elastic_steps.rs"
-if "$verus" "$tmp/proofs/elastic.rs" --verify-root --verify-function timeout_exit >"$tmp/log" 2>&1 ||
-    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'out==($x && $e)' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Rejected abandoning a queued job when the last idle worker times out.'
+for change in timeout_exit route; do
+    case "$change" in
+        timeout_exit) old='    expired && empty'; new='    expired'; expected='out == (expired && empty)' ;;
+        route) old='Class::File => file,'; new='Class::File => general,'; expected='class == Class::File ==> out == file' ;;
+    esac
+    python3 scripts/mutate.py crates/ritsu/src/blocking/elastic_steps.rs "$tmp/src/blocking/elastic_steps.rs" "$old" "$new"
+    if "$verus" "$tmp/proofs/elastic.rs" --verify-only-module steps --verify-function "$change" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+        ! grep -Fq "$expected" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected changed elastic pool policy: $change"
+done
 
 if "$verus" crates/ritsu-http/proofs/framing.rs --cfg ignore_transfer_control \
     --verify-only-module checked --verify-function declared >"$tmp/log" 2>&1 ||

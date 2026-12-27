@@ -15,9 +15,10 @@ use std::{
     time::Duration,
 };
 
-include!("elastic_steps.rs");
-macro_rules! elastic_items { ($($item:item)*) => { $($item)* }; }
-elastic_steps!(elastic_items);
+#[path = "elastic_steps.rs"]
+mod steps;
+pub(crate) use steps::Class;
+use steps::*;
 
 const MAX_THREADS: usize = 512;
 const QUEUE: usize = 1024;
@@ -68,13 +69,6 @@ where
     F: FnOnce() -> T + Send + 'static,
 {
     spawn_in(Class::General, job)
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum Class {
-    General,
-    File,
-    Resolver,
 }
 
 pub(crate) fn spawn_in<T, F>(
@@ -144,11 +138,12 @@ fn pool(class: Class) -> &'static Arc<Elastic> {
     static GENERAL: OnceLock<Arc<Elastic>> = OnceLock::new();
     static FILE: OnceLock<Arc<Elastic>> = OnceLock::new();
     static RESOLVER: OnceLock<Arc<Elastic>> = OnceLock::new();
-    let (slot, threads, places) = match class {
-        Class::General => (&GENERAL, MAX_THREADS, QUEUE),
-        Class::File => (&FILE, 32, 256),
-        Class::Resolver => (&RESOLVER, 8, 64),
-    };
+    let (slot, threads, places) = route(
+        class,
+        (&GENERAL, MAX_THREADS, QUEUE),
+        (&FILE, 32, 256),
+        (&RESOLVER, 8, 64),
+    );
     slot.get_or_init(|| Elastic::new(threads, places, KEEP_ALIVE))
 }
 
