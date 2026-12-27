@@ -6860,3 +6860,37 @@ occurrences of 127, one pinned. If the oldest thief loses to
 closure its ticket must remain ahead of the next pin. The newest
 thief succeeds before closing, and the owner must drain the
 original pinned suffix in order in both outcomes.
+
+### B615. Feasibility of physical cell destruction order
+
+The counted queue history takes the seven cells into a batch
+and spends its Strong handles by popping that vector. This proves
+the final count but reverses the release order of a native Rust
+array. For exclusive disposal with no pending publisher, project
+the existing permissioned swap and reconstruction at each index.
+Consume that cell's credit before touching the next. Retain the
+existing batched rollback path for comparison. An external root
+prevents user payload destruction during the scan. Unwinding
+arbitrary Drop implementations remains a separate runtime check.
+
+### B616. Spend each counted owner before inspecting the next cell
+
+Without a competing close, exclusive disposal now uses the
+permissioned take from the SC array projection at each physical
+index. The prefix credit count accounts for sparse cells.
+Reconstruction consumes one pointer receipt and each present
+handle releases one Strong credit before advancing. At the end
+the external root is the sole owner. The negative control skips
+that inner release. This concerns handle accounting, not the
+allocator's ordering relative to arbitrary user Drop code.
+
+### B617 — Preserve array order after a raced close
+
+When an attempted publication loses to closure, the counted
+client now discharges the returned batch in ascending physical
+order. Each consumed entry becomes empty, the unvisited suffix
+keeps its exact handles, and reversing the extraction index
+violates the slot identity check. The raced branch still
+separates transfer of all pointer receipts from application
+of the inner debits. Only the exclusive branch interleaves
+the two operations at each cell.
