@@ -1,6 +1,7 @@
 //! Adapters between Ritsu streams and other async ecosystems. Every
 //! integration is behind a feature of the same name, and none is on by default.
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 #[cfg(any(feature = "futures-io", feature = "hyper", feature = "tokio-io"))]
 mod compat;

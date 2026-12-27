@@ -94,6 +94,12 @@ impl<T: AsyncWrite + Unpin + Send> ritsu::io::AsyncWrite for FromTokio<T> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         poll_fn(|cx| Pin::new(&mut self.0).poll_write(cx, src)).await
     }
+    async fn write_vectored<'a>(&'a mut self, parts: &'a [IoSlice<'a>]) -> io::Result<usize> {
+        poll_fn(|cx| Pin::new(&mut self.0).poll_write_vectored(cx, parts)).await
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.0.is_write_vectored()
+    }
     async fn flush(&mut self) -> io::Result<()> {
         poll_fn(|cx| Pin::new(&mut self.0).poll_flush(cx)).await
     }

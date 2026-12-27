@@ -51,3 +51,21 @@ fn both_directions_work_without_a_tokio_runtime() {
     }))
     .unwrap();
 }
+
+/// Tokio's duplex stream takes several buffers at once.
+#[test]
+fn vectored_writes_reach_the_inner_stream_in_one_call() {
+    let (near, mut far) = tokio::io::duplex(16);
+    let mut near = FromTokio::new(near);
+    assert_eq!(
+        near.is_write_vectored(),
+        tokio::io::AsyncWrite::is_write_vectored(near.get_ref())
+    );
+    let parts = [std::io::IoSlice::new(b"ab"), std::io::IoSlice::new(b"cde")];
+    LocalExecutor::new().run_until(async {
+        assert_eq!(near.write_vectored(&parts).await.unwrap(), 5);
+        let mut bytes = [0; 5];
+        far.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(&bytes, b"abcde");
+    });
+}

@@ -85,6 +85,11 @@ impl<T: AsyncWrite + Unpin + Send> ritsu::io::AsyncWrite for FromFutures<T> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         poll_fn(|cx| Pin::new(&mut self.0).poll_write(cx, src)).await
     }
+    // The trait cannot say whether the stream takes several buffers, so
+    // is_write_vectored stays false.
+    async fn write_vectored<'a>(&'a mut self, parts: &'a [IoSlice<'a>]) -> io::Result<usize> {
+        poll_fn(|cx| Pin::new(&mut self.0).poll_write_vectored(cx, parts)).await
+    }
     async fn flush(&mut self) -> io::Result<()> {
         poll_fn(|cx| Pin::new(&mut self.0).poll_flush(cx)).await
     }

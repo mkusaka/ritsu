@@ -76,8 +76,9 @@ impl<T: PollWrite + Unpin> Write for Compat<T> {
     }
 }
 
-/// hyper timer backed by [ritsu::io::Timer]. It works on any executor and
-/// shares Ritsu's process-wide timer thread. Dropping a sleep cancels it.
+/// hyper timer backed by [ritsu::io::Timer]. It works on any executor. Where a
+/// sleep waits depends on the thread that polls it, as for any Ritsu timer.
+/// Dropping a sleep cancels it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HyperTimer;
 
