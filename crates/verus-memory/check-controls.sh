@@ -199,6 +199,17 @@ if "$verus" "$tmp/proofs/arena_key.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Negative control passed: arena ID allocation must advance.'
 
+cp crates/verus-memory/src/arena_id.rs "$tmp/src/"
+sed -i 's/Err(actual) => id = actual/Err(actual) => id = 0/' "$tmp/src/arena_claim.rs"
+if "$verus" "$tmp/proofs/arena_key.rs" --verify-root --verify-function claim_identifier >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq 'assert($id==p.value())' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: arena ID retry uses the returned counter.'
+cp crates/verus-memory/src/arena_claim.rs "$tmp/src/"
+
 # Skip final group release in the retirement-first branch. The arena
 # must reject the premature attempt to consume the cleanup authority.
 cp crates/verus-memory/src/{arena_id,count_steps,strong_steps}.rs "$tmp/src/"

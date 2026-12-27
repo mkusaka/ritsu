@@ -76,8 +76,9 @@ progress step to them. Connection attempts use the same pattern through
 [connect.rs:50-68](../crates/ritsu/proofs/connect.rs). The ledger also states
 openly that pointer correspondence and arbitrary interleavings are unproved.
 
-Among the unproved bodies, `arena_claim.rs` wraps the checked `issue_id!` in a
-retry loop. `socket_ops.rs`, `cursor_lease!` and `inline_queue.rs`
+The `arena_claim!` projection checks the retry assignment against the
+physical counter and bounds losses by the remaining ID space.
+`socket_ops.rs`, `cursor_lease!` and `inline_queue.rs`
 are adapters around checked steps or system calls. The `transport_api!`
 projection checks public affinity arguments against physical inline
 operations. Its matcher also guards method forwarding and snapshot
@@ -153,7 +154,7 @@ proof without counting as a gap.
 | Gap | Count |
 | --- | --- |
 | no-production | 3 |
-| no-proof | 8 |
+| no-proof | 7 |
 | no-source | 9 |
 | model-only | 13 |
 | not-run | 0 |
@@ -347,7 +348,7 @@ proof without counting as a gap.
 | verus-memory/anchor_steps `anchor_steps!` | verus-memory/strong | verus-memory/irc11/strong_anchor, verus-memory/irc11/strong_churn, verus-memory/irc11/strong_clear, verus-memory/irc11/strong_collect and 20 more | verus-memory/storage |
 | verus-memory/anchor_steps `release_attempt!` | verus-memory/strong | verus-memory/irc11/strong_anchor, verus-memory/irc11/strong_churn, verus-memory/irc11/strong_clear, verus-memory/irc11/strong_collect and 20 more | verus-memory/storage |
 | verus-memory/anchor_steps `release_handle!` | verus-memory/strong | verus-memory/irc11/strong_anchor, verus-memory/irc11/strong_churn, verus-memory/irc11/strong_clear, verus-memory/irc11/strong_collect and 19 more | verus-memory/storage |
-| verus-memory/arena_claim | verus-memory/storage | none | verus-memory/arena_id, verus-memory/storage |
+| verus-memory/arena_claim `arena_claim!` | verus-memory/storage | verus-memory/proofs/arena_key, verus-memory/proofs/shard, verus-memory/proofs/slab, verus-memory/proofs/slab_node and 2 more | verus-memory/arena_id, verus-memory/storage |
 | verus-memory/arena_id `issue_id!` | verus-memory/storage | verus-memory/irc11/arena, verus-memory/proofs/arena_key, verus-memory/proofs/shard, verus-memory/proofs/slab and 3 more | verus-memory/arena_id, verus-memory/storage |
 | verus-memory/arena_lookup `arena_lookup!` | verus-memory/storage | verus-memory/proofs/arena_key, verus-memory/proofs/shard, verus-memory/proofs/slab, verus-memory/proofs/slab_node and 2 more | verus-memory/storage |
 | verus-memory/arena_steps `arena_steps!` | verus-memory/storage | verus-memory/irc11/slab_retire, verus-memory/proofs/arena, verus-memory/proofs/arena_key, verus-memory/proofs/shard and 4 more | verus-memory/storage |

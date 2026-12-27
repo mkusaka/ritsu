@@ -3623,3 +3623,16 @@ method names, FIFO calls, index forwarding, release and snapshot
 queries. The guard catches routing changes but does not execute
 Option::map or Rust method dispatch in Verus. The physical client
 uses inline cells. Boxed raw conversion remains a separate boundary.
+
+### B301. Arena identity retry and exhaustion
+
+The arena CAS proof already establishes a strict increase on loss.
+The production loop can therefore be projected with a decreasing
+rank equal to the remaining ID space. The SC client uses a finite
+sequence of intervening allocation frontiers. It only advances the
+counter and shares the production retry assignment and return value.
+The bound does not depend on the number of supplied frontiers. At
+MAX the caller gets no ID, and a successful caller receives exactly
+the old counter value. The projection checks the relaxed ordering
+tokens. The separate weak history supplies the monotone counter
+assumption. No eventual CPU service is inferred.

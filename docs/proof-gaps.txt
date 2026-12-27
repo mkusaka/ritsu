@@ -122,7 +122,6 @@ no-proof  crates/ritsu/src/io/socket_ops.rs
 no-proof  crates/ritsu/src/runtime/rescan.rs
 no-proof  crates/ritsu/src/runtime/returns.rs
 no-proof  crates/ritsu/src/runtime/vacancy.rs
-no-proof  crates/verus-memory/src/arena_claim.rs
 no-proof  crates/verus-memory/src/inline_queue.rs
 no-source  crates/ritsu/proofs/process.rs
 no-source  crates/ritsu/proofs/shutdown.rs

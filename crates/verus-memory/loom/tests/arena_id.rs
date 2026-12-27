@@ -7,6 +7,12 @@ use loom::{
 };
 
 include!("../../src/arena_claim.rs");
+macro_rules! native_claim {
+    ($claim:item) => {
+        $claim
+    };
+}
+arena_claim!(native_claim);
 
 #[test]
 fn concurrent_arena_creation_never_wraps_or_duplicates() {
