@@ -776,3 +776,19 @@ The physical SC witness represents the Arc contract. The caller supplies
 the association between the old receipt and control, and between the
 new serial and its control. This does not verify the Rust allocator,
 trait-object dispatch or all permutations of the two decrements.
+
+The same execution now includes a positive number of weak compact
+handles and an optional successful upgrade before observer release.
+`drain_relay` moves the exact target receipt out of a physical relay.
+`finish_relay` consumes the remaining rights after the seat has changed
+hands. A delayed CAS cannot upgrade the dead relay, although the direct
+weak handle can still reach the drained target while its wake survives.
+A negative control resurrects the relay count and must fail at that CAS.
+
+Loom starts with the previously upgraded direct handle and races its
+request against release, fresh submission and delayed publication of
+the old result. The sole lease and atomic cell are physically reused
+before publication. The old worker callback is selected exactly once.
+The second callback remains armed and the seat unavailable to a third
+producer until its new owner releases it. Loom checks scheduling after
+a successful upgrade. The counter proof checks upgrade and destruction.

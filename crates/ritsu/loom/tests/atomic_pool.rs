@@ -31,6 +31,51 @@ mod protocol {
     include!("../../src/runtime/reply/transfer_steps.rs");
     transfer_steps!(items);
 
+    include!("../../../verus-async/src/join.rs");
+    include!("../../../verus-async/src/remote.rs");
+    join_transitions!(items);
+    remote_steps!(items);
+
+    #[test]
+    fn an_upgraded_abort_races_the_release_and_reuse_of_one_lease() {
+        use loom::sync::Mutex;
+
+        loom::model(|| {
+            let lanes = Arc::new(vec![Lane::new(1)]);
+            let lane = &lanes[0];
+            let slot = AtomicSlot::new();
+            let result = Slot::<u8, u8>::Waiting(None);
+            let old = Arc::new(Mutex::new((Some(Some(1u8)), result)));
+            let lease = Lease::claim(&lanes, 0).unwrap();
+            stage_slot(&slot, (old.clone(), lease));
+            lane.ready.try_push(0).unwrap();
+            assert_eq!(lane.ready.try_pop(), Some(0));
+            let (owner, credit) = take_slot(&slot);
+
+            // The upgrade succeeded. Request may run after the old
+            // owner's grant and the physical cell have both been reused.
+            let request = thread::spawn(move || disarm(&mut old.lock().unwrap().0));
+            drop(credit);
+            let replacement = Lease::claim(&lanes, 0).unwrap();
+            let fresh = Arc::new(Mutex::new((Some(Some(2u8)), Slot::Waiting(None))));
+            stage_slot(&slot, (fresh, replacement));
+            lane.ready.try_push(0).unwrap();
+            let retired = {
+                let (worker, result) = &mut *owner.lock().unwrap();
+                resolve_pair(worker, result, 3).0
+            };
+            let selected = request.join().unwrap();
+            assert_ne!(retired.is_some(), selected.is_some());
+            assert_eq!(retired.or(selected), Some(1));
+            assert!(Lease::claim(&lanes, 0).is_none());
+            assert_eq!(lane.ready.try_pop(), Some(0));
+            let (observer, held) = take_slot(&slot);
+            assert_eq!(disarm(&mut observer.lock().unwrap().0), Some(2));
+            drop(held);
+            assert_eq!(lane.free.load(Ordering::Acquire), 1);
+        });
+    }
+
     #[test]
     fn destination_close_before_or_after_stolen_install() {
         loom::model(|| {

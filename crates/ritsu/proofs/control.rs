@@ -194,9 +194,43 @@ pub fn retire_observer(control:Control, id:u64, direct:usize, compact:usize, upg
     if compact==0 {
         return control.retire(id,direct,upgrade,embedded,escaped);
     }
+    let (target,tail)=drain_relay(control,id,direct,compact,upgrade);
+    let identity=target.retire(id,direct,upgrade,embedded,escaped);
+    finish_relay(tail,compact);
+    identity
+}
+
+// Keep the relay's implicit weak right until destruction of the
+// observer's strong edge to the original receipt.
+pub struct RelayTail {
+    p:PPtr<Option<Control>>,
+    slot:Tracked<PointsTo<Option<Control>>>,
+    owners:PAtomicUsize,
+    refs:PAtomicUsize,
+    strong:Tracked<PermissionUsize>,
+    weak:Tracked<PermissionUsize>,
+    observed:usize,
+    next:usize,
+}
+
+impl RelayTail {
+    pub closed spec fn drained(&self,compact:usize)->bool {
+        &&& 0<compact<usize::MAX
+        &&& self.slot@.pptr()==self.p && self.slot@.is_init() && self.slot@.value().is_none()
+        &&& self.owners.id()==self.strong@.id() && self.strong@.value()==0
+        &&& self.refs.id()==self.weak@.id() && self.weak@.value()==compact+1
+        &&& self.observed==1 && self.next==2
+    }
+}
+
+pub fn drain_relay(control:Control,id:u64,direct:usize,compact:usize,upgrade:bool)
+    ->(out:(Control,RelayTail))
+    requires control.live(id,direct),0<compact<usize::MAX,
+    ensures out.0==control,out.0.live(id,direct),out.1.drained(compact),
+{
     let (p,Tracked(mut slot))=PPtr::new(Some(control));
     let (owners,Tracked(mut strong))=PAtomicUsize::new(1);
-    let (refs,Tracked(mut weak))=PAtomicUsize::new(compact+1);
+    let (refs,Tracked(weak))=PAtomicUsize::new(compact+1);
     let observed=owners.load(Tracked(&strong));
     let next=retained(observed).unwrap();
     if upgrade {
@@ -212,11 +246,23 @@ pub fn retire_observer(control:Control, id:u64, direct:usize, compact:usize, upg
     let release=owns_allocation(previous);
     assert(release && strong.value()==0);
     let target=p.borrow_mut(Tracked(&mut slot)).take().unwrap();
-    let identity=target.retire(id,direct,upgrade,embedded,escaped);
+    (target,RelayTail{p,slot:Tracked(slot),owners,refs,strong:Tracked(strong),
+        weak:Tracked(weak),observed,next})
+}
+
+pub fn finish_relay(tail:RelayTail,compact:usize)
+    requires tail.drained(compact),
+{
+    let RelayTail{p,slot:Tracked(slot),owners,refs,strong:Tracked(mut strong),
+        weak:Tracked(mut weak),observed,next}=tail;
     assert(weak.value()==compact+1 && slot.value().is_none());
     let implicit=refs.fetch_sub(Tracked(&mut weak),1);
     let early=owns_allocation(implicit);
     assert(!early);
+    if cfg!(resurrect_relay_control) {
+        let prior=owners.fetch_add(Tracked(&mut strong),1);
+        assert(prior==0);
+    }
     let late=owners.compare_exchange(Tracked(&mut strong),observed,next);
     assert(late==Err::<usize,usize>(0));
     let mut n=compact;
@@ -234,7 +280,6 @@ pub fn retire_observer(control:Control, id:u64, direct:usize, compact:usize, upg
     assert(final_weak && weak.value()==0 && strong.value()==0);
     let empty=p.into_inner(Tracked(slot));
     assert(empty.is_none());
-    identity
 }
 }
 

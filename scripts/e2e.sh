@@ -272,6 +272,14 @@ if "$verus" --cfg stale_rearm_control --verify-root \
     exit 1
 fi
 echo 'Rejected reviving a drained worker from an escaped wake.'
+if "$verus" --cfg resurrect_relay_control --verify-root \
+    --verify-function finish_relay crates/ritsu/proofs/control.rs >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq 'assert(late==Err::<usize,usize>(0))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected reviving a compact abort relay after its observer is gone.'
 
 VERUS="$verus" python3 scripts/process-proof.py
 VERUS="$verus" python3 scripts/drive-proof.py

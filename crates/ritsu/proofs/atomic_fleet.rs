@@ -427,7 +427,7 @@ fn seal_lane(queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,
 // Pending poll preserves the body's permission and the entire row.
 mod lifetime {include!("control.rs");}
 mod finish {
-use super::lifetime::{Control,Tail,request_after_reuse};
+use super::lifetime::{Control,Tail,request_after_reuse,drain_relay,finish_relay};
 include!("../../verus-async/proofs/remote.rs");
 include!("../../verus-async/proofs/shared/receipt.rs");
 include!("shared/inline_steps.rs");
@@ -640,7 +640,7 @@ fn cancel_reuse<F,T,B,W,H,G>(exit:Exit<F,T,B,W>,seat:Seat,handle:H,
         clean:bool,same:bool,mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,
         cells:&mut Vec<super::AtomicSlot<(Seat,Ghost<nat>,super::Submission<(Control,G)>)>>,
         queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,future:G,local:bool,
-        old_owner:Control,replacement:Control,
+        old_owner:Control,replacement:Control,compact:usize,upgrade:bool,
         Ghost(p):Ghost<Pool>,Ghost(name):Ghost<nat>,Ghost(fresh):Ghost<nat>,
         Ghost(parent):Ghost<Option<W>>)
         ->(out:(Exit<F,T,B,W>,H,Result<T,()>,Option<G>,usize,Ghost<Pool>))
@@ -651,7 +651,7 @@ fn cancel_reuse<F,T,B,W,H,G>(exit:Exit<F,T,B,W>,seat:Seat,handle:H,
         old(bits).id()==mask.id(),old(bits).value()==p.rows[seat.row].free,old(bits).value()==0,
         old(word).id()==queue.id(),old(word).value()==encoded(p.rows[seat.row].word),
         !p.issued.contains(fresh),name<=u64::MAX,fresh<=u64::MAX,
-        old_owner.live(name as u64,1),replacement.live(fresh as u64,0),
+        old_owner.live(name as u64,1),replacement.live(fresh as u64,0),0<compact<usize::MAX,
         seat.row.lane as int*7+p.rows[seat.row].capacity<=old(cells)@.len(),
         ({
             let i=seat.row.lane as int*7+seat.index;
@@ -679,7 +679,9 @@ fn cancel_reuse<F,T,B,W,H,G>(exit:Exit<F,T,B,W>,seat:Seat,handle:H,
 {
     let (done,owner,answer)=cancel_turn(exit,Some(seat),handle,clean,same,
         mask,Tracked(&mut *bits),Ghost(p),Ghost(name),Ghost(seat),Ghost(parent));
-    let tail=Tail::drain(old_owner,Ghost(name as u64));
+    let marker=old_owner.identity(Ghost(name as u64),1);
+    let (target,relay)=drain_relay(old_owner,marker,1,compact,upgrade);
+    let tail=Tail::drain(target,Ghost(name as u64));
     let ghost q=reclaimed(p,seat,bits.value());
     proof {
         assert(linked_job(p,seat));
@@ -694,6 +696,7 @@ fn cancel_reuse<F,T,B,W,H,G>(exit:Exit<F,T,B,W>,seat:Seat,handle:H,
         mask,Tracked(bits),local,Ghost(q),Ghost(fresh),Ghost(name));
     assert(next==seat);
     proof {super::exclude_retired(after,name);}
+    finish_relay(relay,compact);
     let (spent,callback)=request_after_reuse(tail,Ghost(name as u64));
     assert(spent!=fresh && callback.is_none());
     let recovered=match rejected {
