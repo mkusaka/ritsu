@@ -11,9 +11,9 @@ mod sys {
 mod duty;
 #[path = "../src/marks.rs"]
 mod marks;
-use duty::{Duty, Sleeper};
+use duty::{Duty, Note, Sleeper};
 use loom::sync::Arc;
-use marks::Me;
+use marks::{Me, RingAt};
 
 struct Worker {
     duty: Arc<Duty>,
@@ -22,10 +22,16 @@ struct Worker {
     sleeps: usize,
 }
 impl Sleeper for Worker {
-    fn look(&mut self, _: &mut Me) -> bool {
+    fn ends(&mut self) -> bool {
         false
     }
-    fn sleep(&mut self, me: &mut Me) {
+    fn has_work(&mut self, _: &mut Me) -> bool {
+        false
+    }
+    fn others_wait(&mut self) -> bool {
+        false
+    }
+    fn wait(&mut self, me: &mut Me, _: bool, _: bool) {
         self.sleeps += 1;
         if self.sleeps == 1 {
             return;
@@ -34,14 +40,13 @@ impl Sleeper for Worker {
         // If its bit was taken, then it is woken. Otherwise others can still call it.
         assert!(!self.duty.is_asleep(me.worker()) || self.duty.call(&mut None).is_some());
     }
-    fn sleep_and_look(&mut self, _: &mut Me) -> bool {
-        unreachable!("nobody watches")
+    fn has_events(&mut self) -> bool {
+        false
     }
-    fn is_over(&mut self, _: &mut Me) -> bool {
-        unreachable!("nobody watches")
-    }
-    fn end_rest(&mut self, _: &mut Me, _: usize) {}
-    fn relieve(&mut self, _: &mut Me, _: usize) {}
+    fn deliver(&mut self, _: &mut Me, _: bool) {}
+    fn patrol(&mut self, _: &mut Me) {}
+    fn ring(&mut self, _: RingAt) {}
+    fn note(&mut self, _: Note) {}
 }
 
 #[test]

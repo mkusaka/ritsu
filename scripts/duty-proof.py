@@ -11,13 +11,18 @@ VERUS = os.getenv("VERUS", ".tools/verus-x86-linux/verus")
 RELIEVE = """        if self.watched && self.marks.counted(me) == 0 {
             let deep = self.marks.deep(me);
             if deep != 0 {
-                sleeper.relieve(me, deep.trailing_zeros() as usize);
+                sleeper.note(Note::Relieves);
+                if let Some(ring) = self.marks.relieve(me, deep.trailing_zeros() as usize) {
+                    sleeper.ring(self.marks.find(ring));
+                }
             }
         }
 """
 REST = """        if self.marks.is_resting(me) {
             if let Some(resting) = self.marks.take_resting(me) {
-                sleeper.end_rest(me, resting);
+                if let Some(ring) = self.marks.relieve(me, resting) {
+                    sleeper.ring(self.marks.find(ring));
+                }
             }
         }
 """
@@ -25,12 +30,12 @@ CLEAR = "        self.marks.clear_asleep(me);\n"
 # The first three are like the versions that were in use before the proof.
 WRONG = [
     ("nobody hands the limit on", RELIEVE, ""),
-    ("only a worker that slept hands its duties on", """                sleeper.sleep(me);
+    ("only a worker that slept hands its duties on", """                self.park(me, sleeper, false);
             }
         }
         // Also after finding work at once.
         self.leave(me, sleeper);
-""", """                sleeper.sleep(me);
+""", """                self.park(me, sleeper, false);
             }
             self.leave(me, sleeper);
         }
@@ -57,26 +62,26 @@ WRONG = [
     ("the watcher rests before it says so", "                self.marks.set_resting(me);\n", ""),
     ("the watcher rests although one is awake", "let all = u64::MAX >> (MOST - workers);", "let all = u64::MAX >> (MOST - workers) >> 1;"),
     ("a sleeper sleeps on although it could not leave", """            if left {
-                sleeper.sleep(me);
+                self.park(me, sleeper, false);
             }
-""", "            sleeper.sleep(me);\n"),
+""", "            self.park(me, sleeper, false);\n"),
     ("a sleeper looks before its bit is set", """        self.enter(me);
         // Everything queued before the bit was visible is seen here.
-        if !sleeper.look(me) {
-""", """        let found = sleeper.look(me);
+        if !sleeper.ends() && !sleeper.has_work(me) && !sleeper.others_wait() {
+""", """        let found = sleeper.has_work(me);
         self.enter(me);
         if !found {
 """),
-    ("a worker sleeps although it found work", "if !sleeper.look(me) {\n            if self.watched {", "sleeper.look(me);\n        if true {\n            if self.watched {"),
-    ("a worker sleeps again without a look", "if watched && sleeper.is_over(me) {", "if watched && false {"),
-    ("the watcher sleeps again without a look", """                if sleeper.is_over(me) {
+    ("a worker sleeps although it found work", "!sleeper.ends() && !sleeper.has_work(me) && !sleeper.others_wait()", "!sleeper.ends() && !sleeper.others_wait()"),
+    ("a worker sleeps again without a look", "if watched && self.is_over(me, sleeper) {", "if watched && false {"),
+    ("the watcher sleeps again without a look", """                if self.is_over(me, sleeper) {
                     return;
                 }
 """, ""),
-    ("a worker that ends sleeps without a look", """        if !sleeper.look(me) {
-            sleeper.sleep(me);
+    ("a worker that ends sleeps without a look", """        if !sleeper.has_work(me) {
+            self.park(me, sleeper, false);
         }
-        self.leave""", """        sleeper.sleep(me);
+        self.leave""", """        self.park(me, sleeper, false);
         self.leave"""),
     ("a worker beyond the last is woken", "self.marks.aim(asleep.trailing_zeros() as usize)", "self.marks.aim(1 + asleep.trailing_zeros() as usize)"),
     ("a worker counts as searching while it sleeps", "        self.marks.set_asleep(me);\n        self.found(me);\n", "        self.marks.set_asleep(me);\n"),
@@ -86,7 +91,26 @@ WRONG = [
     ("a call for events ends without a look at the sleepers", "        if self.marks.is_searched(by) {\n", "        if true {\n"),
     ("a call for events gives up although somebody sleeps", "            if asleep == 0 {\n", "            if asleep != 1 {\n"),
     ("a worker takes the role without a look at the sources", "self.marks.has_use(me) && !self.marks.is_taken(me)", "!self.marks.is_taken(me)"),
-
+    ("a worker parks before it writes down where", """        self.marks.make_bed(me, in_queue);
+        let waited = self.marks.try_park(me);
+""", """        let waited = self.marks.try_park(me);
+        self.marks.make_bed(me, in_queue);
+"""),
+    ("a worker writes down the wrong place", "self.marks.make_bed(me, in_queue);", "self.marks.make_bed(me, false);"),
+    ("a worker waits although its token was set", "        if waited {\n", "        if true {\n"),
+    ("the role ends before the token is taken", """        let woken = self.marks.take_token(me);
+        if in_queue {
+            self.marks.end_role(me);
+""", """        if in_queue {
+            self.marks.end_role(me);
+        }
+        let woken = self.marks.take_token(me);
+        if in_queue {
+"""),
+    ("the role is kept after the wait", "        if in_queue {\n            self.marks.end_role(me);\n", "        if in_queue {\n"),
+    ("the token is not taken", "let woken = self.marks.take_token(me);", "let woken = false;"),
+    ("no look into the queue after the look at the others", "        sleeper.patrol(me);\n        sleeper.has_work(me)\n", "        sleeper.patrol(me);\n        false\n"),
+    ("a worker whose bit was taken sleeps on", "        sleeper.has_work(me) || !self.marks.sees_bit(me) || sleeper.ends()", "        sleeper.has_work(me) || sleeper.ends()"),
 ]
 
 

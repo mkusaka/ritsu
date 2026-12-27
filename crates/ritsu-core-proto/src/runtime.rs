@@ -12,8 +12,8 @@
 //! A worker that ends hands everything over first. See `Shared::retire`.
 use crate::{
     driver::{Driver, Scratch},
-    duty::{Duty, Sleeper},
-    marks::{Me, Queued, Wake as Call},
+    duty::{Duty, Note, Sleeper},
+    marks::{Me, Queued, RingAt},
     park::Parker,
     scope::Limit,
     slab::Slab,
@@ -462,44 +462,58 @@ impl Home {
 struct Asleep<'a> {
     shared: &'a Shared,
     own: &'a mut Own,
-    /// The worker ends and waits for its own tasks only.
-    ending: bool,
 }
 
 impl Sleeper for Asleep<'_> {
-    fn look(&mut self, _: &mut Me) -> bool {
-        let (shared, me) = (self.shared, self.own.me);
-        if self.ending {
-            return shared.has_work(me);
+    fn ends(&mut self) -> bool {
+        self.shared.closing.load(SeqCst)
+    }
+
+    fn has_work(&mut self, _: &mut Me) -> bool {
+        self.shared.has_work(self.own.me)
+    }
+
+    fn others_wait(&mut self) -> bool {
+        let shared = self.shared;
+        shared
+            .others(self.own.me)
+            .any(|peer| shared.workers[peer].lock().spare())
+    }
+
+    fn wait(&mut self, _: &mut Me, in_queue: bool, limited: bool) {
+        let limit = limited.then_some(self.own.patrol);
+        let (me, scratch) = (self.own.me, &mut self.own.scratch);
+        self.shared.driver.wait(me, in_queue, limit, scratch);
+    }
+
+    fn has_events(&mut self) -> bool {
+        self.shared.driver.has_events(&self.own.scratch)
+    }
+
+    fn deliver(&mut self, _: &mut Me, waited: bool) {
+        if !LAZY_ROLE || self.shared.watch.is_none() {
+            self.shared.driver.attend(None);
         }
-        shared.closing.load(SeqCst)
-            || shared.has_work(me)
-            || shared
-                .others(me)
-                .any(|peer| shared.workers[peer].lock().spare())
+        if waited {
+            self.shared.driver.deliver(&mut self.own.scratch);
+        }
     }
 
-    fn sleep(&mut self, me: &mut Me) {
-        self.shared.park(self.own, me, None);
+    fn patrol(&mut self, _: &mut Me) {
+        count(Count::Limits, 1);
+        self.shared.patrol(self.own, sys::time::now(), true);
     }
 
-    fn sleep_and_look(&mut self, me: &mut Me) -> bool {
-        self.shared.wait_or_patrol(self.own, me)
+    fn ring(&mut self, ring: RingAt) {
+        self.shared.driver.ring(ring);
     }
 
-    // Work, a call and the end.
-    fn is_over(&mut self, _: &mut Me) -> bool {
-        let (shared, me) = (self.shared, self.own.me);
-        shared.has_work(me) || !shared.driver.duty.is_asleep(me) || shared.closing.load(SeqCst)
-    }
-
-    fn end_rest(&mut self, _: &mut Me, resting: usize) {
-        self.shared.driver.unpark(resting);
-    }
-
-    fn relieve(&mut self, _: &mut Me, sleeper: usize) {
-        count(Count::Relieved, 1);
-        self.shared.driver.unpark(sleeper);
+    fn note(&mut self, what: Note) {
+        let what = match what {
+            Note::Parks => Count::Sleeps,
+            Note::Relieves => Count::Relieved,
+        };
+        count(what, 1);
     }
 }
 
@@ -565,22 +579,18 @@ impl Shared {
     /// Another thread has queued a task. `movable` tells whether others can take it.
     fn tell(&self, queued: Queued, movable: bool) {
         match self.driver.duty.tell(queued) {
-            Ok(call) => self.wake(call),
+            Ok(call) => self.driver.wake(call),
             // The worker is busy, and nobody knows for how long.
             Err(_) if movable => self.call(),
             Err(_) => {}
         }
     }
 
-    fn wake(&self, call: Call) {
-        self.driver.unpark(call.worker());
-    }
-
     /// Wake one sleeper to look for spare work, unless one is looking already.
     fn call(&self) {
         if let Some(call) = self.driver.duty.call(&mut None) {
             count(Count::Calls, 1);
-            self.wake(call);
+            self.driver.wake(call);
         }
     }
 
@@ -667,32 +677,6 @@ impl Shared {
         worker.pinned.load(Relaxed) > 0 || worker.lock().queue.len() > 0
     }
 
-    fn park(&self, own: &mut Own, place: &mut Me, deadline: Option<Instant>) -> bool {
-        count(Count::Sleeps, 1);
-        self.driver
-            .park(place, deadline, &mut own.scratch, |place| {
-                // The wakes of the events must not call this worker.
-                self.driver.duty.stay_awake(place);
-                if !LAZY_ROLE || self.watch.is_none() {
-                    self.driver.attend(None);
-                }
-            })
-    }
-
-    /// Sleep until the next look at the others is due, and take it. Returns whether the
-    /// sleep is over.
-    fn wait_or_patrol(&self, own: &mut Own, place: &mut Me) -> bool {
-        let deadline = Some(own.patrol);
-        if self.park(own, place, deadline)
-            || self.has_work(own.me)
-            || !self.driver.duty.is_asleep(own.me)
-        {
-            return true;
-        }
-        count(Count::Limits, 1);
-        self.patrol(own, sys::time::now(), true)
-    }
-
     /// One worker, until the runtime closes.
     fn work(&self, current: &Current, own: &mut Own, place: &mut Me) {
         let me = own.me;
@@ -747,11 +731,7 @@ impl Shared {
             let spare = spare && next.is_some();
             let Some(task) = next else {
                 if !self.search(me) {
-                    let mut sleeper = Asleep {
-                        shared: self,
-                        own,
-                        ending: false,
-                    };
+                    let mut sleeper = Asleep { shared: self, own };
                     self.driver.duty.sleep(place, &mut sleeper);
                     // The sleep was a look as well.
                     (turns, looked) = (0, sys::time::now());
@@ -804,11 +784,7 @@ impl Shared {
                 Some(task) => drop(task),
                 None if done => break,
                 None => {
-                    let mut sleeper = Asleep {
-                        shared: self,
-                        own,
-                        ending: true,
-                    };
+                    let mut sleeper = Asleep { shared: self, own };
                     self.driver.duty.sleep_at_end(place, &mut sleeper);
                 }
             }

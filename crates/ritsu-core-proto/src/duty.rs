@@ -32,55 +32,62 @@
 //! If the holder is about to give the role up, then the thread tells nobody. The holder is not
 //! parked, and before it parks again it reads `used` once more.
 //!
+//! **A set token reaches its worker.** The worker writes down where it will wait before its token
+//! says that it is parked. Whoever sets the token of a parked worker looks there and rings.
+//!
 //! Each number or bit is written before the other side is read, so that one of two workers
 //! in a race sees the other. `proofs/watch.rs` proves the claim for any number of workers.
 //! It reads this file as it is compiled. A step in a wrong order does not verify.
-use super::marks::{Attend, Busy, Marks, Me, Queued, Use, Wake};
+use super::marks::{Attend, Busy, Marks, Me, Queued, RingAt, Use, Wake};
 #[cfg(verus_only)]
 use super::*;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
-/// What a worker does between the steps.
+/// For the measurements.
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) enum Note {
+    Parks,
+    /// A worker that leaves wakes a sleeper, so that it takes a limit.
+    Relieves,
+}
+
+/// What the runtime does in one step of a sleep. The steps and their order are below.
 #[cfg_attr(verus_only, verus_verify)]
 pub(crate) trait Sleeper {
-    /// Look once after the bit is set. Returns whether there is a reason not to sleep.
+    /// Whether the runtime ends.
+    fn ends(&mut self) -> bool;
+    /// Whether there is a task in the queue of this worker. Looks under its lock.
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires old(me).pc() is Entering, old(me).seen().bit, old(me).seen().quiet,
-        ensures final(me).went(old(me), if out { Pc::Exit1 } else { Pc::Entering }), !out ==> final(me).is_ready(),
+        ensures final(me).stays(old(me)), final(me).seen() == (if out { old(me).seen() } else { Seen { queue: true, ..old(me).seen() } }),
     ))]
-    fn look(&mut self, me: &mut Me) -> bool;
-    /// Sleep without a limit, until somebody wakes this worker or an event comes.
+    fn has_work(&mut self, me: &mut Me) -> bool;
+    /// Whether a task waits behind another one at another worker.
+    fn others_wait(&mut self) -> bool;
+    /// Wait in the event queue, or else for the bell, until this worker is rung, an event comes
+    /// or, if it is limited, the next look at the others is due. It may return for no reason.
     #[cfg_attr(verus_only, verus_spec(
-        requires old(me).may_sleep(), old(me).is_ready(),
-        ensures final(me).went(old(me), old(me).after_sleep()),
+        requires old(me).bed() is Waits, old(me).at() == if in_queue { Place::Queue } else { Place::Bell },
+        ensures final(me).same(old(me)),
     ))]
-    fn sleep(&mut self, me: &mut Me);
-    /// Sleep until the next look at the others is due, and take it. Returns whether there
-    /// is a reason to leave.
-    #[cfg_attr(verus_only, verus_spec(out =>
-        requires old(me).pc() is Limited || old(me).pc() is Watch, old(me).is_ready(),
-        ensures final(me).went(old(me), old(me).pc()), !out ==> final(me).is_ready(),
-    ))]
-    fn sleep_and_look(&mut self, me: &mut Me) -> bool;
-    /// Whether there is one after a sleep. Being woken to look is none.
-    #[cfg_attr(verus_only, verus_spec(out =>
-        requires old(me).pc() is Woken || old(me).pc() is Watch, old(me).seen().quiet,
-        ensures final(me).went(old(me), if out && old(me).pc() is Woken { Pc::Exit1 } else { old(me).pc() }), !out ==> final(me).is_ready(),
-    ))]
-    fn is_over(&mut self, me: &mut Me) -> bool;
-    /// Wake the watcher that rests.
+    fn wait(&mut self, me: &mut Me, in_queue: bool, limited: bool);
+    /// Whether the wait has brought an event, or a timer is due.
+    fn has_events(&mut self) -> bool;
+    /// The role is free and others may have to take it. Then call the wakers of the events, if the
+    /// worker has waited. They can add tasks to its own queue.
     #[cfg_attr(verus_only, verus_spec(
-        requires old(me).pc() == Pc::Poke(resting as nat),
-        ensures final(me).moved(old(me), Pc::Exit3),
+        requires !old(me).seen().queue,
+        ensures final(me).same(old(me)),
     ))]
-    fn end_rest(&mut self, me: &mut Me, resting: usize);
-    /// Wake a sleeper so that it takes a limit.
+    fn deliver(&mut self, me: &mut Me, waited: bool);
+    /// Look at the others and take a task that waits. It comes to the own queue.
     #[cfg_attr(verus_only, verus_spec(
-        requires old(me).pc() == Pc::Wake(sleeper as nat),
-        ensures final(me).moved(old(me), Pc::Awake),
+        ensures final(me).stays(old(me)), final(me).seen() == (Seen { queue: false, ..old(me).seen() }),
     ))]
-    fn relieve(&mut self, me: &mut Me, sleeper: usize);
+    fn patrol(&mut self, me: &mut Me);
+    /// Ring the bell of a worker, or in the event queue.
+    fn ring(&mut self, ring: RingAt);
+    fn note(&mut self, what: Note);
 }
 
 /// One bit for each worker.
@@ -151,11 +158,11 @@ impl Duty {
     pub(crate) fn sleep<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) {
         self.enter(me);
         // Everything queued before the bit was visible is seen here.
-        if !sleeper.look(me) {
+        if !sleeper.ends() && !sleeper.has_work(me) && !sleeper.others_wait() {
             if self.watched {
                 self.watch(me, sleeper);
             } else {
-                sleeper.sleep(me);
+                self.park(me, sleeper, false);
             }
         }
         // Also after finding work at once.
@@ -169,8 +176,8 @@ impl Duty {
     ))]
     pub(crate) fn sleep_at_end<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) {
         self.enter(me);
-        if !sleeper.look(me) {
-            sleeper.sleep(me);
+        if !sleeper.has_work(me) {
+            self.park(me, sleeper, false);
         }
         self.leave(me, sleeper);
     }
@@ -189,7 +196,7 @@ impl Duty {
     #[cfg_attr(verus_only, verifier::exec_allows_no_decreases_clause)]
     #[cfg_attr(verus_only, verus_spec(
         requires self.has(old(me)), old(me).pc() is Entering, old(me).is_ready(), self.watched,
-        ensures self.has(final(me)), final(me).pc() is Exit1,
+        ensures self.has(final(me)), final(me).pc() is Exit1 || final(me).pc() is Woken,
     ))]
     fn watch<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) {
         #[cfg_attr(verus_only, verus_spec(invariant self.has(me), self.watched, me.pc() is Entering || me.pc() is Woken, me.is_ready()))]
@@ -205,7 +212,7 @@ impl Duty {
     #[cfg_attr(verus_only, verifier::exec_allows_no_decreases_clause)]
     #[cfg_attr(verus_only, verus_spec(out =>
         requires self.has(old(me)), old(me).pc() is Entering || old(me).pc() is Woken, old(me).is_ready(), self.watched,
-        ensures self.has(final(me)), if out { final(me).pc() is Exit1 } else { final(me).pc() is Entering || final(me).pc() is Woken }, !out ==> final(me).is_ready(),
+        ensures self.has(final(me)), final(me).pc() is Entering || final(me).pc() is Woken, out ==> final(me).pc() is Woken, !out ==> final(me).is_ready(),
     ))]
     fn sleep_deep<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) -> bool {
         // Neither counted nor the watcher here.
@@ -215,10 +222,10 @@ impl Duty {
             // A watcher that leaves clears its number and then looks at the bits.
             let watched = self.marks.is_watched(me);
             if watched {
-                sleeper.sleep(me);
+                self.park(me, sleeper, false);
             }
             self.marks.clear_deep(me);
-            if watched && sleeper.is_over(me) {
+            if watched && self.is_over(me, sleeper) {
                 return true;
             }
         }
@@ -230,12 +237,12 @@ impl Duty {
     #[cfg_attr(verus_only, verifier::exec_allows_no_decreases_clause)]
     #[cfg_attr(verus_only, verus_spec(out =>
         requires self.has(old(me)), old(me).pc() is Limited, old(me).is_ready(), self.watched,
-        ensures self.has(final(me)), if out { final(me).pc() is Exit1 } else { final(me).pc() is Woken }, !out ==> final(me).is_ready(),
+        ensures self.has(final(me)), final(me).pc() is Exit1 || final(me).pc() is Woken, !out ==> final(me).pc() is Woken, !out ==> final(me).is_ready(),
     ))]
     fn sleep_limited<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) -> bool {
         #[cfg_attr(verus_only, verus_spec(invariant self.has(me), self.watched, me.pc() is Limited, me.is_ready()))]
         loop {
-            if sleeper.sleep_and_look(me) {
+            if self.sleep_and_look(me, sleeper) {
                 self.marks.uncount(me);
                 return true;
             }
@@ -248,11 +255,11 @@ impl Duty {
             self.marks.set_deep(me);
             let left = self.leave_unless_last(me);
             if left {
-                sleeper.sleep(me);
+                self.park(me, sleeper, false);
             }
             self.marks.clear_deep(me);
             if left {
-                return sleeper.is_over(me);
+                return self.is_over(me, sleeper);
             }
         }
     }
@@ -274,18 +281,67 @@ impl Duty {
                 self.marks.set_resting(me);
                 // Whoever wakes up after this look sees that we rest.
                 if self.marks.are_asleep(self.all, me) {
-                    sleeper.sleep(me);
+                    self.park(me, sleeper, false);
                 }
                 self.marks.clear_resting(me);
                 quiet = false;
-                if sleeper.is_over(me) {
+                if self.is_over(me, sleeper) {
                     return;
                 }
             }
-            if sleeper.sleep_and_look(me) {
+            if self.sleep_and_look(me, sleeper) {
                 return;
             }
         }
+    }
+
+    /// Sleep until the next look at the others is due, and take it. Returns whether there is a
+    /// reason to leave.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires self.has(old(me)), old(me).pc() is Limited || old(me).pc() is Watch, old(me).is_ready(),
+        ensures self.has(final(me)), final(me).pc() == old(me).pc(), !out ==> final(me).is_ready(),
+    ))]
+    fn sleep_and_look<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) -> bool {
+        if self.park(me, sleeper, true) || sleeper.has_work(me) || !self.marks.sees_bit(me) {
+            return true;
+        }
+        sleeper.patrol(me);
+        sleeper.has_work(me)
+    }
+
+    /// Whether there is a reason to leave: work, a call or the end. Being woken to look is none.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires self.has(old(me)), old(me).pc() is Woken || old(me).pc() is Watch, old(me).seen().quiet,
+        ensures self.has(final(me)), final(me).pc() == old(me).pc(), !out ==> final(me).is_ready(),
+    ))]
+    fn is_over<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) -> bool {
+        sleeper.has_work(me) || !self.marks.sees_bit(me) || sleeper.ends()
+    }
+
+    /// Sleep once, in the event queue if nobody else is there. Returns whether the token was set.
+    #[cfg_attr(verus_only, verus_spec(
+        requires self.has(old(me)), sleeps(on_way(old(me).pc())), old(me).is_ready(),
+        ensures self.has(final(me)), final(me).pc() == over(on_way(old(me).pc())), final(me).seen() == old(me).seen().forgotten(),
+    ))]
+    fn park<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S, limited: bool) -> bool {
+        sleeper.note(Note::Parks);
+        let in_queue = self.take_role(me);
+        self.marks.make_bed(me, in_queue);
+        let waited = self.marks.try_park(me);
+        if waited {
+            sleeper.wait(me, in_queue, limited);
+        }
+        let woken = self.marks.take_token(me);
+        if in_queue {
+            self.marks.end_role(me);
+            // After the limit alone the worker still counts as asleep.
+            if woken || sleeper.has_events() {
+                // The wakes of the events must not call this worker.
+                self.marks.stay_awake(me);
+                sleeper.deliver(me, waited);
+            }
+        }
+        woken
     }
 
     /// Give up the limit unless nobody else has one. This has to be one step: if the count
@@ -309,20 +365,25 @@ impl Duty {
 
     /// The worker sleeps no more. It hands on what the others need.
     #[cfg_attr(verus_only, verus_spec(
-        requires self.has(old(me)), old(me).pc() is Exit1,
+        requires self.has(old(me)), old(me).pc() is Exit1 || old(me).pc() is Entering || old(me).pc() is Woken,
         ensures self.has(final(me)), self.is_awake(final(me)),
     ))]
     fn leave<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) {
         self.marks.clear_asleep(me);
         if self.marks.is_resting(me) {
             if let Some(resting) = self.marks.take_resting(me) {
-                sleeper.end_rest(me, resting);
+                if let Some(ring) = self.marks.relieve(me, resting) {
+                    sleeper.ring(self.marks.find(ring));
+                }
             }
         }
         if self.watched && self.marks.counted(me) == 0 {
             let deep = self.marks.deep(me);
             if deep != 0 {
-                sleeper.relieve(me, deep.trailing_zeros() as usize);
+                sleeper.note(Note::Relieves);
+                if let Some(ring) = self.marks.relieve(me, deep.trailing_zeros() as usize) {
+                    sleeper.ring(self.marks.find(ring));
+                }
             }
         }
     }
@@ -337,13 +398,30 @@ impl Duty {
         self.marks.tell(queued)
     }
 
-    /// Right after its sleep a worker says that it needs no wake.
-    #[cfg_attr(verus_only, verus_spec(
-        requires self.has(old(me)), !old(me).seen().bit,
-        ensures final(me).moved(old(me), old(me).pc()),
-    ))]
-    pub(crate) fn stay_awake(&self, me: &mut Me) {
-        self.marks.stay_awake(me);
+    /// Wake a worker whose bit was taken. The caller has to ring if this says where.
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound(), self.must_wake(&wake)))]
+    #[allow(clippy::manual_map, reason = "the proof does not look into closures")]
+    pub(crate) fn wake(&self, wake: Wake) -> Option<RingAt> {
+        match self.marks.wake(wake) {
+            Some(ring) => Some(self.marks.find(ring)),
+            None => None,
+        }
+    }
+
+    /// End the sleep of a worker for another reason, or the next one if it does not sleep.
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound(), worker < self.workers()))]
+    #[allow(clippy::manual_map, reason = "the proof does not look into closures")]
+    pub(crate) fn notify(&self, worker: usize) -> Option<RingAt> {
+        match self.marks.notify(worker) {
+            Some(ring) => Some(self.marks.find(ring)),
+            None => None,
+        }
+    }
+
+    /// Whether a worker that waits for its bell goes on waiting.
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound(), worker < self.workers()))]
+    pub(crate) fn is_parked(&self, worker: usize) -> bool {
+        self.marks.is_parked(worker)
     }
 
     #[cfg_attr(verus_only, verus_spec(requires self.is_sound(), worker < self.workers()))]
@@ -424,7 +502,7 @@ impl Duty {
     #[cfg_attr(verus_only, verus_spec(out =>
         requires self.may_look(old(me)),
         ensures
-            self.knows(final(me)), final(me).seen() == old(me).seen(), final(me).pc() == on_way(old(me).pc()),
+            self.knows(final(me)), final(me).seen() == old(me).seen(), final(me).pc() == on_way(old(me).pc()), final(me).bed() is Unset,
             final(me).at() == (if final(me).pc() is Awake { if out { Place::Looking } else { Place::Out } } else if out { Place::Queue } else { Place::Bell }),
     ))]
     pub(crate) fn take_role(&self, me: &mut Me) -> bool {
@@ -432,7 +510,7 @@ impl Duty {
     }
 
     #[cfg_attr(verus_only, verus_spec(
-        requires self.knows(old(me)), old(me).at() == Place::Leaving || old(me).at() == Place::Looking,
+        requires self.knows(old(me)), old(me).at() == Place::Leaving || old(me).at() == Place::Looking, old(me).bed() is Unset,
         ensures self.has(final(me)), final(me).pc() == old(me).pc(), final(me).seen() == old(me).seen(),
     ))]
     pub(crate) fn end_role(&self, me: &mut Me) {
@@ -443,6 +521,11 @@ impl Duty {
     #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
     pub(crate) fn waiter(&self) -> Option<usize> {
         self.marks.waiter().checked_sub(1)
+    }
+
+    #[cfg(ritsu_model)]
+    pub(crate) fn describe_seat(&self, worker: usize) -> String {
+        self.marks.describe_seat(worker)
     }
 
     #[cfg(ritsu_model)]

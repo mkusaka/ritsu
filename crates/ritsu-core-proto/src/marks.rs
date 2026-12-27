@@ -3,7 +3,7 @@
 //!
 //! All are SeqCst. The rules need that one of two workers in a race sees the other, and
 //! weaker orderings do not promise this.
-use crate::sys::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
+use crate::sys::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::SeqCst};
 
 /// One worker in the rules of its sleep. Made once for each, and neither cloned nor copied.
 pub(crate) struct Me {
@@ -39,13 +39,6 @@ pub(crate) struct Wake {
     worker: usize,
 }
 
-impl Wake {
-    /// The one to wake.
-    pub(crate) fn worker(self) -> usize {
-        self.worker
-    }
-}
-
 /// This worker counts as searching, and the caller is about to take its bit.
 pub(crate) struct Aim {
     worker: usize,
@@ -65,9 +58,35 @@ pub(crate) struct Use(());
 #[must_use = "nobody may wait for the events"]
 pub(crate) struct Attend(());
 
+/// The token of a parked worker was set. It may not look at the token before it is rung.
+#[must_use = "the worker does not notice its token"]
+pub(crate) struct Ring {
+    worker: usize,
+}
+
+/// Where to ring.
+#[must_use = "the worker does not notice its token"]
+pub(crate) struct RingAt {
+    pub(crate) worker: usize,
+    /// It waits in the event queue, and not for its bell.
+    pub(crate) in_queue: bool,
+}
+
 /// The worker does not sleep, or somebody else wakes it already. Only the look at its bit
 /// makes this value.
 pub(crate) struct Busy(());
+
+const EMPTY: u8 = 0;
+const PARKED: u8 = 1;
+const NOTIFIED: u8 = 2;
+
+/// The sleep of one worker at a place.
+#[repr(align(128))]
+struct Seat {
+    token: AtomicU8,
+    /// Whether it waits in the event queue. Written before PARKED.
+    in_queue: AtomicBool,
+}
 
 pub(crate) struct Marks {
     /// One bit for each worker that sleeps or is about to.
@@ -87,6 +106,7 @@ pub(crate) struct Marks {
     used: AtomicUsize,
     /// The number plus one of the worker that waits in the event queue or looks into it.
     role: AtomicUsize,
+    seats: Box<[Seat]>,
 }
 
 impl Marks {
@@ -101,6 +121,12 @@ impl Marks {
             searching: AtomicU64::new(0),
             used: AtomicUsize::new(0),
             role: AtomicUsize::new(0),
+            seats: (0..workers)
+                .map(|_| Seat {
+                    token: AtomicU8::new(EMPTY),
+                    in_queue: AtomicBool::new(false),
+                })
+                .collect(),
         };
         (marks, (0..workers).map(|worker| Me { worker }).collect())
     }
@@ -125,6 +151,10 @@ impl Marks {
     }
     pub(crate) fn asleep(&self) -> u64 {
         self.asleep.load(SeqCst)
+    }
+    /// Whether the bit of this worker is still set.
+    pub(crate) fn sees_bit(&self, me: &mut Me) -> bool {
+        self.asleep.load(SeqCst) & (1 << me.worker) != 0
     }
     pub(crate) fn are_asleep(&self, all: u64, _me: &mut Me) -> bool {
         self.asleep.load(SeqCst) == all
@@ -245,6 +275,55 @@ impl Marks {
     }
     pub(crate) fn waiter(&self) -> usize {
         self.role.load(SeqCst)
+    }
+
+    // The token. A waker sets it, and only the one that replaces PARKED has to ring.
+
+    pub(crate) fn make_bed(&self, me: &mut Me, in_queue: bool) {
+        self.seats[me.worker].in_queue.store(in_queue, SeqCst);
+    }
+    /// Fails if the token is set already.
+    pub(crate) fn try_park(&self, me: &mut Me) -> bool {
+        self.seats[me.worker]
+            .token
+            .compare_exchange(EMPTY, PARKED, SeqCst, SeqCst)
+            .is_ok()
+    }
+    /// Whether the token is not set yet.
+    pub(crate) fn is_parked(&self, worker: usize) -> bool {
+        self.seats[worker].token.load(SeqCst) == PARKED
+    }
+    /// Returns whether it was set.
+    pub(crate) fn take_token(&self, me: &mut Me) -> bool {
+        self.seats[me.worker].token.swap(EMPTY, SeqCst) == NOTIFIED
+    }
+    fn set_token(&self, worker: usize) -> Option<Ring> {
+        let was_parked = self.seats[worker].token.swap(NOTIFIED, SeqCst) == PARKED;
+        was_parked.then_some(Ring { worker })
+    }
+    /// By the one who took the bit.
+    pub(crate) fn wake(&self, wake: Wake) -> Option<Ring> {
+        self.set_token(wake.worker)
+    }
+    /// By a worker that hands a duty on.
+    pub(crate) fn relieve(&self, _me: &mut Me, sleeper: usize) -> Option<Ring> {
+        self.set_token(sleeper)
+    }
+    /// By anyone for another reason.
+    pub(crate) fn notify(&self, worker: usize) -> Option<Ring> {
+        self.set_token(worker)
+    }
+    pub(crate) fn find(&self, ring: Ring) -> RingAt {
+        RingAt {
+            worker: ring.worker,
+            in_queue: self.seats[ring.worker].in_queue.load(SeqCst),
+        }
+    }
+
+    #[cfg(ritsu_model)]
+    pub(crate) fn describe_seat(&self, worker: usize) -> String {
+        let seat = &self.seats[worker];
+        format!("{:?} in queue {:?}", seat.token, seat.in_queue)
     }
 
     #[cfg(ritsu_model)]

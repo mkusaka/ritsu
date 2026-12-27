@@ -8,8 +8,6 @@ direct  crates/ritsu-check/src/sequence.rs wake
 direct  crates/ritsu-check/src/subject.rs drop
 direct  crates/ritsu-check/src/subject.rs payload
 direct  crates/ritsu-core-proto/src/driver.rs close
-direct  crates/ritsu-core-proto/src/driver.rs park
-direct  crates/ritsu-core-proto/src/driver.rs unpark
 direct  crates/ritsu-core-proto/src/marks.rs add
 direct  crates/ritsu-core-proto/src/marks.rs aim
 direct  crates/ritsu-core-proto/src/marks.rs clear_asleep
@@ -19,14 +17,18 @@ direct  crates/ritsu-core-proto/src/marks.rs clear_searching
 direct  crates/ritsu-core-proto/src/marks.rs count
 direct  crates/ritsu-core-proto/src/marks.rs end_role
 direct  crates/ritsu-core-proto/src/marks.rs end_watch
+direct  crates/ritsu-core-proto/src/marks.rs make_bed
 direct  crates/ritsu-core-proto/src/marks.rs remove
 direct  crates/ritsu-core-proto/src/marks.rs set_asleep
 direct  crates/ritsu-core-proto/src/marks.rs set_deep
 direct  crates/ritsu-core-proto/src/marks.rs set_resting
+direct  crates/ritsu-core-proto/src/marks.rs set_token
 direct  crates/ritsu-core-proto/src/marks.rs stay_awake
 direct  crates/ritsu-core-proto/src/marks.rs stop_search
 direct  crates/ritsu-core-proto/src/marks.rs take_asleep
 direct  crates/ritsu-core-proto/src/marks.rs take_resting
+direct  crates/ritsu-core-proto/src/marks.rs take_token
+direct  crates/ritsu-core-proto/src/marks.rs try_park
 direct  crates/ritsu-core-proto/src/marks.rs try_role
 direct  crates/ritsu-core-proto/src/marks.rs try_uncount
 direct  crates/ritsu-core-proto/src/marks.rs try_watch
