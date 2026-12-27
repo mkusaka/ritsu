@@ -18,6 +18,8 @@ webpki-roots = ["dep:webpki-roots"]
 platform-verifier = ["dep:rustls-platform-verifier"]
 # An https connector for the ritsu-http client.
 http = ["dep:ritsu-http"]
+# Only for this crate's tests with exact timing.
+test-clock = ["ritsu/test-clock"]
 
 [dependencies]
 ritsu = { path = "../ritsu" }
@@ -38,3 +40,7 @@ required-features = ["http", "webpki-roots"]
 [[test]]
 name = "https"
 required-features = ["http"]
+
+[[test]]
+name = "rhythm"
+required-features = ["test-clock"]

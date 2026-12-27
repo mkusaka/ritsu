@@ -1,7 +1,7 @@
 //! How a stream provides its two directions.
 use ritsu::{
     future::race,
-    io::{sleep, AsyncRead, AsyncWrite, OwnedReadHalf, OwnedWriteHalf, Stream},
+    io::{now, sleep, AsyncRead, AsyncWrite, OwnedReadHalf, OwnedWriteHalf, Stream, Timer},
 };
 use std::{
     fmt,
@@ -60,11 +60,14 @@ impl<R: AsyncRead + 'static, W: AsyncWrite + 'static> Transport for (R, W) {
 
 /// Adapts a stream that cannot be split.
 ///
-/// The directions take turns. A waiting one gives up the stream as soon as the
-/// other wants it, after 2 ms at first and at most 64 ms while both are blocked.
-/// Neither can therefore stop the other, but progress can be this late.
+/// The directions share the stream on demand. A waiting read lets a write try
+/// at once. A blocked write lets go as soon as a read waits, unless it has only
+/// just begun, for at most 16 ms. It then tries again after every completed read
+/// and from time to time, at most 64 ms apart. Once an attempt has lasted 16 ms,
+/// the next read gets the stream at once, however short it is and whenever it
+/// comes. No rhythm of reads that give up early can therefore miss every turn.
 ///
-/// Giving up drops a pending read or write. Unlike other transports, this one
+/// Letting go drops a pending read or write. Unlike other transports, this one
 /// needs a stream that keeps the contract of `AsyncWrite` as well. A dropped
 /// write must have written nothing. Otherwise a record could be torn, which the
 /// peer detects.
@@ -81,14 +84,19 @@ impl<S: AsyncRead + AsyncWrite + 'static> Transport for Unsplit<S> {
             next: None,
             waiting: [None, None],
             holder: None,
+            reads: 0,
+            paused: None,
         }));
         let half = |side| UnsplitHalf {
             home: home.clone(),
             side,
         };
-        (half(0), half(1))
+        (half(READ), half(WRITE))
     }
 }
+
+const READ: usize = 0;
+const WRITE: usize = 1;
 
 /// One direction of an [`Unsplit`] stream.
 pub struct UnsplitHalf<S> {
@@ -110,6 +118,10 @@ struct Home<S> {
     waiting: [Option<Waker>; 2],
     /// Woken when another side begins to wait for the stream in use.
     holder: Option<Waker>,
+    /// Completed reads. A peer that sends has probably received as well.
+    reads: u64,
+    /// A blocked write waiting for the next completed read.
+    paused: Option<Waker>,
 }
 
 fn wake(waker: Option<Waker>) {
@@ -180,8 +192,23 @@ impl<S> Drop for Loan<'_, S> {
     }
 }
 
+/// Wait until a read completes after this many.
+async fn next_read<S>(home: &Mutex<Home<S>>, seen: u64) {
+    poll_fn(|cx| {
+        let mut home = home.lock().unwrap();
+        if home.reads != seen {
+            return Poll::Ready(());
+        }
+        let old = home.paused.replace(cx.waker().clone());
+        drop(home);
+        drop(old);
+        Poll::Pending
+    })
+    .await
+}
+
 impl<S> Loan<'_, S> {
-    /// Wait until the other side wants the stream.
+    /// Wait until the other side waits for the stream.
     async fn wanted(home: &Mutex<Home<S>>, side: usize) {
         poll_fn(|cx| {
             let mut home = home.lock().unwrap();
@@ -207,12 +234,18 @@ enum Operation<'a> {
 impl<S: AsyncRead + AsyncWrite> UnsplitHalf<S> {
     async fn run(&mut self, mut operation: Operation<'_>) -> io::Result<usize> {
         const FIRST: Duration = Duration::from_millis(2);
-        const LONGEST: Duration = Duration::from_millis(64);
+        const LONGEST_HOLD: Duration = Duration::from_millis(16);
+        const LONGEST_PAUSE: Duration = Duration::from_millis(64);
         let (home, side) = (&*self.home, self.side);
-        let mut slice = FIRST;
+        // Time that an attempt is sure to get. It grows, because an operation
+        // may need several polls to complete.
+        let mut hold = Duration::ZERO;
+        let mut pause = FIRST;
         loop {
-            let turn = Turn { home, side };
-            let stream = poll_fn(|cx| turn.poll(cx)).await;
+            let stream = {
+                let turn = Turn { home, side };
+                poll_fn(|cx| turn.poll(cx)).await
+            };
             let mut loan = Loan {
                 home,
                 side,
@@ -227,15 +260,36 @@ impl<S: AsyncRead + AsyncWrite> UnsplitHalf<S> {
                     Operation::Close => stream.close_write().await.map(|()| 0),
                 })
             };
+            let end = now() + hold;
             let interruption = async {
                 Loan::wanted(home, side).await;
-                sleep(slice).await;
+                Timer::at(end).await;
+                // Never let go for a side that has given up in the meantime.
+                // It would come back too late, and find the next attempt just
+                // begun. Hold on instead, and let go once it returns.
+                Loan::wanted(home, side).await;
                 None
             };
             if let Some(result) = race(attempt, interruption).await {
+                drop(loan);
+                if side == READ {
+                    let mut home = home.lock().unwrap();
+                    home.reads = home.reads.wrapping_add(1);
+                    let paused = home.paused.take();
+                    drop(home);
+                    wake(paused);
+                }
                 return result;
             }
-            slice = LONGEST.min(2 * slice);
+            let seen = home.lock().unwrap().reads;
+            drop(loan);
+            if side == WRITE {
+                // Waiting in the queue would interrupt the read. Come back
+                // later instead.
+                race(sleep(pause), next_read(home, seen)).await;
+                pause = LONGEST_PAUSE.min(2 * pause);
+            }
+            hold = LONGEST_HOLD.min(FIRST.max(2 * hold));
         }
     }
 }

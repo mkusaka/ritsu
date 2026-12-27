@@ -282,6 +282,14 @@ impl<S: Transport> TlsReadHalf<S> {
                 if let Poll::Ready(result) = fill.as_mut().poll(cx) {
                     return Poll::Ready(result);
                 }
+                // The read may have asked the send for an unsplit stream. Let
+                // it answer in this poll, in case the caller polls only once.
+                if shared.sender.lock().unwrap().is_woken() {
+                    shared.push(cx, Side::Read);
+                    if let Poll::Ready(result) = fill.as_mut().poll(cx) {
+                        return Poll::Ready(result);
+                    }
+                }
                 // The peer cannot answer what never reached it. Input that
                 // did arrive comes first, since a peer may answer and leave.
                 shared.sender.lock().unwrap().check()?;
@@ -531,9 +539,24 @@ impl<S: Transport> TlsStream<S> {
 
 impl<S: Transport> fmt::Debug for TlsStream<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TlsStream")
+        let shared = &self.write.shared;
+        let mut output = f.debug_struct("TlsStream");
+        output
             .field("protocol", &self.facts.version)
-            .finish_non_exhaustive()
+            .field("unprocessed_input", &self.read.receiver.input().len());
+        // Another half may be running. Do not wait for it.
+        if let Ok(sender) = shared.sender.try_lock() {
+            output
+                .field("sending", &!sender.is_idle())
+                .field("send_failed", &sender.failed());
+        }
+        if let Ok(session) = shared.session.try_lock() {
+            output
+                .field("queued_records", &session.conn.wants_write())
+                .field("failure", &session.failure)
+                .field("closed", &session.closed);
+        }
+        output.finish_non_exhaustive()
     }
 }
 impl<S: Transport> fmt::Debug for TlsReadHalf<S> {

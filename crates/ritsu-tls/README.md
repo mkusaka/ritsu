@@ -102,9 +102,9 @@ direction. Call `shutdown` or `close_write` first.
 
 This needs the two directions of the inner stream, which the `Transport` trait
 provides. Ritsu's sockets, `TlsStream` itself and any pair of a reader and a writer
-implement it. Wrap other streams in `Unsplit`. Its directions take turns, so data
-can arrive up to 64 ms late while both are blocked. It drops pending writes, which
-must have written nothing, as `AsyncWrite` requires.
+implement it. Wrap other streams in `Unsplit`. Its directions share the stream, so a
+blocked write can continue up to 64 ms late while reads use it too. It drops pending
+writes, which must have written nothing, as `AsyncWrite` requires.
 
 ## Known issue
 
