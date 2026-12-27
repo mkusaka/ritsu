@@ -780,3 +780,11 @@ The runtime test closes the queue and panics from the callback. It checks
 that both detached values retain their identity and that the rejected
 sender recovers its original input. Catching the unwind and callback
 termination remain assumptions.
+
+The selected-reader cut in the same proof retains the head value across
+retirement of its unused poll observer and delivery of the selected writer.
+It consumes one unit of budget, leaves the reader book intact and returns
+independent callback receipts. The [committed transfer test](../crates/ritsu/tests/committed.rs)
+refills the slot from the writer callback before panicking. It checks
+the original reader result, the nested input, and the overdue sender's
+eventual priority against a fresh send.

@@ -191,3 +191,41 @@ fn pipe_half_drop_preserves_eof_and_broken_pipe() {
         std::io::ErrorKind::BrokenPipe
     );
 }
+
+#[test]
+fn a_selected_reader_keeps_its_payload_when_the_writer_refills_then_panics() {
+    struct Refill(channel::Sender<Arc<()>>, Arc<()>);
+    impl Wake for Refill {
+        fn wake(self: Arc<Self>) {
+            self.0.try_send(self.1.clone()).unwrap();
+            panic!("refilled during the wake");
+        }
+    }
+
+    let (tx, rx) = channel::bounded(1);
+    let mut reader = std::pin::pin!(rx.recv());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(reader.as_mut().poll(&mut cx).is_pending());
+    let item = Arc::new(());
+    tx.try_send(item.clone()).unwrap();
+    let input = Arc::new(());
+    let mut writer = std::pin::pin!(tx.send(input.clone()));
+    let other = Arc::new(());
+    let callback = Waker::from(Arc::new(Refill(tx.clone(), other.clone())));
+    assert!(writer
+        .as_mut()
+        .poll(&mut Context::from_waker(&callback))
+        .is_pending());
+
+    let executor = LocalExecutor::new();
+    let received = executor.run_until(reader).unwrap();
+    assert!(Arc::ptr_eq(&received, &item));
+    assert!(writer.as_mut().poll(&mut cx).is_pending());
+    assert!(Arc::ptr_eq(&rx.try_recv().unwrap(), &other));
+    assert!(matches!(
+        tx.try_send(Arc::new(())),
+        Err(channel::TrySendError::Full(_))
+    ));
+    executor.run_until(writer).unwrap();
+    assert!(Arc::ptr_eq(&rx.try_recv().unwrap(), &input));
+}

@@ -190,7 +190,7 @@ fn cancelling_a_reserved_reacquisition_transfers_both_rights_on_unwind() {
     let changed = Condvar::new();
     let mut first = Box::pin(changed.wait(lock.try_lock().unwrap()));
     assert!(poll(first.as_mut()).is_pending());
-    let mut second = Box::pin(changed.wait(lock.try_lock().unwrap()));
+    let mut second = std::pin::pin!(changed.wait(lock.try_lock().unwrap()));
     let notice = Arc::new(Observer(AtomicUsize::new(0), false));
     let waker = Waker::from(notice.clone());
     assert!(second

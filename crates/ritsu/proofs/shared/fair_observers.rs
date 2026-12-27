@@ -431,3 +431,52 @@ fn dispatch_batch<T,W,R,A:Fn(W)->R>(
     }
 }
 }
+
+verus! {
+// Selected reader with positive budget. Retire the prepared observer
+// before invoking the writer and retain the dequeued item through both.
+fn dispatch_reader<T,W,D,R,B:FnOnce(W)->D,A:Fn(W)->R>(
+    fifo:&mut VecDeque<PPtr<T>>,limit:usize,
+    readers:&mut BTreeMap<u128,PPtr<W>>,writers:&mut BTreeMap<u128,PPtr<W>>,
+    Tracked(rr):Tracked<&WakeRights<W>>,Tracked(wr):Tracked<&mut WakeRights<W>>,
+    next:&mut u128,ticket:&mut Option<u128>,wake:W,
+    Tracked(rights):Tracked<&mut Seq<PointsTo<T>>>,older:usize,reserved:usize,left:u32,
+    retire:B,action:A,
+    Ghost(overdue):Ghost<Set<u128>>,Ghost(r):Ghost<Set<u128>>,Ghost(w):Ghost<Set<u128>>)
+    ->(out:(T,u32,Ghost<Option<(u128,PPtr<W>)>>,D,Option<R>))
+    requires btree_map_wf(old(readers)),btree_map_wf(old(writers)),
+        matches_fifo(old(fifo)@,*old(rights)),
+        old(fifo)@.len()<=limit,old(ticket).is_some(),r.contains(old(ticket).unwrap()),
+        live_ok(old(readers)@,old(readers)@.dom().union(r),*old(next)),
+        overdue.subset_of(old(readers)@.dom().union(r)),reserved==overdue.len(),left>0,
+        older==reserved_before(overdue,old(ticket).unwrap()).len(),
+        older<old(fifo)@.len(),
+        state(old(readers)@,r,false,old(fifo)@.len() as usize,limit),
+        state(old(writers)@,w,true,old(fifo)@.len() as usize,limit),
+        witnesses(old(readers)@,*rr),witnesses(old(writers)@,*old(wr)),
+        retire.requires((wake,)),forall|observer:W| #[trigger] action.requires((observer,)),
+    ensures btree_map_wf(final(readers)),btree_map_wf(final(writers)),
+        final(readers)@==old(readers)@,witnesses(final(readers)@,*rr),
+        witnesses(final(writers)@,*final(wr)),*final(wr)==remaining_rights(*old(wr),out.2@),
+        super::claim_if(old(writers)@,final(writers)@,out.2@,old(fifo)@.len()==limit),
+        matches_fifo(final(fifo)@,*final(rights)),
+        old(rights).len()>0,out.0==old(rights)[0].value(),*final(rights)==old(rights).drop_first(),
+        final(ticket).is_none(),*final(next)==*old(next),out.1+1==left,
+        retire.ensures((wake,),out.3),dispatched(*old(wr),out.2@,out.4,action),
+{
+    let ghost before=writers@;
+    let (ptr,Tracked(right))=PPtr::new(wake);
+    let (value,unused,_,writer,balance,_)=owned_pop(fifo,limit,readers,writers,next,ticket,
+        ptr,Tracked(&mut *rights),older,reserved,left,Ghost(overdue),Ghost(r),Ghost(w));
+    let ghost chosen=writer;
+    assert(removal(before,writers@,writer));
+    let old_wake=unused.unwrap().into_inner(Tracked(right));
+    let peer=take_callback(Ghost(before),Ghost(writers@),Tracked(&mut *wr),writer);
+    let retired=retire(old_wake);
+    let delivered=match peer {Some(observer)=>Some(action(observer)),None=>None};
+    proof {
+        if let Some((k,_))=chosen {assert(old(wr).contains_key(k));}
+    }
+    (value,balance,Ghost(chosen),retired,delivered)
+}
+}

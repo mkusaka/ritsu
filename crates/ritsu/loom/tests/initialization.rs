@@ -16,11 +16,11 @@ use wait_steps::*;
 #[path = "../../src/primitives/grant_steps.rs"]
 mod grant_steps;
 use grant_steps::*;
+#[path = "../../src/sync/init_steps.rs"]
+mod init_steps;
 #[allow(dead_code)]
 #[path = "../../src/primitives/mutex_steps.rs"]
 mod mutex_steps;
-#[path = "../../src/sync/init_steps.rs"]
-mod init_steps;
 use init_steps::*;
 
 #[test]
@@ -175,7 +175,11 @@ fn cancelling_reacquisition_during_release_keeps_the_two_queues_independent() {
             let mut q = notices.lock().unwrap();
             let (old, selected) = abandon(&mut q, &mut notification);
             assert!(old.is_none());
-            assert!(redirect(selected, id, finish_single(&mut single, id, count)));
+            assert!(redirect(
+                selected,
+                id,
+                finish_single(&mut single, id, count)
+            ));
             let chosen = extract(&mut q);
             grant_single(&mut single, &chosen);
             chosen
