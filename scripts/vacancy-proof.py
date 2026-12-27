@@ -501,6 +501,9 @@ if __name__ == '__main__':
             ('if edit==LaneEdit::Take(0)', 'if edit==LaneEdit::Keep',
              'rank_step', 'assertion failed'),
             ('let binding=id;', 'let binding=victim;', 'checked_steal', 'postcondition not satisfied'),
+            ('(notify,signal,body,removed,result,slot,cleared,ask)',
+             '(notify,None,body,removed,result,slot,cleared,ask)',
+             'refill_cancel', 'postcondition not satisfied'),
             ('owner=Some(waker);', 'owner=None;', 'release_window', 'postcondition not satisfied'),
             ('posted.drain(&mut inbox.live,Ghost(1))', 'posted',
              'cancelled_turn', 'assertion failed'),
@@ -557,7 +560,8 @@ if __name__ == '__main__':
             elif target in {'remove', 'detach'}:
                 source = map_control
                 scope = ['--verify-only-module', 'vacancy_map']
-            elif target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding', 'advance_poll'}:
+            elif target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding',
+                           'advance_poll', 'refill_cancel'}:
                 scope = ['--verify-only-module', 'fleet::execution']
             else:
                 scope = ['--verify-root']

@@ -43,7 +43,9 @@ fn checked_admit<F,H>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
         lane_represents(*old(inbox),f.workers[w],returned),old(inbox).live<=cap,
         !old(inbox).closed,!old(inbox).refusing,f.workers[w].live<cap,movable ==> directory,
         !f.jobs.contains_key(identity(w,(movable,future,serial))),
-    ensures out==(serial,old(inbox).waiter),final(inbox).live+returned==old(inbox).live+1,({
+    ensures out==(serial,old(inbox).waiter),final(inbox).live+returned==old(inbox).live+1,
+        final(inbox).movable==old(inbox).movable+(if movable {1int} else {0int}),
+        !final(inbox).closed,final(inbox).waiter.is_none(),({
         let j=identity(w,(movable,future,serial));
         let after=evolve(f,j,Action::Admit);
         &&& allowed(f,cap as nat,j,Action::Admit)
@@ -126,7 +128,10 @@ fn checked_dispatch<F,H>(inbox:&mut Locked<F,H>,directory:bool,waiter:H,
         lane_represents(*old(inbox),f.workers[w],prior_count),!old(inbox).closed,old(inbox).queue.len()>0,
         if old(inbox).queue@[0].0 {directory && old(inbox).movable>0}
         else {old(inbox).movable<old(inbox).queue.len()},
-    ensures out.0==old(inbox).queue@[0],out.1==(old(inbox).queue.len()>1),({
+    ensures out.0==old(inbox).queue@[0],out.1==(old(inbox).queue.len()>1),
+        final(inbox).live==old(inbox).live,!final(inbox).closed,
+        final(inbox).queue@==old(inbox).queue@.remove(0),
+        final(inbox).waiter==if old(inbox).waiter.is_some() {old(inbox).waiter} else {Some(waiter)},({
         let j=identity(w,out.0);
         let after=evolve(f,j,Action::Install(w));
         &&& allowed(f,cap,j,Action::Install(w))
@@ -1551,5 +1556,172 @@ fn refill_service<F,H>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
     assert(f.workers[w].live<cap);
     admitted_service(inbox,cap,returned,movable,directory,future,serial,
         Ghost(f),Ghost(w),Ghost(cuts),Ghost(edits))
+}
+}
+
+// No competitor edits the queue between these two lock acquisitions.
+// Other jobs may still own worker capacity. The physical queue is empty,
+// so the successful submission must be the next owner dispatch.
+verus! {
+spec fn refill_install(f:Fleet,j:Job,w:nat)->Fleet {
+    evolve(evolve(f,j,Action::Admit),j,Action::Install(w))
+}
+
+#[verifier::spinoff_prover]
+fn refill_head<F,H>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
+        movable:bool,directory:bool,future:F,serial:u64,park:H,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
+        Ghost(selected):Ghost<usize>,Ghost(scan):Ghost<(usize,nat,nat,usize,bool)>)
+        ->(out:((bool,F,u64),Option<H>))
+    requires consistent(f,cap as nat),f.workers.contains_key(w),
+        lane_represents(*old(inbox),f.workers[w],returned),old(inbox).live==cap,
+        old(inbox).queue.len()==0,!old(inbox).closed,!old(inbox).refusing,movable ==> directory,
+        !f.jobs.contains_key(identity(w,(movable,future,serial))),
+        crate::live::credited_cut(cap,returned,selected,scan.0,scan.1,scan.2,scan.3,scan.4),
+    ensures out==((movable,future,serial),old(inbox).waiter),final(inbox).live==scan.3,
+        final(inbox).waiter==Some(park),final(inbox).queue.len()==0,({
+            let j=identity(w,out.0);
+            let installed=refill_install(f,j,w);
+            &&& consistent(installed,cap as nat)
+            &&& lane_represents(*final(inbox),installed.workers[w],0)
+            &&& held_for_callback(installed,j,w)
+            &&& !installed.jobs[j].aborted && !installed.workers[w].closed
+        }),
+{
+    let ghost j=identity(w,(movable,future,serial));
+    let ghost admitted=evolve(f,j,Action::Admit);
+    assert(f.workers[w].live<cap);
+    let (id,notify)=checked_admit(inbox,cap,returned,movable,directory,future,serial,Ghost(f),Ghost(w));
+    assert(inbox.queue.len()==1);
+    assert(inbox.queue@[0]==(movable,future,serial));
+    let (entry,more)=checked_dispatch(inbox,directory,park,
+        Ghost(admitted),Ghost(w),Ghost(cap as nat),Ghost(0usize));
+    proof {
+        let installed=refill_install(f,j,w);
+        assert(!admitted.jobs[j].aborted);
+        assert(!installed.jobs[j].aborted);
+    }
+    (entry,notify)
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn refill_begin<F,H,B>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
+        movable:bool,directory:bool,future:F,serial:u64,park:H,wake:B,
+        Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
+        Ghost(selected):Ghost<usize>,Ghost(scan):Ghost<(usize,nat,nat,usize,bool)>)
+        ->(out:((bool,F,u64),Option<H>,Option<Option<B>>))
+    requires consistent(f,cap as nat),f.workers.contains_key(w),
+        lane_represents(*old(inbox),f.workers[w],returned),old(inbox).live==cap,
+        old(inbox).queue.len()==0,!old(inbox).closed,!old(inbox).refusing,movable ==> directory,
+        !f.jobs.contains_key(identity(w,(movable,future,serial))),
+        crate::live::credited_cut(cap,returned,selected,scan.0,scan.1,scan.2,scan.3,scan.4),
+    ensures out==((movable,future,serial),old(inbox).waiter,Some(Some(wake))),
+        final(inbox).live==scan.3,final(inbox).queue.len()==0,({
+            let j=identity(w,out.0);
+            let run=began(refill_install(f,j,w),j);
+            &&& consistent(run,cap as nat) && running_owner(run,j,w)
+            &&& !run.jobs[j].aborted && lane_represents(*final(inbox),run.workers[w],0)
+        }),
+{
+    let ghost j=identity(w,(movable,future,serial));
+    let ghost installed=refill_install(f,j,w);
+    let (entry,notify)=refill_head(inbox,cap,returned,movable,directory,future,serial,park,
+        Ghost(f),Ghost(w),Ghost(selected),Ghost(scan));
+    let mut worker=Some(None);
+    let ghost states=seq![installed];
+    let ghost events=Seq::<(Job,Action)>::empty();
+    let armed=begin_after_callback(&mut worker,wake,Ghost(states),Ghost(events),
+        Ghost(cap as nat),Ghost(j),Ghost(w));
+    (entry,notify,worker)
+}
+}
+
+// The replacement can win a racing abort with Ready. Follow the physical
+// body through the owner dispatch, the real worker registration through
+// publication, and the same serial through consumption and retirement.
+verus! {
+#[verifier::spinoff_prover]
+fn refill_ready<F,H,R,O,B>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
+        movable:bool,directory:bool,future:F,serial:u64,park:H,wake:B,
+        value:R,observer:O,requested:bool,pending:crate::live::Closing,
+        Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
+        Ghost(selected):Ghost<usize>,Ghost(scan):Ghost<(usize,nat,nat,usize,bool)>)
+        ->(out:(F,Option<H>,Option<B>,Option<B>,Option<O>,Option<R>,crate::live::Closing,bool))
+    requires consistent(f,cap as nat),f.workers.contains_key(w),pending.holds(0),
+        lane_represents(*old(inbox),f.workers[w],returned),old(inbox).live==cap,
+        old(inbox).queue.len()==0,!old(inbox).closed,!old(inbox).refusing,movable ==> directory,
+        !f.jobs.contains_key(identity(w,(movable,future,serial))),
+        crate::live::credited_cut(cap,returned,selected,scan.0,scan.1,scan.2,scan.3,scan.4),
+    ensures out.0==future,out.1==old(inbox).waiter,out.4==Some(observer),out.5==Some(value),
+        if requested {out.2==Some(wake) && out.3.is_none()}
+        else {out.2.is_none() && out.3==Some(wake)},
+        out.6.holds(0),!out.6.armed(),out.7==pending.armed(),
+        final(inbox).live+returned==cap,final(inbox).queue.len()==0,({
+            let j=identity(w,(movable,future,serial));
+            let run=began(refill_install(f,j,w),j);
+            let end=joined_result(if requested {evolve(run,j,Action::Request)} else {run},j);
+            &&& consistent(end,cap as nat)
+            &&& lane_represents(*final(inbox),end.workers[w],0)
+            &&& end.jobs[j].rights==taken_right() && end.jobs[j].aborted==requested
+            &&& !allowed(end,cap as nat,j,Action::Release)
+        }),
+{
+    let ghost j=identity(w,(movable,future,serial));
+    let ghost installed=refill_install(f,j,w);
+    let (entry,notify,mut worker)=refill_begin(inbox,cap,returned,movable,directory,future,serial,
+        park,wake,Ghost(f),Ghost(w),Ghost(selected),Ghost(scan));
+    let (abort,finish,signal,receipt,cleared,ask,left)=ready_with_abort(
+        inbox,&mut worker,value,observer,requested,pending,Ghost(0usize),
+        Ghost(began(installed,j)),Ghost(cap as nat),Ghost(j),Ghost(w));
+    (entry.1,notify,abort,finish,signal,receipt,cleared,ask)
+}
+}
+
+// Either side of the Pending boundary consumes exactly the worker wake
+// installed for this replacement. A withdrawn receipt has no observer
+// to notify and hands its cancellation value back to the publisher.
+verus! {
+#[verifier::spinoff_prover]
+fn refill_cancel<F,H,O,B>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
+        movable:bool,directory:bool,future:F,serial:u64,park:H,wake:B,
+        observer:O,early:bool,withdrawn:bool,pending:crate::live::Closing,
+        Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
+        Ghost(selected):Ghost<usize>,Ghost(scan):Ghost<(usize,nat,nat,usize,bool)>)
+        ->(out:(Option<H>,Option<B>,F,Option<O>,Result<Option<O>,u64>,Slot<u64,O>,
+            crate::live::Closing,bool))
+    requires consistent(f,cap as nat),f.workers.contains_key(w),pending.holds(0),
+        lane_represents(*old(inbox),f.workers[w],returned),old(inbox).live==cap,
+        old(inbox).queue.len()==0,!old(inbox).closed,!old(inbox).refusing,movable ==> directory,
+        !f.jobs.contains_key(identity(w,(movable,future,serial))),
+        crate::live::credited_cut(cap,returned,selected,scan.0,scan.1,scan.2,scan.3,scan.4),
+    ensures out.0==old(inbox).waiter,out.1==Some(wake),out.2==future,
+        if withdrawn {
+            out.3==Some(observer) && out.4==Err(serial) && out.5==Slot::<u64,O>::Taken
+        } else {
+            out.3.is_none() && out.4==Ok(Some(observer)) && out.5==Slot::<u64,O>::Finished(serial)
+        },
+        out.6.holds(0),!out.6.armed(),out.7==pending.armed(),
+        final(inbox).live+returned==cap,final(inbox).queue.len()==0,({
+            let j=identity(w,(movable,future,serial));
+            let run=began(refill_install(f,j,w),j);
+            let end=delivered(run,j,early);
+            let done=settled_cancel(end,j,withdrawn);
+            &&& delivered(run,j,true)==delivered(run,j,false)
+            &&& consistent(done,cap as nat)
+            &&& lane_represents(*final(inbox),done.workers[w],0)
+            &&& done.jobs[j].rights.destroyed==1 && done.jobs[j].rights.written==1
+            &&& represents(done.jobs[j].rights,out.5)
+        }),
+{
+    let ghost j=identity(w,(movable,future,serial));
+    let ghost run=began(refill_install(f,j,w),j);
+    let (entry,notify,mut worker)=refill_begin(inbox,cap,returned,movable,directory,future,serial,
+        park,wake,Ghost(f),Ghost(w),Ghost(selected),Ghost(scan));
+    let claimed=request_across_pending(&mut worker,early,Ghost(run),Ghost(cap as nat),Ghost(j),Ghost(w));
+    let (signal,body,removed,result,slot,cleared,ask,left)=settle_interrupted(
+        inbox,&mut worker,entry,observer,withdrawn,pending,Ghost(0usize),claimed,
+        Ghost(delivered(run,j,early)),Ghost(cap as nat),Ghost(j),Ghost(w));
+    (notify,signal,body,removed,result,slot,cleared,ask)
 }
 }

@@ -1341,3 +1341,22 @@ job. This remains a conditional service result. The two Verus builds
 share the predicate, while matching the projected histories and supplying
 enough service are explicit obligations. A weak control skips charging
 the newly admitted task when some old tasks survive.
+
+For an empty physical queue, `refill_head` takes the worker's next
+dispatch directly, assuming no competing edit between lock acquisitions.
+The lane need not be empty of live jobs. The exact body, serial and
+movement policy survive the round trip. The prior owner wake goes to
+the submitter and the dispatch installs its replacement. `refill_ready`
+then arms the worker and follows a Ready poll with or without a racing
+abort through join consumption. The replacement returns its credit once
+and the final live count equals capacity minus the original return burst.
+This cut passes the body out for disposal and takes the successful poll
+value as input. User code, unwinding and callback interference remain
+outside this uninterrupted witness.
+
+`refill_cancel` uses the same dispatch and begin steps for Pending. An
+abort on either side of suspension takes the replacement's worker wake
+and reaches the same cancellation turn. The proof returns the exact
+body and registration, accounts for the release and distinguishes
+withdrawal from a retained observer. A control loses that worker wake
+while keeping the capacity calculation intact.
