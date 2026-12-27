@@ -642,8 +642,9 @@ echo 'Rejected swapping the replaced observer with terminal cleanup.'
 
 mkdir -p "$tmp/src/blocking"
 cp crates/ritsu/proofs/elastic.rs "$tmp/proofs/"
-for change in timeout_exit route; do
+for change in timeout_exit route backlog; do
     case "$change" in
+        backlog) old='limit.saturating_sub(threads)'; new='limit'; expected='threads + out <= limit' ;;
         timeout_exit) old='    expired && empty'; new='    expired'; expected='out == (expired && empty)' ;;
         route) old='Class::File => file,'; new='Class::File => general,'; expected='class == Class::File ==> out == file' ;;
     esac

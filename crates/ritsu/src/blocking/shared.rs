@@ -89,7 +89,9 @@ where
 /// Change the limit for general closures submitted through [`spawn`].
 /// The default is 512. Shared files and DNS have independent limits.
 ///
-/// Can be called at any time. After lowering the limit, excess threads finish
+/// Raising the limit attempts to start workers for queued jobs, even without
+/// a new submission. If the OS refuses, existing workers keep the backlog.
+/// After lowering the limit, excess threads finish
 /// their job and exit once the queue is empty.
 pub fn set_max_threads(limit: NonZeroUsize) {
     pool(Class::General).limit(limit.get());
@@ -264,8 +266,16 @@ impl Elastic {
         (state.threads, state.idle) = retired_counts(state.threads, state.idle);
     }
 
-    fn limit(&self, limit: usize) {
-        self.state.lock().unwrap().limit = limit;
+    fn limit(self: &Arc<Self>, limit: usize) {
+        let mut state = self.state.lock().unwrap();
+        state.limit = limit;
+        let count = backlog(state.queue.len(), state.idle, state.threads, limit);
+        for _ in 0..count {
+            if self.start(&mut state).is_err() {
+                break;
+            }
+        }
+        drop(state);
         self.work.notify_all();
     }
 }
@@ -356,6 +366,31 @@ mod tests {
         assert_eq!(threads(&pool), 2);
         pool.limit(1);
         settle(&pool, 1);
+    }
+
+    #[test]
+    fn raising_the_limit_services_already_queued_work() {
+        let pool = Elastic::new(1, 2, LONG);
+        let (release, gate) = mpsc::channel();
+        let (started, wait) = mpsc::channel();
+        let mut running = pin!(pool.run(move || {
+            started.send(()).unwrap();
+            gate.recv_timeout(LONG).unwrap();
+        }));
+        assert!(!poll(running.as_mut()));
+        wait.recv_timeout(LONG).unwrap();
+        let (done, reply) = mpsc::channel();
+        let mut queued = pin!(pool.run(move || done.send(7).unwrap()));
+        assert!(!poll(queued.as_mut()));
+        pool.limit(4);
+        let result = reply.recv_timeout(Duration::from_secs(2));
+        let count = threads(&pool);
+        release.send(()).unwrap();
+        let ex = LocalExecutor::new();
+        ex.run_until(running).unwrap();
+        ex.run_until(queued).unwrap();
+        assert_eq!(result, Ok(7));
+        assert_eq!(count, 2);
     }
 
     #[test]

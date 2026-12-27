@@ -73,3 +73,15 @@ pub(crate) fn take_job<J>(queue: &mut VecDeque<J>) -> Option<J> {
 pub(crate) fn timeout_exit(expired: bool, empty: bool) -> bool {
     expired && empty
 }
+
+// An increase can unblock an existing backlog even if no new job arrives.
+// Workers still starting count as idle until they take a job.
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures
+        (out > 0) == (queued > idle && threads < limit),
+        out > 0 ==> threads + out <= limit && idle + out <= queued,
+        threads + out >= limit || idle + out >= queued,
+))]
+pub(crate) fn backlog(queued: usize, idle: usize, threads: usize, limit: usize) -> usize {
+    queued.saturating_sub(idle).min(limit.saturating_sub(threads))
+}

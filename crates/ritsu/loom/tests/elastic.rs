@@ -77,3 +77,28 @@ fn timeout_cannot_strand_an_accepted_job() {
         });
     }
 }
+
+#[test]
+fn raising_a_limit_races_the_first_submission() {
+    loom::model(|| {
+        // One busy worker and no idle capacity.
+        let state = Arc::new(Mutex::new((0, 0, 1, 1)));
+        let other = state.clone();
+        let resize = thread::spawn(move || {
+            let mut state = other.lock().unwrap();
+            state.3 = 2;
+            let n = backlog(state.0, state.1, state.2, state.3);
+            state.1 += n;
+            state.2 += n;
+        });
+        {
+            let mut state = state.lock().unwrap();
+            if needs_worker(state.0, state.1, state.2, state.3) {
+                (state.2, state.1) = started_counts(state.2, state.1);
+            }
+            state.0 += 1;
+        }
+        resize.join().unwrap();
+        assert_eq!(*state.lock().unwrap(), (1, 1, 2, 2));
+    });
+}
