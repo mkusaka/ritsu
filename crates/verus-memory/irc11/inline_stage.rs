@@ -55,22 +55,13 @@ fn stage<T>(q:&Inline<T>,value:T,Tracked(s):Tracked<&mut State<T>>,Tracked(vs):T
         Err(actual)=>return (bits,time,Admission::Lost(value,actual)),
     };
     let tracked mut token=lease;
-    let ghost before=vs@;
     let ghost reserved=*s;
     let result=payload(q,id,Some(value),Tracked(&mut *s),Tracked(&mut token),Tracked(&mut *vs));
-    let decision=match result {
-        Ok(prior)=>{
-            assert(prior.is_none());
-            assert(cost(s)==cost(old(s))+3);
-            proof {unaffected(&old(s).table,&reserved.table,&s.table,id);}
-            proof {ThreadView::contains_refl(vs@);}
-            Admission::Staged(id,Tracked(token))
-        },
-        Err(original)=>{
-            proof {ThreadView::contains_trans(vs@,before,s.table.seats[id].view);}
-            Admission::Retained(original.unwrap(),id,Tracked(token))
-        },
-    };
-    (bits,time,decision)
+    let vacant=leased_transfer!(place result);
+    assert(vacant);
+    assert(cost(s)==cost(old(s))+3);
+    proof {unaffected(&old(s).table,&reserved.table,&s.table,id);}
+    proof {ThreadView::contains_refl(vs@);}
+    (bits,time,Admission::Staged(id,Tracked(token)))
 }
 }

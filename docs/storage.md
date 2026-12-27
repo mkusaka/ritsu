@@ -3600,3 +3600,13 @@ Rollback and delivery unwrap the same extraction result under an
 exclusive lease. The vacancy mutation rejects an empty prior cell
 and must fail the insertion proof. The raw move inside UnsafeCell
 still depends on the exclusive-access argument and Miri checks.
+
+### B299. Weak leased transfer adapter
+
+The weak clients already establish that a valid reservation or
+claim cannot fail a slot exchange. After the real exchange they
+can execute the shared placement predicate and extraction match.
+The producer must establish vacancy before staging a ticket. The
+consumer must obtain Some before it can return a credit. Other
+callers without an exclusive lease still need the defensive
+mismatch branch.

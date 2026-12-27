@@ -88,6 +88,12 @@ fn insert<T>(q:&mut Inline<T>,value:T,local:bool)->(out:Result<u8,T>)
     if bits>=128 {
         let selected=sealed_retry(&q.mask,Tracked(q.bits.borrow_mut()),bits);
         assert(selected.is_none());
+        proof {
+            assert forall|i:u8|i<7 implies #[trigger] matches_slot(q,i) by {
+                assert(matches_slot(old(q),i));
+            }
+            assert(sealed_inline(q));
+        }
         return Err(value);
     }
     assert(ready(q));
