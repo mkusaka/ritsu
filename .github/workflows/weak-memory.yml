@@ -7,6 +7,8 @@ on:
       - '.github/workflows/weak-memory.yml'
       - 'scripts/memory.sh'
       - 'scripts/weak-parallel.sh'
+      - 'scripts/weak_storage.py'
+      - 'scripts/test-weak-storage.py'
       - 'scripts/bootstrap.sh'
       - 'crates/verus-memory/**'
       - 'crates/ritsu/src/**'
