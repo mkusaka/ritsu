@@ -8,7 +8,11 @@ use std::{
     future::{poll_fn, Future},
     pin::Pin,
     rc::Rc,
-    task::{Context, Poll, Waker},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    task::{Context, Poll, Wake, Waker},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +37,8 @@ enum Step {
     Tick(Turn),
     Abort,
     Drop,
-    Join,
+    Join(bool),
+    Detach,
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -52,10 +57,20 @@ fn step() -> impl Strategy<Value = Step> {
         })),
         3 => Just(Step::Wake),
         2 => Just(Step::Stale),
-        2 => Just(Step::Join),
+        3 => any::<bool>().prop_map(Step::Join),
+        1 => Just(Step::Detach),
         1 => Just(Step::Abort),
         1 => Just(Step::Drop),
     ]
+}
+
+#[derive(Default)]
+struct Notice(AtomicUsize);
+
+impl Wake for Notice {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 struct Count(Rc<Cell<usize>>);
@@ -125,10 +140,10 @@ impl Actual {
         self.task.replace(Some(owner.spawn_local(future)));
     }
 
-    fn observe(&self) -> Option<Poll<Result<usize, Cancelled>>> {
+    fn observe(&self, observer: &Waker) -> Option<Poll<Result<usize, Cancelled>>> {
         let mut handle = self.task.borrow_mut();
         let job = handle.as_mut()?;
-        let mut cx = Context::from_waker(Waker::noop());
+        let mut cx = Context::from_waker(observer);
         let seen = Pin::new(job).poll(&mut cx);
         if seen.is_ready() {
             handle.take();
@@ -159,14 +174,24 @@ fn round(owner: &LocalExecutor, serial: usize, steps: Vec<Step>, stale: &mut Vec
     let mut phase = Runnable;
     let mut handle = true;
     let mut polls = 0;
+    let observers = [Arc::new(Notice::default()), Arc::new(Notice::default())];
+    let mut registered = None;
+    let mut notified = None;
     // Force a final disposition even when the last step left the task asleep.
     let drain = Turn {
-        ready: false,
+        ready: true,
         wake: false,
         before: false,
         control: Control::Keep,
     };
-    let close = [Step::Abort, Step::Tick(drain), Step::Join, Step::Join];
+    // Detached jobs have no abort handle. Drive one final Ready instead.
+    let close = [
+        Step::Abort,
+        Step::Wake,
+        Step::Tick(drain),
+        Step::Join(false),
+        Step::Join(true),
+    ];
     for step in steps.into_iter().chain(close) {
         match step {
             Step::Stale => {
@@ -195,6 +220,12 @@ fn round(owner: &LocalExecutor, serial: usize, steps: Vec<Step>, stale: &mut Vec
                 }
                 handle &= !withdraw;
             }
+            Step::Detach => {
+                if let Some(task) = actual.task.take() {
+                    task.detach();
+                }
+                handle = false;
+            }
             Step::Tick(turn) => {
                 actual.turn.set(Some(turn));
                 assert_eq!(owner.tick(), matches!(phase, Runnable | Cleanup));
@@ -202,10 +233,11 @@ fn round(owner: &LocalExecutor, serial: usize, steps: Vec<Step>, stale: &mut Vec
                     phase = Aborted;
                 } else if phase == Runnable {
                     polls += 1;
+                    let cancelling = handle && turn.control != Control::Keep;
                     handle &= turn.control != Control::Drop;
                     phase = if turn.ready {
                         Value
-                    } else if turn.control != Control::Keep {
+                    } else if cancelling {
                         Aborted
                     } else if turn.wake {
                         Runnable
@@ -214,15 +246,30 @@ fn round(owner: &LocalExecutor, serial: usize, steps: Vec<Step>, stale: &mut Vec
                     };
                 }
             }
-            Step::Join => {
+            Step::Join(which) => {
+                let id = usize::from(which);
+                let observer = Waker::from(observers[id].clone());
                 let expected = match phase {
                     Value => Poll::Ready(Ok(serial)),
                     Aborted => Poll::Ready(Err(Cancelled)),
                     _ => Poll::Pending,
                 };
-                assert_eq!(actual.observe(), handle.then_some(expected));
+                assert_eq!(actual.observe(&observer), handle.then_some(expected));
+                if handle && !phase.done() {
+                    registered = Some(id);
+                }
                 handle &= !phase.done();
             }
+        }
+        if !handle {
+            registered = None;
+        }
+        if phase.done() {
+            notified = notified.or(registered.take());
+        }
+        for (id, observer) in observers.iter().enumerate() {
+            let wakes = observer.0.load(Ordering::Relaxed);
+            assert_eq!(wakes, usize::from(notified == Some(id)));
         }
         assert_eq!(actual.task.borrow().is_some(), handle);
         assert_eq!(actual.polls.get(), polls);
