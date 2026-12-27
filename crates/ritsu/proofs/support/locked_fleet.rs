@@ -5065,3 +5065,42 @@ fn select_arrival<F,H>(ready:&mut ReadyCut,tasks:&mut VecDeque<(usize,u64)>,miss
     chosen
 }
 }
+
+verus! {
+// A root Pending can be followed by an I/O callback spanning close.
+// Poller::turn and the locked close sample are inputs. Close is sticky,
+// so the immediate second dispatch sees the same closed bit.
+fn callback_stop(served:bool,closed:bool)->(exit:bool)
+    ensures exit==(served && closed),
+{
+    // CALLBACK_STOP
+}
+
+#[verifier::spinoff_prover]
+fn retire_after_callback<F,H>(inbox:&mut Locked<F,H>,served:bool,order:&Vec<usize>,
+        drains:&Vec<bool>,prior_count:usize,armed:bool,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
+        Ghost(cap):Ghost<nat>)->(out:Option<(Vec<(bool,F,u64)>,bool,Ghost<Fleet>)>)
+    requires consistent(f,cap),f.workers.contains_key(w),
+        lane_represents(*old(inbox),f.workers[w],prior_count),
+        order.len()==old(inbox).queue.len(),
+        forall|i:int|0<=i<order.len() ==> #[trigger] order@[i]<order.len()-i,
+    ensures out.is_some()==(served && old(inbox).closed),
+        if out.is_none() {*final(inbox)==*old(inbox)} else {
+            let (tokens,asked,end)=out.unwrap();
+            &&& tokens.len()==old(inbox).queue.len()
+            &&& retirement_log(old(inbox).queue@,order@,tokens@)
+            &&& asked==(armed && tokens.len()>0)
+            &&& final(inbox).closed && final(inbox).queue.len()==0
+            &&& final(inbox).live+prior_count+tokens.len()==old(inbox).live
+            &&& consistent(end@,cap) && end@.workers.contains_key(w)
+            &&& end@.workers[w].queued.is_empty()
+        },
+{
+    if !callback_stop(served,inbox.closed) {
+        return None;
+    }
+    let mut detached=detach_closed(inbox,Ghost(f),Ghost(w),Ghost(cap),Ghost(prior_count));
+    let result=finish_closed(inbox,&mut detached,order,drains,prior_count,armed,Ghost(f),Ghost(w),Ghost(cap));
+    Some(result)
+}
+}

@@ -118,6 +118,28 @@ def steal_entry():
     return 'crate::live::apply_returns(&mut dst.live,returned);' + code + 'return Some((entry,binding));} None'
 
 
+def callback_stop():
+    executor = (CRATE / 'src/executor.rs').read_text()
+    loop = body(executor, 'fn run_until_stopped<F: Future>(', '\n    }')
+    check(loop, 'let mut look = || poller.as_mut().is_some_and(|poller| poller.turn());')
+    guard = body(loop, 'return value;', 'self.step(||')
+    guard = re.sub(r'\s+', '', re.sub(r'//[^\n]*', '', guard))
+    if not guard.startswith('}'):
+        raise ValueError('unexpected work after ready')
+    guard = change(guard[1:], 'look()', 'served')
+    guard = change(guard, 'stopped()', 'closed')
+    guard = change(guard, 'break;', 'return false;')
+    if not guard.endswith('}}'):
+        raise ValueError('root repoll is no longer before local dispatch')
+    check(SPAWN, 'executor.run_until_stopped(admit, 0, || owner.0.lock().unwrap().closed);',
+          'Dispatch::Stop => return Poll::Ready(()),')
+    dispatch = body(SPAWN, '\nfn dispatch(', '\n}')
+    retry = body(dispatch, 'let mut inbox = owner.0.lock().unwrap();', 'inbox.waiter.get_or_insert_with')
+    retry = change(retry, 'inbox.closed', 'closed')
+    retry = change(retry, 'return Dispatch::Stop;', 'return true;')
+    return guard[:-1] + retry + 'false'
+
+
 def root_publish():
     executor = (CRATE / 'src/executor.rs').read_text()
     wake = body(executor, 'impl Wake for Queue {', '\n}')
@@ -193,6 +215,7 @@ def fleet_bridge():
     client = change(client, '// STEAL_ENTRY', steal_entry())
     client = change(client, '// EMPTY_DISPATCH', mutex_dispatch(empty=True))
     client = change(client, '// ROOT_PUBLISH', root_publish())
+    client = change(client, '// CALLBACK_STOP', callback_stop())
     client = change(client, '// LIFECYCLE_CLIENT', lifecycle_client(proofs))
     signal = (CRATE / 'src/executor.rs').read_text()
     transition = body(signal, 'fn transition(self: &Arc<Self>, event: Event)', '\n    }')
@@ -748,6 +771,8 @@ if __name__ == '__main__':
             ('return Some(waker);', 'return None;', 'wake_owner', 'postcondition not satisfied'),
             ('return (Some(waker),true);', 'return (Some(waker),false);',
              'choose_waiter', 'postcondition not satisfied'),
+            ('if!(served&&closed){return false;}', 'if served{return false;}',
+             'callback_stop', 'postcondition not satisfied'),
             ('ready.root = true;', 'ready.root = false;', 'root_publish', 'postcondition not satisfied'),
             ('dispatch_steps::next_turn(false,tasks)', 'dispatch_steps::next_turn(ready.root,tasks)',
              'pending_step', 'assertion failed'),
@@ -832,7 +857,7 @@ if __name__ == '__main__':
             elif target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding',
                            'advance_poll', 'refill_cancel', 'counter_action', 'steal_then_close',
                            'replay_turn', 'run_lanes', 'dispatch_empty', 'wake_owner', 'choose_waiter',
-                           'root_publish', 'pending_step', 'take_due', 'signal_commit', 'interrupt_requeue', 'claim_cleanup', 'replace_after_release', 'nested_offers', 'install_active', 'select_arrival'}:
+                           'root_publish', 'pending_step', 'take_due', 'signal_commit', 'interrupt_requeue', 'claim_cleanup', 'replace_after_release', 'nested_offers', 'install_active', 'select_arrival', 'callback_stop'}:
                 scope = ['--verify-only-module', 'fleet::execution']
             else:
                 scope = ['--verify-root']

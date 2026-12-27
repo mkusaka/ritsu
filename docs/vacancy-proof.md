@@ -1691,3 +1691,19 @@ the selected receipt is still queued at the start of service.
 Earlier FIFO entries contribute to the service bound, without
 modeling their callbacks as part of this cut. A control clears the
 newly armed observer before handing out the poll right.
+
+### Shutdown across a worker callback
+
+The worker can return Pending and spend the shutdown interval inside
+an I/O callback. The local driver must repoll the root before giving
+a ready local job another turn when service observes close. The
+projection uses the actual loop guard, the worker close predicate,
+and the first locked dispatch branch. A mutation bypasses the repoll.
+`retire_after_callback` then composes the stopped decision with owner
+queue detachment and the existing permutation proof of retirement.
+The exact typed payload log and pending return count account for
+every still-queued job. The proof takes the closed inbox at owner
+cleanup as its input. Close remains set, intervening local cleanup
+contributes to the supplied count, and destructor calls and lock
+progress remain external. A continuing driver keeps the inbox intact
+at this cut.
