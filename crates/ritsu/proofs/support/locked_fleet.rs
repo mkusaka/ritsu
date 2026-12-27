@@ -4554,7 +4554,7 @@ fn replace_after_release<F>(slot:&mut Option<(u64,F)>,free:&mut Vec<usize>,index
 {
     let reserved=free.pop().unwrap();
     assert(reserved==index);
-    *slot=Some(replacement);
+    dispatch_steps::install_job(slot,replacement);
     let same=match slot.as_ref() {Some(job)=>job.0==previous,None=>false};
     let stale=dispatch_steps::take_job(slot,same);
     assert(stale.is_none());
@@ -4714,5 +4714,88 @@ fn reuse_lease<F>(slots:&mut Vec<Option<F>>,free:&mut Vec<usize>,index:usize)
     let reserved=reserve_vacant(slots,free);
     assert(reserved==index);
     assert(free@ =~= old(free)@);
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+proof fn edit_reserved<F>(before:Seq<Option<F>>,after:Seq<Option<F>>,free:Seq<usize>,id:usize)
+    requires registry_free(before,free),!free.contains(id),before.len()==after.len(),
+        forall|i:int| 0<=i<before.len() && i!=id ==> #[trigger] after[i]==before[i],
+    ensures registry_free(after,free),
+{
+    assert forall|i:int| 0<=i<free.len() implies {
+        &&& (#[trigger] free[i]) < after.len()
+        &&& after[free[i] as int].is_none()
+    } by {
+        assert(free[i]!=id);
+        assert(free[i] < before.len());
+        assert(after[free[i] as int]==before[free[i] as int]);
+    }
+}
+
+#[verifier::spinoff_prover]
+fn install_active<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,
+        tasks:&mut VecDeque<(usize,u64)>,body:(u64,F))->(index:usize)
+    requires registry_free(old(slots)@,old(free)@),
+    ensures registry_free(final(slots)@,final(free)@),
+        !final(free)@.contains(index),index < final(slots)@.len(),
+        final(slots)@[index as int]==Some(body),final(tasks)@==old(tasks)@.push((index,body.0)),
+        old(slots)@.len()<=final(slots)@.len(),
+        forall|i:int| 0<=i<old(slots)@.len() && i!=index ==> #[trigger] final(slots)@[i]==old(slots)@[i],
+{
+    let index=reserve_vacant(slots,free);
+    let ghost reserved=slots@;
+    let tag=body.0;
+    dispatch_steps::install_job(&mut slots[index],body);
+    proof {
+        assert(slots@==reserved.update(index as int,Some(body)));
+        edit_reserved(reserved,slots@,free@,index);
+        assert forall|i:int| 0<=i<old(slots)@.len() && i!=index implies
+            #[trigger] slots@[i]==old(slots)@[i] by {
+            assert(reserved[i]==old(slots)@[i]);
+        }
+    }
+    dispatch_steps::enqueue_task(tasks,(index,tag));
+    index
+}
+}
+
+verus! {
+// The older deque entries are serviced at the FIFO cut. The registry
+// is quiescent except for the designated occupant in this witness.
+#[verifier::spinoff_prover]
+fn admit_to_poll<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,body:(u64,F),
+        ready:&mut ReadyCut,tasks:&mut VecDeque<(usize,u64)>,misses:&mut u16,
+        arrivals:&mut VecDeque<Option<(usize,u64)>>,control:&mut Option<Option<(usize,u64)>>,
+        Ghost(t):Ghost<CounterTrace>,Ghost(j):Ghost<Job>,Ghost(cap):Ghost<nat>)
+        ->(out:(usize,(u64,F),State,Ghost<CounterTrace>))
+    requires registry_free(old(slots)@,old(free)@),old(ready).root,
+        old(tasks)@.len()+1 < usize::MAX,old(tasks)@.len()<old(arrivals)@.len(),
+        *old(control)==Some(None),body.0==j.serial,t.legal(old(ready).worker as nat,cap),
+        queued_local(t.end(),j,old(ready).worker as nat),
+    ensures registry_free(final(slots)@,final(free)@),!final(free)@.contains(out.0),
+        out.0 < final(slots)@.len(),final(slots)@[out.0 as int].is_none(),
+        out.1==body,out.2==State::Running,*final(control)==Some(Some((out.0,body.0))),
+        out.3@==begin_due(t,j),out.3@.count()==t.count(),live_poll(out.3@,cap,old(ready).worker as nat,j,false),
+        forall|i:int| 0<=i<old(slots)@.len() && i!=out.0 ==> #[trigger] final(slots)@[i]==old(slots)@[i],
+{
+    let due=tasks.len();
+    let tag=body.0;
+    let index=install_active(slots,free,tasks,body);
+    let ghost installed=slots@;
+    let mut state=State::Queued;
+    assert(tasks@[due as int]==(index,tag));
+    let (held,poll_history)=selected_body(ready,tasks,misses,arrivals,due,index,&mut slots[index],
+        control,(index,tag),&mut state,Ghost(t),Ghost(j),Ghost(cap));
+    proof {
+        assert(slots@==installed.update(index as int,None));
+        edit_reserved(installed,slots@,free@,index);
+        assert forall|i:int| 0<=i<old(slots)@.len() && i!=index implies
+            #[trigger] slots@[i]==old(slots)@[i] by {
+            assert(installed[i]==old(slots)@[i]);
+        }
+    }
+    (index,held,state,poll_history)
 }
 }

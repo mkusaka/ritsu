@@ -100,3 +100,12 @@ pub fn reserve_index<T>(slots: &mut Vec<Option<T>>, free: &mut Vec<usize>) -> us
         }
     }
 }
+
+/// Install a newly admitted job in its reserved slot.
+#[cfg_attr(verus_only, verus_spec(
+    requires *old(slot) == None::<T>,
+    ensures *final(slot) == Some(resident),
+))]
+pub fn install_job<T>(slot: &mut Option<T>, resident: T) {
+    *slot = Some(resident);
+}

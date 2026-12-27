@@ -498,7 +498,7 @@ impl LocalExecutor {
             signal: signal.clone(),
             future: Box::pin(returning(future, move |value| sender.finish(Ok(value)))),
         };
-        registry.slots[id] = Some(job);
+        dispatch_steps::install_job(&mut registry.slots[id], job);
         drop(registry);
         self.queue.enqueue(signal.clone());
         Task {
@@ -517,10 +517,11 @@ impl LocalExecutor {
             state: Mutex::new(State::Queued),
             queue: Arc::downgrade(&self.queue),
         });
-        registry.slots[id] = Some(Job {
+        let job = Job {
             signal: signal.clone(),
             future,
-        });
+        };
+        dispatch_steps::install_job(&mut registry.slots[id], job);
         drop(registry);
         self.queue.enqueue(signal);
     }
@@ -759,6 +760,41 @@ mod deferred_tests {
             assert!(completed.get());
             assert!(!owner.tick());
             assert_eq!(owner.jobs.borrow().free, [0]);
+        }
+    }
+
+    #[test]
+    fn deferred_observer_last_cache_place_rechecks_signal_before_reuse() {
+        for retained in [false, true] {
+            let owner = LocalExecutor::new();
+            let fill: Vec<_> = (0..255).map(|_| owner.spawn_local(async {})).collect();
+            let prior = owner.spawn_local(async { 17u32 });
+            let current = owner.spawn_local(async { 29u32 });
+            let alias = prior.parts.as_ref().unwrap().signal.clone();
+            let old_id = Arc::as_ptr(&alias);
+            let current_id = Arc::as_ptr(&current.parts.as_ref().unwrap().signal);
+
+            for task in fill {
+                assert_eq!(owner.run_until(task), Ok(()));
+            }
+            assert_eq!(owner.run_until(prior), Ok(17));
+            assert_eq!(owner.recycler.available.borrow().len(), 255);
+            let escaped = retained.then(|| alias.clone());
+            drop(alias);
+            assert_eq!(owner.run_until(current), Ok(29));
+            assert_eq!(owner.recycler.available.borrow().len(), 256);
+            assert!(owner.recycler.deferred.take().is_none());
+
+            // The retry has priority. A still-shared signal loses the
+            // place to the newer return. The join type changes either way.
+            let next = owner.spawn_local(async { String::from("new") });
+            let chosen = Arc::as_ptr(&next.parts.as_ref().unwrap().signal);
+            assert_eq!(chosen, if retained { current_id } else { old_id });
+            if let Some(stale) = escaped {
+                stale.wake();
+            }
+            assert_eq!(owner.run_until(next).unwrap(), "new");
+            assert!(!owner.tick());
         }
     }
 }

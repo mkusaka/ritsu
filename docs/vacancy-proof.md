@@ -1641,3 +1641,20 @@ and preservation of that invariant for either reuse or growth.
 `reuse_lease` checks the two operations together on a complete
 registry, including all unrelated slots. A control returns an
 out-of-bounds index when the free list has a reusable entry.
+
+### Installing local and remote bodies
+
+Feasibility: reservation already proves vacancy. Checking installation,
+ready publication and owner dispatch is possible with the same storage
+and FIFO contracts. Signal identity and recovery after allocator failure
+remain outside this cut.
+
+Both local spawn and remote admission call `install_job` before
+unlocking and queuing the signal. `install_active` checks exact
+installation and FIFO insertion. `admit_to_poll` follows the chosen
+job through the owner's first poll authorization. Every unrelated
+registry entry is preserved. The witness allows intervening turns
+and tail arrivals at the ready deque, with unrelated registry
+entries held fixed. A mutation discards the body during installation.
+The witness ends at authorization of the first poll. It makes no
+assumption about which worker handles a subsequent wake.
