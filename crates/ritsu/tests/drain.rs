@@ -117,3 +117,62 @@ fn retiring_writer_observer_cannot_bypass_the_turnstile() {
     drop(reader);
     assert!(lock.try_write().is_some());
 }
+
+#[test]
+fn retiring_a_reader_inside_writer_refresh_preserves_the_owned_successor() {
+    use ritsu::sync::OwnedRwLockReadGuard;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    struct ReleaseOnDrop(Option<OwnedRwLockReadGuard<Vec<Arc<()>>>>);
+    impl Wake for ReleaseOnDrop {
+        fn wake(self: Arc<Self>) {
+            panic!("a replaced registration must not be woken");
+        }
+    }
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            // The replacement is already installed. Finishing the final
+            // reader must claim it before the original poll unwinds.
+            drop(self.0.take());
+            panic!("retiring writer observer");
+        }
+    }
+
+    let marker = Arc::new(());
+    let lock = Arc::new(RwLock::new(vec![marker.clone()]));
+    let reader = lock.clone().try_read_owned().unwrap();
+    let mut first = Box::pin(lock.clone().write_owned());
+    let mut next = Box::pin(lock.clone().write_owned());
+    let old = Waker::from(Arc::new(ReleaseOnDrop(Some(reader))));
+    assert!(first
+        .as_mut()
+        .poll(&mut Context::from_waker(&old))
+        .is_pending());
+    drop(old);
+    let calls = Arc::new(Calls::default());
+    let successor = Arc::new(Calls::default());
+    let replacement = Waker::from(calls.clone());
+    let queued = Waker::from(successor.clone());
+    assert!(next
+        .as_mut()
+        .poll(&mut Context::from_waker(&queued))
+        .is_pending());
+
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        first.as_mut().poll(&mut Context::from_waker(&replacement))
+    }));
+    assert_eq!(
+        result.err().unwrap().downcast_ref::<&str>(),
+        Some(&"retiring writer observer")
+    );
+    drop(first);
+    assert_eq!(calls.0.load(Ordering::Relaxed), 1);
+    assert_eq!(successor.0.load(Ordering::Relaxed), 1);
+    assert!(lock.try_read().is_none());
+    let mut guard = ritsu::LocalExecutor::new().run_until(next);
+    guard.push(marker.clone());
+    drop(lock);
+    assert_eq!(Arc::strong_count(&marker), 3);
+    drop(guard);
+    assert_eq!(Arc::strong_count(&marker), 1);
+}
