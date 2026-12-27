@@ -10,13 +10,26 @@ tool that someone has to remember will be forgotten.
 ## What the author writes
 
 ```rust
-impl Spec for BoundedQueue {
-    type Op = Op;      // Send(u8), Recv, Close
+impl Spec for Queue {
+    type Op = Op;      // Send(u32), Recv, Close
     type Ret = Ret;
     fn step(&mut self, op: &Op) -> Option<Ret>;   // None: this would wait
+    // Only if the documentation promises more than that:
+    fn dropped(&self, op: &Op) -> Dropped;        // a dropped call had no effect
+    fn line(&self, op: &Op) -> Option<Line>;      // an order among waiting calls
 }
-check!(channel, BoundedQueue, |capacity| real_channel(capacity));
+impl Generate for Queue { /* random capacities and operations */ }
+
+check!(bounded, Queue, lib => {
+    pub struct Channel { /* endpoints from lib::channel */ }
+    impl Subject<Queue> for Channel { /* one real call for each Op */ }
+} as Channel);
 ```
+
+`lib` stands for `ritsu`. The macro compiles the body three times, with the normal build
+and with those for Loom and Shuttle. It makes the tests `bounded::sequences`,
+`bounded::threads`, `bounded::loom` and `bounded::shuttle`.
+[tests/channel.rs](../crates/ritsu-check/tests/channel.rs) is the example to copy.
 
 ## What follows from it
 
@@ -47,12 +60,76 @@ A failure prints a seed and one command that repeats it.
 - Payloads count their drops, so that a loss or a duplicate is found without a
   special test.
 
+## How a run ends
+
+Each thread runs its operations one after the other, and some give up after a pending
+poll or after a wake. The run ends when every thread is finished or waits. The harness
+counts them, because only these threads can wake each other. So no timeout decides, and
+every operation that is pending at this point is held against the specification.
+
+The bookkeeping uses standard locks that Loom and Shuttle do not see. It adds no orders
+to explore, and no synchronization that could hide a missing one.
+
+A failure prints the seed, the smallest failing program that was found and one command:
+
+```text
+RITSU_CHECK_SEED=6 cargo test -p ritsu-check --test channel -- --exact bounded::sequences
+```
+
+`RITSU_CHECK_SCALE=20` runs 20 times as many seeds.
+
 ## How production code takes part
 
-One internal module supplies atomics, locks, condition variables, thread parking,
-time and randomness. It re-exports the standard types in a normal build, so it costs
-nothing. A cfg selects those of Loom, Shuttle or the simulation. A source check
-rejects direct use of the standard ones elsewhere in concurrent code.
+The internal module [`ritsu::sys`](../crates/ritsu/src/sys.rs) supplies everything that a
+checker has to control. A normal build re-exports the standard library.
+
+| Path | Contents | In a model |
+| --- | --- | --- |
+| `sys::sync` | `Arc`, `Mutex`, `Condvar`, `RwLock`, `atomic` | A wait with a timeout never times out, so that it cannot hide a lost wake |
+| `sys::thread` | `spawn`, `Builder`, `current`, `park`, `park_timeout`, `yield_now` | `park_timeout` is `park` |
+| `sys::cell::UnsafeCell` | `with`, `with_mut` | Loom reports races |
+| `sys::thread_local!` | No `const` initializer, use `with` | One value per model thread |
+| `sys::hint` | `spin_loop`, `spins(n)` | Shorter advisory loops |
+| `sys::time::now` | `Instant` | Stands still |
+| `sys::random::seed` | `u64` | From the scheduler in Shuttle, constant in Loom |
+
+Rules for code that uses it, such as the task core:
+
+- A waker for `std::task` needs the standard `Arc`. The one of Loom cannot become a
+  `Waker`, so `Arc<Task>` with `Wake` stays on `std::sync::Arc`, and Loom does not check
+  its count. The fields inside come from `sys`.
+- Do not name `std::sync`, `std::thread` or `Instant::now` next to it. One missed lock
+  blocks the only thread of the operating system that a model runs on.
+- Loom allows five threads with the main one, so make the number of workers a parameter.
+
+**The selection is a package, not a flag.** `crates/ritsu-check/models/loom` and `shuttle`
+compile the sources of ritsu by path, and their build script sets `ritsu_model`. So the
+manifest of ritsu names no checker, no RUSTFLAGS are needed and one test binary holds
+all three builds.
+
+A normal build is unchanged: [same-code.sh](../scripts/same-code.sh) builds one release
+program before and after and compares symbols and instructions. For the channel all
+1,364 symbols and 77,213 instruction lines are identical. A change of one constant is
+found.
+
+### Replacing the two Loom crates
+
+Their 45 test files include single files of steps and rebuild the type around them. With
+`sys`, a test runs the real type instead, so the module can replace most of them. Do it
+one type at a time: move the type to `sys`, derive its checks, show with injected faults
+that these find what the old file finds, then delete that file.
+
+| Part | Needs |
+| --- | --- |
+| Bounded channel | Done. `loom/tests` keeps its files until the comparison is made |
+| Other channels, primitives, sync, oneshot | An import each, and tests that build a `Waker` from the standard `Arc` |
+| coop | Its budget is a standard thread-local, which all threads of a model share. Move it before an executor runs in a model |
+| Executor, runtime, blocking | `sys::thread` for all threads, and the thread-locals of the current worker |
+| verus-memory | Has no dependency on ritsu, so it needs the module first. Move `sys` there and re-export it, or keep its nine files |
+| I/O driver | Not useful in Loom. Simulation instead |
+
+A source check that rejects direct use of the standard library comes with the last of
+these moves. Before, it would be a list of exceptions.
 
 ## Gate
 
@@ -75,11 +152,61 @@ crates were read first:
 None knows lines. The tests compare our checker with a list of all orders on 10,000
 small random histories, with every rule for drops and lines.
 
+## Does it find faults?
+
+Each fault was put into a scratch copy of the channel. The number is the first seed that
+finds it with the default effort, and `-` means not found. A run stops there, mostly
+within 3 seconds. Loom with its small programs needs up to 10, and 26 when it finds nothing.
+
+| Fault | sequences | threads | Loom | Shuttle |
+| --- | --- | --- | --- | --- |
+| `earlier_waiter` accepts the wait itself (`<` becomes `<=`) | 783 | 25 | - | 137 |
+| `admits` serves a wait before an overdue earlier one (`>` becomes `>=`) | 4 | 0 | 2 | 0 |
+| Overdue waits are counted from the wrong end | 55 | 8 | - | 8 |
+| A dropped wait keeps its wake | 6 | 25 | 45 | 25 |
+| A dropped wait keeps its reservation | 6 | 0 | - | 0 |
+| Reserved units are given away | 23 | 0 | - | 0 |
+| A wait that lost is not made overdue | 23 | 0 | - | 0 |
+| A sender does not wake the next one | 8 | 42 | - | 42 |
+| A receive from a full queue wakes nobody | 3 | 0 | 3 | 0 |
+| No second look at the queue before waiting | - | 3 | 0 | 0 |
+| The value of a dropped send leaks | 0 | 0 | 3 | 0 |
+| Last in, first out | 0 | 0 | 1 | 0 |
+| An overtaken wait does not forward its retry | - | - | - | - |
+
+The first fault passed 3,000 cases of each present property test. A wait wakes itself
+over and over and uses a processor while another one owns the unit. The harness reports
+operations that wake each other forever, here with eight steps.
+
+All four checks of the channel need about 12 seconds of processor time together. Miri runs
+`sequences` and `threads` with fewer seeds.
+
+### The fault that is none
+
+`turn.forward` in [fair.rs](../crates/ritsu/src/channel/fair.rs) passes a retry to an
+earlier wait. Without it nothing fails, also not in 150,000 random sequences. The fault
+`>` in `earlier_waiter` is the same one, because the condition is then never true.
+[retry-model.py](../scripts/retry-model.py) visits all states of a model of both waiting
+lines, with up to four waits on each side and capacities from 1 to 4. Without the
+forwarding no state has a wait that sleeps although it could finish. The control, a
+dropped wait that keeps its wake, is found at once.
+
+The reason: the earliest overdue wait always holds a retry when a unit is free, and the
+others get theirs when it finishes or is dropped. The forwarding only wakes one of them
+sooner. A specification that notices this would have to promise that a woken operation
+which is never polled holds up one unit and no more. The documentation of the channel
+says the opposite, and for senders the present code does not keep it either. So the code
+can go, once the proof of the queue is adapted, or stay as a shortcut.
+
 ## State
 
 | Step | State |
 | --- | --- |
 | Specification, history, checker | Done |
-| Bounded channel | Open |
-| Module for atomics, locks and time | Open |
-| Further types, gate, nightly jobs | Open |
+| Bounded channel | Done, except the gaps below |
+| Module for atomics, locks and time | Done for the channel. Plan [above](#replacing-the-two-loom-crates) |
+| Further types, gate, nightly jobs, simulation | Open |
+
+Gaps of the channel: `recv_blocking` and `recv_batch_blocking`, the close by the last
+endpoint, unbounded and single endpoints, budgets, wakers that panic. The present tests
+of `ritsu` cover them.
