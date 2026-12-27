@@ -128,7 +128,16 @@ def root_publish():
           'if let Some(parker) = &self.parker { return parker.unpark(); } self.available.notify_one();',
           'let (turn, next) = next_turn(ready.root, &mut ready.tasks);'
           'match turn { Turn::Root => { ready.root = false; return Dispatch::Root; }',
-          'if recheck(misses, ready.root, !matches!(ready.tasks.len(), 0)) { continue; }')
+          'if recheck(misses, ready.root, !matches!(ready.tasks.len(), 0)) { continue; }',
+          'let (_, next) = next_turn(false, &mut self.queue.ready.lock().unwrap().tasks);'
+          'let Some(signal) = next else {return false;};self.dispatch(signal, look);true',
+          'if !(look() && stopped()) { break; } } self.step(|| { look(); });')
+    check(executor,
+          'let slot = &mut registry.slots[signal.id];'
+          'let same = slot.as_ref().is_some_and(|job| Arc::ptr_eq(&job.signal, &signal));'
+          'let Some(job) = take_job(slot, same) else { drop(registry); return look(); };job',
+          'if signal.apply(Event::Begin) == Effect::Poll {',
+          'let result = crate::coop::scoped(|| job.future.as_mut().poll(&mut cx)); look();')
     check(SPAWN, 'match dispatch(&owner, id, pool.as_ref(), cx.waker(), true) {')
     check((CRATE / 'src/dispatch_steps.rs').read_text(),
           'let turn = self::choose(root, !matches!(tasks.len(), 0));')
@@ -157,6 +166,8 @@ def fleet_bridge():
     client = change(client, '// STEAL_ENTRY', steal_entry())
     client = change(client, '// EMPTY_DISPATCH', mutex_dispatch(empty=True))
     client = change(client, '// ROOT_PUBLISH', root_publish())
+    dispatch = CRATE / 'src/dispatch_steps.rs'
+    client = change(client, '// DISPATCH_MODULE', f'#[path = "{dispatch}"] mod dispatch_steps;')
     release = body(SPAWN, 'impl Drop for Reservation {', '\n}')
     release = body(release, 'if let Some(shard) = self.0.upgrade() {', 'shard.vacancy.released();')
     release = change(release, 'if shard.returns.publish() {', 'if asked {')
@@ -589,6 +600,9 @@ if __name__ == '__main__':
             ('return (Some(waker),true);', 'return (Some(waker),false);',
              'choose_waiter', 'postcondition not satisfied'),
             ('ready.root = true;', 'ready.root = false;', 'root_publish', 'postcondition not satisfied'),
+            ('dispatch_steps::next_turn(false,tasks)', 'dispatch_steps::next_turn(ready.root,tasks)',
+             'pending_step', 'assertion failed'),
+            ('Some(job)=>job.0==tag.1', 'Some(job)=>true', 'take_due', 'postcondition not satisfied'),
             ('(notify,signal,body,removed,result,slot,cleared,ask)',
              '(notify,None,body,removed,result,slot,cleared,ask)',
              'refill_cancel', 'postcondition not satisfied'),
@@ -651,7 +665,7 @@ if __name__ == '__main__':
             elif target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding',
                            'advance_poll', 'refill_cancel', 'counter_action', 'steal_then_close',
                            'replay_turn', 'run_lanes', 'dispatch_empty', 'wake_owner', 'choose_waiter',
-                           'root_publish'}:
+                           'root_publish', 'pending_step', 'take_due'}:
                 scope = ['--verify-only-module', 'fleet::execution']
             else:
                 scope = ['--verify-root']

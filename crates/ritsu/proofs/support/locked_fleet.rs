@@ -4025,7 +4025,9 @@ fn parked_contention<F,H>(inbox:Locked<F,H>,waiter:H,at_lock:&mut Locked<F,H>,pr
 // The owner listener is the root waker of this local executor. Project
 // Queue::wake_by_ref and Queue::update inside the same ready lock.
 use crate::root_probe::{OwnerWait,announce};
-use crate::turn::Turn;
+use crate::turn::{choose,Turn};
+use std::collections::VecDeque;
+// DISPATCH_MODULE
 verus! {
 struct ReadyCut {
     worker:usize,
@@ -4045,16 +4047,17 @@ fn root_publish(ready:&mut ReadyCut)->(interrupt:bool)
 
 // The relaxed hint may be missed. The locked recheck and the next
 // queue decision still observe the root ahead of any local task.
-fn root_turn(ready:&mut ReadyCut,nonempty:bool,misses:&mut u16)->(out:Turn)
+fn root_turn<T>(ready:&mut ReadyCut,tasks:&mut VecDeque<T>,misses:&mut u16)->(out:Turn)
     requires old(ready).root,
-    ensures out==Turn::Root,!final(ready).root,final(ready).worker==old(ready).worker,
+    ensures out==Turn::Root,final(tasks)@==old(tasks)@,!final(ready).root,final(ready).worker==old(ready).worker,
         old(ready).mode==OwnerWait::Probing ==> *final(misses)==0,
 {
     if let OwnerWait::Probing=ready.mode {
-        let again=crate::root_probe::recheck(misses,ready.root,nonempty);
+        let again=crate::root_probe::recheck(misses,ready.root,!matches!(tasks.len(),0));
         assert(again);
     }
-    let turn=crate::turn::choose(ready.root,nonempty);
+    let (turn,next)=dispatch_steps::next_turn(ready.root,tasks);
+    assert(next.is_none());
     if let Turn::Root=turn {ready.root=false;}
     turn
 }
@@ -4064,8 +4067,8 @@ verus! {
 // Once the selected callback runs, the owner's next locked decision
 // must service the root. Eventual callback and owner service are inputs.
 #[verifier::spinoff_prover]
-fn service_parked<F>(inbox:Locked<F,usize>,at_lock:&mut Locked<F,usize>,prior:Vec<TakeLock>,
-        ready:&mut ReadyCut,nonempty:bool,misses:&mut u16,
+fn service_parked<F,T>(inbox:Locked<F,usize>,at_lock:&mut Locked<F,usize>,prior:Vec<TakeLock>,
+        ready:&mut ReadyCut,tasks:&mut VecDeque<T>,misses:&mut u16,
         slots:&mut Vec<Option<PhysicalCount>>,worker:usize,cap:usize,steps:&Vec<LaneRun>,
         Ghost(book):Ghost<Ledger>,Ghost(states):Ghost<Seq<Fleet>>,Ghost(k):Ghost<int>,
         Ghost(events):Ghost<Seq<(Job,Action)>>,Ghost(scans):Ghost<Seq<bool>>)
@@ -4081,14 +4084,172 @@ fn service_parked<F>(inbox:Locked<F,usize>,at_lock:&mut Locked<F,usize>,prior:Ve
         final(at_lock).waiter.is_none(),out.0<k,
         first_lock(prior@.push(TakeLock::Released(true)),out.1 as int),
         out.2==(old(ready).mode==OwnerWait::Parked),out.3==Turn::Root,
-        !final(ready).root,final(ready).worker==worker,
+        !final(ready).root,final(ready).worker==worker,final(tasks)@==old(tasks)@,
         old(ready).mode==OwnerWait::Probing ==> *final(misses)==0,
 {
     let (hit,taken,listener,stop,signals,next)=parked_contention(inbox,worker,at_lock,prior,
         slots,worker,cap,steps,Ghost(book),Ghost(states),Ghost(k),Ghost(events),Ghost(scans));
     assert(listener==ready.worker);
     let interrupt=root_publish(ready);
-    let turn=root_turn(ready,nonempty,misses);
+    let turn=root_turn(ready,tasks,misses);
     (hit,taken,interrupt,turn,next)
+}
+}
+
+// After a pending root poll, LocalExecutor::step deliberately bypasses
+// the root bit. This client allows an intervening append and another
+// root publication before every step.
+verus! {
+#[verifier::spinoff_prover]
+fn pending_step<T>(ready:&mut ReadyCut,tasks:&mut VecDeque<T>,new_task:Option<T>,rescan:bool)
+        ->(out:T)
+    requires !old(ready).root,0<old(tasks)@.len()<usize::MAX,
+    ensures out==old(tasks)@[0],final(ready).root==rescan,final(ready).worker==old(ready).worker,
+        final(tasks)@==match new_task {
+            Some(t)=>old(tasks)@.skip(1).push(t),
+            None=>old(tasks)@.skip(1),
+        },
+{
+    let ghost before=tasks@;
+    if let Some(item)=new_task {
+        dispatch_steps::enqueue_task(tasks,item);
+    }
+    if rescan {let _=root_publish(ready);}
+    let ghost batch=tasks@;
+    let (_,next)=dispatch_steps::next_turn(false,tasks);
+    proof {
+        assert(batch.len()>0);
+        assert(batch[0]==before[0]);
+        assert(tasks@==batch.skip(1));
+        if let Some(item)=new_task {
+            assert(batch.skip(1) =~= before.skip(1).push(item));
+        }
+    }
+    next.unwrap()
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn recurring_root<T>(ready:&mut ReadyCut,tasks:&mut VecDeque<T>,misses:&mut u16,
+        arrivals:&mut VecDeque<Option<T>>,due:usize)->(served:Vec<T>)
+    requires old(ready).root,due<old(tasks)@.len()<usize::MAX,due<old(arrivals)@.len(),
+    ensures served@==old(tasks)@.take(due+1),served@[due as int]==old(tasks)@[due as int],
+        final(ready).root,final(ready).worker==old(ready).worker,
+        final(arrivals)@==old(arrivals)@.skip(due+1),
+        old(tasks)@.len()<=final(tasks)@.len()+served.len(),
+{
+    let ghost original=tasks@;
+    let ghost offered=arrivals@;
+    let mut served=Vec::<T>::new();
+    while served.len()<=due
+        invariant
+            due<original.len()<usize::MAX,due<offered.len(),served.len()<=due+1,
+            ready.root,ready.worker==old(ready).worker,
+            arrivals@==offered.skip(served.len() as int),
+            served@==original.take(served.len() as int),
+            tasks@.len()<=original.len()<=tasks@.len()+served.len(),
+            forall|j:int|served.len()<=j<original.len() ==>
+                #[trigger] original[j]==tasks@[j-served.len()],
+        decreases due+1-served.len(),
+    {
+        let ghost i=served.len();
+        let ghost batch=tasks@;
+        assert(original[i as int]==batch[0]);
+        let _=root_turn(ready,tasks,misses);
+        let next=arrivals.pop_front().unwrap();
+        let item=pending_step(ready,tasks,next,true);
+        served.push(item);
+        proof {
+            assert(arrivals@ =~= offered.skip((i+1) as int));
+            assert(served@ =~= original.take((i+1) as int));
+            assert forall|j:int|i+1<=j<original.len() implies
+                #[trigger] original[j]==tasks@[j-(i+1)] by {
+                assert(original[j]==batch[j-i]);
+                assert(tasks@[j-(i+1)]==batch.skip(1)[j-(i+1)]);
+            }
+        }
+    }
+    served
+}
+}
+
+verus! {
+// The serial distinguishes two live signal allocations for the same
+// registry index. Equality is the Arc::ptr_eq result at dispatch.
+#[verifier::spinoff_prover]
+fn take_due<F>(ready:&mut ReadyCut,tasks:&mut VecDeque<(usize,u64)>,misses:&mut u16,
+        arrivals:&mut VecDeque<Option<(usize,u64)>>,due:usize,index:usize,
+        slot:&mut Option<(u64,F)>)->(out:Option<(u64,F)>)
+    requires old(ready).root,due<old(tasks)@.len()<usize::MAX,due<old(arrivals)@.len(),
+        old(tasks)@[due as int].0==index,
+    ensures final(ready).root,final(ready).worker==old(ready).worker,
+        if old(slot).is_some() && old(slot).unwrap().0==old(tasks)@[due as int].1 {
+            out==*old(slot) && final(slot).is_none()
+        } else {out.is_none() && *final(slot)==*old(slot)},
+        out.is_some() ==> out.unwrap().0==old(tasks)@[due as int].1,
+{
+    let selected=recurring_root(ready,tasks,misses,arrivals,due);
+    let tag=selected[due];
+    assert(tag.0==index);
+    let same=match slot.as_ref() {Some(job)=>job.0==tag.1,None=>false};
+    dispatch_steps::take_job(slot,same)
+}
+}
+
+verus! {
+spec fn queued_local(f:Fleet,j:Job,w:nat)->bool {
+    &&& f.jobs.contains_key(j) && f.jobs[j].owner==w && f.jobs[j].local
+    &&& !f.jobs[j].released && !f.jobs[j].aborted && !f.workers[w].closed
+    &&& f.jobs[j].rights==queue_ticket()
+}
+
+spec fn begin_due(t:CounterTrace,j:Job)->CounterTrace {
+    let claimed=t.wake(j,take_ticket());
+    claimed.append(j,Action::Local(Event::Begin,polling_right()),t.count(),0)
+}
+
+#[verifier::spinoff_prover]
+proof fn begin_due_right(t:CounterTrace,j:Job,w:nat,cap:nat)
+    requires t.legal(w,cap),queued_local(t.end(),j,w),
+    ensures begin_due(t,j).legal(w,cap),begin_due(t,j).count()==t.count(),
+        begin_due(t,j).events.len()==t.events.len()+2,
+        running_owner(begin_due(t,j).end(),j,w),begin_due(t,j).end().jobs[j].rights.polling==1,
+        !allowed(begin_due(t,j).end(),cap,j,Action::Local(Event::Begin,polling_right())),
+{
+    trace(t.states,t.events,cap,t.events.len());
+    let f=t.end();
+    assert(consistent(f,cap));
+    let claim=Action::Local(Event::Wake,take_ticket());
+    let begin=Action::Local(Event::Begin,polling_right());
+    assert(queue_or_join(queue_ticket(),take_ticket()));
+    preserve(f,cap,j,claim);
+    append_wake(t,w,cap,j,take_ticket());
+    let b=t.wake(j,take_ticket());
+    assert(dispatch(take_ticket(),Event::Begin,polling_right()));
+    preserve(b.end(),cap,j,begin);
+    extend_counters(b.states,b.events,cap,w,b.counts,b.drains,j,begin,t.count(),0usize);
+}
+
+#[verifier::spinoff_prover]
+fn selected_body<F,H>(ready:&mut ReadyCut,tasks:&mut VecDeque<(usize,u64)>,misses:&mut u16,
+        arrivals:&mut VecDeque<Option<(usize,u64)>>,due:usize,index:usize,
+        slot:&mut Option<(u64,F)>,control:&mut Option<Option<H>>,wake:H,
+        Ghost(t):Ghost<CounterTrace>,Ghost(j):Ghost<Job>,Ghost(cap):Ghost<nat>)
+        ->(out:((u64,F),Ghost<CounterTrace>))
+    requires old(ready).root,due<old(tasks)@.len()<usize::MAX,due<old(arrivals)@.len(),
+        old(tasks)@[due as int].0==index,old(tasks)@[due as int].1==j.serial,
+        old(slot).is_some(),old(slot).unwrap().0==j.serial,*old(control)==Some(None),
+        t.legal(old(ready).worker as nat,cap),queued_local(t.end(),j,old(ready).worker as nat),
+    ensures final(slot).is_none(),Some(out.0)==*old(slot),*final(control)==Some(Some(wake)),
+        out.1@==begin_due(t,j),out.1@.legal(old(ready).worker as nat,cap),
+        running_owner(out.1@.end(),j,old(ready).worker as nat),out.1@.count()==t.count(),
+        out.1@.end().jobs[j].rights.polling==1,
+{
+    let body=take_due(ready,tasks,misses,arrivals,due,index,slot).unwrap();
+    let (authorized,prior)=arm(control,wake);
+    assert(authorized && prior.is_none());
+    proof {begin_due_right(t,j,ready.worker as nat,cap);}
+    (body,Ghost(begin_due(t,j)))
 }
 }

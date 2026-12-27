@@ -1558,3 +1558,23 @@ tasks and a missed probe hint. A parked owner owes an interrupt. The
 client assumes the waker identifies the worker queue, the lock order
 matches the observed contenders, the callback runs, and the owner
 resumes. The control replaces the root publication with a reset.
+
+`root_turn` now calls the production `next_turn` over a typed ready
+deque. A root dispatch leaves that deque intact. While root polls keep
+returning Pending, `recurring_root` allows a new tail enqueue and a
+root re-wake each turn. An older task signal at position `i` is removed
+within `i + 1` turns. This bounds dequeue, including stale signals.
+It assumes no other consumer removes entries between the modeled
+turns. The control makes the post-poll step obey the ready root again
+and loses peer service.
+
+`take_due` projects the actual slot check and calls `take_job` on
+the selected entry. A stale signal leaves the replacement in place.
+For a live, authorized task `selected_body` couples this dequeue to the
+registration and Begin transition. It moves exactly the matching
+future out of its slot, preserves the reservation counts and yields one
+poll permission. The serial stands for the signal allocation identity
+checked by `Arc::ptr_eq`. The caller establishes this relation at
+dispatch and supplies the active task's queued rights at that cut.
+The controls skip identity validation and let a ready root suppress
+the scheduled peer.
