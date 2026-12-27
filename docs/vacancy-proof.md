@@ -369,3 +369,28 @@ waiter only if armed and offers the oldest general and pinned tickets.
 Here the observed counts are current and callbacks return normally.
 The earlier handshake and callback clients cover stale counts and
 reentrant failure independently.
+
+## Induction over locked workers
+
+The physical locked inbox can be related to the existing fleet induction
+by an injective sequence of admission identities. The serial here is
+the tag of the reply and reservation pairing. Its freshness across
+reuse is a premise. Pending credits explain the gap between the physical
+live count and the logical held count. The bridge is inserted into the
+fleet proof module during projection to use its private definitions
+without duplicating transition rules. The first checked cut takes an
+enabled admission on an arbitrary consistent fleet, invokes the actual
+locked admission projection and preserves the relation and fleet invariant.
+
+A checked owner dispatch uses the physical head to establish the
+enabled install action. An index-removal lemma proves that the remaining
+sequence has unique identities and its set is the old set minus exactly
+the claimed job. The held count and all pending credits stay unchanged.
+
+For a successful steal, the source deque supplies the newest movable
+index. The script checks both lock acquisition orders and projects the
+destination drain, admission guards, removal, reservation rebinding,
+hint edits and shared live-count transfer. Only the destination drains.
+Arbitrary pending source credits survive and the installed identity is
+held at its new owner before callbacks. A control rebinds the reservation
+to the victim and must fail.

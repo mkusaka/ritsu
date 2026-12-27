@@ -79,6 +79,32 @@ def mutex_dispatch():
     return code + '(job,more,false)'
 
 
+def steal_entry():
+    code = body(SPAWN, 'fn steal(&self, id: usize) -> Option<Entry> {', '\n    }')
+    check(code, 'if id<victim {(local.lock().unwrap(),remote.lock().unwrap())}'
+          'else {let src=remote.lock().unwrap();(local.lock().unwrap(),src)}')
+    code = body(code, 'local.returns.drain(&mut dst.live);', 'drop((src, dst));')
+    code = change(code, 'self.capacity', 'cap')
+    code = change(code, '!dst.queue.is_empty()', 'dst.queue.len()!=0')
+    code = change(code, 'break;', 'return None;')
+    code = change(code, 'if let Some(mut entry) = src.queue.steal() {',
+                  'let entry=src.queue.remove(at);')
+    code = change(code, 'entry.job.reservation().0 = Arc::downgrade(local);', 'let binding=id;')
+    code = change(code, 'dir.work.clear(victim);', 'src.work=false;')
+    code = change(code, 'dir.idle.clear(id);', 'dst.idle=false;')
+    return 'crate::live::apply_returns(&mut dst.live,returned);' + code + 'return Some((entry,binding));} None'
+
+
+def fleet_bridge():
+    proofs = ROOT / 'crates/verus-async/proofs'
+    fleet = (proofs / 'fleet.rs').read_text()
+    fleet = change(fleet, 'include!("stealing.rs");', f'include!("{proofs}/stealing.rs");')
+    client = (CRATE / 'proofs/support/locked_fleet.rs').read_text()
+    client = change(client, '// STEAL_ENTRY', steal_entry())
+    fleet = change(fleet, 'include!("remote.rs");', f'include!("{proofs}/remote.rs");\n' + client)
+    return '\nmod fleet {\n' + fleet + '\n}\n'
+
+
 def project():
     check(QUEUE,
           'let result=change(&mut queue); self.waiting.store(queue.parked.len(),Ordering::Relaxed); result',
@@ -224,7 +250,7 @@ def project():
                      'let outcome=match answer')
     code = change(code, '// LOCKED_RETRY', attempt + '; (outcome,wake)')
     code = change(code, '// LOCKED_DISPATCH', mutex_dispatch())
-    return change(code, '// LOCKED_SUBMIT', mutex_offer())
+    return change(code, '// LOCKED_SUBMIT', mutex_offer()) + fleet_bridge()
 
 
 if __name__ == '__main__':
@@ -235,6 +261,7 @@ if __name__ == '__main__':
         verus = os.getenv('VERUS', '.tools/verus-x86-linux/verus')
         subprocess.run([verus, path], check=True)
         controls = [
+            ('let binding=id;', 'let binding=victim;', 'checked_steal', 'postcondition not satisfied'),
             ('owner=Some(waker);', 'owner=None;', 'release_window', 'postcondition not satisfied'),
             ('posted.drain(&mut inbox.live);', '',
              'cancelled_turn', 'postcondition not satisfied'),
@@ -270,7 +297,8 @@ if __name__ == '__main__':
         for old, new, target, expected in controls:
             args = [] if old else ['--cfg', 'missing_register_fence_control']
             path.write_text(change(code, old, new) if old else code)
-            run = subprocess.run([verus, path, '--verify-root', '--verify-function', target, *args],
+            scope = ['--verify-module', 'fleet::execution'] if target == 'checked_steal' else ['--verify-root']
+            run = subprocess.run([verus, path, *scope, '--verify-function', target, *args],
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             if not run.returncode or expected not in run.stdout:
                 raise RuntimeError(f'unexpected mutation result for {target}\n{run.stdout}')
