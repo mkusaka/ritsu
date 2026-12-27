@@ -178,3 +178,59 @@ fn guarded_acquire<S,J>(cache:&mut Vec<Spare<Signal<S>,J>>,deferred:&Option<Spar
     out
 }
 }
+
+// RECEIPT_STEPS
+use join::Slot;
+
+verus! {
+#[verifier::spinoff_prover]
+fn consume_reply<S,J,R,W>(slot:&mut Slot<R,W>,handle:&mut Option<Parts<S,J>>,next:Option<W>,
+        cache:&mut Vec<Spare<S,J>>,deferred:&mut Option<Spare<S,J>>,
+        nested:bool,width:usize,exclusive:bool,prior:bool,current:bool,Ghost(value):Ghost<R>)
+        ->(out:(Option<R>,Option<W>))
+    requires bounded(old(cache)@,*old(deferred)),old(handle).is_some(),!old(handle).unwrap().join.1,
+        *old(slot)==Slot::<R,W>::Finished(value),
+    ensures final(handle).is_none(),*final(slot)==Slot::<R,W>::Taken,
+        out==(Some(value),next),bounded(final(cache)@,*final(deferred)),
+        nested ==> final(cache)@==old(cache)@ && *final(deferred)==*old(deferred),
+{
+    // CHECKED_OBSERVE
+    match previous {
+        Slot::Finished(result)=>{
+            assert(*slot==Slot::<R,W>::Taken);
+            // CHECKED_RELEASE
+            (Some(result),unused)
+        }
+        _=>{assert(false);(None,unused)}
+    }
+}
+
+// A waiter may poll the join inside wake_selected, or later. It may
+// also have prepared an observer while the result was still pending.
+#[verifier::spinoff_prover]
+fn publish_reply<S,J,T,W>(cache:&mut Vec<Spare<S,J>>,deferred:&mut Option<Spare<S,J>>,
+        parts:Parts<S,J>,observer:Option<W>,value:Result<T,()>,next:Option<W>,
+        nested:bool,width:usize,exclusive:bool,prior:bool,current:bool)
+        ->(out:(Result<T,()>,Result<Option<W>,Result<T,()>>,Option<W>))
+    requires bounded(old(cache)@,*old(deferred)),!parts.join.1,nested ==> observer.is_some(),
+    ensures out==(value,Ok(observer),next),bounded(final(cache)@,*final(deferred)),
+        nested ==> final(cache)@==old(cache)@ && *final(deferred)==*old(deferred),
+{
+    let mut slot=Slot::Waiting(observer);
+    let success=value.is_ok();
+    let notification=join::finish(&mut slot,value);
+    if success && !nested {
+        let late=join::finish(&mut slot,Err(()));
+        assert(late==Err(Err(())));
+    }
+    let mut handle=Some(parts);
+    let (result,unused)=consume_reply(&mut slot,&mut handle,next,cache,deferred,
+        nested,width,exclusive,prior,current,Ghost(value));
+    if success && nested {
+        let late=join::finish(&mut slot,Err(()));
+        assert(late==Err(Err(())));
+    }
+    assert(slot==Slot::<Result<T,()>,W>::Taken);
+    (result.unwrap(),notification,unused)
+}
+}

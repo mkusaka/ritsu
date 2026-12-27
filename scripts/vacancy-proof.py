@@ -407,6 +407,25 @@ def recycler_client():
     ]:
         acquire = change(acquire, before, after)
     code = change(code, '// ACQUIRE_BRANCH', acquire)
+    # A live Sender owns one more Rc during wake_selected. Never
+    # claim a successful exclusivity test during that nested poll.
+    check(executor,
+          'let outcome=join::finish(&mut self.0.borrow_mut(),result);',
+          'Ok(Some(waker))=>crate::primitives::wake_selected(waker),',
+          'impl<T> Drop for Sender<T>{fn drop(&mut self){self.finish(Err(Cancelled));}}',
+          'let sender=Sender(parts.join.clone());',
+          'future:Box::pin(returning(future,move|value|sender.finish(Ok(value)))),')
+    poll = body(executor, "impl<T: 'static> Future for Task<T> {", '\n}')
+    observe = 'let (previous, unused)' + body(poll, 'let (previous, unused)', 'let _ = isolated')
+    observe = change(observe, '&mut parts.join.borrow_mut()', 'slot')
+    finish = body(poll, 'Join::Finished(result) => {', 'Poll::Ready(result)')
+    finish = change(finish, 'self.parts.take()', 'handle.take()')
+    finish = change(finish, 'self.recycler.release(finished);',
+                    'release(cache,deferred,finished,width,!nested && exclusive,prior,current);')
+    steps = ROOT / 'crates/verus-async/src/join.rs'
+    code = change(code, '// RECEIPT_STEPS', f'#[path = "{steps}"] mod join;')
+    code = change(code, '// CHECKED_OBSERVE', observe.strip())
+    code = change(code, '// CHECKED_RELEASE', finish.strip())
     return '\nmod recycler {\n' + code + '}\n'
 
 
@@ -614,6 +633,7 @@ if __name__ == '__main__':
             cases.append((changed, None, None, ['--verify-only-module', 'fleet::execution::dispatch_steps'],
                           target, [], 'postcondition not satisfied', f'Rejected dispatch mutation in {target}'))
         for target, old, new in [
+            ('consume_reply', '!nested && exclusive,prior,current);', 'exclusive,prior,current);'),
             ('release', 'if prior_unique {', 'if true {'),
             ('release', 'if current_unique {', 'if true {'),
             ('acquire', 'if exclusive { let inner=&mut signal;', 'if true { let inner=&mut signal;'),

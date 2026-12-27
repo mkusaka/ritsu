@@ -843,4 +843,51 @@ mod deferred_tests {
         remote.join().unwrap();
         assert!(!owner.tick());
     }
+
+    #[test]
+    fn deferred_observer_consumes_join_inside_sender_callback() {
+        thread_local! {
+            static ON_WAKE: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+        }
+        struct Observer;
+        impl Wake for Observer {
+            fn wake(self: Arc<Self>) {
+                ON_WAKE.with(Cell::take).unwrap()();
+            }
+        }
+
+        for cancel in [false, true] {
+            let owner = Rc::new(LocalExecutor::new());
+            let mut job = owner.spawn_local(async { 41usize });
+            let old = Rc::as_ptr(&job.parts.as_ref().unwrap().join);
+            let waker = Waker::from(Arc::new(Observer));
+            let mut cx = Context::from_waker(&waker);
+            assert!(Pin::new(&mut job).poll(&mut cx).is_pending());
+            if cancel {
+                job.abort();
+            }
+
+            let next = Rc::new(Cell::new(None));
+            let replacement = next.clone();
+            let local = owner.clone();
+            ON_WAKE.with(|slot| {
+                slot.set(Some(Box::new(move || {
+                    let mut cx = Context::from_waker(Waker::noop());
+                    let seen = Pin::new(&mut job).poll(&mut cx);
+                    let expected = if cancel { Err(Cancelled) } else { Ok(41) };
+                    assert_eq!(seen, Poll::Ready(expected));
+                    // The sender still owns the join until this callback returns.
+                    assert!(local.recycler.available.borrow().is_empty());
+                    assert!(local.recycler.deferred.take().is_none());
+                    let new = local.spawn_local(async { 92usize });
+                    assert_ne!(Rc::as_ptr(&new.parts.as_ref().unwrap().join), old);
+                    replacement.set(Some(new));
+                })));
+            });
+            assert!(owner.tick());
+            assert!(ON_WAKE.with(Cell::take).is_none());
+            assert_eq!(owner.run_until(next.take().unwrap()), Ok(92));
+            assert!(!owner.tick());
+        }
+    }
 }
