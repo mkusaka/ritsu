@@ -102,4 +102,60 @@ fn finish_worker(flags:&Vec<bool>,caller:Option<usize>,id:usize)->(out:(Vec<usiz
     let join=join_worker(&ids,caller,id,Ghost(flags@));
     (ids,join)
 }
+
+fn ring(rung:&mut bool)
+    ensures *final(rung),
+{
+    // RING
+}
+
+// The cut begins after locking, or after any condvar return and
+// reacquisition. None asks for another condvar wait.
+fn check_bell(rung:&mut bool,expired:bool)->(decision:Option<bool>)
+    ensures *final(rung)==false,
+        decision==(if *old(rung) {Some(true)} else if expired {Some(false)} else {None}),
+{
+    // BELL
+}
+
+fn coalesced(rung:&mut bool,expired:bool)
+    ensures !*final(rung),
+{
+    ring(rung);
+    ring(rung);
+    let first=check_bell(rung,expired);
+    assert(first==Some(true));
+    let second=check_bell(rung,expired);
+    assert(second==(if expired {Some(false)} else {None}));
+}
+
+enum Decision<S> { Held(S), Retry, Wait, Timeout }
+
+fn observe<S>(registered:bool,seats:Option<S>)->(result:Option<S>)
+    requires registered,
+    ensures result==seats,
+{ seats }
+
+fn drain_cut<S>(seats:Option<S>,rung:&mut bool,expired:bool)->(out:Decision<S>)
+    ensures match seats {
+        Some(s)=>out==Decision::Held(s) && *final(rung)==*old(rung),
+        None=> !*final(rung) && out==(if *old(rung) {Decision::Retry}
+            else if expired {Decision::Timeout} else {Decision::Wait}),
+    },
+{
+    let mut registered=false;
+    // DRAIN
+}
+
+fn release<S>(held:Option<S>,stopped:bool)->(result:Option<S>)
+    requires stopped,
+    ensures result==held,
+{ held }
+
+fn finish_drain<S>(seats:Option<S>)->(result:Option<S>)
+    ensures result==seats,
+{
+    let mut stopped=false;
+    // STOP
+}
 }

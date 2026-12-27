@@ -42,7 +42,37 @@ def project():
             r'#\[cfg\(feature = "diagnostics"\)\]\s*task: [^\n]+,\s*\}\)\s*\.collect\(\);')
     code = change(TEMPLATE, '// FILTER', predicate)
     code = change(code, '// OTHER', other)
-    return change(code, '// JOIN', join)
+    code = change(code, '// JOIN', join)
+
+    ring = capture(r'impl Wake for Bell \{\s*fn wake\(self: Arc<Self>\) \{\s*(.+)\s*'
+                   r'self\.changed\.notify_one\(\);\s*\}\s*\}')
+    ring = change(ring, 'self.rung.lock().unwrap()', 'rung')
+    bell = capture(r'let mut rung = self\.rung\.lock\(\)\.unwrap\(\);\s*([\s\S]*?)\n    \}')
+    waiting = capture(r'rung = match deadline\.map\(\|at\| at\.saturating_duration_since\(Instant::now\(\)\)\) \{\s*'
+                      r'None => self\.changed\.wait\(rung\)\.unwrap\(\),\s*'
+                      r'Some\(Duration::ZERO\) => return (false|true),\s*'
+                      r'Some\(rest\) => self\.changed\.wait_timeout\(rung, rest\)\.unwrap\(\)\.0,\s*\};')
+    wait = capture(r'(rung = match deadline\.map[\s\S]*?\};)')
+    bell = change(bell, 'while !*rung {', 'if !*rung {')
+    bell = change(bell, wait, 'return if expired {Some(' + waiting + ')} else {None};')
+    bell = change(bell, '*rung = false;\n        true', '*rung = false;\n        Some(true)')
+    drain = capture(r'self\.spawner\.refuse\(\);\s*let bell = Arc::new\(Bell::default\(\)\);\s*'
+                    r'let waker = Waker::from\(bell\.clone\(\)\);\s*'
+                    r'let mut ticket = Ticket::new\(self\.spawner\.vacancy\.clone\(\)\);\s*'
+                    r'loop \{([\s\S]*?)\n        \}\n    \}')
+    drain = change(drain, 'ticket.register(waker.clone());', 'registered=true;')
+    drain = change(drain, 'self.spawner.vacated()', 'observe(registered,seats)')
+    drain = change(drain, 'return Some(seats);', 'return Decision::Held(seats);')
+    drain = change(drain, 'bell.wait(deadline)',
+                   '(match check_bell(rung,expired) {Some(b)=>b,None=>return Decision::Wait})')
+    drain = change(drain, 'return None;', 'return Decision::Timeout;') + 'Decision::Retry'
+    stop = capture(r'let seats = self\.drain\(end\);\s*let end = deadline\(limit\);'
+                   r'([\s\S]*?)self\.finish\(end\)')
+    stop = change(stop, 'self.stop();', 'stopped=true;')
+    stop = change(stop, 'drop(seats);', 'let result=release(seats,stopped);') + 'result'
+    for key, value in [('RING', ring), ('BELL', bell), ('DRAIN', drain), ('STOP', stop)]:
+        code = change(code, '// ' + key, value)
+    return code
 
 
 if __name__ == '__main__':
@@ -53,6 +83,9 @@ if __name__ == '__main__':
         verus = os.getenv('VERUS', '.tools/verus-x86-linux/verus')
         subprocess.run([verus, path], check=True)
         for before, after, target, failure in [
+            ('registered=true;', '', 'drain_cut', 'precondition not satisfied'),
+            ('stopped=true;', '', 'finish_drain', 'precondition not satisfied'),
+            ('*rung = true;', '*rung = false;', 'ring', 'postcondition not satisfied'),
             ('running[id] && Some(id) != caller', 'running[id]', 'collect', 'precondition not satisfied'),
             ('Some(id) != caller && absent(running,id)', 'absent(running,id)',
              'join_worker', 'postcondition not satisfied'),
