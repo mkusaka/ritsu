@@ -118,6 +118,10 @@ scope.reserve().await -> Result<Permit, Closed>
 scope is full, the future is dropped and the task ends with a `JoinError` that says so.
 Use `try_spawn` to keep the future or `reserve` to wait.
 
+Dropping a `Task` or `LocalTask` cancels it. `detach` keeps it running, still inside its
+scope. Dropping the result of a spawn without use is a compiler warning. Tokio detaches
+on drop instead. See [decision 0047](decisions.md#decisions).
+
 ### Limits for the prototype, fixed in advance
 
 | Measurement | Reject if |

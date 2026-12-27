@@ -6,7 +6,7 @@
 | --- | --- |
 | Positional file I/O with one ring thread, feature `uring` | Built, opt-in |
 | Automatic choice with fallback to blocking threads | In the plan, not built |
-| Sockets | Not built. No reason recorded |
+| Sockets | Not built. No reason recorded, not in the available logs |
 
 **What was tried.** Cached reads of 4 KiB at depth 32, median ms for 4,096 reads.
 

@@ -25,7 +25,8 @@ bound to a scope.
 limit for each worker counts all clients together. See
 [limits for clients](../task-core.md#limits-for-clients).
 
-No reason recorded for the default of 1,024.
+**The default of 1,024** came with the [runtime builder](https://github.com/mkusaka/ritsu/commit/fc4cffe7)
+as a constant. It was chosen without evidence (stated afterwards, 2026-12-27).
 
 **Known problem now.** A task keeps its place while it waits for another one. If all
 running tasks wait, none can go on. The demo has to

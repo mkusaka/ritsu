@@ -31,13 +31,13 @@ row itself only when new evidence confirms or refines it.
 | --- | --- | --- | --- | --- | --- |
 | 0001 | 2026-12-26 | A started task stays on its worker | adopted | Only the owner may poll or destroy a task, which keeps the first design and its proofs simple (partly inferred). | [details](decisions/0001-pinned-tasks.md) |
 | 0002 | 2026-12-27 | A started task may move to another worker | open | The owner agreed to the goal of light M:N tasks, and a prototype has to show whether moving them pays (stated afterwards, 2026-12-27). | [requirements](task-core.md), [details](decisions/0001-pinned-tasks.md) |
-| 0003 | 2026-12-26 | Stealing only before the first poll, off by default | adopted | An unstarted job can move without an argument about pinning and wakes. | [details](decisions/0003-steal-before-first-poll.md) |
+| 0003 | 2026-12-26 | Stealing only before the first poll, off by default | adopted | An unstarted job can move without an argument about pinning and wakes, and contention was to be evaluated before stealing is on by default. | [details](decisions/0003-steal-before-first-poll.md) |
 | 0004 | 2026-12-26 | Wake at most one idle worker for each job that can move | adopted | Waking all peers made submission slower with 4 and 8 workers. | [measurement](fanout.md#measurement) |
 | 0005 | 2026-12-27 | Worker backends Ticket, Inline, Atomic, AtomicSlots and Embedded | rejected | Atomic slots broke six fixed limits and Embedded cost more CPU, so the mutex inbox is the only one left. | [details](decisions/0005-worker-backends.md) |
 | 0006 | 2026-12-27 | Local executors ticket_executor and compact | rejected | The first lost its only users with the backends, and the second was unused. | [details](decisions/0006-local-executors.md) |
 | 0007 | 2026-12-27 | A slot for the latest wake instead of a plain FIFO | open | It helps one pair of tasks but delays all others, so FIFO stays until a server load shows a gain. | [details](decisions/0007-wake-order.md) |
-| 0008 | 2026-12-27 | Serve a new priority job in the first tick | rejected | The measurements depended on CPU placement, and no numbers for this variant are recorded. | [log](progress.md#guard-ownership-peer-service-and-timeout-disposition) |
-| 0009 | 2026-12-26 | One run queue for each worker, no shared one | adopted | No reason recorded, and no measurement compares the two. | [worker](runtime.md#admission-and-wakeups), [prototype](task-core.md#scheduler-first-version) |
+| 0008 | 2026-12-27 | Serve a new priority job in the first tick | rejected | The measurements depended on CPU placement, and no numbers for this variant are recorded or in the available logs. | [log](progress.md#guard-ownership-peer-service-and-timeout-disposition) |
+| 0009 | 2026-12-26 | One run queue for each worker, no shared one | adopted | No reason recorded, not in the available logs, and no measurement compares the two. | [worker](runtime.md#admission-and-wakeups), [prototype](task-core.md#scheduler-first-version) |
 | 0010 | 2026-12-27 | One I/O queue for each worker instead of a shared one | adopted | A started task never leaves its worker, so an event in a shared queue often reaches the wrong thread. | [details](decisions/0010-io-queue-per-worker.md) |
 | 0011 | 2026-12-26 | A reactor thread waits for all sockets by default | replaced by 0012 | Each event had to cross from that thread to the worker. | [placement experiment](io.md#linux-placement-decision) |
 | 0012 | 2026-12-27 | Workers wait for their own sockets by default | adopted | Two complete evaluations broke no limit, with 10 to 44% more replies per second at 1,000 busy connections. | [details](decisions/0012-worker-driver.md) |
@@ -75,7 +75,7 @@ row itself only when new evidence confirms or refines it.
 | 0044 | 2026-12-27 | JoinSet has a queue of completed children instead of a scan | adopted | A poll with 1,024 waiting children takes 8.4 ns in place of 9,564. | [measurement](join-set.md#comparison-with-scanning) |
 | 0045 | 2026-12-26 | A bound on tasks for each worker | adopted | Accepted work stays limited, and a full worker returns the future. | [details](decisions/0045-bounded-admission.md) |
 | 0046 | 2026-12-27 | Move the bound from the worker to a scope | open | A limit per worker does not separate clients. | [details](decisions/0045-bounded-admission.md) |
-| 0047 | 2026-12-26 | Dropping a task handle cancels the task | adopted | No reason recorded, only that the difference from Tokio is deliberate. | [guide](guide.md#dropping-a-handle-cancels-the-task), [plan](plan.md#comparison-with-tokio-and-smol) |
+| 0047 | 2026-12-26 | Dropping a task handle cancels the task | adopted | No forgotten task keeps running and holds resources, and `detach` states the opposite explicitly, while Tokio detaches on drop (stated afterwards, 2026-12-27). | [design](design.md#task-protocol), [task core](task-core.md#interface), [guide](guide.md#dropping-a-handle-cancels-the-task), [plan](plan.md#comparison-with-tokio-and-smol) |
 | 0048 | 2026-12-27 | One shared blocking pool that grows on demand | adopted | It needs no setup, and its limits follow Tokio and smol. | [details](decisions/0048-blocking-pool.md) |
 | 0049 | 2026-12-27 | Separate blocking threads and queues for files and name resolution | adopted | With one shared thread, a general job that slept for 25 ms delayed a file call as long. | [details](decisions/0048-blocking-pool.md) |
 | 0050 | 2026-12-27 | block_in_place | rejected | A started task cannot leave its worker, so its neighbours would still stall. | [reasons](runtime.md#why-there-is-no-block_in_place) |
@@ -107,12 +107,10 @@ Nobody has resolved these. Both sides say so. Remove a row once the pages agree.
 
 ## No reason recorded
 
-Remove a line once the reason is known.
+None of these is in the available logs. Remove a line once the reason is known.
 
-- 0003: why stealing is off by default, and why a thief takes the newest job.
+- 0003: why a thief takes the newest job.
 - 0008: which numbers spoke against priority in the first tick.
 - 0009: why there is no shared run queue.
 - 0025: whether sockets on io_uring were considered.
-- 0045: why the default is 1,024 tasks for each worker.
-- 0047: why dropping a handle cancels.
 - 0048: why 32 threads for files and 8 for name resolution.

@@ -23,9 +23,13 @@ Waking all peers for each job was replaced by waking at most one, see
 
 - A job that was never polled has no pinned address in use and no registered waker, so
   its reservation can move with it. The [model](../stealing.md) covers this.
-- The fanout page asks to [evaluate contention](../runtime.md#optional-work-stealing)
-  before enabling it. That was not done, which may be why it is off (inferred).
-- No reason recorded for the default, nor for taking the newest job.
+- It is off because the [first version](https://github.com/mkusaka/ritsu/blob/f92cc3d0/docs/runtime.md)
+  woke all available peers for each job, could scan every pinned entry, and asked to
+  evaluate contention first. The [design](../design.md#verification-architecture) also
+  asks for a measurement of skew and both proofs.
+- 0004 and 0030 removed the first two costs. No later measurement decided the default.
+- Taking the newest job dates from the same version. No reason recorded, also not in the
+  available logs.
 
 **What would change it.** A comparison under even load and with many workers, or the
 prototype of tasks that move, which would replace both forms.
