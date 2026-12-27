@@ -87,6 +87,8 @@ class Workspace(unittest.TestCase):
         row = "| ritsu/live_steps `live_steps!` | ritsu/driver | ritsu/proofs/chained, ritsu/proofs/direct | ritsu/race |"
         self.assertIn(row, lines)
         self.assertTrue(any("ritsu/extra (extra)" in line for line in lines))
+        # linked changes state itself, and its one shared call clears it.
+        self.assertTrue(any(line.startswith("| ritsu/driver linked | ") for line in lines))
         self.assertIn("| verus-async/temporal/bridged | ritsu/proofs/chained, ritsu/proofs/direct |", lines)
 
     def test_unresolved_include_is_a_gap(self):

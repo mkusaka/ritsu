@@ -68,6 +68,5 @@ jobs:
       - run: |
           result=0
           python3 scripts/proof-coverage.py --check || result=$?
-          python3 scripts/proof-coverage.py --update
-          git diff --unified=1 -- docs/proof-coverage.md docs/proof-gaps.txt
+          python3 scripts/proof-coverage.py >> "$GITHUB_STEP_SUMMARY"
           exit "$result"
