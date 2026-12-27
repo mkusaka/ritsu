@@ -2316,3 +2316,20 @@ cross-platform checks are separate gates.
 - Check first-registration service, locked fleet movement and peer
   release ordering separately. These projections and the new storage
   controls await CI.
+
+## 2026-12-27 — Verification boundaries after replay
+
+- [Ohm 1.100.0-18](https://github.com/mkusaka/ritsu/actions/runs/52051041158/job/160941898278)
+  checked all targets and ran 1,077 passing tests with three skipped at
+  05519e61. [Stable](https://github.com/mkusaka/ritsu/actions/runs/52050699709/job/160940814951)
+  at 58fe9d12 had the same counts in its main nextest group, then
+  two additional groups passed six and nine tests. These runs used
+  different revisions and do not support a toolchain speed comparison.
+- The [ordered scan controls](https://github.com/mkusaka/ritsu/actions/runs/52050699709/job/160940815133)
+  rejected skipping data after a marker and counting an individual
+  release twice. Subscription mutation checks passed there as well.
+  Raw callbacks and whole-window temporal refinement are separate gates.
+- The worker release operation observes the immediate predecessor in
+  the atomic history. The updated thread view has a lower bound, not
+  a proven equality. Recheck with the pinned weak verifier before
+  claiming the combined result.
