@@ -36,7 +36,34 @@ def project():
     expected = "ifself.token.notify(){ifletSome(queue)=self.queue.upgrade(){queue.interrupt();}}"
     if body(worker, "fn unpark(") != expected:
         raise ValueError("review notification to interrupt binding")
-    return template
+    return rest_projection(text, worker, template)
+
+def rest_projection(text, worker, template):
+    # Split at the quiet scan and load/exchange boundary. Preserve
+    # short-circuit evaluation and require both SC fences in the source.
+    if body(worker, "fn awake(") != "self.look();ifself.shared.watch.rest.disturb(){self.shared.interrupt();}":
+        raise ValueError("review owner interrupt")
+    if body(worker, "fn begin_rest(") != "self.rest.begin(||self.owners.lock().unwrap().iter().all(|(o,_)|o.quiet()))":
+        raise ValueError("review owner scan")
+    if body(worker, "fn quiet(") != "self.token.parked()||!self.attended.load(Ordering::SeqCst)":
+        raise ValueError("review quiet predicate")
+    begin = body(text, "fn begin(")
+    announce, split, decide = begin.partition("letquiet=quiet();")
+    if not split or announce != "self.0.store(true,Ordering::SeqCst);fence(Ordering::SeqCst);":
+        raise ValueError("review rest announcement")
+    if decide != "if!quiet{self.0.store(false,Ordering::SeqCst);}quiet":
+        raise ValueError("review scan result")
+    exchange = "self.0.swap(false,Ordering::AcqRel)"
+    disturb = body(text, "fn disturb(")
+    if disturb != "fence(Ordering::SeqCst);self.0.load(Ordering::SeqCst)&&" + exchange:
+        raise ValueError("review owner fence and exchange")
+    if body(text, "fn end(") != "!" + exchange:
+        raise ValueError("review watchdog exchange")
+    return (template.replace("// ANNOUNCE", "rest=true;")
+            .replace("// DECIDE", "if !quiet {rest=false;} let sleep=quiet;")
+            .replace("// CLAIM", "if observed {let was=*rest; *rest=false; was} else {false}")
+            .replace("// FINISH_REST", "let was=*rest; *rest=false; !was"))
+
 
 
 def verify():
@@ -48,6 +75,9 @@ def verify():
         for before, after in [
             ("swap(cell,NOTIFIED)==PARKED", "swap(cell,NOTIFIED)==EMPTY"),
             ("cas(cell,EMPTY,PARKED)", "cas(cell,EMPTY,NOTIFIED)"),
+            ("*rest=false; was} else", "*rest=true; was} else"),
+            ("*rest=false; !was", "*rest=false; was"),
+            ("let sleep=quiet;", "let sleep=true;"),
             ("interrupt=interrupt || request;", "interrupt=request;"),
         ]:
             if code.count(before) != 1:

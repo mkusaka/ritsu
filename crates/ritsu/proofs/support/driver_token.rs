@@ -82,4 +82,57 @@ fn run(trace:&Vec<Action>)->(out:(bool,bool,bool,u8))
     }
     (sleeping,work,interrupt,token)
 }
+
+// The owner and watchdog fences are ordered. If the watchdog misses
+// the active owner, its announcement must be visible or already claimed.
+// One epoch starts at the announcement and ends before the next one.
+fn claim(rest:&mut bool,observed:bool)->(request:bool)
+    ensures request==(observed && *old(rest)),
+        *final(rest)==(*old(rest) && !observed),
+{
+    // CLAIM
+}
+
+fn finish_rest(rest:&mut bool)->(claimed:bool)
+    ensures claimed==! *old(rest), ! *final(rest),
+{
+    // FINISH_REST
+}
+
+// A delayed owner may have passed its load before this epoch. A fresh
+// owner reads the live flag. Both compete for the very same exchange.
+fn contenders(rest:&mut bool,trace:&Vec<bool>,prior:bool)->(issued:bool)
+    requires prior==! *old(rest),
+    ensures issued==! *final(rest), prior ==> issued,
+        issued==(prior || trace.len()>0),
+{
+    let mut issued=prior;
+    let mut i=0usize;
+    while i<trace.len()
+        invariant i<=trace.len(),issued==! *rest,issued==(prior || i>0),
+        decreases trace.len()-i,
+    {
+        let observed=trace[i] || *rest;
+        let request=claim(rest,observed);
+        assert(!(issued && request));
+        issued=issued || request;
+        i+=1;
+    }
+    issued
+}
+
+fn watchdog(quiet:bool,during:&Vec<bool>,after:&Vec<bool>)->(out:(bool,bool,bool))
+    ensures out.0==quiet,
+        out.0 ==> (out.1==out.2),
+        out.0 ==> (out.1==(during.len()>0 || after.len()>0)),
+{
+    let mut rest=false;
+    // ANNOUNCE
+    let early=contenders(&mut rest,during,false);
+    // DECIDE
+    if !sleep {return (false,early,false);}
+    let issued=contenders(&mut rest,after,early);
+    let claimed=finish_rest(&mut rest);
+    (true,issued,claimed)
+}
 }
