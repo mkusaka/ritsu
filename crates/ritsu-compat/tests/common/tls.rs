@@ -9,9 +9,10 @@ use ritsu::{
 };
 use ritsu_tls::{Acceptor, Connector, TlsStream};
 use std::{
+    future::poll_fn,
     io,
     sync::{Arc, Mutex},
-    task::{Context, Poll},
+    task::{ready, Context, Poll},
 };
 
 pub type Secure = TlsStream<Stream>;
@@ -55,20 +56,58 @@ pub enum End {
     Clean,
     Failed(io::ErrorKind),
 }
-pub type Ended = Arc<Mutex<Option<End>>>;
 
-/// Remembers the end of the input, which hyper does not always report.
+/// Shares its stream with the test. hyper may leave a connection before it has
+/// read the end of the input.
 pub struct Watched {
+    shared: Arc<Mutex<Shared>>,
+}
+struct Shared {
     stream: Secure,
-    end: Ended,
+    end: Option<End>,
+}
+/// What is left of a [`Watched`] stream.
+pub struct Rest(Arc<Mutex<Shared>>);
+impl Rest {
+    /// Read to the end, after hyper has dropped the connection.
+    pub async fn end(&self) -> End {
+        let mut state = PollState::new();
+        let mut piece = [0; 1024];
+        poll_fn(|cx| {
+            let mut shared = self.0.lock().unwrap();
+            while shared.end.is_none() {
+                let _ = ready!(shared.poll_read(&mut state, cx, &mut piece));
+            }
+            Poll::Ready(shared.end.unwrap())
+        })
+        .await
+    }
+}
+impl Shared {
+    fn poll_read(
+        &mut self,
+        state: &mut PollState,
+        cx: &mut Context<'_>,
+        dst: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        let result = ready!(self.stream.poll_read(state, cx, dst));
+        match &result {
+            Ok(0) => self.end = Some(End::Clean),
+            Ok(_) => (),
+            Err(e) => self.end = Some(End::Failed(e.kind())),
+        }
+        Poll::Ready(result)
+    }
 }
 impl Watched {
     fn new(stream: Secure) -> Self {
-        let end = Ended::default();
-        Self { stream, end }
+        let shared = Shared { stream, end: None };
+        Self {
+            shared: Arc::new(Mutex::new(shared)),
+        }
     }
-    pub fn end(&self) -> Ended {
-        self.end.clone()
+    pub fn rest(&self) -> Rest {
+        Rest(self.shared.clone())
     }
 }
 impl PollRead for Watched {
@@ -78,13 +117,7 @@ impl PollRead for Watched {
         cx: &mut Context<'_>,
         dst: &mut [u8],
     ) -> Poll<io::Result<usize>> {
-        let result = self.stream.poll_read(state, cx, dst);
-        match &result {
-            Poll::Ready(Ok(0)) => *self.end.lock().unwrap() = Some(End::Clean),
-            Poll::Ready(Err(e)) => *self.end.lock().unwrap() = Some(End::Failed(e.kind())),
-            _ => (),
-        }
-        result
+        self.shared.lock().unwrap().poll_read(state, cx, dst)
     }
 }
 impl PollWrite for Watched {
@@ -94,7 +127,11 @@ impl PollWrite for Watched {
         cx: &mut Context<'_>,
         src: &[u8],
     ) -> Poll<io::Result<usize>> {
-        self.stream.poll_write(state, cx, src)
+        self.shared
+            .lock()
+            .unwrap()
+            .stream
+            .poll_write(state, cx, src)
     }
     fn poll_write_vectored(
         &mut self,
@@ -102,16 +139,24 @@ impl PollWrite for Watched {
         cx: &mut Context<'_>,
         src: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        self.stream.poll_write_vectored(state, cx, src)
+        self.shared
+            .lock()
+            .unwrap()
+            .stream
+            .poll_write_vectored(state, cx, src)
     }
     fn poll_flush(&mut self, state: &mut PollState, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.stream.poll_flush(state, cx)
+        self.shared.lock().unwrap().stream.poll_flush(state, cx)
     }
     fn poll_close_write(
         &mut self,
         state: &mut PollState,
         cx: &mut Context<'_>,
     ) -> Poll<io::Result<()>> {
-        self.stream.poll_close_write(state, cx)
+        self.shared
+            .lock()
+            .unwrap()
+            .stream
+            .poll_close_write(state, cx)
     }
 }

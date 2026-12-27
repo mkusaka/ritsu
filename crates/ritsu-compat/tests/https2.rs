@@ -202,7 +202,7 @@ fn graceful_shutdown_ends_tls_cleanly() {
     let started = Arc::new(AtomicUsize::new(0));
     within(async {
         let (client, server) = secure().await;
-        let end = client.end();
+        let rest = client.rest();
         let seen = started.clone();
         let service = service_fn(move |request| {
             seen.fetch_add(1, SeqCst);
@@ -228,7 +228,7 @@ fn graceful_shutdown_ends_tls_cleanly() {
             until("the connection stayed", || executor.active() == 0).await;
         };
         join(serve, request).await;
-        assert_eq!(*end.lock().unwrap(), Some(End::Clean));
+        assert_eq!(rest.end().await, End::Clean);
     });
 }
 
@@ -255,7 +255,7 @@ fn a_connection_cut_without_close_notify_fails_its_streams() {
     let executor = HyperExecutor::new(runtime.spawner());
     within(async {
         let (client, server) = secure().await;
-        let end = client.end();
+        let rest = client.rest();
         let service = service_fn(async |_| Ok::<_, Infallible>(Response::new(Unfinished(false))));
         let connection = builder(&executor).serve_connection(Compat::new(server), service);
         let server = runtime.spawner().spawn(connection).ok().unwrap();
@@ -271,7 +271,7 @@ fn a_connection_cut_without_close_notify_fails_its_streams() {
         assert!(sender.send_request(post("".into())).await.is_err());
         until("the connection stayed", || executor.active() == 0).await;
         // The socket of the server had unread input or not.
-        let end = end.lock().unwrap().unwrap();
+        let end = rest.end().await;
         let kinds = [io::ErrorKind::UnexpectedEof, io::ErrorKind::ConnectionReset];
         assert!(kinds.map(End::Failed).contains(&end), "{end:?}");
     });
