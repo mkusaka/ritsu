@@ -12,7 +12,7 @@ use ritsu::{
 };
 use std::{
     cell::{Cell, RefCell},
-    future::{pending, ready, Future},
+    future::{pending, ready, Future, Pending},
     pin::Pin,
     rc::Rc,
     sync::{
@@ -512,6 +512,75 @@ fn grace_periods_abort_stuck_children() {
     let report = done(poll(&mut child));
     assert!(report.aborted);
     assert!(matches!(report.last, Some(Err(Failure::Error("killed")))));
+}
+
+/// A child whose abort hook has no effect, like a task that blocks its worker.
+fn stubborn(_: CancellationToken) -> (Pending<Result<(), &'static str>>, fn()) {
+    (pending(), || ())
+}
+
+#[test]
+fn a_shutdown_leaves_an_aborted_child_behind_after_another_grace_period() {
+    let (clock, stop) = (Clock::default(), CancellationToken::new());
+    let policy = ChildSpec {
+        grace: Some(ns(10)),
+        ..spec(Restart::Always, None, NO_DELAY)
+    };
+    let group = Supervisor::with_clock(stop.clone(), clock.clone());
+    group.add_abortable(policy, stubborn);
+    let mut group = Box::pin(group.run());
+    let one = supervise_abortable(policy, clock.clone(), stop.clone(), stubborn);
+    let mut one = Box::pin(one);
+    assert!(settle(&mut group).is_none() && poll(&mut one).is_pending());
+    stop.cancel();
+    for passed in [10, 9] {
+        assert!(settle(&mut group).is_none() && poll(&mut one).is_pending());
+        clock.advance(passed);
+    }
+    assert!(settle(&mut group).is_none() && poll(&mut one).is_pending());
+    clock.advance(1);
+    let reports = settle(&mut group).unwrap();
+    for report in [&reports[0].1, &done(poll(&mut one))] {
+        assert_eq!((report.reason, report.aborted), (Reason::Shutdown, true));
+        assert!(matches!(report.last, Some(Err(Failure::Aborted))));
+    }
+}
+
+#[test]
+fn a_group_restart_waits_for_an_aborted_child_until_the_shutdown() {
+    let (clock, stop) = (Clock::default(), CancellationToken::new());
+    let policy = ChildSpec {
+        grace: Some(ns(10)),
+        ..spec(Restart::Always, None, NO_DELAY)
+    };
+    let group = Supervisor::with_clock(stop.clone(), clock.clone()).strategy(Strategy::OneForAll);
+    let starts = Arc::new(AtomicUsize::new(0));
+    let count = starts.clone();
+    group.add_abortable(policy, stubborn);
+    // Its end restarts the group.
+    let fail = CancellationToken::new();
+    let failing = fail.clone();
+    group.add(policy, move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        let failing = failing.clone();
+        async move {
+            failing.cancelled().await;
+            Err("failed")
+        }
+    });
+    let mut run = Box::pin(group.run());
+    assert!(settle(&mut run).is_none());
+    fail.cancel();
+    assert!(settle(&mut run).is_none());
+    clock.advance(1000);
+    assert!(settle(&mut run).is_none());
+    clock.advance(1000);
+    assert!(settle(&mut run).is_none());
+    assert_eq!(starts.load(Ordering::SeqCst), 1, "runs overlap");
+    stop.cancel();
+    assert!(settle(&mut run).is_none());
+    clock.advance(10);
+    assert_eq!(settle(&mut run).unwrap().len(), 2);
 }
 
 #[test]

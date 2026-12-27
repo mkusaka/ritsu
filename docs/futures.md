@@ -174,8 +174,10 @@ for example the abort handle of a runtime task. add_spawned does this for
 children that should run on a worker. It waits for capacity, reports a panic of
 the task as a panic of the child, and needs an error type that implements
 From<JoinError>, as io::Error does. The hook is called once after
-the grace period, and the supervisor then still waits for the run. A hook that
-does not end the run blocks shutdown. Without a hook the run is dropped, which
+the grace period, and the supervisor then waits for the run for the same time
+again. A shutdown leaves a run behind that has not ended by then, such as a task
+that blocks its worker. A group restart keeps waiting for it. Without a hook the
+run is dropped, which
 ends inline work but not work it spawned. Without a grace period a child that
 ignores its token delays the end without a limit. Dropping run cancels the
 tokens and drops the children without waiting or calling hooks.
