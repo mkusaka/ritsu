@@ -55,23 +55,32 @@ async fn serve_one(listener: &Listener) -> Result<(), Box<dyn std::error::Error>
 
 ### Behind an HTTP server
 
-After another component has done the upgrade, pass `WebSocket::new` the stream and
-the bytes read beyond the request head. With `ritsu-http`:
+With the `http` feature, a handler of `ritsu-http` becomes an endpoint in one call.
+A refused request is answered, and its connection stays usable:
 
-```rust,ignore
-let request = exchange.request();
-let upgrade = options.respond(&UpgradeRequest::new(
-    request.method.as_str(),
-    &request.target,
-    request.headers.iter(),
-))?;
-let headers = Headers::from_pairs(upgrade.headers())?;
-let (stream, early) = exchange.upgrade(headers).await?.into_parts();
-let socket = WebSocket::new(stream, Role::Server, Config::default(), early)?;
+```rust
+use ritsu::io::{AsyncRead, AsyncWrite};
+use ritsu_http::{Error, Exchange};
+use ritsu_ws::{handshake::ServerOptions, http, Config};
+
+async fn echo<S: AsyncRead + AsyncWrite>(exchange: Exchange<S>) -> Result<(), Error> {
+    let options = ServerOptions::default();
+    let Ok(mut socket) = http::accept(exchange, &options, Config::default()).await? else {
+        return Ok(());
+    };
+    while let Some(message) = socket.recv().await? {
+        socket.send(&message).await?;
+    }
+    Ok(())
+}
 ```
 
-The `http_server` example is complete. It also answers refusals, serves a page
-that connects, and closes sockets when the server stops.
+`http::connect` does the same for a `ClientConnection`. With any other HTTP
+library, use `ServerOptions::respond`, and pass `WebSocket::new` the stream and the
+bytes read beyond the request head.
+
+The `http_server` example is complete. It also serves a page that connects, and
+closes sockets when the server stops.
 
 **Progress.** Pings are answered, close frames returned and keepalive pings sent
 only while a receive is pending. `send` waits for the peer to read. While it is

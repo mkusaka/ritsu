@@ -14,6 +14,8 @@ mod error;
 pub mod frame;
 pub mod handshake;
 mod head;
+#[cfg(feature = "http")]
+pub mod http;
 mod limit;
 mod message;
 mod session;

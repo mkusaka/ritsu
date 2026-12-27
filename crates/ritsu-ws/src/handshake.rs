@@ -233,9 +233,13 @@ impl Upgrade {
 }
 
 fn response(status: &str, headers: &[(&str, String)]) -> Vec<u8> {
-    let mut text = format!("HTTP/1.1 {status}\r\n");
+    head(&format!("HTTP/1.1 {status}"), headers)
+}
+
+fn head<N: AsRef<str>>(start: &str, headers: &[(N, String)]) -> Vec<u8> {
+    let mut text = format!("{start}\r\n");
     for (name, value) in headers {
-        text.extend([name, ": ", value.as_str(), "\r\n"]);
+        text.extend([name.as_ref(), ": ", value, "\r\n"]);
     }
     text.push_str("\r\n");
     text.into_bytes()
@@ -548,20 +552,25 @@ impl ClientRequest {
             }
         }
         let key = STANDARD.encode(nonce);
-        let mut text = format!(
-            "GET {} HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
-             Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n",
-            self.target, self.host
-        );
+        let accept = accept_key(&key);
+        let mut headers: Vec<(String, String)> = [
+            ("Host", self.host.clone()),
+            ("Upgrade", "websocket".to_owned()),
+            ("Connection", "Upgrade".to_owned()),
+            ("Sec-WebSocket-Key", key),
+            ("Sec-WebSocket-Version", "13".to_owned()),
+        ]
+        .map(|(name, value)| (name.to_owned(), value))
+        .into();
         if !self.protocols.is_empty() {
             let names = self.protocols.join(", ");
-            text.extend(["Sec-WebSocket-Protocol: ", &names, "\r\n"]);
+            headers.push(("Sec-WebSocket-Protocol".to_owned(), names));
         }
         if let Some(origin) = &self.origin {
             if origin.is_empty() || !is_value(origin.as_bytes()) {
                 return Err(InvalidRequest("origin"));
             }
-            text.extend(["Origin: ", origin, "\r\n"]);
+            headers.push(("Origin".to_owned(), origin.clone()));
         }
         for (name, value) in &self.headers {
             const RESERVED: [&str; 7] = [
@@ -581,12 +590,14 @@ impl ClientRequest {
             {
                 return Err(InvalidRequest("header"));
             }
-            text.extend([name, ": ", value, "\r\n"]);
+            headers.push((name.clone(), value.clone()));
         }
-        text.push_str("\r\n");
+        let start = format!("GET {} HTTP/1.1", self.target);
         Ok(ClientHandshake {
-            request: text.into_bytes(),
-            accept: accept_key(&key),
+            request: head(&start, &headers),
+            target: self.target.clone(),
+            headers,
+            accept,
             protocols: self.protocols.clone(),
             reader: HeadReader::default(),
         })
@@ -597,6 +608,8 @@ impl ClientRequest {
 #[derive(Debug)]
 pub struct ClientHandshake {
     request: Vec<u8>,
+    target: String,
+    headers: Vec<(String, String)>,
     accept: String,
     protocols: Vec<String>,
     reader: HeadReader,
@@ -606,6 +619,15 @@ impl ClientHandshake {
     /// The request as sent on the wire.
     pub fn request(&self) -> &[u8] {
         &self.request
+    }
+    /// The request target, for a client that writes the request itself.
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+    /// The complete list of request headers.
+    pub fn headers(&self) -> impl Iterator<Item = (&str, &str)> {
+        let headers = self.headers.iter();
+        headers.map(|(name, value)| (name.as_str(), value.as_str()))
     }
 
     /// Add input from the server. When the response is complete and valid,
@@ -620,14 +642,27 @@ impl ClientHandshake {
         };
         let (line, fields) = self.reader.parse()?;
         let status = parse_status(line)?;
+        let fields = fields.iter();
+        let fields = fields.map(|(name, value)| (name.as_str(), value.as_slice()));
+        Ok(Some((used, self.check(status, fields)?)))
+    }
+
+    /// Check a response that another component has parsed. Return the
+    /// subprotocol. [`Self::feed`] includes this.
+    pub fn check<'a>(
+        &self,
+        status: u16,
+        headers: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    ) -> Result<Option<String>, HandshakeError> {
         if status != 101 {
             return Err(HandshakeError::Status(status));
         }
+        let fields: Vec<_> = headers.into_iter().collect();
         let values = |name: &'static str| {
             fields
                 .iter()
                 .filter(move |(found, _)| found.eq_ignore_ascii_case(name))
-                .map(|(_, value)| value.as_slice())
+                .map(|(_, value)| *value)
         };
         let single = |name: &'static str| {
             let mut found = values(name);
@@ -656,7 +691,7 @@ impl ClientHandshake {
                 Some(known.ok_or(HandshakeError::Header("Sec-WebSocket-Protocol"))?)
             }
         };
-        Ok(Some((used, protocol.cloned())))
+        Ok(protocol.cloned())
     }
 }
 

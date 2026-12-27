@@ -794,6 +794,7 @@ dependencies = [
  "pin-project-lite",
  "ritsu",
  "ritsu-http",
+ "ritsu-ws",
  "sha1",
 ]
 

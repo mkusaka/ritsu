@@ -7,14 +7,10 @@ use ritsu::{
     LocalExecutor, Runtime,
 };
 use ritsu_http::{
-    proto::{Headers, Method, Status},
+    proto::{Method, Status},
     serve, Error, Exchange, Response, ServeConfig,
 };
-use ritsu_ws::{
-    frame::Role,
-    handshake::{ServerOptions, UpgradeRequest},
-    CloseCode, Config, Message, WebSocket,
-};
+use ritsu_ws::{handshake::ServerOptions, http, CloseCode, Config, Message};
 
 const PAGE: &str = r#"<!doctype html>
 <title>Ritsu echo</title>
@@ -44,55 +40,33 @@ async fn handle(mut exchange: Exchange<Stream>) -> Result<(), Error> {
     exchange.respond(response).await
 }
 
-async fn echo(mut exchange: Exchange<Stream>) -> Result<(), Error> {
+async fn echo(exchange: Exchange<Stream>) -> Result<(), Error> {
     let options = ServerOptions {
         // The names of this server. Without them a hostile page could connect
         // through a name of its own that resolves to this address.
         hosts: vec!["localhost".into(), "127.0.0.1".into()],
         ..Default::default()
     };
-    let request = exchange.request();
-    let answer = options.respond(&UpgradeRequest::new(
-        request.method.as_str(),
-        &request.target,
-        request.headers.iter(),
-    ));
-    let upgrade = match answer {
-        Ok(upgrade) => upgrade,
-        Err(rejection) => {
-            let status = Status::new(rejection.status()).unwrap_or(Status::BAD_REQUEST);
-            let mut response = Response::text(status, format!("{rejection}\n"));
-            for (name, value) in rejection.headers() {
-                response = response.header(name, value)?;
-            }
-            return exchange.respond(response).await;
-        }
-    };
     let shutdown = exchange.shutdown_token();
-    let headers = Headers::from_pairs(upgrade.headers())?;
-    // Frames may have arrived together with the request.
-    let (stream, early) = exchange.upgrade(headers).await?.into_parts();
-    let mut socket =
-        WebSocket::new(stream, Role::Server, Config::default(), early).map_err(Error::other)?;
+    let Ok(mut socket) = http::accept(exchange, &options, Config::default()).await? else {
+        return Ok(());
+    };
     loop {
         // Dropping the receive loses nothing.
         let stop = async {
             shutdown.cancelled().await;
             Ok(None)
         };
-        let Some(message) = race(socket.recv(), stop).await.map_err(Error::other)? else {
+        let Some(message) = race(socket.recv(), stop).await? else {
             break;
         };
         if let Message::Text(text) = &message {
             println!("{text}");
         }
-        socket.send(&message).await.map_err(Error::other)?;
+        socket.send(&message).await?;
     }
     // Has no effect if the client closed first.
-    socket
-        .close(CloseCode::GOING_AWAY)
-        .await
-        .map_err(Error::other)
+    Ok(socket.close(CloseCode::GOING_AWAY).await?)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

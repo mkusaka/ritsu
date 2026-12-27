@@ -141,9 +141,8 @@ async fn open_server<S: AsyncRead + AsyncWrite>(
             let answer = upgrade.to_bytes();
             Transfer::new(&answer[..]).write_all(&mut stream).await?;
             stream.flush().await?;
-            let mut socket = WebSocket::new(stream, Role::Server, config, rest)?;
-            socket.protocol = upgrade.protocol;
-            Ok(socket)
+            let socket = WebSocket::new(stream, Role::Server, config, rest)?;
+            Ok(socket.with_protocol(upgrade.protocol))
         }
         Err(rejection) => {
             let answer = rejection.to_bytes();
@@ -185,9 +184,8 @@ async fn open_client<S: AsyncRead + AsyncWrite>(
         let count = fill(&mut stream, &mut buffer).await?;
         if let Some((used, protocol)) = handshake.feed(&buffer[..count])? {
             let rest = buffer[used..count].to_vec();
-            let mut socket = WebSocket::new(stream, Role::Client, config, rest)?;
-            socket.protocol = protocol;
-            return Ok(socket);
+            let socket = WebSocket::new(stream, Role::Client, config, rest)?;
+            return Ok(socket.with_protocol(protocol));
         }
     }
 }
@@ -354,7 +352,7 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
         self.link.out.peer_close.as_ref()
     }
 
-    /// The subprotocol negotiated by [`accept`] or [`connect`].
+    /// The subprotocol negotiated during the handshake.
     pub fn protocol(&self) -> Option<&str> {
         self.protocol.as_deref()
     }
@@ -379,6 +377,13 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
 }
 
 impl<S> WebSocket<S> {
+    /// Record the subprotocol after a handshake done by the caller, for
+    /// [`protocol`](Self::protocol). It has no effect on the connection.
+    pub fn with_protocol(mut self, protocol: Option<String>) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
     pub(crate) fn assemble(
         stream: S,
         chunk: Chunk,

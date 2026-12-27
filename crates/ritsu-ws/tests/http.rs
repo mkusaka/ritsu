@@ -2,22 +2,22 @@
 mod common;
 use common::run;
 use ritsu::{
-    future::race,
+    future::{join, race},
     io::{Listener, Stream, Transfer},
     sync::CancellationToken,
     Runtime,
 };
 use ritsu_http::{
-    proto::{Headers, Status},
-    serve, Error as HttpError, Exchange, Response, ServeConfig,
+    proto::Status, serve, ClientConnection, ConnectionConfig, Error as HttpError, Exchange,
+    Response, ServeConfig,
 };
 use ritsu_ws::{
     connect,
     frame::Role,
-    handshake::{ClientRequest, HandshakeError, ServerOptions, UpgradeRequest},
-    CloseCode, Config, Error, Message, WebSocket,
+    handshake::{ClientRequest, HandshakeError, ServerOptions},
+    http, CloseCode, Config, Error, Message, WebSocket,
 };
-use std::net::SocketAddr;
+use std::{net::SocketAddr, time::Duration};
 
 async fn handle(mut exchange: Exchange<Stream>) -> Result<(), HttpError> {
     if exchange.request().path() != "/echo" {
@@ -27,29 +27,11 @@ async fn handle(mut exchange: Exchange<Stream>) -> Result<(), HttpError> {
         protocols: vec!["echo".into()],
         ..Default::default()
     };
-    let request = exchange.request();
-    let answer = options.respond(&UpgradeRequest::new(
-        request.method.as_str(),
-        &request.target,
-        request.headers.iter(),
-    ));
-    let upgrade = match answer {
-        Ok(upgrade) => upgrade,
-        Err(rejection) => {
-            let mut response = Response::new(Status::new(rejection.status()).unwrap());
-            for (name, value) in rejection.headers() {
-                response = response.header(name, value)?;
-            }
-            return exchange.respond(response).await;
-        }
-    };
     let shutdown = exchange.shutdown_token();
-    let headers = Headers::from_pairs(upgrade.headers())?;
-    let (stream, early) = exchange.upgrade(headers).await?.into_parts();
-    let socket = WebSocket::new(stream, Role::Server, Config::default(), early);
-    echo(socket.unwrap(), shutdown)
-        .await
-        .map_err(HttpError::other)
+    let Ok(socket) = http::accept(exchange, &options, Config::default()).await? else {
+        return Ok(());
+    };
+    Ok(echo(socket, shutdown).await?)
 }
 
 async fn echo(mut socket: WebSocket<Stream>, shutdown: CancellationToken) -> Result<(), Error> {
@@ -166,5 +148,78 @@ fn a_refusal_is_an_ordinary_response_and_frames_may_come_early() {
             result,
             Err(Error::Handshake(HandshakeError::Status(403)))
         ));
+    });
+}
+
+#[test]
+fn a_pooled_client_connection_upgrades_after_a_refusal() {
+    let failed = with_server(|address, _| async move {
+        let stream = Stream::connect(address).await.unwrap();
+        let connection = ClientConnection::new(stream, ConnectionConfig::default());
+        let request = ClientRequest::new(address.to_string(), "/echo").protocol("echo");
+        // The page answers 200 instead of switching.
+        let page = ClientRequest::new(address.to_string(), "/");
+        let answer = http::connect(connection, &page, Config::default()).await;
+        let mut refused = answer.unwrap().unwrap_err();
+        assert_eq!(refused.head.status, Status::OK);
+        let body = refused.connection.read_to_end(100).await.unwrap();
+        assert_eq!(body, b"page");
+        // So does a refused origin, with the reason in the body.
+        let foreign = request.clone().origin("http://evil");
+        let answer = http::connect(*refused.connection, &foreign, Config::default()).await;
+        let mut refused = answer.unwrap().unwrap_err();
+        assert_eq!(refused.head.status.code(), 403);
+        let body = refused.connection.read_to_end(100).await.unwrap();
+        assert_eq!(body, b"origin refused\n");
+        assert!(refused.connection.is_reusable());
+        let answer = http::connect(*refused.connection, &request, Config::default()).await;
+        let mut socket = answer.unwrap().unwrap();
+        assert_eq!(socket.protocol(), Some("echo"));
+        socket.send("hi").await.unwrap();
+        assert_eq!(
+            socket.recv().await.unwrap(),
+            Some(Message::Text("hi".into()))
+        );
+        socket.close(CloseCode::NORMAL).await.unwrap();
+    });
+    assert_eq!(failed, 0);
+}
+
+#[test]
+fn a_client_checks_the_answer_and_limits_the_wait() {
+    run(async {
+        let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let address = listener.local_addr().unwrap();
+        let request = ClientRequest::new("a", "/");
+        for silent in [false, true] {
+            let stream = Stream::connect(address).await.unwrap();
+            let (mut server, _) = listener.accept().await.unwrap();
+            let connection = ClientConnection::new(stream, ConnectionConfig::default());
+            let config = Config {
+                handshake_timeout: silent.then_some(Duration::from_millis(30)),
+                ..Config::default()
+            };
+            let answer = async {
+                read_until(&mut server, "\r\n\r\n").await;
+                if !silent {
+                    // The digest belongs to another key.
+                    let answer = b"HTTP/1.1 101 \r\nUpgrade: websocket\r\n\
+                        Connection: Upgrade\r\n\
+                        Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
+                    server.write_all(answer).await.unwrap();
+                }
+            };
+            let client = http::connect(connection, &request, config);
+            let error = join(client, answer).await.0.unwrap_err();
+            let HttpError::Other(error) = error else {
+                panic!("{error:?}");
+            };
+            let error = error.downcast_ref::<Error>().unwrap();
+            assert_eq!(
+                matches!(error, Error::HandshakeTimeout),
+                silent,
+                "{error:?}"
+            );
+        }
     });
 }
