@@ -646,8 +646,8 @@ if __name__ == "__main__":
 
 def check_private_drop(fifo, rendezvous):
     ordered(body(fifo, "fn abandon_input<T>"),
-            "let actions=old.map(Action::Retire).into_iter().chain(forward.map(Action::Wake))",
-            ".chain(std::iter::once(Action::Discard));",
+            "let(retire,wake,last)=withdrawal::plan(old,forward);",
+            "let actions=retire.into_iter().chain(wake).chain(std::iter::once(last));",
             "crate::primitives::run_batch(actions,|action|match action{",
             "Action::Retire(waker)=>drop(waker),Action::Wake(waker)=>waker.wake(),",
             "Action::Discard=>drop(input.take()),")
@@ -666,14 +666,15 @@ def check_private_drop(fifo, rendezvous):
 if __name__ == "__main__":
     offers = source("crates/ritsu/src/channel/rendezvous.rs")
     check_private_drop(groups[0], offers)
-    for cut in ("Action::Discard=>drop(input.take())", "run_batch(actions,",
+    for cut in ("withdrawal::plan(old,forward)", "chain(wake)",
+                "Action::Discard=>drop(input.take())", "run_batch(actions,",
                 "abandon_input(old,forward,", "abandon_input(observer,None,"):
         try:
             check_private_drop(groups[0].replace(cut, ""), offers.replace(cut, ""))
         except ValueError:
             continue
         raise ValueError(f"unnoticed private input mutation: {cut}")
-    print("Private payload retirement matched, four mutations rejected")
+    print("Private payload retirement matched, six mutations rejected")
 
 
 def check_waiting_value(fifo, priority, mailbox):

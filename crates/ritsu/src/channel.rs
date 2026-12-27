@@ -26,6 +26,7 @@ pub mod rendezvous;
 mod retry_charge;
 mod wait_input;
 mod wake_pair;
+mod withdrawal;
 use crate::primitives::{retire_committed, wake_batch, wake_committed};
 use fair::FairQueue;
 pub use fanout::{broadcast, watch};
@@ -535,16 +536,9 @@ where
 // An unpublished input and the last reference to a waker can both run
 // user destructors. Finish each independently, preserving the first failure.
 fn abandon_input<T>(old: Option<Waker>, forward: Option<Waker>, input: &mut Option<T>) {
-    enum Action {
-        Retire(Waker),
-        Wake(Waker),
-        Discard,
-    }
-    let actions = old
-        .map(Action::Retire)
-        .into_iter()
-        .chain(forward.map(Action::Wake))
-        .chain(std::iter::once(Action::Discard));
+    use withdrawal::Action;
+    let (retire, wake, last) = withdrawal::plan(old, forward);
+    let actions = retire.into_iter().chain(wake).chain(std::iter::once(last));
     crate::primitives::run_batch(actions, |action| match action {
         Action::Retire(waker) => drop(waker),
         Action::Wake(waker) => waker.wake(),

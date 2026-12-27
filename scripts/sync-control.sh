@@ -724,3 +724,32 @@ priority_control() {
 priority_control enqueue 's/\*closed = true;/\*closed = false;/' '*final(closed)==seal'
 priority_control reset_after_extract 's/^    if empty {/    if !empty {/' '*final(next)==if empty'
 echo 'Rejected leaving the final priority serial open and resetting a nonempty queue.'
+
+# Preserve both retirements but erase the nested primary failure.
+sed 's/(saved,Ghost(nested_fault),log,outer_log,peer)/(None,Ghost(nested_fault),log,outer_log,peer)/' \
+    crates/ritsu/proofs/shared/fair_observers.rs >"$tmp/lost_nested.rs"
+sed -e 's|include!("|include!("'"$PWD"'/crates/ritsu/proofs/|g' \
+    -e 's|path = "../src/|path = "'"$PWD"'/crates/ritsu/src/|g' \
+    -e 's|^include!(.*shared/fair_observers.rs");$|include!("lost_nested.rs");|' \
+    crates/ritsu/proofs/fair_payload.rs >"$tmp/nested_callback.rs"
+if "$verus" "$tmp/nested_callback.rs" --verify-only-module transaction \
+    --verify-function "nested_sender_drop" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'lost_nested.rs' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected losing the nested failure after both sender payloads retired.'
+
+# A live successor must be woken even when its predecessor is dropping.
+sed 's/^        Some(w) => Some(Action::Wake(w)),/        Some(w) => Some(Action::Retire(w)),/' \
+    crates/ritsu/src/channel/withdrawal.rs >"$tmp/withdrawal.rs"
+printf 'mod withdrawal;\nfn main() {}\n' >"$tmp/lost_handoff.rs"
+if "$verus" "$tmp/lost_handoff.rs" --verify-only-module withdrawal \
+    --verify-function plan >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'out.1 == match forward' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected retiring the successor instead of waking it.'

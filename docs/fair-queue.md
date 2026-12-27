@@ -681,3 +681,23 @@ forwarded observer drops the newly selected operation from inside
 time. It notifies the next waiter if the remaining map is nonempty.
 Both steps carry the full reservation and permission maps. An executable
 test drives the nested drop on both sides of a capacity-one channel.
+
+For senders, `nested_sender_drop` also consumes both pending payload
+permissions. It extracts the first wake, executes the nested withdrawal
+and passes its actual result to the outer catch adapter. The next
+observer, when present, comes from the remaining writer book. The
+adapter models a normally entered callback that returns or propagates
+the nested panic unchanged. Both private payloads are visited even when
+both destructors fail, and the outer failure cannot replace the earlier
+one. A regression checks the surviving waiter and panic identity. The
+control in `sync-control.sh` suppresses the final result after both
+visits. Arbitrary user callback bodies, Rust unwinding and lock exclusion
+remain external assumptions.
+
+The [withdrawal plan](../crates/ritsu/src/channel/withdrawal.rs) used by
+the bounded and rendezvous paths is checked directly. It fixes the two
+observer roles and places discard last without moving the pending value
+into the plan. The permission proofs use that plan to produce the visit
+sequence. The source check still covers iterator order and invocation
+of the actual waker or destructor. A separate control changes the
+successor from wake to retire in the production plan.
