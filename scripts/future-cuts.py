@@ -435,3 +435,51 @@ if __name__ == "__main__":
             continue
         raise ValueError("withdrawal mutation not detected")
     print("Cancellation and join registration withdrawal matched, two mutations rejected")
+
+
+def check_rate(rate):
+    charge = body(rate, "fn take(")
+    ordered(charge, "arrival.saturating_sub(bucket.since)",
+            "elapsed.as_nanos()/self.period.as_nanos()",
+            "let(tokens,full)=refill(bucket.tokens,self.capacity.get(),gained);",
+            "bucket.tokens=tokens;", "if full{bucket.since=bucket.since.max(arrival);}",
+            "else{bucket.since+=self.period*gained as u32;}",
+            "let needed=match charge(tokens,n){Ok(left)=>{bucket.tokens=left;return Ok(());}",
+            "Err(deficit)=>deficit,};",
+            "let deadline=self.period.checked_mul(needed).and_then(|span|bucket.since.checked_add(span));",
+            "let due=matured(deadline,deadline.is_some_and(|end|now>=end))?;",
+            "bucket.tokens=0;bucket.since=due;Ok(())")
+    fast = body(rate, "fn try_acquire(")
+    ordered(fast, "if n>self.capacity.get(){return Err(Limited::ExceedsCapacity);}",
+            "let mut bucket=self.bucket.lock().unwrap();",
+            "if !uncontended(bucket.waiting){return Err(Limited::Queued);}",
+            "self.take(&mut bucket,n,now,now)")
+    wait = body(rate, "fn acquire(")
+    ordered(wait, "if n>self.capacity.get(){return Err(ExceedsCapacity);}",
+            "crate::coop::checkpoint().await;", "let arrival=self.clock.now();",
+            "let mut bucket=self.bucket.lock().unwrap();",
+            "let first=uncontended(bucket.waiting);",
+            "if first && self.take(&mut bucket,n,arrival,arrival).is_ok(){return Ok(());}",
+            "bucket.waiting+=1;}", "let _turn;let _waiting=Waiting(&self.bucket);",
+            "_turn=self.turn.lock().await;", "loop{let now=self.clock.now();",
+            "let taken=self.take(&mut self.bucket.lock().unwrap(),n,arrival,now);",
+            "match taken{Ok(())=>return Ok(()),",
+            "Err(Some(due))=>drop(self.clock.sleep_until(due).await),",
+            "Err(None)=>return std::future::pending().await,")
+    if body(rate, "impl Drop for Waiting<'_>") != compact("""
+        fn drop(&mut self) { self.0.lock().unwrap().waiting-=1; }
+    """):
+        raise ValueError("review rate waiter cancellation")
+
+
+if __name__ == "__main__":
+    rate = source("crates/ritsu/src/time/rate.rs")
+    check_rate(rate)
+    for cut in ("checked_mul", "checked_add", "now>=end", "first&&",
+                "bucket.waiting+=1;", "waiting-=1;", "bucket.tokens=left;"):
+        try:
+            check_rate(rate.replace(cut, ""))
+        except ValueError:
+            continue
+        raise ValueError(f"unnoticed rate mutation: {cut}")
+    print("Rate limiter cuts matched, seven mutations rejected")

@@ -152,3 +152,21 @@ The standard library does not promise this choice of clocks. For deadlines in
 wall-clock time, compare `SystemTime` after each wakeup and use short timers.
 This follows from the sources of Rust 1.100.1. It was not tested by suspending
 a machine.
+
+## Rate limiter admission
+
+Verus can check the serialized arithmetic in the limiter directly. The checked
+steps receive whole periods and an optional deadline. The conversion of
+`Duration` to periods, the checked multiplication and addition, and the
+ordering of clock reads relative to locks remain Rust library or wiring
+assumptions. The proof does not assume that every deadline is representable
+or that every waiting task gets polled again.
+
+For a request within capacity, the fast path requires an empty waiting
+queue. Refill is capped before converting the period count to `u32`. A
+successful immediate charge conserves tokens exactly. A deficit leaves the
+refilled balance intact until a representable deadline is reached. A deadline
+beyond `Duration::MAX` never matures. The nonblocking operation reports a
+saturated retry delay in that case. A waiting request can still be cancelled
+to release its turn. Tests use both the last representable instant and a
+deadline one nanosecond beyond it.

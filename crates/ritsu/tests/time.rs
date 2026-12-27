@@ -351,3 +351,33 @@ fn policies_follow_the_test_clock() {
     });
     assert_eq!(elapsed, 3 * hour);
 }
+
+#[test]
+fn overflowed_refill_never_becomes_a_free_token() {
+    struct Edge(Cell<Duration>);
+    impl ritsu::time::Clock for Edge {
+        type Sleep = std::future::Pending<()>;
+        fn now(&self) -> Duration {
+            self.0.get()
+        }
+        fn sleep_until(&self, _: Duration) -> Self::Sleep {
+            panic!("an unrepresentable deadline must not schedule a timer")
+        }
+    }
+    let clock = Edge(Cell::new(Duration::MAX - ns(1)));
+    let rate = RateLimiter::with_clock(&clock, count(1), ns(1));
+    rate.try_acquire(1).unwrap();
+    assert_eq!(rate.try_acquire(1), Err(Limited::RetryAfter(ns(1))));
+    clock.0.set(Duration::MAX);
+    rate.try_acquire(1).unwrap();
+    let mut wait = Box::pin(rate.acquire(1));
+    assert!(poll(&mut wait).is_pending());
+    assert_eq!(rate.try_acquire(1), Err(Limited::Queued));
+    drop(wait);
+    let never = Err(Limited::RetryAfter(Duration::MAX));
+    assert_eq!(rate.try_acquire(1), never);
+
+    let wide = RateLimiter::with_clock(&clock, count(2), Duration::MAX);
+    wide.try_acquire(2).unwrap();
+    assert_eq!(wide.try_acquire(2), never);
+}

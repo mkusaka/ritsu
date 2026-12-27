@@ -2,6 +2,10 @@
 use super::{Clock, Monotonic};
 use std::{num::NonZeroU32, sync::Mutex, time::Duration};
 
+include!("rate_steps.rs");
+macro_rules! rate_items { ($($item:item)*) => { $($item)* }; }
+rate_steps!(rate_items);
+
 struct Bucket {
     tokens: u32,
     // Start of the refill period in progress.
@@ -44,6 +48,7 @@ impl std::error::Error for ExceedsCapacity {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Limited {
     /// Enough tokens accrue after this time if nobody else takes them.
+    /// The delay saturates at [Duration::MAX] for an unrepresentable deadline.
     RetryAfter(Duration),
     /// Another task is waiting for tokens and goes first.
     Queued,
@@ -99,29 +104,30 @@ impl<C: Clock> RateLimiter<C> {
         n: u32,
         arrival: Duration,
         now: Duration,
-    ) -> Result<(), Duration> {
+    ) -> Result<(), Option<Duration>> {
         let elapsed = arrival.saturating_sub(bucket.since);
         let gained = elapsed.as_nanos() / self.period.as_nanos();
-        let missing = self.capacity.get() - bucket.tokens;
-        if gained >= u128::from(missing) {
-            // A full bucket does not accrue. The next period starts now,
-            // unless another thread already recorded a later time.
-            bucket.tokens = self.capacity.get();
+        let (tokens, full) = refill(bucket.tokens, self.capacity.get(), gained);
+        bucket.tokens = tokens;
+        if full {
+            // A full bucket does not accrue. Do not move the clock back.
             bucket.since = bucket.since.max(arrival);
         } else {
-            let gained = gained as u32;
-            bucket.tokens += gained;
-            bucket.since += self.period * gained;
+            bucket.since += self.period * gained as u32;
         }
-        if let Some(left) = bucket.tokens.checked_sub(n) {
-            bucket.tokens = left;
-            return Ok(());
-        }
-        let accrual = self.period.saturating_mul(n - bucket.tokens);
-        let due = bucket.since.saturating_add(accrual);
-        if now < due {
-            return Err(due);
-        }
+        let needed = match charge(tokens, n) {
+            Ok(left) => {
+                bucket.tokens = left;
+                return Ok(());
+            }
+            Err(deficit) => deficit,
+        };
+        // Saturating here would let every request succeed at Duration::MAX.
+        let deadline = self
+            .period
+            .checked_mul(needed)
+            .and_then(|span| bucket.since.checked_add(span));
+        let due = matured(deadline, deadline.is_some_and(|end| now >= end))?;
         bucket.tokens = 0;
         bucket.since = due;
         Ok(())
@@ -134,11 +140,14 @@ impl<C: Clock> RateLimiter<C> {
         }
         let now = self.clock.now();
         let mut bucket = self.bucket.lock().unwrap();
-        if bucket.waiting > 0 {
+        if !uncontended(bucket.waiting) {
             return Err(Limited::Queued);
         }
-        self.take(&mut bucket, n, now, now)
-            .map_err(|due| Limited::RetryAfter(due.saturating_sub(now)))
+        let result = self.take(&mut bucket, n, now, now);
+        result.map_err(|due| {
+            let delay = due.map_or(Duration::MAX, |end| end.saturating_sub(now));
+            Limited::RetryAfter(delay)
+        })
     }
 
     /// Wait for `n` tokens and take them.
@@ -153,7 +162,8 @@ impl<C: Clock> RateLimiter<C> {
         let arrival = self.clock.now();
         {
             let mut bucket = self.bucket.lock().unwrap();
-            if bucket.waiting == 0 && self.take(&mut bucket, n, arrival, arrival).is_ok() {
+            let first = uncontended(bucket.waiting);
+            if first && self.take(&mut bucket, n, arrival, arrival).is_ok() {
                 return Ok(());
             }
             bucket.waiting += 1;
@@ -167,7 +177,8 @@ impl<C: Clock> RateLimiter<C> {
             let taken = self.take(&mut self.bucket.lock().unwrap(), n, arrival, now);
             match taken {
                 Ok(()) => return Ok(()),
-                Err(due) => drop(self.clock.sleep_until(due).await),
+                Err(Some(due)) => drop(self.clock.sleep_until(due).await),
+                Err(None) => return std::future::pending().await,
             }
         }
     }
