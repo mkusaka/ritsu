@@ -8,7 +8,63 @@ body, compact = helpers["body"], helpers["compact"]
 exact = helpers["exact"]
 
 
-def check(driver, budget, owner, io, primitives):
+def check(driver, budget, owner, io, primitives, blocking):
+    exact(driver, "pub async fn drain(", """
+            crate::blocking::guarded_drain(
+                || {
+                    let me = thread::current().id();
+                    let owner = self.worker.as_ref().is_some_and(|w| w.thread().id() == me);
+                    let progress = self.recovery.0.status.lock().unwrap();
+                    self_wait(
+                        owner,
+                        progress.drainer == Some(me),
+                        progress.details.map_or(0, |d| d.status.unresolved),
+                    )
+                },
+                self.drain_inner(),
+            )
+            .await
+    """)
+    exact(blocking, "fn guarded_drain(", """
+        let mut wait = std::pin::pin!(wait);
+        std::future::poll_fn(|cx| {
+            drain_poll::poll_unless_blocked(blocked(), || wait.as_mut().poll(cx))
+                .unwrap_or_else(|| Poll::Ready(Err(io::ErrorKind::WouldBlock.into())))
+        })
+        .await
+    """)
+    exact(blocking, "pub(crate) async fn drain(", """
+            guarded_drain(
+                || {
+                    let me = thread::current().id();
+                    workers.iter().any(|h| h.thread().id() == me)
+                },
+                async {
+                    close();
+                    self.remaining.wait().await;
+                    if failed_worker(&self.failed) {
+                        return Err(io::Error::other("blocking worker panicked"));
+                    }
+                    Ok(())
+                },
+            )
+            .await
+    """)
+    exact(blocking, "fn pack<T:", """
+        Box::new(move || {
+            finish_job(
+                tx,
+                catch_unwind(AssertUnwindSafe(f)),
+                |sender, value| {
+                    let _ = sender.send(value);
+                },
+                |sender, payload| {
+                    let _ = isolated(|| drop(sender));
+                    dispose(payload);
+                },
+            )
+        })
+    """)
     exact(primitives, "fn notify_guarded(&self) -> usize", """
         EventQueue::notify_guarded(&self.0)
     """)
@@ -492,9 +548,15 @@ def check(driver, budget, owner, io, primitives):
 
 def verify():
     src = ROOT / "crates/ritsu/src"
-    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs", "uring/owner.rs", "io.rs", "primitives.rs")]
+    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs", "uring/owner.rs", "io.rs", "primitives.rs", "blocking.rs")]
     check(*files)
     for index, old, new in [
+        (0, "progress.drainer==Some(me)", "false"),
+        (0, "d.status.unresolved", "0"),
+        (5, "poll_unless_blocked(blocked(),", "poll_unless_blocked(false,"),
+        (5, "workers.iter().any(|h|h.thread().id()==me)", "false"),
+        (5, "let_=sender.send(value);", "drop(value);"),
+        (5, "let_=isolated(||drop(sender));", "drop(sender);"),
         (4, "EventQueue::notify_guarded(&self.0)", "0"),
         (4, "detach_event(&mutself.head,&mutself.tail)", "unreachable!()"),
         (4, "wake_committed(waker);", "waker.wake();"),
@@ -559,7 +621,7 @@ def verify():
                 raise
         else:
             raise ValueError(f"accepted ring mutation: {old}")
-    print("Checked ring settlement order and rejected fifty-two source mutations.")
+    print("Checked ring settlement order and rejected fifty-eight source mutations.")
 
 
 if __name__ == "__main__":
