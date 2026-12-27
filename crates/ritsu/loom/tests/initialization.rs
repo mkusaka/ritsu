@@ -50,13 +50,16 @@ fn contenders_recheck_publication_after_acquiring_the_turn() {
 }
 
 #[test]
-fn a_selected_condition_wake_cannot_cross_broadcast() {
+fn only_a_selected_single_survives_a_later_broadcast() {
     loom::model(|| {
         let mut q = BTreeMap::new();
         let mut next = 0;
         let id = book(&mut q, &mut next, 1);
         let mut ticket = Some(id);
-        assert_eq!(extract(&mut q), Some((id, 1)));
+        let mut single = BTreeMap::new();
+        let selected = extract(&mut q);
+        grant_single(&mut single, &selected);
+        assert_eq!(selected, Some((id, 1)));
         let second = book(&mut q, &mut next, 2);
         let state = Arc::new(Mutex::new((q, 0)));
         let remote = state.clone();
@@ -70,15 +73,30 @@ fn a_selected_condition_wake_cannot_cross_broadcast() {
         let forwarded = {
             let mut state = state.lock().unwrap();
             let (_, selected) = abandon(&mut state.0, &mut ticket);
-            if redirect(selected, id, state.1) {
+            let end = finish_single(&mut single, id, state.1);
+            let wake = if redirect(selected, id, end) {
                 extract(&mut state.0)
             } else {
                 None
-            }
+            };
+            grant_single(&mut single, &wake);
+            wake.unwrap()
         };
         let batch = broadcast.join().unwrap();
-        assert_ne!(forwarded == Some((second, 2)), batch.contains_key(&second));
-        assert_eq!(extract(&mut state.lock().unwrap().0), Some((2, 3)));
+        let mut state = state.lock().unwrap();
+        assert_eq!(single.len(), 1);
+        assert!(single.contains_key(&forwarded.0));
+        if batch.contains_key(&second) {
+            assert_eq!(forwarded, (2, 3));
+            let end = finish_single(&mut single, second, state.1);
+            assert!(!redirect(true, second, end));
+            assert!(state.0.is_empty());
+        } else {
+            assert_eq!(forwarded, (second, 2));
+            assert_eq!(extract(&mut state.0), Some((2, 3)));
+        }
+        assert_eq!(finish_single(&mut single, forwarded.0, state.1), 0);
+        assert!(single.is_empty());
     });
 }
 
@@ -87,23 +105,25 @@ fn publication_racing_first_subscription_never_leaves_a_stranded_token() {
     loom::model(|| {
         // Model the publication bit in OnceLock and a single lazy observer.
         let ready = Arc::new(AtomicUsize::new(0));
-        let observer = Arc::new(Mutex::new(false));
+        let observer = Arc::new(Mutex::new(None));
         let publisher = {
             let ready = ready.clone();
             let observer = observer.clone();
             thread::spawn(move || {
                 ready.store(1, Ordering::Release);
-                std::mem::take(&mut *observer.lock().unwrap())
+                publish_observers(&mut observer.lock().unwrap())
             })
         };
         let waited = if ready.load(Ordering::Acquire) == 0 {
             let mut flag = observer.lock().unwrap();
-            *flag = ready.load(Ordering::Acquire) == 0;
+            if ready.load(Ordering::Acquire) == 0 {
+                install_observer(&mut flag, 7);
+            }
             *flag
         } else {
-            false
+            None
         };
         assert_eq!(publisher.join().unwrap(), waited);
-        assert!(!*observer.lock().unwrap());
+        assert!(observer.lock().unwrap().is_none());
     });
 }

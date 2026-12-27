@@ -1,7 +1,7 @@
 use super::{CancellationToken, Mutex, MutexGuard};
 use crate::primitives::{wake_batch, Ticket, Tickets};
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     convert::Infallible,
     future::Future,
     sync::{Mutex as Cell, OnceLock as Storage},
@@ -93,7 +93,7 @@ impl<T> OnceCell<T> {
     }
     fn publish(&self, value: T, turn: MutexGuard<'_, ()>) -> &T {
         assert!(self.value.set(value).is_ok(), "duplicate initialization");
-        let observer = self.signals().published.lock().unwrap().take();
+        let observer = publish_observers(&mut self.signals().published.lock().unwrap());
         if let Some(observer) = observer {
             observer.cancel();
         }
@@ -113,7 +113,10 @@ impl<T> OnceCell<T> {
             if let Some(value) = self.get() {
                 return value;
             }
-            token.get_or_insert_with(CancellationToken::new).clone()
+            if token.is_none() {
+                install_observer(&mut token, CancellationToken::new());
+            }
+            token.as_ref().unwrap().clone()
         };
         observer.cancelled().await;
         self.get().unwrap()
@@ -173,7 +176,7 @@ struct Queue {
     broadcast_end: Ticket,
     // Selected by notify_one and still able to pass the notification on. A
     // later broadcast detaches only waiting tickets, so it leaves these alone.
-    single: BTreeSet<Ticket>,
+    single: BTreeMap<Ticket, ()>,
 }
 
 /// A condition variable for the asynchronous [`Mutex`].
@@ -240,7 +243,7 @@ impl Condvar {
         .await;
         let result = lock.lock().await;
         wake.ticket = None;
-        self.0.lock().unwrap().single.remove(&ticket);
+        finish_single(&mut self.0.lock().unwrap().single, ticket, 0);
         result
     }
 
@@ -261,9 +264,7 @@ impl Condvar {
     pub fn notify_one(&self) -> bool {
         let mut state = self.0.lock().unwrap();
         let next = state.waits.select();
-        if let Some((ticket, _)) = &next {
-            state.single.insert(*ticket);
-        }
+        grant_single(&mut state.single, &next);
         drop(state);
         if let Some((_, observer)) = next {
             if let Some(observer) = observer {
@@ -297,19 +298,14 @@ impl Drop for WakeRight<'_> {
         let mut state = self.condition.0.lock().unwrap();
         let (old, selected) = state.waits.abandon(&mut self.ticket);
         // No broadcast covers a ticket that notify_one selected.
-        let end = if state.single.remove(&id) {
-            0
-        } else {
-            state.broadcast_end
-        };
+        let end = state.broadcast_end;
+        let end = finish_single(&mut state.single, id, end);
         let wake = if redirect(selected, id, end) {
             state.waits.select()
         } else {
             None
         };
-        if let Some((next, _)) = &wake {
-            state.single.insert(*next);
-        }
+        grant_single(&mut state.single, &wake);
         drop(state);
         crate::primitives::retire_observer(old.flatten());
         if let Some((_, Some(wake))) = wake {

@@ -892,7 +892,11 @@ it. Failure, unwinding or cancellation releases the turn without publishing.
 Recursive initialization of the same cell can deadlock. Exclusive
 `take` also resets the notification state. The standard library OnceLock
 stores the published value and the lazily created coordination state.
-Only the waiting and initialization protocol is native.
+Only the waiting and initialization protocol is native. Shared ticket
+installation and detachment bodies prove the observer selected before
+publication is exactly the one returned to the publisher. A late waiter
+uses the published value after rechecking. The projection assumes the
+OnceLock read and the identity of a cloned cancellation token.
 
 `sync::Condvar` registers a ticket before releasing its Mutex guard.
 A selected wait retains its cancellation right until it has reacquired
@@ -907,8 +911,12 @@ recorded until they reacquire the mutex. Notifications do not buffer. Check the 
 The [initialization client](../crates/ritsu/proofs/initialization.rs)
 checks gate recheck after success or abandonment using the executable
 mutex cuts, as well as condition cancellation and generation
-isolation (41 items including imports). Ignoring the broadcast boundary
-fails the redirection contract. [Loom](../crates/ritsu/loom/tests/initialization.rs)
+isolation. The same ordered map operations track single selections in
+production, Loom and Verus. The proof checks that these keys are disjoint
+from registrations, a selected single passes to the oldest current waiter
+on cancellation, and a detached broadcast never forwards. This assumes the
+future retains its ticket until reacquisition or cancellation. Ignoring the
+broadcast boundary or dropping a single selection fails the contracts. [Loom](../crates/ritsu/loom/tests/initialization.rs)
 checks a locked publication model and the actual map operations.
 [Public tests](../crates/ritsu/tests/initialization.rs) also run under
 Miri. They cover panic, cancellation, contention across drivers, predicate

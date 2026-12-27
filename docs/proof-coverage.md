@@ -159,7 +159,7 @@ proof without counting as a gap.
 | no-source | 8 |
 | model-only | 13 |
 | not-run | 0 |
-| direct | 92 |
+| direct | 89 |
 
 | Shared body | Production modules | Proof roots | Loom |
 | --- | --- | --- | --- |

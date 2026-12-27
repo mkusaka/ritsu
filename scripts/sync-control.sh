@@ -101,6 +101,16 @@ if "$verus" "$tmp/proofs/initialization.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected skipping the first ticket after a broadcast'
 
+sed 's/single.insert(\*ticket, ());/let _ = *ticket;/' crates/ritsu/src/sync/init_steps.rs > "$tmp/src/sync/init_steps.rs"
+if "$verus" "$tmp/proofs/initialization.rs" >"$tmp/log" 2>&1 ||
+    ! grep -q 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'final($a)@==match *$pick' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected a single selection that forgot its cancellation right'
+cp crates/ritsu/src/sync/init_steps.rs "$tmp/src/sync/init_steps.rs"
+
 # Test the post-dispatch ownership obligation with the same queue and
 # publication implementations used by the positive proof.
 sed -e "s|include!(\"channel.rs|include!(\"$PWD/crates/ritsu/proofs/channel.rs|" \
