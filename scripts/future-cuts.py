@@ -845,3 +845,78 @@ if __name__ == "__main__":
             continue
         raise ValueError(f"unnoticed initializer mutation: {cut}")
     print("Initializer transfer and pinned retirement matched, six mutations rejected")
+
+
+def check_condition(cell):
+    exact(cell, "pub fn wait_while<", """
+        let mut predicate = crate::channel::SendInput(Some(predicate));
+        async move {
+            while predicate.0.as_mut().unwrap()(&mut *guard) {
+                guard = self.wait(guard).await;
+            }
+            guard
+        }
+    """)
+    exact(cell, "pub async fn wait<'a, T>(", """
+        let lock = guard.source();
+        let ticket = self.0.lock().unwrap().waits.insert(None);
+        let mut wake = WakeRight {
+            condition: self,
+            ticket: Some(ticket),
+        };
+        drop(guard);
+        std::future::poll_fn(|cx| {
+            let observer = cx.waker().clone();
+            let mut registration = wake.ticket;
+            let (ready, retired) =
+                self.0
+                    .lock()
+                    .unwrap()
+                    .waits
+                    .poll_retry(&mut registration, Some(observer), true);
+            crate::primitives::retire_observer(retired.flatten());
+            if ready {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        let result = lock.lock().await;
+        wake.ticket = None;
+        finish_single(&mut self.0.lock().unwrap().single, ticket, 0);
+        result
+    """)
+    exact(cell, "impl Drop for WakeRight<'_>", """
+    fn drop(&mut self) {
+        let Some(id) = self.ticket else { return };
+        let mut state = self.condition.0.lock().unwrap();
+        let (old, selected) = state.waits.abandon(&mut self.ticket);
+        let end = state.broadcast_end;
+        let end = finish_single(&mut state.single, id, end);
+        let wake = if redirect(selected, id, end) {
+            state.waits.select()
+        } else {
+            None
+        };
+        grant_single(&mut state.single, &wake);
+        drop(state);
+        crate::primitives::retire_observer(old.flatten());
+        if let Some((_, Some(wake))) = wake {
+            crate::primitives::wake_selected(wake);
+        }
+    }
+    """)
+
+
+if __name__ == "__main__":
+    check_condition(cell)
+    for cut in ("SendInput(Some(predicate))", "guard=self.wait(guard).await;",
+                "ticket:Some(ticket)", "drop(guard);", "lock.lock().await;",
+                "wake.ticket=None;", "finish_single(", "grant_single(", "drop(state);"):
+        try:
+            check_condition(cell.replace(cut, ""))
+        except Mismatch:
+            continue
+        raise ValueError(f"unnoticed condition mutation: {cut}")
+    print("Predicate, reentry and notification forwarding matched, nine mutations rejected")
