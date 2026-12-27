@@ -5422,3 +5422,26 @@ The queue projection now removes the predecessor debit in a negative
 control. With only the anchor debit pending, the payload count should
 already be two. Retaining the third credit must fail that assertion.
 This complements the separate check for a forgotten anchor release.
+
+### B472. Feasibility of checking the Arena API
+
+The storage proofs already execute allocation, retirement and lookup from
+shared bodies. A generated SC root can now check that the public methods
+thread the same arena identity, index, generation, free head, value and
+length through those calls. The verifier can reason about an allocation
+when either a reusable slot exists or the slot vector has room. Native
+allocation failure and the iterator implementation of values remain
+separate. Hook the projection into the existing owner check so full CI
+and dependency tracing exercise it.
+
+### B473. Project Arena's public lookup and bookkeeping bodies
+
+The owner CI script now checks insert, remove, index, get, len and
+is_empty from storage.rs. The generated client lowers Option propagation
+and calls the checked slot adapters. A set-cardinality proof bounds len
+by the slot array and requires room only when the free chain is empty.
+The returned key must name the inserted value. Retirement expires the
+key and decreases len. Invalid removal leaves the entire arena intact.
+Mutations redirect the arena identity, foreign key comparison and getter,
+or preserve a stale live length. Native allocation and values iteration
+are outside this projection.
