@@ -175,31 +175,53 @@ fn cancelling_a_sealed_queue_keeps_only_the_upgraded_owner_alive() {
         }
     }
 
-    let queue = BoxQueue::new();
-    let mut observers = Vec::new();
-    for id in 0..7 {
-        let drops = Arc::new(AtomicUsize::new(0));
-        let owner = StrongWithWeak::new(Payload {
-            callback: Mutex::new(None),
-            drops: drops.clone(),
-            fail: id == 2,
-        });
-        let observer = owner.downgrade();
-        *owner.callback.lock().unwrap() = Some(observer.clone());
-        observers.push((observer, drops));
-        assert!(queue.try_push_local(Box::new(owner)).is_ok());
+    #[repr(align(128))]
+    struct Job {
+        _owner: StrongWithWeak<Payload>,
     }
-    let survivor = observers[5].0.upgrade().unwrap();
-    assert!(queue.close());
-    let panic = std::panic::catch_unwind(|| drop(queue)).unwrap_err();
-    assert_eq!(panic.downcast_ref::<&str>(), Some(&"queue unwind"));
-    for (id, (observer, drops)) in observers.iter().enumerate() {
-        assert_eq!(observer.upgrade().is_some(), id == 5);
-        assert_eq!(drops.load(Ordering::Relaxed), usize::from(id != 5));
+
+    fn check<Q: std::panic::UnwindSafe>(
+        queue: Q,
+        push: impl Fn(&Q, Job) -> bool,
+        close: impl Fn(&Q) -> bool,
+    ) {
+        let mut observers = Vec::new();
+        for id in 0..7 {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let owner = StrongWithWeak::new(Payload {
+                callback: Mutex::new(None),
+                drops: drops.clone(),
+                fail: id == 2,
+            });
+            let observer = owner.downgrade();
+            *owner.callback.lock().unwrap() = Some(observer.clone());
+            observers.push((observer, drops));
+            assert!(push(&queue, Job { _owner: owner }));
+        }
+        let survivor = observers[5].0.upgrade().unwrap();
+        assert!(close(&queue));
+        let panic = std::panic::catch_unwind(|| drop(queue)).unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"queue unwind"));
+        for (id, (observer, drops)) in observers.iter().enumerate() {
+            assert_eq!(observer.upgrade().is_some(), id == 5);
+            assert_eq!(drops.load(Ordering::Relaxed), usize::from(id != 5));
+        }
+        drop(survivor);
+        for (observer, drops) in observers {
+            assert!(observer.upgrade().is_none());
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+        }
     }
-    drop(survivor);
-    for (observer, drops) in observers {
-        assert!(observer.upgrade().is_none());
-        assert_eq!(drops.load(Ordering::Relaxed), 1);
-    }
+
+    check(
+        BoxQueue::new(),
+        |queue, job| queue.try_push_local(Box::new(job)).is_ok(),
+        BoxQueue::close,
+    );
+    #[cfg(target_has_atomic = "8")]
+    check(
+        verus_memory::InlineQueue::new(),
+        |queue, job| queue.try_push_local(job).is_ok(),
+        verus_memory::InlineQueue::close,
+    );
 }

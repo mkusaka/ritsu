@@ -3449,3 +3449,21 @@ physical count. The poisoned lock must still allow final detachment.
 The Loom counterpart races a final drop against a guarded early
 return at the same cut. Loom unwraps mutex poisoning internally,
 so this counterpart covers credit ordering without an unwind.
+
+### B284. Reentrant unwind across both physical transports
+
+The same native and Miri cancellation harness now seals seven
+over-aligned jobs in each transport. A destructor reenters a closed
+weak anchor before panicking. All undispatched jobs except the one
+with a surviving upgrade must retire during unwinding, including
+the cells after the fault. The surviving allocation retires once
+its upgraded owner drops.
+
+### B285. AtomicSlot reentry after rejection
+
+The native test drops a rejected item whose destructor pops a prior
+owner. That owner's destructor refills the slot and unwinds. The caller
+must still retrieve the replacement. Loom races the rejected item's
+destructor with another claimant, allowing a temporary BUSY rejection
+of the refill, and checks one destruction for each of the three
+owners. Both cases use public slot methods.

@@ -108,3 +108,54 @@ fn private_transfer_hands_off_via_exclusive_lease() {
         assert_eq!(cell.exchange(None), Err(None));
     });
 }
+
+#[test]
+fn rejected_drop_races_a_claim_and_refills_once() {
+    use sync::atomic::{AtomicUsize, Ordering};
+
+    struct Item {
+        bit: usize,
+        drops: Arc<AtomicUsize>,
+        reenter: Option<Arc<AtomicSlot<Self>>>,
+    }
+
+    impl Drop for Item {
+        fn drop(&mut self) {
+            let before = self.drops.fetch_or(self.bit, Ordering::Relaxed);
+            assert_eq!(before & self.bit, 0);
+            if let Some(slot) = self.reenter.take() {
+                drop(slot.try_pop());
+                let next = Item {
+                    bit: 4,
+                    drops: self.drops.clone(),
+                    reenter: None,
+                };
+                drop(slot.try_push(next));
+            }
+        }
+    }
+
+    loom::model(|| {
+        let slot = Arc::new(AtomicSlot::new());
+        let drops = Arc::new(AtomicUsize::new(0));
+        let original = Item {
+            bit: 1,
+            drops: drops.clone(),
+            reenter: None,
+        };
+        assert!(slot.try_push(original).is_ok());
+        let probe = Item {
+            bit: 2,
+            drops: drops.clone(),
+            reenter: Some(slot.clone()),
+        };
+        let rejected = slot.try_push(probe).unwrap_err();
+        let other = slot.clone();
+        let claimant = thread::spawn(move || drop(other.try_pop()));
+        drop(rejected);
+        claimant.join().unwrap();
+        drop(slot.try_pop());
+        assert_eq!(drops.load(Ordering::Relaxed), 7);
+        assert!(slot.try_pop().is_none());
+    });
+}
