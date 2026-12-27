@@ -56,6 +56,23 @@ the sender's exclusion. The Miri test
 kinds of result from the callback and spawns a replacement before it
 returns.
 
+## Abandoning an unpublished or published result
+
+The unregister path is finite as well. The checked withdrawal body
+returns the old slot intact before its destructor runs. A second
+unregister has no live handle. Before publication, withdrawal takes
+the waiting observer and the sender recovers its result. After
+publication, the sender takes the observer and withdrawal receives
+the result. These two cases partition ownership without claiming
+that arbitrary destructor code terminates. A mutation loses the
+abandoned slot.
+
+The Miri test
+`deferred_observer_abandons_result_with_reentrant_panicking_drop`
+withdraws before publication or from the publication callback.
+The abandoned output schedules and ticks a nested job and panics.
+The nested job runs once and the outer executor remains usable.
+
 ## Notification and one delayed uniqueness check
 
 The local and compact schedulers now insert under the same signal and

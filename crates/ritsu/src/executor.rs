@@ -844,18 +844,18 @@ mod deferred_tests {
         assert!(!owner.tick());
     }
 
+    thread_local! {
+        static ON_WAKE: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+    }
+    struct Observer;
+    impl Wake for Observer {
+        fn wake(self: Arc<Self>) {
+            ON_WAKE.with(Cell::take).unwrap()();
+        }
+    }
+
     #[test]
     fn deferred_observer_consumes_join_inside_sender_callback() {
-        thread_local! {
-            static ON_WAKE: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
-        }
-        struct Observer;
-        impl Wake for Observer {
-            fn wake(self: Arc<Self>) {
-                ON_WAKE.with(Cell::take).unwrap()();
-            }
-        }
-
         for cancel in [false, true] {
             let owner = Rc::new(LocalExecutor::new());
             let mut job = owner.spawn_local(async { 41usize });
@@ -887,6 +887,56 @@ mod deferred_tests {
             assert!(owner.tick());
             assert!(ON_WAKE.with(Cell::take).is_none());
             assert_eq!(owner.run_until(next.take().unwrap()), Ok(92));
+            assert!(!owner.tick());
+        }
+    }
+
+    #[test]
+    fn deferred_observer_abandons_result_with_reentrant_panicking_drop() {
+        struct Output {
+            owner: Rc<LocalExecutor>,
+            completed: Rc<Cell<usize>>,
+        }
+
+        impl Drop for Output {
+            fn drop(&mut self) {
+                let count = self.completed.clone();
+                let nested = self.owner.spawn_local(async move {
+                    count.set(count.get() + 1);
+                });
+                assert!(self.owner.tick());
+                nested.detach();
+                panic!("discarding the result");
+            }
+        }
+
+        for (early, detach) in [(true, true), (false, true), (false, false)] {
+            let owner = Rc::new(LocalExecutor::new());
+            let completed = Rc::new(Cell::new(0));
+            let output = Output {
+                owner: owner.clone(),
+                completed: completed.clone(),
+            };
+            let mut task = owner.spawn_local(async move { output });
+            let waker = Waker::from(Arc::new(Observer));
+            let mut cx = Context::from_waker(&waker);
+            assert!(Pin::new(&mut task).poll(&mut cx).is_pending());
+            if early {
+                task.detach();
+            } else {
+                ON_WAKE.with(|slot| {
+                    slot.set(Some(Box::new(move || {
+                        if detach {
+                            task.detach();
+                        } else {
+                            drop(task);
+                        }
+                    })));
+                });
+            }
+            assert!(owner.tick());
+            assert_eq!(completed.get(), 1);
+            assert!(ON_WAKE.with(Cell::take).is_none());
             assert!(!owner.tick());
         }
     }

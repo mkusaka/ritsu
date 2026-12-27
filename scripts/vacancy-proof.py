@@ -422,6 +422,19 @@ def recycler_client():
     finish = change(finish, 'self.parts.take()', 'handle.take()')
     finish = change(finish, 'self.recycler.release(finished);',
                     'release(cache,deferred,finished,width,!nested && exclusive,prior,current);')
+    remote = (ROOT / 'crates/verus-async/src/remote.rs').read_text()
+    signature = 'fn withdraw<R, W>(result: &mut Slot<R, W>) -> Slot<R, W>'
+    withdrawal = body(remote, signature + ' {', '\n            }')
+    code = change(code, '// WITHDRAW_STEP', signature.replace('-> Slot<R, W>', '->(out:Slot<R,W>)')
+                  + '\n    ensures out==*old(result),*final(result)==Slot::<R,W>::Taken,\n'
+                  + '{\n' + withdrawal + '\n}')
+    check(executor, 'pub fn detach(mut self){ self.unregister(); }',
+          'impl<T> Drop for Task<T>{fn drop(&mut self){self.abort(); self.unregister();}}')
+    unregister = body(executor, 'fn unregister(&mut self) {', '\n    }')
+    unregister = change(unregister, 'Some(parts) = self.parts.take()', 'Some(_) = parts.take()')
+    unregister = change(unregister, '&mut parts.join.borrow_mut()', 'slot')
+    unregister = change(unregister, 'let _ = isolated(|| drop(abandoned));', 'return Some(abandoned);')
+    code = change(code, '// UNREGISTER_BODY', unregister + '\n    None')
     steps = ROOT / 'crates/verus-async/src/join.rs'
     code = change(code, '// RECEIPT_STEPS', f'#[path = "{steps}"] mod join;')
     code = change(code, '// CHECKED_OBSERVE', observe.strip())
@@ -579,13 +592,30 @@ def project():
     return change(code, '// LOCKED_SUBMIT', mutex_offer()) + root_modules() + '\n' + fleet_bridge() + recycler_client()
 
 
+def focused_control(source, scope):
+    # Full positive verification checks every sibling. For negative
+    # controls keep the same target code and all of its dependencies. A
+    # register/recheck mutation does not need the entire worker proof.
+    before, recycler = split(source, '\nmod recycler {\n')
+    if scope == ['--verify-only-module', 'recycler']:
+        return '#![allow(dead_code)]\nfn main() {}\nmod recycler {\n' + recycler
+    if scope == ['--verify-root'] or scope in (['--verify-only-module', 'live'],
+                                             ['--verify-only-module', 'vacancy_map'],
+                                             ['--verify-only-module', 'vacancy_map::vacancy_ticket']):
+        return split(before, '\nmod fleet {')[0]
+    return before
+
+
 def check_mutation(temp, verus, case):
     source, old, new, scope, target, args, expected, message = case
     # Keep the same crate name and isolate generated verifier artifacts.
     # Build the large mutated source only when a worker is available.
     with tempfile.TemporaryDirectory(dir=temp) as directory:
         path = Path(directory) / 'vacancy.rs'
-        path.write_text(change(source, old, new) if old else source)
+        if old and source.count(old) != 1:
+            raise ValueError(f'expected one mutation site in the full client for {target}')
+        focused = focused_control(source, scope)
+        path.write_text(change(focused, old, new) if old else focused)
         run = subprocess.run([verus, path, *scope, '--verify-function', target, *args],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if not run.returncode or expected not in run.stdout:
@@ -634,6 +664,7 @@ if __name__ == '__main__':
                           target, [], 'postcondition not satisfied', f'Rejected dispatch mutation in {target}'))
         for target, old, new in [
             ('consume_reply', '!nested && exclusive,prior,current);', 'exclusive,prior,current);'),
+            ('unregister', 'return Some(abandoned);', 'return None;'),
             ('release', 'if prior_unique {', 'if true {'),
             ('release', 'if current_unique {', 'if true {'),
             ('acquire', 'if exclusive { let inner=&mut signal;', 'if true { let inner=&mut signal;'),

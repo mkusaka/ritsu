@@ -234,3 +234,50 @@ fn publish_reply<S,J,T,W>(cache:&mut Vec<Spare<S,J>>,deferred:&mut Option<Spare<
     (result.unwrap(),notification,unused)
 }
 }
+
+verus! {
+// WITHDRAW_STEP
+
+#[verifier::spinoff_prover]
+fn unregister<S,J,R,W>(parts:&mut Option<Parts<S,J>>,slot:&mut Slot<R,W>)->(out:Option<Slot<R,W>>)
+    ensures final(parts).is_none(),
+        if old(parts).is_some() {
+            *final(slot)==Slot::<R,W>::Taken && out==Some(*old(slot))
+        } else {
+            *final(slot)==*old(slot) && out.is_none()
+        },
+{
+    // UNREGISTER_BODY
+}
+
+#[verifier::spinoff_prover]
+fn abandon_reply<S,J,T,W>(parts:Parts<S,J>,value:Result<T,()>,observer:Option<W>,early:bool)
+        ->(out:(Slot<Result<T,()>,W>,Result<Option<W>,Result<T,()>>))
+    ensures if early {
+        out==(Slot::<Result<T,()>,W>::Waiting(observer),Err(value))
+    } else {
+        out==(Slot::<Result<T,()>,W>::Finished(value),Ok(observer))
+    },
+{
+    let mut slot=Slot::Waiting(observer);
+    let mut handle=Some(parts);
+    let success=value.is_ok();
+    let (abandoned,notify)=if early {
+        let old=unregister(&mut handle,&mut slot);
+        let result=join::finish(&mut slot,value);
+        (old,result)
+    } else {
+        let result=join::finish(&mut slot,value);
+        let old=unregister(&mut handle,&mut slot);
+        (old,result)
+    };
+    assert(slot==Slot::<Result<T,()>,W>::Taken);
+    let again=unregister(&mut handle,&mut slot);
+    assert(again.is_none());
+    if success {
+        let fallback=join::finish(&mut slot,Err(()));
+        assert(fallback==Err(Err(())));
+    }
+    (abandoned.unwrap(),notify)
+}
+}
