@@ -6,6 +6,9 @@ mod quota { include!("../../verus-async/proofs/budget.rs"); }
 mod wake_pair;
 mod transaction {
 include!("composed.rs");
+use vstd::simple_pptr::PPtr;
+include!("shared/fifo_slots.rs");
+include!("shared/fair_slots.rs");
 use super::{admits,ahead as reserved_before,covers,demand,finish_turn,join_waiting,service_count,supply,unreserved};
 
 verus! {

@@ -1,7 +1,7 @@
 // PPtr is an ownership witness, never an allocation policy for the Rust
 // channel. A pointer is usable exactly while its tracked right is held.
 include!("fifo_history.rs");
-use vstd::simple_pptr::PointsTo;
+include!("shared/fifo_slots.rs");
 
 verus! {
 tracked struct Rights<T> {
@@ -9,13 +9,6 @@ tracked struct Rights<T> {
     tracked fifo:Seq<PointsTo<T>>,
 }
 
-spec fn matches_fifo<T>(q:Seq<PPtr<T>>,r:Seq<PointsTo<T>>)->bool {
-    &&& q.len()==r.len()
-    &&& forall|i:int| #![trigger r[i]] 0<=i<r.len() ==> r[i].pptr()==q[i] && r[i].is_init()
-}
-spec fn view_values<T>(r:Seq<PointsTo<T>>)->Seq<T>{
-    Seq::new(r.len(),|i:int|r[i].value())
-}
 spec fn safe<T,W>(q:&Channel<PPtr<T>,W>,r:&Rights<T>)->bool {
     &&& q.inv()
     &&& matches_fifo(q.fifo@,r.fifo)
@@ -174,37 +167,6 @@ fn poll_receive<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>
         }
     };
     (result,old_wake,writer)
-}
-
-// Caller owns the detached batch. Reclaim every initialized witness in
-// FIFO order after releasing the collection lock.
-fn release_values<T>(mut detached:VecDeque<PPtr<T>>,Tracked(r):Tracked<&mut Seq<PointsTo<T>>>)
-    ->(out:Vec<T>)
-    requires matches_fifo(detached@,*old(r)),
-    ensures final(r).len()==0,out@==view_values(*old(r)),
-{
-    let mut values=Vec::new();
-    while detached.len()>0
-        invariant matches_fifo(detached@,*r),
-            values@+view_values(*r)==view_values(*old(r)),
-        decreases detached.len(),
-    {
-        let ghost prior=*r;
-        let ghost before=detached@;
-        let ptr=detached.pop_front().unwrap();
-        let tracked right=r.tracked_pop_front();
-        values.push(ptr.into_inner(Tracked(right)));
-        proof {
-            assert forall|i:int| #![trigger r[i]] 0<=i<r.len() implies
-                r[i].pptr()==detached@[i] && r[i].is_init() by {
-                assert(prior[i+1].pptr()==before[i+1]);
-            }
-            assert(view_values(prior) =~= seq![right.value()]+view_values(*r));
-            assert(values@+view_values(*r) =~= view_values(*old(r)));
-        }
-    }
-    assert(values@ =~= view_values(*old(r)));
-    values
 }
 
 fn take_batch<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>)

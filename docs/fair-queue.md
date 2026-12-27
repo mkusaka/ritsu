@@ -550,3 +550,19 @@ or blocking drain starts the writer chain only on a full-to-writable
 transition. On disabled paths the observed map is unchanged and no
 callback is returned. These cuts concern an open queue. Close uses a
 separate broadcast.
+
+## Fair turns and payload ownership
+
+The [owned transactions](../crates/ritsu/proofs/shared/fair_slots.rs)
+instantiate the selected sender, selected receiver and blocking drain
+with the [same slot permissions](../crates/ritsu/proofs/shared/fifo_slots.rs)
+as the channel journal. Successful admission appends the initialized
+permission. The receiving cut takes the head permission and returns its
+value. Each cut keeps the original retry, budget and callback obligations.
+An unsuccessful drain retains every permission. A successful swap hands
+the entire sequence to the checked release loop in FIFO order.
+
+These permissions witness exclusive ownership of inline payloads. They
+add no allocation to a Rust channel. The claims apply at individual
+mutex cuts and rely on the correspondence between the supplied reserved
+counts and the live tickets.

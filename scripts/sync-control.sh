@@ -467,6 +467,23 @@ if "$verus" "$tmp/duplicate_writer.rs" --verify-root --verify-function supply >"
 fi
 echo 'Rejected starting another writer chain while already writable.'
 
+# The enqueue still happens. Drop just the proof's slot transfer to
+# check that ticket and balance evidence alone cannot justify the send.
+sed 's/rights.tracked_push(item);//' \
+    crates/ritsu/proofs/shared/fair_slots.rs >"$tmp/missing_right.rs"
+sed -e 's|include!("|include!("'"$PWD"'/crates/ritsu/proofs/|g' \
+    -e 's|path = "../src/|path = "'"$PWD"'/crates/ritsu/src/|g' \
+    -e 's|^include!(.*shared/fair_slots.rs");$|include!("missing_right.rs");|' \
+    crates/ritsu/proofs/fair_payload.rs >"$tmp/unowned_fifo.rs"
+if "$verus" "$tmp/unowned_fifo.rs" --verify-only-module transaction \
+    --verify-function "*owned_push*" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'missing_right.rs' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected accepting a FIFO payload without transferring its permission.'
+
 # The actual watch decision cannot accept a stale expected revision.
 sed 's/seen != revision/seen == revision/' crates/ritsu/src/channel/fanout/update.rs >"$tmp/watch_update.rs"
 printf 'include!("%s/crates/ritsu/proofs/versioned.rs");\nmod watch_update;\n' "$PWD" >"$tmp/watch_publish.rs"
