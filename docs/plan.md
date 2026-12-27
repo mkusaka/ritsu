@@ -199,8 +199,11 @@ target the encoder and iRC11 proofs of the actual rescan and return
 operations. Preserve these when integrating the corresponding Group L
 proofs. The Linux parked-worker experiment stays in the test harness.
 
-No files are reserved at the moment. Large Group L branches will be
-announced here before they land.
+Cloud is separating shared file and resolver work from general blocking
+closures in crates/ritsu/src/fs.rs and blocking/shared.rs, with a small
+internal re-export in blocking.rs. Private FileSystem instances keep
+their configured pool. Large Group L branches will be announced here
+before they land.
 
 | Group L scope | Paths |
 | --- | --- |
