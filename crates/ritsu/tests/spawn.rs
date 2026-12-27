@@ -869,7 +869,11 @@ fn a_release_during_registration_forwards_the_selected_retry() {
     impl Drop for Release {
         fn drop(&mut self) {
             self.held.get_mut().unwrap().take().unwrap().finish();
-            self.selected.get_mut().unwrap().recv_timeout(LIMIT).unwrap();
+            self.selected
+                .get_mut()
+                .unwrap()
+                .recv_timeout(LIMIT)
+                .unwrap();
         }
     }
     struct Selected(mpsc::Sender<()>);
