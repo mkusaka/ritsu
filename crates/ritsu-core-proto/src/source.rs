@@ -27,7 +27,7 @@ use crate::{
     },
 };
 use std::{
-    future::Future,
+    future::{poll_fn, Future},
     io,
     pin::Pin,
     sync::Arc,
@@ -191,8 +191,50 @@ impl<S: Watch> Io<S> {
         context: &mut Context<'_>,
         side: Side,
         asked: Option<usize>,
-        mut operation: impl FnMut(&S) -> io::Result<usize>,
+        operation: impl FnMut(&S) -> io::Result<usize>,
     ) -> Poll<io::Result<usize>> {
+        let is_drained = |count: &usize| asked.is_some_and(|asked| is_short(*count, asked));
+        self.poll_until(context, side, operation, is_drained)
+    }
+
+    /// Run any operation when the source is ready, until it does not block.
+    ///
+    /// The source counts as ready until the operation returns `WouldBlock`. So it may leave
+    /// data behind, for example a peek, a datagram or a read up to a passed descriptor.
+    pub fn poll_with<R>(
+        &mut self,
+        context: &mut Context<'_>,
+        side: Side,
+        operation: impl FnMut(&S) -> io::Result<R>,
+    ) -> Poll<io::Result<R>> {
+        self.poll_until(context, side, operation, |_| false)
+    }
+
+    /// Wait for an operation that reads or accepts. It runs only inside of a poll, so dropping
+    /// this loses no result. See [`Io::poll_with`].
+    pub async fn read_with<R>(
+        &mut self,
+        mut operation: impl FnMut(&S) -> io::Result<R>,
+    ) -> io::Result<R> {
+        poll_fn(|context| self.poll_with(context, Side::Read, &mut operation)).await
+    }
+
+    /// The same for an operation that writes or connects.
+    pub async fn write_with<R>(
+        &mut self,
+        mut operation: impl FnMut(&S) -> io::Result<R>,
+    ) -> io::Result<R> {
+        poll_fn(|context| self.poll_with(context, Side::Write, &mut operation)).await
+    }
+
+    /// `is_drained` says of a result that the next attempt would block.
+    fn poll_until<R>(
+        &mut self,
+        context: &mut Context<'_>,
+        side: Side,
+        mut operation: impl FnMut(&S) -> io::Result<R>,
+        is_drained: impl Fn(&R) -> bool,
+    ) -> Poll<io::Result<R>> {
         self.place()?;
         let place = self.place.as_ref().expect("set above");
         let half = match side {
@@ -202,12 +244,11 @@ impl<S: Watch> Io<S> {
         loop {
             let seen = ready!(half.wait(context.waker()));
             match operation(&self.source) {
-                Ok(count) => {
-                    let drained = asked.is_some_and(|asked| is_short(count, asked));
-                    if drained && seen & (CLOSED | URGENT) == 0 {
+                Ok(result) => {
+                    if is_drained(&result) && seen & (CLOSED | URGENT) == 0 {
                         half.clear(seen);
                     }
-                    return Poll::Ready(Ok(count));
+                    return Poll::Ready(Ok(result));
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     if place.home.shared.driver.is_closed() {

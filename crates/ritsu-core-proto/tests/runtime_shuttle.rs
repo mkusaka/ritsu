@@ -325,20 +325,27 @@ simulate!(
 );
 
 async fn read(socket: &mut Io<Socket>, buffer: &mut [u8], shortcut: bool) -> io::Result<usize> {
-    let asked = shortcut.then_some(buffer.len());
+    if !shortcut {
+        return socket.read_with(|socket| socket.try_read(buffer)).await;
+    }
+    let asked = Some(buffer.len());
     poll_fn(|context| socket.poll_io(context, Side::Read, asked, |socket| socket.try_read(buffer)))
         .await
 }
 
 async fn write_all(socket: &mut Io<Socket>, mut bytes: &[u8], shortcut: bool) -> io::Result<()> {
     while !bytes.is_empty() {
-        let asked = shortcut.then_some(bytes.len());
-        let count = poll_fn(|context| {
-            socket.poll_io(context, Side::Write, asked, |socket| {
-                socket.try_write(bytes)
+        let count = if shortcut {
+            let asked = Some(bytes.len());
+            poll_fn(|context| {
+                socket.poll_io(context, Side::Write, asked, |socket| {
+                    socket.try_write(bytes)
+                })
             })
-        })
-        .await?;
+            .await?
+        } else {
+            socket.write_with(|socket| socket.try_write(bytes)).await?
+        };
         bytes = &bytes[count..];
     }
     Ok(())

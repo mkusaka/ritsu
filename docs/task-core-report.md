@@ -123,7 +123,7 @@ The prototype still lacks features, see below, so the difference will shrink.
 | More than two workers | **Speed with more than two workers is not verified.** There are only counts and simulation, and no claim about scaling |
 | The measurements | Shared virtual machines and loopback. p99 of 1,000 connections differs a lot between hosts |
 | Libraries that keep thread-local values across an await | They break with tasks that move. Such code needs `spawn_local` |
-| Missing parts | JoinSet, waiting for admission, Unix sockets, TLS, ring, precise timers on Linux (now rounded up to 1 ms), diagnostics |
+| Missing parts | JoinSet, waiting for admission, TLS, ring, diagnostics, several receivers of one socket |
 
 ## Conditions before the core is replaced
 
@@ -133,7 +133,8 @@ The prototype still lacks features, see below, so the difference will shrink.
 3. Counts and simulation for 4, 8, 16 and 64 workers: how wakes, moves, looks, locks, handovers and system
    calls grow, and which one would limit first. No times, because no suitable machine is available.
 4. The cause of the p99 with 1,000 busy connections.
-5. A timer with a resolution below a millisecond on Linux.
+5. A timer with a resolution below a millisecond on Linux. **Met:** 16 to 128 µs late at the median, see
+   the [numbers](task-core-prototype.md#timers).
 
 ## Decisions for you
 

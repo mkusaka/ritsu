@@ -334,6 +334,25 @@ runner of the measurements.
 The rate is an upper bound. It assumes that nothing else gets slower with 64 workers and that each
 request has a timer of its own.
 
+### Sockets and operations of a user
+
+| Source | After a short transfer | Waits without an event |
+| --- | --- | --- |
+| TCP, plain read and write | Not ready, which saves a call | None |
+| Unix stream | Still ready. A read stops at a passed descriptor although more is there | Connecting while the queue of the listener is full, on Linux. Tries every 10 ms |
+| UDP | Still ready. Each datagram is shorter than the buffer | None |
+| Unix datagram | Still ready | Sending while the queue of the receiver is full. Tries every 10 ms, as the present core does |
+| `Io::read_with`, `Io::write_with` | Still ready. The operation can be a peek or leave data for another reason | None |
+
+- **An operation of a user cannot ask for the shortcut.** Its result can have any type, and the driver
+  does not know whether it leaves something behind. So every wait after a success costs one more
+  call that finds nothing.
+- A [test](../crates/ritsu-core-proto/tests/sockets.rs) sends three parts in one event, with a descriptor in the second. With the
+  shortcut in `UnixStream::read` it never ends.
+- The simulation runs the same operations with reads that are cut short without another event.
+- **Not there yet:** two operations of the same kind on one source, for example several receivers of
+  one UDP socket, and splitting a source into halves. An operation needs `&mut Io`.
+
 ### A fault in the first version
 
 macOS CI showed it once: a task that was queued during a long turn waited for the end of
@@ -473,8 +492,8 @@ without a second look.
 ## Size and proofs against the present core
 
 Lines without comments, blank lines and unit tests. The prototype contains the code of
-all its variants. It has no JoinSet, no bounded admission with waiting, no TLS or Unix
-sockets and no diagnostics, so the difference will shrink.
+all its variants. It has no JoinSet, no bounded admission with waiting, no TLS
+and no diagnostics, so the difference will shrink.
 
 | Part | Present core | Prototype |
 | --- | ---: | ---: |

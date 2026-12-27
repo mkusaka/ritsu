@@ -145,6 +145,7 @@ row itself only when new evidence confirms or refines it.
 | 0114 | 2026-12-28 | Policy::Auto uses threads if a ring is refused with ENOMEM | adopted | Until Linux 5.11 that is the memlock limit of the user, which threads do not need, and with too little memory starting threads reports it as well. | [policies](files.md) |
 | 0115 | 2026-12-28 | A call in the prototype marks a sleeper as searching before it takes its bit | adopted | In the other order a worker could count as searching while it slept, and then nobody was called any more. | [fault](task-core-prototype.md#a-call-that-muted-all-later-ones) |
 | 0116 | 2026-12-28 | Simulated orders that hold up one thread for long, as an option | adopted | They find a fault at seed 35 that 150 seeds of the other orders had missed. | [simulation](checking.md#a-whole-scheduler-from-one-seed) |
+| 0117 | 2026-12-28 | Only plain reads and writes of TCP in the prototype treat a short transfer as the end of what is there | adopted | A read of a Unix stream stops at a passed descriptor and an operation of a user can leave anything behind, and no event follows for the rest. | [sockets](task-core-prototype.md#sockets-and-operations-of-a-user) |
 
 ## Sources that disagree
 
