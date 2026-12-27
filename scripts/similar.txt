@@ -30,7 +30,7 @@ ritsu/stream.rs:poll_next ~ ritsu/stream.rs:poll_next
 ritsu/channel/rendezvous.rs:channel ~ ritsu/mailbox.rs:channel
 
 # One adds a date and one does not. Both only call write_head.
-ritsu-http/proto/encode.rs:encode_dated_response ~ ritsu-http/proto/encode.rs:encode_response
+ritsu-http-proto/encode.rs:encode_dated_response ~ ritsu-http-proto/encode.rs:encode_response
 
 # Each forwards to the spawner and adds its own bookkeeping. The signature is the
 # larger part, because the returned future is not an async function.

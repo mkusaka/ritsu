@@ -60,8 +60,8 @@ jobs:
             sources: crates/ritsu/src/primitives
             tests: ritsu,ritsu-check
           - area: http
-            sources: crates/ritsu-http/src/proto
-            tests: ritsu-http
+            sources: crates/ritsu-http-proto/src
+            tests: ritsu-http-proto
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:

@@ -100,7 +100,7 @@ the weak memory model. Loom checks two.
 
 ### HTTP framing
 
-[proofs/framing.rs](../crates/ritsu-http/proofs/framing.rs) is connected. It
+[proofs/framing.rs](../crates/ritsu-http-proto/proofs/framing.rs) is connected. It
 includes `proto/framing.rs`, gives every function in it a contract, and the
 parser, body decoder and encoder call those same functions.
 [http-framing.md](http-framing.md) describes the limits fairly. The proof leaves

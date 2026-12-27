@@ -3,14 +3,14 @@ use std::hint::black_box;
 use std::time::Instant;
 
 #[allow(dead_code)]
-#[path = "../../../crates/ritsu-http/src/proto/plain.rs"]
+#[path = "../../../crates/ritsu-http-proto/src/plain.rs"]
 mod plain;
 #[allow(dead_code)]
 mod framing {
     macro_rules! framing {
         ($($item:item)*) => { $($item)* };
     }
-    include!("../../../crates/ritsu-http/src/proto/framing.rs");
+    include!("../../../crates/ritsu-http-proto/src/framing.rs");
 }
 
 fn baseline(line: &[u8]) -> Option<(u64, usize)> {

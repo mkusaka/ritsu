@@ -32,6 +32,7 @@ crates/ritsu-core-proto/src/task.rs  if !unsafe { self.waker.with(same) } {
 crates/ritsu-core-proto/src/task.rs  let old = unsafe { self.waker.with(|slot| slot.replace(new)) };
 crates/ritsu-core-proto/src/task.rs  discard(unsafe { self.take() });
 crates/ritsu-core-proto/src/task.rs  discard(unsafe { self.waker.with(Option::take) });
+crates/ritsu-http-proto/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu-http/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu-macros/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu-tls/src/lib.rs  #![forbid(unsafe_code)]

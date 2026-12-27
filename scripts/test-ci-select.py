@@ -81,7 +81,7 @@ class Table(unittest.TestCase):
         self.check(WHOLE | STRESS, edit=["crates/ritsu-stress/tests/runtime.rs"])
         self.check(http, edit=["fuzz/corpus/" + min(p for p in FILES if p.startswith("fuzz/corpus/"))[12:]])
         # A proof and a benchmark include this file.
-        self.check(http | VERIFIED | {"comparison"}, edit=["crates/ritsu-http/src/proto/framing.rs"])
+        self.check(http | VERIFIED | {"comparison"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
 
     def test_runtime(self):
         self.check(RITSU | VERIFIED, edit=["crates/ritsu/src/runtime/vacancy.rs"])

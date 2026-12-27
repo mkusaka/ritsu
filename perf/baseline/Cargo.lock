@@ -412,7 +412,12 @@ name = "ritsu-http"
 version = "0.1.0"
 dependencies = [
  "ritsu",
+ "ritsu-http-proto",
 ]
+
+[[package]]
+name = "ritsu-http-proto"
+version = "0.1.0"
 
 [[package]]
 name = "ritsu-ws"

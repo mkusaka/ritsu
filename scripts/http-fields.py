@@ -58,7 +58,7 @@ def check(source):
             raise ValueError(f"review HTTP field projection for {name}")
 
 
-source = compact((ROOT / "crates/ritsu-http/src/proto/parse.rs").read_text())
+source = compact((ROOT / "crates/ritsu-http-proto/src/parse.rs").read_text())
 check(source)
 for old, new in [
     ('headers.get_all("transfer-encoding")', 'headers.get_all("transfer-encoding").take(1)'),
@@ -91,7 +91,7 @@ def check_chunk(src):
         raise ValueError("review HTTP chunk size and extension split")
 
 
-proto = ROOT / "crates/ritsu-http/src/proto"
+proto = ROOT / "crates/ritsu-http-proto/src"
 chunk = compact((proto / "body.rs").read_text())
 check_chunk(chunk)
 for old, new in [

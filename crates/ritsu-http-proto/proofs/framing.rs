@@ -4,7 +4,7 @@
 use vstd::prelude::*;
 fn main() {}
 
-#[path = "../src/proto/plain.rs"]
+#[path = "../src/plain.rs"]
 mod plain;
 
 mod checked {
@@ -324,7 +324,7 @@ macro_rules! framing {
         }
     }
 }
-include!("../src/proto/framing.rs");
+include!("../src/framing.rs");
 
 verus! {
 spec fn ascii(d:u64)->u8 {

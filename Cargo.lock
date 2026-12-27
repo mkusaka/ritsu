@@ -1028,6 +1028,15 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "ritsu",
+ "ritsu-http-proto",
+]
+
+[[package]]
+name = "ritsu-http-proto"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "ritsu",
 ]
 
 [[package]]

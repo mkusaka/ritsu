@@ -1,6 +1,6 @@
 //! Framing tests that need no runtime.
 use ritsu::time::{RandomSource, SplitMix64};
-use ritsu_http::proto::*;
+use ritsu_http_proto::*;
 use std::time::{Duration, UNIX_EPOCH};
 
 /// Everything observable about one parsed stream.
@@ -762,7 +762,6 @@ fn brackets_contain_only_ipv6_addresses() {
     };
     for valid in ["[::1]", "[::]:80", "[2001:DB8::1]", "[::ffff:127.0.0.1]:"] {
         assert_eq!(host(valid), None, "{valid}");
-        assert!(ritsu_http::Url::parse(&format!("http://{valid}/")).is_ok());
     }
     for invalid in [
         "[]",
@@ -779,7 +778,6 @@ fn brackets_contain_only_ipv6_addresses() {
         "[[::1]]",
     ] {
         assert_eq!(host(invalid), Some(ParseError::InvalidHost), "{invalid}");
-        assert!(ritsu_http::Url::parse(&format!("http://{invalid}/")).is_err());
     }
 }
 

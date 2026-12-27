@@ -315,18 +315,18 @@ echo 'Rejected early broadcast release with a reader still waiting.'
 python3 scripts/http-fields.py
 
 # HTTP controls check shared protocol functions, without client or server I/O.
-mkdir -p "$tmp/http/proofs" "$tmp/http/src/proto"
+mkdir -p "$tmp/http/proofs" "$tmp/http/src"
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     rustc +stable -Vv
     lscpu | grep -E '^Model name:|^Architecture:' || true
     rustc +stable --edition 2021 -O perf/src/bin/chunk_prefix.rs -o "$tmp/chunk-prefix"
     "$tmp/chunk-prefix"
 fi
-cp crates/ritsu-http/proofs/framing.rs "$tmp/http/proofs/"
-cp crates/ritsu-http/src/proto/plain.rs "$tmp/http/src/proto/"
+cp crates/ritsu-http-proto/proofs/framing.rs "$tmp/http/proofs/"
+cp crates/ritsu-http-proto/src/plain.rs "$tmp/http/src/"
 http_control() {
     local name=$1 change=$2 expected=$3
-    sed "$change" crates/ritsu-http/src/proto/framing.rs >"$tmp/http/src/proto/framing.rs"
+    sed "$change" crates/ritsu-http-proto/src/framing.rs >"$tmp/http/src/framing.rs"
     if "$verus" "$tmp/http/proofs/framing.rs" --verify-only-module checked --verify-function "$name" >"$tmp/log" 2>&1 ||
         ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
         ! grep -Fq "$expected" "$tmp/log"; then
@@ -647,7 +647,7 @@ for change in timeout_exit route backlog; do
     echo "Rejected changed elastic pool policy: $change"
 done
 
-if "$verus" crates/ritsu-http/proofs/framing.rs --cfg ignore_transfer_control \
+if "$verus" crates/ritsu-http-proto/proofs/framing.rs --cfg ignore_transfer_control \
     --verify-only-module checked --verify-function declared >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'assert(transfer==present)' "$tmp/log"; then
@@ -656,7 +656,7 @@ if "$verus" crates/ritsu-http/proofs/framing.rs --cfg ignore_transfer_control \
 fi
 echo 'Rejected ignoring the presence of a transfer coding field.'
 
-if "$verus" crates/ritsu-http/proofs/framing.rs --cfg overread_chunk_control \
+if "$verus" crates/ritsu-http-proto/proofs/framing.rs --cfg overread_chunk_control \
     --verify-only-module checked --verify-function chunk_roundtrip >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'assert(limit==end)' "$tmp/log"; then
@@ -665,7 +665,7 @@ if "$verus" crates/ritsu-http/proofs/framing.rs --cfg overread_chunk_control \
 fi
 echo 'Rejected consuming the first byte after an encoded HTTP chunk.'
 
-if "$verus" crates/ritsu-http/proofs/framing.rs --cfg early_chunk_end_control \
+if "$verus" crates/ritsu-http-proto/proofs/framing.rs --cfg early_chunk_end_control \
     --verify-only-module checked --verify-function terminal_suffix >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'assert(used==5)' "$tmp/log"; then
@@ -674,7 +674,7 @@ if "$verus" crates/ritsu-http/proofs/framing.rs --cfg early_chunk_end_control \
 fi
 echo 'Rejected reporting end of body before consuming the final blank line.'
 
-sed "s/input\[i\] != b';'/input[i] != b':'/" crates/ritsu-http/src/proto/framing.rs >"$tmp/http/src/proto/framing.rs"
+sed "s/input\[i\] != b';'/input[i] != b':'/" crates/ritsu-http-proto/src/framing.rs >"$tmp/http/src/framing.rs"
 if "$verus" "$tmp/http/proofs/framing.rs" --verify-only-module checked --verify-function chunk_prefix >"$tmp/log" 2>&1 ||
     ! grep -Fq 'assertion failed' "$tmp/log" ||
     ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -685,11 +685,11 @@ fi
 echo 'Rejected a chunk size scan crossing an extension delimiter.'
 
 # The bulk copy must stop at both ends of a line and at the limit.
-cp crates/ritsu-http/src/proto/framing.rs "$tmp/http/src/proto/"
+cp crates/ritsu-http-proto/src/framing.rs "$tmp/http/src/"
 plain_control() {
     local change=$1 expected=$2
-    sed "$change" crates/ritsu-http/src/proto/plain.rs >"$tmp/http/src/proto/plain.rs"
-    if cmp -s crates/ritsu-http/src/proto/plain.rs "$tmp/http/src/proto/plain.rs" ||
+    sed "$change" crates/ritsu-http-proto/src/plain.rs >"$tmp/http/src/plain.rs"
+    if cmp -s crates/ritsu-http-proto/src/plain.rs "$tmp/http/src/plain.rs" ||
         "$verus" "$tmp/http/proofs/framing.rs" --verify-only-module plain >"$tmp/log" 2>&1 ||
         ! grep -Fq "$expected" "$tmp/log"; then
         cat "$tmp/log" >&2

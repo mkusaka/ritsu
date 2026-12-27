@@ -105,8 +105,9 @@ pub fn encode_response(
     write_head(out, start, false, headers, length, connection)
 }
 
-/// As [encode_response], with the current Date unless the list has one.
-pub(crate) fn encode_dated_response(
+/// As [encode_response], with the current Date unless the list has one. Each
+/// thread formats a second once.
+pub fn encode_dated_response(
     out: &mut Vec<u8>,
     status: Status,
     headers: &Headers,

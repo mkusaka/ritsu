@@ -392,7 +392,9 @@ pub(super) fn head_size(input: &[u8], max_fields: usize) -> usize {
     start.max(fields)
 }
 
-pub(crate) fn is_token(bytes: &[u8]) -> bool {
+/// Whether this is a token, the grammar of names of fields, methods and
+/// protocols.
+pub fn is_token(bytes: &[u8]) -> bool {
     let symbol = |b: &u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b);
     !bytes.is_empty() && bytes.iter().all(symbol)
 }

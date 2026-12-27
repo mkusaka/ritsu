@@ -1,5 +1,5 @@
 //! The part of URL syntax an HTTP client needs.
-use crate::proto::{valid_host, without_query};
+use ritsu_http_proto::{valid_host, without_query};
 use std::fmt;
 
 /// Transport security of an origin.

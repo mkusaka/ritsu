@@ -63,7 +63,7 @@ CALLS = {
 PROOFS = ("proofs", "temporal", "irc11")
 SEPARATE = (*PROOFS, "loom")
 # Read by tests at run time, so no include names them.
-DATA = {"crates/ritsu-http": ["fuzz/corpus/"], "crates/ritsu-ws": ["fuzz/corpus/"]}
+DATA = {f"crates/ritsu-{name}": ["fuzz/corpus/"] for name in ("http", "http-proto", "ws")}
 # Prose and recorded measurements. They matter only where a source includes or a script names them.
 RECORDS = (".md", ".csv", ".png", ".svg")
 # Its table names pages and files only as examples.

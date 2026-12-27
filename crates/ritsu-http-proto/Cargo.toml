@@ -1,0 +1,17 @@
+[package]
+name = "ritsu-http-proto"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "HTTP/1.1 parser and encoder without I/O, shared by ritsu-http and ritsu-ws"
+
+[dev-dependencies]
+# Generated inputs with shrinking, for tests only.
+proptest = { version = "1", default-features = false, features = ["std"] }
+# The random generator of the tests.
+ritsu = { path = "../ritsu" }
+
+# Verus sets this while it verifies. Contracts are attached under it.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }

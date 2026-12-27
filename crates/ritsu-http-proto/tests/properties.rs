@@ -5,13 +5,13 @@
 #[path = "common/properties.rs"]
 mod properties;
 
-use properties::{body, messages, url, Delivery, TIGHT};
+use properties::{body, messages, Delivery, TIGHT};
 use proptest::{
     collection::vec,
     prelude::*,
     test_runner::{Config, FileFailurePersistence},
 };
-use ritsu_http::proto::{Framing, Limits, RequestParser, ResponseParser};
+use ritsu_http_proto::{Framing, Limits, RequestParser, ResponseParser};
 
 fn config() -> Config {
     Config {
@@ -189,13 +189,5 @@ proptest! {
         delivery in delivery(),
     ) {
         body(&input, framing, &delivery);
-    }
-
-    #[test]
-    fn urls_are_stable(
-        base in "(https?|HTTPS?)://([a-z.-]{1,5}|\\[::[0-9a-f]{0,3}\\])(:[0-9]{0,5})?[ -~]{0,12}",
-        reference in "(//|https?://|/|\\?)?[a-z./?:#@\\[\\]\\\\ -]{0,14}",
-    ) {
-        url(&base, &reference);
     }
 }

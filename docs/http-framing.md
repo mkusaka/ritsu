@@ -18,16 +18,16 @@ A proof of a single line must not be reported as a proof of complete HTTP.
 
 ## Shared code and evidence
 
-The [protocol functions](../crates/ritsu-http/src/proto/framing.rs) are
+The [protocol functions](../crates/ritsu-http-proto/src/framing.rs) are
 compiled as ordinary Rust items and checked with contracts in the
-[Verus client](../crates/ritsu-http/proofs/framing.rs). The line reader
+[Verus client](../crates/ritsu-http-proto/proofs/framing.rs). The line reader
 and bounded body consumer call these functions directly.
 
 * Line input split at any index gives the same bytes, pending CR, consumed
   count and completion or error. An arbitrary suffix after a clean line
   and its CRLF is untouched. The proof checks the production scan loop
   over a real slice and the mutable Vec containing the partial line.
-  [copy_plain](../crates/ritsu-http/src/proto/plain.rs) first copies the
+  [copy_plain](../crates/ritsu-http-proto/src/plain.rs) first copies the
   bytes before the next CR or LF at once. A lemma shows that the scanner
   would do the same, so the contract of the loop did not change.
   A received line is collected behind the fields before it. The caller adds
@@ -68,7 +68,7 @@ and bounded body consumer call these functions directly.
   literals. Wire tests compare the literal output against Rust formatting
   at radix boundaries and at the largest representable length.
 
-The [wire tests](../crates/ritsu-http/tests/proto.rs) run the full request
+The [wire tests](../crates/ritsu-http-proto/tests/proto.rs) run the full request
 corpus at each split. Encoded fixed and chunked responses are decoded at
 every split with quotas of 1, 3 and usize::MAX. The payload includes an
 apparent ending and the exact next response must remain unread. The test
@@ -82,7 +82,7 @@ expected postconditions.
 Run the checks from the workspace root.
 
 ```sh
-.tools/verus-x86-linux/verus crates/ritsu-http/proofs/framing.rs
+.tools/verus-x86-linux/verus crates/ritsu-http-proto/proofs/framing.rs
 cargo +ohm nextest run --locked -p ritsu-http
 cargo +stable clippy --locked -p ritsu-http --all-targets -- -D warnings
 ```

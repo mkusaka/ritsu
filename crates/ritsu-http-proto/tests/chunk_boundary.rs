@@ -1,4 +1,4 @@
-use ritsu_http::proto::{
+use ritsu_http_proto::{
     encode_chunk, encode_last_chunk, BodyEvent, ChunkedDecoder, Headers, ParseError,
 };
 

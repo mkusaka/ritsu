@@ -259,6 +259,7 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "ritsu-http",
+ "ritsu-http-proto",
  "ritsu-ws",
 ]
 
@@ -267,7 +268,12 @@ name = "ritsu-http"
 version = "0.1.0"
 dependencies = [
  "ritsu",
+ "ritsu-http-proto",
 ]
+
+[[package]]
+name = "ritsu-http-proto"
+version = "0.1.0"
 
 [[package]]
 name = "ritsu-ws"

@@ -167,7 +167,7 @@ impl Status {
     /// A status from a literal, for codes without a constant.
     ///
     /// ```
-    /// use ritsu_http::proto::Status;
+    /// use ritsu_http_proto::Status;
     /// const TEAPOT: Status = Status::from_static(418);
     /// ```
     ///
@@ -223,7 +223,7 @@ pub struct RequestHead {
 }
 
 /// A target or URL for Debug output. Tokens are often in a query.
-pub(crate) fn without_query(url: &str) -> String {
+pub fn without_query(url: &str) -> String {
     match url.split_once('?') {
         Some((shown, _)) => format!("{shown}?<redacted>"),
         None => url.to_owned(),
@@ -243,14 +243,20 @@ impl fmt::Debug for RequestHead {
 }
 
 impl RequestHead {
-    /// The target without scheme, authority and query.
+    /// The target without scheme, authority and query. Use this and not
+    /// [target](Self::target) to choose or refuse a resource, because a client
+    /// may send a whole URI.
+    ///
+    /// Nothing else is changed. Percent encoding, dot segments and doubled
+    /// slashes stay as they were sent, so `/a`, `/%61`, `//a` and `/b/../a` are
+    /// four paths. Choose from known paths and refuse all others. A rule that
+    /// only refuses some paths misses their other spellings. After decoding a
+    /// segment, check the result, since it can hold a slash or two dots.
+    ///
+    /// Without a path in the target this is `/`. For `OPTIONS *` it is `*`, and
+    /// for CONNECT the host with its port.
     pub fn path(&self) -> &str {
-        let target = split_absolute(&self.target).map_or(&*self.target, |(_, path)| path);
-        let end = target.find('?').unwrap_or(target.len());
-        match &target[..end] {
-            "" => "/",
-            path => path,
-        }
+        target_path(&self.target)
     }
 
     /// The part of the target after the first question mark.
@@ -297,7 +303,7 @@ fn wants_keep_alive(version: Version, headers: &Headers) -> bool {
 }
 
 /// Split an absolute URI into its authority and the rest.
-pub(super) fn split_absolute(target: &str) -> Option<(&str, &str)> {
+pub fn split_absolute(target: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = target.split_once("://")?;
     let mut bytes = scheme.bytes();
     let valid = bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
@@ -306,8 +312,18 @@ pub(super) fn split_absolute(target: &str) -> Option<(&str, &str)> {
     valid.then(|| rest.split_at(end))
 }
 
+/// The path of a target in any form, without its query and otherwise as sent.
+pub fn target_path(target: &str) -> &str {
+    let target = split_absolute(target).map_or(target, |(_, path)| path);
+    let end = target.find('?').unwrap_or(target.len());
+    match &target[..end] {
+        "" => "/",
+        path => path,
+    }
+}
+
 /// Each target form belongs to particular methods.
-pub(super) fn valid_target(method: &Method, target: &str) -> bool {
+pub fn valid_target(method: &Method, target: &str) -> bool {
     if !target.bytes().all(|b| b.is_ascii_graphic() && b != b'#') {
         return false;
     }

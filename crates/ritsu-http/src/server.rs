@@ -2,9 +2,9 @@
 use crate::{
     monitor::{Monitor, Stage},
     proto::{
-        encode_chunk, encode_dated_response, encode_interim, encode_last_chunk, encode_response,
-        BodyDecoder, BodyEvent, BodyLength, Framing, Headers, InvalidHeader, Limits, Method,
-        ParseError, RequestHead, RequestParser, Status, Version,
+        encode_chunk, encode_interim, encode_last_chunk, encode_response, BodyDecoder, BodyEvent,
+        BodyLength, Framing, Headers, InvalidHeader, Limits, Method, ParseError, RequestHead,
+        RequestParser, Status, Version,
     },
     transport::{guarded, now, Stopwatch, Transport},
     upgrade::Upgraded,
@@ -16,6 +16,7 @@ use ritsu::{
     primitives::Notify,
     sync::CancellationToken,
 };
+use ritsu_http_proto::encode_dated_response;
 use std::{
     fmt,
     future::Future,

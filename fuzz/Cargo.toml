@@ -15,6 +15,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 ritsu-http = { path = "../crates/ritsu-http" }
+ritsu-http-proto = { path = "../crates/ritsu-http-proto" }
 ritsu-ws = { path = "../crates/ritsu-ws" }
 
 [profile.release]

@@ -12,6 +12,7 @@ on:
       - 'scripts/fuzz.sh'
       - 'fuzz/**'
       - 'crates/ritsu-http/**'
+      - 'crates/ritsu-http-proto/**'
       - 'crates/ritsu-ws/**'
   schedule:
     - cron: '41 2 * * *'
