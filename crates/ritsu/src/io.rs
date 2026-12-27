@@ -305,9 +305,15 @@ impl UnixStream {
     }
     /// Connect to the listener at a path. Dropping the future closes the socket.
     ///
-    /// **This does not wait if the queue of the listener is full.** Linux then fails
-    /// with WouldBlock, and macOS with ConnectionRefused as if nobody listened. Try
-    /// again after a pause.
+    /// # Errors
+    /// Besides the usual errors, such as NotFound for a missing path, this fails at once
+    /// if the queue of the listener is full. It does not wait for a place, because no
+    /// system reports when there is one. Tokio, mio and async-io pass the error on too.
+    ///
+    /// | System | Error | What to do |
+    /// | --- | --- | --- |
+    /// | Linux | WouldBlock | The listener is there but busy. Try again after a pause |
+    /// | macOS | ConnectionRefused | The same as without a listener, so trying again can be useless |
     pub async fn connect(path: impl AsRef<std::path::Path>) -> io::Result<Self> {
         Async::<std::os::unix::net::UnixStream>::connect(path)
             .await
