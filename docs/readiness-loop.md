@@ -238,3 +238,13 @@ each registered payload with its original permission. The intended
 claim assumes successful OS replacement, unique token issuance and the
 reported upgrade outcome. It does not prove kernel delivery or that the
 old descriptor is still usable.
+
+The registry delivery proof checked 58 obligations at f42ca090. Redirecting
+the stale token to the replacement failed verification. The Linux test
+`stale_epoll_batch_cannot_wake_reregistered_readers` retains both a real
+epoll batch and the old interest across removal and re-registration of
+the same stream. It checks that the old routes wake neither new reader,
+then that the fresh event wakes only the two current callbacks. Run it
+with default features and with `inline-readiness`. This exercises one
+ordering of the replacement and callback refresh. The OS, Arc upgrades
+and other interleavings remain outside that test.
