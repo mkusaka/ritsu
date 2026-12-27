@@ -1,4 +1,4 @@
-"""Check that SC queue cells use the native exchange and transfer sites.
+"""Check that SC and weak queue cells use the native exchange and transfer sites.
 
 This is a source guard, not a Rust parser or verifier. It maps Box ownership
 to RawBox and checks the expressions against the separately verified
@@ -13,14 +13,14 @@ HERE = Path(__file__).resolve().parent
 def check(compact, exact, ordered):
     files = ("src/box_queue.rs", "src/box_extract.rs", "src/queue_orders.rs",
              "proofs/index_history.rs", "irc11/box_physical.rs", "proofs/index_retry.rs",
-             "irc11/transport.rs", "src/transport_api.rs")
+             "irc11/transport.rs", "src/transport_api.rs", "irc11/box_address.rs")
     sources = [(HERE / path).read_text() for path in files]
 
     def require(text, fragment):
         if compact(text).count(compact(fragment)) != 1:
             raise ValueError(f"review BoxQueue projection: {fragment}")
 
-    def project(native, swaps, orders, root, weak, retry, parameters, api):
+    def project(native, swaps, orders, root, weak, retry, parameters, api, address):
         cell = native.split("impl<T> Cell<T>", 1)[1].split("pub struct IndexQueue", 1)[0]
         adapter = native.split("impl<T> Transfer for Cell<T>", 1)[1]
         transport = native.split("impl<C: Transfer> Transport<C>", 1)[1]
@@ -148,6 +148,51 @@ def check(compact, exact, ordered):
         require(weak, weak_take + "let tracked d=detach_slot(s,id,token,take);")
         require(weak, "put.order==exchange()")
         require(weak, "take.order==exchange()")
+        # Preserve the native ordering and the pointer argument in both
+        # parts of the weak projection. Provenance stays in the PCell.
+        require(address, "box_orderings!(address_order);")
+        require(address, """
+            macro_rules! address_order {
+                ($swap:ident,$read:ident,$reserve:ident,$give:ident) => {
+                    verus! {const EXCHANGE:Ordering=Ordering::$swap;}
+                };
+            }
+        """)
+        exact(address, "exchange_address", """
+            let ghost before=*pt;
+            let ghost start=view@;
+            let tracked rel=ReleaseViewSeen::new();
+            let (previous,Tracked(acq),Ghost(op))=a.swap(next,EXCHANGE,
+                Tracked(&mut *view),Tracked(rel),Tracked(&mut *pt));
+            let ghost c=Rmw{before,after:*pt,start,end:view@,previous,next,
+                release:rel@,acquire:acq@,op,order:EXCHANGE};
+            (previous,Ghost(c))
+        """)
+        put_cell = installed.replace("q.cells[id as usize]", "slot").replace(
+            "Box::into_raw(value)", "next,weak grant").replace("(previous,vacant)", "(p,vacant)")
+        take_cell = swap.split("=", 1)[1].replace("self.value,T", "slot,T,weak grant")
+        exact(address, "move_address<T>", """
+            let (prior,Ghost(event))=exchange_address(address,next.addr(),
+                Tracked(&mut s.word),Tracked(&mut *view));
+            proof {extend(event,s.base,s.last,(*s.ptr.value()).addr());}
+            let grant=Tracked(&mut s.ptr);
+            let previous=if next.addr()==0 {
+                assert(incoming.is_none());
+                TAKE
+            } else {
+                assert(old(s).receipt.is_none());
+                PUT
+                p
+            };
+            assert(previous.addr()==prior);
+            let tracked mut returned=incoming;
+            proof {
+                vstd::modes::tracked_swap(&mut returned,&mut s.receipt);
+                s.last=s.last+1;
+            }
+            assert(s.receipt==incoming);
+            (previous,Tracked(returned),Ghost(event))
+        """.replace("PUT", put_cell).replace("TAKE", take_cell))
         for scope, name, grant in ((insert, "reclaimed", "cell"), (extract, "p", "cell"),
                                    (dispose, "claimed", "perm")):
             actual = project_take(swap.replace("letvalue=", f"let{name}=") + ";", grant, "sc")
@@ -183,6 +228,11 @@ def check(compact, exact, ordered):
         (7, "self.0.push(value, true)", "self.0.push(value, false)"),
         (7, "self.0.release(i as usize)", "self.0.release(0)"),
         (7, ".try_steal_oldest()", ".try_steal()"),
+        (8, "Ordering::$swap", "Ordering::$give"),
+        (8, "a.swap(next,EXCHANGE,", "a.swap(0,EXCHANGE,"),
+        (8, "exchange_address(address,next.addr()", "exchange_address(address,0"),
+        (8, "put slot,next,weak grant", "put slot,previous,weak grant"),
+        (8, "take slot,T,weak grant", "take slot,T,weak stale"),
     ):
         changed = sources.copy()
         changed[index] = changed[index].replace(before, after, 1)
@@ -191,7 +241,7 @@ def check(compact, exact, ordered):
         except ValueError:
             continue
         raise ValueError(f"BoxQueue mutation survived: {before}")
-    return "BoxQueue source sites matched. Eighteen mutations rejected."
+    return "BoxQueue source sites matched. Twenty-three mutations rejected."
 
 
 def projection(owner):

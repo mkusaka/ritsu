@@ -7,6 +7,25 @@ HERE = Path(__file__).resolve().parent
 
 def project(owner, exact):
     native = (HERE / "src/slab.rs").read_text()
+    steps = (HERE / "src/group_steps.rs").read_text()
+    binding = """
+        ($entry:ident, $hold:expr, $key:ident) => {
+            group_claim!(
+                @steps $entry.retired,
+                arena = $hold,
+                node = $entry.node.clone(),
+                () = node.retain(),
+                Claim { $key, node, arena },
+            )
+        };
+    """
+    def matches(text):
+        return "".join(text.split()).count("".join(binding.split())) == 1
+
+    if not matches(steps) or any(matches(steps.replace(before, after, 1)) for before, after in (
+        ("@steps $entry.retired", "@steps false"), ("arena = $hold", "arena = ()")
+    )):
+        raise ValueError("review slab group claim expansion")
     # Rust drops fields in declaration order after Claim::drop returns.
     # Preserve the modeled order of arena and node releases.
     shape = "structClaim<T,A:Borrow<Shared<T>>=Shared<T>>{key:Key,arena:A,node:Strong<Node<T>>,}"
@@ -154,6 +173,8 @@ def verify(directory, verifier, owner, exact):
          "let Tracked(rest):Tracked<Pool<Node<T>>> = Tracked(s)", "assert(rest.count.value()==1)"),
         ("scoped_retire", "let result=active.release(Tracked(current),|_:Node<T>| ()).unwrap_err()",
          "let result:Tracked<Pool<Node<T>>> = Tracked(current)", "assert(result@.count.value()==2)"),
+        ("scoped_retire", "let rejected=group_claim!(\n        @steps *closed,",
+         "let rejected=group_claim!(\n        @steps false,", "assert(!*closed)"),
         ("hold_table", "let rest=root.release(Tracked(roots),|_:Table<T>| ()).unwrap_err()",
          "let rest:Tracked<Pool<Table<T>>> = Tracked(roots)", "assert(rest@.count.value()==1)"),
         ("until_last", "let Tracked(rest)=removed.release(Tracked(pool),|_:T| ()).unwrap_err()",
@@ -165,5 +186,5 @@ def verify(directory, verifier, owner, exact):
         mutant = subprocess.run([*command, "--verify-function", function], cwd=HERE.parents[1],
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or assertion not in mutant.stdout):
-            raise RuntimeError(f"unexpected debit mutation for {function}: {mutant.stdout}")
-    print("Slab projection matched. All four missing ownership debits rejected.")
+            raise RuntimeError(f"unexpected ownership mutation for {function}: {mutant.stdout}")
+    print("Slab projection matched. Four missing debits and one reopened claim rejected.")

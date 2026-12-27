@@ -64,6 +64,23 @@ fn scoped_retire<T>(entry:&Counted<Node<T>>,key:Identity,closed:&mut bool,
     let n=body.0.load(Tracked(&g.count));
     let removal=release_group(&body.0,Tracked(&mut *g),n,admission,key).unwrap();
     assert(removal.is_none() && !admitted(g));
+    // The callback can try to reacquire the key before reading again.
+    let ghost original=current;
+    let ghost original_groups=*g;
+    let rejected=group_claim!(
+        @steps *closed,
+        other=verus_exec_expr!({
+            assert(!*closed);
+            entry.deref()
+        }),
+        clone=verus_exec_expr!(entry.clone_once(Tracked(&mut current)).unwrap()),
+        extra=verus_exec_expr!({
+            let n=other.0.load(Tracked(&g.count));
+            claim_group(&other.0,Tracked(&mut *g),n).unwrap().unwrap()
+        }),
+        (clone,extra),
+    );
+    assert(rejected.is_none() && current==original && *g==original_groups);
     let observed=use_ref(callback);
     assert(*observed==pool.credit.resource().value().value.1);
     let after=body.0.load(Tracked(&g.count));

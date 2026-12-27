@@ -4396,3 +4396,27 @@ sender view through the four-event chain. The two typed receipts
 remain distinct resources even for equal zero-sized addresses.
 A mutation attempts to consume the first receipt twice. The native
 AtomicPtr lowering premise from B363 remains open.
+
+### B365. Check both halves of the weak exchange against production
+
+The source guard derives the put and take expressions in move_address
+from the native Cell methods, changing the target and adding the weak
+permission. It checks the complete address and receipt steps, the
+shared ordering table position and the integer swap arguments.
+Five additional mutations cover the order, two pointer-address
+substitutions and the two typed cell operations. All 23 BoxQueue
+source mutations are rejected locally. This is a token comparison.
+It does not establish that the two-step model is indivisible on
+native hardware or eliminate the exclusive access premise.
+
+### B366. Admission rejection while a callback holds a loan
+
+The executable group_claim macro can be replayed under the slab
+lock projection after the callback retires its own key. The closed
+branch is provable without making a second node clone or acquiring
+a logical group. Preserve the original callback loan across that
+failed claim and still debit the scoped owner. A control reopens
+just the second attempt. The production macro arm must test the
+retired flag before holding the arena, cloning the node or retaining
+a group. Source checks reject removing the flag or the hold. The
+native lock and callback termination remain assumptions.
