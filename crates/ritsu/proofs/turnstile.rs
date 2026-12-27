@@ -312,3 +312,50 @@ fn run<T>(initial:T,mut events:Vec<Event<T>>)->(out:(Vec<T>,T))
     (retired,value)
 }
 }
+
+verus! {
+// A retiring observer owns the final reader. It reports that reader and
+// fails after the replacement has been installed. Drop cancels the drain
+// and returns the gate to a queued writer. The callback's return or
+// unwind is an input. All resource transfers on the two sides are checked.
+fn final_reader_during_refresh<T,W>(gate:&mut Gate,value:T,previous:W,next:W,wake:u128,repoll:u128)
+    ->(out:(W,W,u128,u128,T))
+    requires old(gate).ok(),old(gate).owner()==Some(Turn::Write),
+        old(gate).fresh()<u128::MAX,old(gate).queue().is_empty(),old(gate).calls().is_empty(),
+    ensures final(gate).ok(),final(gate).owner().is_none(),
+        final(gate).queue().is_empty(),final(gate).calls().is_empty(),
+        out==(previous,next,wake,repoll,value),
+{
+    let (ptr,Tracked(access))=PPtr::new(value);
+    let mut slot=Some(ptr);
+    let mut refs=2usize;
+    let mut observer=Some(previous);
+    let id=gate.enqueue_turn(Turn::Write,wake);
+    let (ready,retired)=wait_writer(refs,&mut observer,next);
+    assert(!ready && retired==Some(previous));
+    let selected=finish_reader(&mut refs,&mut observer);
+    assert(selected==Some(next));
+    let stale=claim(&mut observer);
+    assert(stale.is_none());
+
+    let ghost before=gate.queue();
+    assert(before.contains_pair(id,wake));
+    let handoff=gate.release_notice().unwrap();
+    assert(before.contains_key(handoff.0));
+    assert(handoff==(id,wake));
+    assert(gate.queue() =~= Map::empty());
+    assert(gate.calls().contains_pair(id,Turn::Write));
+    let unused=gate.selected_turn(Turn::Write,id,repoll);
+    assert(gate.calls() =~= Map::empty());
+
+    let mut writer=reserve(&mut slot,refs);
+    assert(writer==Some(ptr));
+    let mut credit=Some(gate.current().unwrap());
+    let turn=transfer_and_return(&mut slot,&mut credit,&mut writer);
+    assert(turn==Turn::Write && slot==Some(ptr));
+    let notice=gate.release_notice();
+    assert(notice.is_none());
+    let payload=slot.unwrap().into_inner(Tracked(access));
+    (retired.unwrap(),selected.unwrap(),handoff.1,unused,payload)
+}
+}

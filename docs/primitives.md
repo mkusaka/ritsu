@@ -2587,6 +2587,31 @@ Arc uniqueness checks, the absence of escaped weak handles and the
 Rust borrow discipline remain trusted. The direct access results
 assume that a guard has not been forgotten.
 
+### Owned guard transfers and a reentrant writer refresh
+
+The [checked transfer](../crates/ritsu/src/sync/guard_steps.rs) moves
+both the permit and the value out of a borrowed writer. The mutex and
+reader reuse the checked single-slot withdrawal. These operations leave
+empty fields before the wrapper skips its borrowed destructor.
+The [mutex trace](../crates/ritsu/proofs/mutex.rs) converts both the
+releasing owner and the successor after a cancelled handoff.
+The [turnstile proof](../crates/ritsu/proofs/turnstile.rs) admits writer
+conversion while the gate has queued calls. Conversion preserves the
+whole gate state. The owned writer restores the payload before returning
+its credit.
+
+A [separate race](../crates/ritsu/proofs/drain.rs) checks each position
+of the final reader report relative to writer cancellation and successor
+registration. The turnstile proof also checks the case where replacing
+an observer releases the last reader and then unwinds. The reader takes
+the new notification. Cleanup finds an empty observer slot and returns
+the gate to a queued writer, which can acquire and restore the original
+payload. The [runtime test](../crates/ritsu/tests/drain.rs) runs the
+failing destructor and checks both wake counts and last-reference cleanup.
+Callback behavior, stack unwinding, the wrapper's field drop order,
+standard Arc and the mapping from synchronized calls to proof steps remain
+assumptions.
+
 ### Reentrant observer retirement
 
 A mutex waiter refresh can drop an old observer that owns the selected
