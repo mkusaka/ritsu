@@ -651,3 +651,166 @@ fn close_bypasses_read_reservations_and_returns_unbuilt_inputs() {
         assert_eq!(consume(&mut state.0, true), Err(TryRecvError::Closed));
     });
 }
+
+#[path = "../../src/channel/fair/reservation.rs"]
+mod reservation;
+
+#[test]
+fn cancelling_an_older_selected_reader_cannot_strand_a_restored_reader() {
+    use std::collections::BTreeSet;
+
+    loom::model(|| {
+        // Both readers have a retry. The first already lost one race.
+        let queue = Arc::new(Mutex::new((
+            VecDeque::from([17]),
+            BTreeSet::from([0u128]),
+            BTreeMap::new(),
+        )));
+        let owner = queue.clone();
+        let cancel = thread::spawn(move || {
+            let mut state = owner.lock().unwrap();
+            let (items, overdue, waiting) = &mut *state;
+            let mut older = Some(0);
+            assert!(overdue.remove(&0));
+            let (stale, selected) = cancel_retry!(
+                abandon(waiting, &mut older),
+                retry_ready(false, false, items.len(), 2),
+                extract(waiting)
+            );
+            assert!(stale.is_none());
+            selected
+        });
+        let restored = {
+            let mut state = queue.lock().unwrap();
+            let (items, overdue, waiting) = &mut *state;
+            if reservation::admits(items.len(), overdue.range(..1).count()) {
+                assert_eq!(consume(items, false), Ok(17));
+                false
+            } else {
+                assert!(overdue.insert(1));
+                assert!(waiting.insert(1, 21).is_none());
+                assert!(!reservation::earlier_waiter(first(waiting), 1));
+                true
+            }
+        };
+        // Even after the cancellation, a fresh caller cannot take the
+        // restored reader's unit between selection and callback delivery.
+        {
+            let state = queue.lock().unwrap();
+            assert_eq!(reservation::unreserved(state.0.len(), state.1.len()), 0);
+        }
+        let selected = cancel.join().unwrap();
+        assert_eq!(selected, restored.then_some((1, 21)));
+        let mut state = queue.lock().unwrap();
+        let (items, overdue, waiting) = &mut *state;
+        if restored {
+            assert!(reservation::admits(items.len(), overdue.range(..1).count()));
+            assert!(overdue.remove(&1));
+            assert_eq!(consume(items, false), Ok(17));
+        }
+        assert!(items.is_empty() && overdue.is_empty() && waiting.is_empty());
+    });
+}
+
+#[test]
+fn cancellation_racing_a_forwarded_retry_retires_each_observer_once() {
+    use std::collections::BTreeSet;
+
+    loom::model(|| {
+        // Ticket zero is selected and protected by the only item. Ticket
+        // one is asleep again. Ticket two still holds an earlier retry.
+        let queue = Arc::new(Mutex::new((
+            BTreeSet::from([0u128, 1]),
+            BTreeMap::from([(1u128, 11)]),
+        )));
+        let owner = queue.clone();
+        let cancel = thread::spawn(move || {
+            let mut state = owner.lock().unwrap();
+            let (overdue, waiting) = &mut *state;
+            let mut ticket = Some(1);
+            assert!(overdue.remove(&1));
+            cancel_retry!(
+                abandon(waiting, &mut ticket),
+                retry_ready(false, false, 1, 2),
+                extract(waiting)
+            )
+        });
+        let forwarded = {
+            let mut state = queue.lock().unwrap();
+            let (overdue, waiting) = &mut *state;
+            assert!(!reservation::admits(1, overdue.range(..2).count()));
+            assert!(overdue.insert(2));
+            assert!(waiting.insert(2, 22).is_none());
+            if reservation::earlier_waiter(first(waiting), 2) {
+                extract(waiting)
+            } else {
+                None
+            }
+        };
+        let (withdrawn, successor) = cancel.join().unwrap();
+        let state = queue.lock().unwrap();
+        assert_eq!(state.0, BTreeSet::from([0, 2]));
+        match forwarded {
+            Some((1, 11)) => {
+                assert_eq!((withdrawn, successor), (None, Some((2, 22))));
+                assert!(state.1.is_empty());
+            }
+            None => {
+                assert_eq!((withdrawn, successor), (Some(11), None));
+                assert_eq!(state.1, BTreeMap::from([(2, 22)]));
+            }
+            other => panic!("forwarded the wrong observer {other:?}"),
+        }
+    });
+}
+
+#[path = "../../src/channel/wake_pair.rs"]
+mod wake_pair;
+
+#[test]
+fn a_detached_reader_callback_cannot_claim_the_cancellation_successor() {
+    loom::model(|| {
+        let mut fifo = VecDeque::new();
+        let mut readers = BTreeMap::from([(0u128, 10), (1, 11)]);
+        let mut writers = BTreeMap::from([(1u128, 21)]);
+        commit(&mut fifo, false, 2, 7).unwrap();
+        let reader = extract(&mut readers);
+        assert!(pass_writer(true, fifo.len(), 2));
+        let writer = extract(&mut writers);
+        let state = Arc::new(Mutex::new((readers, fifo, Vec::new())));
+        let dispatch = state.clone();
+        let callbacks = thread::spawn(move || {
+            wake_pair::deliver(writer, reader, |(id, observer)| {
+                dispatch.lock().unwrap().2.push(observer);
+                // The guarded callback reports its failure to the adapter.
+                (id, observer == 21)
+            })
+        });
+        let successor = {
+            let mut guard = state.lock().unwrap();
+            let (pending, items, _) = &mut *guard;
+            let mut ticket = Some(0);
+            let (retired, selected) = cancel_retry!(
+                abandon(pending, &mut ticket),
+                retry_ready(false, false, items.len(), 2),
+                extract(pending)
+            );
+            assert!(retired.is_none());
+            selected.unwrap()
+        };
+        assert_eq!(successor, (1, 11));
+        {
+            let mut guard = state.lock().unwrap();
+            guard.2.push(successor.1);
+            assert_eq!(consume(&mut guard.1, false), Ok(7));
+        }
+        let receipts = callbacks.join().unwrap();
+        assert_eq!(receipts, (Some((1, true)), Some((0, false))));
+        let guard = state.lock().unwrap();
+        assert!(guard.0.is_empty() && guard.1.is_empty());
+        assert!(matches!(
+            guard.2.as_slice(),
+            [11, 21, 10] | [21, 11, 10] | [21, 10, 11]
+        ));
+    });
+}

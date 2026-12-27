@@ -17,12 +17,23 @@ to an older waiting observer or leave another older observer selected.
 A subsequent single-item consumer with a younger ticket, or no ticket, leaves
 enough units for all earlier overdue registrations when it succeeds.
 
-The [source checks](../scripts/fair-queue.py) compare the registration,
-selection, restoration and reservation operations used in the runtime.
+The [production comparisons](../crates/ritsu/src/channel/fair/reservation.rs)
+carry their own contracts. Both the temporal proof and the payload
+proof use them. The [source checks](../scripts/fair-queue.py) guard
+the count arguments and the calls at selection and restoration. A
+mutation that admits a selected waiter when available supply just
+equals the claims ahead of it fails the production contract.
 The proof models `BTreeSet::range(..ticket).count()` as the size of
 the set of smaller keys. Mutual exclusion, the collection implementation,
 callback delivery and future polls remain assumptions. Closing the queue
 uses a separate broadcast. No bounded wall-clock delay is claimed.
+
+[Loom](../crates/ritsu/loom/tests/retry.rs) races a restored reader
+against cancellation of the selected owner of a reserved item. It also
+races forwarding with an older sleeper's cancellation while the oldest
+reader holds a selection. The traces check the precise observer that
+cancellation either retires or transfers. They use actual ticket methods,
+reservation comparisons and cancellation logic under a model mutex.
 
 ## Conditional service
 
@@ -221,8 +232,13 @@ consumes additional quota. It assumes an active, finite Ritsu poll quota,
 a thread-local balance that never increases within the turn, and control
 return from user code. The `suspended_prefix` proof permits an arbitrary nonempty
 sequence of pending polls with independently refreshed budgets.
-A negative control keeps the first-poll flag set after suspension. The tests detach real listeners before polling
-and during suspension. Broadcast and watch also guard against a
+A negative control keeps the first-poll flag set after suspension.
+[Loom](../crates/ritsu/loom/tests/wait_map.rs) races detachment against
+the first two refreshes, then completes any remaining listener. The
+retry spends a unit exactly when detachment selected an empty slot.
+Otherwise the callback belongs to the most recent pending poll.
+The runtime tests detach real listeners before polling and during
+suspension. Broadcast and watch also guard against a
 publisher delayed after unlocking. Its change may have been seen before
 the observer registration, so a late notification can be stale even
 when no other reader can consume this cursor's revision.
@@ -494,3 +510,35 @@ range. It never replaces the newer value.
 publication per attempt. Each conflict spends one serial. Its result
 retains the precise displaced-value order, the current reference and
 all unprocessed inputs if serial exhaustion stopped the replay.
+
+[Loom](../crates/ritsu/loom/tests/fanout.rs) also runs two editors from
+the same snapshot with the actual publication decision. It checks the
+old value, the winner and the rejected input in both serial orders, at
+zero and at the last available revision. Integer identities stand in
+for immutable references. The model omits user code and delivery.
+
+## Post-commit notifications
+
+A selected sender can both enqueue an item for a reader and release
+another sender when there is still room. The `deliver_push` proof
+connects these two selections to the
+[production dispatcher](../crates/ritsu/src/channel/wake_pair.rs).
+Each result belongs to the observer removed from the corresponding
+ticket map. The writer's callback can report a failure and the reader
+still gets its own result. The runtime uses unit results and catches
+failures inside the adapter. The proof assumes this adapter returns.
+It describes the queue at commit, without constraining later operations
+from reentrant callbacks. The source check pins writer-before-reader
+order after unlocking. A capacity-two test panics in the writer callback
+and checks both deliveries and both subsequent payloads.
+
+A reader can cancel between selection and delivery. If the committed
+item is still present and no other queue operation intervenes,
+`cancel_before_delivery` checks the two successive minima on the
+actual map. Cancellation hands off a strictly later ticket or leaves
+an empty waiting map. The detached callback still belongs to the
+original ticket. The [Loom race](../crates/ritsu/loom/tests/retry.rs)
+also lets the successor consume the payload before that callback runs.
+A runtime regression drops the selected receive from the writer callback.
+The successor wakes inside cancellation before the original reader's
+callback runs, then consumes the committed item exactly once.

@@ -24,6 +24,8 @@ pub mod pipe;
 pub mod priority;
 pub mod rendezvous;
 mod retry_charge;
+mod wait_input;
+mod wake_pair;
 use crate::primitives::{retire_committed, wake_batch, wake_committed};
 use fair::FairQueue;
 pub use fanout::{broadcast, watch};
@@ -527,11 +529,7 @@ where
         fn drop(&mut self) {
             if self.1.is_some() {
                 crate::primitives::run_batch([true, false], |observer| {
-                    if observer {
-                        drop(self.0.take());
-                    } else {
-                        drop(self.1.take());
-                    }
+                    drop(wait_input::visit(&mut self.0, &mut self.1, observer));
                 });
             }
         }
@@ -604,12 +602,7 @@ impl WakeSet {
         if self.sleeping {
             available.notify_one();
         }
-        if let Some(wake) = self.writer {
-            wake_committed(wake);
-        }
-        if let Some(wake) = self.reader {
-            wake_committed(wake);
-        }
+        wake_pair::deliver(self.writer, self.reader, wake_committed);
     }
 }
 

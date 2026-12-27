@@ -3058,8 +3058,19 @@ the case where a producer sealed the channel earlier. It proves
 selection of the earliest reportable failure and disposal obligations
 for the rest. This composition takes callback results as inputs and
 returns the detached observer maps to their separate dispatch client.
-Priority and broadcast use the same loop with source checks and tests,
-without this FIFO payload-rights theorem.
+Priority and broadcast use the same visit loop with separate proofs
+for their physical representations.
+
+The [broadcast proof](../crates/ritsu/proofs/fanout_disposal.rs)
+couples the cursor inventory to disposal. Departure of the final
+receiver detaches all saved references. An earlier departure at the
+first boundary transfers only the prefix with no remaining readers.
+The proof checks the order of visits and failure handling for both
+paths. A released reference may still have clones held by consumers.
+The [watch proof](../crates/ritsu/proofs/watch_replace.rs) tracks the
+current slot, displaced reference and rejected candidate across edits
+with a stale snapshot. Both rely on standard Arc semantics, mutex
+serialization and callback outcomes supplied to the proof.
 
 The slow-reader path also checks the maximal released prefix against
 the actual deque. The loop can be verified directly because the count
@@ -3110,6 +3121,15 @@ Priority and mailbox senders retain a value while awaiting a listener.
 That wait owns the listener and the value together. On cancellation
 the same guarded visit mechanism destroys the listener first and the
 value second. A resumed sender takes the value back before this cleanup.
+The [ownership proof](../crates/ritsu/proofs/channel_disposal.rs)
+calls the [production slot transfer](../crates/ritsu/src/channel/wait_input.rs)
+twice. The first transfer leaves the input in place. Even on a failed
+listener visit the second transfer owns the complete input. On resumption
+the caller recovers the unique private permission and the listener stays
+with the wrapper. The proof represents inline input ownership with a
+linear pointer permission. It materializes both actions before replaying
+the callback results, assuming callbacks cannot access the private slots.
+The source check pins the wait, callback order and disarm branch.
 Tests exercise both paths with the final observer reference and failing
 input disposal. No heap allocation is added to this wait.
 

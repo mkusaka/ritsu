@@ -51,23 +51,13 @@ macro_rules! fair_signal {
 }
 sleeper_steps!(fair_signal);
 
+#[path = "../src/channel/fair/reservation.rs"]
+mod reservation;
+use reservation::{admits, unreserved};
+
 verus! {
 spec fn ahead(overdue:Set<u128>,ticket:u128)->Set<u128> {
     overdue.filter(|k:u128|k<ticket)
-}
-
-fn unreserved(available:usize,reserved:usize)->(out:usize)
-    ensures out>0 <==> available>reserved,
-        available>reserved ==> out==available-reserved,
-        available<=reserved ==> out==0,
-{
-    available.saturating_sub(reserved)
-}
-
-fn admits(available:usize,older:usize)->(out:bool)
-    ensures out==(available>older),
-{
-    available>older
 }
 
 // Once a loser is overdue, any successful later consumer leaves
@@ -134,7 +124,7 @@ fn restore_retry<W>(waiting:&mut BTreeMap<u128,W>,id:u128,waker:W,available:usiz
             assert(old(waiting)@.dom().contains(oldest));
         }
     }
-    let forward=if available>0 && oldest<id {
+    let forward=if available>0 && reservation::earlier_waiter(choice,id) {
         let ghost prior=waiting@;
         let (k,w)=extract(waiting).unwrap();
         assert(prior.contains_key(oldest));
@@ -410,6 +400,8 @@ fn leave<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
         covers(old(waiting)@.dom(),selected,service_count(writer,used,limit)),
     ensures btree_map_wf(final(waiting)),final(ticket).is_none(),!final(waiting)@.contains_key(id),
         out.0.is_some()==old(waiting)@.contains_key(id),
+        selected.contains(id) && service_count(writer,used,limit)>0 ==>
+            minimum_claim(old(waiting)@,final(waiting)@,out.1),
         out.0.is_some() ==> out.1.is_none() && out.0.unwrap()==old(waiting)@[id],
         match out.1 {
             Some((k,w))=>old(waiting)@.contains_key(k) && old(waiting)@[k]==w
@@ -435,6 +427,9 @@ fn leave<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
             assert forall|j:u128| #[trigger] keys.contains(j) implies k<=j by {
                 assert(old(waiting)@.contains_key(j));
             }
+            assert forall|j:u128| #[trigger] old(waiting)@.contains_key(j) implies k<=j by {
+                assert(keys.contains(j));
+            }
             redirect(keys,selected,id,n,k);
             assert(waiting@.dom() =~= keys.remove(k));
         } else if old_waker.is_some() {
@@ -445,6 +440,11 @@ fn leave<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
                 implies n<=ahead(selected,j).len() by {assert(keys.contains(j));}
         } else if n>0 {
             assert(waiting@.dom() =~= Set::empty());
+            assert(old(waiting)@.is_empty());
+        }
+        if selected.contains(id) && n>0 {
+            assert(!keys.contains(id));
+            assert(minimum_claim(old(waiting)@,waiting@,wake));
         }
     }
     (old_waker,wake)
@@ -470,6 +470,8 @@ fn cancel_live<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usi
                 Some((k,_))=>selected.remove(id).insert(k),None=>selected.remove(id),
             };
             &&& out.0.is_some()==old(waiting)@.contains_key(id)
+            &&& selected.contains(id) && service_count(writer,used,limit)>0 ==>
+                minimum_claim(old(waiting)@,final(waiting)@,out.1)
             &&& out.0.is_some() ==> out.0.unwrap()==old(waiting)@[id] && out.1.is_none()
             &&& out.1.is_some() ==> old(waiting)@.contains_key(out.1.unwrap().0)
                 && out.1.unwrap().1==old(waiting)@[out.1.unwrap().0]

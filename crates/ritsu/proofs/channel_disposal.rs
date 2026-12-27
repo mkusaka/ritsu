@@ -155,3 +155,52 @@ fn abandon_offer<T,W,F,R:Fn(Withdrawal<W,T>)->Outcome<F>,D:Fn(F)>(
     withdraw_input(observer,None,&mut value,run,dispose)
 }
 }
+
+#[path = "../src/channel/wait_input.rs"]
+mod wait_input;
+
+verus! {
+
+// Pending retains both slots through all listener refreshes. The
+// successful take disarms the batch and returns the same private right.
+fn resume_wait<W,T>(listener:&mut Option<W>,input:&mut Option<PPtr<T>>,
+    Tracked(own):Tracked<PointsTo<T>>)->(out:(PPtr<T>,Tracked<PointsTo<T>>))
+    requires old(listener).is_some(),own.is_init(),*old(input)==Some(own.pptr()),
+    ensures *final(listener)==*old(listener),final(input).is_none(),
+        out.0==own.pptr(),out.1@==own,
+{
+    (input.take().unwrap(),Tracked(own))
+}
+
+// run_batch invokes one closure per selector. Each callback sees only
+// the detached resource. In particular, a listener destructor cannot
+// reach the private slot between the two transfers.
+fn cancel_wait<W,T,F,R:Fn(Withdrawal<W,T>)->Outcome<F>,D:Fn(F)>(
+    listener:&mut Option<W>,input:&mut Option<PPtr<T>>,Tracked(own):Tracked<PointsTo<T>>,
+    run:R,dispose:D,
+)->(out:(Option<F>,Ghost<Seq<Outcome<F>>>))
+    requires old(listener).is_some(),own.is_init(),*old(input)==Some(own.pptr()),
+        forall|action:Withdrawal<W,T>| #[trigger] run.requires((action,)),
+        forall|failure:F| #[trigger] dispose.requires((failure,)),
+    ensures final(listener).is_none(),final(input).is_none(),
+        first_failure(out.1@,out.0),disposed(dispose,out.1@),out.1@.len()==2,
+        run.ensures((Withdrawal::Retire(old(listener).unwrap()),),out.1@[0]),
+        run.ensures((Withdrawal::Discard(Some(own.value())),),out.1@[1]),
+{
+    let first=wait_input::visit(listener,input,true);
+    assert(first.1.is_none() && *input==Some(own.pptr()));
+    let second=wait_input::visit(listener,input,false);
+    assert(second.0.is_none());
+    let mut actions=Vec::new();
+    actions.push(Withdrawal::Retire(first.0.unwrap()));
+    let value=second.1.unwrap().into_inner(Tracked(own));
+    actions.push(Withdrawal::Discard(Some(value)));
+    let (saved,log)=visit_all(actions,run,dispose);
+    proof {
+        earliest(log@);
+        assert(run.ensures((actions@[0],),log@[0]));
+        assert(run.ensures((actions@[1],),log@[1]));
+    }
+    (saved,log)
+}
+}

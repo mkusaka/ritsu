@@ -417,6 +417,42 @@ if "$verus" "$tmp/listener_debit.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected charging a resumed listener as an immediate retry.'
 
+# Neither destructor may unwind through the other operand's drop glue.
+sed 's/(listener.take(), None)/(listener.take(), input.take())/' \
+    crates/ritsu/src/channel/wait_input.rs >"$tmp/wait_input.rs"
+printf '%s\n' 'mod wait_input;' 'fn main() {}' >"$tmp/wait_retirement.rs"
+if "$verus" "$tmp/wait_retirement.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'wait_input.rs' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected releasing a private input in its listener retirement step.'
+
+# The last unit reserved for an older waiter must not go to a younger one.
+sed 's/^    available > older$/    available >= older/' \
+    crates/ritsu/src/channel/fair/reservation.rs >"$tmp/reservation.rs"
+printf '%s\n' 'mod reservation;' 'fn main() {}' >"$tmp/fair_capacity.rs"
+if "$verus" "$tmp/fair_capacity.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'reservation.rs' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected a retry taking an earlier reservation.'
+
+# Two callbacks from the same commit belong to different ticket maps.
+sed 's/^    (sent, received)$/    (received, sent)/' \
+    crates/ritsu/src/channel/wake_pair.rs >"$tmp/wake_pair.rs"
+printf '%s\n' 'mod wake_pair;' 'fn main() {}' >"$tmp/wake_order.rs"
+if "$verus" "$tmp/wake_order.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'wake_pair.rs' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected sending writer and reader results to the opposite owner.'
+
 # The actual watch decision cannot accept a stale expected revision.
 sed 's/seen != revision/seen == revision/' crates/ritsu/src/channel/fanout/update.rs >"$tmp/watch_update.rs"
 printf 'include!("%s/crates/ritsu/proofs/versioned.rs");\nmod watch_update;\n' "$PWD" >"$tmp/watch_publish.rs"

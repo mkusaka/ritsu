@@ -2028,3 +2028,102 @@ fn a_reentrant_retirement_accepts_the_offer_and_wakes_its_replacement() {
     assert_eq!(fresh.0.load(Ordering::Relaxed), 1);
     assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
 }
+
+#[test]
+fn a_panicking_writer_cannot_suppress_the_reader_of_a_committed_send() {
+    struct Observe(Arc<std::sync::Mutex<Vec<u8>>>, u8);
+    impl Wake for Observe {
+        fn wake(self: Arc<Self>) {
+            self.0.lock().unwrap().push(self.1);
+            if self.1 == 1 {
+                panic!("selected writer failed");
+            }
+        }
+    }
+
+    let visits = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writer = Waker::from(Arc::new(Observe(visits.clone(), 1)));
+    let reader = Waker::from(Arc::new(Observe(visits.clone(), 2)));
+    let (tx, rx) = channel::bounded(2);
+    tx.try_send(1).unwrap();
+    tx.try_send(2).unwrap();
+    let mut first = std::pin::pin!(tx.send(3));
+    let mut second = std::pin::pin!(tx.send(4));
+    assert!(once(first.as_mut()).is_pending());
+    assert!(second
+        .as_mut()
+        .poll(&mut Context::from_waker(&writer))
+        .is_pending());
+    assert_eq!(rx.try_recv(), Ok(1));
+    assert_eq!(rx.try_recv(), Ok(2));
+    let mut pending = std::pin::pin!(rx.recv());
+    assert!(pending
+        .as_mut()
+        .poll(&mut Context::from_waker(&reader))
+        .is_pending());
+    assert!(visits.lock().unwrap().is_empty());
+    assert_eq!(once(first.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(*visits.lock().unwrap(), [1, 2]);
+    assert_eq!(once(pending.as_mut()), Poll::Ready(Ok(3)));
+    assert_eq!(once(second.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(rx.try_recv(), Ok(4));
+    assert_eq!(*visits.lock().unwrap(), [1, 2]);
+}
+
+#[test]
+fn writer_callback_can_transfer_the_selected_read_before_its_wake() {
+    type Pending = Pin<Box<dyn Future<Output = ()> + Send>>;
+    type Log = Arc<std::sync::Mutex<Vec<u8>>>;
+    struct Cancel(Log, std::sync::Mutex<Option<Pending>>);
+    impl Wake for Cancel {
+        fn wake(self: Arc<Self>) {
+            self.0.lock().unwrap().push(1);
+            let victim = self.1.lock().unwrap().take();
+            drop(victim);
+        }
+    }
+    struct Mark(Log, u8);
+    impl Wake for Mark {
+        fn wake(self: Arc<Self>) {
+            self.0.lock().unwrap().push(self.1);
+        }
+    }
+
+    let visits = Log::default();
+    let cancel = Arc::new(Cancel(visits.clone(), std::sync::Mutex::new(None)));
+    let writer = Waker::from(cancel.clone());
+    let stale = Waker::from(Arc::new(Mark(visits.clone(), 2)));
+    let fresh = Waker::from(Arc::new(Mark(visits.clone(), 3)));
+    let (tx, rx) = channel::bounded(2);
+    tx.try_send(1).unwrap();
+    tx.try_send(2).unwrap();
+    let mut first = std::pin::pin!(tx.send(3));
+    let mut second = std::pin::pin!(tx.send(4));
+    assert!(once(first.as_mut()).is_pending());
+    assert!(second
+        .as_mut()
+        .poll(&mut Context::from_waker(&writer))
+        .is_pending());
+    assert_eq!(rx.try_recv(), Ok(1));
+    assert_eq!(rx.try_recv(), Ok(2));
+    let old = rx.clone();
+    let mut previous: Pending = Box::pin(async move {
+        let _ = old.recv().await;
+    });
+    assert!(previous
+        .as_mut()
+        .poll(&mut Context::from_waker(&stale))
+        .is_pending());
+    *cancel.1.lock().unwrap() = Some(previous);
+    let mut next = std::pin::pin!(rx.recv());
+    assert!(next
+        .as_mut()
+        .poll(&mut Context::from_waker(&fresh))
+        .is_pending());
+    assert_eq!(once(first.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(*visits.lock().unwrap(), [1, 3, 2]);
+    assert_eq!(once(next.as_mut()), Poll::Ready(Ok(3)));
+    assert_eq!(once(second.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(rx.try_recv(), Ok(4));
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+}

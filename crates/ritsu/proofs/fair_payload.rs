@@ -2,6 +2,8 @@
 // subscription poll, writer eligibility and observer movement. The
 // enclosing mutex is held throughout each transaction.
 mod quota { include!("../../verus-async/proofs/budget.rs"); }
+#[path = "../src/channel/wake_pair.rs"]
+mod wake_pair;
 mod transaction {
 include!("composed.rs");
 use super::{admits,ahead as reserved_before,covers,demand,finish_turn,join_waiting,service_count,supply,unreserved};
@@ -95,6 +97,94 @@ fn push<T,W>(fifo:&mut VecDeque<T>,limit:usize,readers:&mut BTreeMap<u128,W>,
     let reader=supply(readers,false,used,limit,Ghost(r));
     let writer=finish_turn(writers,true,used,limit,id,Ghost(w));
     ((),turn.3,reader,writer,turn.0,turn.5)
+}
+
+// A guarded callback returns normally even if the user wake panics.
+// Its observation can encode the caught failure. The other receipt
+// must still exist whenever a second selection was made.
+#[verifier::prophetic]
+spec fn notified<W,R,A:Fn(W)->R>(selected:Option<(u128,W)>,result:Option<R>,action:A)->bool {
+    match selected {
+        None=>result.is_none(),
+        Some((_,w))=>result.is_some() && action.ensures((w,),result.unwrap()),
+    }
+}
+
+fn deliver_push<T,W,R,A:Fn(W)->R>(fifo:&mut VecDeque<T>,limit:usize,readers:&mut BTreeMap<u128,W>,
+    writers:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,wake:W,value:T,action:A,
+    older:usize,reserved:usize,left:u32,Ghost(overdue):Ghost<Set<u128>>,Ghost(r):Ghost<Set<u128>>,Ghost(w):Ghost<Set<u128>>)
+    ->(out:(Option<W>,u32,Ghost<Option<(u128,W)>>,Ghost<Option<(u128,W)>>,Option<R>,Option<R>))
+    requires btree_map_wf(old(readers)),btree_map_wf(old(writers)),
+        old(fifo)@.len()<=limit,old(ticket).is_some(),w.contains(old(ticket).unwrap()),
+        live_ok(old(writers)@,old(writers)@.dom().union(w),*old(next)),
+        overdue.subset_of(old(writers)@.dom().union(w)),reserved==overdue.len(),left>0,
+        older==reserved_before(overdue,old(ticket).unwrap()).len(),
+        old(fifo)@.len()+older<limit,
+        state(old(readers)@,r,false,old(fifo)@.len() as usize,limit),
+        state(old(writers)@,w,true,old(fifo)@.len() as usize,limit),
+        forall|item:W| #[trigger] action.requires((item,)),
+    ensures btree_map_wf(final(readers)),btree_map_wf(final(writers)),
+        out.0==Some(wake),out.1+1==left,final(ticket).is_none(),*final(next)==*old(next),
+        final(fifo)@==old(fifo)@.push(value),
+        update(old(readers)@,final(readers)@,r,out.2@,false,final(fifo)@.len() as usize,limit),
+        update(old(writers)@,final(writers)@,w.remove(old(ticket).unwrap()),out.3@,
+            true,final(fifo)@.len() as usize,limit),
+        notified(out.3@,out.4,action),notified(out.2@,out.5,action),
+{
+    let (_,unused,reader,writer,remaining,_)=push(fifo,limit,readers,writers,next,ticket,
+        wake,value,older,reserved,left,Ghost(overdue),Ghost(r),Ghost(w));
+    let ghost picked_reader=reader;
+    let ghost picked_writer=writer;
+    let to_writer=match writer {Some((_,item))=>Some(item),None=>None};
+    let to_reader=match reader {Some((_,item))=>Some(item),None=>None};
+    let (one,two)=super::wake_pair::deliver(to_writer,to_reader,action);
+    (unused,remaining,Ghost(picked_reader),Ghost(picked_writer),one,two)
+}
+
+// A reader selected by publication can be cancelled before dispatch.
+// This cut assumes no intervening dequeue. Cancellation transfers the
+// next reader's retry. Neither callback in the stale pair owns it.
+fn cancel_before_delivery<T,W,R,A:Fn(W)->R>(
+    fifo:&mut VecDeque<T>,limit:usize,value:T,readers:&mut BTreeMap<u128,W>,
+    writer:Option<W>,action:A,Ghost(selected):Ghost<Set<u128>>,
+)->(out:(Ghost<(u128,W)>,Option<(u128,W)>,Option<R>,R))
+    requires btree_map_wf(old(readers)),!old(readers)@.is_empty(),
+        old(fifo)@.len()<limit,
+        state(old(readers)@,selected,false,old(fifo)@.len() as usize,limit),
+        forall|item:W| #[trigger] action.requires((item,)),
+    ensures btree_map_wf(final(readers)),final(fifo)@==old(fifo)@.push(value),
+        super::minimum_claim(old(readers)@,old(readers)@.remove(out.0@.0),Some(out.0@)),
+        super::minimum_claim(old(readers)@.remove(out.0@.0),final(readers)@,out.1),
+        out.1.is_some() ==> out.0@.0<out.1.unwrap().0,
+        action.ensures((out.0@.1,),out.3),
+        match writer {
+            None=>out.2.is_none(),
+            Some(w)=>out.2.is_some() && action.ensures((w,),out.2.unwrap()),
+        },
+{
+    let before=fifo.len();
+    let sent=payload_transfer::send(fifo,false,limit,value);
+    assert(sent.is_ok());
+    let pair=supply(readers,false,before,limit,Ghost(selected)).unwrap();
+    let (id,stale)=pair;
+    let ghost detached=readers@;
+    let ghost pending=selected.insert(id);
+    assert(detached==old(readers)@.remove(id));
+    assert forall|j:u128| #[trigger] detached.dom().contains(j) implies !pending.contains(j) by {
+        assert(old(readers)@.dom().contains(j));
+    }
+    let mut ticket=Some(id);
+    let (retired,forward)=super::leave(readers,false,fifo.len(),limit,&mut ticket,
+        Ghost(id),Ghost(pending));
+    assert(retired.is_none());
+    assert(super::minimum_claim(detached,readers@,forward));
+    if let Some((k,_))=&forward {
+        assert(*k!=id);
+        assert(old(readers)@.contains_key(*k));
+        assert(id < *k);
+    }
+    let (a,b)=super::wake_pair::deliver(writer,Some(stale),action);
+    (Ghost(pair),forward,a,b.unwrap())
 }
 
 // A successful selected reader consumes exactly the head and returns the new

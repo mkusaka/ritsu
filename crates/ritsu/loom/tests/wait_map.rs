@@ -531,3 +531,52 @@ fn check_dispatch(target: u128, observers: u8, faults: u8, before: bool, guarded
     assert_eq!(saved, first);
     assert!(discarded.into_iter().eq(errors));
 }
+
+#[path = "../../src/channel/retry_charge.rs"]
+mod retry_charge;
+
+#[test]
+fn detach_before_refresh_is_the_only_immediate_retry() {
+    loom::model(|| {
+        let mut head = None;
+        let mut tail = BTreeMap::new();
+        let mut next = 0;
+        let mut id = subscribe_event(&mut head, &mut tail, &mut next, None);
+        let queue = Arc::new(Mutex::new((head, tail)));
+        let peer = queue.clone();
+        let detach = thread::spawn(move || {
+            let mut guard = peer.lock().unwrap();
+            let (h, t) = &mut *guard;
+            let (selected, rest) = detach_event(h, t);
+            assert!(rest.is_empty());
+            selected.unwrap().1
+        });
+        let mut first = true;
+        let mut charged = false;
+        let mut latest = None;
+        let mut poll = |observer| {
+            let result = {
+                let mut guard = queue.lock().unwrap();
+                let (h, t) = &mut *guard;
+                refresh_event(h, t, &mut id, Some(observer))
+            };
+            charged |= retry_charge::observe(&mut first, result.is_err());
+            match result {
+                Ok(old) => {
+                    assert_eq!(old, latest.replace(observer));
+                    false
+                }
+                Err(unused) => {
+                    assert_eq!(unused, Some(observer));
+                    true
+                }
+            }
+        };
+        let ready = poll(1) || poll(2);
+        let selected = detach.join().unwrap();
+        assert!(ready || poll(3));
+        assert_eq!(selected, latest);
+        assert_eq!(charged, selected.is_none());
+        assert!(!listening(id));
+    });
+}

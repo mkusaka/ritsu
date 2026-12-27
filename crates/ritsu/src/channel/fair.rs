@@ -10,6 +10,8 @@ use std::{
     task::Waker,
 };
 
+mod reservation;
+
 #[derive(Default)]
 pub(super) struct FairQueue {
     waiting: RegisteredTickets,
@@ -28,11 +30,11 @@ pub(super) struct Turn {
 impl FairQueue {
     /// Units a caller outside the queue may take.
     pub(super) fn unreserved(&self, available: usize) -> usize {
-        available.saturating_sub(self.overdue.len())
+        reservation::unreserved(available, self.overdue.len())
     }
 
     fn admits(&self, ticket: Ticket, available: usize) -> bool {
-        available > self.overdue.range(..ticket).count()
+        reservation::admits(available, self.overdue.range(..ticket).count())
     }
 
     // Only the exhausted path needs a non-mutating preview. A waiter
@@ -71,7 +73,7 @@ impl FairQueue {
             self.waiting.restore(id, waker);
             // The remaining units belong to older waiters. Pass the retry on
             // if one of them is asleep. Otherwise each already owns a retry.
-            if available > 0 && self.waiting.first() < Some(id) {
+            if available > 0 && reservation::earlier_waiter(self.waiting.first(), id) {
                 turn.forward = self.select();
             }
         }

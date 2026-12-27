@@ -635,11 +635,22 @@ if __name__ == "__main__":
 
 
 def check_waiting_value(fifo, priority, mailbox):
-    helper = body(fifo, "fn wait_with_input<T,F>")
-    ordered(helper, "if self.1.is_some(){crate::primitives::run_batch([true,false],|observer|{",
-            "if observer{drop(self.0.take());}else{drop(self.1.take());}",
-            "let mut waiting=Waiting(Some(listener),Some(value));",
-            "wait_for_retry(waiting.0.as_mut().unwrap()).await;waiting.1.take().unwrap()")
+    exact(fifo, "fn wait_with_input<T,F>", """
+    struct Waiting<F, T>(Option<F>, Option<T>);
+    impl<F, T> Drop for Waiting<F, T> {
+        fn drop(&mut self) {
+            if self.1.is_some() {
+                crate::primitives::run_batch([true, false], |observer| {
+                    drop(wait_input::visit(&mut self.0, &mut self.1, observer));
+                });
+            }
+        }
+    }
+
+    let mut waiting = Waiting(Some(listener), Some(value));
+    wait_for_retry(waiting.0.as_mut().unwrap()).await;
+    waiting.1.take().unwrap()
+    """)
     if "value=super::wait_with_input(value,listener).await;" not in priority:
         raise ValueError("review priority listener cancellation")
     if "value=crate::channel::wait_with_input(value,wait).await;" not in mailbox:
@@ -652,7 +663,7 @@ def check_waiting_value(fifo, priority, mailbox):
 if __name__ == "__main__":
     waiting = [groups[0], groups[1], source("crates/ritsu/src/mailbox.rs")]
     check_waiting_value(*waiting)
-    for i, cut in [(0, "true,false"), (0, "drop(self.1.take())"), (0, "wait_for_retry"),
+    for i, cut in [(0, "true,false"), (0, "wait_input::visit"), (0, "wait_for_retry"),
                    (1, "wait_with_input"), (2, "wait_with_input"), (2, "run_batch")]:
         changed = waiting.copy()
         changed[i] = changed[i].replace(cut, "")

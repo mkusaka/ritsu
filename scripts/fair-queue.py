@@ -130,6 +130,10 @@ def check_withdrawal(primitives, locks):
 
 
 def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority, mailbox, hint, locks, fanout):
+    exact(body(channel, "impl WakeSet"), "fn deliver(", """
+        if self.sleeping{available.notify_one();}
+        wake_pair::deliver(self.writer,self.reader,wake_committed);
+    """)
     exact(channel, "fn wait_readable(", """
         let mut state=self.state.lock().unwrap();
         loop{
@@ -382,10 +386,10 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
     if channel.count(".hint.publish(") != 3 or channel.count(".hint.probe(") != 1:
         raise ValueError("review all channel probe sites")
     queue = body(fair, "impl FairQueue")
-    outside = body(queue, "fn unreserved(").replace("self.overdue.len()", "reserved")
-    inside = body(queue, "fn admits(").replace("self.overdue.range(..ticket).count()", "older")
-    exact(proof, "fn unreserved(", outside)
-    exact(proof, "fn admits(", inside)
+    exact(queue, "fn unreserved(", "reservation::unreserved(available,self.overdue.len())")
+    exact(queue, "fn admits(", "reservation::admits(available,self.overdue.range(..ticket).count())")
+    if "letforward=ifavailable>0&&reservation::earlier_waiter(choice,id){" not in proof:
+        raise ValueError("review forwarding to the oldest waiting reservation")
     exact(queue, "fn grantable(", """
         match ticket{
             None=>closed||self.unreserved(available)>0,
@@ -468,7 +472,7 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         }else{
             self.overdue.insert(id);
             self.waiting.restore(id,waker);
-            if available>0&&self.waiting.first()<Some(id){
+            if available>0&&reservation::earlier_waiter(self.waiting.first(),id){
                 turn.forward=self.select();
             }
         }
@@ -756,6 +760,7 @@ if __name__ == "__main__":
     )]
     check(*inputs)
     changes = [
+        (2, "self.writer,self.reader,wake_committed", "self.reader,self.writer,wake_committed"),
         (2, "observers.for_each(wake_committed)", "drop(observers)"),
         (2, "wake_batch(observers);", "drop(observers);"),
         (3, ".chain(writers.into_values())", ""),
@@ -838,7 +843,8 @@ if __name__ == "__main__":
         (2, "permit_read(state.closed,free)", "permit_read(false,free)"),
         (2, "readers.unreserved(queue.len())", "queue.len()"),
         (3, "state.readers.unreserved(state.offers.len())", "state.offers.len()"),
-        (4, "available>older", "available>=older"),
+        (4, "reservation::earlier_waiter(choice,id)", "false"),
+        (0, "self.overdue.range(..ticket).count()", "self.overdue.len()"),
         (2, "pass_writer(waited,", "pass_writer(false,"),
         (2, "start_writer(before,self.limit)", "start_writer(0,self.limit)"),
         (2, "start_writer(before,shared.limit)", "start_writer(0,shared.limit)"),
