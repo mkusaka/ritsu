@@ -249,6 +249,7 @@ def verify():
         (2, ".flags(io_uring::squeue::Flags::IO_DRAIN)", ""),
         (2, "let_=enter(ring);ring.submission().len()", "let_=enter(ring);0"),
         (2, "observe_marker(&mutconfirmed,armed,tag,rc)", "armed"),
+        (2, "let_=complete(prefix,tag,rc);", "if!confirmed{let_=complete(prefix,tag,rc);}"),
         (2, "retire_prefix(prefix,confirmed,", "retire_prefix(prefix,true,"),
     ]:
         changed = files.copy()
@@ -262,7 +263,7 @@ def verify():
                 raise
         else:
             raise ValueError(f"accepted ring mutation: {old}")
-    print("Checked ring settlement order and rejected eighteen source mutations.")
+    print("Checked ring settlement order and rejected nineteen source mutations.")
 
 
 if __name__ == "__main__":

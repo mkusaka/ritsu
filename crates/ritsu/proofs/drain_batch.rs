@@ -573,6 +573,63 @@ spec fn accounted<T>(entry:Option<Entry<T>>,i:int,pending:usize,
     }
 }
 
+// One pass in CQ order, including the suffix after a successful marker.
+// The entry claim is the ownership-changing part of complete.
+fn dispatch_window<T>(slots:&mut [Option<Entry<T>>],armed:bool,events:&[(u64,i32)])
+    ->(confirmed:bool)
+    requires forall|j:int|0<=j<old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
+        ==> old(slots)@[j].unwrap().token<u64::MAX,
+    ensures confirmed==(armed && drain_seen(events@,events.len() as int)),
+        final(slots).len()==old(slots).len(),
+        forall|j:int|0<=j<old(slots).len() ==> #[trigger] final(slots)@[j]==
+            if received(old(slots)@[j],j,tags(events@),events.len() as int) {None} else {old(slots)@[j]},
+{
+    let ghost ids=tags(events@);
+    let mut confirmed=false;
+    let mut k=0usize;
+    while k<events.len()
+        invariant k<=events.len(),slots.len()==old(slots).len(),
+            confirmed==(armed && drain_seen(events@,k as int)),
+            forall|j:int|0<=j<old(slots).len() ==> #[trigger] slots@[j]==
+                if received(old(slots)@[j],j,ids,k as int) {None} else {old(slots)@[j]},
+        decreases events.len()-k,
+    {
+        let ghost before=slots@;
+        let (tag,rc)=events[k];
+        assert(ids[k as int]==tag);
+        let seen=observe_marker(&mut confirmed,armed,tag,rc);
+        let skip=if cfg!(skip_after_marker_control) {confirmed} else {seen};
+        assert(!skip || tag==u64::MAX);
+        if !skip {
+            let ghost project=|x:Entry<T>| x.token;
+            let get=|x:&Entry<T>| ->(y:u64) ensures y==x.token, {x.token};
+            let _=claim_batch(slots,tag,get,Ghost(project));
+        }
+        proof {
+            if armed && drain_seen(events@,k+1) {
+                let h=choose|h:int|0<=h<k+1 && #[trigger] events@[h]==(u64::MAX,0i32);
+                if h<k {assert(drain_seen(events@,k as int));}
+                else {assert(h==k);}
+            }
+            if confirmed {assert(drain_seen(events@,k+1));}
+            assert forall|j:int|0<=j<old(slots).len() implies #[trigger] slots@[j]==
+                if received(old(slots)@[j],j,ids,k+1) {None} else {old(slots)@[j]} by {
+                let v=old(slots)@[j];
+                if v.is_some() && v.unwrap().token==tag && j==tag as int%256 {
+                    assert(!skip);
+                    assert(received(v,j,ids,k+1));
+                } else if received(v,j,ids,k+1) {
+                    let h=choose|h:int|0<=h<k+1 && #[trigger] ids[h]==v.unwrap().token;
+                    assert(h<k);
+                    assert(received(v,j,ids,k as int));
+                }
+            }
+        }
+        k+=1;
+    }
+    confirmed
+}
+
 // Start after withdrawal of the unentered suffix. The empty suffix
 // may still be present. The charge is still for the original ring depth.
 fn reaper_windows<T>(slots:&mut [Option<Entry<T>>],prev:&[Option<Entry<T>>],
@@ -600,11 +657,14 @@ fn reaper_windows<T>(slots:&mut [Option<Entry<T>>],prev:&[Option<Entry<T>>],
     {
         let ghost before=slots@;
         let w=&windows[i];
-        let ids=project_tags(w.events.as_slice());
-        let success=scan_marker(w.armed,0,w.events.as_slice());
+        let ghost ids=tags(w.events@);
+        assert forall|j:int|0<=j<prev.len() && (#[trigger] slots@[j]).is_some()
+            implies slots@[j].unwrap().token<u64::MAX by {
+            assert(old(slots)@[j]==prev@[j]);
+        }
+        let success=dispatch_window(slots,w.armed,w.events.as_slice());
         let retire=success && (pending==0 || cfg!(partial_reap_control));
         assert(!retire || pending==0);
-        consume_history(slots,ids.as_slice());
         let ghost after=slots@;
         let dispose=|_x:Entry<T>| {};
         let _=retire_prefix(slots,retire,dispose);
@@ -617,7 +677,7 @@ fn reaper_windows<T>(slots:&mut [Option<Entry<T>>],prev:&[Option<Entry<T>>],
                 assert(after[j].is_none());
             } else {
                 assert(before[j]==v);
-                assert(after[j]==if received(v,j,ids@,ids.len() as int) {None} else {v});
+                assert(after[j]==if received(v,j,ids,w.events.len() as int) {None} else {v});
             }
         }
         i+=1;

@@ -986,7 +986,7 @@ reject unconditional refund at exit, interpreting a failed marker as
 success and replacing a late data tag with the reserved marker. The
 [source check](../scripts/ring-prefix-cuts.py) now covers the cut, the
 submission boundary, both completion paths, suffix disposal and drain
-retirement in addition to accounting. It rejects eighteen mutations.
+retirement in addition to accounting. It rejects nineteen mutations.
 
 ### Repeated reaper windows
 
@@ -1017,3 +1017,12 @@ entries before bulk retirement. The synthetic boundary test exercises
 a stale generation, an error, a good marker followed by a failed one,
 duplicate data and replay on the same detached slots. The iterator,
 test fault injection and actual CQ load ordering remain outside Verus.
+
+The repeated-window proof now consumes the event stream once per
+window in dispatch_window. The tag sequence is ghost state. A skipped
+event must have the reserved tag. Every other event reaches claim_batch
+even if a prior event confirmed the drain. The slot invariant holds at
+each event boundary before bulk disposal. The source check rejects
+gating complete on accumulated confirmation. The verifier control
+confuses the current marker decision with that accumulated state.
+The result callback and its effects remain outside the slot invariant.

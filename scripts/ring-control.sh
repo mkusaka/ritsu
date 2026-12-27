@@ -338,3 +338,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs -
     exit 1
 fi
 echo 'Rejected releasing the replacement ring charge before owner exit.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs --cfg skip_after_marker_control --verify-root --verify-function dispatch_window >"$tmp/dispatch" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/dispatch" ||
+   ! grep -Fq 'assert(!skip || tag==u64::MAX)' "$tmp/dispatch"; then
+    cat "$tmp/dispatch" >&2
+    exit 1
+fi
+echo 'Rejected skipping data after a successful drain marker.'
