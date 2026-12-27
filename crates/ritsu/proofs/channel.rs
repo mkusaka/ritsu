@@ -6,7 +6,9 @@ include!("../src/channel_steps.rs");
 
 macro_rules! checked {
     ($tx:item $rx:item
+     #[cfg_attr(test, allow(dead_code))]
      fn admit_input<P>($closed_in:ident:bool,$free:ident:usize,$input:ident:P)->Result<P,TrySendError<P>> $admit:block
+     #[cfg_attr(test, allow(dead_code))]
      fn permit_read($read_closed:ident:bool,$readable:ident:usize)->bool $permit:block
      fn commit<T>($q:ident: &mut VecDeque<T>, $c:ident: bool, $n:ident: usize, $v:ident: T) -> Result<(), TrySendError<T>> $push:block
      fn consume<T>($s:ident: &mut VecDeque<T>, $done:ident: bool) -> Result<T, TryRecvError> $pop:block

@@ -3,7 +3,9 @@ macro_rules! future_registry_steps {
     ($wrap:ident) => {
         $wrap! {
             fn register_parent<W>(slot:&mut Option<W>,next:W) -> Option<W> {
-                slot.replace(next)
+                let old=slot.take();
+                *slot=Some(next);
+                old
             }
 
             fn pop_child<T>(ready:&mut VecDeque<T>) -> Option<T> {

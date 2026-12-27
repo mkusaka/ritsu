@@ -12,11 +12,13 @@ macro_rules! channel_steps {
                 Empty,
                 Closed,
             }
+            #[cfg_attr(test, allow(dead_code))]
             fn admit_input<P>(closed:bool, free:usize, input:P) -> Result<P,TrySendError<P>> {
                 if closed { Err(TrySendError::Closed(input)) }
                 else if free==0 { Err(TrySendError::Full(input)) }
                 else { Ok(input) }
             }
+            #[cfg_attr(test, allow(dead_code))]
             fn permit_read(closed:bool, free:usize) -> bool {
                 closed || free>0
             }
