@@ -512,6 +512,8 @@ if __name__ == '__main__':
             ('(handover.unwrap().0,notify,cleared,asked,seen)',
              '(handover.unwrap().0,notify,cleared,asked,Some(src.live))',
              'steal_then_close', 'postcondition not satisfied'),
+            ('(a,b,signal,other,next)', '(a,b,false,other,next)',
+             'replay_turn', 'postcondition not satisfied'),
             ('(notify,signal,body,removed,result,slot,cleared,ask)',
              '(notify,None,body,removed,result,slot,cleared,ask)',
              'refill_cancel', 'postcondition not satisfied'),
@@ -572,7 +574,8 @@ if __name__ == '__main__':
                 source = map_control
                 scope = ['--verify-only-module', 'vacancy_map']
             elif target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding',
-                           'advance_poll', 'refill_cancel', 'counter_action', 'steal_then_close'}:
+                           'advance_poll', 'refill_cancel', 'counter_action', 'steal_then_close',
+                           'replay_turn'}:
                 scope = ['--verify-only-module', 'fleet::execution']
             else:
                 scope = ['--verify-root']

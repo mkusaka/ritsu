@@ -1657,3 +1657,59 @@ fn counted_overlap<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,obse
     result
 }
 }
+
+// Start with real zero-initialized pending words, then exchange out
+// every remaining return at the closing scan. The final physical
+// counts now equal the jobs still owed by the abstract workers.
+verus! {
+spec fn idle_trace(w:nat,v:nat)->super::CounterTrace {
+    super::CounterTrace{states:seq![boot(w,v)],events:Seq::empty(),
+        counts:seq![(0usize,0usize)],drains:Seq::empty()}
+}
+
+#[verifier::spinoff_prover]
+fn flush_lane(live:&mut usize,pending:crate::live::Closing,
+        Ghost(t):Ghost<super::CounterTrace>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:crate::live::Closing)
+    requires t.legal(w,cap),*old(live)==t.count().0,pending.holds(t.count().1),
+    ensures *final(live)==t.end().workers[w].live,*final(live)<=cap,
+        out.armed()==pending.armed(),out.holds(0),
+{
+    proof {
+        let k=t.events.len();
+        super::counter_prefix(t.states,t.events,cap,w,t.counts,t.drains,k);
+        assert(t.end()==t.states[k as int] && t.count()==t.counts[k as int]);
+    }
+    pending.drain(live,Ghost(t.count().1))
+}
+
+#[verifier::spinoff_prover]
+fn window_from_boot(steps:Vec<(bool,bool,super::CounterOp)>,first:bool,second:bool,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
+        Ghost(w):Ghost<nat>,Ghost(v):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:(usize,usize,crate::live::Closing,crate::live::Closing,usize))
+    requires w!=v,0<cap<=usize::MAX,states[0]==boot(w,v),
+        super::routed(steps@,states,events,w,v,cap),
+    ensures out.0==states.last().workers[w].live,out.1==states.last().workers[v].live,
+        out.0<=cap,out.1<=cap,out.2.holds(0),out.3.holds(0),
+        super::flags(out.2,out.3)+out.4==(if first {1nat}else{0nat})+(if second {1nat}else{0nat}),
+{
+    let mut left=0usize;
+    let mut right=0usize;
+    let l=crate::live::Closing::window(0,first);
+    let r=crate::live::Closing::window(0,second);
+    let ghost t=idle_trace(w,v);
+    proof {
+        initial(Set::<nat>::empty().insert(w).insert(v),cap);
+        assert(consistent(boot(w,v),cap));
+        assert(t.legal(w,cap));
+        assert(t.legal(v,cap));
+    }
+    let (a,b,n,Ghost(x),Ghost(y))=super::replay_fleet(&mut left,&mut right,l,r,steps,
+        Ghost(t),Ghost(t),Ghost(states),Ghost(events),Ghost(w),Ghost(v),Ghost(cap));
+    assert(y.end()==x.end());
+    let p=flush_lane(&mut left,a,Ghost(x),Ghost(w),Ghost(cap));
+    let q=flush_lane(&mut right,b,Ghost(y),Ghost(v),Ghost(cap));
+    (left,right,p,q,n)
+}
+}

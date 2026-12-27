@@ -370,3 +370,39 @@ fn a_return_burst_cannot_miss_both_registration_and_drain() {
         });
     }
 }
+
+#[test]
+fn reversing_transfers_preserve_both_parked_obligations() {
+    loom::model(|| {
+        let left = Arc::new(Returns::default());
+        let right = Arc::new(Returns::default());
+        let (mut a, mut b) = (3, 3);
+        assert!(!left.can_scan(&mut a, 3));
+        assert!(!right.can_scan(&mut b, 3));
+
+        // Both lanes own a queued packet and a prior completion.
+        // The remaining left job survives. Its right peer frees a seat.
+        let l = left.clone();
+        let r = right.clone();
+        let prior = thread::spawn(move || (l.publish(), r.publish()));
+        let first = right.publish();
+        right.drain(&mut b);
+        assert!(b < 3);
+        transfer_live(&mut a, &mut b);
+        left.drain(&mut a);
+        assert!(a < 3);
+        transfer_live(&mut b, &mut a);
+
+        // Each moved job publishes only on its destination. Between
+        // re-arms exactly one completion consumes each original flag.
+        let moved_right = right.publish();
+        let moved_left = left.publish();
+        let (old_left, old_right) = prior.join().unwrap();
+        assert_ne!(moved_left, old_left);
+        assert_ne!(first, old_right);
+        assert!(!moved_right);
+        left.drain(&mut a);
+        right.drain(&mut b);
+        assert_eq!((a, b), (1, 0));
+    });
+}

@@ -2724,3 +2724,74 @@ fn replay_turn(left:&mut usize,right:&mut usize,l:crate::live::Closing,r:crate::
     }
 }
 }
+
+// Between two re-arms, a return consumes at most one token per lane.
+// Each prefix tracks both physical live counts and pending words, even
+// when the destination of the next transfer reverses direction.
+verus! {
+spec fn routed(steps:Seq<(bool,bool,CounterOp)>,states:Seq<Fleet>,events:Seq<(Job,Action)>,
+        w:nat,v:nat,cap:nat)->bool {
+    &&& states.len()==events.len()+1 && events.len()==steps.len() && follows(states,events,cap)
+    &&& forall|i:int|0<=i<events.len() ==> routes(#[trigger] steps[i],states[i],events[i],w,v)
+}
+
+#[verifier::spinoff_prover]
+fn replay_fleet(left:&mut usize,right:&mut usize,l:crate::live::Closing,r:crate::live::Closing,
+        steps:Vec<(bool,bool,CounterOp)>,Ghost(t):Ghost<CounterTrace>,Ghost(u):Ghost<CounterTrace>,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
+        Ghost(w):Ghost<nat>,Ghost(v):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:(crate::live::Closing,crate::live::Closing,usize,Ghost<CounterTrace>,Ghost<CounterTrace>))
+    requires paired_counts(t,u,w,v,cap),routed(steps@,states,events,w,v,cap),states[0]==t.end(),
+        *old(left)==t.count().0,*old(right)==u.count().0,
+        l.holds(t.count().1),r.holds(u.count().1),
+    ensures paired_counts(out.3@,out.4@,w,v,cap),
+        out.3@.events==t.events+events,out.3@.end()==states.last(),
+        out.0.holds(out.3@.count().1),out.3@.count().0==*final(left),
+        out.1.holds(out.4@.count().1),out.4@.count().0==*final(right),
+        flags(out.0,out.1)+out.2==flags(l,r),out.2<=2,
+{
+    let ghost initial=flags(l,r);
+    assert(initial<=2);
+    assert(t.events + events.take(0) =~= t.events);
+    let mut i=0usize;
+    let mut signals=0usize;
+    let mut p=l;
+    let mut q=r;
+    let ghost mut a=t;
+    let ghost mut b=u;
+    while i<steps.len()
+        invariant
+            i<=steps.len(),initial<=2,routed(steps@,states,events,w,v,cap),
+            paired_counts(a,b,w,v,cap),a.events==t.events+events.take(i as int),
+            a.end()==states[i as int],
+            *left==a.count().0,*right==b.count().0,
+            p.holds(a.count().1),q.holds(b.count().1),
+            signals+flags(p,q)==initial,
+        decreases steps.len()-i,
+    {
+        let item=&steps[i];
+        let op=(item.0,item.1,CounterOp{offer:item.2.offer,receive:item.2.receive,
+            send:item.2.send,post:item.2.post});
+        let ghost e=events[i as int];
+        proof {
+            existing_event(states,events,cap,i as int);
+            assert(op==steps@[i as int]);
+            assert(routes(op,a.end(),e,w,v));
+        }
+        let (next,other,asked,Ghost(x),Ghost(y))=replay_turn(left,right,p,q,op,
+            Ghost(a),Ghost(b),Ghost(e),Ghost(w),Ghost(v),Ghost(cap));
+        if asked {signals+=1;}
+        p=next;
+        q=other;
+        proof {
+            assert(events.take(i+1) =~= events.take(i as int).push(e));
+            assert(x.events =~= t.events+events.take(i+1));
+            a=x;
+            b=y;
+        }
+        i+=1;
+    }
+    assert(events.take(i as int) =~= events);
+    (p,q,signals,Ghost(a),Ghost(b))
+}
+}

@@ -1452,3 +1452,12 @@ handshake. Concurrent weak publication still uses the iRC11 client.
 extends both histories with exactly the same event. `replay_turn` allows
 either orientation and accounts for a gate notification without
 rearming a consumed flag. The two pending permissions remain distinct.
+
+`window_from_boot` starts with two empty lanes and two independent pending
+words. `replay_fleet` executes a finite sequence of routed events of any
+length. Each prefix preserves both counters and the number of outstanding
+plus consumed gate flags. A closing drain on both workers leaves exactly
+the abstract survivor counts. The control discards a right-hand notification
+and must fail the flag balance. The caller supplies legal event routing
+and scans between re-arms. Concurrent publication and scan visibility
+remain separate weak-memory and Loom checks.
