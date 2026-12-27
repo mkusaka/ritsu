@@ -226,6 +226,10 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
             super::wait_for_retry(wait).await;
         }
     """)
+    exact(channel, "fn close_observers(", """
+        if guarded{observers.for_each(wake_committed);}else{wake_batch(observers);}
+    """)
+    exact(primitives, "fn wake_committed(", "let _=crate::blocking::isolated(||waker.wake());")
     check_admission(primitives, locks)
     check_withdrawal(primitives, locks)
     exact(hint, "fn publish(", """
@@ -624,6 +628,10 @@ if __name__ == "__main__":
     )]
     check(*inputs)
     changes = [
+        (2, "observers.for_each(wake_committed)", "drop(observers)"),
+        (2, "wake_batch(observers);", "drop(observers);"),
+        (3, ".chain(writers.into_values())", ""),
+        (1, "isolated(||waker.wake())", "isolated(||drop(waker))"),
         (7, "ifstate.queue.is_empty(){state.next=0;}", "state.next=0;"),
         (7, "*closed=exhausted;", "*closed=false;"),
         (7, "discard.then(||detach(&mutstate.queue))", "Some(detach(&mutstate.queue))"),

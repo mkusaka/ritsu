@@ -58,7 +58,18 @@ mod batch_transfer {
 mod live_offer {
     include!("../../ritsu/proofs/rendezvous.rs");
     use super::{Claims,claim_table};
+    use verus_temporal_logic::defs::*;
+    use verus_temporal_logic::rules::*;
+    include!("../../ritsu/proofs/support/failure.rs");
+    include!("batch_service.rs");
+    include!("batch_observers.rs");
     verus! {
+    type Callbacks<W>=BTreeMap<u128,PPtr<W>>;
+    type WakeRights<W>=Claims<W>;
+    spec fn witnesses<W>(slots:Map<u128,PPtr<W>>,rights:WakeRights<W>)->bool {
+        claim_table(slots,rights)
+    }
+
     // A closed channel has detached writer observers, not private offers.
     // An exhausted acknowledgement retains both the ticket and all rights.
     fn acknowledge_owned<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,PPtr<T>>,
@@ -167,6 +178,7 @@ mod live_offer {
             btree_map_wf(&out.0),btree_map_wf(&out.1),out.0@==old(readers)@,out.1@==old(writers)@,
             out.2@==rr,out.3@==wr,claim_table(out.0@,out.2@),claim_table(out.1@,out.3@),
             out.4==first,out.5==second,claim_table(final(offers)@,*final(r)),
+            work(dispatch_view(&out.0,&out.1,false,false,false))==2*(rr.dom().len()+wr.dom().len()),
             ({
                 let id=old(ticket).unwrap();
                 &&& if old(r).contains_key(id) {

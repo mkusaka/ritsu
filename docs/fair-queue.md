@@ -309,3 +309,23 @@ lock. An active producer alone is insufficient. The resulting bound can
 exceed practical run lengths. This does not promise a useful latency
 limit for a low priority message, admission to a sender waiting for a
 slot, or fairness between competing receivers.
+
+## Detached callback service
+
+The bounded and rendezvous close paths use the same
+[ordered callback proof](../crates/verus-async/temporal/batch_observers.rs).
+It consumes the exact permission of the next reader, then the next writer
+when no readers remain. Selection and callback return each discharge one
+unit of work. A callback fault is either the first saved fault or a
+secondary payload returned for isolation. The detached maps belong to
+the dispatcher throughout. Reentrant activity may use the live registry.
+
+The ordered map iterator, unwind capture, callback termination and
+eventual scheduling of each outstanding callback remain assumptions.
+The model returns secondary panic payloads to the external adapter.
+The `dispatch_all` loop returns an empty rights table for both sides,
+plus a ghost receipt for each original registration. A negative control
+stops at the end of the reader map, leaving writer callbacks unpaid.
+The two sides can have the same numeric ticket and same underlying
+waker. A regression test covers this case with two failing callbacks
+and checks that the sender still receives its unmatched payload.

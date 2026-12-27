@@ -613,6 +613,13 @@ if "$verus" "${tla_args[@]}" --cfg repeat_swap_control --verify-root --verify-fu
     exit 1
 fi
 echo "Rejected whole-queue swaps that do not consume interference allowance"
+if "$verus" "${tla_args[@]}" --cfg skip_detached_writers --verify-only-module live_offer --verify-function '*dispatch_all*' "$fair_queue" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(w@.is_empty())' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo "Rejected dropping the detached writer callbacks after the reader prefix"
 priority_service="$root/temporal/priority_service.rs"
 "$verus" "${tla_args[@]}" "$priority_service"
 if "$verus" "${tla_args[@]}" --cfg reset_nonempty_control --verify-root --verify-function descent "$priority_service" >"$tmp/log" 2>&1 ||

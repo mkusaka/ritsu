@@ -1810,3 +1810,41 @@ fn matched_rendezvous_reports_success_while_the_reader_wakes_it() {
         },
     );
 }
+
+#[test]
+fn rendezvous_close_visits_both_sides_of_a_reused_numeric_ticket() {
+    use channel::RecvError;
+
+    struct Fail(AtomicUsize);
+    impl Wake for Fail {
+        fn wake(self: Arc<Self>) {
+            let visit = self.0.fetch_add(1, Ordering::Relaxed);
+            std::panic::panic_any(visit);
+        }
+    }
+
+    let (tx, rx) = channel::rendezvous::channel();
+    let mut initial = std::pin::pin!(tx.send(1));
+    assert!(once(initial.as_mut()).is_pending());
+    assert_eq!(rx.try_recv(), Ok(1));
+    assert_eq!(once(initial.as_mut()), Poll::Ready(Ok(())));
+
+    // The next writer selects the first reader, leaving the second
+    // reader and second writer registered with equal ticket numbers.
+    let mut selected = std::pin::pin!(rx.recv());
+    let mut waiting = std::pin::pin!(rx.recv());
+    let mut writer = std::pin::pin!(tx.send(2));
+    let failures = Arc::new(Fail(AtomicUsize::new(0)));
+    let waker = Waker::from(failures.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(once(selected.as_mut()).is_pending());
+    assert!(waiting.as_mut().poll(&mut cx).is_pending());
+    assert!(writer.as_mut().poll(&mut cx).is_pending());
+    let failure = std::panic::catch_unwind(|| tx.close()).unwrap_err();
+    assert_eq!(failure.downcast_ref::<usize>(), Some(&0));
+    assert_eq!(failures.0.load(Ordering::Relaxed), 2);
+    assert_eq!(once(selected.as_mut()), Poll::Ready(Err(RecvError)));
+    assert_eq!(once(waiting.as_mut()), Poll::Ready(Err(RecvError)));
+    let result = once(writer.as_mut());
+    assert_eq!(result, Poll::Ready(Err(channel::SendError(2))));
+}
