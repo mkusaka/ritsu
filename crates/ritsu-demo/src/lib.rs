@@ -11,4 +11,5 @@ pub mod log;
 mod metrics;
 mod route;
 pub mod server;
+mod stages;
 mod store;

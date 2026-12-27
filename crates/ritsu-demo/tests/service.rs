@@ -4,7 +4,7 @@ mod common;
 
 use common::{metric, read, Server, Site, Web};
 use ritsu::{
-    io::{sleep, timeout, SocketBuilder, Stream},
+    io::{sleep, timeout, IoDriver, SocketBuilder, Stream},
     stream::unfold,
     LocalExecutor,
 };
@@ -15,7 +15,8 @@ use ritsu_http::{
 use ritsu_ws::{handshake::ClientRequest, CloseCode, Config, Message, WebSocket};
 use std::{
     future::Future,
-    time::{Duration, Instant},
+    sync::{Condvar, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const LIMIT: Duration = Duration::from_secs(60);
@@ -505,12 +506,53 @@ fn the_deadline_and_a_second_signal_end_a_stuck_upload() {
     }
 }
 
-/// Stop the service while a request never lets go of a thread. Returns the
-/// time from the signal to the exit.
-fn stop_beside_a_blocked_thread(what: &str, drain: Duration) -> Duration {
+/// How long one shutdown took, seen from outside and by its parts.
+struct Shutdown {
+    /// From before the signal is sent until the exit is seen.
+    whole: Duration,
+    /// Until the service has the signal.
+    before: Duration,
+    /// From the signal until the listeners, the service and the runtime ended.
+    listeners: Duration,
+    service: Duration,
+    runtime: Duration,
+    /// From then until the exit is seen.
+    after: Duration,
+}
+
+impl Shutdown {
+    fn new(whole: Duration, start: SystemTime, log: &str) -> Self {
+        let line = log.lines().find(|l| l.starts_with("shutdown stages"));
+        let line = line.unwrap_or_else(|| panic!("no times in {log}"));
+        let at = |name: &str| {
+            let word = line.split(' ').find_map(|w| w.strip_prefix(name));
+            Duration::from_micros(word.expect(name).parse().unwrap())
+        };
+        let before = at("from=").saturating_sub(start.duration_since(UNIX_EPOCH).unwrap());
+        let runtime = at("runtime=");
+        Self {
+            whole,
+            before,
+            listeners: at("listeners="),
+            service: at("service="),
+            runtime,
+            after: whole.saturating_sub(before + runtime),
+        }
+    }
+}
+
+/// Stop the service while a request never lets go of a thread.
+fn stop_beside_a_blocked_thread(what: &str, drain: Duration) -> Shutdown {
     let site = Site::new();
     let drain = drain.as_millis().to_string();
-    let mut server = site.start(&["--workers", "2", "--chaos-routes", "--drain-ms", &drain]);
+    let mut server = site.start(&[
+        "--workers",
+        "2",
+        "--chaos-routes",
+        "--chaos-times",
+        "--drain-ms",
+        &drain,
+    ]);
     let web = site.web();
     let start = run(async {
         let mut stuck = Stream::connect(server.http).await.unwrap();
@@ -527,20 +569,69 @@ fn stop_beside_a_blocked_thread(what: &str, drain: Duration) -> Duration {
                 break;
             }
         }
-        let start = Instant::now();
+        let start = (Instant::now(), SystemTime::now());
         server.signal("-TERM");
         // Keep the connection until the end.
         (start, stuck)
     });
     let status = server.wait(Duration::from_secs(30));
-    let took = start.0.elapsed();
+    let ((start, clock), _stuck) = start;
+    let whole = start.elapsed();
     let log = read(&server.log);
     assert_eq!(status.code(), Some(3), "{log}");
     // Only a worker is named. The pool threads belong to the process.
     let named = log.contains("still running after shutdown: worker ");
     assert_eq!(named, what != "pool", "{log}");
     assert_eq!(log.contains(" in \"request\""), what != "pool", "{log}");
-    took
+    Shutdown::new(whole, clock, &log)
+}
+
+/// Print how late single waits of this process end. The service inherits the
+/// scheduling policy of this process, and macOS lets timers fire late depending
+/// on it.
+fn measure_waits() {
+    let park = |wait: Duration| {
+        let end = Instant::now() + wait;
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            std::thread::park_timeout(left);
+        }
+    };
+    let condvar = |wait: Duration| {
+        let end = Instant::now() + wait;
+        let (lock, changed) = (Mutex::new(()), Condvar::new());
+        let mut held = lock.lock().unwrap();
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            held = changed.wait_timeout(held, left).unwrap().0;
+        }
+    };
+    let own = LocalExecutor::with_io_driver(IoDriver::Worker);
+    let thread = LocalExecutor::with_io_driver(IoDriver::ReactorThread);
+    let kinds: [(&str, &dyn Fn(Duration)); 4] = [
+        ("ritsu worker driver", &|wait| own.run_until(sleep(wait))),
+        ("ritsu timer thread", &|wait| thread.run_until(sleep(wait))),
+        ("park_timeout", &park),
+        ("Condvar::wait_timeout", &condvar),
+    ];
+    for wait in [10, 100, 500, 1000].map(Duration::from_millis) {
+        let mut late = [const { Vec::new() }; 4];
+        for _ in 0..10 {
+            for (late, (_, run)) in late.iter_mut().zip(&kinds) {
+                let start = Instant::now();
+                run(wait);
+                late.push(start.elapsed().saturating_sub(wait));
+            }
+        }
+        for (late, (name, _)) in late.iter_mut().zip(&kinds) {
+            println!("{name}, {wait:?}: late by {}", spread(late));
+        }
+    }
+}
+
+/// The least, the median and the most.
+fn spread(times: &mut [Duration]) -> String {
+    times.sort();
+    let (first, last) = (times[0], times[times.len() - 1]);
+    format!("{first:.1?} / {:.1?} / {last:.1?}", times[times.len() / 2])
 }
 
 // RITSU_DEMO_STUCK_RUNS repeats this. RITSU_DEMO_STUCK_MARGIN_MS makes it
@@ -553,21 +644,37 @@ fn a_blocked_thread_does_not_prevent_the_exit() {
     let drain = Duration::from_millis(1000);
     // What the runtime adds for workers that do not stop.
     let limit = drain + ritsu_demo::server::STRAGGLERS;
+    // A part of the drain time belongs to the listeners.
+    let listeners = drain * 8 / 10;
+    if runs > 1 {
+        println!("least / median / most of each");
+        measure_waits();
+    }
+    let mut missed = Vec::new();
     for what in ["poll", "drop", "pool"] {
-        let mut over = Vec::new();
-        for _ in 0..runs {
-            over.push(stop_beside_a_blocked_thread(what, drain).saturating_sub(limit));
-        }
-        over.sort();
-        println!(
-            "{what}: {runs} runs, over the deadline by {:?} at the median and {:?} at most",
-            over[over.len() / 2],
-            over[over.len() - 1]
-        );
-        if let Some(margin) = margin {
-            assert!(over[over.len() - 1] <= margin, "{what}: {over:?}");
+        let all: Vec<_> = (0..runs)
+            .map(|_| stop_beside_a_blocked_thread(what, drain))
+            .collect();
+        let part = |time: &dyn Fn(&Shutdown) -> Duration| {
+            spread(&mut all.iter().map(time).collect::<Vec<_>>())
+        };
+        let over = |run: &Shutdown| run.whole.saturating_sub(limit);
+        println!("{what}: {runs} runs, over the deadline by {}", part(&over));
+        println!("  signal received after {}", part(&|run| run.before));
+        let late = |run: &Shutdown| run.listeners.saturating_sub(listeners);
+        println!("  listeners over their deadline by {}", part(&late));
+        let rest = |run: &Shutdown| run.service - run.listeners;
+        println!("  then the service took {}", part(&rest));
+        let late = |run: &Shutdown| run.runtime.saturating_sub(limit);
+        println!("  runtime over the deadline by {}", part(&late));
+        println!("  exit seen after {}", part(&|run| run.after));
+        let worst = all.iter().map(over).max().unwrap();
+        if margin.is_some_and(|margin| worst > margin) {
+            missed.push(format!("{what} by {worst:?}"));
         }
     }
+    // After all of them, so that one run reports everything.
+    assert!(missed.is_empty(), "over the deadline: {missed:?}");
 }
 
 #[test]

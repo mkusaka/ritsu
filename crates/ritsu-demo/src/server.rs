@@ -7,7 +7,7 @@ use crate::{
     limit::Limits,
     log,
     metrics::Metrics,
-    route,
+    route, stages,
     store::{Quota, Store},
 };
 use ritsu::{
@@ -76,7 +76,7 @@ pub fn run(mut config: Config) -> Result<Outcome, Box<dyn Error>> {
         None => None,
     };
     let runtime = config.runtime()?;
-    let drain = config.drain;
+    let (drain, times) = (config.drain, config.chaos_times);
     let writer = log::install().ok_or("the service already ran in this process")?;
     log::capture_panics();
     // Outlives everything that logs, so it is not one of the children.
@@ -84,6 +84,7 @@ pub fn run(mut config: Config) -> Result<Outcome, Box<dyn Error>> {
     let spawner = runtime.spawner();
     let polling = runtime.polling_workers();
     let result = runtime.block_on(serve(config, acceptor, spawner, polling));
+    stages::reached("service");
     let (mut outcome, deadline) = match &result {
         Ok((outcome, deadline)) => (*outcome, *deadline),
         Err(_) => (Outcome::Forced, Instant::now() + drain),
@@ -93,6 +94,10 @@ pub fn run(mut config: Config) -> Result<Outcome, Box<dyn Error>> {
     if let Err(stuck) = runtime.shutdown_graceful(rest, STRAGGLERS) {
         eprintln!("{stuck}");
         outcome = Outcome::Forced;
+    }
+    stages::reached("runtime");
+    if times {
+        eprintln!("{}", stages::report());
     }
     drop(writing);
     result.map(|_| outcome)
@@ -190,6 +195,7 @@ async fn serve(
                     std::process::exit(130);
                 }
                 Ok(kind) => {
+                    stages::reached("signal");
                     let kind = match kind {
                         SignalKind::INTERRUPT => "SIGINT",
                         _ => "SIGTERM",
@@ -219,6 +225,7 @@ async fn serve(
             }
         });
         let (plain, secure) = future::join(plain, secure).await;
+        stages::reached("listeners");
         let deadline = *deadline.get_or_init(|| Instant::now() + drain);
 
         // No request is left that could queue a command.
@@ -226,6 +233,7 @@ async fn serve(
             queue.close();
         }
         let commands = timeout_at(deadline - drain / 10, app.pending.wait()).await;
+        stages::reached("commands");
         retire.cancel();
 
         let mut outcome = Outcome::Clean;

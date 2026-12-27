@@ -47,6 +47,7 @@ Testing
   --chaos-compact N        Panic in every Nth compaction
   --chaos-routes           Serve /chaos/poll, /chaos/pool and /chaos/drop, which
                            block a poll, a pool thread or a destructor forever
+  --chaos-times            Print when each step of the shutdown was done
 ";
 
 /// Everything the service can be told.
@@ -98,6 +99,8 @@ pub struct Config {
     pub chaos: Option<NonZeroU32>,
     /// Serve requests that never let go of their thread.
     pub chaos_routes: bool,
+    /// Print the time of each step of the shutdown.
+    pub chaos_times: bool,
 }
 
 fn number<T: FromStr>(name: &str, text: &str) -> Result<T, String> {
@@ -141,6 +144,7 @@ impl Config {
             drain: Duration::from_secs(10),
             chaos: None,
             chaos_routes: false,
+            chaos_times: false,
         };
         let (mut cert, mut key, mut program, mut hook_args) = (None, None, None, Vec::new());
         let mut args = args.into_iter();
@@ -153,6 +157,10 @@ impl Config {
                 }
                 "--chaos-routes" => {
                     config.chaos_routes = true;
+                    continue;
+                }
+                "--chaos-times" => {
+                    config.chaos_times = true;
                     continue;
                 }
                 _ => {}
