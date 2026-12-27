@@ -67,6 +67,30 @@ def check(compact, exact, ordered):
         # returns its length alongside the same answer. Check that both
         # production loops still refresh the word before trying again.
         index = native.split("impl IndexQueue {", 1)[1].split("pub(super) trait Transfer", 1)[0]
+        require(index, "pub const CAPACITY:usize=7;")
+        require(api, "pub const CAPACITY:usize=7;")
+        exact(index, "new", "Self(AtomicU64::new(0))")
+        exact(index, "reserve_mask", "reserve_mask(bits)")
+        exact(index, "release_mask", "assert!(index<7);released(index)")
+        exact(index, "try_push", "self.push(id,false)")
+        exact(index, "try_push_local", "self.push(id,true)")
+        exact(api, "new", "Self(Transport::new())")
+        exact(api, "default", "Self::new()")
+        exact(transport, "new", """
+            Self {
+                free:AtomicU8::new(127),
+                fifo:IndexQueue::new(),
+                cells:std::array::from_fn(|_|C::default()),
+            }
+        """)
+        exact(native.split("impl<T> Default for Cell<T>", 1)[1], "default", "Self::new()")
+        for query in ("len", "is_empty", "is_closed"):
+            exact(api, query, f"self.0.fifo.{query}()")
+        high = exact(index, "snapshot", "queue_atomic!(observe self.0).to_le_bytes()[7]")
+        length = exact(index, "len", "(self.snapshot() & 7) as usize")
+        empty = exact(index, "is_empty", "self.len()==0")
+        closed = exact(index, "is_closed", "self.snapshot()>=8")
+        movable = exact(index, "has_movable", "victim(queue_atomic!(observe self.0).to_le_bytes()).is_some()")
         apply = exact(index, "apply_word<R>", """
             let mut current = queue_atomic!(observe self.0);
             loop {
@@ -316,8 +340,30 @@ def check(compact, exact, ordered):
                 ordered(compact(scope).split("release_transport!(", 1)[1], actual, recovery,
                         "release_slot(&q.mask,Tracked(&mut r.bits),id,")
 
-    project(*sources)
+        # Each call observes a single word. Reuse its byte round trip.
+        load = "queue_atomic!(observe self.0).to_le_bytes()"
+        return (OBSERVE.replace("HIGH", high.replace(load, "bytes"))
+                .replace("LENGTH", length.replace("self.snapshot()", "high"))
+                .replace("EMPTY", empty.replace("self.len()", "length"))
+                .replace("CLOSED", closed.replace("self.snapshot()", "high"))
+                .replace("MOVABLE", movable.replace(load, "bytes").replace("victim(", "super::victim(")))
+
+    witness = project(*sources)
     mutations = (
+        (0, "to_le_bytes()[7]", "to_le_bytes()[6]"),
+        (0, "self.snapshot() & 7", "self.snapshot() & 3"),
+        (0, "self.len() == 0", "self.len() == 1"),
+        (0, "self.snapshot() >= 8", "self.snapshot() > 8"),
+        (0, "to_le_bytes()).is_some()", "to_le_bytes()).is_none()"),
+        (0, "reserve_mask(bits)\n", "reserve_mask(127)\n"),
+        (0, "released(index)", "released(0)"),
+        (0, "self.push(id, true)", "self.push(id, false)"),
+        (0, "self.push(id, false)", "self.push(id, true)"),
+        (0, "AtomicU64::new(0)", "AtomicU64::new(1)"),
+        (0, "AtomicU8::new(127)", "AtomicU8::new(126)"),
+        (7, "self.0.fifo.len()", "0"),
+        (7, "self.0.fifo.is_empty()", "false"),
+        (7, "self.0.fifo.is_closed()", "false"),
         (0, "Box::from_raw(value)", "Box::from_raw(ptr::null_mut())"),
         (0, "Box::into_raw(value)", "ptr::null_mut()"),
         (0, "drop(self.take());", ""),
@@ -392,10 +438,38 @@ def check(compact, exact, ordered):
         except ValueError:
             continue
         raise ValueError(f"BoxQueue mutation survived: {before}")
-    return f"BoxQueue source sites matched. {len(mutations)} mutations rejected."
+    return f"BoxQueue source sites matched. {len(mutations)} mutations rejected.", witness
 
 
-def projection(owner):
+OBSERVE = r"""
+verus! {
+#[verifier::spinoff_prover]
+fn observe_index<T>(q:&super::Pool<T>,Tracked(r):Tracked<&super::Rights<T>>)
+    ->(out:(usize,bool,bool,bool))
+    requires super::ready(q,r),
+    ensures out.0==super::len(r.bytes),out.1==(super::len(r.bytes)==0),
+        out.2==super::closed(r.bytes),out.3==!super::blocked(r.bytes),
+{
+    let bytes=super::snapshot(q.fifo.load(Tracked(&r.word)));
+    proof {super::injective(bytes,r.bytes);}
+    let high=HIGH;
+    let length=LENGTH;
+    let empty=EMPTY;
+    let sealed=CLOSED;
+    let movable=MOVABLE;
+    if high<8 {
+        assert((high&7u8)==high) by(bit_vector) requires high<8u8;
+    } else {
+        assert((high&7u8)==(high-8u8) as u8) by(bit_vector) requires 8u8<=high && high<16u8;
+    }
+    assert(length==super::len(bytes));
+    (length,empty,sealed,movable)
+}
+}
+"""
+
+
+def projection(owner, witness):
     # Keep owner macros in their own module before importing the queue.
     # This is the same lexical separation used in index_progress.rs.
     client = (HERE / "proofs/support/owner_queue.rs").read_text()
@@ -425,16 +499,18 @@ def projection(owner):
         if owner.count(original) != 1:
             raise ValueError(f"review queue weak projection: {original}")
         owner = owner.replace(original, changed)
-    return ("mod counted {\n" + owner + client + f'}}\ninclude!("{HERE}/proofs/index_overlap.rs");\n')
+    return ("mod counted {\n" + owner + witness + client + f'}}\ninclude!("{HERE}/proofs/index_overlap.rs");\n')
 
 
-def verify(directory, verifier, owner):
-    source = projection(owner)
+def verify(directory, verifier, owner, witness):
+    source = projection(owner, witness)
     target = Path(directory) / "queue_projection.rs"
     command = [verifier, str(target), "--verify-only-module", "counted"]
     target.write_text(source)
     subprocess.run(command, cwd=HERE.parents[1], check=True)
     cases = [
+        ("observe_index", "let length=(high & 7) as usize;", "let length=(high & 3) as usize;",
+         "assert(length==super::len(bytes))", 1),
         ("live_handoffs", """let (removed,Tracked(rest))=drop_active(slot.borrow_mut(Tracked(&mut *permit)),
             p,owner,seen,Tracked(owners));""",
          "let tracked rest=owners; let removed:Option<Counted<T>>=None;", "assert(rest.count.value()==2)", 1),

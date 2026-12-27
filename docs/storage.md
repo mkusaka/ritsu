@@ -6582,3 +6582,34 @@ storage regression holds a neighbor lease across all cycles and
 checks the address of each fresh acquisition against that loan.
 Retiring the neighbor cannot drop its payload before the saved
 lease is released.
+
+### B588. Feasibility of public queue observations
+
+The owner projection checks the mutations of the FIFO but the
+public IndexQueue and transport wrappers still choose affinity
+and decode status outside those checks. Validate those bindings
+at source and feed the pure status expressions to the counted
+client after one permissioned load and the established byte
+round trip. This can prove the answer for one observed word.
+Concurrent callers must still revalidate before taking a slot.
+The three independent public calls do not form a transaction.
+
+### B589. Pin initial queue state and affinity routing
+
+Extend the queue source checks through both public affinity calls,
+the mask helpers, transport construction and the three status
+forwarders. Reject binding a reservation to a constant mask, freeing
+the wrong bit, swapping push policies, altering either initial
+atomic or answering a status query with a constant. All 74 source
+mutations were exercised by the extraction test.
+
+### B590. Check the public occupancy decoder across owner shutdown
+
+The owner projection reads a permissioned FIFO and applies the
+actual snapshot, length, empty, closed and movable expressions to
+its observed bytes. The counted close client samples both sides
+of shutdown. At this serialized cut the length and emptiness are
+preserved, closure is visible and no steal is eligible. The mask
+control loses the fourth ticket and must fail the decoded length
+assertion. Five extra source controls cover these expressions.
+Independent public calls can still observe different words.

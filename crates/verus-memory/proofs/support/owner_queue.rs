@@ -357,10 +357,14 @@ fn seal_owners<T>(q:&super::Pool<Counted<T>>,Tracked(r):Tracked<&mut super::Righ
         super::closed(final(r).bytes),out==!super::closed(old(r).bytes),
         super::len(final(r).bytes)==super::len(old(r).bytes),
 {
+    let before=observe_index(q,Tracked(&*r));
     let first=super::shutdown(q,Tracked(&mut *r));
+    let after=observe_index(q,Tracked(&*r));
     proof {
         super::projection(old(r).bytes);
         super::projection(r.bytes);
+        assert(first==!before.2 && after.2 && !after.3);
+        assert(before.0==after.0 && before.1==after.1);
         scan_change(old(r),r,7,7);
         assert forall|j:u8| j<7 implies #[trigger] account(r,j,root.ptr.as_ptr(),s) by {
             assert(account(old(r),j,root.ptr.as_ptr(),s));

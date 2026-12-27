@@ -938,7 +938,7 @@ if __name__ == "__main__":
         parser.error("--jobs must be positive")
     boxes = runpy.run_path(str(HERE / "check-box.py"))
     slabs = runpy.run_path(str(HERE / "check-slab.py"))
-    report = boxes["check"](compact, exact, HELPERS["ordered"])
+    report, witness = boxes["check"](compact, exact, HELPERS["ordered"])
     # Trace generated include paths for run-proofs.py. Its dependency
     # scanner follows nested Rust includes from files opened by Python.
     for proof in ("weak_raw.rs", "index_overlap.rs", "support/owner_history.rs"):
@@ -952,7 +952,7 @@ if __name__ == "__main__":
         elif args.show == "arena":
             _, source = arenas["projection"](source, exact)
         elif args.show == "queue":
-            source = boxes["projection"](source)
+            source = boxes["projection"](source, witness)
         print(source, end="")
         raise SystemExit(0)
     print(report)
@@ -964,7 +964,7 @@ if __name__ == "__main__":
     verify_families(verifier, source, args.jobs, (
         (arenas["verify"], exact),
         (slabs["verify"], exact),
-        (boxes["verify"],),
+        (boxes["verify"], witness),
         (verify_owner_controls,),
     ))
     print("Strong projection matched, twenty-four source and ten verifier mutations rejected.")
