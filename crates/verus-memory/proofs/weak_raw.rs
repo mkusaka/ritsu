@@ -54,11 +54,10 @@ fn nonfinal<T>(p:*mut Allocation<T>,s:Tracked<Pool<T>>,h:Tracked<Share<T>>)
     release_share(p,s,h,|_:T| ()).unwrap_err()
 }
 
-type Slot<T>=PCell<Option<(*mut Allocation<T>,Tracked<Share<T>>)>>;
-type WrappedSlot<T>=PCell<Option<Counted<T>>>;
+type Slot<T>=PCell<Option<Counted<T>>>;
 fn anchor_lifetime<T>(value:T)->(out:T)
     requires size_of::<Allocation<T>>()>0,
-        size_of::<Allocation<WrappedSlot<T>>>()>0,
+        size_of::<Allocation<Slot<T>>>()>0,
     ensures out==value,
 {
     let (p,Tracked(mut owners),handle)=first(value);
@@ -103,7 +102,7 @@ fn anchor_lifetime<T>(value:T)->(out:T)
     let Tracked(roots)=nonfinal(anchor,Tracked(roots),upgraded);
     let denied=observer.borrow(Tracked(&permission));
     assert(denied.is_none());
-    release_share(anchor,Tracked(roots),weak,|v:WrappedSlot<T>| requires v==*observer, {
+    release_share(anchor,Tracked(roots),weak,|v:Slot<T>| requires v==*observer, {
         let remaining=v.into_inner(Tracked(permission));
         assert(remaining.is_none());
     }).unwrap();

@@ -3390,3 +3390,12 @@ and a refused last-owner debit return the untouched share of that
 same pointer. A successful debit spends the handle before the slower
 path can use it. The existing duplicate-use mutation targets this
 paired handle.
+
+### B277. Weak cancellation through boxed queue rollback
+
+The queued cancellation client can transport the same pair of
+counted owners as the upgrade client. The saved anchor payload also
+uses a counted owner. A lost publication must restore both original
+handles before either a successful weak upgrade or an observed stale
+release can proceed. The closure hook still runs after detachment
+and the final observer consumes the empty anchor.

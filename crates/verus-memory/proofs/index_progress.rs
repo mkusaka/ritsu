@@ -39,34 +39,39 @@ mod queued_strong {
 mod cancelled_weak {
     include!("weak_raw.rs");
     verus! {
-    type Queued<T>=(*mut Allocation<T>,Tracked<Share<T>>,
-        *mut Allocation<Slot<T>>,Tracked<Share<Slot<T>>>);
+    type Queued<T>=(Counted<T>,Counted<Slot<T>>);
 
     fn rollback_owner<T>(value:T,local:bool,upgrade_first:bool)->(out:T)
         requires size_of::<Allocation<T>>()>0,size_of::<Allocation<Slot<T>>>()>0,
         ensures out==value,
     {
-        let (p,Tracked(mut owners),active)=first(value);
-        let saved=clone_share(p,Tracked(&mut owners),Tracked(active.borrow()),1).unwrap().unwrap();
-        let (slot,Tracked(mut permission))=PCell::new(Some((p,saved)));
-        let (anchor,Tracked(mut roots),root)=first(slot);
-        let weak=clone_share(anchor,Tracked(&mut roots),Tracked(root.borrow()),1).unwrap().unwrap();
-        proof {weak.borrow().agree(&roots.credit);}
-        let observer=independent(anchor,Tracked(weak.borrow()));
+        let (p,Tracked(mut owners),initial)=first(value);
+        let active=Counted{ptr:owner_pointer!(new p),ownership:initial};
+        let saved=counted_clone(&active,Tracked(&mut owners),1).unwrap().unwrap();
+        let (slot,Tracked(mut permission))=PCell::new(Some(saved));
+        let (anchor,Tracked(mut roots),first_root)=first(slot);
+        let root=Counted{ptr:owner_pointer!(new anchor),ownership:first_root};
+        let weak=counted_clone(&root,Tracked(&mut roots),1).unwrap().unwrap();
+        proof {weak.ownership.borrow().agree(&roots.credit);}
+        let observer=independent(anchor,Tracked(weak.ownership.borrow()));
 
         let (q,rights)=super::pool::<Queued<T>>();
         let ghost initial=rights@;
-        let (returned,batch)=super::rollback_and_dispose::<Queued<T>>(q,rights,(p,active,anchor,root),local);
+        let (returned,batch)=super::rollback_and_dispose::<Queued<T>>(q,rights,(active,root),local);
         assert forall|i:int| 0<=i<7 implies #[trigger] batch@[i]==None by {
             assert(batch@[i]==super::occupied_value(&initial,i as u8));
         }
-        let (payload,credit,header,handle)=returned;
+        let (returned_owner,returned_root)=returned;
+        let payload=owner_pointer!(raw returned_owner.ptr);
+        let header=owner_pointer!(raw returned_root.ptr);
+        assert(payload==p && header==anchor);
+        let credit=returned_owner.ownership;
+        let handle=returned_root.ownership;
         let (remaining,root_credit,seen)=if upgrade_first {
-            let upgraded=clone_share(anchor,Tracked(&mut roots),Tracked(weak.borrow()),2)
-                .unwrap().unwrap();
+            let upgraded=counted_clone(&weak,Tracked(&mut roots),2).unwrap().unwrap();
             let stored=observer.borrow(Tracked(&permission)).as_ref().unwrap();
-            let peer=clone_share(stored.0,Tracked(&mut owners),Tracked(stored.1.borrow()),2)
-                .unwrap().unwrap();
+            let promoted=counted_clone(stored,Tracked(&mut owners),2).unwrap().unwrap();
+            let peer=promoted.ownership;
             proof {peer.borrow().agree(&owners.credit);}
             let live=independent(payload,Tracked(peer.borrow()));
 
@@ -81,7 +86,7 @@ mod cancelled_weak {
             proof {roots=rest;}
             let borrowed=use_ref(live);
             assert(*borrowed==value);
-            (peer,upgraded,seen)
+            (peer,upgraded.ownership,seen)
         } else {
             let body=ptr_ref(payload as *const Allocation<T>,Tracked(owners.credit.borrow()));
             let seen=body.owners.load(Tracked(&owners.count));
@@ -94,7 +99,9 @@ mod cancelled_weak {
         let body=ptr_ref(payload as *const Allocation<T>,Tracked(owners.credit.borrow()));
         let count=body.owners.load(Tracked(&owners.count));
         let last=detach_last(observer.borrow_mut(Tracked(&mut permission)),count);
-        let (saved_ptr,saved_credit)=last.unwrap();
+        let saved=last.unwrap();
+        let saved_ptr=owner_pointer!(raw saved.ptr);
+        let saved_credit=saved.ownership;
         let closed=observer.borrow(Tracked(&permission));
         assert(closed.is_none());
         let result=release_share(saved_ptr,Tracked(owners),saved_credit,|v:T| -> (x:T) ensures x==v, {
@@ -105,7 +112,7 @@ mod cancelled_weak {
         let Tracked(roots)=nonfinal(header,Tracked(roots),root_credit);
         let denied=observer.borrow(Tracked(&permission));
         assert(denied.is_none());
-        release_share(anchor,Tracked(roots),weak,|v:Slot<T>| requires v==*observer, {
+        release_share(anchor,Tracked(roots),weak.ownership,|v:Slot<T>| requires v==*observer, {
             let remaining=v.into_inner(Tracked(permission));
             assert(remaining.is_none());
         }).unwrap();
