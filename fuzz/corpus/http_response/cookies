@@ -1,0 +1,6 @@
+‚HTTP/1.1 302 Found
+Set-Cookie: a=b; Path=/
+Set-Cookie: c=ÿ
+Location: https://a/b?c#d
+Content-Length: 0
+

@@ -1,0 +1,11 @@
+‚HTTP/1.1 200 
+Transfer-Encoding: chunked
+
+3
+abc
+0
+ETag: "x"
+
+HTTP/1.1 304 Not Modified
+Content-Length: 9
+

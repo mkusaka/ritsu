@@ -1,0 +1,73 @@
+name: Fuzzing
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Time for each target
+        default: '1200'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/fuzz.yml'
+      - 'scripts/fuzz.sh'
+      - 'fuzz/**'
+      - 'crates/ritsu-http/**'
+      - 'crates/ritsu-ws/**'
+  schedule:
+    - cron: '41 2 * * *'
+concurrency:
+  group: fuzz-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - http_request
+          - http_response
+          - http_body
+          - http_url
+          - ws_frames
+          - ws_encode
+          - ws_handshake
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      VERSION: 0.13.2
+      TARGET: ${{ matrix.target }}
+      # Short on a push, long on a schedule.
+      SECONDS_EACH: ${{ github.event_name == 'push' && '60' || inputs.seconds || '1200' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal
+      - id: tool
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-${{ env.VERSION }}-${{ runner.os }}
+      - if: steps.tool.outputs.cache-hit != 'true'
+        run: cargo +nightly install cargo-fuzz --version "$VERSION" --locked
+      # Continue from the inputs that earlier runs found.
+      - uses: actions/cache/restore@v4
+        with:
+          path: fuzz/work
+          key: fuzz-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-${{ matrix.target }}-
+      - run: bash scripts/fuzz.sh "$SECONDS_EACH" "$TARGET"
+      - if: always() && github.event_name != 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: fuzz/work
+          key: fuzz-${{ matrix.target }}-${{ github.run_id }}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+          retention-days: 30

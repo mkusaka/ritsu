@@ -1,0 +1,6 @@
+‚GET /chat HTTP/1.1
+Host: a
+Connection: keep-alive, Upgrade
+Upgrade: websocket
+If-None-Match: W/"a", "b,c", *
+

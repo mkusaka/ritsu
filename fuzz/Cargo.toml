@@ -1,0 +1,70 @@
+[package]
+name = "ritsu-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Outside the main workspace, because libFuzzer needs a nightly compiler and
+# must not reach the dependencies of the other crates.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ritsu-http = { path = "../crates/ritsu-http" }
+ritsu-ws = { path = "../crates/ritsu-ws" }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "http_request"
+path = "fuzz_targets/http_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_response"
+path = "fuzz_targets/http_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_body"
+path = "fuzz_targets/http_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_url"
+path = "fuzz_targets/http_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ws_frames"
+path = "fuzz_targets/ws_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ws_encode"
+path = "fuzz_targets/ws_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ws_handshake"
+path = "fuzz_targets/ws_handshake.rs"
+test = false
+doc = false
+bench = false

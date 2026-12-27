@@ -1,0 +1,6 @@
+‚HTTP/1.1 100 Continue
+
+HTTP/1.1 201 Created
+Location: /x
+Content-Length: 0
+

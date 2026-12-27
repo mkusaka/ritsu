@@ -211,3 +211,21 @@ cargo run --release -p ritsu-http --example http_load -- 10000 16 127.0.0.1:8080
 slow clients and graceful shutdown on Ctrl-C or SIGTERM. The test
 `tests/soak.rs` runs it with misbehaving clients and checks that descriptors
 and tasks return to their initial number. `RITSU_HTTP_SOAK_ROUNDS` extends it.
+
+## Tests with generated input
+
+`tests/properties.rs` checks that any split of an input gives the same result,
+that limits hold, and that a message survives encoding and parsing. Set
+`PROPTEST_CASES` for more cases than the default 256. Commit a failing case that
+appears in `tests/properties.regressions`.
+
+The targets in [fuzz](../../fuzz) check the same properties under libFuzzer. They
+need `cargo-fuzz` and a nightly compiler:
+
+```sh
+bash scripts/fuzz.sh 60               # every target for a minute
+bash scripts/fuzz.sh 600 http_request
+```
+
+An input that made a target fail belongs into `fuzz/corpus`, which
+`tests/corpus.rs` runs with the stable compiler.

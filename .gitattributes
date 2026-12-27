@@ -1,2 +1,4 @@
 # Keep both sides. scripts/proof-coverage.py --check finds a line that is stale.
 docs/proof-gaps.txt merge=union
+# Inputs of the fuzz targets are bytes, also where they look like text.
+fuzz/corpus/** -text
