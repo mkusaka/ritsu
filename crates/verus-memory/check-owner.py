@@ -764,6 +764,10 @@ if __name__ == "__main__":
     boxes = runpy.run_path(str(HERE / "check-box.py"))
     slabs = runpy.run_path(str(HERE / "check-slab.py"))
     report = boxes["check"](compact, exact, HELPERS["ordered"])
+    # Trace generated include paths for run-proofs.py. Its dependency
+    # scanner follows nested Rust includes from files opened by Python.
+    for proof in ("weak_raw.rs", "index_overlap.rs", "support/owner_history.rs"):
+        (HERE / "proofs" / proof).read_text()
     source = checked_source().replace('"weak_raw.rs"', f'"{HERE}/proofs/weak_raw.rs"')
     source += f'include!("{HERE}/proofs/support/owner_history.rs");\n'
     arenas = runpy.run_path(str(HERE / "check-arena.py"))

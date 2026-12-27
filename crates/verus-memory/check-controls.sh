@@ -3306,4 +3306,23 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: an in-place retired entry cannot issue another claim.'
+    cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
+    sed -i 's/source != arena || index >= slots.len()/index >= slots.len()/' "$tmp/src/arena_lookup.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-module resident_slot >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'arena_lookup.rs' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a foreign key cannot select an otherwise matching slot.'
+    cp crates/verus-memory/src/arena_lookup.rs "$tmp/src/"
+    cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
+    sed -i 's/assert(done.1@@.contains(release_view));/assert(receiver@.contains(release_view));/' "$tmp/irc11/slab_observe.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-module resident_slot >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(receiver@.contains(release_view))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the receiver need not see publication before acquiring.'
 fi

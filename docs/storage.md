@@ -5814,3 +5814,33 @@ main thread acquires a second independent claim and retires the key.
 Each writes to the payload with Relaxed ordering. Its final destructor
 must observe both writes, run exactly once and leave no occupied entry.
 Run the storage tests with filter `independent_slab_claims`.
+
+### B513. Route weak table access through the public key lookup
+
+The SC and iRC11 clients now share the checked production `locate` body
+and stale-key rejection. The integrated driver carries the table identity
+separately from the issued key. Acquisition, retry and final removal each
+check the slot against that identity, its generation and occupancy. After
+removal the same lookup rejects the old key. The added negative control
+removes the foreign-table check from the production macro.
+
+### B514. Connect cross-thread release visibility to final reclamation
+
+The weak debit wrapper exports the release view recorded by the actual
+successful CAS. The table driver retains prior publications through all
+failed attempts and checks the final view against both the logical and
+physical histories. `transfer_to_lease` then switches to a separately
+supplied receiver view after admission releases. The receiver holds the
+outstanding group. Its final successful debit and physical releases must
+observe the retiring thread as well as its own prior writes. A yield
+retains the published view in the logical history.
+
+The negative control requires the incoming receiver to have already
+acquired the publication, which need not hold. This client covers
+visibility across retirement, without modeling arbitrary user drop code
+or the transport that initially handed the lease to its owner.
+
+The generated owner and Arena proof entry points explicitly read
+`weak_raw.rs`, `index_overlap.rs`, `owner_history.rs` and `slot_frame.rs`
+so the script cache also tracks their dependencies. The checked lookup
+itself is discovered through the ordinary `arena_key.rs` include tree.

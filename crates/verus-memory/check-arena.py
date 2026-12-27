@@ -412,7 +412,9 @@ fn paired_arenas<T>(counter:&PAtomicUsize,Tracked(p):Tracked<&mut PermissionUsiz
 
 def projection(owner, exact):
     text = (HERE / "src/storage.rs").read_text()
-    source = project(text, exact).replace('SLOT_FRAME', str(HERE / 'proofs/support/slot_frame.rs'))
+    frame = HERE / "proofs/support/slot_frame.rs"
+    frame.read_text()  # Track this generated include in the proof cache.
+    source = project(text, exact).replace("SLOT_FRAME", str(frame))
     slab = HERE / "proofs/slab.rs"
     slab.read_text()
     resident = (HERE / "proofs/support/arena_retire.rs").read_text()

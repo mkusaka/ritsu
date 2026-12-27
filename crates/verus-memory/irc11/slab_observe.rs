@@ -3,6 +3,7 @@
 mod resident_slot {
 include!("../proofs/arena.rs");
 include!("../proofs/support/slot_frame.rs");
+include!("../proofs/support/arena_lookup.rs");
 verus! {
 pub(super) struct Occupied<T> {
     cell:Cell<T>,
@@ -56,7 +57,7 @@ pub(super) fn detach<T>(slot:Occupied<T>,index:usize,generation:u64,
 
 include!("../src/group_steps.rs");
 use super::{Allocation,Node,Pool,Share,Groups,Group,Key,ViewSeen,
-    linked,owns,held,admission,bounded_debit,release,initial,retire_once,unwind_pending,size_of};
+    linked,owns,held,admission,bounded_debit,release,initial,retire_once,unwind_pending,size_of,ThreadView};
 
 verus! {
 type Resident<T>=Tracked<Share<Node<T>>>;
@@ -93,9 +94,9 @@ spec fn installed<T>(slots:Seq<Cell<Entry<T>>>,live:Set<usize>,
 
 #[verifier::spinoff_prover]
 fn publish_and_retire<T>(slots:&mut Vec<Cell<Entry<T>>>,free:&mut Option<usize>,value:T,
-    key:Key,Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>)
+    arena:usize,key:Key,Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>)
     ->(out:Last<T>)
-    requires size_of::<Allocation<Node<T>>>()>0,state(old(slots)@,*old(free),chain,active),
+    requires key.0==arena,size_of::<Allocation<Node<T>>>()>0,state(old(slots)@,*old(free),chain,active),
         match *old(free) {
             Some(i)=>key.1==i && key.2==old(slots)@[i as int].generation,
             None=>old(slots).len()<usize::MAX && key.1==old(slots).len() && key.2==0,
@@ -110,7 +111,9 @@ fn publish_and_retire<T>(slots:&mut Vec<Cell<Entry<T>>>,free:&mut Option<usize>,
     let resident=Entry{node:entry,retired:false};
     let (i,generation)=insert(slots,free,resident,Ghost(chain),Ghost(active));
     assert(i==key.1 && generation==key.2);
-    let stored=slots[i].value.as_ref().unwrap();
+    let index=locate(slots.as_slice(),arena,key.0,key.1,key.2).unwrap();
+    assert(index==i);
+    let stored=slots[index].value.as_ref().unwrap();
     proof {
         ticket.borrow().agree(&g.auth);
         let dom=g.auth@.dom();
@@ -146,18 +149,24 @@ fn publish_and_retire<T>(slots:&mut Vec<Cell<Entry<T>>>,free:&mut Option<usize>,
 // withdrawing the table's physical owner or changing the free list.
 #[verifier::spinoff_prover]
 fn last_in_table<T>(slots:&mut [Cell<Entry<T>>],free:&mut Option<usize>,pending:Last<T>,
-    key:Key,Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>,Ghost(value):Ghost<T>)
-    ->(out:Result<T,Last<T>>)
-    requires state(old(slots)@,*old(free),chain,active),
+    arena:usize,key:Key,Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>,Ghost(value):Ghost<T>)
+    ->(out:Result<(T,Tracked<ViewSeen>),Last<T>>)
+    requires key.0==arena,state(old(slots)@,*old(free),chain,active),
         installed(old(slots)@,active,&pending,value,key),
     ensures match out {
         Err(back)=>final(slots)@==old(slots)@ && *final(free)==*old(free) &&
             installed(final(slots)@,active,&back,value,key) && back.0==pending.0 &&
             back.1==pending.1 && back.4@@.contains(pending.4@@) &&
-            (back.6.is_some() ==> pending.6.is_some()),
+            (back.6.is_some() ==> pending.6.is_some()) &&
+            (forall|v:ThreadView| #[trigger] pending.2@.seen.contains(v) ==> back.2@.seen.contains(v)) &&
+            (pending.6.is_some() && back.6.is_none() ==>
+                exists|v:ThreadView| #[trigger] back.2@.seen.contains(v) && v.contains(pending.4@@)),
         Ok(v)=> {
             let after=recycle(chain,key.1,key.2);
-            &&& v==value && pending.6.is_none()
+            &&& v.0==value && pending.6.is_none()
+            &&& v.1@@.contains(pending.4@@)
+            &&& forall|prior:ThreadView| #[trigger] pending.2@.seen.contains(prior) ==> v.1@@.contains(prior)
+            &&& forall|prior:ThreadView| #[trigger] pending.1@.seen.contains(prior) ==> v.1@@.contains(prior)
             &&& state(final(slots)@,*final(free),after,active.remove(key.1))
             &&& expired(final(slots)@,after,key.1,key.2)
             &&& forall|i:usize,g:u64| #[trigger] expired(old(slots)@,chain,i,g) ==>
@@ -168,7 +177,8 @@ fn last_in_table<T>(slots:&mut [Cell<Entry<T>>],free:&mut Option<usize>,pending:
     },
 {
     let (p,pool,Tracked(mut groups),ticket,Tracked(mut view),owner,admit)=pending;
-    let slot=&slots[key.1].value.as_ref().unwrap().node;
+    let index=locate(&*slots,arena,key.0,key.1,key.2).unwrap();
+    let slot=&slots[index].value.as_ref().unwrap().node;
     if let Some(right)=admit {
         let (attempt,_)=bounded_debit(p,Tracked(pool.borrow()),Tracked(slot.borrow()),
             Tracked(&mut groups),right,Tracked(&mut view),key);
@@ -176,6 +186,11 @@ fn last_in_table<T>(slots:&mut [Cell<Entry<T>>],free:&mut Option<usize>,pending:
             Err(back)=>Some(back),
             Ok(result)=>{
                 assert(result.is_none() && groups.n==1 && !admission(&groups));
+                proof {
+                    let publication=choose|v:ThreadView| groups.seen==pending.2@.seen.insert(v)
+                        && #[trigger] v.contains(pending.4@@);
+                    assert(groups.seen.contains(publication));
+                }
                 None
             },
         };
@@ -190,12 +205,15 @@ fn last_in_table<T>(slots:&mut [Cell<Entry<T>>],free:&mut Option<usize>,pending:
     };
     let detached=group_remove!(@steps winner,k,verus_exec_expr!({
         assert(k==key);
-        retire(&mut *slots,k.1,&mut *free,Ghost(chain),Ghost(active))
+        let found=locate(&*slots,arena,k.0,k.1,k.2).unwrap();
+        assert(found==key.1);
+        retire(&mut *slots,found,&mut *free,Ghost(chain),Ghost(active))
     }));
     let removed=detached.unwrap().unwrap();
     assert(removed.retired);
     let entry=removed.node;
-    reject_expired(&*slots,key.1,key.2,Ghost(recycle(chain,key.1,key.2)));
+    reject_stale(&*slots,arena,key.0,key.1,key.2,Ghost(recycle(chain,key.1,key.2)));
+    let ghost elected=view@;
     let (rest,final_owner)=match owner {
         None=>(pool,entry),
         Some(extra)=>{
@@ -204,9 +222,27 @@ fn last_in_table<T>(slots:&mut [Cell<Entry<T>>],free:&mut Option<usize>,pending:
             (rem,extra)
         },
     };
+    let ghost before_drop=view@;
+    let ghost publications=rest@.seen;
+    proof {
+        ThreadView::contains_refl(elected);
+        assert(before_drop.contains(elected));
+    }
     let result=release(p,rest,final_owner,Tracked(&mut view),
         |node:Node<T>|->(v:T) ensures v==node.value, {node.value}).unwrap();
-    Ok(result)
+    proof {
+        ThreadView::contains_trans(view@,before_drop,elected);
+        ThreadView::contains_trans(view@,elected,pending.4@@);
+        assert forall|prior:ThreadView| #[trigger] pending.2@.seen.contains(prior)
+            implies view@.contains(prior) by {
+            ThreadView::contains_trans(view@,elected,prior);
+        }
+        assert forall|prior:ThreadView| #[trigger] pending.1@.seen.contains(prior)
+            implies view@.contains(prior) by {
+            assert(publications.contains(prior));
+        }
+    }
+    Ok((result,Tracked(view)))
 }
 }
 
@@ -217,19 +253,23 @@ spec fn owed<T>(r:&Last<T>)->nat {
 
 #[verifier::spinoff_prover]
 fn service_installed<T>(slots:&mut [Cell<Entry<T>>],free:&mut Option<usize>,start:Last<T>,
-    key:Key,budget:usize,Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>,
-    Ghost(value):Ghost<T>)->(out:(Result<T,Last<T>>,Ghost<nat>))
-    requires state(old(slots)@,*old(free),chain,active),
+    arena:usize,key:Key,budget:usize,Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>,
+    Ghost(value):Ghost<T>)->(out:(Result<(T,Tracked<ViewSeen>),Last<T>>,Ghost<nat>))
+    requires key.0==arena,state(old(slots)@,*old(free),chain,active),
         installed(old(slots)@,active,&start,value,key),
     ensures out.1@<=budget,
         match out.0 {
             Err(back)=>final(slots)@==old(slots)@ && *final(free)==*old(free) &&
                 installed(final(slots)@,active,&back,value,key) && back.0==start.0 &&
                 back.1==start.1 && back.4@@.contains(start.4@@) &&
-                owed(&back)+budget==owed(&start)+out.1@,
+                owed(&back)+budget==owed(&start)+out.1@ &&
+                (forall|v:ThreadView| #[trigger] start.2@.seen.contains(v) ==> back.2@.seen.contains(v)),
             Ok(v)=> {
                 let after=recycle(chain,key.1,key.2);
-                &&& v==value && owed(&start)+out.1@<=budget
+                &&& v.0==value && owed(&start)+out.1@<=budget
+                &&& v.1@@.contains(start.4@@)
+                &&& forall|prior:ThreadView| #[trigger] start.2@.seen.contains(prior) ==> v.1@@.contains(prior)
+                &&& forall|prior:ThreadView| #[trigger] start.1@.seen.contains(prior) ==> v.1@@.contains(prior)
                 &&& state(final(slots)@,*final(free),after,active.remove(key.1))
                 &&& expired(final(slots)@,after,key.1,key.2)
                 &&& forall|i:usize,g:u64| #[trigger] expired(old(slots)@,chain,i,g) ==>
@@ -244,20 +284,34 @@ fn service_installed<T>(slots:&mut [Cell<Entry<T>>],free:&mut Option<usize>,star
     let ghost mut retries=0nat;
     proof {super::ThreadView::contains_refl(pending.4@@);}
     while used<budget
-        invariant slots@==old(slots)@,*free==*old(free),
+        invariant key.0==arena,slots@==old(slots)@,*free==*old(free),
             state(slots@,*free,chain,active),installed(slots@,active,&pending,value,key),
             pending.0==start.0,pending.1==start.1,pending.4@@.contains(start.4@@),
+            forall|v:ThreadView| #[trigger] start.2@.seen.contains(v) ==> pending.2@.seen.contains(v),
             retries<=used<=budget,owed(&pending)+used==owed(&start)+retries,
         decreases budget-used,
     {
         let ghost previous=pending;
-        let next=match last_in_table(&mut *slots,&mut *free,pending,key,
+        let next=match last_in_table(&mut *slots,&mut *free,pending,arena,key,
             Ghost(chain),Ghost(active),Ghost(value)) {
-            Ok(v)=>return (Ok(v),Ghost(retries)),
+            Ok((v,end))=>{
+                proof {
+                    ThreadView::contains_trans(end@@,previous.4@@,start.4@@);
+                    assert forall|prior:ThreadView| #[trigger] start.2@.seen.contains(prior)
+                        implies end@@.contains(prior) by {
+                        assert(previous.2@.seen.contains(prior));
+                    }
+                }
+                return (Ok((v,end)),Ghost(retries));
+            },
             Err(back)=>back,
         };
         proof {
             super::ThreadView::contains_trans(next.4@@,previous.4@@,start.4@@);
+            assert forall|v:ThreadView| #[trigger] start.2@.seen.contains(v)
+                implies next.2@.seen.contains(v) by {
+                assert(previous.2@.seen.contains(v));
+            }
             if owed(&next)==owed(&previous) {retries=retries+1;}
         }
         used+=1;
@@ -265,6 +319,56 @@ fn service_installed<T>(slots:&mut [Cell<Entry<T>>],free:&mut Option<usize>,star
         pending=next;
     }
     (Err(pending),Ghost(retries))
+}
+
+
+#[verifier::spinoff_prover]
+fn transfer_to_lease<T>(slots:&mut [Cell<Entry<T>>],free:&mut Option<usize>,start:Last<T>,
+    arena:usize,key:Key,budget:usize,Tracked(receiver):Tracked<ViewSeen>,
+    Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>,Ghost(value):Ghost<T>)
+    ->(out:Result<(T,Tracked<ViewSeen>),Last<T>>)
+    requires key.0==arena,state(old(slots)@,*old(free),chain,active),
+        installed(old(slots)@,active,&start,value,key),start.6.is_some(),
+    ensures match out {
+        Err(back)=>final(slots)@==old(slots)@ && *final(free)==*old(free) &&
+            installed(final(slots)@,active,&back,value,key) &&
+            back.0==start.0 && back.1==start.1 &&
+            (back.6.is_none() ==> exists|v:ThreadView| #[trigger] back.2@.seen.contains(v) &&
+                v.contains(start.4@@)),
+        Ok(done)=> {
+            let after=recycle(chain,key.1,key.2);
+            &&& done.0==value
+            &&& done.1@@.contains(start.4@@)
+            &&& done.1@@.contains(receiver@)
+            &&& state(final(slots)@,*final(free),after,active.remove(key.1))
+            &&& expired(final(slots)@,after,key.1,key.2)
+        },
+    },
+{
+    let next=match last_in_table(&mut *slots,&mut *free,start,arena,key,
+        Ghost(chain),Ghost(active),Ghost(value)) {
+        Ok(v)=>{assert(false);return Ok(v);},
+        Err(back)=>back,
+    };
+    if next.6.is_some() {return Err(next);}
+    let ghost release_view=choose|v:ThreadView| #[trigger] next.2@.seen.contains(v)
+        && v.contains(start.4@@);
+    // The receiver already owns the outstanding lease. Its thread
+    // view need not contain the retiring thread's writes yet.
+    let (p,pool,g,ticket,_,share,admit)=next;
+    let local=(p,pool,g,ticket,Tracked(receiver),share,admit);
+    let (result,_)=service_installed(&mut *slots,&mut *free,local,arena,key,budget,
+        Ghost(chain),Ghost(active),Ghost(value));
+    proof {
+        match &result {
+            Ok(done)=>{
+                assert(done.1@@.contains(release_view));
+                ThreadView::contains_trans(done.1@@,release_view,start.4@@);
+            },
+            Err(back)=>{assert(back.2@.seen.contains(release_view));},
+        }
+    }
+    result
 }
 
 #[verifier::spinoff_prover]
@@ -300,10 +404,10 @@ fn retire_with_storage<T>(slots:&mut Vec<Cell<Entry<T>>>,free:&mut Option<usize>
         },
         None=>(arena,slots.len(),0u64),
     };
-    let ready=publish_and_retire(slots,free,value,key,Ghost(chain),Ghost(active));
+    let ready=publish_and_retire(slots,free,value,arena,key,Ghost(chain),Ghost(active));
     let ghost installed_slots=slots@;
     let ghost occupied=active.insert(key.1);
-    let (out,losses)=service_installed(slots.as_mut_slice(),free,ready,key,budget,
+    let (out,losses)=service_installed(slots.as_mut_slice(),free,ready,arena,key,budget,
         Ghost(tail(chain)),Ghost(occupied),Ghost(value));
     proof {
         assert(occupied.remove(key.1) =~= active);
@@ -315,7 +419,8 @@ fn retire_with_storage<T>(slots:&mut Vec<Cell<Entry<T>>>,free:&mut Option<usize>
             }
         }
     }
-    (key,out,losses)
+    let result=match out {Ok((v,_))=>Ok(v),Err(back)=>Err(back)};
+    (key,result,losses)
 }
 }
 }
@@ -520,7 +625,10 @@ fn bounded_debit<T>(p:*mut Allocation<Node<T>>,Tracked(s):Tracked<&Pool<Node<T>>
             Err(retained)=>retained@==ticket@ && *final(g)==*old(g),
             Ok(removed)=>final(g).n+1==old(g).n &&
                 final(g).auth@==old(g).auth@.remove(ticket@.key()) &&
-                removed==if final(g).n==0 {Some(key)} else {None},
+                removed==(if final(g).n==0 {Some(key)} else {None}) &&
+                (forall|v:ThreadView| #[trigger] old(g).seen.contains(v) ==> final(view)@.contains(v)) &&
+                (exists|published:ThreadView| final(g).seen==old(g).seen.insert(published)
+                    && #[trigger] published.contains(old(view)@)),
         },
 {
     proof {
@@ -535,7 +643,13 @@ fn bounded_debit<T>(p:*mut Allocation<Node<T>>,Tracked(s):Tracked<&Pool<Node<T>>
     assert(g.base+misses<=g.last);
     let ghost prior=view@;
     let result=debit(p,Tracked(s),Tracked(owner),Tracked(&mut *g),ticket,Tracked(&mut *view),key,seen);
-    proof {ThreadView::contains_trans(view@,prior,old(view)@);}
+    proof {
+        ThreadView::contains_trans(view@,prior,old(view)@);
+        if result.is_ok() {
+            assert(g.seen==old(g).seen.insert(prior));
+            assert(prior.contains(old(view)@));
+        }
+    }
     (result,Ghost(misses))
 }
 }
