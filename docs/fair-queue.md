@@ -566,3 +566,16 @@ These permissions witness exclusive ownership of inline payloads. They
 add no allocation to a Rust channel. The claims apply at individual
 mutex cuts and rely on the correspondence between the supplied reserved
 counts and the live tickets.
+
+The direct open-channel operations use the same invariant. A full or
+fully reserved send returns exactly its input. A receive with no free
+unit preserves the entire permission sequence even if items are present.
+A successful receive returns the value witnessed by the head permission
+and leaves at least the reserved number of live slots.
+
+For a queued send, `queued_offer` tracks the same private permission
+through every outcome. Deferral retains it. A selected sender losing
+the race retains both the permission and its original ticket and gains
+the overdue claim. Close returns the original value. Only a successful
+send transfers the permission to the tail and selects both eligible
+callbacks. A blocked sender may forward a retry to an older waiter.
