@@ -32,5 +32,5 @@ shuttle = "0.9.12"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(ritsu_model, values(none(), \"loom\", \"shuttle\"))"] }
 
 [package.metadata.cargo-shear]
-# The model builds are packages of their own, and only they use this file.
-ignored-paths = ["models/**", "src/sys/model.rs"]
+# The model builds are packages of their own.
+ignored-paths = ["models/**"]

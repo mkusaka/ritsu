@@ -27,4 +27,4 @@ unexpected_cfgs = "allow"
 
 [package.metadata.cargo-shear]
 # Reported for the sources of the prototype as well if they are seen from here.
-ignored-paths = ["../../src/**", "../../../ritsu/src/**"]
+ignored-paths = ["../../src/**"]
