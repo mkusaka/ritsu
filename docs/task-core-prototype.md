@@ -702,3 +702,21 @@ its rounds, a scenario with the median of its hosts. No round is added or left o
 - Even queues stay by the same first rule against `l0`, with the limit that was chosen.
 - Whatever wins keeps at least 90% of Tokio's replies/s with all connections on one worker, and is at most
   1.05 of `@h32:l0` in the p99 of the other skew scenarios.
+
+### Local tasks: instructions
+
+Callgrind on one Linux host at `e3b3bc9b`, [run](https://github.com/mkusaka/ritsu/actions/runs/52173308410). User code only,
+and an atomic operation counts as one instruction, although it takes longer.
+
+| Spawn and join of a local task | Ritsu | Tokio | Prototype |
+| --- | ---: | ---: | ---: |
+| One at a time | 1,357 | 2,686 | 2,092 |
+| 1,000 at a time | 1,630 | 1,929 | 1,587 |
+| Allocator, one at a time | 139 | | 294 |
+
+- **The second allocation is not the main part.** It explains 155 of the 735 additional instructions.
+- **A turn of a task is.** With 1,000 at a time the parent gets one turn for many tasks, and the difference is gone.
+  One at a time it gets a turn for each, which costs the prototype about 500 instructions more. They are spread
+  over the queue without a lock, the table of local futures, the word of the task and the loop of the worker.
+- So reusing allocations could save at most 7% of the instructions. It is not built.
+

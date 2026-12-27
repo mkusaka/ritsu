@@ -163,6 +163,7 @@ row itself only when new evidence confirms or refines it.
 | 0129 | 2026-12-28 | The client example starts with `on_worker` and `adaptive_window(true)` | adopted | One download over HTTP/2 with TLS reached 0.90 to 1.00 of Tokio's throughput in place of 0.69 to 0.86, and with a round trip of 20 ms the window took it from 76 to 174 MiB/s. The price is one worker for all streams of a connection and up to 16 MiB for a slow consumer. | [second run](receive.md#second-run-with-larger-reads), [settings](receive.md#settings-over-a-distance) |
 | 0130 | 2026-12-28 | `UnixStream::connect` tries again by itself while the queue of the listener is full on Linux | rejected | The owner prefers the usual behavior. Tokio, mio and async-io pass the error on, and a loop that can wait forever surprises more than an error. | [text](../crates/ritsu/src/io.rs), [test](../crates/ritsu/tests/platform.rs) |
 | 0131 | 2026-12-28 | All steps of a sleep in the prototype are in duty.rs, also those of `park`, and the runtime does single steps only | open | The order inside of `park` was the largest part that the proof had to assume. | [what is proved](task-core-idle.md) |
+| 0118 | 2026-12-28 | Reuse the allocations of finished local tasks in the prototype | rejected | The allocator is 294 of 2,092 instructions for a spawn and join, and the second allocation explains only 155 of the 735 above the present core. | [instructions](task-core-prototype.md#local-tasks-instructions) |
 
 ## Sources that disagree
 
