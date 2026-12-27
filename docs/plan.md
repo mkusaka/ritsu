@@ -138,7 +138,7 @@ announced here before they land.
 | Group L scope | Paths |
 | --- | --- |
 | Removal of the five experimental backends | crates/ritsu/src/runtime, ticket_*.rs, their proofs, Loom clients and scripts |
-| Shared macros become plain functions with contracts, see [the assessment](verus-layer.md) and [the guide](proof-guide.md). New proofs should use the new form | budget, waiter and join in crates/verus-async first, then one production file per commit |
+| Shared macros become plain functions with contracts, see [the assessment](verus-layer.md) and [the guide](proof-guide.md). Both groups converted three files twice, so the rest is split | Group L: crates/ritsu/src/runtime, crates/ritsu/src/channel, crates/verus-async, and the HTTP, WebSocket and compat crates. Cloud group: crates/verus-memory and crates/ritsu/src/io, sync, uring, blocking and time. Files at the top of crates/ritsu/src are open, announce one here first. Controls should use scripts/mutate.py |
 
 ## Implementation milestones
 
