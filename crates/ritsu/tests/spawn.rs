@@ -1265,12 +1265,16 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
         gate: mpsc::Receiver<()>,
         disposed: Arc<AtomicUsize>,
         fail_poll: bool,
+        cancel: bool,
     }
     impl Future for Body {
         type Output = Token;
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Token> {
             self.started.send(cx.waker().clone()).unwrap();
             self.gate.recv_timeout(LIMIT).unwrap();
+            if self.cancel {
+                return Poll::Pending;
+            }
             let value = Token(1, self.disposed.clone());
             if self.fail_poll {
                 std::panic::panic_any(value);
@@ -1285,7 +1289,7 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
     }
 
     bounded(|| {
-        for fail_poll in [false, true] {
+        for (fail_poll, cancel) in [(false, false), (true, false), (false, true)] {
             let rt = Runtime::new(1, 1).unwrap();
             let (started, running) = mpsc::channel();
             let (release, gate) = mpsc::channel();
@@ -1295,9 +1299,13 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
                 gate,
                 disposed: disposed.clone(),
                 fail_poll,
+                cancel,
             };
             let mut old = rt.spawn(body).unwrap();
             let stale = running.recv_timeout(LIMIT).unwrap();
+            if cancel {
+                old.abort();
+            }
             let owner = rt.spawner();
             let parent = Arc::<Parent>::default();
             let mask = disposed.clone();
@@ -1323,9 +1331,10 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
             assert_eq!(rt.block_on(next).unwrap(), 19);
             let retained = error.into_panic().downcast::<Token>().unwrap();
             assert_eq!(retained.0, if fail_poll { 1 } else { 2 });
-            assert_eq!(disposed.load(Ordering::SeqCst), 3 - retained.0);
+            let total = if cancel { 2 } else { 3 };
+            assert_eq!(disposed.load(Ordering::SeqCst), total - retained.0);
             drop(retained);
-            assert_eq!(disposed.load(Ordering::SeqCst), 3);
+            assert_eq!(disposed.load(Ordering::SeqCst), total);
         }
     });
 }

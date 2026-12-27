@@ -664,10 +664,13 @@ proof fn settled_history(states:Seq<Fleet>,events:Seq<(Job,Action)>,n:nat,j:Job,
 // Release runs capacity callbacks before resolving the old join. A
 // reentrant submitter may consume the returned credit in this interval.
 verus! {
-spec fn owes_result(f:Fleet,j:Job,w:nat)->bool {
+spec fn released_local(f:Fleet,j:Job,w:nat)->bool {
     &&& f.jobs.contains_key(j)
     &&& f.jobs[j].owner==w && f.jobs[j].local && f.jobs[j].released
-    &&& f.jobs[j].rights==polling_right()
+}
+
+spec fn owes_result(f:Fleet,j:Job,w:nat)->bool {
+    released_local(f,j,w) && f.jobs[j].rights==polling_right()
 }
 
 spec fn requested_during(events:Seq<(Job,Action)>,n:nat,j:Job)->bool
@@ -679,9 +682,10 @@ spec fn requested_during(events:Seq<(Job,Action)>,n:nat,j:Job)->bool
 #[verifier::spinoff_prover]
 proof fn release_interval(states:Seq<Fleet>,events:Seq<(Job,Action)>,n:nat,j:Job,w:nat,cap:nat)
     requires states.len()==events.len()+1,n<=events.len(),consistent(states[0],cap),
-        follows(states,events,cap),owes_result(states[0],j,w),
+        follows(states,events,cap),released_local(states[0],j,w),
         forall|i:int|0<=i<n ==> concurrent(j,events[i]),
-    ensures consistent(states[n as int],cap),owes_result(states[n as int],j,w),
+    ensures consistent(states[n as int],cap),released_local(states[n as int],j,w),
+        states[n as int].jobs[j].rights==states[0].jobs[j].rights,
         states[n as int].jobs[j].aborted==(states[0].jobs[j].aborted || requested_during(events,n,j)),
         !allowed(states[n as int],cap,j,Action::Release),
         !states[n as int].workers[w].held.contains(j),

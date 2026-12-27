@@ -599,7 +599,21 @@ remains separate for isolated disposal. A failed destructor displaces a
 successful output, which remains a separate disposal token. Controls
 delete the second failure and misroute a worker-owned result.
 
-The proof assumes the wrapper was authorized to poll, the poll returned
-Ready or panicked, and registration changes match the supplied
-withdrawal order. It does not model the internals of Rust unwinding,
+The wrapper can settle after a completed or panicking poll, or via
+pinned drop after a cancellation prevents the next poll. The cancelled
+branch checks that the worker plan disallows polling and starts from
+the retired claim. A destructor panic then replaces the cancellation
+without a second release. The capacity-one test in `tests/spawn.rs`
+checks all three paths with immediate seat reuse and a stale waker.
+
+The proof assumes the selected poll or cancellation cut and the stated
+registration order. It does not model the internals of Rust unwinding,
 arbitrary Drop code or OS scheduling.
+
+`failure_owners` carries two typed allocation receipts through this
+path. A successful output displaced by a destructor panic and a pair
+of panic payloads have different disposal routes. The proof extracts
+the two original values from the correct owners, clears and deallocates
+both cells, and preserves the replacement seat. These cells model
+ownership. The standard library's boxed panic representation, concrete
+destructor execution and the allocator remain trusted.

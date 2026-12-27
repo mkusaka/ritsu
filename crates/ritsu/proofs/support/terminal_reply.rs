@@ -4,7 +4,8 @@ mod terminal {
 use super::super::{Action,Fleet,Job,Slot,concurrent,consistent,follows,observe,
     owes_result,resolve_after_refill,resolve_pair,withdraw_pair,Event,release_interval,
     allowed,evolve,preserve,ties,resolution,polling_right,ready_right,cleared_right,taken_right,
-    queue_or_join,dispatch};
+    queue_or_join,dispatch,released_local,owner_retire,take_ticket};
+use super::worker_plan;
 use std::task::Poll;
 use vstd::prelude::*;
 
@@ -15,19 +16,29 @@ verus! {
 
 enum Destination { Worker, Handle, Caller }
 
+spec fn waiting_result(f:Fleet,j:Job,w:nat,cancelled:bool)->bool {
+    if cancelled {
+        released_local(f,j,w) && f.jobs[j].aborted && f.jobs[j].rights==owner_retire(take_ticket())
+    } else {owes_result(f,j,w)}
+}
 spec fn settled(f:Fleet,j:Job)->Fleet {
-    let p=evolve(f,j,Action::Local(Event::Wake,resolution(polling_right())));
-    let ready=evolve(p,j,Action::Local(Event::Ready,ready_right()));
-    let cleared=evolve(ready,j,Action::Local(Event::Wake,cleared_right()));
-    evolve(cleared,j,Action::Local(Event::Wake,taken_right()))
+    if f.jobs[j].rights==polling_right() {
+        let p=evolve(f,j,Action::Local(Event::Wake,resolution(polling_right())));
+        let ready=evolve(p,j,Action::Local(Event::Ready,ready_right()));
+        let cleared=evolve(ready,j,Action::Local(Event::Wake,cleared_right()));
+        evolve(cleared,j,Action::Local(Event::Wake,taken_right()))
+    } else {
+        let cleared=evolve(f,j,Action::Local(Event::Wake,cleared_right()));
+        evolve(cleared,j,Action::Local(Event::Wake,taken_right()))
+    }
 }
 
 // On withdrawal before publication there is no public Finished slot.
 // Publication and disposal form one abstract step in that case. The
 // concrete worker receives the rejected value in the same transition.
 #[verifier::spinoff_prover]
-proof fn consume_released(f:Fleet,cap:nat,j:Job,w:nat,other:Job)
-    requires consistent(f,cap),owes_result(f,j,w),f.workers[w].held.contains(other),
+proof fn consume_released(f:Fleet,cap:nat,j:Job,w:nat,other:Job,cancelled:bool)
+    requires consistent(f,cap),waiting_result(f,j,w,cancelled),f.workers[w].held.contains(other),
     ensures ({
         let done=settled(f,j);
         &&& consistent(done,cap) && done.workers==f.workers
@@ -37,6 +48,15 @@ proof fn consume_released(f:Fleet,cap:nat,j:Job,w:nat,other:Job)
 {
     assert(ties(f,w,j));
     assert(j!=other);
+    if cancelled {
+        assert(owner_retire(take_ticket())!=polling_right());
+        assert(queue_or_join(owner_retire(take_ticket()),cleared_right()));
+        preserve(f,cap,j,Action::Local(Event::Wake,cleared_right()));
+        let cleared=evolve(f,j,Action::Local(Event::Wake,cleared_right()));
+        assert(queue_or_join(cleared_right(),taken_right()));
+        preserve(cleared,cap,j,Action::Local(Event::Wake,taken_right()));
+        return;
+    }
     let p=evolve(f,j,Action::Local(Event::Wake,resolution(polling_right())));
     let ready=evolve(p,j,Action::Local(Event::Ready,ready_right()));
     let cleared=evolve(ready,j,Action::Local(Event::Wake,cleared_right()));
@@ -51,12 +71,12 @@ proof fn consume_released(f:Fleet,cap:nat,j:Job,w:nat,other:Job)
 }
 
 #[verifier::spinoff_prover]
-fn deliver<R,B,O>(worker:&mut Option<Option<B>>,result:R,observer:O,early:bool,late:bool,
+fn deliver<R,B,O>(worker:&mut Option<Option<B>>,result:R,observer:O,early:bool,late:bool,cancelled:bool,
         Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
         Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(other):Ghost<Job>)
         ->(out:(Option<B>,(Option<O>,Option<O>),Destination,R))
     requires states.len()==events.len()+1,
-        consistent(states[0],cap),follows(states,events,cap),owes_result(states[0],j,w),
+        consistent(states[0],cap),follows(states,events,cap),waiting_result(states[0],j,w,cancelled),
         forall|i:int|0<=i<events.len() ==> concurrent(j,events[i]),
         states[events.len() as int].workers[w].held.contains(other),
     ensures final(worker).is_none(),out.0==match *old(worker) {Some(prior)=>prior,None=>None},
@@ -70,7 +90,7 @@ fn deliver<R,B,O>(worker:&mut Option<Option<B>>,result:R,observer:O,early:bool,l
 {
     proof {
         release_interval(states,events,events.len(),j,w,cap);
-        consume_released(states[events.len() as int],cap,j,w,other);
+        consume_released(states[events.len() as int],cap,j,w,other,cancelled);
     }
     if early {
         let mut slot=Slot::<R,O>::Waiting(Some(observer));
@@ -81,8 +101,15 @@ fn deliver<R,B,O>(worker:&mut Option<Option<B>>,result:R,observer:O,early:bool,l
         let Err(value)=rejected else {assert(false);unreachable!()};
         return (wake,(removed,None),Destination::Worker,value);
     }
-    let (retired,parent,mut reply)=resolve_after_refill(worker,result,observer,
-        Ghost(states),Ghost(events),Ghost(cap),Ghost(j),Ghost(w),Ghost(other));
+    let (retired,parent,mut reply)=if cancelled {
+        let mut slot=Slot::<R,O>::Waiting(Some(observer));
+        let (prior,signal)=resolve_pair(worker,&mut slot,result);
+        let Ok(wake)=signal else {assert(false);unreachable!()};
+        (prior,wake,slot)
+    } else {
+        resolve_after_refill(worker,result,observer,
+            Ghost(states),Ghost(events),Ghost(cap),Ghost(j),Ghost(w),Ghost(other))
+    };
     let (first,dest)=if late {
         let (stale,prior)=withdraw_pair(worker,&mut reply);
         assert(stale.is_none());
@@ -98,33 +125,84 @@ fn deliver<R,B,O>(worker:&mut Option<Option<B>>,result:R,observer:O,early:bool,l
 }
 
 
-// A complete or panicking poll enters Submitted::settle. A replacement
+// A terminal poll or cancelled PinnedDrop enters Submitted::settle. A replacement
 // job can hold the released seat before the old observer gets its reply.
 // Return cleanup tokens instead of invoking arbitrary Drop code here.
 #[verifier::spinoff_prover]
 fn settle_refilled<T,P,B,O>(worker:&mut Option<Option<B>>,live:&mut usize,observer:O,
-        observed:Result<Poll<T>,P>,destruction:Result<(),P>,early:bool,late:bool,
+        observed:Option<Result<Poll<T>,P>>,destruction:Result<(),P>,early:bool,late:bool,
         Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
         Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(other):Ghost<Job>)
         ->(out:(Option<B>,(Option<O>,Option<O>),Sink<T,P>,Destination))
-    requires observed!=Ok(Poll::Pending),states.len()==events.len()+1,
-        consistent(states[0],cap),follows(states,events,cap),owes_result(states[0],j,w),
+    requires observed!=Some(Ok(Poll::Pending)),states.len()==events.len()+1,
+        observed.is_none() ==> old(worker).is_none(),
+        consistent(states[0],cap),follows(states,events,cap),waiting_result(states[0],j,w,observed.is_none()),
         *old(live)==states[0].workers[w].live+1,
         forall|i:int|0<=i<events.len() ==> concurrent(j,events[i]),
         states[events.len() as int].workers[w].held.contains(other),
     ensures final(worker).is_none(),*final(live)+1==*old(live),
         out.0==match *old(worker) {Some(prior)=>prior,None=>None},
         out.1==if early {(Some(observer),None)} else {(None,Some(observer))},
-        selected(out.2,Some(observed),destruction),
+        selected(out.2,observed,destruction),
         out.3==if early {Destination::Worker} else if late {Destination::Handle} else {Destination::Caller},
         consistent(settled(states[events.len() as int],j),cap),
         settled(states[events.len() as int],j).jobs[j].rights==taken_right(),
         settled(states[events.len() as int],j).workers[w].held.contains(other),
 {
+    let cancelled=observed.is_none();
+    if cancelled {
+        let plan=worker_plan(worker,false);
+        assert(plan==Some(false));
+    }
     // CLIENT_POLL
     // CLIENT_SETTLE
     let receipt=Sink{returned:true,result:Some(owned),rejected:displaced,extra:secondary};
     (retired,marks,receipt,destination)
+}
+
+// The same caller may see a panic in poll and in Drop. Keep both
+// allocations linear through the refill, then consume each from the
+// unique destination selected by the worker. The alternative branch
+// returns a successful output displaced by a destructor panic.
+#[verifier::spinoff_prover]
+fn failure_owners<P,B,O>(worker:&mut Option<Option<B>>,live:&mut usize,observer:O,
+        original:P,destructor:P,fail_poll:bool,early:bool,late:bool,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
+        Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(other):Ghost<Job>)
+        ->(out:(P,P,Destination,Option<B>,(Option<O>,Option<O>)))
+    requires states.len()==events.len()+1,
+        consistent(states[0],cap),follows(states,events,cap),owes_result(states[0],j,w),
+        *old(live)==states[0].workers[w].live+1,
+        forall|i:int|0<=i<events.len() ==> concurrent(j,events[i]),
+        states[events.len() as int].workers[w].held.contains(other),
+    ensures *final(live)+1==*old(live),final(worker).is_none(),
+        out.0==if fail_poll {original} else {destructor},
+        out.1==if fail_poll {destructor} else {original},
+        out.2==if early {Destination::Worker} else if late {Destination::Handle} else {Destination::Caller},
+        out.3==match *old(worker) {Some(prior)=>prior,None=>None},
+        out.4==if early {(Some(observer),None)} else {(None,Some(observer))},
+        settled(states[events.len() as int],j).jobs[j].rights==taken_right(),
+        settled(states[events.len() as int],j).workers[w].held.contains(other),
+{
+    let first=super::Storage::create(original);
+    let second=super::Storage::create(destructor);
+    let outcome=if fail_poll {Err(first)} else {Ok(Poll::Ready(first))};
+    let (retired,marks,sink,who)=settle_refilled(worker,live,observer,Some(outcome),Err(second),
+        early,late,Ghost(states),Ghost(events),Ghost(cap),Ghost(j),Ghost(w),Ghost(other));
+    let Some(Err(Some(primary)))=sink.result else {assert(false);unreachable!()};
+    let (poll_value,cleanup_value)=if fail_poll {
+        assert(sink.rejected.is_none());
+        (primary,sink.extra.unwrap())
+    } else {
+        assert(sink.extra.is_none());
+        let Some(Ok(displaced))=sink.rejected else {assert(false);unreachable!()};
+        (displaced,primary)
+    };
+    let (a,left)=poll_value.clear(Ghost(original));
+    let (b,right)=cleanup_value.clear(Ghost(destructor));
+    left.reclaim();
+    right.reclaim();
+    if fail_poll {(a,b,who,retired,marks)} else {(b,a,who,retired,marks)}
 }
 }
 }

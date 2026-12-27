@@ -136,8 +136,13 @@ def terminal_client():
     poll = body(submit, 'let future = this.payload.as_mut().as_pin_mut().unwrap();',
                 'self.settle(panics, value);')
     poll = change(poll, 'Panics::default()', 'Panics{caught:false,reported:None,later:None}')
-    poll = change(poll, 'caught(|| future.poll(cx))', 'observed')
+    poll = change(poll, 'caught(|| future.poll(cx))', 'outcome')
     poll = change(poll, 'return Poll::Pending', '{assert(false);unreachable!()}')
+    init, value = split(poll, 'let value = ')
+    # The cancellation arm is the checked PinnedDrop call with a fresh ledger and None.
+    check(SPAWN, 'if this.as_mut().project().payload.is_some(){this.settle(Panics::default(),None);}')
+    poll = init + 'let value=match observed {Some(outcome)=>{' + value.strip().removesuffix(';') \
+        + '},None=>None};'
     client = change(client, '// CLIENT_POLL', poll)
     settle = body(SPAWN, 'fn settle(self: Pin<&mut Self>, mut panics: Panics, value: Option<F::Output>) {',
                   '\n    }')
@@ -149,7 +154,7 @@ def terminal_client():
     settle = change(settle, 'drop(this.reservation.take());',
                     'let (credit,armed)=crate::live::post(false); credit.drain(live);')
     settle = change(settle, 'this.result.resolve(result);',
-                    'let (retired,marks,destination,owned)=deliver(worker,result,observer,early,late,'
+                    'let (retired,marks,destination,owned)=deliver(worker,result,observer,early,late,cancelled,'
                     'Ghost(states),Ghost(events),Ghost(cap),Ghost(j),Ghost(w),Ghost(other));')
     settle = change(settle, 'discard(rejected);', 'let displaced=rejected;')
     settle = change(settle, 'discard(panics);', 'let secondary=panics.later;')
@@ -369,6 +374,15 @@ if __name__ == '__main__':
             if not run.returncode or 'postcondition not satisfied' not in run.stdout:
                 raise RuntimeError(f'unexpected terminal mutation result for {target}\n{run.stdout}')
             print(f'Rejected terminal ownership mutation in {target}')
+        exchanged = change(linked, 'poll_value.clear(Ghost(original))',
+                           'poll_value.clear(Ghost(destructor))')
+        path.write_text(exchanged)
+        run = subprocess.run([verus, path, '--verify-only-module', physical + '::terminal',
+                              '--verify-function', 'failure_owners'],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if not run.returncode or 'precondition not satisfied' not in run.stdout:
+            raise RuntimeError(f'unexpected failure owner mutation result\n{run.stdout}')
+        print('Rejected a swapped panic allocation receipt')
         controls = [
             ('if edit==LaneEdit::Take(0)', 'if edit==LaneEdit::Keep',
              'rank_step', 'assertion failed'),
