@@ -1,4 +1,19 @@
-//! Standard streams as asynchronous byte streams.
+//! The standard input, output and error of this process.
+//!
+//! ```no_run
+//! use ritsu::{io::BufReader, stdio, LocalExecutor};
+//!
+//! LocalExecutor::new().run_until(async {
+//!     let mut input = BufReader::with_capacity(8 * 1024, stdio::stdin())?;
+//!     let mut line = Vec::new();
+//!     while input.read_until(b'\n', &mut line, 64 * 1024).await? > 0 {
+//!         stdio::stdout().write_all(&line).await?;
+//!         line.clear();
+//!     }
+//!     std::io::Result::Ok(())
+//! })?;
+//! # std::io::Result::Ok(())
+//! ```
 //!
 //! Standard descriptors are often shared with a shell or other processes.
 //! Making them nonblocking would affect everyone, and regular files cannot

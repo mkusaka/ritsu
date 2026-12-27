@@ -1,5 +1,11 @@
-//! Bounded filesystem and resolver work. Once admitted, a blocking job
-//! keeps its resources and can have side effects after its observer drops.
+//! Files and directories.
+//!
+//! A call on a file can block its thread, so every operation here runs on a thread of a
+//! pool. Start with [`FileSystem::shared`].
+//!
+//! Dropping a future does not stop an operation that a thread has taken. It can still
+//! change the file system afterwards. For reads and writes at a position that return
+//! your buffer, see [`crate::files`].
 use crate::{
     blocking::{self, JobError, Pool},
     files::{Handle, Operation},
@@ -36,6 +42,9 @@ position_steps!(rust_items);
 /// Dropping an operation's future while it waits for room prevents the
 /// operation. Once queued, it runs regardless. A write, rename or removal can
 /// then still take effect.
+///
+/// Dropping a private service lets its threads finish the queued operations in the
+/// background. Use [`drain`](Self::drain) or [`shutdown`](Self::shutdown) to wait.
 ///
 /// ```
 /// use ritsu::{fs::FileSystem, LocalExecutor};
@@ -212,8 +221,12 @@ impl FileSystem {
         let (a, b) = (from.as_ref().to_owned(), to.as_ref().to_owned());
         self.run(move || fs::rename(a, b)).await
     }
-    /// Resolve a host name with the platform resolver on this pool. A slow lookup
-    /// occupies a worker.
+    /// Look up the addresses of a host name with the resolver of the system.
+    ///
+    /// The shared service uses threads of its own for this. A private one uses its only
+    /// queue, so slow lookups delay file operations. Nothing here limits the time. After
+    /// a [timeout](crate::io::timeout) the lookup keeps its thread until the system gives
+    /// up. The list can be empty.
     pub async fn resolve(&self, host: impl Into<String>, port: u16) -> io::Result<Vec<SocketAddr>> {
         let host = host.into();
         self.job_in(blocking::Class::Resolver, move || {
@@ -234,6 +247,28 @@ pub trait AsyncSeek: Send {
 ///
 /// Because of the borrow, a spawned task has to use [`FileSystem::shared`], or
 /// own an `Arc<FileSystem>` and open the file inside the task.
+///
+/// ```
+/// use ritsu::{fs::{AsyncSeek, FileSystem}, io::{AsyncRead, Transfer}, LocalExecutor};
+/// use std::io::SeekFrom;
+///
+/// let path = std::env::temp_dir().join(format!("ritsu-file-{}", std::process::id()));
+/// LocalExecutor::new().run_until(async {
+///     let fs = FileSystem::shared();
+///     let mut file = fs.create(&path).await?;
+///     file.write_all(b"hello world".to_vec()).await?;
+///     // Ask the system to write the data to the disk.
+///     file.sync_all().await?;
+///
+///     file.seek(SeekFrom::Start(6)).await?;
+///     let mut word = [0; 5];
+///     Transfer::new(&mut word[..]).read_exact(&mut file).await?;
+///     assert_eq!(&word, b"world");
+///     file.close().await?;
+///     fs.remove_file(&path).await
+/// })?;
+/// # std::io::Result::Ok(())
+/// ```
 ///
 /// Operations using the cursor run one at a time in FIFO order. An operation
 /// that was queued keeps its turn until it ends, even if its future is

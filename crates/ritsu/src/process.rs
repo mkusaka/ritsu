@@ -1,4 +1,18 @@
-//! Child processes with asynchronous pipes and exit notification.
+//! Child processes.
+//!
+//! ```
+//! use ritsu::{io::timeout, process::Command, LocalExecutor};
+//! use std::time::Duration;
+//!
+//! let mut command = Command::new("echo");
+//! // Without this, the child would run on after the timeout.
+//! command.arg("hello").kill_on_drop(true);
+//! let output = timeout(Duration::from_secs(10), command.output());
+//! let output = LocalExecutor::new().run_until(output).expect("in time")?;
+//! assert!(output.status.success());
+//! assert_eq!(output.stdout, b"hello\n");
+//! # std::io::Result::Ok(())
+//! ```
 //!
 //! [Command] wraps [std::process::Command]. Linux waits on a pidfd. Other
 //! Unix systems, and Linux without pidfd support, listen for SIGCHLD and

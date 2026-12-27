@@ -1,4 +1,19 @@
-//! Unix signals as asynchronous notifications.
+//! Waiting for Unix signals, for example to stop on Ctrl-C.
+//!
+//! ```no_run
+//! # async fn serve() {}
+//! use ritsu::{future::{either, Either}, signal, LocalExecutor};
+//!
+//! LocalExecutor::new().run_until(async {
+//!     // Listens from here on, before the server starts.
+//!     let stop = signal::shutdown();
+//!     if let Either::Right(kind) = either(serve(), stop).await {
+//!         println!("stopping after {:?}", kind?);
+//!     }
+//!     std::io::Result::Ok(())
+//! })?;
+//! # std::io::Result::Ok(())
+//! ```
 //!
 //! Every [Signal] owns a private socket pair. The process-wide handler only
 //! writes one byte to it, so no Ritsu code runs in signal context. There is
