@@ -2705,3 +2705,22 @@ recovery workload separate from these user-space proofs.
 - [Queue teardown](https://github.com/mkusaka/ritsu/actions/runs/52094664136/job/161081302728) exercised final-owner release under native tests, Loom and Miri. Tracked exchange clients do not establish arbitrary concurrent raw pointer reclamation.
 - [Executor replay](https://github.com/mkusaka/ritsu/actions/runs/52093837785/job/161078666849) exercised slot reuse from the retiring destructor with both wake orders. Task mobility remains a separate design decision.
 - [Typed native replay](https://github.com/mkusaka/ritsu/actions/runs/52094304644/job/161080136898) includes two descriptor permissions, out-of-order delivery and stale and duplicate tags. [Recovery evidence](soak.md#repeated-recovery-and-shared-readiness-shutdown) separates the successful pressure test from the failed default shutdown measurement.
+
+## 2026-12-27 — Blocking isolation and unwind ownership
+
+- [General worker pressure before isolation](https://github.com/mkusaka/ritsu/actions/runs/52096819606/job/161088297431)
+  timed out at five seconds. [Shared file and resolver work](runtime.md#shared-blocking-worker-admission)
+  now has independent queue and worker capacity. The [two-host comparison](blocking-comparison.md#shared-worker-isolation)
+  measures the cost of the extra worker. No dependency or unsafe code was added.
+- [Guarded job, task and timer runs](https://github.com/mkusaka/ritsu/actions/runs/52096539402)
+  cover the closure before its first poll. [Initializer tests](https://github.com/mkusaka/ritsu/actions/runs/52097473908)
+  cover dropping the unstarted factory or the pinned future during an unwind.
+  The mixed panic tests rely on Rust unwind behavior. They do not protect against aborting callbacks.
+- [Owner projection and visits](https://github.com/mkusaka/ritsu/actions/runs/52097695107)
+  check survivor order after refill, sparse registry cleanup and callback failures.
+  [Generated histories](https://github.com/mkusaka/ritsu/actions/runs/52098134413/job/161092509222)
+  cover cancellation and reuse in the executor and wake-only channel progress.
+  These finite runs do not establish unconditional liveness.
+- The [buffer mutation harness](https://github.com/mkusaka/ritsu/actions/runs/52097431550)
+  now mirrors the proof support directory so payload and descriptor modules
+  are present before checking that the mutated program fails for the expected reason.

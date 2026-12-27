@@ -79,3 +79,35 @@ allocation. The first registration round incurred one additional 368-byte
 allocation per process. Subsequent rounds averaged one allocation of 56
 bytes per polled job. The [raw data](../perf/blocking-cancel.csv) include
 all warmups and p99s. The report checks warmup costs separately.
+
+## Shared worker isolation
+
+One general worker starts a 25 ms sleep after a synchronous rendezvous.
+The caller measures metadata on the temporary directory, then joins the
+worker. Idle rounds omit the sleeper. The [probe](../perf/src/bin/class_pressure.rs)
+rotates the order of four configurations and checks the returned file type.
+Each host contributed 40 rounds after round zero, using stable Rust 1.100.1
+and the release profile. Times are nearest-rank p50 / p95 in microseconds.
+
+| Probe | Idle 8370C | Occupied 8370C | Idle 8573C | Occupied 8573C | Median allocations / bytes under load |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ritsu general closure, cap 1 | 49 / 79 | 25106 / 25218 | 53 / 205 | 25138 / 25268 | 2 / 248 |
+| Ritsu shared file service, separate queue | 46 / 71 | 31 / 40 | 49 / 195 | 32 / 51 | 3 / 252 |
+| Tokio spawn_blocking, cap 1 | 50 / 77 | 25110 / 25250 | 53 / 88 | 25152 / 25279 | 1 / 384 |
+| Tokio spawn_blocking, cap 2 | 44 / 73 | 33 / 43 | 51 / 155 | 37 / 72 | 1 / 384 |
+
+The one-worker controls serialize the probe behind the sleeper. Both
+two-active-worker cases avoid that delay. Only Ritsu's shared file case
+reserves separate capacity by class. The Tokio probes use std::fs::metadata
+inside spawn_blocking. This comparison does not measure Tokio's filesystem
+API or equal total configured limits. The direct Ritsu closure omits the
+file service's path copy. Counts cover the process during the probe, so
+concurrent cleanup can affect them. Do not infer a general throughput win
+or an optimal cap from a single outstanding operation.
+
+- [8370C samples](../perf/class-pressure-b1964809.csv) from
+  [the first job](https://github.com/mkusaka/ritsu/actions/runs/52097592919/job/161090764779).
+  Its final formatting check failed after collection.
+- [8573C samples](../perf/class-pressure-58be3240.csv) from
+  [the formatted rerun](https://github.com/mkusaka/ritsu/actions/runs/52097787862/job/161091394386).
+  Run `python3 perf/class_pressure.py` to recompute both tables of quantiles.

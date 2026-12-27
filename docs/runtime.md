@@ -996,6 +996,15 @@ strong references. A retained weak handle may still reserve storage.
 
 ## Shared blocking worker admission
 
+Each class has a separate queue, semaphore and worker count. The
+[production selector](../crates/ritsu/src/blocking/elastic_steps.rs)
+returns the requested slot together with its worker and queue limits.
+Verus checks this selector, the FIFO operations and the count transitions
+directly. [Source checks](../scripts/future-cuts.py) cover their concrete
+arguments and the private service bypass. Distinct OnceLock identities,
+thread startup, scheduling and the OS resource budget remain assumptions.
+See the [pressure comparison](blocking-comparison.md#shared-worker-isolation).
+
 A queue and worker counts live under a single lock. This makes it
 possible to check the [admission and dispatch steps](../crates/ritsu/proofs/elastic.rs)
 with owned pairs of jobs and permits. A failed launch rejects a job only
