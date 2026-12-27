@@ -460,6 +460,18 @@ enum Owner {
     Native(Option<crate::uring::Driver>),
 }
 
+/// Whether threads can do the work that this ring cannot.
+///
+/// Until Linux 5.11 the memory of all rings of a user counts against RLIMIT_MEMLOCK,
+/// often 64 KiB. ENOMEM then says that a ring is not allowed here, not that memory is
+/// short. If it is short, starting the threads fails as well and reports that.
+fn unavailable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied | io::ErrorKind::OutOfMemory
+    ) || (cfg!(target_os = "linux") && error.raw_os_error() == Some(38))
+}
+
 /// A bounded service for positional operations on regular files.
 ///
 /// It dereferences to its [`Handle`]. Call [`Driver::shutdown`] to wait for
@@ -494,22 +506,26 @@ impl Driver {
     ///
     /// # Errors
     /// Returns `InvalidInput` for another capacity, or the setup error. With
-    /// [`Policy::Auto`], setup that is unsupported or not permitted falls back to
-    /// blocking threads.
+    /// [`Policy::Auto`], a ring that is unsupported, not permitted or refused for lack
+    /// of memory falls back to blocking threads.
     pub fn new(policy: Policy, capacity: usize) -> io::Result<Self> {
+        Self::choose(policy, capacity, Self::native)
+    }
+
+    /// `native` starts the driver with a ring.
+    pub(crate) fn choose(
+        policy: Policy,
+        capacity: usize,
+        native: impl FnOnce(usize) -> io::Result<Self>,
+    ) -> io::Result<Self> {
         if !(1..=256).contains(&capacity) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         if matches!(policy, Policy::Auto | Policy::Native) {
-            match Self::native(capacity) {
+            match native(capacity) {
                 Ok(driver) => return Ok(driver),
                 Err(e) => {
-                    let unavailable = matches!(
-                        e.kind(),
-                        io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
-                    ) || (cfg!(target_os = "linux")
-                        && e.raw_os_error() == Some(38));
-                    if !fallback(policy, unavailable) {
+                    if !fallback(policy, unavailable(&e)) {
                         return Err(e);
                     }
                 }
@@ -679,6 +695,22 @@ impl std::ops::Deref for Driver {
 #[cfg(test)]
 mod tests {
     use super::checked_buffer;
+
+    #[test]
+    fn the_automatic_choice_replaces_a_ring_that_cannot_work_here() {
+        use super::*;
+        use io::ErrorKind::{InvalidInput, OutOfMemory, PermissionDenied, Unsupported};
+        let refuse = |kind: io::ErrorKind| move |_: usize| Err(kind.into());
+        for kind in [Unsupported, PermissionDenied, OutOfMemory] {
+            let driver = Driver::choose(Policy::Auto, 1, refuse(kind)).unwrap();
+            assert_eq!(driver.backend(), Backend::Blocking);
+            driver.shutdown().unwrap();
+            let native = Driver::choose(Policy::Native, 1, refuse(kind));
+            assert_eq!(native.err().unwrap().kind(), kind);
+        }
+        let other = Driver::choose(Policy::Auto, 1, refuse(InvalidInput));
+        assert_eq!(other.err().unwrap().kind(), InvalidInput);
+    }
 
     #[test]
     fn expired_drain_removes_only_its_listener() {

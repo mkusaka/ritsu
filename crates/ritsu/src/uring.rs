@@ -26,6 +26,7 @@ include!("exit_steps.rs");
 exit_steps!(report_item);
 self_wait_steps!(report_item);
 mod budget;
+mod operations;
 mod owner;
 pub use budget::RingBudget;
 
@@ -468,7 +469,10 @@ pub struct Driver {
 
 impl Driver {
     /// Start a dedicated ring owner. Accepts 1 to 256 outstanding operations.
-    /// Returns the OS setup error on a restricted or unsupported host.
+    ///
+    /// # Errors
+    /// The setup error of the system on a restricted host, and `Unsupported` if
+    /// the kernel lacks an operation. The driver needs Linux 5.6.
     pub fn new(capacity: usize) -> io::Result<Self> {
         Self::with_staging(capacity, None, Staging::Eager)
     }
@@ -486,6 +490,16 @@ impl Driver {
         capacity: usize,
         timeout: Option<std::time::Duration>,
         staging: Staging,
+    ) -> io::Result<Self> {
+        Self::start(capacity, timeout, staging, operations::probe)
+    }
+
+    /// `check` decides whether the ring can do what the driver needs.
+    pub(crate) fn start(
+        capacity: usize,
+        timeout: Option<std::time::Duration>,
+        staging: Staging,
+        check: fn(&io_uring::IoUring) -> io::Result<()>,
     ) -> io::Result<Self> {
         let stall_ns = match timeout {
             Some(duration) => {
@@ -514,6 +528,7 @@ impl Driver {
             .spawn(move || {
                 let depth = capacity.max(8).next_power_of_two() as u32;
                 let ring = io_uring::IoUring::new(depth)?;
+                check(&ring)?;
                 if stall_ns.is_some() && !ring.params().is_feature_ext_arg() {
                     return Err(io::ErrorKind::Unsupported.into());
                 }

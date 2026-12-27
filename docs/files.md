@@ -4,10 +4,12 @@
 
 | Policy | Behavior |
 | --- | --- |
-| Auto | Try the native backend. Use blocking workers on unsupported or permission-denied setup, including unavailable builds and Linux ENOSYS. Propagate other setup failures. |
+| Auto | Try the native backend. Use blocking workers if setup is unsupported, not permitted or refused with ENOMEM, including unavailable builds, Linux ENOSYS and Linux before 5.6. Propagate other setup failures. |
 | Native | Require the [Linux ring driver](uring.md) and the `uring` feature. Propagate setup errors. |
 | Blocking | Use up to four dedicated blocking threads, capped by capacity. |
 | Manual | Call `step()` to execute one request on the calling thread. This gives deterministic dispatch order for tests using real files. |
+
+The ring needs Linux 5.6, see [the check at setup](uring.md#kernel-version). Until Linux 5.11 the memory of all rings of a user counts against RLIMIT_MEMLOCK, often 64 KiB, so ENOMEM there says that a ring is not allowed, not that memory is short.
 
 There is no per-operation fallback. In particular a failed write may already have modified the file. Replaying that operation could duplicate its effects.
 

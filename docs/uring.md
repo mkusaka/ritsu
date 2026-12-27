@@ -4,7 +4,7 @@ Enable `ritsu`'s optional `uring` feature on Linux. The default TCP and
 datagram reactor remains independent. Ritsu schedules the application and
 routes owned requests to one dedicated io-uring driver thread.
 The calling thread needs no Tokio runtime. There is no implicit blocking
-fallback. An application can use `blocking::Pool` if setup is unavailable.
+fallback. An application can use [Policy::Auto](files.md) if setup may be unavailable.
 
 ```rust
 use ritsu::{uring::Driver, LocalExecutor};
@@ -20,6 +20,26 @@ fn read_prefix(file: File) -> io::Result<Vec<u8>> {
     Ok(done.buffer)
 }
 ```
+
+## Kernel version
+
+| Feature | Linux |
+| --- | --- |
+| Driver | 5.6 |
+| Stall timeout | 5.11 |
+
+Setup asks the kernel for read, write and nop with IORING_REGISTER_PROBE, and returns
+`Unsupported` with a message if one is missing. Creating a ring is not enough: Linux 5.1 to 5.5
+does that, but has no read and write without a vector, and completes each of them with EINVAL
+([5.5](https://github.com/torvalds/linux/blob/v5.5/fs/io_uring.c#L3126),
+[5.6](https://github.com/torvalds/linux/blob/v5.6/include/uapi/linux/io_uring.h#L108)).
+
+| The probe is refused with | Meaning | Result |
+| --- | --- | --- |
+| EINVAL | The kernel is older than the probe, which came with 5.6 as well | `Unsupported` |
+| Anything else, such as EPERM or ENOSYS | A filter allows the setup and not the probe | That error. `Policy::Auto` falls back on these two |
+
+The driver does not guess in the last case, because a wrong guess fails every request.
 
 ## Admission and ownership
 

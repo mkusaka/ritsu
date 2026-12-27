@@ -141,6 +141,8 @@ row itself only when new evidence confirms or refines it.
 | 0110 | 2026-12-28 | A timerfd for the one event queue of the prototype, and no epoll_pwait2 | adopted | Any thread can set an earlier time without waking the one that waits, which a timeout cannot do. | [timers](task-core-prototype.md#timers) |
 | 0111 | 2026-12-28 | `close_write` on the stdin of a child closes the descriptor | adopted | Generic code over AsyncWrite expects that the reader sees the end, and it got Unsupported, while later writes now fail with BrokenPipe as after a drop. | [code](../crates/ritsu/src/process.rs) |
 | 0112 | 2026-12-28 | The sleep rules of the prototype are functions that take the place of their worker as a value | open | Steps in a wrong order then do not verify, and the older transcript had differed from the code in two places without notice. | [state of the proof](task-core-prototype.md#a-fault-in-the-first-version) |
+| 0113 | 2026-12-28 | The ring driver asks for its operations at setup and needs Linux 5.6 | adopted | On 5.1 to 5.5 the setup succeeded and every read and write then failed with EINVAL, without a fallback. | [kernel version](uring.md#kernel-version) |
+| 0114 | 2026-12-28 | Policy::Auto uses threads if a ring is refused with ENOMEM | adopted | Until Linux 5.11 that is the memlock limit of the user, which threads do not need, and with too little memory starting threads reports it as well. | [policies](files.md) |
 
 ## Sources that disagree
 
