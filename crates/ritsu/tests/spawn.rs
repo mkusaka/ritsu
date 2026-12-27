@@ -705,3 +705,67 @@ fn graceful_close_allows_synchronous_rescan_inside_the_detached_batch() {
         }
     });
 }
+
+#[test]
+fn a_thief_stopped_inside_a_vacancy_callback_never_polls_its_new_job() {
+    struct Gate {
+        entered: mpsc::Sender<()>,
+        resume: std::sync::Mutex<mpsc::Receiver<()>>,
+    }
+    impl Wake for Gate {
+        fn wake(self: Arc<Self>) {
+            self.entered.send(()).unwrap();
+            self.resume.lock().unwrap().recv_timeout(LIMIT).unwrap();
+        }
+    }
+
+    bounded(|| {
+        for start in &backends::ALL[1..] {
+            let rt = start(2, 2).unwrap();
+            let spawner = rt.spawner();
+            let hold = |id| {
+                let (started, wait) = mpsc::channel();
+                let (release, gate) = mpsc::channel::<()>();
+                let task = spawner.spawn_on(id, async move {
+                    started.send(()).unwrap();
+                    gate.recv_timeout(LIMIT).unwrap();
+                });
+                wait.recv_timeout(LIMIT).unwrap();
+                (release, task.unwrap())
+            };
+            let (victim, thief) = (hold(0), hold(1));
+            let polls = Arc::new(AtomicUsize::new(0));
+            let seen = polls.clone();
+            let movable = spawner
+                .spawn_preferred(0, async move {
+                    seen.fetch_add(1, Ordering::Relaxed);
+                })
+                .unwrap();
+            let mut wait = Box::pin(spawner.spawn_on_wait(0, async {}));
+            let (entered, inside) = mpsc::channel();
+            let (release, resume) = mpsc::channel();
+            let wake = Waker::from(Arc::new(Gate {
+                entered,
+                resume: std::sync::Mutex::new(resume),
+            }));
+            assert!(wait
+                .as_mut()
+                .poll(&mut Context::from_waker(&wake))
+                .is_pending());
+            thief.0.send(()).unwrap();
+            inside.recv_timeout(LIMIT).unwrap();
+
+            // Both workers remain blocked until shutdown has returned.
+            let timeout = rt.shutdown_timeout(Duration::ZERO).unwrap_err();
+            assert_eq!(timeout.workers().len(), 2);
+            release.send(()).unwrap();
+            victim.0.send(()).unwrap();
+            let ex = LocalExecutor::new();
+            assert!(ex.run_until(movable).unwrap_err().is_cancelled());
+            assert_eq!(polls.load(Ordering::Relaxed), 0);
+            assert!(ex.run_until(wait).unwrap_err().is_closed());
+            let _ = ex.run_until(victim.1);
+            let _ = ex.run_until(thief.1);
+        }
+    });
+}

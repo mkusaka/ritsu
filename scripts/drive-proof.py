@@ -199,10 +199,14 @@ def project_ticket_park(helpers, runtime, template):
     ticket = compact((runtime / 'ticket_pool.rs').read_text())
     split(body(inbox, 'fn steal('),
           'drop((src,dst));local.vacancy.released();remote.pinned.offered();returnSome(entry);')
-    _, decision = split(body(inbox, 'fn dispatch('), compact("""
+    _, tail = split(body(inbox, 'fn dispatch('), compact("""
         let job = if scan {pool.unwrap().steal(id)} else {job};
-        match job {Some(entry) => Dispatch::Admit(entry,
     """))
+    guard, decision = split(tail, 'matchjob{Some(entry)=>Dispatch::Admit(entry,')
+    guard = substitute(guard, 'owner.0.lock().unwrap().closed', 'closed')
+    guard = substitute(guard, 'ifscan', 'if scan')
+    guard = substitute(guard, 'returnDispatch::Stop;', 'return Err(job);')
+    template = substitute(template, '// TRANSFER_GUARD', guard)
     choice, rest = split(decision, '),None=>Dispatch::Wait,}')
     if rest:
         raise ValueError('unexpected work after dispatch')
@@ -330,6 +334,7 @@ if __name__ == '__main__':
         verus = os.getenv('VERUS', '.tools/verus-x86-linux/verus')
         subprocess.run([verus, path], check=True)
         controls = [
+            ('if scan&&job.is_some()&&closed', 'if false', 'out==if scan && job.is_some() && closed'),
             ('more||pool.is_some()', 'more', 'admitted ==> out.1'),
             ('if tick{rescan|=', 'if false{rescan|=', 'tick ==> !out.0'),
             ('callback(&mut token,left);restore(&mut token);',

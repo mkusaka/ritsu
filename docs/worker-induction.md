@@ -393,8 +393,17 @@ race closure or submission. The production stress test is
 `crates/ritsu/tests/worker_park.rs`.
 
 The other ticket worker uses the locked directory. A successful steal
-runs the vacancy callback after unlocking both inboxes and returns the
-entry immediately. The worker passes a present pool to dispatch. The
+runs both vacancy callbacks after unlocking the inboxes. A callback
+may block while bounded shutdown reports that worker abandoned. Dispatch
+rechecks the destination's closed flag after a successful transfer and
+before installation. The `checked_transfer` cut follows the guard and
+the exact uninstalled payload to the Stop boundary. An ordinary local
+dequeue and an unsuccessful probe skip this extra lock. Removing the
+guard must fail verification. The regression in `tests/spawn.rs` holds
+both workers until the timeout, with one blocked inside the notification
+for the stolen job. Neither that job nor any executor installation of
+it may precede cleanup. The check does not prevent shutdown racing a
+later event between installation and a tick. The worker passes a present pool to dispatch. The
 projected admission expression therefore requires a rescan, even when
 the original local queue had no successor. A completed ticket tick
 also continues before parking. The check extracts these two conditions

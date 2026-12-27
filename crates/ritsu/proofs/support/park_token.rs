@@ -36,8 +36,16 @@ fn before_park(before:bool,outcomes:&[bool])->(token:bool)
     available
 }
 
-// A transfer that returns from the vacancy callback also returns its
-// entry. Ticket dispatch always receives Some(&pool). Stop leaves the
+// A successful transfer can return after shutdown. Stop owns the
+// uninstalled entry at destruction, never the next executor tick.
+fn checked_transfer<T>(scan:bool,job:Option<T>,closed:bool)->(out:Result<Option<T>,Option<T>>)
+    ensures out==if scan && job.is_some() && closed {Err(job)} else {Ok(job)},
+{
+    // TRANSFER_GUARD
+    Ok(job)
+}
+
+// Ticket dispatch always receives Some(&pool). Stop leaves the
 // worker immediately. The remaining cases are no admission or Admit.
 fn ticket_park(more:bool,admitted:bool,tick:bool,saturated:bool,open_after:bool)
         ->(out:(bool,bool))

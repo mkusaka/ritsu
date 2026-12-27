@@ -802,6 +802,12 @@ fn dispatch(
     }
     drop(inbox);
     let job = if scan { pool.unwrap().steal(id) } else { job };
+    // A successful transfer ran vacancy callbacks after unlocking. They
+    // can block until after a bounded shutdown has abandoned this worker.
+    // Recheck before installing the job. Drop it outside the inbox lock.
+    if scan && job.is_some() && owner.0.lock().unwrap().closed {
+        return Dispatch::Stop;
+    }
     match job {
         Some(entry) => Dispatch::Admit(entry, more || pool.is_some()),
         None => Dispatch::Wait,
