@@ -1295,6 +1295,7 @@ fn retry_budget<T>(state:Suspended<T>,Ghost(value):Ghost<T>,budget:usize)
             Err(rest)=>recoverable(&rest,value,state.local) && out.1@==budget &&
                 rest.cells==state.cells && rest.states@==state.states@ &&
                 rest.fifo.loc()==state.fifo.loc() && rest.mask.loc()==state.mask.loc() &&
+                rest.id==state.id && rest.head@==state.head@ && rest.base@==state.base@ &&
                 steps_left(rest.stage)+out.2@<=steps_left(state.stage),
         },
 {
@@ -1306,6 +1307,7 @@ fn retry_budget<T>(state:Suspended<T>,Ghost(value):Ghost<T>,budget:usize)
             recoverable(&pending,value,state.local),pending.local==state.local,
             pending.cells==state.cells,pending.states@==state.states@,
             pending.fifo.loc()==state.fifo.loc(),pending.mask.loc()==state.mask.loc(),
+            pending.id==state.id,pending.head@==state.head@,pending.base@==state.base@,
             steps_left(pending.stage)+advances<=steps_left(state.stage),
         decreases budget-visits,
     {
@@ -1566,5 +1568,111 @@ fn cancel_budget<T>(state:Suspended<T>,already:bool,budget:usize,Ghost(value):Gh
         assert(already ==> sealed);
     }
     (Err((held,sealed)),visits)
+}
+}
+
+verus! {
+spec fn closing_state<T>(s:&Suspended<T>,value:T,local:bool,rollback:bool)->bool {
+    if rollback {rejected_loan(s,value,local)} else {recoverable(s,value,local)}
+}
+
+spec fn same_pending<T>(a:&Suspended<T>,b:&Suspended<T>)->bool {
+    &&& a.cells==b.cells && a.states@==b.states@
+    &&& a.fifo.loc()==b.fifo.loc() && a.mask.loc()==b.mask.loc()
+    &&& a.id==b.id && a.head@==b.head@ && a.base@==b.base@
+    &&& a.local==b.local
+    &&& (a.stage==RetryPoint::Publish)==(b.stage==RetryPoint::Publish)
+    &&& steps_left(a.stage)<=steps_left(b.stage)
+}
+
+// On success the flag identifies delivery to the owner. On suspension
+// the flag instead tracks whether a private reservation is sealed.
+#[verifier::spinoff_prover]
+fn close_pending<T>(state:Suspended<T>,rollback:bool,budget:usize,Ghost(value):Ghost<T>)
+    ->(out:Result<(T,bool),(Suspended<T>,bool)>)
+    requires closing_state(&state,value,state.local,rollback),
+    ensures match out {
+        Ok((v,delivered))=>v==value && delivered==(state.stage!=RetryPoint::Publish) && budget>0,
+        Err((rest,sealed))=>closing_state(&rest,value,state.local,sealed) &&
+            same_pending(&rest,&state) && (rollback ==> sealed),
+    },
+    rollback && observed_seal(&state) && budget>0 ==> out.is_ok(),
+{
+    match state.stage {
+        RetryPoint::Publish=>{
+            let (result,_)=cancel_budget(state,rollback,budget,Ghost(value));
+            match result {
+                Ok(v)=>Ok((v,false)),
+                Err(rest)=>Err(rest),
+            }
+        },
+        _=>{
+            assert(!rollback);
+            let (result,_,_)=retry_budget(state,Ghost(value),budget);
+            match result {
+                Ok(v)=>{
+                    let delivered=true;
+                    assert(delivered==(state.stage!=RetryPoint::Publish));
+                    Ok((v,delivered))
+                },
+                Err(rest)=>{
+                    assert(steps_left(rest.stage)<=2);
+                    assert(rest.stage!=RetryPoint::Publish);
+                    Err((rest,false))
+                },
+            }
+        },
+    }
+}
+}
+
+verus! {
+// Preserve the pending object even across a sequence of zero-service
+// polls. One positive poll suffices when the closer is already visible.
+#[verifier::spinoff_prover]
+fn close_schedule<T>(state:Suspended<T>,rollback:bool,budgets:&Vec<usize>,Ghost(value):Ghost<T>)
+    ->(out:Result<(T,bool),(Suspended<T>,bool)>)
+    requires closing_state(&state,value,state.local,rollback),
+    ensures match out {
+        Ok((v,delivered))=>v==value && delivered==(state.stage!=RetryPoint::Publish),
+        Err((rest,sealed))=>closing_state(&rest,value,state.local,sealed)
+            && same_pending(&rest,&state) && (rollback ==> sealed),
+    },
+{
+    let mut held=state;
+    let mut sealed=rollback;
+    let mut i=0usize;
+    while i<budgets.len()
+        invariant i<=budgets.len(),same_pending(&held,&state),
+            closing_state(&held,value,state.local,sealed),rollback ==> sealed,
+        decreases budgets.len()-i,
+    {
+        let limit=budgets[i];
+        let ghost ready=sealed && observed_seal(&held);
+        let result=close_pending(held,sealed,limit,Ghost(value));
+        let (next,flag)=match result {
+            Ok(done)=>return Ok(done),
+            Err(pair)=>pair,
+        };
+        assert(ready ==> limit==0);
+        held=next;
+        sealed=flag;
+        i+=1;
+    }
+    Err((held,sealed))
+}
+
+#[verifier::spinoff_prover]
+fn deliver_or_cancel<T>(value:T,local:bool,initial:Tracked<ViewSeen>,worker:Tracked<ViewSeen>,
+    budgets:&Vec<usize>)->(out:Result<(T,bool),(Suspended<T>,bool)>)
+    ensures match out {
+        Ok((v,_))=>v==value,
+        Err((state,rollback))=>closing_state(&state,value,local,rollback),
+    },
+{
+    match deliver_first(value,local,initial,worker) {
+        Ok(done)=>Ok(done),
+        Err(state)=>close_schedule(state,false,budgets,Ghost(value)),
+    }
 }
 }

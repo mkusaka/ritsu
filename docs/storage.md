@@ -6810,3 +6810,34 @@ closure and a positive budget consumes exactly one step. Repeated
 attempts cannot reopen the queue or lose the placement. Two weak
 controls clear the phase on a successful close or while resuming
 an already sealed publisher.
+
+### B610. Feasibility of routing interrupted close by publication
+
+The two retry budgets cover different physical rights. A stage
+still awaiting publication can be cancelled, but an already
+published ticket belongs to the owner drain. The executable stage
+is retained on suspension, so use it for dispatch and preserve it
+as a classification through repeated service budgets. Keep the
+private rollback flag separate from FIFO closure, since an owner
+can already be draining a sealed FIFO.
+
+### B611. Keep a published ticket out of private rollback
+
+On cancellation service the suspended stage selects private
+retraction or owner delivery. The result identifies the recipient
+of the original value. Further suspension must preserve the
+publication classification, cells, physical receipts, history
+origins, slot number and queue locations. A retry after publication
+cannot be mistaken for an unpublished reservation.
+
+### B612. Compose creation through repeated close service
+
+Start from the actual seven-cell initialization, reserve, pointer
+placement and FIFO attempt. A suspended operation then receives
+a finite vector of service budgets. It either returns the original
+payload to the producer, delivers it to the owner, or yields the
+same physical rights for resumption. A suspended private rollback
+whose sender already observes the close cannot consume positive
+service without finishing. Two controls change the recipient and
+silently skip a budget. The history is for one initial reservation,
+with interference admitted by the weak operation contracts.

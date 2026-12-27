@@ -3196,6 +3196,24 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: retry cannot reopen a suspended publisher.'
+    cp crates/verus-memory/irc11/box_address.rs "$tmp/irc11/"
+    sed -i 's/let delivered=true;/let delivered=false;/' "$tmp/irc11/box_address.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_address.rs" --verify-root --verify-function close_pending >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(delivered==(state.stage!=RetryPoint::Publish))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: published tickets must go to the owner.'
+    cp crates/verus-memory/irc11/box_address.rs "$tmp/irc11/"
+    sed -i 's/close_pending(held,sealed,limit,/close_pending(held,sealed,0,/' "$tmp/irc11/box_address.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_address.rs" --verify-root --verify-function close_schedule >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(ready ==> limit==0)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: an observed close cannot ignore positive service.'
 fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
