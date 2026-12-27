@@ -259,6 +259,17 @@ if "$verus" "$tmp/proofs/admission_progress.rs" --verify-root --verify-function 
 fi
 echo 'Negative control passed: service cannot discharge another physical link.'
 
+python3 scripts/mutate.py crates/verus-memory/proofs/admission_progress.rs "$tmp/proofs/admission_progress.rs" \
+    'append_job(q,value,movable,Ghost(rest),Ghost(free),Ghost(mobile));' \
+    'append_job(q,value,false,Ghost(rest),Ghost(free),Ghost(mobile));'
+if "$verus" "$tmp/proofs/admission_progress.rs" --verify-root --verify-function refill_job >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq 'assert(q.newest==id)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a reused link takes the replacement mobility.'
+
 # The destination may steal only if it has no queued work of either kind.
 python3 scripts/mutate.py crates/verus-memory/src/admission_links.rs "$tmp/src/admission_links.rs" \
     'self.len == 0' 'self.movable == 0'

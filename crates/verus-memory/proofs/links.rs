@@ -349,6 +349,25 @@ proof fn shift_offset(s:Seq<usize>,out:Seq<usize>,id:usize,k:int)
     assert(out[j]==id);
     at_id(out,j);
 }
+// Keep set cardinality out of the quantified link-repair query.
+#[verifier::spinoff_prover]
+proof fn mobile_cardinality<T>(b:&AdmissionDeque<T>,out:Seq<usize>,next:Seq<usize>)
+    requires out.no_duplicates(),next.no_duplicates(),
+        forall|i:int| 0<=i<next.len() ==> #[trigger] mobile(b,out,next,i),
+    ensures next.len()<=out.len(),
+{
+    assert(next.to_set().subset_of(out.to_set())) by {
+        assert forall|z:usize| next.to_set().contains(z) implies #[trigger] out.to_set().contains(z) by {
+            let p=next.index_of(z);
+            assert(mobile(b,out,next,p));
+        }
+    }
+    next.unique_seq_to_set();
+    out.unique_seq_to_set();
+    vstd::set_lib::lemma_len_subset(next.to_set(),out.to_set());
+}
+
+#[verifier::spinoff_prover]
 proof fn remove_class<T>(a:&AdmissionDeque<T>,b:&AdmissionDeque<T>,s:Seq<usize>,
     f:Seq<usize>,m:Seq<usize>,k:int,v:Option<T>)
     requires linked(a,s,f),classified(a,s,m),0<=k<s.len(),
@@ -410,15 +429,7 @@ proof fn remove_class<T>(a:&AdmissionDeque<T>,b:&AdmissionDeque<T>,s:Seq<usize>,
     if k!=0 { assert(mobile(a,s,m,m.len()-1)); }
     assert(b.newest==edge(next,next.len()-1));
     assert(b.movable==next.len());
-    assert(next.to_set().subset_of(out.to_set())) by {
-        assert forall|z:usize| next.to_set().contains(z) implies #[trigger] out.to_set().contains(z) by {
-            let p=next.index_of(z);
-            assert(mobile(b,out,next,p));
-        }
-    }
-    next.unique_seq_to_set();
-    out.unique_seq_to_set();
-    vstd::set_lib::lemma_len_subset(next.to_set(),out.to_set());
+    mobile_cardinality(b,out,next);
 }
 }
 

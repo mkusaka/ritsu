@@ -215,3 +215,48 @@ fn serve_link<T>(q:&mut AdmissionDeque<T>,target:usize,commands:Vec<(Option<T>,b
     }
 }
 }
+
+verus! {
+#[verifier::spinoff_prover]
+fn refill_job<T>(q:&mut AdmissionDeque<T>,steal:bool,value:T,movable:bool,
+    Ghost(s):Ghost<Seq<usize>>,Ghost(f):Ghost<Seq<usize>>,Ghost(m):Ghost<Seq<usize>>)->(out:T)
+    requires good(old(q),s,f,m),old(q).cells.len()<usize::MAX,
+        0<=selection(old(q),s,m,steal)<s.len(),
+    ensures ({
+        let k=selection(old(q),s,m,steal);
+        let id=s[k];
+        let rest=s.remove(k);
+        let mobile=remaining_mobile(old(q),s,m,k);
+        let after=rest.push(id);
+        &&& out==jobs(old(q),s)[k]
+        &&& good(final(q),after,f,added(rest,mobile,id,movable))
+        &&& jobs(final(q),after)==jobs(old(q),s).remove(k).push(value)
+        &&& final(q).cells.len()==old(q).cells.len()
+        &&& final(q).cells[id as int].value==Some(value)
+        &&& movable ==> selection(final(q),after,added(rest,mobile,id,movable),true)==rest.len()
+    }),
+{
+    let ghost k=selection(q,s,m,steal);
+    let ghost id=s[k];
+    let ghost rest=s.remove(k);
+    let ghost mobile=remaining_mobile(q,s,m,k);
+    let ghost free=seq![id]+f;
+    let original=dispatch(q,steal,Ghost(s),Ghost(f),Ghost(m)).unwrap();
+    proof {
+        assert(vacant(q,free,0));
+        assert(fresh(q)==id);
+        assert(remaining(free) =~= f);
+        assert(q.cells.len()==old(q).cells.len());
+    }
+    append_job(q,value,movable,Ghost(rest),Ghost(free),Ghost(mobile));
+    proof {
+        let after=rest.push(id);
+        assert(jobs(q,after)==jobs(old(q),s).remove(k).push(value));
+        if movable {
+            assert(q.newest==id);
+            at_id(after,rest.len() as int);
+        }
+    }
+    original
+}
+}

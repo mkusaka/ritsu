@@ -7077,3 +7077,28 @@ pin alone or account for a transferred job outside the queue.
 The lock protocol here is a harness, not a claim that Loom
 ran the full runtime. The admission note above also distinguishes
 clearing an idle hint from extracting a waker.
+
+### B634. Immediate refill with unrelated residents
+
+The worker refill example starts with an empty logical queue.
+A nonempty victim can have a stale backward link at the oldest
+movable node. Reuse a claimed physical index before unrelated
+residents leave and verify the survivor sequence plus the new
+tail. This client can use the existing submission and removal
+contracts without guessing a scheduler policy or using payload
+equality to identify the removed element.
+
+### B635. Reclassify the same index on refill
+
+After a successful dispatch the free-list head is exactly the
+claimed index. A subsequent submission consumes that head,
+restores the previous free list, keeps the physical length
+unchanged and appends the new payload after all survivors.
+A movable replacement becomes the next theft target regardless
+of the original classification. The control incorrectly pins
+the replacement.
+
+A native regression keeps the old box alive and submits an
+equal-valued box into the same physical slot. It checks distinct
+addresses, theft order and the pinned survivor in both mobility
+cases, including the stale backward edge from the prior lifetime.
