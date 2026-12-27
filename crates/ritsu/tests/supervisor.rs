@@ -539,8 +539,13 @@ fn dropping_a_running_supervisor_cancels_and_drops() {
     assert_eq!(*log.lock().unwrap(), [(0, true), (1, true)]);
 }
 
+// These three cases use the process timer instead of the simulated
+// clock. Join the timer after each case without racing a peer's timeout.
+static REAL_TIME: Mutex<()> = Mutex::new(());
+
 #[test]
 fn runtime_children_restart_and_drain() {
+    let _timer = REAL_TIME.lock().unwrap();
     const CHILDREN: usize = 4;
     let rt = Runtime::with_work_stealing(2, 16).unwrap();
     let stop = CancellationToken::new();
@@ -724,6 +729,7 @@ fn an_explicit_limit_still_stops_the_group() {
 #[test]
 fn spawned_children_run_as_tasks_and_report_every_kind_of_failure() {
     use std::io;
+    let _timer = REAL_TIME.lock().unwrap();
     let runtime = Runtime::new(2, 8).unwrap();
     let stop = CancellationToken::new();
     let failures = Arc::new(Mutex::new(Vec::new()));
@@ -771,11 +777,13 @@ fn spawned_children_run_as_tasks_and_report_every_kind_of_failure() {
     );
     assert!(matches!(reports[0].1.last, Some(Ok(()))));
     runtime.shutdown();
+    ritsu::io::shutdown_idle_timer().unwrap();
 }
 
 #[test]
 fn spawned_children_are_aborted_after_the_grace_period_and_destroyed_first() {
     use std::io;
+    let _timer = REAL_TIME.lock().unwrap();
     struct Gone(Arc<AtomicUsize>);
     impl Drop for Gone {
         fn drop(&mut self) {
@@ -817,4 +825,5 @@ fn spawned_children_are_aborted_after_the_grace_period_and_destroyed_first() {
         .unwrap();
     assert_eq!(reports[0].1.reason, Reason::Failed);
     assert!(matches!(reports[0].1.last, Some(Err(Failure::Error(_)))));
+    ritsu::io::shutdown_idle_timer().unwrap();
 }
