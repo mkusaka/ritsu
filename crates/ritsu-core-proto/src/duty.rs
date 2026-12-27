@@ -21,10 +21,21 @@
 //!    starts at 2. That includes a worker that was woken for this and found work.
 //! 4. The watcher needs no limit while all sleep. The first one to leave wakes it.
 //!
+//! **Events are noticed.** One worker at a time has the role to wait in the event queue. If
+//! there are sources or timers and nobody has the role, then somebody will still look:
+//!
+//! | A worker that parks | A thread that adds a source or a timer |
+//! | --- | --- |
+//! | sets its bit | counts it in `used` |
+//! | reads `used`, and takes the role if it is free | reads the role, and calls a sleeper if it is free |
+//!
+//! If the holder is about to give the role up, then the thread tells nobody. The holder is not
+//! parked, and before it parks again it reads `used` once more.
+//!
 //! Each number or bit is written before the other side is read, so that one of two workers
 //! in a race sees the other. `proofs/watch.rs` proves the claim for any number of workers.
 //! It reads this file as it is compiled. A step in a wrong order does not verify.
-use super::marks::{Busy, Marks, Me, Queued, Wake};
+use super::marks::{Attend, Busy, Marks, Me, Queued, Use, Wake};
 #[cfg(verus_only)]
 use super::*;
 #[cfg(verus_only)]
@@ -35,7 +46,7 @@ use vstd::prelude::*;
 pub(crate) trait Sleeper {
     /// Look once after the bit is set. Returns whether there is a reason not to sleep.
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires old(me).pc() is Entering, old(me).seen().bit,
+        requires old(me).pc() is Entering, old(me).seen().bit, old(me).seen().quiet,
         ensures final(me).went(old(me), if out { Pc::Exit1 } else { Pc::Entering }), !out ==> final(me).is_ready(),
     ))]
     fn look(&mut self, me: &mut Me) -> bool;
@@ -54,7 +65,7 @@ pub(crate) trait Sleeper {
     fn sleep_and_look(&mut self, me: &mut Me) -> bool;
     /// Whether there is one after a sleep. Being woken to look is none.
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires old(me).pc() is Woken || old(me).pc() is Watch,
+        requires old(me).pc() is Woken || old(me).pc() is Watch, old(me).seen().quiet,
         ensures final(me).went(old(me), if out && old(me).pc() is Woken { Pc::Exit1 } else { old(me).pc() }), !out ==> final(me).is_ready(),
     ))]
     fn is_over(&mut self, me: &mut Me) -> bool;
@@ -95,8 +106,12 @@ impl Duty {
     pub closed spec fn has(&self, me: &Me) -> bool { self.is_sound() && self.marks.has(me) }
     pub closed spec fn workers(&self) -> nat { self.marks.workers() }
     // Outside of the rules. Without a watcher the last step is not taken.
-    pub closed spec fn is_awake(&self, me: &Me) -> bool { (me.pc() is Awake || me.pc() is Exit3 && !self.watched) && me.seen() == unseen() }
+    pub closed spec fn is_awake(&self, me: &Me) -> bool { (me.pc() is Awake || me.pc() is Exit3 && !self.watched) && !me.seen().bit && !me.seen().queue }
     pub closed spec fn must_tell(&self, queued: &Queued) -> bool { self.marks.is_owed(queued.worker, queued.debt@, Owed::Tell(queued.worker as nat)) }
+    pub closed spec fn is_use(&self, one: &Use) -> bool { self.marks.is_use(one) }
+    pub closed spec fn attends(&self, by: Option<Attend>) -> bool { self.marks.attends(by) }
+    pub closed spec fn knows(&self, me: &Me) -> bool { self.is_sound() && self.marks.knows(me) }
+    pub closed spec fn may_look(&self, me: &Me) -> bool { self.is_sound() && self.marks.may_look(me) }
     pub closed spec fn must_wake(&self, wake: &Wake) -> bool { self.marks.is_owed(wake.worker, wake.debt@, Owed::Wake(wake.worker as nat)) }
 }
 }
@@ -163,11 +178,11 @@ impl Duty {
     /// From now on whoever queues a task wakes this worker.
     #[cfg_attr(verus_only, verus_spec(
         requires self.has(old(me)), self.is_awake(old(me)),
-        ensures self.has(final(me)), final(me).pc() is Entering, final(me).seen().bit,
+        ensures self.has(final(me)), final(me).pc() is Entering, final(me).seen().bit, final(me).seen().quiet,
     ))]
     fn enter(&self, me: &mut Me) {
         self.marks.set_asleep(me);
-        self.marks.found(me);
+        self.found(me);
     }
 
     /// Sleep until there is a reason to leave, as the watcher or while another one watches.
@@ -336,37 +351,98 @@ impl Duty {
         self.marks.asleep() & (1 << worker) != 0
     }
 
-    /// Choose a sleeper to look for spare work. While one searches, no other is called.
+    /// Choose a sleeper to look for spare work, or for the role if `by` says that something was
+    /// added. While one searches, no other is called.
     #[cfg_attr(verus_only, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_only, verus_spec(out => requires self.is_sound(), ensures out is Some ==> self.must_wake(&out->0)))]
-    pub(crate) fn call(&self) -> Option<Wake> {
-        if self.marks.is_searched() {
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires self.is_sound(), self.attends(*old(by)),
+        ensures *final(by) is None, out is Some ==> self.must_wake(&out->0),
+    ))]
+    pub(crate) fn call(&self, by: &mut Option<Attend>) -> Option<Wake> {
+        if self.marks.is_searched(by) {
             return None;
         }
-        #[cfg_attr(verus_only, verus_spec(invariant self.is_sound()))]
+        #[cfg_attr(verus_only, verus_spec(invariant self.is_sound(), self.attends(*by)))]
         loop {
-            let asleep = self.marks.asleep();
+            let asleep = self.marks.sleepers(by);
             if asleep == 0 {
                 return None;
             }
-            let worker = asleep.trailing_zeros() as usize;
             #[cfg(verus_only)]
             proof! { lowest(asleep); }
             // It counts as searching before its bit is taken. The other way round it could wake
             // up by itself in between and sleep again. Then it would count although it sleeps,
             // and nobody would be called any more.
-            self.marks.set_searching(worker);
-            if let Some(wake) = self.marks.take_asleep(worker) {
-                return Some(wake);
+            let aim = self.marks.aim(asleep.trailing_zeros() as usize);
+            match self.marks.hit(aim, by) {
+                Ok(wake) => return Some(wake),
+                Err(missed) => self.marks.stop_search(missed.worker),
             }
-            self.marks.clear_searching(worker);
         }
     }
 
     /// The worker found work, or gives up and sleeps.
-    #[cfg_attr(verus_only, verus_spec(requires self.has(me)))]
-    pub(crate) fn found(&self, me: &Me) {
-        self.marks.found(me);
+    #[cfg_attr(verus_only, verus_spec(
+        requires self.has(old(me)),
+        ensures self.has(final(me)), final(me).pc() == old(me).pc(),
+            final(me).seen() == (Seen { quiet: true, ..old(me).seen() }),
+    ))]
+    pub(crate) fn found(&self, me: &mut Me) {
+        if self.marks.is_searching(me) {
+            self.marks.clear_searching(me);
+        }
+    }
+
+    /// Whether there are sources or timers.
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
+    pub(crate) fn is_used(&self) -> bool {
+        self.marks.is_used(&mut None)
+    }
+
+    /// Before a source or a timer is added. The caller looks after the role when it is there.
+    #[cfg_attr(verus_only, verus_spec(out => requires self.is_sound(), ensures self.is_use(&out.0), self.attends(Some(out.1))))]
+    pub(crate) fn add(&self) -> (Use, Attend) {
+        self.marks.add()
+    }
+
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound(), self.is_use(&one)))]
+    pub(crate) fn remove(&self, one: Use) {
+        self.marks.remove(one);
+    }
+
+    /// Whether there can be events and nobody waits for them. Then the caller calls a sleeper.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires self.is_sound(), self.attends(*old(by)),
+        ensures self.attends(*final(by)), !out ==> *final(by) is None,
+    ))]
+    pub(crate) fn needs_waiter(&self, by: &mut Option<Attend>) -> bool {
+        self.marks.is_used(by) && !self.marks.is_waited_for(by)
+    }
+
+    /// Before a sleep, or before a look without one: take the role to wait for events, if there
+    /// can be some and nobody has it.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires self.may_look(old(me)),
+        ensures
+            self.knows(final(me)), final(me).seen() == old(me).seen(), final(me).pc() == on_way(old(me).pc()),
+            final(me).at() == (if final(me).pc() is Awake { if out { Place::Looking } else { Place::Out } } else if out { Place::Queue } else { Place::Bell }),
+    ))]
+    pub(crate) fn take_role(&self, me: &mut Me) -> bool {
+        self.marks.has_use(me) && !self.marks.is_taken(me) && self.marks.try_role(me)
+    }
+
+    #[cfg_attr(verus_only, verus_spec(
+        requires self.knows(old(me)), old(me).at() == Place::Leaving || old(me).at() == Place::Looking,
+        ensures self.has(final(me)), final(me).pc() == old(me).pc(), final(me).seen() == old(me).seen(),
+    ))]
+    pub(crate) fn end_role(&self, me: &mut Me) {
+        self.marks.end_role(me);
+    }
+
+    /// Who has the role. It may be gone at once.
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
+    pub(crate) fn waiter(&self) -> Option<usize> {
+        self.marks.waiter().checked_sub(1)
     }
 
     #[cfg(ritsu_model)]

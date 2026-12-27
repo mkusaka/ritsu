@@ -3,25 +3,24 @@
 //! The runtime has one event queue of the kernel, with all sources and timers. One worker
 //! at a time has the role to wait in it. The others wait for their own bell.
 //!
-//! - Every worker that goes to sleep takes the role if it is free. So it is free only while
-//!   the worker that left it, or another one, is awake.
+//! - Every worker that goes to sleep takes the role if it is free and there are sources or
+//!   timers. Whoever adds one looks whether somebody has the role, and calls a sleeper if not.
 //! - A worker leaves the role before it runs a task. If that takes long, a sleeper whose
-//!   limit ends takes the role, see `Shared::watch`. `proofs/watch.rs` covers this.
+//!   limit ends takes the role. See `duty`, which `proofs/watch.rs` covers.
 //!
 //! **No wake is lost.** Each worker has a token. A waker sets it, and only the one that
 //! replaces PARKED ends the sleep. The sleeper decides where it sleeps before it sets
 //! PARKED.
 use crate::{
-    runtime::{lock_counted, Count},
+    duty::Duty,
+    marks::{Attend, Me, Use},
+    runtime::{count, lock_counted, Count},
     slab::Slab,
     sys::{
         self,
         events::{Buffer, Queue},
         sync::{
-            atomic::{
-                AtomicBool, AtomicU8, AtomicUsize,
-                Ordering::{Relaxed, SeqCst},
-            },
+            atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::SeqCst},
             Mutex, MutexGuard,
         },
         Event,
@@ -34,8 +33,6 @@ use crate::source::Readiness;
 const EMPTY: u8 = 0;
 const PARKED: u8 = 1;
 const NOTIFIED: u8 = 2;
-
-const NOBODY: usize = usize::MAX;
 
 /// Where one worker sleeps.
 #[repr(align(128))]
@@ -111,7 +108,7 @@ impl Bell {
 }
 
 struct Sources {
-    live: Slab<(u64, Arc<Readiness>)>,
+    live: Slab<(u64, Arc<Readiness>, Use)>,
     /// Numbers are never repeated, so a stale key cannot reach a new source.
     next: u64,
 }
@@ -120,20 +117,18 @@ const SLOT_BITS: u32 = 24;
 
 #[derive(Default)]
 struct Timers {
-    waiting: BTreeMap<(Instant, u64), Waker>,
+    waiting: BTreeMap<(Instant, u64), (Waker, Use)>,
     next: u64,
 }
 
 pub(crate) struct Driver {
+    /// Who sleeps, and who waits in the queue.
+    pub(crate) duty: Duty,
     queue: Queue,
     sources: Mutex<Sources>,
     timers: Mutex<Timers>,
-    /// Sources and timers. Without any, nothing but a waker ends a sleep.
-    used: AtomicUsize,
     /// Only a hint whether the clock has to be read.
     timed: AtomicUsize,
-    /// Who waits in the queue or looks into it.
-    role: AtomicUsize,
     seats: Box<[Seat]>,
     closed: AtomicBool,
 }
@@ -161,7 +156,7 @@ impl Scratch {
 pub(crate) struct Alarm((Instant, u64));
 
 impl Driver {
-    pub(crate) fn new(workers: usize) -> io::Result<Self> {
+    pub(crate) fn new(workers: usize, duty: Duty) -> io::Result<Self> {
         let seat = || {
             Ok(Seat {
                 token: AtomicU8::new(EMPTY),
@@ -170,15 +165,14 @@ impl Driver {
             })
         };
         Ok(Self {
+            duty,
             queue: Queue::new()?,
             sources: Mutex::new(Sources {
                 live: Slab::default(),
                 next: 0,
             }),
             timers: Mutex::default(),
-            used: AtomicUsize::new(0),
             timed: AtomicUsize::new(0),
-            role: AtomicUsize::new(NOBODY),
             seats: (0..workers).map(|_| seat()).collect::<io::Result<_>>()?,
             closed: AtomicBool::new(false),
         })
@@ -204,7 +198,7 @@ impl Driver {
             for event in scratch.events.drain(..) {
                 let slot = (event.key & ((1 << SLOT_BITS) - 1)) as u32;
                 match sources.live.get(slot) {
-                    Some((number, source)) if *number == event.key >> SLOT_BITS => {
+                    Some((number, source, _)) if *number == event.key >> SLOT_BITS => {
                         scratch.ready.push((event, source.clone()));
                     }
                     // The source was removed after the kernel reported it.
@@ -223,9 +217,10 @@ impl Driver {
                 if first.key().0 > now {
                     break;
                 }
-                scratch.wakers.push(first.remove());
+                let (waker, one) = first.remove();
+                scratch.wakers.push(waker);
                 self.timed.fetch_sub(1, SeqCst);
-                self.used.fetch_sub(1, SeqCst);
+                self.duty.remove(one);
             }
         }
         for waker in scratch.wakers.drain(..) {
@@ -233,17 +228,16 @@ impl Driver {
         }
     }
 
-    fn take_role(&self, worker: usize) -> bool {
-        self.role.load(Relaxed) == NOBODY
-            && self
-                .role
-                .compare_exchange(NOBODY, worker, SeqCst, SeqCst)
-                .is_ok()
-    }
-
-    /// Whether there can be events and nobody waits for them.
-    pub(crate) fn needs_waiter(&self) -> bool {
-        self.used.load(SeqCst) != 0 && self.role.load(SeqCst) == NOBODY
+    /// Call a sleeper if there can be events and nobody waits for them. `by` comes from the one
+    /// who added a source or a timer.
+    pub(crate) fn attend(&self, mut by: Option<Attend>) {
+        if self.duty.needs_waiter(&mut by) {
+            count(Count::Handovers, 1);
+            if let Some(call) = self.duty.call(&mut by) {
+                count(Count::Calls, 1);
+                self.unpark(call.worker());
+            }
+        }
     }
 
     /// Sleep until `unpark`, an event, a deadline or the limit. Returns whether it was
@@ -251,13 +245,13 @@ impl Driver {
     /// the limit has passed.
     pub(crate) fn park(
         &self,
-        worker: usize,
+        me: &mut Me,
         limit: Option<Instant>,
         scratch: &mut Scratch,
-        left: impl FnOnce(),
+        left: impl FnOnce(&mut Me),
     ) -> bool {
-        let seat = &self.seats[worker];
-        let in_queue = self.used.load(SeqCst) != 0 && self.take_role(worker);
+        let seat = &self.seats[me.worker()];
+        let in_queue = self.duty.take_role(me);
         seat.in_queue.store(in_queue, SeqCst);
         if seat
             .token
@@ -266,8 +260,8 @@ impl Driver {
         {
             seat.token.swap(EMPTY, SeqCst);
             if in_queue {
-                self.role.store(NOBODY, SeqCst);
-                left();
+                self.duty.end_role(me);
+                left(me);
             }
             return true;
         }
@@ -281,14 +275,14 @@ impl Driver {
         }
         let woken = seat.token.swap(EMPTY, SeqCst) == NOTIFIED;
         if in_queue {
-            self.role.store(NOBODY, SeqCst);
+            self.duty.end_role(me);
             // After the limit alone the worker still counts as asleep.
             let due = || {
                 self.next_deadline()
                     .is_some_and(|due| due <= sys::time::now())
             };
             if woken || !scratch.events.is_empty() || due() {
-                left();
+                left(me);
                 self.deliver(scratch);
             }
         }
@@ -307,19 +301,14 @@ impl Driver {
         }
     }
 
-    /// Whether a look can find anything.
-    pub(crate) fn is_used(&self) -> bool {
-        self.used.load(SeqCst) != 0
-    }
-
     /// Deliver what is there without waiting, unless somebody waits for it already.
-    pub(crate) fn look(&self, worker: usize, scratch: &mut Scratch) {
-        if !self.is_used() || !self.take_role(worker) {
+    pub(crate) fn look(&self, me: &mut Me, scratch: &mut Scratch) {
+        if !self.duty.take_role(me) {
             return;
         }
         self.queue
             .wait(&mut scratch.raw, &mut scratch.events, true, || None, None);
-        self.role.store(NOBODY, SeqCst);
+        self.duty.end_role(me);
         self.deliver(scratch);
     }
 
@@ -327,8 +316,10 @@ impl Driver {
     /// that calls this.
     fn hasten(&self, current: Option<usize>) {
         // Whoever takes the role later sees the timer.
-        let waiter = self.role.load(SeqCst);
-        if waiter == NOBODY || current == Some(waiter) {
+        let Some(waiter) = self.duty.waiter() else {
+            return;
+        };
+        if current == Some(waiter) {
             return;
         }
         if !self.queue.set_alarm(|| self.next_deadline()) {
@@ -349,23 +340,24 @@ impl Driver {
         sources.next += 1;
         let number = sources.next;
         assert!(number < 1 << (64 - SLOT_BITS), "source numbers are used up");
-        let slot = sources.live.insert((number, readiness));
+        let (one, by) = self.duty.add();
+        let slot = sources.live.insert((number, readiness, one));
         drop(sources);
         assert!(slot < 1 << SLOT_BITS, "too many sources");
         let key = number << SLOT_BITS | u64::from(slot);
-        self.used.fetch_add(1, SeqCst);
-        if let Err(error) = register(&self.queue, key) {
+        let registered = register(&self.queue, key);
+        if registered.is_err() {
             self.remove(key);
-            return Err(error);
         }
-        Ok(key)
+        self.attend(Some(by));
+        registered.map(|()| key)
     }
 
     pub(crate) fn remove(&self, key: u64) {
         let slot = (key & ((1 << SLOT_BITS) - 1)) as u32;
         let removed = self.sources().live.remove(slot);
-        if removed.is_some() {
-            self.used.fetch_sub(1, SeqCst);
+        if let Some((_, _, one)) = removed {
+            self.duty.remove(one);
         }
     }
 
@@ -379,13 +371,14 @@ impl Driver {
             .waiting
             .first_key_value()
             .is_none_or(|(first, _)| *first > key);
-        timers.waiting.insert(key, waker);
+        let (one, by) = self.duty.add();
+        timers.waiting.insert(key, (waker, one));
         self.timed.fetch_add(1, SeqCst);
-        self.used.fetch_add(1, SeqCst);
         drop(timers);
         if first {
             self.hasten(current);
         }
+        self.attend(Some(by));
         Alarm(key)
     }
 
@@ -396,8 +389,8 @@ impl Driver {
         let Some(slot) = timers.waiting.get_mut(&alarm.0) else {
             return false;
         };
-        if !slot.will_wake(waker) {
-            old = Some(std::mem::replace(slot, waker.clone()));
+        if !slot.0.will_wake(waker) {
+            old = Some(std::mem::replace(&mut slot.0, waker.clone()));
         }
         drop(timers);
         drop(old);
@@ -406,9 +399,9 @@ impl Driver {
 
     pub(crate) fn cancel(&self, alarm: Alarm) {
         let removed = self.timers.lock().unwrap().waiting.remove(&alarm.0);
-        if removed.is_some() {
+        if let Some((_, one)) = removed {
             self.timed.fetch_sub(1, SeqCst);
-            self.used.fetch_sub(1, SeqCst);
+            self.duty.remove(one);
         }
     }
 
@@ -430,12 +423,14 @@ impl Driver {
             sources
                 .live
                 .iter()
-                .map(|(_, source)| source.clone())
+                .map(|(_, source, _)| source.clone())
                 .collect()
         };
+        // The count of the timers stays, because nobody reads it any more.
         let mut wakers: Vec<_> = {
             let mut timers = self.timers.lock().unwrap();
-            std::mem::take(&mut timers.waiting).into_values().collect()
+            let waiting = std::mem::take(&mut timers.waiting);
+            waiting.into_values().map(|(waker, _)| waker).collect()
         };
         for source in sources {
             let event = Event {

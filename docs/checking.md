@@ -157,8 +157,7 @@ Workers are threads of Shuttle, so the seed that orders them also orders the eve
 `simulate!(name, (seeds, orders), faults, |world, rng| { ... })` makes a test. It fails if a
 thread panics or if all are blocked, and prints the command for its seed.
 
-**`simulate!(name, effort, faults, stalls |world, rng| { ... })` holds up one thread at a time**, for up
-to 1,000 steps of the others. A random order rarely leaves a thread alone for long, so a fault in a
+**`simulate_stalls!` takes the same arguments and holds up one thread at a time**, for up to 1,000 steps of the others. A random order rarely leaves a thread alone for long, so a fault in a
 window of one step can survive many seeds. [One did](task-core-prototype.md#a-call-that-muted-all-later-ones):
 150 seeds passed, and with stalls seed 35 fails. The code under test needs no extra yields for this.
 Use it for protocols in which another thread has to finish a whole round inside of the window.

@@ -20,7 +20,7 @@ mod subject;
 pub use checker::{check, Violation, SEARCH_LIMIT};
 pub use derive::Effort;
 #[doc(hidden)]
-pub use derive::{loom, sequences, shuttle, simulate, simulate_stalls, threads, Site};
+pub use derive::{loom, sequences, shuttle, simulate, threads, Site};
 pub use held::Held;
 pub use history::{End, History, Interval, OpId, Poll, Record};
 pub use rng::Rng;

@@ -32,7 +32,7 @@ impl Sleeper for Worker {
         }
         self.caller.take().unwrap().join().unwrap();
         // If its bit was taken, then it is woken. Otherwise others can still call it.
-        assert!(!self.duty.is_asleep(me.worker()) || self.duty.call().is_some());
+        assert!(!self.duty.is_asleep(me.worker()) || self.duty.call(&mut None).is_some());
     }
     fn sleep_and_look(&mut self, _: &mut Me) -> bool {
         unreachable!("nobody watches")
@@ -52,7 +52,7 @@ fn a_worker_that_sleeps_does_not_count_as_searching() {
         let here = duty.clone();
         let caller = loom::thread::spawn(move || {
             // Setting the token comes later. The worker may wake without it.
-            let _wake = here.call();
+            let _wake = here.call(&mut None);
         });
         let mut worker = Worker {
             duty: duty.clone(),

@@ -4,7 +4,7 @@
 #![cfg(not(miri))]
 use ritsu_check::{
     sim::{Faults, Queue, Socket, World},
-    simulate, Rng,
+    simulate, simulate_stalls, Rng,
 };
 use ritsu_core_shuttle::{
     local::spawn_local,
@@ -748,12 +748,11 @@ simulate!(
 // A sleeper that was called may have woken up by itself meanwhile and sleep again. It must not
 // count as searching then, or nobody is called any more. All rest at the end, so a new timer
 // from outside is noticed only through a call.
-simulate!(
+simulate_stalls!(
     a_call_that_comes_late_does_not_mute_the_next_one,
     (60, 15),
     CALM,
-    stalls | world,
-    rng | {
+    |world, rng| {
         let mut rng = rng;
         let runtime = Arc::new(Builder::new(3).build().unwrap());
         let clock = Clock::start(&world, runtime.spawner());
@@ -782,53 +781,107 @@ simulate!(
 );
 
 // The same programs, with one thread at a time held up for long.
-simulate!(
-    a_tree_ends_with_stalls,
-    (100, 10),
-    CALM,
-    stalls | world,
-    rng | tree(&world, rng, false)
-);
-simulate!(
+simulate_stalls!(a_tree_ends_with_stalls, (100, 10), CALM, |world, rng| tree(
+    &world, rng, false
+));
+simulate_stalls!(
     a_tree_with_blocking_tasks_ends_with_stalls,
     (100, 10),
     CALM,
-    stalls | world,
-    rng | tree(&world, rng, true)
+    |world, rng| tree(&world, rng, true)
 );
-simulate!(
-    nothing_is_left_with_stalls,
-    (150, 10),
-    CALM,
-    stalls | _,
-    rng | closing(rng)
-);
-simulate!(
+simulate_stalls!(nothing_is_left_with_stalls, (150, 10), CALM, |_, rng| {
+    closing(rng)
+});
+simulate_stalls!(
     local_tasks_end_with_stalls,
     (150, 10),
     CALM,
-    stalls | _,
-    rng | local(rng)
+    |_, rng| local(rng)
 );
-simulate!(
-    sockets_echo_with_stalls,
-    (150, 10),
-    NOISY,
-    stalls | world,
-    rng | {
+simulate_stalls!(sockets_echo_with_stalls, (150, 10), NOISY, |world, rng| {
+    let mut rng = rng;
+    let inside = rng.below(2) == 0;
+    echo(&world, rng, true, inside)
+});
+simulate_stalls!(timers_fire_with_stalls, (100, 10), CALM, |world, rng| {
+    let mut rng = rng;
+    let inside = rng.below(2) == 0;
+    timers(&world, rng, inside)
+});
+
+// Sources and timers come and go while the workers park, so the number of them passes through
+// zero. A thread outside adds one while whoever waits for events may be about to stop. All
+// workers may sleep, and then only that thread can tell one of them. Tasks from other threads
+// call sleepers at the same time.
+simulate_stalls!(
+    sources_and_timers_come_and_go_while_workers_park,
+    (40, 15),
+    CALM,
+    |world, rng| {
         let mut rng = rng;
-        let inside = rng.below(2) == 0;
-        echo(&world, rng, true, inside)
+        let runtime = Arc::new(Builder::new(1 + rng.below(3)).build().unwrap());
+        let clock = Clock::start(&world, runtime.spawner());
+        let mut threads = Vec::new();
+        for _ in 0..1 + rng.below(2) {
+            let (here, world) = (runtime.clone(), world.clone());
+            let steps: Vec<_> = (0..3).map(|_| (rng.below(2), rng.below(12))).collect();
+            threads.push(thread::spawn(move || {
+                for (kind, pause) in steps {
+                    (0..pause).for_each(|_| thread::yield_now());
+                    if kind == 0 {
+                        here.block_on(sleep(Duration::from_millis(1)));
+                        continue;
+                    }
+                    let (server, client) = world.pair(1);
+                    let writer = thread::spawn(move || client.try_write(&[1]).unwrap());
+                    here.block_on(async {
+                        let mut server = Io::new(server);
+                        read(&mut server, &mut [0], true).await.unwrap();
+                    });
+                    writer.join().unwrap();
+                }
+            }));
+        }
+        for _ in 0..rng.below(3) {
+            let (here, tasks) = (runtime.clone(), 1 + rng.below(4));
+            threads.push(thread::spawn(move || {
+                (0..tasks).for_each(|_| here.spawn(yield_now()).detach());
+            }));
+        }
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        clock.stop();
     }
 );
-simulate!(
-    timers_fire_with_stalls,
-    (100, 10),
+
+// The last timer ends while another thread adds one. That thread may have seen that somebody
+// waits for events, who then finds no timer any more and sleeps without the role. A watcher
+// would hide a fault here, because it looks again after its limit. A second worker as well,
+// because the first one hands the role to it.
+simulate_stalls!(
+    a_timer_is_added_while_the_last_one_ends,
+    (60, 25),
     CALM,
-    stalls | world,
-    rng | {
+    |world, rng| {
         let mut rng = rng;
-        let inside = rng.below(2) == 0;
-        timers(&world, rng, inside)
+        let runtime = Arc::new(Builder::new(1).watch(None).build().unwrap());
+        let clock = Clock::start(&world, runtime.spawner());
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let (here, pause) = (runtime.clone(), rng.below(8));
+                thread::spawn(move || {
+                    for _ in 0..4 {
+                        here.block_on(sleep(Duration::from_millis(1)));
+                        (0..pause).for_each(|_| thread::yield_now());
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        clock.stop();
     }
 );

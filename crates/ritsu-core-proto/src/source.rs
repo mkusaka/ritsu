@@ -172,7 +172,6 @@ impl<S: Watch> Io<S> {
             let source = &self.source;
             let watch = |queue: &Queue, key| source.watch(queue, key);
             let key = home.shared.driver.add(readiness.clone(), watch)?;
-            home.shared.attend();
             self.place = Some(Place {
                 home,
                 key,
@@ -304,7 +303,6 @@ impl Future for Sleep {
         let (home, current) = runtime::nearest().expect("sleep needs a runtime");
         let waker = context.waker().clone();
         let alarm = home.shared.driver.alarm(current, self.due, waker);
-        home.shared.attend();
         self.alarm = Some((home, alarm));
         Poll::Pending
     }

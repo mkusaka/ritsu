@@ -343,38 +343,13 @@ fn run_orders(
     shuttle::Runner::new(order, config).run(test);
 }
 
-type Order = fn(u64, usize, Box<dyn Fn() + Send + Sync>);
-
 #[doc(hidden)]
 pub fn simulate(
     site: Site,
-    effort: (u64, usize),
-    faults: Faults,
-    test: impl Fn(World, Rng) + Send + Sync + 'static,
-) {
-    simulate_in(site, effort, faults, test, |seed, orders, test| {
-        random_orders(seed, orders, test)
-    });
-}
-
-#[doc(hidden)]
-pub fn simulate_stalls(
-    site: Site,
-    effort: (u64, usize),
-    faults: Faults,
-    test: impl Fn(World, Rng) + Send + Sync + 'static,
-) {
-    simulate_in(site, effort, faults, test, |seed, orders, test| {
-        run_orders(Stalls::new(seed, orders), test)
-    });
-}
-
-fn simulate_in(
-    site: Site,
     (count, orders): (u64, usize),
     faults: Faults,
+    stalls: bool,
     test: impl Fn(World, Rng) + Send + Sync + 'static,
-    order: Order,
 ) {
     announce_panics();
     let test = Arc::new(test);
@@ -382,7 +357,13 @@ fn simulate_in(
         let test = test.clone();
         COMMAND.set(Some(site.command(seed)));
         let run = move || test(World::new(!seed, faults), Rng::new(seed));
-        let result = catch_unwind(AssertUnwindSafe(|| order(seed, orders, Box::new(run))));
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            if stalls {
+                run_orders(Stalls::new(seed, orders), run);
+            } else {
+                random_orders(seed, orders, run);
+            }
+        }));
         COMMAND.set(None);
         if let Err(panic) = result {
             let (check, reason) = (site.check, message(&*panic));
@@ -402,26 +383,29 @@ fn simulate_in(
 ///
 /// The pair holds the number of seeds and of random orders for each. The run fails
 /// if a thread panics or if all of them are blocked.
-///
-/// With the word `stalls` before the program, one thread at a time is held up for up to
-/// hundreds of steps of the others. That finds faults in a window between two operations
-/// which is too narrow for other orders.
 #[macro_export]
 macro_rules! simulate {
-    ($name:ident, $effort:expr, $faults:expr, stalls $test:expr) => {
-        #[test]
-        #[cfg_attr(miri, ignore = "Shuttle switches stacks")]
-        fn $name() {
-            let site = $crate::site!($name);
-            $crate::simulate_stalls(site, $effort, $faults, $test);
-        }
-    };
     ($name:ident, $effort:expr, $faults:expr, $test:expr) => {
         #[test]
         #[cfg_attr(miri, ignore = "Shuttle switches stacks")]
         fn $name() {
             let site = $crate::site!($name);
-            $crate::simulate(site, $effort, $faults, $test);
+            $crate::simulate(site, $effort, $faults, false, $test);
+        }
+    };
+}
+
+/// The same as [`simulate!`], but one thread at a time is held up for up to 1,000 steps of the
+/// others. That finds faults in a window between two operations which is too narrow for other
+/// orders.
+#[macro_export]
+macro_rules! simulate_stalls {
+    ($name:ident, $effort:expr, $faults:expr, $test:expr) => {
+        #[test]
+        #[cfg_attr(miri, ignore = "Shuttle switches stacks")]
+        fn $name() {
+            let site = $crate::site!($name);
+            $crate::simulate(site, $effort, $faults, true, $test);
         }
     };
 }

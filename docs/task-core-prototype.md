@@ -388,9 +388,10 @@ of workers. Verus reads [duty.rs](../crates/ritsu-core-proto/src/duty.rs) as it 
 | Each atomic operation is a step of the rules | Proved for a replacement of [marks.rs](../crates/ritsu-core-proto/src/marks.rs) with the same operations. That each production function is this operation is trusted |
 | No wake is lost: a sleeping worker with a task in its queue has its token set, or somebody still has to look at its bit or to set the token | Proved for every sleep. In duty.rs a worker can only sleep after its bit was set and its queue was empty |
 | Whoever queues a task tells the worker | `Locked::push` returns a value that only `tell`, or the worker itself, uses up. Taking a bit returns one that has to be used to wake. The compiler warns if one is ignored, and CI refuses warnings. An explicit `drop` would pass |
-| Earlier and other wrong rules | [duty-proof.py](../scripts/duty-proof.py) puts 21 of them into duty.rs. All are refused |
+| Earlier and other wrong rules | [duty-proof.py](../scripts/duty-proof.py) puts 28 of them into duty.rs. All are refused |
 | What runtime.rs does between the steps: look, park, wake | Assumed, as contracts of `Sleeper` |
-| Who waits for events | Proved for the rules only. The model lets every worker that parks take a free role. The code does so only while there are sources or timers |
+| Events are noticed: if there are sources or timers and nobody waits for them, then a worker still looks, is told, or whoever added one will look | Proved on the production text of duty.rs, including `used` passing through zero. That driver.rs calls its functions in this order is assumed |
+| A worker counts as searching only while it is awake, is about to be woken, or the call for it is not over | Proved. The order that was wrong cannot be written any more, because only the mark gives the value that takes the bit |
 | Condition variables, the kernel queue, clocks, fairness of the system | Assumed: a limited sleep ends, and a worker on its way gets the processor |
 
 **Not proved**, so no number should rely on it:
@@ -402,7 +403,6 @@ of workers. Verus reads [duty.rs](../crates/ritsu-core-proto/src/duty.rs) as it 
 | A bound in milliseconds | Only measured |
 | How long it takes while the duty changes hands | It can be more than one limit |
 | Anything about a long turn in a runtime without a watcher | There only the call of another worker helps |
-| That a call finds a sleeper | [One fault](#a-call-that-muted-all-later-ones) was in there. A test and Loom cover it now |
 
 **Why the proof has to read the production text.** The transcript before it ended a sleep in one
 step: the token was taken and the bit in `deep` cleared together. The code does the former in
@@ -438,6 +438,26 @@ outside was not noticed any more. This was found while `searching` was written i
   one step, and a random order rarely leaves a thread alone long enough for a whole wake and sleep of
   another. With [orders that hold up one thread](checking.md#a-whole-scheduler-from-one-seed) it finds
   the old order at seed 35, without any change of the code under test.
+
+### A source that comes while the role is given up
+
+A thread adds a source, sees that somebody has the role, and calls nobody. The one with the role gives
+it up at that moment. **What rules a loss out is the read of `used` before the next sleep.** The thread
+has counted its source before it looked at the role, and the holder is awake when it gives the role up. So
+when it parks again, it reads a count above zero and tries to take the role. If it gets a long turn
+first, then the watcher takes the role after its limit.
+
+The count may pass through zero in between. A worker that reads zero waits for its bell without the role. Its
+bit was set before, so a thread that counts a source later and finds no role finds that bit.
+Both are in the proof and in two simulations:
+
+| Fault that was put in | Found by | Seed |
+| --- | --- | ---: |
+| Nobody looks after the role when something was added | `sources_and_timers_come_and_go_while_workers_park` | 2 |
+| A thread looks at the role before it counts its timer, and tells nobody because the role is held | `a_timer_is_added_while_the_last_one_ends` | 13 |
+
+The second fault needs one worker and no watcher. A watcher hides it, because a sleeper with a limit reads
+`used` again after a millisecond, and a second worker hides it by taking the role.
 
 ### Who helps a long poll
 

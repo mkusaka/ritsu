@@ -113,7 +113,7 @@ The prototype still lacks features, see below, so the difference will shrink.
 | Lost | Return handshake, credits and vacancy, the fleet of pinned workers, moves of a registration, watchdog, shutdown |
 | Kept in substance | Token of a sleeping worker, registry of sources on a simpler table |
 | New and done | The word of a task for any number of threads. Who helps a long turn and who waits for events, for any number of workers |
-| New and open | What a worker does between the steps of its sleep, the role in the event queue, the queue with its sleep bit, readiness and shutdown |
+| New and open | What a worker does between the steps of its sleep, readiness and shutdown |
 
 ## Risks
 

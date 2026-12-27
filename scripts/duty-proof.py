@@ -78,7 +78,15 @@ WRONG = [
         }
         self.leave""", """        sleeper.sleep(me);
         self.leave"""),
-    ("a worker beyond the last is woken", "let worker = asleep.trailing_zeros() as usize;", "let worker = 1 + asleep.trailing_zeros() as usize;"),
+    ("a worker beyond the last is woken", "self.marks.aim(asleep.trailing_zeros() as usize)", "self.marks.aim(1 + asleep.trailing_zeros() as usize)"),
+    ("a worker counts as searching while it sleeps", "        self.marks.set_asleep(me);\n        self.found(me);\n", "        self.marks.set_asleep(me);\n"),
+    ("a worker stops to search before its bit is set", "        self.marks.set_asleep(me);\n        self.found(me);\n", "        self.found(me);\n        self.marks.set_asleep(me);\n"),
+    ("a new source is ignored", "self.marks.is_used(by) && !self.marks.is_waited_for(by)", "false"),
+    ("a new source is noticed only while somebody waits", "&& !self.marks.is_waited_for(by)", "&& self.marks.is_waited_for(by)"),
+    ("a call for events ends without a look at the sleepers", "        if self.marks.is_searched(by) {\n", "        if true {\n"),
+    ("a call for events gives up although somebody sleeps", "            if asleep == 0 {\n", "            if asleep != 1 {\n"),
+    ("a worker takes the role without a look at the sources", "self.marks.has_use(me) && !self.marks.is_taken(me)", "!self.marks.is_taken(me)"),
+
 ]
 
 

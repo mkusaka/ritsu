@@ -1,5 +1,5 @@
 //! What the workers write for each other when they sleep. Each function is one atomic
-//! operation, except `found`, which looks first.
+//! operation.
 //!
 //! All are SeqCst. The rules need that one of two workers in a race sees the other, and
 //! weaker orderings do not promise this.
@@ -46,6 +46,25 @@ impl Wake {
     }
 }
 
+/// This worker counts as searching, and the caller is about to take its bit.
+pub(crate) struct Aim {
+    worker: usize,
+}
+
+/// The bit of this worker was gone already.
+pub(crate) struct Missed {
+    pub(crate) worker: usize,
+}
+
+/// One source or timer. Whoever holds it takes it off the count again.
+#[must_use = "it stays in the count"]
+pub(crate) struct Use(());
+
+/// A source or timer was added, and maybe nobody waits for its events. Ended by the functions
+/// below that find somebody, or call a sleeper.
+#[must_use = "nobody may wait for the events"]
+pub(crate) struct Attend(());
+
 /// The worker does not sleep, or somebody else wakes it already. Only the look at its bit
 /// makes this value.
 pub(crate) struct Busy(());
@@ -62,8 +81,12 @@ pub(crate) struct Marks {
     /// The number plus one of the watcher while it sleeps without a limit, because all
     /// others sleep as well.
     resting: AtomicUsize,
-    /// Called for spare work and not yet successful.
+    /// Called for spare work or for events, and not yet back.
     searching: AtomicU64,
+    /// Sources and timers. Without any, nothing but a waker ends a sleep.
+    used: AtomicUsize,
+    /// The number plus one of the worker that waits in the event queue or looks into it.
+    role: AtomicUsize,
 }
 
 impl Marks {
@@ -76,6 +99,8 @@ impl Marks {
             watcher: AtomicUsize::new(0),
             resting: AtomicUsize::new(0),
             searching: AtomicU64::new(0),
+            used: AtomicUsize::new(0),
+            role: AtomicUsize::new(0),
         };
         (marks, (0..workers).map(|worker| Me { worker }).collect())
     }
@@ -94,8 +119,7 @@ impl Marks {
     pub(crate) fn tell(&self, queued: Queued) -> Result<Wake, Busy> {
         self.take_asleep(queued.worker).ok_or(Busy(()))
     }
-    /// By anyone, to call a worker for another reason.
-    pub(crate) fn take_asleep(&self, worker: usize) -> Option<Wake> {
+    fn take_asleep(&self, worker: usize) -> Option<Wake> {
         let was = self.asleep.fetch_and(!(1 << worker), SeqCst) & (1 << worker) != 0;
         was.then_some(Wake { worker })
     }
@@ -156,28 +180,84 @@ impl Marks {
         self.resting.swap(0, SeqCst).checked_sub(1)
     }
 
-    pub(crate) fn is_searched(&self) -> bool {
-        self.searching.load(SeqCst) != 0
+    // Functions with `by` end it if they show that nobody has to be called for events.
+
+    pub(crate) fn is_used(&self, by: &mut Option<Attend>) -> bool {
+        let used = self.used.load(SeqCst) != 0;
+        end_if(!used, by);
+        used
     }
-    pub(crate) fn set_searching(&self, worker: usize) {
+    pub(crate) fn is_waited_for(&self, by: &mut Option<Attend>) -> bool {
+        let waits = self.role.load(SeqCst) != 0;
+        end_if(waits, by);
+        waits
+    }
+    pub(crate) fn is_searched(&self, by: &mut Option<Attend>) -> bool {
+        let searches = self.searching.load(SeqCst) != 0;
+        end_if(searches, by);
+        searches
+    }
+    pub(crate) fn sleepers(&self, by: &mut Option<Attend>) -> u64 {
+        let asleep = self.asleep.load(SeqCst);
+        end_if(asleep == 0, by);
+        asleep
+    }
+    pub(crate) fn aim(&self, worker: usize) -> Aim {
         self.searching.fetch_or(1 << worker, SeqCst);
+        Aim { worker }
     }
-    /// After a call that found no bit to take. If somebody else has called this worker as
-    /// well, then it counts no more, and one more sleeper may be called.
-    pub(crate) fn clear_searching(&self, worker: usize) {
+    pub(crate) fn hit(&self, aim: Aim, by: &mut Option<Attend>) -> Result<Wake, Missed> {
+        let wake = self.take_asleep(aim.worker);
+        end_if(wake.is_some(), by);
+        wake.ok_or(Missed { worker: aim.worker })
+    }
+    pub(crate) fn stop_search(&self, worker: usize) {
         self.searching.fetch_and(!(1 << worker), SeqCst);
     }
-    pub(crate) fn found(&self, me: &Me) {
-        if self.searching.load(SeqCst) & (1 << me.worker) != 0 {
-            self.searching.fetch_and(!(1 << me.worker), SeqCst);
-        }
+    /// The worker itself is back.
+    pub(crate) fn is_searching(&self, me: &mut Me) -> bool {
+        self.searching.load(SeqCst) & (1 << me.worker) != 0
+    }
+    pub(crate) fn clear_searching(&self, me: &mut Me) {
+        self.searching.fetch_and(!(1 << me.worker), SeqCst);
+    }
+
+    pub(crate) fn add(&self) -> (Use, Attend) {
+        self.used.fetch_add(1, SeqCst);
+        (Use(()), Attend(()))
+    }
+    pub(crate) fn remove(&self, _one: Use) {
+        self.used.fetch_sub(1, SeqCst);
+    }
+    pub(crate) fn has_use(&self, _me: &mut Me) -> bool {
+        self.used.load(SeqCst) != 0
+    }
+    pub(crate) fn is_taken(&self, _me: &mut Me) -> bool {
+        self.role.load(SeqCst) != 0
+    }
+    pub(crate) fn try_role(&self, me: &mut Me) -> bool {
+        self.role
+            .compare_exchange(0, me.worker + 1, SeqCst, SeqCst)
+            .is_ok()
+    }
+    pub(crate) fn end_role(&self, _me: &mut Me) {
+        self.role.store(0, SeqCst);
+    }
+    pub(crate) fn waiter(&self) -> usize {
+        self.role.load(SeqCst)
     }
 
     #[cfg(ritsu_model)]
     pub(crate) fn describe(&self) -> String {
         format!(
-            "asleep {:?} searching {:?} limited {:?} deep {:?} watcher {:?} resting {:?}",
-            self.asleep, self.searching, self.limited, self.deep, self.watcher, self.resting
+            "asleep {:?} searching {:?} limited {:?} deep {:?} watcher {:?} resting {:?} used {:?} role {:?}",
+            self.asleep, self.searching, self.limited, self.deep, self.watcher, self.resting, self.used, self.role
         )
+    }
+}
+
+fn end_if(ended: bool, by: &mut Option<Attend>) {
+    if ended {
+        *by = None;
     }
 }

@@ -149,6 +149,7 @@ row itself only when new evidence confirms or refines it.
 | 0118 | 2026-12-28 | TlsStream has the poll traits itself, on the same functions as its async methods | adopted | hyper needs PollRead and PollWrite, and an adapter that stores a boxed future for each read would allocate each time a read waits. | [code](../crates/ritsu-tls/src/stream/poll.rs), [tests](../crates/ritsu-tls/tests/poll.rs) |
 | 0119 | 2026-12-28 | HTTP/2 for applications comes from hyper through ritsu-compat, and its pool from hyper-util | adopted | Both work on Ritsu's sockets, TLS, timers and tasks without a Tokio runtime, at the price of Tokio's `sync` and `io-util` in the build. | [parts of Tokio](../crates/ritsu-compat/README.md#what-comes-from-tokio), [tests](../crates/ritsu-compat/tests/pool.rs) |
 | 0120 | 2026-12-28 | One public path and one meaning for each name, and parts for tests behind the feature `internals` | adopted | Many items had two or three paths, and io::Stream and stream::Stream had nothing in common. Nothing is released, so the old names go without a trace. | [table](decisions/0120-one-home-per-name.md) |
+| 0121 | 2026-12-28 | The role in the event queue and the count of sources are in the rules of the sleep, and the driver itself calls a worker after it added one | adopted | The proof needs their order against the sleep bits, and no caller can forget the call. | [state of the proof](task-core-prototype.md#a-source-that-comes-while-the-role-is-given-up) |
 
 ## Sources that disagree
 

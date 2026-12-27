@@ -113,8 +113,8 @@ charges and its sockets do not change.
   workers: somebody has a limit, or is about to get one, while a worker is awake and another
   sleeps by the rules. Verus reads the order of the steps in the production text. What a worker
   does between them is assumed, see the [list](task-core-prototype.md#a-fault-in-the-first-version).
-  Who waits for events is proved for the rules only. Not covered: a source that a thread
-  outside adds while all workers sleep without sources. The simulation tests that.
+  The same proof covers who waits for events, also for a source that a thread outside
+  adds while all workers sleep.
 
 ### Driver, two candidates
 

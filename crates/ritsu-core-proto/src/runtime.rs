@@ -95,7 +95,7 @@ static COUNTS: [std::sync::atomic::AtomicU64; 12] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 12];
 
 #[inline(always)]
-fn count(_what: Count, _by: usize) {
+pub(crate) fn count(_what: Count, _by: usize) {
     #[cfg(feature = "counters")]
     COUNTS[_what as usize].fetch_add(_by as u64, std::sync::atomic::Ordering::Relaxed);
 }
@@ -195,7 +195,6 @@ struct Worker {
 pub(crate) struct Shared {
     workers: Box<[Worker]>,
     pub(crate) driver: Driver,
-    duty: Duty,
     /// The next worker for a task from outside.
     turn: AtomicUsize,
     closing: AtomicBool,
@@ -491,7 +490,7 @@ impl Sleeper for Asleep<'_> {
     // Work, a call and the end.
     fn is_over(&mut self, _: &mut Me) -> bool {
         let (shared, me) = (self.shared, self.own.me);
-        shared.has_work(me) || !shared.duty.is_asleep(me) || shared.closing.load(SeqCst)
+        shared.has_work(me) || !shared.driver.duty.is_asleep(me) || shared.closing.load(SeqCst)
     }
 
     fn end_rest(&mut self, _: &mut Me, resting: usize) {
@@ -565,7 +564,7 @@ impl Shared {
 
     /// Another thread has queued a task. `movable` tells whether others can take it.
     fn tell(&self, queued: Queued, movable: bool) {
-        match self.duty.tell(queued) {
+        match self.driver.duty.tell(queued) {
             Ok(call) => self.wake(call),
             // The worker is busy, and nobody knows for how long.
             Err(_) if movable => self.call(),
@@ -579,7 +578,7 @@ impl Shared {
 
     /// Wake one sleeper to look for spare work, unless one is looking already.
     fn call(&self) {
-        if let Some(call) = self.duty.call() {
+        if let Some(call) = self.driver.duty.call(&mut None) {
             count(Count::Calls, 1);
             self.wake(call);
         }
@@ -630,7 +629,7 @@ impl Shared {
         own.patrol = now + watch;
         count(Count::Looks, 1);
         for peer in self.others(own.me) {
-            if self.duty.is_asleep(peer) {
+            if self.driver.duty.is_asleep(peer) {
                 continue;
             }
             count(Count::Reads, 1);
@@ -668,31 +667,25 @@ impl Shared {
         worker.pinned.load(Relaxed) > 0 || worker.lock().queue.len() > 0
     }
 
-    /// Find a sleeper that waits for events, if nobody does and there can be some.
-    pub(crate) fn attend(&self) {
-        if self.driver.needs_waiter() {
-            count(Count::Handovers, 1);
-            self.call();
-        }
-    }
-
     fn park(&self, own: &mut Own, place: &mut Me, deadline: Option<Instant>) -> bool {
-        let me = own.me;
         count(Count::Sleeps, 1);
-        self.driver.park(me, deadline, &mut own.scratch, || {
-            // The wakes of the events must not call this worker.
-            self.duty.stay_awake(place);
-            if !LAZY_ROLE || self.watch.is_none() {
-                self.attend();
-            }
-        })
+        self.driver
+            .park(place, deadline, &mut own.scratch, |place| {
+                // The wakes of the events must not call this worker.
+                self.driver.duty.stay_awake(place);
+                if !LAZY_ROLE || self.watch.is_none() {
+                    self.driver.attend(None);
+                }
+            })
     }
 
     /// Sleep until the next look at the others is due, and take it. Returns whether the
     /// sleep is over.
     fn wait_or_patrol(&self, own: &mut Own, place: &mut Me) -> bool {
         let deadline = Some(own.patrol);
-        if self.park(own, place, deadline) || self.has_work(own.me) || !self.duty.is_asleep(own.me)
+        if self.park(own, place, deadline)
+            || self.has_work(own.me)
+            || !self.driver.duty.is_asleep(own.me)
         {
             return true;
         }
@@ -712,12 +705,12 @@ impl Shared {
             turn = turn.wrapping_add(1);
             worker.turns.store(turn, Relaxed);
             turns += 1;
-            let used = self.driver.is_used();
+            let used = self.driver.duty.is_used();
             if used || turn.is_multiple_of(READ_CLOCK) {
                 let now = sys::time::now();
                 if used && (turns >= LOOK_AT_EVENTS || now.duration_since(looked) >= LOOK_AFTER) {
                     (turns, looked) = (0, now);
-                    self.driver.look(me, &mut own.scratch);
+                    self.driver.look(place, &mut own.scratch);
                 }
                 if now >= own.patrol {
                     self.patrol(own, now, false);
@@ -759,7 +752,7 @@ impl Shared {
                         own,
                         ending: false,
                     };
-                    self.duty.sleep(place, &mut sleeper);
+                    self.driver.duty.sleep(place, &mut sleeper);
                     // The sleep was a look as well.
                     (turns, looked) = (0, sys::time::now());
                     if looked >= own.patrol {
@@ -768,7 +761,7 @@ impl Shared {
                 }
                 continue;
             };
-            self.duty.found(place);
+            self.driver.duty.found(place);
             if spare {
                 self.call();
             }
@@ -787,7 +780,7 @@ impl Shared {
     fn retire(&self, current: &Current, own: &mut Own, place: &mut Me) {
         let me = own.me;
         let worker = &self.workers[me];
-        self.duty.found(place);
+        self.driver.duty.found(place);
         let mut locked = worker.lock();
         locked.queue.closing = true;
         let live: Vec<_> = locked.queue.live.iter().cloned().collect();
@@ -816,7 +809,7 @@ impl Shared {
                         own,
                         ending: true,
                     };
-                    self.duty.sleep_at_end(place, &mut sleeper);
+                    self.driver.duty.sleep_at_end(place, &mut sleeper);
                 }
             }
         }
@@ -857,7 +850,7 @@ impl Spawner {
     #[cfg(ritsu_model)]
     pub fn state(&self) -> String {
         let shared = self.shared();
-        let mut text = shared.duty.describe();
+        let mut text = shared.driver.duty.describe();
         for (number, worker) in shared.workers.iter().enumerate() {
             text += &format!(
                 "\n  {number}: queued {:?} turns {:?} token {}",
@@ -1047,8 +1040,7 @@ impl Builder {
         let (duty, places) = Duty::new(self.workers, self.watch.is_some());
         let shared = Arc::new(Shared {
             workers: (0..self.workers).map(Worker::new).collect(),
-            driver: Driver::new(self.workers)?,
-            duty,
+            driver: Driver::new(self.workers, duty)?,
             turn: AtomicUsize::new(0),
             closing: AtomicBool::new(false),
             watch: self.watch,
