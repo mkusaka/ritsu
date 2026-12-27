@@ -120,6 +120,25 @@ session_control interpretation 's/else if self.failed@ {Cut::Suppressed}/else if
 session_control budget_poll 's/if metered .*Slot::Empty.*exhausted {/if false {/' \
     'out.0.is_none()=='
 
+# Break the production function itself. Its own contract must reject it.
+sed '/temporal\/oneshot_steps.rs/!s|include!("\.\./|include!("'"$PWD/$root/"'|g' \
+    "$registration" >"$tmp/temporal/registration.rs"
+mkdir -p "$tmp/steps"
+sed 's|"../../ritsu/src/|"../steps/|' "$root/temporal/oneshot_steps.rs" >"$tmp/temporal/oneshot_steps.rs"
+sed 's/claim(waiting)$/None/' crates/ritsu/src/oneshot_steps.rs >"$tmp/steps/oneshot_steps.rs"
+if cmp -s crates/ritsu/src/oneshot_steps.rs "$tmp/steps/oneshot_steps.rs"; then
+    echo 'The one-shot cleanup moved. Update this control.' >&2
+    exit 1
+fi
+if "$verus" "${tla_args[@]}" "$tmp/temporal/registration.rs" --verify-only-module publication::steps \
+    >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'final(waiting).is_none() && out.2 == Some(next)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected a ready one-shot poll that keeps its observer registered.'
+
 # Keep the budget decision and take inside the same critical section.
 python3 - <<'PY'
 from pathlib import Path

@@ -41,3 +41,7 @@ rustix = { version = "1", features = ["event", "fs", "net", "time"] }
 
 [target.'cfg(not(any(target_os = "linux", target_os = "macos")))'.dependencies]
 async-io = "2"
+
+# Verus sets this while it verifies. Contracts are attached under it.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }

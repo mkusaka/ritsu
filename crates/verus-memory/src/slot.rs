@@ -1,11 +1,5 @@
 use super::sync::{Arc, Mutex};
-
-include!("transitions.rs");
-
-macro_rules! rust_items {
-    ($($item:item)*) => { $($item)* };
-}
-slot_transitions!(rust_items);
+use crate::transitions::{close, publish, take, Slot, TryTakeError};
 
 /// Called after publication or abandonment, outside the slot lock.
 /// Implementations must return normally. Receivers recheck the slot

@@ -4,15 +4,17 @@ use loom::{
     sync::{Arc, Mutex},
     thread,
 };
-include!("../../../verus-memory/src/transitions.rs");
 include!("../../../verus-async/src/waiter.rs");
-include!("../../src/oneshot_steps.rs");
+#[path = "../../src/oneshot_steps.rs"]
+mod steps;
+#[path = "../../../verus-memory/src/transitions.rs"]
+mod transitions;
+use steps::*;
+use transitions::*;
 macro_rules! run {
     ($($item:item)*) => { $($item)* };
 }
 waiter_transitions!(run);
-slot_transitions!(run);
-oneshot_steps!(run);
 
 #[test]
 fn repoll_replacement_abandonment_and_delivery_preserve_observers() {

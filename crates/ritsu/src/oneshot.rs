@@ -9,6 +9,11 @@ use std::{
     task::{Context, Poll, Waker},
 };
 use verus_async::waiter::{claim, register};
+use verus_memory::transitions::{close, publish, take, Slot, TryTakeError};
+
+#[path = "oneshot_steps.rs"]
+mod steps;
+use steps::{complete, poll_once, retire};
 
 impl verus_memory::Observer for AtomicWaker {
     fn notify(&self) {
@@ -16,14 +21,6 @@ impl verus_memory::Observer for AtomicWaker {
         deliver(self.take());
     }
 }
-
-include!("oneshot_steps.rs");
-macro_rules! run { ($($i:item)*)=>{$($i)*}; }
-macro_rules! internal_slot {
-    ($slot:item $error:item $($i:item)*)=>{ $slot #[doc(hidden)] $error $($i)* };
-}
-verus_memory::slot_transitions!(internal_slot);
-oneshot_steps!(run);
 
 type Shared<T> = Arc<Mutex<(Slot<T>, Option<Waker>)>>;
 /// The sending side. Dropping it without sending resolves the receiver with

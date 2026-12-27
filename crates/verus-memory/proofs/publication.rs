@@ -1,34 +1,10 @@
 use vstd::prelude::*;
 
-include!("../src/transitions.rs");
-
-// Match signatures explicitly so drift is caught at expansion time.
-macro_rules! checked_items {
-    ($slot:item $error:item
-     fn publish<T>($p:ident: &mut Slot<T>, $v:ident: T) -> Result<(), T> $publish:block
-     fn take<T>($r:ident: &mut Slot<T>) -> Result<T, TryTakeError> $take:block
-     fn close<T>($c:ident: &mut Slot<T>) -> Slot<T> $close:block
-    ) => {
-        verus! {
-            $slot
-            $error
-
-            fn publish<T>($p: &mut Slot<T>, $v: T) -> (out: Result<(), T>)
-                ensures published(*old($p), $v, *final($p), out),
-            $publish
-
-            fn take<T>($r: &mut Slot<T>) -> (out: Result<T, TryTakeError>)
-                ensures taken(*old($r), *final($r), out),
-            $take
-
-            fn close<T>($c: &mut Slot<T>) -> (out: Slot<T>)
-                ensures *final($c) == Slot::<T>::Closed, out == *old($c),
-            $close
-        }
-    };
-}
-
-slot_transitions!(checked_items);
+// The contracts are in the production file. This client proves what a history
+// of such steps conserves.
+#[path = "../src/transitions.rs"]
+mod transitions;
+use transitions::*;
 
 verus! {
 

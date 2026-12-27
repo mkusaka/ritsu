@@ -5,11 +5,12 @@ use loom::{
 use std::collections::VecDeque;
 include!("../../src/channel_steps.rs");
 include!("../../src/channel/actor_steps.rs");
-include!("../../../verus-memory/src/transitions.rs");
+#[path = "../../../verus-memory/src/transitions.rs"]
+mod transitions;
+use transitions::*;
 macro_rules! run { ($($i:item)*)=>{$($i)*}; }
 channel_steps!(run);
 actor_steps!(run);
-slot_transitions!(run);
 
 #[test]
 fn accepted_call_racing_cancellation_has_one_response_owner() {

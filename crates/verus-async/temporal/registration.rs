@@ -105,38 +105,7 @@ mod publication {
 use vstd::simple_pptr::PPtr;
 use super::{Handshake,Phase,transition,valid as handshake_valid,preservation,register,claim};
 include!("../../verus-memory/proofs/publication.rs");
-include!("../../ritsu/src/oneshot_steps.rs");
-
-macro_rules! checked_once {
-    (fn complete<T,W>($s:ident:&mut Slot<T>,$w:ident:&mut Option<W>,$v:ident:T)->(Result<(),T>,Option<W>) $publish:block
-     fn retire<T,W>($a:ident:&mut Slot<T>,$b:ident:&mut Option<W>)->(Slot<T>,Option<W>) $retire:block
-     fn poll_once<T,W>($m:ident:&mut Slot<T>,$q:ident:&mut Option<W>,$n:ident:W)
-        ->(Result<T,TryTakeError>,Option<W>,Option<W>) $poll:block) => {
-        verus! {
-            fn complete<T,W>($s:&mut Slot<T>,$w:&mut Option<W>,$v:T)->(out:(Result<(),T>,Option<W>))
-                ensures published(*old($s),$v,*final($s),out.0),out.1==*old($w),final($w).is_none(),
-                    exclusive(*final($s),*final($w)),
-            $publish
-
-            fn retire<T,W>($a:&mut Slot<T>,$b:&mut Option<W>)->(out:(Slot<T>,Option<W>))
-                ensures out==(*old($a),*old($b)),*final($a)==Slot::<T>::Closed,final($b).is_none(),
-                    exclusive(*final($a),*final($b)),
-            $retire
-
-            fn poll_once<T,W>($m:&mut Slot<T>,$q:&mut Option<W>,$n:W)
-                ->(out:(Result<T,TryTakeError>,Option<W>,Option<W>))
-                ensures taken(*old($m),*final($m),out.0),out.1==*old($q),
-                    exclusive(*final($m),*final($q)),
-                    if *old($m)==Slot::<T>::Empty {
-                        *final($q)==Some($n) && out.2.is_none()
-                    } else {
-                        final($q).is_none() && out.2==Some($n)
-                    },
-            $poll
-        }
-    }
-}
-oneshot_steps!(checked_once);
+include!("../temporal/oneshot_steps.rs");
 include!("../temporal/oneshot_session.rs");
 
 verus! {

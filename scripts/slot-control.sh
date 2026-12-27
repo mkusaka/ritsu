@@ -29,7 +29,7 @@ if "$verus" "$tmp/proofs/publication.rs" > "$tmp/mutant.log" 2>&1; then
     exit 1
 fi
 if ! grep -Fq 'error: postcondition not satisfied' "$tmp/mutant.log" ||
-   ! grep -Fq 'ensures taken(' "$tmp/mutant.log"; then
+   ! grep -Fq 'Slot::Empty => *final(slot) == *old(slot) && out == Err::<T, _>(TryTakeError::Empty)' "$tmp/mutant.log"; then
     cat "$tmp/mutant.log" >&2
     exit 1
 fi

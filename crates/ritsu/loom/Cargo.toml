@@ -8,3 +8,7 @@ publish = false
 
 [dev-dependencies]
 loom = "0.7.3"
+
+# Verus sets this while it verifies. Contracts are attached under it.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
