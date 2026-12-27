@@ -17,7 +17,9 @@ retire_steps!(rust_items);
 observe_marker_steps!(rust_items);
 tail_steps!(rust_items);
 batch_claim_steps!(rust_items);
-debit_steps!(rust_items);
+#[path = "../active_count.rs"]
+mod active_count;
+use active_count::debit;
 marker_steps!(rust_items);
 generation_steps!(rust_items);
 stage_steps!(rust_items);
@@ -930,6 +932,32 @@ mod tests {
             }
             assert_eq!(pool.available(), 2);
         }
+    }
+
+    #[test]
+    fn active_replays_preserve_a_reissued_loan_and_the_live_peer() {
+        let (pool, mut batch, epoch) = detached_boundary_pair();
+        let mut left = outstanding(&batch);
+        assert_eq!(left, 2);
+        let tag = data_tag(epoch, 255).unwrap();
+        complete_active(&mut batch, tag, i32::MIN, &mut left).unwrap();
+        let mut reused = pool.try_acquire().unwrap();
+        assert_eq!(&*reused, &[0; 16]);
+        reused.fill(9);
+        for invalid in [tag, data_tag(epoch - 1, 0).unwrap(), u64::MAX] {
+            assert!(complete_active(&mut batch, invalid, 8, &mut left).is_err());
+            assert_eq!(left, 1);
+            assert_eq!(outstanding(&batch), 1);
+            assert_eq!(pool.available(), 0);
+            assert_eq!(&*reused, &[9; 16]);
+        }
+        let first = data_tag(epoch, 0).unwrap();
+        complete_active(&mut batch, first, 3, &mut left).unwrap();
+        assert_eq!(left, 0);
+        assert_eq!(pool.available(), 1);
+        assert_eq!(&*reused, &[9; 16]);
+        drop(reused);
+        assert_eq!(pool.available(), 2);
     }
 
     #[test]

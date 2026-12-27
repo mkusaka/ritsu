@@ -240,18 +240,9 @@ proof fn suffix_removed<T>(v:Seq<Option<T>>,cut:nat)
 }
 }
 
-macro_rules! verify_debit {
-    (fn debit<T>($x:ident:Option<T>,$n:ident:&mut usize)->Option<T> $body:block) => {
-        verus! {
-            fn debit<T>($x:Option<T>,$n:&mut usize)->(out:Option<T>)
-                requires $x.is_some() ==> *old($n)>0,
-                ensures out==$x,
-                    *final($n) as int + (if out.is_some() {1int} else {0int}) == *old($n),
-            $body
-        }
-    };
-}
-debit_steps!(verify_debit);
+#[path = "../src/active_count.rs"]
+mod active_count;
+use active_count::debit;
 
 verus! {
 proof fn subtract_claim<T>(v:Seq<Option<T>>,i:int,end:nat)

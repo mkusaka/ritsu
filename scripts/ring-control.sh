@@ -218,13 +218,14 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verif
 fi
 echo 'Rejected trusting a slot index without checking its generation'
 
-sed 's/\*left-=1;/\*left-=0;/' crates/ritsu/src/drain_steps.rs >"$tmp/src/drain_steps.rs"
-if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verify-root --verify-function debit >"$tmp/log" 2>&1 ||
+sed 's/\*left -= 1;/\*left -= 0;/' crates/ritsu/src/active_count.rs >"$tmp/src/active_count.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verify-module active_count >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'debit_steps!(verify_debit)' "$tmp/log"; then
+   ! grep -Fq 'final(left)' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi
+cp crates/ritsu/src/active_count.rs "$tmp/src/"
 echo 'Rejected completing a live slot without spending its outstanding credit'
 
 sed 's/data_tag(epoch,batch.len())/data_tag(epoch,0)/' crates/ritsu/src/ring_steps.rs >"$tmp/src/ring_steps.rs"

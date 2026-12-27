@@ -140,6 +140,49 @@ def check(driver, budget, owner, io, primitives):
     let claimed = claim_batch(batch, token, |flight| flight.token);
     finish_slot(debit(claimed, left), rc)
     """)
+    exact(owner, "fn run_batch(", """
+    for slot in &mut *batch {
+        slot.as_mut().unwrap().publish(ring)?;
+    }
+    *entered = true;
+    let mut outstanding = batch.len();
+    let mut watch = stall_ns.map(Watch::new);
+    while outstanding != 0 {
+        let before = outstanding;
+        match enter(ring, watch.as_ref()) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+        for cqe in ring.completion() {
+            complete_active(batch, cqe.user_data(), cqe.result(), &mut outstanding)?;
+        }
+        if reset_after_progress(before, outstanding) {
+            watch = stall_ns.map(Watch::new);
+        }
+    }
+    Ok(())
+    """)
+    exact(owner, "fn drive(", """
+    let mut batch = Vec::with_capacity(reserve);
+    let mut epoch = 0u64;
+    let mut incoming = std::collections::VecDeque::with_capacity(reserve);
+    while inbox.recv_batch_blocking(&mut incoming).is_ok() {
+        let mut entered = false;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            stage(&mut batch, &mut incoming, epoch)?;
+            run_batch(&mut ring, &mut batch, &mut entered, stall_ns)
+        }))
+        .unwrap_or_else(|_| Err(io::Error::other("ring batch panicked")));
+        if let Err(err) = result {
+            let frozen = freeze(inbox, batch);
+            recover(ring, frozen, entered, recovery);
+            return Err(err);
+        }
+        epoch += 1;
+    }
+    Ok(())
+    """)
     exact(owner, "fn complete(", """
         finish_slot(claim_batch(batch, token, |flight| flight.token), rc)
     """)
@@ -485,6 +528,11 @@ def verify():
         (2, ".user_data(entry.token)", ".user_data(0)"),
         (2, "debit(claimed,left)", "claimed"),
         (2, "decode_result(rc)", "decode_result(0)"),
+        (2, "*entered=true;", "*entered=false;"),
+        (2, "letmutoutstanding=batch.len();", "letmutoutstanding=0;"),
+        (2, "complete_active(batch,cqe.user_data(),", "complete_active(batch,0,"),
+        (2, "recover(ring,frozen,entered,recovery)", "recover(ring,frozen,false,recovery)"),
+        (2, "epoch+=1;", "epoch+=0;"),
         (2, "flight.finish(result);", "drop(flight);"),
         (2, "isolate(||drop(buffer));", "drop(buffer);"),
         (2, "entry.reply.take();", "None;"),
@@ -511,7 +559,7 @@ def verify():
                 raise
         else:
             raise ValueError(f"accepted ring mutation: {old}")
-    print("Checked ring settlement order and rejected forty-seven source mutations.")
+    print("Checked ring settlement order and rejected fifty-two source mutations.")
 
 
 if __name__ == "__main__":
