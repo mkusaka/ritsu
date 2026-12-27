@@ -15,7 +15,7 @@ fn close_prefix<T>(value:T,budget:usize)->(out:T)
 {
     let (p,Tracked(mut s),Tracked(root),Tracked(mut view))=create(value);
     proof {root.agree(&s.credit);}
-    let loan=&ptr_ref(p as *const Allocation<T>,Tracked(root.borrow())).value;
+    let loan=owner_value!(wrap_owner(p),[verus_exec_expr!(Tracked(&root))]);
     let trial=clone_prefix(p,Tracked(&mut s),Tracked(&root),Tracked(&mut view),budget);
     if let Ok(Some(extra))=trial {
         let Tracked(after)=release(p,Tracked(s),extra,Tracked(&mut view),|_ignored:T| ()).unwrap_err();
@@ -131,7 +131,7 @@ fn measured_retain<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<&mut Pool<T>>,
         assert(pool.count.hist().contains_timestamp(pool.last));
         assert(pool.count.hist().is_max_timestamp(pool.last));
     }
-    let header=ptr_ref(p as *const Allocation<T>,Tracked(root.borrow()));
+    let header=wrap_owner(p).allocation(Tracked(root));
     let (candidate,Ghost(first),Ghost(at),misses)=super::read_until_match(&header.owners,
         Tracked(&pool.count),Tracked(&mut *vs),Ghost(pool.last));
     proof {
@@ -154,7 +154,7 @@ fn retire_measured<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<Pool<T>>,
         forall|v:ThreadView| #[trigger] pool.seen.contains(v) ==> final(vs)@.contains(v),
 {
     proof {root.agree(&pool.credit);}
-    let loan=&ptr_ref(p as *const Allocation<T>,Tracked(root.borrow())).value;
+    let loan=owner_value!(wrap_owner(p),[verus_exec_expr!(Tracked(&root))]);
     let tracked mut active=pool;
     let (trial,misses)=measured_retain(p,Tracked(&mut active),Tracked(&root),Tracked(&mut *vs));
     if let Some(peer)=trial {

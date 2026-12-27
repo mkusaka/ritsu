@@ -43,7 +43,7 @@ fn during_release<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,lock:&Atomi
     let Tracked(mut entry)=acquire::<T>(lock,Tracked(&mut *g),Tracked(&mut *vs)).unwrap();
     let ghost acquired=vs@;
     proof {root.agree(&roots.credit);}
-    let slot=&ptr_ref(a as *const Allocation<Slot<T>>,Tracked(root.borrow())).value;
+    let slot=owner_value!(wrap_owner(a),[verus_exec_expr!(Tracked(root))]);
     let Tracked(mut live)=release(p,Tracked(payload),Tracked(peer),Tracked(&mut *vs),|_ignored:T| ()).unwrap_err();
     let ghost debited=vs@;
     let ghost prior=live.last;

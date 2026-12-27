@@ -30,7 +30,7 @@ fn collect<T>(p:*mut Allocation<T>,a:*mut Allocation<Slot<T>>,
     let tracked mut permission=permission;
     let tracked mut view=caller;
     proof {root.agree(&anchor.credit);}
-    let slot=&ptr_ref(a as *const Allocation<Slot<T>>,Tracked(root.borrow())).value;
+    let slot=owner_value!(wrap_owner(a),[verus_exec_expr!(Tracked(&root))]);
     let Tracked(rest)=release(p,Tracked(payload),Tracked(active),Tracked(&mut view),|_ignored:T| ()).unwrap_err();
     let held=slot.borrow(Tracked(&permission)).as_ref().unwrap();
     let n=locked_count(p,Tracked(&rest),Tracked(held.1.borrow()),Tracked(&mut view));

@@ -3949,3 +3949,15 @@ allocation supplies non-nullness, initialization and provenance. The
 mutation returns null from the shared extraction. The conversion from
 a native `NonNull::as_ref` call to a permissioned `ptr_ref` and the
 allocator and Box conversions remain trusted.
+
+### B329. One checked header borrow in weak ownership clients
+
+The counted clone, fast release, upgrade, detachment, slab admission,
+slab debit and measured retry clients now route their payload or count
+access through B328's wrapped owner. Payload accesses compile the
+production `owner_value!` expression. The shared loan requires a
+matching initialized fractional resource and returns a reference
+bounded by the life of that share. This leaves the conversion to
+`ptr_ref` at one point in the weak owner implementation. The B328
+mutation checks the common raw extraction. No new unsafe operation
+or trusted primitive is introduced.

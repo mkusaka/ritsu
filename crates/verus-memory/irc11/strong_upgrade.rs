@@ -82,7 +82,7 @@ fn upgrade<T>(a:*mut Allocation<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>>,
 {
     let tracked mut current=roots;
     proof {weak.agree(&current.credit);}
-    let slot=&ptr_ref(a as *const Allocation<Slot<T>>,Tracked(weak.borrow())).value;
+    let slot=owner_value!(wrap_owner(a),[verus_exec_expr!(Tracked(weak))]);
     let ghost before=roots.n;
     let ghost origin=vs@;
     let (root,(p,claimed))=upgrade_pair!(verus_exec_expr!(slot.borrow(Tracked(guard))),stored,verus_exec_expr!({
@@ -107,7 +107,7 @@ fn denied<T>(a:*mut Allocation<Slot<T>>,Tracked(roots):Tracked<&Pool<Slot<T>>>,
     ensures out,
 {
     proof {weak.agree(&roots.credit);}
-    let slot=&ptr_ref(a as *const Allocation<Slot<T>>,Tracked(weak.borrow())).value;
+    let slot=owner_value!(wrap_owner(a),[verus_exec_expr!(Tracked(weak))]);
     let result=upgrade_pair!(verus_exec_expr!(slot.borrow(Tracked(guard))),_payload,(),());
     result.is_none()
 }

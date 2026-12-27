@@ -52,7 +52,7 @@ fn takeover<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,lock:&AtomicUsize
     }
     // Exercise the real surviving pointer after the predecessor has
     // released both its credits. Only then begin the new last drop.
-    let value=&ptr_ref(ptr as *const Allocation<T>,Tracked(new_share.borrow().borrow())).value;
+    let value=owner_value!(wrap_owner(ptr),[verus_exec_expr!(Tracked(new_share.borrow()))]);
     assert(*value==payload.credit.resource().value().value);
     let tracked mut successor=*observer;
     let next=last_probe(ptr,Tracked(&mut surviving),new_share,Tracked(&mut successor));

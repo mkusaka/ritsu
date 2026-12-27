@@ -82,7 +82,7 @@ fn retain_observed<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
         },
 {
     proof {h.agree(&s.credit); ThreadView::contains_refl(vs@);}
-    let header=ptr_ref(p as *const Allocation<T>,Tracked(h.borrow()));
+    let header=wrap_owner(p).allocation(Tracked(h));
     let tracked rel=ReleaseViewSeen::new();
     let view=Tracked(&mut *vs);
     let fence=Tracked(rel);

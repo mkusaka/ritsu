@@ -67,7 +67,7 @@ fn try_shared_release<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
         },
 {
     proof {h.agree(&s.credit);}
-    let header=ptr_ref(p as *const Allocation<T>,Tracked(h.borrow()));
+    let header=wrap_owner(p).allocation(Tracked(&h));
     let previous=snapshot(header,Tracked(&*s),Tracked(&mut *vs));
     let origin=Ghost(old(vs)@);
     let header_view=Tracked(&mut *vs);

@@ -21,7 +21,7 @@ fn claim<T>(p:*mut Allocation<Node<T>>,Tracked(s):Tracked<&Pool<Node<T>>>,
         },
 {
     proof {owner.agree(&s.credit); ThreadView::contains_refl(vs@);}
-    let node=&ptr_ref(p as *const Allocation<Node<T>>,Tracked(owner.borrow())).value;
+    let node=owner_value!(wrap_owner(p),[verus_exec_expr!(Tracked(owner))]);
     let tracked rel=ReleaseViewSeen::new();
     let view=Tracked(&mut *vs);
     let fence=Tracked(rel);
@@ -79,7 +79,7 @@ fn acquire<T>(p:*mut Allocation<Node<T>>,retired:bool,Tracked(s):Tracked<&mut Po
     proof {ThreadView::contains_refl(vs@);entry.agree(&s.credit);}
     group_claim!(
         @steps retired,
-        header=verus_exec_expr!(ptr_ref(p as *const Allocation<Node<T>>,Tracked(entry.borrow()))),
+        header=verus_exec_expr!(wrap_owner(p).allocation(Tracked(entry))),
         fresh=verus_exec_expr!({
             let seen=snapshot(header,Tracked(&*s),Tracked(&mut *vs));
             let ghost observed=vs@;

@@ -33,7 +33,7 @@ fn clear<T>(owner:*mut Allocation<T>,a:*mut Allocation<Slot<T>>,lock:&AtomicUsiz
     let Tracked(mut entry)=acquire::<T>(lock,Tracked(&mut *g),Tracked(&mut *vs)).unwrap();
     let ghost acquired=vs@;
     proof {root.agree(&roots.credit);}
-    let slot=&ptr_ref(a as *const Allocation<Slot<T>>,Tracked(root.borrow())).value;
+    let slot=owner_value!(wrap_owner(a),[verus_exec_expr!(Tracked(root))]);
     let held=slot.borrow(Tracked(&entry)).as_ref().unwrap();
     let Tracked(rest)=release(owner,Tracked(payload),Tracked(active),Tracked(&mut *vs),
         |_ignored:T| ()).unwrap_err();

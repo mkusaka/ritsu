@@ -80,7 +80,7 @@ fn debit<T>(p:*mut Allocation<Node<T>>,Tracked(s):Tracked<&Pool<Node<T>>>,
         assert(g.auth@.dom().len()>0);
         owner.agree(&s.credit);
     }
-    let node=&ptr_ref(p as *const Allocation<Node<T>>,Tracked(owner.borrow())).value;
+    let node=owner_value!(wrap_owner(p),[verus_exec_expr!(Tracked(owner))]);
     let tracked rel=ReleaseViewSeen::new();
     let view=Tracked(&mut *vs);
     let fence=Tracked(rel);

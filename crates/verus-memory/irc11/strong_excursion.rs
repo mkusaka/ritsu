@@ -25,7 +25,7 @@ fn excursion<T>(a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,Tracked(g):Tracked<
     let ghost up=vs@;
     let ghost locked=published(g);
     proof {owner.borrow().agree(&live.credit);}
-    let value=&ptr_ref(p as *const Allocation<T>,Tracked(owner.borrow().borrow())).value;
+    let value=owner_value!(wrap_owner(p),[verus_exec_expr!(Tracked(owner.borrow()))]);
     assert(*value==payload.credit.resource().value().value);
     let rest=drop_peer(a,lock,Tracked(&mut *g),Tracked(&current),Tracked(root.borrow()),p,
         Tracked(live),owner,Tracked(&mut *vs));
