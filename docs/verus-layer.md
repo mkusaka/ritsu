@@ -19,7 +19,7 @@ new [affected check](proof-guide.md#run-it) addresses that independently.
 ## What works
 
 - No proof uses `assume`, `admit`, `external_body` or `assume_specification`.
-  One `external_type_specification` exists.
+  The one `external_type_specification` belonged to a deleted worker backend.
 - 393 of 410 roots reach production source.
 - Negative controls check the expected message, not only the exit code.
 - Verification is cheap. Of 242 roots, 9 need more than ten CPU seconds.
@@ -33,7 +33,7 @@ new [affected check](proof-guide.md#run-it) addresses that independently.
 | verus-memory/irc11, debug verifier | 32 | 356 s | 3.5 s | 112 s |
 
 The reported 32 minute run used 259 CPU seconds for 187 roots. It waited for
-a busy machine. The irc11 maximum is worker_visits, which was stopped early.
+a busy machine. The irc11 maximum is worker_visits, since deleted, which was stopped early.
 In an earlier run it exceeded its resource limit on macOS. This work does not
 change any of its inputs.
 

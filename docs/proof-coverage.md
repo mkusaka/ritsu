@@ -51,8 +51,8 @@ The [ledger](p0.md) distinguishes three boundaries identified in review.
   The driver lock and OS deletion are still trusted.
 - Edge refresh and reentrant detach refer to inline-readiness. The default
   driver uses BorrowedEvent.
-- Credit subtraction and the wake handshakes have separate proofs. See
-  [below](#wake-handshakes) for what each of them covers.
+- Credit subtraction and the wake handshake have separate proofs. See
+  [below](#wake-handshake) for what each of them covers.
 
 These claims are accurate but easy to overread.
 

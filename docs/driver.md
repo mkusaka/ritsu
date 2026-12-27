@@ -354,8 +354,6 @@ per-row percentiles, in microseconds.
 |---|---:|---:|
 | fixed, reactor thread | 34.3 | 45.1 |
 | fixed, worker | 21.2 | 28.5 |
-| embedded, reactor thread | 34.1 | 45.1 |
-| embedded, worker | 21.0 | 28.8 |
 | Tokio, split runtimes | 21.2 | 30.2 |
 | Tokio, shared runtime | 13.0 | 18.6 |
 

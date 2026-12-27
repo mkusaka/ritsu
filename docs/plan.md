@@ -84,14 +84,13 @@ for a whole HTTP request body, SECURITY.md and the first property tests.
 
 An external review on 2026-12-27 found the evidence strong and the public
 API behind it. Items 1 and 2, join errors and rejected futures, are done.
-Take the rest in order before adding worker backends or
-primitives. Proof work follows the [proof backlog](#proof-backlog), which
+Take the rest in order before adding primitives. Proof work follows the [proof backlog](#proof-backlog), which
 puts shipped behavior ahead of further abstract clients.
 
 | Order | Work | Accept when |
 | --- | --- | --- |
 | 3 | Done: workers wait for their own sockets and timers by default on Linux and macOS. No limit broke in two complete runs, see [defaults](defaults.md) | Close the distance to Tokio at 1,000 connections |
-| 4 | Decided: the mutex inbox is the only backend. The owner approved deleting Ticket, Inline, Atomic, AtomicSlots and Embedded with their proofs | Group L removes them now. Do not add work to them |
+| 4 | Done: the mutex inbox is the only worker backend. Ticket, Inline, Atomic, AtomicSlots, Embedded and the experimental local executors are deleted with their proofs | Repeat the two-hour soak, since the [earlier runs](soak.md) used a deleted scheduler |
 | 5 | Prepare for publication | A license, documented public items (316 missing_docs warnings at a834982) and a small HTTP service under sustained load |
 
 The macOS driver now uses [kqueue](io.md#macos-readiness), which removes the
@@ -123,7 +122,7 @@ expected benefit. L marks work group L has started.
 | 4 | Timers | Tokio keeps a hierarchical wheel in the runtime driver | A BTreeMap behind one mutex and a separate thread. The verus-memory wheel now supports next-deadline lookup and opt-in overflow storage. The original bounded API is unchanged, see [time](time.md) | Keep the tree. The [long-range sweep](time.md#jump-and-overflow-measurement) loses by 4.6x. Reduce sparse storage and migration overhead before driver integration | Open |
 | 5 | Admission | Tokio and smol spawn never report Full | Bounded per worker, with spawn_wait and pinned waiting forms | The bound moves from the worker to a scope, see [task core](task-core.md#limits-for-clients). Unlimited is an explicit choice for trusted work | Changed with the task core |
 | 6 | Blocking work | Pools grow on demand, up to 512 threads in Tokio and 500 in blocking. Tokio also has block_in_place | A shared pool grows to 512 threads and exits when idle. block_in_place is not feasible while started tasks stay put | Tune the limits | Done |
-| 7 | Task layout | Tokio uses one allocation and boxes futures above 16 KiB. async-task also uses one allocation | Separate by default, one allocation in the embedded backend | Bounded embedding as default, see priority 4 | Open |
+| 7 | Task layout | Tokio uses one allocation and boxes futures above 16 KiB. async-task also uses one allocation | Two allocations for a remote job, see [worker storage](runtime.md) | One allocation for small futures, behind the same inbox. Measure first. The deleted embedded backend used less memory per task but more CPU, with longer tails, see [defaults](defaults.md) | Open |
 | 8 | Ecosystem | Tokio traits, futures-io, hyper and TLS integrations | ritsu-compat, ritsu-http, ritsu-tls and ritsu-ws | Real applications, then HTTP/2 | Done |
 | 9 | Testing and diagnosis | Tokio can pause and advance its clock and exposes runtime metrics | io::TestClock is scoped to an executor or future. Counters are opt-in | Auto-advance on worker runtimes | Partly done |
 | 10 | Shutdown | Tokio offers shutdown_timeout and shutdown_background | Both, plus a graceful form and a report of stuck workers | None | Done |
@@ -151,13 +150,17 @@ abstract client that does not close a row has low priority.
 | 4 | Channel, rendezvous and budget fixes from the usability backlog | Queue position survives a lost race, accepted values are never lost, and every loop yields within its budget |
 | 5 | Woken-child sets and shared futures, once merged | A wake during a poll causes another poll. A removed child is never polled |
 | 6 | [Child signalling](process-proof.md) is checked under exclusive reaping. Review external reapers | Kill and reap exclude each other, so a reused process ID is never signalled |
-| 7 | [Proof coverage](proof-coverage.md) is now reported by scripts/proof-coverage.py. The return and rescan handshakes have [iRC11 clients](storage.md) and Loom tests. Keep receipt and OS notification assumptions visible | Both handshakes have proofs with controls, ledger wording matches the report, and the check gates CI once parallel work settles |
+| 7 | [Proof coverage](proof-coverage.md) is now reported by scripts/proof-coverage.py. The return handshake has an [iRC11 client](storage.md) and Loom tests. Keep receipt and OS notification assumptions visible | The handshake has proofs with controls, ledger wording matches the report, and the check gates CI once parallel work settles |
 
-A core review on 2026-12-27 named the atomic worker loop, drive and steal
-with the callbacks they can trigger, as the most dangerous unproved spot. A
-spawn_wait waker could consume the worker's park token and strand it. The
-Loom model had replaced that callback with a no-op. Models of parking must
-include every user callback that can run between arming and parking.
+A core review on 2026-12-27 found that a spawn_wait waker could consume the
+park token of a worker and strand it. The Loom model had replaced that
+callback with a no-op. The worker loop concerned is deleted, but the lesson
+holds. Models of parking must include every user callback that can run between
+arming and parking.
+
+Progress of a task that is woken any number of times or cancelled on a worker
+has no proof. The one that existed described a deleted scheduler. The
+[refill witness](vacancy-proof.md) covers one pending turn before cancellation.
 
 **Partly provable.** Split the row and state which part remains assumed.
 
@@ -173,7 +176,7 @@ include every user callback that can run between arming and parking.
 | Assumption | Evidence to strengthen instead |
 | --- | --- |
 | Unwinding, panicking destructors and hostile wakers | Miri, Loom and fault injection at every callback |
-| Pin projection and stable Arc addresses for inline tasks | Miri under both borrow models and independent review of each [unsafe site](unsafe-sites.txt) |
+| Pin projection and stable Arc addresses | Miri under both borrow models and independent review of each [unsafe site](unsafe-sites.txt) |
 | Kernel behavior for epoll, kqueue and io_uring | Native endurance and fault runs on each supported platform |
 | Standard library Mutex, Condvar and Arc | Loom substitutes and the documented contracts |
 
@@ -205,7 +208,6 @@ before they land.
 
 | Group L scope | Paths |
 | --- | --- |
-| Removal of the five experimental backends | crates/ritsu/src/runtime, ticket_*.rs, their proofs, Loom clients and scripts |
 | Shared macros become plain functions with contracts, see [the assessment](verus-layer.md) and [the guide](proof-guide.md). Both groups converted three files twice, so the rest is split | Group L: crates/ritsu/src/runtime, crates/ritsu/src/channel, crates/verus-async, and the HTTP, WebSocket and compat crates. Cloud group: crates/verus-memory and crates/ritsu/src/io, sync, uring, blocking and time. Files at the top of crates/ritsu/src are open, announce one here first. Controls should use scripts/mutate.py |
 
 ## Implementation milestones
@@ -215,10 +217,10 @@ None of these milestones establishes production readiness.
 
 | Milestone | Implemented and tested | Remaining acceptance work |
 | --- | --- | --- |
-| M1 | [One-shot through join](e2e.md), [phase counts](compact.md) | Refine concrete queue service and last-reference cleanup |
+| M1 | [One-shot through join](e2e.md) | Refine concrete queue service and last-reference cleanup |
 | M2 | [Waiters and permits](primitives.md), [bounded CAS FIFO](queue.md) | Verify waiter storage and weak-memory publication in the scheduler |
-| M3 | [Bounded mailbox](mailbox.md), composed witness, optional compact storage and [owned files](files.md) | Prove payload indexing, pinning and driver teardown |
-| M4 | [Transfer and group cleanup](worker-cleanup.md), [ticket executor](ticket-executor.md) | Connect worker locks to the model and establish conditional service |
+| M3 | [Bounded mailbox](mailbox.md), composed witness and [owned files](files.md) | Prove payload indexing, pinning and driver teardown |
+| M4 | [Transfer and group cleanup](worker-cleanup.md), [return handshake](proof-coverage.md#wake-handshake) | Connect worker locks to the model and establish conditional service |
 | M5 | [File workload](soak.md), strict ring CI, allocation and failure controls | Two-hour bounded wait, six-lane loss and delay, and real descriptor exhaustion measured. Concurrent 30-minute process-local descriptor pressure passed. Bound unresolved shutdown and test sustained same-process pressure |
 
 ## Baseline and destination

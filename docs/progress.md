@@ -127,7 +127,7 @@ thread executions, scheduling fairness or the lock implementation.
 
 ## 2026-12-26 — M1 measurements and M3 compact experiment
 
-[Cold phase counts](compact.md) separate setup from first spawn. Ten matched
+[Cold phase counts](https://github.com/mkusaka/ritsu/blob/77dca017/docs/compact.md) separate setup from first spawn. Ten matched
 samples gave 9 total allocations on the reference and 6 on either compact
 configuration. Only the reserved small task used one spawn allocation.
 Five compact tests cover local state, remote wake, reuse and shutdown.
@@ -160,7 +160,7 @@ The earlier strict Linux ring CI job 160637209040 passed at e1b10bf.
 
 ## 2026-12-26 — M4 ticket scheduling and M5 service workload
 
-[TicketExecutor](ticket-executor.md) uses the seven-slot FIFO for real remote
+[TicketExecutor](https://github.com/mkusaka/ritsu/blob/38ba38c9/docs/ticket-executor.md) uses the seven-slot FIFO for real remote
 wakes. Native and Ohm tests passed 4/4, memory Loom passed 12/12 including
 the gate races. [Group cleanup](worker-cleanup.md) checks removal across two
 workers given terminal releases. [Soak](soak.md) ran for 150 seconds on the
@@ -172,7 +172,7 @@ ring smoke workload to Linux CI. Longer runs remain open.
 
 [Seven Linux jobs](https://github.com/mkusaka/ritsu/actions/runs/51955892601)
 passed at f804cbe, including 13 strict ring tests and 33,960 native file
-operations. The subsequent [burst check](compact.md) confirms 128 reserved
+operations. The subsequent [burst check](https://github.com/mkusaka/ritsu/blob/77dca017/docs/compact.md) confirms 128 reserved
 spawn allocations for 128 tasks but a slower first tick than the reference.
 The compact adapter and ticket executor remain opt-in and separate.
 
@@ -187,7 +187,7 @@ Local Linux cannot run the strict native suite. See [remaining work](follow-ups.
 The [last consumer](files.md) closes and drains abandoned operations with
 producers still alive. Gate checks cover terminal loss. Local file and ring
 tests passed 15/15 with kernel setup unavailable. CI now requires 60 seconds
-of native load. [Ticket scheduling](ticket-executor.md) supports exact
+of native load. [Ticket scheduling](https://github.com/mkusaka/ritsu/blob/38ba38c9/docs/ticket-executor.md) supports exact
 capacities, typed results and round-robin service across seven-slot shards.
 Stable and Ohm passed eight scheduler tests, memory Loom passed thirteen
 and Verus checked five routing items. Global FIFO and lock-free results
@@ -204,7 +204,7 @@ lease invocation and unbounded progress remain external assumptions.
 
 ## 2026-12-26 — Compact fast path and integrated checks
 
-[Compact](compact.md) defers waker creation, suppresses owner self-notification,
+[Compact](https://github.com/mkusaka/ritsu/blob/77dca017/docs/compact.md) defers waker creation, suppresses owner self-notification,
 links vacancies in the registry and directly polls the root. In paired bursts
 the first tick median fell from 14.78 to 4.87 microseconds and all 128 joins
 from 33.08 to 11.72 microseconds. Reserved cold setup plus one task now uses
@@ -232,7 +232,7 @@ slot reuse. Verus checked 100 items including imports. Three negative
 controls reject missing registration, missing restoration and early reuse.
 Assumptions include peer uniqueness, atomic linearization and fresh signals.
 
-[Ticket workers](ticket-pool.md) now steal movable admissions before first
+[Ticket workers](https://github.com/mkusaka/ritsu/blob/38ba38c9/docs/ticket-pool.md) now steal movable admissions before first
 poll. The claiming worker owns all later polls. Stable ran 20 integration
 tests, Ohm ran four new tests and Loom checked the rescan latch. The skew
 batch measured 2.195 ms versus 2.114 ms for existing stealing. Keep opt-in.
@@ -240,7 +240,7 @@ The shared admission and steal operations still acquire inbox locks.
 
 ## 2026-12-26 — Native compact storage and integration
 
-[Compact storage](compact.md) now pins the future and result in one owner
+[Compact storage](https://github.com/mkusaka/ritsu/blob/77dca017/docs/compact.md) now pins the future and result in one owner
 allocation. The all-feature runtime graph excludes async-task, which remains
 in the independent perf project. Reserved immediate spawns allocated 24
 bytes each in the single-task probe. The 128-task burst sampled peak fell
@@ -332,7 +332,7 @@ At 77dca017 the finite checkpoint client verified 105 items including
 imports, and the inductive queue partition verified 29 including imports.
 The former assumes repeated service of the sole outstanding turn. The
 latter assumes phase permissions and atomic cuts. See [E2E](e2e.md),
-[compact measurements](compact.md), [bounded streams](buffered.md) and
+[compact measurements](https://github.com/mkusaka/ritsu/blob/77dca017/docs/compact.md), [bounded streams](buffered.md) and
 the [remaining gates by component](p0.md).
 
 The blocking pool and setup handshake now use native bounded channels.
@@ -411,7 +411,7 @@ overlap. See [waiter evidence](primitives.md).
 [Remote control](runtime.md) now shares one result and cancellation
 allocation. A separately pinned job owns the user future. Measured
 admission went from three allocations to two and splitting an abort
-handle from one to zero. [Ticket signal reuse](ticket-executor.md)
+handle from one to zero. [Ticket signal reuse](https://github.com/mkusaka/ritsu/blob/38ba38c9/docs/ticket-executor.md)
 requires unique Arc ownership after quarantine. Warm sequential ticket
 launches used one allocation each. Escaped signals can require another.
 The E2E client verified 113 items including imports. See [bounds](e2e.md).
@@ -581,7 +581,7 @@ The strict Linux suite also exercises atomic admission with native files.
   and selected removal. Tests compare boxed identities and all positions
   in small wrapped queues. Arena iteration skips holes.
 - C. The atomic scheduler selectively signals an eligible thief. A peer
-  scan still precedes parking. The [worker samples](../perf/atomic-workers.csv)
+  scan still precedes parking. The [worker samples](https://github.com/mkusaka/ritsu/blob/ffd08200/perf/atomic-workers.csv)
   are noisy. Parking, fairness and the full weak-memory composition remain open.
 - D. The driver now detaches a FIFO per batch. The swap proof and its
   mutation passed. Ten ring Loom tests and seven Miri owner tests passed.
@@ -613,7 +613,7 @@ proving eventual reaper service remain open.
   linear ownership map. System scheduling is outside the guarantee.
 - C. Flattened atomic lanes avoid unused inbox allocations. At four
   workers and 1024 slots per worker the lifecycle measurement went from
-  1821 to 646 allocations. [Samples](../perf/worker-cold.csv) include
+  1821 to 646 allocations. [Samples](https://github.com/mkusaka/ritsu/blob/93730020/perf/worker-cold.csv) include
   thread startup and teardown, excluding application tasks.
 - D. The native monitor survives worker exit without retaining descriptors.
   The mixed-loss case deliberately discards three of eight actual CQEs
@@ -770,7 +770,7 @@ proving eventual reaper service remain open.
 - B. SC handle permissions now connect slab clone stacks to a physical
   counter. The linear client covers stale counts and final release
   by an owner distinct from the initial one.
-- C. [Sparse self-wake comparisons](../perf/sparse-pairs.csv) show lower
+- C. [Sparse self-wake comparisons](https://github.com/mkusaka/ritsu/blob/c7444250/perf/sparse-pairs.csv) show lower
   4096-slot scan costs. Capacity seven gets slightly slower. Forced
   scans retain coverage when publication hints are stale.
 - D. Buffer return and actual wait-queue poll now refine FIFO service.
@@ -788,7 +788,7 @@ proving eventual reaper service remain open.
 - C. Closed admission preserves the cursor across drain retries.
   At capacity 4096 the local single-CPU median fell from 2511 to 225 µs
   for the atomic pool. See [before](../perf/drain-before.csv) and
-  [after](../perf/drain-after.csv). Shutdown overlap and unstarted
+  [after](https://github.com/mkusaka/ritsu/blob/29a29675/perf/drain-after.csv). Shutdown overlap and unstarted
   cancellation are included in the SC checks.
 - D. [Native interruption tests](https://github.com/mkusaka/ritsu/actions/runs/51976811652/job/160703955377)
   passed on 2782c3b8, including missing completion without replay.
@@ -802,7 +802,7 @@ proving eventual reaper service remain open.
   and takes the oldest movable entry in a priority lane. Pinned entries
   stay on their owner. The service bound in [runtime](runtime.md) is
   conditional on victim visits and successful claims. [Alternating
-  pairs](../perf/victim-pairs.csv) do not establish a throughput win.
+  pairs](https://github.com/mkusaka/ritsu/blob/a809bbec/perf/victim-pairs.csv) do not establish a throughput win.
 - D. The physical count and listener checks passed with 24 verified
   items. The combined retirement check passed with 60 including imports.
   Omitting occupied slots from the report fails the loop invariant.
@@ -837,7 +837,7 @@ proving eventual reaper service remain open.
 - B. Closing a transport seals reservations. Rejected producers can no
   longer add shutdown work after the seal. Both inline and boxed variants
   share a conditional progress argument. Stalled owners can still block.
-- C. [Abort progress](../crates/verus-async/temporal/abort.rs) checks
+- C. [Abort progress](https://github.com/mkusaka/ritsu/blob/b502fffb/crates/verus-async/temporal/abort.rs) checks
   service through the packed FIFO and retained join. The SC history
   includes peer rotation, cancellation and a delayed stale ticket.
 - D. [Cursor service](fs.md) passed with 41 verified items including
@@ -854,7 +854,7 @@ proving eventual reaper service remain open.
 - B. [ShardedSlab](storage.md) provides explicit placement and per-shard
   leases without a global routing counter. This is a P1 building block.
   Unrestricted P0 memory refinement remains open.
-- C. [Embedded wakes](../perf/embedded-wakes.csv) reduce allocations
+- C. [Embedded wakes](https://github.com/mkusaka/ritsu/blob/509f5117/perf/embedded-wakes.csv) reduce allocations
   for 256 retained wakers from 511 to 256. The 4 KiB capture case holds
   about 1 MiB after shutdown. Keep this mode opt-in.
 - D. The [optional stall timer](uring.md) spends a fixed budget across
@@ -874,7 +874,7 @@ proving eventual reaper service remain open.
 - C. A 512-byte embedded-wake limit kept the small batch at one
   allocation per job and reduced 4 KiB escaped-waker retention from
   1,083,480 to 10,328 bytes. Large tasks used 512 allocations for 256
-  jobs. [Measurements](../perf/embedded-wakes.csv) include both layouts.
+  jobs. [Measurements](https://github.com/mkusaka/ritsu/blob/509f5117/perf/embedded-wakes.csv) include both layouts.
 - D. The combined serial and worker cursor check verified 87 items
   including imports. The selected predecessor cancellation test passed
   on stable and Ohm. OS-level work remains outside the proof.
@@ -888,7 +888,7 @@ proving eventual reaper service remain open.
   checks also cover wheel traversal and strict progression.
 - C. Under continuous local admission a ready peer previously waited
   for 96 local jobs. The regression test requires service within 33.
-  [Paired measurements](../perf/priority-pairs.csv) show placement
+  [Paired measurements](https://github.com/mkusaka/ritsu/blob/c7bde016/perf/priority-pairs.csv) show placement
   sensitivity. A first-tick priority variant was rejected.
 - D. Absolute and relative timeout disposition is shared. Verus-TLA
   checked 18 items, four deadline Loom tests and the strict Miri tie
@@ -1135,7 +1135,7 @@ Loom cases and the real worker race under strict Miri passed.
   rollback that merges a notification. B composes the mask, FIFO
   and slot ledger through both seals. Permanent emptiness still
   depends on service of outstanding reservations and claims.
-- C saves eight bytes per ticket slot. [Startup and warm data](ticket-executor.md)
+- C saves eight bytes per ticket slot. [Startup and warm data](https://github.com/mkusaka/ritsu/blob/38ba38c9/docs/ticket-executor.md)
   include the noisy retained-capture timings. The new reuse proof and
   controls check that an escaped signal cannot be reset.
 - D connects the weak gate to owned buffer dispatch. The 51 checks
@@ -1597,7 +1597,7 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
 - The isolated storage sweep passed 182 negative controls. The later
   physical anchor suite passed 19, covering denied upgrades before final
   release. The worker proof now composes pair resolution and withdrawal.
-- [Wake storage](wake-limits.md) has 1,760 samples on the fixed-placement
+- [Wake storage](https://github.com/mkusaka/ritsu/blob/be98496f/docs/wake-limits.md) has 1,760 samples on the fixed-placement
   revision. Measure placement separately before promotion. The Linux
   sampling job now reports host noise, raw rows and medians.
 - A local integration of typed join failures, rejected futures, capacity

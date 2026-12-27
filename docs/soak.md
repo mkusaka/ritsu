@@ -124,7 +124,7 @@ separate processes. Earlier vector-based runs remain separate baselines.
 ## Completed native release baseline
 
 [7e916174](https://github.com/mkusaka/ritsu/actions/runs/51958064456/job/160644799335)
-ran the ticket scheduler for 7,200,001 ms. Rechecking its terminal records
+ran the ticket scheduler, since deleted, for 7,200,001 ms. Rechecking its terminal records
 with `scripts/soak-report.py` at 7,200 seconds gave 2,215,873 rounds,
 35,453,968 jobs (17,726,984 aborted) and 53,180,952 file operations
 (16,889,615 cancelled). Descriptors started and ended at ten with a sampled

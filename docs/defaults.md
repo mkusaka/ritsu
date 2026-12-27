@@ -31,7 +31,7 @@ let runtime = Runtime::builder()
 > `Embedded` and `Atomic slots` below are the record behind that decision, and
 > the current code cannot reproduce them. Labels of
 > [defaults.py](../perf/defaults.py) changed from `mutex` to `ritsu`.
-
+>
 > Two runs with time-bounded polling clear the busy-worker limit. The
 > [replay](defaults-replay.md) misses the periodic timer limit, the
 > [other run](#second-run-of-the-worker-driver) meets it. Both defaults remained
@@ -406,9 +406,8 @@ times on the other. It is not used below.
 
 **The harness disadvantaged the embedded backend.** Socket scenarios use a
 capacity of 16,384 tasks per worker, to hold 5,000 connections. The cost of
-going idle in this backend grows with capacity, see
-[below](#embedded-backend). The spawn and memory results use the default
-capacity of 1,024 and are not affected.
+going idle in this backend grew with capacity. The spawn and memory results
+use the default capacity of 1,024 and are not affected.
 
 ## Results
 
