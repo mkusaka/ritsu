@@ -38,6 +38,10 @@ def project():
     running = block('fn running(&mut self) -> Option<&mut std::process::Child>')
     wait = block('fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>')
     kill = block('fn kill(&mut self) -> io::Result<()>')
+    signal = block('fn signal(&mut self, signal: rustix::process::Signal) -> io::Result<()>')
+    send = block('pub fn send_signal(&mut self, kind: SignalKind) -> io::Result<()>')
+    if SOURCE.count('kill_process(') != 1 or 'kill_process(' in ORPHAN:
+        raise ValueError("review named signal paths")
     drop = block('fn drop(&mut self)')
     sweep = block('fn sweep(&mut self)', ORPHAN)
     retention = re.fullmatch(r'\{\s*self\.children\s*\.retain_mut\(\|child\| (.+)\);\s*\}', sweep)
@@ -53,9 +57,17 @@ def project():
     wait = replace_once(wait, 'self.running()', '(' + running + ')')
     kill = replace_once(kill, 'self.running()', '(' + running + ')')
     kill = replace_once(kill, 'self.try_wait()?;', 'if self.try_wait().is_err() {return Err(());}')
+    signal = replace_once(signal, 'use rustix::process::{kill_process, Pid};', '')
+    signal = replace_once(signal, 'self.running()', '(' + running + ')')
+    signal = replace_once(signal, 'self.try_wait()?;', 'if let Err(())=self.try_wait() {return Err(());}')
+    signal = replace_once(signal, 'Ok(kill_process(Pid::from_child(process), signal)?)',
+                          'process.signal(signal)')
+    send = replace_once(send, 'rustix::process::Signal::from_named_raw(kind.as_raw())\n'
+                        '            .ok_or(io::ErrorKind::InvalidInput)?',
+                        'match kind {Some(s)=>s,None=>return Err(())}')
     drop = replace_once(drop, 'orphan::adopt(process);', 'return Some(process);')
     parts = {'TYPES': types, 'WAIT': wait, 'KILL': kill, 'DROP': drop[:-1] + 'None\n    }',
-             'SWEEP': '{' + retention[1] + '}'}
+             'SIGNAL': signal, 'SEND': send, 'SWEEP': '{' + retention[1] + '}'}
     code = TEMPLATE
     for key, val in parts.items():
         code = replace_once(code, '// ' + key, val)
@@ -68,6 +80,8 @@ def check(path, code):
     subprocess.run([verus, path], check=True)
     controls = [
         ('if self.try_wait().is_err() {return Err(());}', '', 'precondition not satisfied', 'process.kill()'),
+        ('if let Err(())=self.try_wait() {return Err(());}', '', 'precondition not satisfied', 'process.signal(signal)'),
+        ('self.handle.signal(signal)', 'self.handle.signal(0)', 'postcondition not satisfied', 'post_signal(sig)'),
         ('self.state = State::Lost;', '', 'postcondition not satisfied', 'out==old(self).status()'),
         ('matches!(child.try_wait(), Ok(None))', 'true', 'postcondition not satisfied', 'keep=='),
     ]

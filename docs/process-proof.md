@@ -30,7 +30,7 @@ opaque status and error representatives, and returns the value moved to
 predicate separately and composes it with Drop.
 
 Each process has a fixed identity, an arbitrary pair of wait results
-and a signal-attempt count. The first wait result covers a direct call,
+a signal-attempt count and the last named signal attempted. The first wait result covers a direct call,
 the second covers the extra check on drop. A signal requires an active
 process and a successful pending check. The handle postconditions hold
 for arbitrary valid states, even if a check happened earlier. Lost and
@@ -40,7 +40,17 @@ count. The wait stand-in and its environment model the assumptions above.
 Child construction, caller cancellation, OS actions, reaper scheduling
 and the global vector are outside the proof.
 
-The script also checks that removing the fresh wait, leaving a lost
+The named signal path checks both `Child::send_signal` and
+`Handle::signal`. The lookup is an arbitrary optional signal number.
+An invalid lookup returns an error without touching the handle. A valid
+lookup must forward that exact number on a pending wait, including when
+the attempted system call returns an error. The projection replaces the
+specific call using `Pid::from_child(process)` with a checked method on
+that process. Rustix validation, PID extraction and kernel delivery are
+external. The same exclusive reaping assumption applies to both paths.
+
+The script also checks that removing either fresh wait, changing the
+forwarded number, leaving a lost
 child marked Running or retaining an already reaped child fails a
 specific verification obligation. Linux integration coverage includes
 an externally reaped child before `start_kill`, cancelled waits,

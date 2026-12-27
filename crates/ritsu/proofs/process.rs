@@ -11,6 +11,7 @@ struct Process {
     next:Wait,
     later:Wait,
     sent:Ghost<nat>,
+    last_named:Option<i32>,
     result:Result<(),()>,
 }
 impl Process {
@@ -33,6 +34,17 @@ impl Process {
     {
         self.checked=false;
         self.sent=Ghost(self.sent@+1);
+        self.result
+    }
+    fn signal(&mut self,signal:i32)->(out:Result<(),()>)
+        requires old(self).active,old(self).checked,
+        ensures out==old(self).result,
+            *final(self)==(Process{checked:false,sent:Ghost(old(self).sent@+1),
+                last_named:Some(signal),..*old(self)}),
+    {
+        self.checked=false;
+        self.sent=Ghost(self.sent@+1);
+        self.last_named=Some(signal);
         self.result
     }
 }
@@ -85,6 +97,29 @@ impl Handle {
                 (if old(self).status()==Ok(None) {1nat} else {0nat}),
             old(self).state!=State::Running ==> *final(self)==*old(self),
     // KILL
+    spec fn post_signal(self,signal:i32)->Handle {
+        let q=self.post_kill();
+        if self.status()==Ok(None) {
+            Handle{process:Some(Process{last_named:Some(signal),..q.child()}),..q}
+        } else {q}
+    }
+    spec fn signal_result(self)->Result<(),()> {
+        match self.status() {
+            Ok(None)=>self.child().result,
+            Ok(Some(_))=>Ok(()),
+            Err(_)=>Err(()),
+        }
+    }
+    fn signal(&mut self,signal:i32)->(out:Result<(),()>)
+        requires old(self).valid(),
+        ensures final(self).valid(),*final(self)==old(self).post_signal(signal),
+            out==old(self).signal_result(),
+            final(self).child().incarnation==old(self).child().incarnation,
+            final(self).child().sent@==old(self).child().sent@+
+                (if old(self).status()==Ok(None) {1nat} else {0nat}),
+            old(self).status()==Ok(None) ==> final(self).child().last_named==Some(signal),
+            old(self).state!=State::Running ==> *final(self)==*old(self),
+    // SIGNAL
     fn dispose(&mut self)->(out:Option<Process>)
         requires old(self).valid(),
         ensures ({
@@ -98,6 +133,19 @@ impl Handle {
             &&& out.is_none() ==> *final(self)==q && !q.child().active
         }),
     // DROP
+}
+
+// kind is the outcome of rustix's named signal lookup.
+struct Child {handle:Handle}
+impl Child {
+    fn send_signal(&mut self,kind:Option<i32>)->(out:Result<(),()>)
+        requires old(self).handle.valid(),
+        ensures final(self).handle.valid(),
+            match kind { Some(sig)=>final(self).handle==old(self).handle.post_signal(sig)
+                    && out==old(self).handle.signal_result(),
+                None=>*final(self)==*old(self) && out==Err(()),
+            },
+    // SEND
 }
 
 // The reaper retains the unique process only for a pending wait. It can
