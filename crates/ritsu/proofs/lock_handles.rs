@@ -330,3 +330,45 @@ fn boxed_payload<T>(a:T,b:T)->(out:(T,T))
     (old,*take_slot(slot))
 }
 }
+
+verus! {
+// MutexGuard::into_value disarms the borrowed shell before transfer to
+// OwnedMutexGuard. The selected successor also takes the same box out of
+// a borrowed guard. Neither emptied shell can release it a second time.
+fn boxed_owner_handoff<T>(a:T,b:T,c:T)->(out:(T,T,T))
+    ensures out==(a,b,c),
+{
+    let mut slot=Some(Box::new(a));
+    let mut borrowed=take_unreserved(&mut slot,false);
+    let mut owned=borrowed.take();
+    assert(borrowed.is_none() && owned.is_some() && slot.is_none());
+    let first=exchange_value(&mut **edit_slot(&mut owned),b);
+    let mut q=BTreeMap::<u128,u8>::new();
+    let mut reserved=false;
+    let mut next=0u128;
+    let mut ticket=None;
+    assert(fresh(q@,next));
+    let _=poll_lock(&mut slot,&mut reserved,&mut q,&mut next,&mut ticket,7);
+    let ghost live=q@.dom();
+    assert(valid(q@,live,next,false,reserved));
+    let ghost initial=q@;
+    let wake=return_owned_guard(&mut slot,&mut owned,&mut q,&mut reserved,next,Ghost(live));
+    assert(initial.contains_key(0u128));
+    assert(owned.is_none() && wake.is_some());
+    assert(wake.unwrap().0<=0u128);
+    assert(wake==Some((0u128,7u8)));
+    assert(!q@.contains_key(0u128));
+    proof {selected_owner(q@,live,next,slot.is_some(),reserved,0u128);}
+    let theft=take_unreserved(&mut slot,reserved);
+    assert(theft.is_none());
+    assert(fresh(q@,next));
+    let (mut successor,unused)=poll_lock(&mut slot,&mut reserved,&mut q,&mut next,&mut ticket,8);
+    assert(unused==Some(8u8) && !reserved && ticket.is_none());
+    let mut owner=successor.take();
+    assert(successor.is_none() && slot.is_none());
+    let second=exchange_value(&mut **edit_slot(&mut owner),c);
+    restore_guard(&mut slot,&mut owner);
+    assert(owner.is_none());
+    (first,second,*take_slot(slot))
+}
+}

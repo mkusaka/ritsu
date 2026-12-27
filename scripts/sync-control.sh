@@ -413,3 +413,33 @@ for change in 's/if exhausted {/if false {/' 's/room==0 {/room==0 \&\& !exhauste
     fi
     echo "Rejected pipe quota mutation $change"
 done
+
+# The owned guard must take the box before forgetting the borrowed
+# shell. Check both constructors and both returns to the same queue.
+python3 - <<'PY'
+import runpy
+helpers = runpy.run_path("scripts/future-cuts.py")
+body, compact = helpers["body"], helpers["compact"]
+locks = helpers["source"]("crates/ritsu/src/sync/locks.rs")
+for name, expected in (
+    ("fn lock_owned(", "let value=self.lock().await.into_value();OwnedMutexGuard{lock:self,value}"),
+    ("fn try_lock_owned(", "let value=self.try_lock()?.into_value();Some(OwnedMutexGuard{lock:self,value})"),
+    ("fn into_value(", "let value=self.value.take();std::mem::forget(self);value"),
+):
+    if body(locks, name) != compact(expected):
+        raise SystemExit(f"review ownership transfer in {name}")
+for guard in ("MutexGuard<'_, T>", "OwnedMutexGuard<T>"):
+    destructor = body(locks, "impl<T> Drop for " + guard)
+    if body(destructor, "fn drop(") != "self.lock.release(&mutself.value);":
+        raise SystemExit(f"review guard return in {guard}")
+PY
+sed -e "s|include!(\"mutex.rs\");|include!(\"$PWD/crates/ritsu/proofs/mutex.rs\");|" \
+    -e 's/let mut owned=borrowed.take();/let mut owned=None::<Box<T>>;/' \
+    crates/ritsu/proofs/lock_handles.rs >"$tmp/lock_handles.rs"
+if "$verus" "$tmp/lock_handles.rs" --verify-root --verify-function boxed_owner_handoff >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq 'borrowed.is_none() && owned.is_some()' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected losing the box while converting a borrowed guard.'
