@@ -92,7 +92,8 @@ WRONG = [
 
 def verify(folder, text):
     (folder / "src/duty.rs").write_text(text)
-    command = [VERUS, folder / "proofs/watch.rs"]
+    # The rules and the shared memory do not change, and proofs/watch.rs is checked on its own.
+    command = [VERUS, folder / "proofs/watch.rs", "--verify-only-module", "duty"]
     return subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 

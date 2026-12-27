@@ -119,7 +119,7 @@ The prototype still lacks features, see below, so the difference will shrink.
 
 | Risk | State |
 | --- | --- |
-| The idle protocol | Wrong three times on the way. A test on CI, writing down the rules and the simulation found one fault each. The rules are proved now, and the [order of their steps](task-core-prototype.md#a-fault-in-the-first-version) in the code |
+| The idle protocol | Wrong four times on the way. The rules and the order of their steps are now [proved on the production text](task-core-idle.md). The parts around them are not |
 | More than two workers | **Speed with more than two workers is not verified.** There are only counts and simulation, and no claim about scaling |
 | The measurements | Shared virtual machines and loopback. p99 of 1,000 connections differs a lot between hosts |
 | Libraries that keep thread-local values across an await | They break with tasks that move. Such code needs `spawn_local` |
@@ -129,7 +129,8 @@ The prototype still lacks features, see below, so the difference will shrink.
 
 1. Contracts on the production functions for the word of a task. A
    [pilot](task-core-prototype.md#contracts-on-the-production-bodies) worked for one.
-2. The steps of the idle protocol as small functions with contracts.
+2. The steps of the idle protocol as small functions with contracts. **Done**, with assumptions: what is proved on
+   the production text, what is assumed and what only tests cover is on [one page](task-core-idle.md).
 3. Counts and simulation for 4, 8, 16 and 64 workers: how wakes, moves, looks, locks, handovers and system
    calls grow, and which one would limit first. No times, because no suitable machine is available.
 4. The cause of the p99 with 1,000 busy connections.
