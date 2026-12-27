@@ -134,10 +134,14 @@ fn insert<T>(q:&mut Inline<T>,value:T,local:bool)->(out:Result<u8,T>)
         }),
         verus_exec_expr!({
             let ghost staged=q.phases@.insert(id,Phase::Reserved).insert(id,Phase::Initialized);
-            let Ok(Some(original))=q.cells[id as usize].exchange_held(None) else {assert(false);unreachable!()};
             proof {selection(bits);}
             let ghost returned=staged.insert(id,Phase::Returned);
-            release_slot(&q.mask,Tracked(q.bits.borrow_mut()),id,Ghost(b),Ghost(returned));
+            let original=release_transport!(
+                verus_exec_expr!(remove_held(&mut q.cells[id as usize])),
+                verus_exec_expr!({
+                    release_slot(&q.mask,Tracked(q.bits.borrow_mut()),id,Ghost(b),Ghost(returned));
+                })
+            );
             proof {
                 assert(returned.insert(id,Phase::Free) =~= q.phases@);
                 assert forall|i:u8|i<7 implies #[trigger] matches_slot(q,i) by {

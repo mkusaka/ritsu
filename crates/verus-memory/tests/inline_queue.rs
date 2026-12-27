@@ -144,3 +144,59 @@ fn sealed_inline_drain_preserves_order_after_sparse_reuse() {
         assert!(queue.is_empty());
     }
 }
+
+#[test]
+fn saturated_retry_keeps_old_head_live_and_preserves_affinity() {
+    use std::{collections::VecDeque, ptr};
+    use verus_memory::BoxQueue;
+
+    macro_rules! exercise {
+        ($queue:expr, $pins:expr) => {{
+            let q = $queue;
+            let pins = $pins;
+            let mut expected = VecDeque::new();
+            for i in 0..7 {
+                let item = Box::new(0u8);
+                let pinned = pins & (1 << i) != 0;
+                expected.push_back((ptr::from_ref(&*item), pinned));
+                if pinned {
+                    q.try_push_local(item).unwrap();
+                } else {
+                    q.try_push(item).unwrap();
+                }
+            }
+            let item = Box::new(0u8);
+            let identity = ptr::from_ref(&*item);
+            let returned = q.try_push(item).unwrap_err();
+            assert_eq!(ptr::from_ref(&*returned), identity);
+            let head = q.try_pop().unwrap();
+            assert_eq!(ptr::from_ref(&*head), expected.pop_front().unwrap().0);
+            let pinned = pins & 128 != 0;
+            if pinned {
+                q.try_push_local(returned).unwrap();
+            } else {
+                q.try_push(returned).unwrap();
+            }
+            expected.push_back((identity, pinned));
+            while let Some(i) = expected.iter().position(|(_, pinned)| !*pinned) {
+                let taken = q.try_steal_oldest().unwrap();
+                assert_eq!(ptr::from_ref(&*taken), expected.remove(i).unwrap().0);
+            }
+            assert!(q.try_steal().is_none());
+            for (address, _) in expected {
+                let taken = q.try_pop().unwrap();
+                assert_eq!(ptr::from_ref(&*taken), address);
+            }
+            assert!(q.is_empty());
+            drop(head);
+        }};
+    }
+
+    for pins in 0u8..=255 {
+        if cfg!(miri) && ![0, 1, 0x55, 0xaa, 0xff].contains(&pins) {
+            continue;
+        }
+        exercise!(BoxQueue::new(), pins);
+        exercise!(InlineQueue::new(), pins);
+    }
+}

@@ -3523,3 +3523,24 @@ linear receipt. It delays consuming the removed head's receipt
 until after the new allocation has been published into that same
 physical cell. The other six receipts are unchanged. This argument
 does not assume distinct pointer addresses for zero-sized values.
+
+### B292. Executing the shared release body on rollback
+
+Both SC push clients now nest the production release macro in the
+publication failure branch. Inline rollback and delivery call the
+same exclusive slot removal. Boxed rollback and delivery execute
+the destructive pointer swap and the lazy non-null branch before
+the mask OR, carrying the allocation receipt out of the macro.
+A rollback-only mutation replaces the swap with a load and must
+fail the empty-cell invariant even though it reads the right address.
+The SC client owns the mask across the call. Concurrent publication
+ordering still depends on the separate release and acquisition proofs.
+
+### B293. Saturation and physical ownership differential
+
+The two native queues run identical retry histories for all 256
+combinations of seven initial affinity bits and one retry bit.
+Every value compares equal. Allocation identity distinguishes the
+rejected item and all survivors. The removed head remains live
+until the new occupant and all six survivors have been taken.
+The Miri configuration samples five affinity patterns.

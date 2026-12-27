@@ -108,6 +108,17 @@ if "$verus" "$tmp/proofs/index_history.rs" --verify-root --verify-function extra
 fi
 echo 'Negative control passed: every released slot must be empty.'
 
+# Rejection after placement also needs an empty cell before reuse.
+cp crates/verus-memory/proofs/index_history.rs "$tmp/proofs/"
+sed -i 's/let reclaimed=box_swap!(take q.cells\[id as usize\],T,sc .*;/let reclaimed=q.cells[id as usize].load(Tracked(\&cell));/' "$tmp/proofs/index_history.rs"
+if "$verus" "$tmp/proofs/index_history.rs" --verify-root --verify-function insert >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'correct_cell(q,r,i)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: rollback cannot return a box while leaving its pointer in the slot.'
+
 # A producer cannot publish a credit whose staged pointer is absent.
 cp crates/verus-memory/proofs/index_history.rs "$tmp/proofs/"
 sed -i 's/box_swap!(put q.cells\[id as usize\],p,sc /box_swap!(put q.cells[id as usize],core::ptr::null_mut::<T>(),sc /' "$tmp/proofs/index_overlap.rs"

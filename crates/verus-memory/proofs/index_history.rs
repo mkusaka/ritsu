@@ -147,11 +147,16 @@ fn insert<T>(
             id
         }),
         verus_exec_expr!({
-            let reclaimed=box_swap!(take q.cells[id as usize],T,sc verus_exec_expr!(Tracked(&mut cell)));
-            assert(reclaimed==p);
             proof {selection(bits);}
-            proof { r.slots=r.slots.insert(id,Phase::Returned); }
-            release_slot(&q.mask,Tracked(&mut r.bits),id,Ghost(b),Ghost(r.slots));
+            let recovered=release_transport!(
+                verus_exec_expr!({
+                    let reclaimed=box_swap!(take q.cells[id as usize],T,sc verus_exec_expr!(Tracked(&mut cell)));
+                    assert(reclaimed==p);
+                    proof {r.slots=r.slots.insert(id,Phase::Returned);}
+                    box_extract!(reclaimed,verus_exec_expr!(Tracked(payload))).unwrap()
+                }),
+                verus_exec_expr!(release_slot(&q.mask,Tracked(&mut r.bits),id,Ghost(b),Ghost(r.slots)))
+            );
             proof {
                 r.slots=r.slots.insert(id,Phase::Free);
                 r.cells.tracked_insert(id,cell);
@@ -159,7 +164,7 @@ fn insert<T>(
                     assert(correct_cell(q,old(r),i));
                 }
             }
-            Tracked(payload)
+            recovered
         }),
     )
 }
@@ -218,22 +223,27 @@ fn extract<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,steal:bool,oldest:bo
     }
     let tracked mut cell=r.cells.tracked_remove(id);
     let tracked payload=r.owned.tracked_remove(id);
-    let p=box_swap!(take q.cells[id as usize],T,sc verus_exec_expr!(Tracked(&mut cell)));
-    proof {
-        assert(allocated(p,&payload));
-        assert(payload.body.ptr()==p && p.addr()!=0);
-        r.cells.tracked_insert(id,cell);
-        pointer_cut(r.bits.value(),plain(actual),r.slots,id,Phase::Returned);
-        r.slots=r.slots.insert(id,Phase::Returned);
-    }
-    release_slot(&q.mask,Tracked(&mut r.bits),id,Ghost(actual),Ghost(r.slots));
+    let (p,receipt)=release_transport!(
+        verus_exec_expr!({
+            let p=box_swap!(take q.cells[id as usize],T,sc verus_exec_expr!(Tracked(&mut cell)));
+            proof {
+                assert(allocated(p,&payload));
+                assert(payload.body.ptr()==p && p.addr()!=0);
+                r.cells.tracked_insert(id,cell);
+                pointer_cut(r.bits.value(),plain(actual),r.slots,id,Phase::Returned);
+                r.slots=r.slots.insert(id,Phase::Returned);
+            }
+            (p,box_extract!(p,verus_exec_expr!(Tracked(payload))).unwrap())
+        }),
+        verus_exec_expr!(release_slot(&q.mask,Tracked(&mut r.bits),id,Ghost(actual),Ghost(r.slots)))
+    );
     proof {
         r.slots=r.slots.insert(id,Phase::Free);
         assert forall|i:u8| i<7 implies #[trigger] correct_cell(q,r,i) by {
             assert(correct_cell(q,old(r),i));
         }
     }
-    Some((id,p,Tracked(payload)))
+    Some((id,p,receipt))
 }
 
 fn shutdown<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>)->(out:bool)
