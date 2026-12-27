@@ -167,6 +167,29 @@ Medians, host 1 / host 2. Times are in µs.
 `Runtime::block_on` follows its runtime already. For `#[ritsu::main]`, which runs on a
 local executor, a measurement like this one could justify a change.
 
+## Two runs with plain sleeps for workers without sockets
+
+Runs [52068462668](https://github.com/mkusaka/ritsu/actions/runs/52068462668) and
+[52068478307](https://github.com/mkusaka/ritsu/actions/runs/52068478307) measured
+8206fc20, where a worker without sockets and timers sleeps on a condition variable.
+**No limit broke in either run**, spawn included. p50 or CPU per reply improved by
+at least 10% on both hosts in 15 of 16 and 13 of 16 cells of the paced loads.
+
+Three cells were over the limit on one host only, which the rule does not count:
+
+| Run | Cell | Metric | Host 1 | Host 2 |
+| --- | --- | --- | ---: | ---: |
+| first | mixed-paced 900 | p99.9 | 0.242x | 1.510x |
+| second | block-50ms | p99 of the other worker | 0.522x | 1.183x, worse in 5 of 5 rounds |
+| second | spawn 4096 outside yield | time per task | 0.999x | 1.243x |
+
+The judge still prints that the candidate does not meet the rule. Its gain rule
+counts spawn cells and belongs to the backend question. The driver question uses
+the gain in p50 or CPU per reply.
+
+The driver can become the default. A reported gap at shutdown is examined and fixed
+first: a task may be polled after shutdown has given up on its worker.
+
 ## Two runs with timers owned by the worker
 
 Runs [52063302043](https://github.com/mkusaka/ritsu/actions/runs/52063302043) and

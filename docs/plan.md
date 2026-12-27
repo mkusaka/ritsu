@@ -22,7 +22,7 @@ puts shipped behavior ahead of further abstract clients.
 
 | Order | Work | Accept when |
 | --- | --- | --- |
-| 3 | Workers with their own driver now fire their own timers, and every limit written for this question held in two complete runs, see [defaults](defaults.md). Submissions from outside the runtime broke a spawn limit once in each run | Explain and reduce the cost of a submission that wakes a worker from its kernel queue, then flip the default. The change is ready on a local branch |
+| 3 | No limit broke in two complete runs with the worker driver, see [defaults](defaults.md) | Fix the reported gap at shutdown (executor.rs, a blocking readiness callback before a poll), then flip the default. Both are in progress |
 | 4 | Decided: the mutex inbox is the only backend. The owner approved deleting Ticket, Inline, Atomic, AtomicSlots and Embedded with their proofs | Group L removes them now. Do not add work to them |
 | 5 | Prepare for publication | A license, documented public items (316 missing_docs warnings at a834982) and a small HTTP service under sustained load |
 
@@ -139,7 +139,7 @@ announced here before they land.
 | --- | --- |
 | Removal of the five experimental backends | crates/ritsu/src/runtime, ticket_*.rs, their proofs, Loom clients and scripts |
 | Shared macros become plain functions with contracts, see [the assessment](verus-layer.md) and [the guide](proof-guide.md). New proofs should use the new form | budget, waiter and join in crates/verus-async first, then one production file per commit |
-| Cost of submissions from outside with the worker driver | crates/ritsu/src/io/parker.rs, worker.rs, runtime/sleeper.rs |
+| Shutdown gap and the flip of the driver default | crates/ritsu/src/executor.rs, builder and io.rs docs |
 
 ## Implementation milestones
 
