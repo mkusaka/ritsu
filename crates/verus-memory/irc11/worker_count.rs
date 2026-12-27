@@ -16,7 +16,8 @@ fn release_unit(cell:&PAtomicWeakUsize,Tracked(pt):Tracked<&mut AtomicPointsTo<u
     requires cell.loc()==old(pt).loc(),frontier(*old(pt),base,last,value),value>0,
     ensures out.0==value,frontier(*final(pt),base,last+1,(value-1) as usize),
         final(pt).loc()==cell.loc(),
-        final(pt).get_timestamp(final(vs)@)==Some(last+1),
+        final(pt).get_timestamp(final(vs)@).is_some(),
+        final(pt).get_timestamp(final(vs)@).unwrap()>=last+1,
         ({
             let c=out.2@;
             &&& valid(c) && count_step(c) && c.order==Ordering::Release
@@ -98,7 +99,8 @@ fn drop_count(cell:&PAtomicWeakUsize,Tracked(pt):Tracked<&mut AtomicPointsTo<usi
         &&& c.start==old(vs)@ && c.end==final(vs)@
         &&& c.previous==value && c.next==value-1
         &&& c.op.load_timestamp==base+q.len()
-        &&& final(pt).get_timestamp(final(vs)@)==Some(base+q.len()+1)
+        &&& final(pt).get_timestamp(final(vs)@).is_some()
+        &&& final(pt).get_timestamp(final(vs)@).unwrap()>=base+q.len()+1
         &&& out.0.is_some()==(value==1)
         &&& frontier(*final(pt),base,base+q.len()+1,c.next)
         &&& match out.0 {
@@ -187,7 +189,8 @@ fn defer_weak<F>(payload:super::Payload<F>,
         recording(s,*old(a),bs,1),recording(w,*old(b),bw,refs),refs>1,
     ensures frontier(*final(a),bs,bs+s.len()+1,0usize),out.storage==payload,out.retained(),
         final(a).loc()==strong.loc(),final(b).loc()==weak.loc(),
-        final(a).get_timestamp(final(active)@)==Some(bs+s.len()+1),
+        final(a).get_timestamp(final(active)@).is_some(),
+        final(a).get_timestamp(final(active)@).unwrap()>=bs+s.len()+1,
         recording(w.push(out.anchor@),*final(b),bw,(refs-1) as usize),
         out.anchor@.start.contains(old(active)@),
         forall|k:int|0<=k<s.len() && super::sends(#[trigger] s[k]) ==> out.anchor@.start.contains(s[k].start),
@@ -248,6 +251,8 @@ fn release_retained<F>(empty:super::Payload<F>,strong:&PAtomicWeakUsize,weak:&PA
         Ghost(s),Ghost(w),Ghost(bs),Ghost(bw),Ghost(2usize));
     let (seen,_,Ghost(ld))=strong.load(Ordering::Relaxed,Tracked(active),Tracked(&*a));
     proof {
+        // The writer view is a lower bound. Membership in the dense
+        // history also bounds the actual observation from above.
         assert(a.hist().contains_timestamp(ld.timestamp));
         assert(ld.timestamp==bs+s.len()+1);
         assert(seen==0);

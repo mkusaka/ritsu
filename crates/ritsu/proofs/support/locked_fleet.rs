@@ -197,3 +197,123 @@ fn checked_steal<F,H>(src:&mut Locked<F,H>,dst:&mut Locked<F,H>,id:usize,victim:
     // STEAL_ENTRY
 }
 }
+
+// Any represented FIFO sampled while the installed job is in a vacancy
+// callback excludes that job. Other identities may be admitted, stolen,
+// polled, aborted and released during the interval.
+verus! {
+#[verifier::spinoff_prover]
+proof fn callback_excludes_fifo<F,H>(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,
+        n:nat,j:Job,w:nat,lane:nat,physical:Locked<F,H>,returned:usize)
+    requires states.len()==events.len()+1,n<=events.len(),consistent(states[0],cap),
+        follows(states,events,cap),held_for_callback(states[0],j,w),
+        forall|i:int|0<=i<n ==> concurrent(j,events[i]),
+        states[n as int].workers.contains_key(lane),
+        represents(physical,states[n as int].workers[lane],returned),
+    ensures !queue_ids(lane,physical.queue@).contains(j),
+        states[n as int].workers[lane].held.contains(j)==(lane==w),
+        forall|i:int|0<=i<physical.queue.len() ==> #[trigger] identity(lane,physical.queue@[i])!=j,
+{
+    callback_interval(states,events,cap,n,j,w);
+    let f=states[n as int];
+    let ids=queue_ids(lane,physical.queue@);
+    assert(ties(f,lane,j));
+    assert(f.workers[lane].worker==lane);
+    assert(!ids.to_set().contains(j));
+    assert forall|i:int|0<=i<physical.queue.len() implies
+        #[trigger] identity(lane,physical.queue@[i])!=j by {
+        assert(ids[i]==identity(lane,physical.queue@[i]));
+    }
+}
+
+// The worker rechecks close after callbacks. When shutdown won the
+// recheck, a single physical release retires the installed identity.
+// The next consumer sees no other pending credits at this cut.
+#[verifier::spinoff_prover]
+fn retire_closed<F,H>(dst:&mut Locked<F,H>,Ghost(states):Ghost<Seq<Fleet>>,
+        Ghost(events):Ghost<Seq<(Job,Action)>>,Ghost(cap):Ghost<nat>,
+        Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(at):Ghost<int>)
+    requires states.len()==events.len()+1,consistent(states[0],cap),
+        follows(states,events,cap),held_for_callback(states[0],j,w),
+        forall|i:int|0<=i<events.len() ==> concurrent(j,events[i]),
+        0<=at<states.len(),states[at].workers[w].closed,
+        represents(*old(dst),states[events.len() as int].workers[w],0),
+        old(dst).queue.len()<old(dst).live,
+    ensures final(dst).closed,final(dst).live+1==old(dst).live,final(dst).queue@==old(dst).queue@,({
+        let end=states[events.len() as int];
+        let next=evolve(end,j,Action::Release);
+        &&& consistent(next,cap)
+        &&& represents(*final(dst),next.workers[w],0)
+        &&& !allowed(next,cap,j,Action::Release)
+        &&& forall|k:nat|k!=w && end.workers.contains_key(k) ==>
+            #[trigger] next.workers[k]==end.workers[k]
+    }),
+{
+    proof {
+        let end=states[events.len() as int];
+        callback_interval(states,events,cap,events.len(),j,w);
+        assert(end.workers.contains_key(w));
+        callback_excludes_fifo(states,events,cap,events.len(),j,w,w,*old(dst),0);
+        retire_after_callback(states,events,cap,j,w,at);
+        assert(ties(end,w,j));
+        assert(end.workers[w].closed);
+        assert(end.workers[w].queued.remove(j) =~= end.workers[w].queued);
+    }
+    let (posted,asked)=crate::live::post(false);
+    posted.drain(&mut dst.live);
+}
+}
+
+// A competing submitter may already have refilled the victim when an
+// abort races the transfer callback. The moved job is never polled and
+// the victim's replacement remains untouched by the destination release.
+verus! {
+spec fn aborted_claim(f:Fleet,j:Job)->Fleet {
+    let a=evolve(f,j,Action::Local(Event::Wake,queue_ticket()));
+    evolve(a,j,Action::Local(Event::Wake,take_ticket()))
+}
+
+#[verifier::spinoff_prover]
+fn retire_requested<F,H,O>(dst:&mut Locked<F,H>,job:(bool,F,u64),observer:O,withdrawn:bool,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
+        Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(at):Ghost<int>,
+        Ghost(other):Ghost<Job>)
+        ->(out:(F,u64,Option<O>,Option<O>))
+    requires states.len()==events.len()+1,consistent(states[0],cap),
+        follows(states,events,cap),held_for_callback(states[0],j,w),
+        forall|i:int|0<=i<events.len() ==> concurrent(j,events[i]),
+        0<=at<events.len(),events[at]==(j,Action::Request),j==identity(j.home,job),
+        j.home!=w,j!=other,states[events.len() as int].jobs.contains_key(other),
+        states[events.len() as int].jobs[other].owner==j.home,
+        represents(*old(dst),states[events.len() as int].workers[w],0),
+        old(dst).queue.len()<old(dst).live,!old(dst).closed,
+    ensures final(dst).live+1==old(dst).live,final(dst).queue@==old(dst).queue@,
+        out.0==job.1,out.1==j.serial,
+        if withdrawn {out.2==Some(observer) && out.3.is_none()}
+        else {out.2.is_none() && out.3==Some(observer)},({
+            let end=states[events.len() as int];
+            let claimed=aborted_claim(end,j);
+            let next=evolve(claimed,j,Action::Release);
+            &&& consistent(next,cap)
+            &&& represents(*final(dst),next.workers[w],0)
+            &&& next.workers[j.home]==end.workers[j.home] && next.jobs[other]==end.jobs[other]
+            &&& next.jobs[j].released && !allowed(next,cap,j,Action::Release)
+            &&& forall|u:Rights| #![trigger dispatch(take_ticket(),Event::Begin,u)]
+                dispatch(take_ticket(),Event::Begin,u) ==>
+                    !allowed(claimed,cap,j,Action::Local(Event::Begin,u))
+        }),
+{
+    proof {
+        let end=states[events.len() as int];
+        callback_interval(states,events,cap,events.len(),j,w);
+        assert(end.jobs[j].aborted);
+        abort_held(end,cap,j,w,other);
+        assert(ties(end,w,j));
+        assert(end.workers[w].queued.remove(j) =~= end.workers[w].queued);
+    }
+    let result=crate::live::aborted(job,observer,withdrawn);
+    let (posted,asked)=crate::live::post(false);
+    posted.drain(&mut dst.live);
+    result
+}
+}
