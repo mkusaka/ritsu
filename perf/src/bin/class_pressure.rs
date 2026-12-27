@@ -44,8 +44,9 @@ fn main() {
                                 .unwrap();
                         } else {
                             // Enter the same Tokio runtime as the metadata probe.
-                            handle
-                                .block_on(async { tokio::task::spawn_blocking(hold).await.unwrap() });
+                            handle.block_on(async {
+                                tokio::task::spawn_blocking(hold).await.unwrap()
+                            });
                         }
                     })
                 });
