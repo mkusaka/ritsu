@@ -172,7 +172,7 @@ pub struct Task<F, T, W> {
 }
 
 // The one bridge to production: `apply` in src/task.rs maps a Change to the same
-// three operations. The operations below take the one that `change` returns.
+// three operations. The operations below take the one that `word_change` returns.
 impl<F, T, W> Task<F, T, W> {
     pub closed spec fn k(&self) -> Ids { self.shared@.constant() }
     pub closed spec fn wf(&self) -> bool {
@@ -207,7 +207,7 @@ impl<F, T, W> Task<F, T, W> {
         let old;
         let tracked mut right: Option<Right<F, T>> = None;
         let op = if abort { Op::Abort } else { Op::Wake };
-        let change = change(op);
+        let change = word_change(op);
         open_atomic_invariant!(self.shared.borrow() => s => {
             let ghost w = s.word.value();
             proof { bits(w); }
@@ -232,7 +232,7 @@ impl<F, T, W> Task<F, T, W> {
         ensures final(right).wf(self.k(), Phase::Running), may_begin(old),
     {
         let old;
-        let change = change(Op::Begin);
+        let change = word_change(Op::Begin);
         open_atomic_invariant!(self.shared.borrow() => s => {
             let ghost w = s.word.value();
             proof { bits(w); s.phase.agree(&right.phase); }
@@ -253,7 +253,7 @@ impl<F, T, W> Task<F, T, W> {
         let old;
         let tracked mut right = right;
         let tracked mut kept: Option<Right<F, T>> = None;
-        let change = change(Op::Pause);
+        let change = word_change(Op::Pause);
         open_atomic_invariant!(self.shared.borrow() => s => {
             let ghost w = s.word.value();
             proof { bits(w); s.phase.agree(&right.phase); }
@@ -288,7 +288,7 @@ impl<F, T, W> Task<F, T, W> {
         let tracked mut stage: Option<PointsTo<Stage<F, T>>> = Some(stage);
         let tracked mut waker: Option<PointsTo<Option<W>>> = None;
         let old;
-        let change = change(Op::Finish);
+        let change = word_change(Op::Finish);
         open_atomic_invariant!(self.shared.borrow() => s => {
             let ghost w = s.word.value();
             proof { bits(w); s.phase.agree(&phase); }
@@ -352,7 +352,7 @@ impl<F, T, W> Task<F, T, W> {
     {
         let old;
         let tracked mut stage: Option<PointsTo<Stage<F, T>>> = None;
-        let change = change(Op::Join);
+        let change = word_change(Op::Join);
         open_atomic_invariant!(self.shared.borrow() => s => {
             let ghost w = s.word.value();
             proof { bits(w); s.handle.agree(&owner.view); }
@@ -377,7 +377,7 @@ impl<F, T, W> Task<F, T, W> {
     {
         let old;
         let tracked mut stage: Option<PointsTo<Stage<F, T>>> = None;
-        let change = change(Op::Leave);
+        let change = word_change(Op::Leave);
         open_atomic_invariant!(self.shared.borrow() => s => {
             let ghost w = s.word.value();
             proof { bits(w); s.handle.agree(&owner.view); }
@@ -456,7 +456,7 @@ impl<F, T, W> Task<F, T, W> {
         let tracked mut owner = owner;
         let tracked mut stage: Option<PointsTo<Stage<F, T>>> = None;
         let old;
-        let change = change(Op::Detach);
+        let change = word_change(Op::Detach);
         open_atomic_invariant!(self.shared.borrow() => s => {
             let ghost w = s.word.value();
             proof { bits(w); s.handle.agree(&owner.view); }

@@ -232,7 +232,7 @@ pub(crate) fn call(waker: Waker) {
 #[inline(always)]
 fn apply(word: &AtomicU32, op: Op) -> u32 {
     use state::Change;
-    match state::change(op) {
+    match state::word_change(op) {
         Change::Set(bits) => word.fetch_or(bits, SeqCst),
         Change::Clear(bits) => word.fetch_and(!bits, SeqCst),
         Change::Add(bits) => word.fetch_add(bits, SeqCst),

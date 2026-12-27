@@ -399,3 +399,35 @@ simulate!(
         clock.join().unwrap();
     }
 );
+
+// A thread that is no worker uses a socket. Its events come through the queue of a worker
+// that may sleep elsewhere.
+simulate!(
+    a_thread_outside_uses_a_socket,
+    (100, 15),
+    NOISY,
+    |world, rng| {
+        let mut rng = rng;
+        let runtime = Builder::new(1 + rng.below(2)).watch(false).build().unwrap();
+        let (server, client) = world.pair(2);
+        let task = runtime.spawn(async move {
+            let mut server = Io::new(server);
+            let mut buffer = [0; 3];
+            while let Ok(count @ 1..) = read(&mut server, &mut buffer, true).await {
+                write_all(&mut server, &buffer[..count], true)
+                    .await
+                    .unwrap();
+            }
+        });
+        runtime.block_on(async {
+            let mut client = Io::new(client);
+            for value in 0..3 {
+                write_all(&mut client, &[value], true).await.unwrap();
+                let mut buffer = [9; 2];
+                assert_eq!(read(&mut client, &mut buffer, true).await.unwrap(), 1);
+                assert_eq!(buffer[0], value);
+            }
+        });
+        block_on(task).unwrap();
+    }
+);

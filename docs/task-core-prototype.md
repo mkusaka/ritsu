@@ -104,3 +104,71 @@ derived and will be measured with the benchmark.
 **Rule, fixed on 2026-12-27 before any time was measured.** The variant with one unsafe
 operation wins if it costs less than about 3% in the server load and 10% in spawn and
 join. All three variants stay until then.
+
+## Scheduler
+
+Each worker has one mutex around a FIFO of movable tasks, a FIFO of pinned ones and the
+list of the tasks that were spawned there. See the rules at the top of
+[runtime.rs](../crates/ritsu-core-proto/src/runtime.rs).
+
+| Question | Choice |
+| --- | --- |
+| Spawn or wake on a worker | It stays there. A sleeper is called only if a task waits behind another one |
+| Wake from outside | The workers in turn. The chosen one is woken if it sleeps |
+| Search | Half of a queue, at most 32. While one worker searches, no other is called |
+| Stuck worker | It has not ended a turn between two looks. A busy peer looks every 32 turns, and one sleeper every 5 ms while anyone is awake. Then even the last task is taken |
+| Idle process | No periodic wakes. The looking sleeper rests after 5 ms in which all slept |
+| End of a worker | It refuses new tasks, aborts those in its list and stays until its queue is empty and its pinned tasks are gone. Later wakes go to other workers, or destroy the task if none is left |
+| Pinned against movable | They alternate |
+
+No thread holds two locks of queues, and no code of a user runs under one. **No lost
+wake:** a sleeper sets its bit and then looks into its queue under the lock, while a
+waker queues under the lock and then reads the bit. Whoever has the lock second sees
+the other.
+
+| Case | Behaviour |
+| --- | --- |
+| `block_on` inside a task | The worker counts as blocked. What the inner future starts goes to all workers in turn, and others take the tasks of this one. With a single worker it can wait forever |
+| Runtime dropped by its own task | All tasks end once that task returns |
+| Stuck worker at shutdown | Reported by number. Its tasks end when it comes back |
+| Thread-local values | They can change at each await of a movable task. Libraries that keep one across an await need `spawn_local` |
+
+## Driver
+
+An event queue with its sources and timers is a hub. Driver A has one for each worker, B
+one for the runtime. The table at the top of
+[driver.rs](../crates/ritsu-core-proto/src/driver.rs) compares them. A source joins the
+driver at its first use, by the task that uses it, and stays there.
+
+- **One call before a sleep.** A worker without tasks waits in the queue at once, without
+  a look before.
+- **One read before a sleep.** A short transfer means that nothing is left. The conditions
+  are at the top of [source.rs](../crates/ritsu-core-proto/src/source.rs):
+
+| Condition | Evidence |
+| --- | --- |
+| Plain read or write of a TCP stream, stated by the caller | epoll(7) allows it for streams and forbids it for datagrams and terminals. Tokio excludes pipes since #8593. A Unix stream stops at a passed descriptor (known from the kernel source, not tested) |
+| Edge-triggered epoll or kqueue | Tokio issue 5866 |
+| 0 < count < 1 GiB | The kernel caps longer calls, Tokio #8931 |
+| No end of the stream reported so far | Data and end can come in one edge. The simulation fails without this condition |
+| No urgent data reported so far | tcp(7): a read stops at the mark |
+
+Everything else reads until the kernel would block.
+
+**Known gap:** on Linux a sleep that is limited by a timer is rounded up to a
+millisecond. The present driver has a timerfd for that.
+
+### Checks
+
+| Check | Covers |
+| --- | --- |
+| Shuttle with `ritsu_check::sim`, both drivers | Trees of tasks, the end of the workers, echo with late and repeated events and spurious returns, timers with a clock that jumps, a socket of a blocked worker |
+| Loom | One or two workers that go to sleep during a spawn or a wake, a spawn during the end |
+| Real sockets and threads, on Linux and macOS | The same with the kernel, stuck workers and shutdown |
+
+Faults that were injected and found: no second look before the sleep, no wake from
+outside, a task lost when it is queued again, a spawn or wake accepted by an ended worker,
+a short read trusted after the end, READY cleared without the counter, a waker stored
+without a second look. **Not found:** a look into the hub of another worker that keeps its
+notification, and a sleeper of driver B that does not pass on its role. The second one
+only delays others. The first needs a better test.

@@ -264,7 +264,7 @@ impl Future for Sleep {
             return Poll::Ready(());
         }
         if let Some((home, alarm)) = &self.alarm {
-            if home.shared.driver.update(*alarm, context.waker()) {
+            if home.shared.driver.renew(*alarm, context.waker()) {
                 return Poll::Pending;
             }
         }

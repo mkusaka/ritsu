@@ -73,7 +73,7 @@ pub enum Change {
 /// The atomic operation for an [`Op`].
 #[cfg_attr(verus_only, verus_spec(out => ensures out == change_of(op)))]
 #[inline(always)]
-pub const fn change(op: Op) -> Change {
+pub const fn word_change(op: Op) -> Change {
     #[cfg(verus_only)]
     proof! { assert(1u32 | 8 == 9 && 16u32 | 32 == 48) by(bit_vector); }
     match op {
@@ -145,7 +145,7 @@ pub const fn is_done(old: u32) -> bool {
 
 /// The word after an operation, for models and tests.
 #[cfg_attr(verus_only, verus_spec(out => ensures out == changed(change, old)))]
-pub const fn after(change: Change, old: u32) -> u32 {
+pub const fn word_after(change: Change, old: u32) -> u32 {
     match change {
         Change::Set(bits) => old | bits,
         Change::Clear(bits) => old & !bits,

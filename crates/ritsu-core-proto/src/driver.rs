@@ -387,7 +387,7 @@ impl Driver {
     }
 
     /// Replace the waker. Returns false if the timer has fired.
-    pub(crate) fn update(&self, alarm: Alarm, waker: &Waker) -> bool {
+    pub(crate) fn renew(&self, alarm: Alarm, waker: &Waker) -> bool {
         let mut old = None;
         let mut timers = self.hubs[alarm.hub].timers.lock().unwrap();
         let Some(slot) = timers.waiting.get_mut(&alarm.key) else {
