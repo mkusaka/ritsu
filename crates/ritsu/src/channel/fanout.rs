@@ -224,13 +224,17 @@ impl<T> Cursor<T> {
     }
 
     async fn recv(&mut self) -> Result<Arc<T>, broadcast::RecvError> {
-        crate::coop::checkpoint().await;
         loop {
+            // A notification in a previous turn grants no quota in this
+            // one. Check before moving the cursor or reporting lag.
+            std::future::poll_fn(crate::coop::poll_available).await;
             if let Some(value) = Self::check(&self.shared, &mut self.seen) {
+                crate::coop::spend();
                 return value;
             }
             let wait = self.shared.changed.listen();
             if let Some(value) = Self::check(&self.shared, &mut self.seen) {
+                crate::coop::spend();
                 return value;
             }
             wait.await;
@@ -475,5 +479,56 @@ pub mod watch {
                 Err(broadcast::RecvError::Lagged(_)) => unreachable!("a watch cursor coalesces"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use crate::coop;
+    use std::{
+        future::Future,
+        pin::Pin,
+        task::{Context, Poll, Waker},
+    };
+
+    fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+        future.poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    fn exhausted<F: Future>(future: Pin<&mut F>) {
+        coop::scoped(|| {
+            for _ in 0..coop::DEFAULT_BUDGET {
+                coop::spend();
+            }
+            assert!(poll(future).is_pending());
+        });
+    }
+
+    #[test]
+    fn yield_after_notification_preserves_the_broadcast_lag_report() {
+        let (tx, mut rx) = broadcast::channel(1);
+        {
+            let mut wait = std::pin::pin!(rx.recv());
+            assert!(poll(wait.as_mut()).is_pending());
+            tx.send(1).unwrap();
+            tx.send(2).unwrap();
+            exhausted(wait.as_mut());
+        }
+        assert_eq!(rx.try_recv(), Err(broadcast::TryRecvError::Lagged(1)));
+        assert_eq!(*rx.try_recv().unwrap(), 2);
+    }
+
+    #[test]
+    fn yield_after_notification_preserves_the_watch_revision() {
+        let (tx, mut rx) = watch::channel(0);
+        {
+            let mut wait = std::pin::pin!(rx.changed());
+            assert!(poll(wait.as_mut()).is_pending());
+            tx.send(3).unwrap();
+            exhausted(wait.as_mut());
+        }
+        let result = poll(std::pin::pin!(rx.changed()));
+        assert_eq!(result, Poll::Ready(Ok(Arc::new(3))));
     }
 }

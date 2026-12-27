@@ -337,3 +337,25 @@ fn fold_evicted(first:&mut usize,trailing:usize,revision:u64,size:usize,Ghost(c)
     add_readers(first,trailing);
 }
 }
+
+verus! {
+// A notified receiver rechecks the quota before observing the next
+// snapshot. Under exhaustion even a lag indication remains unread.
+fn metered_observation(revision:u64,retained:usize,closed:bool,watch:bool,
+    seen:&mut u64,exhausted:bool)->(charge:bool)
+    requires retained<=revision,*old(seen)<=revision,
+    ensures charge==(!exhausted && (*old(seen)<revision || closed)),
+        !charge ==> *final(seen)==*old(seen),
+        *old(seen)<=*final(seen)<=revision,
+        charge && watch ==> *final(seen)==revision,
+        charge && !watch && *old(seen)<revision-retained ==> *final(seen)==revision-retained,
+        charge && !watch && revision-retained<=*old(seen)<revision ==> *final(seen)==*old(seen)+1,
+{
+    if exhausted {return false;}
+    if watch {
+        observe(revision,closed,seen).is_some()
+    } else {
+        !matches!(locate(revision,retained,closed,seen),Position::Wait)
+    }
+}
+}

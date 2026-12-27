@@ -114,7 +114,10 @@ fn acknowledge<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,T>,
         return (Some(Err(value)),Some(wake),false);
     }
     assert(writers@.dom().contains(id));
-    let prior=refresh(writers,id,wake).unwrap();
+    let prior=match refresh(writers,id,wake) {
+        Ok(old_waker)=>old_waker,
+        Err(unused)=>{assert(false);unused},
+    };
     (None,Some(prior),false)
 }
 
