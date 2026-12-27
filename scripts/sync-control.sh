@@ -72,6 +72,25 @@ if "$verus" "$tmp/proofs/grant.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected retaining a consumed cancellation ticket'
 
+# Break each queue operation itself. Its own contract must reject it.
+cp crates/ritsu/src/primitives/grant_steps.rs "$tmp/src/primitives/"
+cp -R crates/ritsu/{proofs,src} "$tmp/"
+operation_control() {
+    local client=$1 file=$2 old=$3 new=$4 expected=$5
+    python3 scripts/mutate.py "crates/ritsu/src/primitives/$file.rs" "$tmp/src/primitives/$file.rs" "$old" "$new"
+    if "$verus" "$tmp/proofs/$client.rs" --verify-only-module "$file" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+        ! grep -Fq "$expected" "$tmp/log"; then
+        cat "$tmp/log"
+        exit 1
+    fi
+    cp "crates/ritsu/src/primitives/$file.rs" "$tmp/src/primitives/"
+    echo "Rejected a broken operation in $file: $new"
+}
+operation_control credit credit_steps 'if transfer {' 'if false {' 'if old(ticket).is_none() {'
+operation_control mutex mutex_steps '*reserved = choice.is_some();' '*reserved = true;' '*final(reserved)==out.is_some()'
+operation_control subscription subscription_steps 'if ready {' 'if false {' 'if old(ticket).is_some() && old(q)@.contains_key(old(ticket).unwrap())'
+
 cp crates/ritsu/proofs/parker.rs "$tmp/proofs/"
 sed 's/WAITING: u8 = u8::MAX/WAITING: u8 = 2/' crates/ritsu/src/primitives/park_steps.rs > "$tmp/src/primitives/park_steps.rs"
 if "$verus" "$tmp/proofs/parker.rs" >"$tmp/log" 2>&1 ||
