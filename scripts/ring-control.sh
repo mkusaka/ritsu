@@ -394,3 +394,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/ring_settlement.
     exit 1
 fi
 echo 'Rejected cancelling the surviving monitor on another caller deadline.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/retirement_delivery.rs --cfg stop_on_fault_control --verify-root --verify-function deliver_pair >"$tmp/delivery" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/delivery" ||
+   ! grep -Fq 'invoke.ensures((b,0usize),out.1)' "$tmp/delivery"; then
+    cat "$tmp/delivery" >&2
+    exit 1
+fi
+echo 'Rejected abandoning a retirement observer after the first panic.'

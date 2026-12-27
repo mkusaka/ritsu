@@ -1143,3 +1143,19 @@ loans outstanding, the first caller can instead leave independently.
 The native case checks actual wake delivery. The proof ends at callback
 ownership. It gives no
 deadline for kernel recovery or synchronous shutdown.
+
+### Reentrant retirement delivery
+
+The [strict Linux run](https://github.com/mkusaka/ritsu/actions/runs/52059517046/job/160969056070)
+passed 183 tests including the mixed owner loss with a retained waiter
+and three elapsed deadlines. This precedes the callback panic regression.
+
+The [delivery client](../crates/ritsu/proofs/retirement_delivery.rs)
+uses two registrations, two callback permissions and a zero outstanding
+scan. It checks the invocation receipt for each payload even if the
+first callback reports a fault and a stale cancellation targets the
+second. It assumes a stable terminal report and a total invocation
+adapter. Source guards check the lock scope, batch transfer and isolated
+invocations. The interpreter test reenters the real monitor and checks
+both terminal reads outside the panic handler. Unwinding itself and
+scheduling after notification are outside this proof.
