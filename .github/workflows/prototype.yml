@@ -31,7 +31,7 @@ jobs:
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
       - name: Histories, Loom, simulation and sockets of every variant
         run: |
-          for variant in '' checked-cells boxed-futures wake-slot lazy-role; do
+          for variant in '' plain-cells held-guards checked-cells boxed-futures wake-slot lazy-role; do
             features=${variant:+$variant,ritsu-core-loom/$variant,ritsu-core-shuttle/$variant}
             cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$features"
           done

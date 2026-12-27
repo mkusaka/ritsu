@@ -5,8 +5,8 @@
 // Proved for every interleaving:
 //
 // 1. If a worker is awake and another one sleeps without a limit, then somebody has a
-//    limit, or a named worker is on its way to give one to a sleeper. The three versions
-//    before this one broke that claim.
+//    limit, or a named worker is on its way to give one to a sleeper. Three versions of
+//    the rules broke that claim.
 // 2. The event queue: while nobody waits in it, some worker is not parked. It takes the
 //    free role when it parks. If all of those have a long turn, then a parked worker has a
 //    limit or will get one by 1, and it parks again after the limit. So it takes the role.
@@ -33,10 +33,11 @@ pub enum Pc {
     Deep,
     // Left that sleep and cleared its bit. Goes on with a limit or leaves.
     Woken,
-    // Found itself the last one that is counted. Then without its bit in deep.
-    Last,
-    Last2,
-    // Has written its number to resting, and sleeps if all others do.
+    // Its bit in deep is set, but it was never counted. Sleeps deep if there is a watcher.
+    Direct,
+    // The watcher. Counted.
+    Watch,
+    // The watcher has written its number to resting, and sleeps if all others do.
     RestSet,
     Rest,
     RestClear,
@@ -55,6 +56,7 @@ pub struct State {
     pub pc: Map<nat, Pc>,
     pub token: Map<nat, bool>,
     pub limited: nat,
+    pub watcher: Option<nat>,
     pub deep: Set<nat>,
     pub resting: Option<nat>,
     pub asleep: Set<nat>,
@@ -66,7 +68,7 @@ pub struct State {
 #[derive(PartialEq, Eq)]
 pub enum Place { Out, Bell, Queue, Looking }
 
-pub open spec fn sleeps(pc: Pc) -> bool { pc is Limited || pc is Deep || pc is Rest }
+pub open spec fn sleeps(pc: Pc) -> bool { pc is Limited || pc is Watch || pc is Deep || pc is Rest }
 
 pub enum Step {
     // Take the free role and wait in the queue, or wait for the bell.
@@ -75,7 +77,7 @@ pub enum Step {
     // A busy worker looks into the queue without waiting.
     Look, LookEnds,
     Enter, FoundWork, Count, LimitOver, SleepDeep, DeepEnds, WokenStays, WokenLeaves,
-    StayLast, ClearDeep, NotAllAsleep, WriteResting, AllAsleep, NotAll, RestEnds,
+    StayLimited, GoDirect, DirectSleeps, DirectBack, Establish, WatchEnds, WriteResting, AllAsleep, NotAll, RestEnds,
     ClearResting, Leave, Uncount, ClearBit, SeeResting, SeeNoResting, DoPoke,
     SeeLimited, SeeNoLimited, SeeDeep(nat), SeeNoDeep, DoWake,
     // Somebody else clears the bit of this worker or sets its token.
@@ -83,10 +85,10 @@ pub enum Step {
 }
 
 pub open spec fn counted(pc: Pc) -> bool {
-    pc is Limited || pc is DeepSet || pc is Last || pc is Last2 || pc is RestSet || pc is Rest || pc is RestClear || pc is ExitCounted
+    pc is Limited || pc is DeepSet || pc is Watch || pc is RestSet || pc is Rest || pc is RestClear || pc is ExitCounted
 }
 pub open spec fn sole(pc: Pc) -> bool {
-    pc is Last || pc is Last2 || pc is RestSet || pc is Rest || pc is RestClear
+    pc is Watch || pc is RestSet || pc is Rest || pc is RestClear
 }
 pub open spec fn members(n: nat, pc: Map<nat, Pc>) -> Set<nat> {
     Set::range(0, n).filter(|w: nat| counted(pc[w]))
@@ -109,14 +111,18 @@ impl State {
             Step::Count => pc is Entering,
             Step::LimitOver => pc is Limited,
             Step::SleepDeep => pc is DeepSet && self.limited > 1,
-            Step::StayLast => pc is DeepSet && self.limited <= 1,
+            // Its attempt failed, whatever the count is now.
+            Step::StayLimited => pc is DeepSet,
+            Step::GoDirect => pc is Entering || pc is Woken,
+            Step::DirectSleeps => pc is Direct && self.watcher is Some,
+            Step::DirectBack => pc is Direct,
+            Step::Establish => pc is Limited && self.watcher is None,
+            Step::WatchEnds => pc is Watch,
             // By a token or an event of its own.
             Step::DeepEnds => pc is Deep,
             Step::WokenStays => pc is Woken,
             Step::WokenLeaves => pc is Woken,
-            Step::ClearDeep => pc is Last,
-            Step::NotAllAsleep => pc is Last2,
-            Step::WriteResting => pc is Last2,
+            Step::WriteResting => pc is Watch,
             Step::AllAsleep => pc is RestSet && forall|v: nat| v < self.n ==> self.asleep.contains(v),
             Step::NotAll => pc is RestSet,
             Step::RestEnds => pc is Rest,
@@ -147,17 +153,20 @@ impl State {
             Step::Count => State { limited: self.limited + 1, ..self.go(w, Pc::Limited) },
             Step::LimitOver => State { deep: self.deep.insert(w), ..self.go(w, Pc::DeepSet) },
             Step::SleepDeep => State { limited: (self.limited - 1) as nat, ..self.go(w, Pc::Deep) },
-            Step::StayLast => self.go(w, Pc::Last),
+            Step::StayLimited => State { deep: self.deep.remove(w), ..self.go(w, Pc::Limited) },
+            Step::GoDirect => State { deep: self.deep.insert(w), ..self.go(w, Pc::Direct) },
+            Step::DirectSleeps => self.go(w, Pc::Deep),
+            Step::DirectBack => State { deep: self.deep.remove(w), ..self.go(w, Pc::Woken) },
+            Step::Establish => State { watcher: Some(w), ..self.go(w, Pc::Watch) },
+            Step::WatchEnds => State { watcher: None, ..self.go(w, Pc::ExitCounted) },
             Step::DeepEnds => State { deep: self.deep.remove(w), token: self.token.insert(w, false), ..self.go(w, Pc::Woken) },
             Step::WokenStays => State { limited: self.limited + 1, ..self.go(w, Pc::Limited) },
             Step::WokenLeaves => self.go(w, Pc::Exit1),
-            Step::ClearDeep => State { deep: self.deep.remove(w), ..self.go(w, Pc::Last2) },
-            Step::NotAllAsleep => self.go(w, Pc::Limited),
             Step::WriteResting => State { resting: Some(w), ..self.go(w, Pc::RestSet) },
             Step::AllAsleep => self.go(w, Pc::Rest),
             Step::NotAll => self.go(w, Pc::RestClear),
             Step::RestEnds => State { token: self.token.insert(w, false), ..self.go(w, Pc::RestClear) },
-            Step::ClearResting => State { resting: None, ..self.go(w, Pc::Limited) },
+            Step::ClearResting => State { resting: None, ..self.go(w, Pc::Watch) },
             Step::Leave => self.go(w, Pc::ExitCounted),
             Step::Uncount => State { limited: (self.limited - 1) as nat, ..self.go(w, Pc::Exit1) },
             Step::ClearBit => State { asleep: self.asleep.remove(w), ..self.go(w, Pc::Exit2) },
@@ -177,7 +186,7 @@ impl State {
     // A worker that will give somebody a limit, or a sleeper that is told to take one.
     pub open spec fn pending(self, w: nat) -> bool {
         w < self.n && match self.pc[w] {
-            Pc::Woken | Pc::Exit1 | Pc::Exit2 | Pc::Poke(_) | Pc::Exit3 | Pc::Exit4 => true,
+            Pc::Direct | Pc::Woken | Pc::Exit1 | Pc::Exit2 | Pc::Poke(_) | Pc::Exit3 | Pc::Exit4 => true,
             Pc::Deep | Pc::Rest => self.token[w],
             Pc::Wake(d) => self.pc[d] is Deep,
             _ => false,
@@ -200,12 +209,13 @@ impl State {
         &&& self.role is Some ==> self.role->0 < self.n && (self.place[self.role->0] == Place::Queue || self.place[self.role->0] == Place::Looking)
         &&& self.role is None && self.n > 0 ==> exists|w: nat| w < self.n && #[trigger] self.place[w] == Place::Out
         &&& self.limited == members(self.n, self.pc).len()
-        &&& forall|w: nat| w < self.n ==> (#[trigger] self.deep.contains(w) <==> (self.pc[w] is DeepSet || self.pc[w] is Deep || self.pc[w] is Last))
+        &&& forall|w: nat| w < self.n ==> (#[trigger] self.deep.contains(w) <==> (self.pc[w] is DeepSet || self.pc[w] is Deep || self.pc[w] is Direct))
         &&& forall|w: nat| #[trigger] self.deep.contains(w) ==> w < self.n
         &&& forall|w: nat| w < self.n && #[trigger] self.pc[w] is Wake ==> self.pc[w]->Wake_0 < self.n
         &&& forall|w: nat| w < self.n && #[trigger] self.pc[w] is Poke ==> self.pc[w]->Poke_0 < self.n
         &&& self.resting is Some ==> self.resting->0 < self.n
-        &&& forall|v: nat, w: nat| v < self.n && w < self.n && #[trigger] sole(self.pc[v]) && #[trigger] sole(self.pc[w]) ==> v == w
+        &&& forall|w: nat| w < self.n ==> (#[trigger] sole(self.pc[w]) <==> self.watcher == Some(w))
+        &&& self.watcher is Some ==> self.watcher->0 < self.n
         &&& forall|w: nat| w < self.n && (Self::missed_resting(#[trigger] self.pc[w]) || self.pc[w] is Exit2) ==> !self.asleep.contains(w)
         &&& forall|r: nat| r < self.n && (#[trigger] self.pc[r] is Rest || self.pc[r] is RestSet) && !self.token[r] ==> self.rest_is_safe(r)
         &&& (exists|s: nat| s < self.n && #[trigger] self.pc[s] is Deep && !self.token[s]) ==> self.limited > 0 || self.somebody_pending()
@@ -230,20 +240,6 @@ proof fn moved(n: nat, pc: Map<nat, Pc>, w: nat, to: Pc)
     if counted(to) == counted(pc[w]) { assert(a =~= b); }
 }
 
-// With a count of one, a counted worker is alone.
-proof fn alone(s: State, w: nat, v: nat)
-    requires s.inv(), w < s.n, v < s.n, counted(s.pc[w]), counted(s.pc[v]), s.limited <= 1,
-    ensures v == w,
-{
-    let all = members(s.n, s.pc);
-    moved(s.n, s.pc, w, s.pc[w]);
-    assert(all.contains(w) && all.contains(v));
-    if v != w {
-        assert(all.remove(w).contains(v));
-        assert(all.remove(w).len() == 0);
-    }
-}
-
 pub proof fn preserved(s: State, w: nat, step: Step)
     requires s.inv(), s.can(w, step),
     ensures s.next(w, step).inv(),
@@ -255,13 +251,10 @@ pub proof fn preserved(s: State, w: nat, step: Step)
     assert(s.pc.dom().contains(w) && s.token.dom().contains(w));
     moved(s.n, s.pc, w, to);
     assert(t.pc =~= s.pc.insert(w, to));
-    if step is StayLast {
-        assert forall|v: nat| v < s.n && #[trigger] sole(s.pc[v]) implies v == w by { alone(s, w, v); }
-    }
-    assert forall|v: nat, u: nat| v < t.n && u < t.n && #[trigger] sole(t.pc[v]) && #[trigger] sole(t.pc[u]) implies v == u by {
-        if v != w { assert(t.pc[v] == s.pc[v]); assert(sole(s.pc[v])); }
-        if u != w { assert(t.pc[u] == s.pc[u]); assert(sole(s.pc[u])); }
-        if sole(s.pc[w]) {}
+    assert forall|v: nat| v < t.n implies (#[trigger] sole(t.pc[v]) <==> t.watcher == Some(v)) by {
+        assert(sole(s.pc[v]) <==> s.watcher == Some(v));
+        assert(sole(s.pc[w]) <==> s.watcher == Some(w));
+        if v != w { assert(t.pc[v] == s.pc[v]); }
     }
     assert forall|r: nat| r < t.n && (#[trigger] t.pc[r] is Rest || t.pc[r] is RestSet) && !t.token[r] implies t.rest_is_safe(r) by {
         rest(s, w, step, r);
@@ -315,6 +308,8 @@ proof fn rest(s: State, w: nat, step: Step, r: nat)
         assert(t.pc[w] == Pc::Poke(r));
     } else {
         assert(s.resting == Some(r));
+        assert(sole(s.pc[r]) <==> s.watcher == Some(r));
+        assert(sole(s.pc[w]) <==> s.watcher == Some(w));
         assert(!sole(s.pc[w]) || w == r);
         assert(t.resting == Some(r));
         if t.pc[r] is Rest {
@@ -342,6 +337,14 @@ proof fn deep(s: State, w: nat, step: Step)
         assert(members(t.n, t.pc).contains(w));
         assert(members(t.n, t.pc).len() > 0) by { assert(members(t.n, t.pc).remove(w).len() + 1 == members(t.n, t.pc).len()); }
     }
+    if step is DirectSleeps {
+        // The watcher counts, and it gives its number back before it stops to count.
+        let e = s.watcher->0;
+        assert(sole(s.pc[e]));
+        assert(t.pc[e] == s.pc[e]);
+        assert(members(t.n, t.pc).contains(e));
+        assert(members(t.n, t.pc).remove(e).len() + 1 == members(t.n, t.pc).len());
+    }
     if step is SeeDeep {
         // Its bit is set a moment before it sleeps deep, and then it still counts.
         let e = step->SeeDeep_0;
@@ -349,7 +352,8 @@ proof fn deep(s: State, w: nat, step: Step)
             assert(t.pc[e] == s.pc[e]);
             assert(members(t.n, t.pc).contains(e));
             assert(members(t.n, t.pc).remove(e).len() + 1 == members(t.n, t.pc).len());
-        } else { assert(t.pending(w)); }
+        } else if s.pc[e] is Direct { assert(t.pc[e] == s.pc[e]); assert(t.pending(e)); }
+        else { assert(t.pending(w)); }
     }
     if t.pending(w) || t.limited > 0 { return; }
     if s.deep.contains(d) { assert(!(s.deep =~= Set::empty())); }
@@ -403,12 +407,12 @@ pub proof fn the_queue_is_served(s: State, z: nat)
         s.inv(), s.role is None, z < s.n, s.place[z] != Place::Out,
         forall|w: nat| w < s.n && #[trigger] s.place[w] == Place::Out ==> s.pc[w] is Awake,
     ensures
-        exists|h: nat| h < s.n && #[trigger] s.place[h] == Place::Bell && (s.pc[h] is Limited || s.token[h]),
+        exists|h: nat| h < s.n && #[trigger] s.place[h] == Place::Bell && (s.pc[h] is Limited || s.pc[h] is Watch || s.token[h]),
 {
     let a = choose|w: nat| w < s.n && #[trigger] s.place[w] == Place::Out;
     assert(s.place[z] == Place::Bell || s.place[z] == Place::Queue || s.place[z] == Place::Looking);
     if s.place[z] == Place::Looking { assert(s.pc[z] is Awake); looking_has_role(s, z); }
-    if s.pc[z] is Limited { in_bell(s, z); return; }
+    if s.pc[z] is Limited || s.pc[z] is Watch { in_bell(s, z); return; }
     somebody_helps(s, a, z);
     if s.somebody_pending() {
         let p = choose|p: nat| #[trigger] s.pending(p);
@@ -448,7 +452,7 @@ proof fn told(s: State, a: nat, r: nat)
 pub proof fn start(n: nat)
     ensures ({
         let s = State { n, pc: Map::new(Set::<nat>::range(0, n), |w: nat| Pc::Awake), token: Map::new(Set::<nat>::range(0, n), |w: nat| false),
-            limited: 0, deep: Set::empty(), resting: None, asleep: Set::empty(),
+            limited: 0, watcher: None, deep: Set::empty(), resting: None, asleep: Set::empty(),
             place: Map::new(Set::<nat>::range(0, n), |w: nat| Place::Out), role: None };
         s.inv()
     }),

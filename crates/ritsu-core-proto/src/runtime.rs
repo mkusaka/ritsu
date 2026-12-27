@@ -5,7 +5,7 @@
 //! | A worker takes tasks from the front of its own queue, movable and pinned ones in turn | `Queue::pop` |
 //! | A wake or spawn on a worker stays there. One from outside goes to the workers in turn | `Shared::schedule` |
 //! | A task that waits behind another one is spare. Only spare work wakes a sleeper | `Queue::spare` |
-//! | A worker without work takes half of the movable tasks of another one, at most 32 | `Shared::steal` |
+//! | A worker without work takes half of the movable tasks of another one | `Shared::steal` |
 //! | A worker that sleeps or wakes up looks at the others once in a millisecond and takes any waiting task. A busy one helps a worker that is in the same turn as at the last look | `Shared::patrol` |
 //! | No thread holds two queue locks, and none runs code of a user | everywhere |
 //!
@@ -39,8 +39,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Tasks taken from another worker at once.
-const HAUL: usize = 32;
+/// Tasks taken from another worker at once. Half of its queue, without a smaller limit: a
+/// worker with a short queue serves new events before the old ones of the other.
+const HAUL: usize = usize::MAX;
 /// Events taken from the kernel at once.
 const BATCH: usize = 128;
 /// Turns after which a worker without sockets and timers reads the clock.
@@ -139,7 +140,6 @@ struct Queue {
     pinned_next: bool,
     /// Every task spawned here that has not ended, wherever it is.
     live: Slab<Reference<Header>>,
-    pinned_live: usize,
     /// No spawn is accepted any more.
     closing: bool,
     /// The worker has ended. Nothing can be queued any more.
@@ -155,6 +155,8 @@ struct Worker {
     /// Movable tasks and all tasks in the queue. Only hints outside the lock.
     movable: AtomicUsize,
     queued: AtomicUsize,
+    /// The length of the queue without a lock. Only the worker writes it.
+    pinned: AtomicUsize,
 }
 
 pub(crate) struct Shared {
@@ -168,12 +170,15 @@ pub(crate) struct Shared {
     watch: Option<Duration>,
     haul: usize,
     batch: usize,
+    level: bool,
+    /// The number plus one of the sleeper that keeps its limit, or zero.
+    watcher: AtomicUsize,
     /// How many sleepers have a limit.
     limited: AtomicUsize,
     /// The sleepers without a limit.
     deep: AtomicU64,
-    /// The number plus one of the last sleeper with a limit, while it does without one
-    /// because all others sleep as well.
+    /// The number plus one of the watcher while it sleeps without a limit, because all
+    /// others sleep as well.
     resting: AtomicUsize,
     ended: Mutex<Vec<usize>>,
     end: Condvar,
@@ -194,11 +199,17 @@ struct Own {
 
 /// The current thread as a worker.
 struct Current {
+    /// Pinned tasks that this worker queued itself. No lock, because nobody else may run
+    /// them. Those that others woke come through the queue with the lock.
+    pinned: RefCell<VecDeque<Runnable<Header>>>,
+    /// All pinned tasks of this worker that have not ended.
+    pinned_live: RefCell<Slab<Reference<Header>>>,
+    pinned_count: Cell<usize>,
     home: Arc<Home>,
     homes: Homes,
     /// A task of this worker that has ended. Its place in the list is cleared with
     /// the next use of the lock.
-    ended: Cell<Option<(u32, bool)>>,
+    ended: Cell<Option<u32>>,
     /// The scope of the running task.
     limit: RefCell<Option<std::sync::Arc<Limit>>>,
 }
@@ -238,6 +249,30 @@ pub(crate) fn nearest() -> io::Result<(Arc<Home>, Option<usize>)> {
     Ok((homes[next].clone(), None))
 }
 
+impl Current {
+    fn list_pinned(&self, task: &Runnable<Header>) {
+        let slot = self.pinned_live.borrow_mut().insert(task.reference());
+        self.pinned_count.set(self.pinned_count.get() + 1);
+        task.header().slot.store(slot, Relaxed);
+    }
+
+    /// Queue a pinned task of this worker, on this worker.
+    fn push_pinned(&self, task: Runnable<Header>) {
+        let mut pinned = self.pinned.borrow_mut();
+        pinned.push_back(task);
+        let count = &self.home.shared.workers[self.home.worker].pinned;
+        count.store(pinned.len(), Relaxed);
+    }
+
+    fn pop_pinned(&self) -> Option<Runnable<Header>> {
+        let mut pinned = self.pinned.borrow_mut();
+        let task = pinned.pop_front()?;
+        let count = &self.home.shared.workers[self.home.worker].pinned;
+        count.store(pinned.len(), Relaxed);
+        Some(task)
+    }
+}
+
 impl Queue {
     fn len(&self) -> usize {
         self.movable() + self.pinned.len()
@@ -248,11 +283,6 @@ impl Queue {
         return self.movable.len() + usize::from(self.latest.is_some());
         #[cfg(not(feature = "wake-slot"))]
         self.movable.len()
-    }
-
-    /// Whether another worker could take something without taking the only task.
-    fn spare(&self) -> bool {
-        self.movable() > 0 && self.len() > 1
     }
 
     fn push(&mut self, task: Runnable<Header>) {
@@ -299,7 +329,10 @@ impl Queue {
 
     // The oldest ones, because they have waited longest.
     fn take_half(&mut self, most: usize) -> Vec<Runnable<Header>> {
-        let count = self.movable().div_ceil(2).min(most);
+        self.take(self.movable().div_ceil(2).min(most))
+    }
+
+    fn take(&mut self, count: usize) -> Vec<Runnable<Header>> {
         let from_queue = count.min(self.movable.len());
         #[allow(unused_mut)]
         let mut taken: Vec<_> = self.movable.drain(..from_queue).collect();
@@ -310,8 +343,7 @@ impl Queue {
         taken
     }
 
-    fn forget(&mut self, (slot, pinned): (u32, bool)) -> Option<Reference<Header>> {
-        self.pinned_live -= usize::from(pinned);
+    fn forget(&mut self, slot: u32) -> Option<Reference<Header>> {
         self.live.remove(slot)
     }
 }
@@ -320,6 +352,12 @@ impl Queue {
 struct Locked<'a> {
     queue: MutexGuard<'a, Queue>,
     worker: &'a Worker,
+}
+impl Locked<'_> {
+    /// Whether another worker could take something without taking the only task.
+    fn spare(&self) -> bool {
+        self.queue.movable() > 0 && self.queue.len() + self.worker.pinned.load(Relaxed) > 1
+    }
 }
 impl Drop for Locked<'_> {
     fn drop(&mut self) {
@@ -335,6 +373,7 @@ impl Worker {
             turns: AtomicU32::new(0),
             movable: AtomicUsize::new(0),
             queued: AtomicUsize::new(0),
+            pinned: AtomicUsize::new(0),
         }
     }
 
@@ -358,7 +397,15 @@ impl Schedule for Header {
         if let Some(limit) = &self.limit {
             limit.give_back();
         }
-        let place = (self.slot.load(Relaxed), self.pinned);
+        let place = self.slot.load(Relaxed);
+        if self.pinned {
+            // Only its worker runs and destroys a pinned task.
+            let current = current().expect("a pinned task ended elsewhere");
+            let reference = current.pinned_live.borrow_mut().remove(place);
+            current.pinned_count.set(current.pinned_count.get() - 1);
+            drop(reference);
+            return;
+        }
         if let Some(current) = current() {
             if Arc::ptr_eq(&current.home, &self.home) {
                 let Some(before) = current.ended.replace(Some(place)) else {
@@ -373,7 +420,7 @@ impl Schedule for Header {
 }
 
 impl Home {
-    fn forget(&self, place: (u32, bool)) {
+    fn forget(&self, place: u32) {
         let worker = &self.shared.workers[self.worker];
         // The reference is dropped after the lock.
         let _reference = worker.lock().queue.forget(place);
@@ -383,11 +430,11 @@ impl Home {
 impl Shared {
     fn schedule(&self, task: Runnable<Header>) {
         let current = current().filter(|current| std::ptr::eq(&*current.home.shared, self));
-        let here = current.map(|current| current.home.worker);
+        let here = current.as_ref().map(|current| current.home.worker);
         if task.header().pinned {
             let home = task.header().home.worker;
-            if here == Some(home) {
-                self.workers[home].lock().queue.push_woken(task);
+            if let Some(current) = current.filter(|_| here == Some(home)) {
+                current.push_pinned(task);
                 return;
             }
             if self.offer(home, task).is_err() {
@@ -405,7 +452,7 @@ impl Shared {
             return self.distribute(task);
         }
         locked.queue.push_woken(task);
-        let spare = locked.queue.spare();
+        let spare = locked.spare();
         drop(locked);
         if spare {
             self.call();
@@ -455,7 +502,7 @@ impl Shared {
     /// Take tasks from another worker. `last` also takes its only one.
     fn steal(&self, thief: usize, victim: usize, last: bool) -> bool {
         let mut locked = self.workers[victim].lock();
-        if !(locked.queue.spare() || last && locked.queue.movable() > 0) {
+        if !(locked.spare() || last && locked.queue.movable() > 0) {
             return false;
         }
         let taken = locked.queue.take_half(self.haul);
@@ -475,7 +522,8 @@ impl Shared {
     fn search(&self, me: usize) -> bool {
         self.others(me).any(|peer| {
             let worker = &self.workers[peer];
-            let hint = worker.movable.load(Relaxed) > 0 && worker.queued.load(Relaxed) > 1;
+            let hint = worker.movable.load(Relaxed) > 0
+                && worker.queued.load(Relaxed) + worker.pinned.load(Relaxed) > 1;
             hint && self.steal(me, peer, false)
         })
     }
@@ -507,14 +555,31 @@ impl Shared {
                 self.steal(own.me, peer, true);
             }
             if !stuck && !idle {
+                if self.level {
+                    self.level(own.me, peer);
+                }
                 break;
             }
         }
         self.has_work(own.me)
     }
 
+    /// Two busy workers with queues of different length serve new events at different speed.
+    /// Take half of the difference.
+    fn level(&self, me: usize, peer: usize) {
+        let mine = self.workers[me].movable.load(Relaxed);
+        let theirs = self.workers[peer].movable.load(Relaxed);
+        if theirs > 2 * mine + 16 {
+            let taken = self.workers[peer].lock().queue.take((theirs - mine) / 2);
+            count(Count::Moves, taken.len());
+            self.workers[me].lock().queue.movable.extend(taken);
+        }
+    }
+
     fn has_work(&self, me: usize) -> bool {
-        self.workers[me].lock().queue.len() > 0
+        let worker = &self.workers[me];
+        // Events end a sleep anyway, so the first part is a second safeguard.
+        worker.pinned.load(Relaxed) > 0 || worker.lock().queue.len() > 0
     }
 
     /// Find a sleeper that waits for events, if nobody does and there can be some.
@@ -546,7 +611,7 @@ impl Shared {
             || self.has_work(me)
             || self.others(me).any(|peer| {
                 let locked = self.workers[peer].lock();
-                locked.queue.spare()
+                locked.spare()
             });
         if !found {
             if self.watch.is_some() {
@@ -575,14 +640,15 @@ impl Shared {
     /// Sleep so that a worker with a long turn is noticed. **While a worker is awake, at
     /// least one sleeper has a limit, or somebody is about to give one a limit:**
     ///
-    /// 1. Every sleep starts with a limit. Short ones end before it.
-    /// 2. After it a sleeper goes on without a limit, unless it is the last one that has
-    ///    one. So in the end one sleeper looks, for any number of workers.
+    /// 1. One sleeper is the watcher. It looks at the others whenever its limit ends and
+    ///    keeps that duty until it finds work. All others sleep without a limit.
+    /// 2. Without a watcher a sleeper has a limit. If nothing came until then, it becomes the
+    ///    watcher, unless somebody else has.
     /// 3. Whoever leaves its sleep and finds that nobody has a limit wakes a sleeper, which
-    ///    starts at 1. That includes a worker that was woken for this and found work.
-    /// 4. The last one needs no limit while all sleep. The first one to leave wakes it.
+    ///    starts at 2. That includes a worker that was woken for this and found work.
+    /// 4. The watcher needs no limit while all sleep. The first one to leave wakes it.
     ///
-    /// Each count or bit is written before the other side is read, so that one of two
+    /// Each number or bit is written before the other side is read, so that one of two
     /// workers in a race sees the other. `proofs/watch.rs` checks the rules for any number
     /// of workers.
     fn watch(&self, own: &mut Own) {
@@ -591,35 +657,70 @@ impl Shared {
         let over = |own: &Own| {
             self.has_work(own.me) || !self.idle.is_asleep(own.me) || self.closing.load(SeqCst)
         };
-        self.limited.fetch_add(1, SeqCst);
+        let mut watches = false;
+        let mut quiet = false;
         loop {
-            if self.wait_or_patrol(own) {
-                break;
-            }
-            self.deep.fetch_or(1 << me, SeqCst);
-            if self.leave_unless_last() {
-                self.park(own, None);
-                self.deep.fetch_and(!(1 << me), SeqCst);
-                if over(own) {
-                    return;
-                }
-                self.limited.fetch_add(1, SeqCst);
-                continue;
-            }
-            self.deep.fetch_and(!(1 << me), SeqCst);
-            if self.idle.all_asleep() {
-                self.resting.store(me + 1, SeqCst);
-                // Whoever wakes up after this look sees that we rest.
-                if self.idle.all_asleep() {
+            // Neither counted nor the watcher here.
+            if self.watcher.load(SeqCst) != 0 {
+                self.deep.fetch_or(1 << me, SeqCst);
+                // A watcher that leaves clears its number and then looks at the bits.
+                let watched = self.watcher.load(SeqCst) != 0;
+                if watched {
                     self.park(own, None);
                 }
-                self.resting.store(0, SeqCst);
-                if over(own) {
-                    break;
+                self.deep.fetch_and(!(1 << me), SeqCst);
+                if watched && over(own) {
+                    return;
+                }
+                continue;
+            }
+            self.limited.fetch_add(1, SeqCst);
+            loop {
+                if self.wait_or_patrol(own) {
+                    if watches {
+                        self.watcher.store(0, SeqCst);
+                    }
+                    self.limited.fetch_sub(1, SeqCst);
+                    return;
+                }
+                watches = watches
+                    || self
+                        .watcher
+                        .compare_exchange(0, me + 1, SeqCst, SeqCst)
+                        .is_ok();
+                if !watches {
+                    self.deep.fetch_or(1 << me, SeqCst);
+                    let left = self.leave_unless_last();
+                    if left {
+                        self.park(own, None);
+                    }
+                    self.deep.fetch_and(!(1 << me), SeqCst);
+                    if left {
+                        if over(own) {
+                            return;
+                        }
+                        break;
+                    }
+                    continue;
+                }
+                // Two looks in a row, so that rare requests do not wake the watcher each time.
+                let before = std::mem::replace(&mut quiet, self.idle.all_asleep());
+                if before && quiet {
+                    self.resting.store(me + 1, SeqCst);
+                    // Whoever wakes up after this look sees that we rest.
+                    if self.idle.all_asleep() {
+                        self.park(own, None);
+                    }
+                    self.resting.store(0, SeqCst);
+                    quiet = false;
+                    if over(own) {
+                        self.watcher.store(0, SeqCst);
+                        self.limited.fetch_sub(1, SeqCst);
+                        return;
+                    }
                 }
             }
         }
-        self.limited.fetch_sub(1, SeqCst);
     }
 
     /// Give up the limit unless nobody else has one. This has to be one step: if the count
@@ -654,6 +755,7 @@ impl Shared {
         let me = own.me;
         let worker = &self.workers[me];
         let mut again = None;
+        let mut pinned_turn = false;
         let mut turn = 0u32;
         let (mut turns, mut looked) = (0, sys::time::now());
         while !self.closing.load(Relaxed) {
@@ -671,16 +773,35 @@ impl Shared {
                     self.patrol(own, now, false);
                 }
             }
-            let mut locked = worker.lock();
-            let ended = current.ended.take();
-            let _reference = ended.and_then(|place| locked.queue.forget(place));
-            if let Some(task) = again.take() {
-                locked.queue.push(task);
+            if let Some(task) = again.take_if(|task: &mut Runnable<Header>| task.header().pinned) {
+                current.push_pinned(task);
             }
-            let next = locked.queue.pop();
-            // What is left waits behind the next task.
-            let spare = next.is_some() && locked.queue.movable() > 0;
-            drop(locked);
+            // Pinned tasks of this worker and all others in turn. The former need no lock.
+            let mut next = None;
+            if pinned_turn || worker.queued.load(Relaxed) == 0 {
+                next = current.pop_pinned();
+            }
+            pinned_turn = next.is_none();
+            let mut spare = worker.movable.load(Relaxed) > 0;
+            if next.is_none() || again.is_some() {
+                // Declared before the lock, so dropped after it: a value may be in there.
+                let _reference;
+                let mut locked = worker.lock();
+                let ended = current.ended.take();
+                _reference = ended.and_then(|place| locked.queue.forget(place));
+                if let Some(task) = again.take() {
+                    locked.queue.push(task);
+                }
+                if next.is_none() {
+                    next = locked.queue.pop();
+                }
+                // What is left waits behind the next task.
+                spare = locked.queue.movable() > 0;
+            }
+            if next.is_none() {
+                next = current.pop_pinned();
+            }
+            let spare = spare && next.is_some();
             let Some(task) = next else {
                 if !self.search(me) {
                     self.sleep(own);
@@ -717,6 +838,8 @@ impl Shared {
         let live: Vec<_> = locked.queue.live.iter().cloned().collect();
         drop(locked);
         live.into_iter().for_each(Reference::abort);
+        let live: Vec<_> = current.pinned_live.borrow().iter().cloned().collect();
+        live.into_iter().for_each(Reference::abort);
         loop {
             worker
                 .turns
@@ -724,8 +847,8 @@ impl Shared {
             let mut locked = worker.lock();
             let ended = current.ended.take();
             let _reference = ended.and_then(|place| locked.queue.forget(place));
-            let next = locked.queue.pop();
-            let done = next.is_none() && locked.queue.pinned_live == 0;
+            let next = current.pop_pinned().or_else(|| locked.queue.pop());
+            let done = next.is_none() && current.pinned_count.get() == 0;
             locked.queue.closed = done;
             drop(locked);
             match next {
@@ -734,7 +857,7 @@ impl Shared {
                 None if done => break,
                 None => {
                     self.idle.enter(me);
-                    if worker.lock().queue.len() == 0 {
+                    if !self.has_work(me) {
                         self.park(own, None);
                     }
                     self.idle.leave(me);
@@ -811,13 +934,13 @@ impl Spawner {
         let shared = self.shared();
         let current = current().filter(|current| std::ptr::eq(&*current.home.shared, shared));
         let Some(current) = current else {
-            return self.start(future, self.next_home(), false, false, None);
+            return self.start(future, self.next_home(), false, None);
         };
         let limit = current.limit.borrow().clone();
         if limit.as_ref().is_some_and(|limit| !limit.take()) {
             return Handle::refused(JoinError::Full);
         }
-        self.start(future, &current.home, false, true, limit)
+        self.start(future, &current.home, true, limit)
     }
 
     fn next_home(&self) -> &Arc<Home> {
@@ -840,14 +963,13 @@ impl Spawner {
             .as_ref()
             .filter(|current| std::ptr::eq(&*current.home.shared, self.shared()));
         let home = here.map_or_else(|| self.next_home(), |current| &current.home);
-        self.start(future, home, false, here.is_some(), Some(limit))
+        self.start(future, home, here.is_some(), Some(limit))
     }
 
     fn start<F>(
         &self,
         future: F,
         home: &Arc<Home>,
-        pinned: bool,
         here: bool,
         limit: Option<std::sync::Arc<Limit>>,
     ) -> Handle<F::Output>
@@ -859,7 +981,7 @@ impl Spawner {
         let header = Header {
             home: home.clone(),
             slot: AtomicU32::new(0),
-            pinned,
+            pinned: false,
             limit,
         };
         let (task, handle) = task::new(future, header);
@@ -872,10 +994,9 @@ impl Spawner {
             return handle;
         }
         let slot = locked.queue.live.insert(reference);
-        locked.queue.pinned_live += usize::from(pinned);
         task.header().slot.store(slot, Relaxed);
         locked.queue.push(task);
-        let spare = locked.queue.spare();
+        let spare = locked.spare();
         drop(locked);
         if here {
             if spare {
@@ -901,7 +1022,17 @@ where
     if limit.as_ref().is_some_and(|limit| !limit.take()) {
         return Handle::refused(JoinError::Full);
     }
-    Spawner(current.homes.clone()).start(future, &current.home, true, true, limit)
+    let header = Header {
+        home: current.home.clone(),
+        slot: AtomicU32::new(0),
+        pinned: true,
+        limit,
+    };
+    let (task, handle) = task::new(future, header);
+    // During the end of the worker as well. It destroys what is queued.
+    current.list_pinned(&task);
+    current.push_pinned(task);
+    handle
 }
 
 /// Workers that did not end in time. Each is in a poll or a destructor.
@@ -926,6 +1057,7 @@ pub struct Builder {
     watch: Option<Duration>,
     haul: usize,
     batch: usize,
+    level: bool,
 }
 
 impl Builder {
@@ -936,6 +1068,7 @@ impl Builder {
             watch: Some(WATCH),
             haul: HAUL,
             batch: BATCH,
+            level: false,
         }
     }
 
@@ -954,6 +1087,12 @@ impl Builder {
         self
     }
 
+    /// Whether busy workers even out their queues. For experiments.
+    pub fn level(mut self, level: bool) -> Self {
+        self.level = level;
+        self
+    }
+
     /// Start the threads.
     pub fn build(self) -> io::Result<Runtime> {
         let shared = Arc::new(Shared {
@@ -965,6 +1104,8 @@ impl Builder {
             watch: self.watch,
             haul: self.haul,
             batch: self.batch,
+            level: self.level,
+            watcher: AtomicUsize::new(0),
             limited: AtomicUsize::new(0),
             deep: AtomicU64::new(0),
             resting: AtomicUsize::new(0),
@@ -1010,6 +1151,9 @@ fn run_worker(home: Arc<Home>, homes: Homes) {
     }
     let _fatal = Fatal;
     let current = Rc::new(Current {
+        pinned: RefCell::default(),
+        pinned_live: RefCell::default(),
+        pinned_count: Cell::new(0),
         home,
         homes,
         ended: Cell::new(None),

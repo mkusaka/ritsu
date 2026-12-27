@@ -27,9 +27,13 @@ direct  crates/ritsu-core-proto/src/runtime.rs distribute
 direct  crates/ritsu-core-proto/src/runtime.rs drop
 direct  crates/ritsu-core-proto/src/runtime.rs end
 direct  crates/ritsu-core-proto/src/runtime.rs leave_unless_last
+direct  crates/ritsu-core-proto/src/runtime.rs level
+direct  crates/ritsu-core-proto/src/runtime.rs list_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs nearest
 direct  crates/ritsu-core-proto/src/runtime.rs next_home
 direct  crates/ritsu-core-proto/src/runtime.rs offer
+direct  crates/ritsu-core-proto/src/runtime.rs pop_pinned
+direct  crates/ritsu-core-proto/src/runtime.rs push_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs retire
 direct  crates/ritsu-core-proto/src/runtime.rs sleep
 direct  crates/ritsu-core-proto/src/runtime.rs start
@@ -42,7 +46,6 @@ direct  crates/ritsu-core-proto/src/source.rs set
 direct  crates/ritsu-core-proto/src/source.rs wait
 direct  crates/ritsu-core-proto/src/task.rs join
 direct  crates/ritsu-core-proto/src/task_plain.rs join
-direct  crates/ritsu-demo/src/limit.rs sweep
 direct  crates/ritsu-demo/src/log.rs event
 direct  crates/ritsu-demo/src/log.rs run
 direct  crates/ritsu-demo/src/metrics.rs add

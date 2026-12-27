@@ -7,7 +7,8 @@ use ritsu_check::{
     simulate, Rng,
 };
 use ritsu_core_shuttle::{
-    runtime::{block_on, Builder, Spawner},
+    local::spawn_local,
+    runtime::{block_on, Builder, Runtime, Spawner},
     source::{sleep, Io, Side},
     task::{Handle, JoinError},
 };
@@ -76,6 +77,26 @@ impl Gate {
         })
         .await
     }
+}
+
+/// Start a task that does its work itself, or in a local task of its worker.
+fn start<F>(runtime: &Runtime, local: bool, work: F) -> Handle<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    runtime.spawn(async move {
+        if !local {
+            return work.await;
+        }
+        let gate = Gate::new();
+        let open = gate.clone();
+        spawn_local(async move {
+            work.await;
+            open.open();
+        })
+        .detach();
+        gate.passed().await
+    })
 }
 
 struct Alive(Arc<AtomicUsize>);
@@ -229,6 +250,80 @@ simulate!(
     |_, rng| closing(rng)
 );
 
+// Local tasks wake each other on their worker and are woken from outside. Movable tasks of
+// the same worker run in between. At the end some still wait and are destroyed.
+fn local(mut rng: Rng) {
+    let runtime = Builder::new(1 + rng.below(3)).watch(None).build().unwrap();
+    let alive = Arc::new(AtomicUsize::new(0));
+    let ended = Arc::new(AtomicUsize::new(0));
+    let gates: Vec<_> = (0..2).map(|_| Gate::new()).collect();
+    let (count, turns) = (1 + rng.below(3), rng.below(3));
+    let wait = rng.below(2) == 0;
+    let parents: Vec<_> = gates
+        .iter()
+        .map(|gate| {
+            let (gate, alive, ended) = (gate.clone(), alive.clone(), ended.clone());
+            runtime.spawn(async move {
+                let mut others = Vec::new();
+                for _ in 0..count {
+                    let guard = Alive::new(&alive);
+                    let (gate, ended) = (gate.clone(), ended.clone());
+                    spawn_local(async move {
+                        let _guard = (guard, std::rc::Rc::new(()));
+                        let child = spawn_local(async move {
+                            for _ in 0..turns {
+                                yield_now().await;
+                            }
+                            gate.passed().await;
+                            std::rc::Rc::new(7)
+                        });
+                        match child.await {
+                            Ok(value) => assert_eq!(*value, 7),
+                            Err(error) => assert!(!wait, "{error:?}"),
+                        }
+                        ended.fetch_add(1, SeqCst);
+                    })
+                    .detach();
+                    let guard = Alive::new(&alive);
+                    spawn_local(async move {
+                        let _guard = guard;
+                        std::future::pending::<()>().await
+                    })
+                    .detach();
+                    others.push(Spawner::current().unwrap().spawn(yield_now()));
+                }
+                for other in others {
+                    // Cancelled if the runtime ends before this task.
+                    assert!(other.await.is_ok() || !wait);
+                }
+            })
+        })
+        .collect();
+    let opener = thread::spawn(move || gates.iter().for_each(|gate| gate.open()));
+    if wait {
+        for parent in parents {
+            block_on(parent).unwrap();
+        }
+        while ended.load(SeqCst) < 2 * count {
+            thread::yield_now();
+        }
+        drop(runtime);
+    } else {
+        // The end races with the first polls and with the wakes.
+        drop(runtime);
+        drop(parents);
+    }
+    opener.join().unwrap();
+    assert_eq!(alive.load(SeqCst), 0);
+}
+
+simulate!(
+    local_tasks_run_and_none_is_left,
+    (300, 25),
+    CALM,
+    |_, rng| local(rng)
+);
+
 async fn read(socket: &mut Io<Socket>, buffer: &mut [u8], shortcut: bool) -> io::Result<usize> {
     let asked = shortcut.then_some(buffer.len());
     poll_fn(|context| socket.poll_io(context, Side::Read, asked, |socket| socket.try_read(buffer)))
@@ -251,7 +346,7 @@ async fn write_all(socket: &mut Io<Socket>, mut bytes: &[u8], shortcut: bool) ->
 
 // Each connection is a task. The clients are threads that send some bytes, read them
 // back and close. Every byte has to come back, and every task has to see the end.
-fn echo(world: &World, mut rng: Rng, shortcut: bool) {
+fn echo(world: &World, mut rng: Rng, shortcut: bool, local: bool) {
     let workers = 1 + rng.below(2);
     let runtime = Builder::new(workers).watch(None).build().unwrap();
     let mut tasks = Vec::new();
@@ -259,7 +354,7 @@ fn echo(world: &World, mut rng: Rng, shortcut: bool) {
     for _ in 0..1 + rng.below(2) {
         let (server, client) = world.pair(1 + rng.below(4));
         let size = 1 + rng.below(4);
-        tasks.push(runtime.spawn(async move {
+        tasks.push(start(&runtime, local, async move {
             let mut server = Io::new(server);
             let mut buffer = vec![0; size];
             loop {
@@ -309,19 +404,31 @@ simulate!(
     sockets_echo_with_the_shortcut,
     (150, 15),
     NOISY,
-    |world, rng| echo(&world, rng, true)
+    |world, rng| echo(&world, rng, true, false)
 );
 
 simulate!(
     sockets_echo_without_the_shortcut,
     (100, 15),
     Faults { short: 30, ..NOISY },
-    |world, rng| echo(&world, rng, false)
+    |world, rng| echo(&world, rng, false, false)
+);
+
+simulate!(
+    sockets_of_local_tasks_echo,
+    (150, 15),
+    NOISY,
+    |world, rng| echo(&world, rng, true, true)
 );
 
 // Sleeps of tasks and of a thread outside. The clock moves only when somebody waits.
-fn timers(world: &World, mut rng: Rng) {
-    let runtime = Builder::new(1 + rng.below(2)).watch(None).build().unwrap();
+fn timers(world: &World, mut rng: Rng, local: bool) {
+    let mut builder = Builder::new(1 + rng.below(2));
+    // With a watcher, a wake during the sleep has to end the sleep by itself.
+    if !local || rng.below(2) == 0 {
+        builder = builder.watch(None);
+    }
+    let runtime = builder.build().unwrap();
     let begin = world.now();
     let mut tasks: Vec<Handle<()>> = Vec::new();
     for _ in 0..1 + rng.below(3) {
@@ -329,7 +436,7 @@ fn timers(world: &World, mut rng: Rng) {
             .map(|_| 1 + rng.below(3) as u64)
             .collect();
         let world = world.clone();
-        tasks.push(runtime.spawn(async move {
+        tasks.push(start(&runtime, local, async move {
             for seconds in waits {
                 let due = world.now() + Duration::from_secs(seconds);
                 let wrong = Box::pin(sleep(Duration::from_secs(100)));
@@ -343,24 +450,14 @@ fn timers(world: &World, mut rng: Rng) {
             }
         }));
     }
-    let done = Arc::new(AtomicBool::new(false));
-    let clock = thread::spawn({
-        let (done, world) = (done.clone(), world.clone());
-        move || {
-            while !done.load(SeqCst) {
-                world.advance_to_next();
-                thread::yield_now();
-            }
-        }
-    });
+    let clock = Clock::start(world, runtime.spawner());
     runtime.block_on(async {
         sleep(Duration::from_secs(1)).await;
         for task in tasks {
             task.await.unwrap();
         }
     });
-    done.store(true, SeqCst);
-    clock.join().unwrap();
+    clock.stop();
     assert!(world.now() >= begin + Duration::from_secs(1));
     drop(runtime);
 }
@@ -369,8 +466,12 @@ simulate!(
     timers_fire_after_their_time,
     (150, 15),
     CALM,
-    |world, rng| timers(&world, rng)
+    |world, rng| timers(&world, rng, false)
 );
+
+simulate!(timers_of_local_tasks_fire, (150, 15), CALM, |world, rng| {
+    timers(&world, rng, true)
+});
 
 fn block_until(gate: &(Mutex<bool>, shuttle::sync::Condvar)) {
     let mut open = gate.0.lock().unwrap();

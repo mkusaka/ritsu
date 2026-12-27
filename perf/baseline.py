@@ -51,6 +51,7 @@ RUST_RUNTIMES = RUNTIMES[:3]
 # same source, built into a directory of its own. Name them with --runtimes. A suffix as in
 # proto@2000 sets how often a worker looks at the others, in microseconds. b64 sets the most
 # events of one wait and h8 the most tasks that move at once, as in proto-lazy@b64:h8.
+# l1 evens out the queues of busy workers.
 PROTOTYPES = {name: name for name in (
     "proto", "proto-lazy", "proto-lazy-slot", "proto-lazy-checked", "proto-lazy-boxed",
     "proto-lazy-plain", "proto-lazy-guards")}
@@ -88,7 +89,7 @@ def program(kind, runtime, counters=False):
         return [RELEASE / "baseline-go", kind]
     if is_prototype(runtime):
         name, _, options = runtime.partition("@")
-        names = {"b": "PROTO_BATCH", "h": "PROTO_HAUL"}
+        names = {"b": "PROTO_BATCH", "h": "PROTO_HAUL", "l": "PROTO_LEVEL"}
         settings = [f"{names[part[0]]}={part[1:]}" if part[0] in names else f"PROTO_WATCH_US={part}"
                     for part in options.split(":") if part]
         command = [HOME / "target" / (name + "-counters" * counters) / "release" / kind, "proto"]
@@ -514,14 +515,32 @@ def prototype_counts(options):
         print("| " + " | ".join(line) + " |")
 
 
-# Waits for events, how many each returned, and how long a woken thread waited for its CPU.
+# Waits for events, how many each returned, and how long a request lay in its socket until
+# the server read it, in steps of 20 us.
 TRACE = """
 tracepoint:syscalls:sys_exit_epoll_wait, tracepoint:syscalls:sys_exit_epoll_pwait,
 tracepoint:syscalls:sys_exit_epoll_pwait2 /pid == %d && args.ret >= 0/ {
   @waits = count(); @events = sum(args.ret); @size = hist(args.ret); @most = max(args.ret);
 }
+kprobe:sock_def_readable /!@since[arg0]/ { @since[arg0] = nsecs; }
+kprobe:tcp_recvmsg /@since[arg0]/ {
+  if (pid == %d) { @unread = lhist((nsecs - @since[arg0]) / 1000, 0, 20000, 20); }
+  delete(@since[arg0]);
+}
 interval:ms:%d { exit(); }
+END { clear(@since); }
 """
+
+
+def unread(text, share):
+    """The time below which this share of the requests lay in their sockets, in us."""
+    steps = re.findall(r"^[\[(](\d+|\.\.\.), (\d+|\.\.\.)\)\s+(\d+) ", text.partition("@unread:")[2], re.M)
+    left = share * sum(int(count) for _, _, count in steps)
+    for _, end, count in steps:
+        left -= int(count)
+        if left <= 0:
+            return end
+    return "none"
 
 
 def dissect(options):
@@ -531,7 +550,7 @@ def dissect(options):
     run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
     cpus = defaults.cpu_sets()
     print("| Scenario | Runtime | Round | Replies/s | p50 | p99 | p99.9 | max | Fewest and most replies of a connection "
-          "| Waits/s | Events per wait | Most |\n|" + " --- |" * 2 + " ---: |" * 10)
+          "| Waits/s | Events per wait | Most | Unread p50 | Unread p99 |\n|" + " --- |" * 2 + " ---: |" * 12)
     for case in [case for cases in SOCKETS.values() for case in cases if re.fullmatch(options.only, case[0])]:
         name, conns, payload, load, mode = case
         for number in range(options.rounds):
@@ -547,7 +566,7 @@ def dissect(options):
                     client.expect("connected")
                     children[0].send("noise")
                     # The pid of taskset and env is that of the server.
-                    trace = subprocess.Popen(["sudo", "bpftrace", "-e", TRACE % (children[0].process.pid, WINDOW)],
+                    trace = subprocess.Popen(["sudo", "bpftrace", "-e", TRACE % (*[children[0].process.pid] * 2, WINDOW)],
                                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                     time.sleep(1.5)
                     client.send("go")
@@ -562,10 +581,12 @@ def dissect(options):
                 times = next(line for line in lines if line[:2] == ["latency", "all"])[3:]
                 print(f"| {name} | {runtime} | {number} | {int(replies[1]) * 1000 // WINDOW:,} | "
                       + " | ".join(f"{float(part):,.0f}" for part in times)
-                      + f" | {replies[2]} to {replies[3]} | {waits * 1000 // WINDOW:,} | {events / max(waits, 1):.1f} | {most} |",
+                      + f" | {replies[2]} to {replies[3]} | {waits * 1000 // WINDOW:,} | {events / max(waits, 1):.1f} | {most} "
+                      f"| {unread(text, .5)} | {unread(text, .99)} |",
                       flush=True)
                 if number == 0:
-                    print("\n".join("<!-- " + line + " -->" for line in text.splitlines() if "[" in line), file=sys.stderr)
+                    print("\n".join("<!-- " + line + " -->" for line in text.partition("@unread:")[0].splitlines()
+                                    if "[" in line), file=sys.stderr)
 
 
 def prototype_work(options):

@@ -59,17 +59,19 @@ So no iRC11 proof is planned for this word.
 
 ### Contracts on the production bodies
 
-Before adoption the contracts have to move to the production functions, or the two texts
-drift apart. A pilot attached one to `detach` as a plain function that contains its two
-unsafe blocks. The permission for each block is a ghost argument, and Verus rejected a
-version that touched the waker without owning it.
+Verus reads [rights.rs](../crates/ritsu-core-proto/src/task/rights.rs) and
+[state.rs](../crates/ritsu-core-proto/src/state.rs) as they are compiled. So the functions that hand
+out access cannot drift away from their [proof](../crates/ritsu-core-proto/proofs/task_rights.rs).
 
-| Part | Contract on the production text |
+| Part | State |
 | --- | --- |
-| begin, pause, finish, join, detach | Possible, with `verus_spec(with ..)`. `scripts/tcb.py` has to allow `proof_with!`, and each function needs a file that the proof can include |
-| run | Its control flow is possible. The poll itself stays one trusted call, because Verus has no `Future`, `Pin` or `catch_unwind` |
-| The access through `UnsafeCell` and the atomic operation | Trusted. They stand for the `PCell` and `PAtomicU32` of Verus, two functions of a few lines |
-| A leak | Not found by this kind of proof, because permissions may be dropped. Miri finds it |
+| begin, pause, finish, reclaim, arm, detach and the side of the handle | Proved on the production text |
+| Wakes, values that are handed over, one destruction | Proved on a [transcript](../crates/ritsu-core-proto/proofs/task_state.rs) |
+| run | Trusted. Verus has no `Future`, `Pin` or `catch_unwind` |
+| A right that is lost | Accepted by the proof, because permissions may be dropped. Then a task hangs or leaks, and the histories find it |
+
+Eight faults in the production text were refused, such as an access after `finish` or a `begin` that
+ignores RUNNING.
 
 ### Stale wakers
 
@@ -89,28 +91,30 @@ driver and the channels, and is examined with them.
 
 ### Unsafe code and its alternatives
 
-**In use: typed rights.** Who may touch a cell of a task is a value,
-[rights.rs](../crates/ritsu-core-proto/src/task/rights.rs). Three unsafe places remain:
+**In use: typed rights.** Who may touch a cell of a task is a value. Three unsafe places
+remain, but more than three places have to be trusted. This is the whole list for tasks:
 
-| Place | What it relies on | Covered by |
+| Trusted | What it has to do | Covered by |
 | --- | --- | --- |
-| The access in `Owned::with` | No second `Owned` for the cell | Verus for the protocol, not yet for the text of rights.rs |
-| `Sync` for a cell | The same | The same |
-| The projection of the pin in `run` | The future never moves, and nobody makes a shared reference to it | Miri and review. Verus has no model of pinning, aliasing, unwinding or leaks |
+| The access and `Sync` in [cell.rs](../crates/ritsu-core-proto/src/task/cell.rs) | Give access to the cell that the right names | Verus proves that no two rights for a cell exist. That these lines do what their contract says: review, Miri, Loom |
+| The atomic operations in [word.rs](../crates/ritsu-core-proto/src/task/word.rs) | Be the operation that their contract names | Review, Loom, Miri. No unsafe code |
+| The projection of the pin in `run` | The future never moves, and nobody makes a shared reference to it | Miri with both models, and review. Verus has no model of pinning, aliasing, unwinding or leaks |
+| The rest of [task.rs](../crates/ritsu-core-proto/src/task.rs) | Call the functions of rights.rs, with the task they belong to | The types. A wrong state or task ends the process. Histories, Loom |
+| pin-project-lite, for local tasks | Project a pin without moving the future | Its own tests, and Miri on ours. Its macro contains unsafe code |
+| The standard library: `Arc`, `Waker`, `Mutex`, `catch_unwind` | As documented | Trusted without a check of ours |
+| Verus and its solver | Refuse a wrong proof | Faults that have to be refused |
 
-**Three unsafe places are not three trusted places.** The six functions that make an `Owned`
-are trusted like unsafe code until the proof covers them: `begin`, `finish`, `reclaim`, `arm`,
-`detach` and, for the one side of the handle, `place`. The macro of pin-project-lite contains unsafe
-code as well and belongs to the trusted base. It serves the table of local tasks. The error
-that Miri found was one of aliasing, so no proof would have found it.
+Creators of an `Owned`, the value that allows access: `begin`, `finish`, `reclaim`, `arm`, `detach` and
+`place` for the side of the handle. **All six are covered by the proof on their production text.**
+The error that Miri found was one of aliasing, so no proof would have found it.
 
-| Variant | Unsafe places for tasks | Trusted functions | Cost of the check |
-| --- | ---: | ---: | --- |
-| `plain-cells`, the first default | 13 blocks, one `Sync` | | None |
-| Typed rights | 3 | 6 | An exchange in place of an addition, and one comparison |
-| `held-guards`: a right holds the guard of a mutex | 1, the pin | | 4 lock pairs for a spawn and join |
-| `checked-cells`: a mutex at each access | 1, the pin | | 7 lock pairs |
-| `boxed-futures` | 0 | | The same, and a second allocation |
+| Variant | Unsafe places for tasks | Cost of the check |
+| --- | ---: | --- |
+| `plain-cells`, the first default | 13 blocks, one `Sync` | None |
+| Typed rights | 3 | An exchange in place of an addition, and one comparison |
+| `held-guards`: a right holds the guard of a mutex | 1, the pin | 4 lock pairs for a spawn and join |
+| `checked-cells`: a mutex at each access | 1, the pin | 7 lock pairs |
+| `boxed-futures` | 0 | The same, and a second allocation |
 
 - **What the types rule out** is tested by programs that must not compile, in
   [tests/rights.rs](../crates/ritsu-core-proto/tests/rights.rs). `pause`, `finish` and `arm` take the right and
@@ -119,7 +123,7 @@ that Miri found was one of aliasing, so no proof would have found it.
   in the other.
 - **What they cannot rule out** ends the process: `begin` in a wrong state, and a side of a handle
   used on another task. The latter is a comparison of addresses. Only a fault of this crate can
-  cause it, because users never see a side. It can become a debug check once the proof covers it.
+  cause it, because users never see a side.
 - **Why `begin` is an exchange.** Its loop tries again when a wake, an abort or the handle changed
   another bit in between, so each retry means that one such operation succeeded. Nobody else can
   change QUEUED, RUNNING or DONE meanwhile, so a correct program is never stopped. A plain
@@ -129,19 +133,24 @@ that Miri found was one of aliasing, so no proof would have found it.
   `finish` is the same, no path runs more atomic operations.
 
 Local tasks keep their future in a table of the thread, with 2 allocations and no unsafe code of ours.
+In the first complete runs they were slower than now, with 328 and 192 ns against 191 and 138. **Part of the
+cause:** spawn, each wake and the end took the lock of the queue, although no other thread may
+touch such a task. Now they use a queue of the worker without a lock, and only a wake from another
+thread takes it.
 
 ## Scheduler
 
-Each worker has one mutex around a FIFO of movable tasks, a FIFO of pinned ones and the
-list of the tasks that were spawned there. See the rules at the top of
+Each worker has one mutex around a FIFO of movable tasks, a FIFO of pinned ones that were woken
+from outside and the list of the movable tasks that were spawned there. The pinned tasks that it
+wakes itself are in a queue without a lock. See the rules at the top of
 [runtime.rs](../crates/ritsu-core-proto/src/runtime.rs).
 
 | Question | Choice |
 | --- | --- |
 | Spawn or wake on a worker | It stays there. A sleeper is called only if a task waits behind another one |
 | Wake from outside | The workers in turn. The chosen one is woken if it sleeps |
-| Search | Half of a queue, at most 32. While one worker searches, no other is called |
-| Long poll | Every worker looks at the others once in a millisecond. An idle one takes any waiting task, a busy one helps only a worker that is still in the same turn. At least one sleeper has this limit while anyone is awake, see `Shared::watch` |
+| Search | Half of a queue, [without a limit](#why-the-p99-with-1000-connections-was-high). While one worker searches, no other is called |
+| Long poll | Every worker looks at the others once in a millisecond. An idle one takes any waiting task, a busy one helps only a worker that is still in the same turn. One sleeper keeps this limit while anyone is awake, see `Shared::watch` |
 | Idle process | No periodic wakes. The watching sleeper has no limit while all sleep |
 | End of a worker | It refuses new tasks, aborts those in its list and stays until its queue is empty and its pinned tasks are gone. Later wakes go to other workers, or destroy the task if none is left |
 | Pinned against movable | They alternate |
@@ -157,6 +166,41 @@ the other.
 | Runtime dropped by its own task | All tasks end once that task returns |
 | Stuck worker at shutdown | Reported by number. Its tasks end when it comes back |
 | Thread-local values | They can change at each await of a movable task. Libraries that keep one across an await need `spawn_local` |
+
+### Why the p99 with 1,000 connections was high
+
+**Cause: a thief took at most 32 tasks.** With 1,000 busy connections a queue holds hundreds. One
+worker ran dry, took 32, and was soon back. New events then went to the shorter queue and were served
+before older ones in the longer queue. So some connections got more replies than others.
+
+| Four hosts, six rounds, [run](https://github.com/mkusaka/ritsu/actions/runs/52149015627) | At most 32 | Half | Ritsu now |
+| --- | ---: | ---: | ---: |
+| Spread of the replies per connection | 6 to 10% | | 1 to 2% |
+| p99 to Ritsu, 64 bytes, each host | 1.15, 1.11, 1.06, 1.18 | 1.10, 0.97, 1.02, 1.02 | |
+| p99 to Ritsu, 16 KiB, each host | 1.31, 1.21, 1.15, 1.44 | 0.98, 1.04, 1.31, 1.13 | |
+
+The most events of one wait, 32 or 1,024 in place of 128, changed nothing. A wait returns 6 to 9.
+The number 32 came from a review and was never measured.
+
+**The price is a longer lock.** A thief moves its half into a buffer under the lock of the victim,
+and holds no second lock. Measured on a loaded Mac:
+
+| Tasks that wait | Lock held, p50 |
+| ---: | ---: |
+| 1,000 | 0.58 µs |
+| 10,000 | 6.3 µs, p90 6.7 |
+| 100,000 | 63 µs |
+
+A victim that queues or takes a task at that moment waits so long, once for each halving.
+`a_long_queue_that_changes_can_be_stolen_from` runs both at the same time.
+
+### One watcher that stays
+
+At 5,000 requests/s the first version made 0.43 extra wakes for each reply: 0.25 were limits that ran
+out, and 0.18 woke a sleeper to watch. A worker that had just fallen asleep counted as a watcher, so the
+real one gave up its duty and was woken for it a millisecond later. Now one sleeper has the duty and keeps it
+until it finds work. Others sleep without a limit at once. The [proof](../crates/ritsu-core-proto/proofs/watch.rs)
+covers these rules for any number of workers and refuses six wrong versions of them.
 
 ## Driver
 
@@ -338,3 +382,22 @@ against 0.03 and 0.10 ms if somebody is woken. A first version of this probe let
 before, which is the easy case, and showed 0.04 ms for both variants.
 
 The results and the open decisions are in the [report](task-core-report.md).
+
+## Next runs
+
+**Fixed on 2026-12-28, before any of them started.** The limits stay as they were. No round is added
+or left out afterwards. A run that fails for a technical reason is repeated as a whole.
+
+| Run | Runtimes | Scenarios | Size |
+| --- | --- | --- | --- |
+| Latency, once | ritsu, tokio, proto-lazy, with `@h32`, `@l1` and `@b8` | 64 and 1,000 busy connections, 64 bytes and 16 KiB | 8 hosts, 6 rounds |
+| Complete, twice | ritsu, tokio, proto-lazy, proto-lazy-plain, proto-lazy-guards, proto-lazy-checked | All | 3 hosts for each group, 5 rounds |
+
+- **A host counts with** the median of the ratios within its rounds, a scenario with the median of its hosts.
+- **A miss is removed** if this value is at most 1.05 in the latency run and in both complete runs,
+  or in both complete runs if the latency run does not cover it.
+- **`@l1`**, which evens out two busy queues, stays only if p99 with 1,000 connections is at least 3%
+  lower than without it in both payloads. The same holds for `@b8`, eight events at a time, with 64.
+- **Half without a limit** stays if it is not worse than `@h32` with 1,000 connections in both payloads.
+- **Unsafe code:** typed rights against `plain-cells`, with the old rule: less than 3% in the server load and
+  less than 10% in spawn and join.

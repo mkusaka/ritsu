@@ -344,6 +344,32 @@ fn local_tasks_stay_on_their_worker() {
 }
 
 #[test]
+fn local_and_movable_tasks_take_turns() {
+    within(|| {
+        let runtime = runtime(1);
+        // Each side runs until the other one has run ten times.
+        let turns = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        async fn side(turns: Arc<[AtomicUsize; 2]>, me: usize) {
+            while turns[1 - me].load(SeqCst) < 10 {
+                turns[me].fetch_add(1, SeqCst);
+                yield_now().await;
+            }
+            turns[me].fetch_add(10, SeqCst);
+        }
+        let other = turns.clone();
+        block_on(runtime.spawn(async move {
+            spawn_local(side(other.clone(), 0)).detach();
+            side(other, 1).await;
+        }))
+        .unwrap();
+        while turns[0].load(SeqCst) < 10 {
+            thread::yield_now();
+        }
+        runtime.shutdown(LIMIT).unwrap();
+    });
+}
+
+#[test]
 fn a_scope_limits_its_tasks_and_their_children() {
     within(|| {
         let runtime = runtime(2);
@@ -369,5 +395,36 @@ fn a_scope_limits_its_tasks_and_their_children() {
         while scope.live() > 0 {
             thread::yield_now();
         }
+    });
+}
+
+// Thieves take half of a long queue again and again, while its tasks yield and come back to
+// its end and new ones arrive.
+#[test]
+fn a_long_queue_that_changes_can_be_stolen_from() {
+    within(|| {
+        let count = if cfg!(miri) { 20 } else { 10_000 };
+        let runtime = runtime(4);
+        let turns = Arc::new(AtomicUsize::new(0));
+        let total = turns.clone();
+        let parent = runtime.spawn(async move {
+            let spawner = Spawner::current().unwrap();
+            let children: Vec<_> = (0..count)
+                .map(|_| {
+                    let turns = turns.clone();
+                    spawner.spawn(async move {
+                        for _ in 0..5 {
+                            turns.fetch_add(1, SeqCst);
+                            yield_now().await;
+                        }
+                    })
+                })
+                .collect();
+            for child in children {
+                child.await.unwrap();
+            }
+        });
+        block_on(parent).unwrap();
+        assert_eq!(total.load(SeqCst), 5 * count);
     });
 }
