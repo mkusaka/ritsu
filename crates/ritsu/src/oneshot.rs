@@ -167,7 +167,11 @@ impl<T> Drop for Receiver<T> {
         let (slot, waiting) = &mut *state;
         let (response, observer) = retire(slot, waiting);
         drop(state);
-        drop(response);
+        // A stored reply can have a panicking destructor. Preserve its
+        // failure on ordinary cancellation and an existing panic on unwind.
+        if let Slot::Full(value) = response {
+            crate::primitives::run_batch(std::iter::once(value), drop);
+        }
         crate::primitives::retire_observer(observer);
     }
 }

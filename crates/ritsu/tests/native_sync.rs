@@ -2445,3 +2445,46 @@ fn forwarded_wake_can_cancel_its_own_selected_channel_request() {
     assert!(matches!(once(last.as_mut()), Poll::Ready(Ok(()))));
     assert!(matches!(rx.try_recv(), Ok(None)));
 }
+
+#[test]
+fn oneshot_reply_drop_preserves_first_panic() {
+    use std::panic::{catch_unwind, panic_any};
+
+    struct Reply(Arc<AtomicUsize>);
+    impl Drop for Reply {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            panic_any(2u8);
+        }
+    }
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = ritsu::oneshot::channel();
+    assert!(tx.send(Reply(drops.clone())).is_ok());
+    let error = catch_unwind(move || drop(rx)).unwrap_err();
+    assert_eq!(error.downcast_ref::<u8>(), Some(&2));
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+
+    // A regression aborts the process, so isolate it from the test runner.
+    #[cfg(not(miri))]
+    if std::env::var_os("RITSU_UNREAD_REPLY_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "oneshot_reply_drop_preserves_first_panic"])
+            .env("RITSU_UNREAD_REPLY_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+
+    let (tx, rx) = ritsu::oneshot::channel();
+    assert!(tx.send(Reply(drops.clone())).is_ok());
+    let error = catch_unwind(move || {
+        let _unread = rx;
+        panic_any(1u8);
+    })
+    .unwrap_err();
+    assert_eq!(error.downcast_ref::<u8>(), Some(&1));
+    assert_eq!(drops.load(Ordering::Relaxed), 2);
+}
