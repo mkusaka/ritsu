@@ -726,6 +726,22 @@ excluding the old serial on both paths.
 free mask, loads it, and uses the production reservation attempt to
 derive the selected seat and remaining mask. Rollback receives that
 same mask permission. No free bit for the chosen seat is assumed after
-the CAS. The caller supplies the physical slot corresponding to the
-selected index. Array projection and interference between cuts remain
-separate obligations.
+the CAS. Production `restore` and `locate` select the same byte in the
+flat inbox even on a short final lane. A mutable projection of that
+vector frames every other cell. This sequential client requires exclusive
+access to the vector. Concurrent permission splitting and interference
+between cuts remain separate obligations.
+
+On rejection, the mask postcondition is equality of the full byte.
+The selection lemma identifies the missing bit after reservation,
+and the returned lease uses the same index in the physical fetch-or.
+The submitted serial stays spent even though the payload, queue and
+free mask were restored.
+
+`finish::cancel_reuse` connects the previous owner's terminal turn
+and receipt consumption to a second submission on a saturated lane.
+Selection of exactly the released byte follows from the singleton
+mask and the production selection lemma. If still open, the lane now
+holds a different serial at the same physical position. If sealed,
+the new body is returned and only that one bit remains available.
+This composition excludes an intervening producer during reuse.

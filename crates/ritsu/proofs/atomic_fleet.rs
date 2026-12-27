@@ -298,6 +298,7 @@ fn return_lane(mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,s:Seat,
     requires consistent(p),configured(p,s),phase(p,s)==Phase::Returned,!p.jobs.contains_key(s),
         old(bits).id()==mask.id(),old(bits).value()==p.rows[s.row].free,
     ensures final(bits).id()==mask.id(),free_bit(final(bits).value(),s.index),
+        final(bits).value()==old(bits).value() | (1u8 << s.index),
         consistent(cut(p,s,updated(p.rows[s.row],s.index,Phase::Free,
             final(bits).value(),p.rows[s.row].word))),
 {
@@ -459,6 +460,7 @@ fn poll_exit<F,T,B,W>(state:&mut Exit<F,T,B,W>,credit:&mut Option<Seat>,
             let q=reclaimed(p,s,final(bits).value());
             &&& consistent(q) && phase(q,s)==Phase::Free && !q.jobs.contains_key(s)
             &&& out==Poll::Ready(()) && final(credit).is_none()
+            &&& final(bits).value()==old(bits).value() | (1u8 << s.index)
             &&& final(state).perm@.value().is_none() && !final(state).locked
             &&& final(state).returned==Some(s.index as usize)
             &&& final(state).worker.is_none() && final(state).sent.is_some()
@@ -593,6 +595,7 @@ fn cancel_turn<F,T,B,W,H>(mut exit:Exit<F,T,B,W>,mut credit:Option<Seat>,handle:
         out.0.slot==Slot::<Result<T,()>,W>::Taken,out.0.sent==Some((None,Ok(parent))),
         out.0.rejected.is_none()==clean,out.1==handle,out.2==Err(()),
         final(bits).id()==mask.id(),super::retired_serial(reclaimed(p,seat,final(bits).value()),name),
+        final(bits).value()==old(bits).value() | (1u8 << seat.index),
         consistent(reclaimed(p,seat,final(bits).value())),
 {
     proof {
@@ -615,6 +618,70 @@ fn cancel_turn<F,T,B,W,H>(mut exit:Exit<F,T,B,W>,mut credit:Option<Seat>,handle:
     assert(receipt.is_none() && unused.is_none());
     let Slot::Finished(result)=prior else {unreachable!()};
     (exit,owner,result)
+}
+
+proof fn singleton_credit(bits:u8,k:u8)
+    requires k<7,bits==(0u8 | (1u8<<k)),
+    ensures 0<bits<128,super::choose_slot(bits)==(k,0u8),bits==(1u8<<k),
+{
+    assert(0<bits<128 && bits==(1u8<<k)) by(bit_vector) requires k<7,bits==(0u8 | (1u8<<k));
+    super::selection(bits);
+    let i=super::choose_slot(bits).0;
+    let rest=super::choose_slot(bits).1;
+    assert(i==k && rest==0) by(bit_vector)
+        requires i<7,k<7,bits==(0u8 | (1u8<<k)),
+            rest & (1u8<<i)==0,rest | (1u8<<i)==bits;
+}
+
+#[verifier::spinoff_prover]
+fn cancel_reuse<F,T,B,W,H,G>(exit:Exit<F,T,B,W>,seat:Seat,handle:H,
+        clean:bool,same:bool,mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,
+        cells:&mut Vec<super::AtomicSlot<(Seat,Ghost<nat>,super::Submission<G>)>>,
+        queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,future:G,local:bool,
+        Ghost(p):Ghost<Pool>,Ghost(name):Ghost<nat>,Ghost(fresh):Ghost<nat>,
+        Ghost(parent):Ghost<Option<W>>)
+        ->(out:(Exit<F,T,B,W>,H,Result<T,()>,Option<G>,usize))
+    requires consistent(p),transferred(p,seat,name),p.jobs[seat].aborted,
+        exit.owns(),!exit.locked,exit.perm@.value().is_some(),exit.worker.is_none(),
+        exit.returned.is_none(),exit.sent.is_none(),exit.rejected.is_none(),
+        exit.slot==Slot::<Result<T,()>,W>::Waiting(parent),
+        old(bits).id()==mask.id(),old(bits).value()==p.rows[seat.row].free,old(bits).value()==0,
+        old(word).id()==queue.id(),old(word).value()==encoded(p.rows[seat.row].word),
+        !p.issued.contains(fresh),
+        seat.row.lane as int*7+p.rows[seat.row].capacity<=old(cells)@.len(),
+        ({
+            let i=seat.row.lane as int*7+seat.index;
+            old(cells)@[i].wf() && old(cells)@[i].value().is_none()
+        }),
+    ensures out.0.owns(),out.0.perm@.value().is_none(),out.0.worker.is_none(),
+        out.0.slot==Slot::<Result<T,()>,W>::Taken,out.1==handle,out.2==Err(()),
+        out.4==seat.row.lane as int*7+seat.index,name!=fresh,
+        final(bits).id()==mask.id(),final(word).id()==queue.id(),
+        final(cells)@.len()==old(cells)@.len(),final(cells)@[out.4 as int].wf(),
+        if closed(p.rows[seat.row].word) {
+            &&& out.3==Some(future) && final(cells)@[out.4 as int].value().is_none()
+            &&& final(word).value()==old(word).value() && final(bits).value()==(1u8<<seat.index)
+        } else {
+            &&& out.3.is_none() && final(bits).value()==0
+            &&& final(cells)@[out.4 as int].value()==Some((seat,Ghost(fresh),
+                super::Submission{body:Some(future),worker:Some(None)}))
+        },
+{
+    let (done,owner,answer)=cancel_turn(exit,Some(seat),handle,clean,same,
+        mask,Tracked(&mut *bits),Ghost(p),Ghost(name),Ghost(seat),Ghost(parent));
+    let ghost q=reclaimed(p,seat,bits.value());
+    proof {
+        assert(linked_job(p,seat));
+        assert(super::good(p.rows[seat.row]));
+        assert(seat.index<7);
+        singleton_credit(bits.value(),seat.index);
+        assert(q.rows[seat.row].free==bits.value());
+        assert(q.rows[seat.row].word==p.rows[seat.row].word);
+    }
+    let (next,rejected,position)=super::reserve_replacement(cells,seat.row,future,queue,Tracked(word),
+        mask,Tracked(bits),local,Ghost(q),Ghost(fresh),Ghost(name));
+    assert(next==seat);
+    (done,owner,answer,rejected,position)
 }
 
 #[verifier::spinoff_prover]
@@ -1140,6 +1207,7 @@ fn submit_cut<F>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,Submission<F>)>,s:Seat,
                 &&& Some(f)==old(slot).value().unwrap().2.body
                 &&& final(slot).value().is_none() && final(word).value()==old(word).value()
                 &&& closed(p.rows[s.row].word)
+                &&& final(bits).value()==old(bits).value() | (1u8 << s.index)
                 &&& consistent(q) && phase(q,s)==Phase::Free && free_bit(final(bits).value(),s.index)
                 &&& !q.jobs.contains_key(s) && q.issued.contains(p.jobs[s].serial)
                 &&& forall|a:Seat| #[trigger] q.jobs.contains_key(a) ==> q.jobs[a].serial!=p.jobs[s].serial
@@ -1402,6 +1470,7 @@ fn stage_replacement<F>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,Submission<F>)>,s:
         if closed(p.rows[s.row].word) {
             let q=recovered(stage(p,s,name),s,final(bits).value());
             &&& out==Some(future) && final(slot).value().is_none()
+            &&& final(bits).value()==old(bits).value() | (1u8 << s.index)
             &&& final(word).value()==old(word).value() && free_bit(final(bits).value(),s.index)
             &&& consistent(q) && retired_serial(q,retired) && retired_serial(q,name)
         } else {
@@ -1455,21 +1524,31 @@ fn stage_replacement<F>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,Submission<F>)>,s:
 }
 }
 
+mod route {include!("ticket_route.rs");}
 verus! {
-// Pass the same permission to reserve and rollback. The slot is supplied
-// by the caller's array projection at the index selected by the free mask.
+// The mask selects a seat. Project exactly this slot from the flat
+// inbox and frame every unselected element across the exchange.
 #[verifier::spinoff_prover]
-fn reserve_replacement<F>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,Submission<F>)>,row:Row,future:F,
+fn reserve_replacement<F>(cells:&mut Vec<AtomicSlot<(Seat,Ghost<nat>,Submission<F>)>>,row:Row,future:F,
         queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,
         mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,local:bool,
         Ghost(p):Ghost<Pool>,Ghost(name):Ghost<nat>,Ghost(retired):Ghost<nat>)
-        ->(out:(Seat,Option<F>))
+        ->(out:(Seat,Option<F>,usize))
     requires consistent(p),retired_serial(p,retired),!p.issued.contains(name),
         p.rows.contains_key(row),0<p.rows[row].free<128,
         old(word).id()==queue.id(),old(word).value()==encoded(p.rows[row].word),
         old(bits).id()==mask.id(),old(bits).value()==p.rows[row].free,
-        old(slot).wf(),old(slot).value().is_none(),
-    ensures final(slot).wf(),final(bits).id()==mask.id(),final(word).id()==queue.id(),
+        row.lane as int*7+p.rows[row].capacity<=old(cells)@.len(),
+        ({
+            let i=row.lane as int*7+choose_slot(p.rows[row].free).0;
+            old(cells)@[i].wf() && old(cells)@[i].value().is_none()
+        }),
+    ensures final(cells)@.len()==old(cells)@.len(),
+        out.2==row.lane as int*7+out.0.index,out.2<final(cells)@.len(),
+        final(cells)@[out.2 as int].wf(),
+        forall|i:int| 0<=i<old(cells)@.len() && i!=out.2 ==>
+            #[trigger] final(cells)@[i]==old(cells)@[i],
+        final(bits).id()==mask.id(),final(word).id()==queue.id(),
         out.0.row==row,out.0.index==choose_slot(p.rows[row].free).0,
         configured(p,out.0),phase(p,out.0)==Phase::Free,name!=retired,
         ({
@@ -1480,12 +1559,13 @@ fn reserve_replacement<F>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,Submission<F>)>,
             let staged=stage(reserved,s,name);
             if closed(l.word) {
                 let q=recovered(staged,s,final(bits).value());
-                &&& out.1==Some(future) && final(slot).value().is_none()
+                &&& out.1==Some(future) && final(cells)@[out.2 as int].value().is_none()
+                &&& final(bits).value()==old(bits).value()
                 &&& final(word).value()==old(word).value() && free_bit(final(bits).value(),s.index)
                 &&& consistent(q) && retired_serial(q,retired) && retired_serial(q,name)
             } else {
                 &&& out.1.is_none() && final(bits).value()==remaining
-                &&& final(slot).value()==Some((s,Ghost(name),Submission{body:Some(future),worker:Some(None)}))
+                &&& final(cells)@[out.2 as int].value()==Some((s,Ghost(name),Submission{body:Some(future),worker:Some(None)}))
                 &&& exists|w:[u8;8]| #[trigger] encoded(w)==final(word).value() && ({
                     let q=changed_word(staged,s,Phase::Published,w);
                     &&& consistent(q) && q.jobs[s].serial==name && retired_serial(q,retired)
@@ -1501,12 +1581,20 @@ fn reserve_replacement<F>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,Submission<F>)>,
     let ghost l=p.rows[row];
     let ghost reserved=cut(p,s,updated(l,k,Phase::Reserved,bits.value(),l.word));
     proof {
+        selection(l.free);
+        assert(bits.value() | (1u8 << k)==l.free);
         assert(reserved.jobs==p.jobs);
         assert(retired_serial(reserved,retired));
         assert(phase(reserved,s)==Phase::Reserved);
     }
+    let position=route::restore(row.lane,k);
+    let (lane,index)=route::locate(position);
+    assert(lane==row.lane && index==k);
+    let target=if cfg!(wrong_flat_slot_control) {0usize} else {position};
+    assert(target==position);
+    let slot=vstd::std_specs::vec::vec_index_mut(cells,target);
     let result=stage_replacement(slot,s,future,queue,Tracked(word),mask,Tracked(bits),
         local,Ghost(reserved),Ghost(name),Ghost(retired));
-    (s,result)
+    (s,result,position)
 }
 }

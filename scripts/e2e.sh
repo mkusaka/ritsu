@@ -256,6 +256,14 @@ if "$verus" --cfg drop_recovered_replacement_control --verify-root \
     exit 1
 fi
 echo 'Rejected losing a replacement body on a sealed lane.'
+if "$verus" --cfg wrong_flat_slot_control --verify-root \
+    --verify-function reserve_replacement crates/ritsu/proofs/atomic_fleet.rs >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq 'assert(target==position)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected staging all replacements in cell zero.'
 
 VERUS="$verus" python3 scripts/process-proof.py
 VERUS="$verus" python3 scripts/drive-proof.py
