@@ -8,6 +8,15 @@ use super::{claimed_local,queue_ticket,take_ticket,Event,cleared_right,owner_ret
 use super::{Inbox,initial,Action,Fleet,consistent,allowed,evolve,ties,sound,eligible,preserve,held_for_callback,transfer_live};
 
 verus! {
+spec fn paired_edit(q:Seq<Job>,after:Seq<Job>,edit:LaneEdit,step:(Job,Action))->bool {
+    &&& changed(q,after,edit)
+    &&& match edit {
+        LaneEdit::Keep=>true,
+        LaneEdit::Offer(j)=>step==(j,Action::Admit),
+        LaneEdit::Take(i)=>step.0==q[i] && step.1 is Install,
+    }
+}
+
 spec fn items<F>(q:&AdmissionDeque<(bool,F,u64)>,s:Seq<usize>)->Seq<(bool,F,u64)> {
     s.map(|i:int,id:usize|q.cells[id as int].value.unwrap())
 }
@@ -166,6 +175,8 @@ fn steal_link<F>(q:&mut AdmissionDeque<(bool,F,u64)>,src:&mut usize,dst:&mut usi
         let j=identity(w,out);
         let after=evolve(fleet,j,Action::Install(d));
         &&& 0<=k<s.len() && out==items(old(q),s)[k]
+        &&& paired_edit(queue_ids(w,items(old(q),s)),queue_ids(w,items(final(q),s.remove(k))),
+                 LaneEdit::Take(k),(j,Action::Install(d)))
         &&& allowed(fleet,cap,j,Action::Install(d)) && consistent(after,cap)
         &&& held_for_callback(after,j,d)
         &&& carries(final(q),s.remove(k),seq![s[k]]+f,remaining_mobile(old(q),s,m,k),
@@ -205,8 +216,12 @@ fn issue_link<F>(q:&mut AdmissionDeque<(bool,F,u64)>,live:&mut usize,returned:us
         let j=identity(w,packet);
         let after=evolve(fleet,j,Action::Admit);
         &&& allowed(fleet,cap,j,Action::Admit) && consistent(after,cap)
+        &&& paired_edit(queue_ids(w,items(old(q),s)),queue_ids(w,items(final(q),s.push(id))),
+                 LaneEdit::Offer(j),(j,Action::Admit))
         &&& carries(final(q),s.push(id),remaining(f),added(s,m,id,packet.0),after,w,*final(live),0)
         &&& items(final(q),s.push(id))==items(old(q),s).push(packet)
+        &&& queue_ids(w,items(final(q),s.push(id))).len()<=cap
+        &&& queue_ids(w,items(final(q),s.push(id)))[s.len() as int]==j
     }),
 {
     let serial=packet.2;
@@ -236,6 +251,8 @@ fn owner_link<F>(q:&mut AdmissionDeque<(bool,F,u64)>,live:usize,
         let j=identity(w,out);
         let after=evolve(fleet,j,Action::Install(w));
         &&& allowed(fleet,cap,j,Action::Install(w)) && consistent(after,cap)
+        &&& paired_edit(queue_ids(w,items(old(q),s)),queue_ids(w,items(final(q),s.remove(0))),
+                 LaneEdit::Take(0),(j,Action::Install(w)))
         &&& held_for_callback(after,j,w)
         &&& carries(final(q),s.remove(0),seq![s[0]]+f,remaining_mobile(old(q),s,m,0),
                     after,w,live,stale)
@@ -794,7 +811,7 @@ verus! {
 // The source is refilled during a callback and the transferred job is
 // cancelled before its first poll. Only its destination loses a seat.
 #[verifier::spinoff_prover]
-fn boxed_interrupted<T,F,H,O>(dst:&mut crate::Locked<F,H>,value:T,serial:u64,
+fn boxed_interrupted<T,H,O>(dst:&mut crate::Locked<T,H>,value:T,serial:u64,
         observer:O,withdrawn:bool,Ghost(w):Ghost<nat>,Ghost(d):Ghost<nat>,Ghost(cap):Ghost<nat>,
         Ghost(j):Ghost<Job>,Ghost(other):Ghost<Job>,Ghost(at):Ghost<int>,
         Ghost(a):Ghost<Seq<Fleet>>,Ghost(b):Ghost<Seq<(Job,Action)>>)
@@ -980,5 +997,106 @@ fn reuse_link<T,B,O>(value:T,replacement:T,serial:u64,next:u64,wake:B,observer:O
     let later=pop_unit(&mut q,live,Ghost(published),Ghost(w));
     assert(q.cells.len()==1 && q.len==0);
     (result,later.1,join,second,retired,parent,live)
+}
+}
+
+use super::{lane_history,fifo_service,head_claims,grants,trace};
+
+verus! {
+spec fn callback_at(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,j:Job,i:int)->bool {
+    let after=states[i+1];
+    let d=after.jobs[j].owner;
+    &&& events[i]==(j,Action::Install(d))
+    &&& held_for_callback(after,j,d)
+    &&& after.workers[d].held.contains(j)
+    &&& !after.workers[d].queued.contains(j)
+    &&& forall|other:nat| !(#[trigger] allowed(after,cap,j,Action::Install(other)))
+}
+
+
+#[verifier::spinoff_prover]
+proof fn after_claim(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,j:Job,i:int,n:int)
+    requires states.len()==events.len()+1,consistent(states[0],cap),follows(states,events,cap),
+        0<=i<n<=events.len(),callback_at(states,events,cap,j,i),
+    ensures states[n].jobs.contains_key(j),states[n].jobs[j].local,
+        states[n].jobs[j].owner==states[i+1].jobs[j].owner,
+        !allowed(states[n],cap,j,Action::Admit),
+        (forall|w:nat| !(#[trigger] allowed(states[n],cap,j,Action::Install(w)))),
+        n<events.len() ==> !callback_at(states,events,cap,j,n),
+    decreases n-i,
+{
+    if i+1<n {
+        after_claim(states,events,cap,j,i,n-1);
+        let p=n-1;
+        let (k,a)=events[p];
+        trace(states,events,cap,p as nat);
+        assert(states[p+1]==evolve(states[p],k,a));
+        super::no_reuse(states[p],cap,k,a,j);
+    }
+    assert(states[n].jobs.contains_key(j) && states[n].jobs[j].local);
+    if n<events.len() {
+        assert(allowed(states[n],cap,events[n].0,events[n].1)) by {
+            assert(states[n+1]==evolve(states[n],events[n].0,events[n].1));
+        }
+    }
+}
+
+spec fn served_once(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,j:Job,i:int)->bool {
+    &&& callback_at(states,events,cap,j,i)
+    &&& forall|k:int|0<=k<events.len() && #[trigger] callback_at(states,events,cap,j,k) ==> k==i
+    &&& states.last().jobs.contains_key(j)
+    &&& states.last().jobs[j].owner==states[i+1].jobs[j].owner
+    &&& !allowed(states.last(),cap,j,Action::Admit)
+}
+
+#[verifier::spinoff_prover]
+proof fn linked_service(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,
+        cuts:Seq<Seq<Job>>,edits:Seq<LaneEdit>,j:Job,initial:int)
+    requires states.len()==events.len()+1,consistent(states[0],cap),follows(states,events,cap),
+        cuts.len()==edits.len()+1,events.len()==edits.len(),
+        forall|i:int|0<=i<events.len() ==> paired_edit(cuts[i],#[trigger] cuts[i+1],edits[i],events[i]),
+        0<=initial<cuts[0].len()<=cap,cuts[0][initial]==j,head_claims(edits,edits.len())>=cap,
+    ensures exists|i:int|0<=i<events.len() && #[trigger] served_once(states,events,cap,j,i),
+{
+    assert(lane_history(cuts,edits)) by {
+        assert forall|i:int|0<=i<edits.len() implies changed(cuts[i],#[trigger] cuts[i+1],edits[i]) by {
+            assert(paired_edit(cuts[i],cuts[i+1],edits[i],events[i]));
+        }
+    }
+    fifo_service(cuts,edits,j,initial);
+    let i=choose|i:int|0<=i<edits.len() && #[trigger] grants(cuts[i],edits[i],j);
+    assert(paired_edit(cuts[i],cuts[i+1],edits[i],events[i]));
+    let (k,action)=events[i];
+    match edits[i] {
+        LaneEdit::Take(at)=>{assert(k==cuts[i][at]);},
+        _=>{assert(false);}
+    }
+    assert(k==j);
+    let before=states[i];
+    let after=states[i+1];
+    trace(states,events,cap,i as nat);
+    assert(after==evolve(before,j,action));
+    assert(allowed(before,cap,j,action));
+    preserve(before,cap,j,action);
+    match action {
+        Action::Install(d)=>{
+            assert(sound(before.jobs[j]));
+            assert(before.jobs[j].rights==new_rights());
+            assert(held_for_callback(after,j,d));
+            assert(after.workers.contains_key(d));
+            assert(ties(after,d,j));
+            assert(callback_at(states,events,cap,j,i));
+        },
+        _=>{assert(false);}
+    }
+
+    after_claim(states,events,cap,j,i,events.len() as int);
+    assert(states.last()==states[events.len() as int]);
+    assert forall|k:int|0<=k<events.len() && #[trigger] callback_at(states,events,cap,j,k)
+            implies k==i by {
+        if k<i {after_claim(states,events,cap,j,k,i);}
+        if k>i {after_claim(states,events,cap,j,i,k);}
+    }
+    assert(served_once(states,events,cap,j,i));
 }
 }

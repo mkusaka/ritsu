@@ -572,3 +572,15 @@ unchanged. The queue still has exactly one allocated cell and one
 outstanding seat belonging to that second task. The witness ends at
 the second claim. It uses a concrete schedule and constructs the fleet
 history. Eventual completion of user code remains an assumption.
+
+### From linked queue progress to a worker claim
+
+The owner, thief and issuer can emit the exact queue edit together with
+its fleet action. This permits a bound on the first callback right, not
+on the eventual completion of a future. The selected job cannot switch
+workers or be admitted again later, even if its original queue cell is
+reused. A synchronized trace needs one
+entry per linearized edit, including stuttering edits for other lanes,
+and enough successful FIFO head removals. The proof assumes such a
+trace has been supplied, does not assume a matching grant, and does not
+derive OS fairness or callback termination.
