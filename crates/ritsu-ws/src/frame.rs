@@ -227,7 +227,7 @@ impl Decoder {
     /// Decode until one item is complete or the input is exhausted. Return the
     /// number of bytes consumed. Without an item, that is all of them.
     ///
-    /// Payload bytes are unmasked in place, so pass each byte only once. Input
+    /// Payload bytes may be unmasked in place, so pass each byte only once. Input
     /// after a close frame is discarded. An error is final: every later call
     /// returns it again.
     pub fn decode(&mut self, input: &mut [u8]) -> Result<(usize, Option<Event>), ProtocolError> {
@@ -263,21 +263,23 @@ impl Decoder {
             if let Some(frame) = &mut self.frame {
                 let count = (frame.length - frame.received).min(input.len() - used);
                 let bytes = &mut input[used..used + count];
-                if let Some(key) = frame.key {
-                    apply_mask(key, frame.received, bytes);
-                }
+                let key = turned(frame.key.unwrap_or_default(), frame.received);
                 frame.received += count;
                 used += count;
                 let done = frame.received == frame.length;
                 let (fin, opcode) = (frame.fin, frame.opcode);
                 if opcode.is_control() {
-                    self.control.extend_from_slice(bytes);
+                    extend_masked(&mut self.control, key, bytes);
                 } else {
                     match &mut self.partial {
-                        Some(Partial::Text(text, state)) => state
-                            .push(bytes, text)
-                            .map_err(|_| ProtocolError::InvalidUtf8)?,
-                        Some(Partial::Binary(data)) => data.extend_from_slice(bytes),
+                        Some(Partial::Text(text, state)) => {
+                            // The check needs the plain bytes in one place.
+                            apply_mask(key, 0, bytes);
+                            state
+                                .push(bytes, text)
+                                .map_err(|_| ProtocolError::InvalidUtf8)?;
+                        }
+                        Some(Partial::Binary(data)) => extend_masked(data, key, bytes),
                         None => return Err(ProtocolError::UnexpectedContinuation),
                     }
                 }
@@ -424,13 +426,7 @@ fn parse_close(payload: &[u8]) -> Result<Option<CloseFrame>, ProtocolError> {
 /// XOR `bytes` with the key. `offset` is the position of the first byte within
 /// the payload. Applying the same key again restores the input.
 pub fn apply_mask(key: [u8; 4], offset: usize, bytes: &mut [u8]) {
-    let mut turned = key;
-    turned.rotate_left(offset % 4);
-    // A fixed chunk size lets the compiler use wide registers.
-    let mut wide = [0; 16];
-    for (index, byte) in wide.iter_mut().enumerate() {
-        *byte = turned[index % 4];
-    }
+    let wide = widen(turned(key, offset));
     let (chunks, rest) = bytes.as_chunks_mut::<16>();
     for chunk in chunks {
         for (byte, mask) in chunk.iter_mut().zip(wide) {
@@ -440,6 +436,28 @@ pub fn apply_mask(key: [u8; 4], offset: usize, bytes: &mut [u8]) {
     for (byte, mask) in rest.iter_mut().zip(wide) {
         *byte ^= mask;
     }
+}
+
+/// The key as it applies from this position of the payload.
+fn turned(mut key: [u8; 4], offset: usize) -> [u8; 4] {
+    key.rotate_left(offset % 4);
+    key
+}
+
+/// A fixed chunk size lets the compiler use wide registers.
+fn widen(key: [u8; 4]) -> [u8; 16] {
+    std::array::from_fn(|index| key[index % 4])
+}
+
+/// Append the bytes with the key applied, in one pass. The iterators have a
+/// known length, so the loop has no checks. A key of zeros copies.
+fn extend_masked(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
+    let wide = widen(key);
+    let (chunks, rest) = bytes.as_chunks::<16>();
+    let mask = |chunk: &[u8; 16]| -> [u8; 16] { std::array::from_fn(|i| chunk[i] ^ wide[i]) };
+    out.reserve(bytes.len());
+    out.extend(chunks.iter().flat_map(mask));
+    out.extend(rest.iter().zip(wide).map(|(byte, mask)| byte ^ mask));
 }
 
 /// A frame that must not be sent. Nothing was written.
@@ -542,10 +560,9 @@ impl Encoder {
         if let Some(key) = key {
             out.extend_from_slice(&key);
         }
-        let start = out.len();
-        out.extend_from_slice(payload);
-        if let Some(key) = key {
-            apply_mask(key, 0, &mut out[start..]);
+        match key {
+            Some(key) => extend_masked(out, key, payload),
+            None => out.extend_from_slice(payload),
         }
         Ok(())
     }

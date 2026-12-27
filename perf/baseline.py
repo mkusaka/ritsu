@@ -90,7 +90,8 @@ def program(kind, runtime):
 def allocations():
     """Rows of metric, runtime and value."""
     lines = []
-    for work in (["spawn"], ["wake"], ["message"], ["http"], ["size"],
+    for work in (["spawn"], ["wake"], ["message"], ["http"], ["websocket"],
+                 ["size"],
                  ["memory", "ritsu"], ["memory", "ritsu-local"],
                  ["memory", "tokio"], ["memory", "smol"]):
         lines += run(RELEASE / "counts", *work, timeout=600).splitlines()

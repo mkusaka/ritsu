@@ -13,6 +13,7 @@ edition = "2021"
 [dependencies]
 ritsu = { path = "../../crates/ritsu" }
 ritsu-http = { path = "../../crates/ritsu-http" }
+ritsu-ws = { path = "../../crates/ritsu-ws" }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "io-util"] }
 smol = "2"
 async-channel = "2"

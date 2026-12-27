@@ -22,6 +22,22 @@ pub async fn read_some<R: AsyncRead + ?Sized>(source: &mut R, dst: &mut [u8]) ->
     }
 }
 
+/// As [read_some], for [AsyncRead::read_append], which holds no memory while a
+/// socket has no input.
+pub async fn append_some<R: AsyncRead + ?Sized>(
+    source: &mut R,
+    dst: &mut Vec<u8>,
+    limit: usize,
+) -> io::Result<usize> {
+    loop {
+        crate::coop::checkpoint().await;
+        match source.read_append(dst, limit).await {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+}
+
 /// The prefix contains exactly the bytes reported by completed operations.
 /// A cancelled underlying operation may have unreported side effects.
 pub struct Transfer<B> {

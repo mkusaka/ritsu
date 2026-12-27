@@ -49,3 +49,10 @@ future/select_1k_1k/bytes,2072
 future/spawn_wait_1k/bytes,1112
 future/shield_1k/bytes,1120
 future/read_timeout_cancel/bytes,440
+websocket_echo/100_bytes/allocations,1.1
+websocket_echo/100_bytes/bytes,103
+websocket_echo/100_bytes/grown,0.1
+websocket_echo/10000_bytes/allocations,1.1
+websocket_echo/10000_bytes/bytes,10200
+websocket_echo/10000_bytes/grown,0.1
+websocket_connection/idle/bytes,3110

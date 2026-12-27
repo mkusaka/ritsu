@@ -29,7 +29,6 @@ WebSocket crates.
 | Order | Now | Change | Expected | Watch |
 | --- | --- | --- | --- | --- |
 | 3 | An accepted Linux socket needs two fcntl calls to become nonblocking (read) | accept4 with NONBLOCK, and a private registration for such sockets | 4 system calls become 2 | A socket from the user still needs the check |
-| 6 | WebSocket copies, then masks | Mask while copying | One pass over the data less | Fresh key for each frame |
 
 ## With the task core
 

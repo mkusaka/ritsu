@@ -44,7 +44,7 @@ fn cost(metric: &str, runtime: &str, ops: usize, stats: Stats) {
         runtime,
         each(stats.bytes_allocated),
     );
-    if metric.starts_with("http") {
+    if metric.starts_with("http") || metric.starts_with("websocket") {
         row(
             &format!("{metric}/grown"),
             runtime,
@@ -458,6 +458,71 @@ fn http() {
     );
 }
 
+/// An echo server that receives masked binary messages.
+fn websocket() {
+    use ritsu_ws::{accept, handshake::ServerOptions, Config};
+    const CONNECTIONS: usize = 200;
+    const MESSAGES: usize = 2000;
+    const HANDSHAKE: &str = "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n\
+        Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+        Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    let workers = runtime(1024);
+    let listener = ritsu::io::Listener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+    let address = listener.local_addr().unwrap();
+    let spawner = workers.spawner();
+    let serve = async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let echo = async move {
+                let options = ServerOptions::default();
+                let mut socket = accept(stream, &options, Config::default()).await.unwrap();
+                while let Ok(Some(message)) = socket.recv().await {
+                    socket.send(&message).await.unwrap();
+                }
+            };
+            spawner.spawn(echo).ok().unwrap().detach();
+        }
+    };
+    workers.spawn(serve).ok().unwrap().detach();
+    let open = || {
+        let mut socket = TcpStream::connect(address).unwrap();
+        socket.write_all(HANDSHAKE.as_bytes()).unwrap();
+        let mut reply = [0; 512];
+        let mut len = 0;
+        while !reply[..len].ends_with(b"\r\n\r\n") {
+            len += socket.read(&mut reply[len..]).unwrap();
+        }
+        socket
+    };
+    let mut socket = open();
+    for (name, size) in [("100_bytes", 100_u16), ("10000_bytes", 10_000)] {
+        // Final binary frame, masked with a key of zeros.
+        let mut frame = vec![0x82];
+        if size < 126 {
+            frame.push(0x80 | size as u8);
+        } else {
+            frame.push(0x80 | 126);
+            frame.extend(size.to_be_bytes());
+        }
+        frame.resize(frame.len() + 4 + usize::from(size), 0);
+        let mut reply = vec![0; frame.len() - 4];
+        counted!(&format!("websocket_echo/{name}"), "ritsu", MESSAGES, {
+            for _ in 0..MESSAGES {
+                socket.write_all(&frame).unwrap();
+                socket.read_exact(&mut reply).unwrap();
+            }
+            settle();
+        });
+    }
+    let mut sockets: Vec<_> = (0..CONNECTIONS).map(|_| open()).collect();
+    settle();
+    let region = Region::new(GLOBAL);
+    sockets.extend((0..CONNECTIONS).map(|_| open()));
+    settle();
+    let each = live(&region) as f64 / CONNECTIONS as f64;
+    row("websocket_connection/idle/bytes", "ritsu", each);
+}
+
 /// Sizes of futures that programs commonly hold in a task.
 fn sizes() {
     fn size<F: Future>(metric: &str, runtime: &str, future: F) {
@@ -661,12 +726,13 @@ fn main() {
         ["wake"] => wakes(),
         ["message"] => channels(),
         ["http"] => http(),
+        ["websocket"] => websocket(),
         ["size"] => sizes(),
         #[cfg(feature = "proto")]
         ["proto"] => on_proto::counts(),
         #[cfg(feature = "proto")]
         ["memory", "proto"] => on_proto::memory(),
         ["memory", which] => memory(which),
-        _ => panic!("usage: spawn|wake|message|http|size|memory RUNTIME"),
+        _ => panic!("usage: spawn|wake|message|http|websocket|size|memory RUNTIME"),
     }
 }

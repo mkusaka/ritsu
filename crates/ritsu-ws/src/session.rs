@@ -545,11 +545,33 @@ impl Outbound {
     }
 }
 
+/// Received bytes that are not decoded yet.
+pub(crate) struct Input {
+    bytes: Vec<u8>,
+    start: usize,
+    /// Bytes to ask for at once.
+    limit: usize,
+}
+
+/// Memory that stays while a connection waits, enough for short messages.
+const IDLE: usize = 1024;
+
+impl Input {
+    /// Replace what is left by new input. Dropping the future loses none.
+    pub(crate) async fn read<R: AsyncRead>(&mut self, reader: &mut R) -> io::Result<usize> {
+        // Keep a large buffer only while the peer fills it.
+        if self.bytes.len() <= IDLE && self.bytes.capacity() > IDLE {
+            self.bytes = Vec::new();
+        }
+        self.bytes.clear();
+        self.start = 0;
+        reader.read_append(&mut self.bytes, self.limit).await
+    }
+}
+
 pub(crate) struct Inbound {
     decoder: Decoder,
-    buffer: Vec<u8>,
-    start: usize,
-    end: usize,
+    input: Input,
     last_received: Instant,
     ping_interval: Option<Duration>,
     idle_timeout: Option<Duration>,
@@ -576,14 +598,14 @@ enum Step {
 
 impl Inbound {
     /// `buffered` holds bytes that arrived together with the handshake.
-    pub(crate) fn new(role: Role, config: &Config, mut buffered: Vec<u8>) -> Self {
-        let end = buffered.len();
-        buffered.resize(end.max(config.read_buffer), 0);
+    pub(crate) fn new(role: Role, config: &Config, buffered: Vec<u8>) -> Self {
         Self {
             decoder: Decoder::new(role, config.limits),
-            buffer: buffered,
-            start: 0,
-            end,
+            input: Input {
+                bytes: buffered,
+                start: 0,
+                limit: config.read_buffer,
+            },
             last_received: Instant::now(),
             ping_interval: config.ping_interval,
             idle_timeout: config.idle_timeout,
@@ -601,17 +623,14 @@ impl Inbound {
         Some(message)
     }
 
-    /// Record a finished read into the empty buffer.
+    /// Record a finished read.
     fn received(&mut self, result: io::Result<usize>) {
         match result {
             Ok(0) => self.ended = Some(Outcome::Eof),
-            Ok(count) if count > self.buffer.len() => {
+            Ok(count) if count != self.input.bytes.len() => {
                 self.ended = Some(Outcome::Io(io::ErrorKind::InvalidData));
             }
-            Ok(count) => {
-                (self.start, self.end) = (0, count);
-                self.last_received = Instant::now();
-            }
+            Ok(_) => self.last_received = Instant::now(),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => self.ended = Some(Outcome::Io(error.kind())),
         }
@@ -641,7 +660,7 @@ impl Inbound {
                 Step::NeedInput if !may_read => break,
                 Step::NeedInput => {
                     may_read = false;
-                    let read = reader.read(&mut self.buffer);
+                    let read = self.input.read(reader);
                     match timeout_at(end, unconstrained(read)).await {
                         Err(_) => break,
                         Ok(result) => self.received(result),
@@ -654,12 +673,13 @@ impl Inbound {
     }
 
     fn step(&mut self, out: &mut Outbound) -> Step {
-        if self.start == self.end {
+        let Input { bytes, start, .. } = &mut self.input;
+        if *start == bytes.len() {
             return Step::NeedInput;
         }
-        match self.decoder.decode(&mut self.buffer[self.start..self.end]) {
+        match self.decoder.decode(&mut bytes[*start..]) {
             Ok((used, event)) => {
-                self.start += used;
+                *start += used;
                 match event.and_then(|event| out.apply(event)) {
                     Some(message) => Step::Message(message),
                     None => Step::Again,
@@ -695,14 +715,14 @@ pub(crate) trait Link: Send {
     /// only recorded.
     fn wait(
         &mut self,
-        buffer: &mut [u8],
+        input: &mut Input,
         wake: Option<Instant>,
     ) -> impl Future<Output = Waited> + Send;
 }
 
 /// Let the server close the stream first. Input after its close frame has no
 /// meaning. Errors end the wait like EOF.
-async fn wait_for_server<L: Link>(link: &mut L, buffer: &mut [u8]) {
+async fn wait_for_server<L: Link>(link: &mut L, input: &mut Input) {
     let end = link.with_out(|out| {
         let wait = out.role == Role::Client && !out.server_close_timeout.is_zero();
         if wait && out.eof_deadline.is_none() {
@@ -712,7 +732,7 @@ async fn wait_for_server<L: Link>(link: &mut L, buffer: &mut [u8]) {
     });
     while end.is_some_and(|end| Instant::now() < end) {
         ritsu::coop::checkpoint().await;
-        match link.wait(buffer, end).await {
+        match link.wait(input, end).await {
             Waited::Read(Ok(0)) => return,
             Waited::Read(Err(error)) if error.kind() != io::ErrorKind::Interrupted => return,
             _ => {}
@@ -759,7 +779,7 @@ pub(crate) async fn receive<L: Link>(
                     done
                 });
                 if done {
-                    wait_for_server(link, &mut inbound.buffer).await;
+                    wait_for_server(link, &mut inbound.input).await;
                     Outcome::Closed
                 } else {
                     Outcome::CloseTimeout
@@ -818,7 +838,7 @@ async fn advance<L: Link>(link: &mut L, inbound: &mut Inbound) -> Progress {
         ritsu::coop::yield_now().await;
     }
     let wake = limit.into_iter().chain(ping).min();
-    match link.wait(&mut inbound.buffer, wake).await {
+    match link.wait(&mut inbound.input, wake).await {
         Waited::Read(result) => {
             inbound.probed = expired;
             inbound.received(result);

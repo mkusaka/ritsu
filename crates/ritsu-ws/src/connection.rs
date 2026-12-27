@@ -1,13 +1,13 @@
 use crate::{
     frame::Role,
     handshake::{ClientRequest, RequestReader, ServerOptions},
-    session::{receive, Chunk, Config, Inbound, Link, Outbound, Stop, Waited},
+    session::{receive, Chunk, Config, Inbound, Input, Link, Outbound, Stop, Waited},
     split::{self, Receiver, Sender},
     CloseFrame, Error, Message, Payload,
 };
 use ritsu::{
     coop::unconstrained,
-    io::{read_some, timeout_at, AsyncRead, AsyncWrite, Transfer},
+    io::{append_some, timeout_at, AsyncRead, AsyncWrite, Transfer},
 };
 use std::{
     fmt, io,
@@ -123,12 +123,11 @@ async fn open_server<S: AsyncRead + AsyncWrite>(
     config: Config,
 ) -> Result<WebSocket<S>, Error> {
     let mut reader = RequestReader::new();
-    let mut buffer = [0; 4096];
     let (head, rest) = loop {
-        let count = fill(&mut stream, &mut buffer).await?;
-        match reader.feed(&buffer[..count]) {
+        let mut input = receive_some(&mut stream).await?;
+        match reader.feed(&input) {
             Ok(None) => {}
-            Ok(Some((used, head))) => break (head, buffer[used..count].to_vec()),
+            Ok(Some((used, head))) => break (head, input.split_off(used)),
             Err(error) => {
                 let answer: &[u8] =
                     b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -173,11 +172,10 @@ async fn open_client<S: AsyncRead + AsyncWrite>(
 ) -> Result<WebSocket<S>, Error> {
     let mut handshake = request.start()?;
     send(&mut stream, handshake.request()).await?;
-    let mut buffer = [0; 4096];
     loop {
-        let count = fill(&mut stream, &mut buffer).await?;
-        if let Some((used, protocol)) = handshake.feed(&buffer[..count])? {
-            let rest = buffer[used..count].to_vec();
+        let mut input = receive_some(&mut stream).await?;
+        if let Some((used, protocol)) = handshake.feed(&input)? {
+            let rest = input.split_off(used);
             let socket = WebSocket::new(stream, Role::Client, config, rest)?;
             return Ok(socket.with_protocol(protocol));
         }
@@ -193,10 +191,11 @@ async fn send<S: AsyncWrite>(stream: &mut S, head: &[u8]) -> io::Result<()> {
     stream.flush().await
 }
 
-async fn fill<S: AsyncRead>(stream: &mut S, buffer: &mut [u8]) -> Result<usize, Error> {
-    match read_some(stream, buffer).await? {
+async fn receive_some<S: AsyncRead>(stream: &mut S) -> Result<Vec<u8>, Error> {
+    let mut input = Vec::new();
+    match append_some(stream, &mut input, 4096).await? {
         0 => Err(Error::Eof),
-        count => Ok(count),
+        _ => Ok(input),
     }
 }
 
@@ -453,7 +452,7 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
         let _ = unconstrained(self.stream.close_write()).await;
     }
 
-    async fn wait(&mut self, buffer: &mut [u8], wake: Option<Instant>) -> Waited {
+    async fn wait(&mut self, input: &mut Input, wake: Option<Instant>) -> Waited {
         const SHORT: Duration = Duration::from_millis(1);
         let work = self.out.pending() || !self.chunk.is_done();
         if self.out.stopped() || !work {
@@ -477,7 +476,7 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
         }
         let retry = self.retry.map(|(at, _)| at);
         let end = wake.into_iter().chain(retry).min();
-        match timeout_at(end, unconstrained(self.stream.read(buffer))).await {
+        match timeout_at(end, unconstrained(input.read(&mut self.stream))).await {
             Ok(result) => Waited::Read(result),
             Err(_) if wake.is_some_and(|wake| wake <= Instant::now()) && end == wake => {
                 Waited::Expired

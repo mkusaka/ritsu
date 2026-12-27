@@ -1,6 +1,6 @@
 //! Independent receive and send handles over a divided stream.
 use crate::{
-    session::{receive, Chunk, Inbound, Link, Outbound, Stop, Waited},
+    session::{receive, Chunk, Inbound, Input, Link, Outbound, Stop, Waited},
     CloseFrame, Error, Message, Payload, WebSocket,
 };
 use ritsu::{
@@ -407,7 +407,7 @@ impl<R: AsyncRead, W: AsyncWrite> Link for Half<R, W> {
         }
     }
 
-    async fn wait(&mut self, buffer: &mut [u8], wake: Option<Instant>) -> Waited {
+    async fn wait(&mut self, input: &mut Input, wake: Option<Instant>) -> Waited {
         let shared = &self.shared;
         let mut changed = pin!(shared.changed.listen());
         // The sender may have changed something since `wake` was computed.
@@ -425,7 +425,7 @@ impl<R: AsyncRead, W: AsyncWrite> Link for Half<R, W> {
                 ritsu::coop::checkpoint().await;
             }
         });
-        let mut input = pin!(unconstrained(self.reader.read(buffer)));
+        let mut input = pin!(unconstrained(input.read(&mut self.reader)));
         let both = poll_fn(|cx| {
             // Input gets the budget first, and output still gets a turn when
             // there is always input. Neither can starve the other.
