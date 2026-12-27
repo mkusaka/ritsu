@@ -1,10 +1,7 @@
 //! Timers and intervals under a stopped test clock against exact models.
 
-use ritsu::{
-    io::{now, sleep, timeout, Interval, MissedTick, TestClock, Timer},
-    LocalExecutor,
-};
-use ritsu_stress::adapter::{join, spawn, Place, CONSTRUCTORS};
+use ritsu::io::{now, sleep, timeout, Interval, MissedTick, TestClock, Timer};
+use ritsu_stress::adapter::{join, local_executor, spawn, Place, CONSTRUCTORS};
 use ritsu_stress::chaos::{block_on, cut};
 use ritsu_stress::{model, note, stress, Probe, Rng};
 use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -79,7 +76,7 @@ fn automatic_time_is_exact() {
     model("automatic_time_is_exact", 30, |rng, steps| {
         let clock = TestClock::new();
         let start = clock.now();
-        let executor = LocalExecutor::new();
+        let executor = local_executor();
         let log = Rc::new(RefCell::new(Vec::new()));
         let mut latest = Duration::ZERO;
         let mut tasks = Vec::new();
