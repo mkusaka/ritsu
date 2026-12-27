@@ -142,6 +142,14 @@ fn insert<T>(q:&mut Inline<T>,value:T,local:bool)->(out:Result<u8,T>)
 }
 
 verus! {
+fn remove_held<T>(slot:&mut AtomicSlot<T>)->(out:T)
+    requires old(slot).wf(),old(slot).value().is_some(),
+    ensures final(slot).wf(),final(slot).value().is_none(),old(slot).value()==Some(out),
+{
+    let Ok(Some(value))=slot.exchange_held(None) else {assert(false);unreachable!()};
+    value
+}
+
 fn extract<T>(q:&mut Inline<T>,steal:bool,oldest:bool)->(out:Option<(u8,T)>)
     requires ready(old(q)) || sealed_inline(old(q)),
     ensures ready(old(q)) ==> ready(final(q)),
@@ -189,10 +197,12 @@ fn extract<T>(q:&mut Inline<T>,steal:bool,oldest:bool)->(out:Option<(u8,T)>)
             && len(x)+1==len(b);
         injective(x,actual);
     }
-    let Ok(Some(value))=q.cells[id as usize].exchange_held(None) else {assert(false);unreachable!()};
     let ghost returned=claimed.insert(id,Phase::Returned);
     proof {pointer_cut(bits,plain(actual),claimed,id,Phase::Returned);}
-    return_credit(&q.mask,Tracked(q.bits.borrow_mut()),id,Ghost(actual),Ghost(returned));
+    let value=release_transport!(
+        verus_exec_expr!(remove_held(&mut q.cells[id as usize])),
+        verus_exec_expr!(return_credit(&q.mask,Tracked(q.bits.borrow_mut()),id,Ghost(actual),Ghost(returned)))
+    );
     proof {
         projection_mask(q.bits@.value(),id);
         q.bytes=Ghost(actual);

@@ -16,6 +16,9 @@ mod box_queue {
 mod inline_queue {
     include!("../../src/inline_queue.rs");
 
+    type ClaimedQueue = InlineQueue<Box<u8>>;
+    include!("support/claimed.rs");
+
     pub(super) fn stop_tickets<T>(q: &InlineQueue<T>) -> bool {
         q.0.fifo.close()
     }

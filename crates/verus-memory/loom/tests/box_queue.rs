@@ -3,6 +3,10 @@ use loom::{sync, thread};
 use sync::Arc;
 mod queue {
     include!("../../src/box_queue.rs");
+
+    type ClaimedQueue = BoxQueue<u8>;
+    include!("support/claimed.rs");
+
     pub fn mask<T>(queue: &BoxQueue<T>) -> u8 {
         queue.0.free.load(Ordering::Acquire)
     }

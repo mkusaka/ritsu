@@ -3312,3 +3312,24 @@ rejected inline input while retaining all drained items. The other
 refreshes the second thief's observation after the first checkout.
 The controls require failures at the input-return and stale-CAS
 assertions respectively.
+
+### B269. Sharing the final release sequence
+
+The order of removal and mask publication can be checked directly.
+Use the same expansion in both transports and in SC clients. The
+boxed client must advance a live lease to Returned before releasing
+its credit. The inline client must finish the leased exchange and
+recover a value before its bit becomes available. The expansion
+checks sequencing, with separate arguments for the concrete atomic
+instructions, compiler lowering and allocator provenance. A reversed
+order should fail the boxed release precondition.
+
+### B270. A claimed ticket still occupies capacity
+
+The same Loom fixture fills each transport with six pins and one
+movable box. A thief pauses after removing the only movable ticket
+from the FIFO. A producer has to recover its input while the slot is
+still occupied. A second attempt races the actual release. Whether
+rejected or stolen back, the replacement box and the original must
+retain distinct allocation identities despite equal values. Closing
+and draining the six pins must restore all credits.

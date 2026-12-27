@@ -242,11 +242,12 @@ impl<C: Transfer> Transport<C> {
         Ok(())
     }
     pub(super) fn release(&self, index: usize) -> C::Value {
-        let value = self.cells[index]
-            .remove()
-            .expect("ticket requires initialized value");
-        queue_atomic!(release self.free, IndexQueue::release_mask(index as u8));
-        value
+        release_transport!(
+            self.cells[index]
+                .remove()
+                .expect("ticket requires initialized value"),
+            queue_atomic!(release self.free, IndexQueue::release_mask(index as u8))
+        )
     }
 }
 

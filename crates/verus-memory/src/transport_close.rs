@@ -9,3 +9,14 @@ macro_rules! close_transport {
         first
     }};
 }
+
+// The value stays private until its cell can be reused. Evaluate
+// removal completely before publishing the free bit.
+#[allow(unused_macros)]
+macro_rules! release_transport {
+    ($take:expr, $release:expr) => {{
+        let value = $take;
+        let _ = $release;
+        value
+    }};
+}
