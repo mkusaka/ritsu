@@ -17,13 +17,9 @@ strong_orders!(rust_orders);
 
 include!("strong_steps.rs");
 include!("commit.rs");
-macro_rules! rust_items {
-    ($($i:item)*) => { $($i)* };
-}
 include!("anchor_steps.rs");
 
 include!("strong_layout.rs");
-strong_layout!(rust_items);
 
 /// A shared owning reference without weak handles. Each live reference
 /// contributes one strong credit. The final releaser drops the value.

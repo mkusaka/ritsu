@@ -5,10 +5,6 @@ include!("../src/strong_layout.rs");
 use vstd::atomic::{PAtomicUsize as AtomicUsize,PermissionUsize};
 use vstd::raw_ptr::{allocate,deallocate,ptr_mut_read,ptr_mut_write,ptr_ref,PointsTo,Dealloc};
 use vstd::layout::{size_of,align_of,layout_for_type_is_valid};
-macro_rules! checked_allocation {
-    ($allocation:item)=>{verus! {$allocation}};
-}
-strong_layout!(checked_allocation);
 
 verus! {
 tracked struct Physical<T> {

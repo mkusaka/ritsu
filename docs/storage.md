@@ -6340,3 +6340,12 @@ invariants separately. Its successor-loss control edits only the
 real take from slot.next and must fail the free-list postcondition
 in arena_steps.rs. The generation exhaustion branch continues to
 quarantine the index permanently.
+
+### B566. Keep a single Strong allocation declaration
+
+The native, SC and weak clients use the same two-field Allocation.
+Only the AtomicUsize import changes between them. A direct verification
+attribute replaces the three structural emitters and their invoking
+macro. The source check now rejects an accidental change to the
+counter type. This checks declaration correspondence, not the ABI
+or compiler field offsets. Raw pointer operations remain unchanged.

@@ -7,10 +7,6 @@ use vstd::thread_view::{ViewSeen,ReleaseViewSeen};
 use vstd::raw_ptr::{ptr_mut_read,ptr_ref,deallocate,PointsTo,Dealloc};
 use vstd::resource::frac_opt::Frac;
 use vstd::layout::{size_of,align_of};
-macro_rules! checked_layout {
-    ($allocation:item)=>{verus! {$allocation}};
-}
-strong_layout!(checked_layout);
 macro_rules! production {
     ($retain:ident,$release:ident,$observe:ident,$read:ident) => {
         verus! {const RELEASE:Ordering=Ordering::$release;}

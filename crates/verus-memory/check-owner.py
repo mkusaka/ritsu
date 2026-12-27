@@ -66,6 +66,7 @@ def check_orders(native):
             unique(rust, binding)
             unique(client, binding)
         for operation in (
+            "struct Allocation<T> { owners: AtomicUsize, value: T, }",
             "release_owner!(@debit owner.allocation($($loan),*).owners,1,RELEASE,[$($permission),*])",
             "$counter.fetch_sub($n,$order)",
             "$counter.fetch_sub_wrapping($n,$order,$view,$rel,$count)",
@@ -81,6 +82,7 @@ def check_orders(native):
         (0, "Ordering::$read", "Ordering::$observe"),
         (1, "AcqRel", "Release"),
         (2, "$order, OBSERVE", "$order, RETAIN"),
+        (2, "owners: AtomicUsize,", "owners: AtomicU32,"),
         (3, "Ordering::$retain", "Ordering::$read"),
         (4, "Ordering::$release", "Ordering::$retain"),
         (5, "Ordering::$read", "Ordering::$observe"),
@@ -853,4 +855,4 @@ if __name__ == "__main__":
         (boxes["verify"],),
         (verify_owner_controls,),
     ))
-    print("Strong projection matched, seventeen source and eight verifier mutations rejected.")
+    print("Strong projection matched, eighteen source and eight verifier mutations rejected.")
