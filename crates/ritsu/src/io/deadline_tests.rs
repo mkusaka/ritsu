@@ -343,7 +343,9 @@ fn hostile_wakers_stop_neither_the_owner_nor_other_timers() {
     // A waker whose destructor panics reports to the poll that replaces it.
     struct Drops;
     impl Wake for Drops {
-        fn wake(self: Arc<Self>) {}
+        fn wake(self: Arc<Self>) {
+            drop(self)
+        }
     }
     impl Drop for Drops {
         fn drop(&mut self) {

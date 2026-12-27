@@ -269,7 +269,8 @@ impl Reactor {
         due: Option<Instant>,
         _: &mut Alarm,
     ) -> rustix::io::Result<()> {
-        // The kernel rejects very long timeouts.
+        // In case a kernel rejects very long timeouts. Waking up once a day
+        // costs nothing.
         const LONGEST: Duration = Duration::from_secs(24 * 60 * 60);
         let left = due.map(|due| due.saturating_duration_since(Instant::now()));
         self.wait(events, left.map(|left| left.min(LONGEST)))

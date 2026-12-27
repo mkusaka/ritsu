@@ -150,7 +150,7 @@ describes which thread fires which timer. This is the owner's side.
 | Storage | One map per owner behind a mutex, held by the driver and by each registered timer | Any thread can drop or reset a timer. A kept timer keeps no descriptor open |
 | Who adds | Only the owner, when it polls the timer | The owner knows its next deadline before it sleeps. No other thread has to wake it for an earlier one |
 | Limit of a sleep on Linux | A timerfd in the epoll instance | See below |
-| Limit of a sleep on macOS | The timeout of kevent, at most a day | It takes nanoseconds. The kernel rejects very long ones |
+| Limit of a sleep on macOS | The timeout of kevent, at most a day | It takes nanoseconds. The bound is a precaution against kernels that reject very long ones |
 | Order after a wait | End the park, tell the watchdog, deliver events, then fire what was due when the wait ended | A blocking waker is covered by the watchdog |
 
 **Why a timerfd.** epoll_wait takes milliseconds. epoll_pwait2 takes
