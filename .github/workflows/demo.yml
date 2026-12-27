@@ -63,7 +63,7 @@ jobs:
           cargo +stable test --release --locked -p ritsu-demo --features service --test load -- \
             --nocapture "with_the_${RITSU_DEMO_DRIVER}_driver" |& tee load.log
           grep -Fq '1 passed' load.log
-          { echo '```'; grep "^$RITSU_DEMO_DRIVER " load.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; grep "^$RITSU_DEMO_DRIVER: " load.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
