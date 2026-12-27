@@ -354,6 +354,60 @@ mod tests {
     }
 
     #[test]
+    fn deferred_observer_cannot_park_again_on_a_selected_ticket() {
+        let source = Direction::default();
+        let failure = OnceLock::new();
+        let attempt = || Attempt {
+            fd: &(),
+            source: &source,
+            failure: &failure,
+        };
+        let mut slot = None;
+        let old = Arc::new(Count::default());
+        let waker = Waker::from(old.clone());
+        let mut cx = Context::from_waker(&waker);
+        let blocked = attempt().poll(&mut slot, &mut cx, |_| {
+            Err::<(), _>(io::ErrorKind::WouldBlock.into())
+        });
+        assert!(blocked.is_pending());
+        source.notify_guarded();
+        assert_eq!(old.get(), 1);
+
+        let next = Arc::new(Count::default());
+        let waker = Waker::from(next.clone());
+        let mut cx = Context::from_waker(&waker);
+        for _ in 0..2 {
+            coop::scoped(|| {
+                for _ in 0..coop::DEFAULT_BUDGET {
+                    assert!(coop::poll_checkpoint(&mut cx).is_ready());
+                }
+                let outcome: Poll<io::Result<()>> =
+                    attempt().poll(&mut slot, &mut cx, |_| panic!("no budget"));
+                assert!(outcome.is_pending());
+                assert!(slot.is_some());
+            });
+        }
+        assert_eq!(next.get(), 2);
+        let mut calls = 0;
+        let result: Poll<io::Result<()>> = attempt().poll(&mut slot, &mut cx, |_| {
+            calls += 1;
+            match calls {
+                1 => Err(io::ErrorKind::Interrupted.into()),
+                2..=4 => Err(io::ErrorKind::WouldBlock.into()),
+                _ => panic!("failed to park on the fresh ticket"),
+            }
+        });
+        assert!(result.is_pending());
+        assert_eq!(calls, 4);
+        source.notify_guarded();
+        assert_eq!(next.get(), 3);
+        assert_eq!(old.get(), 1);
+        let done = attempt().poll(&mut slot, &mut cx, |_| Ok(()));
+        assert!(matches!(done, Poll::Ready(Ok(()))));
+        assert!(slot.is_none());
+    }
+
+    #[test]
     fn deferred_observer_races_terminal_withdrawal_and_peer_reuse() {
         for peer_first in [false, true] {
             for notify_first in [false, true] {
