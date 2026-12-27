@@ -59,7 +59,8 @@ class Table(unittest.TestCase):
 
     def test_records(self):
         self.check(NONE, edit=["docs/plan.md"])
-        self.check(NONE, edit=["docs/progress.md", "docs/decisions.md", "docs/proof-guide.md", "docs/memory.md", "AGENTS.md", "LICENSE-MIT", "docs/proof-gaps.txt"])
+        self.check(NONE, edit=["docs/progress.md", "docs/decisions.md", "docs/proof-guide.md", "docs/memory.md"])
+        self.check(NONE, edit=["AGENTS.md", "LICENSE-MIT", "docs/proof-gaps.txt"])
         self.check(NONE, add=["docs/new.md", "perf/new.csv"])
         self.check(NONE, remove=["docs/design.md"])
 
@@ -142,6 +143,11 @@ class Reports(unittest.TestCase):
         jobs = lambda run: {"a": results[run]} if run in results else {}
         self.assertEqual(select["history"](runs, jobs, {"a"}), ({"a": "c4"}, {"a": "c5"}))
         self.assertEqual(select["history"](runs[:3], jobs, {"a"}), ({}, {"a": "c7"}))
+
+    def test_newer_runs_do_not_count(self):
+        runs = [{"id": 7}, {"id": 9}, {"id": 8}]
+        self.assertEqual(select["older"](runs, "9"), [{"id": 8}, {"id": 7}])
+        self.assertEqual(len(select["older"](runs, None)), 3)
 
     def test_results_of_a_run(self):
         jobs = [{"name": n, "conclusion": c} for n, c in (

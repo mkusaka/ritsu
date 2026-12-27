@@ -299,6 +299,11 @@ def audit(source, suite, log):
     return sorted(tracked - source.inputs(suite) - ALWAYS), len(tracked)
 
 
+def older(runs, current):
+    """Runs before this one. A newer push may already have repaired the suite."""
+    return sorted((r for r in runs if not current or r["id"] < int(current)), key=lambda r: -r["id"])
+
+
 def history(runs, jobs, suites):
     """For each suite the last commit that passed and the first that failed since. Newest run first."""
     good, bad = {}, {}
@@ -335,15 +340,14 @@ def red(source, suites):
         found = ask(f"actions/runs/{run}/jobs", per_page=100)["jobs"]
         return outcomes(found)
 
-    runs = [r for r in ask("actions/workflows/ci.yml/runs", branch="main", per_page=40)["workflow_runs"]
-            if str(r["id"]) != os.environ.get("GITHUB_RUN_ID")]
+    runs = older(ask("actions/workflows/ci.yml/runs", branch="main", per_page=60)["workflow_runs"], os.environ.get("GITHUB_RUN_ID"))
     good, bad = history(runs, jobs, set(suites))
     lines = []
     for suite in suites:
         first = bad.get(suite, os.environ["GITHUB_SHA"])
         lines.append(f"### {suite} fails since {first[:8]}\n")
         if suite not in good:
-            lines.append("No pass in the last 40 runs.\n")
+            lines.append("No pass in the last 60 runs.\n")
             continue
         lines.append(f"It last passed at {good[suite][:8]}. These commits changed its inputs in between:\n")
         for commit in git("log", "--format=%h\t%an: %s", f"{good[suite]}..{first}").splitlines():
