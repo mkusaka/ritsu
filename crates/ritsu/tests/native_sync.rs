@@ -3051,3 +3051,29 @@ fn last_owned_guard_finishes_handoff_before_a_failing_callback() {
     handoff(guard, write.read_owned());
     assert_eq!(drops.load(Ordering::Relaxed), 3);
 }
+
+#[test]
+fn unpolled_shared_job_preserves_the_outer_panic() {
+    use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
+
+    #[cfg(not(miri))]
+    if !drop_child("unpolled_shared_job_preserves_the_outer_panic") {
+        return;
+    }
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    for unwinding in [false, true] {
+        let input = PanicInput(drops.clone());
+        let error = catch_unwind(AssertUnwindSafe(move || {
+            let job = ritsu::blocking::spawn(move || drop(input));
+            if unwinding {
+                panic_any(1u8);
+            }
+            drop(job);
+        }))
+        .unwrap_err();
+        let expected = if unwinding { 1 } else { 2 };
+        assert_eq!(error.downcast_ref::<u8>(), Some(&expected));
+    }
+    assert_eq!(drops.load(Ordering::Relaxed), 2);
+}
