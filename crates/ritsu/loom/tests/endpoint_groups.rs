@@ -10,11 +10,12 @@ use std::collections::VecDeque;
 mod channel_steps;
 use channel_steps::{commit, consume, seal, TrySendError};
 include!("../../src/channel/group_drop.rs");
-include!("../../src/retire_fifo.rs");
+#[path = "../../src/retire_fifo.rs"]
+mod retire_fifo;
+use retire_fifo::close_fifo;
 macro_rules! run {
     ($($i:item)*)=>{$($i)*};
 }
-retire_fifo!(run);
 close_policy!(run);
 
 #[derive(Default)]

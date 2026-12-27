@@ -254,8 +254,9 @@ fn selected_receiver_cannot_double_consume_a_stolen_payload() {
     });
 }
 
-include!("../../src/retire_fifo.rs");
-retire_fifo!(run);
+#[path = "../../src/retire_fifo.rs"]
+mod retire_fifo;
+use retire_fifo::close_fifo;
 
 #[test]
 fn close_and_last_receiver_drop_collect_an_accepted_payload_once() {

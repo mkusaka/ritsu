@@ -51,14 +51,15 @@ pub use channel_steps::{TryRecvError, TrySendError};
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
-include!("retire_fifo.rs");
+#[path = "retire_fifo.rs"]
+mod retire_fifo;
+use retire_fifo::close_fifo;
 include!("close_channel.rs");
 include!("sleeper_steps.rs");
 #[path = "batch_steps.rs"]
 mod batch_steps;
 use batch_steps::detach_batch;
 sleeper_steps!(rust_items);
-retire_fifo!(rust_items);
 include!("writer_steps.rs");
 writer_steps!(rust_items);
 include!("retry_steps.rs");

@@ -7,19 +7,7 @@ use std::collections::VecDeque;
 
 mod payload_transfer {
 include!("channel.rs");
-include!("../src/retire_fifo.rs");
-macro_rules! checked_close {
-    (fn close_fifo<T>($q:ident:&mut VecDeque<T>,$c:ident:&mut bool,$d:ident:bool)->(bool,Option<VecDeque<T>>) $body:block) => {
-        verus! {
-            pub fn close_fifo<T>($q:&mut VecDeque<T>,$c:&mut bool,$d:bool)->(out:(bool,Option<VecDeque<T>>))
-                ensures *final($c),out.0==!*old($c),
-                    if $d {out.1.is_some() && out.1.unwrap()@==old($q)@ && final($q)@.len()==0}
-                    else {out.1.is_none() && final($q)@==old($q)@},
-            $body
-        }
-    }
-}
-retire_fifo!(checked_close);
+include!("support/retire_fifo.rs");
 verus! {
     pub fn batch<T>(fifo:&mut VecDeque<T>,out:&mut VecDeque<T>)->(ok:bool)
         requires old(out)@.len()==0,
