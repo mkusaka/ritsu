@@ -459,18 +459,19 @@ fn a_test_clock_works_beside_workers_that_own_their_timers() {
             };
             runtime.spawner().spawn_on(worker, job).unwrap()
         };
-        let far = [spawn(0, HOUR), spawn(1, HOUR)];
-        // Both workers sleep until something else wakes them.
+        let first = spawn(0, HOUR);
+        // Complete one virtual deadline before the other worker registers.
         while clock.now() - start < 3 * HOUR {
             clock.advance_to_next();
             thread::yield_now();
         }
-        clock.advance(HOUR);
-        ex.run_until(async {
-            for task in far {
-                task.await.unwrap();
-            }
+        // A late registration needs a clock driver while the joins are pending.
+        let late = spawn(1, HOUR);
+        clock.run_until(&ex, async {
+            first.await.unwrap();
+            late.await.unwrap();
         });
+        assert_eq!(clock.now() - start, 4 * HOUR);
         // A running clock wakes a worker at normal speed.
         clock.resume();
         let near = spawn(1, 20 * MS);
