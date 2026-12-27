@@ -598,6 +598,7 @@ if __name__ == "__main__":
         target.write_text(source)
         verifier = os.environ.get("VERUS", ".tools/verus-x86-linux/verus")
         subprocess.run([verifier, str(target)], cwd=HERE.parents[1], check=True)
+        runpy.run_path(str(HERE / "check-slab.py"))["verify"](directory, verifier, source, exact)
         for function, mutant in controls(source):
             target.write_text(mutant)
             run = subprocess.run([verifier, str(target)],

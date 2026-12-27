@@ -1,0 +1,109 @@
+"""Use projected Strong bodies in the slab's existing retirement proof."""
+import subprocess
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def project(owner, exact):
+    native = (HERE / "src/slab.rs").read_text()
+    exact(native, "update", """
+        let mut n=self.count.load(READ);
+        loop {
+            let attempt=group_update!(n,f,next,self.count.compare_exchange(n,next,order,READ));
+            if let Some(previous)=refresh_word!(n,attempt.expect("invalid reference count")) {
+                return previous;
+            }
+        }
+    """)
+    exact(native, "claim<'a, A: Borrow<Shared<T>>>", """
+        let arena=self.0.lock().unwrap();
+        let entry=arena.get(key)?;
+        group_claim!(entry,hold(&self.0),key)
+    """)
+    exact(native, "with<R>", """
+        let claim=self.claim(key,|arena|arena)?;
+        Some(f(&claim.node.value))
+    """)
+    exact(native, "acquire", """
+        self.claim(key,Strong::clone).map(|group|Lease(Strong::new(group)))
+    """)
+    exact(native, "drop", """
+        let right=self.node.release(self.key);
+        let retired=group_remove!(right,self.arena.borrow().lock().unwrap());
+        if let Some(removed)=retired {
+            debug_assert!(removed.is_some());
+            drop(removed);
+        }
+    """)
+    exact(native, "retire", """
+        let mut arena=self.0.lock().unwrap();
+        let Some(entry)=arena.get_mut(key) else {return false;};
+        if !retire_once(&mut entry.retired) {return false;}
+        if let Some(removed)=group_remove!(entry.node.release(key),arena) {
+            drop(arena);
+            drop(removed);
+        }
+        true
+    """)
+    exact(native, "release", "release_right(self.update(decrement,DEBIT),key)")
+    exact(native, "retain", "self.update(increment,CLAIM);")
+
+    # Retain the original arena, ghost identities, group protocol and
+    # generation checks. Replace the split pointer/credit at each site
+    # with one Counted handle and its projected native methods.
+    source = (HERE / "proofs/slab_node.rs").read_text()
+    for old, new in (
+        ('include!("slab_raw.rs");', f'include!("{HERE}/proofs/slab_raw.rs");'),
+        ("type Entry<T>=(Ptr<T>,Tracked<Share<Node<T>>>);", "type Entry<T>=Counted<Node<T>>;"),
+        ("r.2.0", "r.2.ptr.as_ptr()"),
+        ("r.2.1@", "r.2.ownership@"),
+        ("stored.0==p && owns(s,&stored.1@)", "stored.ptr.as_ptr()==p && owns(s,&stored.ownership@)"),
+        ("let (key,Tracked(ticket),(p,share))=r;", "let (key,Tracked(ticket),lease)=r; let p=lease.as_ptr();"),
+        ("share.borrow().agree(&s.credit)", "lease.ownership.borrow().agree(&s.credit)"),
+        ("independent(p,Tracked(share.borrow()))", "lease.deref()"),
+        ("let (address,slot)=removed.unwrap().unwrap();", "let slot=removed.unwrap().unwrap();"),
+        ("assert(address==p);", "assert(slot.ptr.as_ptr()==p);"),
+        ("release_share(address,Tracked(s),slot,", "slot.release(Tracked(s),"),
+        ("let result=release_share(p,Tracked(rest),share,", """
+            assert(rest.count.value()==1);
+            let result=lease.release(Tracked(rest),"""),
+        ("(p,slot),Ghost(chain)", "Counted{ptr:owner_pointer!(new p),ownership:slot},Ghost(chain)"),
+        ("entry.1.borrow().agree", "entry.ownership.borrow().agree"),
+        ("independent(p,Tracked(entry.1.borrow()))", "entry.deref()"),
+        ("clone_share(p,Tracked(&mut node),Tracked(entry.1.borrow()),1).unwrap().unwrap()",
+         "entry.clone_once(Tracked(&mut node)).unwrap()"),
+        ("(key,ticket,(p,share)),trace", "(key,ticket,share),trace"),
+        ("owner::retain_until_last(receipt,trace,", "until_last(receipt,trace,"),
+        ('include!("strong_borrow.rs");', owner.split("fn release_locked<T>", 1)[0]
+         + f'}}\ninclude!("{HERE}/proofs/support/owner_history.rs");\n'),
+    ):
+        if source.count(old) != 1:
+            raise ValueError(f"review slab substitution: {old}")
+        source = source.replace(old, new)
+    if source.count("owner::sized::<Lease<T>>()") != 2:
+        raise ValueError("review slab lease layout obligations")
+    return source.replace("owner::sized::<Lease<T>>()", "size_of::<Allocation<Lease<T>>>()>0")
+
+
+def verify(directory, verifier, owner, exact):
+    source = project(owner, exact)
+    target = Path(directory) / "slab_projection.rs"
+    command = [verifier, str(target), "--verify-only-module", "node"]
+    target.write_text(source)
+    subprocess.run(command, cwd=HERE.parents[1], check=True)
+    history = HERE / "proofs/support/owner_history.rs"
+    for function, original, assertion in (
+        ("final_drop", "slot.release(Tracked(s),|_:Node<T>| ()).unwrap_err()", "assert(rest.count.value()==1)"),
+        ("until_last", "removed.release(Tracked(pool),|_:T| ()).unwrap_err()", "assert(pool.count.value()==handles.len())"),
+    ):
+        expanded = source.replace(f'include!("{history}");', history.read_text())
+        if expanded.count(original) != 1:
+            raise ValueError(f"review debit in {function}")
+        skipped = "Tracked(s)" if function == "final_drop" else "Tracked(pool)"
+        target.write_text(expanded.replace(original, skipped))
+        mutant = subprocess.run([*command, "--verify-function", function], cwd=HERE.parents[1],
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if (not mutant.returncode or "assertion failed" not in mutant.stdout or assertion not in mutant.stdout):
+            raise RuntimeError(f"unexpected debit mutation for {function}: {mutant.stdout}")
+    print("Slab projection matched. Both missing ownership debits rejected.")

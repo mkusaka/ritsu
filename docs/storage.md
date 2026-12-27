@@ -4198,3 +4198,30 @@ credit and acquires the creator view at final reclamation. A control
 substitutes the worker view for the recorded creator debit. Together
 with B347 this covers both release orders following a successful
 handoff, including later measured clone attempts by the survivor.
+
+### B350. Carry counted handles through slab retirement
+
+The existing SC node proof can be replayed with the checked Strong
+projection. The slab checker substitutes one Counted handle for each
+pointer and share pair, then runs the projected dereference, retain
+and release bodies. The claim's borrow remains live after removal
+has invalidated the key and the arena has dropped its owner. Exactly
+one physical node credit must remain. A control omits the arena's
+debit. The original proof continues to check the logical group,
+allocation and generation protocol. The claim, debit, retirement and
+callback sites are guarded textually. The projection does not model
+a platform mutex, the arena allocation's own reference count or panic
+unwinding through the callback.
+
+### B351. Executable owner histories for the lease group
+
+The generated slab root now uses a vector of actual counted handles
+for its group allocation. A finite trace can borrow from any live
+handle, attempt a clone with a supplied observation, or retire a
+nonfinal owner. A rejected observation cannot add a credit. Removing
+a handle moves the tail into the gap. Once commands end, the loop
+spends every remaining nonfinal credit before invoking the callback
+that retires the node. A missing debit must violate the exact vector
+length invariant. The vector is a proof harness for client-held
+handles. It does not change native storage or promise a bound on
+the length of client histories.
