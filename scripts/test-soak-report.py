@@ -25,7 +25,11 @@ class Summary(unittest.TestCase):
         check = runpy.run_path(str(root / "scripts/fault-report.py"))
         records = (root / "perf/uring-recovery-b4d4298e.txt").read_text()
         self.assertEqual(records.count("fault_progress waves="), 30)
-        self.assertIn("7,920 six-lane waves", check["report"](records, 1800))
+        self.assertIn("7,920 six-lane waves", check["report"](records, 1800, checkpoints=True))
+        missing = "\n".join(line for line in records.splitlines()
+                            if not line.startswith("fault_progress "))
+        with self.assertRaisesRegex(ValueError, "Missing recovery checkpoint"):
+            check["report"](missing, 1800, checkpoints=True)
         self.assertIn("31,680 recoveries", check["pressure_report"](records, 1800, mixed=True))
         with self.assertRaises(ValueError):
             check["report"](records.split("\n", 1)[1], 1800)
@@ -107,6 +111,10 @@ fault_max_ms lost=240 lost_denied=230 delayed=106 delayed_denied=110 delayed_req
 double_loss waves=300 requests=1200 worst_ms=241 elapsed_ms=62000 before=(6, 2) after=(6, 2)
 """
         self.assertIn("300 six-lane waves", parse(log, 60))
+        short = (log.split("\n", 1)[1].replace("waves=300", "waves=255")
+                 .replace("requests=1200", "requests=1020")
+                 .replace("delayed_requests=600", "delayed_requests=510"))
+        self.assertIn("255 six-lane waves", parse(short, 60, checkpoints=True))
         for bad in (
             log + log,
             log.replace("62000", "59000"),

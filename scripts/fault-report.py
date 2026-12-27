@@ -9,7 +9,7 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def report(log, seconds):
+def report(log, seconds, *, checkpoints=False):
     def extract(prefix, expression):
         lines = [line for line in log.splitlines() if line.startswith(prefix)]
         require(len(lines) == 1, f"Expected one {prefix} record")
@@ -39,7 +39,7 @@ def report(log, seconds):
         rank = (waves * percentile + 99) // 100
         require((value == 10000) == (rank > waves - overflow), "Overflow rank mismatch")
     progress = [line for line in log.splitlines() if line.startswith("fault_progress ")]
-    if progress:
+    if progress or checkpoints:
         require(len(progress) == waves // 256, "Missing recovery checkpoint")
         previous = 0
         for index, line in enumerate(progress, 1):
@@ -103,7 +103,7 @@ def pressure_report(log, seconds, paired=False, mixed=False):
 
 if __name__ == "__main__":
     duration = int(sys.argv[2])
-    print(report(pathlib.Path(sys.argv[1]).read_text(), duration))
+    print(report(pathlib.Path(sys.argv[1]).read_text(), duration, checkpoints="--mixed" in sys.argv[4:]))
     if len(sys.argv) > 3:
         print(pressure_report(pathlib.Path(sys.argv[3]).read_text(), duration,
                               "--paired" in sys.argv[4:], "--mixed" in sys.argv[4:]))
