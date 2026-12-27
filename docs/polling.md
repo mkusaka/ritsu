@@ -40,7 +40,7 @@ between checks only when turns return promptly.
 Both runs used stable 1.101.0. From the repository root, raise the
 descriptor limit to 65536 and run `python3 perf/poll_intervals.py`.
 It builds disposable copies of HEAD and emits POLL_SAMPLE JSON lines.
-Replay the archived rows with `python3 perf/poll_report.py perf/poll-*.csv`.
+Replay the archived rows with `python3 perf/poll_report.py perf/poll-amd.csv perf/poll-intel.csv perf/poll-edges.csv`.
 These samples do not cover TCP, physical networks or idle energy.
 
 ## Waiter representation
