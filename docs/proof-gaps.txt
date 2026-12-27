@@ -71,7 +71,6 @@ direct  crates/ritsu/src/runtime/atomic_pool.rs refuse
 direct  crates/ritsu/src/runtime/atomic_pool.rs submit
 direct  crates/ritsu/src/runtime/idle.rs leave
 direct  crates/ritsu/src/runtime/vacancy.rs update
-direct  crates/ritsu/src/stdio.rs read
 direct  crates/ritsu/src/supervisor.rs submit
 direct  crates/ritsu/src/ticket_executor.rs publish_claim
 model-only  crates/verus-async/temporal/connect.rs
