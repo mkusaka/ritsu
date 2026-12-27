@@ -77,8 +77,6 @@ direct  crates/ritsu/src/sim.rs register
 direct  crates/ritsu/src/stdio.rs read
 direct  crates/ritsu/src/supervisor.rs submit
 direct  crates/ritsu/src/ticket_executor.rs publish_claim
-direct  crates/ritsu/src/time/rate.rs acquire
-direct  crates/ritsu/src/time/rate.rs try_acquire
 model-only  crates/verus-async/temporal/connect.rs
 model-only  crates/verus-async/temporal/probe.rs
 model-only  crates/verus-async/temporal/tour.rs
