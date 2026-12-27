@@ -293,3 +293,11 @@ if "$verus" crates/ritsu/proofs/owned_cursor.rs --cfg vector_limit_control --ver
     exit 1
 fi
 echo 'Rejected a vectored cursor result above the combined byte count.'
+
+if "$verus" crates/ritsu/proofs/native_subscription.rs --cfg cross_batch_control --verify-root --verify-function nested_notification >"$tmp/nested" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/nested" ||
+   ! grep -Fq 'assert(outer==Some(Some(updated)))' "$tmp/nested"; then
+    cat "$tmp/nested" >&2
+    exit 1
+fi
+echo 'Rejected using a nested registration to finish the detached batch.'

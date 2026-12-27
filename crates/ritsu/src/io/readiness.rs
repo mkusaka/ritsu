@@ -354,6 +354,56 @@ mod tests {
     }
 
     #[test]
+    fn deferred_observer_reenters_before_detached_peer_delivery() {
+        fn poll(listener: &mut Listener, waker: &Waker) -> Poll<()> {
+            Pin::new(listener).poll(&mut Context::from_waker(waker))
+        }
+
+        struct Nested {
+            source: Arc<Direction>,
+            peer: std::sync::Mutex<Listener>,
+            updated: Arc<Count>,
+            completed: AtomicBool,
+        }
+
+        impl Wake for Nested {
+            fn wake(self: Arc<Self>) {
+                let inner = Arc::new(Count::default());
+                let mut fresh = self.source.polls.subscribe();
+                let waker = Waker::from(inner.clone());
+                assert!(poll(&mut fresh, &waker).is_pending());
+                assert!(poll(&mut self.peer.lock().unwrap(), &waker).is_ready());
+                assert_eq!(self.updated.get(), 0);
+                self.source.notify_guarded();
+                assert_eq!(inner.get(), 1);
+                assert_eq!(self.updated.get(), 0);
+                self.completed.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let source = Arc::new(Direction::default());
+        let mut first = source.polls.subscribe();
+        let mut peer = source.polls.subscribe();
+        let prior = Arc::new(Count::default());
+        let updated = Arc::new(Count::default());
+        assert!(poll(&mut peer, &Waker::from(prior.clone())).is_pending());
+        assert!(poll(&mut peer, &Waker::from(updated.clone())).is_pending());
+        let nested = Arc::new(Nested {
+            source: source.clone(),
+            peer: std::sync::Mutex::new(peer),
+            updated: updated.clone(),
+            completed: AtomicBool::new(false),
+        });
+        assert!(poll(&mut first, &Waker::from(nested.clone())).is_pending());
+        source.notify_guarded();
+        assert!(nested.completed.load(Ordering::SeqCst));
+        assert_eq!(updated.get(), 1);
+        source.notify_guarded();
+        assert_eq!(prior.get(), 0);
+        assert_eq!(updated.get(), 1);
+    }
+
+    #[test]
     fn deferred_observer_cannot_park_again_on_a_selected_ticket() {
         let source = Direction::default();
         let failure = OnceLock::new();

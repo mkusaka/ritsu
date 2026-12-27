@@ -156,3 +156,18 @@ becomes invalid. The listener stays in the poll slot across interrupted
 calls and further yields. It cannot pend on the next would-block recheck.
 A terminal operation drops the inactive listener. The control restores
 the old key. Kernel events and scheduler resumption remain assumptions.
+
+## Nested delivery across listener lifetimes
+
+A poll listener can become ready before its captured waker is invoked.
+In `nested_notification` the first callback installs a third listener,
+repolls its already detached peer, and runs a nested broadcast. The
+nested visit finds the third registration. The outer visit retains the
+second registration's refreshed label even after its stale poll.
+The control substitutes the third key in the outer batch.
+
+The `deferred_observer_reenters` regression uses the descriptor poll
+queue and checks completion outside the guarded callback so a caught
+panic fails the test. This proof covers a particular interleaving of
+the shared event operations. The event mutex, callback execution and
+eventual thread service remain assumptions.

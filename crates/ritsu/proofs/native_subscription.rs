@@ -408,3 +408,35 @@ pub fn delivered(h:Hand,at:usize,origin:Option<usize>,offer:Option<usize>)->(out
     Hand{selected:true,queue:Registry{head,tail,next},active:Some((start,saved,prior))}
 }
 }
+
+verus! {
+// The first callback reenters while the second is still in the detached batch.
+pub fn nested_notification(first:usize,prior:usize,updated:usize,newcomer:usize,offer:usize)
+    ->(out:(Option<Option<usize>>,Option<Option<usize>>))
+    ensures out==(Some(Some(newcomer)),Some(Some(updated))),
+{
+    let mut head=None;
+    let mut tail=BTreeMap::new();
+    let mut next=0u128;
+    let a=subscribe_event(&mut head,&mut tail,&mut next,Some(first));
+    let b=subscribe_event(&mut head,&mut tail,&mut next,Some(prior));
+    let mut ticket=b;
+    let old_label=refresh_event(&mut head,&mut tail,&mut ticket,Some(updated));
+    assert(old_label==Ok::<Option<usize>,Option<usize>>(Some(prior)));
+    let (mut batch,mut rest)=detach_event(&mut head,&mut tail);
+    let oldest=select_event(&mut batch,&mut rest);
+    assert(oldest==Some((a,Some(first))));
+
+    assert(fresh(members(head,tail@),next));
+    let c=subscribe_event(&mut head,&mut tail,&mut next,Some(newcomer));
+    let rejected=refresh_event(&mut head,&mut tail,&mut ticket,Some(offer));
+    assert(rejected==Err::<Option<usize>,Option<usize>>(Some(offer)));
+    assert(ticket==u128::MAX);
+    let (nested,others)=detach_event(&mut head,&mut tail);
+    let inner=visit_history(nested,others,c);
+    let key=if cfg!(cross_batch_control) {c} else {b};
+    let outer=visit_history(batch,rest,key);
+    assert(outer==Some(Some(updated)));
+    (inner,outer)
+}
+}
