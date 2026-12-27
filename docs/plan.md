@@ -32,6 +32,39 @@ choice. **Until step 4, do not start new proofs that depend on tasks never
 moving, or on storage types without a user in the runtime.** Upkeep of the present
 ones continues.
 
+## Security policy
+
+Memory safety, availability and isolation between clients are requirements, not
+later hardening. A proof shows that code meets its specification. It does not
+show that the specification covers an attack, so each layer has its own check.
+
+| Rule | Evidence |
+| --- | --- |
+| Unsafe code stays in few small modules with a written contract | Proof, Loom and Miri, see [unsafe sites](unsafe-sites.txt) |
+| Every parser of untrusted bytes is fuzzed. HTTP/1.1 and WebSocket first, then the TLS adapter and file formats | cargo-fuzz targets with a stored corpus. A short run on each push, a long one on a schedule. A crash becomes a regression test |
+| Properties are tested with generated inputs wherever a property can be stated | proptest or a similar crate. See below |
+| Every resource that a client can hold has a limit and a deadline by default | Tests that exceed each limit. Unlimited is an explicit choice |
+| Cancellation at any await loses and repeats nothing, or the type says otherwise | Cancellation injection |
+| Dependencies are checked for advisories, licenses and sources | cargo-deny in CI |
+| Problems can be reported in private | SECURITY.md before the first release |
+
+Fuzzing and property testing may use crates. Keep them as development
+dependencies, so that they add nothing to a user's build.
+
+| Property tests | Property |
+| --- | --- |
+| HTTP and WebSocket | Encoding then parsing returns the message. Any split of the input gives the same result. No input panics or exceeds its limits |
+| Channels, locks, semaphores, JoinSet, timers | Random operations, cancellations and drops agree with a simple model |
+| Queues and storage | Agree with a standard collection. Stale keys never reach a new value |
+| Task states | Any order of wake, poll, abort and drop ends with one result and one drop |
+
+A failing case is shrunk and committed. Existing random tests with their own
+generator move to the crate when they are touched. A property test does not
+replace a proof, and a proof does not replace a property test.
+
+**Open now, after the bounded shutdown:** fuzz targets, cargo-deny, a default limit
+for a whole HTTP request body, SECURITY.md and the first property tests.
+
 ## Current priorities
 
 An external review on 2026-12-27 found the evidence strong and the public
