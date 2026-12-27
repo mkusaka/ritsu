@@ -127,6 +127,46 @@ fn server_rejects_invalid_requests() {
 }
 
 #[test]
+fn a_target_is_a_path_or_a_uri_of_this_host() {
+    let options = ServerOptions::default();
+    let answer = |target: &str, host: &str| {
+        let mut headers = valid();
+        headers[0].1 = host;
+        let headers = headers.iter().map(|(n, v)| (*n, v.as_bytes()));
+        options
+            .respond(&UpgradeRequest::new("GET", target, headers))
+            .map(drop)
+    };
+    for (target, host) in [
+        ("/", "a"),
+        ("//b/c?d=http://e", "a:80"),
+        ("http://a/chat", "A"),
+        ("wss://[::1]:8443?x", "[::1]:8443"),
+    ] {
+        assert_eq!(answer(target, host), Ok(()), "{target}");
+    }
+    // Without a path, a check of its beginning would overlook these.
+    for target in [
+        "*",
+        "chat",
+        "admin/x",
+        "a:80",
+        "?x",
+        "http://b/",
+        "http:///",
+        "://a/",
+        "1://a/",
+    ] {
+        assert_eq!(answer(target, "a"), Err(Rejection::Target), "{target}");
+    }
+    for host in [
+        "", ":80", "a:80:80", "a:b", "[x]", "[::1", "::1", "a b", "u@a", "a/b", "\"a\"",
+    ] {
+        assert_eq!(answer("/", host), Err(Rejection::Header("Host")), "{host}");
+    }
+}
+
+#[test]
 fn origin_policies() {
     let run = |policy, origin: Option<&'static str>| {
         let mut headers = valid();

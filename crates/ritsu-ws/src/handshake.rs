@@ -8,7 +8,7 @@
 use crate::head::{is_target, is_token, is_value, shown, without_query, Fields, HeadReader};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use sha1::{Digest, Sha1};
-use std::{fmt, io};
+use std::{fmt, io, net::Ipv6Addr};
 
 pub use crate::head::HeadError;
 
@@ -63,6 +63,10 @@ impl<'a> UpgradeRequest<'a> {
     /// The request target.
     pub fn target(&self) -> &'a str {
         self.target
+    }
+    /// Every header in order.
+    pub fn headers(&self) -> impl Iterator<Item = (&'a str, &'a [u8])> + '_ {
+        self.headers.iter().copied()
     }
     /// All values of one header, in order.
     pub fn header<'s>(&'s self, name: &'s str) -> impl Iterator<Item = &'a [u8]> + 's {
@@ -348,6 +352,9 @@ impl ServerOptions {
             .single("Host")?
             .filter(|host| is_host(host))
             .ok_or(Rejection::Header("Host"))?;
+        if !belongs_to(request.target, host) {
+            return Err(Rejection::Target);
+        }
         let known = |name: &String| {
             let bare = split_port(name).1.is_none();
             let host = if bare { split_port(host).0 } else { host };
@@ -441,6 +448,7 @@ impl RequestReader {
             return Ok(None);
         };
         let (line, headers) = self.0.parse()?;
+        let line = std::str::from_utf8(line).map_err(|_| HeadError::StartLine)?;
         let mut parts = line.split(' ');
         let (method, target, version) = (parts.next(), parts.next(), parts.next());
         match (method, target, version, parts.next()) {
@@ -504,12 +512,31 @@ impl From<HeadError> for HandshakeError {
     }
 }
 
-/// Host and optional port, without user information or a path.
+/// A name or a bracketed IPv6 address, with an optional port.
 fn is_host(host: &str) -> bool {
-    !host.is_empty()
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_graphic() && !b"/?#@\\,".contains(&b))
+    let (named, port) = match host.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+        Some((address, port)) => (address.parse::<Ipv6Addr>().is_ok(), port),
+        None => {
+            let (name, port) = host.split_at(host.find(':').unwrap_or(host.len()));
+            let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-._~!$&'()*+;=%".contains(&b);
+            (!name.is_empty() && name.bytes().all(allowed), port)
+        }
+    };
+    let digits = |port: &str| port.bytes().all(|b| b.is_ascii_digit());
+    named && (port.is_empty() || port.strip_prefix(':').is_some_and(digits))
+}
+
+/// A target is a path, or a whole URI that names the host again. Anything else
+/// has no meaning for GET, and checks of the path could overlook it.
+fn belongs_to(target: &str, host: &str) -> bool {
+    let Some((scheme, rest)) = target.split_once("://") else {
+        return target.starts_with('/');
+    };
+    let mut letters = scheme.bytes();
+    let is_scheme = letters.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && letters.all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    target.starts_with('/') || (is_scheme && rest[..end].eq_ignore_ascii_case(host))
 }
 
 /// Describes the request of a client.
@@ -752,14 +779,19 @@ impl ClientHandshake {
     }
 }
 
-fn parse_status(line: &str) -> Result<u16, HeadError> {
-    let rest = line.strip_prefix("HTTP/1.1 ").ok_or(HeadError::StartLine)?;
-    let (code, reason) = rest.split_once(' ').unwrap_or((rest, ""));
-    let digits = code.len() == 3 && code.bytes().all(|b| b.is_ascii_digit());
-    if !digits || !is_value(reason.as_bytes()) {
+/// The reason has no meaning and may contain any byte above ASCII.
+fn parse_status(line: &[u8]) -> Result<u16, HeadError> {
+    let rest = line
+        .strip_prefix(b"HTTP/1.1 ")
+        .ok_or(HeadError::StartLine)?;
+    let (code, reason) = rest.split_at_checked(3).ok_or(HeadError::StartLine)?;
+    let valid = matches!(code, [b'1'..=b'5', b'0'..=b'9', b'0'..=b'9']);
+    if !valid || !matches!(reason, [] | [b' ', ..]) || !is_value(reason) {
         return Err(HeadError::StartLine);
     }
-    code.parse().map_err(|_| HeadError::StartLine)
+    Ok(code
+        .iter()
+        .fold(0, |sum, digit| sum * 10 + u16::from(digit - b'0')))
 }
 
 #[cfg(test)]

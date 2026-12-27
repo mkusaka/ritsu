@@ -95,14 +95,13 @@ impl HeadReader {
     }
 
     /// Split a complete head into its start line and fields.
-    pub(crate) fn parse(&self) -> Result<(&str, Fields), HeadError> {
+    pub(crate) fn parse(&self) -> Result<(&[u8], Fields), HeadError> {
         let head = self.0.strip_suffix(b"\r\n\r\n").unwrap_or(&self.0);
         let mut lines = head.split(|b| *b == b'\n').map(|line| {
             // The reader only admits line feeds after a carriage return.
             line.strip_suffix(b"\r").unwrap_or(line)
         });
         let start = lines.next().unwrap_or_default();
-        let start = std::str::from_utf8(start).map_err(|_| HeadError::StartLine)?;
         let mut fields = Fields::new();
         for line in lines {
             if fields.len() == MAX_FIELDS {
@@ -159,7 +158,8 @@ mod tests {
             return Ok(None);
         }
         let (start, fields) = whole.parse()?;
-        Ok(Some((start.to_owned(), fields)))
+        let start = std::str::from_utf8(start).unwrap().to_owned();
+        Ok(Some((start, fields)))
     }
 
     #[test]
@@ -183,7 +183,6 @@ mod tests {
             (b"X\r\nAb\r\n\r\n", HeadError::Field),
             (b"X\r\nA:\0\r\n\r\n", HeadError::Field),
             (b"X\r\nA:b\x0c\r\n\r\n", HeadError::Field),
-            (b"\xff\r\nA:b\r\n\r\n", HeadError::StartLine),
         ] {
             assert_eq!(run(bytes), Err(error), "{bytes:?}");
         }
