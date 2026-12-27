@@ -47,17 +47,12 @@ const READ_CLOCK: u32 = 32;
 /// first. The time matters for long turns: 64 of 100 µs each would take 6.4 ms.
 const LOOK_AT_EVENTS: u32 = 64;
 const LOOK_AFTER: Duration = Duration::from_micros(50);
-/// Call a sleeper only for work that is still left after another turn. A short task is
-/// done before the sleeper has woken up. If the turn is a long one, the watcher helps.
-const PATIENT: bool = cfg!(feature = "patient-call");
 /// Every worker looks at the others once in this time, also from its sleep.
 const WATCH: Duration = Duration::from_millis(1);
-/// Driver B: a worker that leaves the event queue does not wake another one for it. It is
-/// usually back soon. If not, the next sleeper whose limit ends takes the role, within
-/// about a millisecond.
+/// A worker that leaves the event queue wakes nobody to wait there. It is usually back
+/// soon. If more than one task became ready, the spare ones call a sleeper, which ends up
+/// in the queue. If the worker stays away, a sleeper whose limit ends takes the role.
 const LAZY_ROLE: bool = cfg!(feature = "lazy-role");
-/// Tell a sleeper about every task that is queued during a turn. For comparison only.
-const TELL: bool = cfg!(feature = "tell-always");
 /// How often in a row the slot for the latest wake is served first.
 #[cfg(feature = "wake-slot")]
 const STREAK: u8 = 3;
@@ -69,7 +64,7 @@ pub enum Count {
     Calls,
     /// Tasks that went to another worker.
     Moves,
-    /// A worker left the event queue while nobody else waited in it. Driver B only.
+    /// A worker left the event queue, and another one was called for it.
     Handovers,
     /// A worker went to sleep.
     Sleeps,
@@ -408,7 +403,7 @@ impl Shared {
         locked.queue.push_woken(task);
         let spare = locked.queue.spare();
         drop(locked);
-        if spare && !PATIENT || TELL {
+        if spare {
             self.call();
         }
     }
@@ -456,7 +451,7 @@ impl Shared {
     /// Take tasks from another worker. `last` also takes its only one.
     fn steal(&self, thief: usize, victim: usize, last: bool) -> bool {
         let mut locked = self.workers[victim].lock();
-        if !(locked.queue.spare() || (last || TELL) && locked.queue.movable() > 0) {
+        if !(locked.queue.spare() || last && locked.queue.movable() > 0) {
             return false;
         }
         let taken = locked.queue.take_half();
@@ -476,8 +471,7 @@ impl Shared {
     fn search(&self, me: usize) -> bool {
         self.others(me).any(|peer| {
             let worker = &self.workers[peer];
-            let hint =
-                worker.movable.load(Relaxed) > 0 && (TELL || worker.queued.load(Relaxed) > 1);
+            let hint = worker.movable.load(Relaxed) > 0 && worker.queued.load(Relaxed) > 1;
             hint && self.steal(me, peer, false)
         })
     }
@@ -490,8 +484,7 @@ impl Shared {
     /// next one that is awake, and further only if that one is stuck. So each worker is
     /// looked at by one other, and the cost for each does not grow with their number.
     ///
-    /// The events of a stuck worker come here as well. Returns whether there is something
-    /// to run.
+    /// Returns whether there is something to run.
     fn patrol(&self, own: &mut Own, now: Instant, idle: bool) -> bool {
         let Some(watch) = self.watch else {
             return false;
@@ -506,9 +499,6 @@ impl Shared {
             let turns = self.workers[peer].turns.load(Relaxed);
             let before = own.seen[peer].replace(turns);
             let stuck = before == Some(turns);
-            if stuck && Driver::hub_of(peer) != Driver::hub_of(own.me) {
-                self.driver.look(own.me, peer, &mut own.scratch);
-            }
             if stuck || idle {
                 self.steal(own.me, peer, true);
             }
@@ -552,7 +542,7 @@ impl Shared {
             || self.has_work(me)
             || self.others(me).any(|peer| {
                 let locked = self.workers[peer].lock();
-                locked.queue.spare() || TELL && locked.queue.movable() > 0
+                locked.queue.spare()
             });
         if !found {
             if self.watch.is_some() {
@@ -659,21 +649,19 @@ impl Shared {
     fn work(&self, current: &Current, own: &mut Own) {
         let me = own.me;
         let worker = &self.workers[me];
-        let hub = Driver::hub_of(me);
         let mut again = None;
         let mut turn = 0u32;
         let (mut turns, mut looked) = (0, sys::time::now());
-        let mut spare_before = false;
         while !self.closing.load(Relaxed) {
             turn = turn.wrapping_add(1);
             worker.turns.store(turn, Relaxed);
             turns += 1;
-            let used = self.driver.is_used(hub);
+            let used = self.driver.is_used();
             if used || turn.is_multiple_of(READ_CLOCK) {
                 let now = sys::time::now();
                 if used && (turns >= LOOK_AT_EVENTS || now.duration_since(looked) >= LOOK_AFTER) {
                     (turns, looked) = (0, now);
-                    self.driver.look(me, hub, &mut own.scratch);
+                    self.driver.look(me, &mut own.scratch);
                 }
                 if now >= own.patrol {
                     self.patrol(own, now, false);
@@ -698,14 +686,12 @@ impl Shared {
                         self.patrol(own, looked, true);
                     }
                 }
-                spare_before = false;
                 continue;
             };
             self.idle.found(me);
-            if spare && (spare_before || !PATIENT) {
+            if spare {
                 self.call();
             }
-            spare_before = spare;
             if task.header().limit.is_some() {
                 again = run_limited(current, task);
             } else {
@@ -888,7 +874,7 @@ impl Spawner {
         let spare = locked.queue.spare();
         drop(locked);
         if here {
-            if spare && !PATIENT || TELL {
+            if spare {
                 shared.call();
             }
         } else if shared.idle.leave(home.worker) {

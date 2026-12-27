@@ -2,9 +2,16 @@
 // src/runtime.rs as a transition system with any number of workers. Each step is one
 // atomic operation of one worker.
 //
-// Proved for every interleaving: if a worker is awake and another one sleeps without a
-// limit, then somebody has a limit, or a named worker is on its way to give one to a
-// sleeper. The three versions before this one broke that claim.
+// Proved for every interleaving:
+//
+// 1. If a worker is awake and another one sleeps without a limit, then somebody has a
+//    limit, or a named worker is on its way to give one to a sleeper. The three versions
+//    before this one broke that claim.
+// 2. The event queue: while nobody waits in it, some worker is not parked. It takes the
+//    free role when it parks. If all of those have a long turn, then a parked worker has a
+//    limit or will get one by 1, and it parks again after the limit. So it takes the role.
+//    This does not need the wake that the eager variant sends.
+//
 //
 // Assumed: sequential consistency, which the code asks for with SeqCst. A sleep with a
 // limit ends, a worker that is on its way gets the processor, and a token ends the sleep
@@ -51,9 +58,22 @@ pub struct State {
     pub deep: Set<nat>,
     pub resting: Option<nat>,
     pub asleep: Set<nat>,
+    // Where the kernel has the worker. Bell and Queue only in a state that sleeps.
+    pub place: Map<nat, Place>,
+    pub role: Option<nat>,
 }
 
+#[derive(PartialEq, Eq)]
+pub enum Place { Out, Bell, Queue, Looking }
+
+pub open spec fn sleeps(pc: Pc) -> bool { pc is Limited || pc is Deep || pc is Rest }
+
 pub enum Step {
+    // Take the free role and wait in the queue, or wait for the bell.
+    Park,
+    Unpark,
+    // A busy worker looks into the queue without waiting.
+    Look, LookEnds,
     Enter, FoundWork, Count, LimitOver, SleepDeep, DeepEnds, WokenStays, WokenLeaves,
     StayLast, ClearDeep, NotAllAsleep, WriteResting, AllAsleep, NotAll, RestEnds,
     ClearResting, Leave, Uncount, ClearBit, SeeResting, SeeNoResting, DoPoke,
@@ -76,7 +96,14 @@ impl State {
     pub open spec fn go(self, w: nat, to: Pc) -> State { State { pc: self.pc.insert(w, to), ..self } }
     pub open spec fn can(self, w: nat, step: Step) -> bool {
         let pc = self.pc[w];
-        w < self.n && match step {
+        // In the kernel nothing else happens.
+        &&& w < self.n
+        &&& self.place[w] == Place::Out || step is Unpark || step is LookEnds || step is Called || step is Told
+        &&& match step {
+            Step::Park => sleeps(pc),
+            Step::Unpark => self.place[w] == Place::Bell || self.place[w] == Place::Queue,
+            Step::Look => pc is Awake && self.role is None,
+            Step::LookEnds => self.place[w] == Place::Looking,
             Step::Enter => pc is Awake,
             Step::FoundWork => pc is Entering,
             Step::Count => pc is Entering,
@@ -111,6 +138,10 @@ impl State {
     }
     pub open spec fn next(self, w: nat, step: Step) -> State {
         match step {
+            Step::Park => if self.role is None { State { role: Some(w), place: self.place.insert(w, Place::Queue), ..self } }
+                else { State { place: self.place.insert(w, Place::Bell), ..self } },
+            Step::Unpark | Step::LookEnds => State { role: if self.role == Some(w) { None } else { self.role }, place: self.place.insert(w, Place::Out), ..self },
+            Step::Look => State { role: Some(w), place: self.place.insert(w, Place::Looking), ..self },
             Step::Enter => State { asleep: self.asleep.insert(w), ..self.go(w, Pc::Entering) },
             Step::FoundWork => self.go(w, Pc::Exit1),
             Step::Count => State { limited: self.limited + 1, ..self.go(w, Pc::Limited) },
@@ -162,6 +193,12 @@ impl State {
     pub open spec fn inv(self) -> bool {
         &&& forall|w: nat| w < self.n ==> #[trigger] self.pc.dom().contains(w)
         &&& forall|w: nat| w < self.n ==> #[trigger] self.token.dom().contains(w)
+        &&& forall|w: nat| w < self.n ==> #[trigger] self.place.dom().contains(w)
+        &&& forall|w: nat| w < self.n && (#[trigger] self.place[w] == Place::Bell || self.place[w] == Place::Queue) ==> sleeps(self.pc[w])
+        &&& forall|w: nat| w < self.n && #[trigger] self.place[w] == Place::Looking ==> self.pc[w] is Awake
+        &&& forall|w: nat| w < self.n && (#[trigger] self.place[w] == Place::Queue || self.place[w] == Place::Looking) ==> self.role == Some(w)
+        &&& self.role is Some ==> self.role->0 < self.n && (self.place[self.role->0] == Place::Queue || self.place[self.role->0] == Place::Looking)
+        &&& self.role is None && self.n > 0 ==> exists|w: nat| w < self.n && #[trigger] self.place[w] == Place::Out
         &&& self.limited == members(self.n, self.pc).len()
         &&& forall|w: nat| w < self.n ==> (#[trigger] self.deep.contains(w) <==> (self.pc[w] is DeepSet || self.pc[w] is Deep || self.pc[w] is Last))
         &&& forall|w: nat| #[trigger] self.deep.contains(w) ==> w < self.n
@@ -213,6 +250,8 @@ pub proof fn preserved(s: State, w: nat, step: Step)
 {
     let t = s.next(w, step);
     let to = t.pc[w];
+    assert(s.place.dom().contains(w));
+    queue(s, w, step);
     assert(s.pc.dom().contains(w) && s.token.dom().contains(w));
     moved(s.n, s.pc, w, to);
     assert(t.pc =~= s.pc.insert(w, to));
@@ -228,6 +267,30 @@ pub proof fn preserved(s: State, w: nat, step: Step)
         rest(s, w, step, r);
     }
     if exists|d: nat| d < t.n && #[trigger] t.pc[d] is Deep && !t.token[d] { deep(s, w, step); }
+}
+
+// The role is free only while somebody is not parked.
+proof fn queue(s: State, w: nat, step: Step)
+    requires s.inv(), s.can(w, step),
+    ensures ({
+        let t = s.next(w, step);
+        &&& forall|v: nat| v < t.n && (#[trigger] t.place[v] == Place::Bell || t.place[v] == Place::Queue) ==> sleeps(t.pc[v])
+        &&& forall|v: nat| v < t.n && #[trigger] t.place[v] == Place::Looking ==> t.pc[v] is Awake
+        &&& forall|v: nat| v < t.n && (#[trigger] t.place[v] == Place::Queue || t.place[v] == Place::Looking) ==> t.role == Some(v)
+        &&& t.role is Some ==> t.role->0 < t.n && (t.place[t.role->0] == Place::Queue || t.place[t.role->0] == Place::Looking)
+        &&& t.role is None && t.n > 0 ==> exists|v: nat| v < t.n && #[trigger] t.place[v] == Place::Out
+    }),
+{
+    let t = s.next(w, step);
+    assert(s.place.dom().contains(w) && s.pc.dom().contains(w));
+    if t.role is None {
+        if step is Unpark || step is LookEnds { assert(t.place[w] == Place::Out); }
+        else {
+            assert(s.role is None);
+            let v = choose|v: nat| v < s.n && #[trigger] s.place[v] == Place::Out;
+            assert(t.place[v] == Place::Out);
+        }
+    }
 }
 
 // A worker that rests is told once somebody is awake.
@@ -332,6 +395,45 @@ pub proof fn somebody_helps(s: State, a: nat, z: nat)
         } else { assert(has_limit(s.pc[h])); }
     }
 }
+// While nobody waits in the queue, and all who are not parked are awake in their turns:
+// some parked worker has a limit, or one will be told to take one. Its next step in either
+// case is Unpark, and then Park with a free role.
+pub proof fn the_queue_is_served(s: State, z: nat)
+    requires
+        s.inv(), s.role is None, z < s.n, s.place[z] != Place::Out,
+        forall|w: nat| w < s.n && #[trigger] s.place[w] == Place::Out ==> s.pc[w] is Awake,
+    ensures
+        exists|h: nat| h < s.n && #[trigger] s.place[h] == Place::Bell && (s.pc[h] is Limited || s.token[h]),
+{
+    let a = choose|w: nat| w < s.n && #[trigger] s.place[w] == Place::Out;
+    assert(s.place[z] == Place::Bell || s.place[z] == Place::Queue || s.place[z] == Place::Looking);
+    if s.place[z] == Place::Looking { assert(s.pc[z] is Awake); looking_has_role(s, z); }
+    if s.pc[z] is Limited { in_bell(s, z); return; }
+    somebody_helps(s, a, z);
+    if s.somebody_pending() {
+        let p = choose|p: nat| #[trigger] s.pending(p);
+        assert(s.place[p] != Place::Out) by { if s.place[p] == Place::Out { assert(s.pc[p] is Awake); } }
+        in_bell(s, p);
+    } else {
+        let h = choose|h: nat| h < s.n && has_limit(#[trigger] s.pc[h]);
+        assert(s.place[h] != Place::Out) by { if s.place[h] == Place::Out { assert(s.pc[h] is Awake); } }
+        in_bell(s, h);
+    }
+}
+
+// The role is free, so a parked worker waits for its bell.
+proof fn in_bell(s: State, w: nat)
+    requires s.inv(), s.role is None, w < s.n, s.place[w] != Place::Out,
+    ensures s.place[w] == Place::Bell, sleeps(s.pc[w]),
+{
+    looking_has_role(s, w);
+}
+proof fn looking_has_role(s: State, w: nat)
+    requires s.inv(), w < s.n, s.place[w] == Place::Queue || s.place[w] == Place::Looking || s.place[w] == Place::Bell,
+    ensures s.place[w] == Place::Bell || s.role == Some(w),
+{
+}
+
 proof fn told(s: State, a: nat, r: nat)
     requires s.inv(), a < s.n, r < s.n, s.pc[a] is Awake, s.pc[r] is Rest, !s.token[r],
     ensures s.somebody_pending(),
@@ -346,10 +448,13 @@ proof fn told(s: State, a: nat, r: nat)
 pub proof fn start(n: nat)
     ensures ({
         let s = State { n, pc: Map::new(Set::<nat>::range(0, n), |w: nat| Pc::Awake), token: Map::new(Set::<nat>::range(0, n), |w: nat| false),
-            limited: 0, deep: Set::empty(), resting: None, asleep: Set::empty() };
+            limited: 0, deep: Set::empty(), resting: None, asleep: Set::empty(),
+            place: Map::new(Set::<nat>::range(0, n), |w: nat| Place::Out), role: None };
         s.inv()
     }),
 {
+    let place = Map::new(Set::<nat>::range(0, n), |w: nat| Place::Out);
+    if n > 0 { assert(place[0] == Place::Out); }
     let pc = Map::new(Set::<nat>::range(0, n), |w: nat| Pc::Awake);
     assert(members(n, pc) =~= Set::empty());
 }

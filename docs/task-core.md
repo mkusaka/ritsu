@@ -99,7 +99,7 @@ charges and its sockets do not change.
   and while any worker is awake at least one sleeper has that limit. An idle worker then
   takes any waiting task.
 - **The cost does not grow with the workers.** One sleeper looks at a time and hands that
-  on, which is [proved](../crates/ritsu-core-proto/proofs/watch.rs) for any number. It reads the state of the workers that are awake. A busy worker looks at the next
+  on, for any number of workers. It reads the state of the workers that are awake. A busy worker looks at the next
   one that is awake, and further only past stuck ones. So each worker is looked at by one
   other, and if all are busy, a stuck one is found within about 2 ms with any number of workers.
   An idle process has no timed wakes. See the [counts](task-core-prototype.md#cost-of-looking)
@@ -107,8 +107,18 @@ charges and its sockets do not change.
 - A wake from outside goes to a worker in turn, without a global queue.
 - A sleeper registers, then looks at all queues once more. A wake publishes its work,
   then looks for sleepers, and wakes at most one.
+- **These rules are [proved](../crates/ritsu-core-proto/proofs/watch.rs) as a transcript.** For
+  any number of workers somebody has a limit, or is about to get one, while a worker is awake
+  and another sleeps. The same holds for the event queue: while nobody waits in it, somebody
+  will take that role. **The proof shares no text with the code.** To connect them, each
+  atomic step of `sleep`, `watch` and `park` has to become a small function with a contract
+  over the shared words, as for the word of a task. The control flow between them can then be
+  checked on the production text. Not covered: a source that a thread outside adds while
+  all workers sleep without sources. The simulation tests that.
 
 ### Driver, two candidates
+
+**Result: B.** A is dropped, see the [numbers](task-core-prototype.md#driver-a-is-dropped).
 
 | Candidate | For | Against |
 | --- | --- | --- |

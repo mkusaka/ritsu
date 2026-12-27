@@ -115,8 +115,7 @@ impl Readiness {
     }
 }
 
-/// A source in the driver of a runtime. It is added at its first use, by the task that
-/// uses it, and stays there.
+/// A source in the driver of a runtime. It is added at its first use.
 pub struct Io<S> {
     source: S,
     place: Option<Place>,
@@ -124,7 +123,6 @@ pub struct Io<S> {
 
 struct Place {
     home: Shared<Home>,
-    hub: usize,
     key: u64,
     readiness: Arc<Readiness>,
 }
@@ -167,22 +165,16 @@ impl<S: Watch> Io<S> {
 
     fn place(&mut self) -> io::Result<&Place> {
         if self.place.is_none() {
-            let (home, current) = runtime::nearest()?;
-            let hub = crate::driver::Driver::hub_of(home.worker);
+            let (home, _) = runtime::nearest()?;
             let readiness = Arc::<Readiness>::default();
             // A new stream can nearly always be written. If not, the first try says so.
             readiness.write.set(false, false);
             let source = &self.source;
-            let key = home
-                .shared
-                .driver
-                .add(hub, current, readiness.clone(), |queue, key| {
-                    source.watch(queue, key)
-                })?;
+            let watch = |queue: &Queue, key| source.watch(queue, key);
+            let key = home.shared.driver.add(readiness.clone(), watch)?;
             home.shared.attend();
             self.place = Some(Place {
                 home,
-                hub,
                 key,
                 readiness,
             });
@@ -234,7 +226,7 @@ impl<S> Drop for Io<S> {
     fn drop(&mut self) {
         if let Some(place) = self.place.take() {
             // The kernel forgets the descriptor when it is closed, right after this.
-            place.home.shared.driver.remove(place.hub, place.key);
+            place.home.shared.driver.remove(place.key);
         }
     }
 }
@@ -269,9 +261,8 @@ impl Future for Sleep {
             }
         }
         let (home, current) = runtime::nearest().expect("sleep needs a runtime");
-        let hub = crate::driver::Driver::hub_of(home.worker);
         let waker = context.waker().clone();
-        let alarm = home.shared.driver.alarm(hub, current, self.due, waker);
+        let alarm = home.shared.driver.alarm(current, self.due, waker);
         home.shared.attend();
         self.alarm = Some((home, alarm));
         Poll::Pending

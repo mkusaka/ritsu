@@ -4,7 +4,7 @@ on:
     inputs:
       runtimes:
         description: Runtimes in one comparison, see PROTOTYPES in perf/baseline.py
-        default: ritsu,tokio,proto-a,proto-b
+        default: ritsu,tokio,proto,proto-lazy
       groups:
         description: JSON list of groups out of micro, echo and skew
         default: '["micro", "echo", "skew"]'
@@ -31,18 +31,16 @@ jobs:
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
       - name: Histories, Loom, simulation and sockets of every variant
         run: |
-          for variant in '' checked-cells boxed-futures wake-slot patient-call tell-always shared-driver lazy-role; do
+          for variant in '' checked-cells boxed-futures wake-slot lazy-role; do
             features=${variant:+$variant,ritsu-core-loom/$variant,ritsu-core-shuttle/$variant}
-            # This one belongs to driver B.
-            [ "$variant" != lazy-role ] || features+=,shared-driver,ritsu-core-loom/shared-driver,ritsu-core-shuttle/shared-driver
             cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$features"
           done
-          for variant in counters counters,shared-driver; do
+          for variant in counters counters,lazy-role; do
             cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$variant" --test net -- --test-threads 1
           done
       - name: Repeat the tests with real threads and sockets on busy CPUs
         run: |
-          for variant in '' shared-driver shared-driver,lazy-role; do
+          for variant in '' lazy-role; do
             cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$variant" --test net --test runtime --no-run --message-format json |
               jq -r 'select(.executable and .profile.test) | .executable' >programs
             for cpu in $(seq "$(nproc)"); do (while :; do :; done) & done
@@ -68,7 +66,7 @@ jobs:
           set -o pipefail
           command -v strace || sudo apt-get install -y strace
           python3 perf/baseline.py prototype-counts --runtimes "$RUNTIMES" | tee -a "$GITHUB_STEP_SUMMARY"
-          for features in counters counters,shared-driver; do
+          for features in counters counters,lazy-role; do
             echo "Looks at other workers for each second, $features" | tee -a "$GITHUB_STEP_SUMMARY"
             cargo "+$BASELINE_RUST" run --locked --release -p ritsu-core-proto --features "$features" --example watching | tee -a "$GITHUB_STEP_SUMMARY"
           done

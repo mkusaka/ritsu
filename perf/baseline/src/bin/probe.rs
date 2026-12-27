@@ -248,6 +248,65 @@ mod on_proto {
         println!("{:.0},{:.0},{:.0}", at(0.5), at(0.99), at(0.999));
     }
 
+    /// A socket wakes a task that then blocks for 10 ms. Just after it began, others send a
+    /// byte each, while the worker that left the event queue does not come back. Prints how
+    /// long these bytes wait, in microseconds, for one of them and for the last of eight.
+    fn gap(count: usize, runtime: &ritsu_core_proto::runtime::Runtime) {
+        use std::{io::Write, net, sync::mpsc, time::Instant};
+        let listener = net::TcpListener::bind(any_port()).unwrap();
+        let pair = || {
+            let client = net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            client.set_nodelay(true).unwrap();
+            (
+                client,
+                TcpStream::from_std(listener.accept().unwrap().0).unwrap(),
+            )
+        };
+        let (mut first, mut blocking) = pair();
+        let (begun, began) = mpsc::channel();
+        let job = async move {
+            while blocking.read_exact(&mut [0]).await.is_ok() {
+                begun.send(()).unwrap();
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        runtime.spawn(job).detach();
+        let (got, arrived) = mpsc::channel();
+        let mut others: Vec<_> = (0..8)
+            .map(|_| {
+                let (client, mut server) = pair();
+                let got = got.clone();
+                let job = async move {
+                    while server.read_exact(&mut [0]).await.is_ok() {
+                        got.send(Instant::now()).unwrap();
+                    }
+                };
+                runtime.spawn(job).detach();
+                client
+            })
+            .collect();
+        let mut texts = Vec::new();
+        for burst in [1, 8] {
+            let mut waits = Vec::with_capacity(count);
+            for round in 0..count {
+                // The peer has a different part of its sleep behind it each time.
+                thread::sleep(Duration::from_micros(12_000 + 137 * (round as u64 % 31)));
+                first.write_all(&[1]).unwrap();
+                began.recv().unwrap();
+                let start = Instant::now();
+                for client in &mut others[..burst] {
+                    client.write_all(&[1]).unwrap();
+                }
+                let last = (0..burst).map(|_| arrived.recv().unwrap()).max().unwrap();
+                waits.push(last.duration_since(start));
+            }
+            waits.sort_unstable();
+            let at = |share: f64| waits[(count as f64 * share) as usize].as_secs_f64() * 1e6;
+            texts.push(format!("{:.0},{:.0}", at(0.5), at(0.99)));
+        }
+        println!("{}", texts.join(","));
+    }
+
     fn compute(count: usize) {
         let end = std::time::Instant::now() + Duration::from_millis(count as u64);
         while std::time::Instant::now() < end {
@@ -261,6 +320,7 @@ mod on_proto {
         let every = Some(Duration::from_micros(every));
         let runtime = Builder::new(WORKERS).watch(every).build().unwrap();
         match work {
+            "gap" => gap(count, &runtime),
             "rescue" => runtime.block_on(runtime.spawn(rescue(count))).unwrap(),
             // Calls while one worker computes and the other is idle, for each ms.
             "beside" => {

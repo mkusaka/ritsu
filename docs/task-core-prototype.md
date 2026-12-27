@@ -143,10 +143,35 @@ the other.
 
 ## Driver
 
-An event queue with its sources and timers is a hub. Driver A has one for each worker, B
-one for the runtime. The table at the top of
-[driver.rs](../crates/ritsu-core-proto/src/driver.rs) compares them. A source joins the
-driver at its first use, by the task that uses it, and stays there.
+One event queue for the runtime. One worker at a time waits in it, the others wait for
+their own bell. A worker leaves that role before it runs a task. The rules are at the top of
+[driver.rs](../crates/ritsu-core-proto/src/driver.rs).
+
+### Driver A is dropped
+
+A had one queue for each worker, and a source stayed where it was added. Run
+[52127402797](https://github.com/mkusaka/ritsu/actions/runs/52127402797) with three hosts for each
+group and five rounds, both with a look every millisecond. Ratios are medians to the
+present core.
+
+| Measurement | A | B |
+| --- | ---: | ---: |
+| 5,000 requests/s, p99 | 83 µs, 1.13 | 73 µs, 1.06 |
+| 5,000 requests/s, CPU per reply | 16.5 µs, 1.17 | 16.9 µs, 1.20 |
+| 64 busy connections, p99 | 293 µs, 1.05 | 339 µs, 1.17 |
+| 1,000 busy connections, p99 | 5.3 ms, 1.24 | 5.2 ms, 1.04 |
+| Beside a computing task, p99 | 122 µs, 0.98 | 87 µs, 0.70 |
+| Beside a blocked worker, p99 | 1,167 µs | 73 µs |
+| 20,000 requests/s on 64 connections, CPU per reply | 1.11 | 1.02 |
+
+- A needs a rule for the events of a stuck worker, a second look into the queues of others and
+  a repeated notification. B needs none of them. Two of the faults found so far existed in A only.
+- A is better with 64 busy connections.
+
+**What the p99 with 64 busy connections costs.** It is the shared event queue and not
+moving tasks. Variant A with a delayed call moved 0.51 tasks for each reply and had a p99 of
+286 µs, 0.99 of the present core. B moved 0.29 and had 339 µs. Tokio, which also shares one
+queue, had 352 µs, and the present core 289 µs.
 
 - **One call before a sleep.** A worker without tasks waits in the queue at once, without
   a look before.
@@ -193,18 +218,17 @@ found it at seed 1. The third version had a race in which two sleepers both took
 themselves for the last one with a limit. The simulation found that at seed 23.
 
 **The rules are now [proved](../crates/ritsu-core-proto/proofs/watch.rs)** for any number
-of workers: while a worker is awake and another sleeps without a limit, somebody has
-a limit or is about to give one to a sleeper. The proof refuses all earlier versions. It is a
-transcript of the atomic steps and shares no text with the code. It assumes that a
-limited sleep ends and that a worker on its way gets the processor.
+of workers, including who waits for events. The proof refuses all earlier versions. It is a
+transcript and shares no text with the code, see [the requirements](task-core.md#scheduler-first-version).
+It assumes that a limited sleep ends and that a worker on its way gets the processor.
 
 ### Who helps a long poll
 
-| Option | Idea | State |
-| --- | --- | --- |
-| A, `tell-always` | Every task that is queued during a turn wakes a sleeper | Built for comparison |
-| B | Workers look at each other once in a millisecond | In use |
-| C | The owner tells a sleeper once its turn has lasted long | Ruled out. A stuck owner cannot tell anyone |
+| Option | Result |
+| --- | --- |
+| A | Every task that is queued during a turn wakes a sleeper. Wait 28 µs at p99, but a spawn takes 640 ns in place of 247, and a message 85 ns in place of 29. Removed |
+| B | Workers look at each other once in a millisecond. Wait 1.06 ms at p99. In use |
+| C | The owner tells a sleeper once its turn has lasted long. Ruled out, because a stuck owner cannot tell anyone |
 
 #### Cost of looking
 
@@ -226,22 +250,27 @@ Events for each second, driver A, counted on a Mac with ten cores and a load ave
 - If all are busy, each worker makes its own look. With 64 threads on ten cores many of them
   are not running and look stuck, so a look goes past about three of them.
 
-Counts and times for A and B, and for looks every 1, 2 and 5 ms, follow with the next run.
+| Looks every | Wait at p99 | System calls per ms beside a busy worker | CPU per reply at 5,000 requests/s |
+| --- | ---: | ---: | ---: |
+| 1 ms | 1.06 ms | 0.92 | 16.9 µs |
+| 2 ms | 2.07 ms, over the limit | 0.48 | 16.6 µs |
+| 5 ms | 5.07 ms, over the limit | 0.19 | 16.2 µs |
+
+Calling a sleeper only for work that is left after one more turn changed nothing in B, so
+that variant is removed as well.
 
 ### Checks
 
 | Check | Covers |
 | --- | --- |
-| Shuttle with `ritsu_check::sim`, both drivers | Trees of tasks, the end of the workers, echo with late and repeated events and spurious returns, timers with a clock that jumps, a socket of a blocked worker |
+| Shuttle with `ritsu_check::sim` | Trees of tasks, the end of the workers, echo with late and repeated events and spurious returns, timers with a clock that jumps, a socket of a blocked worker |
 | Loom | One or two workers that go to sleep during a spawn or a wake, a spawn during the end |
 | Real sockets and threads, on Linux and macOS | The same with the kernel, stuck workers and shutdown |
 
 Faults that were injected and found: no second look before the sleep, no wake from
 outside, a task lost when it is queued again, a spawn or wake accepted by an ended worker,
 a short read trusted after the end, READY cleared without the counter, a waker stored
-without a second look. **Not found:** a look into the hub of another worker that keeps its
-notification, and a sleeper of driver B that does not pass on its role. The second one
-only delays others. The first needs a better test.
+without a second look.
 
 ## Size and proofs against the present core
 
@@ -272,3 +301,19 @@ sockets, no precise timer on Linux and no diagnostics, so the difference will sh
 | READY with its counter | Provable. One word and one lock |
 | A short transfer means that nothing is left | An assumption about the kernel. Not provable |
 | Service within a bound | Only with assumptions about the clock and the system scheduler |
+
+## Final comparison
+
+**List, fixed on 2026-12-28 before the two runs:** ritsu, tokio, and five builds of the
+prototype. All look every millisecond.
+
+| Name | Difference |
+| --- | --- |
+| proto | The worker that leaves the event queue calls another one to wait there |
+| proto-lazy | It calls nobody. The base of the next three |
+| proto-lazy-checked | One unsafe operation |
+| proto-lazy-boxed | No unsafe code for tasks, a box for each future |
+| proto-lazy-slot | A slot for the latest wake, which others can steal |
+
+Rule for the lazy role, also fixed before: the wait of a socket just after the waiter left
+stays under 2 ms at p99, for one byte and for the last one of eight.

@@ -49,17 +49,9 @@ RUNTIMES = ("ritsu", "tokio", "smol", "go")
 RUST_RUNTIMES = RUNTIMES[:3]
 # Variants of the prototype in crates/ritsu-core-proto and their features. Each is the
 # same source, built into a directory of its own. Name them with --runtimes. A suffix as in
-# proto-a@2000 sets how often a worker looks at the others, in microseconds.
-PROTOTYPES = {
-    "proto-a": "proto", "proto-b": "proto-shared", "proto-a-slot": "proto-slot",
-    "proto-a-checked": "proto-checked", "proto-a-boxed": "proto-boxed", "proto-a-patient": "proto-patient",
-    "proto-b-slot": "proto-shared-slot", "proto-b-checked": "proto-shared-checked",
-    "proto-b-boxed": "proto-shared-boxed", "proto-b-patient": "proto-shared-patient",
-    "proto-lazy": "proto-lazy", "proto-lazy-patient": "proto-lazy-patient",
-    "proto-lazy-checked": "proto-lazy-checked", "proto-lazy-boxed": "proto-lazy-boxed",
-    "proto-lazy-slot": "proto-lazy-slot",
-    "proto-a-tell": "proto-tell", "proto-b-tell": "proto-shared-tell",
-}
+# proto@2000 sets how often a worker looks at the others, in microseconds.
+PROTOTYPES = {name: name for name in (
+    "proto", "proto-lazy", "proto-lazy-slot", "proto-lazy-checked", "proto-lazy-boxed")}
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 FRAME = bytes(64)
 LINUX = sys.platform.startswith("linux")
@@ -501,6 +493,9 @@ def prototype_counts(options):
     for name in names:
         waits = run(*program("probe", name), "rescue", 2000, timeout=300).strip().split(",")
         rows += [(f"rescue/{part}/us", name, float(value)) for part, value in zip(("p50", "p99", "p99.9"), waits)]
+        waits = run(*program("probe", name), "gap", 1000, timeout=300).strip().split(",")
+        rows += [(f"socket_after_the_waiter_left/{part}/us", name, float(value))
+                 for part, value in zip(("one/p50", "one/p99", "eight/p50", "eight/p99"), waits)]
     table = {}
     for metric, runtime, value in rows:
         table.setdefault(metric, {})[runtime] = value
@@ -646,7 +641,7 @@ def main():
     parser.add_argument("--csv", type=Path, help="file for the summary of a report")
     parser.add_argument("--only", default=".*", help="regular expression for whole scenario names")
     parser.add_argument("--runtimes", type=lambda text: tuple(text.split(",")), default=RUNTIMES,
-                        help="runtimes to measure, such as ritsu,tokio,proto-a")
+                        help="runtimes to measure, such as ritsu,tokio,proto-lazy")
     options = parser.parse_args()
     unknown = {name for name in options.runtimes if name not in RUNTIMES and not is_prototype(name)}
     if unknown:

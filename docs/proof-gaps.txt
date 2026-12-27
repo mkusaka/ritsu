@@ -10,7 +10,7 @@ direct  crates/ritsu-check/src/subject.rs payload
 direct  crates/ritsu-core-proto/src/driver.rs alarm
 direct  crates/ritsu-core-proto/src/driver.rs cancel
 direct  crates/ritsu-core-proto/src/driver.rs deliver
-direct  crates/ritsu-core-proto/src/driver.rs leave_role
+direct  crates/ritsu-core-proto/src/driver.rs look
 direct  crates/ritsu-core-proto/src/driver.rs park
 direct  crates/ritsu-core-proto/src/driver.rs remove
 direct  crates/ritsu-core-proto/src/driver.rs renew

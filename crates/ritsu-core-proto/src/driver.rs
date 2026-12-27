@@ -1,19 +1,16 @@
 //! Turns events and deadlines into wakes, and lets workers sleep.
 //!
-//! A [`Hub`] is an event queue of the kernel with the sources and timers that belong to
-//! it. There are two arrangements, chosen when the crate is built:
+//! The runtime has one event queue of the kernel, with all sources and timers. One worker
+//! at a time has the role to wait in it. The others wait for their own bell.
 //!
-//! | | A, the default | B, `shared-driver` |
-//! | --- | --- | --- |
-//! | Hubs | One for each worker. A source stays where it was added | One for the runtime |
-//! | Who waits in it | Its worker | The sleeper that got the role. Others wait for their bell |
-//! | A worker returns with events | | It gives the role to another sleeper, then runs tasks |
-//! | A worker is stuck | A sleeper or a busy worker looks into its hub | Nothing to do, the role is taken by others |
+//! - Every worker that goes to sleep takes the role if it is free. So it is free only while
+//!   the worker that left it, or another one, is awake.
+//! - A worker leaves the role before it runs a task. If that takes long, a sleeper whose
+//!   limit ends takes the role, see `Shared::watch`. `proofs/watch.rs` covers this.
 //!
 //! **No wake is lost.** Each worker has a token. A waker sets it, and only the one that
 //! replaces PARKED ends the sleep. The sleeper decides where it sleeps before it sets
-//! PARKED. The notification of a hub ends one wait only, so whoever looks into the hub of
-//! another worker repeats it if that worker has a token.
+//! PARKED.
 use crate::{
     slab::Slab,
     sys::{
@@ -37,19 +34,18 @@ const EMPTY: u8 = 0;
 const PARKED: u8 = 1;
 const NOTIFIED: u8 = 2;
 
-pub(crate) const SHARED: bool = cfg!(feature = "shared-driver");
 const NOBODY: usize = usize::MAX;
 
 /// Where one worker sleeps.
 #[repr(align(128))]
 struct Seat {
     token: AtomicU8,
-    /// Whether it sleeps in its hub. Written before PARKED.
-    in_hub: AtomicBool,
+    /// Whether it sleeps in the event queue. Written before PARKED.
+    in_queue: AtomicBool,
     bell: Bell,
 }
 
-/// The sleep of a worker that does not wait in a hub.
+/// The sleep of a worker that does not wait in the event queue.
 #[cfg(not(ritsu_model = "shuttle"))]
 #[derive(Default)]
 struct Bell {
@@ -117,8 +113,7 @@ struct Timers {
     next: u64,
 }
 
-#[repr(align(128))]
-pub(crate) struct Hub {
+pub(crate) struct Driver {
     queue: Queue,
     sources: Mutex<Sources>,
     timers: Mutex<Timers>,
@@ -126,12 +121,8 @@ pub(crate) struct Hub {
     used: AtomicUsize,
     /// Only a hint whether the clock has to be read.
     timed: AtomicUsize,
-    /// Who waits in the queue or looks into it. B only.
+    /// Who waits in the queue or looks into it.
     role: AtomicUsize,
-}
-
-pub(crate) struct Driver {
-    hubs: Box<[Hub]>,
     seats: Box<[Seat]>,
     closed: AtomicBool,
 }
@@ -156,13 +147,17 @@ impl Scratch {
 
 /// The name of a timer.
 #[derive(Clone, Copy)]
-pub(crate) struct Alarm {
-    pub(crate) hub: usize,
-    key: (Instant, u64),
-}
+pub(crate) struct Alarm((Instant, u64));
 
-impl Hub {
-    fn new() -> io::Result<Self> {
+impl Driver {
+    pub(crate) fn new(workers: usize) -> io::Result<Self> {
+        let seat = || {
+            Ok(Seat {
+                token: AtomicU8::new(EMPTY),
+                in_queue: AtomicBool::new(false),
+                bell: Bell::new()?,
+            })
+        };
         Ok(Self {
             queue: Queue::new()?,
             sources: Mutex::new(Sources {
@@ -173,6 +168,8 @@ impl Hub {
             used: AtomicUsize::new(0),
             timed: AtomicUsize::new(0),
             role: AtomicUsize::new(NOBODY),
+            seats: (0..workers).map(|_| seat()).collect::<io::Result<_>>()?,
+            closed: AtomicBool::new(false),
         })
     }
 
@@ -220,52 +217,18 @@ impl Hub {
             crate::task::call(waker);
         }
     }
-}
 
-impl Driver {
-    pub(crate) fn new(workers: usize) -> io::Result<Self> {
-        let hubs = if SHARED { 1 } else { workers };
-        Ok(Self {
-            hubs: (0..hubs).map(|_| Hub::new()).collect::<io::Result<_>>()?,
-            seats: (0..workers)
-                .map(|_| {
-                    Ok(Seat {
-                        token: AtomicU8::new(EMPTY),
-                        in_hub: AtomicBool::new(false),
-                        bell: Bell::new()?,
-                    })
-                })
-                .collect::<io::Result<_>>()?,
-            closed: AtomicBool::new(false),
-        })
+    fn take_role(&self, worker: usize) -> bool {
+        self.role.load(Relaxed) == NOBODY
+            && self
+                .role
+                .compare_exchange(NOBODY, worker, SeqCst, SeqCst)
+                .is_ok()
     }
 
-    pub(crate) fn hub_of(worker: usize) -> usize {
-        if SHARED {
-            0
-        } else {
-            worker
-        }
-    }
-
-    fn take_role(&self, hub: &Hub, worker: usize) -> bool {
-        !SHARED
-            || hub.role.load(Relaxed) == NOBODY
-                && hub
-                    .role
-                    .compare_exchange(NOBODY, worker, SeqCst, SeqCst)
-                    .is_ok()
-    }
-
-    fn leave_role(&self, hub: &Hub) {
-        if SHARED {
-            hub.role.store(NOBODY, SeqCst);
-        }
-    }
-
-    /// Whether a hub in use has nobody waiting in it, although that can be anyone.
+    /// Whether there can be events and nobody waits for them.
     pub(crate) fn needs_waiter(&self) -> bool {
-        SHARED && self.hubs[0].used.load(SeqCst) != 0 && self.hubs[0].role.load(SeqCst) == NOBODY
+        self.used.load(SeqCst) != 0 && self.role.load(SeqCst) == NOBODY
     }
 
     /// Sleep until `unpark`, an event, a deadline or the limit. Returns whether it was
@@ -279,40 +242,39 @@ impl Driver {
         left: impl FnOnce(),
     ) -> bool {
         let seat = &self.seats[worker];
-        let hub = &self.hubs[Self::hub_of(worker)];
-        let in_hub = hub.used.load(SeqCst) != 0 && self.take_role(hub, worker);
-        seat.in_hub.store(in_hub, SeqCst);
+        let in_queue = self.used.load(SeqCst) != 0 && self.take_role(worker);
+        seat.in_queue.store(in_queue, SeqCst);
         if seat
             .token
             .compare_exchange(EMPTY, PARKED, SeqCst, SeqCst)
             .is_err()
         {
             seat.token.swap(EMPTY, SeqCst);
-            if in_hub {
-                self.leave_role(hub);
+            if in_queue {
+                self.role.store(NOBODY, SeqCst);
                 left();
             }
             return true;
         }
-        if in_hub {
+        if in_queue {
             // A timer that is added later and is due earlier sets the token.
-            let deadline = [hub.next_deadline(), limit].into_iter().flatten().min();
-            hub.queue
+            let deadline = [self.next_deadline(), limit].into_iter().flatten().min();
+            self.queue
                 .wait(&mut scratch.raw, &mut scratch.events, false, deadline);
         } else {
             seat.bell.wait(&seat.token, limit);
         }
         let woken = seat.token.swap(EMPTY, SeqCst) == NOTIFIED;
-        if in_hub {
-            self.leave_role(hub);
+        if in_queue {
+            self.role.store(NOBODY, SeqCst);
             // After the limit alone the worker still counts as asleep.
             let due = || {
-                hub.next_deadline()
+                self.next_deadline()
                     .is_some_and(|due| due <= sys::time::now())
             };
             if woken || !scratch.events.is_empty() || due() {
                 left();
-                hub.deliver(scratch);
+                self.deliver(scratch);
             }
         }
         woken
@@ -323,62 +285,45 @@ impl Driver {
         if seat.token.swap(NOTIFIED, SeqCst) != PARKED {
             return;
         }
-        if seat.in_hub.load(SeqCst) {
-            self.hubs[Self::hub_of(worker)].queue.notify();
+        if seat.in_queue.load(SeqCst) {
+            self.queue.notify();
         } else {
             seat.bell.ring();
         }
     }
 
     /// Whether a look can find anything.
-    pub(crate) fn is_used(&self, hub: usize) -> bool {
-        self.hubs[hub].used.load(SeqCst) != 0
+    pub(crate) fn is_used(&self) -> bool {
+        self.used.load(SeqCst) != 0
     }
 
-    /// Deliver what is there without waiting. `worker` is the current one and `hub` can
-    /// belong to another.
-    pub(crate) fn look(&self, worker: usize, hub: usize, scratch: &mut Scratch) {
-        let place = &self.hubs[hub];
-        if place.used.load(SeqCst) == 0 || !self.take_role(place, worker) {
+    /// Deliver what is there without waiting, unless somebody waits for it already.
+    pub(crate) fn look(&self, worker: usize, scratch: &mut Scratch) {
+        if !self.is_used() || !self.take_role(worker) {
             return;
         }
-        place
-            .queue
+        self.queue
             .wait(&mut scratch.raw, &mut scratch.events, true, None);
-        self.leave_role(place);
-        if !SHARED && hub != worker && self.seats[hub].token.load(SeqCst) == NOTIFIED {
-            // This look may have taken the notification that ends its sleep.
-            place.queue.notify();
-        }
-        place.deliver(scratch);
+        self.role.store(NOBODY, SeqCst);
+        self.deliver(scratch);
     }
 
-    /// Someone has to notice a change in a hub: its worker, or whoever has the role.
-    fn disturb(&self, hub: usize, current: Option<usize>) -> bool {
-        let waiter = if SHARED {
-            self.hubs[0].role.load(SeqCst)
-        } else {
-            hub
-        };
-        if waiter == NOBODY {
-            return false;
-        }
-        if current != Some(waiter) {
+    /// Whoever waits in the queue has to come back and look again. `current` is the
+    /// worker that calls this.
+    fn disturb(&self, current: Option<usize>) {
+        let waiter = self.role.load(SeqCst);
+        if waiter != NOBODY && current != Some(waiter) {
             self.unpark(waiter);
         }
-        true
     }
 
-    /// Returns the key of the source. `current` is the worker that calls this.
-    pub(crate) fn add<S>(
+    /// Returns the key of the source.
+    pub(crate) fn add(
         &self,
-        hub: usize,
-        current: Option<usize>,
         readiness: Arc<Readiness>,
-        register: impl FnOnce(&Queue, u64) -> io::Result<S>,
+        register: impl FnOnce(&Queue, u64) -> io::Result<()>,
     ) -> io::Result<u64> {
-        let place = &self.hubs[hub];
-        let mut sources = place.sources.lock().unwrap();
+        let mut sources = self.sources.lock().unwrap();
         if self.closed.load(SeqCst) {
             return Err(io::Error::other("the runtime has ended"));
         }
@@ -387,38 +332,28 @@ impl Driver {
         assert!(number < 1 << (64 - SLOT_BITS), "source numbers are used up");
         let slot = sources.live.insert((number, readiness));
         drop(sources);
-        let key = number << SLOT_BITS | u64::from(slot);
         assert!(slot < 1 << SLOT_BITS, "too many sources");
-        place.used.fetch_add(1, SeqCst);
-        if let Err(error) = register(&place.queue, key) {
-            self.remove(hub, key);
+        let key = number << SLOT_BITS | u64::from(slot);
+        self.used.fetch_add(1, SeqCst);
+        if let Err(error) = register(&self.queue, key) {
+            self.remove(key);
             return Err(error);
-        }
-        if current != Some(hub) || SHARED {
-            self.disturb(hub, current);
         }
         Ok(key)
     }
 
-    pub(crate) fn remove(&self, hub: usize, key: u64) {
-        let place = &self.hubs[hub];
+    pub(crate) fn remove(&self, key: u64) {
         let slot = (key & ((1 << SLOT_BITS) - 1)) as u32;
-        let removed = place.sources.lock().unwrap().live.remove(slot);
+        let removed = self.sources.lock().unwrap().live.remove(slot);
         if removed.is_some() {
-            place.used.fetch_sub(1, SeqCst);
+            self.used.fetch_sub(1, SeqCst);
         }
     }
 
-    /// Wake at `due`. The sleeper of the hub is told if this is earlier than all others.
-    pub(crate) fn alarm(
-        &self,
-        hub: usize,
-        current: Option<usize>,
-        due: Instant,
-        waker: Waker,
-    ) -> Alarm {
-        let place = &self.hubs[hub];
-        let mut timers = place.timers.lock().unwrap();
+    /// Wake at `due`. Whoever waits in the queue is told if this is earlier than all
+    /// others.
+    pub(crate) fn alarm(&self, current: Option<usize>, due: Instant, waker: Waker) -> Alarm {
+        let mut timers = self.timers.lock().unwrap();
         timers.next += 1;
         let key = (due, timers.next);
         let first = timers
@@ -426,20 +361,20 @@ impl Driver {
             .first_key_value()
             .is_none_or(|(first, _)| *first > key);
         timers.waiting.insert(key, waker);
-        place.timed.fetch_add(1, SeqCst);
-        place.used.fetch_add(1, SeqCst);
+        self.timed.fetch_add(1, SeqCst);
+        self.used.fetch_add(1, SeqCst);
         drop(timers);
-        if first && (SHARED || current != Some(hub)) {
-            self.disturb(hub, current);
+        if first {
+            self.disturb(current);
         }
-        Alarm { hub, key }
+        Alarm(key)
     }
 
     /// Replace the waker. Returns false if the timer has fired.
     pub(crate) fn renew(&self, alarm: Alarm, waker: &Waker) -> bool {
         let mut old = None;
-        let mut timers = self.hubs[alarm.hub].timers.lock().unwrap();
-        let Some(slot) = timers.waiting.get_mut(&alarm.key) else {
+        let mut timers = self.timers.lock().unwrap();
+        let Some(slot) = timers.waiting.get_mut(&alarm.0) else {
             return false;
         };
         if !slot.will_wake(waker) {
@@ -451,51 +386,48 @@ impl Driver {
     }
 
     pub(crate) fn cancel(&self, alarm: Alarm) {
-        let place = &self.hubs[alarm.hub];
-        let removed = place.timers.lock().unwrap().waiting.remove(&alarm.key);
+        let removed = self.timers.lock().unwrap().waiting.remove(&alarm.0);
         if removed.is_some() {
-            place.timed.fetch_sub(1, SeqCst);
-            place.used.fetch_sub(1, SeqCst);
+            self.timed.fetch_sub(1, SeqCst);
+            self.used.fetch_sub(1, SeqCst);
         }
     }
 
     #[cfg(ritsu_model)]
     pub(crate) fn describe(&self, worker: usize) -> String {
         let seat = &self.seats[worker];
-        format!("{:?} in hub {:?}", seat.token, seat.in_hub)
+        format!("{:?} in queue {:?}", seat.token, seat.in_queue)
     }
 
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(SeqCst)
     }
 
-    /// Nobody waits in the hubs any more. Wake everything, so that it can see that.
+    /// Nobody waits in the queue any more. Wake everything, so that it can see that.
     pub(crate) fn close(&self) {
         self.closed.store(true, SeqCst);
-        for hub in &self.hubs {
-            let sources: Vec<_> = {
-                let sources = hub.sources.lock().unwrap();
-                sources
-                    .live
-                    .iter()
-                    .map(|(_, source)| source.clone())
-                    .collect()
+        let sources: Vec<_> = {
+            let sources = self.sources.lock().unwrap();
+            sources
+                .live
+                .iter()
+                .map(|(_, source)| source.clone())
+                .collect()
+        };
+        let mut wakers: Vec<_> = {
+            let mut timers = self.timers.lock().unwrap();
+            std::mem::take(&mut timers.waiting).into_values().collect()
+        };
+        for source in sources {
+            let event = Event {
+                key: 0,
+                readable: true,
+                writable: true,
+                closed: true,
+                urgent: false,
             };
-            let mut wakers: Vec<_> = {
-                let mut timers = hub.timers.lock().unwrap();
-                std::mem::take(&mut timers.waiting).into_values().collect()
-            };
-            for source in sources {
-                let event = Event {
-                    key: 0,
-                    readable: true,
-                    writable: true,
-                    closed: true,
-                    urgent: false,
-                };
-                source.set(&event, |waker| wakers.push(waker));
-            }
-            wakers.into_iter().for_each(crate::task::call);
+            source.set(&event, |waker| wakers.push(waker));
         }
+        wakers.into_iter().for_each(crate::task::call);
     }
 }
