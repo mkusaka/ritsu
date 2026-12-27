@@ -112,7 +112,7 @@ spec fn requested_bytes(v:Seq<Vec<u8>>,k:nat)->nat
     recommends k<=v.len()
     decreases k,
 {
-    if k==0 {0} else {requested_bytes(v,(k-1) as nat)+v[k-1].len()}
+    if k==0 {0} else {requested_bytes(v,(k-1) as nat)+v[k-1]@.len()}
 }
 
 spec fn valid_parts(v:Seq<Vec<u8>>,k:nat,cap:usize)->bool {
@@ -181,8 +181,7 @@ fn vector_reply<E>(parts:Vec<Vec<u8>>,cap:usize,reported:Result<usize,E>,
         Some(requested)=>{
             let limit=if cfg!(vector_limit_control) {usize::MAX} else {requested};
             let result=finish_cursor(owner,limit,reported);
-            assert(result.1.is_ok() && result.1.unwrap().is_some()
-                ==> result.1.unwrap().unwrap()<=requested);
+            assert(match result.1 {Ok(Some(n))=>n<=requested,_=>true});
             result
         },
         None=>(owner,Err(invalid)),

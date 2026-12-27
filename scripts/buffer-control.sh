@@ -288,7 +288,7 @@ echo 'Rejected erasing the relay after cancelling a selected buffer waiter.'
 
 if "$verus" crates/ritsu/proofs/owned_cursor.rs --cfg vector_limit_control --verify-root --verify-function vector_reply >"$tmp/vector" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/vector" ||
-   ! grep -Fq 'result.1.unwrap().unwrap()<=requested' "$tmp/vector"; then
+   ! grep -Fq 'Ok(Some(n))=>n<=requested' "$tmp/vector"; then
     cat "$tmp/vector" >&2
     exit 1
 fi
