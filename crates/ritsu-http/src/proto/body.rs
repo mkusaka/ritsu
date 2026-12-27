@@ -197,8 +197,11 @@ fn valid_extensions(mut rest: &[u8]) -> bool {
 #[derive(Debug)]
 enum Kind {
     Length(u64),
-    Chunked(ChunkedDecoder),
-    UntilClose { ended: bool },
+    /// Much larger than the others and not needed for most messages.
+    Chunked(Box<ChunkedDecoder>),
+    UntilClose {
+        ended: bool,
+    },
 }
 
 /// Decoder for a body with any framing.
@@ -210,7 +213,7 @@ impl BodyDecoder {
     pub fn new(framing: Framing, limits: Limits) -> Self {
         Self(match framing {
             Framing::Length(length) => Kind::Length(length),
-            Framing::Chunked => Kind::Chunked(ChunkedDecoder::new(limits)),
+            Framing::Chunked => Kind::Chunked(Box::new(ChunkedDecoder::new(limits))),
             Framing::UntilClose => Kind::UntilClose { ended: false },
         })
     }

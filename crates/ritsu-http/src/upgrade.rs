@@ -54,6 +54,19 @@ impl<S: AsyncRead> AsyncRead for Upgraded<S> {
         }
         Ok(count)
     }
+    async fn read_append<'a>(
+        &'a mut self,
+        dst: &'a mut Vec<u8>,
+        limit: usize,
+    ) -> io::Result<usize> {
+        if self.start == self.early.len() {
+            return self.stream.read_append(dst, limit).await;
+        }
+        let start = dst.len();
+        dst.resize(start + limit.min(self.early.len() - self.start), 0);
+        // This part does not wait.
+        self.read(&mut dst[start..]).await
+    }
 }
 
 impl<S: AsyncWrite> AsyncWrite for Upgraded<S> {

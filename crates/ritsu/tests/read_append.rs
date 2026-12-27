@@ -1,0 +1,99 @@
+//! Reads that append to a vector, through every kind of stream half.
+use ritsu::{
+    io::{timeout, AsyncRead, AsyncWrite, Listener, Stream},
+    LocalExecutor,
+};
+use std::{
+    future::Future,
+    io,
+    task::{Context, Poll, Waker},
+    time::Duration,
+};
+
+fn run<T>(future: impl Future<Output = T>) -> T {
+    LocalExecutor::new()
+        .run_until(timeout(Duration::from_secs(30), future))
+        .expect("the test made no progress")
+}
+
+fn poll_once<F: Future>(future: F) -> Poll<F::Output> {
+    std::pin::pin!(future).poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// Exchange a few bytes, with cancelled reads in between.
+async fn check(mut reader: impl AsyncRead, mut writer: impl AsyncWrite) {
+    let mut out = b"before".to_vec();
+    out.shrink_to_fit();
+    for limit in [1, 100_000] {
+        assert!(poll_once(reader.read_append(&mut out, limit)).is_pending());
+        assert_eq!(out, b"before");
+    }
+    assert_eq!(out.capacity(), 6, "a wait takes no memory");
+    writer.write(b" and after").await.unwrap();
+    let mut expected = b"before".to_vec();
+    for limit in [4, 100_000] {
+        let start = out.len();
+        let count = reader.read_append(&mut out, limit).await.unwrap();
+        assert!(count <= limit && out.len() == start + count);
+    }
+    expected.extend_from_slice(b" and after");
+    assert_eq!(out, expected);
+    assert_eq!(reader.read_append(&mut out, 0).await.unwrap(), 0);
+    writer.close_write().await.unwrap();
+    drop(writer);
+    assert_eq!(reader.read_append(&mut out, 9).await.unwrap(), 0);
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn sockets_append_what_arrived_and_wait_without_memory() {
+    run(async {
+        let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let near = Stream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (far, _) = listener.accept().await.unwrap();
+        check(near, far).await;
+
+        let near = Stream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (far, _) = listener.accept().await.unwrap();
+        let (reader, _keep) = near.into_split();
+        check(reader, far.into_split().1).await;
+        #[cfg(unix)]
+        {
+            let (near, far) = ritsu::io::UnixStream::pair().unwrap();
+            check(near, far).await;
+        }
+    });
+}
+
+/// Ready with a wrong or right count, or never.
+struct Fixed(Option<usize>);
+impl AsyncRead for Fixed {
+    async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+        dst.fill(7);
+        match self.0 {
+            Some(count) => Ok(count),
+            None => std::future::pending().await,
+        }
+    }
+}
+
+#[test]
+fn the_default_leaves_nothing_behind() {
+    let mut out = vec![1];
+    assert!(poll_once(Fixed(None).read_append(&mut out, 5)).is_pending());
+    assert_eq!(out, [1]);
+    let Poll::Ready(Err(error)) = poll_once(Fixed(Some(6)).read_append(&mut out, 5)) else {
+        panic!("a count beyond the limit was accepted");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(out, [1]);
+    assert!(matches!(
+        poll_once(Fixed(Some(2)).read_append(&mut out, 5)),
+        Poll::Ready(Ok(2))
+    ));
+    assert_eq!(out, [1, 7, 7]);
+}

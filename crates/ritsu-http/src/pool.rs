@@ -549,8 +549,9 @@ impl<S: AsyncRead + AsyncWrite> ClientResponse<S> {
 
 impl<S: AsyncRead + AsyncWrite> Drop for ClientResponse<S> {
     fn drop(&mut self) {
-        if let Some(pooled) = self.pooled.take() {
+        if let Some(mut pooled) = self.pooled.take() {
             if pooled.connection.is_reusable() {
+                pooled.connection.relax();
                 self.pool.put(self.url.origin().clone(), pooled);
             }
         }

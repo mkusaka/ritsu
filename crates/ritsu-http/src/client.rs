@@ -126,6 +126,11 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             && self.io.buffered().is_empty()
     }
 
+    /// Keep little memory while nothing is sent or received.
+    pub(crate) fn relax(&mut self) {
+        self.io.relax();
+    }
+
     /// Send a request and wait for the head of its final response.
     ///
     /// A connection that the server closed since the last response is refused
@@ -404,7 +409,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     /// error or data that belongs to no request. A spent poll budget does not
     /// pass for silence.
     pub(crate) async fn is_stale(&mut self) -> bool {
-        now(self.io.fill()).await.is_some()
+        now(|| self.io.fill()).await.is_some()
     }
 }
 

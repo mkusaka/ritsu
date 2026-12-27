@@ -232,3 +232,40 @@ fn a_used_up_budget_does_not_hold_records_back() {
         }
     });
 }
+
+#[test]
+fn appended_plaintext_survives_cancelled_reads() {
+    use ritsu::io::AsyncRead;
+    run(async {
+        for script in [SMOOTH, HOSTILE] {
+            let (mut client, mut server) = pair(script, script).await.unwrap();
+            let sent = pattern(40_000);
+            let mut received = b"x".to_vec();
+            let receive = async {
+                while received.len() < 1 + sent.len() {
+                    let before = received.len();
+                    let read = client.read_append(&mut received, 9000);
+                    let limit = std::time::Duration::from_micros(20);
+                    match ritsu::io::timeout(limit, read).await {
+                        Ok(count) => assert_eq!(received.len(), before + count?),
+                        Err(_) => assert_eq!(received.len(), before),
+                    }
+                }
+                Ok::<_, std::io::Error>(())
+            };
+            let send = async {
+                server.write_all(&sent).await?;
+                server.flush().await
+            };
+            try_join(receive, send).await.unwrap();
+            assert_eq!(received[0], b'x');
+            assert!(received[1..] == sent);
+            // The end of the plaintext.
+            let end = async {
+                assert_eq!(client.read_append(&mut received, 9).await?, 0);
+                Ok(())
+            };
+            try_join(end, server.shutdown()).await.unwrap();
+        }
+    });
+}

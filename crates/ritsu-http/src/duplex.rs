@@ -110,7 +110,7 @@ impl Upload {
             let Some(source) = &mut self.source else {
                 break;
             };
-            match now(poll_fn(|cx| source.as_mut().poll_next(cx))).await {
+            match now(|| poll_fn(|cx| source.as_mut().poll_next(cx))).await {
                 Some(piece) => self.accept(piece)?,
                 None => break,
             }
@@ -221,9 +221,9 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
         }
         // Without queued data, the stream still has to be flushed.
         let data = front.as_deref().map(|piece| &piece[upload.sent..]);
-        let mut written = now(push(io, data)).await;
+        let mut written = now(|| push(io, data)).await;
         if written.is_none() {
-            if let Some(filled) = now(io.fill()).await {
+            if let Some(filled) = now(|| io.fill()).await {
                 *reading = true;
                 return Ok(Some(filled?));
             }
@@ -254,7 +254,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
             slice = SLICE;
             // Do not let a fast upload hold back an answer.
             if !upload.is_over() {
-                if let Some(filled) = now(io.fill()).await {
+                if let Some(filled) = now(|| io.fill()).await {
                     return Ok(Some(filled?));
                 }
             }

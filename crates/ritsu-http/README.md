@@ -92,6 +92,12 @@ decides the status: 413 after `Error::BodyTooLarge`, 408 after a timeout, 400
 after malformed chunks. Any other failure gives 500, whatever error the handler
 returns.
 
+An idle connection holds no input buffer. Up to 1 KiB of memory stays for each
+direction, so that small requests need no new one, and more is given back before
+the wait for the next request. This needs a stream with its own
+`AsyncRead::read_append`, as sockets and TLS streams have. Other streams get a
+buffer of 8 KiB for each wait.
+
 ### Facing untrusted clients
 
 **Changed:** a request body used to be unlimited unless the handler called

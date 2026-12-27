@@ -343,6 +343,8 @@ mod transfer;
 pub use transfer::{read_some, CopyState, Transfer};
 mod buffered;
 pub use buffered::{AsyncBufRead, BufReader};
+mod append;
+pub use append::append_from;
 mod buffers;
 pub use buffers::{BufferPool, OwnedBuffer};
 
@@ -363,6 +365,25 @@ pub trait AsyncRead: Send {
         &'a mut self,
         dst: &'a mut [u8],
     ) -> impl Future<Output = io::Result<usize>> + Send + 'a;
+    /// Append at most `limit` bytes to the vector and return their number. Zero
+    /// means EOF, unless the limit is zero. Dropping the future leaves the
+    /// vector as it was and loses no input that [read](Self::read) would keep.
+    ///
+    /// Sockets take memory only once input has arrived, and only for what has
+    /// arrived. A connection that waits like this holds no buffer. The default
+    /// extends the vector by the limit for the whole wait, which is correct for
+    /// every reader. [append_from] helps to do better.
+    fn read_append<'a>(
+        &'a mut self,
+        dst: &'a mut Vec<u8>,
+        limit: usize,
+    ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
+        async move {
+            let mut space = append::Space::new(dst, limit);
+            let count = self.read(space.bytes()).await?;
+            space.keep(count)
+        }
+    }
     /// Read into a pooled buffer and return it with the result. Dropping the
     /// future returns the buffer to its pool and loses no bytes.
     fn read_owned(
@@ -462,6 +483,15 @@ macro_rules! byte_stream {
         impl AsyncRead for $kind {
             async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
                 Self::read(self, dst).await
+            }
+            async fn read_append<'a>(
+                &'a mut self,
+                dst: &'a mut Vec<u8>,
+                limit: usize,
+            ) -> io::Result<usize> {
+                self.0
+                    .read_with(|mut socket| append_from(dst, limit, |space| socket.read(space)))
+                    .await
             }
         }
         impl AsyncWrite for $kind {

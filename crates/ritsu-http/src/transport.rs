@@ -5,7 +5,7 @@ use crate::{
 };
 use ritsu::{
     coop::{checkpoint, unconstrained},
-    io::{read_some, timeout, AsyncRead, AsyncWrite},
+    io::{timeout, AsyncRead, AsyncWrite},
 };
 use std::{
     future::{poll_fn, Future},
@@ -16,17 +16,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-// The server still uses this name.
-pub(crate) use ritsu::future::{either as race, Either};
-
+/// Bytes read at once, and the largest body copied behind its head.
 const BUFFER: usize = 8 * 1024;
+/// Memory that an idle connection keeps for each direction. Enough for most
+/// requests, so that they need no new memory.
+const IDLE: usize = 1024;
 
 /// One stream with its over-read input and its unsent output.
 pub(crate) struct Transport<S> {
     stream: S,
-    input: Box<[u8]>,
+    /// Received bytes. Those before the start are consumed.
+    input: Vec<u8>,
     start: usize,
-    end: usize,
     pub out: Vec<u8>,
     /// Bytes of the output already sent.
     sent: usize,
@@ -82,9 +83,8 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
     pub fn new(stream: S) -> Self {
         Self {
             stream,
-            input: vec![0; BUFFER].into(),
+            input: Vec::new(),
             start: 0,
-            end: 0,
             out: Vec::new(),
             sent: 0,
             broken: false,
@@ -94,18 +94,29 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
     }
 
     pub fn buffered(&self) -> &[u8] {
-        &self.input[self.start..self.end]
+        &self.input[self.start..]
     }
 
     pub fn consume(&mut self, count: usize) {
         self.start += count;
-        debug_assert!(self.start <= self.end);
+        debug_assert!(self.start <= self.input.len());
+    }
+
+    /// Give back the memory of a large message before a wait for the next one.
+    pub fn relax(&mut self) {
+        if self.buffered().is_empty() && self.input.capacity() > IDLE {
+            self.input = Vec::new();
+            self.start = 0;
+        }
+        if self.out.is_empty() && self.out.capacity() > IDLE {
+            self.out = Vec::new();
+        }
     }
 
     /// The stream and its over-read input.
-    pub fn into_parts(self) -> (S, Vec<u8>) {
-        let early = self.input[self.start..self.end].to_vec();
-        (self.stream, early)
+    pub fn into_parts(mut self) -> (S, Vec<u8>) {
+        self.input.drain(..self.start);
+        (self.stream, self.input)
     }
 
     pub fn is_broken(&self) -> bool {
@@ -117,9 +128,14 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
     pub async fn fill(&mut self) -> io::Result<usize> {
         debug_assert!(self.buffered().is_empty());
         self.start = 0;
-        self.end = 0;
-        self.end = read_some(&mut self.stream, &mut self.input).await?;
-        Ok(self.end)
+        self.input.clear();
+        loop {
+            checkpoint().await;
+            match self.stream.read_append(&mut self.input, BUFFER).await {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+                result => return result,
+            }
+        }
     }
 
     /// Send the pending output. The limit applies to each partial write.
@@ -242,7 +258,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         body: &mut BodyDecoder,
         dst: &mut [u8],
     ) -> Result<Option<usize>, Error> {
-        let (used, event) = body.decode(&self.input[self.start..self.end], dst.len())?;
+        let (used, event) = body.decode(&self.input[self.start..], dst.len())?;
         let result = match event {
             BodyEvent::Data(data) => {
                 dst[..data.len()].copy_from_slice(data);
@@ -309,9 +325,10 @@ async fn write_once<S: AsyncWrite>(
 }
 
 /// Poll a future once and drop it. None means that it cannot proceed, not
-/// that the poll budget is spent.
-pub(crate) async fn now<F: Future>(future: F) -> Option<F::Output> {
-    let mut future = pin!(unconstrained(future));
+/// that the poll budget is spent. Made here, because an async function stores
+/// an argument in addition to the place where it is polled.
+pub(crate) async fn now<F: Future>(make: impl FnOnce() -> F) -> Option<F::Output> {
+    let mut future = pin!(unconstrained(make()));
     poll_fn(|cx| {
         Poll::Ready(match future.as_mut().poll(cx) {
             Poll::Ready(output) => Some(output),
@@ -322,8 +339,8 @@ pub(crate) async fn now<F: Future>(future: F) -> Option<F::Output> {
 }
 
 /// Run a future to completion and destroy it. None reports a panic.
-pub(crate) async fn guarded<F: Future>(future: F) -> Option<F::Output> {
-    let mut future = Box::pin(future);
+pub(crate) async fn guarded<F: Future>(make: impl FnOnce() -> F) -> Option<F::Output> {
+    let mut future = Box::pin(make());
     let output = poll_fn(
         |cx| match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
             Ok(poll) => poll.map(Some),

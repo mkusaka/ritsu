@@ -174,9 +174,10 @@ where
     H: Fn(Exchange<S>) -> F + Send + Sync + 'static,
     F: Future<Output = Result<(), Error>> + Send + 'static,
 {
+    let limits = Arc::new(config.connection.clone());
     let shared = Arc::new((setup, handler, config.clone()));
     let connect = move |stream: Stream, peer, closing: CancellationToken| {
-        let shared = shared.clone();
+        let (shared, limits) = (shared.clone(), limits.clone());
         async move {
             let (setup, handler, config) = &*shared;
             // Responses are written whole, so delaying them gains nothing.
@@ -190,7 +191,7 @@ where
                 }
                 Either::Right(()) => return Ok(()),
             };
-            ServerConnection::new(stream, config.connection.clone())
+            ServerConnection::shared(stream, limits)
                 .peer(peer)
                 .shutdown(closing)
                 .monitor(config.monitor.clone())
@@ -203,7 +204,7 @@ where
 
 /// A source of connections, replaced in tests to produce rare errors.
 trait Accept {
-    type Stream;
+    type Stream: Send + 'static;
     fn accept(&self) -> impl Future<Output = io::Result<(Self::Stream, SocketAddr)>> + Send;
 }
 impl Accept for Listener {
@@ -237,7 +238,7 @@ async fn accept_loop<A: Accept, C, F>(
     connect: C,
 ) -> io::Result<ServeReport>
 where
-    C: Fn(A::Stream, SocketAddr, CancellationToken) -> F,
+    C: Fn(A::Stream, SocketAddr, CancellationToken) -> F + Clone + Send + 'static,
     F: Future<Output = Result<(), (Stage, Error)>> + Send + 'static,
 {
     if config.max_connections == 0 {
@@ -262,7 +263,7 @@ where
     };
 
     let result = loop {
-        while let Some(Some((key, _))) = now(tasks.join_next()).await {
+        while let Some(Some((key, _))) = now(|| tasks.join_next()).await {
             peers.remove(&key);
         }
         let Either::Right(permit) = either(stop.requested(), seats.acquire()).await else {
@@ -303,10 +304,11 @@ where
             ended: false,
             _permit: permit,
         };
-        let serving = connect(stream, peer, closing.clone());
+        let (connect, closing) = (connect.clone(), closing.clone());
         let failed = failed.clone();
         let connection = Box::pin(async move {
-            let result = serving.await;
+            // Made here, so that the task has room for it only once.
+            let result = connect(stream, peer, closing).await;
             seat.ended = true;
             if let Err((stage, error)) = result {
                 failed.fetch_add(1, Ordering::Relaxed);

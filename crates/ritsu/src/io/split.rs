@@ -249,6 +249,16 @@ impl<P: Share> AsyncRead for ReadHalf<P> {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
         Self::read(self, dst).await
     }
+    async fn read_append<'a>(
+        &'a mut self,
+        dst: &'a mut Vec<u8>,
+        limit: usize,
+    ) -> io::Result<usize> {
+        let source = self.0.source();
+        source
+            .read_with(|fd| super::append_from(dst, limit, |space| P::Stream::receive(fd, space)))
+            .await
+    }
 }
 impl<P: Share> AsyncWrite for WriteHalf<P> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {

@@ -86,6 +86,16 @@ impl<S: Transport + AsyncRead + AsyncWrite> AsyncRead for HttpsStream<S> {
             Self::Tls(stream) => stream.read(dst).await,
         }
     }
+    async fn read_append<'a>(
+        &'a mut self,
+        dst: &'a mut Vec<u8>,
+        limit: usize,
+    ) -> io::Result<usize> {
+        match self {
+            Self::Plain(stream) => stream.read_append(dst, limit).await,
+            Self::Tls(stream) => stream.read_append(dst, limit).await,
+        }
+    }
 }
 
 impl<S: Transport + AsyncRead + AsyncWrite> AsyncWrite for HttpsStream<S> {

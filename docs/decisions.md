@@ -111,6 +111,11 @@ row itself only when new evidence confirms or refines it.
 | 0080 | 2026-12-27 | A box for futures above 2,048 bytes | open | A forgotten waker then keeps at most about 2.1 KB, and the limit is a judgement without a time measurement. | [bytes](task-core-prototype.md#stale-wakers) |
 | 0081 | 2026-12-27 | A short transfer of a TCP stream means that nothing is left | open | It saves a read before each sleep, but only under five conditions that exclude other descriptors. | [conditions](task-core-prototype.md#driver) |
 | 0082 | 2026-12-27 | Functions that take a future by value store it once | adopted | An async function keeps the argument beside the pinned copy, so each level of nesting doubled a task, up to 6 times for select! and shield. | [details](decisions/0082-futures-stored-once.md) |
+| 0083 | 2026-12-27 | All fields of an HTTP message in one buffer | adopted | Parsing allocates twice for any number of fields, and a request with 10 fields 5 times in place of 29. | [details](decisions/0083-header-storage.md) |
+| 0084 | 2026-12-27 | An enum for known HTTP field names | rejected | Sorting 10 names into it took 94 ns, as long as all 8 lookups of a request without it. | [measurement](decisions/0083-header-storage.md) |
+| 0085 | 2026-12-27 | compact_str for the target of an HTTP request | rejected | It saves one allocation and 11 ns for a target up to 24 bytes, which is too little for a dependency in a public field. | [storage](decisions/0083-header-storage.md) |
+| 0086 | 2026-12-27 | A connection holds no input buffer while it waits, AsyncRead::read_append | adopted | Sockets read into memory of the thread and copy what arrived, so an idle connection takes 3.2 in place of 15.2 KB together with 0082, for one copy of at most 8 KiB. That memory is cleared after every read, which takes 86 ns for 8 KiB, so nothing of one client can reach another, also plain text of TLS and also after a wrong count, an error or a panic. | [counts](../perf/baseline/limits.csv), [tests](../crates/ritsu/src/io/append.rs) |
+| 0087 | 2026-12-27 | The Date of a response is formatted once for each second and thread | adopted | A response formatted date, status line and connection field into 6 new strings, and none of them is needed. | [commit](https://github.com/mkusaka/ritsu/commit/1ea63c1b) |
 
 ## Sources that disagree
 

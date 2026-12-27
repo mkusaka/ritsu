@@ -6,11 +6,12 @@ use crate::{
         BodyDecoder, BodyEvent, BodyLength, Framing, Headers, InvalidHeader, Limits, Method,
         ParseError, RequestHead, RequestParser, Status, Version,
     },
-    transport::{guarded, now, race, Either, Stopwatch, Transport},
+    transport::{guarded, now, Stopwatch, Transport},
     upgrade::Upgraded,
     Error,
 };
 use ritsu::{
+    future::{either, Either},
     io::{timeout, AsyncRead, AsyncWrite},
     primitives::Notify,
     sync::CancellationToken,
@@ -207,7 +208,7 @@ enum Sending {
 /// Connection state lent to the handler for one exchange.
 struct Core<S> {
     io: Transport<S>,
-    config: ServerConfig,
+    config: Arc<ServerConfig>,
     shutdown: CancellationToken,
     body: BodyDecoder,
     /// Body bytes delivered, and time spent waiting for them.
@@ -234,7 +235,7 @@ struct Core<S> {
 }
 
 impl<S: AsyncRead + AsyncWrite> Core<S> {
-    fn new(stream: S, config: ServerConfig, shutdown: CancellationToken) -> Self {
+    fn new(stream: S, config: Arc<ServerConfig>, shutdown: CancellationToken) -> Self {
         let mut io = Transport::new(stream);
         io.pace.rate = config.min_response_rate;
         Self {
@@ -264,14 +265,15 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         parser: &mut RequestParser,
     ) -> Result<Option<RequestHead>, Error> {
         if self.io.buffered().is_empty() {
+            self.io.relax();
             let shutdown = self.shutdown.clone();
             let first = timeout(self.config.idle_timeout, self.io.fill());
-            match race(first, shutdown.cancelled()).await {
+            match either(first, shutdown.cancelled()).await {
                 Either::Left(Ok(Ok(1..))) => (),
                 Either::Left(Ok(_)) => return Ok(None),
                 // About to close. Answer a request that has already arrived.
                 Either::Left(Err(_)) | Either::Right(()) => {
-                    if !matches!(now(self.io.fill()).await, Some(Ok(1..))) {
+                    if !matches!(now(|| self.io.fill()).await, Some(Ok(1..))) {
                         return Ok(None);
                     }
                 }
@@ -836,6 +838,11 @@ pub struct ServerConnection<S> {
 impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
     /// Wrap an accepted stream.
     pub fn new(stream: S, config: ServerConfig) -> Self {
+        Self::shared(stream, Arc::new(config))
+    }
+
+    /// Connections of one server share its configuration.
+    pub(crate) fn shared(stream: S, config: Arc<ServerConfig>) -> Self {
         Self {
             core: Box::new(Core::new(stream, config, CancellationToken::new())),
             peer: None,
@@ -943,7 +950,7 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
                 head,
                 peer,
             };
-            let outcome = guarded(async { handler(exchange).await }).await;
+            let outcome = guarded(|| async { handler(exchange).await }).await;
             let returned = desk.collect().await;
             let failure = match outcome {
                 Some(Ok(())) => None,

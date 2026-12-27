@@ -2,7 +2,7 @@ use crate::{
     transport::Transport,
     wire::{Receiver, Sender, Side, Task},
 };
-use ritsu::io::{AsyncRead, AsyncWrite, Transfer};
+use ritsu::io::{append_from, AsyncRead, AsyncWrite, Transfer};
 use rustls::{
     pki_types::CertificateDer, Connection, HandshakeKind, InvalidMessage, ProtocolVersion,
 };
@@ -315,11 +315,19 @@ impl<S: Transport> TlsReadHalf<S> {
         if dst.is_empty() {
             return Ok(0);
         }
+        self.read_plaintext(|session| session.take(dst)).await
+    }
+
+    /// Repeat this until it returns plaintext, an end or a failure.
+    async fn read_plaintext(
+        &mut self,
+        mut take: impl FnMut(&mut Session) -> Option<io::Result<usize>>,
+    ) -> io::Result<usize> {
         loop {
             ritsu::coop::checkpoint().await;
             // This also makes a best effort to send the alert for a failure.
             self.push().await;
-            if let Some(result) = self.shared.session.lock().unwrap().take(dst) {
+            if let Some(result) = take(&mut self.shared.session.lock().unwrap()) {
                 return result;
             }
             self.process().await?;
@@ -584,10 +592,37 @@ impl<S: Transport> AsyncRead for TlsStream<S> {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
         Self::read(self, dst).await
     }
+    async fn read_append<'a>(
+        &'a mut self,
+        dst: &'a mut Vec<u8>,
+        limit: usize,
+    ) -> io::Result<usize> {
+        self.read.read_append(dst, limit).await
+    }
 }
 impl<S: Transport> AsyncRead for TlsReadHalf<S> {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
         Self::read(self, dst).await
+    }
+    async fn read_append<'a>(
+        &'a mut self,
+        dst: &'a mut Vec<u8>,
+        limit: usize,
+    ) -> io::Result<usize> {
+        if limit == 0 {
+            return Ok(0);
+        }
+        self.read_plaintext(|session| {
+            let read = |space: &mut [u8]| {
+                let blocked = || Err(io::ErrorKind::WouldBlock.into());
+                session.take(space).unwrap_or_else(blocked)
+            };
+            match append_from(dst, limit, read) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
+                result => Some(result),
+            }
+        })
+        .await
     }
 }
 impl<S: Transport> AsyncWrite for TlsStream<S> {
