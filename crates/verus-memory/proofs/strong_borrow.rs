@@ -11,6 +11,8 @@ tracked struct Pool<T> {
     tracked count:PermissionUsize,
     tracked free:Dealloc,
 }
+// Keep fractional-credit equations linear even in the combined queue root.
+#[verifier::inline]
 spec fn unit()->real { (1 as real)/(18446744073709551616 as real) }
 spec fn linked<T>(p:*mut Allocation<T>,s:&Pool<T>)->bool {
     let body=s.credit.resource();
