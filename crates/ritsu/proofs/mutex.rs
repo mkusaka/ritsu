@@ -230,7 +230,9 @@ fn cancelled_handoff<T>(value:T) -> (out:T)
     let mut busy=false;
     let mut q=BTreeMap::<u128,u8>::new();
     let mut next=0u128;
-    let owner=take_unreserved(&mut slot,busy).unwrap();
+    let mut borrowed=take_unreserved(&mut slot,busy);
+    let mut owner=transfer_borrowed(&mut borrowed);
+    assert(borrowed.is_none() && owner==Some(pointer));
     let mut a=None;
     let mut b=None;
     assert(fresh(q@,next));
@@ -239,7 +241,8 @@ fn cancelled_handoff<T>(value:T) -> (out:T)
     let ghost live=q@.dom();
     assert(valid(q@,live,next,false,busy));
     let ghost initial=q@;
-    let selected=return_guard(&mut slot,owner,&mut q,&mut busy,next,Ghost(live));
+    let selected=return_owned_guard(&mut slot,&mut owner,&mut q,&mut busy,next,Ghost(live));
+    assert(owner.is_none() && slot==Some(pointer));
     assert(initial.contains_key(0u128));
     assert(selected.is_some());
     assert(selected.unwrap().0<=0u128);
@@ -258,7 +261,10 @@ fn cancelled_handoff<T>(value:T) -> (out:T)
     assert(unused==Some(4u8) && !busy);
     let (nothing,again)=cancel_lock(&mut q,&mut busy,&mut b);
     assert(nothing.is_none() && again.is_none());
-    granted.unwrap().into_inner(Tracked(perm))
+    let mut successor=granted;
+    let owned=transfer_borrowed(&mut successor);
+    assert(successor.is_none());
+    owned.unwrap().into_inner(Tracked(perm))
 }
 }
 

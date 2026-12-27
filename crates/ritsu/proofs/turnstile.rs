@@ -156,6 +156,7 @@ enum Event<T> {
     ReleaseArc,
     Report,
     PollWriter(u128),
+    MoveWriter,
     ReleaseTurn,
     Replace(T),
 }
@@ -247,6 +248,21 @@ fn run<T>(initial:T,mut events:Vec<Event<T>>)->(out:(Vec<T>,T))
                             assert(writer==Some(pointer));
                         }
                     }
+                }
+            }
+            Event::MoveWriter=>{
+                if writer.is_some() {
+                    // Move the exclusive authority to return the held turn.
+                    // Its entire state, including the waiting queue, survives
+                    // this transfer without an intervening release.
+                    let ghost prior=gate;
+                    let mut turn=Some(gate);
+                    let (permit,owned)=guard_steps::transfer_writer(&mut turn,&mut writer);
+                    assert(turn.is_none() && writer.is_none());
+                    gate=permit.unwrap();
+                    writer=owned;
+                    assert(gate==prior && gate.owner()==Some(Turn::Write));
+                    assert(writer==Some(pointer) && physical.value()==1);
                 }
             }
             Event::ReleaseTurn=>{
