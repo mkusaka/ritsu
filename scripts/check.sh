@@ -11,6 +11,7 @@ case "${1:-all}" in
     ;;
   stable)
     python3 scripts/test-run-proofs.py
+    python3 scripts/test-mutate.py
     python3 scripts/tcb.py
     # The runner names the production lines that changed when one fails.
     python3 scripts/run-proofs.py scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue}.py

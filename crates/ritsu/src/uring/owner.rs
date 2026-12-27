@@ -4,14 +4,18 @@ use crate::channel::TrySendError;
 use crate::files::isolate;
 use io_uring::{opcode, types, IoUring};
 use std::{mem::ManuallyDrop, os::fd::AsRawFd};
-include!("../ring_steps.rs");
+#[path = "../ring_steps.rs"]
+mod ring_steps;
+use ring_steps::{
+    advance_marker, after_drain, backup_step, can_fence, claim_completion, consumed_prefix,
+    data_index, stage_one, withdraw, witnessed, Marker,
+};
+#[cfg(test)]
+use ring_steps::{data_tag, replacement_due};
 macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
-ring_steps!(rust_items);
 #[path = "../flight_pair.rs"]
 mod flight_pair;
 use flight_pair::{decode_result, hold_pair, thaw_pair};
-recovery_steps!(rust_items);
-fence_steps!(rust_items);
 include!("../drain_steps.rs");
 retire_steps!(rust_items);
 observe_marker_steps!(rust_items);
@@ -20,9 +24,6 @@ batch_claim_steps!(rust_items);
 #[path = "../active_count.rs"]
 mod active_count;
 use active_count::debit;
-marker_steps!(rust_items);
-generation_steps!(rust_items);
-stage_steps!(rust_items);
 count_steps!(rust_items);
 include!("../freeze_steps.rs");
 freeze_steps!(rust_items);

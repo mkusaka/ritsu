@@ -27,14 +27,16 @@ echo 'Rejected discarding the completed byte count.'
 cp crates/ritsu/src/flight_pair.rs "$tmp/src/"
 cp crates/ritsu/proofs/uring.rs "$tmp/proofs/"
 cp crates/ritsu/src/uring_transition.rs "$tmp/src/"
-sed 's/expected == received/expected != received/' crates/ritsu/src/ring_steps.rs > "$tmp/src/ring_steps.rs"
+python3 scripts/mutate.py crates/ritsu/src/ring_steps.rs "$tmp/src/ring_steps.rs" \
+    'expected == received' 'expected != received'
 if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2>&1 ||
    ! grep -q 'postcondition not satisfied' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi
 echo "Mismatched completion control rejected"
-sed 's/index >= consumed/index <= consumed/' crates/ritsu/src/ring_steps.rs >"$tmp/src/ring_steps.rs"
+python3 scripts/mutate.py crates/ritsu/src/ring_steps.rs "$tmp/src/ring_steps.rs" \
+    'index >= consumed' 'index <= consumed'
 if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2>&1 ||
    ! grep -q 'postcondition not satisfied' "$tmp/log"; then
     cat "$tmp/log"
@@ -43,10 +45,10 @@ fi
 echo "Premature release of a submitted prefix rejected"
 for mutant in tail failed; do
     case "$mutant" in
-        tail) edit='s/consumed == total && pending == 0/consumed == total/' ;;
-        failed) edit='s/token == u64::MAX && result == 0/token == u64::MAX/' ;;
+        tail) old='consumed == total && pending == 0' new='consumed == total' ;;
+        failed) old='token == u64::MAX && result == 0' new='token == u64::MAX' ;;
     esac
-    sed "$edit" crates/ritsu/src/ring_steps.rs >"$tmp/src/ring_steps.rs"
+    python3 scripts/mutate.py crates/ritsu/src/ring_steps.rs "$tmp/src/ring_steps.rs" "$old" "$new"
     if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2>&1 ||
        ! grep -q 'postcondition not satisfied' "$tmp/log"; then
         cat "$tmp/log"
@@ -54,10 +56,11 @@ for mutant in tail failed; do
     fi
     echo "Rejected drain control $mutant"
 done
-sed 's/Some(epoch \* 256 + index as u64)/Some(index as u64)/' crates/ritsu/src/ring_steps.rs >"$tmp/src/ring_steps.rs"
+python3 scripts/mutate.py crates/ritsu/src/ring_steps.rs "$tmp/src/ring_steps.rs" \
+    'Some(epoch * 256 + index as u64)' 'Some(index as u64)'
 if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2>&1 ||
    ! grep -q 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'fn data_tag' "$tmp/log"; then
+   ! grep -Fq 'out.unwrap() == epoch * 256 + index' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi
@@ -96,10 +99,11 @@ fi
 echo "Rejected ignoring the competing file phase on CAS failure"
 
 cp crates/ritsu/src/uring_transition.rs "$tmp/src/"
-sed 's/Marker::Queued if pending==0/Marker::Queued if pending<=1/' crates/ritsu/src/ring_steps.rs >"$tmp/src/ring_steps.rs"
+python3 scripts/mutate.py crates/ritsu/src/ring_steps.rs "$tmp/src/ring_steps.rs" \
+    'Marker::Queued if pending == 0' 'Marker::Queued if pending <= 1'
 if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'out==Marker::Armed' "$tmp/log"; then
+   ! grep -Fq '(out == Marker::Armed) ==' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi
@@ -162,10 +166,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/reaper.rs" --verify-roo
 fi
 echo 'Rejected a reaper that trusts an unconsumed drain'
 
-sed 's/\*scans-=1;/\*scans=0;/' crates/ritsu/src/ring_steps.rs >"$tmp/src/ring_steps.rs"
-if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" --verify-root --verify-function replacement_due >"$tmp/log" 2>&1 ||
+python3 scripts/mutate.py crates/ritsu/src/ring_steps.rs "$tmp/src/ring_steps.rs" \
+    '*scans -= 1;' '*scans = 0;'
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" --verify-only-module ring_steps --verify-function replacement_due >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'out==($a && *old($c)==1)' "$tmp/log"; then
+   ! grep -Fq 'out == (armed && *old(scans) == 1)' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi
@@ -237,8 +242,9 @@ fi
 cp crates/ritsu/src/active_count.rs "$tmp/src/"
 echo 'Rejected completing a live slot without spending its outstanding credit'
 
-sed 's/data_tag(epoch,batch.len())/data_tag(epoch,0)/' crates/ritsu/src/ring_steps.rs >"$tmp/src/ring_steps.rs"
-if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" --verify-root --verify-function stage_one >"$tmp/log" 2>&1 ||
+python3 scripts/mutate.py crates/ritsu/src/ring_steps.rs "$tmp/src/ring_steps.rs" \
+    'data_tag(epoch, batch.len())' 'data_tag(epoch, 0)'
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" --verify-only-module ring_steps --verify-function stage_one >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
    ! grep -Fq 'ok <==>' "$tmp/log"; then
     cat "$tmp/log"
@@ -302,8 +308,9 @@ for mutation in 's/reported.unwrap_or(0)/0/' 's/release_charge(charge, exited, p
     echo "Rejected settlement mutation $mutation"
 done
 
-sed 's/issue(Marker::Queued)/issue(Marker::Absent)/' crates/ritsu/src/ring_steps.rs >"$tmp/src/ring_steps.rs"
-if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" --verify-root --verify-function backup_step >"$tmp/log" 2>&1 ||
+python3 scripts/mutate.py crates/ritsu/src/ring_steps.rs "$tmp/src/ring_steps.rs" \
+    'issue(Marker::Queued)' 'issue(Marker::Absent)'
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" --verify-only-module ring_steps --verify-function backup_step >"$tmp/log" 2>&1 ||
    ! grep -Fq 'callee.requires(args)' "$tmp/log" ||
    ! grep -Fq 'issue(Marker::Absent)' "$tmp/log"; then
     cat "$tmp/log" >&2

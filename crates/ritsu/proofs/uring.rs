@@ -80,7 +80,9 @@ proof fn owner_lost(h: History)
 }
 fn main() {}
 
-include!("../src/ring_steps.rs");
+#[path = "../src/ring_steps.rs"]
+mod ring_steps;
+pub(crate) use ring_steps::{advance_marker, after_drain, backup_step, can_fence, claim_completion, consumed_prefix, data_index, data_tag, Marker, marker_state, replacement_due, stage_one, withdraw, witnessed};
 include!("support/completions.rs");
 verus! {
 // The kernel returns exactly one final CQE per unlinked, single-shot SQE.

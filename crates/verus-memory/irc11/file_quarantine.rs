@@ -1,7 +1,9 @@
 // Connect the weak disconnection CAS to the same completion history
 // used by the physical payload proof. No OS completion is fabricated.
 include!("file_reply.rs");
-include!("../../ritsu/src/ring_steps.rs");
+#[path = "../../ritsu/src/ring_steps.rs"]
+mod ring_steps;
+pub(crate) use ring_steps::{advance_marker, after_drain, backup_step, can_fence, claim_completion, consumed_prefix, data_index, data_tag, Marker, marker_state, replacement_due, stage_one, withdraw, witnessed};
 include!("../../ritsu/proofs/support/completions.rs");
 
 include!("../../ritsu/proofs/support/flight.rs");

@@ -68,9 +68,14 @@ fn running_can_finish_or_be_lost_but_never_both() {
     });
 }
 
-include!("../../src/ring_steps.rs");
+#[allow(dead_code)]
+#[path = "../../src/ring_steps.rs"]
+mod ring_steps;
+use ring_steps::{
+    advance_marker, after_drain, backup_step, can_fence, claim_completion, consumed_prefix,
+    data_index, data_tag, replacement_due, withdraw, witnessed, Marker,
+};
 macro_rules! items { ($($i:item)*) => { $($i)* }; }
-ring_steps!(items);
 #[test]
 fn completion_exclusively_reclaims_started_buffer() {
     loom::model(|| {
@@ -88,7 +93,6 @@ fn completion_exclusively_reclaims_started_buffer() {
     });
 }
 
-recovery_steps!(items);
 #[test]
 fn frozen_submission_boundary_racing_loss_and_final_cqe() {
     for pending in 0..=3 {
@@ -110,7 +114,6 @@ fn frozen_submission_boundary_racing_loss_and_final_cqe() {
     }
 }
 
-fence_steps!(items);
 #[test]
 fn observer_loss_does_not_grant_drain_permission() {
     for pending in 0..=1 {
@@ -166,7 +169,6 @@ fn reply_retirement_does_not_return_the_storage_permit() {
     }
 }
 
-generation_steps!(items);
 #[test]
 fn slot_reuse_requires_the_current_generation() {
     loom::model(|| {
@@ -206,7 +208,6 @@ fn drain_swap_and_concurrent_admission_preserve_fifo() {
     });
 }
 
-marker_steps!(items);
 #[test]
 fn retrying_the_same_marker_cannot_retire_before_consumption() {
     loom::model(|| {
