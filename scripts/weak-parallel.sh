@@ -12,11 +12,9 @@ case "$share" in
     all|even|odd) ;;
     *) echo "Unknown weak shard: $share" >&2; exit 2 ;;
 esac
-if [[ $share != odd ]]; then
-    bash scripts/memory.sh >"$logs/visibility" 2>&1 &
-    visibility=$!
-    jobs+=(visibility)
-fi
+bash scripts/memory.sh "$share" >"$logs/visibility" 2>&1 &
+visibility=$!
+jobs+=(visibility)
 if [[ $share != even ]]; then
     env -u IRC11_VERUS bash crates/verus-memory/check-controls.sh >"$logs/storage" 2>&1 &
     storage=$!

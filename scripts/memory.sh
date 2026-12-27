@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+share=${1-all}
+case "$share" in
+    all) ;;
+    even|odd) : "${IRC11_VERUS:?A partial visibility check requires the weak verifier}" ;;
+    *) echo "Unknown visibility shard: $share" >&2; exit 2 ;;
+esac
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+
+if [[ $share != odd ]]; then
 export CARGO_TARGET_DIR="${RITSU_MEMORY_TARGET_DIR:-$PWD/.tools/memory-target}"
 manifest=crates/verus-memory/loom/Cargo.toml
 cargo +stable fmt --manifest-path "$manifest" -- --check
@@ -14,8 +24,6 @@ fi
 
 model=crates/verus-memory/irc11/message_passing.rs
 "$IRC11_VERUS" "$model"
-log=$(mktemp)
-trap 'rm -f "$log"' EXIT
 if "$IRC11_VERUS" --cfg relaxed_control "$model" >"$log" 2>&1; then
     echo "The relaxed control unexpectedly verified" >&2
     exit 1
@@ -384,6 +392,9 @@ if "$IRC11_VERUS" --cfg skip_rollback_control --verify-root --verify-function re
     exit 1
 fi
 echo "iRC11 rejected losing an unpublished worker cell during rollback."
+
+fi
+if [[ $share == even ]]; then exit 0; fi
 
 model=crates/verus-memory/irc11/worker_owner.rs
 if "$IRC11_VERUS" --cfg drop_pinned_control --verify-root --verify-function closed_pop "$model" >"$log" 2>&1 ||

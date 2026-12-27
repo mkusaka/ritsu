@@ -103,7 +103,10 @@ gate bounds and worker retry checks require separate runs.
 Run `bash scripts/weak-parallel.sh` with IRC11_VERUS set to the
 pinned weak verifier. The default runs visibility, ordinary storage
 and all weak storage guards. CI assigns even zero-based guard indices
-and visibility to one job, odd indices and ordinary storage to another.
+and visibility through worker rollback to one job, odd indices and
+visibility from worker owner onward to the other. The first also runs
+Loom and the second runs ordinary storage. Standalone memory.sh runs
+both visibility partitions by default.
 Both jobs must pass. Each parses the full guard list before selecting
 its half. Set RITSU_WEAK_SHARD to even or odd to reproduce one job.
 
