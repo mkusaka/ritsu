@@ -137,6 +137,7 @@ impl Timer for HyperTimer {
 #[derive(Clone)]
 pub struct HyperExecutor {
     spawner: Spawner,
+    worker: Option<usize>,
     shared: Arc<Shared>,
 }
 
@@ -162,7 +163,26 @@ impl HyperExecutor {
     pub fn new(spawner: Spawner) -> Self {
         Self {
             spawner,
+            worker: None,
             shared: Arc::default(),
+        }
+    }
+
+    /// Run all tasks on the worker with this index, counted from zero.
+    ///
+    /// hyper hands each piece of a body from the task of the connection to the
+    /// one that consumes it. On two workers, each piece can wake a thread. For
+    /// one large download, spawn the consumer with
+    /// [`spawn_on`](Spawner::spawn_on) for the same worker.
+    ///
+    /// The connection and all of its streams then have one worker. Do not use
+    /// this for many large streams at once, or for handlers that compute. This
+    /// may become unnecessary once a spawn stays on its worker by itself. A
+    /// worker that does not exist rejects every task.
+    pub fn on_worker(spawner: Spawner, worker: usize) -> Self {
+        Self {
+            worker: Some(worker),
+            ..Self::new(spawner)
         }
     }
 
@@ -178,7 +198,10 @@ impl HyperExecutor {
 
     // The only use of the spawner. None means that it refused the future.
     fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) -> Option<RemoteTask<()>> {
-        self.spawner.spawn(future).ok()
+        match self.worker {
+            Some(worker) => self.spawner.spawn_on(worker, future).ok(),
+            None => self.spawner.spawn(future).ok(),
+        }
     }
 }
 
@@ -237,6 +260,27 @@ impl Drop for Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tasks_stay_on_the_chosen_worker() {
+        let runtime = ritsu::Runtime::new(2, 8).unwrap();
+        let executors = [0, 1].map(|worker| {
+            let executor = HyperExecutor::on_worker(runtime.spawner(), worker);
+            for _ in 0..3 {
+                executor.execute(std::future::pending::<()>());
+            }
+            assert_eq!(runtime.spawner().outstanding_on(worker), Some(3));
+            assert_eq!(
+                runtime.spawner().outstanding_on(1 - worker),
+                Some(3 * worker)
+            );
+            executor
+        });
+        drop(executors);
+        let executor = HyperExecutor::on_worker(runtime.spawner(), 2);
+        executor.execute(async { panic!("there is no such worker") });
+        assert_eq!((executor.active(), executor.rejected()), (0, 1));
+    }
 
     #[test]
     fn exhausted_ids_preserve_live_tasks() {
