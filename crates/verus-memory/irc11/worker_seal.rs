@@ -194,7 +194,6 @@ fn callback_reject<H,T>(cell:&PCell<Option<Cargo<T>>>,Tracked(token):Tracked<&mu
 }
 }
 
-use vstd::thread_view::ViewSeen;
 verus! {
 const SNAPSHOT:Ordering=Ordering::Acquire;
 
@@ -202,7 +201,7 @@ const SNAPSHOT:Ordering=Ordering::Acquire;
 // atomic operation used by IndexQueue::snapshot.
 #[verifier::spinoff_prover]
 fn callback_read(a:&PAtomicWeakU64,Tracked(p):Tracked<&AtomicPointsTo<u64>>,
-        Tracked(vs):Tracked<&mut ViewSeen>,Ghost(q):Ghost<Seq<Rmw<u64>>>,
+        Tracked(vs):Tracked<&mut vstd::thread_view::ViewSeen>,Ghost(q):Ghost<Seq<Rmw<u64>>>,
         Ghost(j):Ghost<int>,Ghost(init):Ghost<ThreadView>)->(out:(u64,Ghost<ClosedInbox>))
     requires first_close(q,j,init),a.loc()==p.loc(),*p==q[j].after,
     ensures out.1@.points==*p,out.1@.before==old(vs)@,out.1@.after==final(vs)@,
@@ -241,7 +240,7 @@ fn callback_read(a:&PAtomicWeakU64,Tracked(p):Tracked<&AtomicPointsTo<u64>>,
 
 #[verifier::spinoff_prover]
 fn callback_observe(a:&PAtomicWeakU64,Tracked(p):Tracked<&AtomicPointsTo<u64>>,
-        Tracked(vs):Tracked<&mut ViewSeen>,Ghost(q):Ghost<Seq<Rmw<u64>>>,
+        Tracked(vs):Tracked<&mut vstd::thread_view::ViewSeen>,Ghost(q):Ghost<Seq<Rmw<u64>>>,
         Ghost(j):Ghost<int>,Ghost(init):Ghost<ThreadView>)->(out:(u64,Ghost<ClosedInbox>))
     requires first_close(q,j,init),a.loc()==p.loc(),*p==q[j].after,
         old(vs)@.contains(q[j].end),
@@ -259,7 +258,7 @@ fn callback_observe(a:&PAtomicWeakU64,Tracked(p):Tracked<&AtomicPointsTo<u64>>,
 // accepted task therefore witnesses an earlier cut in the lane history.
 #[verifier::spinoff_prover]
 fn callback_select<T>(job:T,a:&PAtomicWeakU64,Tracked(p):Tracked<&AtomicPointsTo<u64>>,
-        Tracked(vs):Tracked<&mut ViewSeen>,Ghost(q):Ghost<Seq<Rmw<u64>>>,
+        Tracked(vs):Tracked<&mut vstd::thread_view::ViewSeen>,Ghost(q):Ghost<Seq<Rmw<u64>>>,
         Ghost(j):Ghost<int>,Ghost(init):Ghost<ThreadView>)
     ->(out:(Result<Option<T>,Option<T>>,Ghost<nat>))
     requires first_close(q,j,init),a.loc()==p.loc(),*p==q[j].after,
