@@ -609,3 +609,20 @@ A sender cancelled before dispatch still owns its private value, but
 can neither retire the detached waker nor select a replacement. Its
 only visit is the input destructor. The proof returns the two complete
 maps for the separate close dispatcher and preserves the queued prefix.
+
+The [transmit proof](../crates/ritsu/proofs/shared/fair_observers.rs)
+keeps separate reader and writer permissions using the temporal
+[observer book](../crates/verus-async/temporal/registered_observers.rs).
+It combines the selected send, payload transfer, wake ownership and
+production dispatcher in one cut. The supplied waker returns unused.
+Each selected registration consumes exactly its own permission and the
+corresponding receipt describes that observer, even when the two ticket
+numbers coincide. Mutex serialization and callback return remain
+assumptions. The cut does not exclude reentry after unlock.
+
+`cancel_registered` follows the pending sender's ticket through cancellation
+with both the private input permission and the writer observer book. A still
+registered sender retires its exact observer. An already selected sender may
+forward the next eligible callback and cannot recover its own detached right.
+The trace consumes the unsent value last even if the earlier callback failed.
+The callback outcome model assumes that the runtime catches each unwind.

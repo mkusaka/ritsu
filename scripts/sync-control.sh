@@ -484,6 +484,22 @@ if "$verus" "$tmp/unowned_fifo.rs" --verify-only-module transaction \
 fi
 echo 'Rejected accepting a FIFO payload without transferring its permission.'
 
+# Both callbacks are still invoked. The observer books cannot be exchanged.
+sed 's/wake_pair::deliver(one,two,action)/wake_pair::deliver(two,one,action)/' \
+    crates/ritsu/proofs/shared/fair_observers.rs >"$tmp/swapped_callbacks.rs"
+sed -e 's|include!("|include!("'"$PWD"'/crates/ritsu/proofs/|g' \
+    -e 's|path = "../src/|path = "'"$PWD"'/crates/ritsu/src/|g' \
+    -e 's|^include!(.*shared/fair_observers.rs");$|include!("swapped_callbacks.rs");|' \
+    crates/ritsu/proofs/fair_payload.rs >"$tmp/wrong_book.rs"
+if "$verus" "$tmp/wrong_book.rs" --verify-only-module transaction \
+    --verify-function "*transmit*" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'swapped_callbacks.rs' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected dispatching each callback with the opposite observer book.'
+
 # The actual watch decision cannot accept a stale expected revision.
 sed 's/seen != revision/seen == revision/' crates/ritsu/src/channel/fanout/update.rs >"$tmp/watch_update.rs"
 printf 'include!("%s/crates/ritsu/proofs/versioned.rs");\nmod watch_update;\n' "$PWD" >"$tmp/watch_publish.rs"
