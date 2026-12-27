@@ -1,5 +1,5 @@
-//! Heap bytes of a runtime and of its tasks, for every backend and embedding
-//! limit. `pending` counts live bytes per suspended task, `escaped` what one
+//! Heap bytes of a runtime and of its tasks, for the labels given as
+//! arguments. `pending` counts live bytes per suspended task, `escaped` what one
 //! leaked waker per task retains after its join, `after` what is left once the
 //! wakers are gone. All are per task. `runtime` is the whole idle runtime.
 #![forbid(unsafe_code)]
@@ -97,21 +97,20 @@ fn measure<const SIZE: usize, T>(
     );
 }
 
-fn sample<const SIZE: usize>(label: &str, limit: Option<usize>) {
-    let name = support::layout_name(label, limit);
+fn sample<const SIZE: usize>(label: &str) {
     let region = Region::new(GLOBAL);
     if label == "tokio" {
         let runtime = support::tokio_runtime(2);
         runtime.block_on(runtime.spawn(async {})).unwrap();
         let idle = settled(&region);
         measure::<SIZE, _>(
-            &name,
+            label,
             idle,
             |gate| runtime.spawn(job::<SIZE>(gate)),
             |task| runtime.block_on(task).unwrap(),
         );
     } else {
-        let runtime = support::ritsu_runtime(label, 2, 1024, false, limit);
+        let runtime = support::ritsu_runtime(label, 2, 1024, false);
         // Workers allocate part of their state after build has returned.
         for worker in 0..2 {
             let task = runtime.spawner().spawn_on(worker, async {});
@@ -121,7 +120,7 @@ fn sample<const SIZE: usize>(label: &str, limit: Option<usize>) {
         }
         let idle = settled(&region);
         measure::<SIZE, _>(
-            &name,
+            label,
             idle,
             |gate| {
                 runtime
@@ -137,10 +136,9 @@ fn sample<const SIZE: usize>(label: &str, limit: Option<usize>) {
 
 fn main() {
     println!("variant,capture,runtime,pending,escaped,after");
-    for (label, limit) in support::LAYOUTS {
-        sample::<0>(label, limit);
-        sample::<256>(label, limit);
-        sample::<1024>(label, limit);
-        sample::<4096>(label, limit);
+    for label in std::env::args().skip(1) {
+        sample::<0>(&label);
+        sample::<1024>(&label);
+        sample::<4096>(&label);
     }
 }

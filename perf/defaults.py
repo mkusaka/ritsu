@@ -1,12 +1,20 @@
-"""Compare candidate defaults: worker backend and I/O driver.
+"""Compare candidate defaults, such as worker backends and I/O drivers.
 
 Runs one group of scenarios. Every round visits all variants of a scenario
 before the next one starts, in an order that rotates by one each round. The
 server and the load generator are separate processes on separate CPUs.
 
-    python3 perf/defaults.py GROUP [--rounds N] [--window MS] [--quick] [--out DIR]
+    python3 perf/defaults.py GROUP [--variants A,B,...] [--rounds N] [--quick] [--out DIR]
+    python3 perf/defaults.py limits
+    python3 perf/defaults.py judge DIR
 
-GROUP is idle, throughput, skew, mixed or tasks. Raw samples go to
+GROUP is idle, throughput, skew, mixed or tasks. A variant is a label of
+src/defaults_support.rs. The first one is the current default and the second
+one the candidate. Limits prints what the candidate must meet. Judge applies
+that to the artifacts of a workflow run, DIR/defaults-GROUP-HOST.
+
+Tasks per worker are limited to the default capacity, and to more only with
+5,000 connections. Raw samples go to
 DIR/GROUP.csv, medians with spread to DIR/GROUP-summary.csv and paired
 comparisons to DIR/GROUP-pairs.csv. All three are also printed. Exits with 1 if any
 sample failed or timed out.
@@ -26,16 +34,9 @@ import time
 
 ROOT = Path(__file__).resolve().parent
 BIN = ROOT / "target" / "release"
-VARIANTS = ["mutex-thread", "mutex-worker", "embedded-thread", "embedded-worker", "tokio"]
-# One decision per pair: candidate against current.
-PAIRS = [
-    ("driver, mutex", "mutex-worker", "mutex-thread"),
-    ("driver, embedded", "embedded-worker", "embedded-thread"),
-    ("backend, thread", "embedded-thread", "mutex-thread"),
-    ("backend, worker", "embedded-worker", "mutex-worker"),
-    ("both", "embedded-worker", "mutex-thread"),
-    ("both against Tokio", "embedded-worker", "tokio"),
-]
+VARIANTS = "mutex,atomic-slots,tokio"
+HOSTS = (1, 2)
+DEFAULT_CAPACITY, LARGE_CAPACITY = 1024, 4096
 SMALL, LARGE = 64, 16384
 STEP_LIMIT = 90
 
@@ -71,9 +72,11 @@ GROUPS = {
     ],
     "mixed": [
         scenario("mixed-closed", 64, "closed", mode="mixed"),
-        scenario("mixed-closed", 1000, "closed", mode="mixed"),
+        # Two tasks for each connection and 100 timers have to fit the
+        # default capacity of two workers.
+        scenario("mixed-closed", 900, "closed", mode="mixed"),
         scenario("mixed-paced", 64, "10000", mode="mixed"),
-        scenario("mixed-paced", 1000, "10000", mode="mixed"),
+        scenario("mixed-paced", 900, "10000", mode="mixed"),
     ],
 }
 KEYS = ["scenario", "conns", "payload", "load", "variant"]
@@ -82,7 +85,7 @@ LATENCIES = [f"{owner}{name}" for owner in ("", "owner0_", "owner1_")
 METRICS = [
     "per_second", "conn_min", "conn_max", *LATENCIES,
     "server_cpu_ms", "cpu_us_per_reply", "voluntary", "forced", "threads", "rss_kib",
-    "timers", "timer_p50_us", "timer_p99_us", "timer_max_us", "future_bytes", "host_steal",
+    "timers", "timer_p50_us", "timer_p99_us", "timer_max_us", "future_bytes", "polling", "host_steal",
 ]
 # Lower is better except for these.
 HIGHER = {"per_second", "conn_min"}
@@ -174,10 +177,11 @@ def sample(case, variant, cpus, warm, window):
         path = "tcp" if case["path"] == "tcp" else f"{directory}/echo"
         children = []
         try:
-            server = Child(cpus[0], BIN / "defaults_server", variant, 2,
+            capacity = LARGE_CAPACITY if case["conns"] > 1000 else DEFAULT_CAPACITY
+            server = Child(cpus[0], BIN / "defaults_server", variant, 2, capacity,
                            case["payload"], case["mode"], case["timers"], path)
             children.append(server)
-            address, _ = server.expect("listening")
+            address, early = server.expect("listening")
             target = f"tcp:{address[0]}" if path == "tcp" else path
             if case["load"] == "idle":
                 warm = max(warm, 1000)
@@ -197,7 +201,7 @@ def sample(case, variant, cpus, warm, window):
             after = host_ticks()
             _, results = client.expect("done")
             server.send("quit")
-            row = decode(first, last, extra, results, window)
+            row = decode(first, last, early + extra, results, window)
             total = after[0] - before[0]
             row["host_steal"] = (after[1] - before[1]) / total if total else 0
             return row
@@ -214,6 +218,7 @@ def decode(first, last, extra, results, window):
     row.update(zip(("timers", "timer_p50_us", "timer_p99_us", "timer_max_us"),
                    map(int, last[6:])))
     row["future_bytes"] = next((int(line[1]) for line in extra if line[0] == "future"), 0)
+    row["polling"] = next((int(line[1]) for line in extra if line[0] == "polling"), 0)
     for line in results:
         if line[0] == "replies":
             replies = int(line[1])
@@ -243,7 +248,13 @@ def spread(values):
     return dict(rounds=len(values), median=middle, q1=low, q3=high, min=values[0], max=values[-1])
 
 
-def summarize(out, group, rows, keys, metrics, pairs):
+def pairs(variants):
+    """Every variant against each one named before it."""
+    return [(f"{new} against {old}", new, old)
+            for i, old in enumerate(variants) for new in variants[i + 1:]]
+
+
+def summarize(out, group, rows, keys, metrics, variants):
     """Medians for each cell, then candidate against current within each round."""
     cells = {}
     for row in rows:
@@ -259,7 +270,7 @@ def summarize(out, group, rows, keys, metrics, pairs):
           [*keys, "metric", "rounds", "median", "q1", "q3", "min", "max"], summary)
     ratios = []
     for scene in dict.fromkeys(key[:-1] for key in cells):
-        for name, candidate, current in pairs:
+        for name, candidate, current in pairs(variants):
             new, old = cells.get((*scene, candidate), {}), cells.get((*scene, current), {})
             for metric in metrics:
                 if metric not in PAIRED:
@@ -290,8 +301,8 @@ def sockets(group, options, out):
     rows, failures = [], []
     for case in GROUPS[group]:
         for number in range(options.rounds):
-            turn = number % len(VARIANTS)
-            for variant in VARIANTS[turn:] + VARIANTS[:turn]:
+            turn = number % len(options.variants)
+            for variant in options.variants[turn:] + options.variants[:turn]:
                 head = {k: case[k] for k in KEYS if k in case} | dict(variant=variant, round=number)
                 try:
                     rows.append(head | sample(case, variant, cpus, options.warm, options.window))
@@ -299,7 +310,7 @@ def sockets(group, options, out):
                     failures.append(f"{head}: {error}")
                     print("FAILED", failures[-1], flush=True)
     table(out / f"{group}.csv", [*KEYS, "round", *METRICS], rows)
-    summarize(out, group, rows, KEYS, METRICS, PAIRS)
+    summarize(out, group, rows, KEYS, METRICS, options.variants)
     return failures
 
 
@@ -308,7 +319,8 @@ def tasks(options, out):
     cpus = cpu_sets()
     prefix = ["taskset", "-c", ",".join(map(str, cpus[0]))] if cpus[0] else []
     failures = []
-    for name, args in [("memory", []), ("spawn", [str(options.rounds)])]:
+    for name, args in [("memory", options.variants),
+                       ("spawn", [str(options.rounds), *options.variants])]:
         try:
             result = subprocess.run([*prefix, str(BIN / f"defaults_{name}"), *args],
                                     stdout=subprocess.PIPE, text=True, timeout=900)
@@ -323,29 +335,129 @@ def tasks(options, out):
             rows = list(csv.DictReader(result.stdout.splitlines()))
             for row in rows:
                 row["ns_per_task"] = float(row["ns_per_task"])
-            pairs = [("driver, mutex", "mutex-worker", "mutex-thread")]
-            for limit in (0, 512, 2048, 16384):
-                for driver in ("thread", "worker"):
-                    pairs.append((f"limit {limit}, {driver}", f"embedded-{driver}/{limit}",
-                                  f"mutex-{driver}"))
-            for limit in (512, 16384):
-                pairs.append((f"limit {limit} against 2048, worker",
-                              f"embedded-worker/{limit}", "embedded-worker/2048"))
-            pairs.append(("2048 worker against Tokio", "embedded-worker/2048", "tokio"))
             summarize(out, "spawn", rows, ["capture", "place", "body", "variant"],
-                      ["ns_per_task"], pairs)
+                      ["ns_per_task"], options.variants)
     return failures
+
+
+# The limits for both questions, fixed before the first run on 2026-12-27. Do
+# not adjust them to a result. The fields are scenarios, metric, allowed change
+# and its unit.
+LIMITS = [
+    (("idle-none", "idle-far"), "server_cpu_ms", 1, "ms"),
+    (("idle-none", "idle-far"), "voluntary", 20, "switches"),
+    (("idle-tick",), "server_cpu_ms", 10, "%"),
+    (("idle-tick",), "timer_p99_us", 10, "%"),
+    (("paced", "mixed-paced"), "p99_us", 10, "%"),
+    (("paced", "mixed-paced"), "p999_us", 10, "%"),
+    (("paced", "mixed-paced"), "cpu_us_per_reply", 10, "%"),
+    (("closed", "closed-tcp"), "conn_min", 10, "%"),
+    (("busy-100us", "busy-1ms"), "owner0_p99_us", 25, "%"),
+    (("busy-100us", "busy-1ms", "block-50ms"), "owner1_p99_us", 10, "%"),
+    (("spawn",), "ns_per_task", 10, "%"),
+]
+GAIN = 10
+GAIN_CAPTURES = ("0", "1024")
+RULE = f"""A limit is broken if, on every host, at least 4 of 5 rounds are worse and the median
+is beyond the limit. The candidate also needs a gain of {GAIN}% in the time per
+spawned task, in at least 4 of 5 rounds on every host, for more than half of the
+cells with captures of {" and ".join(GAIN_CAPTURES)} bytes. Medians are of ratios or
+differences within a round. One broken limit keeps the current default."""
+
+
+def limits():
+    print("## Limits, fixed before the run\n")
+    print("| Scenarios | Metric | Worse by at most |\n| --- | --- | ---: |")
+    for scenes, metric, allowed, unit in LIMITS:
+        print(f"| {', '.join(scenes)} | {metric} | {allowed} {unit} |")
+    print(f"\n{RULE}")
+
+
+def often(count, rounds):
+    return count >= 4 and 5 * count >= 4 * rounds
+
+
+def beyond(row, metric, allowed, unit):
+    """Whether one host is over the limit. None stands for zero on both sides."""
+    if row is None or not often(int(row["worse"]), int(row["rounds"])):
+        return False
+    if unit != "%":
+        return float(row["change"]) > allowed
+    if not row["ratio"]:
+        return True
+    ratio = float(row["ratio"])
+    return ratio < 1 - allowed / 100 if metric in HIGHER else ratio > 1 + allowed / 100
+
+
+def describe(row):
+    if row is None:
+        return "zero"
+    value = f"{row['ratio']}x" if row["ratio"] else row["change"]
+    return f"{value}, {row['worse']} of {row['rounds']} worse"
+
+
+def judge(root, variants):
+    """Apply the limits to all artifacts. Missing data is an error."""
+    decision = pairs(variants)[0][0]
+    found = {}
+    for group in [*GROUPS, "tasks"]:
+        for host in HOSTS:
+            name = "spawn" if group == "tasks" else group
+            with open(root / f"defaults-{group}-{host}" / f"{name}-pairs.csv", newline="") as file:
+                for row in csv.DictReader(file):
+                    if row["decision"] != decision:
+                        continue
+                    cell = ("spawn", row["capture"], row["place"], row["body"]) \
+                        if group == "tasks" else (row["scenario"], row["conns"], row["payload"])
+                    found[cell, row["metric"], host] = row
+    cells = [(c["scenario"], str(c["conns"]), str(c["payload"])) for g in GROUPS.values() for c in g]
+    cells += [("spawn", capture, place, body) for capture in ("0", "1024", "4096")
+              for place in ("outside", "inside") for body in ("ready", "yield")]
+    print(f"## {decision}\n")
+    print("| Cell | Metric | Limit | " + " | ".join(f"Host {h}" for h in HOSTS) + " | Result |")
+    print("| --- | --- | ---: |" + " --- |" * (len(HOSTS) + 1))
+    broken = 0
+    for scenes, metric, allowed, unit in LIMITS:
+        for cell in cells:
+            if cell[0] not in scenes:
+                continue
+            rows = [found.get((cell, metric, host)) for host in HOSTS]
+            if None in rows and cell[0] not in ("idle-none", "idle-far"):
+                raise SystemExit(f"no {metric} for {cell}")
+            over = [beyond(row, metric, allowed, unit) for row in rows]
+            broken += all(over)
+            result = "**broken**" if all(over) else "one host over" if any(over) else "met"
+            print(f"| {' '.join(cell)} | {metric} | {allowed} {unit} | "
+                  + " | ".join(map(describe, rows)) + f" | {result} |")
+    spawns = [cell for cell in cells if cell[0] == "spawn" and cell[1] in GAIN_CAPTURES]
+    gains = sum(all(
+        often(int(row["better"]), int(row["rounds"])) and float(row["ratio"]) <= 1 - GAIN / 100
+        for row in (found[cell, "ns_per_task", host] for host in HOSTS)) for cell in spawns)
+    print(f"\nBroken limits: {broken}. Cells with the gain: {gains} of {len(spawns)}.")
+    passed = not broken and 2 * gains > len(spawns)
+    print("**The candidate " + ("meets the rule.**" if passed else "does not meet the rule.**"))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("group", choices=[*GROUPS, "tasks"])
+    parser.add_argument("group", choices=[*GROUPS, "tasks", "limits", "judge"])
+    parser.add_argument("root", nargs="?", type=Path, help="artifacts to judge")
+    parser.add_argument("--variants", default=VARIANTS, help="labels separated by commas")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--warm", type=int, default=500, help="milliseconds")
     parser.add_argument("--window", type=int, default=2000, help="milliseconds")
     parser.add_argument("--quick", action="store_true", help="one short round")
     parser.add_argument("--out", type=Path, default=Path("defaults-results"))
     options = parser.parse_args()
+    options.variants = options.variants.split(",")
+    if len(set(options.variants)) != len(options.variants) or len(options.variants) < 2:
+        parser.error("need two or more different variants")
+    if options.group == "limits":
+        return limits()
+    if options.group == "judge":
+        if options.root is None:
+            parser.error("judge needs a directory")
+        return judge(options.root, options.variants)
     if options.quick:
         options.rounds, options.warm, options.window = 1, 200, 500
     if options.rounds < 1 or options.window < 1:

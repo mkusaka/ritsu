@@ -1,5 +1,5 @@
-//! Spawn and join batches on two workers for every backend, driver and
-//! embedding limit. `outside` submits from a thread that is not a worker,
+//! Spawn and join batches on two workers. Arguments are the number of rounds
+//! and the labels to compare. `outside` submits from a thread that is not a worker,
 //! `inside` from a task on a worker. `ready` tasks finish in their first
 //! poll, `yield` tasks wake themselves once.
 #![forbid(unsafe_code)]
@@ -15,7 +15,7 @@ use std::{
 use tokio::runtime::Handle;
 
 const BATCH: usize = 256;
-const BATCHES: usize = 32;
+const BATCHES: usize = 128;
 const WARM: usize = 4;
 
 fn job<const SIZE: usize>(id: usize, mut pending: bool) -> impl Future<Output = usize> + Send {
@@ -66,7 +66,7 @@ async fn tokio_batches<const SIZE: usize>(handle: Handle, pending: bool) -> u128
     start.elapsed().as_nanos()
 }
 
-fn sample<const SIZE: usize>(round: usize, label: &str, limit: Option<usize>) {
+fn sample<const SIZE: usize>(round: usize, label: &str) {
     for (place, body) in [
         ("outside", "ready"),
         ("outside", "yield"),
@@ -83,7 +83,7 @@ fn sample<const SIZE: usize>(round: usize, label: &str, limit: Option<usize>) {
                 runtime.block_on(work)
             }
         } else {
-            let runtime = support::ritsu_runtime(label, 2, 1024, false, limit);
+            let runtime = support::ritsu_runtime(label, 2, 1024, false);
             let spawner = runtime.spawner();
             let work = ritsu_batches::<SIZE>(spawner.clone(), pending);
             let nanos = if place == "inside" {
@@ -96,23 +96,23 @@ fn sample<const SIZE: usize>(round: usize, label: &str, limit: Option<usize>) {
             nanos
         };
         println!(
-            "{},{SIZE},{place},{body},{round},{:.1}",
-            support::layout_name(label, limit),
+            "{label},{SIZE},{place},{body},{round},{:.1}",
             nanos as f64 / (BATCH * BATCHES) as f64
         );
     }
 }
 
 fn main() {
-    let rounds = std::env::args().nth(1).map_or(11, |n| n.parse().unwrap());
-    let mut layouts = support::LAYOUTS;
+    let mut args = std::env::args().skip(1);
+    let rounds = args.next().expect("usage: ROUNDS LABEL...");
+    let mut labels: Vec<_> = args.collect();
     println!("variant,capture,place,body,round,ns_per_task");
-    for round in 0..rounds {
-        for (label, limit) in layouts {
-            sample::<0>(round, label, limit);
-            sample::<1024>(round, label, limit);
-            sample::<4096>(round, label, limit);
+    for round in 0..rounds.parse().unwrap() {
+        for label in &labels {
+            sample::<0>(round, label);
+            sample::<1024>(round, label);
+            sample::<4096>(round, label);
         }
-        layouts.rotate_left(1);
+        labels.rotate_left(1);
     }
 }

@@ -18,7 +18,6 @@ use std::{
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 const HOUR: Duration = Duration::from_secs(3600);
-const CAPACITY: usize = 16384;
 
 /// The operations a scenario needs from a runtime.
 trait Host: Clone + Send + Sync + 'static {
@@ -397,10 +396,9 @@ fn field(status: &str, name: &str) -> u64 {
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [label, workers, payload, mode, timers, path] = &args[..] else {
-        panic!("usage: LABEL WORKERS PAYLOAD MODE TIMERS PATH|tcp");
+    let [label, workers, capacity, payload, mode, timers, path] = &args[..] else {
+        panic!("usage: LABEL WORKERS CAPACITY PAYLOAD MODE TIMERS PATH|tcp");
     };
-    assert!(support::LABELS.contains(&label.as_str()), "{label}");
     let options = Options {
         workers: workers.parse().unwrap(),
         payload: payload.parse().unwrap(),
@@ -414,7 +412,9 @@ fn main() {
         serve(Tokio(runtime.handle().clone()), options);
     } else {
         let movable = mode == "one-steal";
-        let runtime = support::ritsu_runtime(label, options.workers, CAPACITY, movable, None);
+        let capacity = capacity.parse().unwrap();
+        let runtime = support::ritsu_runtime(label, options.workers, capacity, movable);
+        println!("polling {}", runtime.polling_workers());
         let spawner = runtime.spawner();
         serve(Ritsu { spawner, movable }, options);
     }

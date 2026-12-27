@@ -5,6 +5,9 @@ on:
       rounds:
         description: Rounds of all variants for each scenario
         default: '5'
+      variants:
+        description: Current default, candidate and further labels
+        default: 'mutex,atomic-slots,tokio'
   push:
     branches: [main]
     paths:
@@ -17,8 +20,26 @@ permissions:
 concurrency:
   group: defaults-${{ github.ref }}
   cancel-in-progress: true
+env:
+  VARIANTS: ${{ inputs.variants || 'mutex,atomic-slots,tokio' }}
 jobs:
+  limits:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: State the limits before anything is measured
+        run: |
+          set -o pipefail
+          {
+            echo "Variants: $VARIANTS"
+            echo
+            python3 perf/defaults.py limits
+          } | tee -a "$GITHUB_STEP_SUMMARY"
   measure:
+    needs: limits
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -51,10 +72,26 @@ jobs:
         run: |
           sudo prlimit --pid $$ --nofile=65536:65536
           ulimit -n
-          timeout 2400 python3 perf/defaults.py "$GROUP" --rounds "$ROUNDS" --out results
+          timeout 2400 python3 perf/defaults.py "$GROUP" --variants "$VARIANTS" --rounds "$ROUNDS" --out results
       - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: defaults-${{ matrix.group }}-${{ matrix.host }}
           path: results
           if-no-files-found: ignore
+  judge:
+    needs: measure
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          path: artifacts
+          pattern: defaults-*
+      - name: Apply the limits
+        run: |
+          set -o pipefail
+          python3 perf/defaults.py judge artifacts --variants "$VARIANTS" | tee -a "$GITHUB_STEP_SUMMARY"
