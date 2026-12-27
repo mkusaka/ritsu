@@ -7,10 +7,10 @@ use crate::{
 };
 use ritsu::{
     coop::unconstrained,
-    io::{timeout_at, AsyncRead, AsyncWrite, Transfer},
+    io::{read_some, timeout_at, AsyncRead, AsyncWrite, Transfer},
 };
 use std::{
-    fmt, io,
+    fmt,
     time::{Duration, Instant},
 };
 
@@ -197,16 +197,9 @@ fn deadline(config: &Config) -> Option<Instant> {
 }
 
 async fn fill<S: AsyncRead>(stream: &mut S, buffer: &mut [u8]) -> Result<usize, Error> {
-    loop {
-        ritsu::coop::checkpoint().await;
-        match stream.read(buffer).await {
-            Ok(0) => return Err(Error::Eof),
-            Ok(count) if count > buffer.len() => {
-                return Err(io::Error::from(io::ErrorKind::InvalidData).into())
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            result => return Ok(result?),
-        }
+    match read_some(stream, buffer).await? {
+        0 => Err(Error::Eof),
+        count => Ok(count),
     }
 }
 

@@ -1,5 +1,5 @@
 use ritsu::{
-    io::{AsyncRead, AsyncWrite, Transfer},
+    io::{read_some, AsyncRead, AsyncWrite, Transfer},
     LocalExecutor,
 };
 use std::{
@@ -436,4 +436,26 @@ fn selected_pool_waiter_cancels_inside_its_own_callback() {
     assert_eq!(last.as_ptr(), address);
     drop(last);
     assert_eq!(pool.available(), 1);
+}
+
+#[test]
+fn one_checked_read_repeats_interruptions_and_refuses_impossible_counts() {
+    struct Script(Vec<io::Result<usize>>);
+    impl AsyncRead for Script {
+        async fn read<'a>(&'a mut self, _: &'a mut [u8]) -> io::Result<usize> {
+            self.0.remove(0)
+        }
+    }
+    let interrupted = || Err(io::ErrorKind::Interrupted.into());
+    let run = |script| {
+        let mut source = Script(script);
+        let result = LocalExecutor::new().run_until(read_some(&mut source, &mut [0; 4]));
+        assert!(source.0.is_empty());
+        result.map_err(|error| error.kind())
+    };
+    assert_eq!(run(vec![interrupted(), interrupted(), Ok(4)]), Ok(4));
+    assert_eq!(run(vec![Ok(0)]), Ok(0));
+    assert_eq!(run(vec![Ok(5)]), Err(io::ErrorKind::InvalidData));
+    let reset = io::ErrorKind::ConnectionReset;
+    assert_eq!(run(vec![interrupted(), Err(reset.into())]), Err(reset));
 }

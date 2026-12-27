@@ -7,6 +7,21 @@ macro_rules! items { ($($i:item)*)=>{ $($i)* }; }
 cursor_steps!(items);
 transfer_steps!(items);
 
+/// Read a prefix, repeating interrupted calls. Zero on a nonempty buffer means
+/// EOF. A source that reports more bytes than fit fails with `InvalidData`, so
+/// the count is always a valid length. Dropping the future loses no bytes if the
+/// source's own [read](AsyncRead::read) loses none.
+pub async fn read_some<R: AsyncRead + ?Sized>(source: &mut R, dst: &mut [u8]) -> io::Result<usize> {
+    loop {
+        crate::coop::checkpoint().await;
+        match source.read(dst).await {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Ok(n) if n > dst.len() => return Err(io::ErrorKind::InvalidData.into()),
+            result => return result,
+        }
+    }
+}
+
 /// The prefix contains exactly the bytes reported by completed operations.
 /// A cancelled underlying operation may have unreported side effects.
 pub struct Transfer<B> {

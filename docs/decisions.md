@@ -96,6 +96,7 @@ row itself only when new evidence confirms or refines it.
 | 0065 | 2026-12-27 | A lock-free run queue after the mutex version of the prototype | open | The mutex version comes first, as the reference for it. | [prototype](task-core.md#scheduler-first-version), [earlier attempts](decisions/0028-lock-free-queues.md) |
 | 0066 | 2026-12-27 | One driver queue for the runtime instead of one for each worker | open | Tasks that move remove the main reason for separate queues, so both are prototyped. | [candidates](task-core.md#driver-two-candidates), [details](decisions/0010-io-queue-per-worker.md) |
 | 0067 | 2026-12-27 | Time limits and unmetered futures are structs that store the operation once, and timeout_at accepts no deadline | adopted | A timeout of a 1 KiB future takes 1.1 in place of 2.1 KiB, so ritsu-ws no longer needs copies of both, while its own futures grow by at most 32 bytes. | [limits](../crates/ritsu/tests/limits.rs) |
+| 0068 | 2026-12-27 | One checked read, io::read_some, for the protocol crates | adopted | Three crates repeated interrupted reads and refused impossible counts in their own loops. | [tests](../crates/ritsu/tests/transfer.rs) |
 
 ## Sources that disagree
 

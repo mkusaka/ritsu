@@ -338,7 +338,7 @@ pub use unix_datagram::UnixDatagram;
 mod split;
 pub use split::{OwnedReadHalf, OwnedWriteHalf, ReadHalf, ReuniteError, WriteHalf};
 mod transfer;
-pub use transfer::{CopyState, Transfer};
+pub use transfer::{read_some, CopyState, Transfer};
 mod buffered;
 pub use buffered::{AsyncBufRead, BufReader};
 mod buffers;

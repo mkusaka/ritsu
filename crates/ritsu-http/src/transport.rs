@@ -5,7 +5,7 @@ use crate::{
 };
 use ritsu::{
     coop::{checkpoint, unconstrained},
-    io::{timeout, AsyncRead, AsyncWrite},
+    io::{read_some, timeout, AsyncRead, AsyncWrite},
 };
 use std::{
     future::{poll_fn, Future},
@@ -118,18 +118,8 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         debug_assert!(self.buffered().is_empty());
         self.start = 0;
         self.end = 0;
-        loop {
-            checkpoint().await;
-            match self.stream.read(&mut self.input).await {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
-                Ok(n) if n > self.input.len() => return Err(io::ErrorKind::InvalidData.into()),
-                Ok(n) => {
-                    self.end = n;
-                    return Ok(n);
-                }
-                Err(e) => return Err(e),
-            }
-        }
+        self.end = read_some(&mut self.stream, &mut self.input).await?;
+        Ok(self.end)
     }
 
     /// Send the pending output. The limit applies to each partial write.

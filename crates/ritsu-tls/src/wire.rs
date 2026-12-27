@@ -1,7 +1,7 @@
 //! Ciphertext transport. Independent of the TLS state machine.
 use ritsu::{
     coop::unconstrained,
-    io::{AsyncRead, AsyncWrite, Transfer},
+    io::{read_some, AsyncRead, AsyncWrite, Transfer},
 };
 use std::{
     future::Future,
@@ -49,18 +49,8 @@ impl<R: AsyncRead> Receiver<R> {
         if self.start < self.end {
             return Ok(());
         }
-        let count = loop {
-            ritsu::coop::checkpoint().await;
-            match self.io.read(&mut self.input).await {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                result => break result?,
-            }
-        };
-        if count > self.input.len() {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
+        self.end = read_some(&mut self.io, &mut self.input).await?;
         self.start = 0;
-        self.end = count;
         Ok(())
     }
 
