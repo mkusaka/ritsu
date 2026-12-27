@@ -906,3 +906,67 @@ fn reentrant_failure<W>(queue:&mut Queue<W>,failed:u64,replacement:W,newcomer:W,
     (selected.1,wake,advance)
 }
 }
+
+// LIVE_PATH
+verus! {
+struct Locked<F,W> {
+    refusing:bool,closed:bool,live:usize,movable:usize,queue:Vec<(bool,F,u64)>,
+    waiter:Option<W>,work:bool,idle:bool,
+}
+
+// One locked probe. The constructor pairs the returned handle with the
+// queued job. Directory writes describe this lock holder's actions only.
+fn locked_submit<F,W>(inbox:&mut Locked<F,W>,capacity:usize,returned:usize,
+        movable:bool,directory:bool,future:F,join:u64)
+        ->(out:(Result<u64,SpawnError<F>>,Option<W>))
+    requires old(inbox).live<=capacity,old(inbox).queue.len()+returned<=old(inbox).live,
+        old(inbox).movable<=old(inbox).queue.len(),movable ==> directory,
+    ensures final(inbox).live<=capacity,final(inbox).queue.len()<=final(inbox).live,
+        final(inbox).movable<=final(inbox).queue.len(),
+        final(inbox).refusing==old(inbox).refusing,final(inbox).closed==old(inbox).closed,
+        if old(inbox).refusing || old(inbox).closed {
+            out==(Err(SpawnError{kind:SpawnErrorKind::Closed,future}),None) &&
+            *final(inbox)==*old(inbox)
+        } else if old(inbox).live==capacity+returned {
+            out==(Err(SpawnError{kind:SpawnErrorKind::Full,future}),None) &&
+            *final(inbox)==*old(inbox)
+        } else {
+            &&& out==(Ok(join),old(inbox).waiter)
+            &&& final(inbox).queue@==old(inbox).queue@.push((movable,future,join))
+            &&& final(inbox).waiter.is_none()
+            &&& final(inbox).live+returned==old(inbox).live+1
+            &&& final(inbox).movable==old(inbox).movable+(if movable {1int} else {0int})
+            &&& final(inbox).work==(old(inbox).work || (movable && old(inbox).movable==0))
+            &&& final(inbox).idle==(old(inbox).idle && (!directory || old(inbox).queue.len()>0))
+        },
+{
+    // LOCKED_SUBMIT
+}
+}
+
+// The pinned waiter's second probe runs after enrollment. A release
+// that arrived since the first probe may fund exactly this admission.
+verus! {
+fn locked_retry<F,W>(inbox:&mut Locked<F,W>,capacity:usize,returned:usize,
+        movable:bool,directory:bool,pending:&mut Option<F>,join:u64)
+        ->(out:(Poll<Result<u64,SpawnError<F>>>,Option<W>))
+    requires old(inbox).live<=capacity,old(inbox).queue.len()+returned<=old(inbox).live,
+        old(inbox).movable<=old(inbox).queue.len(),movable ==> directory,old(pending).is_some(),
+    ensures final(inbox).live<=capacity,final(inbox).queue.len()<=final(inbox).live,
+        final(inbox).movable<=final(inbox).queue.len(),
+        if old(inbox).refusing || old(inbox).closed {
+            out==(Poll::Ready(Err(SpawnError{kind:SpawnErrorKind::Closed,future:old(pending).unwrap()})),None)
+            && final(pending).is_none() && *final(inbox)==*old(inbox)
+        } else if old(inbox).live==capacity+returned {
+            out==(Poll::Pending,None) && *final(pending)==*old(pending) && *final(inbox)==*old(inbox)
+        } else {
+            &&& out==(Poll::Ready(Ok(join)),old(inbox).waiter)
+            &&& final(pending).is_none()
+            &&& final(inbox).queue@==old(inbox).queue@.push((movable,old(pending).unwrap(),join))
+            &&& final(inbox).waiter.is_none()
+            &&& final(inbox).live+returned==old(inbox).live+1
+        },
+{
+    // LOCKED_RETRY
+}
+}

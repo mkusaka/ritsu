@@ -310,3 +310,24 @@ same ticket, first registration of a new ticket, and the bounded
 successor update. Both newly installed observer values stay in the
 queue. The original callback and any successor leave exactly their
 own entries. The range result remains a standard-library premise.
+
+## Mutex admission and retained payloads
+
+The default submit path has enough information at one inbox lock to
+check refusal, draining, saturation, reservation, FIFO ownership,
+movable accounting and owner notification. Project those statements
+from `Spawner::submit`, reusing the production live-count operations.
+A failed attempt must return the exact future and leave every queued
+job and waiter untouched. A successful attempt must append that
+future with its reservation and move only the prior owner waker out
+of the inbox. The mutex guard, count returned by the atomic drain,
+heap allocation, admission deque operations and identity supplied by
+the reply constructor are premises at this boundary. Independent
+queue and return proofs cover some of those operations.
+
+The registered pinned retry then calls this same admission projection.
+A still-full inbox restores the original payload in the pending future.
+Closing returns the payload in the terminal error. A drained credit can
+admit a previously blocked submitter, consuming its payload and moving
+the prior worker waker exactly once. Negative controls flip the queued
+mobility flag and remove the restoration on a full retry.

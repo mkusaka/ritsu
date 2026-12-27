@@ -35,6 +35,29 @@ def check(text, *snippets):
         split(compact, re.sub(r'\s+', '', snippet))
 
 
+def mutex_offer():
+    code = body(SPAWN, '    fn submit<F, O: Observer>(', '\n    }')
+    code = body(code, 'let mut inbox = shard.lock().unwrap();', 'drop(inbox);')
+    guards, construct = split(code, 'let reservation = Reservation(Arc::downgrade(shard));')
+    construct, publish = split(construct, 'admit_live(&mut inbox.live);')
+    check(construct, 'payload: Some(future), reservation: Some(reservation),',
+          'Inline::new(future,reservation);', 'let (job, join) = separate(future,reservation);')
+    guards = change(guards, 'if inbox.refusing || inbox.closed {\n                continue;',
+                    'if inbox.refusing || inbox.closed {\n'
+                    '                return (Err(SpawnError{kind:SpawnErrorKind::Closed,future}),None);')
+    guards = change(guards, 'shard.returns.drain(&mut inbox.live);',
+                    'live::apply_returns(&mut inbox.live,returned);')
+    guards = change(guards, 'self.capacity', 'capacity')
+    guards = change(guards, 'kind = SpawnErrorKind::Full;\n                continue;',
+                    'return (Err(SpawnError{kind:SpawnErrorKind::Full,future}),None);')
+    publish = change(publish, 'inbox.queue.push_back(Entry { movable, job }, movable);',
+                     'inbox.queue.push((movable,job,join));')
+    publish = change(publish, 'if let Some(dir) = &self.directory {', 'if directory {')
+    publish = change(publish, 'dir.work.set(id);', 'inbox.work=true;')
+    publish = change(publish, 'dir.idle.clear(id);', 'inbox.idle=false;')
+    return guards + 'let job=future; live::admit_live(&mut inbox.live);' + publish + '(Ok(join),waiter)'
+
+
 def project():
     check(QUEUE,
           'let result=change(&mut queue); self.waiting.store(queue.parked.len(),Ordering::Relaxed); result',
@@ -137,7 +160,13 @@ def project():
                       ('FULL', body(ERROR, 'pub fn is_full(&self) -> bool {', '\n    }')),
                       ('INNER', body(ERROR, 'pub fn into_inner(self) -> F {', '\n    }'))]:
         code = change(code, '// ' + key, text)
-    return code
+    code = change(code, '// LIVE_PATH', f'mod live {{include!("{CRATE}/proofs/returns.rs");}}')
+    attempt = retry.replace('future', 'pending')
+    attempt = change(attempt, 'match submit(next,offers)',
+                     'let (answer,wake)=locked_submit(inbox,capacity,returned,movable,directory,next,join);'
+                     'let outcome=match answer')
+    code = change(code, '// LOCKED_RETRY', attempt + '; (outcome,wake)')
+    return change(code, '// LOCKED_SUBMIT', mutex_offer())
 
 
 if __name__ == '__main__':
@@ -148,6 +177,9 @@ if __name__ == '__main__':
         verus = os.getenv('VERUS', '.tools/verus-x86-linux/verus')
         subprocess.run([verus, path], check=True)
         controls = [
+            ('*pending = Some(error.into_inner());', '', 'locked_retry', 'postcondition not satisfied'),
+            ('inbox.queue.push((movable,job,join));', 'inbox.queue.push((!movable,job,join));',
+             'locked_submit', 'postcondition not satisfied'),
             ('(selected.1,wake,advance)', '(selected.1,None,advance)',
              'reentrant_failure', 'postcondition not satisfied'),
             ('failed = id;', 'failed = limit;', 'retry_release', 'postcondition not satisfied'),
