@@ -1001,3 +1001,10 @@ The verifier uses a no-op disposal callback to isolate slot ownership.
 It assumes the armed observation, CQE provenance and previous snapshot.
 This does not guarantee recovery if evidence never arrives or prove
 kernel pointer release. See the separate marker and transfer checks above.
+
+The freeze_to_exit client derives the reaper input from the original
+slots. It processes early tags and returns the suffix once, then uses
+that same array throughout the later windows. Already empty positions
+cannot acquire new entries. The last scan settles against the initial
+snapshot. Even a completely empty scan cannot refund a ring whose
+owner has not exited. The negative control substitutes an early exit.

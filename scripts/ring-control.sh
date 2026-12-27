@@ -330,3 +330,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs -
     exit 1
 fi
 echo 'Rejected accepting a marker over a partial frozen submission.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs --cfg premature_refund_control --verify-root --verify-function freeze_to_exit >"$tmp/exit" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/exit" ||
+   ! grep -Fq 'assert(!refund || exited)' "$tmp/exit"; then
+    cat "$tmp/exit" >&2
+    exit 1
+fi
+echo 'Rejected releasing the replacement ring charge before owner exit.'

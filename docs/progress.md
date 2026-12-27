@@ -2243,3 +2243,23 @@ cross-platform checks are separate gates.
   the owner's repair after a nonempty observation. The iRC11 client
   and new controls still need CI. A full cyclic scan and the scheduler
   decision to sleep remain separate obligations.
+
+## 2026-12-27 — Reaper history and verification throughput
+
+- [All checks](https://github.com/mkusaka/ritsu/actions/runs/52046068404)
+  passed for the split mark filters and relay race. The subsequent
+  [runtime suite](https://github.com/mkusaka/ritsu/actions/runs/52046526662/job/160927332409)
+  verified 115 items in drain_batch but failed in atomic_fleet.
+  [The fix](https://github.com/mkusaka/ritsu/actions/runs/52046943502/job/160928684940)
+  moved ghost expressions out of macro expansion. [The reaper control](https://github.com/mkusaka/ritsu/actions/runs/52046526662/job/160927332619)
+  rejected retirement over a partial frozen submission. The direct
+  composition from initial withdrawal through exit is newer.
+- The storage part of [this weak run](https://github.com/mkusaka/ritsu/actions/runs/52044880410/job/160922749546)
+  passed after 19 minutes. Visibility stopped on an unused occupancy
+  method in a test import, subsequently exercised by the Loom tests.
+  Weak CI now runs the unguarded storage tests once and executes every
+  guarded group in a private tree. The parser matched 154 groups and
+  all 355 verifier variable references including guards at bea1e1a9.
+  Local tests cover malformed input and failure in each position. Set
+  RITSU_STORAGE_JOBS=1 for one worker. Use the original check-controls.sh
+  directly with IRC11_VERUS for comparison. Combined weak CI pending.

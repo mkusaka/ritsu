@@ -562,18 +562,20 @@ spec fn accounted<T>(entry:Option<Entry<T>>,i:int,pending:usize,
     }
 }
 
-// Start after withdrawal of the unentered suffix. Only the consumed
-// prefix is supplied. The charge is still for the original ring depth.
+// Start after withdrawal of the unentered suffix. The empty suffix
+// may still be present. The charge is still for the original ring depth.
 fn reaper_windows<T>(slots:&mut [Option<Entry<T>>],prev:&[Option<Entry<T>>],
     pending:usize,windows:&Vec<Window>,capacity:usize,depth:usize,exited:bool)
     ->(refunded:bool)
-    requires old(slots)@==prev@,prev.len()<=depth,0<depth<=capacity,
+    requires old(slots).len()==prev.len(),prev.len()<=depth,0<depth<=capacity,
+        forall|j:int|0<=j<prev.len() && (#[trigger] old(slots)@[j]).is_some()
+            ==> old(slots)@[j]==prev@[j],
         forall|j:int|0<=j<prev.len() && (#[trigger] prev@[j]).is_some()
             ==> prev@[j].unwrap().token<u64::MAX,
     ensures final(slots).len()==prev.len(),
         forall|j:int|0<=j<prev.len() ==> #[trigger] final(slots)@[j]==
-            if accounted(prev@[j],j,pending,windows@,windows.len() as nat)
-            {None} else {prev@[j]},
+            if accounted(old(slots)@[j],j,pending,windows@,windows.len() as nat)
+            {None} else {old(slots)@[j]},
         refunded <==> exited &&
             (forall|j:int|0<=j<prev.len() ==> (#[trigger] final(slots)@[j]).is_none()),
 {
@@ -581,8 +583,8 @@ fn reaper_windows<T>(slots:&mut [Option<Entry<T>>],prev:&[Option<Entry<T>>],
     while i<windows.len()
         invariant i<=windows.len(),slots.len()==prev.len(),
             forall|j:int|0<=j<prev.len() ==> #[trigger] slots@[j]==
-                if accounted(prev@[j],j,pending,windows@,i as nat)
-                {None} else {prev@[j]},
+                if accounted(old(slots)@[j],j,pending,windows@,i as nat)
+                {None} else {old(slots)@[j]},
         decreases windows.len()-i,
     {
         let ghost before=slots@;
@@ -596,9 +598,9 @@ fn reaper_windows<T>(slots:&mut [Option<Entry<T>>],prev:&[Option<Entry<T>>],
         let dispose=|_x:Entry<T>| {};
         let _=retire_prefix(slots,retire,dispose);
         assert forall|j:int|0<=j<prev.len() implies #[trigger] slots@[j]==
-            if accounted(prev@[j],j,pending,windows@,(i+1) as nat)
-            {None} else {prev@[j]} by {
-            let v=prev@[j];
+            if accounted(old(slots)@[j],j,pending,windows@,(i+1) as nat)
+            {None} else {old(slots)@[j]} by {
+            let v=old(slots)@[j];
             if accounted(v,j,pending,windows@,i as nat) {
                 assert(before[j].is_none());
                 assert(after[j].is_none());
@@ -613,5 +615,44 @@ fn reaper_windows<T>(slots:&mut [Option<Entry<T>>],prev:&[Option<Entry<T>>],
         implies prev@[j]==slots@[j] by {}
     let (_,charge)=recovery_budget::settle_survivors(capacity,depth,prev,slots,exited);
     charge.is_none()
+}
+}
+
+verus! {
+fn freeze_to_exit<T,F:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],
+    prev:&[Option<Entry<T>>],entered:bool,pending:usize,early:&[u64],tail:F,
+    windows:&Vec<Window>,capacity:usize,depth:usize,exited:bool)->(refund:bool)
+    requires old(slots)@==prev@,prev.len()<=depth,0<depth<=capacity,
+        forall|x:Entry<T>| #[trigger] tail.requires((x,)),
+        forall|j:int|0<=j<prev.len() && (#[trigger] prev@[j]).is_some()
+            ==> prev@[j].unwrap().token<u64::MAX,
+    ensures final(slots).len()==prev.len(),
+        forall|j:int|0<=j<prev.len() ==> #[trigger] final(slots)@[j]==
+            if !entered || j>=consumed_prefix_spec(prev.len(),pending)
+                || received(prev@[j],j,early@,early.len() as int)
+                || accounted(prev@[j],j,pending,windows@,windows.len() as nat)
+                {None} else {prev@[j]},
+        refund <==> exited &&
+            (forall|j:int|0<=j<prev.len() ==> (#[trigger] final(slots)@[j]).is_none()),
+{
+    let empty=Vec::<u64>::new();
+    let dispose=|_x:Entry<T>| {};
+    frozen_batch(slots,entered,pending,early,empty.as_slice(),false,tail,dispose);
+    assert forall|j:int|0<=j<prev.len() && (#[trigger] slots@[j]).is_some()
+        implies prev@[j]==slots@[j] by {}
+    let ghost survivors=slots@;
+    let exit=if cfg!(premature_refund_control) {true} else {exited};
+    let refund=reaper_windows(slots,prev,pending,windows,capacity,depth,exit);
+    assert(!refund || exited);
+    assert forall|j:int|0<=j<prev.len() implies #[trigger] slots@[j]==
+        if !entered || j>=consumed_prefix_spec(prev.len(),pending)
+            || received(prev@[j],j,early@,early.len() as int)
+            || accounted(prev@[j],j,pending,windows@,windows.len() as nat)
+            {None} else {prev@[j]} by {
+        assert(!received(prev@[j],j,empty@,0));
+        if survivors[j].is_none() {assert(slots@[j].is_none());}
+        else {assert(survivors[j]==prev@[j]);}
+    }
+    refund
 }
 }
