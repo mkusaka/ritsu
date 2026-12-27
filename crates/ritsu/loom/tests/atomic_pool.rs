@@ -4,6 +4,8 @@ use loom::sync;
 #[path = "../../src/marks.rs"]
 mod marks;
 use loom::sync::atomic;
+#[path = "../../../verus-async/src/join.rs"]
+mod join;
 #[path = "../../src/io/parker.rs"]
 mod parker;
 mod queue {
@@ -31,9 +33,8 @@ mod protocol {
     include!("../../src/runtime/reply/transfer_steps.rs");
     transfer_steps!(items);
 
-    include!("../../../verus-async/src/join.rs");
+    use super::join::*;
     include!("../../../verus-async/src/remote.rs");
-    join_transitions!(items);
     remote_steps!(items);
 
     #[test]

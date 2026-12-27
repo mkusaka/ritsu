@@ -4,10 +4,11 @@
 use loom::sync::{Arc, Mutex};
 use loom::thread;
 
-include!("../../../verus-async/src/join.rs");
+#[path = "../../../verus-async/src/join.rs"]
+mod join;
+use join::*;
 include!("../../../verus-async/src/remote.rs");
 macro_rules! items { ($($i:item)*)=>{ $($i)* }; }
-join_transitions!(items);
 remote_steps!(items);
 
 struct Reservation {

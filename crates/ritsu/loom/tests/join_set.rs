@@ -6,10 +6,11 @@ use loom::{
     thread,
 };
 use std::collections::VecDeque;
-include!("../../../verus-async/src/join.rs");
+#[path = "../../../verus-async/src/join.rs"]
+mod join;
+use join::*;
 include!("../../../verus-async/src/completion_queue.rs");
 macro_rules! items { ($($i:item)*) => { $($i)* }; }
-join_transitions!(items);
 completion_steps!(items);
 
 #[test]

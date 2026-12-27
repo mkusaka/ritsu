@@ -3,32 +3,9 @@ use vstd::prelude::*;
 include!("../src/machine.rs");
 define_machine!(verus, [open spec]);
 
-include!("../src/join.rs");
-
-macro_rules! checked_join {
-    ($slot:item
-     pub fn finish<R, W>($s:ident: &mut Slot<R, W>, $v:ident: R) -> Result<Option<W>, R> $finish:block
-     pub fn unregister<R, W>($u:ident: &mut Slot<R, W>) -> Option<W> $unregister:block
-     pub fn observe<R, W>($r:ident: &mut Slot<R, W>, $n:ident: Option<W>) -> (Slot<R, W>, Option<W>) $observe:block
-    ) => {
-        verus! {
-            $slot
-
-            fn finish<R, W>($s: &mut Slot<R, W>, $v: R) -> (out: Result<Option<W>, R>)
-                ensures finished(*old($s), $v, *final($s), out),
-            $finish
-
-            fn unregister<R, W>($u: &mut Slot<R, W>) -> (out: Option<W>)
-                ensures unregistered(*old($u), *final($u), out),
-            $unregister
-
-            fn observe<R, W>($r: &mut Slot<R, W>, $n: Option<W>) -> (out: (Slot<R, W>, Option<W>))
-                ensures observed(*old($r), $n, *final($r), out),
-            $observe
-        }
-    };
-}
-join_transitions!(checked_join);
+#[path = "../src/join.rs"]
+mod join;
+use join::{finish,observe,unregister,Slot};
 
 verus! {
 spec fn finished<R, W>(pre: Slot<R, W>, v: R, post: Slot<R, W>, out: Result<Option<W>, R>) -> bool {

@@ -13,27 +13,7 @@ macro_rules! rust_items {
 include!("machine.rs");
 define_machine!(rust_items, [const]);
 
-// Proof clients match the exact shape of the shared functions, so their
-// documentation is attached here instead of inside the shared bodies.
-
-/// Single-owner join transitions. Waker callbacks are the caller's responsibility.
-pub mod join {
-    include!("join.rs");
-    macro_rules! documented {
-        ($f0:item $f1:item $f2:item $f3:item) => {
-            $f0
-            /// Publish a result and return the observer to wake. Returns the result if
-            /// one was already published or the observer withdrew.
-            $f1
-            /// Remove and return the registered observer, keeping any result.
-            $f2
-            /// Take a finished result, or register `next` while waiting. Returns the
-            /// previous slot and an observer that was not registered.
-            $f3
-        };
-    }
-    join_transitions!(documented);
-}
+pub mod join;
 
 pub mod waiter;
 

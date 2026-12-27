@@ -9,6 +9,8 @@ use sync::{
     atomic::{AtomicU8, Ordering},
     Arc,
 };
+#[path = "../../../verus-async/src/join.rs"]
+mod join;
 mod tickets {
     include!("../../../verus-memory/src/tickets.rs");
 }
@@ -73,11 +75,10 @@ fn retained_signal_crossing_block_boundary_cannot_publish_after_close() {
 }
 
 mod receipt {
-    include!("../../../verus-async/src/join.rs");
+    pub use super::join::*;
     include!("../../../verus-async/src/remote.rs");
     include!("../../../verus-async/src/receipt.rs");
     macro_rules! items { ($($i:item)*) => { $($i)* }; }
-    join_transitions!(items);
     remote_steps!(items);
     receipt_steps!(items);
 }
