@@ -88,3 +88,18 @@ fn paused_claim_does_not_block_another_shard_with_the_same_local_byte() {
         assert!(!gate.claim());
     });
 }
+
+#[test]
+fn a_retired_gate_keeps_an_already_published_ticket_visible() {
+    loom::model(|| {
+        let gate = Gate::new();
+        let lane = tickets::Word::new();
+        assert!(lane.is_empty());
+        assert!(gate.claim());
+        lane.try_send(0).unwrap();
+        assert!(gate.retire());
+        assert!(!lane.is_empty());
+        assert_eq!(lane.try_recv(), Ok(0));
+        assert!(lane.is_empty());
+    });
+}

@@ -151,6 +151,7 @@ fn inline_consumers_race_at_close() {
     loom::model(|| {
         let lane = sync::Arc::new(tickets::Word::new());
         lane.try_send(255).unwrap();
+        assert!(!lane.is_empty());
         let other = lane.clone();
         let peer = thread::spawn(move || other.try_recv());
         assert!(lane.close());
@@ -161,6 +162,7 @@ fn inline_consumers_race_at_close() {
             (Ok(255), Err(RecvError::Empty | RecvError::Closed))
                 | (Err(RecvError::Closed), Ok(255))
         ));
+        assert!(lane.is_empty());
         assert_eq!(lane.try_recv(), Err(RecvError::Closed));
         assert_eq!(lane.try_send(0), Err(SendError::Closed(0)));
     });
