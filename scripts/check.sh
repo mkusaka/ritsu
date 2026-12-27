@@ -132,6 +132,7 @@ case "${1:-all}" in
       case "$model" in
         crates/ritsu/proofs/process.rs) python3 scripts/process-proof.py ;;
         crates/ritsu/proofs/vacancy.rs) python3 scripts/vacancy-proof.py ;;
+        crates/ritsu/proofs/shutdown.rs) python3 scripts/shutdown-proof.py ;;
         *) "${VERUS:-.tools/verus-x86-linux/verus}" "$model" ;;
       esac
     done
