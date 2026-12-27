@@ -347,3 +347,97 @@ proptest! {
         observer_trace(&steps);
     }
 }
+
+// A manual poll drives the running initializer. Other contenders need
+// the turn even after publication if they had already queued for it.
+fn initialization(steps: &[(u8, usize)]) {
+    use ritsu::sync::OnceCell;
+    use std::{cell::RefCell, future::poll_fn};
+
+    let cell = OnceCell::new();
+    let starts = RefCell::new(Vec::new());
+    let outcome = RefCell::new([Poll::Pending; CLIENTS]);
+    let mut calls: [Option<_>; CLIENTS] = std::array::from_fn(|_| None);
+    let mut queue = VecDeque::new();
+    let mut running = None;
+    let mut published = None;
+    let mut expected_starts = Vec::new();
+    let mut cx = Context::from_waker(Waker::noop());
+    let observer = Arc::new(Count::default());
+    let waker = Waker::from(observer.clone());
+    let mut watch = std::pin::pin!(cell.wait());
+    let mut watch_cx = Context::from_waker(&waker);
+    assert!(watch.as_mut().poll(&mut watch_cx).is_pending());
+    for (step, &(op, id)) in steps.iter().enumerate() {
+        if op == 0 {
+            calls[id] = None;
+            queue.retain(|&other| other != id);
+            if running == Some(id) {
+                running = None;
+            }
+        } else {
+            let result = match op {
+                1 | 2 => Poll::Pending,
+                3 => Poll::Ready(Err(step)),
+                _ => Poll::Ready(Ok(step)),
+            };
+            outcome.borrow_mut()[id] = result;
+            let events = &starts;
+            let ready = &outcome;
+            let init = move || {
+                events.borrow_mut().push(id);
+                poll_fn(move |_| ready.borrow()[id])
+            };
+            let call = calls[id].get_or_insert_with(|| Box::pin(cell.get_or_try_init(init)));
+            let want = if let Some(value) = published.filter(|_| !queue.contains(&id)) {
+                Poll::Ready(Ok(value))
+            } else {
+                if !queue.contains(&id) {
+                    queue.push_back(id);
+                }
+                if queue.front() != Some(&id) {
+                    Poll::Pending
+                } else if let Some(value) = published {
+                    Poll::Ready(Ok(value))
+                } else {
+                    if running.is_none() {
+                        running = Some(id);
+                        expected_starts.push(id);
+                    }
+                    if let Poll::Ready(Ok(value)) = result {
+                        published = Some(value);
+                    }
+                    result
+                }
+            };
+            assert_eq!(call.as_mut().poll(&mut cx).map(|r| r.copied()), want);
+            if want.is_ready() {
+                calls[id] = None;
+                if queue.front() == Some(&id) {
+                    queue.pop_front();
+                    running = None;
+                }
+            }
+        }
+        assert_eq!(cell.get().copied(), published);
+        assert_eq!(*starts.borrow(), expected_starts);
+        let signals = observer.0.load(Ordering::Relaxed);
+        assert_eq!(signals, usize::from(published.is_some()));
+    }
+    drop(calls);
+    let mut set = std::pin::pin!(cell.set(steps.len()));
+    let want = published.map_or(Ok(()), |_| Err(steps.len()));
+    assert_eq!(set.as_mut().poll(&mut cx), Poll::Ready(want));
+    let final_value = published.unwrap_or(steps.len());
+    assert_eq!(observer.0.load(Ordering::Relaxed), 1);
+    assert_eq!(watch.as_mut().poll(&mut cx), Poll::Ready(&final_value));
+}
+
+proptest! {
+    #[test]
+    fn initializers_serialize_and_publish_once(
+        steps in prop::collection::vec((0u8..5, 0usize..CLIENTS), 1..100)
+    ) {
+        initialization(&steps);
+    }
+}
