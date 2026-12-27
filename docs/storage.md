@@ -5445,3 +5445,86 @@ key and decreases len. Invalid removal leaves the entire arena intact.
 Mutations redirect the arena identity, foreign key comparison and getter,
 or preserve a stale live length. Native allocation and values iteration
 are outside this projection.
+
+### B474. Carry the issued identity into native Arena construction
+
+Construction uses the checked claim loop on one SC counter permission
+with arbitrary intervening issuances. The resulting struct must be
+empty and have the identity immediately preceding the new counter.
+Exhaustion maps the production expect panic to a separate None exit.
+A mutation installs a nonexistent free slot in the empty constructor.
+
+### B475. Reuse an index through the projected public interface
+
+A client inserts an initial value, attempts removal with matching
+index and generation from a foreign arena, and removes the real value.
+It then reuses that free slot. The old key must fail through the public
+getter and the replacement must be present under a newer generation.
+The client returns both the first payload and the replacement key.
+
+### B476. Bind the mutable borrow to exactly one live key
+
+The projected get_mut uses vstd's mutable Vec indexing contract and the
+native option borrow. On success the final referent replaces only the
+selected payload. The generation, free head, next link, arena identity,
+length and all other slots must remain identical. A stale lookup returns
+no mutable reference and cannot change the arena. The checker redirects
+a successful access to slot zero as a negative control.
+
+### B477. Exercise mutable references through all six-slot shapes
+
+The public Arena regression covers 64 occupancy patterns, matching
+foreign indices and generations, free-list reuse and stale writes.
+After every mutation all live keys and the ordered values iterator
+must agree with the independent array, including all-empty recovery.
+
+### B478. Feasibility of the occupied-cell iterator
+
+The pinned vstd specifies slice iteration, FilterMap and collection into
+a Vec. A projection can insert only the closure contract and consume the
+production iterator in a proof-only collector. Collection supplies
+production evidence for every returned element. Checking count alone
+would not provide it. This can relate outputs to the physical slot order
+and exclude holes. It does not prove that a caller must exhaust the
+iterator or that cancellation callbacks return.
+
+### B479. Check the occupied iterator against the native filter
+
+The generated Arena client collects the public values expression using
+the original mapping body and an explicit closure contract. Every
+returned value must come from an occupied input cell, the result is no
+longer than the underlying vector, and a discarded position must be
+empty. Equal payloads may appear at different positions.
+
+### B480. Match iterator output to each occupied slot in order
+
+For an exhaustively collected values iterator, each occupied cell's
+output position is the count of earlier occupied cells. The generated
+proof reasons over the filter's actual keep decisions and the consumed
+iterator's production flags. This checks each output position even when payloads compare equal.
+It does not prove native reference-address identity. The final length equals the occupied count across all slots.
+
+### B481. Connect the external length and the iterator
+
+An induction over the occupied prefix equates its length with the live
+set cardinality. For a consistent arena the exhausted iterator must
+therefore produce exactly the public length. A mutation replaces the
+mapping closure by unconditional rejection.
+
+### B482. Preserve the free chain and all expired keys across mutation
+
+A caller now spends the projected mutable reference on a payload swap.
+It must recover the exact old payload or, for an invalid key, retain the
+untouched input. The occupied set, free list and every earlier expiration
+survive a successful mutation. This closes the invariant needed before
+the next arena operation after an arbitrary write.
+
+### B483. Compose construction, reuse, mutation, iteration and removal
+
+A paired client issues two distinct arena identities from one counter
+with independent interference traces. It recycles slot zero, refuses a
+foreign write, moves a payload through the live mutable getter, rejects
+the expired original key, enumerates the replacement and empties both
+arenas. All three arbitrary inputs return in their original order. If
+issuance exhausts the counter, the explicit proof exit retains the
+untouched inputs before any insertion.

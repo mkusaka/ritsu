@@ -553,3 +553,42 @@ mod handoff {
         drain_last_group();
     }
 }
+
+#[test]
+fn arena_mutation_preserves_every_other_key_across_sparse_reuse() {
+    for mask in 0u8..64 {
+        let mut arena = Arena::new();
+        let mut foreign = Arena::new();
+        let mut keys: [_; 6] = std::array::from_fn(|i| arena.insert(i));
+        let old = keys;
+        let mut model = [0, 1, 2, 3, 4, 5];
+        let mut gaps = Vec::new();
+        for (i, key) in old.into_iter().enumerate() {
+            let other = foreign.insert(i);
+            assert!(arena.get_mut(other).is_none());
+            assert!(arena.remove(other).is_none());
+            if mask & (1 << i) != 0 {
+                assert_eq!(arena.remove(key), Some(i));
+                gaps.push(i);
+            }
+        }
+        assert_eq!(arena.len(), keys.len() - gaps.len());
+        assert_eq!(arena.is_empty(), mask == 63);
+        while let Some(i) = gaps.pop() {
+            model[i] += 10;
+            keys[i] = arena.insert(model[i]);
+            assert_ne!(keys[i], old[i]);
+            assert!(arena.get_mut(old[i]).is_none());
+            assert!(arena.remove(old[i]).is_none());
+        }
+        for (i, key) in keys.into_iter().enumerate() {
+            *arena.get_mut(key).unwrap() += 100;
+            model[i] += 100;
+            for (index, current) in keys.into_iter().enumerate() {
+                assert_eq!(arena.get(current), Some(&model[index]));
+            }
+            assert!(arena.values().copied().eq(model));
+            assert_eq!(arena.len(), keys.len());
+        }
+    }
+}
