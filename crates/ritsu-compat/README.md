@@ -72,16 +72,20 @@ download over HTTP/2 with TLS against hyper on Tokio, lowest to highest of three
 
 | | Throughput | CPU time per GiB |
 | --- | ---: | ---: |
-| `on_worker` | 0.94 to 1.27 | 0.77 to 0.91 |
-| `new` | 0.69 to 1.11 | 1.09 to 1.89 |
+| `on_worker` | 0.90 to 1.00 | 0.91 to 0.99 |
+| `new` | 0.69 to 0.86 | 1.42 to 1.92 |
 
 - **When it hurts:** many large streams at once on one connection, or tasks that compute.
   All of them share that worker, whatever the others do. Use `new` there, and in a server.
   This follows from the design and is not measured.
 - Give each connection the next worker if there are several.
-- With HTTP/1.1 `new` reached 0.07 to 0.55 of Tokio's throughput. This was before
-  [larger reads](../../docs/receive.md#larger-reads), and a new run is still to come.
+- With HTTP/1.1 over TLS `new` reached 0.72 to 1.37 of Tokio's throughput, with 0.74 to 1.42
+  of the CPU time.
 - A task core whose spawns stay on their worker may make this unnecessary.
+
+**Set `adaptive_window(true)` for large downloads.** With a round trip of 20 ms the defaults of
+hyper reached 76 MiB/s and this setting 174. hyper may then hold up to 16 MiB for a consumer
+that is slow. [All numbers and other settings](../../docs/receive.md#settings-over-a-distance)
 
 [examples/https_client.rs](examples/https_client.rs) is a complete client to copy.
 It trusts the roots of the platform and takes HTTP/2 or HTTP/1.1, as the server

@@ -51,6 +51,8 @@ async fn connect(tls: &Connector, uri: &Uri, executor: &HyperExecutor) -> Result
     if h2 {
         let (sender, connection) = http2::Builder::new(executor.clone())
             .timer(HyperTimer)
+            // Large downloads from far away need more than the default window.
+            .adaptive_window(true)
             // Notice a dead connection, such as after a change of the network.
             .keep_alive_interval(Duration::from_secs(20))
             .handshake(stream)

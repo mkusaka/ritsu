@@ -6,10 +6,12 @@ against hyper on Tokio with `TokioIo`. The [driver](../perf/receive.py), the
 
 The rule and the scenarios were fixed before the first run.
 
-**In short, before any change:** the default of ritsu-compat misses the rule everywhere
-except with four connections of HTTP/2 over TLS, where it is unclear. With the connection
-and its consumer on one worker, HTTP/2 is about level with Tokio, and HTTP/1.1 is not. A run
-with [larger reads](#larger-reads) is still to come.
+**In short.** The rule asks for 95% of Tokio's throughput and at most 5% more CPU time on every
+host. By it, one download over HTTP/2 with TLS is **unclear** with the connection and its
+consumer on one worker: 0.90 to 1.00 of the throughput with 0.91 to 0.99 of the CPU time. The
+default **misses** it, with 0.69 to 0.86 and 1.42 to 1.92. HTTP/1.1 gained most from
+[larger reads](#larger-reads) and misses it in most cases. Over a distance the
+[settings of hyper](#settings-over-a-distance) matter more than the runtime.
 
 ## Rule
 
@@ -43,6 +45,49 @@ with [larger reads](#larger-reads) is still to come.
 | direct-N | The memory of hyper, up to N KiB. The one unsafe step is in hyper-util |
 | +near | The connection and its consumer on one worker, with `HyperExecutor::on_worker` |
 
+## Second run, with larger reads
+
+[Run 52182849848](https://github.com/mkusaka/ritsu/actions/runs/52182849848) at 02f02840. Ratios
+to Tokio, lowest to highest of three hosts, and [the summary](../perf/receive-52182849848.csv).
+The hosts are others than in the first run, so compare columns and not runs.
+
+| Protocol, connections | ritsu, throughput | CPU per GiB | Rule | ritsu+near, throughput | CPU per GiB | Rule |
+| --- | ---: | ---: | --- | ---: | ---: | --- |
+| h1, 1 | 0.98 to 1.15 | 1.16 to 1.29 | misses | 1.04 to 1.20 | 1.09 to 1.22 | misses |
+| h1, 4 | 0.84 to 0.91 | 1.27 to 1.35 | misses | 0.85 to 0.92 | 1.27 to 1.32 | misses |
+| h2, 1 | 0.60 to 0.90 | 1.73 to 2.82 | misses | 0.99 to 1.03 | 1.02 to 1.08 | unclear |
+| h2, 4 | 0.72 to 0.82 | 1.08 to 1.22 | misses | 0.95 to 1.02 | 1.00 to 1.12 | unclear |
+| h1-tls, 1 | 0.82 to 1.37 | 0.74 to 1.26 | unclear | 0.87 to 1.63 | 0.62 to 1.18 | unclear |
+| h1-tls, 4 | 0.72 to 0.97 | 1.08 to 1.42 | misses | 0.72 to 0.93 | 1.14 to 1.43 | misses |
+| h2-tls, 1 | 0.69 to 0.86 | 1.42 to 1.92 | misses | 0.90 to 1.00 | 0.91 to 0.99 | unclear |
+| h2-tls, 4 | 0.75 to 1.05 | 0.92 to 1.03 | unclear | 0.89 to 1.06 | 0.89 to 1.13 | unclear |
+
+- Larger reads took the system calls of a GiB from 542,700 to 16,368 for the default with
+  HTTP/1.1, and from 502,848 to 67,776 with TLS.
+- With HTTP/2 the default still makes about 130,000 futex calls for a GiB, one for each
+  piece of 8 KiB. On one worker there are fewer than 100.
+
+## Settings over a distance
+
+One connection of HTTP/2 with TLS and a round trip of 20 ms, on one host. Medians of five
+rounds. The throughput within a cell differs by up to 15%, except for Tokio with 16 and
+32 MiB, where it went from 106 to 169.
+
+| Settings of the client | ritsu+near, MiB/s | CPU ms per GiB | tokio, MiB/s | CPU ms per GiB |
+| --- | ---: | ---: | ---: | ---: |
+| hyper's defaults, 2 MiB for a stream | 76 | 853 | 88 | 1,247 |
+| `adaptive_window(true)` | 174 | 776 | 180 | 1,073 |
+| 8 MiB for a stream, 16 for the connection | 175 | 772 | 172 | 1,113 |
+| 16 and 32 MiB | 177 | 742 | 159 | 1,068 |
+| 16 and 32 MiB, `max_frame_size` of 1 MiB | 181 | 549 | 186 | 799 |
+
+- **Recommended: `adaptive_window(true)`.** It more than doubles the throughput here and needs
+  no guess about the distance. A stream can use at most its window for each round trip.
+- **The price is memory.** hyper may raise the window to 16 MiB, and a consumer that is slow
+  lets that much arrive. Set fixed windows where many connections must stay small.
+- With the same windows, larger frames cost 26% less CPU time, but the server has to use them. The one here does.
+  A server on the internet may not, so nothing is promised.
+
 ## First run
 
 [Run 52177865152](https://github.com/mkusaka/ritsu/actions/runs/52177865152) at 4784c330, before
@@ -60,7 +105,7 @@ in [the summary](../perf/receive-52177865152.csv).
 | h2-tls, 1 | 0.69 to 1.11 | 1.09 to 1.89 | misses | 0.94 to 1.27 | 0.77 to 0.91 | unclear |
 | h2-tls, 4 | 0.81 to 1.05 | 0.91 to 1.01 | unclear | 0.97 to 1.03 | 0.89 to 1.04 | good enough |
 
-The settings at a distance have no result. Transfers of both runtimes got stuck at 5 MiB/s
+The settings at a distance had no result in this run. Transfers of both runtimes got stuck at 5 MiB/s
 after single losses of packets of 64 KiB, the size on loopback, until the job ran out of
 time. The scenario now uses packets of 1,500 bytes.
 
