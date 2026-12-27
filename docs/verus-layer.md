@@ -69,10 +69,10 @@ Runtime proofs failed in 35 of 93 finished jobs and the coverage job in 22 of
 **Coverage.** 17 roots reach no production source. Nine share a model with a
 connected root. Three are filled in by a script. That leaves five:
 completion, recycler, temporal/fifo, temporal/vacancy and message_passing. The
-last two are a rank lemma and a teaching example. Nothing ties
-the first three to code. Connect or delete them. That is a decision
-for the owner, because [completion](completion.md), [recycler](recycler.md)
-and [temporal](temporal.md) cite them as evidence.
+last two are a rank lemma and a teaching example. Nothing tied the first
+three to code. Since then temporal/fifo uses the queue functions of the local
+executor. The models of [completion](completion.md) and
+[recycler](recycler.md) were deleted, and their pages name the tests instead.
 
 One call to a shared step clears a whole function from the direct list. About
 60 functions are cleared that way and also change shared state themselves.

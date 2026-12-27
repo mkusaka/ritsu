@@ -131,10 +131,9 @@ Request smuggling depends mostly on the last item, so the split, round-trip and
 malformed input tests remain the main evidence there. The next useful proof is
 an invariant over `decode` and `step`, which would extend one chunk to a body.
 
-Two of the four unconnected roots describe existing production code, `sim.rs`
-([completion.rs](../crates/verus-async/proofs/completion.rs)) and the local task
-recycler ([recycler.rs](../crates/verus-async/proofs/recycler.rs)). A change there
-cannot fail the proof. The other two are a queue model and a memory model example.
+Roots without production source cannot fail when the code changes. Two such
+models, of the simulated driver and of the local task recycler, were removed.
+The remaining ones are a rank lemma and a memory model example.
 
 ## Limits of the script
 

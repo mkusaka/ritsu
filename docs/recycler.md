@@ -1,51 +1,28 @@
 # Recycler identity and lifetime
 
-Run `.tools/verus-x86-linux/verus crates/verus-async/proofs/recycler.rs`
-with the configured toolchain, or run `bash scripts/check.sh proofs`.
+The [local executor](../crates/ritsu/src/executor.rs) reuses the allocations of
+a finished task. The registry index, signal allocation and join allocation are
+separate identities. No runtime generation counter is required.
 
-[The model](../crates/verus-async/proofs/recycler.rs) projects one completed
-task in the [local executor](../crates/ritsu/src/executor.rs) through result
-consumption, cache admission and a later acquisition. The registry index,
-signal allocation, join allocation and logical task generation are separate
-identities. The generation is a proof variable. No runtime generation counter
-is required.
+## Intended properties
 
-## Checked properties
-
-- Taking a finished join leaves it taken. A second take cannot produce the
-  result. A cached join is empty and cannot yield the previous result.
+- Only an empty join enters the cache, so it cannot yield an earlier result.
 - Admission requires unique signal and join ownership, at most 256 bytes for
-  the join type and fewer than 256 existing entries. The new cache length
-  stays within the entry limit.
-- A retained waker, queued signal or still-live sender prevents immediate admission.
-  Even at the same registry index the next task uses distinct allocations.
-  The old signal therefore fails the owner's pointer identity check. Fresh
-  ghost names increase along the projected sequence so exclusion of a stale
-  name is preserved by later acquisitions.
-- A final miss releases one owner reference to each allocation. Remaining aliases
-  retain their references. On a hit the signal can be reused after a second
-  uniqueness check. An incompatible result type releases the unique old
-  join and uses a fresh empty one. A failed signal check replaces both.
+  the join type and fewer than 256 existing entries.
+- A retained waker, queued signal or still-live sender prevents immediate
+  admission. The next task at the same index then uses other allocations, and
+  the old signal fails the owner's pointer identity check.
+- On a hit the signal is reused after a second uniqueness check. An
+  incompatible result type drops the old join and uses a fresh empty one. A
+  failed signal check replaces both.
 
-## Trust boundary
+## Evidence
 
-The proof assumes that the owner calls release only after taking the result,
-that cached entries stay private to the same executor, and that Rust's
-`Arc::get_mut`, `Rc::get_mut`, downcast and destruction contracts hold.
-Reference counts abstract every alias blocking exclusive access, including
-weak references. Zero remaining references describes the model's lifetime
-boundary. It does not prove allocator behavior.
-
-Fresh names stand for identities distinct from retained aliases, including
-when another private spare supplies the next task. Their order has no relation
-to pointer addresses. The model abstracts the cache as a single candidate and
-assumes a distinct spare cannot alias the tracked one. It does not verify the
-Rust implementation, synchronization, arbitrary destructor behavior or
-eventual reclamation after external holders disappear.
-
-The executable checks `old_wakers_cannot_schedule_recycled_slots` and
-`remote_wake_reaches_owner_and_stale_wake_is_inert` exercise the same-index
-and cross-thread cases.
+There is no proof of the recycler. A separate state model existed until
+2026-12-27, but nothing tied it to the code, so a change here could not fail
+it. The tests `old_wakers_cannot_schedule_recycled_slots` and
+`remote_wake_reaches_owner_and_stale_wake_is_inert` exercise the same-index and
+cross-thread cases. Unit tests in the executor check the cache contents.
 
 ## Notification and one delayed uniqueness check
 
@@ -64,9 +41,8 @@ return retries the old signal's uniqueness. Failure drops the pair.
 Success admits it to the list, with another uniqueness check on use.
 A pending pair occupies one of the 256 places. It contains no future
 or user result. This adds one optional pair of handles to the recycler.
-The delayed-return lemma separately checks the bound and exclusion of a
-still-shared signal. Arc uniqueness and the concrete destructor remain
-outside the model.
+The unit test `deferred_waker_requires_unique_ownership_at_later_return` checks
+that a still-shared signal stays out. No proof covers this path.
 
 ### Remote publication through join
 

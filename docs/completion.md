@@ -1,12 +1,8 @@
 # Simulated completion ownership
 
-Run `.tools/verus-x86-linux/verus crates/verus-async/proofs/completion.rs`
-with the configured toolchain, or run `bash scripts/check.sh proofs`.
-
-[The model](../crates/verus-async/proofs/completion.rs) follows one arbitrary
-operation ID in one [simulated driver](../crates/ritsu/src/sim.rs). The driver
-serializes calls through exclusive access. A cancellation race therefore has
-two possible orders.
+The [simulated driver](../crates/ritsu/src/sim.rs) follows the ownership rule of
+completion I/O. It serializes calls through exclusive access. A cancellation
+race therefore has two possible orders. The table states the intended owner.
 
 | Starting state | Event | Buffer owner after the event |
 | --- | --- | --- |
@@ -23,25 +19,11 @@ receiver has closed, the failed send followed by disposal counts as reply
 creation followed by release. Reclamation means the protocol relinquished
 ownership. A caller may continue to use a received buffer.
 
-## What the proof establishes
+## Evidence
 
-The initial state satisfies the invariant and every modeled action preserves
-it. Finish and release counters never decrease or exceed one. A submitted
-operation survives cancellation, including repeated requests. Completion
-before cancellation preserves the original result. A reply can be released
-once and quiescent teardown can release a held buffer without a reply.
-
-The checked allocator never wraps. Successful allocation changes only the
-previously unallocated ID at the global counter. Allocation by another driver
-marks that ID foreign forever. Wrong IDs and operations on removed entries
-cannot submit, cancel or complete the tracked buffer. Exhaustion represents
-the unchanged map before the simulator panics.
-
-## Assumptions and open work
-
-This is a separate state model. It assumes serialized allocation, exclusive
-driver access, an ownership-preserving oneshot handoff and quiescence before
-teardown. It does not verify Rust map operations, atomic lowering, destructor
-behavior, eventual completion or a kernel's use of a buffer. A kernel backend
-would need independent evidence that no device or kernel access survives the
-chosen completion or teardown boundary.
+There is no proof of this driver. A separate state model existed until
+2026-12-27, but nothing tied it to the code, so a change here could not fail
+it. The [I/O tests](../crates/ritsu/tests/io.rs) exercise both cancellation
+orders. The driver panics when its operation IDs run out, and that path has no
+test. The [ring owner](uring.md) has proofs of its own that include production
+code. They do not cover the simulator.
