@@ -143,7 +143,7 @@ impl<T> Sender<T> {
                 Err(v) => v,
             };
             if let Some(wait) = listener.take() {
-                wait.await;
+                value = crate::channel::wait_with_input(value, wait).await;
             } else {
                 listener = Some(self.0.as_ref().0.writable.listen());
             }
@@ -206,6 +206,6 @@ impl<T> Drop for Receiver<T> {
         self.close();
         // Run user destructors outside the mutex even if senders survive.
         let discarded = retire(&mut self.inner.slots.lock().unwrap().values);
-        drop(discarded);
+        crate::primitives::run_batch(discarded, drop);
     }
 }

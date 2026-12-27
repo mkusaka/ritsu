@@ -197,7 +197,7 @@ impl<T> Sender<T> {
                 Err(TrySendError::Closed(value)) => return Err(SendError(value)),
                 Err(TrySendError::Full(v)) => value = v,
             }
-            listener.await;
+            value = super::wait_with_input(value, listener).await;
         }
     }
 }

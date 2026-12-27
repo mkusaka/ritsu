@@ -202,7 +202,8 @@ fn detached_channel_values_have_independent_unwind_scopes() {
         }
     }
 
-    for case in 0..4 {
+    let cases = 4 + usize::from(cfg!(target_has_atomic = "64"));
+    for case in 0..cases {
         let seen = RefCell::new(Vec::new());
         let first = std::panic::catch_unwind(AssertUnwindSafe(|| match case {
             0 => {
@@ -216,6 +217,13 @@ fn detached_channel_values_have_independent_unwind_scopes() {
                 let (tx, rx) = priority::bounded(2);
                 assert!(tx.try_send(7, Fault(&seen, 1)).is_ok());
                 assert!(tx.try_send(7, Fault(&seen, 2)).is_ok());
+                drop(rx);
+            }
+            #[cfg(target_has_atomic = "64")]
+            4 => {
+                let (tx, rx) = ritsu::mailbox::channel();
+                assert!(tx.try_send(Fault(&seen, 1)).is_ok());
+                assert!(tx.try_send(Fault(&seen, 2)).is_ok());
                 drop(rx);
             }
             _ => {
@@ -285,4 +293,19 @@ fn withdrawing_an_offer_does_not_unwind_through_its_payload() {
     let (sender, _receiver) = rendezvous::channel();
     withdraw(sender.send(Payload(Some(&seen))));
     assert_eq!(seen.take(), Some(false));
+
+    let (priorities, _consumer) = ritsu::channel::priority::bounded(1);
+    assert!(priorities.try_send(0, Payload(None)).is_ok());
+    withdraw(priorities.send(1, Payload(Some(&seen))));
+    assert_eq!(seen.take(), Some(false));
+
+    #[cfg(target_has_atomic = "64")]
+    {
+        let (mail, _inbox) = ritsu::mailbox::channel();
+        for _ in 0..ritsu::mailbox::CAPACITY {
+            assert!(mail.try_send(Payload(None)).is_ok());
+        }
+        withdraw(mail.send(Payload(Some(&seen))));
+        assert_eq!(seen.take(), Some(false));
+    }
 }

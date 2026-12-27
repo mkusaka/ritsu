@@ -3065,3 +3065,17 @@ a proper subset after close. A live offer consumes its own tracked
 permission. A previously matched offer has no private permission, so
 the final visit receives an empty option. Every peer retains its own
 registration, value and permission.
+
+Priority and mailbox senders retain a value while awaiting a listener.
+That wait owns the listener and the value together. On cancellation
+the same guarded visit mechanism destroys the listener first and the
+value second. A resumed sender takes the value back before this cleanup.
+Tests exercise both paths with the final observer reference and failing
+input disposal. No heap allocation is added to this wait.
+
+The mailbox receiver also uses independent scopes for each of the
+seven detached slots. Verus can compose the packed-slot discard theorem
+with the checked visit loop, given the array iterator's fixed position
+order. This assumes a consuming array iterator visits all seven slots,
+including empty slots. The projection needs no ordering assumption
+among the user destructors beyond that slot order.

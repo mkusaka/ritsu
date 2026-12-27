@@ -500,6 +500,32 @@ impl<T> Future for Subscription<'_, T, (), false> {
     }
 }
 
+// Priority and mailbox waits own both a listener and an unsent value.
+// Taking the value on success disarms the cancellation batch.
+pub(crate) async fn wait_with_input<T, F>(value: T, listener: F) -> T
+where
+    F: Future<Output = ()> + Unpin,
+{
+    struct Waiting<F, T>(Option<F>, Option<T>);
+    impl<F, T> Drop for Waiting<F, T> {
+        fn drop(&mut self) {
+            if self.1.is_some() {
+                crate::primitives::run_batch([true, false], |observer| {
+                    if observer {
+                        drop(self.0.take());
+                    } else {
+                        drop(self.1.take());
+                    }
+                });
+            }
+        }
+    }
+
+    let mut waiting = Waiting(Some(listener), Some(value));
+    waiting.0.as_mut().unwrap().await;
+    waiting.1.take().unwrap()
+}
+
 // An unpublished input and the last reference to a waker can both run
 // user destructors. Finish each independently, preserving the first failure.
 fn abandon_input<T>(old: Option<Waker>, forward: Option<Waker>, input: &mut Option<T>) {
