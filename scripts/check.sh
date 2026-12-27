@@ -96,6 +96,10 @@ case "${1:-all}" in
     cargo +stable fmt --manifest-path perf/Cargo.toml -- --check
     cargo +stable clippy --manifest-path perf/Cargo.toml --release --locked -- -D warnings
     if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+      echo 'Timer storage: 60 seconds'
+      timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin timer_storage
+      echo 'Timer storage: 960 seconds'
+      RITSU_TIMER_LONG=1 timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin timer_storage
       cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin socket_registration
       timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin worker_tcp
       timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin shutdown
