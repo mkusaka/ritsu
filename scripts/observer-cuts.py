@@ -199,11 +199,97 @@ def check_park(word, public):
     """)
 
 
+def check_writer(locks):
+    """Preserve the mutex and callback order projected by writer_physical.rs."""
+    drain = body(locks, "impl<'a,T> Future for Drain<'a,T>")
+    exact(drain, "fn poll(", """
+        let this=self.get_mut();
+        let mut data=this.lock.data.lock().unwrap();
+        let count=data.references;
+        let value=if let Some(value)=reserve(&mut data.value,count) {
+            value
+        } else {
+            if data.writer.as_ref().is_some_and(|w|w.will_wake(cx.waker())) {
+                return Poll::Pending;
+            }
+            drop(data);
+            let next=cx.waker().clone();
+            let mut data=this.lock.data.lock().unwrap();
+            let (ready,old)=wait_writer(data.references,&mut data.writer,next);
+            drop(data);
+            crate::primitives::retire_observer(old);
+            if !ready {return Poll::Pending;}
+            this.lock.take_exclusive().unwrap()
+        };
+        Poll::Ready(RwLockWriteGuard{
+            lock:this.lock,permit:lock_steps::withdraw(&mut this.permit),value:Some(value),
+        })
+    """)
+    exact(locks, "impl<T> Drop for Drain<'_, T>", """
+        fn drop(&mut self){
+            if self.permit.is_some(){
+                let old=claim(&mut self.lock.data.lock().unwrap().writer);
+                crate::primitives::retire_observer(old);
+            }
+        }
+    """)
+    lock = body(locks, "impl<T> RwLock<T>")
+    exact(lock, "fn write(", """
+        let permit=self.gate.acquire().await;
+        Drain{lock:self,permit:Some(permit),}.await
+    """)
+    exact(lock, "fn take_exclusive(", """
+        let mut cell=self.data.lock().unwrap();
+        let count=cell.references;
+        reserve(&mut cell.value,count)
+    """)
+    exact(lock, "fn leave(", """
+        drop(value.take());
+        let wake={
+            let mut data=self.data.lock().unwrap();
+            let Shared{references,writer,..}=&mut *data;
+            finish_reader(references,writer)
+        };
+        if let Some(wake)=wake {crate::primitives::wake_selected(wake);}
+    """)
+    exact(lock, "fn put_back(", "restore_guard(&mut self.data.lock().unwrap().value,value);")
+    exact(locks, "struct OwnedRwLockWriteGuard<T>", """
+        _permit:Option<OwnedPermit>,lock:Arc<RwLock<T>>,value:Option<Arc<T>>,
+    """)
+    for guard in ("RwLockWriteGuard<'_, T>", "OwnedRwLockWriteGuard<T>"):
+        destructor = body(locks, "impl<T> Drop for " + guard)
+        exact(destructor, "fn drop(", "self.lock.put_back(&mut self.value);")
+
+
+def writer_controls(locks):
+    mutate = runpy.run_path(str(Path(__file__).with_name("mutate.py")))["mutate"]
+    check_writer(locks)
+    controls = [
+        ("drop(data);letnext=cx.waker().clone();", "letnext=cx.waker().clone();"),
+        ("drop(data);crate::primitives::retire_observer(old);", "drop(old);"),
+        ("lock_steps::withdraw(&mutthis.permit)", "None"),
+        ("self.permit.is_some()", "self.permit.is_none()"),
+        ("drop(value.take());", ""),
+        ("finish_reader(references,writer)", "None"),
+        ("restore_guard(&mutself.data.lock().unwrap().value,value);", ""),
+        ("_permit:Option<OwnedPermit>,lock:Arc<RwLock<T>>,", "lock:Arc<RwLock<T>>,_permit:Option<OwnedPermit>,"),
+    ]
+    for old, new in controls:
+        changed = mutate(locks, old, new)
+        try:
+            check_writer(changed)
+        except ValueError:
+            continue
+        raise ValueError(f"missed writer mutation: {old}")
+    print(f"Writer cuts matched, {len(controls)} source mutations rejected")
+
+
 def main(root):
     src = root / "crates/ritsu/src"
     sources = [compact((src / file).read_text()) for file in
                ("primitives.rs", "primitives/registration.rs")]
     check(*sources)
+    writer_controls(compact((src / "sync/locks.rs").read_text()))
     controls = [
         (1, "super::retire_observer(old);"), (1, "super::retire_observer(claim(slot));"),
         (1, "super::wake_selected(waker);"), (1, "queue.0.lock().unwrap().select()"),

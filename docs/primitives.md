@@ -2744,6 +2744,13 @@ reader reports during the unlocked interval. [Loom](../crates/ritsu/loom/tests/d
 races the last report with the probe and the recheck. The positive
 identity comparison depends on the standard waker contract.
 
+The [source guard](../scripts/observer-cuts.py) pins the two unlocks
+before cloning and retirement, the final recheck, permit extraction,
+cancellation, reader departure and payload restoration. It checks the
+order of the owned guard fields because dropping the last lock reference
+can run a user destructor. It compares the reviewed bodies and cannot
+prove the standard mutex, field-drop semantics or compiler lowering.
+
 [Raw paired batches](../perf/writer-probe.csv) compare baseline A
 `2b8f21b6` with candidate B `f3d109c3`, independently of the previous
 experiment. [ABBA](https://github.com/mkusaka/ritsu/actions/runs/52090733149/job/161068667119)
