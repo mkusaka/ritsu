@@ -7,6 +7,7 @@ spec fn bounded(w:u64)->bool {
     forall|id:u8| #[trigger] rows(w).contains(id) ==> id<7
 }
 
+#[verifier::spinoff_prover]
 proof fn range(f:Flow,j:int)
     requires flow(f,j),
     ensures bounded(f.q[j].next),
@@ -16,6 +17,7 @@ proof fn range(f:Flow,j:int)
     if j>0 {
         range(f,j-1);
         link(f.q[j-1],f.q[j]);
+        assert(bounded(f.q[j].previous));
     }
     let c=f.q[j];
     let a=rows(c.previous);
@@ -23,6 +25,7 @@ proof fn range(f:Flow,j:int)
     assert(frame(f,j));
     assert forall|id:u8| #[trigger] b.contains(id) implies id<7 by {
         let n=b.index_of(id);
+        assert(0<=n<b.len() && b[n]==id);
         match f.ops[j] {
             Change::Push(tag)=>{
                 if n<a.len() {assert(a[n]==id);assert(a.contains(id));}

@@ -305,6 +305,7 @@ proof fn shifted_head(a:u64,b:u64,m:Mutation,id:u8,n:int)->(out:int)
     }
 }
 
+#[verifier::spinoff_prover]
 proof fn owner_waiting(q:Seq<Rmw<u64>>,ops:Seq<Mutation>,i:int,j:int,id:u8)->(n:int)
     requires owner_schedule(q,ops,i,j,id),
         forall|k:int|i<k<=j ==> !(#[trigger] took(q[k].previous,ops[k],id)),
@@ -320,8 +321,12 @@ proof fn owner_waiting(q:Seq<Rmw<u64>>,ops:Seq<Mutation>,i:int,j:int,id:u8)->(n:
     if i==j {
         old.len() as int
     } else {
+        assert(owner_schedule(q,ops,i,j-1,id));
         let prev=owner_waiting(q,ops,i,j-1,id);
         link(q[j-1],q[j]);
+        assert(!took(q[j].previous,step,id));
+        assert(old==rows(q[j-1].next));
+        assert(0<=prev<old.len() && old[prev]==id);
         shifted_head(q[j].previous,q[j].next,step,id,prev)
     }
 }

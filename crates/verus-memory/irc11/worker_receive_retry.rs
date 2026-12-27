@@ -82,6 +82,27 @@ proof fn first_loss(f:Flow,id:u8,i:int,r:ScanLoad,m:Misses)
 }
 
 verus! {
+// Restrict the prefix before introducing timestamp and header facts.
+#[verifier::spinoff_prover]
+proof fn scan_prefix(f:Flow,id:u8,i:int,r:ScanLoad,m:Misses,n:int)
+    requires scan_losses(f,id,i,r,m,n),n>0,
+    ensures scan_losses(f,id,i,r,m,n-1),
+{
+    reveal(linked);
+    let p=m.index[n-1];
+    let j=m.index[n];
+    assert(scan_failure(f,m,n));
+    assert(scan_failure(f,m,n-1));
+    assert(i<=r.index<=p<=j);
+    assert(physical(f,p));
+    assert(pending_byte(f,id,i,p));
+    assert forall|k:int|i<k<=p implies #[trigger] f.ops[k] is Push by {
+        assert(k<=j);
+    }
+    assert(appending(f,id,i,p));
+}
+
+#[verifier::spinoff_prover]
 proof fn receive_bound(f:Flow,id:u8,i:int,r:ScanLoad,m:Misses,n:int)
     requires scan_losses(f,id,i,r,m,n),
     ensures ({
@@ -106,8 +127,8 @@ proof fn receive_bound(f:Flow,id:u8,i:int,r:ScanLoad,m:Misses,n:int)
         assert(scan_failure(f,m,n-1));
         let p=m.index[n-1];
         let b=m.attempts[n-1];
+        scan_prefix(f,id,i,r,m,n);
         tip(f,p);
-        assert(scan_losses(f,id,i,r,m,n-1));
         receive_bound(f,id,i,r,m,n-1);
         ThreadView::contains_trans(a.start,b.end,f.q[i].end);
         retained_timestamp(f,p,j,b.op.load_timestamp,b.actual,b.op.load_message_view);
