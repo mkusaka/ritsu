@@ -1493,3 +1493,61 @@ fn busy_abort_and_stale_wakes_from_retiring_a_join_observer() {
         }
     });
 }
+
+#[test]
+fn graceful_close_attempts_every_detached_observer_despite_reentrant_withdrawal() {
+    bounded(|| {
+        let rt = Runtime::new(2, 1).unwrap();
+        let held = [0, 1].map(|id| rt.spawner().spawn_on(id, pending::<()>()).unwrap());
+        let marker = Arc::new(());
+        let mut batches = Vec::new();
+        for lane in [None, Some(0), Some(1)] {
+            let wait = || {
+                let spawner = rt.spawner();
+                let payload = job(&marker);
+                Box::pin(async move {
+                    let attempt = match lane {
+                        Some(id) => spawner.spawn_on_wait(id, payload).await,
+                        None => spawner.spawn_wait(payload).await,
+                    };
+                    let error = attempt.unwrap_err();
+                    assert!(error.is_closed());
+                    error.into_inner().await
+                })
+            };
+            let mut first = wait();
+            let mut removed = wait();
+            let mut last = wait();
+            let retire = Arc::new(Repoll(std::sync::Mutex::new(None)));
+            let wake = Waker::from(retire.clone());
+            let withdrawn = Arc::<Parent>::default();
+            let tail = Arc::<Parent>::default();
+            assert!(first
+                .as_mut()
+                .poll(&mut Context::from_waker(&wake))
+                .is_pending());
+            assert!(withdrawn.poll(removed.as_mut()).is_pending());
+            assert!(tail.poll(last.as_mut()).is_pending());
+            *retire.0.lock().unwrap() = Some(Box::new(move || {
+                // The iterator already owns this registration. Cancelling
+                // now cannot take its waker away or skip the next callback.
+                drop(removed);
+                panic!("shutdown callback after withdrawal");
+            }));
+            batches.push((first, last, withdrawn, tail));
+        }
+
+        rt.shutdown_graceful(Duration::ZERO, LIMIT).unwrap();
+        assert_eq!(Arc::strong_count(&marker), 7);
+        for (first, last, withdrawn, tail) in batches {
+            assert_eq!(withdrawn.wakes(), 1);
+            assert_eq!(tail.wakes(), 1);
+            for request in [first, last] {
+                let Token(value) = LocalExecutor::new().run_until(request);
+                assert!(Arc::ptr_eq(&value, &marker));
+            }
+        }
+        assert_eq!(Arc::strong_count(&marker), 1);
+        drop(held);
+    });
+}

@@ -5,7 +5,7 @@ use super::super::{Action,Fleet,Job,Slot,concurrent,consistent,follows,observe,
     owes_result,resolve_after_refill,resolve_pair,withdraw_pair,withdraw,disarm,Event,release_interval,
     allowed,evolve,preserve,ties,resolution,polling_right,ready_right,cleared_right,taken_right,
     queue_or_join,dispatch,released_local,owner_retire,take_ticket};
-use super::worker_plan;
+use super::{worker_plan,registration_plan,release_receipt};
 use std::task::Poll;
 use vstd::prelude::*;
 
@@ -484,6 +484,45 @@ fn rearm_all<B>(worker:&mut Option<Option<B>>,mut stack:Vec<(bool,Option<B>)>,
         assert(prior@.push(worker.unwrap().unwrap())==registrations(first,inputs,n+1));
     }
     prior
+}
+
+// The old observer is already armed and will_wake is false. There are
+// two lock intervals. A terminal worker may run while the clone is made,
+// otherwise dropping the displaced observer can synchronously abort.
+#[verifier::spinoff_prover]
+fn replacement<H,B,O,R>(handle:&mut Option<H>,worker:&mut Option<Option<B>>,
+        slot:&mut Slot<R,O>,candidate:O,during_clone:Option<R>)
+        ->(out:(Option<H>,Option<B>,Option<O>,Option<O>,Option<R>,bool))
+    requires old(handle).is_some(),old(worker).is_some(),
+        match *old(slot) {Slot::Waiting(Some(_))=>true,_=>false},
+    ensures final(worker).is_none(),out.1==old(worker).unwrap(),
+        out.2==match *old(slot) {Slot::Waiting(before)=>before,_=>None},
+        out.4==during_clone,out.5==during_clone.is_some(),
+        match during_clone {
+            Some(_)=>final(handle).is_none() && out.0==*old(handle)
+                && *final(slot)==Slot::<R,O>::Taken && out.3==Some(candidate),
+            None=>*final(handle)==*old(handle) && out.0.is_none()
+                && *final(slot)==Slot::<R,O>::Waiting(Some(candidate)) && out.3.is_none(),
+        },
+{
+    let same=false;
+    // PROBE_PLAN
+    assert(!keep && register);
+    let (route,signalled)=if let Some(result)=during_clone {
+        let (obsolete,signal)=resolve_pair(worker,slot,result);
+        let Ok(prior)=signal else {assert(false);unreachable!()};
+        (obsolete,prior)
+    } else {(None,None)};
+    let wake=Some(candidate);
+    // PROBE_OBSERVE
+    match previous {
+        Slot::Waiting(observer)=>{
+            let cancel=disarm(worker);
+            (released,cancel,observer,unused,None,false)
+        },
+        Slot::Finished(result)=>(released,route,signalled,unused,Some(result),true),
+        Slot::Taken=>{assert(false);unreachable!()},
+    }
 }
 }
 }

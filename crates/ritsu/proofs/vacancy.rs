@@ -269,6 +269,61 @@ fn yield_waker<W>(batch:&mut BTreeMap<u64,W>,id:u64,Ghost(s):Ghost<Batch>)->(out
     waker
 }
 
+// Replay the complete detached cohort using only the iterator's
+// key coverage and uniqueness. Every returned entry is a wake attempt,
+// including callbacks that unwind. The live queue can be edited again
+// as soon as detach_cohort returns.
+#[verifier::spinoff_prover]
+fn consume_batch<W>(source:BTreeMap<u64,W>,order:&Vec<u64>)->(out:(BTreeMap<u64,W>,Vec<W>))
+    requires btree_map_wf(&source),
+        forall|id:u64| #[trigger] source@.contains_key(id) ==> order@.contains(id),
+        forall|i:int| 0<=i<order.len() ==> source@.contains_key(#[trigger] order@[i]),
+        order@.no_duplicates(),
+    ensures out.0@==Map::<u64,W>::empty(),out.1.len()==order.len(),
+        forall|i:int| 0<=i<order.len() ==> #[trigger] out.1@[i]==source@[order@[i]],
+{
+    let mut batch=source;
+    let ghost snapshot=batch@;
+    let ghost mut state=detached(snapshot.dom());
+    let mut calls=Vec::<W>::new();
+    let mut n=0usize;
+    while n<order.len()
+        invariant n<=order.len(),calls.len()==n,
+            btree_map_wf(&batch),batch@.dom()==state.queued,separate(state),
+            debt(state)+n==debt(detached(snapshot.dom())),
+            forall|id:u64| #[trigger] batch@.contains_key(id) ==> order@.contains(id),
+            order@.no_duplicates(),
+            forall|i:int| 0<=i<n ==> !batch@.contains_key(#[trigger] order@[i]),
+            forall|i:int| 0<=i<n ==> #[trigger] calls@[i]==snapshot[order@[i]],
+            forall|i:int| n<=i<order.len() ==> batch@.contains_key(#[trigger] order@[i])
+                && batch@[order@[i]]==snapshot[order@[i]],
+        decreases order.len()-n,
+    {
+        let key=order[n];
+        let ghost before=batch@;
+        let call=yield_waker(&mut batch,key,Ghost(state));
+        proof {
+            state=Batch{queued:batch@.dom(),ready:state.ready.insert(key)};
+            assert forall|i:int| n<i<order.len() implies batch@.contains_key(#[trigger] order@[i])
+                && batch@[order@[i]]==snapshot[order@[i]] by {
+                assert(order@[n as int]!=order@[i]);
+                assert(before.contains_key(order@[i]));
+            }
+        }
+        calls.push(call);
+        n+=1;
+    }
+    assert forall|id:u64| !(#[trigger] batch@.contains_key(id)) by {
+        if batch@.contains_key(id) {
+            assert(order@.contains(id));
+            let i=choose|i:int| 0<=i<order.len() && order@[i]==id;
+            assert(!batch@.contains_key(order@[i]));
+        }
+    }
+    assert(batch@ =~= Map::<u64,W>::empty());
+    (batch,calls)
+}
+
 fn after_close<F,W>(queue:&mut Queue<W>,ticket:&mut Option<u64>,wake:W,future:&mut Option<F>,
         offers:&Vec<Offer>,Ghost(s):Ghost<Batch>)->(out:(Option<W>,Poll<Result<F,SpawnError<F>>>,usize))
     requires valid(*old(queue)),old(future).is_some(),separate(s),

@@ -146,6 +146,24 @@ def terminal_client():
           'let original=self.0.take().unwrap(); self.0=Some(Arc::new(Relay(original))); } self.abort_handle()',
           'if let Some(shared)=self.0.as_ref().and_then(Weak::upgrade){shared.request();}',
           'impl<T,O> Cancel for Relay<T,O>{fn request(&self){self.0.request()}}')
+    probe = body(reply, 'impl<T> Future for Handle<T, Waker> {', '\n}')
+    check(probe, 'let same=matches!(&pair.result,Slot::Waiting(Some(old))if old.will_wake(cx.waker()));'
+          'let(keep,register)=registration_plan(&pair.result,same);if keep{return Poll::Pending;}'
+          'let wake=if register{drop(pair);let wake=cx.waker().clone();'
+          'pair=state.lock().unwrap();Some(wake)}else{None};'
+          'let(previous,unused)=observe(&mut pair.result,wake);drop(pair);'
+          'drop(release_receipt(&mut self.0,&previous));discard(unused);match previous{'
+          'Slot::Waiting(observer)=>{discard(observer);Poll::Pending}'
+          'Slot::Finished(result)=>Poll::Ready(result),'
+          'Slot::Taken=>Poll::Ready(Err(JoinError::cancelled())),}')
+    plan = 'let (keep, register)' + body(probe, 'let (keep, register)', 'if keep')
+    client = change(client, '// PROBE_PLAN', change(plan, '&pair.result', 'slot'))
+    observe = 'let (previous, unused)' + body(probe, 'let (previous, unused)', 'discard(unused)')
+    observe = change(observe, '&mut pair.result', 'slot')
+    observe = change(observe, 'drop(pair);', '')
+    observe = change(observe, 'drop(release_receipt(&mut self.0, &previous));',
+                     'let released=release_receipt(handle,&previous);')
+    client = change(client, '// PROBE_OBSERVE', observe)
     public = (RUNTIME / 'join_error.rs').read_text()
     check(public, 'enum Reason{Cancelled,Panic(Box<Mutex<Payload>>),}',
           'self.try_into_panic().expect("the task was cancelled and has no panic payload")')
@@ -416,6 +434,8 @@ if __name__ == '__main__':
                 raise RuntimeError(f'unexpected linked mutation result for {target}\n{run.stdout}')
             print(f'Rejected linked worker registration mutation in {target}')
         for target, old, new in [
+            ('replacement', '(released,cancel,observer,unused,None,false)',
+             '(released,cancel,None,unused,None,false)'),
             ('settle_refilled', 'let secondary=panics.later;', 'let secondary=None;'),
             ('recover', 'assert(failed);Err(Some(panic))', 'assert(failed);Err(None)'),
             ('detach_slot', 'observe(slot,Some(keep))', 'observe(slot,None)'),
@@ -473,6 +493,8 @@ if __name__ == '__main__':
             ('future = rejected;', 'return Err(SpawnError{kind,future:rejected});',
              'submit', 'postcondition not satisfied'),
             ('if observed!=0 {', 'if observed>1 {', 'release_check', 'postcondition not satisfied'),
+            ('(batch,calls)', 'if calls.len()>0 {let _=calls.pop();}(batch,calls)',
+             'consume_batch', 'postcondition not satisfied'),
             (None, None, 'no_double_miss', 'postcondition not satisfied'),
         ]
         for old, new, target, expected in controls:

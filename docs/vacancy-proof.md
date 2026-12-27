@@ -688,3 +688,34 @@ and admitting a follow-up job check that the destructor ran outside
 the lock and that its panic stayed isolated. Both direct and compact
 handles must signal the replacement exactly once. This is a bounded
 regression for the callback boundary assumed by the proofs.
+
+The linked client imports the registration decision, observation and
+receipt release from `Handle::poll`. It checks the two lock intervals
+and models either completion inside the clone window or a reentrant
+abort on retirement. In the first case the caller gets the exact
+result and releases its receipt, and the new clone is unused. In the
+second case the old observer is retired, the new observer stays
+registered and the handle keeps the receipt. Both branches account
+for the worker route. A control drops the displaced observer token.
+The caller supplies a distinct replacement and the callback outcome.
+The check assumes the mutex and waker implementation contracts.
+
+### Whole shutdown cohort
+
+A consuming `BTreeMap` iterator supplies each original key once.
+Under that library contract the complete detached batch is checkable
+with the existing executable key removal, without assuming FIFO order.
+`consume_batch` replays those keys, proving no entry remains and each
+wake attempt uses exactly the corresponding original waker. Each yield
+reduces the shared shutdown debt by one. A control suppresses the last
+attempt. The returned vector is proof instrumentation. The production
+loop invokes the callback inline and isolates unwinding before going on.
+A wake attempt need not succeed. Arbitrary blocking during callback
+execution remains outside the termination argument.
+
+The shutdown integration test fills two workers and registers three
+waiters on each of the global and two pinned queues. The first
+callback cancels the second submission and panics. The iterator
+must still call both the stale observer and the last live one once.
+Six unstarted jobs return to their callers with a closed error.
+The three withdrawn jobs release their captures during the callbacks.
