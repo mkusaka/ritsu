@@ -7,11 +7,10 @@ use std::collections::BTreeMap;
 #[path = "../../src/primitives/wait_steps.rs"]
 mod wait_steps;
 use wait_steps::*;
-include!("../../src/primitives/reset_steps.rs");
-macro_rules! run {
-    ($($i:item)*) => { $(#[allow(dead_code)] $i)* };
-}
-reset_steps!(run);
+#[allow(dead_code)]
+#[path = "../../src/primitives/reset_steps.rs"]
+mod reset_steps;
+use reset_steps::*;
 
 #[test]
 fn set_reset_and_registration_share_one_linearization_order() {

@@ -41,8 +41,8 @@ include!("primitives/visit_steps.rs");
 visit_steps!(rust_items);
 mod subscription_steps;
 use subscription_steps::poll_retry;
-include!("primitives/reset_steps.rs");
-reset_steps!(rust_items);
+mod reset_steps;
+use reset_steps::{enter, merge_signal, raise, reset_flag, take_signal};
 mod credit_steps;
 use credit_steps::{cancel_credit, give, needs_budget, poll_credit};
 include!("primitives/turn_steps.rs");
@@ -142,6 +142,9 @@ impl<W> TicketQueue<W> {
     }
 }
 
+macro_rules! mutex_items {
+    ($($i:item)*) => { $(#[inline] $i)* };
+}
 include!("primitives/inline_event_steps.rs");
 inline_event_steps!(mutex_items);
 include!("primitives/empty_event.rs");

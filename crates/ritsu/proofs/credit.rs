@@ -1,27 +1,13 @@
 include!("grant.rs");
-include!("../src/primitives/reset_steps.rs");
+#[path = "../src/primitives/reset_steps.rs"]
+mod reset_steps;
+use reset_steps::{merge_signal, take_signal};
 #[path = "../src/primitives/credit_steps.rs"]
 mod credit_steps;
 use credit_steps::{cancel_credit, give, needs_budget, poll_credit};
 #[path = "../src/permit_steps.rs"]
 mod permit_steps;
 use permit_steps::release_credit;
-
-macro_rules! shared {
-    ($first:item $second:item $third:item
-     fn take_signal($f:ident:&mut usize)->bool $take:block
-     fn merge_signal($c:ident:bool,$u:ident:usize)->bool $merge:block) => {
-        verus! {
-            fn take_signal($f:&mut usize)->(out:bool)
-                ensures out==(*old($f)>0), *final($f) + (if out {1int} else {0int}) == *old($f),
-            $take
-            fn merge_signal($c:bool,$u:usize)->(out:bool)
-                ensures out==($c && $u>0),
-            $merge
-        }
-    };
-}
-reset_steps!(shared);
 
 verus! {
 spec fn given<W>(q:Map<u128,W>, free:usize, after:Map<u128,W>, current:usize,
