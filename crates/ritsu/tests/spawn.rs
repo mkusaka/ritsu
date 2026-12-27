@@ -1288,7 +1288,14 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
         }
     }
 
-    bounded(|| {
+    #[derive(Clone, Copy)]
+    enum Observation {
+        Join,
+        Before,
+        After,
+    }
+
+    let exercise = |when| {
         for (fail_poll, cancel) in [(false, false), (true, false), (false, true)] {
             let rt = Runtime::new(1, 1).unwrap();
             let (started, running) = mpsc::channel();
@@ -1308,15 +1315,22 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
             }
             let owner = rt.spawner();
             let parent = Arc::<Parent>::default();
+            let probe = parent.clone();
             let mask = disposed.clone();
             let (send, recv) = mpsc::channel();
             let action = move || {
                 let next = owner.spawn_on(0, async { 19 }).unwrap();
                 old.abort_handle().abort();
                 stale.wake();
-                assert!(parent.poll(Pin::new(&mut old)).is_pending());
+                assert!(probe.poll(Pin::new(&mut old)).is_pending());
                 assert_eq!(mask.load(Ordering::SeqCst), 0);
-                send.send((old, next)).unwrap();
+                let reply = if matches!(when, Observation::Before) {
+                    drop(old);
+                    None
+                } else {
+                    Some(old)
+                };
+                send.send((reply, next)).unwrap();
             };
             let repoll = Repoll(std::sync::Mutex::new(Some(Box::new(action))));
             let wake = Waker::from(Arc::new(repoll));
@@ -1327,14 +1341,27 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
                 .is_pending());
             release.send(()).unwrap();
             let (old, next) = recv.recv_timeout(LIMIT).unwrap();
-            let error = rt.block_on(old).unwrap_err();
+            // The single worker must finish publication before polling
+            // the replacement. The observer cannot race the check below.
             assert_eq!(rt.block_on(next).unwrap(), 19);
-            let retained = error.into_panic().downcast::<Token>().unwrap();
-            assert_eq!(retained.0, if fail_poll { 1 } else { 2 });
+            assert_eq!(parent.wakes(), usize::from(old.is_some()));
             let total = if cancel { 2 } else { 3 };
-            assert_eq!(disposed.load(Ordering::SeqCst), total - retained.0);
-            drop(retained);
+            if let Some(done) = old {
+                let primary = if fail_poll { 1 } else { 2 };
+                assert_eq!(disposed.load(Ordering::SeqCst), total - primary);
+                if matches!(when, Observation::After) {
+                    drop(done);
+                } else {
+                    let error = rt.block_on(done).unwrap_err();
+                    let retained = error.into_panic().downcast::<Token>().unwrap();
+                    assert_eq!(retained.0, primary);
+                    drop(retained);
+                }
+            }
             assert_eq!(disposed.load(Ordering::SeqCst), total);
         }
-    });
+    };
+    for when in [Observation::Join, Observation::Before, Observation::After] {
+        bounded(move || exercise(when));
+    }
 }

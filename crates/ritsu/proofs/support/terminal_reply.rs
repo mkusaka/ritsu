@@ -204,5 +204,48 @@ fn failure_owners<P,B,O>(worker:&mut Option<Option<B>>,live:&mut usize,observer:
     right.reclaim();
     if fail_poll {(a,b,who,retired,marks)} else {(b,a,who,retired,marks)}
 }
+
+spec fn cancelled_cut(f:Fleet,j:Job,asked_early:bool)->Fleet {
+    evolve(super::claimed_local(super::delivered(f,j,asked_early),j),j,Action::Release)
+}
+
+// A request owns the wake on either side of Pending. The resulting
+// claim goes directly to pinned drop. Its returned seat may be reused
+// before the observer sees cancellation or the destructor's panic.
+#[verifier::spinoff_prover]
+fn pending_cleanup<P,B,O>(worker:&mut Option<Option<B>>,live:&mut usize,observer:O,
+        destruction:Result<(),P>,asked_early:bool,early:bool,late:bool,
+        Ghost(f):Ghost<Fleet>,Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
+        Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(other):Ghost<Job>)
+        ->(out:(Option<B>,(Option<O>,Option<O>),Sink<(),P>,Destination))
+    requires consistent(f,cap),super::running_owner(f,j,w),!f.jobs[j].aborted,
+        old(worker).is_some(),old(worker).unwrap().is_some(),*old(live)==f.workers[w].live,
+        states.len()==events.len()+1,states[0]==cancelled_cut(f,j,asked_early),
+        follows(states,events,cap),
+        forall|i:int|0<=i<events.len() ==> concurrent(j,events[i]),
+        states[events.len() as int].workers[w].held.contains(other),
+    ensures final(worker).is_none(),*final(live)+1==*old(live),out.0==old(worker).unwrap(),
+        out.1==if early {(Some(observer),None)} else {(None,Some(observer))},
+        out.2.result==Some(Err(destruction.err())),out.2.extra.is_none(),
+        out.3==if early {Destination::Worker} else if late {Destination::Handle} else {Destination::Caller},
+        cancelled_cut(f,j,true)==cancelled_cut(f,j,false),
+        settled(states[events.len() as int],j).jobs[j].rights==taken_right(),
+        settled(states[events.len() as int],j).workers[w].held.contains(other),
+{
+    let signal=super::request_across_pending(worker,asked_early,Ghost(f),Ghost(cap),Ghost(j),Ghost(w));
+    proof {
+        let held=super::delivered(f,j,asked_early);
+        let repeat=evolve(held,j,Action::Request);
+        assert(repeat.jobs[j]==held.jobs[j]);
+        assert(repeat.jobs =~= held.jobs);
+        assert(repeat==held);
+        super::cancel_install(held,j,w,cap,early);
+        assert(waiting_result(states[0],j,w,true));
+    }
+    let (prior,marks,sink,who)=settle_refilled::<(),P,B,O>(worker,live,observer,None,destruction,
+        early,late,Ghost(states),Ghost(events),Ghost(cap),Ghost(j),Ghost(w),Ghost(other));
+    assert(prior.is_none());
+    (signal,marks,sink,who)
+}
 }
 }

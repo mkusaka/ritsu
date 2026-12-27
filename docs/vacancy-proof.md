@@ -617,3 +617,11 @@ the two original values from the correct owners, clears and deallocates
 both cells, and preserves the replacement seat. These cells model
 ownership. The standard library's boxed panic representation, concrete
 destructor execution and the allocator remain trusted.
+
+`pending_cleanup` derives the released claim from an actual worker
+registration. The same request before or after Pending selects the
+same wake once and leads to the same cleanup cut. Even if the
+destructor panics, there is no second wake to retire and no second
+capacity return. The regression covers all three result destinations
+for each of Ready, a panicking poll and cancellation. It waits for the
+replacement to run before reading the parent's wake count.

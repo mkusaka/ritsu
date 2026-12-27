@@ -407,6 +407,10 @@ proof fn cancel_install(f:Fleet,j:Job,w:nat,cap:nat,withdrawn:bool)
     ensures ({
         let cut=claimed_local(evolve(f,j,Action::Request),j);
         let done=cancelled_result(f,j,withdrawn);
+        let released=evolve(cut,j,Action::Release);
+        &&& consistent(released,cap) && super::released_local(released,j,w)
+        &&& released.jobs[j].aborted && released.jobs[j].rights==owner_retire(take_ticket())
+        &&& released.workers[w].live+1==f.workers[w].live
         &&& !allowed(cut,cap,j,Action::Local(Event::Begin,polling_right()))
         &&& consistent(done,cap) && done.jobs[j].released
         &&& done.jobs[j].rights==if withdrawn {taken_right()} else {cleared_right()}

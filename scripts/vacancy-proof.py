@@ -140,7 +140,10 @@ def terminal_client():
     poll = change(poll, 'return Poll::Pending', '{assert(false);unreachable!()}')
     init, value = split(poll, 'let value = ')
     # The cancellation arm is the checked PinnedDrop call with a fresh ledger and None.
-    check(SPAWN, 'if this.as_mut().project().payload.is_some(){this.settle(Panics::default(),None);}')
+    check(SPAWN, 'if this.as_mut().project().payload.is_some(){this.settle(Panics::default(),None);}',
+          'fn destroy<F>(mut payload:Pin<&mut Option<F>>)->Result<(),Payload>{caught(||payload.set(None))}',
+          'fn reason(&mut self)->JoinError{self.take_reason().map_or_else(JoinError::cancelled,JoinError::panic)}',
+          'fn discard<T>(value:T){let _=isolated(||drop(value));}')
     poll = init + 'let value=match observed {Some(outcome)=>{' + value.strip().removesuffix(';') \
         + '},None=>None};'
     client = change(client, '// CLIENT_POLL', poll)
@@ -364,6 +367,7 @@ if __name__ == '__main__':
             print(f'Rejected linked worker registration mutation in {target}')
         for target, old, new in [
             ('settle_refilled', 'let secondary=panics.later;', 'let secondary=None;'),
+            ('pending_cleanup', '(signal,marks,sink,who)', '(None,marks,sink,who)'),
             ('deliver', '(wake,(removed,None),Destination::Worker,value)',
              '(wake,(removed,None),Destination::Handle,value)'),
         ]:
