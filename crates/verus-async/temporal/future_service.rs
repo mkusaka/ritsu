@@ -693,6 +693,8 @@ fn relay_register<W>(q:&mut BTreeMap<u64,W>,driver:&mut Option<u64>,chosen:&mut 
         *old(notified)==s.notified,busy==s.polling,busy ==> *old(driver)!=Some(id),
         !old(q)@.contains_key(id) ==> s.waiting<u64::MAX,
     ensures btree_map_wf(final(q)),out.0==(!busy && s.notified),
+        out.0 ==> *final(driver)==Some(id) && final(chosen).is_none(),
+        !out.0 ==> *final(driver)==*old(driver) && *final(chosen)==*old(chosen),
         final(q)@==old(q)@.insert(id,waker),
         out.1==if old(q)@.contains_key(id) {Some(old(q)@[id])}else{None},
         ({
