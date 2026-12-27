@@ -95,7 +95,7 @@ cp -r crates/ritsu/{proofs,src} "$tmp/"
 sed 's/ticket >= broadcast_end/ticket > broadcast_end/' crates/ritsu/src/sync/init_steps.rs > "$tmp/src/sync/init_steps.rs"
 if "$verus" "$tmp/proofs/initialization.rs" >"$tmp/log" 2>&1 ||
     ! grep -q 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'out==($s && $e<=$id)' "$tmp/log"; then
+    ! grep -Fq 'out == (selected && broadcast_end <= ticket)' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi
@@ -104,7 +104,7 @@ echo 'Rejected skipping the first ticket after a broadcast'
 sed 's/single.insert(\*ticket, ());/let _ = *ticket;/' crates/ritsu/src/sync/init_steps.rs > "$tmp/src/sync/init_steps.rs"
 if "$verus" "$tmp/proofs/initialization.rs" >"$tmp/log" 2>&1 ||
     ! grep -q 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'final($a)@==match *$pick' "$tmp/log"; then
+    ! grep -Fq 'final(single)@ == match *selected' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi

@@ -14,11 +14,12 @@ use grant_steps::*;
 #[path = "../../src/primitives/subscription_steps.rs"]
 mod subscription_steps;
 use subscription_steps::poll_retry;
-include!("../../src/sync/group_steps.rs");
+#[path = "../../src/sync/group_steps.rs"]
+mod group_steps;
+use group_steps::{add_work, arrives_last, finish_work, leave_group, work_ready};
 macro_rules! run {
     ($($i:item)*)=>{ $(#[allow(dead_code)] $i)* };
 }
-group_steps!(run);
 include!("../../src/worker_error_steps.rs");
 use loom::sync::atomic::{AtomicBool, Ordering};
 worker_error_steps!(run);

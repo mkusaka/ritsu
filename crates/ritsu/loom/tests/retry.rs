@@ -824,3 +824,65 @@ fn a_detached_reader_callback_cannot_claim_the_cancellation_successor() {
         ));
     });
 }
+
+#[test]
+fn exclusive_replacement_racing_selection_uses_the_live_observer() {
+    for writer in [false, true] {
+        for closing in [false, true] {
+            loom::model(move || {
+                let mut q = BTreeMap::new();
+                let mut next = u128::MAX - 1;
+                let mut old = None;
+                assert_eq!(
+                    poll_retry(&mut q, &mut next, &mut old, 1, false),
+                    (false, None)
+                );
+                let mut fifo = VecDeque::new();
+                if writer {
+                    commit(&mut fifo, false, 1, 7).unwrap();
+                }
+                let shared = Arc::new(Mutex::new((q, fifo, false)));
+                let peer = shared.clone();
+                let release = thread::spawn(move || {
+                    let mut state = peer.lock().unwrap();
+                    if closing {
+                        assert!(seal(&mut state.2));
+                    } else if writer {
+                        assert_eq!(consume(&mut state.1, false), Ok(7));
+                    } else {
+                        commit(&mut state.1, false, 1, 8).unwrap();
+                    }
+                    extract(&mut state.0).unwrap()
+                });
+
+                // The old borrower cannot poll again. Selection may
+                // already have detached its registration under the lock.
+                let mut ticket;
+                let turn = {
+                    let mut state = shared.lock().unwrap();
+                    ticket = first(&state.0);
+                    let ready = retry_ready(writer, state.2, state.1.len(), 1);
+                    poll_retry(&mut state.0, &mut next, &mut ticket, 2, ready)
+                };
+                let (id, callback) = release.join().unwrap();
+                assert_eq!(Some(id), old);
+                if turn.0 {
+                    assert_eq!(callback, 1);
+                    assert_eq!(turn.1, Some(2));
+                } else {
+                    assert_eq!(callback, 2);
+                    assert_eq!(turn.1, Some(1));
+                    let mut state = shared.lock().unwrap();
+                    let ready = retry_ready(writer, state.2, state.1.len(), 1);
+                    assert_eq!(
+                        poll_retry(&mut state.0, &mut next, &mut ticket, 3, ready),
+                        (true, Some(3))
+                    );
+                }
+                assert!(ticket.is_none());
+                assert_eq!(next, u128::MAX);
+                assert!(shared.lock().unwrap().0.is_empty());
+            });
+        }
+    }
+}

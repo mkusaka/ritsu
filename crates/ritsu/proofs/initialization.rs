@@ -1,45 +1,8 @@
 // Reuse the concrete mutex cuts, queue and cancellation rights.
 include!("mutex.rs");
-include!("../src/sync/init_steps.rs");
-macro_rules! checked_init {
-    ($state:item fn init_step($p:ident:bool,$t:ident:bool)->Init $init:block
-     fn install_observer<T>($slot:ident:&mut Option<T>,$value:ident:T) $install:block
-     fn publish_observers<T>($token:ident:&mut Option<T>)->Option<T> $publish:block
-     fn grant_single<W>($a:ident:&mut BTreeMap<u128,()>, $pick:ident:&Option<(u128,W)>) $grant:block
-     fn finish_single($b:ident:&mut BTreeMap<u128,()>, $key:ident:u128, $limit:ident:u128)->u128 $done:block
-     fn redirect($s:ident:bool,$id:ident:u128,$e:ident:u128)->bool $forward:block) => {
-        verus! {
-            $state
-            fn init_step($p:bool,$t:bool)->(out:Init)
-                ensures (out==Init::Read)==$p, (out==Init::Run)==(!$p && $t),
-                    (out==Init::Acquire)==(!$p && !$t),
-            $init
-            fn install_observer<T>($slot:&mut Option<T>,$value:T)
-                requires old($slot).is_none(),
-                ensures *final($slot)==Some($value),
-            $install
-            fn publish_observers<T>($token:&mut Option<T>)->(out:Option<T>)
-                ensures final($token).is_none(),out==*old($token),
-            $publish
-            fn grant_single<W>($a:&mut BTreeMap<u128,()>, $pick:&Option<(u128,W)>)
-                requires btree_map_wf(old($a)),
-                ensures btree_map_wf(final($a)),final($a)@==match *$pick {
-                    Some((id,_))=>old($a)@.insert(id,()),
-                    None=>old($a)@,
-                },
-            $grant
-            fn finish_single($b:&mut BTreeMap<u128,()>,$key:u128,$limit:u128)->(out:u128)
-                requires btree_map_wf(old($b)),
-                ensures btree_map_wf(final($b)),final($b)@==old($b)@.remove($key),
-                    out==if old($b)@.contains_key($key){0u128}else{$limit},
-            $done
-            fn redirect($s:bool,$id:u128,$e:u128)->(out:bool)
-                ensures out==($s && $e<=$id),
-            $forward
-        }
-    }
-}
-init_steps!(checked_init);
+#[path = "../src/sync/init_steps.rs"]
+mod init_steps;
+use init_steps::*;
 
 verus! {
 // OnceLock publication is represented by an immutable occupied slot.

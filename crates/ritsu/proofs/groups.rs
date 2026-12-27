@@ -1,36 +1,19 @@
 include!("subscription.rs");
-include!("../src/sync/group_steps.rs");
-macro_rules! group_client {
-    (fn leave_group($id:ident:&mut Option<u128>)->Option<u128> $leave:block
-     fn arrives_last($q:ident:usize,$t:ident:usize,$r:ident:bool)->bool $last:block
-     fn add_work($a:ident:&mut usize)->bool $add:block
-     fn finish_work($f:ident:&mut usize)->bool $finish:block
-     fn work_ready($m:ident:usize,$s:ident:bool)->bool $ready:block) => {
-        verus! {
-            fn leave_group($id:&mut Option<u128>)->(out:Option<u128>)
-                ensures out==*old($id),final($id).is_none(),
-            $leave
-            fn arrives_last($q:usize,$t:usize,$r:bool)->(out:bool)
-                requires $t>0,
-                ensures out==(!$r && $q+1==$t),
-            $last
-            fn add_work($a:&mut usize)->(out:bool)
-                ensures out==(*old($a)<usize::MAX),
-                    *final($a)==*old($a)+(if out {1int} else {0int}),
-            $add
-            fn finish_work($f:&mut usize)->(out:bool)
-                ensures out==(*old($f)==1),
-                    *final($f)+(if *old($f)>0 {1int} else {0int})==*old($f),
-            $finish
-            fn work_ready($m:usize,$s:bool)->(out:bool)
-                ensures out==($s || $m==0),
-            $ready
-        }
-    }
-}
-group_steps!(group_client);
+#[path = "../src/sync/group_steps.rs"]
+mod group_steps;
+use group_steps::{add_work, arrives_last, finish_work, leave_group, work_ready};
 
 verus! {
+// An immediately dropped work token can complete only the generation it
+// just opened. At capacity there is neither a new token nor a decrement.
+fn transient_worker(remaining:&mut usize)->(completed:bool)
+    ensures *final(remaining)==*old(remaining),completed==(*old(remaining)==0),
+{
+    if !add_work(remaining) { return false; }
+    assert(!work_ready(*remaining,false));
+    finish_work(remaining)
+}
+
 // Each participant has one key. A last arrival is never inserted.
 // Missing live keys belong to earlier completed rounds, even if the
 // current queue is one arrival away from its own completion.

@@ -1,41 +1,23 @@
 use vstd::prelude::*;
-include!("../src/sync/phaser_steps.rs");
-
-macro_rules! checked {
-    (fn enroll($e:ident:u64,$n:ident:&mut usize)->bool $register:block
-     fn phase_step($p:ident:&mut u64,$m:ident:&mut usize,$a:ident:&mut usize,$s:ident:&mut Option<u64>,$l:ident:bool)->bool $step:block) => {
-        verus! {
-            fn enroll($e:u64,$n:&mut usize)->(ok:bool)
-                ensures ok==($e<u64::MAX && *old($n)<usize::MAX),
-                    *final($n)==*old($n)+if ok {1int} else {0int},
-            $register
-
-            fn phase_step($p:&mut u64,$m:&mut usize,$a:&mut usize,$s:&mut Option<u64>,$l:bool)->(advanced:bool)
-                requires *old($a)<*old($m),
-                    *old($s)==Some(*old($p)) ==> *old($a)>0,
-                    *old($p)==u64::MAX ==> *old($a)==0 && *old($s)!=Some(u64::MAX),
-                ensures
-                    *final($p)==*old($p)+if advanced {1int} else {0int},
-                    *final($m)==*old($m)-if $l {1int} else {0int},
-                    *final($m)>0 ==> *final($a)<*final($m),
-                    *final($m)==0 || *final($p)==u64::MAX ==> *final($a)==0,
-                    *final($s)==(if $l {None} else if old($s).is_none() && *old($p)!=u64::MAX {
-                        Some(*old($p))
-                    } else {*old($s)}),
-                    {
-                        let count=if $l && *old($s)==Some(*old($p)) {*old($a)-1}
-                            else if !$l && old($s).is_none() && *old($p)<u64::MAX {*old($a)+1}
-                            else {*old($a) as int};
-                        advanced==(*old($p)<u64::MAX && count==*final($m))
-                            && *final($a)==if advanced {0int} else {count}
-                    },
-            $step
-        }
-    }
-}
-phaser_steps!(checked);
+#[path = "../src/sync/phaser_steps.rs"]
+mod phaser_steps;
+use phaser_steps::{enroll, phase_step};
 
 verus! {
+fn register(phase:u64,parties:usize,Ghost(active):Ghost<Set<int>>,Ghost(id):Ghost<int>)
+    requires active.finite(), active.len()==parties, !active.contains(id),
+{
+    let mut n=parties;
+    let joined=enroll(phase,&mut n);
+    if joined {
+        assert(phase<u64::MAX);
+        assert(n==active.insert(id).len());
+    } else {
+        assert(phase==u64::MAX || parties==usize::MAX);
+        assert(n==active.len());
+    }
+}
+
 // Relate mutable counters to unique registered identities, including a
 // retry that has already arrived or carries a stale phase receipt.
 fn refine(phase:u64,parties:usize,arrived:usize,seat:Option<u64>,leave:bool,

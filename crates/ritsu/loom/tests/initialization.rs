@@ -16,11 +16,9 @@ use wait_steps::*;
 #[path = "../../src/primitives/grant_steps.rs"]
 mod grant_steps;
 use grant_steps::*;
-include!("../../src/sync/init_steps.rs");
-macro_rules! run {
-    ($($i:item)*) => { $(#[allow(dead_code)] $i)* };
-}
-init_steps!(run);
+#[path = "../../src/sync/init_steps.rs"]
+mod init_steps;
+use init_steps::*;
 
 #[test]
 fn contenders_recheck_publication_after_acquiring_the_turn() {

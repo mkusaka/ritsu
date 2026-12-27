@@ -6,11 +6,9 @@ use std::{
     task::{Context, Poll},
 };
 
-include!("group_steps.rs");
-macro_rules! run {
-    ($($item:item)*) => { $($item)* };
-}
-group_steps!(run);
+#[path = "group_steps.rs"]
+mod group_steps;
+use group_steps::{add_work, arrives_last, finish_work, leave_group, work_ready};
 
 /// A reusable meeting point for a fixed number of tasks.
 ///

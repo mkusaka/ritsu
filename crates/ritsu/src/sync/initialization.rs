@@ -8,11 +8,9 @@ use std::{
     task::Poll,
 };
 
-include!("init_steps.rs");
-macro_rules! run {
-    ($($i:item)*) => { $($i)* };
-}
-init_steps!(run);
+#[path = "init_steps.rs"]
+mod init_steps;
+use init_steps::*;
 
 struct Signals {
     turn: Mutex<()>,

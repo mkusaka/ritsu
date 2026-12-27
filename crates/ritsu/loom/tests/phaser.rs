@@ -2,9 +2,9 @@ use loom::{
     sync::{Arc, Mutex},
     thread,
 };
-include!("../../src/sync/phaser_steps.rs");
-macro_rules! run {($($i:item)*)=>{$($i)*};}
-phaser_steps!(run);
+#[path = "../../src/sync/phaser_steps.rs"]
+mod phaser_steps;
+use phaser_steps::{enroll, phase_step};
 
 #[test]
 fn arrival_racing_peer_departure_completes_exactly_once() {

@@ -144,6 +144,7 @@ fn poll_registered<W>(waiting:&mut BTreeMap<u128,PPtr<W>>,Tracked(book):Tracked<
         out.1==(left==0 && entitled(old(waiting)@,*old(ticket),available,closed,overdue)),
         out.2==(left>0 && entitled(old(waiting)@,*old(ticket),available,closed,overdue)),
         out.0+(if out.2 {1int} else {0int})==left,
+        old(ticket).is_some() && !out.2 ==> *final(ticket)==*old(ticket),
         old(ticket).is_some() && !old(waiting)@.contains_key(old(ticket).unwrap())
             && !out.1 && !out.2 ==> ({
                 let id=old(ticket).unwrap();
@@ -327,5 +328,57 @@ fn nested_sender_drop<T,W,F,R:Fn(Withdrawal<W,T>)->Outcome<F>,
         }
     }
     (saved,Ghost(nested_fault),log,outer_log,peer)
+}
+}
+
+verus! {
+// A fresh exclusive borrow cannot coexist with a pollable operation
+// on the same side. A forgotten future may nevertheless leave a single
+// queued registration. Only the observer is recovered, never its value.
+// Exhaustion still permits a refresh. The next selection must return
+// the new observer even when the ticket counter has reached its limit.
+fn recover_exclusive<W>(waiting:&mut BTreeMap<u128,PPtr<W>>,
+    Tracked(book):Tracked<&mut WakeRights<W>>,next:&mut u128,id:u128,
+    replacement:W,left:u32,Ghost(writer):Ghost<bool>)
+    ->(out:(W,W,u32))
+    requires btree_map_wf(old(waiting)),witnesses(old(waiting)@,*old(book)),
+        old(waiting)@.dom()==set![id],live_ok(old(waiting)@,set![id],*old(next)),
+    ensures btree_map_wf(final(waiting)),final(waiting)@.is_empty(),final(book).is_empty(),
+        out.0==old(book)[id].value(),out.1==replacement,out.2==left,
+{
+    let ghost members=waiting@.dom();
+    let mut ticket=super::first(waiting);
+    proof {
+        assert(old(waiting)@.contains_key(id) && old(book).contains_key(id));
+        assert(!old(waiting)@.is_empty());
+        assert(ticket.is_some());
+        assert(old(waiting)@.contains_key(ticket.unwrap()));
+        assert(ticket==Some(id));
+        assert(reserved_before(Set::empty(),id) =~= Set::empty());
+        assert(covers(old(waiting)@.dom(),set![id].difference(old(waiting)@.dom()),demand(writer,0nat)));
+    }
+    let (remaining,defer,ready,prior,forward,chosen,_)=poll_registered(
+        waiting,Tracked(&mut *book),next,&mut ticket,replacement,0,false,0,0,left,
+        Ghost(members),Ghost(Set::<u128>::empty()),Ghost(writer));
+    proof {
+        assert(!defer && !ready && ticket==Some(id));
+        assert(prior==Some(old(book)[id].value()));
+        assert(forward.is_none() && chosen@.is_none());
+        assert(book.dom() =~= set![id]);
+        assert(book.remove(id) =~= Map::empty());
+        assert(waiting@.dom()==set![id]);
+    }
+    let ghost before=waiting@;
+    let selected=super::select_retry(waiting,Ghost(Set::empty()),Ghost(0nat));
+    proof {
+        assert(!before.is_empty() && selected.is_some());
+        assert(before.contains_key(selected.unwrap().0));
+        assert(selected.unwrap().0==id);
+        assert(removal(before,waiting@,selected));
+        assert(waiting@ =~= Map::empty());
+    }
+    let delivered=take_callback(Ghost(before),Ghost(waiting@),Tracked(&mut *book),selected);
+    assert(*book =~= Map::empty());
+    (prior.unwrap(),delivered.unwrap(),remaining)
 }
 }

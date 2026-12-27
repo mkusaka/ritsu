@@ -1,9 +1,9 @@
 use crate::primitives::DeferredEvent;
 use std::sync::{Arc, Mutex};
 
-include!("phaser_steps.rs");
-macro_rules! run { ($($i:item)*) => { $($i)* }; }
-phaser_steps!(run);
+#[path = "phaser_steps.rs"]
+mod phaser_steps;
+use phaser_steps::{enroll, phase_step};
 
 #[derive(Default)]
 struct Round {

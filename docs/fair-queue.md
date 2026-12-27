@@ -747,3 +747,23 @@ The regression changes owners after a committed wake has failed and
 checks that no non-final release wakes the second reader. This argument
 covers one-to-two-to-one exchanges. It assumes the standard library's
 strong-count operations are linearizable.
+
+## Replacing a forgotten exclusive registration
+
+Safe code can forget a pending operation, end its mutable borrow and
+start a new one. On the exclusive side of SPSC or MPSC, the new borrow
+proves that any earlier registration on that side has no pollable owner.
+If that registration remains queued, the new future adopts its key at
+the locked recheck and updates its waker. The old observer retires after
+unlock. If selection or closure won the race, the queue is empty and
+normal readiness and budget rules apply. Without a replacement the old
+observer may still receive one wake. Shared endpoints never adopt keys.
+
+`recover_exclusive` checks the singleton queued case, including a spent
+budget or exhausted ticket counter. The refreshed observer owns the
+next selection. The source check ties the recovery branch to the two
+exclusive wrappers. Loom races it with selection and close, while
+runtime tests forget real inline operations. The argument assumes
+Rust's exclusive borrowing and covers observer transfer only. It cannot
+recover values intentionally leaked by forgetting a future or promise
+service for outstanding forgotten calls on shared endpoints.
