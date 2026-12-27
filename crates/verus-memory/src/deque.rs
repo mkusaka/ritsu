@@ -116,7 +116,6 @@ impl<T> StealDeque<T> {
 const END: usize = usize::MAX;
 include!("admission_steps.rs");
 include!("admission_links.rs");
-admission_links!(ring_rust);
 
 impl<T> Default for AdmissionDeque<T> {
     fn default() -> Self {

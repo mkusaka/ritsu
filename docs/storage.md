@@ -7161,3 +7161,23 @@ retains the freed index and keeps the ready suffix unchanged.
 The negative control substitutes the successor in the mutable
 abort lookup. Terminal generations are excluded here and are
 covered by the Arena retirement client.
+
+### B642. Attach contracts to the active link edits
+
+The active admission deque now shares construction and
+observations directly. Its remaining macro emits the two
+types, insertion, unlinking and endpoint selection without
+substituting any operation. This makes it a candidate for
+ordinary Rust declarations with attached contracts. Closed
+specifications expose only the endpoint indices and shape
+needed by the public methods. Keep the same production and
+Loom edits and require both direct and transitive clients.
+
+### B643. Replace the emission macro with ordinary methods
+
+Production, Loom and Verus include the same Link and
+AdmissionDeque declarations. The method contracts now sit
+on push_back, unlink, pop_front and steal. No verifier-only
+copy of the method signatures remains. The controls use
+scripts/mutate.py to remove tail repair or append storage
+instead of initializing the selected hole.

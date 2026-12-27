@@ -13,43 +13,13 @@ verus! {
 const END:usize=usize::MAX;
 }
 
-macro_rules! check_links {
-    (struct Link<T> $fields:tt
-     $(#[$attr:meta])* pub struct AdmissionDeque<T> $queue:tt
-     impl<T> AdmissionDeque<T> {
-         $(#[$push_doc:meta])* pub fn push_back(&mut $s:ident,$v:ident:T,$m:ident:bool) $push:block
-         fn unlink(&mut $q:ident,$i:ident:usize)->Option<T> $remove:block
-         $(#[$pop_doc:meta])* pub fn pop_front(&mut $p:ident)->Option<T> $pop:block
-         $(#[$steal_doc:meta])* pub fn steal(&mut $t:ident)->Option<T> $steal:block
-     }) => {
-        verus! {
-            struct Link<T> $fields
-            pub struct AdmissionDeque<T> $queue
-            impl<T> AdmissionDeque<T> {
-                pub closed spec fn stored(&self)->usize { self.len }
-                fn push_back(&mut $s,$v:T,$m:bool)
-                    requires can_push(old($s)),
-                    ensures appended(old($s),final($s),$v,$m),
-                $push
-                fn unlink(&mut $q,$i:usize)->(out:Option<T>)
-                    requires can_unlink(old($q),$i),
-                    ensures detached(old($q),final($q),$i,out),
-                $remove
-                fn pop_front(&mut $p)->(out:Option<T>)
-                    requires can_unlink(old($p),old($p).head),
-                    ensures detached(old($p),final($p),old($p).head,out),
-                $pop
-                fn steal(&mut $t)->(out:Option<T>)
-                    requires can_unlink(old($t),old($t).newest),
-                    ensures detached(old($t),final($t),old($t).newest,out),
-                $steal
-            }
-        }
-    };
-}
-admission_links!(check_links);
 verus! {
-spec fn can_push<T>(q:&AdmissionDeque<T>)->bool {
+impl<T> AdmissionDeque<T> {
+    pub closed spec fn stored(&self)->usize { self.len }
+    pub closed spec fn oldest_id(&self)->usize { self.head }
+    pub closed spec fn mobile_id(&self)->usize { self.newest }
+}
+pub closed spec fn can_push<T>(q:&AdmissionDeque<T>)->bool {
     &&& q.cells.len()<END && q.len<END && q.movable<END
     &&& q.tail==END || q.tail<q.cells.len()
     &&& q.free==END || (q.free<q.cells.len() && q.free!=q.tail && q.cells[q.free as int].value.is_none())
@@ -57,7 +27,7 @@ spec fn can_push<T>(q:&AdmissionDeque<T>)->bool {
 spec fn fresh<T>(q:&AdmissionDeque<T>)->usize {
     if q.free==END {q.cells.len() as usize} else {q.free}
 }
-spec fn appended<T>(a:&AdmissionDeque<T>,b:&AdmissionDeque<T>,x:T,m:bool)->bool {
+pub closed spec fn appended<T>(a:&AdmissionDeque<T>,b:&AdmissionDeque<T>,x:T,m:bool)->bool {
     let id=fresh(a);
     &&& b.cells.len()==a.cells.len()+(if a.free==END {1int} else {0int})
     &&& b.len==a.len+1 && b.movable==a.movable+(if m {1int} else {0int})
@@ -69,7 +39,7 @@ spec fn appended<T>(a:&AdmissionDeque<T>,b:&AdmissionDeque<T>,x:T,m:bool)->bool 
     &&& forall|j:int| 0<=j<a.cells.len() && j!=id ==> #[trigger] b.cells[j]==
         if j==a.tail {Link{next:id,..a.cells[j]}} else {a.cells[j]}
 }
-spec fn can_unlink<T>(q:&AdmissionDeque<T>,id:usize)->bool {
+pub closed spec fn can_unlink<T>(q:&AdmissionDeque<T>,id:usize)->bool {
     if id==END {true} else {
         let node=q.cells[id as int];
         &&& id<q.cells.len() && q.len>0
@@ -78,7 +48,7 @@ spec fn can_unlink<T>(q:&AdmissionDeque<T>,id:usize)->bool {
         &&& node.next==END || (node.next<q.cells.len() && node.next!=id && node.next!=node.previous)
     }
 }
-spec fn detached<T>(a:&AdmissionDeque<T>,b:&AdmissionDeque<T>,id:usize,v:Option<T>)->bool {
+pub closed spec fn detached<T>(a:&AdmissionDeque<T>,b:&AdmissionDeque<T>,id:usize,v:Option<T>)->bool {
     if id==END {*a==*b && v.is_none()} else {
         let node=a.cells[id as int];
         let left=node.previous;

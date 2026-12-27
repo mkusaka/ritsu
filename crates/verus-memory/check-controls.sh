@@ -281,9 +281,20 @@ if "$verus" "$tmp/proofs/links.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Negative control passed: pinned jobs also make the destination nonempty.'
 
+# Spending a free-list head must initialize that exact existing cell.
+python3 scripts/mutate.py crates/verus-memory/src/admission_links.rs "$tmp/src/admission_links.rs" \
+    'self.cells[id] = link;' 'self.cells.push(link);'
+if "$verus" "$tmp/proofs/links.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'ensures appended' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a recycled index is initialized in place.'
+
 # Removing the final node must repair the tail, including after reuse.
-cp crates/verus-memory/src/admission_links.rs "$tmp/src/"
-sed -i 's/self.tail = left;//' "$tmp/src/admission_links.rs"
+python3 scripts/mutate.py crates/verus-memory/src/admission_links.rs "$tmp/src/admission_links.rs" \
+    'self.tail = left;' ''
 "$verus" crates/verus-memory/proofs/links.rs
 if "$verus" "$tmp/proofs/links.rs" >"$tmp/log" 2>&1 ||
     ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||

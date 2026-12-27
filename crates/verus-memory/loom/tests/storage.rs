@@ -528,10 +528,6 @@ mod admission {
     const END: usize = usize::MAX;
     include!("../../src/admission_steps.rs");
     include!("../../src/admission_links.rs");
-    macro_rules! queue_items {
-        ($($item:item)*) => { $($item)* };
-    }
-    admission_links!(queue_items);
 
     #[test]
     fn stealing_around_a_reused_owner_hole_preserves_the_pin() {
