@@ -52,6 +52,25 @@ fn rejected_reservation(mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>
     index_attempt!(reserve reserve_mask(seen),id,next,mask.compare_exchange(permission,seen,next))
 }
 
+// The first failed CAS supplies a sealed word, so no second CAS
+// can be attempted. A zero or sealed snapshot exits immediately.
+fn sealed_retry(mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,mut seen:u8)
+    ->(out:Option<u8>)
+    requires old(bits).id()==mask.id(),old(bits).value()>=128,
+    ensures final(bits).id()==mask.id(),final(bits).value()==old(bits).value(),out.is_none(),
+{
+    loop
+        invariant bits.id()==mask.id(),bits.value()==old(bits).value(),bits.value()>=128,
+        decreases if 0<seen<128 {1int} else {0int},
+    {
+        let attempt=rejected_reservation(mask,Tracked(&mut *bits),seen);
+        if let Some(ticket)=refresh_word!(seen,attempt) {
+            return ticket;
+        }
+        assert(seen==bits.value());
+    }
+}
+
 fn return_after_close(mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,id:u8,
     Ghost(now):Ghost<[u8;8]>,Ghost(slots):Ghost<Map<u8,Phase>>)
     requires old(bits).id()==mask.id(),old(bits).value()>=128,

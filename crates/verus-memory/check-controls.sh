@@ -336,6 +336,22 @@ if "$verus" "$tmp/proofs/index_retry.rs" --verify-root --verify-function claim_u
 fi
 echo 'Negative control passed: every stale claim must refresh its word.'
 
+if "$verus" "$tmp/proofs/transport_close.rs" --verify-root --verify-function sealed_retry >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'seen==bits.value()' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: sealed retry must observe the actual winning mask.'
+
+if "$verus" "$tmp/proofs/index_retry.rs" --verify-root --verify-function reserve_until_quiet >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'current==now' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a losing reservation retries with the latest free mask.'
+
 # A different unused lane cannot count as progress by another worker.
 cp crates/verus-memory/src/commit.rs "$tmp/src/"
 sed -i 's/len(b)<=k<7/len(b)<k<7/' "$tmp/proofs/word_cas.rs"

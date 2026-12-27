@@ -3566,3 +3566,27 @@ the candidate and preserve the competing value, including a seal
 observed after an open snapshot. These clients receive their CAS
 results from the success and failure histories. Native execution
 producing the supplied history is still assumed.
+
+### B296. A bounded terminal reservation loop
+
+The production CAS dispatch and refresh operations can run in a
+terminating SC loop once the physical mask is sealed. Its only
+possible back edge follows a failed exchange from a stale open
+snapshot. The refreshed word disables a second CAS. This client
+now handles sealed inline offers and late boxed reservations
+after an interrupted close and a credit return. A negative control
+requires the actual competing mask even though replacing it with
+zero would also reject the offer. The bound applies after sealing.
+It gives no bound under sustained open contention.
+
+### B297. Free-mask retry until a quiet iteration
+
+The claim and publication proofs already admit finite interference.
+The free-mask loop can use the same swap projection with ownership
+partitions for every cut. A failed CAS advances over a changed word
+and must refresh with that word. A grant applies to the latest slot
+partition, even if the numeric mask repeated. Zero may reject at the
+original load while a concurrent return restores capacity. A seal
+cannot disappear. The final quiet iteration supplies termination,
+so this is conditional progress. Interference swaps summarize writes
+and do not occur in the production loop.

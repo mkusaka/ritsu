@@ -1,7 +1,7 @@
 // Every environment step summarizes the successful updates between two
 // observations. We allow arbitrary live slot partitions, including a
 // recycled slot with the same byte ID. The final iteration is quiet.
-include!("index_lifetime.rs");
+include!("transport_close.rs");
 verus! {
 type SlotState=(u8,Map<u8,Phase>);
 spec fn states(words:Seq<[u8;8]>,views:Seq<SlotState>)->bool {
@@ -134,6 +134,71 @@ fn publish_or_close_until_quiet(
             return (i,answer);
         }
         assert(current==encoded(now));
+        assert(words@[i as int]!=words@[j as int]);
+        i+=1;
+    }
+}
+}
+
+verus! {
+type MaskView=([u8;8],Map<u8,Phase>);
+spec fn masks_ok(words:Seq<u8>,views:Seq<MaskView>)->bool {
+    &&& words.len()>0
+    &&& words.len()==views.len()
+    &&& forall|i:int|0<=i<words.len() ==> live_word(low(#[trigger] words[i]),views[i].0,views[i].1)
+    &&& forall|i:int|0<=i && i+1<words.len() && #[trigger] words[i]>=128 ==> words[i+1]>=128
+}
+
+// One speculative mask observation per iteration. A successful CAS
+// acts on the latest ownership partition, even across mask ABA.
+#[verifier::spinoff_prover]
+fn reserve_until_quiet(
+    cell:&PAtomicU8,Tracked(p):Tracked<&mut PermissionU8>,
+    words:&Vec<u8>,Ghost(views):Ghost<Seq<MaskView>>,
+)->(out:(usize,Option<u8>))
+    requires masks_ok(words@,views),old(p).id()==cell.id(),old(p).value()==words@[0],
+    ensures final(p).id()==cell.id(),out.0<words.len(),
+        forall|k:int|0<=k<out.0 ==> #[trigger] words@[k]!=words@[k+1] && 0<words@[k]<128,
+        ({
+            let i=out.0 as int;
+            let j=target(i,words@.len());
+            let v=views[j];
+            match out.1 {
+                None=>(words@[i]==0 || words@[i]>=128) && final(p).value()==words@[j],
+                Some(id)=>words@[i]==words@[j] && 0<words@[j]<128 && id<7
+                    && id==choose_slot(words@[j]).0 && final(p).value()==choose_slot(words@[j]).1
+                    && v.1[id]==Phase::Free
+                    && live_word(final(p).value(),v.0,v.1.insert(id,Phase::Reserved)),
+            }
+        }),
+{
+    let mut current=cell.load(Tracked(&*p));
+    let mut i=0usize;
+    loop
+        invariant masks_ok(words@,views),i<words.len(),p.id()==cell.id(),
+            p.value()==current,current==words@[i as int],
+            forall|k:int|0<=k<i ==> #[trigger] words@[k]!=words@[k+1] && 0<words@[k]<128,
+        decreases words.len()-i,
+    {
+        let j=if i+1<words.len() {i+1} else {i};
+        let now=words[j];
+        let ghost v=views[j as int];
+        if i<j {
+            // Summarize intervening successful writes, as in claim_until_quiet.
+            let _=cell.swap(Tracked(&mut *p),now);
+        }
+        assert(current>=128 ==> now>=128);
+        assert(live_word(low(now),v.0,v.1));
+        proof {projection_mask(now,0);}
+        let attempt=if now>=128 {
+            rejected_reservation(cell,Tracked(&mut *p),current)
+        } else {
+            reserve_attempt(cell,Tracked(&mut *p),current,Ghost(v.0),Ghost(v.1))
+        };
+        if let Some(answer)=refresh_word!(current,attempt) {
+            return (i,answer);
+        }
+        assert(current==now);
         assert(words@[i as int]!=words@[j as int]);
         i+=1;
     }

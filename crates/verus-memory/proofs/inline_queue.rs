@@ -85,7 +85,7 @@ fn insert<T>(q:&mut Inline<T>,value:T,local:bool)->(out:Result<u8,T>)
 {
     let bits=q.mask.load(Tracked(q.bits.borrow()));
     if bits>=128 {
-        let selected=reserve_mask(bits);
+        let selected=sealed_retry(&q.mask,Tracked(q.bits.borrow_mut()),bits);
         assert(selected.is_none());
         return Err(value);
     }
