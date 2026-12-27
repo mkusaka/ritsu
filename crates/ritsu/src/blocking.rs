@@ -14,6 +14,7 @@ use std::{
     task::Poll,
     thread,
 };
+mod drain_poll;
 mod shared;
 pub use shared::{set_max_threads, spawn, JobError};
 
@@ -39,11 +40,8 @@ pub(crate) async fn guarded_drain(
 ) -> io::Result<()> {
     let mut wait = std::pin::pin!(wait);
     std::future::poll_fn(|cx| {
-        if blocked() {
-            Poll::Ready(Err(io::ErrorKind::WouldBlock.into()))
-        } else {
-            wait.as_mut().poll(cx)
-        }
+        drain_poll::poll_unless_blocked(blocked(), || wait.as_mut().poll(cx))
+            .unwrap_or_else(|| Poll::Ready(Err(io::ErrorKind::WouldBlock.into())))
     })
     .await
 }
