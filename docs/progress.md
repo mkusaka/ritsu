@@ -2333,3 +2333,19 @@ cross-platform checks are separate gates.
   the atomic history. The updated thread view has a lower bound, not
   a proven equality. Recheck with the pinned weak verifier before
   claiming the combined result.
+
+## 2026-12-27 — Raw flight history and fair queue evidence
+
+- [Window service](https://github.com/mkusaka/ritsu/actions/runs/52051567250/job/160943605585)
+  verified the finite terminal prefix client and rejected one-window
+  early release. [Raw deallocation](https://github.com/mkusaka/ritsu/actions/runs/52051324502/job/160942821770)
+  also rejected release based on arming alone. These are conditional on
+  authentic observations and allocation rights at the write cut.
+- [Runtime proof run](https://github.com/mkusaka/ritsu/actions/runs/52051877978/job/160944616981)
+  passed drain_batch including the interrupted history, fair_channel
+  and fair_payload. The run failed at the generated fleet mutation
+  because the pinned verifier requires --verify-only-module when
+  selecting a function. Recheck the corrected invocation.
+- Parallel proof workers now take the three generated clients first.
+  Stable ordering within groups preserves the input list including
+  duplicates. Sequential order and proof settings are unchanged.
