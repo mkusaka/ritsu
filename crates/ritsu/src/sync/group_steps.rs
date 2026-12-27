@@ -3,6 +3,9 @@
 macro_rules! group_steps {
     ($emit:ident) => {
         $emit! {
+            fn leave_group(ticket:&mut Option<u128>) -> Option<u128> {
+                ticket.take()
+            }
             fn arrives_last(queued:usize, target:usize, registered:bool) -> bool {
                 !registered && queued == target - 1
             }

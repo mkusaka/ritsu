@@ -63,18 +63,25 @@ fn cancellation_racing_last_arrival_removes_only_its_own_key() {
         let other = shared.clone();
         let peer = thread::spawn(move || {
             let mut q = other.lock().unwrap();
-            if arrives_last(q.len(), 2, false) {
+            let leader = arrives_last(q.len(), 2, false);
+            if leader {
                 assert_eq!(detach(&mut q).get(&early), Some(&1));
-                true
-            } else {
-                book(&mut q, &mut next, 2);
-                false
             }
+            drop(q);
+            let key = book(&mut other.lock().unwrap(), &mut next, 2);
+            (leader, key)
         });
-        let cancelled = withdraw(&mut shared.lock().unwrap(), early);
-        let leader = peer.join().unwrap();
+        let mut ticket = Some(early);
+        let id = leave_group(&mut ticket).unwrap();
+        let cancelled = withdraw(&mut shared.lock().unwrap(), id);
+        let (leader, later) = peer.join().unwrap();
         assert_eq!(leader, cancelled.is_none());
-        assert_eq!(shared.lock().unwrap().is_empty(), leader);
+        assert_eq!(cancelled, (!leader).then_some(1));
+        assert!(leave_group(&mut ticket).is_none());
+        assert!(later > early);
+        let queue = shared.lock().unwrap();
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue.get(&later), Some(&2));
     });
 }
 

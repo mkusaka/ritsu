@@ -1,11 +1,15 @@
 include!("subscription.rs");
 include!("../src/sync/group_steps.rs");
 macro_rules! group_client {
-    (fn arrives_last($q:ident:usize,$t:ident:usize,$r:ident:bool)->bool $last:block
+    (fn leave_group($id:ident:&mut Option<u128>)->Option<u128> $leave:block
+     fn arrives_last($q:ident:usize,$t:ident:usize,$r:ident:bool)->bool $last:block
      fn add_work($a:ident:&mut usize)->bool $add:block
      fn finish_work($f:ident:&mut usize)->bool $finish:block
      fn work_ready($m:ident:usize,$s:ident:bool)->bool $ready:block) => {
         verus! {
+            fn leave_group($id:&mut Option<u128>)->(out:Option<u128>)
+                ensures out==*old($id),final($id).is_none(),
+            $leave
             fn arrives_last($q:usize,$t:usize,$r:bool)->(out:bool)
                 requires $t>0,
                 ensures out==(!$r && $q+1==$t),
@@ -95,5 +99,60 @@ fn wait_for_work<W>(q:&mut BTreeMap<u128,W>, next:&mut u128, ticket:&mut Option<
 {
     let recheck=work_ready(remaining,ticket.is_some());
     poll_retry(q,next,ticket,observer,recheck)
+}
+}
+
+verus! {
+// The local ticket can be disarmed before acquiring the queue lock.
+// The queue observed then may already represent another generation.
+fn withdraw_group<W>(q:&mut BTreeMap<u128,W>,ticket:&mut Option<u128>)->(out:Option<W>)
+    requires btree_map_wf(old(q)),
+    ensures btree_map_wf(final(q)),final(ticket).is_none(),
+        match *old(ticket) {
+            None=>out.is_none() && final(q)@==old(q)@,
+            Some(id)=>final(q)@==old(q)@.remove(id)
+                && out==if old(q)@.contains_key(id){Some(old(q)@[id])}else{None},
+        },
+{
+    if let Some(id)=leave_group(ticket) {
+        withdraw(q,id)
+    } else {
+        None
+    }
+}
+
+// The last participant or worker can publish before cancellation enters
+// the lock. Even after a new enrollment, only one owner has the observer.
+fn cancellation_race<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,id:u128,
+    later:W,published:bool)->(out:(Option<W>,Option<BTreeMap<u128,W>>))
+    requires btree_map_wf(old(q)),fresh(old(q)@,*old(next)),old(q)@.contains_key(id),
+        id<*old(next),*old(next)<u128::MAX,
+    ensures btree_map_wf(final(q)),fresh(final(q)@,*final(next)),
+        *final(next)==*old(next)+1,
+        if published {
+            out.0.is_none() && out.1.is_some() && out.1.unwrap()@==old(q)@
+            && final(q)@==Map::<u128,W>::empty().insert(*old(next),later)
+        } else {
+            out.0==Some(old(q)@[id]) && out.1.is_none()
+            && final(q)@==old(q)@.remove(id).insert(*old(next),later)
+        },
+{
+    let mut ticket=Some(id);
+    let batch=if published {
+        let detached=detach(q);
+        assert(q@ =~= Map::<u128,W>::empty());
+        assert(fresh(q@,*next));
+        Some(detached)
+    } else { None };
+    book(q,next,later);
+    let retired=withdraw_group(q,&mut ticket);
+    if published {
+        assert(q@ =~= Map::<u128,W>::empty().insert(*old(next),later));
+    } else {
+        assert(q@ =~= old(q)@.remove(id).insert(*old(next),later));
+    }
+    let again=withdraw_group(q,&mut ticket);
+    assert(again.is_none());
+    (retired,batch)
 }
 }

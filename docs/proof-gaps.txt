@@ -44,12 +44,10 @@ direct  crates/ritsu/src/channel_hint.rs publish
 direct  crates/ritsu/src/compact.rs tick
 direct  crates/ritsu/src/coop.rs defer
 direct  crates/ritsu/src/coop.rs with_budget
-direct  crates/ritsu/src/future/set.rs drop
 direct  crates/ritsu/src/future/set.rs pop
 direct  crates/ritsu/src/future/set.rs register
 direct  crates/ritsu/src/future/set.rs retain
 direct  crates/ritsu/src/future/set.rs unpop
-direct  crates/ritsu/src/future/set.rs wake_by_ref
 direct  crates/ritsu/src/future/shared.rs leave
 direct  crates/ritsu/src/future/shared.rs poll
 direct  crates/ritsu/src/future/shared.rs publish
@@ -87,8 +85,6 @@ direct  crates/ritsu/src/sim.rs register
 direct  crates/ritsu/src/stdio.rs read
 direct  crates/ritsu/src/supervisor.rs submit
 direct  crates/ritsu/src/sync.rs drop
-direct  crates/ritsu/src/sync/groups.rs drop
-direct  crates/ritsu/src/sync/groups.rs drop
 direct  crates/ritsu/src/sync/initialization.rs notify_one
 direct  crates/ritsu/src/sync/initialization.rs publish
 direct  crates/ritsu/src/sync/initialization.rs wait

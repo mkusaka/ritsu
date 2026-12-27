@@ -278,8 +278,8 @@ proof fn shared_repoll(model:TempPred<Relay>,goal:nat)
 // One physical child queue at the owner cuts. The deque may contain
 // unrelated keys and late wakes of removed children. The claim in the
 // budget guard is still the first logical queue entry.
-use std::collections::{BTreeMap,VecDeque};
-use vstd::std_specs::btree::*;
+include!("../../ritsu/proofs/support/future_registry.rs");
+use std::collections::VecDeque;
 use vstd::atomic::{PAtomicBool,PermissionBool};
 
 verus! {
@@ -822,7 +822,7 @@ impl ChildQueue {
     {
         let key=self.key;
         self.append(key);
-        parent.take()
+        take_parent(parent)
     }
 
     // Project VecDeque::clear to an empty logical deque. No live entry
@@ -845,7 +845,7 @@ impl ChildQueue {
             }
             assert(!self.ready@.contains(self.key));
         }
-        parent.take()
+        take_parent(parent)
     }
 }
 
@@ -898,9 +898,9 @@ fn cancel_parent_wait<T,W>(child:T,waker:W,first:bool)->(out:(T,W))
     let mut parent=Some(waker);
     let already=queue.request();
     assert(!already);
-    let retired=if first {parent.take()}else{None};
+    let retired=if first {take_parent(&mut parent)}else{None};
     let dispatched=queue.publish_parent(&mut parent);
-    let retired=if first {retired}else{parent.take()};
+    let retired=if first {retired}else{take_parent(&mut parent)};
     assert(parent.is_none() && queue.ready@[0]==4);
     queue.pop();
     let value=queue.claim_child(&mut registry).unwrap();

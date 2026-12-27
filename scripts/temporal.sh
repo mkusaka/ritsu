@@ -600,7 +600,8 @@ echo 'Rejected withdrawal that strands a waiting clone of Shared.'
 
 # Both completion (including unwind) and explicit removal must set the
 # queued bit permanently. A stale publication can already be in flight.
-sed 's/let _=self.flag.swap(Tracked(self.right.borrow_mut()),true);//' \
+sed -e 's/let _=self.flag.swap(Tracked(self.right.borrow_mut()),true);//' \
+    -e 's|../../ritsu/proofs/support/future_registry.rs|../../crates/ritsu/proofs/support/future_registry.rs|' \
     "$future_service" >"$tmp/child_retirement.rs"
 for method in complete_child remove_child; do
     if "$verus" "${tla_args[@]}" --verify-root --verify-function "*$method*" "$tmp/child_retirement.rs" >"$tmp/log" 2>&1 ||

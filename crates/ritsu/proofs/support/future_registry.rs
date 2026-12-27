@@ -2,11 +2,15 @@ use std::collections::BTreeMap;
 use vstd::std_specs::btree::*;
 include!("../../src/future/registry_steps.rs");
 macro_rules! checked_registry {
-    (fn registry_next($n:ident:&mut u64)->Option<u64> $next:block
+    (fn take_parent<W>($slot:ident:&mut Option<W>)->Option<W> $take:block
+     fn registry_next($n:ident:&mut u64)->Option<u64> $next:block
      fn registry_put<E>($a:ident:&mut BTreeMap<u64,E>,$k:ident:u64,$e:ident:E) $put:block
      fn registry_live<E>($b:ident:&BTreeMap<u64,E>,$l:ident:u64)->bool $live:block
      fn registry_pull<E>($c:ident:&mut BTreeMap<u64,E>,$m:ident:u64)->Option<E> $pull:block) => {
         verus! {
+            fn take_parent<W>($slot:&mut Option<W>)->(out:Option<W>)
+                ensures out==*old($slot),final($slot).is_none(),
+            $take
             fn registry_next($n:&mut u64)->(out:Option<u64>)
                 ensures if *old($n)<u64::MAX {
                         out==Some(*old($n)) && *final($n)==*old($n)+1

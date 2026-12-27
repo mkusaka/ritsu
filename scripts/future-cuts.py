@@ -46,7 +46,7 @@ def check(child, shared, weak):
         r"ifself\.queued\.swap\((true,Ordering::\w+)\)\{return;\}"
         r"letSome\(queue\)=self\.queue\.upgrade\(\)else\{return;\};"
         r"letparent=\{letmutwoken=queue\.0\.lock\(\)\.unwrap\(\);"
-        r"woken\.children\.push_back\(self\.clone\(\)\);woken\.parent\.take\(\)\};"
+        r"woken\.children\.push_back\(self\.clone\(\)\);take_parent\(&mutwoken\.parent\)\};"
         r"ifletSome\(parent\)=parent\{parent\.wake\(\);\}", wake)
     claim = re.findall(r"child\.queued\.swap\((false,Ordering::\w+)\);", poll)
     if not publish or len(claim) != 1:
@@ -88,7 +88,7 @@ def check(child, shared, weak):
     if waiter != compact("""
         fn drop(&mut self){
             if let Some(owner)=self.owner.take(){
-                let old=(self.queue)(owner).0.lock().unwrap().parent.take();
+                let old=take_parent(&mut (self.queue)(owner).0.lock().unwrap().parent);
                 crate::primitives::retire_committed(old);
             }
         }
@@ -109,7 +109,7 @@ def check(child, shared, weak):
     ordered(body(child, "fn retire("),
             f"let queued=child.queued.swap({retirement[0]});",
             "if self.children.is_empty(){let old={let mut woken=self.queue.0.lock().unwrap();",
-            "woken.children.clear();woken.parent.take()};",
+            "woken.children.clear();take_parent(&mutwoken.parent)};",
             "self.stale=0;crate::primitives::retire_committed(old);",
             "}else if queued{self.stale+=1;",
             "self.queue.retain(|key|registry_live(&self.children,key.0));")
@@ -200,10 +200,10 @@ if __name__ == "__main__":
     check(child, shared, weak)
     controls = [
         (child.replace("wait.owner=None;", ""), shared),
-        (child.replace("(self.queue)(owner).0.lock().unwrap().parent.take()", "None"), shared),
+        (child.replace("take_parent(&mut(self.queue)(owner).0.lock().unwrap().parent)", "None"), shared),
         (child.replace("letqueued=child.queued.swap(true,Ordering::AcqRel);",
                        "letqueued=child.queued.swap(true,Ordering::Relaxed);"), shared),
-        (child.replace("woken.children.clear();woken.parent.take()", "None"), shared),
+        (child.replace("woken.children.clear();take_parent(&mutwoken.parent)", "None"), shared),
         (child.replace("crate::primitives::retire_committed(old);", "drop(old);"), shared),
         (child.replace("self.owner.retire(child);", ""), shared),
         (child.replace("guard.child=None;", ""), shared),

@@ -27,7 +27,7 @@ struct Woken {
 
 impl Drop for Woken {
     fn drop(&mut self) {
-        crate::primitives::retire_committed(self.parent.take());
+        crate::primitives::retire_committed(take_parent(&mut self.parent));
     }
 }
 
@@ -84,7 +84,7 @@ impl Wake for Child {
         let parent = {
             let mut woken = queue.0.lock().unwrap();
             woken.children.push_back(self.clone());
-            woken.parent.take()
+            take_parent(&mut woken.parent)
         };
         if let Some(parent) = parent {
             parent.wake();
@@ -225,7 +225,7 @@ impl<F> FutureSet<F> {
             let old = {
                 let mut woken = self.queue.0.lock().unwrap();
                 woken.children.clear();
-                woken.parent.take()
+                take_parent(&mut woken.parent)
             };
             self.stale = 0;
             crate::primitives::retire_committed(old);
@@ -251,7 +251,7 @@ struct ParentWait<'a, S, Q: Fn(&S) -> &ReadyQueue> {
 impl<S, Q: Fn(&S) -> &ReadyQueue> Drop for ParentWait<'_, S, Q> {
     fn drop(&mut self) {
         if let Some(owner) = self.owner.take() {
-            let old = (self.queue)(owner).0.lock().unwrap().parent.take();
+            let old = take_parent(&mut (self.queue)(owner).0.lock().unwrap().parent);
             crate::primitives::retire_committed(old);
         }
     }

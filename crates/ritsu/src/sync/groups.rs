@@ -81,7 +81,7 @@ impl Future for Arrival<'_> {
 }
 impl Drop for Arrival<'_> {
     fn drop(&mut self) {
-        if let Some(id) = self.ticket {
+        if let Some(id) = leave_group(&mut self.ticket) {
             let old = self.barrier.queue.lock().unwrap().remove(id);
             crate::primitives::retire_observer(old);
         }
@@ -129,7 +129,7 @@ impl Future for Completion<'_> {
 }
 impl Drop for Completion<'_> {
     fn drop(&mut self) {
-        if let Some(id) = self.ticket {
+        if let Some(id) = leave_group(&mut self.ticket) {
             let old = self.shared.lock().unwrap().queue.remove(id);
             crate::primitives::retire_observer(old);
         }

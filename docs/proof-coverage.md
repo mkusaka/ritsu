@@ -159,7 +159,7 @@ proof without counting as a gap.
 | no-source | 9 |
 | model-only | 13 |
 | not-run | 0 |
-| direct | 96 |
+| direct | 92 |
 
 | Shared body | Production modules | Proof roots | Loom |
 | --- | --- | --- | --- |
@@ -201,7 +201,7 @@ proof without counting as a gap.
 | ritsu/fs_steps `cursor_steps!` | ritsu/fs | ritsu/proofs/file_cursor, ritsu/proofs/owned_cursor, ritsu/proofs/position, verus-async/temporal/cursor | ritsu/file_cursor |
 | ritsu/fs_steps `emit_lease!` | ritsu/fs | ritsu/proofs/file_cursor, ritsu/proofs/owned_cursor, ritsu/proofs/position, verus-async/temporal/cursor | ritsu/file_cursor |
 | ritsu/fs_steps `emit_release!` | ritsu/fs | ritsu/proofs/file_cursor, ritsu/proofs/owned_cursor, ritsu/proofs/position, verus-async/temporal/cursor | ritsu/file_cursor |
-| ritsu/future/registry_steps `future_registry_steps!` | ritsu/future/set | ritsu/proofs/ordered_set, ritsu/proofs/panic_payload, verus-async/temporal/ordered | ritsu/futures |
+| ritsu/future/registry_steps `future_registry_steps!` | ritsu/future/set | ritsu/proofs/ordered_set, ritsu/proofs/panic_payload, verus-async/temporal/future_service, verus-async/temporal/ordered | ritsu/futures |
 | ritsu/future/set `registry_items!` | ritsu/future/set | none | ritsu/futures |
 | ritsu/future/shared | ritsu/future/shared | none | ritsu/futures |
 | ritsu/future_steps `window_steps!` | ritsu/future | ritsu/proofs/panic_payload, ritsu/proofs/window | none |

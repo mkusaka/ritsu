@@ -2,6 +2,10 @@
 macro_rules! future_registry_steps {
     ($wrap:ident) => {
         $wrap! {
+            fn take_parent<W>(slot:&mut Option<W>) -> Option<W> {
+                slot.take()
+            }
+
             fn registry_next(next:&mut u64) -> Option<u64> {
                 let current = *next;
                 match current.checked_add(1) {
