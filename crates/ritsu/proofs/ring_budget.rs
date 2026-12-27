@@ -31,10 +31,10 @@ macro_rules! budget {
 }
 ring_budget_steps!(budget);
 verus! {
-spec fn held(c:Option<usize>)->int {if c.is_none() {0} else {c.unwrap() as int}}
+pub open spec fn held(c:Option<usize>)->int {if c.is_none() {0} else {c.unwrap() as int}}
 
 // Other reservations can change between calls. Their sum is framed.
-fn settle(free:&mut usize,c:&mut Option<usize>,exit:bool,n:usize,Ghost(other):Ghost<nat>)
+pub fn settle(free:&mut usize,c:&mut Option<usize>,exit:bool,n:usize,Ghost(other):Ghost<nat>)
     requires *old(free)+held(*old(c))+other<=usize::MAX,
     ensures *final(free)+held(*final(c))+other==*old(free)+held(*old(c))+other,
         if exit && n==0 {final(c).is_none()} else {*old(c)==*final(c)},

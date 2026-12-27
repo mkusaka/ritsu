@@ -123,6 +123,49 @@ mod tests {
     }
 
     #[test]
+    fn retirement_callback_can_reuse_only_exited_capacity() {
+        use std::future::Future;
+        use std::task::{Context, Wake, Waker};
+
+        struct Replace(RingBudget, Mutex<Option<Charge>>);
+        impl Wake for Replace {
+            fn wake(self: Arc<Self>) {
+                *self.1.lock().unwrap() = self.0.reserve(3).ok();
+            }
+        }
+
+        for early_exit in [false, true] {
+            let budget = RingBudget::new(4);
+            let other = budget.reserve(1).unwrap();
+            let (recovery, guard, done) = pending(&budget);
+            let mut exit = Some(guard);
+            let callback = Arc::new(Replace(budget.clone(), Mutex::new(None)));
+            let waker = Waker::from(callback.clone());
+            let mut cx = Context::from_waker(&waker);
+            let mut wait = std::pin::pin!(recovery.wait_for_retirement());
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            if early_exit {
+                drop(exit.take());
+            }
+            assert_eq!(budget.available(), 0);
+            recovery.report(done);
+            assert!(wait.as_mut().poll(&mut cx).is_ready());
+            let replacement = callback.1.lock().unwrap().take();
+            assert_eq!(replacement.is_some(), early_exit);
+            assert_eq!(budget.available(), 0);
+            drop(exit);
+            recovery.report(done);
+            if let Some(charge) = replacement {
+                assert_eq!(budget.available(), 0);
+                charge.refund();
+            }
+            assert_eq!(budget.available(), 3);
+            other.refund();
+            assert_eq!(budget.available(), 4);
+        }
+    }
+
+    #[test]
     fn terminal_and_exit_must_both_arrive() {
         for first in [false, true] {
             let budget = RingBudget::new(4);

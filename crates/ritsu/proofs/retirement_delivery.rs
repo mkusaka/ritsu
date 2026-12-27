@@ -1,6 +1,8 @@
 // Two registered retirement listeners and a final zero-slot report.
 // A true callback result represents a contained panic.
 include!("retirement_wait.rs");
+mod capacity { include!("ring_budget.rs"); }
+use capacity::{held,settle};
 
 verus! {
 fn deliver_pair<T,W,F:Fn(W,usize)->bool>(slots:&[Option<T>],a:W,b:W,invoke:F)
@@ -101,11 +103,16 @@ verus! {
 // Scan the live slot image before transferring any listener. The live queue
 // is untouched while there is debt. A zero image transfers every ticket.
 fn scan_delivery<T,W,F:Fn(W,usize)->bool>(
+    free:&mut usize,charge:&mut Option<usize>,exited:bool,Ghost(other):Ghost<nat>,
     slots:&[Option<T>],head:&mut Head<Option<W>>,q:&mut Tail<Option<W>>,invoke:F)
     ->(out:(usize,Ghost<Map<u128,Option<bool>>>))
     requires btree_map_wf(old(q)),fifo(*old(head),old(q)@),
+        *old(free)+held(*old(charge))+other<=usize::MAX,
         forall|w:W| #[trigger] invoke.requires((w,0usize)),
     ensures btree_map_wf(final(q)),fifo(*final(head),final(q)@),
+        *final(free)+held(*final(charge))+other==*old(free)+held(*old(charge))+other,
+        if exited && out.0==0 { final(charge).is_none() }
+        else { *final(charge)==*old(charge) && *final(free)==*old(free) },
         out.0==remaining(slots@,slots@.len()),
         out.0==0 <==> forall|k:int|0<=k<slots.len() ==> (#[trigger] slots@[k]).is_none(),
         ({
@@ -126,6 +133,9 @@ fn scan_delivery<T,W,F:Fn(W,usize)->bool>(
         }),
 {
     let count=outstanding(slots);
+    let release=exited || cfg!(notify_implies_exit_control);
+    settle(free,charge,release,count,Ghost(other));
+    assert(exited || *charge==*old(charge));
     if count>0 && !cfg!(premature_delivery_control) {
         return (count,Ghost(Map::empty()));
     }

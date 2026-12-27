@@ -1183,3 +1183,18 @@ with a panic must still deliver the detached peer once. These cases
 exercise the real head and B-tree value iteration. The proof uses
 repeated minimum selection as the abstract traversal and trusts that
 the standard iterator visits every remaining value in order.
+
+### Capacity seen from a retirement callback
+
+The combined scan uses the same outstanding count for settlement and
+notification. The budget's release step runs first under the status lock.
+With a live slot the map and credit stay unchanged. With no slots the
+listener batch detaches, but the charge is refunded only if exit was
+observed. The proof frames independent reservations. It does not assume
+a callback is guaranteed to win a reservation against competing openers.
+
+The [native and Miri checks](https://github.com/mkusaka/ritsu/actions/runs/52073178674/job/161012461411)
+hold one unrelated unit, then try to reserve three units inside the
+notification itself. With no competing opener, only the exit-first case
+permits replacement there. A second terminal report cannot refund the new
+reservation. A negative proof control treats notification as exit.

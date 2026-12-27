@@ -418,3 +418,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/retirement_deliv
     exit 1
 fi
 echo 'Rejected detaching the monitor while loans are outstanding.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/retirement_delivery.rs --cfg notify_implies_exit_control --verify-root --verify-function scan_delivery >"$tmp/exit" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/exit" ||
+   ! grep -Fq 'assert(exited || *charge==*old(charge))' "$tmp/exit"; then
+    cat "$tmp/exit" >&2
+    exit 1
+fi
+echo 'Rejected treating retirement notification as evidence of owner exit.'
