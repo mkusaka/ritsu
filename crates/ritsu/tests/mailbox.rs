@@ -180,23 +180,24 @@ fn receiver_wake_cannot_mask_commit_or_last_close() {
     );
 }
 
+#[derive(Default)]
+struct Probe {
+    called: AtomicBool,
+    spent: AtomicBool,
+}
+impl Wake for Probe {
+    fn wake(self: Arc<Self>) {
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut checkpoint = std::pin::pin!(ritsu::coop::checkpoint());
+        if checkpoint.as_mut().poll(&mut cx).is_ready() {
+            self.spent.store(true, Ordering::Relaxed);
+        }
+        self.called.store(true, Ordering::Relaxed);
+    }
+}
+
 #[test]
 fn committed_send_spends_its_last_unit_before_waking_a_receiver() {
-    #[derive(Default)]
-    struct Probe {
-        called: AtomicBool,
-        spent: AtomicBool,
-    }
-    impl Wake for Probe {
-        fn wake(self: Arc<Self>) {
-            let mut cx = Context::from_waker(Waker::noop());
-            let mut checkpoint = std::pin::pin!(ritsu::coop::checkpoint());
-            if checkpoint.as_mut().poll(&mut cx).is_ready() {
-                self.spent.store(true, Ordering::Relaxed);
-            }
-            self.called.store(true, Ordering::Relaxed);
-        }
-    }
     let (tx, mut rx) = channel();
     let probe = Arc::new(Probe::default());
     let waker = Waker::from(probe.clone());
@@ -212,4 +213,80 @@ fn committed_send_spends_its_last_unit_before_waking_a_receiver() {
         assert!(!probe.spent.load(Ordering::Relaxed));
     });
     assert_eq!(recv.as_mut().poll(&mut cx), std::task::Poll::Ready(Ok(7)));
+}
+
+#[test]
+fn detached_values_can_reenter_through_the_last_producers() {
+    use std::sync::atomic::AtomicUsize;
+
+    struct Offer {
+        producer: Option<ritsu::mailbox::Sender<Offer>>,
+        slot: usize,
+        seen: Arc<AtomicUsize>,
+    }
+    impl Drop for Offer {
+        fn drop(&mut self) {
+            let Some(producer) = self.producer.take() else {
+                return;
+            };
+            let late = Offer {
+                producer: None,
+                slot: self.slot,
+                seen: self.seen.clone(),
+            };
+            let Err(TrySendError::Closed(back)) = producer.try_send(late) else {
+                panic!("a detached value must observe closure");
+            };
+            assert_eq!(back.slot, self.slot);
+            assert!(Arc::ptr_eq(&back.seen, &self.seen));
+            let bit = 1 << self.slot;
+            assert_eq!(self.seen.fetch_or(bit, Ordering::Relaxed) & bit, 0);
+        }
+    }
+
+    for preclose in [false, true] {
+        let (tx, rx) = channel();
+        let seen = Arc::new(AtomicUsize::new(0));
+        for slot in 0..CAPACITY {
+            let offer = Offer {
+                producer: Some(tx.clone()),
+                slot,
+                seen: seen.clone(),
+            };
+            assert!(tx.try_send(offer).is_ok());
+        }
+        if preclose {
+            assert!(rx.close());
+        }
+        // All surviving producer handles are inside the retired array.
+        drop(tx);
+        drop(rx);
+        assert_eq!(seen.load(Ordering::Relaxed), (1 << CAPACITY) - 1);
+        assert_eq!(Arc::strong_count(&seen), 1);
+    }
+}
+
+#[test]
+fn committed_receive_spends_its_last_unit_before_waking_a_sender() {
+    let (tx, mut rx) = channel();
+    for item in 0..CAPACITY {
+        tx.try_send(item).unwrap();
+    }
+    let probe = Arc::new(Probe::default());
+    let waker = Waker::from(probe.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut send = std::pin::pin!(tx.send(CAPACITY));
+    assert!(send.as_mut().poll(&mut cx).is_pending());
+    LocalExecutor::new().run_until(async {
+        for _ in 1..ritsu::coop::DEFAULT_BUDGET {
+            ritsu::coop::checkpoint().await;
+        }
+        assert_eq!(rx.recv().await, Ok(0));
+        assert!(probe.called.load(Ordering::Relaxed));
+        assert!(!probe.spent.load(Ordering::Relaxed));
+    });
+    assert_eq!(send.as_mut().poll(&mut cx), std::task::Poll::Ready(Ok(())));
+    for item in 1..=CAPACITY {
+        assert_eq!(rx.try_recv(), Ok(item));
+    }
 }

@@ -159,7 +159,7 @@ proof fn empty<T>(s:Seq<Option<T>>)
 fn send<T>(cell:&PAtomicU64,Tracked(p):Tracked<&mut PermissionU64>,
     slots:&mut [Option<T>;7],sealed:bool,value:T,Ghost(b):Ghost<[u8;8]>)->(reply:Result<(),T>)
     requires old(p).id()==cell.id(),old(p).value()==enc(b),valid(b),sealed==closed(b),
-        aligned(contents(b),old(slots)@),
+        !sealed ==> aligned(contents(b),old(slots)@),
     ensures final(p).id()==cell.id(),reply.is_ok()==(!sealed && len(b)<7),
         reply.is_err() ==> reply==Err(value) && final(slots)@==old(slots)@ && final(p).value()==enc(b),
         reply.is_ok() ==> mailbox(final(p).value(),final(slots)@,
@@ -210,9 +210,10 @@ fn receive<T>(cell:&PAtomicU64,Tracked(p):Tracked<&mut PermissionU64>,
 fn close_mailbox<T>(cell:&PAtomicU64,Tracked(p):Tracked<&mut PermissionU64>,
     slots:&[Option<T>;7],sealed:&mut bool,Ghost(b):Ghost<[u8;8]>)->(changed:bool)
     requires old(p).id()==cell.id(),old(p).value()==enc(b),valid(b),*old(sealed)==closed(b),
-        aligned(contents(b),slots@),
+        !*old(sealed) ==> aligned(contents(b),slots@),
     ensures final(p).id()==cell.id(),changed==!closed(b),*final(sealed),
-        mailbox(final(p).value(),slots@,payloads(contents(b),slots@),true),
+        *old(sealed) ==> final(p).value()==old(p).value(),
+        aligned(contents(b),slots@) ==> mailbox(final(p).value(),slots@,payloads(contents(b),slots@),true),
 {
     if *sealed {return false;}
     *sealed=true;
@@ -232,5 +233,33 @@ fn discard<T>(slots:&mut [Option<T>;7],Ghost(b):Ghost<[u8;8]>)->(out:[Option<T>;
         forall|i:int|0<=i<7 ==> #[trigger] final(slots)@[i].is_none(),
 {
     retire(slots)
+}
+}
+
+verus! {
+// Receiver retirement intentionally breaks ticket/slot alignment. The
+// surviving producers use only the sealed branch, including on reentry
+// from destruction of an element in the detached array.
+fn retire_then_reject<T>(cell:&PAtomicU64,Tracked(p):Tracked<&mut PermissionU64>,
+    slots:&mut [Option<T>;7],sealed:&mut bool,value:T,Ghost(b):Ghost<[u8;8]>)
+    ->(out:([Option<T>;7],Result<(),T>,Ghost<[u8;8]>))
+    requires old(p).id()==cell.id(),old(p).value()==enc(b),valid(b),
+        *old(sealed)==closed(b),aligned(contents(b),old(slots)@),
+    ensures final(p).id()==cell.id(),*final(sealed),out.0==*old(slots),out.1==Err(value),
+        final(p).value()==enc(out.2@),valid(out.2@),closed(out.2@),
+        full(final(slots)@)==0,forall|i:int|0<=i<7 ==> #[trigger] final(slots)@[i].is_none(),
+        aligned(contents(out.2@),out.0@),
+        payloads(contents(out.2@),out.0@)==payloads(contents(b),old(slots)@),
+        len(b)>0 ==> !aligned(contents(out.2@),final(slots)@),
+{
+    let _=close_mailbox(cell,Tracked(&mut *p),slots,sealed,Ghost(b));
+    let ghost c=choose|a:[u8;8]| #[trigger] enc(a)==p.value() && valid(a) && closed(a)
+        && aligned(contents(a),slots@) && payloads(contents(a),slots@)==payloads(contents(b),old(slots)@);
+    let detached=discard(slots,Ghost(c));
+    let rejected=send(cell,Tracked(&mut *p),slots,*sealed,value,Ghost(c));
+    let again=close_mailbox(cell,Tracked(&mut *p),slots,sealed,Ghost(c));
+    assert(!again);
+    assert(contents(c).len()==contents(b).len());
+    (detached,rejected,Ghost(c))
 }
 }

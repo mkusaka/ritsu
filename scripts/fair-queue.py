@@ -255,6 +255,51 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
     """)
     exact(priority, "fn try_send(", "self.send_now(priority,value,false)")
     exact(priority, "fn try_recv(", "self.recv_now(false)")
+    # Only the closed branches are sound after receiver retirement. A
+    # nonempty packed word can then point at the detached array.
+    inner = mailbox.partition("impl<T>Inner<T>{")[2].partition("structProducers<T>")[0]
+    exact(inner, "fn close(", """
+        {
+            let mut slots=self.slots.lock().unwrap();
+            if slots.closed{return false;}
+            slots.closed=true;
+            self.tickets.close();
+        }
+        self.writable.notify_guarded();
+        self.readable.notify_guarded();
+        true
+    """)
+    exact(mailbox, "fn recv_now(", """
+        let value={
+            let mut slots=self.slots.lock().unwrap();
+            let id=self.tickets.try_recv().map_err(|error|match error{
+                tickets::RecvError::Empty=>TryRecvError::Empty,
+                tickets::RecvError::Closed=>TryRecvError::Closed,
+            })?;
+            reclaim(&mut slots.values,id)
+        };
+        if metered{crate::coop::spend();}
+        self.writable.notify_guarded();
+        Ok(value)
+    """)
+    exact(mailbox, "fn send_now(", """
+        let inner=&self.0.as_ref().0;
+        {
+            let mut slots=inner.slots.lock().unwrap();
+            if slots.closed{return Err(TrySendError::Closed(value));}
+            let Some(id)=vacancy(&slots.values)else{return Err(TrySendError::Full(value));};
+            inner.tickets.try_send(id).expect("free slot implies ticket capacity");
+            install(&mut slots.values,id,value);
+        }
+        if metered{crate::coop::spend();}
+        inner.readable.notify_guarded();
+        Ok(())
+    """)
+    exact(mailbox.partition("DropforReceiver<T>")[2], "fn drop(", """
+        self.close();
+        let discarded=retire(&mut self.inner.slots.lock().unwrap().values);
+        crate::primitives::run_batch(discarded,drop);
+    """)
     exact(mailbox, "fn try_send(", "self.send_now(value,false)")
     exact(mailbox, "fn try_recv(", "self.inner.recv_now(false)")
     for text, operation in [
@@ -270,8 +315,6 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         (mailbox, "loop{std::future::poll_fn(crate::coop::poll_available).await;if let Some(done)=resolve_receive(self.inner.recv_now(true)){"),
         (mailbox, "if done.is_err(){crate::coop::spend();}return done.map_err(SendError);"),
         (mailbox, "if done.is_none(){crate::coop::spend();}return done.ok_or(RecvError);"),
-        (mailbox, "install(&mut slots.values,id,value);}if metered{crate::coop::spend();}inner.readable.notify_guarded();"),
-        (mailbox, "reclaim(&mut slots.values,id)};if metered{crate::coop::spend();}self.writable.notify_guarded();"),
         (channel, "if self.ready_first(&mut state){if crate::coop::exhausted(){drop(state);return crate::coop::defer(cx);}crate::coop::spend();return Poll::Ready(operation("),
         (channel, "if start_writer(before,shared.limit){state.writers.select()}else{None}"),
         (channel, "if !detach_batch(&mut state.queue,out){return Err(RecvError);}shared.hint.publish(shared.limit,state.queue.len());"),
@@ -357,6 +400,12 @@ if __name__ == "__main__":
         (7, "self.send_now(priority,value,true)", "self.send_now(priority,value,false)"),
         (7, "self.recv_now(true)", "self.recv_now(false)"),
         (7, "letfirst=queue.is_empty();", "crate::coop::spend();letfirst=queue.is_empty();"),
+        (8, "ifslots.closed{returnfalse;}", ""),
+        (8, "ifslots.closed{returnErr(TrySendError::Closed(value));}", ""),
+        (8, "self.close();letdiscarded", "letdiscarded"),
+        (8, "slots.closed=true;self.tickets.close();", "self.tickets.close();"),
+        (8, "tickets::RecvError::Closed=>TryRecvError::Closed", "tickets::RecvError::Closed=>TryRecvError::Empty"),
+        (8, "ifmetered{crate::coop::spend();}self.writable.notify_guarded();", "self.writable.notify_guarded();ifmetered{crate::coop::spend();}"),
         (8, "ifdone.is_none()", "iftrue"),
         (8, "ifdone.is_err()", "iftrue"),
         (8, "ifmetered{crate::coop::spend();}inner.readable.notify_guarded();", "inner.readable.notify_guarded();ifmetered{crate::coop::spend();}"),

@@ -46,10 +46,16 @@ the payload sequence.
 Verus checks the production vacancy, insertion, reclamation and retirement
 bodies. The composition proves that insertion appends, removal returns the
 oldest value, closure preserves the pending sequence and receiver teardown
-moves the entire array out. Residual tickets are unreachable after that
-exclusive receiver retires. The proof trusts the mutex coupling, actual
+moves the entire array out. After retirement the ticket word can still
+name slots whose values now belong to the detached array. For nonempty
+mailboxes that state cannot satisfy live alignment. A producer needs
+only the sealed flag to reject its original input. The
+`retire_then_reject` client follows close, detachment, a late send and
+last-producer close using the same atomic permission, including when
+the earlier closure was explicit. The asynchronous send proof also
+admits a sealed state without aligned payloads. The proof trusts the mutex coupling, actual
 atomic orderings, Rust endpoint lifetimes, callback delivery and Drop glue.
-The listener retry protocol is covered separately by tests.
+The listener retry proof and its scheduling assumptions are described below.
 
 ## Same-thread measurement
 
@@ -77,7 +83,14 @@ The listener proof includes
 The production retry branches distinguish a full queue from closure and
 keep the original offer until a successful commit or rejection. The proof
 connects the packed-word and slot transitions to those branches at both
-checks. Cancelling a suspended offer withdraws its own observer without
+checks. Metered attempts compose the same ticket and slot proof with
+the executable budget charge. A commit and a terminal rejection both
+cost one unit. Only a commit owes a notification. A blocked operation
+or a quota deferral leaves the ticket word and the array unchanged.
+The check takes the entering quota as an input and the source test
+checks the charge occurs before any callback.
+
+Cancelling a suspended offer withdraws its own observer without
 touching the payload array. A prior detach owns that observer instead.
 
 For an open mailbox the liveness argument assumes eventual service of

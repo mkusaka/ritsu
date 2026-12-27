@@ -2,6 +2,7 @@
 // first, one unit of the finite overtaking allowance is consumed. Closure
 // cannot be overtaken. An exclusive receiver cannot lose a published item.
 mod mailbox {
+mod quota { include!("../proofs/budget.rs"); }
 use super::{Phase as WaitPhase,Cursor,distance,turn,detach,service,next,Head,Tail,fifo,members,cancel_event};
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
@@ -128,7 +129,7 @@ fn attempt_send<T>(cell:&PAtomicU64,Tracked(p):Tracked<&mut PermissionU64>,
     slots:&mut [Option<T>;7],sealed:bool,value:T,Ghost(b):Ghost<[u8;8]>,Ghost(phase):Ghost<WaitPhase>)
     ->(out:Result<Result<(),T>,T>)
     requires old(p).id()==cell.id(),old(p).value()==enc(b),valid(b),sealed==closed(b),
-        aligned(contents(b),old(slots)@),phase==WaitPhase::Check || phase is Recheck,
+        !sealed ==> aligned(contents(b),old(slots)@),phase==WaitPhase::Check || phase is Recheck,
     ensures final(p).id()==cell.id(),out.is_ok()==ready(b,true),
         turn(view(b,true,phase,0).wait).phase==rechecked(phase,out.is_ok()),
         sealed ==> out==Ok(Err(value)),
@@ -157,6 +158,56 @@ fn attempt_receive<T>(cell:&PAtomicU64,Tracked(p):Tracked<&mut PermissionU64>,
             mailbox(final(p).value(),final(slots)@,payloads(contents(b),old(slots)@).drop_first(),closed(b)),
 {
     resolve_receive(receive(cell,Tracked(p),slots,Ghost(b)))
+}
+
+// One metered attempt. The first result component is notification debt.
+// A successful commit spends before transferring that debt. A closed
+// rejection spends in the outer loop and owes no callback. Zero quota
+// never enters the slot critical section or changes the private offer.
+fn metered_send<T>(cell:&PAtomicU64,Tracked(p):Tracked<&mut PermissionU64>,
+    slots:&mut [Option<T>;7],sealed:bool,value:T,left:u32,
+    Ghost(b):Ghost<[u8;8]>,Ghost(phase):Ghost<WaitPhase>)
+    ->(out:(bool,Result<Result<(),T>,T>,u32))
+    requires old(p).id()==cell.id(),old(p).value()==enc(b),valid(b),sealed==closed(b),
+        !sealed ==> aligned(contents(b),old(slots)@),phase==WaitPhase::Check || phase is Recheck,
+    ensures final(p).id()==cell.id(),out.1.is_ok()==(left>0 && ready(b,true)),
+        out.2+(if out.1.is_ok() {1int} else {0int})==left,
+        out.0==(out.1==Ok(Ok(()))),out.0==(left>0 && !sealed && len(b)<7),
+        left>0 && sealed ==> out.1==Ok(Err(value)),
+        !out.1.is_ok() ==> out.1==Err(value),
+        !out.0 ==> final(slots)@==old(slots)@ && final(p).value()==enc(b),
+        out.0 ==> mailbox(final(p).value(),final(slots)@,
+            payloads(contents(b),old(slots)@).push(value),false),
+{
+    if left==0 {return (false,Err(value),left);}
+    let answer=attempt_send(cell,Tracked(&mut *p),slots,sealed,value,Ghost(b),Ghost(phase));
+    match answer {
+        Ok(Ok(()))=>(true,Ok(Ok(())),quota::charge(left).0),
+        Ok(Err(v))=>(false,Ok(Err(v)),quota::charge(left).0),
+        Err(v)=>(false,Err(v),left),
+    }
+}
+
+fn metered_receive<T>(cell:&PAtomicU64,Tracked(p):Tracked<&mut PermissionU64>,
+    slots:&mut [Option<T>;7],left:u32,Ghost(b):Ghost<[u8;8]>,Ghost(phase):Ghost<WaitPhase>)
+    ->(out:(bool,Option<Option<T>>,u32))
+    requires old(p).id()==cell.id(),old(p).value()==enc(b),valid(b),
+        aligned(contents(b),old(slots)@),phase==WaitPhase::Check || phase is Recheck,
+    ensures final(p).id()==cell.id(),out.1.is_some()==(left>0 && ready(b,false)),
+        out.2+(if out.1.is_some() {1int} else {0int})==left,
+        out.0==(left>0 && len(b)>0),
+        left>0 && len(b)==0 && closed(b) ==> out.1==Some(None),
+        !out.0 ==> final(slots)@==old(slots)@ && final(p).value()==enc(b),
+        out.0 ==> out.1==Some(Some(payloads(contents(b),old(slots)@)[0])) &&
+            mailbox(final(p).value(),final(slots)@,payloads(contents(b),old(slots)@).drop_first(),closed(b)),
+{
+    if left==0 {return (false,None,left);}
+    let answer=attempt_receive(cell,Tracked(&mut *p),slots,Ghost(b),Ghost(phase));
+    match answer {
+        Some(Some(v))=>(true,Some(Some(v)),quota::charge(left).0),
+        Some(None)=>(false,Some(None),quota::charge(left).0),
+        None=>(false,None,left),
+    }
 }
 
 // Dropping a parked future releases its observer and the private offer
