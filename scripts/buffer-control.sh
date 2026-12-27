@@ -40,7 +40,7 @@ echo 'Rejected retrying EINTR after driver failure'
 model=crates/ritsu/proofs/recycle.rs
 mkdir -p "$tmp/crates/ritsu/proofs/support"
 cp -R crates/ritsu/proofs/specs "$tmp/crates/ritsu/proofs/"
-cp crates/ritsu/proofs/support/cache_return.rs "$tmp/crates/ritsu/proofs/support/"
+cp crates/ritsu/proofs/support/{cache_return,freeze_payload}.rs "$tmp/crates/ritsu/proofs/support/"
 cp crates/ritsu/proofs/{credit,grant,wait_queue,recycle}.rs "$tmp/crates/ritsu/proofs/"
 sed 's|../src/io/buffer_pool_steps.rs|broken.rs|' crates/ritsu/proofs/readiness.rs >"$tmp/crates/ritsu/proofs/readiness.rs"
 sed 's/bytes\[i\] = 0;/bytes[i] = 1;/' crates/ritsu/src/io/buffer_pool_steps.rs >"$tmp/crates/ritsu/proofs/broken.rs"
