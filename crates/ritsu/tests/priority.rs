@@ -84,3 +84,22 @@ fn last_receiver_drops_retained_items_outside_the_lock() {
     drop(rx);
     assert!(tx.is_empty());
 }
+
+#[test]
+fn blocked_attempts_leave_the_budget_for_a_ready_sibling() {
+    let (tx, rx) = bounded(1);
+    LocalExecutor::new().run_until(async {
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..ritsu::coop::DEFAULT_BUDGET {
+            assert!(std::pin::pin!(rx.recv()).as_mut().poll(&mut cx).is_pending());
+        }
+        let mut send = std::pin::pin!(tx.send(1, 7));
+        assert_eq!(send.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+        for _ in 0..ritsu::coop::DEFAULT_BUDGET {
+            let mut blocked = std::pin::pin!(tx.send(2, 8));
+            assert!(blocked.as_mut().poll(&mut cx).is_pending());
+        }
+        let mut recv = std::pin::pin!(rx.recv());
+        assert_eq!(recv.as_mut().poll(&mut cx), Poll::Ready(Ok((1, 7))));
+    });
+}

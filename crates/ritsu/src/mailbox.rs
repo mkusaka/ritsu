@@ -95,6 +95,10 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
 impl<T> Sender<T> {
     /// Send without waiting. The error returns the value.
     pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
+        self.send_now(value, false)
+    }
+
+    fn send_now(&self, value: T, metered: bool) -> Result<(), TrySendError<T>> {
         let inner = &self.0.as_ref().0;
         {
             let mut slots = inner.slots.lock().unwrap();
@@ -112,6 +116,10 @@ impl<T> Sender<T> {
                 .expect("free slot implies ticket capacity");
             install(&mut slots.values, id, value);
         }
+        // A synchronous observer can reenter this task's budget.
+        if metered {
+            crate::coop::spend();
+        }
         inner.readable.notify_guarded();
         Ok(())
     }
@@ -125,9 +133,11 @@ impl<T> Sender<T> {
         let mut listener = None;
         loop {
             std::future::poll_fn(crate::coop::poll_available).await;
-            value = match resolve_send(self.try_send(value)) {
+            value = match resolve_send(self.send_now(value, true)) {
                 Ok(done) => {
-                    crate::coop::spend();
+                    if done.is_err() {
+                        crate::coop::spend();
+                    }
                     return done.map_err(SendError);
                 }
                 Err(v) => v,
@@ -150,7 +160,7 @@ impl<T> Receiver<T> {
 
     /// Take the oldest value without waiting.
     pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
-        self.inner.try_recv()
+        self.inner.recv_now(false)
     }
 
     /// Wait for the oldest value. Fails only after closure and draining.
@@ -159,8 +169,10 @@ impl<T> Receiver<T> {
         let mut listener = None;
         loop {
             std::future::poll_fn(crate::coop::poll_available).await;
-            if let Some(done) = resolve_receive(self.inner.try_recv()) {
-                crate::coop::spend();
+            if let Some(done) = resolve_receive(self.inner.recv_now(true)) {
+                if done.is_none() {
+                    crate::coop::spend();
+                }
                 return done.ok_or(RecvError);
             }
             if let Some(wait) = listener.take() {
@@ -172,7 +184,7 @@ impl<T> Receiver<T> {
     }
 }
 impl<T> Inner<T> {
-    fn try_recv(&self) -> Result<T, TryRecvError> {
+    fn recv_now(&self, metered: bool) -> Result<T, TryRecvError> {
         let value = {
             let mut slots = self.slots.lock().unwrap();
             let id = self.tickets.try_recv().map_err(|error| match error {
@@ -181,6 +193,9 @@ impl<T> Inner<T> {
             })?;
             reclaim(&mut slots.values, id)
         };
+        if metered {
+            crate::coop::spend();
+        }
         // Cancellation of a notified sender cannot strand a free slot.
         self.writable.notify_guarded();
         Ok(value)

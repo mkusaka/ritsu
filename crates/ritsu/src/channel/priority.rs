@@ -142,9 +142,16 @@ impl<T> Sender<T> {
     /// Send without waiting. The error returns the value when the channel is full
     /// or closed.
     pub fn try_send(&self, priority: u8, value: T) -> Result<(), TrySendError<T>> {
+        self.send_now(priority, value, false)
+    }
+
+    fn send_now(&self, priority: u8, value: T, metered: bool) -> Result<(), TrySendError<T>> {
         let shared = self.shared();
         let mut state = shared.state.lock().unwrap();
         if state.closed {
+            if metered {
+                crate::coop::spend();
+            }
             return Err(TrySendError::Closed(value));
         }
         if state.queue.len() >= shared.limit {
@@ -159,6 +166,9 @@ impl<T> Sender<T> {
         let exhausted = enqueue(queue, next, priority, value);
         *closed = exhausted;
         drop(state);
+        if metered {
+            crate::coop::spend();
+        }
         if exhausted {
             shared.notify_closed();
         } else if first {
@@ -173,14 +183,14 @@ impl<T> Sender<T> {
     /// arrival. Dropping the future before it completes discards the value.
     pub async fn send(&self, priority: u8, mut value: T) -> Result<(), SendError<T>> {
         loop {
-            crate::coop::checkpoint().await;
-            value = match self.try_send(priority, value) {
+            std::future::poll_fn(crate::coop::poll_available).await;
+            value = match self.send_now(priority, value, true) {
                 Ok(()) => return Ok(()),
                 Err(TrySendError::Closed(value)) => return Err(SendError(value)),
                 Err(TrySendError::Full(value)) => value,
             };
             let listener = self.shared().writable.listen();
-            match self.try_send(priority, value) {
+            match self.send_now(priority, value, true) {
                 Ok(()) => return Ok(()),
                 Err(TrySendError::Closed(value)) => return Err(SendError(value)),
                 Err(TrySendError::Full(v)) => value = v,
@@ -192,11 +202,18 @@ impl<T> Sender<T> {
 impl<T> Receiver<T> {
     /// Take the oldest value of the highest priority without waiting.
     pub fn try_recv(&self) -> Result<(u8, T), TryRecvError> {
+        self.recv_now(false)
+    }
+
+    fn recv_now(&self, metered: bool) -> Result<(u8, T), TryRecvError> {
         let shared = self.shared();
         let mut state = shared.state.lock().unwrap();
         let full = state.queue.len() == shared.limit;
         let Some((_, payload)) = extract(&mut state.queue) else {
             return Err(if state.closed {
+                if metered {
+                    crate::coop::spend();
+                }
                 TryRecvError::Closed
             } else {
                 TryRecvError::Empty
@@ -206,6 +223,9 @@ impl<T> Receiver<T> {
             state.next = 0;
         }
         drop(state);
+        if metered {
+            crate::coop::spend();
+        }
         if full {
             shared.writable.notify_guarded();
         }
@@ -215,14 +235,14 @@ impl<T> Receiver<T> {
     /// is closed and drained. Dropping a pending receive consumes nothing.
     pub async fn recv(&self) -> Result<(u8, T), RecvError> {
         loop {
-            crate::coop::checkpoint().await;
-            match self.try_recv() {
+            std::future::poll_fn(crate::coop::poll_available).await;
+            match self.recv_now(true) {
                 Ok(pair) => return Ok(pair),
                 Err(TryRecvError::Closed) => return Err(RecvError),
                 Err(TryRecvError::Empty) => {}
             }
             let listener = self.shared().readable.listen();
-            match self.try_recv() {
+            match self.recv_now(true) {
                 Ok(pair) => return Ok(pair),
                 Err(TryRecvError::Closed) => return Err(RecvError),
                 Err(TryRecvError::Empty) => listener.await,

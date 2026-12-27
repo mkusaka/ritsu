@@ -31,7 +31,24 @@ under the mutex. A future whose ticket has disappeared exclusively owns the
 grant, even if its callback has yet to run. A concurrent new caller cannot
 steal that grant. Waker clone, wake and destruction occur outside the mutex.
 The callbacks are assumed to complete normally. Progress requires polling
-or dropping selected waiters.
+or dropping selected waiters. Exhaustion postpones a completion until
+another poll with budget. It does not skip registration or replacement
+of the observer on a blocked poll. A selected waiter keeps its ticket
+across the yield. Cancelling it transfers or returns the same credit.
+
+The [credit client](../crates/ritsu/proofs/credit.rs) composes the
+production `credit_due` test with the admission proof for the locked
+retry. Deferral returns the unused observer with the map, next ticket,
+free count and live rights unchanged. [Loom](../crates/ritsu/loom/tests/credit.rs)
+races a release against this retry and then cancels the selected waiter.
+[Source checks](../scripts/fair-queue.py) check the first lookup, the
+decision after cloning and the unlock before waking. The thread-local
+accounting and the callbacks remain outside this proof.
+
+Priority channels and the bounded mailbox check the budget before
+attempting the operation. They charge completion before notifying peers,
+because a wake can poll other work synchronously. A blocked attempt leaves
+the budget for a ready sibling. Nonblocking calls remain unmetered.
 
 ## Verification boundary
 

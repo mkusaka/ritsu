@@ -179,3 +179,37 @@ fn receiver_wake_cannot_mask_commit_or_last_close() {
         std::task::Poll::Ready(Err(RecvError))
     );
 }
+
+#[test]
+fn committed_send_spends_its_last_unit_before_waking_a_receiver() {
+    #[derive(Default)]
+    struct Probe {
+        called: AtomicBool,
+        spent: AtomicBool,
+    }
+    impl Wake for Probe {
+        fn wake(self: Arc<Self>) {
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut checkpoint = std::pin::pin!(ritsu::coop::checkpoint());
+            if checkpoint.as_mut().poll(&mut cx).is_ready() {
+                self.spent.store(true, Ordering::Relaxed);
+            }
+            self.called.store(true, Ordering::Relaxed);
+        }
+    }
+    let (tx, mut rx) = channel();
+    let probe = Arc::new(Probe::default());
+    let waker = Waker::from(probe.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut recv = std::pin::pin!(rx.recv());
+    assert!(recv.as_mut().poll(&mut cx).is_pending());
+    LocalExecutor::new().run_until(async {
+        for _ in 1..ritsu::coop::DEFAULT_BUDGET {
+            ritsu::coop::checkpoint().await;
+        }
+        tx.send(7).await.unwrap();
+        assert!(probe.called.load(Ordering::Relaxed));
+        assert!(!probe.spent.load(Ordering::Relaxed));
+    });
+    assert_eq!(recv.as_mut().poll(&mut cx), std::task::Poll::Ready(Ok(7)));
+}
