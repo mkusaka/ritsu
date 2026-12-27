@@ -5,20 +5,24 @@ use std::collections::VecDeque;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
-/// Why a nonblocking send failed. `Full` means there was no capacity.
-/// `Closed` means no send can succeed again. Both return the value.
+/// Why a nonblocking send failed. Both variants return the value.
 #[cfg_attr(verus_only, verus_verify)]
 #[derive(Debug, PartialEq, Eq)]
 pub enum TrySendError<T> {
+    /// There was no room, or it is set aside for a waiting sender. A later call can
+    /// succeed.
     Full(T),
+    /// The channel is closed. No later call can succeed.
     Closed(T),
 }
-/// Why a nonblocking receive returned nothing. `Empty` means a value
-/// may still arrive. `Closed` means the channel is closed and drained.
+/// Why a nonblocking receive returned nothing.
 #[cfg_attr(verus_only, verus_verify)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TryRecvError {
+    /// Nothing was queued, or it is set aside for a waiting receiver. A value may
+    /// still arrive.
     Empty,
+    /// The channel is closed and every accepted value has been received.
     Closed,
 }
 

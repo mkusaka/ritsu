@@ -254,7 +254,7 @@ macro_rules! endpoints {
             }
         }
         impl<T> Clone for Receiver<T> {
-            /// Copy the current cursor. Later reads advance independently.
+            /// Create a receiver at the same position. Both then advance on their own.
             fn clone(&self) -> Self {
                 Self(self.0.clone())
             }
@@ -268,7 +268,8 @@ macro_rules! endpoints {
             pub fn send(&self, value: T) -> Result<usize, SendError<T>> {
                 self.0.send(value)
             }
-            /// Start at the latest revision. Earlier values are already seen.
+            /// Create a receiver that sees only values sent from now on. This also works
+            /// after all other receivers are gone.
             pub fn subscribe(&self) -> Receiver<T> {
                 Receiver(self.0.subscribe())
             }
@@ -291,8 +292,8 @@ macro_rules! endpoints {
 /// Sending never waits. When the history is full the oldest value is dropped,
 /// and a receiver that had not read it gets [`RecvError::Lagged`] with the
 /// number of missed values before it resumes at the oldest retained one.
-/// The channel releases each value after its last reader receives it or
-/// drops out. Returned snapshots remain valid independently.
+/// The channel drops each value once every receiver has read it or is gone. A
+/// received `Arc` stays valid regardless.
 ///
 /// [`RecvError::Lagged`]: broadcast::RecvError::Lagged
 ///
@@ -357,7 +358,7 @@ pub mod broadcast {
         }
     }
     impl std::error::Error for TryRecvError {}
-    /// Create a channel retaining at most `capacity` values.
+    /// Create a channel that keeps at most `capacity` values for slow receivers.
     ///
     /// # Panics
     /// Panics if the capacity is zero.

@@ -1,9 +1,10 @@
-//! Experimental bounded MPSC. A mutex protects generic payload ownership.
-//! Only the underlying byte ticket primitive is lock-free.
+//! An experiment with a queue of seven places. Use [`crate::channel::mpsc`] instead,
+//! which has any capacity and serves waiting senders in order.
 pub use crate::channel::{RecvError, SendError, TryRecvError, TrySendError};
 use crate::primitives::DeferredEvent;
 use std::sync::{Arc, Mutex};
-pub use tickets::CAPACITY;
+/// The number of places, seven.
+pub const CAPACITY: usize = tickets::CAPACITY;
 use verus_memory::tickets;
 
 #[path = "mailbox_steps.rs"]
@@ -64,7 +65,7 @@ pub struct Receiver<T> {
     inner: Arc<Inner<T>>,
 }
 
-/// Creates a channel with seven slots and one exclusive receiver.
+/// Create a channel that holds at most [`CAPACITY`] values.
 pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
     let inner = Arc::new(Inner {
         slots: Mutex::new(Slots {
@@ -82,7 +83,8 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
 }
 
 impl<T> Sender<T> {
-    /// Send without waiting. The error returns the value.
+    /// Send without waiting. The error returns the value when the channel is full or
+    /// closed.
     pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
         self.send_now(value, false)
     }

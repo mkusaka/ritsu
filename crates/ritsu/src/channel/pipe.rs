@@ -1,7 +1,29 @@
-//! Fixed-capacity single-reader, single-writer byte stream. Reads and
-//! writes can stop at the ring boundary. Dropping a pending operation
-//! leaves all bytes untouched. Dropping the writer allows buffered data
-//! to drain before EOF. Dropping the reader signals a broken pipe.
+//! A stream of bytes with one reader and one writer, within this process.
+//!
+//! The buffer has a fixed size, so a fast writer waits for the reader. Both ends
+//! implement the traits of [`crate::io`], which makes a pipe useful in tests of code
+//! that expects a socket. Dropping a pending read or write transfers nothing.
+//!
+//! ```
+//! use ritsu::{channel::pipe, future::join, io::AsyncRead, LocalExecutor};
+//!
+//! let (mut reader, mut writer) = pipe::pipe(2);
+//! LocalExecutor::new().run_until(async {
+//!     let send = async move {
+//!         // Longer than the buffer, so this waits for the reader.
+//!         writer.write_all(b"hello").await
+//!         // Dropping the writer ends the stream.
+//!     };
+//!     let mut text = [0; 5];
+//!     let (sent, received) = join(send, reader.read_exact(&mut text)).await;
+//!     sent?;
+//!     received?;
+//!     assert_eq!(&text, b"hello");
+//!     assert_eq!(reader.read(&mut text).await?, 0);
+//!     std::io::Result::Ok(())
+//! })?;
+//! # std::io::Result::Ok(())
+//! ```
 use crate::io::{AsyncRead, AsyncWrite, Transfer};
 use crate::primitives::{retire_committed, wake_committed};
 use crate::sys::sync::Mutex;
@@ -35,7 +57,9 @@ pub struct Reader(Half<false>);
 /// fail with `BrokenPipe` after the reader is dropped or `close_write`.
 pub struct Writer(Half<true>);
 
-/// Create a pipe with exactly the specified byte capacity.
+/// Create a pipe that holds at most `capacity` bytes. They are allocated here.
+///
+/// # Panics
 /// Panics if the capacity is zero.
 pub fn pipe(capacity: usize) -> (Reader, Writer) {
     assert!(capacity > 0, "pipe capacity must be positive");
@@ -166,13 +190,15 @@ impl AsyncWrite for Writer {
     }
 }
 impl Reader {
-    /// Interrupted operations can consume a prefix. Use Transfer to track it.
+    /// Read until the slice is full. Fails with UnexpectedEof if the stream ends before.
+    /// Use [`Transfer`] to keep the progress after a drop.
     pub async fn read_exact(&mut self, dst: &mut [u8]) -> io::Result<()> {
         Transfer::new(dst).read_exact(self).await
     }
 }
 impl Writer {
-    /// Interrupted operations can write a prefix. Use Transfer to track it.
+    /// Write the whole slice. Fails with BrokenPipe once the reader is gone. Use
+    /// [`Transfer`] to keep the progress after a drop.
     pub async fn write_all(&mut self, src: &[u8]) -> io::Result<()> {
         Transfer::new(src).write_all(self).await
     }

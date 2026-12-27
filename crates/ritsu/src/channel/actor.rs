@@ -1,5 +1,7 @@
-//! A typed MPSC mailbox with optional, single-use replies. No background
-//! task is created. The application owns the actor loop and shutdown.
+//! Messages to one task that can answer each of them.
+//!
+//! An [`Address`] sends, and a [`Mailbox`] receives in order. This starts no task. You
+//! write the loop that receives, and decide where it runs and when it ends.
 use super::{mpsc, RecvError, SendError, TryRecvError, TrySendError};
 use crate::oneshot;
 use std::{fmt, future::Future};
@@ -19,9 +21,9 @@ pub struct Address<M, R>(mpsc::Sender<Entry<M, R>>);
 /// [`AskError::Abandoned`].
 pub struct Mailbox<M, R>(mpsc::Receiver<Entry<M, R>>);
 
-/// A received message with its optional reply right.
+/// A received message and the way to answer it.
 ///
-/// The actor may move the reply right into a separate task. Dropping it
+/// The actor may move `reply` into a separate task. Dropping it
 /// without replying completes the caller with [`AskError::Abandoned`].
 pub struct Envelope<M, R> {
     /// The message as sent.
@@ -34,9 +36,10 @@ pub struct Envelope<M, R> {
 /// Why [`Address::ask`] produced no reply.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AskError<M> {
-    /// Admission failed and the original message is returned.
+    /// The mailbox was closed. The actor has not seen the message, which is returned.
     Closed(M),
-    /// The mailbox accepted the message but the response right was dropped.
+    /// The message was queued, but dropped without a reply. The actor may have acted on
+    /// it.
     Abandoned,
 }
 impl<M> fmt::Display for AskError<M> {
@@ -88,15 +91,17 @@ impl<M, R> Address<M, R> {
     pub fn is_closed(&self) -> bool {
         self.0.is_closed()
     }
-    /// Send without a reply and without waiting for capacity.
+    /// Send without a reply and without waiting for capacity. The error returns the
+    /// message.
     pub fn try_tell(&self, message: M) -> Result<(), TrySendError<M>> {
         self.0.try_send((message, None)).map_err(|e| match e {
             TrySendError::Full((m, _)) => TrySendError::Full(m),
             TrySendError::Closed((m, _)) => TrySendError::Closed(m),
         })
     }
-    /// Wait for capacity and send without a reply. Dropping the future before it
-    /// completes discards the message.
+    /// Wait for capacity and send without a reply. Success means that the message was
+    /// queued. Fails with the message if the mailbox closes first. Dropping the future
+    /// before it completes discards the message.
     pub fn tell(&self, message: M) -> impl Future<Output = Result<(), SendError<M>>> + '_ {
         let send = self.0.send((message, None));
         async move { send.await.map_err(|e| SendError(e.0 .0)) }
@@ -145,7 +150,8 @@ impl<M, R> Mailbox<M, R> {
         let (message, reply) = self.0.recv().await?;
         Ok(Envelope { message, reply })
     }
-    /// Take the oldest message without waiting.
+    /// Take the oldest message without waiting. The error tells whether the mailbox is
+    /// empty or closed.
     pub fn try_recv(&mut self) -> Result<Envelope<M, R>, TryRecvError> {
         let (message, reply) = self.0.try_recv()?;
         Ok(Envelope { message, reply })

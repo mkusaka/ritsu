@@ -1,5 +1,6 @@
-//! Single-use asynchronous handoff. The payload and observer share one
-//! mutex, so publication never races a second lock for notification.
+//! A channel for one value, for example the result of some work.
+//!
+//! Sending never waits. Both ends work on any thread and with any executor.
 use crate::primitives::{retire_committed, wake_committed, AtomicWaker};
 use crate::sys::sync::Mutex;
 use std::{

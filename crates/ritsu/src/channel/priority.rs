@@ -1,8 +1,9 @@
-//! Bounded priority MPMC. Higher priority bytes are served first and
-//! equal priorities preserve commit order. Higher priorities can delay
-//! accepted messages until the arrival counter is exhausted. Exhaustion
-//! closes admission and leaves queued messages readable. There is no
-//! latency guarantee. Pending sends have no reserved capacity or priority.
+//! A bounded queue that gives out the most urgent value first.
+//!
+//! A higher priority byte is more urgent. Values of the same priority keep their
+//! order. A steady flow of urgent values can delay the others without a limit.
+//! Senders that wait for room have no order among each other, and their priority
+//! does not count until the value is queued.
 use super::{RecvError, SendError, TryRecvError, TrySendError};
 use crate::primitives::wait_steps::*;
 use crate::primitives::DeferredEvent;
