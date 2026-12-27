@@ -37,9 +37,9 @@ SCENES = {
     "tls": [(f"{protocol}, {n}", protocol, "default", n, 2) for protocol in ("h1-tls", "h2-tls") for n in (1, 4)],
     "distance": [(f"h2-tls, 1, {settings}", "h2-tls", settings, 1, 0.25) for settings in (
         "default", "adaptive", "window=8388608:16777216", "window=16777216:33554432",
-        "frame=1048576", "window=16777216:33554432,frame=1048576")],
+        "window=16777216:33554432,frame=1048576")],
 }
-DISTANT = ("tokio", "ritsu", "direct-256+near")
+DISTANT = ("tokio", "ritsu+near")
 PLAN = f"""\
 - Each sample is a new process that downloads the bytes over loopback and drops them. The
   time starts after 4 MiB on each connection. The CPU time is that of the whole client.
@@ -49,8 +49,9 @@ PLAN = f"""\
 - **Good enough:** the median of the ratios to Tokio within a round is at least 0.95 for the
   throughput and at most 1.05 for the CPU time per GiB, on every host. **Misses:** one of
   the two fails on every host. Anything else is unclear.
-- Distance delays every packet on loopback by 10 ms, so a round trip takes 20 ms. It
-  compares settings of hyper and has no verdict.
+- Distance delays every packet on loopback by 10 ms, so a round trip takes 20 ms, with
+  packets of 1,500 bytes and no memory of earlier connections in the kernel. It compares
+  settings of hyper and has no verdict.
 """
 
 
@@ -177,6 +178,10 @@ def measure(options):
     options.out.mkdir(parents=True, exist_ok=True)
     delay = "tc qdisc {} dev lo root netem delay 10ms limit 100000"
     if group == "distance":
+        # One lost packet of 64 KiB, the size on loopback, would slow a whole transfer
+        # down, and the kernel would remember that for the next one.
+        run("sudo", *"ip link set lo mtu 1500".split())
+        run("sudo", *"sysctl -w net.ipv4.tcp_no_metrics_save=1".split())
         run("sudo", *delay.format("add").split())
     try:
         with open(options.out / "samples.csv", "w", newline="") as file:

@@ -61,3 +61,7 @@ required-features = ["hyper"]
 [[example]]
 name = "https_client"
 required-features = ["hyper"]
+
+[[test]]
+name = "download"
+required-features = ["hyper"]
