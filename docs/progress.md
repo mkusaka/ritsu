@@ -2475,3 +2475,26 @@ cross-platform checks are separate gates.
   observer. The first then panics. Forty local source mutations cover
   settlement and guarded delivery, including head and tail dispatch.
   Kernel tests, interpreter checks and mutation rejection are independent.
+
+## 2026-12-27 — Integration evidence and remaining boundaries
+
+- [Linux](https://github.com/mkusaka/ritsu/actions/runs/52060001794/job/160970621145)
+  passed all 184 tests including retained drain notification and
+  reentrant terminal reads after a contained panic.
+  [I/O controls](https://github.com/mkusaka/ritsu/actions/runs/52060001794/job/160970621264)
+  rejected releasing a live loan at a deadline, cancelling the other
+  monitor and claiming a withdrawn announcement.
+- [Owner and group checks](https://github.com/mkusaka/ritsu/actions/runs/52059655406/job/160969509204)
+  passed 50 owner, 52 slab and 54 queue obligations after the count
+  invariant fix. These results do not establish weak-memory retry.
+- [The pre-integration check](https://github.com/mkusaka/ritsu/actions/runs/52060628802/job/160972583187)
+  passed the retirement delivery client after moving executable
+  operations out of assertions. It exposed two more issues, a missing
+  ticket-order instantiation and a duplicate eligibility predicate.
+  [Weak checking](https://github.com/mkusaka/ritsu/actions/runs/52060737504/job/160972924922)
+  also exposed a macro scope conflict in slab observation. Require a
+  clean affected check on the combined revision before updating main.
+- The Loom terminal writer test now starts with an armed observer.
+  The detached batch must include that callback first and the new
+  callback exactly when its refresh succeeded. Kernel delivery and
+  termination of arbitrary user callbacks remain trusted.
