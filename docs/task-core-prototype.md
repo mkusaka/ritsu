@@ -230,3 +230,33 @@ a short read trusted after the end, READY cleared without the counter, a waker s
 without a second look. **Not found:** a look into the hub of another worker that keeps its
 notification, and a sleeper of driver B that does not pass on its role. The second one
 only delays others. The first needs a better test.
+
+## Size and proofs against the present core
+
+Lines without comments, blank lines and unit tests. The prototype contains the code of
+all its variants. It has no JoinSet, no bounded admission with waiting, no TLS or Unix
+sockets, no precise timer on Linux and no diagnostics, so the difference will shrink.
+
+| Part | Present core | Prototype |
+| --- | ---: | ---: |
+| Tasks, scheduler, shutdown | 2,264 | 1,746 |
+| Driver on Linux with timers | 1,393 | 761 |
+
+| Proofs of the present core | With this core |
+| --- | --- |
+| Return handshake, credits and vacancy ([returns](../crates/ritsu/proofs/returns.rs), [vacancy](../crates/ritsu/proofs/vacancy.rs), worker_returns and worker_credits in iRC11) | Lost. There is no limit for each worker, and no task returns to an owner |
+| Fleet, worker, stealing, remote and rights in [verus-async](../crates/verus-async/proofs) | Lost as they are. Their claim, one owner for each task from its first poll on, is replaced by the proof of the word |
+| Token of a sleeping worker ([script](../scripts/driver-token.py), [iRC11](../crates/verus-memory/irc11/driver_token.rs)) | Kept in substance. The token has the same three states and operations. The script reads other files and needs new paths |
+| Registry of descriptors, moves of a registration | Moves are lost, because a source stays where it is. Tokens with numbers that never repeat stay, on a simpler table |
+| Watchdog and announcement | Lost with the watchdog |
+| Shutdown | New. Workers end in another order |
+| Channels, locks, files, ring, HTTP | Not touched |
+
+| New proofs, in order | Assessment |
+| --- | --- |
+| The word, with contracts on the production bodies | The proof exists, moving the contracts was tried on one function |
+| Sleep bit and queue: a worker sleeps without a limit only if its queue is empty or somebody has to wake it | Provable. One lock and one read-modify-write on each side |
+| At least one sleeper has a limit while a worker is awake | Provable as an invariant over three words. Loom cannot show it, and this rule already failed once |
+| READY with its counter | Provable. One word and one lock |
+| A short transfer means that nothing is left | An assumption about the kernel. Not provable |
+| Service within a bound | Only with assumptions about the clock and the system scheduler |
