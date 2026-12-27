@@ -323,6 +323,9 @@ def rest_projection(text, worker, template):
         raise ValueError("review owner scan")
     if body(worker, "fn quiet(") != "self.token.parked()||!self.attended.load(Ordering::SeqCst)":
         raise ValueError("review quiet predicate")
+    quiet = body(worker, "fn quiet(").replace("self.token.parked()", "parked")
+    quiet = quiet.replace("self.attended.load(Ordering::SeqCst)", "attended")
+    template = template.replace("// QUIET_MARK", quiet + ";")
     begin = body(text, "fn begin(")
     announce, split, decide = begin.partition("letquiet=quiet();")
     if not split or announce != "self.0.store(true,Ordering::SeqCst);fence(Ordering::SeqCst);":
@@ -365,6 +368,7 @@ def verify():
             ("prepare", "cas(cell,EMPTY,PARKED)", "cas(cell,EMPTY,NOTIFIED)"),
             ("claim", "*rest=false; was} else", "*rest=true; was} else"),
             ("finish_rest", "*rest=false; !was", "*rest=false; was"),
+            ("active_owner", "let requested=peer || ours;", "let requested=peer;"),
             ("watchdog", "let sleep=quiet;", "let sleep=true;"),
             ("run", "interrupt=interrupt || request;", "interrupt=request;"),
         ]:

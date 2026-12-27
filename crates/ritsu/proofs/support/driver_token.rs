@@ -588,3 +588,28 @@ fn watchdog(quiet:bool,during:&Vec<bool>,after:&Vec<bool>)->(out:(bool,bool,bool
     (true,issued,claimed)
 }
 }
+
+verus! {
+
+// One attended owner stays awake from its wake through the scan.
+// Ranks on different locations are compared only via the SC fences.
+fn active_owner(watch:usize,owner:usize,wake:usize,scanned:usize,
+    joined:usize,checked:usize,announced:usize,sampled:usize,parked:bool,attended:bool,observed:bool,
+    prior:bool,racing:&Vec<bool>)->(out:(bool,bool,bool))
+    requires watch!=owner,
+        owner<watch ==> scanned>=wake && checked>=joined,
+        watch<owner ==> sampled>=announced,
+        scanned>=wake ==> !parked,checked>=joined ==> attended,
+        sampled>=announced && !prior ==> observed,
+    ensures out.0 ==> out.1 && out.2,
+{
+    let quiet=// QUIET_MARK
+    if !quiet {return (false,false,false);}
+    let mut rest=!prior;
+    let peer=contenders(&mut rest,racing,prior);
+    let ours=claim(&mut rest,observed);
+    let requested=peer || ours;
+    let ended=finish_rest(&mut rest);
+    (true,requested,ended)
+}
+}

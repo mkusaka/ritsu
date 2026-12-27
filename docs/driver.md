@@ -451,3 +451,11 @@ and acquires each intervening owner's view. This is conditional on a
 single uninterrupted rest interval. The SC announcement, the two
 fences, the preliminary load and the quiet scan are checked by the
 source projection and Loom, outside this weak RMW chain.
+
+The active_owner client projects the actual quiet predicate. If a
+continuously attended, active owner is missed, the other fence order
+forces a sufficiently recent announcement sample. An earlier claimant
+or a contender between the sample and exchange may already own the
+interrupt. The client checks the union of these cases and the owner's
+own request against the watchdog end. SC fence ordering, per-location
+visibility bounds, continued attendance and no re-park are assumptions.
