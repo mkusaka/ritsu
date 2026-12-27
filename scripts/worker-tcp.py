@@ -100,6 +100,24 @@ def server_ticks(pid):
     return int(fields[11]) + int(fields[12])
 
 
+def scheduler_sample(pid):
+    result = {}
+    for task in Path(f"/proc/{pid}/task").iterdir():
+        try:
+            runtime, _, slices = (task / "schedstat").read_text().split()
+        except FileNotFoundError:
+            # The helper may retire between listing tasks and sampling.
+            return {}
+        result[task.name] = int(runtime), int(slices)
+    return result
+
+
+def idle_delta(first, last):
+    if not first or first.keys() != last.keys():
+        return -1, -1
+    return tuple(sum(last[key][i] - first[key][i] for key in first) for i in (0, 1))
+
+
 def wave(clients, index):
     frames = [(index * len(clients) + i).to_bytes(8, "little") for i in range(len(clients))]
     start = time.monotonic_ns()
@@ -135,11 +153,16 @@ def many(binary, name, number):
                     clients.append(client)
                 wave(clients, 0)
                 time.sleep(0.05)
+                initial = scheduler_sample(server.pid)
                 before = server_ticks(server.pid)
                 start = time.monotonic_ns()
-                time.sleep(1)
+                time.sleep(15)
                 idle = time.monotonic_ns() - start
                 active = server_ticks(server.pid)
+                final = scheduler_sample(server.pid)
+                runtime, slices = idle_delta(initial, final)
+                print("idle", name, number, idle, len(initial), len(final), active - before,
+                      runtime, slices, sep=",", flush=True)
                 samples = sorted(wave(clients, i) for i in range(1, 256))
                 finish = server_ticks(server.pid)
                 wave(clients, 256)
@@ -189,6 +212,7 @@ def main(binary):
                   for tx, rx in ((1, 1), (8, 0), (0, 8))}
         report(result.stdout, labels)
         print("server_ticks_per_second", os.sysconf("SC_CLK_TCK"))
+        print("case,name,round,idle_ns,threads_before,threads_after,idle_ticks,runtime_ns,timeslices")
         print("case,name,round,sockets,waves,idle_ns,idle_ticks,busy_ticks,p50_wave_ns,p99_wave_ns")
         modes = ["worker", "ritsu", "tokio"]
         for number in range(len(modes)):
