@@ -657,3 +657,11 @@ The head's required poll strictly decreases that rank. Other selected
 polls cannot increase it. A grant requires and spends one unit, while a
 lost turn can restore its observer at zero budget. Repeated deferral while
 grantable still needs the quota fairness assumption.
+
+`pending_session` follows a fresh ticket from registration through
+replacement to immediate cancellation. Both observer values return in
+order, the original map and permission book are restored, and the counter
+advances once. The replacement stutters and the withdrawal is a terminal
+cancellation. For both physical clients, the exit predicate distinguishes
+target cancellation from a grant even when other tickets also disappear
+from the prefix in the surrounding execution.

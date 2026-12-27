@@ -654,6 +654,13 @@ if "$verus" "${tla_args[@]}" --cfg admit_target_cancellation --verify-root --ver
     exit 1
 fi
 echo "Rejected treating a cancelled ticket as a successful grant"
+if "$verus" "${tla_args[@]}" --cfg swap_refresh_control --verify-root --verify-function pending_session "$fair_queue" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out.0==wake,out.1==replacement' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo "Rejected exchanging the retired and cancelled observers of a refreshed ticket"
 if "$verus" "${tla_args[@]}" --cfg repeat_swap_control --verify-root --verify-function window_descent "$fair_queue" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'assert(window_rank(t)<window_rank(s))' "$tmp/log"; then

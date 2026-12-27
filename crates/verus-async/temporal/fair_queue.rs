@@ -886,6 +886,18 @@ fn cancel_with_owner<W>(waiting:&mut BTreeMap<u128,PPtr<W>>,Tracked(book):Tracke
         witnesses(final(waiting)@,*final(book)),
         out.2==(!writer && sleepers>0 && used>reserved_after),
         out.1.is_some()==out.4@.is_some(),
+        old(waiting)@.contains_key(old(ticket).unwrap()) ==>
+            final(waiting)@==old(waiting)@.remove(old(ticket).unwrap()),
+        ({
+            let id=old(ticket).unwrap();
+            let s=Turn{q,last:Event::Other};
+            let t=Turn{q:out.3@,last:cancel_event(q,id)};
+            &&& remaining(t)<=remaining(s)
+            &&& id<=q.target ==> remaining(t)<remaining(s)
+            &&& done()(t)==(id==q.target)
+            &&& terminal(false)(s,t)==(id==q.target)
+            &&& !terminal(true)(s,t)
+        }),
         ({
             let id=old(ticket).unwrap();
             &&& out.0==value_of(right_at(*old(book),id))
@@ -922,7 +934,91 @@ fn cancel_with_owner<W>(waiting:&mut BTreeMap<u128,PPtr<W>>,Tracked(book):Tracke
             assert(*book =~= old(book).remove(id));
         }
     }
+    proof {
+        let s=Turn{q,last:Event::Other};
+        let t=Turn{q:after@,last:cancel_event(q,id)};
+        descent(s,t);
+        if id<=q.target {
+            assert(q.live.contains(id));
+            assert(t.q.live.len()+1==q.live.len());
+            assert(phase(t.q)<=3);
+            assert(remaining(t)<remaining(s));
+        }
+        if done()(t) {crossing(s,t,false);}
+    }
     (old_wake,next,notify,after,Ghost(chosen))
+}
+
+fn pending_session<W>(waiting:&mut BTreeMap<u128,PPtr<W>>,Tracked(book):Tracked<&mut WakeRights<W>>,
+    next:&mut u128,used:usize,limit:usize,replacement:W,
+    ticket:&mut Option<u128>,wake:W,writer:bool,available:usize,reserved:usize,
+    Ghost(selected):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
+    ->(out:(W,W,Ghost<Prefix>,Ghost<Prefix>))
+    requires witnesses(old(waiting)@,*old(book)),used<=limit,
+        if writer {available==limit-used} else {available==used},
+        btree_map_wf(old(waiting)),fresh(old(waiting)@,*old(next)),
+        old(ticket).is_none(),*old(next)<u128::MAX,available<=reserved,reserved==overdue.len(),
+        forall|k:u128| #[trigger] selected.contains(k) ==> k<*old(next),
+        forall|k:u128| #[trigger] old(waiting)@.dom().contains(k) ==> !selected.contains(k),
+        overdue.subset_of(old(waiting)@.dom().union(selected)),
+        covers(old(waiting)@.dom(),selected,demand(writer,available as nat)),
+    ensures btree_map_wf(final(waiting)),fresh(final(waiting)@,*final(next)),
+        final(ticket).is_none(),*final(next)==*old(next)+1,
+        final(waiting)@==old(waiting)@,*final(book)==*old(book),
+        out.0==wake,out.1==replacement,
+        valid(out.2@),out.2@.target==*old(next),
+        registered()(Turn{q:out.2@,last:Event::Other}),
+        step(out.2@,out.2@,Event::Other),
+        ({
+            let s=Turn{q:out.2@,last:Event::Other};
+            let t=Turn{q:out.3@,last:Event::Cancel(out.2@.target)};
+            &&& queue_next()(s,t) && terminal(false)(s,t) && !terminal(true)(s,t)
+            &&& remaining(t)<remaining(s)
+        }),
+{
+    let ghost before=waiting@;
+    let ghost id=*next;
+    let (first,Tracked(a))=PPtr::new(wake);
+    let q=start_wait(waiting,next,ticket,first,writer,available,reserved,Ghost(selected),Ghost(overdue));
+    assert(!before.contains_key(id));
+    assert(!book.contains_key(id));
+    let _=install_after_poll(Ghost(before),Ghost(waiting@),Tracked(&mut *book),Ghost(id),
+        first,Tracked(a),None,None);
+    let ghost inserted=waiting@;
+    let ghost prior=*book;
+    let (second,Tracked(b))=PPtr::new(replacement);
+    let retired=refresh_wait(waiting,next,ticket,second,Ghost(q@));
+    let (old_wake,_)=install_after_poll(Ghost(inserted),Ghost(waiting@),Tracked(&mut *book),Ghost(id),
+        second,Tracked(b),Some(retired),None);
+    proof {
+        assert(prior.remove(id)==old(book).remove(id));
+        assert(book.remove(id)==prior.remove(id));
+        assert(through(q@.live,id) =~= q@.live);
+        assert(through(selected,id) =~= selected);
+        assert(through(overdue,id) =~= overdue) by {
+            assert forall|k:u128| #[trigger] overdue.contains(k) implies k<=id by {
+                assert(q@.live.contains(k));
+            }
+        }
+        assert(overdue.remove(id) =~= overdue);
+        assert forall|k:u128| #[trigger] waiting@.dom().contains(k) implies !selected.contains(k) by {
+            if k!=id {assert(before.dom().contains(k));}
+        }
+        assert(waiting@.dom() =~= before.dom().insert(id));
+        assert(waiting@.dom() =~= q@.live.difference(selected));
+        assert(book.contains_key(id));
+    }
+    let (last,_,_,end,_)=cancel_with_owner(waiting,Tracked(&mut *book),writer,used,limit,
+        ticket,reserved,0,q,Ghost(selected),Ghost(overdue));
+    proof {
+        assert(*book =~= *old(book));
+        assert(waiting@ =~= before);
+    }
+    if cfg!(swap_refresh_control) {
+        (last.unwrap(),old_wake.unwrap(),q,end)
+    } else {
+        (old_wake.unwrap(),last.unwrap(),q,end)
+    }
 }
 
 spec fn poll_event(q:Prefix,id:u128,granted:bool)->Event {
@@ -1084,6 +1180,8 @@ fn service_with_owner<W>(waiting:&mut BTreeMap<u128,PPtr<W>>,Tracked(book):Track
             let t=Turn{q:out.3@,last:poll_event(q,id,out.0)};
             &&& remaining(t)<=remaining(s)
             &&& role(s)==Role::Owner(id) ==> service()(s,t) && remaining(t)<remaining(s)
+            &&& done()(t)==(id==q.target && out.0)
+            &&& terminal(true)(s,t)==(id==q.target && out.0)
         }),
         witnesses(final(waiting)@,*final(book)),
         out.2==delivered_value(*old(book),out.4@),out.2.is_some()==out.4@.is_some(),
@@ -1115,6 +1213,12 @@ fn service_with_owner<W>(waiting:&mut BTreeMap<u128,PPtr<W>>,Tracked(book):Track
         let s=Turn{q,last:Event::Other};
         let t=Turn{q:turn@,last:poll_event(q,id,grant)};
         descent(s,t);
+        if id==q.target {
+            assert(ahead(q.overdue,id) =~= ahead(overdue,id));
+            assert(t.last==Event::Poll(q.target));
+        }
+        assert(done()(t)==(id==q.target && grant));
+        if done()(t) {crossing(s,t,true);}
         if role(s)==Role::Owner(id) {
             assert(id==q.head);
             assert(id<=q.target);
