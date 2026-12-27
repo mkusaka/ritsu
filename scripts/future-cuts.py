@@ -652,7 +652,9 @@ def check_private_drop(fifo, rendezvous):
             "Action::Retire(waker)=>drop(waker),Action::Wake(waker)=>waker.wake(),",
             "Action::Discard=>drop(input.take()),")
     ordered(body(fifo, "impl<T,P,const SEND:bool> Drop for Subscription"),
-            "if self.pending.role.ticket.is_none(){return;}",
+            "if self.pending.role.ticket.is_none(){",
+            "if SEND && std::mem::needs_drop::<P>() && self.pending.payload.is_some(){",
+            "abandon_input(None,None,&mut self.pending.payload);}return;}",
             "let(old,forward)=cancel_retry!(", "drop(state);",
             "if SEND && std::mem::needs_drop::<P>(){",
             "abandon_input(old,forward,&mut self.pending.payload);return;}")
@@ -668,13 +670,14 @@ if __name__ == "__main__":
     check_private_drop(groups[0], offers)
     for cut in ("withdrawal::plan(old,forward)", "chain(wake)",
                 "Action::Discard=>drop(input.take())", "run_batch(actions,",
-                "abandon_input(old,forward,", "abandon_input(observer,None,"):
+                "abandon_input(None,None,", "abandon_input(old,forward,",
+                "abandon_input(observer,None,"):
         try:
             check_private_drop(groups[0].replace(cut, ""), offers.replace(cut, ""))
         except ValueError:
             continue
         raise ValueError(f"unnoticed private input mutation: {cut}")
-    print("Private payload retirement matched, six mutations rejected")
+    print("Private payload retirement matched, seven mutations rejected")
 
 
 def check_waiting_value(fifo, priority, mailbox):

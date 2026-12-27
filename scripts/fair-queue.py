@@ -541,7 +541,12 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
     if len(drop) != 2:
         raise ValueError("missing subscription cancellation")
     exact(drop[1].split("structWakeSet", 1)[0], "fn drop(", """
-        if self.pending.role.ticket.is_none(){return;}
+        if self.pending.role.ticket.is_none(){
+            if SEND&&std::mem::needs_drop::<P>()&&self.pending.payload.is_some(){
+                abandon_input(None,None,&mut self.pending.payload);
+            }
+            return;
+        }
         let mut state=self.shared.state.lock().unwrap();
         let(old,forward)=cancel_retry!(
             Self::queue(&mut state).abandon(&mut self.pending.role.ticket),

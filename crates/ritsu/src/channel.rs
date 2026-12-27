@@ -550,6 +550,10 @@ impl<T, P, const SEND: bool> Drop for Subscription<'_, T, P, SEND> {
     #[inline]
     fn drop(&mut self) {
         if self.pending.role.ticket.is_none() {
+            // An unpolled or budget-deferred send can still own its input.
+            if SEND && std::mem::needs_drop::<P>() && self.pending.payload.is_some() {
+                abandon_input(None, None, &mut self.pending.payload);
+            }
             return;
         }
         let mut state = self.shared.state.lock().unwrap();

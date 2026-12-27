@@ -2465,16 +2465,8 @@ fn oneshot_reply_drop_preserves_first_panic() {
     assert_eq!(error.downcast_ref::<u8>(), Some(&2));
     assert_eq!(drops.load(Ordering::Relaxed), 1);
 
-    // A regression aborts the process, so isolate it from the test runner.
     #[cfg(not(miri))]
-    if std::env::var_os("RITSU_UNREAD_REPLY_CHILD").is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "oneshot_reply_drop_preserves_first_panic"])
-            .env("RITSU_UNREAD_REPLY_CHILD", "1")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    if !drop_child("oneshot_reply_drop_preserves_first_panic") {
         return;
     }
 
@@ -2487,4 +2479,75 @@ fn oneshot_reply_drop_preserves_first_panic() {
     .unwrap_err();
     assert_eq!(error.downcast_ref::<u8>(), Some(&1));
     assert_eq!(drops.load(Ordering::Relaxed), 2);
+}
+
+// An unwind regression aborts the process, so isolate it from the test runner.
+#[cfg(not(miri))]
+fn drop_child(test: &str) -> bool {
+    if std::env::var_os("RITSU_DROP_CHILD").is_some() {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env("RITSU_DROP_CHILD", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    false
+}
+
+fn ticketless_sender(defer: bool) {
+    use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
+
+    struct Input(Arc<AtomicUsize>);
+    impl Drop for Input {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            panic_any(2u8);
+        }
+    }
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = channel::bounded(1);
+    for unwinding in [false, true] {
+        let mut send = Box::pin(tx.send(Input(drops.clone())));
+        if defer {
+            LocalExecutor::new().run_until(async {
+                for _ in 0..ritsu::coop::DEFAULT_BUDGET {
+                    ritsu::coop::checkpoint().await;
+                }
+                assert!(once(send.as_mut()).is_pending());
+            });
+        }
+        let error = catch_unwind(AssertUnwindSafe(move || {
+            let _pending = send;
+            if unwinding {
+                panic_any(1u8);
+            }
+        }))
+        .unwrap_err();
+        let first = if unwinding { 1u8 } else { 2u8 };
+        assert_eq!(error.downcast_ref::<u8>(), Some(&first));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+    assert_eq!(drops.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn ticketless_sender_unpolled() {
+    #[cfg(not(miri))]
+    if !drop_child("ticketless_sender_unpolled") {
+        return;
+    }
+    ticketless_sender(false);
+}
+
+#[test]
+fn ticketless_sender_budget_deferred() {
+    #[cfg(not(miri))]
+    if !drop_child("ticketless_sender_budget_deferred") {
+        return;
+    }
+    ticketless_sender(true);
 }
