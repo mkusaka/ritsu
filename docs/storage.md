@@ -6443,3 +6443,27 @@ client. Two new source mutations substitute clone for take and
 remove the payload dereference. Mutex scheduling, generated drop
 glue and the standard library's as_deref adapter remain outside
 this projected sequential proof.
+
+### B576. Route both cancellation branches through active fields
+
+The cancellation client builds the direct clone with clone_with's
+field initializer. A guarded upgrade uses upgrade_with's successful
+initializer. Each withdraws the resulting object before the fast
+payload release and charges exactly one anchor debit. A new Verus
+mutation suppresses that debit and must fail restoration of the
+original observer count. This case requires a surviving predecessor
+and a fresh count observation. Contended release continues through
+the separate release and retry clients.
+
+### B577. Check the initial Strong receipt at its native construction
+
+Extract the field initializer from Strong::new. The allocation and
+Box conversion remain a typed raw allocation cut. The checked
+initializer embeds its non-null address, preserves provenance and
+uses the split allocation credit where production uses the owning
+PhantomData marker. Its result owns one count and the original
+payload. The counted history, two-allocation weak cycle and Arena
+lease table and resident now use that projection. Source controls
+reject changing into_raw or losing the Box ownership marker. This
+checks the native initializer after allocation. It does not verify
+Box layout, auto-traits or allocator behavior.

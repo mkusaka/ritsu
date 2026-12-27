@@ -109,13 +109,22 @@ def project(text):
         declaration = f"unsafe impl<T: Send + Sync> {bound} for Strong<T> {{}}"
         if compact(declaration) not in source:
             raise ValueError(f"review Strong {bound} bounds")
-    exact(text, "new", """
+    if source.count("pubstructStrong<T>{ptr:NonNull<Allocation<T>>,ownership:PhantomData<Box<Allocation<T>>>,}") != 1:
+        raise ValueError("review the owning handle representation")
+    create = exact(text, "new", """
         let allocation = Box::new(owner_init!(value, []));
         Self {
             ptr: owner_pointer!(new Box::into_raw(allocation)),
             ownership: PhantomData,
         }
     """)
+    # first supplies the raw allocation, initial count and split
+    # permission. Project the actual field constructor after that cut.
+    create = (create.split(";", 1)[1].strip()
+              .replace("Box::into_raw(allocation)", "allocation")
+              .replace("PhantomData", "credit"))
+    if "Box::" in create or "owner_pointer!(new allocation)" not in create:
+        raise ValueError("review initial Strong receipt")
     destructor = exact(text, "drop", """
         release_owner!(self, raw, unsafe { drop(Box::from_raw(raw)) },);
     """)
@@ -187,7 +196,7 @@ def project(text):
                 assert(s.credit.resource()==old(s).credit.resource());
                 assert(linked(p,s));
             })""")
-    return (TEMPLATE.replace("DEBIT_SOURCE", debit).replace("FINAL_SOURCE", destructor).replace("POINTER_BODY", pointer).replace("DEREF_BODY", deref)
+    return (TEMPLATE.replace("CREATE_SOURCE", create).replace("DEBIT_SOURCE", debit).replace("FINAL_SOURCE", destructor).replace("POINTER_BODY", pointer).replace("DEREF_BODY", deref)
             .replace("COUNT_BODY", count).replace("CLONE_LOAD", setup)
             .replace("CLONE_COUNT", setup.split(";", 1)[0] + ";")
             .replace("CLONE_CAS", attempt).replace("CLONE_HANDLE", handle))
@@ -250,7 +259,7 @@ def locked_projection(text):
     init = compact(constructor).split("letanchor=", 1)[1].split(";", 1)[0]
     init = (init.replace("owner.clone()", "verus_exec_expr!(owner.clone_once(Tracked(&mut owners)).unwrap())")
             .replace("Mutex::new(entry)", "PCell::new(entry)")
-            .replace("Strong::new(cell)", "(first(cell.0),cell.1)"))
+            .replace("Strong::new(cell)", "(Counted::start(cell.0),cell.1)"))
     pair = compact(upgrade).split("=", 2)[2].split("?", 1)[0]
     # The direct path borrows the active owner's Option instead of the
     # protected Option. Both paths must retain exactly the same pair.
@@ -270,6 +279,9 @@ def locked_projection(text):
     take = destructor.split(";", 1)[0].replace('.expect("active owner")', '.unwrap()')
     start = compact(constructor).split(";", 2)[2].replace("Self{", "ActiveCopy{")
     admitted = compact(upgrade).split("?;", 1)[1].replace("StrongWithWeak{", "ActiveCopy{")
+    cloned = compact(direct).split(";", 1)[1].replace("Self{", "ActiveCopy{")
+    if cloned != "ActiveCopy{anchor,owner:Some(owner),}":
+        raise ValueError("review active clone receipt")
     if admitted != "Some(" + start + ")" or "let owner =" not in take:
         raise ValueError("review active owner construction and withdrawal")
     dispatch = compact(destructor).split(";", 1)[1]
@@ -277,7 +289,7 @@ def locked_projection(text):
                 .replace(",(),", ",verus_exec_expr!((None,Tracked(current))),")
                 .replace("release_locked(&self.anchor,active,Strong::strong_count)",
                          "verus_exec_expr!(release_locked(slot,p,active,Tracked(current)))"))
-    return init, pair, dispatch, downgrade, copy, start, admitted, borrow, take, (release.replace("drop(owner);", "let Tracked(rest)=owner.release(Tracked(pool),|_:T| ()).unwrap_err();")
+    return init, pair, dispatch, downgrade, copy, start, admitted, cloned, borrow, take, (release.replace("drop(owner);", "let Tracked(rest)=owner.release(Tracked(pool),|_:T| ()).unwrap_err();")
             .replace("detach_then_unlock!(", "let detached=detach_then_unlock!(")
             .replace('observe(slot.as_ref().expect("activeanchor"))',
                      "verus_exec_expr!(slot.as_ref().unwrap().strong_count(Tracked(&rest)))")
@@ -290,6 +302,16 @@ TEMPLATE = r"""
 include!("weak_raw.rs");
 verus! {
 impl<T> Counted<T> {
+    fn start(value:T)->(out:(Self,Tracked<Pool<T>>))
+        requires size_of::<Allocation<T>>()>0,
+        ensures linked(out.0.ptr.as_ptr(),&out.1@),owns(&out.1@,&out.0.ownership@),
+            out.1@.credit.resource().value().value==value,out.1@.count.value()==1,
+    {
+        let (allocation,pool,credit)=first(value);
+        let owner=CREATE_SOURCE;
+        (owner,pool)
+    }
+
     fn as_ptr(&self)->(out:*mut Allocation<T>)
         ensures out==self.ptr.as_ptr(),
     { POINTER_BODY }
@@ -500,7 +522,7 @@ fn retain_pair<T>(weak:&Counted<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>>,
 }
 // A still-live predecessor permits fast cancellation of an acquired
 // successor. This path neither detaches nor destroys the saved owner.
-fn cancel_pair<T>(weak:&Counted<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>>,
+fn cancel_pair<T>(direct:bool,weak:&Counted<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>>,
     slot:&Option<Counted<T>>,Tracked(owners):Tracked<&mut Pool<T>>)
     ->(out:(Tracked<Pool<Slot<T>>>,bool))
     requires linked(weak.ptr.as_ptr(),&roots),owns(&roots,&weak.ownership@),
@@ -518,6 +540,13 @@ fn cancel_pair<T>(weak:&Counted<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>>,
     let (current,result)=retain_pair(weak,Tracked(roots),slot,Tracked(&mut *owners));
     match result {
         Upgrade::Active(anchor,owner)=>{
+            let mut active=if direct { ACTIVE_CLONE } else {
+                let admitted=ACTIVE_ADMIT;
+                admitted.unwrap()
+            };
+            let owner=active.withdraw();
+            assert(active.owner.is_none());
+            let anchor=active.anchor;
             let p=owner.as_ptr();
             let seen=owner.strong_count(Tracked(&*owners));
             let retained=owner.release_if_shared(p,seen,Tracked(&mut *owners));
@@ -546,7 +575,7 @@ fn cancel_guarded<T>(weak:&Counted<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>
 {
     proof {weak.ownership.borrow().agree(&roots.credit);}
     let slot=weak.deref().borrow(Tracked(guard));
-    cancel_pair(weak,Tracked(roots),slot,Tracked(&mut *owners))
+    cancel_pair(false,weak,Tracked(roots),slot,Tracked(&mut *owners))
 }
 struct ActiveCopy<T> {
     owner:Option<Counted<T>>,
@@ -685,16 +714,16 @@ fn checked_cycle<T>(value:T,trace:Vec<(bool,usize,usize)>)->(out:T)
     requires size_of::<Allocation<T>>()>0,size_of::<Allocation<Slot<T>>>()>0,
     ensures out==value,
 {
-    let (p,Tracked(mut owners),initial)=first(value);
-    let owner=Counted{ptr:owner_pointer!(new p),ownership:initial};
-    let ((a,Tracked(mut roots),root),Tracked(mut permit))=INITIAL_SOURCE;
-    let anchor=Counted{ptr:owner_pointer!(new a),ownership:root};
+    let (owner,Tracked(mut owners))=Counted::start(value);
+    let p=owner.as_ptr();
+    let ((anchor,Tracked(mut roots)),Tracked(mut permit))=INITIAL_SOURCE;
+    let a=anchor.as_ptr();
     let ObserverCopy{anchor:weak}=NATIVE_DOWNGRADE;
     assert(owns(&roots,&anchor.ownership@));
     assert(owns(&roots,&weak.ownership@));
     assert(owns(&owners,&permit.value().unwrap().ownership@));
     let mut direct=ACTIVE_START;
-    let (Tracked(roots),cloned)=cancel_pair(&direct.anchor,Tracked(roots),&direct.owner,Tracked(&mut owners));
+    let (Tracked(roots),cloned)=cancel_pair(true,&direct.anchor,Tracked(roots),&direct.owner,Tracked(&mut owners));
     assert(cloned);
     let owner=direct.withdraw();
     assert(direct.owner.is_none());
@@ -773,6 +802,8 @@ def checked_source():
     projection = project(text)
     for original, mutation in [
         ("Send + Sync", "Send"),
+        ("Box::into_raw(allocation)", "Box::leak(allocation)"),
+        ("PhantomData<Box<Allocation<T>>>", "PhantomData<Allocation<T>>"),
         ("self.ptr.as_ref()", "self.ptr.as_mut()"),
         ("Box::from_raw(raw)", "Box::from_raw(self.as_ptr())"),
         ("continue,", "break,"),
@@ -784,7 +815,8 @@ def checked_source():
             continue
         raise ValueError(f"Strong mutation survived: {mutation}")
     weak = (HERE / "src/weak.rs").read_text()
-    init, pair, dispatch, downgrade, copy, start, admitted, borrow, take, locked = locked_projection(weak)
+    (init, pair, dispatch, downgrade, copy, start, admitted, cloned,
+     borrow, take, locked) = locked_projection(weak)
     observer = weak.split("impl<T> Clone for Weak<T>", 1)[1].split("#[cfg(test)]", 1)[0]
     for old, new in [(method(weak.split("#[cfg(test)]", 1)[0], "downgrade"),
                       "Weak { anchor: self.anchor, }"),
@@ -802,12 +834,13 @@ def checked_source():
     return (projection.replace("LOCKED_SOURCE", locked).replace("UPGRADE_SOURCE", pair)
             .replace("INITIAL_SOURCE", init).replace("DROP_SOURCE", dispatch)
             .replace("ACTIVE_START", start).replace("ACTIVE_ADMIT", admitted)
-            .replace("ACTIVE_BORROW", borrow).replace("ACTIVE_TAKE", take)
+            .replace("ACTIVE_CLONE", cloned).replace("ACTIVE_BORROW", borrow).replace("ACTIVE_TAKE", take)
             .replace("NATIVE_DOWNGRADE", downgrade).replace("NATIVE_COPY", copy))
 
 
 def controls(source):
     cases = (
+        ("cancel_pair", "let rest=anchor.release(current,|_:Slot<T>| ()).unwrap_err();", "let rest=current;"),
         ("live_handoffs", "anchor.release(Tracked(expanded),|_:Slot<T>| ()).unwrap_err()", "Tracked(expanded)"),
         ("clone_observed", "Some(cloned_owner!(Self, self, credit))", "None"),
         ("clone_retry", "return Err(previous)", "return Err(seen)"),
@@ -905,4 +938,4 @@ if __name__ == "__main__":
         (boxes["verify"],),
         (verify_owner_controls,),
     ))
-    print("Strong projection matched, twenty-two source and eight verifier mutations rejected.")
+    print("Strong projection matched, twenty-four source and nine verifier mutations rejected.")

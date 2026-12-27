@@ -13,8 +13,7 @@ fn until_last<T,R,F:FnOnce(T)->R>(value:T,steps:Vec<(bool,usize,usize)>,finish:F
     requires size_of::<Allocation<T>>()>0,finish.requires((value,)),
     ensures finish.ensures((value,),out.0),steps.len()<=out.1@<=2*steps.len(),1<=out.2@<=3*steps.len()+1,
 {
-    let (p,pool,credit)=first(value);
-    let first_handle=Counted{ptr:owner_pointer!(new p),ownership:credit};
+    let (first_handle,pool)=Counted::start(value);
     drain_existing(first_handle,pool,steps,finish)
 }
 

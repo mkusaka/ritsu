@@ -51,8 +51,7 @@ fn carry_table<T>(state:Entries<T>,receipt:Claim<T>,trace:NodeTrace)
     ensures out.0==receipt,owns_table(&out.1),*out.1.2@.value()==state,
 {
     let (cell,permit)=TableCell::new(state);
-    let (p,Tracked(mut roots),credit)=first(cell);
-    let root=Counted{ptr:owner_pointer!(new p),ownership:credit};
+    let (root,Tracked(mut roots))=Counted::start(cell);
     match trace {
         None=>(receipt,(root,Tracked(roots),permit)),
         Some(steps)=>{
@@ -181,8 +180,8 @@ fn retire_node<T>(arena:&mut Entries<T>,value:T,early:bool,trace:NodeTrace,
         None=>(arena.id,arena.slots.len() as usize,0u64),
     };
     let (counter,Tracked(mut groups),admission)=new_groups(Ghost(planned));
-    let (p,Tracked(pool),share)=first((counter,value));
-    let slot=Counted{ptr:owner_pointer!(new p),ownership:share};
+    let (slot,Tracked(pool))=Counted::start((counter,value));
+    let p=slot.as_ptr();
     let key=arena.insert(Resident{node:slot,retired:false},Ghost(chain),Ghost(active));
     let identity=(key.arena,key.index,key.generation);
     assert(identity==planned);
