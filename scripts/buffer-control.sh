@@ -245,7 +245,8 @@ model=crates/ritsu/proofs/connection.rs
 "$verus" "$model"
 sed 's/Err(e) | Ok(Some(e)) => Err(e)/Err(e) | Ok(Some(e)) => Ok(stream)/' \
     crates/ritsu/src/io/connection_steps.rs >"$tmp/crates/ritsu/proofs/broken.rs"
-sed 's|../src/io/connection_steps.rs|broken.rs|' "$model" >"$tmp/$model"
+sed -e 's|../src/io/connection_steps.rs|broken.rs|' \
+    -e "s|connect.rs|$PWD/crates/ritsu/proofs/connect.rs|" "$model" >"$tmp/$model"
 if "$verus" "$tmp/$model" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
    ! grep -Fq 'connection.rs:' "$tmp/log"; then
@@ -253,3 +254,11 @@ if "$verus" "$tmp/$model" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected transferring a writable stream after a socket error.'
+
+if "$verus" "$model" --cfg discard_connection_control --verify-root --verify-function terminal_candidate >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(ready==Some(Ok' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected hiding a completed socket attempt from the timeout race.'
