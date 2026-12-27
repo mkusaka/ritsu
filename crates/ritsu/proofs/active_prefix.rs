@@ -124,6 +124,8 @@ fn active_then_disconnected<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
             ==> final(slots)@[j]==old(slots)@[j]
                 && !received(old(slots)@[j],j,tags@,out.0.len() as int),
         out.1+(if out.2.is_some() {out.2.unwrap() as int} else {0int})==capacity,
+        out.2.is_some() ==> out.2==Some(depth) && out.1==capacity-depth,
+        out.1==capacity <==> out.2.is_none(),
         out.2.is_none() <==> exited &&
             (forall|j:int|0<=j<final(slots).len() ==> (#[trigger] final(slots)@[j]).is_none()),
 {

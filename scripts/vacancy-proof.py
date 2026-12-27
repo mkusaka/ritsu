@@ -144,10 +144,19 @@ def root_publish():
           'let effect = job.signal.apply(Event::Pending);'
           'let discarded = finish_pending(&mut self.jobs.borrow_mut().slots[lease.index], job, effect);'
           'drop(discarded);',
-          'release_index(&slots[self.index], free, self.index);')
+          'release_index(&slots[self.index], free, self.index);',
+          'Poll::Ready(()) => { job.signal.apply(Event::Ready); }',
+          'fn reserve(&mut self) -> usize { dispatch_steps::reserve_index(&mut self.slots, &mut self.free) }',
+          'let id = registry.reserve(); let parts = self.recycler.acquire(id, &self.queue);',
+          'dispatch_steps::install_job(&mut registry.slots[id], job); drop(registry); self.queue.enqueue(signal.clone());',
+          'let id = registry.reserve(); let signal = Arc::new(Signal { id, state: Mutex::new(State::Queued),'
+          'queue: Arc::downgrade(&self.queue), }); let job = Job { signal: signal.clone(), future, };'
+          'dispatch_steps::install_job(&mut registry.slots[id], job); drop(registry); self.queue.enqueue(signal);',
+          'let mut state = self.signal.state.lock().unwrap(); *state = retire(*state);')
     check(SPAWN, 'match dispatch(&owner, id, pool.as_ref(), cx.waker(), true) {')
     check((CRATE / 'src/dispatch_steps.rs').read_text(),
-          'let turn = self::choose(root, !matches!(tasks.len(), 0));')
+          'let turn = self::choose(root, !matches!(tasks.len(), 0));',
+          'match free.pop() { Some(id) => id, None => { slots.push(None); slots.len() - 1 } }')
     assign = body(wake, 'self.publish(|ready| ', ');')
     update = body(executor, 'fn update(&self, update: impl FnOnce(&mut Ready)) -> bool {', '\n    }')
     update = body(update, 'let mut ready = self.ready.lock().unwrap();', '#[cfg(all(test, target_os')
@@ -361,6 +370,46 @@ def with_links(code, wrong_serial=False):
                   f'mod execution {{\nmod physical {{{include(links)}\n{client}\n}}')
 
 
+def recycler_client():
+    executor = (CRATE / 'src/executor.rs').read_text()
+    code = (CRATE / 'proofs/support/recycler.rs').read_text()
+    release = body(executor, "fn release<T: 'static>(&self, mut parts: Parts<T>) {", '\n    }')
+    # The width and exclusivity answers are parameters. The exact
+    # borrow scope and the empty join reset are checked before erasure.
+    for before, after in [
+        ('std::mem::size_of::<Join<T>>()', 'width'),
+        ('self.available.borrow().len()', 'cache.len()'),
+        ('let Some(join) = Rc::get_mut(&mut parts.join) else {\n            return;\n        };',
+         'if !join_unique { return; }'),
+        ('debug_assert!(matches!(join.get_mut(), Join::Taken));\n'
+         '        *join.get_mut() = Join::Waiting(None);', 'parts.join.1=true;'),
+        ('let mut cache = self.available.borrow_mut();', ''),
+        ('Some((mut old, empty)) = self.deferred.take()', 'Some((old, empty)) = deferred.take()'),
+        ('Arc::get_mut(&mut old).is_some()', 'prior_unique'),
+        ('Arc::get_mut(&mut parts.signal).is_some()', 'current_unique'),
+        ('self.deferred.set(Some((parts.signal, parts.join)));', '*deferred=Some((parts.signal, parts.join));'),
+    ]:
+        release = change(release, before, after)
+    code = change(code, '// RETURN_BRANCH', release)
+    acquire = body(executor, "fn acquire<T: 'static>(&self, id: usize, queue: &Arc<Queue>) -> Parts<T> {",
+                   '\n    }')
+    for before, after in [
+        ('self.available.borrow_mut().pop()', 'cache.pop()'),
+        ('if let Some(inner) = Arc::get_mut(&mut signal) {', 'if exclusive { let inner=&mut signal;'),
+        ('*inner.state.get_mut().unwrap() = State::Queued;', 'inner.queued=true;'),
+        ('erased\n                    .downcast::<RefCell<Join<T>>>()\n'
+         '                    .unwrap_or_else(|_| Rc::new(RefCell::new(Join::Waiting(None))))',
+         'if compatible {erased} else {(new_join,true)}'),
+        ('Arc::new(Signal {\n                id,\n                state: Mutex::new(State::Queued),\n'
+         '                queue: Arc::downgrade(queue),\n            })',
+         'Signal {identity:new_signal,id,queued:true}'),
+        ('Rc::new(RefCell::new(Join::Waiting(None)))', '(new_join,true)'),
+    ]:
+        acquire = change(acquire, before, after)
+    code = change(code, '// ACQUIRE_BRANCH', acquire)
+    return '\nmod recycler {\n' + code + '}\n'
+
+
 def project():
     check(QUEUE,
           '#[path="vacancy_map.rs"]mod vacancy_map;',
@@ -508,7 +557,7 @@ def project():
                      'let outcome=match answer')
     code = change(code, '// LOCKED_RETRY', attempt + '; (outcome,wake)')
     code = change(code, '// LOCKED_DISPATCH', mutex_dispatch())
-    return change(code, '// LOCKED_SUBMIT', mutex_offer()) + root_modules() + '\n' + fleet_bridge()
+    return change(code, '// LOCKED_SUBMIT', mutex_offer()) + root_modules() + '\n' + fleet_bridge() + recycler_client()
 
 
 def check_mutation(temp, verus, case):
@@ -549,6 +598,28 @@ if __name__ == '__main__':
             (linked, 'empty.reclaim();', 'let _again=empty.clear(Ghost(value));', links, 'boxed_result', [],
              'precondition not satisfied', 'Rejected extracting a linked payload twice'),
         ]
+        cases.append((linked, 'let (body,cleared)=retiring.clear(Ghost(value));',
+                      'let (body,cleared)=retiring.clear(Ghost(replacement));',
+                      links, 'boxed_abort_reuse', [], 'precondition not satisfied',
+                      'Rejected assigning the replacement payload to the old allocation'))
+        from mutate import mutate
+        dispatch = CRATE / 'src/dispatch_steps.rs'
+        for target, old, new in [
+            ('reserve_index', 'Some(id) => id,', 'Some(_) => slots.len(),'),
+            ('install_job', '*slot = Some(resident);', '*slot = None;'),
+        ]:
+            broken = mutate(dispatch.read_text(), old, new)
+            changed = change(code, f'#[path = "{dispatch}"] mod dispatch_steps;',
+                             'mod dispatch_steps {\n' + broken + '}')
+            cases.append((changed, None, None, ['--verify-only-module', 'fleet::execution::dispatch_steps'],
+                          target, [], 'postcondition not satisfied', f'Rejected dispatch mutation in {target}'))
+        for target, old, new in [
+            ('release', 'if prior_unique {', 'if true {'),
+            ('release', 'if current_unique {', 'if true {'),
+            ('acquire', 'if exclusive { let inner=&mut signal;', 'if true { let inner=&mut signal;'),
+        ]:
+            cases.append((code, old, new, ['--verify-only-module', 'recycler'], target, [],
+                          'postcondition not satisfied', f'Rejected recycler mutation of {old}'))
         handshake = RUNTIME / 'return_handshake.rs'
         handshake_code = change(code, include(handshake), handshake.read_text())
         cases.append((handshake_code, 'parked_full.swap(true, Ordering::AcqRel)',
@@ -632,6 +703,15 @@ if __name__ == '__main__':
             ('Some(job)=>job.0==tag.1', 'Some(job)=>true', 'take_due', 'postcondition not satisfied'),
             ('dispatch_steps::enqueue_task(tasks, id);', '',
              'signal_commit', 'postcondition not satisfied'),
+            ('let _=signal_commit(state,tasks,signal.unwrap(),Event::Wake);\n    }\n    dispatch_steps::release_index',
+             'let _lost=signal;\n    }\n    dispatch_steps::release_index',
+             'interrupt_requeue', 'postcondition not satisfied'),
+            ('dispatch_steps::release_index(slot,free,index);\n    *state=lifecycle::retire(*state);',
+             '*state=lifecycle::retire(*state);',
+             'claim_cleanup', 'postcondition not satisfied'),
+            ('let stale=dispatch_steps::take_job(slot,same);',
+             'let stale=dispatch_steps::take_job(slot,true);',
+             'replace_after_release', 'assertion failed'),
             ('(notify,signal,body,removed,result,slot,cleared,ask)',
              '(notify,None,body,removed,result,slot,cleared,ask)',
              'refill_cancel', 'postcondition not satisfied'),
@@ -694,7 +774,7 @@ if __name__ == '__main__':
             elif target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding',
                            'advance_poll', 'refill_cancel', 'counter_action', 'steal_then_close',
                            'replay_turn', 'run_lanes', 'dispatch_empty', 'wake_owner', 'choose_waiter',
-                           'root_publish', 'pending_step', 'take_due', 'signal_commit'}:
+                           'root_publish', 'pending_step', 'take_due', 'signal_commit', 'interrupt_requeue', 'claim_cleanup', 'replace_after_release'}:
                 scope = ['--verify-only-module', 'fleet::execution']
             else:
                 scope = ['--verify-root']

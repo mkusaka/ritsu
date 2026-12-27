@@ -18,9 +18,22 @@ separate identities. No runtime generation counter is required.
 
 ## Evidence
 
-There is no proof of the recycler. A separate state model existed until
-2026-12-27, but nothing tied it to the code, so a change here could not fail
-it. The tests `old_wakers_cannot_schedule_recycled_slots` and
+The return and acquisition branches are finite owner-local code.
+Verus can check their queue effects, identity choices and bound using
+typed substitutes for handles. The results of Rc and Arc exclusivity
+checks, type erasure and RefCell borrowing are library assumptions.
+
+The [owner proof](../crates/ritsu/proofs/support/recycler.rs) runs with
+`python3 scripts/vacancy-proof.py`. The script extracts both methods
+from executor.rs and replaces library operations with explicit inputs.
+It checks the two return decisions, including priority when there is
+only one free entry. The active and deferred entries together never
+exceed 256. On acquisition, only an exclusive signal can be reused and
+only a compatible empty join can follow it. Controls bypass the delayed
+and immediate return checks and the final acquisition check. No
+assumption about subsequent worker placement is needed.
+
+The tests `old_wakers_cannot_schedule_recycled_slots` and
 `remote_wake_reaches_owner_and_stale_wake_is_inert` exercise the same-index and
 cross-thread cases. Unit tests in the executor check the cache contents.
 
@@ -42,7 +55,11 @@ Success admits it to the list, with another uniqueness check on use.
 A pending pair occupies one of the 256 places. It contains no future
 or user result. This adds one optional pair of handles to the recycler.
 The unit test `deferred_waker_requires_unique_ownership_at_later_return` checks
-that a still-shared signal stays out. No proof covers this path.
+that a still-shared signal stays out. The proof above assumes the
+exclusivity answer is correct at each of the three checks. The unit
+test `deferred_observer_last_cache_place_rechecks_signal_before_reuse`
+fills the cache to 255, retains or releases a real alias and acquires
+the winning signal with a different join type.
 
 ### Remote publication through join
 

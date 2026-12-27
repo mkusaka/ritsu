@@ -2744,6 +2744,13 @@ reader reports during the unlocked interval. [Loom](../crates/ritsu/loom/tests/d
 races the last report with the probe and the recheck. The positive
 identity comparison depends on the standard waker contract.
 
+The [source guard](../scripts/observer-cuts.py) pins the two unlocks
+before cloning and retirement, the final recheck, permit extraction,
+cancellation, reader departure and payload restoration. It checks the
+order of the owned guard fields because dropping the last lock reference
+can run a user destructor. It compares the reviewed bodies and cannot
+prove the standard mutex, field-drop semantics or compiler lowering.
+
 [Raw paired batches](../perf/writer-probe.csv) compare baseline A
 `2b8f21b6` with candidate B `f3d109c3`, independently of the previous
 experiment. [ABBA](https://github.com/mkusaka/ritsu/actions/runs/52090733149/job/161068667119)
@@ -3089,10 +3096,20 @@ another reader's obligation.
 For an acquisition that stays interested, the history eventually records
 exclusive access and a settled callback. The recorded reservation is a
 snapshot of that acquisition. Later uses of the lock are outside the
-history. A checked execution keeps the detached observer live through an
-independent repoll and a failed reader probe before reservation. Two
-negative controls reject counting unrelated operations as service and
-skipping the reservation after the final repoll.
+history. A checked execution keeps the detached observer live while the
+writer repolls. A final report before the probe permits immediate
+reservation. A report between probe and recheck leaves the unused clone
+with the polling task. Separate pointer permissions account for the
+retired clone and the selected callback while a reader tries to enter
+the held gate. Callback completion remains a scheduling assumption.
+
+The [turnstile proof](../crates/ritsu/proofs/turnstile.rs) also checks
+an unwind during observer retirement in both orders. The final reader
+releases its physical reference before reporting. The departing writer
+keeps its permit until cleanup and the selected successor receives the
+original payload. The proof models the callback outcome as an input.
+Negative controls reject skipping either reservation, omitting the
+detached callback from the work count and crediting unrelated service.
 
 ### Connecting a queued writer to physical reader service
 
@@ -3354,3 +3371,32 @@ with the checked visit loop, given the array iterator's fixed position
 order. This assumes a consuming array iterator visits all seven slots,
 including empty slots. The projection needs no ordering assumption
 among the user destructors beyond that slot order.
+
+### Final owned lock reference
+
+An owned mutex or read/write lock call can hold the final reference
+before its first poll, while selected, or in the returned guard. The
+constructors capture that reference before constructing the async block.
+Queue admission is still lazy. Dropping a pending call first withdraws
+its registration. Guard destruction returns the payload or reports the
+reader before releasing the owner. An owned writer also returns its
+gate permit before releasing the lock.
+
+The [shared guard proof](../crates/ritsu/proofs/shared/guard_restore.rs)
+checks the final payload transfer through the production owner slot.
+During an unwind the guarded adapter receives the lock reference.
+Ordinary field drop keeps it otherwise, so a lone payload panic remains
+observable. Both routes consume the same final allocation permission.
+The [mutex](../crates/ritsu/proofs/mutex.rs) and
+[writer](../crates/ritsu/proofs/turnstile.rs) clients enter this step
+after restoring the payload. This is a projection of the final release.
+It assumes standard Arc destruction, Rust drop order, the current
+thread's panic flag and the unwind adapter. A forgotten future does
+not run this cleanup.
+
+The [regressions](../crates/ritsu/tests/native_sync.rs) use isolated
+processes for a destructor that panics while another failure is active.
+They check the original failure and exactly one destructor call for each
+owned guard and for cancellation before and after polling. Miri runs the
+same cases directly. No additional reference count increment or heap
+allocation is required.

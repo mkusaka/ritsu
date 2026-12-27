@@ -210,7 +210,7 @@ fn return_guard<T,W>(slot:&mut Option<T>,value:T,q:&mut BTreeMap<u128,W>,
 
 // Linear payload travels through a guard, cancellation forwarding,
 // an attempted fast-path theft, and the eventual successor.
-fn cancelled_handoff<T>(value:T) -> (out:T)
+fn cancelled_handoff<T>(value:T,unwinding:bool) -> (out:T)
     ensures out==value,
 {
     let (pointer,Tracked(perm))=PPtr::new(value);
@@ -250,9 +250,12 @@ fn cancelled_handoff<T>(value:T) -> (out:T)
     let (nothing,again)=cancel_lock(&mut q,&mut busy,&mut b);
     assert(nothing.is_none() && again.is_none());
     let mut successor=granted;
-    let owned=transfer_borrowed(&mut successor);
-    assert(successor.is_none());
-    owned.unwrap().into_inner(Tracked(perm))
+    let mut owned=transfer_borrowed(&mut successor);
+    assert(successor.is_none() && slot.is_none());
+    restore_guard(&mut slot,&mut owned);
+    let (stored,guarded)=dispose_last_owner(slot,unwinding);
+    assert(guarded==unwinding && owned.is_none());
+    stored.into_inner(Tracked(perm))
 }
 }
 
