@@ -54,8 +54,6 @@ direct  crates/ritsu/src/future/shared.rs poll
 direct  crates/ritsu/src/future/shared.rs publish
 direct  crates/ritsu/src/future/shared.rs register
 direct  crates/ritsu/src/future/shared.rs wake_by_ref
-direct  crates/ritsu/src/io/kqueue.rs stop
-direct  crates/ritsu/src/io/linux.rs stop
 direct  crates/ritsu/src/io/parker.rs begin
 direct  crates/ritsu/src/io/parker.rs disturb
 direct  crates/ritsu/src/io/parker.rs end

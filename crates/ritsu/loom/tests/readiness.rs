@@ -180,3 +180,26 @@ fn remote_notification_is_claimed_or_has_an_interrupt() {
         assert!(ready.claim());
     });
 }
+
+// The event represents causal delivery of a wake. A concurrent event
+// from another source may arrive first and must not consume a later stop.
+#[test]
+fn a_delivered_shutdown_observes_the_published_stop() {
+    loom::model(|| {
+        let flag = Arc::new(AtomicBool::new(false));
+        let event = Arc::new(AtomicBool::new(false));
+        let publisher = {
+            let flag = flag.clone();
+            let event = event.clone();
+            thread::spawn(move || {
+                publish_stop(&flag);
+                event.store(true, Ordering::Release);
+            })
+        };
+        let delivered = event.load(Ordering::Acquire);
+        let stopped = stop_requested(&flag);
+        assert!(!delivered || stopped);
+        publisher.join().unwrap();
+        assert!(stop_requested(&flag));
+    });
+}

@@ -23,7 +23,7 @@ use std::{
     },
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::AtomicBool,
         Arc, Mutex, OnceLock, Weak,
     },
     time::Duration,
@@ -112,12 +112,12 @@ impl Reactor {
     }
     pub(super) fn stop(&self) -> io::Result<()> {
         self.enable_interrupt()?;
-        self.stopping.store(true, Ordering::Release);
+        super::readiness::publish_stop(&self.stopping);
         self.interrupt();
         Ok(())
     }
     pub(super) fn stopping(&self) -> bool {
-        self.stopping.load(Ordering::Acquire)
+        super::readiness::stop_requested(&self.stopping)
     }
     /// Install the eventfd behind `interrupt`. Safe to repeat. Token zero is
     /// reserved for it.

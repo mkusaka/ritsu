@@ -99,7 +99,9 @@ fn main(){}
 
 macro_rules! checked_shutdown {
     (fn may_stop($n:ident:usize,$w:ident:bool,$f:ident:bool)->bool $body:block
-     fn is_stop($t:ident:u64)->bool $test:block) => {
+     fn is_stop($t:ident:u64)->bool $test:block
+     fn publish_stop($s:ident:&AtomicBool) {$target:ident.store($value:expr,Ordering::Release);}
+     fn stop_requested($r:ident:&AtomicBool)->bool {$read:ident.load(Ordering::Acquire)}) => {
         verus! {
             fn may_stop($n:usize,$w:bool,$f:bool)->(out:bool)
                 ensures out <==> $n==2 && !$w && !$f,
@@ -107,6 +109,37 @@ macro_rules! checked_shutdown {
             fn is_stop($t:u64)->(out:bool)
                 ensures out <==> $t==0,
             $test
+
+            // SC projection. The interrupt is ordered after publication.
+            // Event delivery and any causal synchronization from the kernel
+            // are separate premises for a worker that observes the event.
+            fn stop_history(trace:&[bool])->(seen:bool)
+                ensures seen <==> exists|i:int|0<=i<trace.len() && #[trigger] trace@[i],
+            {
+                let (flag,Tracked(mut perm))=vstd::atomic::PAtomicBool::new(false);
+                let mut i=0usize;
+                while i<trace.len()
+                    invariant i<=trace.len(),perm.id()==flag.id(),
+                        perm.value()==(exists|j:int|0<=j<i && #[trigger] trace@[j]),
+                    decreases trace.len()-i,
+                {
+                    if trace[i] {
+                        let $s=&flag;
+                        $target.store(Tracked(&mut perm),$value);
+                        assert(perm.value());
+                    }
+                    proof {
+                        if exists|j:int|0<=j<i+1 && #[trigger] trace@[j] {
+                            let j=choose|j:int|0<=j<i+1 && #[trigger] trace@[j];
+                            if j<i {assert(exists|k:int|0<=k<i && #[trigger] trace@[k]);}
+                            else {assert(j==i);}
+                        }
+                    }
+                    i+=1;
+                }
+                let $r=&flag;
+                $read.load(Tracked(&perm))
+            }
         }
     };
 }

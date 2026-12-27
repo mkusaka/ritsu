@@ -29,6 +29,8 @@ macro_rules! shutdown_steps {
                 owners==2 && !on_worker && !failed
             }
             fn is_stop(token:u64)->bool{token==0}
+            fn publish_stop(flag:&AtomicBool) {flag.store(true,Ordering::Release);}
+            fn stop_requested(flag:&AtomicBool)->bool {flag.load(Ordering::Acquire)}
         }
     };
 }
