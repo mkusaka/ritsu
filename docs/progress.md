@@ -2698,3 +2698,10 @@ recovery workload separate from these user-space proofs.
 | Storage | Public queue replay distinguishes equal IDs by position. Weak address histories track suspended publication. | Native pointer lifetime and time to reclamation remain open. |
 | Workers | Repeated returns route saturated thieves to a blocked worker. The replay projects counters and registry identity. | Progress still assumes service and callback return. |
 | Native files | [Active recovery](uring.md#active-window-and-recovery) verifies the shared claim and debit through typed ownership transfers. The [proof run](https://github.com/mkusaka/ritsu/actions/runs/52091677967/job/161071715857) checked 136 obligations and rejected losing a delivered value. That run later failed formatting on unrelated files. | CQE authenticity, native access and callback behavior remain trusted. The previous one-hour test predates this change. |
+
+## 2026-12-27 — Cancellation, final owners and descriptor evidence
+
+- [Guard unwind](https://github.com/mkusaka/ritsu/actions/runs/52093692244/job/161078192206) passed guard and future cancellation cases under stable and Miri after fixing secondary-panic aborts. Owned constructors capture the owner before first poll while retaining deferred admission.
+- [Queue teardown](https://github.com/mkusaka/ritsu/actions/runs/52094664136/job/161081302728) exercised final-owner release under native tests, Loom and Miri. Tracked exchange clients do not establish arbitrary concurrent raw pointer reclamation.
+- [Executor replay](https://github.com/mkusaka/ritsu/actions/runs/52093837785/job/161078666849) exercised slot reuse from the retiring destructor with both wake orders. Task mobility remains a separate design decision.
+- [Typed native replay](https://github.com/mkusaka/ritsu/actions/runs/52094304644/job/161080136898) includes two descriptor permissions, out-of-order delivery and stale and duplicate tags. [Recovery evidence](soak.md#repeated-recovery-and-shared-readiness-shutdown) separates the successful pressure test from the failed default shutdown measurement.

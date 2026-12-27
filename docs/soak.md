@@ -597,3 +597,35 @@ observed times do not provide a deadline.
 
 Replay the [records](../perf/uring-recovery-b52a58e8.txt) with
 `python3 scripts/fault-report.py perf/uring-recovery-b52a58e8.txt 3600 perf/uring-recovery-b52a58e8.txt --mixed`.
+
+### Repeated recovery and shared readiness shutdown
+
+[Strict mixed recovery](https://github.com/mkusaka/ritsu/actions/runs/52087837526/job/161059338053)
+on 12915360 completed **158,640 recoveries**. Each process started and
+finished with six descriptors and two threads.
+
+| Concurrent workload | Waves | Requests | Elapsed ms | Maximum ms |
+| --- | ---: | ---: | ---: | ---: |
+| Six lanes | 15,864 | 95,184 | 3,600,182 | 385 |
+| Four rings under descriptor pressure | 15,864 | 63,456 | 3,600,183 | 384 |
+
+The six-lane wave p50, p95 and p99 were 226, 227 and 227 ms. The
+maximum increased from the prior run's 229 ms. The logs cannot
+attribute that increase to a specific cause. The delayed lanes peaked
+at 110 ms. One of 61 checkpoints (wave 10,752) reported seven
+descriptors. The other 60 reported six. Thread samples ranged from
+three to five. Replay the [records](../perf/uring-recovery-12915360.txt)
+with `python3 scripts/fault-report.py perf/uring-recovery-12915360.txt 3600 perf/uring-recovery-12915360.txt --mixed`.
+
+A separate [default scheduler run](https://github.com/mkusaka/ritsu/actions/runs/52087837526/job/161059337853)
+failed the final descriptor assertion after an hour (7 to 9).
+[Tracing shutdown](https://github.com/mkusaka/ritsu/actions/runs/52094871248/job/161082003637)
+showed that all four worker queues, their timers and the ring closed.
+The process-wide readiness service retained its epoll and eventfd pair.
+The example now stops that idle service explicitly after joining workers
+and the driver. It keeps the original descriptor check and prints the
+default scheduler name for report validation. The [short replay](https://github.com/mkusaka/ritsu/actions/runs/52095117386/job/161082827710)
+returned to seven descriptors for each of the three schedulers. The
+default scheduler joined the shared service. The two experimental
+schedulers had no such service to stop. Runtime shutdown alone does
+not stop a service that other runtimes can use.
