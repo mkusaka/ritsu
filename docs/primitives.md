@@ -85,9 +85,9 @@ buffered grants. The Linux readiness driver isolates individual panicking
 wake callbacks. General-purpose callbacks must return normally.
 
 [Mutex and RwLock](../crates/ritsu/src/sync/locks.rs) do not hold a
-blocking OS guard across a cooperative suspension. Mutex moves the
-protected value into its guard and restores it before waking the next
-waiter. Its address may change. The uncontended path uses two short
+blocking OS guard across a cooperative suspension. Mutex moves a
+pointer to the [boxed value](#mutex-value-storage) into its guard and
+restores it before waking the next waiter. The value keeps its address. The uncontended path uses two short
 standard mutex regions, with registration moved off the fast path.
 Contended grants follow registration order. A cancelled selected waiter
 forwards the reservation to the oldest remaining waiter. Dropping an
@@ -713,6 +713,72 @@ It does not verify Rust destructor scheduling or external callbacks.
 Median times across seven post-warmup `sync` rounds for 100,000 immediate acquisitions
 were 1.047 ms [before](../perf/drain.csv), 1.015 ms
 [after](../perf/mutex.csv) and 1.099 ms for async-lock in the retest.
+
+## Mutex value storage
+
+The mutex used to move the protected value into the guard on every lock and
+back on every unlock. The cost grew with the value. Guards, and every future
+that held one across an await, contained the whole value. Three designs were
+built and compared.
+
+| Design | Lock path | Other effects |
+| --- | --- | --- |
+| Move the value | Copies the value several times per critical section | No allocation. A forgotten guard loses the value |
+| UnsafeCell and a unit key in the slot | Constant | No allocation. One unsafe Sync impl and two unsafe dereferences. The value survives a forgotten guard |
+| Box in the slot | Constant | One allocation per mutex, none for a zero-sized value. Safe code. A forgotten guard leaks the value |
+
+The runtime uses the box. The table shows median ns per operation with
+quartiles from the [benchmark](../perf/src/bin/lock_payload.rs) and its
+[summary](../perf/lock-payload.csv). `free` locks without contention,
+`handoff` passes the lock to a queued waiter, `scattered` visits many locks
+and `build` constructs and drops one.
+
+| Case | Bytes | Moved | UnsafeCell | Boxed | tokio | async-lock |
+| --- | --- | --- | --- | --- | --- | --- |
+| free | 8 | 21 (20–53) | 21 (20–49) | 21 (20–47) | 25 (24–26) | 16 (15–40) |
+| free | 1024 | 79 (78–83) | 21 (20–49) | 21 (20–44) | 25 (24–26) | 16 (16–17) |
+| free | 65536 | 8303 (6385–14587) | 38 (35–73) | 42 (36–74) | 59 (45–99) | 43 (35–72) |
+| handoff | 8 | 55 (53–147) | 52 (51–137) | 54 (53–145) | 51 (50–55) | 117 (114–248) |
+| handoff | 1024 | 208 (205–220) | 52 (51–138) | 54 (53–61) | 51 (50–52) | 117 (115–123) |
+| handoff | 65536 | 12405 (11847–19288) | 78 (72–185) | 88 (79–195) | 59 (57–136) | 135 (130–292) |
+| scattered | 8 | 42 (40–143) | 42 (40–151) | 52 (46–82) | 49 (45–152) | 116 (78–223) |
+| scattered | 1024 | 213 (202–459) | 77 (66–140) | 74 (67–188) | 80 (72–179) | 94 (88–208) |
+| build | 8 | 5 (5–14) | 5 (5–14) | 16 (16–40) | 3 (3–3) | 0 (0–1) |
+| build | 1024 | 20 (20–20) | 19 (19–46) | 51 (50–92) | 32 (32–33) | 15 (15–16) |
+| build | 65536 | 1162 (1128–1203) | 1172 (1089–2354) | 1444 (1356–3040) | 3132 (2977–5703) | 1170 (960–2264) |
+
+- Moving cost four times as much at 1 KiB and over a hundred times as much at
+  64 KiB. Its guard for 64 KiB took 65,552 bytes. All guards now take 16.
+- The cell and the box did not differ measurably on the lock paths up to
+  1 KiB. The medians at 64 KiB differ by less than the quartiles.
+- The cell saves the allocation, about 11 ns for a small value and 32 ns at
+  1 KiB per mutex, and about 10 ns per visit to a scattered small lock.
+  Locks are usually built once and often sit in an Arc that is allocated
+  anyway. This does not justify unsafe code. Reconsider it if a workload
+  creates mutexes on a hot path.
+- With four threads racing for one lock, the quartiles span up to two orders
+  of magnitude. Only the drop at 64 KiB, from 19.4 µs to 0.3 µs, is clear.
+
+The samples come from six runs of each build in alternating order, with 20
+rounds each after a warmup, on an Apple Silicon machine with a load average
+near 300. Engines rotate within each round. The tokio and async-lock columns
+come from the runs of the boxed build. Run
+`cargo run --release --locked --manifest-path perf/Cargo.toml --bin lock_payload`.
+
+The slot bodies are generic over the payload, so the proofs of tickets,
+handoff and guard return hold for a box without changes. The
+[lock handle proof](../crates/ritsu/proofs/lock_handles.rs) already stores a
+pointer with a linear permission. Its `boxed_payload` client runs the slot
+bodies with `Box<T>` and writes through the box. The cell would keep them
+too, with a key as the payload, but relating the key to the cell would add a
+trusted boundary.
+
+RwLock is unchanged. It stores an Arc, so readers clone and writers move only
+a pointer, and a write never copies the value.
+
+`Mutex::lock_owned` and `try_lock_owned` return a guard that holds an Arc of
+the mutex. They use the same queue and return path. A guard mapped to a field
+would need unsafe code or a stored projection, so there is none.
 
 ## Credit conservation from live keys
 

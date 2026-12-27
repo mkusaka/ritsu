@@ -1,7 +1,9 @@
 # In-place mutex experiment
 
-**Local prototype only.** The published mutex still moves its protected
-value. An address check failed on the existing implementation and passed
+**Adopted.** The mutex now boxes its value. See
+[mutex value storage](primitives.md#mutex-value-storage) for the decision and
+newer measurements. This page records the earlier prototype. An address
+check failed on the implementation of that time and passed
 after substituting `Option<Box<T>>` for the mutex and guard slots in a
 private build. The existing FIFO and cancellation code transferred a
 unique box. No unsafe code was added. A forgotten guard leaked the box,
