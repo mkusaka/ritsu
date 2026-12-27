@@ -175,9 +175,7 @@ impl<'a, T> Future for Lock<'a, T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         assert!(!this.done, "lock future polled after completion");
-        if this.ticket.is_none() {
-            // A queued waiter may already own the lock. Never delay that one.
-            std::task::ready!(crate::coop::poll_available(cx));
+        if this.ticket.is_none() && !crate::coop::exhausted() {
             if let Some(guard) = this.lock.try_lock() {
                 this.done = true;
                 crate::coop::spend();
@@ -187,7 +185,6 @@ impl<'a, T> Future for Lock<'a, T> {
         let result = this.contended(cx);
         if result.is_ready() {
             this.done = true;
-            crate::coop::spend();
         }
         result
     }
@@ -211,6 +208,7 @@ impl<'a, T> Lock<'a, T> {
                 return Poll::Pending;
             }
             if let Some(value) = value {
+                crate::coop::spend();
                 return Poll::Ready(MutexGuard {
                     lock: this.lock,
                     value: Some(value),
@@ -224,6 +222,14 @@ impl<'a, T> Lock<'a, T> {
             reserved,
             queue,
         } = &mut *state;
+        // Check after cloning. An exhausted first poll still registers if
+        // blocked. A selected ticket already owns the reservation.
+        let available = data.is_some() && !*reserved;
+        if this.ticket.is_none() && available && crate::coop::exhausted() {
+            drop(state);
+            crate::primitives::retire_committed(Some(next));
+            return crate::coop::defer(cx);
+        }
         let (value, old) = queue.poll_lock(data, reserved, &mut this.ticket, next);
         drop(state);
         let result = match value {
@@ -233,6 +239,9 @@ impl<'a, T> Lock<'a, T> {
                 value: Some(value),
             }),
         };
+        if result.is_ready() {
+            crate::coop::spend();
+        }
         // A guard must already own any value if observer destruction unwinds.
         crate::primitives::retire_observer(old);
         result
@@ -405,11 +414,14 @@ impl<T> RwLock<T> {
     /// Wait for shared access. Dropping a pending call leaves the queue. See
     /// [the deadlock on recursive reads](RwLock#deadlock-on-recursive-reads).
     pub async fn read(&self) -> RwLockReadGuard<'_, T> {
-        std::future::poll_fn(crate::coop::poll_available).await;
-        if let Some(reader) = self.try_read() {
-            crate::coop::spend();
-            return reader;
+        if !crate::coop::exhausted() {
+            if let Some(reader) = self.try_read() {
+                crate::coop::spend();
+                return reader;
+            }
         }
+        // The gate decides under its mutex whether to defer a free take
+        // or register behind a waiting writer, including at zero budget.
         let _turn = self.gate.acquire().await;
         self.reader()
     }

@@ -79,7 +79,7 @@ fn unlock<T,W>(slot:&mut Option<T>,value:T,q:&mut BTreeMap<u128,W>,reserved:&mut
 }
 
 fn poll<T,W>(slot:&mut Option<T>,reserved:&mut bool,q:&mut BTreeMap<u128,W>,
-    next:&mut u128,ticket:&mut Option<u128>,wake:W,Ghost(live):Ghost<Set<u128>>,target:u128)
+    next:&mut u128,ticket:&mut Option<u128>,wake:W,empty:bool,Ghost(live):Ghost<Set<u128>>,target:u128)
     -> (out:(Option<T>,Option<W>))
     requires btree_map_wf(old(q)),valid(old(q)@,live,*old(next),old(slot).is_some(),*old(reserved)),
         *old(next)<u128::MAX,old(ticket).is_some() ==> live.contains(old(ticket).unwrap()),
@@ -89,7 +89,10 @@ fn poll<T,W>(slot:&mut Option<T>,reserved:&mut bool,q:&mut BTreeMap<u128,W>,
         step()(position(old(q)@.dom(),target),after_poll(final(q)@.dom(),target,*old(ticket),out.0.is_some())),
         *old(ticket)==Some(target) && !old(q)@.contains_key(target) ==> out.0==*old(slot) && out.0.is_some(),
 {
-    let out=observe(slot,reserved,q,next,ticket,wake,Ghost(live));
+    // The live target excludes the free unreserved state. A fresh
+    // arrival therefore queues even when the budget is exhausted.
+    assert(slot.is_none() || *reserved);
+    let out=metered_observe(slot,reserved,q,next,ticket,wake,empty,Ghost(live));
     proof {poll_step(old(q)@.dom(),q@.dom(),target,*old(ticket),*old(next),out.0.is_some());}
     out
 }

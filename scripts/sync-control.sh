@@ -428,6 +428,39 @@ for name, expected in (
 ):
     if body(locks, name) != compact(expected):
         raise SystemExit(f"review ownership transfer in {name}")
+read = """
+    if !crate::coop::exhausted(){
+        if let Some(reader)=self.try_read(){crate::coop::spend();return reader;}
+    }
+    let _turn=self.gate.acquire().await;
+    self.reader()
+"""
+if body(locks, "fn read(") != compact(read):
+    raise SystemExit("review metered reader registration")
+future = body(locks, "impl<'a,T> Future for Lock<'a,T>")
+fast = """
+    if this.ticket.is_none()&&!crate::coop::exhausted(){
+        if let Some(guard)=this.lock.try_lock(){
+            this.done=true;crate::coop::spend();return Poll::Ready(guard);
+        }
+    }
+    let result=this.contended(cx);
+"""
+if compact(fast) not in body(future, "fn poll("):
+    raise SystemExit("review the mutex budget fast path")
+decision = """
+    let available=data.is_some()&&!*reserved;
+    if this.ticket.is_none()&&available&&crate::coop::exhausted(){
+        drop(state);
+        crate::primitives::retire_committed(Some(next));
+        return crate::coop::defer(cx);
+    }
+    let (value,old)=queue.poll_lock(data,reserved,&mut this.ticket,next);
+    drop(state);
+"""
+contended = body(locks, "fn contended(")
+if compact(decision) not in contended or contended.count("crate::coop::spend();") != 2:
+    raise SystemExit("review contended admission against metered_observe")
 for guard in ("MutexGuard<'_, T>", "OwnedMutexGuard<T>"):
     destructor = body(locks, "impl<T> Drop for " + guard)
     if body(destructor, "fn drop(") != "self.lock.release(&mutself.value);":

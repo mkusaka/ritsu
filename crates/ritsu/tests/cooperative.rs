@@ -261,6 +261,36 @@ mod metered {
     }
 
     #[test]
+    fn blocked_locks_join_the_fifo_on_the_first_exhausted_poll() {
+        let mutex = Mutex::new(());
+        let writer = RwLock::new(());
+        let held = mutex.try_lock().unwrap();
+        let exclusive = writer.try_write().unwrap();
+        let mut first = pin!(mutex.lock());
+        let mut reader = pin!(writer.read());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        LocalExecutor::new().run_until(async {
+            for _ in 0..DEFAULT_BUDGET {
+                ritsu::coop::checkpoint().await;
+            }
+            assert!(first.as_mut().poll(&mut cx).is_pending());
+            assert!(reader.as_mut().poll(&mut cx).is_pending());
+        });
+        let mut second = pin!(mutex.lock());
+        let mut later = pin!(writer.write());
+        assert!(second.as_mut().poll(&mut cx).is_pending());
+        assert!(later.as_mut().poll(&mut cx).is_pending());
+        drop(held);
+        drop(exclusive);
+        assert!(second.as_mut().poll(&mut cx).is_pending());
+        assert!(later.as_mut().poll(&mut cx).is_pending());
+        assert!(first.as_mut().poll(&mut cx).is_ready());
+        assert!(reader.as_mut().poll(&mut cx).is_ready());
+        assert!(second.as_mut().poll(&mut cx).is_ready());
+        assert!(later.as_mut().poll(&mut cx).is_ready());
+    }
+
+    #[test]
     fn yielding_takes_nothing_and_a_granted_waiter_is_not_delayed() {
         let permits = Semaphore::new(1);
         let lock = Mutex::new(());

@@ -161,6 +161,7 @@ fn observe<T,W>(slot:&mut Option<T>,reserved:&mut bool,q:&mut BTreeMap<u128,W>,
         }),
         old(ticket).is_some() ==> final(q)@.dom()==old(q)@.dom()
             && out.0.is_some()==!old(q)@.contains_key(old(ticket).unwrap()),
+        old(ticket).is_none() ==> out.0.is_some()==(old(slot).is_some() && !*old(reserved)),
         old(ticket).is_none() ==> final(q)@.dom()==if out.0.is_some(){
             old(q)@.dom()
         } else {old(q)@.dom().insert(*old(next))},
@@ -191,6 +192,37 @@ fn observe<T,W>(slot:&mut Option<T>,reserved:&mut bool,q:&mut BTreeMap<u128,W>,
         }
     }
     out
+}
+
+// Project the second locked check in Lock::contended. A fresh poll of
+// a blocked lock must receive its place in FIFO order, even at zero
+// budget. A free lock is left untouched for a later metered take.
+fn metered_observe<T,W>(slot:&mut Option<T>,reserved:&mut bool,q:&mut BTreeMap<u128,W>,
+    next:&mut u128,ticket:&mut Option<u128>,wake:W,empty:bool,Ghost(live):Ghost<Set<u128>>)
+    -> (out:(Option<T>,Option<W>))
+    requires btree_map_wf(old(q)),valid(old(q)@,live,*old(next),old(slot).is_some(),*old(reserved)),
+        *old(next)<u128::MAX || old(ticket).is_some() || (old(slot).is_some() && !*old(reserved)),
+        old(ticket).is_some() ==> live.contains(old(ticket).unwrap()),
+    ensures btree_map_wf(final(q)),
+        valid(final(q)@,rights(live,*old(ticket),*final(ticket)),*final(next),
+            final(slot).is_some(),*final(reserved)),
+        out.0.is_some() ==> out.0==*old(slot),
+        if old(ticket).is_some() {
+            out.0.is_some()==!old(q)@.contains_key(old(ticket).unwrap())
+            && final(q)@.dom()==old(q)@.dom()
+        } else if old(slot).is_none() || *old(reserved) {
+            out.0.is_none() && *final(ticket)==Some(*old(next))
+            && final(q)@.dom()==old(q)@.dom().insert(*old(next))
+            && final(q)@==old(q)@.insert(*old(next),wake)
+        } else if empty {
+            out==(None::<T>,Some(wake)) && *final(ticket)==*old(ticket)
+            && *final(slot)==*old(slot) && *final(reserved)==*old(reserved)
+            && *final(next)==*old(next) && final(q)@==old(q)@
+        } else { out.0==*old(slot) && final(slot).is_none() },
+{
+    let available=slot.is_some() && !*reserved;
+    if ticket.is_none() && available && empty { return (None,Some(wake)); }
+    observe(slot,reserved,q,next,ticket,wake,Ghost(live))
 }
 
 fn drop_future<W>(q:&mut BTreeMap<u128,W>,reserved:&mut bool,ticket:&mut Option<u128>,
