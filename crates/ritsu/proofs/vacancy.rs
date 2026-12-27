@@ -1,11 +1,13 @@
-// scripts/vacancy-proof.py supplies the production map edits, the
-// retry branch, and the error accessors.
+// scripts/vacancy-proof.py loads the production vacancy map module and
+// supplies the retry branch and error accessors.
 #![allow(dead_code)]
 use vstd::prelude::*;
 use vstd::std_specs::btree::*;
 use std::collections::BTreeMap;
 use std::task::Poll;
 fn main() {}
+
+#[path = "../src/runtime/vacancy_map.rs"] mod vacancy_map;
 
 verus! {
 struct Queue<W> {
@@ -33,7 +35,7 @@ fn register<W>(queue:&mut Queue<W>,ticket:&mut Option<u64>,waker:W)->(old_wake:O
         &&& old_wake==if m.contains_key(id) {Some(m[id])} else {None}
     }),
 {
-    // REGISTER
+    vacancy_map::register(&mut queue.parked,&mut queue.next,ticket,waker)
 }
 
 // The bool is a pending call to wake_oldest. There is no requirement
@@ -50,7 +52,8 @@ fn cancel<W>(queue:&mut Queue<W>,ticket:Option<u64>)->(out:(Option<W>,bool))
         }
     },
 {
-    // CANCEL
+    let Some(id)=ticket else {return (None,false)};
+    vacancy_map::remove(&mut queue.parked,id)
 }
 
 // Project std pop_first to the minimum key and its removal, both
@@ -78,9 +81,7 @@ fn close<W>(queue:&mut Queue<W>)->(out:BTreeMap<u64,W>)
         btree_map_wf(&out),out@==old(queue).parked@,final(queue).parked@==Map::<u64,W>::empty(),
         effect(old(queue).parked@,final(queue).parked@,Edit::Close),
 {
-    let mut detached=BTreeMap::new();
-    std::mem::swap(&mut queue.parked,&mut detached);
-    detached
+    vacancy_map::detach(&mut queue.parked)
 }
 
 #[derive(PartialEq,Eq,Structural)]
@@ -1417,5 +1418,131 @@ fn forwarded_refill<F,W,H>(queue:&mut Queue<W>,chosen:u64,id:u64,
     assert(!relay);
     assert(queue.parked@ =~= initial.remove(id));
     (first_wake,notice,claimed.unwrap(),second_wake,ready,removed.unwrap())
+}
+}
+
+// Each failed callback synchronously re-registers its own ticket. A
+// frozen ceiling prevents the retry loop from revisiting those routes.
+// The range minima and the first normal callback are supplied as inputs.
+verus! {
+spec fn cursor<W>(start:u64,turns:Seq<(u64,W)>,n:int)->u64 {
+    if n==0 {start} else {turns[n-1].0}
+}
+
+spec fn fresh_tail<W>(initial:Map<u64,W>,now:Map<u64,W>,after:u64)->bool {
+    &&& now.dom()==initial.dom()
+    &&& forall|k:u64| after<k && #[trigger] initial.contains_key(k) ==> now[k]==initial[k]
+}
+
+proof fn same_minimum<W>(initial:Map<u64,W>,now:Map<u64,W>,after:u64,limit:u64,key:Option<u64>)
+    requires fresh_tail(initial,now,after),successor(initial,after,limit,key),
+    ensures successor(now,after,limit,key),
+        key.is_some() ==> now[key.unwrap()]==initial[key.unwrap()],
+{
+    match key {
+        Some(id)=>{
+            assert(now.contains_key(id));
+            assert forall|k:u64| after<k<=limit && #[trigger] now.contains_key(k)
+                implies id<=k by {assert(initial.contains_key(k));}
+        },
+        None=>{
+            assert forall|k:u64| after<k<=limit implies !(#[trigger] now.contains_key(k))
+                by {assert(!initial.contains_key(k));}
+        }
+    }
+}
+
+spec fn failed_route<W>(initial:Map<u64,W>,start:u64,limit:u64,turns:Seq<(u64,W)>,i:int)->bool {
+    successor(initial,cursor(start,turns,i),limit,Some(turns[i].0))
+}
+
+spec fn rearmed<W>(initial:Map<u64,W>,now:Map<u64,W>,turns:Seq<(u64,W)>,calls:Seq<W>)->bool {
+    forall|i:int|0<=i<turns.len() ==> #[trigger] calls[i]==initial[turns[i].0]
+        && now.contains_key(turns[i].0) && now[turns[i].0]==turns[i].1
+}
+
+#[verifier::spinoff_prover]
+fn failed_cohort<W>(queue:&mut Queue<W>,start:u64,limit:u64,turns:Vec<(u64,W)>,last:Option<u64>)
+        ->(out:(Vec<W>,Option<(u64,W)>))
+    requires valid(*old(queue)),start<=limit<=old(queue).next,
+        forall|i:int|0<=i<turns.len() ==> #[trigger] failed_route(old(queue).parked@,start,limit,turns@,i),
+        ({
+            let end=cursor(start,turns@,turns.len() as int);
+            if end==limit {last.is_none()} else {successor(old(queue).parked@,end,limit,last)}
+        }),
+    ensures valid(*final(queue)),final(queue).next==old(queue).next,
+        out.0.len()==turns.len(),out.0.len()<=limit-start,
+        rearmed(old(queue).parked@,final(queue).parked@,turns@,out.0@),
+        match last {
+            Some(id)=>out.1==Some((id,old(queue).parked@[id])) && !final(queue).parked@.contains_key(id),
+            None=>out.1.is_none(),
+        },
+{
+    let ghost initial=queue.parked@;
+    let mut log=Vec::<W>::new();
+    let mut failed=start;
+    for turn in it: turns
+        invariant
+            it.seq()==turns@,it.index()==log.len(),valid(*queue),queue.next==old(queue).next,
+            initial==old(queue).parked@,failed==cursor(start,turns@,log.len() as int),
+            start+log.len()<=failed<=limit<=queue.next,
+            fresh_tail(initial,queue.parked@,failed),
+            ({
+                let end=cursor(start,turns@,turns.len() as int);
+                if end==limit {last.is_none()} else {successor(initial,end,limit,last)}
+            }),
+            forall|i:int|0<=i<turns.len() ==> #[trigger] failed_route(initial,start,limit,turns@,i),
+            forall|i:int|0<=i<log.len() ==> #[trigger] log@[i]==initial[turns@[i].0]
+                && queue.parked@.contains_key(turns@[i].0) && turns@[i].0<=failed
+                && queue.parked@[turns@[i].0]==turns@[i].1,
+    {
+        let ghost n=log.len() as int;
+        let ghost prior=log@;
+        let ghost before=queue.parked@;
+        let ghost previous=failed;
+        assert(turn==turns@[n]);
+        proof {
+            assert(failed_route(initial,start,limit,turns@,n));
+            same_minimum(initial,before,failed,limit,Some(turn.0));
+        }
+        let (selected,resume)=retry_release(queue,failed,limit,Some(turn.0),false);
+        failed=resume.unwrap();
+        let mut ticket=Some(failed);
+        let replaced=register(queue,&mut ticket,turn.1);
+        assert(replaced.is_none());
+        log.push(selected.unwrap().1);
+        proof {
+            assert(queue.parked@.dom() =~= before.dom());
+            assert forall|k:u64| failed<k && #[trigger] initial.contains_key(k)
+                implies queue.parked@[k]==initial[k] by {
+                assert(previous<k && before[k]==initial[k]);
+            }
+            assert forall|i:int|0<=i<log.len() implies #[trigger] log@[i]==initial[turns@[i].0]
+                && queue.parked@.contains_key(turns@[i].0) && turns@[i].0<=failed
+                && queue.parked@[turns@[i].0]==turns@[i].1 by {
+                if i<n {
+                    assert(log@[i]==prior[i]);
+                    assert(turns@[i].0<=previous);
+                } else {assert(i==n);}
+            }
+        }
+    }
+    let ghost before=queue.parked@;
+    let selected=if failed<limit {
+        proof {same_minimum(initial,before,failed,limit,last);}
+        let (found,resume)=retry_release(queue,failed,limit,last,true);
+        assert(resume.is_none());
+        found
+    } else {assert(last.is_none());None};
+    assert forall|i:int|0<=i<turns.len() implies #[trigger] log@[i]==initial[turns@[i].0]
+        && queue.parked@.contains_key(turns@[i].0)
+        && queue.parked@[turns@[i].0]==turns@[i].1 by {
+        assert(i<log.len());
+        assert(log@[i]==initial[turns@[i].0]);
+        assert(turns@[i].0<=failed);
+        assert(before.contains_key(turns@[i].0));
+    }
+    assert(rearmed(initial,queue.parked@,turns@,log@));
+    (log,selected)
 }
 }

@@ -47,8 +47,9 @@ only its waker and reports the exact map length while locked. Cancellation
 removes a parked waker or issues a forwarding obligation. A subsequent
 oldest selection uses a fresh map after arbitrary interference. Closing
 returns all current wakers and empties the map. The proof models
-`pop_first` by the minimum-key contract and removal and `mem::take` by
-swapping with an empty map. The script checks these call sites, lease
+`pop_first` by the minimum-key contract and removal. The production
+shutdown swap moves the complete map into the callback loop and leaves
+an empty map under the lock. The script checks these call sites, lease
 release, shutdown order and the two fence placements for source drift.
 
 For the two-atomic handshake `no_double_miss` uses a separate modification
@@ -1188,3 +1189,42 @@ workers share immutable source strings and construct their own mutated
 input when ready. Diagnostics print in the original order. The default
 is one because the repository runner already parallelizes proof roots.
 Larger values are rejected to bound simultaneous verifier processes.
+
+### Repeated reentrant callback failures
+
+The map operations and the failure cursor are checkable for an entire
+release cohort when every failing callback immediately rearms its own
+ticket. `failed_cohort` uses the projected `retry_release` and `register`
+edits on one map. It logs the original observers in order and proves
+that each rearmed route remains parked. The first returning callback,
+when supplied, takes exactly its original observer. Dropping that
+observer from the returned pair must fail verification. The failure
+count is bounded by the original ticket ceiling minus the initial
+cursor. Range minima and callback outcomes remain inputs. The separate
+single-step proof permits a callback to add a new ticket as well.
+
+`failed_release_observes_each_rearmed_ticket_once_in_order` exercises
+three consecutive failures in both admission queues. A fourth callback
+receives the signal. Dropping that waiter passes the retry opportunity
+back to the three rearmed tickets in their original order.
+
+A Loom model adds a competing release while the first failed callback
+rearms. The second ticket must be selected. Depending on whether the
+other release sees the new binding, either the first ticket's replacement
+or the third ticket receives the remaining notification. This checks
+selection without assuming that a later scan wins a slot.
+
+### Direct registration and withdrawal
+
+The map edits can use ordinary Rust functions with Verus contracts. Lock
+acquisition, fences, panic isolation and callback execution need separate
+models or tests. `runtime/vacancy_map.rs` now supplies the exact production
+edits to the vacancy proof. The wrapper proves the map invariant and the
+ticket bounds. It starts with a valid key or enough space for one more
+ticket. Registering preserves an existing ticket and returns its prior
+observer. Removing a missing ticket transfers the wake obligation. The
+controls change the production bodies to forget the ticket, suppress
+the transfer or skip the shutdown swap. The surrounding source checks
+retain the lock, fence and callback ordering. Loom compiles the same
+functions with the real queue. The positive root loads the source by
+path. Only the negative controls edit a private copy.

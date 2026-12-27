@@ -17,6 +17,9 @@
 use super::{fence, isolated, Arc, AtomicUsize, Mutex, Ordering};
 use std::{collections::BTreeMap, task::Waker};
 
+#[path = "vacancy_map.rs"]
+mod vacancy_map;
+
 #[derive(Default)]
 pub(super) struct Vacancy {
     // Length of parked. Lets a release skip the lock when nobody waits.
@@ -85,7 +88,7 @@ impl Vacancy {
 
     /// Call after closing admission. Everyone must observe it.
     pub(super) fn closed(&self) {
-        for (_, waker) in self.update(|queue| std::mem::take(&mut queue.parked)) {
+        for (_, waker) in self.update(|queue| vacancy_map::detach(&mut queue.parked)) {
             let _ = isolated(|| waker.wake());
         }
     }
@@ -105,11 +108,7 @@ impl Ticket {
     /// Register before every scan for a slot, including after a wakeup.
     pub(super) fn register(&mut self, waker: Waker) {
         let displaced = self.vacancy.update(|queue| {
-            let id = *self.id.get_or_insert_with(|| {
-                queue.next += 1;
-                queue.next
-            });
-            queue.parked.insert(id, waker)
+            vacancy_map::register(&mut queue.parked, &mut queue.next, &mut self.id, waker)
         });
         fence(Ordering::SeqCst);
         let _ = isolated(|| drop(displaced));
@@ -119,11 +118,13 @@ impl Ticket {
 impl Drop for Ticket {
     fn drop(&mut self) {
         let Some(id) = self.id else { return };
-        match self.vacancy.update(|queue| queue.parked.remove(&id)) {
-            Some(waker) => {
-                let _ = isolated(|| drop(waker));
-            }
-            None => self.vacancy.wake_oldest(),
+        let (retired, forward) = self
+            .vacancy
+            .update(|queue| vacancy_map::remove(&mut queue.parked, id));
+        if forward {
+            self.vacancy.wake_oldest();
+        } else {
+            let _ = isolated(|| drop(retired));
         }
     }
 }

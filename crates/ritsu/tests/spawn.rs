@@ -1872,3 +1872,69 @@ fn busy_abort_and_stale_wakes_consume_join_inside_publication() {
         }
     });
 }
+
+#[test]
+fn failed_release_observes_each_rearmed_ticket_once_in_order() {
+    bounded(|| {
+        for pinned in [false, true] {
+            let rt = backends::new(1, 1).unwrap();
+            let held = Held::new(&rt);
+            let wait = || {
+                let spawner = rt.spawner();
+                Box::pin(async move {
+                    if pinned {
+                        spawner.spawn_on_wait(0, pending::<()>()).await
+                    } else {
+                        spawner.spawn_wait(pending::<()>()).await
+                    }
+                })
+            };
+            let (sent, received) = mpsc::channel();
+            for id in 0..3 {
+                let mut task = wait();
+                let callback = Arc::new(Repoll(std::sync::Mutex::new(None)));
+                let wake = Waker::from(callback.clone());
+                assert!(task
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&wake))
+                    .is_pending());
+                let owner = rt.spawner();
+                let report = sent.clone();
+                *callback.0.lock().unwrap() = Some(Box::new(move || {
+                    // The first callback occupies the lane. Each failed
+                    // callback reuses its original ticket before unwinding.
+                    let guard = (id == 0).then(|| owner.spawn(pending::<()>()).unwrap());
+                    let current = Arc::<Parent>::default();
+                    assert!(current.poll(task.as_mut()).is_pending());
+                    report.send((id, guard, task, current)).unwrap();
+                    panic!("retry the next original ticket");
+                }));
+            }
+            drop(sent);
+            let mut last = wait();
+            let parent = Arc::<Parent>::default();
+            assert!(parent.poll(last.as_mut()).is_pending());
+            held.finish();
+            assert_eq!(parent.wakes(), 1);
+            let mut rearmed = Vec::new();
+            let mut active = None;
+            for expected in 0..3 {
+                let (id, guard, task, current) = received.recv_timeout(LIMIT).unwrap();
+                assert_eq!(id, expected);
+                assert_eq!(guard.is_some(), id == 0);
+                active = active.or(guard);
+                assert_eq!(current.wakes(), 0);
+                rearmed.push((task, current));
+            }
+            // Dropping each selected waiter forwards exactly one signal.
+            drop(last);
+            for (task, current) in rearmed {
+                assert_eq!(current.wakes(), 1);
+                drop(task);
+            }
+            let guard = active.unwrap();
+            guard.abort();
+            assert!(rt.block_on(guard).unwrap_err().is_cancelled());
+        }
+    });
+}

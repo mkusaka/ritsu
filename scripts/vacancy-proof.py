@@ -14,6 +14,8 @@ QUEUE = (RUNTIME / 'vacancy.rs').read_text()
 ERROR = (RUNTIME / 'spawn_error.rs').read_text()
 SPAWN = RUNTIME.with_suffix('.rs').read_text()
 TEMPLATE = (CRATE / 'proofs/vacancy.rs').read_text()
+MAP_PATH = RUNTIME / 'vacancy_map.rs'
+MAP_MODULE = f'#[path = "{MAP_PATH}"] mod vacancy_map;'
 
 
 def include(path):
@@ -262,6 +264,7 @@ def with_links(code, wrong_serial=False):
 
 def project():
     check(QUEUE,
+          '#[path="vacancy_map.rs"]mod vacancy_map;',
           'let result=change(&mut queue); self.waiting.store(queue.parked.len(),Ordering::Relaxed); result',
           'fn released(&self) {fence(Ordering::SeqCst); if self.waiting.load(Ordering::Relaxed)!=0'
           '{self.wake_oldest();}}',
@@ -274,27 +277,19 @@ def project():
           'Some((id,queue.parked.remove(&id).unwrap()))});'
           'let Some((id,waker))=next else{return};'
           'if isolated(||waker.wake()).is_ok(){return;}failed=id;}',
-          'for (_,waker) in self.update(|queue| std::mem::take(&mut queue.parked))'
+          'for (_,waker) in self.update(|queue| vacancy_map::detach(&mut queue.parked))'
           '{let _=isolated(|| waker.wake());}',
-          'queue.parked.insert(id,waker) }); fence(Ordering::SeqCst);')
+          'let displaced=self.vacancy.update(|queue|{'
+          'vacancy_map::register(&mut queue.parked,&mut queue.next,&mut self.id,waker)'
+          '});fence(Ordering::SeqCst);let _=isolated(||drop(displaced));',
+          'let Some(id)=self.id else{return};'
+          'let(retired,forward)=self.vacancy.update(|queue|vacancy_map::remove(&mut queue.parked,id));'
+          'if forward{self.vacancy.wake_oldest();}else{let _=isolated(||drop(retired));}')
     check((RUNTIME / 'seat.rs').read_text(),
           'self.lanes[lane].free.fetch_or(bit,LEASE_RELEASE);debug_assert_eq!(old & bit,0);'
           'released(&self.lanes);')
     check((RUNTIME / 'lease_steps.rs').read_text(), '$emit!(Relaxed,Acquire,Relaxed,Release);')
     check((RUNTIME / 'atomic_pool.rs').read_text(), 'fn released(lanes:&Lanes){lanes.vacancy.released();lanes.pinned.offered();}')
-
-    # Expand Option::get_or_insert_with, preserving its lazy branch.
-    reg = body(QUEUE, 'let displaced = self.vacancy.update(|queue| {', '\n        });')
-    init = body(reg, 'let id = *self.id.get_or_insert_with(|| {', '});')
-    reg = change(reg, 'let id = *self.id.get_or_insert_with(|| {' + init + '});',
-                 'let id=match *ticket {Some(id)=>id,None=>{let new={' + init +
-                 '}; *ticket=Some(new); new}};')
-    cancel = body(QUEUE, 'fn drop(&mut self) {', '\n    }')
-    cancel = change(cancel, 'self.id else { return }', 'ticket else { return (None,false) }')
-    cancel = change(cancel, 'self.vacancy.update(|queue| queue.parked.remove(&id))',
-                    'queue.parked.remove(&id)')
-    cancel = change(cancel, 'let _ = isolated(|| drop(waker));', '(Some(waker),false)')
-    cancel = change(cancel, 'self.vacancy.wake_oldest()', '(None,true)')
 
     check(SPAWN,
           'for inbox in pool.iter(){inbox.close();}} for shard in self.spawner.shards.iter()'
@@ -341,7 +336,8 @@ def project():
     failed = change(failed, 'isolated(|| waker.wake()).is_ok()', 'returned')
     failed = change(failed, 'return;', 'return (Some((id,waker)),None);')
     failed += '\n    (Some((id,waker)),Some(failed))'
-    code = change(TEMPLATE, '// FAILED_WAKE', failed)
+    code = change(TEMPLATE, '#[path = "../src/runtime/vacancy_map.rs"] mod vacancy_map;', MAP_MODULE)
+    code = change(code, '// FAILED_WAKE', failed)
     code = change(code, '// SHUTDOWN', protocol)
     code = change(code, '// CHECKED_MINIMUM', minimum)
     check(SPAWN,
@@ -358,7 +354,7 @@ def project():
                        f'let {out}=release_check({queue},{count},{key},Ghost({h}.updates),'
                        f'Ghost({h}.edits),Ghost(masks),Ghost({h}.pair),Ghost({h}.tip));')
     code = change(code, '// RELEASE_LINES', lines)
-    for key, text in [('ENTRY', initial), ('INIT', init), ('STEP', step), ('REGISTER', reg), ('CANCEL', cancel), ('RETRY', retry),
+    for key, text in [('ENTRY', initial), ('INIT', init), ('STEP', step), ('RETRY', retry),
                       ('FULL', body(ERROR, 'pub fn is_full(&self) -> bool {', '\n    }')),
                       ('INNER', body(ERROR, 'pub fn into_inner(self) -> F {', '\n    }'))]:
         code = change(code, '// ' + key, text)
@@ -521,6 +517,7 @@ if __name__ == '__main__':
             ('(selected.1,wake,advance)', '(selected.1,None,advance)',
              'reentrant_failure', 'postcondition not satisfied'),
             ('failed = id;', 'failed = limit;', 'retry_release', 'postcondition not satisfied'),
+            ('(log,selected)', '(log,None)', 'failed_cohort', 'postcondition not satisfied'),
             ('if error.is_full() => Some(error.into_inner())', 'if !error.is_full() => Some(error.into_inner())',
              'begin_wait', 'postcondition not satisfied'),
             ('(batch,deliver,dispose.unwrap(),done)', '(batch,dispose.unwrap(),deliver,done)',
@@ -533,7 +530,9 @@ if __name__ == '__main__':
              'selected_during_register', 'postcondition not satisfied'),
             ('(observer,true)', '(observer,false)', 'refresh_oldest', 'postcondition not satisfied'),
             ('(general,pinned)', '(general,None)', 'paired_release', 'postcondition not satisfied'),
-            ('None => (None,true)', 'None => (None,false)', 'cancel', 'postcondition not satisfied'),
+            ('std::mem::swap(parked, &mut cohort);', '', 'detach', 'postcondition not satisfied'),
+            ('*ticket = Some(*next);', '*ticket = None;', 'register', 'postcondition not satisfied'),
+            ('None => (None, true),', 'None => (None, false),', 'remove', 'postcondition not satisfied'),
             ('*future = Some(error.into_inner());', '', 'retry', 'postcondition not satisfied'),
             ('future = rejected;', 'return Err(SpawnError{kind,future:rejected});',
              'submit', 'postcondition not satisfied'),
@@ -543,13 +542,19 @@ if __name__ == '__main__':
              'consume_batch', 'postcondition not satisfied'),
             (None, None, 'no_double_miss', 'postcondition not satisfied'),
         ]
+        # Only the negative controls need an editable copy of the module.
+        map_control = change(code, MAP_MODULE, 'mod vacancy_map {\n' + MAP_PATH.read_text() + '}')
         for old, new, target, expected in controls:
+            source = code
             args = [] if old else ['--cfg', 'missing_register_fence_control']
-            if target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding', 'advance_poll'}:
+            if target in {'register', 'remove', 'detach'}:
+                source = map_control
+                scope = ['--verify-only-module', 'vacancy_map']
+            elif target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding', 'advance_poll'}:
                 scope = ['--verify-only-module', 'fleet::execution']
             else:
                 scope = ['--verify-root']
-            cases.append((code, old, new, scope, target, args, expected,
+            cases.append((source, old, new, scope, target, args, expected,
                           f'Rejected vacancy mutation in {target}'))
 
         # Report in source order regardless of verifier completion order.

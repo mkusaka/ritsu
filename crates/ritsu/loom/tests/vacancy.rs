@@ -310,3 +310,45 @@ fn a_failed_release_racing_with_withdrawal_still_reaches_a_live_waiter() {
         assert!(!slots.claim());
     });
 }
+
+#[test]
+fn two_releases_cross_a_rearmed_failure_without_revisiting_the_old_key() {
+    struct Rearm {
+        ticket: Arc<Mutex<Ticket>>,
+        replacement: std::sync::Arc<Parent>,
+    }
+    impl Wake for Rearm {
+        fn wake(self: std::sync::Arc<Self>) {
+            let wake = Waker::from(self.replacement.clone());
+            self.ticket.lock().unwrap().register(wake);
+            std::panic::panic_any(RejectedWake);
+        }
+    }
+
+    loom::model(|| {
+        let vacancy = Arc::new(Vacancy::default());
+        let first = Arc::new(Mutex::new(Ticket::new(vacancy.clone())));
+        let replacement = std::sync::Arc::<Parent>::default();
+        let wake = Waker::from(std::sync::Arc::new(Rearm {
+            ticket: first.clone(),
+            replacement: replacement.clone(),
+        }));
+        first.lock().unwrap().register(wake);
+        let mut second = Waiter::new(&vacancy);
+        let mut third = Waiter::new(&vacancy);
+        let slots = Slots::default();
+        assert!(!second.attempt(&slots));
+        assert!(!third.attempt(&slots));
+
+        // Check selection only. A scan may still lose to another submitter.
+        let other = vacancy.clone();
+        let releaser = thread::spawn(move || other.released());
+        vacancy.released();
+        releaser.join().unwrap();
+
+        // The other release can see the replacement or beat its
+        // registration. Only it can select the rearmed first ticket.
+        assert!(second.parent.woken());
+        assert_ne!(replacement.woken(), third.parent.woken());
+    });
+}
