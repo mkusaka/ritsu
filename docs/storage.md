@@ -6613,3 +6613,167 @@ preserved, closure is visible and no steal is eligible. The mask
 control loses the fourth ticket and must fail the decoded length
 assertion. Five extra source controls cover these expressions.
 Independent public calls can still observe different words.
+
+### B591. Feasibility of public IndexQueue admission
+
+The transport theorem assumes a reserved slot below seven.
+IndexQueue also accepts repeated IDs and seven-bit public IDs,
+and its failures return the original input. The packed offer
+equivalence already handles every byte. Apply it at the actual
+CAS, preserve the refreshed word on failure and project the public
+return branch. Rejection linearizes at the first observation,
+which may be stale by the time the caller sees the result.
+No allocation receipt should be inferred from these public IDs.
+
+### B592. Carry public ticket rejection and failed CAS results
+
+The counted queue client now projects the native index attempt
+and push return statement over an arbitrary valid prior and current
+word. Successful publication appends the selected affinity byte.
+A stale positive proposal cannot report success and returns the
+current word for retry. A stale rejection leaves the current word
+alone and returns the original ID. Controls replace the ID with
+zero or recycle the lost candidate. The byte-level theorem accepts
+duplicate public IDs. Only a separate transport reservation conveys
+ownership of a cell.
+
+### B593. Finite public admission under repeated interference
+
+The same attempt now feeds an executable retry loop from the
+initial atomic load. Each failed proposal consumes a transition
+to a different observed word. Success identifies the packed
+affinity stamp, and rejection preserves the latest environment
+word and returns the original ID. A mutation discards the retry
+candidate. Environment swaps represent the net writes between
+attempts, with the final observation held stable. They are not
+claimed to be real queue operations or evidence of fairness.
+
+### B594. Exercise every admission byte against the real queue
+
+The storage tests use every input byte under both affinity policies.
+The public queue is filled with duplicate IDs, checked for correct
+length and steal eligibility, rejected at capacity, then closed
+with space remaining. Both thief policies are disabled after close.
+The owner drains the remaining duplicates and sees a closed empty
+queue. Invalid input must preserve its high bit on every rejection.
+
+### B595. Feasibility of unrestricted public claims
+
+The owner and both thief equivalences apply to arbitrary valid
+words. Use those before the projected native index CAS. For a
+successful claim compare the exact removed sequence position
+and preserve the affinity bits of every survivor. On loss
+distinguish retry from a completed empty or blocked observation.
+Without a transport reservation equality of public ticket IDs
+does not establish a shared slot identity.
+
+### B596. Distinguish missing work from a failed claim CAS
+
+Project the same index CAS after owner, newest movable and oldest
+movable selection. An unavailable candidate may complete without
+writing. A CAS failure reports the fresh word, never the stale
+ticket. A successful claim must remove precisely one matching
+occurrence with the specified policy, retaining the close bit and
+all other ticket bytes. A control promotes a lost claim into a
+false success.
+
+### B597. Reuse the same bounded retry proof for all claim policies
+
+Generate the claim and admission loops from one finite-interference
+template. Claim either finishes on an observed block or commits a
+specific occurrence against the matching word. Every failed attempt
+must consume a change in the observed words. This bound ends at the
+last supplied change. It makes no claim that competing publishers
+eventually stop or that equal IDs name the same work item.
+
+### B598. Closing public duplicate IDs
+
+The same CAS template can cover close after extracting the native
+seal and first-close flag. Strengthen only the closure history
+with the existing monotonicity condition on intervening words.
+This is needed because a closed observation can finish without a
+CAS. Preserve the entire byte sequence of pending IDs, including
+pinned duplicates, rather than comparing only occupancy.
+
+### B599. Preserve pending duplicate tickets through close
+
+The same checked CAS now executes the public close expression.
+A first close wins at the matching word. It preserves the exact
+sequence, including duplicate and pinned bytes. A losing attempt
+refreshes and cannot reopen the queue. The history proof requires
+intervening states to keep an observed closure. A control inverts
+the first-close result and must fail its observational assertion.
+
+### B600. Preparing cross-operation public histories
+
+The close retry proof assumes monotone closure of observed words.
+Every completed public CAS already fixes its output. Instantiate
+those operations at their linearization word to prove closure
+and occupied-count preservation for concrete sequences. Keep the
+Verus client in proofs/support/public_queue.rs, with substitutions
+and source checks in check-box.py. The generated client stays in
+the counted proof target. A serialized sequence does not prove
+the extraction of a legal weak history from compiler output.
+
+### B601. Check each executed public operation at its commit word
+
+A single operation client reads the actual atomic, runs the chosen
+admission, claim or close projection, and reads back its result.
+It binds each success to that final word by byte injectivity. One
+accepted push adds one byte and one delivered ticket removes one.
+Closure is monotone, a first close can occur only from open state,
+and after closure only the owner can deliver tickets. The operation
+takes place in a serialized permission interval.
+
+### B602. Derive the close premise and count conservation from a schedule
+
+Induction records the initial word and each post-commit word
+from a finite sequence of public operations on one permissioned
+atomic. The output words satisfy the close retry client's required
+monotonicity. Initial occupancy plus accepted pushes equals final
+occupancy plus deliveries. At most one call wins closure. An
+initially sealed queue has no first close. Controls double-count
+a delivery or a successful closure. The counters are ghost values,
+so recording the trace is confined to this proof client.
+
+### B603. Avoid repeated parsing of unchanged mutation inputs
+
+Bound each method and token cache to 256 entries for one invocation
+of check-box.py's check function. Keys include the complete source
+string and requested contract. Changing the source or expected
+method therefore invalidates the lookup. Three local Python runs
+per case over the same in-memory bundle produced identical Verus
+text and the same 79 rejected mutants. The extraction stage averaged
+0.235 seconds cached and 3.53 seconds uncached. This excludes file
+retrieval, Verus and runtime tests. No verification root or control
+was skipped.
+
+### B604. Feasibility of draining repeated public ticket IDs
+
+The BoxQueue drain uses a no-duplicates ownership partition.
+IndexQueue supports duplicate IDs, so that client cannot establish
+its public drain order. The projected first-close and owner claim
+operations can instead prove a sequence decomposition after each
+delivery. Check the exact sequence of IDs, including repetitions,
+after removing only the affinity bit. The caller still owns their
+meaning and must prevent concurrent owner pops during this drain.
+
+### B605. Recover each pending public ticket in order
+
+Close then pop until an empty observation. Each successful claim
+decomposes the previous ID sequence into head and suffix. The
+returned vector equals the initial sequence without requiring
+unique IDs or internal ownership slots. Every iteration consumes
+one byte and at most seven can remain. The control substitutes
+zero for a delivered ticket and must fail the head assertion.
+
+### B606. Compose public initialization, schedule and final drain
+
+Use the public constructor's zero initializer with the permissioned
+atomic. The complete serialized lifecycle admits arbitrary public
+operations followed by an owner drain. At most one effective push,
+claim or first close occurs per command. Exactly one first close
+occurs across the schedule and final drain. Earlier deliveries plus
+the pending tail account for every accepted ticket. The abstract
+history stores one extra initial word, so this client excludes a
+command vector of length usize::MAX.

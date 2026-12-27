@@ -5,12 +5,17 @@ to RawBox and checks the expressions against the separately verified
 index_history root. No extra copy of the proof runs.
 """
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
 
 def check(compact, exact, ordered):
+    # Most sites are immutable across mutants. Scope the cache to one
+    # source run and key it by the entire string, including mutations.
+    compact = lru_cache(maxsize=256)(compact)
+    exact = lru_cache(maxsize=256)(exact)
     files = ("src/box_queue.rs", "src/box_extract.rs", "src/queue_orders.rs",
              "proofs/index_history.rs", "irc11/box_physical.rs", "proofs/index_retry.rs",
              "irc11/transport.rs", "src/transport_api.rs", "irc11/box_address.rs",
@@ -69,7 +74,8 @@ def check(compact, exact, ordered):
         index = native.split("impl IndexQueue {", 1)[1].split("pub(super) trait Transfer", 1)[0]
         require(index, "pub const CAPACITY:usize=7;")
         require(api, "pub const CAPACITY:usize=7;")
-        exact(index, "new", "Self(AtomicU64::new(0))")
+        init = compact(exact(index, "new", "Self(AtomicU64::new(0))"))
+        init = init.removeprefix("Self(").removesuffix(")").replace("AtomicU64::", "super::PAtomicU64::")
         exact(index, "reserve_mask", "reserve_mask(bits)")
         exact(index, "release_mask", "assert!(index<7);released(index)")
         exact(index, "try_push", "self.push(id,false)")
@@ -122,11 +128,12 @@ def check(compact, exact, ordered):
                 (u64::from_le_bytes(after),result)
             })
         """)
-        exact(index, "push", "if self.apply_word(|word|push_word(word,id,local)){Ok(())}else{Err(id)}")
+        push = exact(index, "push", "if self.apply_word(|word|push_word(word,id,local)){Ok(())}else{Err(id)}")
         exact(index, "try_pop", "self.apply_word(pop_word)")
         exact(index, "try_steal", "self.apply_word(|word|steal_word(word,word.to_le_bytes(),false))")
         exact(index, "try_steal_oldest", "self.apply_word(|word|steal_word(word,word.to_le_bytes(),true))")
-        exact(index, "close", "self.apply(|b|(seal(b),b[7]<8))")
+        seal = exact(index, "close", "self.apply(|b|(seal(b),b[7]<8))")
+        seal = compact(seal).split("|b|", 1)[1][:-1].replace("seal(b)", "super::seal(b)")
         # A public claim must retire exactly the cell identified by its
         # selected policy. Rejection must return the original box.
         require(native, "transport_api!(BoxQueue,Box<T>);")
@@ -342,7 +349,15 @@ def check(compact, exact, ordered):
 
         # Each call observes a single word. Reuse its byte round trip.
         load = "queue_atomic!(observe self.0).to_le_bytes()"
-        return (OBSERVE.replace("HIGH", high.replace(load, "bytes"))
+        reply = "if answer {" + push.split("{", 1)[1]
+        attempt = compact(apply).split("letattempt=", 1)[1].split(";", 1)[0]
+        attempt = attempt.replace("queue_atomic!(commitself.0,current,next)",
+                                  "cell.compare_exchange(permission,current,next)")
+        if "queue_atomic!" in attempt:
+            raise ValueError("review native index CAS projection")
+        return (OBSERVE.replace("REPLY", reply).replace("NATIVE_ATTEMPT", attempt)
+                .replace("NATIVE_SEAL", seal).replace("NATIVE_INIT", init)
+                .replace("HIGH", high.replace(load, "bytes"))
                 .replace("LENGTH", length.replace("self.snapshot()", "high"))
                 .replace("EMPTY", empty.replace("self.len()", "length"))
                 .replace("CLOSED", closed.replace("self.snapshot()", "high"))
@@ -441,32 +456,89 @@ def check(compact, exact, ordered):
     return f"BoxQueue source sites matched. {len(mutations)} mutations rejected.", witness
 
 
-OBSERVE = r"""
-verus! {
+HISTORY = r"""// Each environment swap summarizes changes before one CAS. Once
+// the prefix ends, the last observation is stable.
 #[verifier::spinoff_prover]
-fn observe_index<T>(q:&super::Pool<T>,Tracked(r):Tracked<&super::Rights<T>>)
-    ->(out:(usize,bool,bool,bool))
-    requires super::ready(q,r),
-    ensures out.0==super::len(r.bytes),out.1==(super::len(r.bytes)==0),
-        out.2==super::closed(r.bytes),out.3==!super::blocked(r.bytes),
+fn HISTORY_NAME(cell:&super::PAtomicU64,Tracked(p):Tracked<&mut super::PermissionU64>,
+    words:&Vec<[u8;8]>,INPUTS)->(out:(usize,ANSWER))
+    requires words.len()>0,old(p).id()==cell.id(),old(p).value()==super::encoded(words@[0]),
+        forall|i:int| 0<=i<words.len() ==> super::valid(#[trigger] words@[i]),
+        STABILITY
+    ensures out.0<words.len(),final(p).id()==cell.id(),
+        forall|k:int| 0<=k<out.0 ==> #[trigger] words@[k]!=words@[k+1],
+        ({
+            let i=out.0 as int;
+            let j=if i+1<words.len() {i+1} else {i};
+            let seen=words@[i];
+RELATION
+        }),
 {
-    let bytes=super::snapshot(q.fifo.load(Tracked(&r.word)));
-    proof {super::injective(bytes,r.bytes);}
-    let high=HIGH;
-    let length=LENGTH;
-    let empty=EMPTY;
-    let sealed=CLOSED;
-    let movable=MOVABLE;
-    if high<8 {
-        assert((high&7u8)==high) by(bit_vector) requires high<8u8;
-    } else {
-        assert((high&7u8)==(high-8u8) as u8) by(bit_vector) requires 8u8<=high && high<16u8;
+    let mut current=cell.load(Tracked(&*p));
+    let mut i=0usize;
+    loop
+        invariant i<words.len(),p.id()==cell.id(),p.value()==current,
+            current==super::encoded(words@[i as int]),
+            forall|j:int| 0<=j<words.len() ==> super::valid(#[trigger] words@[j]),
+            STABILITY
+            forall|k:int| 0<=k<i ==> #[trigger] words@[k]!=words@[k+1],
+        decreases words.len()-i,
+    {
+        let seen=super::snapshot(current);
+        proof {super::injective(seen,words@[i as int]);}
+        let j=if i+1<words.len() {i+1} else {i};
+        let now=words[j];
+        if i<j {
+            let _=cell.swap(Tracked(&mut *p),vstd::bytes::u64_from_le_bytes(&now));
+        }
+        let (fresh,result)=OPERATION(cell,Tracked(&mut *p),seen,ARGSGhost(now));
+        if let Some(reply)=result {return (i,reply);}
+        current=fresh;
+        assert(current==super::encoded(now));
+        assert(words@[i as int]!=words@[j as int]);
+        i+=1;
     }
-    assert(length==super::len(bytes));
-    (length,empty,sealed,movable)
 }
-}
+
 """
+
+
+def history(name, inputs, answer, operation, args, relation, stability=""):
+    return (HISTORY.replace("HISTORY_NAME", name).replace("INPUTS", inputs)
+            .replace("ANSWER", answer).replace("OPERATION", operation)
+            .replace("ARGS", args).replace("RELATION", relation).replace("STABILITY", stability))
+
+
+PUBLISH = history("public_until_quiet", "id:u8,local:bool", "Result<(),u8>",
+                  "public_publish", "id,local,", r"""
+            match out.1 {
+                Err(back)=>id==back && final(p).value()==super::encoded(words@[j])
+                    && (super::closed(seen) || super::len(seen)>=7 || id>=128),
+                Ok(())=>seen==words@[j] && !super::closed(seen) && id<128 && super::len(seen)<7
+                    && final(p).value()==super::stamp(super::encoded(seen),if local {(id+128) as u8} else {id}),
+            }""")
+
+CLAIM = history("claim_until_quiet", "steal:bool,oldest:bool", "Option<u8>",
+                "public_claim", "steal,oldest,", r"""
+            match out.1 {
+                None=>final(p).value()==super::encoded(words@[j])
+                    && (if oldest || steal {super::blocked(seen)} else {super::len(seen)==0}),
+                Some(id)=>seen==words@[j] &&
+                    exists|b:[u8;8]| #[trigger] super::encoded(b)==final(p).value()
+                        && removal(seen,b,id,steal,oldest),
+            }""")
+
+
+CLOSE = history("close_until_quiet", "", "bool", "public_close", "", r"""
+            if out.1 {
+                seen==words@[j] && sealed_result(seen,final(p).value())
+            } else {
+                super::closed(seen) && super::closed(words@[j])
+                    && final(p).value()==super::encoded(words@[j])
+            }""", "preserves_seal(words@),")
+
+
+OBSERVE = (HERE / "proofs/support/public_queue.rs").read_text().replace(
+    "NATIVE_HISTORIES", PUBLISH + CLAIM + CLOSE)
 
 
 def projection(owner, witness):
@@ -509,6 +581,24 @@ def verify(directory, verifier, owner, witness):
     target.write_text(source)
     subprocess.run(command, cwd=HERE.parents[1], check=True)
     cases = [
+        ("drain_public", "delivered.push(ticket);", "delivered.push(0u8);",
+         "assert(delivered@ =~= earlier+seq![ticket])", 1),
+        ("public_commits", "if take {delivered=delivered+1;}", "if take {delivered=delivered+2;}",
+         "assert(super::len(after)+delivered==super::len(initial)+accepted)", 1),
+        ("public_commits", "if first {closes=closes+1;}", "if first {closes=closes+2;}",
+         "assert(closes<=1)", 1),
+        ("public_close", "if let Some(first)=refresh_word!(current,elect) {",
+         "if let Some(first)=refresh_word!(current,elect) {let first=!first;",
+         "assert(first==!super::closed(b))", 1),
+        ("public_claim", "let selected=index_attempt!(current,next,result,cell.compare_exchange(permission,current,next));",
+         """let selected=index_attempt!(current,next,result,cell.compare_exchange(permission,current,next));
+            let selected=match selected {Err(_)=>Ok(result),other=>other};""",
+         "assert(super::encoded(after)==perm.value())", 1),
+        ("public_until_quiet", "current=fresh;", "current=0u64;", "assert(current==super::encoded(now))", 3),
+        ("public_publish", "Err(id)", "Err(0u8)", "assert(back==id)", 1),
+        ("public_publish", "let attempt=index_attempt!(current,next,result,cell.compare_exchange(permission,current,next));",
+         "let attempt=index_attempt!(current,next,result,cell.compare_exchange(permission,current,next)); let attempt=match attempt {Err(_)=>Err(current),other=>other};",
+         "assert(current==perm.value())", 1),
         ("observe_index", "let length=(high & 7) as usize;", "let length=(high & 3) as usize;",
          "assert(length==super::len(bytes))", 1),
         ("live_handoffs", """let (removed,Tracked(rest))=drop_active(slot.borrow_mut(Tracked(&mut *permit)),

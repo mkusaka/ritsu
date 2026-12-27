@@ -548,3 +548,44 @@ fn two_publishers_racing_close_return_each_allocation_once() {
         assert_eq!(drops.swap(0, Ordering::Relaxed), 8);
     }
 }
+
+#[test]
+fn public_ticket_rejection_preserves_every_input_byte() {
+    use verus_memory::IndexQueue;
+
+    for id in 0..=u8::MAX {
+        for pinned in [false, true] {
+            let queue = IndexQueue::new();
+            let push = |item| {
+                if pinned {
+                    queue.try_push_local(item)
+                } else {
+                    queue.try_push(item)
+                }
+            };
+            if id >= 128 {
+                assert_eq!(push(id), Err(id));
+                assert!(queue.is_empty());
+            }
+            let duplicate = id & 127;
+            for count in 1..=IndexQueue::CAPACITY {
+                assert_eq!(push(duplicate), Ok(()));
+                assert_eq!(queue.len(), count);
+                assert_eq!(queue.has_movable(), !pinned);
+            }
+            assert_eq!(push(id), Err(id));
+            assert_eq!(queue.try_pop(), Some(duplicate));
+            assert!(queue.close());
+            assert_eq!(push(id), Err(id));
+            assert!(!queue.has_movable());
+            assert_eq!(queue.try_steal(), None);
+            assert_eq!(queue.try_steal_oldest(), None);
+            for count in (1..IndexQueue::CAPACITY).rev() {
+                assert_eq!(queue.len(), count);
+                assert_eq!(queue.try_pop(), Some(duplicate));
+            }
+            assert!(queue.is_empty());
+            assert!(queue.is_closed());
+        }
+    }
+}
