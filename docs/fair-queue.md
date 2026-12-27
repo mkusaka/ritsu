@@ -142,6 +142,21 @@ finite live withdrawals, the ordinary supply and owner fairness, and
 the same reader prefix transitions. It cannot compel an offering sender
 to keep a particular offer alive.
 
+`publish_offer` combines writer registration, payload deposit and
+selection of a waiting reader. `accept_selected` links the terminal
+reader poll to the oldest remaining writer, returning its observer
+and the exact corresponding payload. These are open-channel mutex cuts.
+They take the reader identity sets and reservation count from the caller.
+Closure and delivery of the returned observers remain separate steps.
+
+The `reserve_offer`, `consume_offer` and `reclaim_offer` clients also
+thread a tracked permission table through the same operations. A successful
+receiver consumes the oldest writer's permission. The sending future can
+withdraw only an unmatched value, so a later cancellation of a matched
+sender cannot consume the same permission twice. Other live offers retain
+their own permissions. The proof pointers represent ownership, without
+imposing any per-offer allocation on the Rust implementation.
+
 ## Cancelling a reservation
 
 The open-queue cancellation proof can follow both kinds of receiver

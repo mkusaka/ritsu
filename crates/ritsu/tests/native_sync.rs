@@ -1697,3 +1697,60 @@ fn repeated_batches_preserve_two_reservations_until_head_withdrawal() {
     assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
     assert_eq!(once(second.as_mut()), Poll::Ready(Ok(99)));
 }
+
+#[test]
+fn revoked_offers_preserve_the_first_rendezvous_reader_position() {
+    let (tx, rx) = channel::rendezvous::channel();
+    let mut first = std::pin::pin!(rx.recv());
+    let mut second = std::pin::pin!(rx.recv());
+    assert!(once(first.as_mut()).is_pending());
+    assert!(once(second.as_mut()).is_pending());
+    for value in 0..8 {
+        let mut sender = Box::pin(tx.send(value));
+        assert!(once(sender.as_mut()).is_pending());
+        drop(sender);
+        assert!(once(first.as_mut()).is_pending());
+        assert!(once(second.as_mut()).is_pending());
+    }
+
+    let mut sender = std::pin::pin!(tx.send(42));
+    assert!(once(sender.as_mut()).is_pending());
+    assert!(once(second.as_mut()).is_pending());
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(once(first.as_mut()), Poll::Ready(Ok(42)));
+    assert_eq!(once(sender.as_mut()), Poll::Ready(Ok(())));
+}
+
+#[test]
+fn selected_offer_reclaims_only_unmatched_payloads() {
+    struct Value<'a>(usize, &'a [AtomicUsize; 3]);
+    impl Drop for Value<'_> {
+        fn drop(&mut self) {
+            self.1[self.0].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let drops = [const { AtomicUsize::new(0) }; 3];
+    let (tx, rx) = channel::rendezvous::channel();
+    let mut reader = std::pin::pin!(rx.recv());
+    assert!(once(reader.as_mut()).is_pending());
+    let mut first = Box::pin(tx.send(Value(0, &drops)));
+    let mut second = Box::pin(tx.send(Value(1, &drops)));
+    let mut third = Box::pin(tx.send(Value(2, &drops)));
+    assert!(once(first.as_mut()).is_pending());
+    assert!(once(second.as_mut()).is_pending());
+    assert!(once(third.as_mut()).is_pending());
+
+    drop(first);
+    assert_eq!(drops[0].load(Ordering::Relaxed), 1);
+    let Poll::Ready(Ok(value)) = once(reader.as_mut()) else {
+        panic!("selected receiver did not take the oldest surviving offer");
+    };
+    assert_eq!(value.0, 1);
+    drop(second);
+    drop(third);
+    assert_eq!(drops[1].load(Ordering::Relaxed), 0);
+    assert_eq!(drops[2].load(Ordering::Relaxed), 1);
+    drop(value);
+    assert!(drops.iter().all(|count| count.load(Ordering::Relaxed) == 1));
+}

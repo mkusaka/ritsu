@@ -474,8 +474,30 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         (channel, "let free=state.readers.unreserved(state.queue.len());if !permit_read(state.closed,free){return Err(TryRecvError::Empty);}let(value,writer)=shared.pop(&mut state)?;"),
         (rendezvous, "let accepted=!offers.contains_key(&id);if accepted||*closed{if crate::coop::exhausted(){drop(state);retire_committed(Some(wake));return crate::coop::defer(cx);}crate::coop::spend();}if accepted{"),
         (rendezvous, "if crate::coop::exhausted()&&readers.grantable(request.ticket,offers.len(),*closed){drop(state);retire_committed(Some(wake));return crate::coop::defer(cx);}let turn=readers.poll("),
-        (rendezvous, "if turn.granted{crate::coop::spend();}let result=if !turn.granted"),
-        (rendezvous, "readers.poll(&mut request.ticket,wake,offers.len(),*closed)"),
+        (rendezvous, """
+            let id=book(writers,next,wake);
+            offer.ticket=Some(id);
+            deposit(offers,id,value);
+            let reader=readers.select();
+            drop(state);
+            if let Some(reader)=reader{wake_committed(reader);}
+            Poll::Pending
+        """),
+        (rendezvous, """
+            let turn=readers.poll(&mut request.ticket,wake,offers.len(),*closed);
+            if turn.granted{crate::coop::spend();}
+            let result=if !turn.granted{None}
+                else if *closed{Some(Err(RecvError))}
+                else{Some(Ok(accept(writers,offers).unwrap()))};
+            drop(state);
+            if let Some(older)=turn.forward{wake_committed(older);}
+            let Some(result)=result else{
+                crate::primitives::retire_observer(turn.retired);
+                return Poll::Pending;
+            };
+            retire_committed(turn.retired);
+            Poll::Ready(result.map(|(observer,value)|{wake_committed(observer);value}))
+        """),
         (rendezvous, "state.readers.unreserved(state.offers.len())==0"),
     ]:
         if text.count(compact(operation)) != 1:
@@ -494,6 +516,12 @@ if __name__ == "__main__":
     )]
     check(*inputs)
     changes = [
+        (3, "offer.ticket=Some(id);", ""),
+        (3, "deposit(offers,id,value);", ""),
+        (3, "letreader=readers.select();", "letreader=None;"),
+        (3, "accept(writers,offers).unwrap()", "unreachable!()"),
+        (3, "wake_committed(observer);value", "value"),
+        (3, "retire_committed(turn.retired);", "drop(turn.retired);"),
         (3, "withdraw(&mutstate.offers,id)", "None"),
         (3, "withdraw(&mutstate.writers,id)", "None"),
         (2, "readers.unreserved(queue.len())", "queue.len()"),
