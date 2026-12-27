@@ -244,8 +244,8 @@ sed -e '/include!("writer_physical.rs")/!s|include!("|include!("'"$PWD/$root/tem
     "$root/temporal/drain.rs" >"$tmp/physical_drain.rs"
 cp "$root/temporal/role_progress.rs" "$tmp/"
 writer_control() {
-    local name=$1 change=$2 expected=$3
-    sed "$change" "$root/temporal/writer_physical.rs" >"$tmp/writer_physical.rs"
+    local name=$1 old=$2 new=$3 expected=$4
+    python3 scripts/mutate.py "$root/temporal/writer_physical.rs" "$tmp/writer_physical.rs" "$old" "$new"
     if "$verus" "${tla_args[@]}" "$tmp/physical_drain.rs" --verify-root --verify-function "$name" >"$tmp/log" 2>&1 ||
         ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
         ! grep -Fq "$expected" "$tmp/log"; then
@@ -254,14 +254,18 @@ writer_control() {
     fi
     echo "Rejected a broken writer $name transition."
 }
-writer_control drain_descent 's/responsible(s)==Task::Done ||/t.last==Operation::Other || responsible(s)==Task::Done ||/' \
+writer_control drain_descent 'responsible(s)==Task::Done ||' \
+    't.last==Operation::Other || responsible(s)==Task::Done ||' \
     'scheduled()(s,t) && outstanding(s)>0'
-writer_control reserve_cut 's/m.writer=reserve(.*);/m.writer=None;/' \
+writer_control reserve_cut $'m.writer=reserve(&mut m.slot,m.refs);\n}' $'m.writer=None;\n}' \
     'drain_step()(s,DrainState{lock:*final(m),last:Operation::Reserve'
-
-writer_control admission_descent 's/WriterDuty::Holder=>t.event==GateEvent::Release,/WriterDuty::Holder=>true,/' \
-    'service_writer()(s,t) && session_work(s)>0'
-writer_control peer_cancel 's/m.withdraw_gate(id)/(None,None)/' \
+writer_control repoll_cut $'m.writer=reserve(&mut m.slot,m.refs);\n    m.writer.is_some()' false \
+    'drain_step()(s,DrainState{lock:*final(m),last:Operation::Repoll'
+writer_control settled '+(if s.callback.is_some() {1nat}else{0nat})' '+0nat' \
+    '(outstanding(s)==0)==writer_settled()(s)'
+writer_control admission_descent 'WriterDuty::Holder=>t.event==GateEvent::Release,' \
+    'WriterDuty::Holder=>true,' 'service_writer()(s,t) && session_work(s)>0'
+writer_control peer_cancel 'm.withdraw_gate(id)' '(None,None)' \
     'project(*old(m),*final(m),key,GateEvent::Cancel(id))'
 
 "$verus" "${tla_args[@]}" "$root/temporal/transfer.rs"

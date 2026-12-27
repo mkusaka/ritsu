@@ -122,6 +122,8 @@ operation_control groups group_steps '*remaining -= 1;' '*remaining -= 0;' 'out 
 operation_control mutex guard_steps 'restore(slot, guard.take().unwrap());' 'let _ = guard.take().unwrap();' '*final(slot) == *old(guard)' sync
 operation_control mutex guard_steps '(permit.take(), value.take())' '(None, value.take())' 'final(permit).is_none()' sync
 
+operation_control mutex guard_steps 'if unwinding {' 'if false {' 'if unwinding { final(owner).is_none()' sync
+
 # Point the copied drain client at the original observer operations.
 sed "s|../../verus-async/src/waiter.rs|$PWD/crates/verus-async/src/waiter.rs|" crates/ritsu/proofs/drain.rs >"$tmp/proofs/drain.rs"
 operation_control drain drain_steps 'if exclusive(*references)' 'if false' 'if *final(references) == 1' sync
@@ -551,14 +553,14 @@ helpers = runpy.run_path("scripts/future-cuts.py")
 body, compact = helpers["body"], helpers["compact"]
 locks = helpers["source"]("crates/ritsu/src/sync/locks.rs")
 for name, expected in (
-    ("fn lock_owned(", "let value=self.lock().await.into_value();OwnedMutexGuard{lock:self,value}"),
-    ("fn try_lock_owned(", "let value=self.try_lock()?.into_value();Some(OwnedMutexGuard{lock:self,value})"),
+    ("fn lock_owned(", "let lock=GuardOwner(Some(self));async move{let value=lock.lock().await.into_value();OwnedMutexGuard{lock,value}}"),
+    ("fn try_lock_owned(", "let lock=GuardOwner(Some(self));let value=lock.try_lock()?.into_value();Some(OwnedMutexGuard{lock,value})"),
     ("fn into_value(", "let value=lock_steps::withdraw(&mut self.value);std::mem::forget(self);value"),
     ("fn into_shared(", "let value=lock_steps::withdraw(&mut self.value);std::mem::forget(self);value"),
-    ("fn read_owned(", "let value=self.read().await.into_shared();OwnedRwLockReadGuard{lock:self,value}"),
-    ("fn try_read_owned(", "let value=self.try_read()?.into_shared();Some(OwnedRwLockReadGuard{lock:self,value})"),
-    ("fn write_owned(", "let (permit,value)=self.write().await.into_parts();OwnedRwLockWriteGuard{_permit:permit,lock:self,value,}"),
-    ("fn try_write_owned(", "let (permit,value)=self.try_write()?.into_parts();Some(OwnedRwLockWriteGuard{_permit:permit,lock:self,value,})"),
+    ("fn read_owned(", "let lock=GuardOwner(Some(self));async move{let value=lock.read().await.into_shared();OwnedRwLockReadGuard{lock,value}}"),
+    ("fn try_read_owned(", "let lock=GuardOwner(Some(self));let value=lock.try_read()?.into_shared();Some(OwnedRwLockReadGuard{lock,value})"),
+    ("fn write_owned(", "let lock=GuardOwner(Some(self));async move{let (permit,value)=lock.write().await.into_parts();OwnedRwLockWriteGuard{_permit:permit,lock,value,}}"),
+    ("fn try_write_owned(", "let lock=GuardOwner(Some(self));let (permit,value)=lock.try_write()?.into_parts();Some(OwnedRwLockWriteGuard{_permit:permit,lock,value,})"),
     ("fn into_parts(", "let parts=guard_steps::transfer_writer(&mut self.permit,&mut self.value);std::mem::forget(self);parts"),
     ("fn put_back(", "restore_guard(&mut self.data.lock().unwrap().value,value);"),
 ):

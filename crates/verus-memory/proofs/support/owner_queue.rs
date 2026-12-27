@@ -103,6 +103,156 @@ spec fn account<T>(r:&super::Rights<Counted<T>>,i:u8,p:*mut Allocation<T>,s:&Poo
     }
 }
 
+proof fn prefix_bound<T>(r:&super::Rights<Counted<T>>,n:nat,m:nat)
+    requires n<=m<=7,
+    ensures credits(r,n)<=credits(r,m),
+    decreases m-n,
+{
+    if n<m {
+        prefix_bound(r,n,(m-1) as nat);
+        reveal_with_fuel(credits,2);
+    }
+}
+
+// In exclusive array destruction each successful extraction spends
+// its inner handle before the next cell is inspected.
+#[verifier::spinoff_prover]
+fn dispose_in_order<T>(q:super::Pool<Counted<T>>,Tracked(r):Tracked<super::Rights<Counted<T>>>,
+    root:Counted<T>,Tracked(initial):Tracked<Pool<T>>)->(out:T)
+    requires super::ready(&q,&r),linked(root.ptr.as_ptr(),&initial),
+        owns(&initial,&root.ownership@),initial.count.value()==credits(&r,7)+1,
+        forall|j:u8| j<7 ==> #[trigger] account(&r,j,root.ptr.as_ptr(),&initial),
+    ensures out==initial.credit.resource().value().value,
+{
+    let p=root.as_ptr();
+    assert forall|id:u8| id<7 implies #[trigger] r.cells.dom().contains(id) by {
+        assert(super::correct_cell(&q,&r,id));
+    }
+    let tracked mut current=initial;
+    let tracked mut cells=r.cells;
+    let tracked mut pending=r.owned;
+    let mut index=0usize;
+    while index<7
+        invariant index<=7,super::destructible(&q,&r),p==root.ptr.as_ptr(),
+            linked(p,&current),owns(&initial,&root.ownership@),
+            initial.count.value()==credits(&r,7)+1,
+            current.credit.id()==initial.credit.id(),current.credit.resource()==initial.credit.resource(),
+            current.count.value()+credits(&r,index as nat)==initial.count.value(),
+            forall|j:u8| j<7 ==> #[trigger] account(&r,j,p,&initial),
+            forall|j:u8| index<=j<7 ==> #[trigger] cells.dom().contains(j) && cells[j]==r.cells[j],
+            forall|j:u8| #[trigger] pending.dom().contains(j)==(index<=j && r.owned.dom().contains(j)),
+            forall|j:u8| #[trigger] pending.dom().contains(j) ==> pending[j]==r.owned[j],
+        decreases 7-index,
+    {
+        let id=index as u8;
+        assert(super::correct_cell(&q,&r,id));
+        assert(cells.dom().contains(id));
+        let tracked mut perm=cells.tracked_remove(id);
+        PROJECTED_TAKE
+        let ghost before=current.count.value();
+        proof {
+            prefix_bound(&r,index as nat+1,7);
+            reveal_with_fuel(credits,2);
+            assert(credits(&r,index as nat+1)==credits(&r,index as nat)+
+                (if item.is_some() {1nat} else {0nat}));
+        }
+        if let Some(handle)=item {
+            assert(account(&r,id,p,&initial));
+            assert(before>=2);
+            assert(owns(&current,&handle.ownership@));
+            let Tracked(left)=handle.release(Tracked(current),|_:T| ()).unwrap_err();
+            assert(left.count.value()+1==before);
+            proof {current=left;}
+        }
+        index+=1;
+    }
+    assert(pending.dom() =~= Set::<u8>::empty());
+    assert(current.count.value()==1);
+    root.release(Tracked(current),|v:T|->(x:T) ensures x==v, {v}).unwrap()
+}
+
+proof fn empty_after<T>(r:&super::Rights<Counted<T>>,n:nat,j:u8)
+    requires n<=j<7,credits(r,n)==credits(r,7),
+    ensures !r.owned.dom().contains(j),
+{
+    prefix_bound(r,n,j as nat);
+    prefix_bound(r,j as nat+1,7);
+    reveal_with_fuel(credits,2);
+    assert(credits(r,j as nat+1)==credits(r,j as nat)+
+        (if super::occupied_value(r,j).is_some() {1nat} else {0nat}));
+}
+
+#[verifier::spinoff_prover]
+fn dispose_without_anchor<T>(q:super::Pool<Counted<T>>,Tracked(r):Tracked<super::Rights<Counted<T>>>,
+    root:Counted<T>,Tracked(initial):Tracked<Pool<T>>)->(out:T)
+    requires initial.count.value()>1,super::ready(&q,&r),linked(root.ptr.as_ptr(),&initial),
+        owns(&initial,&root.ownership@),initial.count.value()==credits(&r,7)+1,
+        forall|j:u8| j<7 ==> #[trigger] account(&r,j,root.ptr.as_ptr(),&initial),
+    ensures out==initial.credit.resource().value().value,
+{
+    let p=root.as_ptr();
+    assert forall|id:u8| id<7 implies #[trigger] r.cells.dom().contains(id) by {
+        assert(super::correct_cell(&q,&r,id));
+    }
+    let Tracked(mut current)=root.release(Tracked(initial),|_abandoned:T| ()).unwrap_err();
+    assert(current.count.value()==credits(&r,7));
+    let tracked mut cells=r.cells;
+    let tracked mut pending=r.owned;
+    let mut index=0usize;
+    while index<7
+        invariant index<=7,super::destructible(&q,&r),p==root.ptr.as_ptr(),
+            linked(p,&current),current.count.value()>0,
+            initial.count.value()==credits(&r,7)+1,
+            current.credit.id()==initial.credit.id(),current.credit.resource()==initial.credit.resource(),
+            current.count.value()+credits(&r,index as nat)==credits(&r,7),
+            forall|j:u8| j<7 ==> #[trigger] account(&r,j,p,&initial),
+            forall|j:u8| index<=j<7 ==> #[trigger] cells.dom().contains(j) && cells[j]==r.cells[j],
+            forall|j:u8| #[trigger] pending.dom().contains(j)==(index<=j && r.owned.dom().contains(j)),
+            forall|j:u8| #[trigger] pending.dom().contains(j) ==> pending[j]==r.owned[j],
+        decreases 7-index,
+    {
+        let id=index as u8;
+        assert(super::correct_cell(&q,&r,id));
+        assert(cells.dom().contains(id));
+        let tracked mut perm=cells.tracked_remove(id);
+        PROJECTED_TAKE
+        let ghost before=current.count.value();
+        proof {
+            prefix_bound(&r,index as nat+1,7);
+            reveal_with_fuel(credits,2);
+            assert(credits(&r,index as nat+1)==credits(&r,index as nat)+
+                (if item.is_some() {1nat} else {0nat}));
+        }
+        if let Some(handle)=item {
+            assert(account(&r,id,p,&initial));
+            assert(owns(&current,&handle.ownership@));
+            match handle.release(Tracked(current),|v:T|->(x:T) ensures x==v, {v}) {
+                Ok(value)=>{
+                    assert(before==1);
+                    assert(credits(&r,index as nat+1)==credits(&r,7));
+                    assert forall|j:u8| !#[trigger] pending.dom().contains(j) by {
+                        if pending.dom().contains(j) {
+                            assert(r.owned.dom().contains(j));
+                            assert(j!=id);
+                            empty_after(&r,index as nat+1,j);
+                        }
+                    }
+                    assert(pending.dom() =~= Set::<u8>::empty());
+                    return value;
+                },
+                Err(remainder)=>{
+                    let Tracked(rest)=remainder;
+                    assert(rest.count.value()+1==before);
+                    proof {current=rest;}
+                },
+            }
+        }
+        index+=1;
+    }
+    assert(false);
+    unreachable!()
+}
+
 #[verifier::spinoff_prover]
 fn dispose_owners<T>(q:super::Pool<Counted<T>>,Tracked(r):Tracked<super::Rights<Counted<T>>>,
     root:Counted<T>,Tracked(initial):Tracked<Pool<T>>,race:Option<bool>)->(out:T)
@@ -111,26 +261,37 @@ fn dispose_owners<T>(q:super::Pool<Counted<T>>,Tracked(r):Tracked<super::Rights<
         forall|j:u8| j<7 ==> #[trigger] account(&r,j,root.ptr.as_ptr(),&initial),
     ensures out==initial.credit.resource().value().value,
 {
+    if race.is_none() {
+        return dispose_in_order(q,Tracked(r),root,Tracked(initial));
+    }
     let (mut batch,Tracked(mut current))=closing_batch(q,Tracked(r),&root,Tracked(initial),race);
     let p=root.as_ptr();
-    while batch.len()>0
-        invariant batch.len()<=7,linked(p,&current),p==root.ptr.as_ptr(),
+    let mut index=0usize;
+    while index<7
+        invariant index<=7,batch.len()==7,linked(p,&current),p==root.ptr.as_ptr(),
             current.credit.id()==initial.credit.id(),current.credit.resource()==initial.credit.resource(),
-            current.count.value()==credits(&r,batch.len() as nat)+1,
-            forall|j:int| 0<=j<batch.len() ==> #[trigger] batch@[j]==super::occupied_value(&r,j as u8),
+            initial.count.value()==credits(&r,7)+1,
+            current.count.value()+credits(&r,index as nat)==initial.count.value(),
+            forall|j:int| index<=j<7 ==> #[trigger] batch@[j]==super::occupied_value(&r,j as u8),
+            forall|j:int| 0<=j<index ==> #[trigger] batch@[j]==None,
             forall|j:u8| j<7 ==> #[trigger] account(&r,j,p,&initial),
             owns(&initial,&root.ownership@),
-        decreases batch.len(),
+        decreases 7-index,
     {
-        let ghost n=batch@.len();
+        let id=index as u8;
         let ghost before=current.count.value();
-        assert(credits(&r,n)==credits(&r,(n-1) as nat)+
-            (if super::occupied_value(&r,(n-1) as u8).is_some() {1nat} else {0nat})) by {
+        assert(account(&r,id,p,&initial));
+        assert(batch@[index as int]==super::occupied_value(&r,id));
+        let cell=vstd::std_specs::vec::vec_index_mut(&mut batch,index);
+        let mut slot=None;
+        std::mem::swap(cell,&mut slot);
+        assert(slot==super::occupied_value(&r,id));
+        proof {
+            prefix_bound(&r,index as nat+1,7);
             reveal_with_fuel(credits,2);
+            assert(credits(&r,index as nat+1)==credits(&r,index as nat)+
+                (if slot.is_some() {1nat} else {0nat}));
         }
-        assert(batch@[n-1]==super::occupied_value(&r,(n-1) as u8));
-        assert(account(&r,(n-1) as u8,p,&initial));
-        let slot=batch.pop().unwrap();
         if let Some(owner)=slot {
             assert(before>=2);
             assert(owns(&current,&owner.ownership@));
@@ -138,6 +299,7 @@ fn dispose_owners<T>(q:super::Pool<Counted<T>>,Tracked(r):Tracked<super::Rights<
             assert(rest.count.value()+1==before);
             proof {current=rest;}
         }
+        index+=1;
     }
     assert(current.count.value()==1);
     root.release(Tracked(current),|v:T|->(x:T) ensures x==v, {v}).unwrap()
@@ -230,7 +392,7 @@ fn offer_owner<T>(q:&super::Pool<Counted<T>>,Tracked(r):Tracked<&mut super::Righ
 
 verus! {
 #[verifier::spinoff_prover]
-fn burst<T>(value:T,policies:Vec<(u8,bool)>,flush:bool,race:Option<bool>)->(out:(T,usize))
+fn burst<T>(value:T,policies:Vec<(u8,bool)>,flush:bool,orphan:bool,race:Option<bool>)->(out:(T,usize))
     requires size_of::<Allocation<T>>()>0,
     ensures out.0==value,out.1<=policies.len(),out.1<=7,
 {
@@ -298,6 +460,10 @@ fn burst<T>(value:T,policies:Vec<(u8,bool)>,flush:bool,race:Option<bool>)->(out:
             remaining-=1;
         }
         assert(current.count.value()==1);
+    }
+    if orphan && accepted>0 && !flush && race.is_none() {
+        let recovered=dispose_without_anchor(q,Tracked(r),owner,Tracked(current));
+        return (recovered,accepted);
     }
     let recovered=dispose_owners(q,Tracked(r),owner,Tracked(current),race);
     (recovered,accepted)

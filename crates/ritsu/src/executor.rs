@@ -685,4 +685,83 @@ mod deferred_tests {
             }
         }
     }
+
+    #[test]
+    fn deferred_observer_reuses_lease_before_retiring_body_returns() {
+        // Model the outer Submitted future returning Ready on a disarmed
+        // poll. Its payload remains alive until the Job fields are dropped.
+        struct Retiring {
+            owner: std::rc::Weak<LocalExecutor>,
+            completed: Rc<Cell<bool>>,
+            early: bool,
+            unwind: bool,
+            polled: bool,
+        }
+
+        impl Future for Retiring {
+            type Output = ();
+
+            fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+                if self.polled {
+                    return Poll::Ready(());
+                }
+                self.polled = true;
+                if self.early {
+                    cx.waker().wake_by_ref();
+                }
+                Poll::Pending
+            }
+        }
+
+        impl Drop for Retiring {
+            fn drop(&mut self) {
+                let Some(owner) = self.owner.upgrade() else {
+                    return;
+                };
+                let completed = self.completed.clone();
+                owner.admit(Box::pin(async move { completed.set(true) }));
+                if self.unwind {
+                    panic!("retired after reentry");
+                }
+            }
+        }
+
+        fn resident(owner: &LocalExecutor) -> Arc<Signal> {
+            let registry = owner.jobs.borrow();
+            registry.slots[0].as_ref().unwrap().signal.clone()
+        }
+
+        for (early, unwind) in [(false, false), (true, false), (false, true), (true, true)] {
+            let owner = Rc::new(LocalExecutor::new());
+            let completed = Rc::new(Cell::new(false));
+            owner.admit(Box::pin(Retiring {
+                owner: Rc::downgrade(&owner),
+                completed: completed.clone(),
+                early,
+                unwind,
+                polled: false,
+            }));
+            let old = resident(&owner);
+            assert!(owner.tick());
+            if !early {
+                old.wake_by_ref();
+            }
+            let outcome = isolated(|| owner.tick());
+            assert_eq!(outcome, if unwind { Err(()) } else { Ok(true) });
+            assert_eq!(*old.state.lock().unwrap(), State::Terminal);
+            let new = resident(&owner);
+            assert!(!Arc::ptr_eq(&old, &new));
+            assert!(owner.jobs.borrow().free.is_empty());
+
+            // Directly inject the obsolete deque entry to exercise the
+            // identity check even though ordinary late wakes are inert.
+            old.wake_by_ref();
+            owner.dispatch(old, || ());
+            assert!(!completed.get());
+            assert!(owner.tick());
+            assert!(completed.get());
+            assert!(!owner.tick());
+            assert_eq!(owner.jobs.borrow().free, [0]);
+        }
+    }
 }

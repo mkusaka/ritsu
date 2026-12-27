@@ -1715,3 +1715,66 @@ fn window_from_boot(steps:Vec<(bool,bool,super::CounterOp)>,first:bool,second:bo
     (left,right,p,q,n)
 }
 }
+
+verus! {
+// A nested install reuses the released index before the original
+// reservation is returned. Only the retired block may be reclaimed.
+#[verifier::spinoff_prover]
+fn boxed_abort_reuse<T,H,O>(dst:&mut crate::Locked<T,H>,value:T,replacement:T,
+        serial:u64,next:u64,index:usize,free:&mut Vec<usize>,
+        ready:&mut super::ReadyCut,tasks:&mut super::VecDeque<(usize,u64)>,misses:&mut u16,
+        arrivals:&mut super::VecDeque<Option<(usize,u64)>>,
+        movable:bool,early:bool,observer:O,withdrawn:bool,pending:crate::live::Closing,
+        Ghost(t):Ghost<super::CounterTrace>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:((u64,Storage<T>),T,Option<O>,Result<Option<O>,u64>,Slot<u64,O>,
+            crate::live::Closing,bool,Ghost<super::CounterTrace>))
+    requires old(ready).root,old(ready).worker==w,old(tasks)@.len()+1 < usize::MAX,
+        old(tasks)@.len()<old(arrivals)@.len(),serial!=next,
+        !old(free)@.contains(index),old(free).len() < usize::MAX,
+        j==identity(j.home,(movable,(),serial)),
+        super::live_poll(t,cap,w,j,false),!t.end().jobs[j].aborted,
+        lane_represents(*old(dst),t.end().workers[w],t.count().1),
+        old(dst).live==t.count().0,pending.holds(t.count().1),
+    ensures final(free)@==old(free)@,out.0.0==next,out.0.1.owns(Some(replacement)),
+        out.1==value,out.5.holds(0),out.6==pending.armed(),
+        out.7@.legal(w,cap),out.7@.count()==(final(dst).live,0usize),
+        final(dst).live+t.count().1+1==old(dst).live,
+        out.7@.end().jobs[j].rights.destroyed==1,out.7@.end().jobs[j].rights.written==1,
+        super::represents(out.7@.end().jobs[j].rights,out.4),
+        if withdrawn {
+            out.2==Some(observer) && out.3==Err(serial) && out.4==Slot::<u64,O>::Taken
+        } else {
+            out.2.is_none() && out.3==Ok(Some(observer)) && out.4==Slot::<u64,O>::Finished(serial)
+        },
+{
+    let store=Storage::create(value);
+    let ghost address=store.ptr;
+    let seen=read_active(store.ptr,Tracked(store.block.borrow()),Tracked(store.contents.borrow()));
+    assert(*seen==value);
+    let mut slot=None;
+    let mut state=super::State::Running;
+    let mut control=Some(Some((index,serial)));
+    let due=tasks.len();
+    let Ghost(requeued)=super::interrupt_requeue(&mut slot,(serial,store),&mut state,tasks,
+        index,free,&mut control,early,Ghost(t),Ghost(j),Ghost(w),Ghost(cap));
+    assert(tasks@[due as int]==(index,serial));
+    let plan=worker_plan(&control,false);
+    assert(plan==Some(false));
+    let (tag,retiring)=super::claim_cleanup(ready,tasks,misses,arrivals,due,index,
+        &mut slot,free,&control,&mut state);
+    assert(retiring.ptr==address && tag==serial);
+    let (body,cleared)=retiring.clear(Ghost(value));
+    assert(cleared.ptr==address);
+    super::replace_after_release(&mut slot,free,index,tag,(next,Storage::create(replacement)));
+    assert(free@ =~= old(free)@);
+    let job=(movable,body,tag);
+    assert(j==identity(j.home,job));
+    let (_,retired,prior,result,receipt,rest,signal,_)=settle_interrupted(dst,&mut control,job,
+        observer,withdrawn,pending,Ghost(t.count().1),None,Ghost(requeued.end()),Ghost(cap),Ghost(j),Ghost(w));
+    cleared.reclaim();
+    proof {super::append_cancel_sequence(requeued,w,cap,j,withdrawn,dst.live);}
+    let survivor=slot.unwrap();
+    assert(survivor.1.owns(Some(replacement)));
+    (survivor,retired,prior,result,receipt,rest,signal,Ghost(super::cancel_path(requeued,j,withdrawn,dst.live)))
+}
+}

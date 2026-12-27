@@ -105,15 +105,19 @@ impl<T> Mutex<T> {
     /// std::thread::spawn(move || guard.push("done")).join().unwrap();
     /// assert_eq!(*log.try_lock().unwrap(), ["done"]);
     /// ```
-    pub async fn lock_owned(self: Arc<Self>) -> OwnedMutexGuard<T> {
-        let value = self.lock().await.into_value();
-        OwnedMutexGuard { lock: self, value }
+    pub fn lock_owned(self: Arc<Self>) -> impl Future<Output = OwnedMutexGuard<T>> {
+        let lock = GuardOwner(Some(self));
+        async move {
+            let value = lock.lock().await.into_value();
+            OwnedMutexGuard { lock, value }
+        }
     }
     /// Take the lock as [`Mutex::lock_owned`] does if it is free and not reserved
     /// for a waiter. Otherwise the `Arc` is dropped.
     pub fn try_lock_owned(self: Arc<Self>) -> Option<OwnedMutexGuard<T>> {
-        let value = self.try_lock()?.into_value();
-        Some(OwnedMutexGuard { lock: self, value })
+        let lock = GuardOwner(Some(self));
+        let value = lock.try_lock()?.into_value();
+        Some(OwnedMutexGuard { lock, value })
     }
     // Return the value of a guard and select the oldest waiter. The waker runs
     // after the state is unlocked.
@@ -299,12 +303,33 @@ impl<T> Drop for MutexGuard<'_, T> {
     }
 }
 
+// A last owner can run the user payload destructor. Keep it through
+// restoration, permit handoff and any reentrant callbacks. Only contain
+// a destructor failure if the thread is already leaving another panic.
+struct GuardOwner<L>(Option<Arc<L>>);
+
+impl<L> Deref for GuardOwner<L> {
+    type Target = L;
+
+    fn deref(&self) -> &L {
+        view_slot(&self.0).as_ref()
+    }
+}
+
+impl<L> Drop for GuardOwner<L> {
+    fn drop(&mut self) {
+        if let Some(owner) = guard_steps::take_on_panic(&mut self.0, std::thread::panicking()) {
+            let _ = crate::blocking::isolated(|| drop(owner));
+        }
+    }
+}
+
 /// Exclusive access to the value of a mutex in an `Arc`, returned by
 /// [`Mutex::lock_owned`]. Dropping it unlocks the mutex and wakes the oldest
 /// waiter.
 #[must_use]
 pub struct OwnedMutexGuard<T> {
-    lock: Arc<Mutex<T>>,
+    lock: GuardOwner<Mutex<T>>,
     value: Option<Box<T>>,
 }
 impl<T> Deref for OwnedMutexGuard<T> {
@@ -502,36 +527,44 @@ impl<T> RwLock<T> {
     /// let other = std::thread::spawn(move || guard.len());
     /// assert_eq!(names.try_read().unwrap().len(), other.join().unwrap());
     /// ```
-    pub async fn read_owned(self: Arc<Self>) -> OwnedRwLockReadGuard<T> {
-        let value = self.read().await.into_shared();
-        OwnedRwLockReadGuard { lock: self, value }
+    pub fn read_owned(self: Arc<Self>) -> impl Future<Output = OwnedRwLockReadGuard<T>> {
+        let lock = GuardOwner(Some(self));
+        async move {
+            let value = lock.read().await.into_shared();
+            OwnedRwLockReadGuard { lock, value }
+        }
     }
     /// Take shared access as [`RwLock::read_owned`] does if [`RwLock::try_read`]
     /// would succeed. Otherwise the `Arc` is dropped.
     pub fn try_read_owned(self: Arc<Self>) -> Option<OwnedRwLockReadGuard<T>> {
-        let value = self.try_read()?.into_shared();
-        Some(OwnedRwLockReadGuard { lock: self, value })
+        let lock = GuardOwner(Some(self));
+        let value = lock.try_read()?.into_shared();
+        Some(OwnedRwLockReadGuard { lock, value })
     }
     /// Like [`RwLock::write`], but the guard keeps the lock alive through the
     /// `Arc` instead of borrowing it, so it can move into a spawned task.
     ///
     /// It waits in the same queue, and holds back new readers while it waits
     /// for existing ones. Dropping a pending call lets them continue.
-    pub async fn write_owned(self: Arc<Self>) -> OwnedRwLockWriteGuard<T> {
-        let (permit, value) = self.write().await.into_parts();
-        OwnedRwLockWriteGuard {
-            _permit: permit,
-            lock: self,
-            value,
+    pub fn write_owned(self: Arc<Self>) -> impl Future<Output = OwnedRwLockWriteGuard<T>> {
+        let lock = GuardOwner(Some(self));
+        async move {
+            let (permit, value) = lock.write().await.into_parts();
+            OwnedRwLockWriteGuard {
+                _permit: permit,
+                lock,
+                value,
+            }
         }
     }
     /// Take exclusive access as [`RwLock::write_owned`] does if
     /// [`RwLock::try_write`] would succeed. Otherwise the `Arc` is dropped.
     pub fn try_write_owned(self: Arc<Self>) -> Option<OwnedRwLockWriteGuard<T>> {
-        let (permit, value) = self.try_write()?.into_parts();
+        let lock = GuardOwner(Some(self));
+        let (permit, value) = lock.try_write()?.into_parts();
         Some(OwnedRwLockWriteGuard {
             _permit: permit,
-            lock: self,
+            lock,
             value,
         })
     }
@@ -645,7 +678,7 @@ impl<T> Drop for RwLockWriteGuard<'_, T> {
 /// [`RwLock::read_owned`]. Dropping the last one lets a waiting writer proceed.
 #[must_use]
 pub struct OwnedRwLockReadGuard<T> {
-    lock: Arc<RwLock<T>>,
+    lock: GuardOwner<RwLock<T>>,
     value: Option<Arc<T>>,
 }
 impl<T> Deref for OwnedRwLockReadGuard<T> {
@@ -668,7 +701,7 @@ impl<T> Drop for OwnedRwLockReadGuard<T> {
 pub struct OwnedRwLockWriteGuard<T> {
     // Dropped before the lock, whose value can have a destructor.
     _permit: Option<OwnedPermit>,
-    lock: Arc<RwLock<T>>,
+    lock: GuardOwner<RwLock<T>>,
     value: Option<Arc<T>>,
 }
 impl<T> Deref for OwnedRwLockWriteGuard<T> {

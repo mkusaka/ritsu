@@ -6841,3 +6841,128 @@ whose sender already observes the close cannot consume positive
 service without finishing. Two controls change the recipient and
 silently skip a budget. The history is for one initial reservation,
 with interference admitted by the weak operation contracts.
+
+### B613. Reenter a queue from the destructor of a rejected value
+
+The shared Loom pause test now drops the returned payload explicitly
+and lets its destructor inspect the real transport. The free credit
+must already be restored, a second close must report no change and
+no reservation or pending ticket may remain. The callback reports
+through a flag inspected outside Drop. A separate native test fills
+the queue, verifies rejection preserves the box address and reenters
+from its destructor before unwinding. The old pinned suffix survives
+and the popped head can be resubmitted only if the queue is open.
+
+### B614. Exercise duplicate ticket affinity under Loom
+
+Race the two thief policies against closure with three public
+occurrences of 127, one pinned. If the oldest thief loses to
+closure its ticket must remain ahead of the next pin. The newest
+thief succeeds before closing, and the owner must drain the
+original pinned suffix in order in both outcomes.
+
+### B615. Feasibility of physical cell destruction order
+
+The counted queue history takes the seven cells into a batch
+and spends its Strong handles by popping that vector. This proves
+the final count but reverses the release order of a native Rust
+array. For exclusive disposal with no pending publisher, project
+the existing permissioned swap and reconstruction at each index.
+Consume that cell's credit before touching the next. Retain the
+existing batched rollback path for comparison. An external root
+prevents user payload destruction during the scan. Unwinding
+arbitrary Drop implementations remains a separate runtime check.
+
+### B616. Spend each counted owner before inspecting the next cell
+
+Without a competing close, exclusive disposal now uses the
+permissioned take from the SC array projection at each physical
+index. The prefix credit count accounts for sparse cells.
+Reconstruction consumes one pointer receipt and each present
+handle releases one Strong credit before advancing. At the end
+the external root is the sole owner. The negative control skips
+that inner release. This concerns handle accounting, not the
+allocator's ordering relative to arbitrary user Drop code.
+
+### B617 — Preserve array order after a raced close
+
+When an attempted publication loses to closure, the counted
+client now discharges the returned batch in ascending physical
+order. Each consumed entry becomes empty, the unvisited suffix
+keeps its exact handles, and reversing the extraction index
+violates the slot identity check. The raced branch still
+separates transfer of all pointer receipts from application
+of the inner debits. Only the exclusive branch interleaves
+the two operations at each cell.
+
+### B618 — Exercise queue-only final ownership
+
+An external survivor prevents the counted projection from
+reaching final release inside the physical scan. To exercise
+that case, populate seven cells with aliases, remove every
+movable handle, then release the root before dropping the queue.
+The remaining pinned mask ranges over every nonempty subset.
+The payload must survive release of the root and be destroyed
+exactly once by the queue, including when the last owner precedes
+an empty suffix. This test covers both open and sealed queues.
+
+### B619 — Finish on the last occupied cell
+
+The counted burst client can release its external root before
+a nonempty exclusive teardown. The count then equals exactly
+the number of unvisited occupied slots. Each successful take
+passes the reconstructed handle to the projected final-release
+body. Its terminal branch returns the original payload and
+proves that the remaining suffix has no pointer receipt. It
+may skip exchanges of null for null in that suffix. A control
+that retains the root violates the initial queue-only count.
+As elsewhere in the projection, the finalizer returns the
+payload to the caller. Arbitrary destructor effects, unwind
+and allocator behavior remain separate obligations.
+
+### B620 — Race the detached handle against the last queue cell
+
+A Loom case transfers a movable handle to a second thread while
+a pinned alias remains in the queue. Both threads write separate
+relaxed flags immediately before release. The destructor records
+the flags before the join, so the join cannot supply missing
+visibility to the destructor. After both retire, the test checks
+a single finalization with both writes visible.
+
+### B621. Feasibility of replacing the slot PCell abstraction
+
+The existing AtomicSlot proof transfers a PCell permission at
+the successful CAS and restores it at publication. The native
+implementation calls UnsafeCell::get and replaces an Option
+through a raw pointer. Reuse the concurrent proof's exact
+macro expansion with a typed raw permission, splitting replace
+into one consuming read and one initializing write. Pin the
+native replacement site, state layout and constructor so the
+projection fails closed on changes. Disjointness of two
+permissions to the same address needs a nonzero Option size.
+Keep the existing PCell client for the general case.
+
+### B622. Check raw Option movement under the successful claim
+
+`python3 crates/verus-memory/check-owner.py --show slot` emits
+a second SC client for the public AtomicSlot API. It initializes
+caller-supplied uninitialized storage. The winner carries the
+only initialized raw permission out of the CAS, reads the old
+Option and writes the replacement before publishing the tag.
+A second permission to this nonzero-sized location contradicts
+raw-pointer disjointness. Controls remove the initializing write
+and the disjointness argument. The correspondence from a stable
+UnsafeCell address to the supplied storage and the lowering
+of replace to a read and write remain premises. No raw
+permission is assumed to survive a move of the containing slot.
+
+### B623. Restore the losing lease without touching the payload
+
+The leased swap uses the same raw movement as a winning CAS.
+The SC client derives the swap pattern from the existing
+exclusive lease proof. Encountering BUSY leaves the permission
+with the earlier caller. A different occupancy takes the raw
+permission temporarily, restores the original tag and returns
+the rejected input without a payload read. The mismatch control
+omits the disjointness proof on restoration. Each successful
+path separately rejects a missing initialization.

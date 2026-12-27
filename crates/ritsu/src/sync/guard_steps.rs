@@ -51,3 +51,18 @@ pub(super) fn transfer_writer<P, T>(
 ) -> (Option<P>, Option<T>) {
     (permit.take(), value.take())
 }
+
+/// Remove the lock reference only when implicit field drop could double panic.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures
+        if unwinding { final(owner).is_none() && out == *old(owner) }
+        else { *final(owner) == *old(owner) && out.is_none() },
+))]
+pub(super) fn take_on_panic<L>(owner: &mut Option<L>, unwinding: bool) -> Option<L> {
+    if unwinding {
+        owner.take()
+    } else {
+        None
+    }
+}

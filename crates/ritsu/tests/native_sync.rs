@@ -2924,3 +2924,83 @@ fn detached_batch_survives_a_writer_that_closes_the_queue_and_panics() {
         assert_eq!(Arc::strong_count(value), 1);
     }
 }
+
+#[test]
+fn last_owned_guard_preserves_an_outer_failure() {
+    use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
+
+    #[cfg(not(miri))]
+    if !drop_child("last_owned_guard_preserves_an_outer_failure") {
+        return;
+    }
+
+    fn check<G>(acquire: impl Fn(PanicInput) -> G) {
+        let drops = Arc::new(AtomicUsize::new(0));
+        for unwinding in [false, true] {
+            let guard = acquire(PanicInput(drops.clone()));
+            let error = catch_unwind(AssertUnwindSafe(move || {
+                let held = guard;
+                if unwinding {
+                    panic_any(1u8);
+                }
+                drop(held);
+            }))
+            .unwrap_err();
+            let expected = if unwinding { 1 } else { 2 };
+            assert_eq!(error.downcast_ref::<u8>(), Some(&expected));
+        }
+        assert_eq!(drops.load(Ordering::Relaxed), 2);
+    }
+
+    check(|v| Arc::new(Mutex::new(v)).try_lock_owned().unwrap());
+    check(|v| Arc::new(RwLock::new(v)).try_read_owned().unwrap());
+    check(|v| Arc::new(RwLock::new(v)).try_write_owned().unwrap());
+    let local = LocalExecutor::new();
+    check(|v| local.run_until(Arc::new(Mutex::new(v)).lock_owned()));
+    check(|v| local.run_until(Arc::new(RwLock::new(v)).read_owned()));
+    check(|v| local.run_until(Arc::new(RwLock::new(v)).write_owned()));
+}
+
+#[test]
+fn last_owned_lock_call_survives_cancellation_before_and_after_poll() {
+    use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
+
+    #[cfg(not(miri))]
+    if !drop_child("last_owned_lock_call_survives_cancellation_before_and_after_poll") {
+        return;
+    }
+
+    fn check<F: Future + Send + 'static, G>(future: F, held: Option<G>, unwinding: bool) {
+        let mut pending = Box::pin(future);
+        if let Some(guard) = held {
+            assert!(once(pending.as_mut()).is_pending());
+            drop(guard);
+        }
+        let error = catch_unwind(AssertUnwindSafe(move || {
+            let call = pending;
+            if unwinding {
+                panic_any(1u8);
+            }
+            drop(call);
+        }))
+        .unwrap_err();
+        let expected = if unwinding { 1 } else { 2 };
+        assert_eq!(error.downcast_ref::<u8>(), Some(&expected));
+    }
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    for poll in [false, true] {
+        for unwind in [false, true] {
+            let lock = Arc::new(Mutex::new(PanicInput(drops.clone())));
+            let held = poll.then(|| lock.clone().try_lock_owned().unwrap());
+            check(lock.lock_owned(), held, unwind);
+            let lock = Arc::new(RwLock::new(PanicInput(drops.clone())));
+            let held = poll.then(|| lock.clone().try_write_owned().unwrap());
+            check(lock.read_owned(), held, unwind);
+            let lock = Arc::new(RwLock::new(PanicInput(drops.clone())));
+            let held = poll.then(|| lock.clone().try_read_owned().unwrap());
+            check(lock.write_owned(), held, unwind);
+        }
+    }
+    assert_eq!(drops.load(Ordering::Relaxed), 12);
+}

@@ -1,10 +1,11 @@
-// The gate is held, but the data mutex is not held across the return
-// from Drain::poll. Preserve the ready state across that gap. Completion
+// The gate remains held while a writer clones or retires an observer.
+// A later poll can directly reserve before cloning again. Completion
 // also requires the last reader's detached notification to have settled.
 verus! {
 enum Stage { Probe,Waiting,Ready,Reserved }
 enum Operation<W> {
     Probe,
+    Repoll,
     Release(int),
     Report(int,Option<W>),
     Poll(W,Option<W>),
@@ -54,6 +55,10 @@ spec fn drain_step<T,W>()->ActionPred<DrainState<T,W>>{
                 &&& s.stage==Stage::Probe && t.stage==if m.refs==1 {Stage::Reserved}else{Stage::Waiting}
                 &&& n.readers==m.readers && t.callback==s.callback && n.observer.is_none()
             },
+            Operation::Repoll=>{
+                &&& s.stage==Stage::Waiting && t.stage==if m.refs==1 {Stage::Reserved}else{Stage::Waiting}
+                &&& n.readers==m.readers && t.callback==s.callback && n.observer==m.observer
+            },
             Operation::Poll(w,old)=>{
                 &&& s.stage==Stage::Waiting && n.readers==m.readers && t.callback==s.callback
                 &&& if m.refs==1 {
@@ -91,6 +96,7 @@ spec fn operation_role<W>(op:Operation<W>)->Task {
         Operation::Release(id)=>Task::Release(id),
         Operation::Report(id,_)=>Task::Report(id),
         Operation::Probe=>Task::Probe,
+        Operation::Repoll=>Task::Poll,
         Operation::Poll(_,_)=>Task::Poll,
         Operation::Reserve=>Task::Reserve,
         Operation::Wake(_)=>Task::Wake,
@@ -234,6 +240,19 @@ fn initial_cut<T,W>(m:&mut Turnstile<T,W>,Ghost(s):Ghost<DrainState<T,W>>)->(rea
     ready
 }
 
+// Before cloning, a hit transfers the sole payload. A miss preserves
+// the old registration, including a will_wake hit that skips cloning.
+fn repoll_cut<T,W>(m:&mut Turnstile<T,W>,Ghost(s):Ghost<DrainState<T,W>>)->(ready:bool)
+    requires draining(s),s.lock==*old(m),s.stage==Stage::Waiting,
+    ensures drain_step()(s,DrainState{lock:*final(m),last:Operation::Repoll,
+        stage:if ready {Stage::Reserved}else{Stage::Waiting},..s}),
+        ready==old(m).readers@@.is_empty(),!ready ==> *final(m)==*old(m),
+        ready ==> final(m).writer==old(m).slot && final(m).slot.is_none(),
+{
+    m.writer=reserve(&mut m.slot,m.refs);
+    m.writer.is_some()
+}
+
 fn recheck_cut<T,W>(m:&mut Turnstile<T,W>,next:W,Ghost(s):Ghost<DrainState<T,W>>)
     ->(out:(bool,Option<W>))
     requires draining(s),s.lock==*old(m),s.stage==Stage::Waiting,
@@ -291,13 +310,13 @@ fn gate_interference<T,W>(m:&mut Turnstile<T,W>,Ghost(s):Ghost<DrainState<T,W>>,
     }
 }
 
-// The pending writer wakes independently before the detached observer
-// returns. An unrelated gate admission attempt occurs between Drain::poll
-// and reservation. Reclaim the selected observer once outside that gap.
-fn delayed_settlement<T,W>(m:&mut Turnstile<T,PPtr<W>>,reader:Tracked<Reader<T>>,wake:W)
-    ->(out:W)
+// A final departure racing a refresh selects the old observer. Either
+// the writer reserves directly or it must retire a separate, unused clone
+// before reservation. The selected callback remains independently owed.
+fn delayed_settlement<T,W>(m:&mut Turnstile<T,PPtr<W>>,reader:Tracked<Reader<T>>,wake:W,
+    fresh:W,during_clone:bool)->(out:(W,W))
     requires draining(after_admission(*old(m))),old(m).refs==2,old(m).issued(reader@,true),
-    ensures out==wake,final(m).writer==old(m).slot,final(m).refs==1,
+    ensures out==(wake,fresh),final(m).writer==old(m).slot,final(m).refs==1,
         final(m).readers@@.is_empty(),final(m).observer.is_none(),final(m).inv(),
 {
     let (ptr,Tracked(ownership))=PPtr::new(wake);
@@ -308,25 +327,39 @@ fn delayed_settlement<T,W>(m:&mut Turnstile<T,PPtr<W>>,reader:Tracked<Reader<T>>
     let (early,old)=recheck_cut(m,ptr,Ghost(probe));
     assert(!early && old.is_none());
     let ghost queued=DrainState{lock:*m,last:Operation::Poll(ptr,None),..probe};
+    if during_clone {
+        let hit=repoll_cut(m,Ghost(queued));
+        assert(!hit);
+    }
     let debt=release_cut(m,reader,Ghost(queued));
     let ghost released=DrainState{lock:*m,last:Operation::Release(reader@.key()),..queued};
     let detached=report_cut(m,debt,Ghost(released)).unwrap();
     assert(detached==ptr);
     let ghost reported=DrainState{lock:*m,last:Operation::Report(debt@.key(),Some(ptr)),
         callback:Some(ptr),..released};
-    let (ready,unused)=recheck_cut(m,ptr,Ghost(reported));
-    assert(ready && unused==Some(ptr));
-    let ghost passed=DrainState{lock:*m,last:Operation::Poll(ptr,Some(ptr)),stage:Stage::Ready,..reported};
-    gate_interference(m,Ghost(passed),Ok(Turn::Read),0,Some(Turn::Read),None);
-    let ghost held=DrainState{lock:*m,last:Operation::Other,..passed};
-    reserve_cut(m,Ghost(held));
-    let ghost reserved=DrainState{lock:*m,last:Operation::Reserve,stage:Stage::Reserved,..held};
+    let unused=if during_clone {
+        let (next,Tracked(right))=PPtr::new(fresh);
+        let (ready,old)=recheck_cut(m,next,Ghost(reported));
+        assert(ready && old==Some(next));
+        let ghost passed=DrainState{lock:*m,last:Operation::Poll(next,Some(next)),stage:Stage::Ready,..reported};
+        let value=old.unwrap().into_inner(Tracked(right));
+        gate_interference(m,Ghost(passed),Ok(Turn::Read),0,Some(Turn::Read),None);
+        let ghost held=DrainState{lock:*m,last:Operation::Other,..passed};
+        reserve_cut(m,Ghost(held));
+        value
+    } else {
+        let hit=repoll_cut(m,Ghost(reported));
+        assert(hit);
+        fresh
+    };
+    let ghost last:Operation<PPtr<W>>=if during_clone {Operation::Reserve}else{Operation::Repoll};
+    let ghost reserved=DrainState{lock:*m,last,stage:Stage::Reserved,..reported};
     let retired=detached.into_inner(Tracked(ownership));
     proof {
         callback_cut(reserved,ptr);
         assert(writer_settled()(DrainState{last:Operation::Wake(ptr),callback:None,..reserved}));
     }
-    retired
+    (retired,unused)
 }
 }
 

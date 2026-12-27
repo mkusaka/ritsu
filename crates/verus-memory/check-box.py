@@ -545,6 +545,18 @@ def projection(owner, witness):
     # Keep owner macros in their own module before importing the queue.
     # This is the same lexical separation used in index_progress.rs.
     client = (HERE / "proofs/support/owner_queue.rs").read_text()
+    # Reuse the physical SC take already matched to Cell::take. The
+    # counted client consumes each inner credit directly in array order.
+    root = (HERE / "proofs/index_history.rs").read_text()
+    start = root.index("let claimed=box_swap!", root.index("fn dispose_pool<T>"))
+    end = root.index("values.push(item);", start)
+    take = (root[start:end].strip().replace(",T,sc ", ",Counted<T>,sc ")
+            .replace("null_mut::<T>()", "null_mut::<Counted<T>>()")
+            .replace("consume(claimed,", "super::consume(claimed,")
+            .replace("occupied_value(&r,", "super::occupied_value(&r,"))
+    if client.count("PROJECTED_TAKE") != 2 or take.count("Counted<T>") != 2:
+        raise ValueError("review counted array extraction")
+    client = f'include!("{HERE}/src/box_extract.rs");\n' + client.replace("PROJECTED_TAKE", take)
     # Reuse the native count and anchor projections. Only the queue
     # client inserts a rollback before the owner probe.
     for original, changed in (
@@ -581,6 +593,10 @@ def verify(directory, verifier, owner, witness):
     target.write_text(source)
     subprocess.run(command, cwd=HERE.parents[1], check=True)
     cases = [
+        ("dispose_without_anchor", "let Tracked(mut current)=root.release(Tracked(initial),|_abandoned:T| ()).unwrap_err();",
+         "let tracked mut current=initial;", "assert(current.count.value()==credits(&r,7))", 1),
+        ("dispose_in_order", "let Tracked(left)=handle.release(Tracked(current),|_:T| ()).unwrap_err();",
+         "let tracked left=current;", "assert(left.count.value()+1==before)", 1),
         ("drain_public", "delivered.push(ticket);", "delivered.push(0u8);",
          "assert(delivered@ =~= earlier+seq![ticket])", 1),
         ("public_commits", "if take {delivered=delivered+1;}", "if take {delivered=delivered+2;}",
@@ -608,6 +624,8 @@ def verify(directory, verifier, owner, witness):
          "let Tracked(rest):Tracked<Pool<T>>=Tracked(pool)", "assert(rest.count.value()==1)", 1),
         ("queued_cycle", "let Tracked(roots)=anchor.release(Tracked(roots),|_:Slot<T>| ()).unwrap_err();",
          "", "assert(roots.count.value()==2 && owners.count.value()==2)", 2),
+        ("dispose_owners", "vec_index_mut(&mut batch,index)", "vec_index_mut(&mut batch,6-index)",
+         "assert(slot==super::occupied_value(&r,id))", 1),
         ("dispose_owners", "let Tracked(rest)=owner.release(Tracked(current),|_:T| ()).unwrap_err();",
          "let tracked rest=current;", "assert(rest.count.value()+1==before)", 1),
         ("offer_owner", "let Tracked(reduced)=back.release(Tracked(current),|_:T| ()).unwrap_err();",
