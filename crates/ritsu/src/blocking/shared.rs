@@ -394,6 +394,32 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_resize_preserves_the_backlog_for_retry() {
+        let pool = Elastic::new(1, 1, LONG);
+        let (release, gate) = mpsc::channel();
+        let (started, wait) = mpsc::channel();
+        let mut running = pin!(pool.run(move || {
+            started.send(()).unwrap();
+            gate.recv_timeout(LONG).unwrap();
+        }));
+        assert!(!poll(running.as_mut()));
+        wait.recv_timeout(LONG).unwrap();
+        let mut queued = pin!(pool.run(|| 19));
+        assert!(!poll(queued.as_mut()));
+        pool.refuse.store(true, Ordering::Relaxed);
+        pool.limit(2);
+        assert_eq!(threads(&pool), 1);
+        assert_eq!(pool.places.available_permits(), 0);
+        pool.refuse.store(false, Ordering::Relaxed);
+        pool.limit(2);
+        let ex = LocalExecutor::new();
+        assert_eq!(ex.run_until(queued).unwrap(), 19);
+        assert_eq!(pool.places.available_permits(), 1);
+        release.send(()).unwrap();
+        ex.run_until(running).unwrap();
+    }
+
+    #[test]
     fn a_full_queue_makes_submitters_wait_and_the_limit_holds() {
         let pool = Elastic::new(1, 1, LONG);
         let marker = Arc::new(());

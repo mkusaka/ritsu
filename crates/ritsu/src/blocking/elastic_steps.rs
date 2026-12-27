@@ -83,5 +83,7 @@ pub(crate) fn timeout_exit(expired: bool, empty: bool) -> bool {
         threads + out >= limit || idle + out >= queued,
 ))]
 pub(crate) fn backlog(queued: usize, idle: usize, threads: usize, limit: usize) -> usize {
-    queued.saturating_sub(idle).min(limit.saturating_sub(threads))
+    queued
+        .saturating_sub(idle)
+        .min(limit.saturating_sub(threads))
 }
