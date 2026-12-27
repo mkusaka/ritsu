@@ -3098,4 +3098,22 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: the logical retry must refresh the node count.'
+    cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
+    sed -i '/^    Some((survivor,grant))$/i\    if grant.is_none() {return None;}' "$tmp/irc11/slab_observe.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-root --verify-function acquire_and_refresh >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'None=>*final(g)==*old(g) && final(s).n==old(s).n' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a retry cannot discard its unmatched physical node credit.'
+    cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
+    sed -i 's/let ghost mut misses=0nat;/let ghost mut misses=1nat;/' "$tmp/irc11/slab_observe.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-root --verify-function stable_read >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'invariant not satisfied' "$tmp/log" ||
+       ! grep -Fq 'first+misses<=at<=last' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the first node read cannot count as a mismatch.'
 fi

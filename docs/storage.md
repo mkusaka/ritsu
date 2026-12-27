@@ -4725,3 +4725,43 @@ client attempts the actual group debit and checks both outcomes.
 A lost CAS keeps the ticket. The pinned wrapper does not establish
 the actual failure value. This client uses a separate read for the
 mismatch cut and does not add that read to production.
+
+### B397. Retain the physical node while refreshing a logical claim
+
+The same read projection can handle increments for positive,
+unsaturated candidates. The caller transfers a spare node credit
+from a failed admission attempt. A mismatching observation returns
+that same credit without admitting a group. A matching observation
+still requires the native logical CAS. Only success inserts the
+fresh identity and the node count continues to cover all admitted
+groups. The observer is not treated as proof of a successful CAS.
+
+### B398. Connect weak physical acquisition to logical retry
+
+The acquire client can pass its returned physical credit straight
+to the logical retry. There is no second physical clone. Rejection
+preserves both states, a pending attempt returns the unmatched
+credit, and success issues a fresh group under the same node owner.
+The retry candidate is supplied explicitly because the failed-CAS
+wrapper does not expose a justified observed count. A candidate
+that matches a later read must still win the logical CAS.
+
+### B399. Bound the read-only retry suffix for a live group
+
+A fixed dense node history with a positive current count can be
+sampled through the native Relaxed read order. Every mismatching
+read advances the observed timestamp, so the number of mismatches
+is bounded by the remaining history span after the first image.
+The returned image may be stale. This is a bound on the read-only
+projection and does not imply that the following CAS wins.
+
+### B400. Pass a bounded read suffix to a real node debit
+
+The physical share keeps the counter accessible. The group ticket
+shows that the live count and every observed candidate are positive.
+The client now passes the matching candidate to the actual weak
+decrement. A CAS loss returns that exact ticket and cannot alter the
+ledger. A win removes its identity once and elects removal only at
+zero. An overcount mutation must violate the read bound. This is
+conditional progress through one CAS, with no fairness claim about
+a subsequent retry.
