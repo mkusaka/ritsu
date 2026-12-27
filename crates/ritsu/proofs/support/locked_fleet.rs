@@ -4745,6 +4745,8 @@ fn install_active<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,
         keeps(old(slots)@,old(free)@,final(slots)@,final(free)@),
         forall|i:int| 0<=i<old(slots)@.len() && i!=index ==> #[trigger] final(slots)@[i]==old(slots)@[i],
 {
+    let prior_len=slots.len();
+    assert(old(slots)@.len()==prior_len && prior_len<=usize::MAX);
     let index=reserve_vacant(slots,free);
     let ghost reserved=slots@;
     let tag=body.0;
