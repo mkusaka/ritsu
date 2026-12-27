@@ -524,3 +524,113 @@ proptest! {
         signals(raised, &steps);
     }
 }
+
+// Two FIFOs share each wait. A single notification is transferable
+// until lock reacquisition. A broadcast never transfers to a late arrival.
+fn condition_waits(steps: &[(u8, usize, usize)]) {
+    use ritsu::sync::Condvar;
+
+    let lock = Mutex::new(0);
+    let condition = Condvar::new();
+    let counters: [Arc<Count>; CLIENTS] = std::array::from_fn(|_| Arc::default());
+    let mut observers = [0usize; CLIENTS];
+    let mut expected = [0usize; CLIENTS];
+    let mut calls: [Option<_>; CLIENTS] = std::array::from_fn(|_| None);
+    let mut sleeping = VecDeque::new();
+    let mut reclaiming = VecDeque::new();
+    let mut single = [false; CLIENTS];
+    let mut blocker = None;
+    let mut completed = 0;
+    let end = (0..CLIENTS).map(|id| (1, id, 0));
+    for (op, id, observer) in steps.iter().copied().chain(end) {
+        let waker = Waker::from(counters[observer].clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut release_lock = false;
+        let mut send_one = false;
+        match op {
+            0 if calls[id].is_none() => {
+                if let Some(guard) = lock.try_lock() {
+                    let mut wait = Box::pin(condition.wait(guard));
+                    assert!(wait.as_mut().poll(&mut cx).is_pending());
+                    calls[id] = Some(wait);
+                    sleeping.push_back(id);
+                    observers[id] = observer;
+                }
+            }
+            1 => {
+                calls[id] = None;
+                send_one = std::mem::take(&mut single[id]);
+                sleeping.retain(|&i| i != id);
+                release_lock = blocker.is_none() && reclaiming.front() == Some(&id);
+                reclaiming.retain(|&i| i != id);
+            }
+            2 => {
+                send_one = condition.notify_one();
+                assert_eq!(send_one, !sleeping.is_empty());
+            }
+            3 => {
+                assert_eq!(condition.notify_all(), sleeping.len());
+                for i in sleeping.drain(..) {
+                    expected[observers[i]] += 1;
+                }
+            }
+            4 => {
+                if blocker.is_some() {
+                    blocker = None;
+                    release_lock = true;
+                } else {
+                    blocker = lock.try_lock();
+                }
+            }
+            _ => {
+                if let Some(call) = calls[id].as_mut() {
+                    if !sleeping.contains(&id) && !reclaiming.contains(&id) {
+                        reclaiming.push_back(id);
+                    }
+                    let ready = blocker.is_none() && reclaiming.front() == Some(&id);
+                    let result = call.as_mut().poll(&mut cx);
+                    assert_eq!(result.is_ready(), ready);
+                    if let Poll::Ready(mut guard) = result {
+                        assert_eq!(*guard, completed);
+                        *guard += 1;
+                        completed += 1;
+                        calls[id] = None;
+                        single[id] = false;
+                        reclaiming.pop_front();
+                        release_lock = true;
+                    } else {
+                        observers[id] = observer;
+                    }
+                }
+            }
+        }
+        if release_lock {
+            if let Some(&next) = reclaiming.front() {
+                expected[observers[next]] += 1;
+            }
+        }
+        if send_one {
+            if let Some(next) = sleeping.pop_front() {
+                single[next] = true;
+                expected[observers[next]] += 1;
+            }
+        }
+        let free = blocker.is_none() && reclaiming.is_empty();
+        assert_eq!(lock.try_lock().is_some(), free);
+        for (counter, hits) in counters.iter().zip(expected) {
+            assert_eq!(counter.0.load(Ordering::Relaxed), hits);
+        }
+    }
+    drop(blocker);
+    assert_eq!(*lock.try_lock().unwrap(), completed);
+    assert!(counters.iter().all(|w| Arc::strong_count(w) == 1));
+}
+
+proptest! {
+    #[test]
+    fn condition_signal_survives_until_successful_reacquisition(
+        steps in prop::collection::vec((0u8..8, 0usize..CLIENTS, 0usize..CLIENTS), 1..160)
+    ) {
+        condition_waits(&steps);
+    }
+}
