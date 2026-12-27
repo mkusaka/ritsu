@@ -3058,4 +3058,13 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: release cannot publish the slot bit before the address exchange.'
+    cp crates/verus-memory/src/transport_close.rs "$tmp/src/"
+    sed -i 's/^        verus_exec_expr!(sealed_decision(.*,(),$/        true,(),/' "$tmp/irc11/box_address.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_address.rs" --verify-root --verify-function rejected_publish >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(answer==Err(value))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a rejected publication cannot consume the private value.'
 fi

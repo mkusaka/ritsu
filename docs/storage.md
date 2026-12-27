@@ -4510,3 +4510,44 @@ history must advance by exactly one event. The final releaser carries
 the take view. The bit and the payload slot are selected by the same
 index. Initial mask ownership and the validity of the original claim
 are premises. Physical Box reconstruction is still a boundary.
+
+### B376. Execute the selected reservation attempt
+
+The address projection can run the mask selection and native queue
+CAS on a supplied current observation. Success advances the dense
+mask frontier by exactly one event, grants an index below seven
+and clears that bit. Empty and sealed observations leave the mask
+alone. A lost CAS supplies no grant and preserves the mask state.
+This proof uses only the loss inequality, without treating the
+pinned verifier's failure observation as a read of the actual word.
+
+### B377. Recover the original value after a rejected publication
+
+The producer projection can compose reservation, native push_transport,
+the weak indexed placement, native release_transport and physical
+payload recovery. On a lost mask attempt the caller keeps the value
+for retry. On immediate rejection the mask is unchanged. If the FIFO
+rejects after placement, the same value returns to the producer
+and the mask advances twice back to its original bits. The proof
+supplies the publication rejection. It does not infer it from a
+concurrent FIFO trace. The control incorrectly accepts that publish.
+
+### B378. Match weak mask orders and transfer branches to the native path
+
+The source guard now checks the exact weak mask emitter and both
+atomic argument lists. It checks the shared push and release macro
+branches and the bit selector at the selected address slot. All
+32 BoxQueue source mutations are rejected locally, including a
+wrong bit, reversed expected and replacement words, an ordering
+substitution, a dropped OR, a missing release and a false acceptance.
+The source guard does not check compiler lowering.
+
+### B379. Derive the rejected publication from the packed FIFO
+
+The previously supplied rejection can be replaced for a concrete
+sealed, empty FIFO by an executable Acquire snapshot, the shared
+push_word decision and index_attempt. The unchanged word rejects
+both affinity policies without issuing a CAS. The mask may still be
+open during the interval before a closer sets the mask seal. This
+uses a single-entry FIFO history at that cut. The concurrent prefix
+that established the seal remains a premise.

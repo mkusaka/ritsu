@@ -13,14 +13,15 @@ HERE = Path(__file__).resolve().parent
 def check(compact, exact, ordered):
     files = ("src/box_queue.rs", "src/box_extract.rs", "src/queue_orders.rs",
              "proofs/index_history.rs", "irc11/box_physical.rs", "proofs/index_retry.rs",
-             "irc11/transport.rs", "src/transport_api.rs", "irc11/box_address.rs")
+             "irc11/transport.rs", "src/transport_api.rs", "irc11/box_address.rs",
+             "proofs/support/mask_atomic.rs", "src/transport_close.rs")
     sources = [(HERE / path).read_text() for path in files]
 
     def require(text, fragment):
         if compact(text).count(compact(fragment)) != 1:
             raise ValueError(f"review BoxQueue projection: {fragment}")
 
-    def project(native, swaps, orders, root, weak, retry, parameters, api, address):
+    def project(native, swaps, orders, root, weak, retry, parameters, api, address, mask_ops, transfer):
         cell = native.split("impl<T> Cell<T>", 1)[1].split("pub struct IndexQueue", 1)[0]
         adapter = native.split("impl<T> Transfer for Cell<T>", 1)[1]
         transport = native.split("impl<C: Transfer> Transport<C>", 1)[1]
@@ -150,6 +151,43 @@ def check(compact, exact, ordered):
         require(weak, "take.order==exchange()")
         # Preserve the native ordering and the pointer argument in both
         # parts of the weak projection. Provenance stays in the PCell.
+        # Check the selected reservation and reclamation sites against
+        # the native macro arguments, including masked return order.
+        require(mask_ops, """
+            macro_rules! mask_orders {
+                ($swap:ident,$load:ident,$claim:ident,$retire:ident) => {
+                    verus! {
+                        const MASK_READ:Ordering=Ordering::$load;
+                        const RESERVE:Ordering=Ordering::$claim;
+                        const RECLAIM:Ordering=Ordering::$retire;
+                    }
+                }
+            }
+            box_orderings!(mask_orders);
+        """)
+        require(mask_ops, """
+            queue_atomic!(release a,bits,verus_exec_expr!(Tracked(&mut *vs)),
+                verus_exec_expr!(Tracked(rel)),verus_exec_expr!(Tracked(&mut *p)))
+        """)
+        require(transfer, "let value = $take; let _ = $release; value")
+        require(transfer, """
+            match $ticket {
+                None => Err($value),
+                Some($index) => {
+                    $place;
+                    if $publish {Ok($accepted)} else {Err($recover)}
+                }
+            }
+        """)
+        require(address, """
+            queue_atomic!(reserve mask,current,left,verus_exec_expr!(Tracked(&mut *view)),
+                verus_exec_expr!(Tracked(rel)),verus_exec_expr!(Tracked(&mut *bits)))
+        """)
+        require(address, """
+            let bit=released(id);
+            let (_,Ghost(give))=set_bits(mask,bit,Tracked(&mut *bits),
+                Tracked(&mut *view),Ghost(base),Ghost(last),Ghost(before));
+        """)
         require(address, "box_orderings!(address_order);")
         require(address, """
             macro_rules! address_order {
@@ -243,6 +281,12 @@ def check(compact, exact, ordered):
         (8, "let cell=&cells[id as usize]", "let cell=&cells[0]"),
         (8, "states.tracked_remove(id)", "states.tracked_remove(0)"),
         (8, "states.tracked_insert(id,state)", "states.tracked_insert(0,state)"),
+        (8, "reserve mask,current,left", "reserve mask,left,current"),
+        (8, "let bit=released(id)", "let bit=released(0)"),
+        (9, "Ordering::$retire", "Ordering::$claim"),
+        (9, "release a,bits", "release a,0"),
+        (10, "let _ = $release;", ""),
+        (10, "Err($recover)", "Ok($accepted)"),
     ):
         changed = sources.copy()
         changed[index] = changed[index].replace(before, after, 1)
@@ -251,7 +295,7 @@ def check(compact, exact, ordered):
         except ValueError:
             continue
         raise ValueError(f"BoxQueue mutation survived: {before}")
-    return "BoxQueue source sites matched. Twenty-six mutations rejected."
+    return "BoxQueue source sites matched. Thirty-two mutations rejected."
 
 
 def projection(owner):

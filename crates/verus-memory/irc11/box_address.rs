@@ -395,3 +395,109 @@ fn retire_at<T>(cells:&Vec<AddressCell<T>>,id:u8,
     }))
 }
 }
+
+verus! {
+fn reserve_address(mask:&PAtomicWeakU8,current:u8,Tracked(bits):Tracked<&mut AtomicPointsTo<u8>>,
+    Tracked(view):Tracked<&mut ViewSeen>,Ghost(base):Ghost<nat>,Ghost(last):Ghost<nat>)
+    ->(out:Result<Option<(u8,u8)>,u8>)
+    requires mask.loc()==old(bits).loc(),frontier(*old(bits),base,last,current),
+    ensures mask.loc()==final(bits).loc(),
+        match out {
+            Ok(Some((id,left)))=>id<7 && 0<current<128 && (id,left)==choose_slot(current)
+                && left&(1u8<<id)==0 && left|(1u8<<id)==current
+                && frontier(*final(bits),base,last+1,left),
+            Ok(None)=>(current==0 || current>=128) && *final(bits)==*old(bits),
+            Err(seen)=>seen!=current && *final(bits)==*old(bits),
+        },
+{
+    let Some((id,left))=reserve_mask(current) else {return Ok(None);};
+    proof {selection(current);}
+    let tracked rel=ReleaseViewSeen::new();
+    let (cas,Tracked(acq),Ghost(op))=queue_atomic!(reserve mask,current,left,
+        verus_exec_expr!(Tracked(&mut *view)),verus_exec_expr!(Tracked(rel)),verus_exec_expr!(Tracked(&mut *bits)));
+    if let Err(seen)=cas {return Err(seen);}
+    let ghost win=Rmw{before:*old(bits),after:*bits,start:old(view)@,end:view@,
+        previous:current,next:left,release:rel@,acquire:acq@,op,order:RESERVE};
+    proof {extend(win,base,last,current);}
+    Ok(Some((id,left)))
+}
+}
+
+include!("../src/packed_steps.rs");
+include!("../src/commit.rs");
+include!("../proofs/support/fifo_atomic.rs");
+macro_rules! sealed_steps {
+    (fn push_word($w:ident:u64,$id:ident:u8,$local:ident:bool)->(u64,bool) $body:block $($rest:tt)*) => {
+        verus! {
+            fn push_word($w:u64,$id:u8,$local:bool)->(out:(u64,bool))
+                requires $w>>56>=8,
+                ensures out==($w,false),
+            $body
+        }
+    };
+}
+packed_steps!(sealed_steps);
+
+verus! {
+fn sealed_decision(a:&PAtomicWeakU64,id:u8,local:bool,Tracked(p):Tracked<&mut AtomicPointsTo<u64>>,
+    Tracked(vs):Tracked<&mut ViewSeen>,Ghost(head):Ghost<nat>)
+    ->(accepted:bool)
+    requires a.loc()==old(p).loc(),frontier(*old(p),head,head,8u64<<56),
+    ensures !accepted,*final(p)==*old(p),
+{
+    let (word,_,Ghost(ld))=queue_atomic!(observe a,
+        verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(&*p)));
+    proof {
+        assert(p.hist().contains_timestamp(ld.timestamp));
+        assert(p.hist().get(ld.timestamp)==Some((word,ld.message_view)));
+        assert(ld.timestamp==head);
+        assert(word==8u64<<56);
+        assert(word>>56>=8u64) by(bit_vector) requires word==8u64<<56;
+    }
+    let (next,accepted)=push_word(word,id,local);
+    let answer:Result<bool,u64>=index_attempt!(word,next,accepted,verus_exec_expr!(
+        attempt(a,word,next,Tracked(&mut *p),Tracked(&mut *vs),Ghost(head),Ghost(head),Ghost(word))));
+    answer.unwrap()
+}
+
+#[verifier::spinoff_prover]
+fn rejected_publish<T>(value:T,current:u8,local:bool,sender:Tracked<ViewSeen>)
+    ->(out:Result<Result<(),T>,(T,u8)>)
+    ensures match out {
+        Ok(rejected)=>rejected==Err(value),
+        Err((retry,seen))=>retry==value && seen!=current,
+    },
+{
+    let (cells,Tracked(mut states),writer)=create_cells::<T>(sender);
+    let (fifo,Tracked(mut point),after,Ghost(head))=PAtomicWeakU64::new_incl(8u64<<56,writer);
+    let (mask,Tracked(mut bits),Tracked(mut view),Ghost(base))=
+        PAtomicWeakU8::new_incl(current,after);
+    let attempt=reserve_address(&mask,current,Tracked(&mut bits),Tracked(&mut view),Ghost(base),Ghost(base));
+    let ticket=match attempt {
+        Err(seen)=>return Err((value,seen)),
+        Ok(choice)=>choice,
+    };
+    let answer:Result<(),T>=push_transport!(value,ticket,choice,
+        verus_exec_expr!({
+            let id=choice.0;
+            assert(paired(cells@,states,id));
+            assert(states[id].receipt.is_none());
+            let (p,Tracked(receipt))=pack(value);
+            let (prior,Tracked(previous),_)=move_at(&cells,id,p,Tracked(Some(receipt)),
+                Tracked(&mut states),Tracked(&mut view));
+            assert(previous.is_none() && prior.addr()==0);
+        }),
+        verus_exec_expr!(sealed_decision(&fifo,choice.0,local,Tracked(&mut point),Tracked(&mut view),Ghost(head))),(),
+        verus_exec_expr!({
+            let (id,left)=choice;
+            let (p,raw,_)=retire_at(&cells,id,Tracked(&mut states),Tracked(&mut view),
+                &mask,Tracked(&mut bits),Ghost(base),Ghost(base+1),Ghost(left));
+            assert(frontier(bits,base,base+2,current));
+            box_extract!(p,consume(p,raw)).unwrap()
+        }),
+    );
+    assert(answer==Err(value));
+    assert(frontier(bits,base,base,current) || frontier(bits,base,base+2,current));
+    Ok(answer)
+}
+}
