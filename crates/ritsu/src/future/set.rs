@@ -18,6 +18,8 @@ pub struct Key(pub(super) u64);
 include!("registry_steps.rs");
 macro_rules! registry_items { ($($item:item)*) => { $($item)* }; }
 future_registry_steps!(registry_items);
+include!("gate_steps.rs");
+gate_steps!(registry_items);
 
 #[derive(Default)]
 struct Woken {
@@ -81,7 +83,7 @@ impl Wake for Child {
     fn wake_by_ref(self: &Arc<Self>) {
         // Read-modify-write on both sides. A wake that finds the flag set
         // still publishes its data to the poll that clears the flag.
-        if self.queued.swap(true, Ordering::AcqRel) {
+        if exchange_gate(&self.queued, true) {
             return;
         }
         let Some(queue) = self.queue.upgrade() else {
@@ -224,7 +226,7 @@ impl<F> FutureSet<F> {
     /// Stop wakes of a child that left the set. Stale queue entries are
     /// pruned once they outnumber the children, at constant amortized cost.
     fn retire(&mut self, child: &Child) {
-        let queued = child.queued.swap(true, Ordering::AcqRel);
+        let queued = exchange_gate(&child.queued, true);
         if self.children.is_empty() {
             // A reusable empty set must not keep its previous task alive.
             // Detach before running the waker destructor, including on unwind.
@@ -326,7 +328,7 @@ impl<F: Future> FutureSet<F> {
             drop(probe);
             quota -= 1;
             // Clear the flag first. A wake during the poll queues it again.
-            child.queued.swap(false, Ordering::AcqRel);
+            exchange_gate(&child.queued, false);
             // Own the entry during the poll. Unwinding then drops the child.
             let mut entry = registry_pull(&mut self.children, child.key.0).unwrap();
             let mut guard = InPoll {

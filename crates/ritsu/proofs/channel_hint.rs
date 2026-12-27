@@ -20,6 +20,18 @@ macro_rules! checked_hint {
     }
 }
 hint_steps!(checked_hint);
+include!("../src/occupancy_steps.rs");
+macro_rules! checked_sample {
+    (fn sample_occupancy($n:ident:usize,$used:ident:usize)->Option<bool> $sample:block
+     $store:item $load:item) => {
+        verus! {
+            fn sample_occupancy($n:usize,$used:usize)->(out:Option<bool>)
+                ensures out.is_some()==($n==1),out.is_some() ==> out.unwrap()==($used>0),
+            $sample
+        }
+    }
+}
+occupancy_steps!(checked_sample);
 
 verus! {
 // New arrivals enter with no existing ticket. Probe samples can vary

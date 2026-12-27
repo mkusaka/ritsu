@@ -4,19 +4,24 @@ include!("queue.rs");
 include!("../proofs/support/history_dense.rs");
 use vstd::thread_view::{ViewSeen, ReleaseViewSeen, AcquireViewSeen};
 
+include!("../../ritsu/src/future/gate_steps.rs");
+macro_rules! checked_exchange {
+    (fn exchange_gate($cell:ident:&AtomicBool,$publish:ident:bool)->bool {
+        $target:ident.swap($value:ident,Ordering::$order:ident)
+    }) => {
 verus! {
-fn exchange(cell:&PAtomicWeakBool,publish:bool,
+fn exchange($cell:&PAtomicWeakBool,$publish:bool,
         Tracked(pt):Tracked<&mut AtomicPointsTo<bool>>,
         Tracked(vs):Tracked<&mut ViewSeen>,Tracked(rel):Tracked<ReleaseViewSeen>,
         Ghost(base):Ghost<nat>,Ghost(last):Ghost<nat>,Ghost(value):Ghost<bool>)
     ->(out:(bool,Tracked<AcquireViewSeen>,Ghost<Rmw<bool>>))
-    requires cell.loc()==old(pt).loc(),frontier(*old(pt),base,last,value),
-    ensures cell.loc()==final(pt).loc(),frontier(*final(pt),base,last+1,publish),
+    requires $cell.loc()==old(pt).loc(),frontier(*old(pt),base,last,value),
+    ensures $cell.loc()==final(pt).loc(),frontier(*final(pt),base,last+1,$publish),
         out.0==value,
         ({
             let c=out.2@;
             &&& valid(c) && c.order==Ordering::AcqRel
-            &&& c.previous==value && c.next==publish
+            &&& c.previous==value && c.next==$publish
             &&& c.op.load_timestamp==last
             &&& c.before==*old(pt) && c.after==*final(pt)
             &&& c.start==old(vs)@ && c.end==final(vs)@ && c.acquire==out.1@@
@@ -24,17 +29,18 @@ fn exchange(cell:&PAtomicWeakBool,publish:bool,
 {
     let ghost before=*pt;
     let ghost start=vs@;
-    let (old,acquire,data)=if publish {
-        cell.swap(true,Ordering::AcqRel,Tracked(vs),Tracked(rel),Tracked(pt))
-    } else {
-        cell.swap(false,Ordering::AcqRel,Tracked(vs),Tracked(rel),Tracked(pt))
-    };
-    let ghost c=Rmw{before,after:*pt,previous:old,next:publish,start,end:vs@,
+    let (old,acquire,data)=$target.swap($value,Ordering::$order,Tracked(vs),Tracked(rel),Tracked(pt));
+    let ghost c=Rmw{before,after:*pt,previous:old,next:$publish,start,end:vs@,
         release:rel@,acquire:acquire@@,op:data@,order:Ordering::AcqRel};
     proof {extend(c,base,last,value);}
     (old,acquire,Ghost(c))
 }
+}
+    };
+}
+gate_steps!(checked_exchange);
 
+verus! {
 // A burst may race the first poll, which already owns an initial entry.
 // Otherwise exactly its first member owes publication, even if a later
 // wake arrives after dequeue but before the flag is cleared.

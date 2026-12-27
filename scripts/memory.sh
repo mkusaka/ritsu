@@ -688,3 +688,13 @@ if "$IRC11_VERUS" --cfg timeout_ignores_signal_control --verify-root --verify-fu
     exit 1
 fi
 echo 'Rejected a timeout reporting failure after consuming a racing signal.'
+
+model=crates/verus-memory/irc11/channel_hint.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg fresh_hint_control "$model" >"$log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$log" ||
+    ! grep -Fq 'fresh_hint_control' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "Rejected assuming a Relaxed occupancy hint is always fresh."

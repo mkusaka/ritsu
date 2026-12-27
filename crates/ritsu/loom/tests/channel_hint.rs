@@ -29,13 +29,13 @@ fn stale_hint_cannot_replace_the_locked_recheck() {
                 let hint = Arc::new(Hint::default());
                 // Exercise the production backoff path with one sample.
                 hint.misses.store(32, Ordering::Relaxed);
-                hint.publish(stale);
+                hint.publish(1, usize::from(stale));
                 let peer = state.clone();
                 let remote = hint.clone();
                 let worker = thread::spawn(move || {
                     let mut guard = peer.lock().unwrap();
                     guard.0 = !sending;
-                    remote.publish(guard.0);
+                    remote.publish(1, usize::from(guard.0));
                     extract(&mut guard.1)
                 });
                 let mut ticket = None;
@@ -68,8 +68,22 @@ fn full_probe_then_backoff_and_recovery() {
         hint.misses.store(31, Ordering::Relaxed);
         hint.probe(false);
         assert_eq!(hint.misses.load(Ordering::Relaxed), 32);
-        hint.publish(true);
+        hint.publish(1, 1);
         hint.probe(false);
         assert_eq!(hint.misses.load(Ordering::Relaxed), 0);
+    });
+}
+
+#[test]
+fn publishing_a_larger_channel_never_updates_the_probe() {
+    loom::model(|| {
+        let hint = Hint::default();
+        hint.publish(2, 2);
+        assert!(!hint.occupied.load(Ordering::Relaxed));
+        hint.publish(1, 1);
+        hint.publish(usize::MAX, 0);
+        assert!(hint.occupied.load(Ordering::Relaxed));
+        hint.publish(1, 0);
+        assert!(!hint.occupied.load(Ordering::Relaxed));
     });
 }

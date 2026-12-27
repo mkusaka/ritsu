@@ -565,12 +565,23 @@ avoid park and wake cycles when a remote peer is active.
 
 [Verus](../crates/ritsu/proofs/channel_hint.rs) checks the shared
 bounded countdown and exact subscription outcome with arbitrary stale
-samples (29 including imports). A nondecreasing countdown fails the
+samples. A nondecreasing countdown fails the
 postcondition. [Loom](../crates/ritsu/loom/tests/channel_hint.rs) runs
 the atomic probe and a publication race in the one-sample mode. The
 latter checks the receiver and sender on both stale observations.
 It also runs the full countdown without competition. Neither load
 nor store supplies ordering for payloads. The mutex remains mandatory.
+
+Occupancy is derived from the post-commit queue length. Capacity one
+publishes a Boolean and other capacities issue no advisory store.
+The [iRC11 client](../crates/verus-memory/irc11/channel_hint.rs)
+matches the Relaxed operations and examines a single update from an
+initial sample. It identifies the value and message for both possible
+timestamps. An independent causal edge to the publisher rules out the
+earlier sample. A mutation requiring this freshness without such an
+edge must fail. Longer histories are covered only by the arbitrary-sample
+probe argument. Source checks cover enqueue, dequeue, batch drain and
+the locked recheck after probing.
 
 The [repeat](../perf/channels-hint.csv) used the same channel harness.
 

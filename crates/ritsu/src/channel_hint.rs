@@ -3,6 +3,8 @@ macro_rules! hint_items {
     ($($i:item)*) => { $($i)* };
 }
 hint_steps!(hint_items);
+include!("occupancy_steps.rs");
+occupancy_steps!(hint_items);
 
 #[derive(Default)]
 struct Hint {
@@ -11,8 +13,11 @@ struct Hint {
 }
 
 impl Hint {
-    fn publish(&self, occupied: bool) {
-        self.occupied.store(occupied, Ordering::Relaxed);
+    #[inline]
+    fn publish(&self, limit: usize, used: usize) {
+        if let Some(occupied) = sample_occupancy(limit, used) {
+            store_hint(&self.occupied, occupied);
+        }
     }
 
     // Only one-shot backpressure at capacity one can benefit here.
@@ -22,7 +27,7 @@ impl Hint {
         let misses = self.misses.load(Ordering::Relaxed);
         let mut left = probe_limit(misses);
         loop {
-            let occupied = self.occupied.load(Ordering::Relaxed);
+            let occupied = load_hint(&self.occupied);
             left = probe_again(left, sending, occupied);
             if left == 0 {
                 if sending == occupied {

@@ -11,7 +11,28 @@ def exact(text, signature, expected):
         raise ValueError(f"review reservation projection at {signature}")
 
 
-def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority, mailbox):
+def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority, mailbox, hint):
+    exact(hint, "fn publish(", """
+        if let Some(occupied)=sample_occupancy(limit,used){
+            store_hint(&self.occupied,occupied);
+        }
+    """)
+    exact(hint, "fn probe(", """
+        let misses=self.misses.load(Ordering::Relaxed);
+        let mut left=probe_limit(misses);
+        loop{
+            let occupied=load_hint(&self.occupied);
+            left=probe_again(left,sending,occupied);
+            if left==0{
+                if sending==occupied{self.misses.store(miss_count(misses),Ordering::Relaxed);}
+                else if misses!=0{self.misses.store(0,Ordering::Relaxed);}
+                break;
+            }
+            std::hint::spin_loop();
+        }
+    """)
+    if channel.count(".hint.publish(") != 3 or channel.count(".hint.probe(") != 1:
+        raise ValueError("review all channel probe sites")
     queue = body(fair, "impl FairQueue")
     outside = body(queue, "fn unreserved(").replace("self.overdue.len()", "reserved")
     inside = body(queue, "fn admits(").replace("self.overdue.range(..ticket).count()", "older")
@@ -133,6 +154,10 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         (channel, "cancel_retry!(Self::queue(&mut state).abandon(&mut self.pending.role.ticket),self.ready(&state),Self::queue(&mut state).select())"),
         (channel, "Self::queue(&mut state).poll(&mut self.pending.role.ticket,wake,available,closed)"),
         (channel, "let available=state.available(true,shared.limit);let free=state.writers.unreserved(available);let input=admit_input(state.closed,free,input)?;let Ok(wake)=shared.push(&mut state,build(input),false)"),
+        (channel, "commit(&mut state.queue,state.closed,self.limit,value)?;self.hint.publish(self.limit,state.queue.len());"),
+        (channel, "consume(&mut state.queue,state.closed)?;self.hint.publish(self.limit,state.queue.len());"),
+        (channel, "if !detach_batch(&mut state.queue,out){return Err(RecvError);}shared.hint.publish(shared.limit,state.queue.len());"),
+        (channel, "if self.pending.role.ticket.is_none()&&self.shared.limit==1{self.shared.hint.probe(SEND);}let mut state=self.shared.state.lock().unwrap();"),
         (channel, "let free=state.readers.unreserved(state.queue.len());if !permit_read(state.closed,free){return Err(TryRecvError::Empty);}let(value,writer)=shared.pop(&mut state)?;"),
         (channel, "enroll(sleepers,readers.unreserved(queue.len()),*closed)"),
         (rendezvous, "let accepted=!offers.contains_key(&id);if accepted||*closed{if crate::coop::exhausted(){drop(state);retire_committed(Some(wake));return crate::coop::defer(cx);}crate::coop::spend();}if accepted{"),
@@ -153,10 +178,14 @@ if __name__ == "__main__":
     inputs = [source("crates/ritsu/" + path) for path in (
         "src/channel/fair.rs", "src/primitives.rs", "src/channel.rs",
         "src/channel/rendezvous.rs", "proofs/fair_channel.rs", "proofs/fair_payload.rs", "src/coop.rs",
-        "src/channel/priority.rs", "src/mailbox.rs",
+        "src/channel/priority.rs", "src/mailbox.rs", "src/channel_hint.rs",
     )]
     check(*inputs)
     changes = [
+        (2, ".hint.publish(self.limit,state.queue.len())", ".hint.publish(self.limit,0)"),
+        (2, "self.shared.hint.probe(SEND);", "self.shared.hint.probe(SEND);returnPoll::Pending;"),
+        (9, "load_hint(&self.occupied)", "true"),
+        (9, "store_hint(&self.occupied,occupied)", "store_hint(&self.occupied,!occupied)"),
         (0, "self.overdue.len()", "0"),
         (0, "range(..ticket)", "range(..=ticket)"),
         (0, "self.overdue.insert(id);", ""),

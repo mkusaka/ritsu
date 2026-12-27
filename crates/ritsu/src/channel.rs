@@ -554,9 +554,7 @@ impl<T> Shared<T> {
         waited: bool,
     ) -> Result<WakeSet, TrySendError<T>> {
         commit(&mut state.queue, state.closed, self.limit, value)?;
-        if self.limit == 1 {
-            self.hint.publish(true);
-        }
+        self.hint.publish(self.limit, state.queue.len());
         let reader = state.readers.select();
         let writer = if pass_writer(waited, state.queue.len(), self.limit) {
             state.writers.select()
@@ -574,9 +572,7 @@ impl<T> Shared<T> {
     fn pop(&self, state: &mut State<T>) -> Result<(T, Option<Waker>), TryRecvError> {
         let before = state.queue.len();
         let value = consume(&mut state.queue, state.closed)?;
-        if self.limit == 1 {
-            self.hint.publish(false);
-        }
+        self.hint.publish(self.limit, state.queue.len());
         let writer = if start_writer(before, self.limit) {
             state.writers.select()
         } else {
@@ -661,9 +657,7 @@ impl<T> Consumers<T> {
         if !detach_batch(&mut state.queue, out) {
             return Err(RecvError);
         }
-        if shared.limit == 1 {
-            shared.hint.publish(false);
-        }
+        shared.hint.publish(shared.limit, state.queue.len());
         let writer = if start_writer(before, shared.limit) {
             state.writers.select()
         } else {

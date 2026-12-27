@@ -228,3 +228,11 @@ particular it preserves each live key's multiplicity and the order of
 any pair of live keys. The empty-registry shortcut discards everything.
 This relies on the standard deque's stable retain contract. A late wake
 may still append a removed key, which polling rechecks independently.
+
+### Child flag exchange
+
+The production gate macro supplies both the bit and the memory order to
+the iRC11 exchange proof. The wake and retirement paths set the bit.
+Starting a live poll clears it. The proof expands the same operation
+with tracked thread views and permissions. The source check rejects
+weakening the exchange, sealing with false or starting a poll with true.

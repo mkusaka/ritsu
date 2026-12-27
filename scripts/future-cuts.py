@@ -39,22 +39,22 @@ def ordered(text, *operations):
             raise ValueError(f"missing, bypassed or reordered: {operation}")
 
 
-def check(child, shared, weak):
+def check(child, shared, weak, gate):
     wake = body(child, "fn wake_by_ref(")
     poll = body(child, "fn poll_next_with_key(")
     publish = re.fullmatch(
-        r"ifself\.queued\.swap\((true,Ordering::\w+)\)\{return;\}"
+        r"ifexchange_gate\(&self\.queued,true\)\{return;\}"
         r"letSome\(queue\)=self\.queue\.upgrade\(\)else\{return;\};"
         r"letparent=\{letmutwoken=queue\.0\.lock\(\)\.unwrap\(\);"
         r"queue_child\(&mutwoken\.children,self\.clone\(\)\);take_parent\(&mutwoken\.parent\)\};"
         r"ifletSome\(parent\)=parent\{parent\.wake\(\);\}", wake)
-    claim = re.findall(r"child\.queued\.swap\((false,Ordering::\w+)\);", poll)
-    if not publish or len(claim) != 1:
+    if not publish or child.count("exchange_gate(") != 3:
         raise ValueError("child swap control flow changed")
-    swaps = re.findall(r"cell\.swap\(((?:true|false),Ordering::\w+),Tracked", weak)
-    retirement = re.findall(r"child\.queued\.swap\((true,Ordering::\w+)\);", body(child, "fn retire("))
-    if swaps != [publish[1], claim[0]] or retirement != [publish[1]]:
-        raise ValueError("production and weak-atomic swaps differ")
+    if body(gate, "fn exchange_gate(") != "cell.swap(publish,Ordering::AcqRel)":
+        raise ValueError("child exchange must publish and observe prior writes")
+    if ("gate_steps!(checked_exchange);" not in weak or
+            "$target.swap($value,Ordering::$order,Tracked(vs),Tracked(rel),Tracked(pt))" not in weak):
+        raise ValueError("review the weak-atomic projection")
     ordered(poll,
             "if self.is_empty() {self.queue.retain(&self.children);self.stale=0;return Poll::Ready(None);}",
             "self.queue.register(cx.waker()); let mut quota=self.len();",
@@ -64,7 +64,7 @@ def check(child, shared, weak):
             "let mut probe=Probe{queue:&self.queue,child:Some(child),};",
             "if crate::coop::poll_checkpoint(cx).is_pending(){return Poll::Pending;}",
             "let child=probe.child.take().unwrap();",
-            f"quota-=1;child.queued.swap({claim[0]});",
+            "quota-=1;exchange_gate(&child.queued,false);",
             "let mut entry=registry_pull(&mut self.children,child.key.0).unwrap();",
             "let mut guard=InPoll{owner:self,child:Some(&child),};",
             "entry.future.0.as_mut().unwrap().as_mut().poll(&mut cx)",
@@ -118,7 +118,7 @@ def check(child, shared, weak):
     ordered(body(child, "fn remove("),
             "let Entry{future,child,..}=registry_pull(&mut self.children,key.0)?;self.retire(&child);Some(future.release())")
     ordered(body(child, "fn retire("),
-            f"let queued=child.queued.swap({retirement[0]});",
+            "let queued=exchange_gate(&child.queued,true);",
             "if self.children.is_empty(){let old={let mut woken=self.queue.0.lock().unwrap();",
             "woken.children.clear();take_parent(&mutwoken.parent)};",
             "self.stale=0;crate::primitives::retire_committed(old);",
@@ -213,19 +213,26 @@ if __name__ == "__main__":
         except ValueError:
             continue
         raise ValueError(f"accepted relay mutation: {mutation}")
-    print("Selected relay cuts matched, six source mutations rejected")
+    print("Selected relay cuts matched, eight source mutations rejected")
     shared = body(shared, "fn poll(")
-    check(child, shared, weak)
+    gate = source("crates/ritsu/src/future/gate_steps.rs")
+    check(child, shared, weak, gate)
+    try:
+        check(child, shared, weak, gate.replace("Ordering::AcqRel", "Ordering::Relaxed"))
+    except ValueError:
+        pass
+    else:
+        raise ValueError("accepted weakening the child gate")
     controls = [
         (child.replace("wait.owner=None;", ""), shared),
         (child.replace("take_parent(&mut(self.queue)(owner).0.lock().unwrap().parent)", "None"), shared),
-        (child.replace("letqueued=child.queued.swap(true,Ordering::AcqRel);",
-                       "letqueued=child.queued.swap(true,Ordering::Relaxed);"), shared),
+        (child.replace("letqueued=exchange_gate(&child.queued,true);",
+                       "letqueued=exchange_gate(&child.queued,false);"), shared),
         (child.replace("woken.children.clear();take_parent(&mutwoken.parent)", "None"), shared),
         (child.replace("crate::primitives::retire_committed(old);", "drop(old);"), shared),
         (child.replace("self.owner.retire(child);", ""), shared),
         (child.replace("guard.child=None;", ""), shared),
-        (child.replace("Ordering::AcqRel", "Ordering::Relaxed"), shared),
+        (child.replace("exchange_gate(&child.queued,false)", "exchange_gate(&child.queued,true)"), shared),
         (child.replace("if!registry_live", "ifregistry_live"), shared),
         (child.replace("ifletSome(child)=self.child.take(){self.queue.unpop(child);}", ""), shared),
         (child.replace("pop_child(&mutself.0.lock().unwrap().children)", "None"), shared),
@@ -238,7 +245,7 @@ if __name__ == "__main__":
     ]
     for changed, other in controls:
         try:
-            check(changed, other, weak)
+            check(changed, other, weak, gate)
         except ValueError:
             continue
         raise ValueError("source drift control unexpectedly succeeded")
