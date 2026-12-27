@@ -185,6 +185,41 @@ both. These cells are noisy, and no cell broke twice. Still, a submission from
 outside may have to interrupt a worker that sleeps in the kernel queue, so the cost
 can be real. **The default stays until that is understood.**
 
+### What a submission from outside costs
+
+Counted per task on a loaded Apple silicon Mac, for the whole process. Batches
+have 256 tasks as in defaults_spawn, medians of 7 rounds. With batches of one
+task, 9 rounds, almost every submission and every result meets a sleeper.
+
+| Cell | Driver | Sleeps | Interrupts of a queue | System calls | Switches | Thousand instructions | Thousand cycles |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ready, no capture | reactor thread | 0.047 | 0 | 0.13 | 0.09 | 6.3 | 2.5 |
+| | worker, before | 0.017 | 0.017 | 0.05 | 0.03 | 5.2 | 1.9 |
+| | worker, now | 0.032 | 0 | 0.12 | 0.06 | 5.8 | 2.6 |
+| One yield, no capture | reactor thread | 0.025 | 0 | 0.09 | 0.05 | 6.6 | 2.4 |
+| | worker, before | 0.020 | 0.020 | 0.06 | 0.03 | 6.3 | 2.0 |
+| | worker, now | 0.019 | 0 | 0.06 | 0.03 | 6.4 | 2.1 |
+| Ready, 4 KiB capture | reactor thread | 0.019 | 0 | 0.10 | 0.05 | 7.8 | 3.4 |
+| | worker, before | 0.026 | 0.026 | 0.13 | 0.07 | 8.1 | 3.8 |
+| | worker, now | 0.026 | 0 | 0.16 | 0.08 | 8.4 | 4.0 |
+| Batches of one | reactor thread | 1.69 | 0 | 3.4 | 2.0 | 34.8 | 15.9 |
+| | worker, before | 1.78 | 1.78 | 3.6 | 2.0 | 36.5 | 16.2 |
+| | worker, now | 1.80 | 0 | 3.6 | 2.0 | 36.1 | 16.2 |
+
+- **No redundant signals.** There was one interrupt per sleep, no sleep that
+  ended without its signal and no notification that met an awake owner and cost
+  a system call. Nobody reads the eventfd, and without timers nothing sets the
+  timerfd.
+- **What was left is the kind of signal.** These workers have no sockets and no
+  timers, yet they slept in their queue. They now sleep on a condition variable
+  as with the reactor thread, see [parking](driver.md#parking).
+- **macOS shows no gain.** A wake through kqueue costs about the same there: the
+  batches of one differ by 1 to 5% in instructions and 2% in cycles. The other
+  cells vary more between rounds than between drivers. Whether the slower cells
+  on Linux came from the eventfd is therefore a guess until the next run.
+- A worker with a socket or timer still needs the interrupt. So does the Tokio
+  worker that holds its driver, which also writes to an eventfd.
+
 ## Two runs after skipping unneeded looks
 
 Runs [52050603833](https://github.com/mkusaka/ritsu/actions/runs/52050603833) and
