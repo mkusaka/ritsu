@@ -580,17 +580,32 @@ mod tests {
         let (a, _b) = UnixStream::pair().unwrap();
         let fd = Async::register(a, reactor.clone()).unwrap();
         let mut read = std::pin::pin!(fd.read_with(blocked));
+        let mut peer = std::pin::pin!(fd.read_with(blocked));
+        let old = Arc::new(Count::default());
+        let live = Arc::new(Count::default());
         let mut write = std::pin::pin!(fd.write_with(blocked));
         let count = Arc::new(Count::default());
         assert!(read
             .as_mut()
             .poll(&mut Context::from_waker(&Waker::from(Arc::new(Broken))))
             .is_pending());
+        for target in [&old, &live] {
+            let waker = Waker::from(Arc::clone(target));
+            let mut cx = Context::from_waker(&waker);
+            assert!(peer.as_mut().poll(&mut cx).is_pending());
+        }
         assert!(write
             .as_mut()
             .poll(&mut Context::from_waker(&Waker::from(count.clone())))
             .is_pending());
         reactor.fail(Errno::IO);
+        assert_eq!(old.0.load(Ordering::Relaxed), 0);
+        assert_eq!(live.0.load(Ordering::Relaxed), 1);
         assert_eq!(count.0.load(Ordering::Relaxed), 1);
+        let mut cx = Context::from_waker(Waker::noop());
+        for op in [read.as_mut(), peer.as_mut()] {
+            assert!(matches!(op.poll(&mut cx), Poll::Ready(Err(_))));
+        }
+        assert!(matches!(write.as_mut().poll(&mut cx), Poll::Ready(Err(_))));
     }
 }
