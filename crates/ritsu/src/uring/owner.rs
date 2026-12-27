@@ -599,6 +599,10 @@ pub(super) fn drive(
     Ok(())
 }
 
+#[cfg(all(test, not(miri)))]
+#[path = "owner_properties.rs"]
+mod owner_properties;
+
 #[cfg(test)]
 mod tests {
     use super::*;
