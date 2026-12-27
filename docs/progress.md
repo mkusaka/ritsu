@@ -2150,3 +2150,25 @@ cross-platform checks are separate gates.
   include the atomic post-transfer check across lane reuse and callback
   abort. This is an SC client. Weak observations need separate evidence.
   No backend promotion or new throughput claim follows from these checks.
+
+### Admission at capacity and frozen batch settlement
+
+- A [shutdown run](https://github.com/mkusaka/ritsu/actions/runs/52037487148/job/160898230056)
+  hit Full during setup with four workers and 128 tasks. A transfer can
+  temporarily hold two seats. The benchmark waits for admission with a
+  deadline outside the timed region and retains the original worker and
+  task counts. The [replay](https://github.com/mkusaka/ritsu/actions/runs/52037995627/job/160899873392)
+  completed all 32 full four-worker samples, eight per backend.
+  This validates setup. For promotion decisions use the
+  [matched comparison](defaults.md). Both defaults remain unchanged.
+- The [stable job](https://github.com/mkusaka/ritsu/actions/runs/52038347701/job/160901004526)
+  passed 1,014 workspace tests with three skipped, including new admission
+  and lock order cases. Blocked first polls can register even at zero
+  budget. [Library proofs](https://github.com/mkusaka/ritsu/actions/runs/52038347701/job/160901004766)
+  include explicit nonempty failed-reservation words and preservation of
+  sealed cell occupancy. These are SC obligations.
+- [Frozen batch verification](https://github.com/mkusaka/ritsu/actions/runs/52038109485/job/160900249217)
+  reported 112 verified and zero errors for drain_batch.rs. The same CQE
+  history now feeds data and marker decisions. See the
+  [scope and remaining assumptions](uring.md#frozen-batch-to-capacity-refund).
+  Slot accounting does not independently prove kernel DMA termination.
