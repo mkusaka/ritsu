@@ -1,5 +1,16 @@
 name: Demo service
 on:
+  # ci.yml calls this for a push, and only if its inputs changed. See docs/ci.md.
+  workflow_call:
+    inputs:
+      hash:
+        description: Hash of the inputs, for the stored pass
+        type: string
+        required: true
+      legs:
+        description: Matrix legs without a pass
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       seconds:
@@ -18,19 +29,6 @@ on:
         description: Shutdowns under load, each followed by a check of all pastes
         type: string
         default: '10'
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/demo.yml'
-      - 'crates/ritsu-demo/**'
-      - 'crates/ritsu-http/src/**'
-      - 'crates/ritsu-tls/src/**'
-      - 'crates/ritsu-ws/src/**'
-      - 'crates/ritsu/src/**'
-      - 'Cargo.lock'
-concurrency:
-  group: demo-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -40,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        driver: [reactor, worker]
+        driver: ${{ fromJSON(inputs.legs || '["reactor", "worker"]') }}
     env:
       RITSU_DEMO_DRIVER: ${{ matrix.driver }}
     steps:
@@ -72,3 +70,12 @@ jobs:
             load.log
             ${{ runner.temp }}/ritsu-demo-*/log
           retention-days: 14
+      # Saved after the last step, and only if every step passed
+      - if: inputs.hash != ''
+        run: mkdir -p .tools/passed && echo passed > .tools/passed/commit
+        shell: bash
+      - if: inputs.hash != ''
+        uses: actions/cache@v4
+        with:
+          path: .tools/passed
+          key: passed-demo-${{ matrix.driver }}-${{ inputs.hash }}

@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.decide.outputs.matrix }}
+      calls: ${{ steps.decide.outputs.calls }}
       same: ${{ steps.decide.outputs.same }}
     steps:
       - uses: actions/checkout@v6
@@ -49,7 +50,8 @@ jobs:
       group: suite-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ matrix.suite }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # A complete run repeats every proof.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -99,9 +101,72 @@ jobs:
           path: .tools/proof-cache
           key: proofs-v2-${{ matrix.suite }}-${{ github.sha }}
 
+  macos:
+    needs: select
+    if: github.event_name != 'pull_request' && fromJSON(needs.select.outputs.calls)['macos']
+    # Finish the current run, then run the newest pending revision.
+    concurrency:
+      group: macos-${{ github.event_name }}-${{ github.ref }}
+    uses: ./.github/workflows/macos.yml
+    with:
+      hash: ${{ fromJSON(needs.select.outputs.calls)['macos'].hash }}
+
+  windows:
+    needs: select
+    if: github.event_name != 'pull_request' && fromJSON(needs.select.outputs.calls)['windows']
+    # Finish the current run, then run the newest pending revision.
+    concurrency:
+      group: windows-${{ github.event_name }}-${{ github.ref }}
+    uses: ./.github/workflows/windows.yml
+    with:
+      hash: ${{ fromJSON(needs.select.outputs.calls)['windows'].hash }}
+
+  stress:
+    needs: select
+    if: github.event_name != 'pull_request' && fromJSON(needs.select.outputs.calls)['stress']
+    # Finish the current run, then run the newest pending revision.
+    concurrency:
+      group: stress-${{ github.event_name }}-${{ github.ref }}
+    uses: ./.github/workflows/stress.yml
+    with:
+      hash: ${{ fromJSON(needs.select.outputs.calls)['stress'].hash }}
+      legs: ${{ fromJSON(needs.select.outputs.calls)['stress'].legs }}
+
+  worker-stress:
+    needs: select
+    if: github.event_name != 'pull_request' && fromJSON(needs.select.outputs.calls)['worker-stress']
+    # Finish the current run, then run the newest pending revision.
+    concurrency:
+      group: worker-stress-${{ github.event_name }}-${{ github.ref }}
+    uses: ./.github/workflows/worker-stress.yml
+    with:
+      hash: ${{ fromJSON(needs.select.outputs.calls)['worker-stress'].hash }}
+
+  demo:
+    needs: select
+    if: github.event_name != 'pull_request' && fromJSON(needs.select.outputs.calls)['demo']
+    # Finish the current run, then run the newest pending revision.
+    concurrency:
+      group: demo-${{ github.event_name }}-${{ github.ref }}
+    uses: ./.github/workflows/demo.yml
+    with:
+      hash: ${{ fromJSON(needs.select.outputs.calls)['demo'].hash }}
+      legs: ${{ fromJSON(needs.select.outputs.calls)['demo'].legs }}
+
+  weak-memory:
+    needs: select
+    if: github.event_name != 'pull_request' && fromJSON(needs.select.outputs.calls)['weak-memory']
+    # Finish the current run, then run the newest pending revision.
+    concurrency:
+      group: weak-memory-${{ github.event_name }}-${{ github.ref }}
+    uses: ./.github/workflows/weak-memory.yml
+    with:
+      hash: ${{ fromJSON(needs.select.outputs.calls)['weak-memory'].hash }}
+      legs: ${{ fromJSON(needs.select.outputs.calls)['weak-memory'].legs }}
+
   # Say since when a failing suite fails, and whether selection would have skipped it.
   failures:
-    needs: [select, check]
+    needs: [select, check, counts, macos, windows, stress, worker-stress, demo, weak-memory]
     if: failure() && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -117,15 +182,14 @@ jobs:
           SAME: ${{ needs.select.outputs.same }}
         run: |
           set -euo pipefail
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
-            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name | capture("^check \\((?<suite>.*)\\)$").suite' > failed
+          python3 scripts/ci-select.py --failed > failed
           mapfile -t suites < failed
           if ((${#suites[@]} == 0)); then exit 0; fi
           python3 scripts/ci-select.py --red "${suites[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
           if [[ $FULL != true ]]; then exit 0; fi
           result=0
           for suite in "${suites[@]}"; do
-            if jq -e --arg suite "$suite" 'index($suite)' <<< "$SAME" > /dev/null; then
+            if jq -e --arg suite "$suite" 'any(.[]; . == $suite or startswith($suite + "-"))' <<< "$SAME" > /dev/null; then
               message="$suite failed with inputs that passed before. Add the missing input to scripts/ci-select.py, or fix the unstable check."
               echo "::error title=Selection would have skipped this failure::$message"
               echo "- $message" >> "$GITHUB_STEP_SUMMARY"
@@ -172,6 +236,8 @@ jobs:
   # Allocations, sizes and system calls. They do not depend on the load of the
   # host, so a number that grew is a change of the code. See docs/baseline.md.
   counts:
+    needs: select
+    if: fromJSON(needs.select.outputs.calls).counts
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -187,6 +253,12 @@ jobs:
           cache: false
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal --component clippy,rustfmt
       - run: command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
+      # Saved after the last step, and only if every step passed
+      - uses: actions/cache@v4
+        with:
+          path: .tools/passed
+          key: passed-counts-${{ fromJSON(needs.select.outputs.calls).counts.hash }}
+      - run: mkdir -p .tools/passed && echo "$GITHUB_SHA" > .tools/passed/commit
       - name: Lint
         working-directory: perf/baseline
         run: |

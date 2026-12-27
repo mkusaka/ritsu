@@ -15,7 +15,8 @@ esac
 bash scripts/memory.sh "$share" >"$logs/visibility" 2>&1 &
 visibility=$!
 jobs+=(visibility)
-if [[ $share != even ]]; then
+# In CI these run as the suite storage-controls.
+if [[ $share == all ]]; then
     env -u IRC11_VERUS bash crates/verus-memory/check-controls.sh >"$logs/storage" 2>&1 &
     storage=$!
     jobs+=(storage)

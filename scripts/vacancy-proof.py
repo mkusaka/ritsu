@@ -645,10 +645,10 @@ def check_mutation(temp, verus, case):
 
 
 if __name__ == '__main__':
-    # The outer runner already executes multiple roots concurrently.
-    jobs = int(os.getenv('RITSU_VACANCY_JOBS', '1'))
-    if jobs not in (1, 2):
-        raise ValueError('RITSU_VACANCY_JOBS must be 1 or 2')
+    # The controls outlast every other root. By then the outer runner has idle processors.
+    jobs = int(os.getenv('RITSU_VACANCY_JOBS') or min(4, os.cpu_count() or 1))
+    if jobs < 1:
+        raise ValueError('RITSU_VACANCY_JOBS must be positive')
     with tempfile.TemporaryDirectory(dir=ROOT / '.tools') as temp:
         path = Path(temp) / 'vacancy.rs'
         code = project()

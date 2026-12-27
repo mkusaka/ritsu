@@ -48,6 +48,17 @@ SUITES = {
     "miri-sync": {"builds": ["crates/ritsu"]},
     "miri-io": {"builds": ["crates/ritsu"]},
 }
+# Workflows that this one calls, with the matrix legs that pass on their own.
+CALLS = {
+    "macos": {"builds": [WORKSPACE, "perf"]},
+    "windows": {"builds": ["crates/ritsu", "crates/verus-async", "crates/verus-memory"]},
+    "stress": {"builds": ["crates/ritsu-stress"], "legs": ["thread", "worker"]},
+    "worker-stress": {"builds": ["crates/ritsu-stress", "crates/ritsu"]},
+    "demo": {"builds": ["crates/ritsu-demo"], "legs": ["reactor", "worker"]},
+    "weak-memory": {"proves": True, "legs": ["even", "odd"]},
+    # A job of this workflow
+    "counts": {"builds": ["perf/baseline"], "scripts": ["perf/baseline.py"]},
+}
 # Directories of a crate that only the verifier or a separate Loom crate reads.
 PROOFS = ("proofs", "temporal", "irc11")
 SEPARATE = (*PROOFS, "loom")
@@ -173,8 +184,9 @@ class Tree:
                         names = {n for n in names if n.endswith(".py")}
                     # A test loads the script under test and names others as examples.
                     if path.startswith("scripts/test-"):
-                        found |= {p for p in self.files if p.endswith((".py", ".sh")) and p.split("/")[-1] in names} - ALWAYS
-                        names = set()
+                        near = {p for p in self.files if p.endswith((".py", ".sh")) and p.split("/")[-1] in names} - ALWAYS
+                        found |= near
+                        names = set().union(*(self.named(p) for p in near - {RUNNER}))
                     queue.append(names)
         return found
 
@@ -183,6 +195,9 @@ class Tree:
         return re.search(rf"(?ms)^  (?:[\w-]+\|)*{suite}(?:\|[\w-]+)*\)$(.*?)^    ;;$", self.read("scripts/check.sh"))[1]
 
     def called(self, suite):
+        if suite in CALLS:
+            own = f".github/workflows/{suite}.yml"
+            return self.scripts(self.named(own) if own in self.files else set()) | set(CALLS[suite].get("scripts", []))
         text = COMMENT.sub("", self.commands(suite))
         stems = re.findall(r"[\w-]+", " ".join(re.findall(r"\{([\w,-]+)\}", text)))
         return self.scripts(set(re.findall(r"[\w.-]+", text)) | {f"{stem}.py" for stem in stems})
@@ -193,17 +208,17 @@ class Tree:
         found = {p for p in self.under(*folders, "docs") if p.endswith(KNOWN)} | self.under("fuzz/corpus")
         found |= {p for p in self.under("perf") if p.endswith((".py", ".sh"))}
         found |= {p for p in self.files if is_record(p)}
-        # Another workflow cannot change this one. Its scripts belong to it.
+        # A workflow cannot change another one. Its scripts belong to it.
         workflows = {p for p in self.files if re.fullmatch(r"\.github/workflows/[\w-]+\.yml", p)}
-        used = [self.called(suite) for suite in SUITES] + [self.scripts(self.named(p)) for p in workflows]
+        used = [self.called(suite) for suite in (*SUITES, *CALLS)] + [self.scripts(self.named(p)) for p in workflows]
         return (found | (workflows - {WORKFLOW})).union(*used) - ALWAYS
 
     def inputs(self, suite):
         """The files that can change the result of a suite."""
         if suite not in self.chosen:
-            rule = SUITES[suite]
+            rule = SUITES.get(suite) or CALLS[suite]
             scripts = self.called(suite)
-            found = (self.files.keys() - self.assigned) | scripts
+            found = (self.files.keys() - self.assigned) | scripts | ({f".github/workflows/{suite}.yml"} & self.files.keys())
             members = [p[:-len("/Cargo.toml")] for p in self.files if re.fullmatch(r"crates/[^/]+/Cargo\.toml", p)]
             for folder in rule.get("builds", []):
                 found |= self.built(members if folder == WORKSPACE else [folder])
@@ -221,7 +236,7 @@ class Tree:
 
 def key(suite, source, tools):
     lines = [FORMAT, suite, *tools] + [f"{source.files[path]} {path}" for path in sorted(source.inputs(suite))]
-    return f"passed-{suite}-{hashlib.sha256(chr(10).join(lines).encode()).hexdigest()}"
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 
 def toolchains():
@@ -252,6 +267,19 @@ def decide(keys, known, full):
     """Suites to run and suites that already passed with the same inputs."""
     same = [suite for suite in keys if known(keys[suite])]
     return [s for s in keys if full or s not in same], same
+
+
+def legs(suite):
+    return [(f"{suite}-{leg}", leg) for leg in CALLS[suite].get("legs", [])] or [(suite, "")]
+
+
+def calls(keys, chosen):
+    """For each called workflow with work left, the legs to run and the hash for their passes."""
+    found = {}
+    for suite in CALLS:
+        if left := [(name, leg) for name, leg in legs(suite) if name in chosen]:
+            found[suite] = {"legs": json.dumps([leg for _, leg in left]), "hash": keys[left[0][0]].rsplit("-", 1)[1]}
+    return found
 
 
 def known_or_run(name):
@@ -285,11 +313,26 @@ def history(runs, jobs, suites):
     return good, bad
 
 
+# From best to worst. A job that still runs has no result.
+RESULTS = ["skipped", "success", None, "neutral", "cancelled", "timed_out", "failure"]
+
+
+def outcomes(jobs):
+    """The result of each suite. A called workflow passes only if none of its jobs failed."""
+    found = {}
+    for job in jobs:
+        if match := re.fullmatch(r"check \(([\w-]+)\)|([\w-]+) / .*|(counts)", job["name"]):
+            suite, result = match[1] or match[2] or match[3], job["conclusion"]
+            if suite not in found or RESULTS.index(result) > RESULTS.index(found[suite]):
+                found[suite] = result
+    return found
+
+
 def red(source, suites):
     """Say since when suites fail and which commits changed their inputs then."""
     def jobs(run):
         found = ask(f"actions/runs/{run}/jobs", per_page=100)["jobs"]
-        return {m[1]: job["conclusion"] for job in found if (m := re.fullmatch(r"check \(([\w-]+)\)", job["name"]))}
+        return outcomes(found)
 
     runs = [r for r in ask("actions/workflows/ci.yml/runs", branch="main", per_page=40)["workflow_runs"]
             if str(r["id"]) != os.environ.get("GITHUB_RUN_ID")]
@@ -318,7 +361,12 @@ def main(arguments):
     parser.add_argument("--explain", metavar="REV")
     parser.add_argument("--audit", nargs=2, metavar=("SUITE", "LOG"))
     parser.add_argument("--red", nargs="+", metavar="SUITE")
+    parser.add_argument("--failed", action="store_true", help="print the suites that failed in this run")
     options = parser.parse_args(arguments)
+    if options.failed:
+        jobs = ask(f"actions/runs/{os.environ['GITHUB_RUN_ID']}/jobs", per_page=100)["jobs"]
+        print(*(suite for suite, result in outcomes(jobs).items() if result in ("failure", "timed_out")), sep="\n")
+        return 0
     read = lambda path: (ROOT / path).read_text(errors="replace")
     source = Tree(tree(), read)
     if options.audit:
@@ -332,26 +380,27 @@ def main(arguments):
         files, old = source.files, tree(options.explain)
         gone = Tree(old, contents(old).get)
         moved = {p for p in files.keys() | old.keys() if files.get(p) != old.get(p)}
-        for suite in SUITES:
+        for suite in (*SUITES, *CALLS):
             reads = source.inputs(suite)
             hits = sorted(p for p in moved if p in reads or p in gone.inputs(suite))
             print(f"{suite}: {len(hits)} changed inputs" + "".join(f"\n  {p}" for p in hits[:5]))
         return 0
-    dates = toolchains()
-    keys = {
-        suite: key(suite, source, [dates["stable"], os.environ.get("ImageOS", ""),
-                                     *([dates["nightly"]] if suite.startswith("miri-") else [])])
-        for suite in SUITES
-    }
+    dates, keys = toolchains(), {}
+    for suite in (*SUITES, *CALLS):
+        tools = [dates["stable"], os.environ.get("ImageOS", ""), *([dates["nightly"]] if suite.startswith("miri-") else [])]
+        digest = key(suite, source, tools)
+        for name in [suite] if suite in SUITES else [name for name, _ in legs(suite)]:
+            keys[name] = f"passed-{name}-{digest}"
     known = known_or_run if "GITHUB_TOKEN" in os.environ else lambda name: False
-    chosen_suites, same = decide(keys, known, options.full)
-    rows = [f"| {s} | {'run' if s in chosen_suites else 'skip'} | {'same inputs passed' if s in same else 'no pass with these inputs'} |"
-            for s in SUITES]
+    chosen, same = decide(keys, known, options.full)
+    rows = [f"| {s} | {'run' if s in chosen else 'skip'} | {'same inputs passed' if s in same else 'no pass with these inputs'} |"
+            for s in keys]
     summary = "\n".join(["| Suite | Decision | Reason |", "| --- | --- | --- |", *rows]) + "\n"
     print(summary)
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a") as file:
-            print("matrix=" + json.dumps([{"suite": s, "key": keys[s]} for s in chosen_suites]), file=file)
+            print("matrix=" + json.dumps([{"suite": s, "key": keys[s]} for s in chosen if s in SUITES]), file=file)
+            print("calls=" + json.dumps(calls(keys, chosen)), file=file)
             print("same=" + json.dumps(same), file=file)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as file:
             file.write(summary)

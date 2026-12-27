@@ -10,7 +10,7 @@ from unittest import mock
 
 SCRIPT = Path(__file__).with_name("ci-select.py")
 select = runpy.run_path(str(SCRIPT))
-SUITES, FILES = select["SUITES"], select["tree"]()
+SUITES, FILES = [*select["SUITES"], *select["CALLS"]], select["tree"]()
 NONE, ALL = set(), set(SUITES)
 MIRI = {s for s in SUITES if s.startswith("miri-")}
 
@@ -42,9 +42,11 @@ def selected(edit=(), add=(), remove=(), texts=None):
     return {suite for suite in SUITES if after[suite] != BEFORE[suite]}
 
 
-VERIFIED = {"runtime-proofs", "library-proofs", "models", "liveness", "runtime-controls", "io-controls", "storage-controls"}
-WHOLE = {"stable", "features"}
-RITSU = {"uring", "comparison"} | MIRI - {"miri-memory"} | WHOLE
+VERIFIED = {"runtime-proofs", "library-proofs", "models", "liveness", "runtime-controls", "io-controls",
+            "storage-controls", "weak-memory"}
+WHOLE = {"stable", "features", "macos"}
+STRESS = {"stress", "worker-stress"}
+RITSU = {"uring", "comparison", "windows", "demo", "counts"} | MIRI - {"miri-memory"} | WHOLE | STRESS
 
 
 class Table(unittest.TestCase):
@@ -63,19 +65,21 @@ class Table(unittest.TestCase):
 
     def test_records_that_code_reads(self):
         # These pages are included in the crate documentation, so they hold doc tests.
-        for crate in ("http", "tls", "ws"):
-            self.check(WHOLE, edit=[f"crates/ritsu-{crate}/README.md"])
+        self.check(WHOLE | STRESS | {"demo", "counts"}, edit=["crates/ritsu-http/README.md"])
+        for crate in ("tls", "ws"):
+            self.check(WHOLE | STRESS | {"demo"}, edit=[f"crates/ritsu-{crate}/README.md"])
         self.check({"stable"}, edit=["docs/unsafe-sites.txt"])
         self.check({"uring"}, edit=["perf/uring-recovery-39692a19.txt"])
 
     def test_one_crate(self):
         # Nothing below the HTTP crate depends on it.
-        self.check(WHOLE, edit=["crates/ritsu-http/src/serve.rs"])
-        self.check(WHOLE, edit=["crates/ritsu-demo/src/server.rs"])
-        self.check(WHOLE, edit=["crates/ritsu-stress/tests/runtime.rs"])
-        self.check(WHOLE, edit=["fuzz/corpus/" + min(p for p in FILES if p.startswith("fuzz/corpus/"))[12:]])
+        http = WHOLE | STRESS | {"demo", "counts"}
+        self.check(http, edit=["crates/ritsu-http/src/serve.rs"])
+        self.check(WHOLE | {"demo"}, edit=["crates/ritsu-demo/src/server.rs"])
+        self.check(WHOLE | STRESS, edit=["crates/ritsu-stress/tests/runtime.rs"])
+        self.check(http, edit=["fuzz/corpus/" + min(p for p in FILES if p.startswith("fuzz/corpus/"))[12:]])
         # A proof and a benchmark include this file.
-        self.check(WHOLE | VERIFIED | {"comparison"}, edit=["crates/ritsu-http/src/proto/framing.rs"])
+        self.check(http | VERIFIED | {"comparison"}, edit=["crates/ritsu-http/src/proto/framing.rs"])
 
     def test_runtime(self):
         self.check(RITSU | VERIFIED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
@@ -92,8 +96,9 @@ class Table(unittest.TestCase):
         self.check({"models"}, edit=["crates/ritsu/loom/tests/drain.rs"])
 
     def test_measurements(self):
-        self.check({"comparison", "features"}, edit=["perf/src/bin/network.rs"])
-        self.check(NONE, edit=["perf/baseline/src/bin/bench.rs"])
+        self.check({"comparison", "features", "macos"}, edit=["perf/src/bin/network.rs"])
+        self.check({"counts"}, edit=["perf/baseline/src/bin/bench.rs"])
+        self.check({"counts"}, edit=["perf/baseline/limits.csv"])
 
     def test_scripts(self):
         self.check({"liveness"}, edit=["scripts/temporal.sh"])
@@ -104,6 +109,10 @@ class Table(unittest.TestCase):
         # A script that a control starts now, although it did not before.
         self.check({"liveness"}, edit=["scripts/temporal.sh"], add=["scripts/brand-new.py"],
                    texts={"scripts/temporal.sh": "python3 scripts/brand-new.py"})
+        self.check({"stable"}, edit=["scripts/tcb.py"])
+        self.check({"weak-memory"}, edit=["scripts/weak-parallel.sh"])
+        self.check({"weak-memory", "models"}, edit=["scripts/memory.sh"])
+        self.check({"macos"}, edit=[".github/workflows/macos.yml"])
         self.check(NONE, edit=[".github/workflows/fuzz.yml", "scripts/fuzz.sh"])
 
     def test_everything_that_selects_all(self):
@@ -131,6 +140,28 @@ class Reports(unittest.TestCase):
         jobs = lambda run: {"a": results[run]} if run in results else {}
         self.assertEqual(select["history"](runs, jobs, {"a"}), ({"a": "c4"}, {"a": "c5"}))
         self.assertEqual(select["history"](runs[:3], jobs, {"a"}), ({}, {"a": "c7"}))
+
+    def test_results_of_a_run(self):
+        jobs = [{"name": n, "conclusion": c} for n, c in (
+            ("check (stable)", "success"), ("stress / linux (thread)", "failure"), ("stress / linux (worker)", "success"),
+            ("demo / load (worker)", "success"), ("demo / load (reactor)", "cancelled"), ("counts", "failure"), ("select", "success"))]
+        self.assertEqual(select["outcomes"](jobs), {"stable": "success", "stress": "failure", "demo": "cancelled", "counts": "failure"})
+
+    def test_legs(self):
+        names = {"demo-reactor": "passed-demo-reactor-12ab", "demo-worker": "passed-demo-worker-12ab", "macos": "passed-macos-34cd"}
+        found = select["calls"](names, ["demo-worker", "macos"])
+        self.assertEqual(found, {"demo": {"legs": '["worker"]', "hash": "12ab"}, "macos": {"legs": '[""]', "hash": "34cd"}})
+        self.assertEqual(select["calls"](names, []), {})
+
+    def test_called_workflows_exist(self):
+        text = (select["ROOT"] / ".github/workflows/ci.yml").read_text()
+        for suite in select["CALLS"]:
+            if suite != "counts":
+                self.assertIn(f"uses: ./.github/workflows/{suite}.yml", text)
+                called = (select["ROOT"] / f".github/workflows/{suite}.yml").read_text()
+                self.assertIn(f"key: passed-{suite}-", called)
+                self.assertNotIn("  push:", called)
+            self.assertIn(f"calls)['{suite}']" if suite != "counts" else "calls).counts", text)
 
     def test_audit(self):
         read = lambda path: (select["ROOT"] / path).read_text(errors="replace")
@@ -175,7 +206,7 @@ class Passes(unittest.TestCase):
 class Coverage(unittest.TestCase):
     def test_every_suite_exists(self):
         text = (select["ROOT"] / "scripts/check.sh").read_text()
-        for suite in SUITES:
+        for suite in select["SUITES"]:
             self.assertRegex(text, rf"(?m)^  (?:[\w-]+\|)*{suite}(?:\|[\w-]+)*\)$")
 
 

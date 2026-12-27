@@ -1,23 +1,15 @@
 name: Linux worker stress
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/worker-stress.yml'
-      - 'crates/ritsu-stress/**'
-      - 'crates/ritsu/src/io/**'
-      - 'crates/ritsu/src/io.rs'
-      - 'crates/ritsu/src/*executor.rs'
-      - 'crates/ritsu/src/runtime/**'
-      - 'crates/ritsu/src/runtime.rs'
-      - 'crates/ritsu/src/coop.rs'
-      - 'Cargo.lock'
+  # ci.yml calls this for a push, and only if its inputs changed. See docs/ci.md.
+  workflow_call:
+    inputs:
+      hash:
+        description: Hash of the inputs, for the stored pass
+        type: string
+        required: true
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: worker-stress-${{ github.ref }}
-  cancel-in-progress: false
 jobs:
   stress:
     runs-on: ubuntu-24.04
@@ -34,3 +26,12 @@ jobs:
       - run: WITH_OHM=0 bash scripts/bootstrap.sh
       - run: cargo +stable nextest run --locked --release -p ritsu-stress --test-threads 2
       - run: cargo +stable nextest run --locked --release -p ritsu --test io_driver --test io_driver_shutdown
+      # Saved after the last step, and only if every step passed
+      - if: inputs.hash != ''
+        run: mkdir -p .tools/passed && echo passed > .tools/passed/commit
+        shell: bash
+      - if: inputs.hash != ''
+        uses: actions/cache@v4
+        with:
+          path: .tools/passed
+          key: passed-worker-stress-${{ inputs.hash }}

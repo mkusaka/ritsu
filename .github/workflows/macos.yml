@@ -1,17 +1,13 @@
 name: macOS readiness
 on:
+  # ci.yml calls this for a push, and only if its inputs changed. See docs/ci.md.
+  workflow_call:
+    inputs:
+      hash:
+        description: Hash of the inputs, for the stored pass
+        type: string
+        required: true
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/macos.yml'
-      - 'crates/*/Cargo.toml'
-      - 'crates/*/src/**'
-      - 'crates/*/tests/**'
-      - 'Cargo.lock'
-concurrency:
-  group: macos-${{ github.ref }}
-  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -33,3 +29,12 @@ jobs:
       - run: 'cargo +stable test --locked -p ritsu --lib --features inline-readiness io::'
       - run: cargo +stable test --locked --workspace --all-features
       - run: cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin network
+      # Saved after the last step, and only if every step passed
+      - if: inputs.hash != ''
+        run: mkdir -p .tools/passed && echo passed > .tools/passed/commit
+        shell: bash
+      - if: inputs.hash != ''
+        uses: actions/cache@v4
+        with:
+          path: .tools/passed
+          key: passed-macos-${{ inputs.hash }}

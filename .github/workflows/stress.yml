@@ -1,21 +1,17 @@
 name: Randomized stress
 on:
+  # ci.yml calls this for a push, and only if its inputs changed. See docs/ci.md.
+  workflow_call:
+    inputs:
+      hash:
+        description: Hash of the inputs, for the stored pass
+        type: string
+        required: true
+      legs:
+        description: Matrix legs without a pass
+        type: string
+        required: true
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/stress.yml'
-      - 'crates/ritsu/src/io/**'
-      - 'crates/ritsu/src/channel.rs'
-      - 'crates/ritsu/src/channel/**'
-      - 'crates/ritsu/src/oneshot.rs'
-      - 'crates/ritsu/src/coop.rs'
-      - 'crates/ritsu/src/runtime/**'
-      - 'crates/ritsu/src/executor.rs'
-      - 'crates/ritsu-stress/**'
-concurrency:
-  group: stress-${{ github.ref }}
-  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -25,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        io: [thread, worker]
+        io: ${{ fromJSON(inputs.legs || '["thread", "worker"]') }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -38,3 +34,12 @@ jobs:
           RITSU_STRESS_BASE: ${{ github.run_id }}
           RITSU_STRESS_TCP: "0"
         run: cargo +stable test --locked -p ritsu-stress --features test-clock --no-fail-fast
+      # Saved after the last step, and only if every step passed
+      - if: inputs.hash != ''
+        run: mkdir -p .tools/passed && echo passed > .tools/passed/commit
+        shell: bash
+      - if: inputs.hash != ''
+        uses: actions/cache@v4
+        with:
+          path: .tools/passed
+          key: passed-stress-${{ matrix.io }}-${{ inputs.hash }}

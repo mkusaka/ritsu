@@ -1,23 +1,19 @@
 name: Weak memory
 on:
+  # ci.yml calls this for a push, and only if its inputs changed. See docs/ci.md.
+  workflow_call:
+    inputs:
+      hash:
+        description: Hash of the inputs, for the stored pass
+        type: string
+        required: true
+      legs:
+        description: Matrix legs without a pass
+        type: string
+        required: true
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/weak-memory.yml'
-      - 'scripts/memory.sh'
-      - 'scripts/weak-parallel.sh'
-      - 'scripts/weak_storage.py'
-      - 'scripts/test-weak-storage.py'
-      - 'scripts/bootstrap.sh'
-      - 'crates/verus-memory/**'
-      - 'crates/ritsu/src/**'
 permissions:
   contents: read
-# Finish the current verification before testing the newest pending revision.
-concurrency:
-  group: weak-memory-${{ github.ref }}
-  cancel-in-progress: false
 jobs:
   irc11:
     runs-on: ubuntu-24.04
@@ -25,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [even, odd]
+        shard: ${{ fromJSON(inputs.legs || '["even", "odd"]') }}
     env:
       RITSU_WEAK_SHARD: ${{ matrix.shard }}
       VERUS_REV: d2b273e8d5831a607c144597d57e885f8050d34a
@@ -57,6 +53,36 @@ jobs:
           cd .tools/weak/source
           source ../tools/activate
           vargo build --vstd-weak-memory
+      # Answers of the verifier, each under a hash of its input. An old entry is never wrong.
+      - uses: actions/cache/restore@v4
+        with:
+          path: .tools/proof-cache
+          key: proofs-v2-weak-${{ matrix.shard }}-${{ github.sha }}
+          restore-keys: proofs-v2-weak-${{ matrix.shard }}-
       - name: Verify visibility and negative controls
+        env:
+          RITSU_PROOF_FRESH: ${{ github.event_name != 'push' && '1' || '' }}
+          RITSU_VERUS_LOG: ${{ runner.temp }}/verus.log
         run: |
+          IRC11_VERUS=$(python3 scripts/cached-verus.py --install "$IRC11_VERUS")
+          VERUS=$(python3 scripts/cached-verus.py --install .tools/verus-x86-linux/verus)
+          export IRC11_VERUS VERUS
           bash scripts/weak-parallel.sh
+      - if: always()
+        run: |
+          [[ ! -f "$RUNNER_TEMP/verus.log" ]] ||
+            { echo '```'; cut -f1 "$RUNNER_TEMP/verus.log" | sort | uniq -c; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .tools/proof-cache
+          key: proofs-v2-weak-${{ matrix.shard }}-${{ github.sha }}
+      # Saved after the last step, and only if every step passed
+      - if: inputs.hash != ''
+        run: mkdir -p .tools/passed && echo passed > .tools/passed/commit
+        shell: bash
+      - if: inputs.hash != ''
+        uses: actions/cache@v4
+        with:
+          path: .tools/passed
+          key: passed-weak-memory-${{ matrix.shard }}-${{ inputs.hash }}

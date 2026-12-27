@@ -1,15 +1,13 @@
 name: Windows
 on:
+  # ci.yml calls this for a push, and only if its inputs changed. See docs/ci.md.
+  workflow_call:
+    inputs:
+      hash:
+        description: Hash of the inputs, for the stored pass
+        type: string
+        required: true
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/windows.yml'
-      - 'crates/**'
-      - 'Cargo.lock'
-concurrency:
-  group: windows-${{ github.ref }}
-  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -23,3 +21,12 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy
       - run: cargo +stable clippy --locked -p ritsu --all-targets -- -D warnings
       - run: cargo +stable test --locked -p ritsu -p verus-async -p verus-memory
+      # Saved after the last step, and only if every step passed
+      - if: inputs.hash != ''
+        run: mkdir -p .tools/passed && echo passed > .tools/passed/commit
+        shell: bash
+      - if: inputs.hash != ''
+        uses: actions/cache@v4
+        with:
+          path: .tools/passed
+          key: passed-windows-${{ inputs.hash }}

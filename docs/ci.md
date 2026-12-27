@@ -4,6 +4,11 @@ The Checks workflow first decides which suites of `scripts/check.sh` a commit
 can affect. [scripts/ci-select.py](../scripts/ci-select.py) makes the decision
 and writes a table with the reasons to the summary of the run.
 
+The same decision covers the workflows for macOS, Windows, stress, the demo
+service and weak memory. `ci.yml` calls them. A matrix leg that passed is not
+repeated because another leg failed. The workflows with their own path filter,
+such as fuzzing and Autobahn, start on their own.
+
 ## The rule
 
 Each suite has a key, a hash of its input files, the released compilers and the
