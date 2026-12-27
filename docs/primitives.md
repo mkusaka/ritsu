@@ -2733,6 +2733,37 @@ delivered one wake to the latest observer and none to the old one.
 These timings cover direct polling of a reader handoff, with no waiting
 for another thread or scheduling by an executor.
 
+### Probe before preparing a writer observer
+
+The writer now checks for exclusive access before cloning the waker.
+A ready poll withdraws the payload and permit immediately. If the same
+observer is still registered, the poll keeps it. A changed observer
+requires unlocking, cloning, then checking the reader count again.
+The [drain proof](../crates/ritsu/proofs/drain.rs) covers arbitrary
+reader reports during the unlocked interval. [Loom](../crates/ritsu/loom/tests/drain.rs)
+races the last report with the probe and the recheck. The positive
+identity comparison depends on the standard waker contract.
+
+[Raw paired batches](../perf/writer-probe.csv) compare baseline A
+`2b8f21b6` with candidate B `f3d109c3`, independently of the previous
+experiment. [ABBA](https://github.com/mkusaka/ritsu/actions/runs/52090733149/job/161068667119)
+and [BAAB](https://github.com/mkusaka/ritsu/actions/runs/52090733149/job/161068667443)
+both ran on Xeon 6975P-C Linux runners with Rust 1.100.1, logical CPU 0.
+The pairing and units are the same as above. Across both orders,
+median paired mean time fell by 4.91% for refresh and 3.43% with
+cancellation. Median paired p99 fell by 9.41% and 6.65% respectively.
+Neither native binary allocated in the measured loops. The new path
+won all 64 native comparisons. Tokio remained faster at 223 ns and
+283 ns per handoff in the candidate runs. These direct-poll batches
+do not predict cross-thread latency.
+
+| Mode | Order | Mean A | Mean B | Change | p99 A | p99 B | B faster |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Refresh | ABBA | 298.33 | 282.13 | -5.43% | 287.00 | 259.00 | 16/16 |
+| Refresh | BAAB | 297.33 | 283.73 | -4.50% | 287.00 | 260.00 | 16/16 |
+| Cancel then refresh | ABBA | 380.82 | 365.79 | -3.89% | 370.50 | 344.00 | 16/16 |
+| Cancel then refresh | BAAB | 379.56 | 367.42 | -3.26% | 369.00 | 346.00 | 16/16 |
+
 ### Reader prefixes and detached grants
 
 The semaphore balance invariant now orders all live grants, including

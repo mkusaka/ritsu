@@ -241,11 +241,19 @@ fn run<T>(initial:T,mut events:Vec<Event<T>>)->(out:(Vec<T>,T))
             Event::PollWriter(wake)=>{
                 if let Some(Turn::Write)=gate.current() {
                     if writer.is_none() {
-                        let (ready,_)=wait_writer(reports,&mut observer,wake);
-                        if ready {
-                            assert(physical.value()==1);
-                            writer=reserve(&mut slot,reports);
-                            assert(writer==Some(pointer));
+                        // Reader reports are separate commands. An initial
+                        // probe that misses is a stutter if a report runs
+                        // before the cloned observer can be registered.
+                        let same=match observer {Some(id)=>id==wake,None=>false};
+                        let mut turn=gate.current();
+                        let (grant,_,_)=probe_writer(&mut slot,&mut turn,&mut observer,
+                            reports,reports,same,|| wake);
+                        if let Some((permit,payload))=grant {
+                            assert(physical.value()==1 && turn.is_none());
+                            assert(permit==Turn::Write && payload==pointer);
+                            writer=Some(payload);
+                        } else {
+                            assert(turn==Some(Turn::Write) && slot==Some(pointer));
                         }
                     }
                 }
