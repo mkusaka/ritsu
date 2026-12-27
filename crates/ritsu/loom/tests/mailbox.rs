@@ -4,10 +4,10 @@ use loom::{
     sync::{self, Arc, Mutex},
     thread,
 };
-#[path = "../../../verus-memory/src/tickets.rs"]
-mod tickets;
 #[path = "../../src/mailbox_steps.rs"]
 mod mailbox_steps;
+#[path = "../../../verus-memory/src/tickets.rs"]
+mod tickets;
 use mailbox_steps::{install, reclaim, retire, vacancy};
 
 struct Pair {
