@@ -27,4 +27,10 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo +stable test --release --locked -p ritsu-demo --features service --no-run
+      # Tells leeway of the system from delays of the product.
+      - if: runner.os == 'macOS'
+        run: |
+          cargo +stable build --release --locked --manifest-path perf/Cargo.toml --bin timer_waits
+          perf/target/release/timer_waits 10
+          taskpolicy -l 0 perf/target/release/timer_waits 10
       - run: cargo +stable test --release --locked -p ritsu-demo --features service --test service -- blocked_thread --nocapture
