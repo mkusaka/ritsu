@@ -103,7 +103,7 @@ def check_owner_edges(worker):
 
 def cadence(worker, template):
     # A sample is the monotonic age at the turn boundary in whole us.
-    if ("constTURNS:u8=32;" not in worker or
+    if ("constTURNS:u8=255;" not in worker or
             "constPATIENCE:Duration=Duration::from_micros(50);" not in worker or
             "left:TURNS,seen:Instant::now()," not in worker or
             not body(worker, "fn serve(").startswith("self.left=TURNS;") or
@@ -113,13 +113,72 @@ def cadence(worker, template):
     due = body(worker, "fn due(")
     if due != "self.seen.elapsed()>=PATIENCE":
         raise ValueError("review poller clock sampling")
+    skip = "ifself.driver.queue.vacant(){returnfalse;}"
+    if not turn.startswith(skip):
+        raise ValueError("review the skipped look")
+    turn = "if vacant {return (false,left);}" + turn[len(skip):]
     condition = due.replace("self.seen.elapsed()", "elapsed_us").replace("PATIENCE", "50")
     turn = (turn.replace("self.left", "left").replace("self.due()", condition)
-            .replace("self.serve(Some(Duration::ZERO));", "left=32;")
+            .replace("self.serve(Some(Duration::ZERO));", "left=TURNS;")
             .replace("ifleft", "if left").replace("returntrue;", "return (true,left);"))
     if not turn.endswith("}false") or "self." in turn:
         raise ValueError("review worker turn")
     return template.replace("// TURN", turn[:-5] + "(false,left)")
+
+
+def occupancy_edges(name, driver, text, worker):
+    """Only the owner registers in its queue, and it never reads a stale zero.
+
+    Each change stores the table length under the table lock, so the stores
+    follow the order of the changes. Both callers of insert take the queue of
+    the current thread or the shared queue, which is never asked.
+    """
+    store = "self.occupancy.set(table.live.len());"
+    insert = body(driver, "fn insert(" if name == "linux" else "fn insert_with(")
+    lock = "letmuttable=self.table.lock().unwrap();"
+    publication = "publish(&muttable.live,token,Arc::downgrade(interest));" + store
+    if not insert.startswith(lock) or publication not in insert:
+        raise ValueError(f"review {name} registration count")
+    remove = body(driver, "fn remove(")
+    dropped = "detach(&muttable.live,token);" + store + "drop(table);" if name == "linux" else "});" + store
+    if not remove.startswith(lock) or dropped not in remove or driver.count("occupancy.set(") != 2:
+        raise ValueError(f"review {name} removal count")
+    if body(driver, "fn vacant(") != "self.occupancy.vacant()":
+        raise ValueError(f"review {name} occupancy query")
+    if (body(text, "fn set(") != "self.0.store(registered,Ordering::Relaxed);" or
+            body(text, "fn vacant(") != "self.0.load(Ordering::Relaxed)==0"):
+        raise ValueError("review occupancy accesses")
+    nearest = body(worker, "fn nearest(")
+    if (not nearest.startswith("let(queue,place)=matchcurrent(){Some(queue)=>{") or
+            "None=>(Reactor::get()?,SHARED)," not in nearest or
+            worker.count(".insert(fd,interest)") != 2 or
+            "lethere=current();" not in body(worker, "fn relocate(") or
+            worker.count("CURRENT.replace(") != 1):
+        raise ValueError("review who registers in a private queue")
+
+
+def check_occupancy(text, worker):
+    count = 0
+    for name in ("linux", "kqueue"):
+        driver = compact((IO / (name + ".rs")).read_text())
+        occupancy_edges(name, driver, text, worker)
+        store = "self.occupancy.set(table.live.len());"
+        for broken in (
+            (driver.replace("Arc::downgrade(interest));" + store, "Arc::downgrade(interest));"), text, worker),
+            (driver.replace(store + "drop(table);", "drop(table);" + store)
+             if name == "linux" else driver.replace("});" + store, "});"), text, worker),
+            (driver, text.replace("load(Ordering::Relaxed)==0", "load(Ordering::Relaxed)==1"), worker),
+            (driver, text, worker.replace("lethere=current();", "lethere=self.any();")),
+        ):
+            if broken == (driver, text, worker):
+                raise ValueError("missing occupancy mutation")
+            try:
+                occupancy_edges(name, *broken)
+            except ValueError:
+                count += 1
+                continue
+            raise ValueError(f"accepted broken {name} occupancy")
+    print(f"Rejected {count} occupancy mutations")
 
 
 def marks_projection(template):
@@ -225,6 +284,7 @@ def project():
         template = template.replace("// " + name.upper(), code)
     worker = compact((IO / "worker.rs").read_text())
     check_owner_edges(worker)
+    check_occupancy(text, worker)
     template = marks_projection(cadence(worker, template))
     expected = "ifself.token.notify(){ifletSome(queue)=self.queue.upgrade(){queue.interrupt();}}"
     if body(worker, "fn unpark(") != expected:
@@ -275,6 +335,7 @@ def verify():
             ("mark_word", "let index=(first+step)%words;", "let index=first%words;"),
             ("retire_mark", "(true,(cleared | concurrent) | mask)", "(true,cleared | concurrent)"),
             ("retire_mark", "(false,cleared | concurrent)", "(false,cleared)"),
+            ("turn", "if vacant {", "if !vacant {"),
             ("turn", "left==0||elapsed_us>=50", "left==0"),
             ("turn", "left==0||elapsed_us>=50", "elapsed_us>=50"),
             ("notify", "swap(cell,NOTIFIED)==PARKED", "swap(cell,NOTIFIED)==EMPTY"),
