@@ -3457,7 +3457,10 @@ take, wake and drop.
 The [initializer run](https://github.com/mkusaka/ritsu/actions/runs/52098809021/job/161094638170)
 tested 10,000 five-client histories of fallible initializers, including
 cancelled turns, retry after an error, publication while queued, and
-the observer count after a final set.
+the observer count after a final set. The [signal run](https://github.com/mkusaka/ritsu/actions/runs/52099535096/job/161096972374)
+checked 10,000 histories where a previously selected signal and a stored
+signal can coexist. It distinguishes cancellation forwarding from merging
+two free signals and counts every retained observer.
 
 The [channel properties](../crates/ritsu/tests/channel_properties.rs)
 compare bounded sends and receives to a deque. One outstanding call per
@@ -3564,3 +3567,53 @@ The [clock run](https://github.com/mkusaka/ritsu/actions/runs/52096539402/job/16
 and [join run](https://github.com/mkusaka/ritsu/actions/runs/52096736204/job/161088021177)
 exercised 10,000 cases per property, with the clock feature enabled
 only for the clock run.
+
+### OnceCell cleanup costs
+
+[Raw batches](../perf/once-candidates.csv) compare the synchronized
+initializer with `7df3564e` and Tokio using
+[fanout](../perf/src/bin/fanout.rs). Each process alternates library
+order. Each row contains total nanoseconds for 16,384 operations.
+Both implementations reported zero allocations and zero bytes in
+these cases. Discard round zero and pair each of the twelve remaining
+rounds with the baseline at the same end of the mirrored run. The
+percentages below are median paired changes in elapsed time over 24
+pairs per host. The two hosts within one run are separate measurements.
+The runners used rustc 1.100.1 in release mode without CPU affinity.
+Sub-nanosecond differences on the ready path are sensitive to placement.
+
+* [Inlining](https://github.com/mkusaka/ritsu/actions/runs/52098831000)
+  compared an outlined miss with forced inlining and a special case for
+  trivially droppable work. On two Xeon 8573C runners inlining restored
+  cold cost but added 47–57% on ready calls. The trivial case added 24–28%.
+* [Dispatch](https://github.com/mkusaka/ritsu/actions/runs/52099220658)
+  tried encoding the ready case in an enum or delegating to the fallible
+  path. Ready calls grew by 248–430% and 61–73% respectively on EPYC 9V45
+  and Xeon 8370C. These variants were rejected.
+* [Turn acquisition](https://github.com/mkusaka/ritsu/actions/runs/52099585715)
+  compared the outlined miss with inlining the entire turn helper
+  (`turn`) and entering the FIFO directly after observing an empty
+  cell (`recheck`). Every path rechecks once it owns the turn. The last
+  option had the smallest cold cost in this group and preserved ready
+  performance.
+
+| Job and host | Variant | New cell, ns | Published cell, ns |
+| --- | --- | ---: | ---: |
+| 161097135689 EPYC 9V45 | baseline | 73.50 | 1.04 |
+| | outlined | 81.12 | 0.93 |
+| | turn | 83.86 | 1.03 |
+| | recheck | 78.31 | 0.63 |
+| | Tokio | 41.13 | 1.14 |
+| 161097136019 Xeon 6973P-C | baseline | 85.02 | 0.84 |
+| | outlined | 94.35 | 0.84 |
+| | turn | 93.99 | 0.84 |
+| | recheck | 87.64 | 0.84 |
+| | Tokio | 49.79 | 1.12 |
+
+Times are medians of batch means, pooling all eight processes for
+Tokio. The recheck path still costs 7.1% and 3.4% more than baseline
+by paired cold time. Published reads changed by −31% and +0.2%.
+The host variation does not support a general claim of faster reads.
+Track the remaining cost of first initialization separately from
+read throughput. The benchmark uses a trivial initializer and value.
+It does not estimate the cost of unwinding or contention.
