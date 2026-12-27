@@ -273,12 +273,12 @@ macro_rules! framing {
 
             fn write_chunk($sink:&mut Vec<u8>,$payload_arg:&[u8])
                 ensures final($sink)@==if $payload_arg.len()==0 {old($sink)@} else {
-                    old($sink)@+render($payload_arg.len() as u64,16)+b"\r\n"@+$payload_arg@+b"\r\n"@
+                    old($sink)@+render($payload_arg.len() as u64,16)+seq![13u8,10u8]+$payload_arg@+seq![13u8,10u8]
                 },
             $chunk_wire
 
             fn write_terminator($end:&mut Vec<u8>)
-                ensures final($end)@==old($end)@+b"0\r\n\r\n"@,
+                ensures final($end)@==old($end)@+seq![48u8,13u8,10u8,13u8,10u8],
             $stop_wire
         }
     }
@@ -746,7 +746,7 @@ fn chunk_roundtrip(data:&[u8],at:usize,suffix:&[u8])->(out:(Vec<u8>,usize,usize)
     let ghost digits=render(data.len() as u64,16);
     proof {
         roundtrip(data.len() as u64,16);
-        let tail=data@+b"\r\n"@+suffix@;
+        let tail=data@+seq![13u8,10u8]+suffix@;
         assert(digits.push(13).push(10)+tail =~= wire@);
         assert(digits.len()<=usize::MAX);
         line_boundary(digits,tail,usize::MAX);
@@ -756,7 +756,8 @@ fn chunk_roundtrip(data:&[u8],at:usize,suffix:&[u8])->(out:(Vec<u8>,usize,usize)
     let size=number(line.as_slice(),16).unwrap();
     assert(size==data.len());
     let input=&wire[offset..];
-    assert(input@ =~= data@+b"\r\n"@+suffix@);
+    assert(input@ =~= data@+seq![13u8,10u8]+suffix@);
+    assert(input@[data.len() as int]==13 && input@[data.len()+1]==10);
     let consumed=payload_split(input,size as usize,at);
     let stop=offset+consumed;
     let limit=if cfg!(overread_chunk_control) && stop<wire.len() {stop+1} else {stop};
@@ -777,11 +778,11 @@ fn terminal_suffix(suffix:&[u8])->(out:(Vec<u8>,usize))
     let mut digits=Vec::new();
     let (size_end,status)=scan_line(&mut digits,&mut cr,wire.as_slice(),usize::MAX);
     proof {
-        let tail=b"\r\n"@+suffix@;
-        assert(b"0"@.push(13).push(10)+tail =~= wire@);
-        assert(clean(b"0"@));
-        line_boundary(b"0"@,tail,usize::MAX);
-        assert(size_end==3 && status==LineStep::Complete && digits@==b"0"@ && !cr);
+        let tail=seq![13u8,10u8]+suffix@;
+        assert(seq![48u8].push(13).push(10)+tail =~= wire@);
+        assert(clean(seq![48u8]));
+        line_boundary(seq![48u8],tail,usize::MAX);
+        assert(size_end==3 && status==LineStep::Complete && digits@==seq![48u8] && !cr);
         assert(digits@ =~= render(0,16));
         roundtrip(0,16);
     }

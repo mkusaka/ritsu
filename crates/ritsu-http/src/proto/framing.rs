@@ -246,16 +246,18 @@ framing! {
         out.extend_from_slice(b"\r\n");
     }
 
+    // Explicit bytes let the boundary proof inspect both CRLF pairs.
     pub(super) fn write_chunk(out: &mut Vec<u8>, data: &[u8]) {
         if !data.is_empty() {
             write_number(out, data.len() as u64, 16);
-            out.extend_from_slice(b"\r\n");
+            out.extend_from_slice(&[13u8, 10]);
             out.extend_from_slice(data);
-            out.extend_from_slice(b"\r\n");
+            out.extend_from_slice(&[13u8, 10]);
         }
     }
 
     pub(super) fn write_terminator(out: &mut Vec<u8>) {
-        out.extend_from_slice(b"0\r\n\r\n");
+        // ASCII zero, CRLF, then the empty trailer line.
+        out.extend_from_slice(&[48u8, 13, 10, 13, 10]);
     }
 }
