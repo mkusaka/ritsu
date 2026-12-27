@@ -26,9 +26,16 @@ pub fn close<T>(slot: &mut Slot<T>) -> Slot<T> { /* plain Rust */ }
 ```
 
 - Types need `#[cfg_attr(verus_only, verus_verify)]`. Loop invariants use
-  `#[cfg_attr(verus_only, verus_spec(invariant ..))]` on the loop, and the proof
-  root needs `#![feature(proc_macro_hygiene)]` for them. Proof steps
-  use `#[cfg(verus_only)] proof! { .. }`.
+  `#[cfg_attr(verus_only, verus_spec(invariant ..))]` on the loop. Proof steps
+  use `#[cfg(verus_only)] proof! { .. }`. See
+  [drain_steps.rs](../crates/ritsu/src/drain_steps.rs).
+- For loop invariants, every root needs `#![feature(proc_macro_hygiene)]` at its
+  start. An included file cannot have that line. If other clients include the
+  root, move its text to proofs/support, as
+  [drain_batch.rs](../crates/ritsu/proofs/drain_batch.rs) does.
+- Definitions that contracts share live in
+  [proofs/specs](../crates/ritsu/proofs/specs). A step imports them with
+  `#[cfg(verus_only)] use super::{..}`, and its clients include the file.
 - The proof root loads the file with `#[path = "../src/transitions.rs"] mod
   transitions;` and imports from it. Loom clients do the same.
 - A step that calls other shared steps imports them with `use super::{..}`.
@@ -38,8 +45,8 @@ pub fn close<T>(slot: &mut Slot<T>) -> Slot<T> { /* plain Rust */ }
   [oneshot_steps.rs](../crates/verus-async/temporal/oneshot_steps.rs) does.
 - Use `verus_only` only for contracts, imports and proof blocks. On a statement
   Verus would check code that never runs, so `scripts/tcb.py` rejects it.
-- A function without `verus_spec` is not verified. Verus reports it only when
-  verified code calls it, so check the count of verified functions.
+- A function without `verus_spec` is not verified, and Verus says nothing.
+  `scripts/tcb.py` rejects one in a file that attaches contracts elsewhere.
 
 Older steps are `macro_rules!` bodies shared through `include!`. Each client
 matches their exact tokens and restates the contract. Do not add new ones.
@@ -87,7 +94,10 @@ If the coverage check reports a new gap, either connect the function or run
 
 A claim is finished when a contract states it, production runs the verified
 body, and a negative control breaks that body and is rejected with the
-expected message. A control must check the message, because a parse error also
-fails. No proof uses `assume`, `admit`, `external_body` or
-`assume_specification`. Keep it that way, or list the assumption in tcb.md.
+expected message. Use `scripts/mutate.py` to break the body. It leaves the
+contract alone and fails if the text has moved. A control must check the
+message, because a parse error also fails.
+
+No proof uses `assume`, `admit`, `external_body` or `assume_specification`.
+Keep it that way, or list the assumption in tcb.md.
 Say what is still trusted in the same commit.

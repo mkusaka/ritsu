@@ -31,6 +31,19 @@ def contracts(text):
             yield code.count("\n", 0, match.start()) + 1
 
 
+def unverified(text):
+    """Yield functions without a contract in a file that attaches contracts.
+
+    Verus skips such a function without a message unless verified code calls it.
+    """
+    if not re.search(r"cfg_attr\(verus_only,\s*verus_spec", text):
+        return
+    for match in re.finditer(r"(?m)^(?:pub(?:\([^)]*\))? )?(?:const |unsafe )*fn (\w+)", text):
+        # Attributes and comments of an item follow its last blank line.
+        if "verus_spec" not in text[:match.start()].rsplit("\n\n", 1)[-1]:
+            yield match[1]
+
+
 if __name__ == "__main__":
     approved = Counter(SITES.read_text().splitlines())
     observed = Counter(scan())
@@ -49,6 +62,14 @@ if __name__ == "__main__":
     ]
     if misused:
         raise SystemExit("Use verus_only only for contracts, imports and proof blocks:\n" + "\n".join(misused))
+
+    skipped = [
+        f"{source.relative_to(ROOT)} {name}"
+        for source in sorted(ROOT.glob("crates/*/src/**/*.rs"))
+        for name in unverified(source.read_text())
+    ]
+    if skipped:
+        raise SystemExit("These functions have no contract, so no proof checks them:\n" + "\n".join(skipped))
 
     # Report review surface separately from the unsafe-site inventory.
     # These lexical counts include conditional sources and omit expansions.
