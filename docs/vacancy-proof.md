@@ -513,8 +513,11 @@ a wake. The caller receives a single token representing destruction
 of the original payload and the empty allocation is reclaimed.
 
 `boxed_pending` additionally borrows the initialized payload for a poll
-that returns Pending. A request may take its worker wake on either side
-of the pending transition. The next turn must skip user polling. The
+that returns Pending. An ordinary wake before or after Pending permits
+a second poll at the same raw pointer. The projected registration plan
+can reuse the same worker waker or replace it and retire the old one.
+A request takes the active worker wake on either side of the second
+pending transition. The next turn must skip user polling. The
 owner then clears the payload, resolves the cancellation, frees the
 empty storage and drains the credit.
 

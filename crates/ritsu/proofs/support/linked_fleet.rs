@@ -610,15 +610,18 @@ fn read_active<'a,T>(ptr:*mut PCell<Option<T>>,
     cell.borrow(Tracked(contents)).as_ref().unwrap()
 }
 
-// The first poll borrows the typed value and returns Pending. A request
-// may already own its wake or may claim it afterwards. In either case
-// the cancellation turn cannot borrow the body a second time.
+// Borrow the same allocation in two separate polls. A request may
+// already own the second wake or may claim it after Pending. In
+// either case the cancellation turn cannot repoll the body.
 #[verifier::spinoff_prover]
 fn boxed_pending<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observer:O,
-        early:bool,Ghost(w):Ghost<nat>,Ghost(d):Ghost<nat>,Ghost(cap):Ghost<nat>)
-        ->(out:(T,Option<B>,Option<O>,usize))
+        early:bool,next:Option<B>,before:bool,Ghost(w):Ghost<nat>,Ghost(d):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:(T,Option<B>,Option<B>,Option<O>,usize))
     requires 0<cap<=usize::MAX,steal==(w!=d),steal ==> movable,
-    ensures out==(value,Some(wake),Some(observer),0usize),
+    ensures match next {
+        Some(other)=>out==(value,Some(wake),Some(other),Some(observer),0usize),
+        None=>out==(value,None,Some(wake),Some(observer),0usize),
+    },
 {
     let packet=(movable,Storage::create(value),serial);
     let ghost address=packet.1.ptr;
@@ -638,6 +641,10 @@ fn boxed_pending<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observ
     let seen=read_active(entry.1.ptr,Tracked(entry.1.block.borrow()),Tracked(entry.1.contents.borrow()));
     assert(*seen==value);
     let ghost run=began(active,j);
+    let (again,old_wake)=repoll(&mut worker,next,before,Ghost(run),Ghost(j),Ghost(d),Ghost(cap));
+    assert(again);
+    let second=read_active(entry.1.ptr,Tracked(entry.1.block.borrow()),Tracked(entry.1.contents.borrow()));
+    assert(entry.1.ptr==address && *second==value);
     let signal=request_across_pending(&mut worker,early,Ghost(run),Ghost(cap),Ghost(j),Ghost(d));
     let next=worker_plan(&worker,false);
     assert(next==Some(false));
@@ -652,6 +659,61 @@ fn boxed_pending<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observ
     let parent=match result {Ok(w)=>w,Err(_)=>{assert(false);None}};
     cleared.reclaim();
     credit.drain(&mut live);
-    (token,signal,parent,live)
+    (token,old_wake,signal,parent,live)
+}
+}
+
+use super::{arm,begin_granted,running_owner,idle_right,notified_right,pending_cut};
+
+verus! {
+// An ordinary wake, distinct from a cancellation request, may arrive
+// on either side of Pending. Re-entering the next poll restores the
+// same fleet while replacing exactly the previous worker registration.
+spec fn repeat_cut(f:Fleet,j:Job,early:bool)->Fleet {
+    if early {
+        let n=evolve(f,j,Action::Local(Event::Wake,notified_right()));
+        evolve(n,j,Action::Local(Event::Pending,new_rights()))
+    } else {
+        evolve(pending_cut(f,j),j,Action::Local(Event::Wake,new_rights()))
+    }
+}
+
+#[verifier::spinoff_prover]
+fn repoll<B>(worker:&mut Option<Option<B>>,next:Option<B>,early:bool,
+        Ghost(f):Ghost<Fleet>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:(bool,Option<B>))
+    requires consistent(f,cap),running_owner(f,j,w),!f.jobs[j].aborted,!f.workers[w].closed,
+        old(worker).is_some(),old(worker).unwrap().is_some(),
+    ensures match next {
+            Some(wake)=>out==(true,old(worker).unwrap()) && *final(worker)==Some(Some(wake)),
+            None=>out==(true,None) && *final(worker)==*old(worker),
+        },
+        consistent(repeat_cut(f,j,early),cap),held_for_callback(repeat_cut(f,j,early),j,w),
+        began(repeat_cut(f,j,early),j)==f,
+{
+    proof {
+        if early {
+            assert(dispatch(polling_right(),Event::Wake,notified_right()));
+            preserve(f,cap,j,Action::Local(Event::Wake,notified_right()));
+            let n=evolve(f,j,Action::Local(Event::Wake,notified_right()));
+            assert(dispatch(notified_right(),Event::Pending,new_rights()));
+            preserve(n,cap,j,Action::Local(Event::Pending,new_rights()));
+        } else {
+            assert(dispatch(polling_right(),Event::Pending,idle_right()));
+            preserve(f,cap,j,Action::Local(Event::Pending,idle_right()));
+            assert(dispatch(idle_right(),Event::Wake,new_rights()));
+            preserve(pending_cut(f,j),cap,j,Action::Local(Event::Wake,new_rights()));
+        }
+        let q=repeat_cut(f,j,early);
+        begin_granted(q,cap,j,w);
+        let second=began(q,j);
+        assert(second.jobs[j]==f.jobs[j]);
+        assert(second.jobs =~= f.jobs);
+    }
+    let plan=worker_plan(worker,next.is_none());
+    match next {
+        Some(wake)=>{assert(plan.is_none());arm(worker,wake)}
+        None=>{assert(plan==Some(true));(plan.unwrap(),None)}
+    }
 }
 }
