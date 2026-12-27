@@ -624,8 +624,8 @@ impl Acquire {
             .unwrap();
         let Pool { free, queue, .. } = &mut *state;
         // Cloning the waker may have consumed the remaining budget. A
-        // selected credit stays with its ticket until retry or cancellation.
-        if crate::coop::exhausted() && credit_due(&queue.pending, this.ticket, *free) {
+        // selected ticket already owns its credit and must not be delayed.
+        if crate::coop::exhausted() && needs_budget(this.ticket, *free) {
             drop(state);
             retire_committed(Some(next));
             return crate::coop::defer(cx);
@@ -790,7 +790,7 @@ mod lease_tests {
     }
 
     #[test]
-    fn exhausted_selected_waiter_keeps_its_turn_until_cancelled() {
+    fn exhausted_selected_waiter_finishes_without_barging() {
         let semaphore = Semaphore::new(1);
         let permit = semaphore.try_acquire().unwrap();
         let mut first = semaphore.acquire();
@@ -799,12 +799,16 @@ mod lease_tests {
         assert!(Pin::new(&mut first).poll(&mut cx).is_pending());
         assert!(Pin::new(&mut second).poll(&mut cx).is_pending());
         drop(permit);
-        exhausted(|| assert!(Pin::new(&mut first).poll(&mut cx).is_pending()));
-        assert!(semaphore.try_acquire().is_none());
-        assert!(Pin::new(&mut second).poll(&mut cx).is_pending());
-        drop(first);
+        exhausted(|| {
+            let Poll::Ready(owned) = Pin::new(&mut first).poll(&mut cx) else {
+                panic!("delayed a selected credit")
+            };
+            assert!(semaphore.try_acquire().is_none());
+            assert!(Pin::new(&mut second).poll(&mut cx).is_pending());
+            drop(owned);
+        });
         let Poll::Ready(grant) = Pin::new(&mut second).poll(&mut cx) else {
-            panic!("lost deferred credit")
+            panic!("lost forwarded credit")
         };
         drop(grant);
         assert_eq!(semaphore.available_permits(), 1);
@@ -835,9 +839,8 @@ mod lease_tests {
             assert!(!flag.0.load(Ordering::Relaxed));
             event.notify_one();
             assert!(flag.0.load(Ordering::Relaxed));
-            assert!(Pin::new(&mut first).poll(&mut cx).is_pending());
+            assert!(Pin::new(&mut first).poll(&mut cx).is_ready());
         });
         assert!(Pin::new(&mut second).poll(&mut cx).is_pending());
-        assert!(Pin::new(&mut first).poll(&mut cx).is_ready());
     }
 }

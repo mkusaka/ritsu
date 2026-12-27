@@ -385,7 +385,7 @@ fn publication_and_rollback_preserve_the_queued_suffix() {
 }
 
 #[test]
-fn exhausted_repoll_racing_release_refreshes_or_preserves_a_selected_credit() {
+fn exhausted_repoll_racing_release_refreshes_or_accepts_a_selected_credit() {
     loom::model(|| {
         let mut pool = State::default();
         let mut first = None;
@@ -395,18 +395,21 @@ fn exhausted_repoll_racing_release_refreshes_or_preserves_a_selected_credit() {
         let state = Arc::new(Mutex::new(pool));
         let remote = state.clone();
         let release = thread::spawn(move || remote.lock().unwrap().release(false));
-        let deferred = {
+        let id = first.unwrap();
+        let ready = {
             let mut pool = state.lock().unwrap();
-            let due = credit_due(&pool.q, first, pool.free);
-            if !due {
-                assert!(!pool.poll(&mut first, 11));
-            }
-            due
+            assert!(!needs_budget(first, pool.free));
+            pool.poll(&mut first, 11)
         };
         let wake = release.join().unwrap();
-        assert_eq!(wake, Some((first.unwrap(), if deferred { 10 } else { 11 })));
+        assert_eq!(wake, Some((id, if ready { 10 } else { 11 })));
         let mut pool = state.lock().unwrap();
-        assert_eq!(pool.cancel(&mut first, false), Some((second.unwrap(), 20)));
+        let forwarded = if ready {
+            pool.release(false)
+        } else {
+            pool.cancel(&mut first, false)
+        };
+        assert_eq!(forwarded, Some((second.unwrap(), 20)));
         assert!(pool.poll(&mut second, 21));
         assert_eq!(pool.free, 0);
         assert!(pool.release(false).is_none());

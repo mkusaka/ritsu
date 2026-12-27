@@ -1,4 +1,4 @@
-"""Check that channel reservation and restore sites still match fair_channel.rs."""
+"""Check FIFO reservation cuts and metered commit order against the proof clients."""
 import runpy
 from pathlib import Path
 
@@ -11,7 +11,7 @@ def exact(text, signature, expected):
         raise ValueError(f"review reservation projection at {signature}")
 
 
-def check(fair, primitives, channel, rendezvous, proof, payload, coop):
+def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority, mailbox):
     queue = body(fair, "impl FairQueue")
     outside = body(queue, "fn unreserved(").replace("self.overdue.len()", "reserved")
     inside = body(queue, "fn admits(").replace("self.overdue.range(..ticket).count()", "older")
@@ -41,7 +41,7 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop):
         let next=cx.waker().clone();
         let mut state=this.pool.as_ref().expect("completed acquisition").lock().unwrap();
         let Pool{free,queue,..}=&mut *state;
-        if crate::coop::exhausted()&&credit_due(&queue.pending,this.ticket,*free){
+        if crate::coop::exhausted()&&needs_budget(this.ticket,*free){
             drop(state); retire_committed(Some(next)); return crate::coop::defer(cx);
         }
         let (ready,old)=poll_credit(&mut queue.pending,&mut queue.next,&mut this.ticket,free,next,);
@@ -53,6 +53,7 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop):
     """)
     exact(primitives, "fn contains(&self,ticket:Ticket)", "self.pending.contains_key(&ticket)")
     exact(coop, "fn exhausted(", "LEFT.get()==Some(0)")
+    exact(coop, "fn poll_available(", "if exhausted(){defer(cx)}else{Poll::Ready(())}")
     exact(coop, "fn spend(", """
         if let Some(left)=LEFT.get(){
             LEFT.set(Some(verus_async::budget::charge(left).0));
@@ -103,7 +104,25 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop):
     exact(channel, "fn ready(&self,state:", """
         retry_ready(SEND,state.closed,state.queue.len(),self.shared.limit)
     """)
+    exact(priority, "fn try_send(", "self.send_now(priority,value,false)")
+    exact(priority, "fn try_recv(", "self.recv_now(false)")
+    exact(mailbox, "fn try_send(", "self.send_now(value,false)")
+    exact(mailbox, "fn try_recv(", "self.inner.recv_now(false)")
     for text, operation in [
+        (priority, "loop{std::future::poll_fn(crate::coop::poll_available).await;value=match self.send_now(priority,value,true){"),
+        (priority, "loop{std::future::poll_fn(crate::coop::poll_available).await;match self.recv_now(true){"),
+        (priority, "let listener=self.shared().writable.listen();match self.send_now(priority,value,true){"),
+        (priority, "let listener=self.shared().readable.listen();match self.recv_now(true){"),
+        (priority, "if state.closed{if metered{crate::coop::spend();}return Err(TrySendError::Closed(value));}"),
+        (priority, "return Err(if state.closed{if metered{crate::coop::spend();}TryRecvError::Closed"),
+        (priority, "*closed=exhausted;drop(state);if metered{crate::coop::spend();}if exhausted{shared.notify_closed();}"),
+        (priority, "drop(state);if metered{crate::coop::spend();}if full{shared.writable.notify_guarded();}"),
+        (mailbox, "loop{std::future::poll_fn(crate::coop::poll_available).await;value=match resolve_send(self.send_now(value,true)){"),
+        (mailbox, "loop{std::future::poll_fn(crate::coop::poll_available).await;if let Some(done)=resolve_receive(self.inner.recv_now(true)){"),
+        (mailbox, "if done.is_err(){crate::coop::spend();}return done.map_err(SendError);"),
+        (mailbox, "if done.is_none(){crate::coop::spend();}return done.ok_or(RecvError);"),
+        (mailbox, "install(&mut slots.values,id,value);}if metered{crate::coop::spend();}inner.readable.notify_guarded();"),
+        (mailbox, "reclaim(&mut slots.values,id)};if metered{crate::coop::spend();}self.writable.notify_guarded();"),
         (channel, "if self.ready_first(&mut state){if crate::coop::exhausted(){drop(state);return crate::coop::defer(cx);}crate::coop::spend();return Poll::Ready(operation("),
         (channel, "if crate::coop::exhausted()&&Self::queue(&mut state).grantable(self.pending.role.ticket,available,closed){drop(state);retire_committed(Some(wake));return crate::coop::defer(cx);}let turn=Self::queue(&mut state).poll("),
         (channel, "if turn.granted{crate::coop::spend();}let(result,old)=retry_cut!("),
@@ -125,11 +144,16 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop):
         if text.count(compact(operation)) != 1:
             raise ValueError(f"review reservation site: {operation}")
 
+    for code in (priority, mailbox):
+        if code.count("crate::coop::spend();") != 4 or code.count("crate::coop::") != 6:
+            raise ValueError("review pending and terminal budget charges")
+
 
 if __name__ == "__main__":
     inputs = [source("crates/ritsu/" + path) for path in (
         "src/channel/fair.rs", "src/primitives.rs", "src/channel.rs",
         "src/channel/rendezvous.rs", "proofs/fair_channel.rs", "proofs/fair_payload.rs", "src/coop.rs",
+        "src/channel/priority.rs", "src/mailbox.rs",
     )]
     check(*inputs)
     changes = [
@@ -140,7 +164,7 @@ if __name__ == "__main__":
         (0, "turn.forward=self.select();", ""),
         (0, "self.overdue.remove(id);", ""),
         (1, "state.free>0&&crate::coop::exhausted()", "false"),
-        (1, "credit_due(&queue.pending,this.ticket,*free)", "false"),
+        (1, "needs_budget(this.ticket,*free)", "false"),
         (1, "ifready{crate::coop::spend();}", ""),
         (1, "self.pending.insert(ticket,waker)", "self.pending.insert(self.next,waker)"),
         (2, "readers.unreserved(queue.len())", "queue.len()"),
@@ -157,6 +181,14 @@ if __name__ == "__main__":
         (2, "drop(state);returncrate::coop::defer(cx);", "returncrate::coop::defer(cx);"),
         (5, "!waiting.contains_key(&id)", "true"),
         (6, "LEFT.get()==Some(0)", "false"),
+        (6, "ifexhausted(){defer(cx)}", "iffalse{defer(cx)}"),
+        (7, "std::future::poll_fn(crate::coop::poll_available)", "crate::coop::checkpoint()"),
+        (7, "self.send_now(priority,value,true)", "self.send_now(priority,value,false)"),
+        (7, "self.recv_now(true)", "self.recv_now(false)"),
+        (7, "letfirst=queue.is_empty();", "crate::coop::spend();letfirst=queue.is_empty();"),
+        (8, "ifdone.is_none()", "iftrue"),
+        (8, "ifdone.is_err()", "iftrue"),
+        (8, "ifmetered{crate::coop::spend();}inner.readable.notify_guarded();", "inner.readable.notify_guarded();ifmetered{crate::coop::spend();}"),
         (3, "ifaccepted||*closed", "if*closed"),
         (3, "ifturn.granted", "if!turn.granted"),
         (3, "readers.grantable(request.ticket,", "readers.grantable(None,"),

@@ -91,7 +91,10 @@ fn blocked_attempts_leave_the_budget_for_a_ready_sibling() {
     LocalExecutor::new().run_until(async {
         let mut cx = Context::from_waker(Waker::noop());
         for _ in 0..ritsu::coop::DEFAULT_BUDGET {
-            assert!(std::pin::pin!(rx.recv()).as_mut().poll(&mut cx).is_pending());
+            assert!(std::pin::pin!(rx.recv())
+                .as_mut()
+                .poll(&mut cx)
+                .is_pending());
         }
         let mut send = std::pin::pin!(tx.send(1, 7));
         assert_eq!(send.as_mut().poll(&mut cx), Poll::Ready(Ok(())));

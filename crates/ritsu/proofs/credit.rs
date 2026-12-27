@@ -99,11 +99,10 @@ macro_rules! checked_credit {
 credit_steps!(checked_credit);
 
 macro_rules! checked_budget {
-    (fn credit_due<W>($q:ident:&BTreeMap<u128,W>, $t:ident:Option<u128>, $f:ident:usize)->bool $body:block) => {
+    (fn needs_budget($t:ident:Option<u128>, $f:ident:usize)->bool $body:block) => {
         verus! {
-            fn credit_due<W>($q:&BTreeMap<u128,W>, $t:Option<u128>, $f:usize)->(due:bool)
-                requires btree_map_wf($q),
-                ensures due==if $t.is_some(){!in_queue($q@,$t)}else{$f>0},
+            fn needs_budget($t:Option<u128>, $f:usize)->(due:bool)
+                ensures due==($t.is_none() && $f>0),
             $body
         }
     }
@@ -205,8 +204,8 @@ fn attempt<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,fr
 }
 
 // Match the locked decision after cloning the replacement observer.
-// Err returns the unused observer. The same live right remains usable by
-// attempt or drop_credit, including a ticket selected before this poll.
+// Only an unreserved take can be deferred. A previously selected
+// ticket already owns its grant and completes even at zero budget.
 fn budgeted_attempt<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,
     free:&mut usize,wake:W,empty:bool,Ghost(live):Ghost<Set<u128>>,Ghost(held):Ghost<nat>,
     cap:usize)->(out:Result<(bool,Option<W>),W>)
@@ -214,14 +213,13 @@ fn budgeted_attempt<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option
         balanced(old(q)@,live,*old(next),*old(free),held,cap),
         old(ticket).is_some() ==> live.contains(old(ticket).unwrap()),
     ensures btree_map_wf(final(q)),
-        out.is_err()==(empty && if old(ticket).is_some() {
-            !in_queue(old(q)@,*old(ticket))
-        } else { *old(free)>0 }),
+        out.is_err()==(empty && old(ticket).is_none() && *old(free)>0),
         match out {
             Err(unused) => unused==wake && final(q)@==old(q)@ && *final(ticket)==*old(ticket)
                 && *final(next)==*old(next) && *final(free)==*old(free)
                 && balanced(final(q)@,live,*final(next),*final(free),held,cap),
-            Ok((ready,old_wake)) => (!empty || !ready)
+            Ok((ready,old_wake)) => (!empty || !ready || old(ticket).is_some())
+                && (old(ticket).is_some() ==> ready==!in_queue(old(q)@,*old(ticket)))
                 && balanced(final(q)@,advance(live,*old(ticket),*final(ticket)),*final(next),
                     *final(free),if ready {held+1} else {held},cap)
                 && (ready ==> final(ticket).is_none() && old_wake==Some(wake))
@@ -229,7 +227,7 @@ fn budgeted_attempt<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option
                     && final(q)@==old(q)@.insert(final(ticket).unwrap(),wake)),
         },
 {
-    if empty && credit_due(q,*ticket,*free) { return Err(wake); }
+    if empty && needs_budget(*ticket,*free) { return Err(wake); }
     Ok(attempt(q,next,ticket,free,wake,Ghost(live),Ghost(held),cap))
 }
 
