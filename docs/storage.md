@@ -4627,3 +4627,55 @@ queue disposal. Both affinity policies are exercised. The Loom
 test cancels a temporary owner before rollback and now races the
 next observer against the actual rejected publication, removal
 and destructor. A reentrant destructor must see a closed anchor.
+
+### B388. Clone a surviving Weak while the payload is already gone
+
+The projected cycle can retain a second observer after the last
+active owner and payload have disappeared. Start with a stale count
+of two against a single physical anchor credit. The quiet retry
+must obtain a new anchor credit. Hold its loan across the original
+observer's release, reject a later upgrade from the copied observer,
+and return the physical slot through that copy. This exercises
+anchor reclamation without a payload permission in the final suffix.
+
+### B389. Drain arbitrary finite observer histories after payload retirement
+
+The counted-handle loop can start from the surviving allocation
+instead of always creating a fresh one. It accepts the last copied
+observer and its actual anchor permission from the checked cycle.
+An arbitrary finite sequence of clone attempts and selected drops
+then runs on that same allocation, including stale observations and
+swap removal. The slot remains closed until the last anchor callback
+takes it apart. The loop spends at most twice the trace length in
+visits, assuming the same quiet retry suffix and eventual disposal
+of surplus handles. The slab and queued cycles reuse this proof.
+
+### B390. Closed-anchor copies after unwind and during a racing debit
+
+The native unwind test exercises finite clone and swap-remove
+histories on the surviving weak anchor. Both the 16-step Miri
+sample and 256-step normal trace include head, tail and interior
+removals. Every attempted upgrade must fail. The Loom fixture races
+one closed-observer debit against a clone, then drops its predecessor
+and checks the remaining observer on both sides of the join.
+
+### B391. Exact attempt count after interference stops
+
+The projected retry loop can report the exact number of calls to
+clone_observed. A representable, nonzero stale candidate takes two
+calls and all other cases take one. The second call need not issue
+a CAS if the observed count is exhausted. A normal exclusive load
+takes one call, while the surviving observer takeover takes two.
+These bounds count decision attempts in the quiet suffix. They are
+not a wait-free bound under interference.
+
+### B392. Count clone attempts and physical debits in a finite suffix
+
+Charge each clone_observed call and every physical release one
+unit. A clone contributes at most two units and one additional
+handle. Releasing a nonfinal handle spends one unit and removes
+one handle. The invariant bounds spent units plus remaining handles
+by three per input command plus the initial credit. The slab group
+and closed anchor callbacks can therefore use the same 3n + 1 bound
+through the final release. The unit excludes user callbacks and
+allocator work. An overcharging mutation tests the bound.

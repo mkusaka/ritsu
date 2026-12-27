@@ -143,14 +143,14 @@ def project(owner, exact):
             let remaining=use_ref(body);"""),
         ("until_last(receipt,trace,|r:Lease<T>|", """
             let stored=(receipt,hold_table(slots));
-            let (result,Ghost(visits))=until_last(stored,trace,|r:StoredClaim<T>|"""),
+            let (result,Ghost(visits),Ghost(spent))=until_last(stored,trace,|r:StoredClaim<T>|"""),
         ("requires r==receipt,", "requires r==stored,"),
         ("ensures returned(v,node@.credit.resource().value().value.1,r.0,",
          "ensures returned(v,node@.credit.resource().value().value.1,r.0.0,"),
         ("final_drop(slots,free,groups,node,r,chain,active)\n    })", """
             final_drop(r.1,free,groups,node,r.0,chain,active)
         });
-        assert(visits<=2*trace.len());
+        assert(visits<=2*trace.len() && spent<=3*trace.len()+1);
         result"""),
     ):
         if source.count(old) != 1:
@@ -179,7 +179,8 @@ def verify(directory, verifier, owner, exact):
          "let rejected=group_claim!(\n        @steps false,", "assert(!*closed)"),
         ("hold_table", "let rest=root.release(Tracked(roots),|_:Table<T>| ()).unwrap_err()",
          "let rest:Tracked<Pool<Table<T>>> = Tracked(roots)", "assert(rest@.count.value()==1)"),
-        ("until_last", "let Tracked(rest)=removed.release(Tracked(pool),|_:T| ()).unwrap_err()",
+        ("drain_existing", "spent=spent+attempts;", "spent=spent+attempts+1;", "assert(spent+handles.len()<=3*i+1)"),
+        ("drain_existing", "let Tracked(rest)=removed.release(Tracked(pool),|_:T| ()).unwrap_err()",
          "let Tracked(rest):Tracked<Pool<T>> = Tracked(pool)", "assert(pool.count.value()==handles.len())"),
     ):
         if expanded.count(binding) != 1:
@@ -189,4 +190,4 @@ def verify(directory, verifier, owner, exact):
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or assertion not in mutant.stdout):
             raise RuntimeError(f"unexpected ownership mutation for {function}: {mutant.stdout}")
-    print("Slab projection matched. Four missing debits and one reopened claim rejected.")
+    print("Slab projection matched. Four missing debits, reopened claim and incorrect cost rejected.")

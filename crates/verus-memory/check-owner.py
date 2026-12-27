@@ -333,7 +333,9 @@ impl<T> Counted<T> {
     {
         proof {self.ownership.borrow().agree(&s.credit);}
         CLONE_LOAD
-        self.clone_until_quiet(previous,Tracked(&mut *s))
+        let (answer,Ghost(attempts))=self.clone_until_quiet(previous,Tracked(&mut *s));
+        assert(attempts==1);
+        answer
     }
 
     fn clone_observed(&self,seen:usize,Tracked(s):Tracked<&mut Pool<T>>)
@@ -364,11 +366,12 @@ impl<T> Counted<T> {
     // Interference stops after the initial observation. A stale candidate
     // loses once. Its returned word must drive the next native attempt.
     fn clone_until_quiet(&self,seen:usize,Tracked(s):Tracked<&mut Pool<T>>)
-        ->(out:Option<Counted<T>>)
+        ->(out:(Option<Counted<T>>,Ghost<nat>))
         requires linked(self.ptr.as_ptr(),old(s)),owns(old(s),&self.ownership@),
         ensures linked(self.ptr.as_ptr(),final(s)),owns(final(s),&self.ownership@),
             final(s).credit.resource()==old(s).credit.resource(),final(s).free==old(s).free,
-            match out {
+            out.1@==(if 0<seen<usize::MAX && seen!=old(s).count.value() {2nat} else {1nat}),
+            match out.0 {
                 None=>(seen==usize::MAX || seen==0 || old(s).count.value()==usize::MAX)
                     && final(s).count.value()==old(s).count.value(),
                 Some(new)=>0<seen<usize::MAX && new.ptr.as_ptr()==self.ptr.as_ptr()
@@ -376,16 +379,18 @@ impl<T> Counted<T> {
             },
     {
         let mut candidate=seen;
+        let ghost mut misses=0nat;
         loop
             invariant linked(self.ptr.as_ptr(),s),owns(s,&self.ownership@),
                 s.credit.resource()==old(s).credit.resource(),s.free==old(s).free,
                 s.count.value()==old(s).count.value(),
-                candidate==seen || (0<seen<usize::MAX && candidate==old(s).count.value()),
+                (candidate==seen && misses==0) ||
+                    (0<seen<usize::MAX && candidate==old(s).count.value() && candidate!=seen && misses==1),
             decreases if candidate==old(s).count.value() {0nat} else {1nat},
         {
             match self.clone_observed(candidate,Tracked(&mut *s)) {
-                Ok(answer)=>return answer,
-                Err(current)=>{candidate=current;},
+                Ok(answer)=>return (answer,Ghost(misses+1)),
+                Err(current)=>{candidate=current;proof {misses=misses+1;}},
             }
         }
     }
@@ -516,10 +521,44 @@ fn cancel_guarded<T>(weak:&Counted<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>
     let slot=weak.deref().borrow(Tracked(guard));
     cancel_pair(weak,Tracked(roots),slot,Tracked(&mut *owners))
 }
+#[verifier::spinoff_prover]
+fn retire_observers<T>(weak:Counted<Slot<T>>,trace:Vec<(bool,usize,usize)>,Tracked(roots):Tracked<Pool<Slot<T>>>,
+    Tracked(permit):Tracked<vstd::cell::pcell::PointsTo<Option<Counted<T>>>>)
+    requires linked(weak.ptr.as_ptr(),&roots),owns(&roots,&weak.ownership@),
+        roots.count.value()==1,permit.id()==roots.credit.resource().value().value.id(),
+        permit.value().is_none(),
+{
+    let a=weak.as_ptr();
+    let ghost saved=roots.credit.resource().value().value;
+    // A copied observer outlives the payload and the original
+    // observer. Its stale initial count must not reopen the slot.
+    assert(roots.count.value()==1);
+    let tracked mut current=roots;
+    let (candidate,Ghost(attempts))=weak.clone_until_quiet(2,Tracked(&mut current));
+    assert(attempts==2);
+    let tail=candidate.unwrap();
+    proof {tail.ownership.borrow().agree(&current.credit);}
+    let guard=tail.deref();
+    let Tracked(rest)=weak.release(Tracked(current),|_:Slot<T>| ()).unwrap_err();
+    assert(rest.count.value()==1);
+    let live_slot=use_ref(guard);
+    let closed=live_slot.borrow(Tracked(&permit));
+    let denied=upgrade_pair!(closed,entry,
+        verus_exec_expr!({assert(false);a}),
+        verus_exec_expr!({assert(false);entry.as_ptr()})
+    );
+    assert(denied.is_none());
+    let (_,Ghost(visits),Ghost(spent))=drain_existing(tail,Tracked(rest),trace,|cell:Slot<T>| requires cell==saved, {
+        let removed=cell.into_inner(Tracked(permit));
+        assert(removed.is_none());
+    });
+    assert(visits<=2*trace.len() && spent<=3*trace.len()+1);
+}
+
 // Both allocation receipts originate here. A real observer remains
 // live across the detached payload's callback and is the last root.
 #[verifier::spinoff_prover]
-fn checked_cycle<T>(value:T)->(out:T)
+fn checked_cycle<T>(value:T,trace:Vec<(bool,usize,usize)>)->(out:T)
     requires size_of::<Allocation<T>>()>0,size_of::<Allocation<Slot<T>>>()>0,
     ensures out==value,
 {
@@ -543,7 +582,6 @@ fn checked_cycle<T>(value:T)->(out:T)
 
     proof {weak.ownership.borrow().agree(&roots.credit);}
     let observer=weak.deref();
-    let ghost saved=*observer;
     // The original release loses its unlocked probe. A new pair
     // appears before it enters the lock. The survivor keeps a loan
     // through both the old payload debit and anchor field release.
@@ -594,10 +632,7 @@ fn checked_cycle<T>(value:T)->(out:T)
         verus_exec_expr!({assert(false);stored.as_ptr()})
     );
     assert(refused.is_none());
-    weak.release(Tracked(roots),|cell:Slot<T>| requires cell==saved, {
-        let removed=cell.into_inner(Tracked(permit));
-        assert(removed.is_none());
-    }).unwrap();
+    retire_observers(weak,trace,Tracked(roots),Tracked(permit));
     result
 }
 }
@@ -638,7 +673,7 @@ def controls(source):
     cases = (
         ("clone_observed", "Some(cloned_owner!(Self, self, credit))", "None"),
         ("clone_retry", "return Err(previous)", "return Err(seen)"),
-        ("clone_until_quiet", "Err(current)=>{candidate=current;}", "Err(_)=>return None"),
+        ("clone_until_quiet", "Err(current)=>{candidate=current;proof {misses=misses+1;}}", "Err(_)=>return (None,Ghost(1nat))"),
         ("release_locked", "slot.as_ref().unwrap().strong_count(Tracked(&rest))", "0usize"),
         ("drop_active", "release_locked(slot,p,active,Tracked(current))", "(None,Tracked(current))"),
         ("retain_pair", "return (Tracked(current),Upgrade::Closed);", "return (Tracked(current),Upgrade::AnchorFull);"),
@@ -662,6 +697,7 @@ if __name__ == "__main__":
     slabs = runpy.run_path(str(HERE / "check-slab.py"))
     report = boxes["check"](compact, exact, HELPERS["ordered"])
     source = checked_source().replace('"weak_raw.rs"', f'"{HERE}/proofs/weak_raw.rs"')
+    source += f'include!("{HERE}/proofs/support/owner_history.rs");\n'
     if args.show:
         if args.show == "slab":
             source = slabs["project"](source, exact)
