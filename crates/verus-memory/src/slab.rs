@@ -5,11 +5,7 @@ use super::sync::{
 use super::{Arena, Key, Strong};
 use std::borrow::Borrow;
 include!("count_steps.rs");
-macro_rules! rust_items {
-    ($($i:item)*) => { $($i)* };
-}
 include!("group_steps.rs");
-group_steps!(rust_items);
 
 // One admission reference plus one per acquisition group. No user callbacks in the
 // critical section. The final decrement owns removal from the arena.

@@ -72,21 +72,6 @@ macro_rules! pending_steps {
     };
 }
 
-// The active batch charges exactly one outstanding operation when
-// the generation check actually returned a live slot.
-#[allow(unused_macros)]
-macro_rules! debit_steps {
-    ($emit:ident) => {
-        $emit! {
-            fn debit<T>(item:Option<T>,left:&mut usize)->Option<T> {
-                let value=item?;
-                *left-=1;
-                Some(value)
-            }
-        }
-    };
-}
-
 // A later data CQE or failed marker cannot invalidate an earlier drain
 // in the same CQ window. Only an accepted marker bypasses data dispatch.
 macro_rules! observe_marker_steps {

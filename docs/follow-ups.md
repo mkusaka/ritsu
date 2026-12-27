@@ -78,7 +78,7 @@
   independent descriptor clones. Keep filesystem offset semantics external.
 - Repeat deadline refresh and cancellation cost on isolated hosts after
   idle join support. Separate lock and B-tree lookup time from scheduling.
-- Share the retry loop that the epoll and kqueue drivers currently duplicate.
+- Extend the [shared Linux and macOS retry loop](readiness-loop.md) checks to interference between readiness delivery and terminal failure.
 
 ## Concurrent integration checks
 

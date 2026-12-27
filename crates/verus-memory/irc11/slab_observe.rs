@@ -57,7 +57,7 @@ pub(super) fn detach<T>(slot:Occupied<T>,index:usize,generation:u64,
 
 include!("../src/group_steps.rs");
 use super::{Allocation,Node,Pool,Share,Groups,Group,Key,ViewSeen,
-    linked,owns,held,admission,bounded_debit,release,initial,retire_once,unwind_pending,size_of,ThreadView};
+    linked,owns,held,admission,bounded_debit,release,initial,unwind_pending,size_of,ThreadView};
 
 verus! {
 type Resident<T>=Tracked<Share<Node<T>>>;

@@ -1360,3 +1360,70 @@ and reaches the same cancellation turn. The proof returns the exact
 body and registration, accounts for the release and distinguishes
 withdrawal from a retained observer. A control loses that worker wake
 while keeping the capacity calculation intact.
+
+`linked_refill` runs issuance and removal against a previously used
+`AdmissionDeque` with any nonempty free chain. After owner dispatch the
+same chain is available, including its first index, with no growth in
+cell count. `boxed_refill` sends a typed allocation and cell permission
+through this route. It reads the active body, resolves interruption and
+withdrawal, reclaims the same emptied allocation, and reestablishes
+the lane relation for the surviving jobs. The allocation witness uses
+the checked `RawBox` adapter. Pinning and the production allocator remain
+separate. A control substitutes the old saturated live count after
+reclamation and must fail.
+
+`counter_prefix` proves the per-worker count equation at every cut of
+an arbitrary legal fleet history. The physical count equals live jobs
+plus undrained returns. Admission and inbound transfer require room
+after draining. A transfer removes a unit immediately at its source,
+and only the current owner posts a deferred return at release. The
+induction allows scans to collect a prefix of pending returns and
+allows other workers to act between any two updates. It assumes the
+physical count deltas and drain amounts, without requiring count
+agreement at each later cut. `cancel_after_history` uses the derived
+equation at an empty queue with a saturated physical count, admits a
+replacement and shows that cancellation restores the pre-admission
+logical live count. Matching a complete run of the Rust worker to such
+a history remains open.
+
+The executable projections for admission, dispatch, both ends of a
+steal, and release after Ready, interruption or close establish
+`counter_step`. The release cases can drain the newly posted credit in
+the same cut. `append_admission` extends an arbitrary legal history with
+the submission's actual queue, wake and live-count result. This closes
+the admission step without assuming its resulting count, while the
+prior history and its correspondence to the locked lane remain inputs.
+
+`append_steal` extends both counter histories with a single install
+event and the selected packet. The destination collects its pending
+returns, while the source retains its stale count. `append_return`
+uses the return publication itself to extend the current owner's
+history. `close_held_history` applies the worker stop projection,
+publishes the credit of a held task and drains it through the worker
+count query. It tracks the old waiter, the gate notification and the
+surviving queue through that operation. The final query uses the
+isolated atomic window where no further producer intervenes.
+
+`steal_then_close` composes these operations when a successful transfer
+triggers an immediate stop before the first poll. It returns the exact
+packet and destination wake, cancels the new charge at the destination,
+and keeps the source's unrelated pending credits intact. Independent
+edits between transfer and close require the longer history premises.
+The controls reject posting to the original home after a steal and
+reporting the source's live count for a query on the destination.
+
+`append_callback_close` permits arbitrary intervening fleet events
+during a held transfer, including a stop at any cut and requests for
+the transferred job. The concurrent steps must preserve its exclusive
+callback ownership. `boxed_callback_close` connects the typed
+allocation's physical steal to that history and the destination
+counter. Retirement preserves the source as it stands at callback
+return, including any subsequent refill. It returns the unstarted body
+for disposal and consumes the empty storage permission.
+
+`counted_interrupt` continues an arbitrary legal poll and counter
+history across worker disarm, cancellation, release and settlement.
+The queue ticket, claim and reply edits preserve both counters. Only
+the release spends the owner's charge. If the observer withdrew, the
+additional consume transition has no counter effect. Both continuations
+expose the resulting history and the exact physical live count.

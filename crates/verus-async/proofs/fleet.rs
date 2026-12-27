@@ -315,10 +315,12 @@ fn consume_abandoned<R,W>(Ghost(f):Ghost<Fleet>,Ghost(cap):Ghost<nat>,Ghost(j):G
     (observer,value)
 }
 
+// Matching a state here can generate the next state, which triggers
+// the same quantifier again. Matching the event avoids that chain.
 spec fn follows(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat)->bool {
         forall|i:int| 0<=i<events.len() ==> (
-            allowed(states[i],cap,events[i].0,events[i].1)
-            && #[trigger] states[i+1]==evolve(states[i],events[i].0,events[i].1))
+            allowed(states[i],cap,(#[trigger] events[i]).0,events[i].1)
+            && states[i+1]==evolve(states[i],events[i].0,events[i].1))
 }
 
 proof fn trace(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,n:nat)

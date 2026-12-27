@@ -358,6 +358,25 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
             super::wait_for_retry(wait).await;
         }
     """)
+    exact(channel, "impl<T,const SEND:bool> Drop for EndpointGroup<T,SEND>", """
+        fn drop(&mut self){self.shared.close(final_endpoint(SEND));}
+    """)
+    exact(channel, "fn close(&self,kind:CloseKind)", """
+        let(discard,guarded)=policy(kind);
+        let mut state=self.state.lock().unwrap();
+        let State{queue,closed,..}=&mut *state;
+        let(batch,discarded)=close_channel!(
+            close_fifo(queue,closed,discard),state.readers.batch(),state.writers.batch());
+        drop(state);
+        let changed=batch.is_some();
+        if let Some((readers,writers))=batch{
+            self.available.notify_all();
+            close_observers(readers.into_values().chain(writers.into_values()),guarded);
+        }
+        if let Some(values)=discarded{crate::primitives::run_batch(values,drop);}
+        changed
+    """)
+    exact(channel, "fn close_guarded(", "self.shared().close(CloseKind::ProducersGone);")
     exact(channel, "fn close_observers(", """
         if guarded{observers.for_each(wake_committed);}else{wake_batch(observers);}
     """)
@@ -704,6 +723,16 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
     exact(mailbox, "fn try_send(", "self.send_now(value,false)")
     exact(mailbox, "fn try_recv(", "self.inner.recv_now(false)")
     for text, operation in [
+        (channel, "impl<T> Clone for $endpoint<T>{fn clone(&self)->Self{Self(self.0.clone())}}"),
+        (channel, "common!(Sender);"),
+        (channel, "common!(Receiver);"),
+        (channel, "observers!(SingleSender);"),
+        (channel, "observers!(SingleReceiver);"),
+        (channel, "type Producers<T>=EndpointGroup<T,true>;type Consumers<T>=EndpointGroup<T,false>;"),
+        (channel, "pub struct Sender<T>(Arc<Producers<T>>);"),
+        (channel, "pub struct Receiver<T>(Arc<Consumers<T>>);"),
+        (channel, "pub struct SingleSender<T>(Producers<T>);"),
+        (channel, "pub struct SingleReceiver<T>(Consumers<T>);"),
         (channel, "wait_for_retry(waiting.0.as_mut().unwrap()).await;waiting.1.take().unwrap()"),
         (channel, "impl<T> Drop for SendInput<T>{fn drop(&mut self){if std::mem::needs_drop::<T>()&&self.0.is_some(){abandon_input(None,None,&mut self.0);}}}"),
         (priority, "self.send_guarded(priority,super::SendInput(Some(value)))"),
@@ -771,6 +800,13 @@ if __name__ == "__main__":
     )]
     check(*inputs)
     changes = [
+        (2, "Self(self.0.clone())", "Self(self.0)"),
+        (2, "common!(Receiver);", "observers!(Receiver);"),
+        (2, "final_endpoint(SEND)", "final_endpoint(!SEND)"),
+        (2, "typeConsumers<T>=EndpointGroup<T,false>", "typeConsumers<T>=EndpointGroup<T,true>"),
+        (2, "state.readers.batch(),state.writers.batch()", "state.writers.batch(),state.readers.batch()"),
+        (2, "close_fifo(queue,closed,discard)", "close_fifo(queue,closed,false)"),
+        (2, "self.shared().close(CloseKind::ProducersGone)", "self.shared().close(CloseKind::ConsumersGone)"),
         (2, "self.writer,self.reader,wake_committed", "self.reader,self.writer,wake_committed"),
         (2, "observers.for_each(wake_committed)", "drop(observers)"),
         (2, "wake_batch(observers);", "drop(observers);"),

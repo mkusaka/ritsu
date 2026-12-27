@@ -1414,3 +1414,191 @@ fn boxed_poll_history<T,H,B,O>(dst:&mut crate::Locked<T,H>,value:T,serial:u64,
     (out.0,out.1,out.2,out.3,out.4,out.5,out.6,out.7,log)
 }
 }
+
+// Apply the counter cut to an actual free-list cell, even when other
+// jobs still have outstanding capacity. The owner immediately removes
+// the typed packet and restores the identical free chain.
+verus! {
+#[verifier::spinoff_prover]
+fn linked_refill<T>(q:&mut AdmissionDeque<(bool,T,u64)>,live:&mut usize,returned:usize,
+        packet:(bool,T,u64),cap:usize,Ghost(free):Ghost<Seq<usize>>,Ghost(p):Ghost<Fleet>,
+        Ghost(w):Ghost<nat>,Ghost(selected):Ghost<usize>,Ghost(scan):Ghost<(usize,nat,nat,usize,bool)>)
+        ->(out:((bool,T,u64),u64))
+    requires consistent(p,cap as nat),*old(live)==cap,
+        carries(old(q),Seq::empty(),free,Seq::empty(),p,w,cap,returned),
+        0<free.len()<usize::MAX,!p.workers[w].closed,
+        !p.jobs.contains_key(identity(w,packet)),
+        crate::live::credited_cut(cap,returned,selected,scan.0,scan.1,scan.2,scan.3,scan.4),
+    ensures out==(packet,packet.2),*final(live)==scan.3,
+        final(q).cells.len()==old(q).cells.len(),fresh(final(q))==fresh(old(q)),({
+            let j=identity(w,packet);
+            let active=super::refill_install(p,j,w);
+            &&& consistent(active,cap as nat) && held_for_callback(active,j,w)
+            &&& !active.jobs[j].aborted && !active.workers[w].closed
+            &&& carries(final(q),Seq::empty(),free,Seq::empty(),active,w,scan.3,0)
+        }),
+{
+    let ghost none=Seq::<usize>::empty();
+    let ghost id=fresh(q);
+    let ghost j=identity(w,packet);
+    let ghost admitted=evolve(p,j,Action::Admit);
+    proof {
+        assert(vacant(q,free,0));
+        assert(id==free[0]);
+        assert(p.workers[w].live<cap);
+    }
+    let receipt=issue_link(q,live,returned,packet,Ghost(none),Ghost(free),Ghost(none),
+        Ghost(p),Ghost(w),Ghost(cap as nat));
+    let ghost slots=none.push(id);
+    let ghost movers=added(none,none,id,packet.0);
+    let ghost rest=remaining(free);
+    proof {
+        assert(items(old(q),none).len()==0);
+        assert(items(q,slots)[0]==packet);
+        assert(aligned(q,slots,0));
+        assert(remaining_mobile(q,slots,movers,0) =~= none);
+        assert(slots.remove(0) =~= none);
+        assert(seq![slots[0]]+rest =~= free) by {
+            assert forall|i:int|0<=i<free.len() implies #[trigger] free[i]==(seq![slots[0]]+rest)[i] by {
+                if i>0 {assert(rest[i-1]==free[i]);}
+            }
+        }
+    }
+    let entry=owner_link(q,*live,Ghost(slots),Ghost(rest),Ghost(movers),Ghost(admitted),
+        Ghost(w),Ghost(cap as nat),Ghost(0usize));
+    assert(carries(q,none,free,none,super::refill_install(p,j,w),w,*live,0));
+    (entry,receipt)
+}
+}
+
+// Cancel a task after the return-funded reuse of a physical free-list
+// cell. Use a typed allocation with a unique cell permission and return
+// the body to the disposer before consuming its deallocation right.
+verus! {
+#[verifier::spinoff_prover]
+fn boxed_refill<T,B,O>(q:&mut AdmissionDeque<(bool,Storage<T>,u64)>,cap:usize,returned:usize,
+        value:T,movable:bool,serial:u64,wake:B,observer:O,early:bool,withdrawn:bool,
+        Ghost(free):Ghost<Seq<usize>>,Ghost(p):Ghost<Fleet>,Ghost(w):Ghost<nat>,
+        Ghost(selected):Ghost<usize>,Ghost(scan):Ghost<(usize,nat,nat,usize,bool)>)
+        ->(out:(T,Option<B>,Option<O>,Result<Option<O>,u64>,Slot<u64,O>,usize))
+    requires consistent(p,cap as nat),
+        carries(old(q),Seq::empty(),free,Seq::empty(),p,w,cap,returned),
+        0<free.len()<usize::MAX,!p.workers[w].closed,
+        !p.jobs.contains_key(identity(w,(movable,(),serial))),
+        crate::live::credited_cut(cap,returned,selected,scan.0,scan.1,scan.2,scan.3,scan.4),
+    ensures out.0==value,out.1==Some(wake),out.5+returned==cap,
+        final(q).cells.len()==old(q).cells.len(),fresh(final(q))==fresh(old(q)),
+        if withdrawn {
+            out.2==Some(observer) && out.3==Err(serial) && out.4==Slot::<u64,O>::Taken
+        } else {
+            out.2.is_none() && out.3==Ok(Some(observer)) && out.4==Slot::<u64,O>::Finished(serial)
+        },({
+            let j=identity(w,(movable,(),serial));
+            let run=began(super::refill_install(p,j,w),j);
+            let done=settled_cancel(delivered(run,j,early),j,withdrawn);
+            &&& consistent(done,cap as nat)
+            &&& carries(final(q),Seq::empty(),free,Seq::empty(),done,w,out.5,0)
+            &&& done.jobs[j].rights.destroyed==1 && done.jobs[j].rights.written==1
+        }),
+{
+    let packet=(movable,Storage::create(value),serial);
+    let ghost address=packet.1.ptr;
+    let ghost j=identity(w,packet);
+    let ghost active=super::refill_install(p,j,w);
+    let mut live=cap;
+    let (entry,join)=linked_refill(q,&mut live,returned,packet,cap,
+        Ghost(free),Ghost(p),Ghost(w),Ghost(selected),Ghost(scan));
+    let mut worker=Some(None::<B>);
+    let ghost cuts=seq![active];
+    let ghost events=Seq::<(Job,Action)>::empty();
+    let started=begin_after_callback(&mut worker,wake,Ghost(cuts),Ghost(events),
+        Ghost(cap as nat),Ghost(j),Ghost(w));
+    assert(started.0);
+    let seen=read_active(entry.1.ptr,Tracked(entry.1.block.borrow()),Tracked(entry.1.contents.borrow()));
+    assert(*seen==value && entry.1.ptr==address);
+    let ghost run=began(active,j);
+    let ghost end=delivered(run,j,early);
+    let signal=request_across_pending(&mut worker,early,Ghost(run),Ghost(cap as nat),Ghost(j),Ghost(w));
+    assert(worker.is_none());
+    let decision=worker_plan(&worker,false);
+    assert(decision==Some(false));
+    let mut lane=crate::Locked::<T,()>{refusing:false,closed:false,live,
+        movable:0,queue:Vec::new(),waiter:None,work:false,idle:false};
+    proof {
+        let none=Seq::<usize>::empty();
+        assert(queue_ids(w,items(q,none)).to_set() =~= Set::<Job>::empty());
+        assert(queue_ids(w,lane.queue@).to_set() =~= Set::<Job>::empty());
+        assert(lane_represents(lane,end.workers[w],0));
+    }
+    let (token,cleared)=entry.1.clear(Ghost(value));
+    assert(cleared.ptr==address);
+    let pending=crate::live::Closing::window(0,false);
+    let (asked,body,removed,result,slot,gate,armed,report)=settle_interrupted(
+        &mut lane,&mut worker,(movable,token,join),observer,withdrawn,pending,Ghost(0usize),
+        signal,Ghost(end),Ghost(cap as nat),Ghost(j),Ghost(w));
+    assert(gate.holds(0) && !armed && report==Some(lane.live));
+    proof {
+        let done=settled_cancel(end,j,withdrawn);
+        let none=Seq::<usize>::empty();
+        assert(queue_ids(w,lane.queue@).to_set() =~= Set::<Job>::empty());
+        assert(lane_represents(lane,done.workers[w],0));
+        assert(carries(q,none,free,none,done,w,lane.live,0));
+    }
+    cleared.reclaim();
+    (body,asked,removed,result,slot,lane.live)
+}
+}
+
+// Follow a stolen unstarted payload across an arbitrary callback
+// history. Closure on the destination does not consume a subsequent
+// replacement at the source.
+verus! {
+#[verifier::spinoff_prover]
+fn boxed_callback_close<T,H>(dst:&mut crate::Locked<T,H>,value:T,serial:u64,
+        pending:crate::live::Closing,Ghost(prior):Ghost<usize>,
+        Ghost(w):Ghost<nat>,Ghost(d):Ghost<nat>,Ghost(cap):Ghost<nat>,
+        Ghost(j):Ghost<Job>,Ghost(at):Ghost<int>,
+        Ghost(a):Ghost<Seq<Fleet>>,Ghost(b):Ghost<Seq<(Job,Action)>>,
+        Ghost(counts):Ghost<Seq<(usize,usize)>>,Ghost(drains):Ghost<Seq<usize>>)
+        ->(out:(T,u64,crate::live::Closing,bool,Option<usize>))
+    requires 0<cap<=usize::MAX,w!=d,j==identity(w,(true,(),serial)),
+        a[0]==installed(w,d,(true,(),serial)),
+        super::counter_history(a,b,cap,d,counts,drains),counts[0]==(1usize,0usize),
+        counts.last()==(old(dst).live,prior),pending.holds(prior),
+        forall|i:int|0<=i<b.len() ==> concurrent(j,b[i]),
+        0<=at<a.len(),a[at].workers[d].closed,a.last().workers.contains_key(w),
+        lane_represents(*old(dst),a.last().workers[d],prior),
+    ensures out.0==value,out.1==serial,out.2.holds(0),!out.2.armed(),
+        out.3==pending.armed(),out.4==Some(final(dst).live),
+        final(dst).closed,final(dst).live+prior+1==old(dst).live,
+        final(dst).queue@==old(dst).queue@,({
+            let retired=evolve(a.last(),j,Action::Release);
+            &&& consistent(retired,cap) && !allowed(retired,cap,j,Action::Release)
+            &&& lane_represents(*final(dst),retired.workers[d],0)
+            &&& retired.workers[w]==a.last().workers[w]
+            &&& retired.jobs[j].owner==d && retired.jobs[j].released
+            &&& retired.jobs[j].rights==owner_retire(new_rights())
+            &&& super::counter_history(a.push(retired),b.push((j,Action::Release)),cap,d,
+                    counts.push((final(dst).live,0usize)),drains.push((prior+1) as usize))
+        }),
+{
+    let packet=(true,Storage::create(value),serial);
+    let ghost address=packet.1.ptr;
+    let (entry,join,owner,thief)=issue_and_claim(packet,true,Ghost(w),Ghost(d),Ghost(cap));
+    proof {
+        assert(a[0]==installed(w,d,packet));
+        assert(counts[0]==(thief,0usize));
+        assert(held_for_callback(a[0],j,d));
+    }
+    let (token,cleared)=entry.1.clear(Ghost(value));
+    assert(cleared.ptr==address);
+    let (gate,armed,left)=super::append_callback_close(dst,pending,Ghost(prior),Ghost(a),Ghost(b),
+        Ghost(cap),Ghost(j),Ghost(d),Ghost(at),Ghost(counts),Ghost(drains));
+    proof {
+        let retired=evolve(a.last(),j,Action::Release);
+        assert(retired.workers[w]==a.last().workers[w]);
+    }
+    cleared.reclaim();
+    (token,join,gate,armed,left)
+}
+}

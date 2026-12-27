@@ -97,16 +97,6 @@ fn debit<T>(p:*mut Allocation<Node<T>>,Tracked(s):Tracked<&Pool<Node<T>>>,
 }
 }
 
-macro_rules! retirement {
-    (fn retire_once($r:ident:&mut bool)->bool $body:block) => {
-        verus! {
-            fn retire_once($r:&mut bool)->(out:bool)
-                ensures *final($r),out==!*old($r),
-            $body
-        }
-    };
-}
-group_steps!(retirement);
 
 verus! {
 fn initial<T>(value:T,Ghost(key):Ghost<Key>)

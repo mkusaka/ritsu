@@ -190,11 +190,19 @@ def locked_projection(text):
         let anchor = anchor_start!(owner.clone(), entry, Mutex::new(entry), cell, Strong::new(cell),);
         Self { owner: Some(owner), anchor, }
     """)
-    exact(text, "downgrade", "Weak { anchor: self.anchor.clone(), }")
+    downgrade = exact(text, "downgrade", "Weak { anchor: self.anchor.clone(), }")
     exact(text, "deref", 'self.owner.as_deref().expect("active owner")')
     active, weak = text.split("impl<T> Clone for Weak<T>", 1)
     exact(active, "clone", "self.clone_with(Strong::clone)")
-    exact(weak, "clone", "Self { anchor: self.anchor.clone(), }")
+    copy = exact(weak, "clone", "Self { anchor: self.anchor.clone(), }")
+    # Both public constructors move precisely the newly minted anchor
+    # credit. Keep the actual field initializer in each projection.
+    downgrade = downgrade.replace("Weak {", "ObserverCopy {").replace(
+        "self.anchor.clone()", "anchor.clone_once(Tracked(&mut roots)).unwrap()")
+    copy = copy.replace("Self {", "ObserverCopy {").replace(
+        "self.anchor.clone()", "candidate.unwrap()")
+    if any("self." in cut or "ObserverCopy {" not in cut for cut in (downgrade, copy)):
+        raise ValueError("review weak observer projection")
     destructor = exact(text, "drop", """
         let owner = self.owner.take().expect("active owner");
         release_or_lock!(
@@ -251,7 +259,7 @@ def locked_projection(text):
                 .replace(",(),", ",verus_exec_expr!((None,Tracked(current))),")
                 .replace("release_locked(&self.anchor,active,Strong::strong_count)",
                          "verus_exec_expr!(release_locked(slot,p,active,Tracked(current)))"))
-    return init, pair, dispatch, (release.replace("drop(owner);", "let Tracked(rest)=owner.release(Tracked(pool),|_:T| ()).unwrap_err();")
+    return init, pair, dispatch, downgrade, copy, (release.replace("drop(owner);", "let Tracked(rest)=owner.release(Tracked(pool),|_:T| ()).unwrap_err();")
             .replace("detach_then_unlock!(", "let detached=detach_then_unlock!(")
             .replace('observe(slot.as_ref().expect("activeanchor"))',
                      "verus_exec_expr!(slot.as_ref().unwrap().strong_count(Tracked(&rest)))")
@@ -522,6 +530,10 @@ fn cancel_guarded<T>(weak:&Counted<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>
     let slot=weak.deref().borrow(Tracked(guard));
     cancel_pair(weak,Tracked(roots),slot,Tracked(&mut *owners))
 }
+struct ObserverCopy<T> {
+    anchor:Counted<Slot<T>>,
+}
+
 #[verifier::spinoff_prover]
 fn retire_observers<T>(weak:Counted<Slot<T>>,trace:Vec<(bool,usize,usize)>,Tracked(roots):Tracked<Pool<Slot<T>>>,
     Tracked(permit):Tracked<vstd::cell::pcell::PointsTo<Option<Counted<T>>>>)
@@ -537,7 +549,7 @@ fn retire_observers<T>(weak:Counted<Slot<T>>,trace:Vec<(bool,usize,usize)>,Track
     let tracked mut current=roots;
     let (candidate,Ghost(attempts))=weak.clone_until_quiet(2,Tracked(&mut current));
     assert(attempts==2);
-    let tail=candidate.unwrap();
+    let ObserverCopy{anchor:tail}=NATIVE_COPY;
     proof {tail.ownership.borrow().agree(&current.credit);}
     let guard=tail.deref();
     let Tracked(rest)=weak.release(Tracked(current),|_:Slot<T>| ()).unwrap_err();
@@ -634,7 +646,7 @@ fn checked_cycle<T>(value:T,trace:Vec<(bool,usize,usize)>)->(out:T)
     let owner=Counted{ptr:owner_pointer!(new p),ownership:initial};
     let ((a,Tracked(mut roots),root),Tracked(mut permit))=INITIAL_SOURCE;
     let anchor=Counted{ptr:owner_pointer!(new a),ownership:root};
-    let weak=anchor.clone_once(Tracked(&mut roots)).unwrap();
+    let ObserverCopy{anchor:weak}=NATIVE_DOWNGRADE;
     assert(owns(&roots,&anchor.ownership@));
     assert(owns(&roots,&weak.ownership@));
     assert(owns(&owners,&permit.value().unwrap().ownership@));
@@ -724,8 +736,12 @@ def checked_source():
             continue
         raise ValueError(f"Strong mutation survived: {mutation}")
     weak = (HERE / "src/weak.rs").read_text()
-    init, pair, dispatch, locked = locked_projection(weak)
-    for old, new in [("upgrade_pair!(self.owner,", "upgrade_pair!(None,"),
+    init, pair, dispatch, downgrade, copy, locked = locked_projection(weak)
+    observer = weak.split("impl<T> Clone for Weak<T>", 1)[1].split("#[cfg(test)]", 1)[0]
+    for old, new in [(method(weak.split("#[cfg(test)]", 1)[0], "downgrade"),
+                      "Weak { anchor: self.anchor, }"),
+                     (method(observer, "clone"), "Self { anchor: self.anchor, }"),
+                     ("upgrade_pair!(self.owner,", "upgrade_pair!(None,"),
                      ("drop(owner);", ""), ("drop(slot),", "(),"),
                      ("Strong::strong_count", "|_| 1")]:
         try:
@@ -734,7 +750,8 @@ def checked_source():
             continue
         raise ValueError(f"weak ownership mutation survived: {old}")
     return (projection.replace("LOCKED_SOURCE", locked).replace("UPGRADE_SOURCE", pair)
-            .replace("INITIAL_SOURCE", init).replace("DROP_SOURCE", dispatch))
+            .replace("INITIAL_SOURCE", init).replace("DROP_SOURCE", dispatch)
+            .replace("NATIVE_DOWNGRADE", downgrade).replace("NATIVE_COPY", copy))
 
 
 def controls(source):
@@ -836,4 +853,4 @@ if __name__ == "__main__":
         (boxes["verify"],),
         (verify_owner_controls,),
     ))
-    print("Strong projection matched, fifteen source and eight verifier mutations rejected.")
+    print("Strong projection matched, seventeen source and eight verifier mutations rejected.")

@@ -1,44 +1,5 @@
 include!("storage.rs");
 include!("../src/arena_steps.rs");
-macro_rules! checked_arena {
-    (struct Cell<T> $fields:tt
-     fn allocate_cell<T>($s:ident:&mut Vec<Cell<T>>,$f:ident:&mut Option<usize>,$x:ident:T)
-        ->(usize,u64) $alloc:block
-     fn retire_cell<T>($slot:ident:&mut Cell<T>,$idx:ident:usize,$free:ident:&mut Option<usize>)
-        ->Option<T> $retire:block) => {
-        verus! {
-            struct Cell<T> $fields
-            fn allocate_cell<T>($s:&mut Vec<Cell<T>>,$f:&mut Option<usize>,$x:T)
-                ->(out:(usize,u64))
-                requires match *old($f) {
-                    Some(i)=>i<old($s).len() && old($s)@[i as int].value.is_none(),
-                    None=>old($s).len()<usize::MAX,
-                },
-                ensures match *old($f) {
-                    Some(i)=>out==(i,old($s)@[i as int].generation)
-                        && *final($f)==old($s)@[i as int].next
-                        && final($s)@==old($s)@.update(i as int,Cell{
-                            generation:out.1,value:Some($x),next:None}),
-                    None=>out==(old($s).len() as usize,0u64) && final($f).is_none()
-                        && final($s)@==old($s)@.push(Cell{generation:0,value:Some($x),next:None}),
-                },
-            $alloc
-            fn retire_cell<T>($slot:&mut Cell<T>,$idx:usize,$free:&mut Option<usize>)
-                ->(out:Option<T>)
-                requires old($slot).value.is_some(),old($slot).next.is_none(),
-                ensures out==old($slot).value,final($slot).value.is_none(),
-                    if old($slot).generation==u64::MAX {
-                        final($slot).generation==u64::MAX && final($slot).next.is_none()
-                        && *final($free)==*old($free)
-                    } else {
-                        final($slot).generation==old($slot).generation+1
-                        && final($slot).next==*old($free) && *final($free)==Some($idx)
-                    },
-            $retire
-        }
-    };
-}
-arena_steps!(checked_arena);
 
 verus! {
 spec fn link(chain:Seq<usize>,j:int)->Option<usize> {

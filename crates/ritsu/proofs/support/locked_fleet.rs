@@ -48,6 +48,8 @@ fn checked_admit<F,H>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
         !final(inbox).closed,final(inbox).waiter.is_none(),({
         let j=identity(w,(movable,future,serial));
         let after=evolve(f,j,Action::Admit);
+        &&& counter_step((old(inbox).live,returned),(final(inbox).live,0usize),cap as nat,
+            counter_effect(f,w,(j,Action::Admit)),returned)
         &&& allowed(f,cap as nat,j,Action::Admit)
         &&& consistent(after,cap as nat)
         &&& lane_represents(*final(inbox),after.workers[w],0)
@@ -134,6 +136,8 @@ fn checked_dispatch<F,H>(inbox:&mut Locked<F,H>,directory:bool,waiter:H,
         final(inbox).waiter==if old(inbox).waiter.is_some() {old(inbox).waiter} else {Some(waiter)},({
         let j=identity(w,out.0);
         let after=evolve(f,j,Action::Install(w));
+        &&& counter_step((old(inbox).live,prior_count),(final(inbox).live,prior_count),cap,
+            counter_effect(f,w,(j,Action::Install(w))),0usize)
         &&& allowed(f,cap,j,Action::Install(w))
         &&& consistent(after,cap)
         &&& lane_represents(*final(inbox),after.workers[w],prior_count)
@@ -180,6 +184,10 @@ fn checked_steal<F,H>(src:&mut Locked<F,H>,dst:&mut Locked<F,H>,id:usize,victim:
         final(src).live+final(dst).live+returned==old(src).live+old(dst).live,({
             let j=identity(victim as nat,old(src).queue@[at as int]);
             let after=evolve(f,j,Action::Install(id as nat));
+            &&& counter_step((old(src).live,stale),(final(src).live,stale),cap as nat,
+                counter_effect(f,victim as nat,(j,Action::Install(id as nat))),0usize)
+            &&& counter_step((old(dst).live,returned),(final(dst).live,0usize),cap as nat,
+                counter_effect(f,id as nat,(j,Action::Install(id as nat))),returned)
             &&& allowed(f,cap as nat,j,Action::Install(id as nat))
             &&& consistent(after,cap as nat)
             &&& lane_represents(*final(src),after.workers[victim as nat],stale)
@@ -258,6 +266,8 @@ fn retire_closed<F,H>(dst:&mut Locked<F,H>,pending:crate::live::Closing,
         final(dst).closed,final(dst).live+prior+1==old(dst).live,final(dst).queue@==old(dst).queue@,({
         let end=states[events.len() as int];
         let next=evolve(end,j,Action::Release);
+        &&& counter_step((old(dst).live,prior),(final(dst).live,0usize),cap,
+            counter_effect(end,w,(j,Action::Release)),(prior+1) as usize)
         &&& consistent(next,cap)
         &&& lane_represents(*final(dst),next.workers[w],0)
         &&& !allowed(next,cap,j,Action::Release)
@@ -573,6 +583,8 @@ fn ready_with_abort<F,H,R,O,B>(dst:&mut Locked<F,H>,worker:&mut Option<Option<B>
         final(dst).live+prior+1==old(dst).live,final(dst).queue@==old(dst).queue@,({
             let before=if requested {evolve(f,j,Action::Request)} else {f};
             let done=joined_result(before,j);
+            &&& counter_step((old(dst).live,prior),(final(dst).live,0usize),cap,
+                counter_effect(before,w,(j,Action::Release)),(prior+1) as usize)
             &&& consistent(done,cap)
             &&& lane_represents(*final(dst),done.workers[w],0)
             &&& done.jobs[j].rights==taken_right() && done.jobs[j].aborted==requested
@@ -1435,6 +1447,8 @@ fn settle_interrupted<F,H,B,O>(dst:&mut Locked<F,H>,worker:&mut Option<Option<B>
             let next=evolve(claimed,j,Action::Release);
             let done=settled_cancel(end,j,withdrawn);
             &&& end.workers[w].closed ==> next==evolve(end,j,Action::Release)
+            &&& counter_step((old(dst).live,prior),(final(dst).live,0usize),cap,
+                counter_effect(claimed,w,(j,Action::Release)),(prior+1) as usize)
             &&& consistent(done,cap) && done.workers==next.workers
             &&& done.jobs[j].rights==if withdrawn {taken_right()} else {cleared_right()}
             &&& done.jobs[j].rights.destroyed==1 && done.jobs[j].rights.written==1
@@ -1723,5 +1737,686 @@ fn refill_cancel<F,H,O,B>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
         inbox,&mut worker,entry,observer,withdrawn,pending,Ghost(0usize),claimed,
         Ghost(delivered(run,j,early)),Ghost(cap as nat),Ghost(j),Ghost(w));
     (notify,signal,body,removed,result,slot,cleared,ask)
+}
+}
+
+// The physical live word includes published returns until the serial
+// inbox holder drains them. A steal transfers a live unit directly.
+// Only the owner at release time posts a deferred unit.
+verus! {
+spec fn counter_effect(p:Fleet,w:nat,e:(Job,Action))->(int,int) {
+    let j=e.0;
+    let owner=p.jobs[j].owner;
+    match e.1 {
+        Action::Admit=>if w==j.home {(1,0)} else {(0,0)},
+        Action::Install(dst)=>if dst==owner {(0,0)}
+            else if w==owner {(-1,0)} else if w==dst {(1,0)} else {(0,0)},
+        Action::Release=>if w==owner {(0,1)} else {(0,0)},
+        _=>(0,0),
+    }
+}
+
+spec fn counters_fit(p:Fleet,w:nat,cap:nat,c:(usize,usize))->bool {
+    &&& p.workers.contains_key(w)
+    &&& c.0<=cap
+    &&& c.0==p.workers[w].live+c.1
+}
+
+spec fn counter_step(old_count:(usize,usize),next:(usize,usize),
+        cap:nat,effect:(int,int),drained:usize)->bool {
+    &&& drained<=old_count.1+effect.1
+    &&& next.0+drained==old_count.0+effect.0
+    &&& next.1+drained==old_count.1+effect.1
+    &&& effect.0==1 ==> old_count.0 < cap+drained
+}
+
+#[verifier::spinoff_prover]
+proof fn counter_action(p:Fleet,w:nat,cap:nat,j:Job,a:Action)
+    requires consistent(p,cap),p.workers.contains_key(w),allowed(p,cap,j,a),
+    ensures ({
+        let after=evolve(p,j,a);
+        let delta=counter_effect(p,w,(j,a));
+        &&& after.workers.contains_key(w)
+        &&& after.workers[w].live+delta.1==p.workers[w].live+delta.0
+        &&& delta.0<=1
+    }),
+{
+    if p.jobs.contains_key(j) && p.jobs[j].owner==w && !p.jobs[j].released {
+        assert(ties(p,w,j));
+        assert(p.workers[w].held.contains(j));
+        assert(p.workers[w].live>0);
+    }
+    match a {
+        Action::Install(dst)=>{
+            if dst!=p.jobs[j].owner && w==p.jobs[j].owner {
+                assert(p.workers[w].live>0);
+            }
+        },
+        Action::Release=>{if w==p.jobs[j].owner {assert(p.workers[w].live>0);}},
+        _=>{},
+    }
+}
+
+spec fn counter_history(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,w:nat,
+        counts:Seq<(usize,usize)>,drains:Seq<usize>)->bool {
+    &&& states.len()==events.len()+1 && consistent(states[0],cap) && follows(states,events,cap)
+    &&& counts.len()==states.len() && drains.len()==events.len()
+    &&& counters_fit(states[0],w,cap,counts[0])
+    &&& forall|i:int|0<=i<events.len() ==> counter_step(counts[i],#[trigger] counts[i+1],
+        cap,counter_effect(states[i],w,events[i]),drains[i])
+}
+
+#[verifier::spinoff_prover]
+proof fn counter_prefix(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,w:nat,
+        counts:Seq<(usize,usize)>,drains:Seq<usize>,n:nat)
+    requires counter_history(states,events,cap,w,counts,drains),n<=events.len(),
+    ensures counters_fit(states[n as int],w,cap,counts[n as int]),
+    decreases n,
+{
+    if n>0 {
+        let i=n-1;
+        counter_prefix(states,events,cap,w,counts,drains,i as nat);
+        trace(states,events,cap,i as nat);
+        let (j,a)=events[i];
+        let p=states[i];
+        assert(states[i+1]==evolve(p,j,a));
+        assert(allowed(p,cap,j,a));
+        counter_action(p,w,cap,j,a);
+        let delta=counter_effect(p,w,events[i]);
+        assert(counter_step(counts[i],counts[i+1],cap,delta,drains[i]));
+        assert(counts[i+1].0<=cap);
+        assert(counts[i+1].0==states[i+1].workers[w].live+counts[i+1].1);
+    }
+}
+}
+
+// Derive the capacity side of the lane representation at the end of
+// an arbitrary history. No per-cut agreement with abstract live counts
+// is assumed. The physical and abstract queues are empty at this cut.
+verus! {
+#[verifier::spinoff_prover]
+fn cancel_after_history<F,H,O,B>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
+        movable:bool,directory:bool,future:F,serial:u64,park:H,wake:B,
+        observer:O,early:bool,withdrawn:bool,pending:crate::live::Closing,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,Ghost(w):Ghost<nat>,
+        Ghost(counts):Ghost<Seq<(usize,usize)>>,Ghost(drains):Ghost<Seq<usize>>,
+        Ghost(selected):Ghost<usize>,Ghost(scan):Ghost<(usize,nat,nat,usize,bool)>)
+        ->(out:(Option<H>,Option<B>,F,Option<O>,Result<Option<O>,u64>,Slot<u64,O>,
+            crate::live::Closing,bool))
+    requires counter_history(states,events,cap as nat,w,counts,drains),pending.holds(0),
+        counts.last()==(cap,returned),old(inbox).live==cap,old(inbox).movable==0,
+        !states.last().workers[w].closed,states.last().workers[w].queued==Set::<Job>::empty(),
+        old(inbox).queue.len()==0,!old(inbox).closed,!old(inbox).refusing,movable ==> directory,
+        !states.last().jobs.contains_key(identity(w,(movable,future,serial))),
+        crate::live::credited_cut(cap,returned,selected,scan.0,scan.1,scan.2,scan.3,scan.4),
+    ensures final(inbox).live==states.last().workers[w].live,final(inbox).queue.len()==0,
+        out.0==old(inbox).waiter,out.1==Some(wake),out.2==future,
+        out.6.holds(0),!out.6.armed(),out.7==pending.armed(),
+        if withdrawn {
+            out.3==Some(observer) && out.4==Err(serial) && out.5==Slot::<u64,O>::Taken
+        } else {
+            out.3.is_none() && out.4==Ok(Some(observer)) && out.5==Slot::<u64,O>::Finished(serial)
+        },
+{
+    let ghost f=states.last();
+    proof {
+        let n=events.len();
+        counter_prefix(states,events,cap as nat,w,counts,drains,n);
+        trace(states,events,cap as nat,n);
+        assert(f==states[n as int]);
+        assert(counts.last()==counts[n as int]);
+        assert(counters_fit(f,w,cap as nat,(cap,returned)));
+        assert(f.workers[w].worker==w);
+        let ids=queue_ids(w,inbox.queue@);
+        assert(ids.no_duplicates());
+        assert(ids.to_set() =~= Set::<Job>::empty());
+        assert(lane_represents(*inbox,f.workers[w],returned));
+    }
+    refill_cancel(inbox,cap,returned,movable,directory,future,serial,park,wake,
+        observer,early,withdrawn,pending,Ghost(f),Ghost(w),Ghost(selected),Ghost(scan))
+}
+}
+
+// Each concrete operation extends a history by its own two count
+// observations. The next cut does not assume a fresh inbox.
+verus! {
+#[verifier::spinoff_prover]
+proof fn existing_event(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,i:int)
+    requires follows(states,events,cap),states.len()==events.len()+1,0<=i<events.len(),
+    ensures allowed(states[i],cap,events[i].0,events[i].1),
+        states[i+1]==evolve(states[i],events[i].0,events[i].1),
+{}
+
+#[verifier::spinoff_prover]
+proof fn append_follows(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,j:Job,a:Action)
+    requires follows(states,events,cap),states.len()==events.len()+1,allowed(states.last(),cap,j,a),
+    ensures follows(states.push(evolve(states.last(),j,a)),events.push((j,a)),cap),
+{
+    let q=states.push(evolve(states.last(),j,a));
+    let e=events.push((j,a));
+    assert(follows(q,e,cap)) by {
+        assert forall|i:int|0<=i<e.len() implies (
+            allowed(q[i],cap,(#[trigger] e[i]).0,e[i].1)
+            && q[i+1]==evolve(q[i],e[i].0,e[i].1)) by {
+            if i<events.len() {
+                existing_event(states,events,cap,i);
+                assert(q[i]==states[i] && q[i+1]==states[i+1] && e[i]==events[i]);
+            } else {
+                assert(i==events.len() && q[i]==states.last() && e[i]==(j,a));
+                assert(q[i+1]==evolve(states.last(),j,a));
+            }
+        }
+        assert(forall|i:int| 0<=i<e.len() ==> (
+            allowed(q[i],cap,(#[trigger] e[i]).0,e[i].1)
+            && q[i+1]==evolve(q[i],e[i].0,e[i].1)));
+    }
+}
+
+#[verifier::spinoff_prover]
+proof fn extend_counters(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,w:nat,
+        counts:Seq<(usize,usize)>,drains:Seq<usize>,j:Job,a:Action,
+        next:(usize,usize),drained:usize)
+    requires counter_history(states,events,cap,w,counts,drains),
+        allowed(states.last(),cap,j,a),
+        counter_step(counts.last(),next,cap,counter_effect(states.last(),w,(j,a)),drained),
+    ensures counter_history(states.push(evolve(states.last(),j,a)),events.push((j,a)),cap,w,
+            counts.push(next),drains.push(drained)),
+        counters_fit(evolve(states.last(),j,a),w,cap,next),
+{
+    let after=evolve(states.last(),j,a);
+    let q=states.push(after);
+    let e=events.push((j,a));
+    let c=counts.push(next);
+    let d=drains.push(drained);
+    let n=events.len();
+    assert(states.last()==states[n as int] && counts.last()==counts[n as int]);
+    assert(follows(states,events,cap));
+    append_follows(states,events,cap,j,a);
+    assert forall|i:int|0<=i<e.len() implies
+        counter_step(c[i],#[trigger] c[i+1],cap,counter_effect(q[i],w,e[i]),d[i]) by {
+        if i<n {
+            assert(counter_step(counts[i],counts[i+1],cap,counter_effect(states[i],w,events[i]),drains[i]));
+        } else {assert(i==n);}
+    }
+    assert(states.len()>0 && counts.len()>0);
+    assert(q[0]==states[0] && c[0]==counts[0]);
+    assert(consistent(q[0],cap));
+    assert(counters_fit(q[0],w,cap,c[0]));
+    assert(follows(q,e,cap));
+    assert(q.len()==e.len()+1 && q.len()==c.len() && e.len()==d.len());
+    assert(counter_history(q,e,cap,w,c,d));
+    counter_prefix(q,e,cap,w,c,d,e.len());
+}
+}
+
+// A legal prior history and a physical lane ending at the last cut
+// can be continued using the production submission projection.
+verus! {
+#[verifier::spinoff_prover]
+fn append_admission<F,H>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
+        movable:bool,directory:bool,future:F,serial:u64,Ghost(w):Ghost<nat>,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
+        Ghost(counts):Ghost<Seq<(usize,usize)>>,Ghost(drains):Ghost<Seq<usize>>)
+        ->(out:(u64,Option<H>))
+    requires counter_history(states,events,cap as nat,w,counts,drains),
+        counts.last()==(old(inbox).live,returned),old(inbox).live < cap+returned,
+        lane_represents(*old(inbox),states.last().workers[w],returned),
+        !old(inbox).closed,!old(inbox).refusing,movable ==> directory,
+        !states.last().jobs.contains_key(identity(w,(movable,future,serial))),
+    ensures out==(serial,old(inbox).waiter),final(inbox).waiter.is_none(),
+        final(inbox).queue@==old(inbox).queue@.push((movable,future,serial)),({
+            let j=identity(w,(movable,future,serial));
+            let after=evolve(states.last(),j,Action::Admit);
+            &&& counter_history(states.push(after),events.push((j,Action::Admit)),cap as nat,w,
+                    counts.push((final(inbox).live,0usize)),drains.push(returned))
+            &&& lane_represents(*final(inbox),after.workers[w],0)
+            &&& counters_fit(after,w,cap as nat,(final(inbox).live,0usize))
+        }),
+{
+    let ghost j=identity(w,(movable,future,serial));
+    let ghost f=states.last();
+    proof {
+        let n=events.len();
+        counter_prefix(states,events,cap as nat,w,counts,drains,n);
+        trace(states,events,cap as nat,n);
+        assert(f==states[n as int] && counts.last()==counts[n as int]);
+        assert(f.workers[w].live<cap);
+    }
+    let issued=checked_admit(inbox,cap,returned,movable,directory,future,serial,Ghost(f),Ghost(w));
+    proof {
+        extend_counters(states,events,cap as nat,w,counts,drains,j,Action::Admit,(inbox.live,0usize),returned);
+    }
+    issued
+}
+}
+
+// The same install event extends the two worker histories. Source
+// returns are left pending; only the destination exchanges its count.
+verus! {
+#[verifier::spinoff_prover]
+fn append_steal<F,H>(src:&mut Locked<F,H>,dst:&mut Locked<F,H>,id:usize,victim:usize,
+        at:usize,returned:usize,cap:usize,Ghost(stale):Ghost<usize>,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
+        Ghost(left):Ghost<Seq<(usize,usize)>>,Ghost(a):Ghost<Seq<usize>>,
+        Ghost(right):Ghost<Seq<(usize,usize)>>,Ghost(b):Ghost<Seq<usize>>)
+        ->(out:Option<((bool,F,u64),usize)>)
+    requires id!=victim,
+        counter_history(states,events,cap as nat,victim as nat,left,a),
+        counter_history(states,events,cap as nat,id as nat,right,b),
+        left.last()==(old(src).live,stale),right.last()==(old(dst).live,returned),
+        lane_represents(*old(src),states.last().workers[victim as nat],stale),
+        lane_represents(*old(dst),states.last().workers[id as nat],returned),
+        !old(src).closed,!old(dst).closed,old(dst).live < cap+returned,
+        old(dst).queue.len()==0,old(src).movable>0,
+        at<old(src).queue.len(),old(src).queue@[at as int].0,
+        forall|i:int|at<i<old(src).queue.len() ==> !(#[trigger] old(src).queue@[i]).0,
+    ensures out==Some((old(src).queue@[at as int],id)),
+        final(src).queue@==old(src).queue@.remove(at as int),
+        final(src).live+final(dst).live+returned==old(src).live+old(dst).live,({
+            let j=identity(victim as nat,old(src).queue@[at as int]);
+            let after=evolve(states.last(),j,Action::Install(id as nat));
+            let timeline=states.push(after);
+            let trace2=events.push((j,Action::Install(id as nat)));
+            &&& consistent(after,cap as nat) && held_for_callback(after,j,id as nat)
+            &&& lane_represents(*final(src),after.workers[victim as nat],stale)
+            &&& lane_represents(*final(dst),after.workers[id as nat],0)
+            &&& counter_history(timeline,trace2,cap as nat,victim as nat,
+                left.push((final(src).live,stale)),a.push(0usize))
+            &&& counter_history(timeline,trace2,cap as nat,id as nat,
+                right.push((final(dst).live,0usize)),b.push(returned))
+        }),
+{
+    let ghost f=states.last();
+    let ghost w=victim as nat;
+    let ghost v=id as nat;
+    let ghost j=identity(w,src.queue@[at as int]);
+    proof {
+        let n=events.len();
+        counter_prefix(states,events,cap as nat,w,left,a,n);
+        counter_prefix(states,events,cap as nat,v,right,b,n);
+        trace(states,events,cap as nat,n);
+        assert(f==states[n as int]);
+        assert(left.last()==left[n as int] && right.last()==right[n as int]);
+        assert(counters_fit(f,w,cap as nat,(src.live,stale)));
+        assert(counters_fit(f,v,cap as nat,(dst.live,returned)));
+        assert(f.workers[v].live<cap);
+    }
+    let claimed=checked_steal(src,dst,id,victim,at,returned,cap,Ghost(f),Ghost(stale));
+    proof {
+        let event=Action::Install(v);
+        extend_counters(states,events,cap as nat,w,left,a,j,event,(src.live,stale),0usize);
+        extend_counters(states,events,cap as nat,v,right,b,j,event,(dst.live,0usize),returned);
+    }
+    claimed
+}
+}
+
+// The producer hands a reservation back before any admission scanner
+// takes the counter. In particular, a stolen job charges the destination.
+verus! {
+#[verifier::spinoff_prover]
+fn append_return(live:usize,pending:crate::live::Closing,Ghost(n):Ghost<usize>,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
+        Ghost(counts):Ghost<Seq<(usize,usize)>>,Ghost(drains):Ghost<Seq<usize>>,
+        Ghost(cap):Ghost<nat>,Ghost(w):Ghost<nat>,Ghost(j):Ghost<Job>)
+        ->(out:(crate::live::Closing,bool))
+    requires counter_history(states,events,cap,w,counts,drains),
+        counts.last()==(live,n),pending.holds(n),
+        allowed(states.last(),cap,j,Action::Release),states.last().jobs[j].owner==w,
+    ensures n<live,out.0.holds((n+1) as usize),!out.0.armed(),out.1==pending.armed(),({
+        let after=evolve(states.last(),j,Action::Release);
+        let c=(live,(n+1) as usize);
+        &&& counter_history(states.push(after),events.push((j,Action::Release)),cap,w,
+            counts.push(c),drains.push(0usize))
+        &&& counters_fit(after,w,cap,c)
+        &&& consistent(after,cap) && !allowed(after,cap,j,Action::Release)
+    }),
+{
+    proof {
+        let f=states.last();
+        let k=events.len();
+        counter_prefix(states,events,cap,w,counts,drains,k);
+        trace(states,events,cap,k);
+        assert(f==states[k as int] && counts.last()==counts[k as int]);
+        assert(ties(f,w,j));
+        assert(f.workers[w].held.contains(j));
+        assert(f.workers[w].live>0);
+        assert(n<live);
+        preserve(f,cap,j,Action::Release);
+        extend_counters(states,events,cap,w,counts,drains,j,Action::Release,
+            (live,(n+1) as usize),0usize);
+    }
+    pending.add(Ghost(n))
+}
+}
+
+// A returning transfer callback finds its owner closed. Keep the
+// already accepted body out of the queue, publish exactly one return,
+// and observe the drained count through the worker query.
+verus! {
+#[verifier::spinoff_prover]
+fn close_held_history<F,H>(inbox:&mut Locked<F,H>,pending:crate::live::Closing,
+        Ghost(n):Ghost<usize>,Ghost(cap):Ghost<nat>,Ghost(w):Ghost<nat>,Ghost(j):Ghost<Job>,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
+        Ghost(counts):Ghost<Seq<(usize,usize)>>,Ghost(drains):Ghost<Seq<usize>>)
+        ->(out:(Option<H>,crate::live::Closing,bool,Option<usize>))
+    requires counter_history(states,events,cap,w,counts,drains),
+        counts.last()==(old(inbox).live,n),pending.holds(n),
+        held_for_callback(states.last(),j,w),
+        lane_represents(*old(inbox),states.last().workers[w],n),
+    ensures out.0==old(inbox).waiter,out.1.holds(0),!out.1.armed(),
+        out.2==pending.armed(),out.3==Some(final(inbox).live),
+        final(inbox).closed && final(inbox).waiter.is_none(),
+        final(inbox).queue@==old(inbox).queue@,final(inbox).live+n+1==old(inbox).live,({
+            let stopped=evolve(states.last(),j,Action::Stop(w));
+            let retired=evolve(stopped,j,Action::Release);
+            &&& consistent(retired,cap) && !allowed(retired,cap,j,Action::Release)
+            &&& lane_represents(*final(inbox),retired.workers[w],0)
+            &&& counter_history(states.push(stopped).push(retired),
+                events.push((j,Action::Stop(w))).push((j,Action::Release)),cap,w,
+                counts.push(counts.last()).push((final(inbox).live,0usize)),
+                drains.push(0usize).push((n+1) as usize))
+        }),
+{
+    let ghost f=states.last();
+    let ghost stopped=evolve(f,j,Action::Stop(w));
+    proof {
+        let k=events.len();
+        counter_prefix(states,events,cap,w,counts,drains,k);
+        trace(states,events,cap,k);
+        assert(f==states[k as int] && counts.last()==counts[k as int]);
+    }
+    let notify=checked_stop(inbox,Ghost(f),Ghost(w),Ghost(cap),Ghost(n),Ghost(j));
+    let ghost path=states.push(stopped);
+    let ghost steps=events.push((j,Action::Stop(w)));
+    let ghost cuts=counts.push(counts.last());
+    let ghost scans=drains.push(0usize);
+    proof {
+        extend_counters(states,events,cap,w,counts,drains,j,Action::Stop(w),counts.last(),0usize);
+        assert(path.last()==stopped && cuts.last()==(inbox.live,n));
+        assert(stopped.workers[w].closed);
+        assert(held_for_callback(stopped,j,w));
+        assert(allowed(stopped,cap,j,Action::Release));
+        local_headroom(*inbox,stopped,cap,j,w,n);
+    }
+    let (posted,asked)=append_return(inbox.live,pending,Ghost(n),Ghost(path),Ghost(steps),
+        Ghost(cuts),Ghost(scans),Ghost(cap),Ghost(w),Ghost(j));
+    let (cleared,report)=read_outstanding(inbox,posted,Ghost((n+1) as usize));
+    proof {
+        let after=evolve(stopped,j,Action::Release);
+        let amount=(n+1) as usize;
+        assert(ties(stopped,w,j));
+        assert(stopped.workers[w].queued.remove(j) =~= stopped.workers[w].queued);
+        assert(after.workers[w].queued==stopped.workers[w].queued);
+        assert(lane_represents(*inbox,after.workers[w],0));
+        extend_counters(path,steps,cap,w,cuts,scans,j,Action::Release,(inbox.live,0usize),amount);
+    }
+    (notify,cleared,asked,report)
+}
+}
+
+// The callback can trigger shutdown synchronously. No further queue
+// edit is needed to return the destination's newly charged credit.
+verus! {
+#[verifier::spinoff_prover]
+fn steal_then_close<F,H>(src:&mut Locked<F,H>,dst:&mut Locked<F,H>,id:usize,victim:usize,
+        at:usize,returned:usize,cap:usize,pending:crate::live::Closing,Ghost(stale):Ghost<usize>,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
+        Ghost(left):Ghost<Seq<(usize,usize)>>,Ghost(a):Ghost<Seq<usize>>,
+        Ghost(right):Ghost<Seq<(usize,usize)>>,Ghost(b):Ghost<Seq<usize>>)
+        ->(out:((bool,F,u64),Option<H>,crate::live::Closing,bool,Option<usize>))
+    requires id!=victim,pending.holds(0),
+        counter_history(states,events,cap as nat,victim as nat,left,a),
+        counter_history(states,events,cap as nat,id as nat,right,b),
+        left.last()==(old(src).live,stale),right.last()==(old(dst).live,returned),
+        lane_represents(*old(src),states.last().workers[victim as nat],stale),
+        lane_represents(*old(dst),states.last().workers[id as nat],returned),
+        !old(src).closed,!old(dst).closed,old(dst).live < cap+returned,
+        old(dst).queue.len()==0,old(src).movable>0,
+        at<old(src).queue.len(),old(src).queue@[at as int].0,
+        forall|i:int|at<i<old(src).queue.len() ==> !(#[trigger] old(src).queue@[i]).0,
+    ensures out.0==old(src).queue@[at as int],out.2.holds(0),!out.2.armed(),
+        out.3==pending.armed(),out.4==Some(final(dst).live),
+        final(dst).closed && final(dst).waiter.is_none(),
+        final(src).queue@==old(src).queue@.remove(at as int),
+        final(src).live+final(dst).live+returned+1==old(src).live+old(dst).live,({
+            let w=id as nat;
+            let j=identity(victim as nat,out.0);
+            let held=evolve(states.last(),j,Action::Install(w));
+            let stopped=evolve(held,j,Action::Stop(w));
+            let retired=evolve(stopped,j,Action::Release);
+            &&& consistent(retired,cap as nat) && !allowed(retired,cap as nat,j,Action::Release)
+            &&& lane_represents(*final(dst),retired.workers[w],0)
+            &&& lane_represents(*final(src),retired.workers[victim as nat],stale)
+            &&& retired.jobs[j].released && retired.jobs[j].owner==w
+        }),
+{
+    let ghost j=identity(victim as nat,src.queue@[at as int]);
+    let ghost w=id as nat;
+    let ghost f=states.last();
+    let ghost held=evolve(f,j,Action::Install(w));
+    let ghost path=states.push(held);
+    let ghost steps=events.push((j,Action::Install(w)));
+    let handover=append_steal(src,dst,id,victim,at,returned,cap,Ghost(stale),Ghost(states),
+        Ghost(events),Ghost(left),Ghost(a),Ghost(right),Ghost(b));
+    let ghost cuts=right.push((dst.live,0usize));
+    let ghost scans=b.push(returned);
+    assert(path.last()==held && cuts.last()==(dst.live,0usize));
+    let (notify,cleared,asked,seen)=close_held_history(dst,pending,
+        Ghost(0usize),Ghost(cap as nat),Ghost(w),Ghost(j),Ghost(path),Ghost(steps),Ghost(cuts),Ghost(scans));
+    proof {
+        let stopped=evolve(held,j,Action::Stop(w));
+        let retired=evolve(stopped,j,Action::Release);
+        assert(stopped.jobs[j].owner==w);
+        assert(retired.workers[victim as nat]==held.workers[victim as nat]);
+    }
+    (handover.unwrap().0,notify,cleared,asked,seen)
+}
+}
+
+// The stop may occur at any point. Other workers may continue
+// taking and offering jobs during the callback. Its own reservation
+// remains at the destination until this final retirement.
+verus! {
+#[verifier::spinoff_prover]
+fn append_callback_close<F,H>(dst:&mut Locked<F,H>,pending:crate::live::Closing,
+        Ghost(prior):Ghost<usize>,Ghost(states):Ghost<Seq<Fleet>>,
+        Ghost(events):Ghost<Seq<(Job,Action)>>,Ghost(cap):Ghost<nat>,
+        Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(at):Ghost<int>,
+        Ghost(counts):Ghost<Seq<(usize,usize)>>,Ghost(drains):Ghost<Seq<usize>>)
+        ->(out:(crate::live::Closing,bool,Option<usize>))
+    requires counter_history(states,events,cap,w,counts,drains),
+        counts.last()==(old(dst).live,prior),pending.holds(prior),
+        held_for_callback(states[0],j,w),
+        forall|i:int|0<=i<events.len() ==> concurrent(j,events[i]),
+        0<=at<states.len(),states[at].workers[w].closed,
+        lane_represents(*old(dst),states.last().workers[w],prior),
+    ensures out.0.holds(0),!out.0.armed(),out.1==pending.armed(),out.2==Some(final(dst).live),
+        final(dst).closed,final(dst).live+prior+1==old(dst).live,final(dst).queue@==old(dst).queue@,({
+            let end=states.last();
+            let retired=evolve(end,j,Action::Release);
+            &&& consistent(retired,cap) && !allowed(retired,cap,j,Action::Release)
+            &&& lane_represents(*final(dst),retired.workers[w],0)
+            &&& retired.jobs[j].owner==w && retired.jobs[j].released
+            &&& retired.jobs[j].rights==owner_retire(fresh())
+            &&& counter_history(states.push(retired),events.push((j,Action::Release)),cap,w,
+                    counts.push((final(dst).live,0usize)),drains.push((prior+1) as usize))
+            &&& forall|k:nat|k!=w && end.workers.contains_key(k) ==>
+                #[trigger] retired.workers[k]==end.workers[k]
+        }),
+{
+    proof {
+        assert(states.last()==states[events.len() as int]);
+        retire_after_callback(states,events,cap,j,w,at);
+    }
+    let answer=retire_closed(dst,pending,Ghost(prior),Ghost(states),Ghost(events),
+        Ghost(cap),Ghost(j),Ghost(w),Ghost(at));
+    proof {
+        extend_counters(states,events,cap,w,counts,drains,j,Action::Release,
+            (dst.live,0usize),(prior+1) as usize);
+    }
+    answer
+}
+}
+
+// Keep all four sequences together while appending local worker events.
+// Wake, claim and reply transitions do not change either counter.
+verus! {
+struct CounterTrace {
+    states:Seq<Fleet>,
+    events:Seq<(Job,Action)>,
+    counts:Seq<(usize,usize)>,
+    drains:Seq<usize>,
+}
+
+impl CounterTrace {
+    spec fn legal(self,w:nat,cap:nat)->bool {
+        counter_history(self.states,self.events,cap,w,self.counts,self.drains)
+    }
+
+    spec fn end(self)->Fleet { self.states.last() }
+
+    spec fn count(self)->(usize,usize) { self.counts.last() }
+
+    spec fn append(self,j:Job,a:Action,count:(usize,usize),n:usize)->Self {
+        CounterTrace {
+            states:self.states.push(evolve(self.end(),j,a)),
+            events:self.events.push((j,a)),
+            counts:self.counts.push(count),
+            drains:self.drains.push(n),
+        }
+    }
+
+    spec fn wake(self,j:Job,r:Rights)->Self {
+        self.append(j,Action::Local(Event::Wake,r),self.count(),0)
+    }
+}
+
+#[verifier::spinoff_prover]
+proof fn append_wake(t:CounterTrace,w:nat,cap:nat,j:Job,r:Rights)
+    requires t.legal(w,cap),allowed(t.end(),cap,j,Action::Local(Event::Wake,r)),
+    ensures t.wake(j,r).legal(w,cap),t.wake(j,r).count()==t.count(),
+        t.wake(j,r).end()==evolve(t.end(),j,Action::Local(Event::Wake,r)),
+        t.wake(j,r).events.len()==t.events.len()+1,
+{
+    let a=Action::Local(Event::Wake,r);
+    assert(counter_effect(t.end(),w,(j,a))==(0int,0int));
+    extend_counters(t.states,t.events,cap,w,t.counts,t.drains,j,a,t.count(),0usize);
+}
+}
+
+// A cancellation counts only once, between the claim and the reply.
+// Withdrawing the result consumes the receipt but no additional credit.
+verus! {
+spec fn cancel_path(t:CounterTrace,j:Job,withdrawn:bool,live:usize)->CounterTrace {
+    let claimed=t.wake(j,queue_ticket()).wake(j,take_ticket());
+    let released=claimed.append(j,Action::Release,(live,0usize),(t.count().1+1) as usize);
+    let resolved=released.wake(j,cleared_right());
+    if withdrawn {resolved.wake(j,taken_right())} else {resolved}
+}
+
+#[verifier::spinoff_prover]
+proof fn append_claim(t:CounterTrace,w:nat,cap:nat,j:Job)
+    requires t.legal(w,cap),consistent(t.end(),cap),held_for_callback(t.end(),j,w),
+    ensures ({
+        let claimed=t.wake(j,queue_ticket()).wake(j,take_ticket());
+        &&& claimed.legal(w,cap) && claimed.end()==claimed_local(t.end(),j)
+        &&& claimed.count()==t.count() && claimed.events.len()==t.events.len()+2
+    }),
+{
+    assert(queue_or_join(fresh(),queue_ticket()));
+    append_wake(t,w,cap,j,queue_ticket());
+    assert(queue_or_join(queue_ticket(),take_ticket()));
+    append_wake(t.wake(j,queue_ticket()),w,cap,j,take_ticket());
+}
+
+#[verifier::spinoff_prover]
+proof fn append_reply(t:CounterTrace,w:nat,cap:nat,j:Job,withdrawn:bool)
+    requires t.legal(w,cap),t.end().jobs.contains_key(j),t.end().jobs[j].released,
+        t.end().jobs[j].rights==owner_retire(take_ticket()),
+    ensures ({
+        let resolved=t.wake(j,cleared_right());
+        let done=if withdrawn {resolved.wake(j,taken_right())} else {resolved};
+        &&& done.legal(w,cap) && done.count()==t.count()
+        &&& done.events.len()==t.events.len()+(if withdrawn {2int}else{1int})
+    }),
+{
+    assert(queue_or_join(owner_retire(take_ticket()),cleared_right()));
+    append_wake(t,w,cap,j,cleared_right());
+    if withdrawn {
+        assert(queue_or_join(cleared_right(),taken_right()));
+        append_wake(t.wake(j,cleared_right()),w,cap,j,taken_right());
+    }
+}
+
+#[verifier::spinoff_prover]
+proof fn append_cancel_sequence(t:CounterTrace,w:nat,cap:nat,j:Job,withdrawn:bool,live:usize)
+    requires t.legal(w,cap),consistent(t.end(),cap),held_for_callback(t.end(),j,w),
+        t.end().jobs[j].aborted,live+t.count().1+1==t.count().0,
+    ensures ({
+        let done=cancel_path(t,j,withdrawn,live);
+        &&& done.legal(w,cap) && done.count()==(live,0usize)
+        &&& done.end()==settled_cancel(t.end(),j,withdrawn)
+        &&& done.events.len()==t.events.len()+(if withdrawn {5int}else{4int})
+    }),
+{
+    append_claim(t,w,cap,j);
+    let claimed=t.wake(j,queue_ticket()).wake(j,take_ticket());
+    let count=(live,0usize);
+    let n=(t.count().1+1) as usize;
+    let released=claimed.append(j,Action::Release,count,n);
+    abort_held(t.end(),cap,j,w);
+    assert(claimed.end().jobs[j].owner==w);
+    assert(counter_step(claimed.count(),count,cap,
+        counter_effect(claimed.end(),w,(j,Action::Release)),n));
+    extend_counters(claimed.states,claimed.events,cap,w,claimed.counts,claimed.drains,
+        j,Action::Release,count,n);
+    assert(released.end()==cancellation_release(t.end(),j));
+    assert(released.end().jobs.contains_key(j));
+    append_reply(released,w,cap,j,withdrawn);
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn counted_interrupt<F,H,B,O>(dst:&mut Locked<F,H>,worker:&mut Option<Option<B>>,
+        job:(bool,F,u64),observer:O,withdrawn:bool,
+        pending:crate::live::Closing,Ghost(prior):Ghost<usize>,
+        Ghost(t):Ghost<CounterTrace>,
+        Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(idx):Ghost<nat>)
+        ->(out:(Option<B>,F,Option<O>,Result<Option<O>,u64>,Slot<u64,O>,
+            crate::live::Closing,bool,Option<usize>))
+    requires t.legal(w,cap),t.count()==(old(dst).live,prior),idx < t.events.len(),
+        at_poll(t.states[0],j,w,poll_marks(t.events,j,0)),
+        forall|i:int|0<=i<t.events.len() ==> #[trigger] poll_action(t.states[i],j,t.events[i].0,t.events[i].1),
+        t.events[idx as int]==(j,Action::Request),!poll_marks(t.events,j,idx).requested,
+        old(worker).is_some(),old(worker).unwrap().is_some(),
+        poll_marks(t.events,j,t.events.len()).woken,poll_marks(t.events,j,t.events.len()).suspended,
+        j==identity(j.home,job),lane_represents(*old(dst),t.end().workers[w],prior),
+        pending.holds(prior),
+    ensures out.0==old(worker).unwrap(),final(worker).is_none(),out.1==job.1,
+        final(dst).live+prior+1==old(dst).live,final(dst).queue@==old(dst).queue@,
+        out.5.holds(0),!out.5.armed(),out.6==pending.armed(),out.7==Some(final(dst).live),
+        if withdrawn {
+            out.2==Some(observer) && out.3==Err(job.2) && out.4==Slot::<u64,O>::Taken
+        } else {
+            out.2.is_none() && out.3==Ok(Some(observer)) && out.4==Slot::<u64,O>::Finished(job.2)
+        },({
+            let next=cancel_path(t,j,withdrawn,final(dst).live);
+            &&& next.legal(w,cap) && next.count()==(final(dst).live,0usize)
+            &&& next.end()==settled_cancel(t.end(),j,withdrawn)
+            &&& next.events.len()==t.events.len()+(if withdrawn {5int}else{4int})
+            &&& consistent(next.end(),cap)
+            &&& lane_represents(*final(dst),next.end().workers[w],0)
+            &&& next.end().jobs[j].rights.destroyed==1 && next.end().jobs[j].rights.written==1
+            &&& represents(next.end().jobs[j].rights,out.4)
+        }),
+{
+    let wake=interrupted_poll(worker,Ghost(t.states),Ghost(t.events),Ghost(cap),Ghost(j),Ghost(w),Ghost(idx));
+    assert(t.end()==t.states[t.events.len() as int]);
+    let answer=settle_interrupted(dst,worker,job,observer,withdrawn,pending,Ghost(prior),
+        wake,Ghost(t.end()),Ghost(cap),Ghost(j),Ghost(w));
+    proof {append_cancel_sequence(t,w,cap,j,withdrawn,dst.live);}
+    answer
 }
 }

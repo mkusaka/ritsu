@@ -3,8 +3,6 @@ use std::ops::Deref;
 
 include!("weak_steps.rs");
 include!("upgrade_steps.rs");
-macro_rules! items { ($($i:item)*) => { $($i)* }; }
-weak_steps!(items);
 
 type Anchor<T> = Strong<Mutex<Option<Strong<T>>>>;
 

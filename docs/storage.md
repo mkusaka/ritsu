@@ -6263,3 +6263,80 @@ restate those contracts. Allocation reuses the definitions from
 the included release client. The final-owner mutation changes only
 the executable comparison and checks the same contract diagnostic.
 Unsafe operations, release ordering and allocation layout are unchanged.
+
+### B558. Direct contracts for the weak anchor cut
+
+The two threshold decisions are ordinary Rust functions under both
+memory models. The lock-free debit still requires a count above two
+and the locked detachment still requires exactly the anchor's last
+credit. The original Option value moves out in that case only. Both
+negative controls target the executable branches without altering
+their postconditions. The native weak module no longer needs an
+item-emitting macro.
+
+### B559. Keep FIFO contracts next to slot movement
+
+Both FIFO operations use identical slice and cursor types in Rust and
+Verus. Their native definitions now carry the wrapped-index contracts,
+including the exact rejected item and unchanged storage for a full
+ring. The FIFO refinement and its higher-level deque clients still use
+the same pos function. The negative control mutates the executable
+head step without touching the specification.
+
+### B560. Check the growth bound on the call used by the deque
+
+A full deque now invokes the checked capacity_for function directly
+instead of expanding arithmetic twice. It rejects sizes above half
+of usize::MAX before multiplication, requests four slots below two
+and doubles larger permitted sizes. The growth loop still uses its
+existing transfer invariant. The zero-capacity regression changes only
+the production return expression and checks the strict growth bound.
+
+### B561. Why the static inventory now reports weak.rs
+
+Removing the native item emitter in B558 lets the scanner classify
+the complete weak.rs file as a direct Loom include. No Rust proof
+root includes that entire file. check-owner.py reads it separately
+and projects its constructor, paired retention, release dispatch and
+locked withdrawal. Its source checks reject a missing owner, omitted
+release, retained lock and substituted count. Inspect the result with
+`python3 crates/verus-memory/check-owner.py --show owner`. This still
+leaves the complete compiled module and the surrounding mutex and
+destructor implementations outside the static claim.
+
+### B562. Consume both native weak observer constructors
+
+The downgrade and Weak clone methods contain ordinary record
+initializers. The checker can project these directly by replacing
+only the record type and its anchor clone expression. The generated
+owner cycle now consumes the fields constructed by both native
+methods. Downgrade uses the live root's counted retain. Cloning
+after payload teardown keeps the retry with a stale observation
+and carries the resulting anchor into the final deallocation proof.
+Both constructors had previously been checked only for source shape.
+
+### B563. Reject unretained observer constructors
+
+Two source mutations replace the anchor clone in downgrade and in
+Weak::clone independently. Both must fail before generating a proof.
+These are source-correspondence checks. The ordinary cycle continues
+to verify ownership and final release with real counted permissions.
+
+### B564. Put retirement election on the actual boolean update
+
+The first-retirement check has the same exclusive boolean operand
+in production, SC and weak clients. It now proves its contract on
+the native function. The separate verification modules use their own
+included definition and no longer import an identically named
+function from the parent. This removes the last native item emitter
+from slab.rs and the duplicate retirement matchers.
+
+### B565. Check allocation and retirement on the actual Arena cell
+
+The cell structure and its two update functions require no extra
+verification-only operands. Their contracts now live on the native
+Rust definitions. The client still derives freelist and generation
+invariants separately. Its successor-loss control edits only the
+real take from slot.next and must fail the free-list postcondition
+in arena_steps.rs. The generation exhaustion branch continues to
+quarantine the index permanently.

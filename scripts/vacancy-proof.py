@@ -459,10 +459,16 @@ if __name__ == '__main__':
              '\n    let (mut retired,wake,last)=disposal;'
              'if retired.len()>0 {let v=retired.pop().unwrap();retired.push((!v.0,v.1,v.2));}'
              '(retired,wake,last)\n'),
+            ('boxed_refill', '(body,asked,removed,result,slot,lane.live)',
+             '(body,asked,removed,result,slot,cap)'),
             ('boxed_overlap', 'if requested && !busy {disarm(&mut worker)}',
              'if !requested && !busy {disarm(&mut worker)}'),
         ]:
-            cases.append((linked, old, new, links, target, [], 'postcondition not satisfied',
+            # Replaying a poll history with a missing or misdirected wake
+            # takes more solver work than verifying the positive path.
+            heavy = target in {'boxed_poll_history', 'boxed_overlap'}
+            args = ['--rlimit', '25'] if heavy else []
+            cases.append((linked, old, new, links, target, args, 'postcondition not satisfied',
                           f'Rejected linked worker registration mutation in {target}'))
         for target, old, new in [
             ('locate_tail', 'assert(order@[i as int]==0);\n    i',
@@ -501,6 +507,11 @@ if __name__ == '__main__':
             ('if edit==LaneEdit::Take(0)', 'if edit==LaneEdit::Keep',
              'rank_step', 'assertion failed'),
             ('let binding=id;', 'let binding=victim;', 'checked_steal', 'postcondition not satisfied'),
+            ('Action::Release=>if w==owner {(0,1)}', 'Action::Release=>if w==j.home {(0,1)}',
+             'counter_action', 'postcondition not satisfied'),
+            ('(handover.unwrap().0,notify,cleared,asked,seen)',
+             '(handover.unwrap().0,notify,cleared,asked,Some(src.live))',
+             'steal_then_close', 'postcondition not satisfied'),
             ('(notify,signal,body,removed,result,slot,cleared,ask)',
              '(notify,None,body,removed,result,slot,cleared,ask)',
              'refill_cancel', 'postcondition not satisfied'),
@@ -561,7 +572,7 @@ if __name__ == '__main__':
                 source = map_control
                 scope = ['--verify-only-module', 'vacancy_map']
             elif target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding',
-                           'advance_poll', 'refill_cancel'}:
+                           'advance_poll', 'refill_cancel', 'counter_action', 'steal_then_close'}:
                 scope = ['--verify-only-module', 'fleet::execution']
             else:
                 scope = ['--verify-root']

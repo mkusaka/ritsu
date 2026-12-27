@@ -1227,3 +1227,22 @@ and panics after rolling back its replacement. Later observers split the
 available capacity. A repeated terminal report cannot return it again.
 This exercises actual status locks and guarded delivery under nextest and
 Miri with synthetic completion and setup outcomes.
+
+### Native completion boundary
+
+The driver and proof roots import the same
+[frozen pair and result conversion](../crates/ritsu/src/flight_pair.rs).
+Freezing retains the descriptor and non-copy buffer together. Extraction
+returns the original pair. For a valid claim a nonnegative signed status
+preserves the exact byte count. The driver still checks that count against
+the initialized buffer. A negative status becomes a positive OS error
+number, saturating at the largest signed value for the minimum input.
+The [control](../scripts/ring-control.sh) replaces successful counts with
+zero and requires the postcondition to fail.
+
+The [source checks](../scripts/ring-prefix-cuts.py) cover preparation,
+opcode construction, token routing and active completion. They detect
+changes to these call sites. They do not verify the external SQ push,
+the OS error adapter, file destruction, kernel memory access or CQE
+authenticity. The Miri replay opens /dev/null with isolation disabled
+and injects completions without submitting to the kernel.

@@ -2,16 +2,6 @@
 // admission at key zero. Clones of a lease share the group's reference.
 include!("arena_key.rs");
 include!("../src/group_steps.rs");
-macro_rules! group_checked {
-    (fn retire_once($r:ident:&mut bool)->bool $body:block) => {
-        verus! {
-            fn retire_once($r:&mut bool)->(out:bool)
-                ensures *final($r),out==!*old($r),
-            $body
-        }
-    };
-}
-group_steps!(group_checked);
 use vstd::resource::map::{GhostMapAuth,GhostPointsTo};
 verus! {
 type Identity=(usize,usize,u64);

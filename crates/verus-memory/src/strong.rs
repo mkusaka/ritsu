@@ -21,7 +21,6 @@ macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 include!("anchor_steps.rs");
-anchor_steps!(rust_items);
 
 include!("strong_layout.rs");
 strong_layout!(rust_items);

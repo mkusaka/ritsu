@@ -21,24 +21,25 @@ macro_rules! grow_steps {
 }
 
 // The old ring is intact if capacity arithmetic fails.
-macro_rules! growth_capacity {
-    ($len:expr) => {{
-        let n = $len;
-        if n > usize::MAX / 2 {
-            None
-        } else if n < 2 {
-            Some(4usize)
-        } else {
-            Some(n * 2)
-        }
-    }};
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures out.is_none() == (n > usize::MAX / 2),
+        out.is_some() ==> out.unwrap() > n && out.unwrap() == if n < 2 { 4 } else { 2 * n },
+))]
+fn capacity_for(n: usize) -> Option<usize> {
+    if n > usize::MAX / 2 {
+        None
+    } else if n < 2 {
+        Some(4usize)
+    } else {
+        Some(n * 2)
+    }
 }
 
 // Only a rejected value can enter the allocation path.
 macro_rules! append_or_grow {
     ($offer:expr, $item:ident, $len:expr, $cap:ident, $overflow:expr, $grow:expr $(,)?) => {
         if let Err($item) = $offer {
-            let $cap = match growth_capacity!($len) {
+            let $cap = match capacity_for($len) {
                 Some(next) => next,
                 None => $overflow,
             };
