@@ -227,6 +227,18 @@ runner above. The worst times measured there were 15 ms until the signal arrived
 56 ms for the exit of the process. Two waits with a limit follow each other in the
 runtime, for about 8 ms each. That adds up to 87 ms.
 
+The [run at 6cb2f87e](https://github.com/mkusaka/ritsu/actions/runs/52120336621) has 100
+shutdowns per kind of blocked work on macos-15. These are the times past the deadlines:
+
+| Blocked in | Before, median / most | After, median / most |
+|---|---:|---:|
+| A poll | 179.8 / 321.9 ms | 15.0 / 36.9 ms |
+| A destructor | 178.0 / 313.4 ms | 16.3 / 31.5 ms |
+| The blocking pool | 0 / 0 ms | 0 / 0 ms |
+
+A timer thread now ends a wait of 1 s at most 12.3 ms late there. The exit took at most
+3.2 ms, because the test no longer asks for it between sleeps of its own.
+
 NOTE_CRITICAL would end a wait within about 0.05 ms, but it asks the system to give up
 saving energy, and the budget does not need it.
 
