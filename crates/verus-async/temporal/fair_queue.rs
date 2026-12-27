@@ -129,6 +129,89 @@ mod live_offer {
         (result,observer,deferred,after)
     }
 
+    // Repoll an unmatched offer even at zero budget. The old observer
+    // belongs to the caller before retirement can run arbitrary code.
+    fn refresh_registered<T,W>(writers:&mut Callbacks<W>,offers:&mut BTreeMap<u128,PPtr<T>>,
+        id:u128,wake:W,Tracked(r):Tracked<&mut Claims<T>>,Tracked(wr):Tracked<&mut Claims<W>>)
+        ->(old_wake:W)
+        requires btree_map_wf(old(writers)),btree_map_wf(old(offers)),
+            claim_table(old(offers)@,*old(r)),claim_table(old(writers)@,*old(wr)),
+            old(writers)@.dom()==old(offers)@.dom(),old(r).contains_key(id),
+        ensures btree_map_wf(final(writers)),btree_map_wf(final(offers)),
+            claim_table(final(offers)@,*final(r)),claim_table(final(writers)@,*final(wr)),
+            final(writers)@.dom()==old(writers)@.dom(),final(offers)@==old(offers)@,*final(r)==*old(r),
+            final(wr).contains_key(id),final(wr)[id].value()==wake,old_wake==old(wr)[id].value(),
+            final(wr).remove(id)==old(wr).remove(id),final(writers)@.remove(id)==old(writers)@.remove(id),
+    {
+        let mut ticket=Some(id);
+        let (p,Tracked(owner))=PPtr::new(wake);
+        let (answer,retired,yielded,left)=acknowledge_owned(writers,offers,&mut ticket,p,
+            false,0,Tracked(&mut *r));
+        assert(!yielded && answer.is_none() && ticket==Some(id) && left==0);
+        assert(wr.contains_key(id));
+        let tracked stale=wr.tracked_remove(id);
+        proof {
+            wr.tracked_insert(id,owner);
+            assert(writers@.dom() =~= old(writers)@.dom());
+            assert(wr.dom() =~= writers@.dom());
+            assert(wr.remove(id) =~= old(wr).remove(id));
+            assert(writers@.remove(id) =~= old(writers)@.remove(id));
+            assert forall|k:u128| #[trigger] wr.contains_key(k) implies
+                wr[k].is_init() && wr[k].pptr()==writers@[k] by {
+                if k!=id {assert(old(wr).contains_key(k));}
+            }
+        }
+        retired.unwrap().into_inner(Tracked(stale))
+    }
+
+    // A stale waker destructor can call try_recv before it panics.
+    // The minimum offer must then wake its replacement exactly once.
+    fn reentrant_take<T,W,A:Fn(W)>(writers:&mut Callbacks<W>,offers:&mut BTreeMap<u128,PPtr<T>>,
+        id:u128,wake:W,used:usize,reserved:usize,invoke:A,
+        Tracked(r):Tracked<&mut Claims<T>>,Tracked(wr):Tracked<&mut Claims<W>>)
+        ->(out:(W,T))
+        requires btree_map_wf(old(writers)),btree_map_wf(old(offers)),
+            claim_table(old(offers)@,*old(r)),claim_table(old(writers)@,*old(wr)),
+            old(writers)@.dom()==old(offers)@.dom(),old(r).contains_key(id),
+            old(offers)@.dom().len()==used,used>reserved,
+            forall|k:u128| #[trigger] old(writers)@.contains_key(k) ==> id<=k,
+            invoke.requires((wake,)),
+        ensures btree_map_wf(final(writers)),btree_map_wf(final(offers)),
+            claim_table(final(offers)@,*final(r)),claim_table(final(writers)@,*final(wr)),
+            final(writers)@==old(writers)@.remove(id),final(offers)@==old(offers)@.remove(id),
+            *final(r)==old(r).remove(id),*final(wr)==old(wr).remove(id),
+            out.0==old(wr)[id].value(),out.1==old(r)[id].value(),invoke.ensures((wake,),()),
+    {
+        let stale=refresh_registered(writers,offers,id,wake,Tracked(&mut *r),Tracked(&mut *wr));
+        let ghost table=writers@;
+        let available=super::unreserved(used,reserved);
+        assert(available>0);
+        let (observer,ptr)=take(writers,offers);
+        proof {
+            let k=choose|k:u128| {
+                &&& table.contains_key(k) && (observer,ptr)==(table[k],old(offers)@[k])
+                &&& writers@==#[trigger] table.remove(k) && offers@==old(offers)@.remove(k)
+                &&& forall|j:u128| #[trigger] table.contains_key(j) ==> k<=j
+            };
+            assert(table.contains_key(id));
+            assert(old(writers)@.contains_key(k));
+            assert(k==id);
+        }
+        let tracked owner=r.tracked_remove(id);
+        let tracked signal=wr.tracked_remove(id);
+        proof {
+            assert(r.dom() =~= offers@.dom());
+            assert(wr.dom() =~= writers@.dom());
+            assert forall|k:u128| #[trigger] r.contains_key(k) implies
+                r[k].is_init() && r[k].pptr()==offers@[k] by {assert(old(r).contains_key(k));}
+            assert forall|k:u128| #[trigger] wr.contains_key(k) implies
+                wr[k].is_init() && wr[k].pptr()==writers@[k] by {assert(old(wr).contains_key(k));}
+        }
+        let value=ptr.into_inner(Tracked(owner));
+        invoke(observer.into_inner(Tracked(signal)));
+        (stale,value)
+    }
+
     // Keep the detached observer batches outstanding while the original
     // sender is polled twice. The first acknowledgement has no budget.
     fn seal_then_acknowledge<T,W>(writers:&mut BTreeMap<u128,W>,readers:&mut BTreeMap<u128,W>,
@@ -935,6 +1018,8 @@ fn first_loss<W>(waiting:&mut BTreeMap<u128,W>,id:u128,wake:W,
         final(waiting)@==old(waiting)@.insert(id,wake),
         step(q,after@,Event::Poll(id)),after@.overdue.contains(id),
         !after@.selected.contains(id),
+        after@.available==0,after@.live==q.live,
+        after@.overdue==q.overdue.insert(id),after@.selected==q.selected.remove(id),
 {
     let (forward,marked)=restore_retry(waiting,id,wake,0,Ghost(q.overdue));
     assert(forward.is_none());
@@ -1413,6 +1498,7 @@ fn accept_selected<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,
         out.2.is_none(),final(readers)@==old(readers)@,
         live_offer::taken(old(writers)@,old(offers)@,final(writers)@,final(offers)@,out.0),
         final(offers)@.dom().len()==out.3@.q.available,
+        queue_next()(Turn{q,last:Event::Other},out.3@),
         terminal(true)(Turn{q,last:Event::Other},out.3@),
 {
     let (ok,old_wake,forward,t)=physical_selected(readers,false,used,usize::MAX,
@@ -1575,8 +1661,9 @@ fn consume_offer<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,Of
         left==0 ==> {
             &&& *final(r)==*old(r) && final(writers)@==old(writers)@ && out.2.is_none()
             &&& final(offers)@==old(offers)@ && final(readers)@==old(readers)@
-            &&& out.3@.q==q && step(q,out.3@.q,out.3@.last)
+            &&& out.3@.q==q && out.3@.last==Event::Other
         },
+        queue_next()(Turn{q,last:Event::Other},out.3@),
         left>0 ==> terminal(true)(Turn{q,last:Event::Other},out.3@),
         left>0 ==> {
             let k=out.5@.unwrap();
@@ -1639,12 +1726,13 @@ fn deliver_offer<T,W,F,A:Fn(W)->Option<F>,R:Fn(W),D:Fn(F)>(writers:&mut BTreeMap
         btree_map_wf(final(writers)),btree_map_wf(final(offers)),btree_map_wf(final(readers)),
         final(writers)@.dom()==final(offers)@.dom(),final(readers)@==old(readers)@,
         final(offers)@.dom().len()==out.1@.q.available,retire.ensures((wake,),()),
+        queue_next()(Turn{q,last:Event::Other},out.1@),
         out.3@.is_some()==(left>0),out.0.is_some()==(left>0),
         out.2+(if out.0.is_some() {1int} else {0int})==left,
         left==0 ==> {
             &&& *final(r)==*old(r) && *final(wr)==*old(wr) && out.4@.is_none()
             &&& final(writers)@==old(writers)@ && final(offers)@==old(offers)@
-            &&& out.1@.q==q && step(q,out.1@.q,out.1@.last)
+            &&& out.1@.q==q && out.1@.last==Event::Other
         },
         left>0 ==> {
             let k=out.3@.unwrap();
@@ -1715,5 +1803,117 @@ fn reclaim_offer<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,Of
             r[k].is_init() && r[k].pptr()==offers@[k] by {assert(old(r).contains_key(k));}
     }
     (observer,result,t)
+}
+}
+
+
+verus! {
+struct Recovery { waiting:Turn,supplied:Turn,deferred:Turn }
+
+spec fn retried(q:Prefix,path:Recovery,end:Turn)->bool {
+    let start=Turn{q,last:Event::Other};
+    &&& queue_next()(start,path.waiting) && path.waiting.last==Event::Poll(q.target)
+    &&& queue_next()(path.waiting,path.supplied) && path.supplied.last==Event::Supply
+    &&& queue_next()(path.supplied,path.deferred) && path.deferred.last==Event::Other
+    &&& queue_next()(path.deferred,end) && terminal(true)(path.deferred,end)
+    &&& role(path.waiting)==Role::Supply && remaining(path.waiting)<=remaining(start)
+    &&& role(path.supplied)==Role::Owner(q.target)
+    &&& remaining(path.supplied)<remaining(path.waiting)
+    &&& remaining(path.deferred)==remaining(path.supplied)
+    &&& role(path.deferred)==role(path.supplied) && remaining(end)==0
+}
+
+// A selected reader finds its offer gone. Arbitrary younger waiters
+// remain registered throughout the restoration and its next quota yield.
+#[verifier::rlimit(24)]
+fn recover_after_loss<T,W,F,A:Fn(W)->Option<F> + Copy,R:Fn(W) + Copy,D:Fn(F) + Copy>(
+    readers:&mut BTreeMap<u128,OfferPtr<W>>,Tracked(rr):Tracked<&mut Claims<W>>,
+    id:u128,restored:W,deferred:W,admitted:W,writer:W,value:T,
+    invoke:A,retire:R,dispose:D,Ghost(q):Ghost<Prefix>)
+    ->(out:(T,Ghost<Turn>,Ghost<Option<F>>,Ghost<Option<F>>,Ghost<Recovery>))
+    requires btree_map_wf(old(readers)),claim_table(old(readers)@,*old(rr)),
+        valid(q),!q.writer,q.head==id,q.target==id,q.available==0,
+        q.live.contains(id),q.selected.contains(id),
+        forall|k:u128| #[trigger] old(readers)@.contains_key(k) ==> id<k,
+        forall|w:W| #[trigger] invoke.requires((w,)),
+        forall|w:W| #[trigger] retire.requires((w,)),
+        forall|f:F| #[trigger] dispose.requires((f,)),
+    ensures btree_map_wf(final(readers)),final(readers)@==old(readers)@,*final(rr)==*old(rr),
+        out.0==value,done()(out.1@),retried(q,out.4@,out.1@),
+        invoke.ensures((restored,),out.2@),invoke.ensures((writer,),out.3@),
+        retire.ensures((deferred,),()),retire.ensures((admitted,),()),
+        out.2@.is_some() ==> dispose.ensures((out.2@.unwrap(),),()),
+        out.3@.is_some() ==> dispose.ensures((out.3@.unwrap(),),()),
+{
+    let ghost empty=Set::<u128>::empty();
+    let ghost one=empty.insert(id);
+    assert(!readers@.contains_key(id));
+    assert(!rr.contains_key(id));
+    assert(q.live =~= one);
+    assert(q.selected =~= one);
+    let (ptr,Tracked(owner))=OfferPtr::new(restored);
+    let lost=first_loss(readers,id,ptr,Ghost(q));
+    proof {
+        rr.tracked_insert(id,owner);
+        assert(rr.dom() =~= readers@.dom());
+        assert forall|k:u128| #[trigger] rr.contains_key(k) implies
+            rr[k].is_init() && rr[k].pptr()==readers@[k] by {
+            if k!=id {assert(old(rr).contains_key(k));}
+        }
+        assert(lost@.selected =~= empty);
+        assert(lost@.overdue =~= one);
+        assert(through(readers@.dom().union(empty),id) =~= one);
+        assert(through(empty,id) =~= empty);
+    }
+    let mut writers:BTreeMap<u128,OfferPtr<W>>=BTreeMap::new();
+    let mut offers:BTreeMap<u128,OfferPtr<T>>=BTreeMap::new();
+    let tracked mut wr:Claims<W>=Map::tracked_empty();
+    let tracked mut r:Claims<T>=Map::tracked_empty();
+    let mut next=0u128;
+    let ghost publication=readers@;
+    let ghost before=*rr;
+    let (key,chosen,t,read_fault)=dispatch_supply(&mut writers,&mut next,writer,
+        &mut offers,Tracked(&mut r),value,readers,0,Tracked(&mut wr),Tracked(&mut *rr),
+        invoke,dispose,lost,Ghost(empty));
+    proof {
+        assert(chosen@.is_some());
+        let k=chosen@.unwrap().0;
+        assert(publication.contains_key(id));
+        assert(k<=id);
+        assert(publication.contains_key(k));
+        if k!=id {assert(old(readers)@.contains_key(k));}
+        assert(k==id);
+        assert(readers@ =~= old(readers)@);
+        assert(*rr==before.remove(id));
+        assert(*rr =~= *old(rr));
+        assert(before[id].value()==restored);
+        assert(t@.overdue==one);
+        assert(r.dom() =~= empty.insert(key));
+        assert(wr.dom() =~= empty.insert(key));
+        assert(through(one,id) =~= one);
+        assert(ahead(one,id) =~= empty);
+        assert(one.len()==1);
+    }
+    let (surplus,next_turn)=physical_fresh(1,1,false,t,Ghost(one));
+    assert(!surplus);
+    let (pending,held,_,_,_)=deliver_offer(&mut writers,&mut offers,Tracked(&mut r),
+        Tracked(&mut wr),invoke,retire,dispose,readers,id,deferred,1,0,0,next_turn,Ghost(one),Ghost(one));
+    assert(pending.is_none() && held@.q==t@);
+    let (result,turn,_,ticket,write_fault)=deliver_offer(&mut writers,&mut offers,Tracked(&mut r),
+        Tracked(&mut wr),invoke,retire,dispose,readers,id,admitted,1,0,1,t,Ghost(one),Ghost(one));
+    assert(ticket@.unwrap()==key);
+    assert(r.dom() =~= empty);
+    assert(wr.dom() =~= empty);
+    let ghost waiting=Turn{q:lost@,last:Event::Poll(id)};
+    let ghost supplied=Turn{q:t@,last:Event::Supply};
+    proof {
+        assert(lost@.head==id && t@.head==id);
+        descent(Turn{q,last:Event::Other},waiting);
+        assert(service()(waiting,supplied));
+        descent(waiting,supplied);
+        assert(terminal(true)(held@,turn@));
+        descent(held@,turn@);
+    }
+    (result.unwrap(),turn,read_fault,write_fault,Ghost(Recovery{waiting,supplied,deferred:held@}))
 }
 }

@@ -197,6 +197,17 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         crate::primitives::retire_observer(Some(old));
         return Poll::Pending;
     """)
+    # The replaced observer may synchronously re-enter this direct receive.
+    exact(rendezvous, "pub fn try_recv(&self)->Result<T,TryRecvError>", """
+        let mut state=self.0.0.lock().unwrap();
+        if state.closed{return Err(TryRecvError::Closed);}
+        if state.readers.unreserved(state.offers.len())==0{return Err(TryRecvError::Empty);}
+        let State{writers,offers,..}=&mut *state;
+        let (observer,value)=accept(writers,offers).ok_or(TryRecvError::Empty)?;
+        drop(state);
+        wake_committed(observer);
+        Ok(value)
+    """)
     # A notify-before-poll race can repeat even if no transfer commits.
     exact(channel, "fn wait_for_retry(", """
         let mut immediate=true;
@@ -746,8 +757,11 @@ if __name__ == "__main__":
         (3, "ifaccepted||*closed", "if*closed"),
         (3, "ifturn.granted", "if!turn.granted"),
         (3, "readers.grantable(request.ticket,", "readers.grantable(None,"),
-        (3, "wake_committed(observer);value", "value"),
+        (3, "drop(state);wake_committed(observer);Ok(value)", "wake_committed(observer);drop(state);Ok(value)"),
+        (3, "wake_committed(observer);Ok(value)", "drop(observer);Ok(value)"),
+        (3, "ifstate.closed{returnErr(TryRecvError::Closed);}", ""),
         (3, "retire_committed(turn.retired);Poll::Ready", "Poll::Ready"),
+        (3, "drop(state);crate::primitives::retire_observer(Some(old));", "drop(old);drop(state);"),
     ]
     for index, old, new in changes:
         changed = inputs.copy()

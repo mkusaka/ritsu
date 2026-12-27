@@ -350,6 +350,29 @@ mod budget_tests {
     }
 
     #[test]
+    fn a_restored_reader_keeps_the_replacement_across_a_quota_yield() {
+        let (tx, rx) = channel();
+        let mut first = std::pin::pin!(rx.recv());
+        let mut second = std::pin::pin!(rx.recv());
+        assert!(poll(first.as_mut()).is_pending());
+        assert!(poll(second.as_mut()).is_pending());
+        {
+            let mut lost = std::pin::pin!(tx.send(3));
+            assert!(poll(lost.as_mut()).is_pending());
+        }
+        exhausted(first.as_mut(), 0);
+
+        let mut replacement = std::pin::pin!(tx.send(7));
+        assert!(poll(replacement.as_mut()).is_pending());
+        exhausted(first.as_mut(), 1);
+        assert!(poll(second.as_mut()).is_pending());
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(poll(first.as_mut()), Poll::Ready(Ok(7)));
+        assert_eq!(poll(replacement.as_mut()), Poll::Ready(Ok(())));
+        assert!(poll(second.as_mut()).is_pending());
+    }
+
+    #[test]
     fn deferred_close_preserves_the_returned_payload() {
         let (tx, rx) = channel();
         let mut sender = std::pin::pin!(tx.send(9));

@@ -1982,3 +1982,49 @@ fn first_exchange_survives_both_callback_failures_in_order() {
     assert_eq!(once(send.as_mut()), Poll::Ready(Ok(())));
     assert_eq!(*log.lock().unwrap(), [1, 2]);
 }
+
+#[test]
+fn a_reentrant_retirement_accepts_the_offer_and_wakes_its_replacement() {
+    struct Retire(channel::rendezvous::Receiver<usize>, Arc<AtomicUsize>);
+    impl Wake for Retire {
+        fn wake(self: Arc<Self>) {
+            self.1.store(usize::MAX, Ordering::Relaxed);
+        }
+    }
+    impl Drop for Retire {
+        fn drop(&mut self) {
+            if self.1.load(Ordering::Relaxed) == usize::MAX {
+                return;
+            }
+            self.1.store(self.0.try_recv().unwrap(), Ordering::Relaxed);
+            panic!("accepted during retirement");
+        }
+    }
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let (tx, rx) = channel::rendezvous::channel();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let fresh = Arc::new(Count(AtomicUsize::new(0)));
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut send = std::pin::pin!(tx.send(17));
+        {
+            let old = Waker::from(Arc::new(Retire(rx.clone(), accepted.clone())));
+            let mut cx = Context::from_waker(&old);
+            assert!(send.as_mut().poll(&mut cx).is_pending());
+        }
+        let replacement = Waker::from(fresh.clone());
+        let mut cx = Context::from_waker(&replacement);
+        assert!(send.as_mut().poll(&mut cx).is_pending());
+    }))
+    .unwrap_err();
+    let message = failure.downcast_ref::<&str>();
+    assert_eq!(message, Some(&"accepted during retirement"));
+    assert_eq!(accepted.load(Ordering::Relaxed), 17);
+    assert_eq!(fresh.0.load(Ordering::Relaxed), 1);
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+}

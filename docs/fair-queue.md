@@ -152,7 +152,7 @@ selection of a waiting reader. `accept_selected` links the terminal
 reader poll to the oldest remaining writer, returning its observer
 and the exact corresponding payload. These are open-channel mutex cuts.
 They take the reader identity sets and reservation count from the caller.
-Closure and delivery of the returned observers remain separate steps.
+The receipt clients below follow each callback after unlocking.
 
 The `reserve_offer`, `consume_offer` and `reclaim_offer` clients also
 thread a tracked permission table through the same operations. The receiver's
@@ -173,8 +173,8 @@ the shared charge function. A completed acknowledgement always costs
 one unit, including a closed error. A blocked refresh or quota deferral
 costs none. The initial publication has its own checkpoint. `seal_then_acknowledge`
 holds the two observer batches while the sender first defers and then
-completes. Both unused poll observers are returned separately. Dispatch
-of the detached batches remains an independent obligation. The
+completes. Both unused poll observers are returned separately. The detached batches
+pass to dispatch with separate reader and writer rights. The
 `seal_receipts` client keeps separate reader and writer permissions even
 when their numeric keys coincide. Returning an unmatched payload leaves
 the corresponding detached observer right intact.
@@ -382,3 +382,22 @@ the live maps. It does not establish when either peer is polled.
 A negative control exchanges the sender's observer with the receiver's
 repoll clone. Queue lengths and payloads agree, but the observer
 identity check must fail at offer publication.
+
+`recover_after_loss` starts when a selected head finds no value. The
+same ticket is restored in front of an arbitrary younger reader map.
+On replacement supply a fresh receiver sees no surplus, and a deferred
+head retains the exact offer and sender rights. The next admitted poll
+takes that offer without changing any younger reader or its permission.
+The returned history witnesses the duty change from supply to owner,
+strict rank decrease on supply, no rank change on deferral and zero
+remaining debt after acceptance. The proof assumes no intervening
+withdrawal of the replacement and no
+reentrant mutation of the queue during callbacks.
+
+`refresh_registered` replaces an unmatched writer's observer and its
+permission even at zero budget. It leaves all offered values in place.
+`reentrant_take` checks a successful direct receive of that oldest
+offer during retirement of the old observer. Only the replacement can
+receive the committed wake. The proof models the two lock acquisitions
+and assumes the guarded callback adapter returns. A regression accepts
+the value from the old waker's destructor and then panics.
