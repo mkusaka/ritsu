@@ -1,6 +1,8 @@
 //! Bounded broadcast and latest-value subscriptions. The mutex establishes
 //! a single publication order across all producers. Each receiver has an
 //! independent cursor. Snapshot handles never retain the collection lock.
+mod update;
+
 use crate::{channel::SendError, primitives::DeferredEvent};
 use std::{
     collections::VecDeque,
@@ -114,15 +116,15 @@ impl<T> Publisher<T> {
     // expected revision, leave a newer value alone and return None.
     fn replace(&self, value: T, expected: Option<u64>) -> Result<Option<Arc<T>>, SendError<T>> {
         let mut state = self.0.state.lock().unwrap();
-        let (next, closed, ok) = advance(state.revision, state.closed);
-        if !ok {
-            return Err(SendError(value));
-        }
-        if expected.is_some_and(|seen| seen != state.revision) {
-            drop(state);
-            drop(value);
-            return Ok(None);
-        }
+        let (next, closed) = match update::prepare(state.revision, state.closed, expected) {
+            update::Update::Closed => return Err(SendError(value)),
+            update::Update::Conflict => {
+                drop(state);
+                drop(value);
+                return Ok(None);
+            }
+            update::Update::Publish(next, closed) => (next, closed),
+        };
         // Watch does not count readers per value.
         let old = append(&mut state.history, self.0.limit, (Arc::new(value), 0));
         state.revision = next;

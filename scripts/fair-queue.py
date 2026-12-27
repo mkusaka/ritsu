@@ -252,13 +252,15 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
     """)
     exact(publisher, "fn replace(", """
         let mut state=self.0.state.lock().unwrap();
-        let (next,closed,ok)=advance(state.revision,state.closed);
-        if !ok{return Err(SendError(value));}
-        if expected.is_some_and(|seen|seen!=state.revision){
-            drop(state);
-            drop(value);
-            return Ok(None);
-        }
+        let (next,closed)=match update::prepare(state.revision,state.closed,expected){
+            update::Update::Closed=>return Err(SendError(value)),
+            update::Update::Conflict=>{
+                drop(state);
+                drop(value);
+                return Ok(None);
+            }
+            update::Update::Publish(next,closed)=>(next,closed),
+        };
         let old=append(&mut state.history,self.0.limit,(Arc::new(value),0));
         state.revision=next;
         state.closed=closed;
@@ -768,7 +770,7 @@ if __name__ == "__main__":
         (11, "release_prefix(history,first)", "Vec::new()"),
         (11, "add_readers(&mutstate.first,*waiting);", ""),
         (11, "history[index-1].1", "history[index].1"),
-        (11, "seen!=state.revision", "seen==state.revision"),
+        (11, "update::prepare(state.revision,state.closed,expected)", "update::prepare(state.revision,state.closed,None)"),
         (11, "drop(state);drop(value);returnOk(None)", "drop(value);drop(state);returnOk(None)"),
         (11, "self.0.replace(value,Some(revision))", "self.0.replace(value,None)"),
         (11, "add_readers(state.boundary(end),1);", "add_readers(state.boundary(0),1);"),

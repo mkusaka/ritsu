@@ -1,6 +1,8 @@
 // The tracked payload represents the reference owned by the history.
 // Independent subscriber clones stay outside this lock-boundary cut.
 include!("fanout.rs");
+#[path = "../src/channel/fanout/update.rs"]
+mod update;
 use vstd::simple_pptr::PointsTo;
 
 verus! {
@@ -30,11 +32,11 @@ fn replace_owned<T>(q:&mut VecDeque<(PPtr<T>,usize)>,Tracked(owner):Tracked<Poin
             &&& out.1@.value()==input && out.0==Decision::Published(owner.value())
         },
 {
-    let (next,sealed,ok)=advance(*revision,*closed);
-    if !ok {return (Decision::Rejected(input),Tracked(owner));}
-    if let Some(seen)=expected {
-        if seen!=*revision {return (Decision::Conflict(input),Tracked(owner));}
-    }
+    let (next,sealed)=match update::prepare(*revision,*closed,expected) {
+        update::Update::Closed=>return (Decision::Rejected(input),Tracked(owner)),
+        update::Update::Conflict=>return (Decision::Conflict(input),Tracked(owner)),
+        update::Update::Publish(next,sealed)=>(next,sealed),
+    };
     let (ptr,Tracked(fresh))=PPtr::new(input);
     let (old_value,_)=append(q,1,(ptr,0usize)).unwrap();
     *revision=next;

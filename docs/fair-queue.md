@@ -470,7 +470,9 @@ the mutex. Callback execution, Arc cloning and contention at the lock
 remain assumptions. This is a synchronous retry with no useful latency
 bound under sustained conflict.
 
-The [watch proof](../crates/ritsu/proofs/watch_replace.rs) carries
+The [watch proof](../crates/ritsu/proofs/watch_replace.rs) calls the
+[production decision](../crates/ritsu/src/channel/fanout/update.rs)
+with its attached contract under the history lock. It carries
 one permission for the channel's current reference. An unconditional
 replacement returns the displaced reference. A guarded replacement
 returns the candidate on close or hands it to the discard adapter on
