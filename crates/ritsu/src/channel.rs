@@ -1056,7 +1056,10 @@ mod budget_tests {
         let mut closing = std::pin::pin!(tx.send_with(7, convert));
         assert!(closing.as_mut().poll(&mut cx).is_pending());
         tx.close();
-        assert_eq!(closing.as_mut().poll(&mut cx), Poll::Ready(Err(SendError(7))));
+        assert_eq!(
+            closing.as_mut().poll(&mut cx),
+            Poll::Ready(Err(SendError(7)))
+        );
         assert_eq!(tx.try_send_with(8, convert), Err(TrySendError::Closed(8)));
         assert_eq!(calls.get(), 2);
         assert_eq!(rx.try_recv(), Ok(16));
