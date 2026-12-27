@@ -643,3 +643,17 @@ installed observer and discards the private input, with neither a duplicate
 handoff nor a remaining reservation for this sender. The dispatcher receives
 the exact detached peer before cancellation and must return. The four-sender
 regression in `native_sync` exercises this schedule at zero remaining budget.
+
+The temporal client `cancel_with_owner` uses the same registration book
+for both bounded queue roles. Its `step` identifies the cancelled ticket
+in the service prefix while its executable result distinguishes retirement,
+forwarding the oldest remaining registration, and no callback. It retains
+the blocking-reader notification condition when a reservation disappears.
+Callback delivery after the transaction still relies on dispatcher progress.
+
+`service_with_owner` uses the same observer handoff proof as the metered
+poll and checks the queue's temporal rank on the resulting service step.
+The head's required poll strictly decreases that rank. Other selected
+polls cannot increase it. A grant requires and spends one unit, while a
+lost turn can restore its observer at zero budget. Repeated deferral while
+grantable still needs the quota fairness assumption.

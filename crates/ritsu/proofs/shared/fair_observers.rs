@@ -1,25 +1,4 @@
-// Resolve a detached callback using the same ticket-indexed book
-// as the temporal close client. Never inspect the opposite-side book.
 verus! {
-spec fn remaining<W>(rights:WakeRights<W>,slot:Option<(u128,PPtr<W>)>)->WakeRights<W> {
-    match slot {Some((id,_))=>rights.remove(id),None=>rights}
-}
-spec fn delivered_value<W>(rights:WakeRights<W>,slot:Option<(u128,PPtr<W>)>)->Option<W> {
-    match slot {Some((id,_))=>value_of(right_at(rights,id)),None=>None}
-}
-
-fn take_callback<W>(Ghost(before):Ghost<Slots<W>>,Ghost(after):Ghost<Slots<W>>,
-    Tracked(rights):Tracked<&mut WakeRights<W>>,slot:Option<(u128,PPtr<W>)>)
-    ->(out:Option<W>)
-    requires witnesses(before,*old(rights)),removal(before,after,slot),
-    ensures witnesses(after,*final(rights)),*final(rights)==remaining(*old(rights),slot),
-        out==delivered_value(*old(rights),slot),out.is_some()==slot.is_some(),
-{
-    let tracked own=forward_right(before,after,rights,slot);
-    let entry=match slot {Some((_,ptr))=>Some(ptr),None=>None};
-    resolve_observer(entry,Tracked(own))
-}
-
 #[verifier::prophetic]
 spec fn dispatched<W,R,A:Fn(W)->R>(rights:WakeRights<W>,slot:Option<(u128,PPtr<W>)>,
     receipt:Option<R>,action:A)->bool {
@@ -57,7 +36,7 @@ fn transmit<T,W,R,A:Fn(W)->R>(fifo:&mut VecDeque<PPtr<T>>,limit:usize,
         final(ticket).is_none(),*final(next)==*old(next),
         super::minimum_claim(old(readers)@,final(readers)@,out.2@),
         super::claim_if(old(writers)@,final(writers)@,out.3@,final(fifo)@.len()<limit),
-        *final(rr)==remaining(*old(rr),out.2@),*final(wr)==remaining(*old(wr),out.3@),
+        *final(rr)==remaining_rights(*old(rr),out.2@),*final(wr)==remaining_rights(*old(wr),out.3@),
         dispatched(*old(wr),out.3@,out.4,action),dispatched(*old(rr),out.2@,out.5,action),
 {
     let ghost before_r=readers@;
@@ -111,7 +90,7 @@ fn cancel_registered<T,W,F,R:Fn(Withdrawal<W,T>)->Outcome<F>,D:Fn(F)>(
                 &&& run.ensures((Withdrawal::Retire(old(wr)[id].value()),),out.1@[0])
             } else {
                 &&& super::claim_if(old(writers)@,final(writers)@,out.2@,used<limit)
-                &&& *final(wr)==remaining(*old(wr),out.2@)
+                &&& *final(wr)==remaining_rights(*old(wr),out.2@)
                 &&& match out.2@ {
                     Some((k,_))=>old(wr).contains_key(k) && out.1@.len()==2
                         && run.ensures((Withdrawal::Wake(old(wr)[k].value()),),out.1@[0]),
@@ -191,7 +170,7 @@ fn poll_registered<W>(waiting:&mut BTreeMap<u128,PPtr<W>>,Tracked(book):Tracked<
             &&& final(book)[id].value()==wake
             &&& out.3==value_of(right_at(*old(book),id))
             &&& out.5@.is_some() ==> out.5@.unwrap().0<id && out.3.is_none()
-            &&& final(book).remove(id)==remaining(*old(book),out.5@).remove(id)
+            &&& final(book).remove(id)==remaining_rights(*old(book),out.5@).remove(id)
         },
 {
     let ghost before=waiting@;
@@ -204,31 +183,8 @@ fn poll_registered<W>(waiting:&mut BTreeMap<u128,PPtr<W>>,Tracked(book):Tracked<
         return (balance,defer,ready,Some(unused),None,Ghost(chosen),due);
     }
     let ghost id=ticket.unwrap();
-    let ghost middle=before.insert(id,ptr);
-    let (stale,_)=apply_change(Ghost(before),Ghost(middle),Tracked(&mut *book),
-        Ghost(Some(id)),Ghost(Some(ptr)),Tracked(Some(own)),retired,None);
-    let ghost updated=*book;
-    let wake_peer=take_callback(Ghost(middle),Ghost(waiting@),Tracked(&mut *book),forward);
-    proof {
-        assert(updated.contains_key(id));
-        if let Some((k,_))=chosen {
-            assert(k<id);
-            assert(!old(book).contains_key(id));
-            assert(updated.remove(id)==old(book).remove(id));
-            assert(updated.remove(id).contains_key(k));
-            assert(old(book).remove(id).contains_key(k));
-            assert(updated.remove(id)[k]==updated[k]);
-            assert(old(book).remove(id)[k]==old(book)[k]);
-            assert(updated[k]==old(book)[k]);
-            assert(right_at(updated,k)==right_at(*old(book),k));
-            assert(*book==updated.remove(k));
-            assert(book.remove(id) =~= updated.remove(id).remove(k));
-            assert(updated.remove(id).remove(k)==old(book).remove(id).remove(k));
-            assert(old(book).remove(id).remove(k) =~= old(book).remove(k).remove(id));
-        }
-        assert(book.contains_key(id));
-        assert(book[id]==updated[id]);
-    }
+    let (stale,wake_peer)=install_after_poll(Ghost(before),Ghost(waiting@),Tracked(&mut *book),
+        Ghost(id),ptr,Tracked(own),retired,forward);
     (balance,defer,ready,stale,wake_peer,Ghost(chosen),due)
 }
 
@@ -259,7 +215,7 @@ fn restore_then_drop<T,W,F,B,A:Fn(W)->B,R:Fn(Withdrawal<W,T>)->Outcome<F>,D:Fn(F
         pending_map(final(writers)@,live.remove(old(ticket).unwrap()),*final(next),None,out.4@,true,used,limit),
         out.1@.is_some(),out.1@.unwrap().0<old(ticket).unwrap(),
         dispatch.ensures((delivered_value(*old(wr),out.1@).unwrap(),),out.0),
-        *final(wr)==remaining(*old(wr),out.1@),
+        *final(wr)==remaining_rights(*old(wr),out.1@),
         out.3@.len()==2,first_failure(out.3@,out.2),disposed(dispose,out.3@),
         run.ensures((Withdrawal::Retire(wake),),out.3@[0]),
         run.ensures((Withdrawal::Discard(Some(own.value())),),out.3@[1]),
@@ -276,7 +232,7 @@ fn restore_then_drop<T,W,F,B,A:Fn(W)->B,R:Fn(Withdrawal<W,T>)->Outcome<F>,D:Fn(F
         assert(retired.is_none());
         assert(wr.contains_key(id) && wr[id].value()==wake);
         assert(!old(wr).contains_key(id));
-        assert(remaining(*old(wr),chosen@).remove(id) =~= remaining(*old(wr),chosen@));
+        assert(remaining_rights(*old(wr),chosen@).remove(id) =~= remaining_rights(*old(wr),chosen@));
     }
     let receipt=dispatch(peer.unwrap());
     let (first,log,_,rest)=cancel_registered(writers,Tracked(&mut *wr),*next,ticket,used,limit,

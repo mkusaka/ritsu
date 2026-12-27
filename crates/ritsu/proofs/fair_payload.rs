@@ -15,6 +15,7 @@ include!("../src/close_channel.rs");
 include!("../src/channel/drop_retry.rs");
 include!("shared/fair_slots.rs");
 include!("../../verus-async/temporal/registered_observers.rs");
+include!("shared/observer_handoff.rs");
 include!("shared/fair_observers.rs");
 use super::{admits,ahead as reserved_before,covers,demand,finish_turn,join_waiting,service_count,supply,unreserved};
 
@@ -502,21 +503,6 @@ fn grantable<W>(waiting:&BTreeMap<u128,W>,ticket:Option<u128>,available:usize,
     match ticket {
         None=>closed || unreserved(available,reserved)>0,
         Some(id)=>!waiting.contains_key(&id) && (closed || admits(available,older)),
-    }
-}
-
-// Admission may install the caller and forward an older peer in the
-// same poll. Keep the intermediate map so each move has one owner.
-spec fn poll_change<W>(before:Map<u128,W>,after:Map<u128,W>,key:Option<u128>,
-    supplied:W,retired:Option<W>,forward:Option<(u128,W)>)->bool {
-    match key {
-        None=>after==before && retired==Some(supplied) && forward.is_none(),
-        Some(id)=>{
-            let middle=before.insert(id,supplied);
-            &&& watch_change(before,middle,key,Some(supplied),retired,None)
-            &&& removal(middle,after,forward)
-            &&& forward.is_some() ==> !before.contains_key(id) && forward.unwrap().0<id
-        },
     }
 }
 

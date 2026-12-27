@@ -512,6 +512,10 @@ mod live_offer {
 
 // Expand the root wait macros after the nested registration client.
 include!("../../ritsu/proofs/fair_channel.rs");
+use vstd::simple_pptr::{PPtr,PointsTo};
+include!("../../ritsu/proofs/shared/observer_cut.rs");
+include!("registered_observers.rs");
+include!("../../ritsu/proofs/shared/observer_handoff.rs");
 
 verus! {
 struct Prefix {
@@ -804,6 +808,8 @@ fn physical_cancel<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit
         step(q,out.3@,cancel_event(q,old(ticket).unwrap())),
         out.3@.live==q.live.remove(old(ticket).unwrap()),
         out.3@.overdue==q.overdue.remove(old(ticket).unwrap()),
+        watch_change(old(waiting)@,final(waiting)@,*old(ticket),None,out.0,out.1),
+        out.2==(!writer && sleepers>0 && used>reserved_after),
         ({
             let id=old(ticket).unwrap();
             let chosen=match out.1 {
@@ -846,7 +852,77 @@ fn physical_cancel<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit
             assert(q.overdue =~= t.overdue);
         }
     }
+    proof {
+        if !old(waiting)@.contains_key(id) {
+            assert(old(waiting)@.remove(id) =~= old(waiting)@);
+            assert(removal(old(waiting)@,waiting@,forward));
+        } else {
+            assert(!selected.contains(id));
+        }
+    }
     (retired,forward,notify,Ghost(t))
+}
+
+// Connect the cancellation step to the observer rights acquired by
+// the two physical maps. The scheduler may postpone the returned action.
+fn cancel_with_owner<W>(waiting:&mut BTreeMap<u128,PPtr<W>>,Tracked(book):Tracked<&mut WakeRights<W>>,writer:bool,used:usize,limit:usize,
+    ticket:&mut Option<u128>,reserved_after:usize,sleepers:usize,
+    Ghost(q):Ghost<Prefix>,Ghost(selected):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
+    ->(out:(Option<W>,Option<W>,bool,Ghost<Prefix>,Ghost<Option<(u128,PPtr<W>)>>))
+    requires witnesses(old(waiting)@,*old(book)),btree_map_wf(old(waiting)),valid(q),q.live.contains(q.target),
+        writer==q.writer,used<=limit,
+        if writer {q.available==limit-used} else {q.available==used},
+        old(ticket).is_some(),old(waiting)@.dom().union(selected).contains(old(ticket).unwrap()),
+        forall|k:u128| #[trigger] old(waiting)@.dom().contains(k) ==> !selected.contains(k),
+        covers(old(waiting)@.dom(),selected,service_count(writer,used,limit)),
+        overdue.subset_of(old(waiting)@.dom().union(selected)),
+        reserved_after==overdue.remove(old(ticket).unwrap()).len(),
+        q.live==through(old(waiting)@.dom().union(selected),q.target),
+        q.selected==through(selected,q.target),q.overdue==through(overdue,q.target),
+    ensures btree_map_wf(final(waiting)),final(ticket).is_none(),
+        step(q,out.3@,cancel_event(q,old(ticket).unwrap())),
+        out.3@.live==q.live.remove(old(ticket).unwrap()),
+        out.3@.overdue==q.overdue.remove(old(ticket).unwrap()),
+        witnesses(final(waiting)@,*final(book)),
+        out.2==(!writer && sleepers>0 && used>reserved_after),
+        out.1.is_some()==out.4@.is_some(),
+        ({
+            let id=old(ticket).unwrap();
+            &&& out.0==value_of(right_at(*old(book),id))
+            &&& match out.4@ {
+                Some((k,_))=>selected.contains(id) && !old(book).contains_key(id)
+                    && old(book).contains_key(k) && out.1==Some(old(book)[k].value())
+                    && *final(book)==old(book).remove(k)
+                    && forall|j:u128| #[trigger] old(book).contains_key(j) ==> k<=j,
+                None=>*final(book)==old(book).remove(id),
+            }
+        }),
+{
+    let ghost before=waiting@;
+    let ghost key=*ticket;
+    let ghost id=key.unwrap();
+    let (retired,forward,notify,after)=physical_cancel(waiting,writer,used,limit,ticket,
+        reserved_after,sleepers,Ghost(q),Ghost(selected),Ghost(overdue));
+    let ghost chosen=forward;
+    let (old_wake,next)=apply_change(Ghost(before),Ghost(waiting@),Tracked(&mut *book),
+        Ghost(key),Ghost(None),Tracked(None),retired,forward);
+    proof {
+        assert(before.contains_key(id)==old(book).contains_key(id));
+        if before.contains_key(id) {
+            assert(!book.contains_key(id));
+            assert(*book =~= old(book).remove(id));
+        } else if let Some((k,_))=chosen {
+            assert(selected.contains(id));
+            assert(old(book).contains_key(k));
+            assert(removal(before,waiting@,chosen));
+            assert forall|j:u128| #[trigger] old(book).contains_key(j) implies k<=j by {
+                assert(before.contains_key(j));
+            }
+        } else {
+            assert(*book =~= old(book).remove(id));
+        }
+    }
+    (old_wake,next,notify,after,Ghost(chosen))
 }
 
 spec fn poll_event(q:Prefix,id:u128,granted:bool)->Event {
@@ -933,6 +1009,9 @@ fn physical_selected<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,lim
         q.selected==through(selected,q.target),q.overdue==through(overdue,q.target),
     ensures btree_map_wf(final(waiting)),out.0==(available>older),
         step(q,out.3@,poll_event(q,id,out.0)),
+        out.0 ==> removal(old(waiting)@,final(waiting)@,out.2),
+        !out.0 ==> poll_change(old(waiting)@,final(waiting)@,Some(id),wake,out.1,out.2)
+            && out.2.is_some()==(available>0 && earlier(old(waiting)@.dom(),id)),
         out.0 ==> out.1==Some(wake),
         out.0 && !writer ==> out.2.is_none() && final(waiting)@==old(waiting)@,
         !out.0 ==> out.1.is_none() && final(waiting)@.contains_key(id) && final(waiting)@[id]==wake,
@@ -969,9 +1048,82 @@ fn physical_selected<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,lim
         } else {
             assert(waiting@.dom().union(chosen) =~= live);
         }
+        if !granted {
+            let middle=old(waiting)@.insert(id,wake);
+            if let Some((k,_))=forward {
+                assert forall|j:u128| #[trigger] middle.contains_key(j) implies k<=j by {
+                    if j!=id {assert(old(waiting)@.contains_key(j));}
+                }
+            }
+            assert(removal(middle,waiting@,forward));
+        }
         selected_step(q,id,granted,live,selected,overdue,waiting@.dom(),chosen,marked@);
     }
     (granted,retired,forward,Ghost(projected(q,id,granted,chosen,marked@)))
+}
+
+fn service_with_owner<W>(waiting:&mut BTreeMap<u128,PPtr<W>>,Tracked(book):Tracked<&mut WakeRights<W>>,writer:bool,used:usize,limit:usize,
+    id:u128,wake:W,available:usize,older:usize,left:u32,
+    Ghost(q):Ghost<Prefix>,Ghost(selected):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
+    ->(out:(bool,Option<W>,Option<W>,Ghost<Prefix>,Ghost<Option<(u128,PPtr<W>)>>,u32))
+    requires witnesses(old(waiting)@,*old(book)),btree_map_wf(old(waiting)),valid(q),q.live.contains(q.target),
+        available>older ==> left>0,
+        writer==q.writer,used<=limit,available==q.available,
+        if writer {available==limit-used} else {available==used},
+        older==ahead(overdue,id).len(),selected.contains(id),
+        forall|k:u128| #[trigger] old(waiting)@.dom().contains(k) ==> !selected.contains(k),
+        covers(old(waiting)@.dom(),selected,service_count(writer,used,limit)),
+        overdue.subset_of(old(waiting)@.dom().union(selected)),
+        q.live==through(old(waiting)@.dom().union(selected),q.target),
+        q.selected==through(selected,q.target),q.overdue==through(overdue,q.target),
+    ensures btree_map_wf(final(waiting)),out.0==(available>older),
+        step(q,out.3@,poll_event(q,id,out.0)),
+        out.5+(if out.0 {1int} else {0int})==left,
+        ({
+            let s=Turn{q,last:Event::Other};
+            let t=Turn{q:out.3@,last:poll_event(q,id,out.0)};
+            &&& remaining(t)<=remaining(s)
+            &&& role(s)==Role::Owner(id) ==> service()(s,t) && remaining(t)<remaining(s)
+        }),
+        witnesses(final(waiting)@,*final(book)),
+        out.2==delivered_value(*old(book),out.4@),out.2.is_some()==out.4@.is_some(),
+        if out.0 {
+            &&& out.1==Some(wake) && *final(book)==remaining_rights(*old(book),out.4@)
+            &&& !writer ==> out.2.is_none()
+        } else {
+            &&& out.1.is_none() && final(book).contains_key(id) && final(book)[id].value()==wake
+            &&& out.2.is_some()==(available>0 && earlier(old(waiting)@.dom(),id))
+            &&& final(book).remove(id)==remaining_rights(*old(book),out.4@).remove(id)
+        },
+{
+    let ghost before=waiting@;
+    assert(!before.contains_key(id));
+    assert(!book.contains_key(id));
+    let (ptr,Tracked(own))=PPtr::new(wake);
+    let (grant,retired,forward,turn)=physical_selected(waiting,writer,used,limit,
+        id,ptr,available,older,Ghost(q),Ghost(selected),Ghost(overdue));
+    let balance=if grant {quota::charge(left).0} else {left};
+    let ghost chosen=forward;
+    let (unused,peer)=if grant {
+        let callback=take_callback(Ghost(before),Ghost(waiting@),Tracked(&mut *book),forward);
+        (Some(retired.unwrap().into_inner(Tracked(own))),callback)
+    } else {
+        install_after_poll(Ghost(before),Ghost(waiting@),Tracked(&mut *book),Ghost(id),
+            ptr,Tracked(own),retired,forward)
+    };
+    proof {
+        let s=Turn{q,last:Event::Other};
+        let t=Turn{q:turn@,last:poll_event(q,id,grant)};
+        descent(s,t);
+        if role(s)==Role::Owner(id) {
+            assert(id==q.head);
+            assert(id<=q.target);
+            assert(t.last==Event::Poll(id));
+            assert(service()(s,t));
+            assert(remaining(s)>0);
+        }
+    }
+    (grant,unused,peer,turn,Ghost(chosen),balance)
 }
 
 // An operation without an earlier selection can consume one unit only
