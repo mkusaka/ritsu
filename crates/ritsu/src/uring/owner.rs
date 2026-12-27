@@ -983,7 +983,10 @@ mod tests {
         let monitor = Recovery::default();
         let stale = data_tag(epoch - 1, 255).unwrap();
         let first = [(u64::MAX, -5), (stale, 0)];
-        assert_eq!(reap_window(&mut batch, true, first.into_iter(), &monitor), 0);
+        assert_eq!(
+            reap_window(&mut batch, true, first.into_iter(), &monitor),
+            0
+        );
         assert_eq!(pool.available(), 0);
         let tag = data_tag(epoch, 0).unwrap();
         let late = [(u64::MAX, 0), (tag, 0), (tag, 0), (u64::MAX, -5)];

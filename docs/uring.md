@@ -1008,3 +1008,12 @@ that same array throughout the later windows. Already empty positions
 cannot acquire new entries. The last scan settles against the initial
 snapshot. Even a completely empty scan cannot refund a ring whose
 owner has not exited. The negative control substitutes an early exit.
+
+The worker maps borrowed CQ entries to tag/result pairs lazily in
+reap_visible. The production reap_window and the Verus marker scan
+share observe_marker. A successful armed marker stays confirmed through
+the rest of that window. Data dispatch still runs for later non-marker
+entries before bulk retirement. The synthetic boundary test exercises
+a stale generation, an error, a good marker followed by a failed one,
+duplicate data and replay on the same detached slots. The iterator,
+test fault injection and actual CQ load ordering remain outside Verus.
