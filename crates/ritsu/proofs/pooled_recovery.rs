@@ -57,21 +57,8 @@ fn pooled_loss<W>(owner:FlightRight<Vec<u8>>,Ghost(dirty):Ghost<Vec<u8>>,
 }
 
 use window::Loan;
+include!("support/freeze_payload.rs");
 verus! {
-// Freeze the complete pool loan, including the non-Copy pool handle.
-// The allocation holds the modeled owner header, not another byte array.
-fn freeze<T>(v:T)->(r:FlightRight<T>)
-    requires size_of::<T>()>0,
-    ensures holds(r,v),
-{
-    layout_for_type_is_valid::<T>();
-    let (raw,Tracked(region),Tracked(free))=allocate(core::mem::size_of::<T>(),core::mem::align_of::<T>());
-    let tracked mut mem=region.into_typed::<T>(raw.addr());
-    let data=raw as *mut T;
-    ptr_mut_write(data,Tracked(&mut mem),v);
-    FlightRight{data,bytes:Tracked(mem),free:Tracked(free)}
-}
-
 fn dropped_read<T,W>(mut b:Loan<T>,image:&[u8],n:usize,pending:usize,id:u64,
     submitted:bool,events:Vec<(u64,i32)>,storage:&mut Vec<Vec<u8>>,
     q:&mut BTreeMap<u128,W>,free:&mut usize,Ghost(s):Ghost<nat>)

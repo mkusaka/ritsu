@@ -301,12 +301,18 @@ mod recovery_budget {
         ->(out:(usize,Option<usize>))
         requires 0<depth<=capacity,slots.len()<=depth,
         ensures out.0+(if out.1.is_some() {out.1.unwrap() as int} else {0int})==capacity,
+            out.1.is_some() ==> out.1==Some(depth) && out.0==capacity-depth,
             out.1.is_none() <==> exited &&
                 (forall|j:int|0<=j<slots.len() ==> (#[trigger] slots@[j]).is_none()),
     {
         let mut free=capacity-depth;
         let mut charge=Some(depth);
         batch(&mut free,&mut charge,exited,slots,Ghost(0));
+        if cfg!(split_live_charge_control) && charge.is_some() && depth>1 && free<capacity {
+            // Still conserves the sum but lets a replacement borrow one live credit.
+            charge=Some(depth-1);
+            free+=1;
+        }
         (free,charge)
     }
 
@@ -732,6 +738,7 @@ fn disconnected_history<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
             ==> final(slots)@[j]==old(slots)@[j]
                 && holds(final(slots)@[j].unwrap().payload,image[j]),
         out.0+(if out.1.is_some() {out.1.unwrap() as int} else {0int})==capacity,
+        out.1.is_some() ==> out.1==Some(depth) && out.0==capacity-depth,
         out.1.is_none() <==> exited &&
             (forall|j:int|0<=j<final(slots).len() ==> (#[trigger] final(slots)@[j]).is_none()),
 {

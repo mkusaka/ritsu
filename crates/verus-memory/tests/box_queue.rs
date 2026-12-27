@@ -589,3 +589,86 @@ fn public_ticket_rejection_preserves_every_input_byte() {
         }
     }
 }
+
+#[test]
+fn rejected_destructor_can_reenter_and_unwind_without_losing_tickets() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    struct Item(u8, Option<Box<dyn FnOnce() + Send>>);
+
+    impl Drop for Item {
+        fn drop(&mut self) {
+            if let Some(callback) = self.1.take() {
+                callback();
+            }
+        }
+    }
+
+    for sealed in [false, true] {
+        let queue = Arc::new(BoxQueue::new());
+        for id in 0..7 {
+            assert!(queue.try_push_local(Box::new(Item(id, None))).is_ok());
+        }
+        if sealed {
+            assert!(queue.close());
+        }
+        let reentrant = queue.clone();
+        let offered = Box::new(Item(
+            7,
+            Some(Box::new(move || {
+                let first = reentrant.try_pop().unwrap();
+                assert_eq!(first.0, 0);
+                if sealed {
+                    assert_eq!(reentrant.try_push(first).unwrap_err().0, 0);
+                } else {
+                    assert!(reentrant.try_push(first).is_ok());
+                }
+                panic!("rejected item");
+            })),
+        ));
+        let address = std::ptr::from_ref(offered.as_ref());
+        let rejected = queue.try_push(offered).unwrap_err();
+        assert_eq!(address, std::ptr::from_ref(rejected.as_ref()));
+        let failure = catch_unwind(AssertUnwindSafe(|| drop(rejected))).unwrap_err();
+        assert_eq!(failure.downcast_ref::<&str>(), Some(&"rejected item"));
+        assert_eq!(queue.is_closed(), sealed);
+        for id in 1..7 {
+            assert_eq!(queue.try_pop().unwrap().0, id);
+        }
+        assert_eq!(queue.try_steal().map(|item| item.0), (!sealed).then_some(0));
+        assert!(queue.is_empty());
+    }
+}
+
+#[test]
+fn queue_only_final_owner_survives_every_sparse_layout() {
+    use verus_memory::Strong;
+
+    for mask in 1u8..=127 {
+        for sealed in [false, true] {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let root = Strong::new(Probe(drops.clone()));
+            let queue = BoxQueue::new();
+            for i in 0..7 {
+                let handle = Box::new(root.clone());
+                let result = if mask & (1 << i) != 0 {
+                    queue.try_push_local(handle)
+                } else {
+                    queue.try_push(handle)
+                };
+                assert!(result.is_ok());
+            }
+            while let Some(handle) = queue.try_steal() {
+                drop(handle);
+            }
+            if sealed {
+                assert!(queue.close());
+            }
+            assert_eq!(root.strong_count(), mask.count_ones() as usize + 1);
+            drop(root);
+            assert_eq!(drops.load(Ordering::Relaxed), 0);
+            drop(queue);
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+        }
+    }
+}

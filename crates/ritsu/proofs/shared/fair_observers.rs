@@ -484,10 +484,11 @@ fn dispatch_reader<T,W,D,R,B:FnOnce(W)->D,A:Fn(W)->R>(
 verus! {
 // One released reader reservation makes exactly one item available to
 // a sleeping receiver. Replay the case where that receiver acquires the
-// mutex before the forwarded reader polls. The writer notification
-// from the pop and the forwarded reader remain independently owned.
+// mutex before the forwarded reader polls. Include both possible orders
+// of sleep enrollment and cancellation. The writer notification from
+// the pop and the forwarded reader remain independently owned.
 fn release_to_sleeper<T,W>(
-    fifo:&mut VecDeque<PPtr<T>>,limit:usize,sleepers:usize,
+    fifo:&mut VecDeque<PPtr<T>>,limit:usize,sleepers:&mut usize,wait_first:bool,
     readers:&mut BTreeMap<u128,PPtr<W>>,writers:&mut BTreeMap<u128,PPtr<W>>,
     Tracked(rr):Tracked<&mut WakeRights<W>>,Tracked(wr):Tracked<&mut WakeRights<W>>,
     Tracked(rights):Tracked<&mut Seq<PointsTo<T>>>,next:u128,ticket:&mut Option<u128>,
@@ -499,10 +500,11 @@ fn release_to_sleeper<T,W>(
         matches_fifo(old(fifo)@,*old(rights)),old(fifo)@.len()<=limit,
         old(ticket).is_some(),!old(readers)@.contains_key(old(ticket).unwrap()),
         overdue.contains(old(ticket).unwrap()),old(fifo)@.len()==overdue.len(),
-        reserved_after==overdue.remove(old(ticket).unwrap()).len(),sleepers>0,
+        reserved_after==overdue.remove(old(ticket).unwrap()).len(),*old(sleepers)<usize::MAX,
         pending_map(old(readers)@,live,next,*old(ticket),overdue,false,old(fifo)@.len() as usize,limit),
         state(old(writers)@,w,true,old(fifo)@.len() as usize,limit),
-    ensures final(ticket).is_none(),out.1,
+    ensures final(ticket).is_none(),out.1==(wait_first || *old(sleepers)>0),
+        *final(sleepers)==*old(sleepers),
         matches_fifo(final(fifo)@,*final(rights)),final(rights).len()==reserved_after,
         old(rights).len()>0,out.0==old(rights)[0].value(),*final(rights)==old(rights).drop_first(),
         witnesses(final(readers)@,*final(rr)),witnesses(final(writers)@,*final(wr)),
@@ -515,9 +517,19 @@ fn release_to_sleeper<T,W>(
     let ghost b=writers@;
     let used=fifo.len();
     assert(used==reserved_after+1);
+    if wait_first {
+        let parked=super::enroll(sleepers,unreserved(used,used),false);
+        assert(parked);
+    }
     let (removed,reader,notify,rest)=withdraw_live(readers,next,ticket,false,used,limit,
-        reserved_after,sleepers,Ghost(live),Ghost(overdue));
-    assert(removed.is_none() && notify);
+        reserved_after,*sleepers,Ghost(live),Ghost(overdue));
+    assert(removed.is_none());
+    if wait_first {
+        assert(notify);
+        super::resume(sleepers);
+    }
+    let parked=super::enroll(sleepers,unreserved(used,reserved_after),false);
+    assert(!parked);
     let ghost first=reader;
     assert(removal(r,readers@,reader));
     let forward=take_callback(Ghost(r),Ghost(readers@),Tracked(&mut *rr),reader);

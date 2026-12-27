@@ -516,3 +516,68 @@ fn racing_closers_return_the_first_box_once() {
         });
     }
 }
+
+#[test]
+fn duplicate_public_ids_keep_their_affinity_across_competing_claims_and_close() {
+    use queue::IndexQueue;
+
+    loom::model(|| {
+        let queue = Arc::new(IndexQueue::new());
+        queue.try_push_local(127).unwrap();
+        queue.try_push(127).unwrap();
+        queue.try_push_local(16).unwrap();
+        queue.try_push(127).unwrap();
+
+        let peer = queue.clone();
+        let oldest = thread::spawn(move || peer.try_steal_oldest());
+        assert_eq!(queue.try_steal(), Some(127));
+        assert!(queue.close());
+        let claimed = oldest.join().unwrap();
+
+        assert_eq!(queue.try_push(255), Err(255));
+        assert!(queue.try_steal().is_none());
+        assert!(!queue.has_movable());
+        assert_eq!(queue.try_pop(), Some(127));
+        if let Some(id) = claimed {
+            assert_eq!(id, 127);
+        } else {
+            assert_eq!(queue.try_pop(), Some(127));
+        }
+        assert_eq!(queue.try_pop(), Some(16));
+        assert!(queue.is_empty());
+    });
+}
+
+#[test]
+fn queue_only_final_release_observes_both_retiring_threads() {
+    use strong::Strong;
+    use sync::atomic::{AtomicUsize, Ordering};
+
+    struct Probe(Arc<[AtomicUsize; 4]>);
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            let seen = self.0[0].load(Ordering::Relaxed) | self.0[1].load(Ordering::Relaxed);
+            self.0[2].store(seen, Ordering::Relaxed);
+            self.0[3].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    loom::model(|| {
+        let flags = Arc::new(std::array::from_fn(|_| AtomicUsize::new(0)));
+        let queue = BoxQueue::new();
+        let root = Strong::new(Probe(flags.clone()));
+        assert!(queue.try_push_local(Box::new(root.clone())).is_ok());
+        assert!(queue.try_push(Box::new(root)).is_ok());
+        let detached = queue.try_steal().unwrap();
+        assert!(queue.close());
+        let thief = thread::spawn(move || {
+            detached.0[0].store(1, Ordering::Relaxed);
+            drop(detached);
+        });
+        flags[1].store(2, Ordering::Relaxed);
+        drop(queue);
+        thief.join().unwrap();
+        assert_eq!(flags[2].load(Ordering::Relaxed), 3);
+        assert_eq!(flags[3].load(Ordering::Relaxed), 1);
+    });
+}

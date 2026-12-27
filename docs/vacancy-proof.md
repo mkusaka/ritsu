@@ -1589,3 +1589,55 @@ body returns to its slot. Neither the free list nor live counts change.
 The control suppresses publication after an enqueue decision. The
 cancelling branch of `finish_service` yields the uninstalled body for
 destruction. It does not release the index before that destructor.
+
+### Abort and cleanup through the ready deque
+
+`cancel_and_repoll` starts at an authorized poll that will return
+Pending. The remote abort takes the registration on either side of
+Pending and delivers a Wake to the local signal. Both orders restore
+the same body in the registry, retain the lease and enqueue exactly
+one cleanup turn behind the existing FIFO. A control loses the wake
+after Pending.
+
+`cleanup_turn` dequeues the matching slot after service of those older
+entries. It connects the local executor's Begin and Ready around the
+disarmed remote poll with the existing cancellation receipt and physical
+pending return. No second user poll is authorized. The returned credit,
+withdrawn or delivered result and single destruction right all belong
+to the same trace. The disarmed poll returns Ready without entering
+user code. The local lease returns its index and the signal retires
+before the submitted wrapper drops. The old body and its credit stay
+independent of that free index. The typed retirement value still
+stands for the destructor boundary. A control suppresses lease release.
+The replay assumes matching live signal identity, a returning user poll
+and callbacks, no intervening shutdown, and continued owner turns.
+
+### Reusing the local index during retirement
+
+`boxed_abort_reuse` reads the active payload, runs both possible
+abort orderings through the common `claim_cleanup` path and checks
+that its allocation address is unchanged. A nested install pops the
+released index while the old reservation still exists. A late signal
+from the old occupant leaves its replacement in place. Disposal of
+the old allocation consumes its own empty-cell permission. The new
+resident retains both its payload and its allocation permission.
+Controls force a mismatched claim and an extraction using the
+replacement value. This models movable storage and a distinct signal tag,
+with a callback that does not alter the remote lane. Pin-preserving
+destruction and Arc identity remain adapter obligations.
+
+### Local registry reservation
+
+Feasibility: Verus can check the Vec pop, growth and numeric choice
+in the production method. A caller can establish that every free
+index is in bounds and empty and that the list has no duplicates.
+An empty slot may be under a poll lease and thus need not be free.
+RefCell exclusion and unwinding across arbitrary callbacks remain
+outside this sequential cut.
+
+`Registry::reserve` delegates to `dispatch_steps::reserve_index`.
+`reserve_vacant` checks exclusion from the remaining free list
+and preservation of that invariant for either reuse or growth.
+`reuse_lease` checks the two operations together on a complete
+registry, including all unrelated slots. A control returns an
+out-of-bounds index when the free list has a reusable entry.
