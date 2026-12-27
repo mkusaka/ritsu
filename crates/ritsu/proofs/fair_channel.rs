@@ -135,4 +135,188 @@ fn denied_cut<W>(waiting:&mut BTreeMap<u128,W>,id:u128,waker:W,available:usize,
     }
     out
 }
+
+// A reader gets a distinct retry per available item, while writers
+// pass one retry along while the queue still has space.
+spec fn demand(writer:bool,available:nat)->nat {
+    if writer && available>0 {1nat} else {available}
+}
+
+spec fn covers(waiting:Set<u128>,selected:Set<u128>,n:nat)->bool {
+    forall|k:u128| #[trigger] waiting.contains(k) ==> n<=ahead(selected,k).len()
+}
+
+proof fn oldest_selected(waiting:Set<u128>,selected:Set<u128>,head:u128,
+    writer:bool,available:nat)
+    requires covers(waiting,selected,demand(writer,available)),available>0,
+        waiting.contains(head) || selected.contains(head),
+        forall|j:u128| #[trigger] selected.contains(j) ==> head<=j,
+    ensures selected.contains(head),
+{
+    if waiting.contains(head) {
+        assert(ahead(selected,head) =~= Set::empty());
+    }
+}
+
+// A fresh subscriber has no younger reservations. A restored subscriber
+// may have younger reservations but was denied by older ones alone.
+proof fn join_waiting(waiting:Set<u128>,selected:Set<u128>,overdue:Set<u128>,id:u128,n:nat)
+    requires covers(waiting,selected,n),overdue.subset_of(waiting.union(selected)),
+        n<=ahead(overdue,id).len(),
+    ensures covers(waiting.insert(id),selected,n),
+{
+    if earlier(waiting,id) {
+        let k=choose|k:u128| #[trigger] waiting.contains(k) && k<id;
+        assert(n<=ahead(selected,k).len());
+        assert(ahead(selected,k).subset_of(ahead(selected,id)));
+        vstd::set_lib::lemma_len_subset(ahead(selected,k),ahead(selected,id));
+    } else {
+        assert forall|j:u128| #[trigger] ahead(overdue,id).contains(j)
+            implies ahead(selected,id).contains(j) by {
+            assert(overdue.contains(j));
+            assert(!waiting.contains(j));
+        }
+        assert(ahead(overdue,id).subset_of(ahead(selected,id)));
+        vstd::set_lib::lemma_len_subset(ahead(overdue,id),ahead(selected,id));
+    }
+    assert(n<=ahead(selected,id).len());
+    assert forall|k:u128| #[trigger] waiting.insert(id).contains(k)
+        implies n<=ahead(selected,k).len() by {
+        if k!=id {assert(waiting.contains(k));}
+    }
+}
+
+// Consuming a unit or cancelling a selected observer removes at most
+// one preceding retry. If the demand persists, pass it to the minimum.
+proof fn debit(waiting:Set<u128>,selected:Set<u128>,id:u128,n:nat,m:nat)
+    requires covers(waiting,selected,n),m+1<=n || m==0,
+    ensures covers(waiting,selected.remove(id),m),
+{
+    assert forall|k:u128| #[trigger] waiting.contains(k)
+        implies m<=ahead(selected.remove(id),k).len() by {
+        let older=ahead(selected,k);
+        assert(n<=older.len());
+        assert(ahead(selected.remove(id),k) =~= older.remove(id));
+        if older.contains(id) {assert(older.remove(id).len()+1==older.len());}
+        else {assert(older.remove(id) =~= older);}
+    }
+}
+
+proof fn credit(waiting:Set<u128>,selected:Set<u128>,first:u128,n:nat)
+    requires covers(waiting,selected,n),waiting.contains(first),!selected.contains(first),
+        forall|j:u128| #[trigger] waiting.contains(j) ==> first<=j,
+    ensures covers(waiting.remove(first),selected.insert(first),n+1),
+{
+    assert forall|k:u128| #[trigger] waiting.remove(first).contains(k)
+        implies n+1<=ahead(selected.insert(first),k).len() by {
+        assert(waiting.contains(k));
+        assert(first<k);
+        let older=ahead(selected,k);
+        assert(n<=older.len());
+        assert(!older.contains(first));
+        assert(ahead(selected.insert(first),k) =~= older.insert(first));
+    }
+}
+
+fn covered_retry<W>(waiting:&mut BTreeMap<u128,W>,id:u128,waker:W,available:usize,
+    Ghost(overdue):Ghost<Set<u128>>,Ghost(selected):Ghost<Set<u128>>,Ghost(writer):Ghost<bool>)
+    ->(out:(Option<(u128,W)>,Ghost<Set<u128>>))
+    requires btree_map_wf(old(waiting)),!old(waiting)@.contains_key(id),selected.contains(id),
+        forall|j:u128| #[trigger] old(waiting)@.dom().contains(j) ==> !selected.contains(j),
+        overdue.subset_of(old(waiting)@.dom().union(selected)),
+        available<=ahead(overdue,id).len(),
+        covers(old(waiting)@.dom(),selected,demand(writer,available as nat)),
+    ensures btree_map_wf(final(waiting)),out.1@==overdue.insert(id),
+        final(waiting)@.contains_key(id) && final(waiting)@[id]==waker,
+        covers(final(waiting)@.dom(),match out.0 {
+            None=>selected.remove(id),Some((k,_))=>selected.remove(id).insert(k),
+        },demand(writer,available as nat)),
+{
+    let out=restore_retry(waiting,id,waker,available,Ghost(overdue));
+    proof {
+        let before=old(waiting)@.dom();
+        let after=waiting@.dom();
+        let n=demand(writer,available as nat);
+        let keys=before.insert(id);
+        let rest=selected.remove(id);
+        if out.0.is_some() {
+            let k=out.0.unwrap().0;
+            assert(before.contains(k));
+            assert(!selected.contains(k));
+            assert(n>0);
+            join_waiting(before,selected,overdue,id,n);
+            debit(keys,selected,id,n,(n-1) as nat);
+            assert forall|j:u128| #[trigger] keys.contains(j) implies k<=j by {
+                if j!=id {assert(old(waiting)@.contains_key(j));}
+            }
+            credit(keys,rest,k,(n-1) as nat);
+            assert(after =~= keys.remove(k));
+        } else if available>0 {
+            assert(!earlier(before,id));
+            assert forall|k:u128| #[trigger] after.contains(k)
+                implies n<=ahead(rest,k).len() by {
+                if k<id {assert(before.contains(k));}
+                assert(id<=k);
+                assert forall|j:u128| #[trigger] ahead(overdue,id).contains(j)
+                    implies ahead(rest,k).contains(j) by {
+                    assert(overdue.contains(j));
+                    assert(!before.contains(j));
+                }
+                assert(ahead(overdue,id).subset_of(ahead(rest,k)));
+                vstd::set_lib::lemma_len_subset(ahead(overdue,id),ahead(rest,k));
+            }
+        }
+    }
+    out
+}
+
+// Increasing supply, or reassigning a selected ticket's obligation,
+// uses the executable minimum-key extraction. The empty case has no
+// waiting tickets left to cover.
+fn select_retry<W>(waiting:&mut BTreeMap<u128,W>,Ghost(selected):Ghost<Set<u128>>,
+    Ghost(n):Ghost<nat>)->(out:Option<(u128,W)>)
+    requires btree_map_wf(old(waiting)),forall|j:u128| #[trigger] old(waiting)@.dom().contains(j) ==> !selected.contains(j),
+        covers(old(waiting)@.dom(),selected,n),
+    ensures btree_map_wf(final(waiting)),
+        match out {
+            Some((k,w))=>old(waiting)@.contains_key(k) && old(waiting)@[k]==w
+                && final(waiting)@==old(waiting)@.remove(k)
+                && covers(final(waiting)@.dom(),selected.insert(k),n+1),
+            None=>final(waiting)@==old(waiting)@ && covers(final(waiting)@.dom(),selected,n+1),
+        },
+{
+    let out=extract(waiting);
+    proof {
+        let keys=old(waiting)@.dom();
+        if out.is_some() {
+            let k=out.unwrap().0;
+            assert(keys.contains(k));
+            assert(!selected.contains(k));
+            assert forall|j:u128| #[trigger] keys.contains(j) implies k<=j by {
+                assert(old(waiting)@.contains_key(j));
+            }
+            credit(keys,selected,k,n);
+            assert(waiting@.dom() =~= keys.remove(k));
+        } else {
+            assert(waiting@.dom() =~= Set::empty());
+        }
+    }
+    out
+}
+
+// Supply selects on every reader increment and on the first free
+// writer slot. A selected writer passes the retry while space remains.
+proof fn counts(writer:bool,available:nat,cancel:bool)
+    requires cancel || available>0,
+    ensures demand(writer,available+1)==demand(writer,available)
+            + (if !writer || available==0 {1nat} else {0nat}),
+        ({
+            let next=if cancel {available} else {(available-1) as nat};
+            let pass=next>0 && (cancel || writer);
+            let n=demand(writer,available);
+            demand(writer,next)==(if n==0 {0nat} else {(n-1) as nat})
+                + (if pass {1nat} else {0nat})
+        }),
+{
+}
 }

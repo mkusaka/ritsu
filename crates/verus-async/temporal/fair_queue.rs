@@ -8,6 +8,7 @@ mod progress { include!("role_progress.rs"); }
 verus! {
 struct Prefix {
     target:u128,
+    writer:bool,
     live:Set<u128>,
     overdue:Set<u128>,
     selected:Set<u128>,
@@ -25,13 +26,13 @@ spec fn valid(q:Prefix)->bool {
         &&& q.overdue.contains(q.target)
         &&& q.live.contains(q.head)
         &&& forall|k:u128| #[trigger] q.live.contains(k) ==> q.head<=k<=q.target
-        &&& q.available>0 ==> q.selected.contains(q.head)
+        &&& covers(q.live.difference(q.selected),q.selected,demand(q.writer,q.available as nat))
     }
 }
 
 spec fn step(s:Prefix,t:Prefix,input:Event)->bool {
     &&& valid(s) && valid(t)
-    &&& s.target==t.target
+    &&& s.target==t.target && s.writer==t.writer
     &&& if !s.live.contains(s.target) {
         !t.live.contains(t.target)
     } else {
@@ -92,6 +93,14 @@ proof fn descent(s:Turn,t:Turn)
 {
     if !done()(s) {
         assert(s.q.live.len()>0);
+        if s.q.available>0 {
+            let q=s.q;
+            assert forall|k:u128| #[trigger] q.selected.contains(k) implies q.head<=k by {
+                assert(q.live.contains(k));
+            }
+            oldest_selected(q.live.difference(q.selected),q.selected,q.head,q.writer,q.available as nat);
+            assert(q.selected.contains(q.head));
+        }
         assert(ahead(s.q.overdue,s.q.head) =~= Set::empty());
         match t.last {
             Event::Poll(k)=>{assert(s.q.live.contains(k));},

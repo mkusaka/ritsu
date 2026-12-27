@@ -33,9 +33,17 @@ A successful poll removes one ticket even if it consumes the last unit.
 Later arrivals can use surplus units while preserving a positive balance.
 A failed retry leaves the prefix intact. Cancellation removes one key.
 
+For every waiting reader, the number of older selected readers covers
+the available item count. Writers need one such owner while space is
+available because the selected writer passes its retry. This implies
+that the oldest live key has been selected whenever supply is positive.
+The proof checks the minimum extraction and rejected retry against this
+invariant. Removing a selected key costs at most one unit of coverage.
+The supply, success and cancellation counts identify when to replace it.
+
 This proves eventual service or cancellation if an empty supply eventually
-receives a unit, the oldest live ticket is selected whenever a unit exists,
-and that selected owner eventually polls if it remains responsible.
-Younger traffic can continue throughout. The oldest-selection condition
-is a queue invariant required at the lock boundary. The argument excludes
-withdrawals of unconsumed rendezvous offers and closing the channel.
+receives a unit and a continuously responsible owner eventually polls.
+Younger traffic can continue throughout. Translating all successful and
+cancelled operations under the mutex into the counted steps remains an
+assumption. The argument excludes withdrawals of unconsumed rendezvous
+offers and closing the channel.
