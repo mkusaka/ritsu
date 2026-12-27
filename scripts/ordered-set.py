@@ -27,7 +27,7 @@ def check(text):
         self.active.push(future);
         Ok(())
     """)
-    exact(ordered, "fn next(", "poll_fn(|cx|self.poll_next(cx)).await")
+    exact(ordered, "fn next(", "wait_next(self,|set|&set.active.queue,Self::poll_next).await")
     exact(ordered, "fn poll_next(", """
         loop {
             if let Some(oldest)=self.done.first_entry() {
@@ -50,6 +50,7 @@ if __name__ == "__main__":
     original = source("crates/ritsu/src/future/set.rs")
     check(original)
     changes = [
+        ("|set|&set.active.queue", "|set|&set.queue"),
         ("self.children.first_key_value()", "self.children.last_key_value()"),
         ("+self.done.len()", ""),
         ("self.len()>=self.limit.get()", "self.len()>self.limit.get()"),

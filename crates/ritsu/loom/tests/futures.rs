@@ -157,7 +157,10 @@ fn two_wakers_race_polls_of_one_child() {
                 waker.wake();
             })
         });
-        assert_eq!(block_on(set.next()), Some(()));
+        // Exercise the polling protocol directly. The negative control unwinds
+        // from Loom's deadlock detector, where acquiring another Loom lock in
+        // the async adapter's cancellation guard would abort the process.
+        assert_eq!(block_on(poll_fn(|cx| set.poll_next(cx))), Some(()));
         assert!(set.is_empty());
         for thread in threads {
             thread.join().unwrap();
