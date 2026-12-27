@@ -2612,6 +2612,24 @@ Callback behavior, stack unwinding, the wrapper's field drop order,
 standard Arc and the mapping from synchronized calls to proof steps remain
 assumptions.
 
+### Cancellation with two pending notifications
+
+A condition waiter selected by notify_one keeps the notification while
+reacquiring the mutex. A single drop may need to pass on both a reserved
+mutex turn and that separate notification, even when both queues assigned
+the same numeric ticket. The [combined cancellation proof](../crates/ritsu/proofs/initialization.rs)
+uses the mutex state at withdrawal and the condition state at its later
+withdrawal. It checks removal of both rights and selection of each queue's
+oldest remaining observer. A callback between them can change the condition
+queue. The theorem requires that the single notification still belongs
+to this waiter, which a broadcast alone cannot revoke.
+
+[Loom](../crates/ritsu/loom/tests/initialization.rs) races mutex release
+and late enrollment with cancellation. The [runtime test](../crates/ritsu/tests/initialization.rs)
+uses a panicking mutex callback while the condition recipient is still
+waiting. Rust unwind cleanup and actual callback execution are tested
+assumptions. The proof checks the transfers themselves.
+
 ### Reentrant observer retirement
 
 A mutex waiter refresh can drop an old observer that owns the selected

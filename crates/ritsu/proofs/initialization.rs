@@ -156,3 +156,46 @@ fn publication_order(slot:&mut Option<u64>,first:u64,second:u64,cut:u8)
     (a,b,fired)
 }
 }
+
+verus! {
+// A condvar waiter selected by notify_one can also own the reservation
+// of its reacquisition future. These are different rights, even when
+// both queues used the same numeric ticket. No callback is invoked in
+// this cut. Reentrant changes are allowed between the two withdrawals by
+// supplying the condition state *at* the second withdrawal.
+fn abandon_reacquisition<M,C>(locks:&mut BTreeMap<u128,M>,reserved:&mut bool,
+    lock_id:&mut Option<u128>,next:u128,Ghost(live):Ghost<Set<u128>>,
+    conditions:&mut BTreeMap<u128,C>,single:&mut BTreeMap<u128,()>,
+    right:&mut Option<u128>,end:u128)
+    ->(out:(Option<(u128,M)>,Option<(u128,C)>))
+    requires btree_map_wf(old(locks)),valid(old(locks)@,live,next,true,*old(reserved)),
+        old(lock_id).is_some(),live.contains(old(lock_id).unwrap()),
+        !old(locks)@.contains_key(old(lock_id).unwrap()),
+        btree_map_wf(old(conditions)),btree_map_wf(old(single)),
+        condition_owners(old(conditions)@,old(single)@,end),
+        old(right).is_some(),old(single)@.contains_key(old(right).unwrap()),
+    ensures final(lock_id).is_none(),final(right).is_none(),
+        btree_map_wf(final(locks)),btree_map_wf(final(conditions)),btree_map_wf(final(single)),
+        valid(final(locks)@,live.remove(old(lock_id).unwrap()),next,true,*final(reserved)),
+        condition_owners(final(conditions)@,final(single)@,end),
+        selected(old(locks)@,final(locks)@,out.0),
+        selected(old(conditions)@,final(conditions)@,out.1),
+        !final(single)@.contains_key(old(right).unwrap()),
+        final(single)@==match out.1 {
+            Some((k,_))=>old(single)@.remove(old(right).unwrap()).insert(k,()),
+            None=>old(single)@.remove(old(right).unwrap()),
+        },
+{
+    let (removed,turn)=drop_future(locks,reserved,lock_id,true,next,Ghost(live));
+    assert(removed.is_none());
+    let ghost id=right.unwrap();
+    assert(!conditions@.contains_key(id));
+    let (old_wake,notification)=cancel_condition(conditions,single,right,end);
+    assert(old_wake.is_none());
+    if notification.is_none() {
+        assert(old(conditions)@==Map::<u128,C>::empty());
+        assert(conditions@ =~= old(conditions)@);
+    }
+    (turn,notification)
+}
+}

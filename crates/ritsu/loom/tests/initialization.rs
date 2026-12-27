@@ -16,6 +16,9 @@ use wait_steps::*;
 #[path = "../../src/primitives/grant_steps.rs"]
 mod grant_steps;
 use grant_steps::*;
+#[allow(dead_code)]
+#[path = "../../src/primitives/mutex_steps.rs"]
+mod mutex_steps;
 #[path = "../../src/sync/init_steps.rs"]
 mod init_steps;
 use init_steps::*;
@@ -126,5 +129,66 @@ fn publication_racing_first_subscription_never_leaves_a_stranded_token() {
         };
         assert_eq!(publisher.join().unwrap(), waited);
         assert!(observer.lock().unwrap().is_none());
+    });
+}
+
+#[test]
+fn cancelling_reacquisition_during_release_keeps_the_two_queues_independent() {
+    use mutex_steps::{cancel_lock, claim_mutex, select_lock};
+
+    loom::model(|| {
+        let mut conditions = BTreeMap::new();
+        let mut count = 0;
+        let mut single = BTreeMap::new();
+        let id = book(&mut conditions, &mut count, 10);
+        let mut notification = Some(id);
+        let selected = extract(&mut conditions);
+        grant_single(&mut single, &selected);
+        let other = book(&mut conditions, &mut count, 11);
+        let notices = Arc::new(Mutex::new(conditions));
+
+        let mut locks = BTreeMap::new();
+        let mut next = 0;
+        let mut reserved = Some(book(&mut locks, &mut next, 20));
+        assert_eq!(reserved, notification);
+        let peer = book(&mut locks, &mut next, 21);
+        let shared = Arc::new(Mutex::new((None, false, locks)));
+        let returning = shared.clone();
+        let subscribers = notices.clone();
+        let release = thread::spawn(move || {
+            let wake = {
+                let mut state = returning.lock().unwrap();
+                let (value, busy, queue) = &mut *state;
+                *value = Some(42);
+                select_lock(queue, busy)
+            };
+            book(&mut subscribers.lock().unwrap(), &mut count, 12);
+            wake
+        });
+
+        let (removed, handoff) = {
+            let mut state = shared.lock().unwrap();
+            let (_, busy, queue) = &mut *state;
+            cancel_lock(queue, busy, &mut reserved)
+        };
+        let forwarded = {
+            let mut q = notices.lock().unwrap();
+            let (old, selected) = abandon(&mut q, &mut notification);
+            assert!(old.is_none());
+            assert!(redirect(selected, id, finish_single(&mut single, id, count)));
+            let chosen = extract(&mut q);
+            grant_single(&mut single, &chosen);
+            chosen
+        };
+        let wake = release.join().unwrap();
+        assert_eq!(forwarded, Some((other, 11)));
+        assert_eq!(extract(&mut notices.lock().unwrap()), Some((2, 12)));
+        assert_eq!(handoff.or(wake), Some((peer, 21)));
+        assert_eq!(removed.or(wake.map(|(_, w)| w)), Some(20));
+        let mut state = shared.lock().unwrap();
+        let (value, busy, queue) = &mut *state;
+        let mut key = Some(peer);
+        assert_eq!(claim_mutex(value, busy, queue, &mut key).0, Some(42));
+        assert!(key.is_none() && !*busy && queue.is_empty());
     });
 }

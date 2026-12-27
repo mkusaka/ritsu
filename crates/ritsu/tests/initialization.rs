@@ -173,3 +173,60 @@ fn a_single_notification_is_forwarded_after_a_later_broadcast() {
     assert!(late.as_mut().poll(&mut cx).is_pending());
     assert!(changed.notify_one());
 }
+
+#[test]
+fn cancelling_a_reserved_reacquisition_transfers_both_rights_on_unwind() {
+    struct Observer(AtomicUsize, bool);
+    impl std::task::Wake for Observer {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            if self.1 {
+                panic!("mutex handoff");
+            }
+        }
+    }
+
+    let lock = Mutex::new(5);
+    let changed = Condvar::new();
+    let mut first = Box::pin(changed.wait(lock.try_lock().unwrap()));
+    assert!(poll(first.as_mut()).is_pending());
+    let mut second = Box::pin(changed.wait(lock.try_lock().unwrap()));
+    let notice = Arc::new(Observer(AtomicUsize::new(0), false));
+    let waker = Waker::from(notice.clone());
+    assert!(second
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+
+    let held = lock.try_lock().unwrap();
+    assert!(changed.notify_one());
+    assert!(poll(first.as_mut()).is_pending());
+    let mut contender = std::pin::pin!(lock.lock());
+    let turn = Arc::new(Observer(AtomicUsize::new(0), true));
+    let waker = Waker::from(turn.clone());
+    assert!(contender
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    drop(held);
+    assert!(lock.try_lock().is_none());
+
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(first)));
+    assert_eq!(
+        failure.unwrap_err().downcast_ref::<&str>(),
+        Some(&"mutex handoff")
+    );
+    assert_eq!(turn.0.load(Ordering::Relaxed), 1);
+    assert_eq!(notice.0.load(Ordering::Relaxed), 1);
+    assert!(!changed.notify_one());
+    assert!(poll(second.as_mut()).is_pending());
+    let Poll::Ready(mut owner) = poll(contender.as_mut()) else {
+        panic!("lost mutex reservation")
+    };
+    *owner += 1;
+    drop(owner);
+    let Poll::Ready(successor) = poll(second.as_mut()) else {
+        panic!("lost condition notification")
+    };
+    assert_eq!(*successor, 6);
+}
