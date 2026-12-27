@@ -966,3 +966,20 @@ address that original token. A stale lookup after each replacement has no
 target and the new registration receives neither direction from the held
 event. This relies on the upgraded interest remaining the same object.
 The OS flag mapping and the success of a weak upgrade are inputs.
+
+### Native shutdown publication
+
+Both backends install the interrupt first, publish the stop flag with
+Release and then interrupt the queue. Failure during installation leaves
+the current registry entry intact. The caller removes the entry under
+the registry lock and joins outside it. The [source check](../scripts/driver-token.py)
+compares these scopes and the two backends' calls to the shared flag
+operations. Loom models causal notification with a second atomic.
+
+The [SC history](../crates/ritsu/proofs/readiness.rs) tracks a monotone
+flag under its atomic permission. The [weak client](../crates/verus-memory/irc11/driver_stop.rs)
+checks an initially clear flag with one successful publication. Reading
+true acquires that publication. If the reader already observes the
+publisher's view it cannot read the old false value. An unrelated wake
+alone does not imply this ordering. Neither model proves kernel event
+delivery or a time bound on joining the reactor.

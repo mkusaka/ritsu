@@ -26,6 +26,16 @@ if ! grep -Fq 'postcondition not satisfied' "$log" || ! grep -Fq 'value == 42' "
 fi
 echo "iRC11 relaxed control failed the expected visibility postcondition."
 
+model=crates/verus-memory/irc11/driver_stop.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg unrelated_wake_control "$model" >"$log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$log" ||
+    ! grep -Fq 'unrelated_wake_control' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "Rejected treating an unrelated interrupt as a causal shutdown."
+
 model=crates/verus-memory/irc11/reclaim.rs
 "$IRC11_VERUS" "$model"
 if "$IRC11_VERUS" --cfg relaxed_control "$model" >"$log" 2>&1 ||
