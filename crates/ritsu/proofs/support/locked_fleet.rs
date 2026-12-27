@@ -4742,6 +4742,7 @@ fn install_active<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,
         !final(free)@.contains(index),index < final(slots)@.len(),
         final(slots)@[index as int]==Some(body),final(tasks)@==old(tasks)@.push((index,body.0)),
         old(slots)@.len()<=final(slots)@.len(),
+        keeps(old(slots)@,old(free)@,final(slots)@,final(free)@),
         forall|i:int| 0<=i<old(slots)@.len() && i!=index ==> #[trigger] final(slots)@[i]==old(slots)@[i],
 {
     let index=reserve_vacant(slots,free);
@@ -4756,6 +4757,7 @@ fn install_active<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,
             assert(reserved[i]==old(slots)@[i]);
         }
     }
+    proof {reservation_keeps(old(slots)@,old(free)@,slots@,free@,index);}
     dispatch_steps::enqueue_task(tasks,(index,tag));
     index
 }
@@ -4797,5 +4799,128 @@ fn admit_to_poll<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,body:(u
         }
     }
     (index,held,state,poll_history)
+}
+}
+
+verus! {
+// All nonfree positions survive, not just the current lease. An
+// occupied position need not disclose a signal or payload identity.
+spec fn keeps<T>(before:Seq<Option<T>>,free:Seq<usize>,after:Seq<Option<T>>,rest:Seq<usize>)->bool {
+    &&& before.len()<=after.len()
+    &&& forall|i:usize| #![trigger after[i as int]] i<before.len() && !free.contains(i) ==>
+        after[i as int]==before[i as int] && !rest.contains(i)
+}
+
+proof fn follow_kept<T>(a:Seq<Option<T>>,f:Seq<usize>,b:Seq<Option<T>>,g:Seq<usize>,
+        c:Seq<Option<T>>,h:Seq<usize>)
+    requires keeps(a,f,b,g),keeps(b,g,c,h),
+    ensures keeps(a,f,c,h),
+{
+    assert forall|i:usize| #![trigger c[i as int]] i<a.len() && !f.contains(i) implies
+        c[i as int]==a[i as int] && !h.contains(i) by {
+        assert(b[i as int]==a[i as int] && !g.contains(i));
+        assert(c[i as int]==b[i as int]);
+    }
+}
+
+proof fn reservation_keeps<T>(before:Seq<Option<T>>,free:Seq<usize>,
+        after:Seq<Option<T>>,rest:Seq<usize>,index:usize)
+    requires before.len()<=after.len(),
+        forall|i:int| 0<=i<before.len() && i!=index ==> #[trigger] after[i]==before[i],
+        if free.len()==0 {index==before.len() && rest==free}
+            else {index==free.last() && rest==free.drop_last()},
+    ensures keeps(before,free,after,rest),
+{
+    assert forall|i:usize| #![trigger after[i as int]] i<before.len() && !free.contains(i) implies
+        after[i as int]==before[i as int] && !rest.contains(i) by {
+        if free.len()>0 {
+            assert(index==free[free.len()-1]);
+            assert(i!=index);
+            assert forall|k:int|0<=k<rest.len() implies #[trigger] rest[k]!=i by {
+                assert(rest[k]==free[k]);
+            }
+        }
+        assert(i!=index);
+    }
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn nested_offers<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,
+        tasks:&mut VecDeque<(usize,u64)>,offers:Vec<(u64,F)>)
+    requires registry_free(old(slots)@,old(free)@),
+    ensures registry_free(final(slots)@,final(free)@),
+        keeps(old(slots)@,old(free)@,final(slots)@,final(free)@),
+        final(tasks)@.len()==old(tasks)@.len()+offers.len(),
+        final(tasks)@.take(old(tasks)@.len() as int)==old(tasks)@,
+        forall|i:int| 0<=i<offers.len() ==> (#[trigger] final(tasks)@[old(tasks)@.len()+i]).1==offers@[i].0,
+{
+    let ghost n=old(tasks)@.len() as int;
+    assert(tasks@.take(n) =~= old(tasks)@);
+    for item in it: offers
+        invariant
+            registry_free(slots@,free@),keeps(old(slots)@,old(free)@,slots@,free@),
+            n==old(tasks)@.len(),it.seq()==offers@,
+            tasks@.len()==n+it.index(),tasks@.take(n)==old(tasks)@,
+            forall|i:int| 0<=i<it.index() ==> (#[trigger] tasks@[n+i]).1==offers@[i].0,
+    {
+        let ghost previous=slots@;
+        let ghost prior=free@;
+        let ghost prefix=tasks@;
+        let index=install_active(slots,free,tasks,item);
+        proof {
+            assert(tasks@==prefix.push((index,item.0)));
+            assert(tasks@.take(n) =~= prefix.take(n));
+            follow_kept(old(slots)@,old(free)@,previous,prior,slots@,free@);
+            let offset=prefix.len()-n;
+            assert(offers@[offset]==item);
+            assert forall|i:int|0<=i<offset+1 implies
+                (#[trigger] tasks@[n+i]).1==offers@[i].0 by {
+                if i < offset {assert(tasks@[n+i]==prefix[n+i]);}
+                else {assert(offers@[i]==item);}
+            }
+        }
+    }
+}
+}
+
+verus! {
+// The lease spans the poll and all nested admissions. Pending restores
+// its own slot after those arrivals. Cancelling yields the value for
+// destruction while the slot is still unavailable for reuse.
+#[verifier::spinoff_prover]
+fn finish_with_offers<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,
+        tasks:&mut VecDeque<(usize,u64)>,index:usize,body:(u64,F),
+        state:&mut State,offers:Vec<(u64,F)>)->(out:Option<(u64,F)>)
+    requires registry_free(old(slots)@,old(free)@),index < old(slots)@.len(),
+        old(slots)@[index as int].is_none(),!old(free)@.contains(index),running(*old(state)),
+    ensures registry_free(final(slots)@,final(free)@),index < final(slots)@.len(),
+        !final(free)@.contains(index),*final(state)==step(*old(state),Event::Pending).0,
+        if *old(state)==State::Cancelling {
+            out==Some(body) && final(slots)@[index as int].is_none()
+        } else {
+            out.is_none() && final(slots)@[index as int]==Some(body)
+        },
+        final(tasks)@.len()==old(tasks)@.len()+offers.len()+(if *old(state)==State::Notified {1int} else {0int}),
+        *old(state)==State::Notified ==> final(tasks)@.last()==(index,body.0),
+        final(tasks)@.take(old(tasks)@.len() as int)==old(tasks)@,
+        forall|i:int| 0<=i<offers.len() ==> (#[trigger] final(tasks)@[old(tasks)@.len()+i]).1==offers@[i].0,
+{
+    nested_offers(slots,free,tasks,offers);
+    assert(slots@[index as int]==old(slots)@[index as int]);
+    assert(!free@.contains(index));
+    let ghost arrivals=tasks@;
+    let ghost before=slots@;
+    let discarded=finish_service(&mut slots[index],body,state,tasks,index);
+    proof {
+        edit_reserved(before,slots@,free@,index);
+        let n=old(tasks)@.len() as int;
+        assert(tasks@.take(n) =~= arrivals.take(n));
+        assert forall|i:int| 0<=i<offers.len() implies (#[trigger] tasks@[n+i]).1==offers@[i].0 by {
+            assert(tasks@[n+i]==arrivals[n+i]);
+        }
+    }
+    discarded
 }
 }

@@ -1658,3 +1658,20 @@ and tail arrivals at the ready deque, with unrelated registry
 entries held fixed. A mutation discards the body during installation.
 The witness ends at authorization of the first poll. It makes no
 assumption about which worker handles a subsequent wake.
+
+### Admission inside a local poll
+
+Feasibility: the same owner can enqueue nested work while a slot is
+under a poll lease. Vec and VecDeque contracts can show that every
+nonfree position, including an empty leased position, is protected
+during those insertions. This cut leaves callback termination and
+signal identity with the caller. It ends before another owner can
+resume the task.
+
+`install_active` preserves every previously occupied or leased
+position. `nested_offers` composes this frame through any finite
+sequence of nested admissions, preserving the existing FIFO prefix
+and every offered serial in order. `finish_with_offers` then places
+a deferred self-wake after the nested arrivals. Cancellation yields
+the uninstalled body without exposing the still-held index.
+A negative control omits an admission.

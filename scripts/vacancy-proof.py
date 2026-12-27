@@ -763,6 +763,8 @@ if __name__ == '__main__':
             ('let stale=dispatch_steps::take_job(slot,same);',
              'let stale=dispatch_steps::take_job(slot,true);',
              'replace_after_release', 'assertion failed'),
+            ('let index=install_active(slots,free,tasks,item);',
+             'let index=0usize;', 'nested_offers', 'assertion failed'),
             ('(notify,signal,body,removed,result,slot,cleared,ask)',
              '(notify,None,body,removed,result,slot,cleared,ask)',
              'refill_cancel', 'postcondition not satisfied'),
@@ -825,7 +827,7 @@ if __name__ == '__main__':
             elif target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding',
                            'advance_poll', 'refill_cancel', 'counter_action', 'steal_then_close',
                            'replay_turn', 'run_lanes', 'dispatch_empty', 'wake_owner', 'choose_waiter',
-                           'root_publish', 'pending_step', 'take_due', 'signal_commit', 'interrupt_requeue', 'claim_cleanup', 'replace_after_release'}:
+                           'root_publish', 'pending_step', 'take_due', 'signal_commit', 'interrupt_requeue', 'claim_cleanup', 'replace_after_release', 'nested_offers'}:
                 scope = ['--verify-only-module', 'fleet::execution']
             else:
                 scope = ['--verify-root']
