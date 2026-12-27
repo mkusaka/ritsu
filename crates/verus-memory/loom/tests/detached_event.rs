@@ -6,15 +6,16 @@ use loom::sync::{
 use loom::thread;
 use std::collections::BTreeMap;
 
-include!("../../../ritsu/src/primitives/wait_steps.rs");
+#[allow(dead_code)]
+#[path = "../../../ritsu/src/primitives/wait_steps.rs"]
+mod wait_steps;
+use wait_steps::*;
 include!("../../../ritsu/src/primitives/listener_steps.rs");
 include!("../../../ritsu/src/primitives/inline_event_steps.rs");
 
 macro_rules! items {
     ($($item:item)*) => { $(#[allow(dead_code)] $item)* };
 }
-wait_steps!(items);
-ticket_map!(items);
 listener_steps!(items);
 inline_event_steps!(items);
 

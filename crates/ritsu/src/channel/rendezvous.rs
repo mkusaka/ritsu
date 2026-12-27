@@ -1,6 +1,7 @@
 //! A FIFO channel without a buffer. The value stays with the sender until a
 //! receive returns it, so neither side can lose it by being cancelled.
 use super::{fair::FairQueue, RecvError, SendError, TryRecvError};
+use crate::primitives::wait_steps::*;
 use crate::primitives::{retire_committed, wake_committed};
 use std::{
     collections::BTreeMap,
@@ -9,18 +10,10 @@ use std::{
     task::{Poll, Waker},
 };
 
-include!("../primitives/wait_steps.rs");
 include!("rendezvous_steps.rs");
 macro_rules! run {
     ($($i:item)*) => { $($i)* };
 }
-macro_rules! only_next {
-    ($first:item $second:item) => {
-        $first
-    };
-}
-wait_steps!(only_next);
-ticket_map!(run);
 rendezvous_steps!(run);
 
 struct State<T> {

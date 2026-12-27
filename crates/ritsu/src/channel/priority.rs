@@ -4,19 +4,17 @@
 //! closes admission and leaves queued messages readable. There is no
 //! latency guarantee. Pending sends have no reserved capacity or priority.
 use super::{RecvError, SendError, TryRecvError, TrySendError};
+use crate::primitives::wait_steps::*;
 use crate::primitives::DeferredEvent;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 
-include!("../primitives/wait_steps.rs");
 include!("priority_steps.rs");
 macro_rules! run {
     ($($i:item)*)=>{$(#[allow(dead_code)] $i)*};
 }
-wait_steps!(run);
-ticket_map!(run);
 priority_steps!(run);
 
 struct State<T> {

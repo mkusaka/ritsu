@@ -13,25 +13,19 @@ mod registration;
 mod reset;
 mod signals;
 mod versioned;
+pub(crate) mod wait_steps;
 pub use registration::{AtomicWaker, WaitQueue};
 pub use reset::{ManualResetEvent, ManualWait};
 pub use signals::{AutoResetEvent, Notified, Notify, Parker, Unparker};
 pub use versioned::{VersionListener, VersionedEvent};
+pub(crate) use wait_steps::forward;
+use wait_steps::*;
 
 include!("permit_steps.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 permit_steps!(rust_items);
-include!("primitives/wait_steps.rs");
-macro_rules! wait_items {
-    (fn $name:ident $args:tt -> $ty:ty $body:block fn $other:ident $p:tt -> $out:ty $transfer:block) => {
-        fn $name $args -> $ty $body
-        pub(crate) fn $other $p -> $out $transfer
-    };
-}
-wait_steps!(wait_items);
-ticket_map!(rust_items);
 include!("primitives/grant_steps.rs");
 grant_steps!(rust_items);
 include!("primitives/listener_steps.rs");

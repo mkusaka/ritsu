@@ -5,12 +5,13 @@ use loom::{
     thread,
 };
 use std::collections::BTreeMap;
-include!("../../src/primitives/wait_steps.rs");
+#[allow(dead_code)]
+#[path = "../../src/primitives/wait_steps.rs"]
+mod wait_steps;
+use wait_steps::*;
 macro_rules! run {
     ($($i:item)*) => { $($i)* };
 }
-wait_steps!(run);
-ticket_map!(run);
 
 #[test]
 fn cancellation_and_selection_deliver_one_credit_to_the_survivor() {

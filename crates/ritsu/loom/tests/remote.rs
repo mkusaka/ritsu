@@ -1,6 +1,7 @@
 //! One shared control allocation with the production operations under Loom.
 use loom::sync::{Arc, Mutex};
 use loom::thread;
+#[allow(dead_code)]
 #[path = "../../../verus-async/src/join.rs"]
 mod join;
 use join::*;

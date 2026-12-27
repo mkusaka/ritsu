@@ -4,6 +4,7 @@ use loom::sync;
 #[path = "../../src/marks.rs"]
 mod marks;
 use loom::sync::atomic;
+#[allow(dead_code)]
 #[path = "../../../verus-async/src/join.rs"]
 mod join;
 #[path = "../../src/io/parker.rs"]

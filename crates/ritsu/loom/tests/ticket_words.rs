@@ -9,6 +9,7 @@ use sync::{
     atomic::{AtomicU8, Ordering},
     Arc,
 };
+#[allow(dead_code)]
 #[path = "../../../verus-async/src/join.rs"]
 mod join;
 mod tickets {

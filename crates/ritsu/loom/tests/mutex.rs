@@ -3,14 +3,15 @@ use loom::{
     thread,
 };
 use std::collections::BTreeMap;
-include!("../../src/primitives/wait_steps.rs");
+#[allow(dead_code)]
+#[path = "../../src/primitives/wait_steps.rs"]
+mod wait_steps;
+use wait_steps::*;
 include!("../../src/primitives/grant_steps.rs");
 include!("../../src/primitives/mutex_steps.rs");
 macro_rules! run {
     ($($i:item)*) => { $(#[allow(dead_code)] $i)* };
 }
-wait_steps!(run);
-ticket_map!(run);
 grant_steps!(run);
 mutex_steps!(run);
 include!("../../src/sync/lock_steps.rs");

@@ -5,7 +5,10 @@ use loom::{
     thread,
 };
 use std::collections::{BTreeMap, VecDeque};
-include!("../../src/primitives/wait_steps.rs");
+#[allow(dead_code)]
+#[path = "../../src/primitives/wait_steps.rs"]
+mod wait_steps;
+use wait_steps::*;
 include!("../../src/channel_steps.rs");
 include!("../../src/writer_steps.rs");
 include!("../../src/retry_steps.rs");
@@ -13,8 +16,6 @@ include!("../../src/channel/drop_retry.rs");
 macro_rules! run {
     ($($i:item)*) => { $(#[allow(dead_code)] $i)* };
 }
-wait_steps!(run);
-ticket_map!(run);
 channel_steps!(run);
 writer_steps!(run);
 retry_steps!(run);

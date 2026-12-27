@@ -10,14 +10,15 @@ use loom::{
 };
 use std::collections::BTreeMap;
 include!("../../../verus-async/src/cancellation.rs");
-include!("../../src/primitives/wait_steps.rs");
+#[allow(dead_code)]
+#[path = "../../src/primitives/wait_steps.rs"]
+mod wait_steps;
+use wait_steps::*;
 include!("../../src/primitives/grant_steps.rs");
 include!("../../src/primitives/subscription_steps.rs");
 macro_rules! items { ($($i:item)*) => { $(#[allow(dead_code)] $i)* }; }
 include!("../../src/sync/token_steps.rs");
 token_steps!(items);
-wait_steps!(items);
-ticket_map!(items);
 grant_steps!(items);
 subscription_steps!(items);
 
