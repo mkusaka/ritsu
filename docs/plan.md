@@ -134,11 +134,11 @@ target the encoder and iRC11 proofs of the actual rescan and return
 operations. Preserve these when integrating the corresponding Group L
 proofs. The Linux parked-worker experiment stays in the test harness.
 
-**Open incident.** crates/ritsu-tls/tests/duplex.rs stalled for 120 s in two
-Linux CI runs (52022365002 and 52028170564) instead of taking 0.3 s. Isolated
-repeats pass. It may be a lost wake in the core. Group L is investigating in
-a worktree. Please share findings here before changing readiness, timers or
-the TLS stream for it.
+**Incident explained.** The rare 120 s stall of crates/ritsu-tls/tests/duplex.rs
+was a rhythm deadlock in the Unsplit adapter of ritsu-tls: with 20 ms write and
+read turns, a read never obtained the stream. Virtual time reproduces it, and
+755e350 (rebased) fixes it. It was not a lost wake in the core. The loaded
+Linux workflow for TLS and plain TCP has to confirm this.
 
 No files are reserved at the moment. Large Group L branches will be
 announced here before they land.
