@@ -233,7 +233,7 @@ if "$verus" --cfg rearm_cancelled_control --verify-only-module finish \
 fi
 echo 'Rejected reopening the poll route of an aborted worker.'
 if "$verus" --cfg early_receipt_control --verify-only-module finish \
-   --verify-function callback_reuse crates/ritsu/proofs/atomic_fleet.rs >"$tmp/log" 2>&1 ||
+   --verify-function publish_in_gap crates/ritsu/proofs/atomic_fleet.rs >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'assert(state.sent.is_none())' "$tmp/log"; then
     cat "$tmp/log" >&2

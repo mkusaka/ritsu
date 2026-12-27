@@ -714,6 +714,66 @@ fn cancel_reuse<F,T,B,W,H,G>(exit:Exit<F,T,B,W>,seat:Seat,handle:H,
 // A vacancy callback can synchronously submit before the old receipt
 // is published. Use the actual exit sequence with a nonempty release hook.
 #[verifier::spinoff_prover]
+fn publish_in_gap<F,T,B,W,G>(state:&mut Exit<F,T,B,W>,seat:Seat,
+        mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,
+        cells:&mut Vec<super::AtomicSlot<(Seat,Ghost<nat>,super::Submission<G>)>>,
+        queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,body:&mut Option<G>,local:bool,
+        Ghost(p):Ghost<Pool>,Ghost(name):Ghost<nat>,Ghost(fresh):Ghost<nat>,
+        Ghost(parent):Ghost<Option<W>>)
+    requires consistent(p),transferred(p,seat,name),p.jobs[seat].aborted,
+        old(state).owns(),!old(state).locked,old(state).perm@.value().is_none(),
+        old(state).worker.is_none(),old(state).returned.is_none(),
+        old(state).sent.is_none(),old(state).rejected.is_none(),
+        old(state).slot==Slot::<Result<T,()>,W>::Waiting(parent),
+        old(bits).id()==mask.id(),old(bits).value()==p.rows[seat.row].free,old(bits).value()==0,
+        old(word).id()==queue.id(),old(word).value()==encoded(p.rows[seat.row].word),
+        !p.issued.contains(fresh),old(body).is_some(),
+        seat.row.lane as int*7+p.rows[seat.row].capacity<=old(cells)@.len(),
+        ({
+            let i=seat.row.lane as int*7+seat.index;
+            i<old(cells)@.len() ==> old(cells)@[i].wf() && old(cells)@[i].value().is_none()
+        }),
+    ensures *final(state)==(Exit{returned:Some(seat.index as usize),..*old(state)}),
+        final(bits).id()==mask.id(),final(word).id()==queue.id(),
+        final(cells)@.len()==old(cells)@.len(),name!=fresh,
+        ({
+            let i=seat.row.lane as int*7+seat.index;
+            if closed(p.rows[seat.row].word) {
+                &&& *final(body)==*old(body) && final(cells)@[i].value().is_none()
+                &&& final(word).value()==old(word).value() && final(bits).value()==(1u8<<seat.index)
+            } else {
+                &&& final(body).is_none() && final(bits).value()==0
+                &&& final(cells)@[i].value()==Some((seat,Ghost(fresh),
+                    super::Submission{body:*old(body),worker:Some(None)}))
+            }
+        }),
+{
+    proof {
+        assert(linked_job(p,seat));
+        assert(super::good(p.rows[seat.row]));
+        assert(seat.index<7);
+        owner_operation(p,seat,name,Operation::Destroy);
+    }
+    state.release(seat.index as usize);
+    return_lane(mask,Tracked(&mut *bits),seat,Ghost(lifecycle(p,seat,Operation::Destroy)));
+    let ghost q=reclaimed(p,seat,bits.value());
+    proof {
+        singleton_credit(bits.value(),seat.index);
+        assert(q.rows[seat.row].free==bits.value());
+        assert(q.rows[seat.row].word==p.rows[seat.row].word);
+        assert(super::retired_serial(q,name));
+    }
+    if cfg!(early_receipt_control) {state.publish(Err(()));}
+    let (next,rejected,_,Ghost(after))=super::reserve_replacement(cells,seat.row,
+        body.take().unwrap(),queue,Tracked(word),mask,Tracked(bits),local,
+        Ghost(q),Ghost(fresh),Ghost(name));
+    assert(next==seat);
+    assert(state.sent.is_none());
+    assert(super::retired_serial(after,name));
+    *body=rejected;
+}
+
+#[verifier::spinoff_prover]
 fn callback_reuse<F,T,B,W,G>(state:&mut Exit<F,T,B,W>,seat:Seat,clean:bool,
         mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,
         cells:&mut Vec<super::AtomicSlot<(Seat,Ghost<nat>,super::Submission<G>)>>,
@@ -759,27 +819,16 @@ fn callback_reuse<F,T,B,W,G>(state:&mut Exit<F,T,B,W>,seat:Seat,clean:bool,
     }
     let mut credit=Some(seat);
     let poll=None::<Result<Poll<T>,()>>;
+    let permission=Tracked(bits);
+    let queue_word=Tracked(word);
+    let prior=Ghost(p);
+    let retired=Ghost(name);
+    let next=Ghost(fresh);
+    let observer=Ghost(parent);
     exit_steps!(&mut credit,poll,(),
         destroy:state.destroy(clean),unlock:state.unlock(credit.is_some()),
-        release:|c| {
-            state.release(c.index as usize);
-            return_lane(mask,Tracked(&mut *bits),c,Ghost(lifecycle(p,seat,Operation::Destroy)));
-            let ghost q=reclaimed(p,seat,bits.value());
-            proof {
-                singleton_credit(bits.value(),seat.index);
-                assert(q.rows[seat.row].free==bits.value());
-                assert(q.rows[seat.row].word==p.rows[seat.row].word);
-                assert(super::retired_serial(q,name));
-            }
-            if cfg!(early_receipt_control) {state.publish(Err(()));}
-            let (next,rejected,_,Ghost(after))=super::reserve_replacement(cells,seat.row,
-                body.take().unwrap(),queue,Tracked(word),mask,Tracked(bits),local,
-                Ghost(q),Ghost(fresh),Ghost(name));
-            assert(next==seat);
-            assert(state.sent.is_none());
-            assert(super::retired_serial(after,name));
-            *body=rejected;
-        },
+        release:|c| publish_in_gap(state,c,mask,permission,cells,queue,queue_word,
+            body,local,prior,retired,next,observer),
         resolve:|r| state.publish(r),
         discard:|v| state.dispose(v),
     )
