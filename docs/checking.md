@@ -247,6 +247,12 @@ the crate and the tests follow each. A small change of the channel has dozens. T
 night job takes 1,700 mutations of the channels, sync, primitives and the HTTP parser in
 seven parts.
 
+A first run on fair.rs and fair/reservation.rs with the derived checks alone: 41 mutations,
+22 noticed, 5 do not compile, 14 missed. Nine of the missed ones are in `grantable`, which
+only a spent budget reaches, one in `recover_exclusive` for single endpoints, and four are
+the forwarding below. So all of them are in known gaps. The night job also runs the tests
+of `ritsu`, which know budgets and single endpoints.
+
 ### The fault that is none
 
 `turn.forward` in [fair.rs](../crates/ritsu/src/channel/fair.rs) passes a retry to an
@@ -275,7 +281,7 @@ can go, once the proof of the queue is adapted, or stay as a shortcut.
 | Semaphore, Mutex, RwLock, oneshot | Done |
 | Gate | Done, with 5 rows checked and 44 with a reason |
 | Notify | Needs the number of waiting calls in a step, because a signal is stored only if nobody waits |
-| Nightly jobs: 20 times the seeds, ThreadSanitizer, mutations | Written, see [deep-checks.yml](../.github/workflows/deep-checks.yml). Not run in CI yet |
+| Nightly jobs: 20 times the seeds, ThreadSanitizer, mutations | See [deep-checks.yml](../.github/workflows/deep-checks.yml). ThreadSanitizer found nothing in its first run in CI |
 | Wrong use that must not compile | Done for tasks and guards, see [misuse.md](../crates/ritsu-check/src/misuse.md) |
 | watch, broadcast | Open |
 
