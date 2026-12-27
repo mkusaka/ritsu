@@ -20,6 +20,18 @@ class Storage(unittest.TestCase):
         for _, body in cases:
             subprocess.run(["bash", "-n", "-c", body], check=True)
 
+    def test_shards_are_exhaustive_and_disjoint(self):
+        for groups in (runner.cases(runner.SOURCE.read_text()), list(range(5)), list(range(2))):
+            even = runner.partition(groups, "even")
+            odd = runner.partition(groups, "odd")
+            self.assertFalse(set(even).intersection(odd))
+            self.assertCountEqual(even + odd, runner.partition(groups, "all"))
+        for bad in ("", "0", "other"):
+            with self.assertRaises(ValueError):
+                runner.partition([0, 1], bad)
+        with self.assertRaises(ValueError):
+            runner.partition([0], "odd")
+
     def test_format_changes_fail_closed(self):
         guard = runner.GUARD
         for source in ("", guard, guard + "\nfi", 'echo "$IRC11_VERUS"',

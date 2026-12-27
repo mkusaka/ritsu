@@ -36,6 +36,14 @@ def cases(source):
     return result
 
 
+def partition(groups, shard):
+    if shard == "all":
+        return groups
+    if shard not in ("even", "odd") or len(groups) < 2:
+        raise ValueError("Expected even and odd storage shards with at least one case each")
+    return groups[int(shard == "odd")::2]
+
+
 def run(case):
     line, body = case
     start = time.monotonic()
@@ -72,4 +80,8 @@ if __name__ == "__main__":
     if not os.access(os.environ.get("IRC11_VERUS", ""), os.X_OK):
         raise SystemExit("Set IRC11_VERUS to the executable weak verifier")
     (ROOT / ".tools").mkdir(exist_ok=True)
-    raise SystemExit(check(cases(SOURCE.read_text()), int(os.getenv("RITSU_STORAGE_JOBS", "2"))))
+    groups = cases(SOURCE.read_text())
+    share = os.getenv("RITSU_WEAK_SHARD", "all")
+    selected = partition(groups, share)
+    print(f"Shard {share}: {len(selected)} of {len(groups)} storage groups", flush=True)
+    raise SystemExit(check(selected, int(os.getenv("RITSU_STORAGE_JOBS", "2"))))

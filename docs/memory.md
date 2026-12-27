@@ -97,3 +97,21 @@ while main advances. Verify the actual revision in each result.
 passed the pinned build, 44 Loom cases, the worker history checks and
 retirement controls through the weak-atomic finalization witness. Later
 gate bounds and worker retry checks require separate runs.
+
+### Reproducing weak CI
+
+Run `bash scripts/weak-parallel.sh` with IRC11_VERUS set to the
+pinned weak verifier. The default runs visibility, ordinary storage
+and all weak storage guards. CI assigns even zero-based guard indices
+and visibility to one job, odd indices and ordinary storage to another.
+Both jobs must pass. Each parses the full guard list before selecting
+its half. Set RITSU_WEAK_SHARD to even or odd to reproduce one job.
+
+The [earlier run](https://github.com/mkusaka/ritsu/actions/runs/52051324463/job/160942953122)
+spent 570 s in the combined script. The sums of individual guard times
+were 561 and 576 seconds for the two halves, measured with overlapping
+workers. They are scheduling estimates, not independent elapsed times.
+Each runner uses two concurrent guard processes unless RITSU_STORAGE_JOBS
+is set. Each needs the same pinned build. A cache miss may build twice.
+RUST_MIN_STACK defaults to 64 MiB for the debug weak storage checks.
+The negative controls must still fail with the expected diagnostic.
