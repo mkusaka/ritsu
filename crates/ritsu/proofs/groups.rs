@@ -10,7 +10,8 @@ fn transient_worker(remaining:&mut usize)->(completed:bool)
     ensures *final(remaining)==*old(remaining),completed==(*old(remaining)==0),
 {
     if !add_work(remaining) { return false; }
-    assert(!work_ready(*remaining,false));
+    let ready=work_ready(*remaining,false);
+    assert(!ready);
     finish_work(remaining)
 }
 
