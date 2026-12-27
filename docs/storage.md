@@ -6051,3 +6051,44 @@ Dropping the cancellation disarm must fail the empty-worker assertion.
 Returning publication signals before the projected unlock must fail
 the separate Pair guard check. Both controls verify the corresponding
 function in isolation and require a diagnostic at the intended site.
+
+### B536. Preserve physical owner identity through JoinSet
+
+The drain client now carries two distinct SC Control allocations
+through both admissions and both removals. Their actual returned
+receipts feed the existing retire_observer verifier, including
+direct weak references, optional compact relay and outstanding wake
+references. Successful peer finalization consumes only the peer's
+rights. The cancelled receipt still identifies the selected allocation
+and is consumed with its original weak counts. This composition uses
+the runtime proof's Arc contract and atomic lifetime model. It does
+not verify std::sync::Arc internals or connect every wake event to a
+concrete decrement.
+
+### B537. Late successful upgrade after real Arena reuse
+
+A second client keeps one escaped wake and a direct abort handle
+after the pair drain. A third admitted child takes the exact retired
+index with a higher generation. The stale Arena lookup fails while
+the old Control still accepts an upgrade. The SC request returns no
+worker callback, consumes the old wake and weak tail, and cannot
+take the successor's worker signal. The new child returns its own
+successful result before its control is released. Arena index reuse
+is explicit here. Reuse of the allocator address is not assumed.
+
+### B538. Exercise an escaped child waker against a live successor
+
+The native JoinSet test retains a worker waker and both direct and
+compact abort handles before cancelling the original child. It then
+submits a replacement blocked on a one-shot and replays the stale
+aborts and wakes before authorizing its successful result. The test
+uses messages for synchronization and requires no timing sleeps.
+The public key is opaque, so exact index reuse is checked by B537.
+
+### B539. Reject stale cancellation redirected to the new owner
+
+The new negative control deliberately disarms the current key after
+a late abort-handle upgrade succeeds against the old allocation.
+The verifier must reject this extra request at the successor's
+worker-field assertion. A failed lookup or unrelated type error
+does not count as a successful check.

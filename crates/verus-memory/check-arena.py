@@ -580,6 +580,10 @@ def join_client(exact):
         raise ValueError("review remote disarm and publication contracts")
     remote = remote[remote.index(start):remote.index(end) + len(end)]
     runtime = HERE.parent / "ritsu/src/runtime"
+    control = HERE.parent / "ritsu/proofs/control.rs"
+    control.read_text()
+    (HERE / "proofs/strong.rs").read_text()
+    (HERE / "src/strong_steps.rs").read_text()
     join_set = (runtime / "join_set.rs").read_text()
     reply = (runtime / "reply.rs").read_text()
     withdraw = exact(join_set, "drop", """
@@ -827,6 +831,7 @@ def join_client(exact):
     ))
     return ('\nmod join_arena {\nuse vstd::prelude::*;\n'
             'use super::{Arena,Key,consistent,expired,value_frame,tail,recycle};\n'
+            f'#[path="{control}"] mod physical_control;\n'
             f'#[path="{waiter}"] mod waiter;\nuse waiter::claim;\n'
             f'#[path="{slot}"] mod join;\nuse join::{{Slot,finish,observe}};\n'
             f'include!("{receipt}");\n' + queue
@@ -931,6 +936,9 @@ def verify(directory, verifier, owner, exact):
          "let notified=None::<u8>;", "assert(queue@.len()==old(queue)@.len()+1)"),
         ("cancel_pair", "let target=tasks.get(left).unwrap();", "let target=tasks.get(right).unwrap();",
          "assert(target.1==Slot::<Result<T,E>,Key>::Waiting(Some(left)))"),
+        ("reused_abort", "let member=tasks.get(key).unwrap();",
+         "let _=request_worker(&mut tasks.get_mut(key).unwrap().0.as_mut().unwrap().1); "
+         "let member=tasks.get(key).unwrap();", "assert(member.0.unwrap().1==Some(Some(third)))"),
         ("after_join", "let direct=tasks.get(old_key);", "let direct=tasks.get(current);",
          "assert(direct.is_none())"),
     ):
@@ -974,5 +982,5 @@ def verify(directory, verifier, owner, exact):
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or
                 expected not in mutant.stdout or "verification results::" not in mutant.stdout):
             raise RuntimeError(f"unexpected {function} result for {before}: {mutant.stdout}")
-    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, ten JoinSet regressions, reopened claim "
+    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, eleven JoinSet regressions, reopened claim "
           f"and {len(controls)} physical owner mutations rejected.")

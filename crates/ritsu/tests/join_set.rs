@@ -269,3 +269,43 @@ fn targeted_abort_preserves_an_unpolled_peer() {
         rt.shutdown();
     }
 }
+
+#[test]
+fn escaped_waker_and_stale_abort_leave_successor_live() {
+    for rt in pools() {
+        let ex = LocalExecutor::new();
+        let mut set = rt.join_set();
+        let (signal, escaped) = ritsu::oneshot::channel();
+        let mut first_poll = Some(signal);
+        let original = set
+            .spawn(std::future::poll_fn(move |cx| {
+                if let Some(send) = first_poll.take() {
+                    send.send(cx.waker().clone()).unwrap();
+                }
+                std::task::Poll::<usize>::Pending
+            }))
+            .unwrap();
+        let old_wake = ex.run_until(escaped).unwrap();
+        let direct = set.abort_handle(original).unwrap();
+        let compact = set.compact_abort_handle(original).unwrap();
+        compact.abort();
+        assert_eq!(
+            ex.run_until(set.join_next()),
+            Some((original, Err(Cancelled.into())))
+        );
+
+        let (send, receive) = ritsu::oneshot::channel();
+        let successor = set.spawn(async move { receive.await.unwrap() }).unwrap();
+        assert_ne!(original, successor);
+        assert!(set.abort_handle(original).is_none());
+        direct.abort();
+        old_wake.wake_by_ref();
+        compact.abort();
+        old_wake.wake();
+        direct.abort();
+        send.send(42).unwrap();
+        assert_eq!(ex.run_until(set.join_next()), Some((successor, Ok(42))));
+        assert!(set.is_empty());
+        rt.shutdown();
+    }
+}

@@ -55,6 +55,8 @@ fn submit<H,T,E>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,
             Ok((key,notified))=>{
             &&& peers(old(tasks),final(tasks),key.index)
             &&& final(tasks).slots.len()<=old(tasks).slots.len()+1
+            &&& old(tasks).free.is_none() ==> key.generation==0
+            &&& old(tasks).free.is_some() ==> old(tasks).free==Some(key.index)
             &&& notified==*old(waiter) && final(waiter).is_none()
             &&& final(queue)@==old(queue)@.push(key)
             &&& key.arena==old(tasks).id && final(tasks).id==old(tasks).id
@@ -390,7 +392,7 @@ fn enroll_pair<H,T>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,
         old(tasks).slots.len()==0,old(queue)@.len()==0,
     ensures ({
         let (left,right)=out;
-        &&& left.index!=right.index
+        &&& left.index!=right.index && left.generation==0
         &&& consistent(final(tasks),Seq::empty(),Set::empty().insert(left.index).insert(right.index))
         &&& queue_ok(final(tasks),final(queue)@) && final(queue)@==seq![right]
         &&& super::valid_key(final(tasks),left) && super::valid_key(final(tasks),right)
@@ -432,7 +434,7 @@ fn cancel_pair<H,T,E,B>(tasks:&mut Arena<Member<(H,Option<Option<B>>),Result<T,E
         old(tasks).slots.len()==0,old(queue)@.len()==0,
     ensures ({
         let (left,right)=out;
-        &&& left.index!=right.index
+        &&& left.index!=right.index && left.generation==0
         &&& consistent(final(tasks),Seq::empty(),Set::empty().insert(left.index).insert(right.index))
         &&& queue_ok(final(tasks),final(queue)@) && final(queue)@==seq![right,left]
         &&& super::valid_key(final(tasks),left) && super::valid_key(final(tasks),right)
@@ -483,7 +485,9 @@ fn drain_pair<H,T,E,B>(tasks:&mut Arena<Member<(H,Option<Option<B>>),Result<T,E>
     ->(out:((Key,H,Result<T,E>),(Key,H,Result<T,E>),Ghost<Seq<usize>>))
     requires consistent(old(tasks),Seq::empty(),Set::empty()),
         old(tasks).slots.len()==0,old(queue)@.len()==0,
-    ensures out.0.0.index!=out.1.0.index,
+    ensures out.0.0.index!=out.1.0.index,out.1.0.generation==0,
+        final(tasks).free==Some(out.1.0.index),
+        expired(final(tasks).slots@,out.2@,out.1.0.index,out.1.0.generation),
         out.0.1==second,out.0.2==Ok(value),out.1.1==first,out.1.2==Err(cancel),
         !super::valid_key(final(tasks),out.0.0),!super::valid_key(final(tasks),out.1.0),
         consistent(final(tasks),out.2@,Set::empty()),final(tasks).len==0,
@@ -511,6 +515,7 @@ fn drain_pair<H,T,E,B>(tasks:&mut Arena<Member<(H,Option<Option<B>>),Result<T,E>
     proof {
         assert(rest.remove(left.index) =~= Set::<usize>::empty());
         assert(consistent(tasks,after,Set::empty()));
+        assert(after.len()>0 && after[0]==left.index);
         assert(!super::valid_key(tasks,right));
         assert(!super::valid_key(tasks,left));
     }
@@ -540,5 +545,95 @@ fn settle_worker<B,T>(worker:&mut Option<Option<B>>,result:&mut Slot<T,Key>,valu
     NATIVE_RESOLVE
     assert(!paired);
     (retired,outcome)
+}
+}
+
+use physical_control::{Control,retire_observer};
+
+verus! {
+// Pass actual SC ownership witnesses through admission, observation,
+// cancellation and both removals. The finalizers consume these exact
+// receipts, so the peer cannot be substituted for the selected child.
+#[verifier::spinoff_prover]
+fn reclaim_pair<T,E>(
+    tasks:&mut Arena<Member<(Control,Option<Option<u64>>),Result<T,E>>>,
+    queue:&mut VecDeque<Key>,first:u64,second:u64,cancel:E,value:T,
+    direct:usize,compact:usize,upgraded:bool,escaped:usize,
+)->(out:(u64,u64,Ghost<Seq<usize>>))
+    requires consistent(old(tasks),Seq::empty(),Set::empty()),
+        old(tasks).slots.len()==0,old(queue)@.len()==0,
+        first!=second,direct<usize::MAX,compact<usize::MAX,
+        direct>0 || compact>0,escaped<=usize::MAX-5,
+    ensures out.0==second,out.1==first,
+        consistent(final(tasks),out.2@,Set::empty()),
+        final(queue)@.len()==0 && final(tasks).len==0,
+{
+    let target=Control::allocate(first,direct);
+    let peer=Control::allocate(second,0);
+    let ((_,completed,success),(_,cancelled,error),Ghost(free))=
+        drain_pair(tasks,queue,target,peer,cancel,value,Some(first),Some(second));
+    assert(success==Ok(value) && error==Err(cancel));
+    let peer_name=completed.identity(Ghost(second),0);
+    let target_name=cancelled.identity(Ghost(first),direct);
+    assert(peer_name!=target_name);
+    let done=retire_observer(completed,peer_name,0,0,false,false,0);
+    let retired=retire_observer(cancelled,target_name,direct,compact,upgraded,true,escaped);
+    (done,retired,Ghost(free))
+}
+}
+
+verus! {
+// Keep an escaped wake and one direct weak right on the retired
+// child while the same Arena index is assigned to a new receipt.
+#[verifier::spinoff_prover]
+fn reused_abort<T,E>(
+    tasks:&mut Arena<Member<(Control,Option<Option<u64>>),Result<T,E>>>,
+    queue:&mut VecDeque<Key>,first:u64,second:u64,third:u64,
+    cancel:E,value:T,next:T,
+)->(out:(Key,Key,Result<T,E>,Ghost<Seq<usize>>))
+    requires consistent(old(tasks),Seq::empty(),Set::empty()),
+        old(tasks).slots.len()==0,old(queue)@.len()==0,
+        first!=second,first!=third,second!=third,
+    ensures out.0.index==out.1.index,out.0.generation<out.1.generation,out.2==Ok(next),
+        consistent(final(tasks),out.3@,Set::empty()),
+        final(queue)@.len()==0 && final(tasks).len==0,
+{
+    let target=Control::allocate(first,1);
+    let peer=Control::allocate(second,0);
+    let ((_,completed,_),(stale,cancelled,_),Ghost(free))=
+        drain_pair(tasks,queue,target,peer,cancel,value,Some(first),Some(second));
+    let done=retire_observer(completed,second,0,0,false,false,0);
+    let retained=physical_control::Tail::drain(cancelled,Ghost(first));
+    let fresh=Control::allocate(third,0);
+    let mut waiter=None::<u8>;
+    let ghost empty=Set::<usize>::empty();
+    assert(queue_ok(tasks,queue@));
+    let (key,_)=submit(tasks,queue,&mut waiter,Ok::<_,()>((fresh,Some(Some(third)))),
+        Ghost(free),Ghost(empty)).unwrap();
+    let ghost rest=tail(free);
+    let ghost live=empty.insert(key.index);
+    assert(stale.index==key.index && stale.generation<key.generation);
+    let missed=tasks.get(stale);
+    assert(missed.is_none());
+    let (identity,old_callback)=physical_control::request_after_reuse(retained,Ghost(first));
+    assert(identity==first && old_callback.is_none());
+    let member=tasks.get(key).unwrap();
+    assert(member.0.unwrap().1==Some(Some(third)));
+    assert(queue@ =~= seq![key]);
+    assert(queue@.contains(key)) by {
+        assert(queue@.len()==1 && queue@[0]==key);
+        assert(exists|i:int| 0<=i<queue@.len() && #[trigger] queue@[i]==key);
+    }
+    let (worker,notify)=worker_complete(tasks,queue,&mut waiter,key,Ok(next),
+        Ghost(rest),Ghost(live));
+    assert(worker==Some(third) && notify.is_none());
+    let (last,joined)=consume_front(tasks,queue,false,Ghost(rest),Ghost(live));
+    assert(last==key && joined.is_some());
+    let ((control,_),answer)=joined.unwrap();
+    let released=retire_observer(control,third,0,0,false,false,0);
+    assert(released==third && done==second);
+    let ghost after=recycle(rest,key.index,key.generation);
+    proof {assert(live.remove(key.index) =~= empty);}
+    (stale,key,answer,Ghost(after))
 }
 }
