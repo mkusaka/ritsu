@@ -533,3 +533,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/active_descripto
     exit 1
 fi
 echo 'Rejected a success substituted after claiming a live descriptor.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/active_descriptor.rs --cfg early_typed_refund_control --verify-root --verify-function disconnect_after_claim --multiple-errors 4 >"$tmp/typed" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/typed" ||
+   ! grep -Fq 'assert(refund.is_some() || exited)' "$tmp/typed"; then
+    cat "$tmp/typed" >&2
+    exit 1
+fi
+echo 'Rejected refunding the typed ring before owner exit.'
