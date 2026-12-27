@@ -48,7 +48,15 @@ The [loopback test](tests/hyper.rs) has complete client and server code.
 - `tokio-io` uses Tokio's traits without a runtime. Tokio's own sockets still
   need a Tokio reactor. The hyper crate itself depends on Tokio's `sync` feature.
 
-HTTP/2 has not been tested. Workspace commands without `--all-features` skip
+HTTP/2 of hyper works on the client and the server. The tests cover 50 streams at
+once with bodies beyond the flow control window, a request that is given up, pings,
+a graceful shutdown and a full runtime, all without TLS. hyper spawns a task for each
+stream, so **bound them**: `max_concurrent_streams` of hyper limits a connection, and
+the capacity of the runtime limits all. A refused stream ends with an error at its
+client. TLS with ALPN, server push and other implementations as the peer are not
+tested. ritsu-http itself speaks HTTP/1.1 only.
+
+Workspace commands without `--all-features` skip
 these tests. Run them with
 
 ```sh
