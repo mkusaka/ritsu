@@ -27,8 +27,8 @@ macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 permit_steps!(rust_items);
-include!("primitives/grant_steps.rs");
-grant_steps!(rust_items);
+mod grant_steps;
+use grant_steps::{abandon, subscribe};
 mod listener_steps;
 use listener_steps::{listening, poll_listener};
 mod finish_steps;
@@ -38,13 +38,12 @@ use failure_steps::retain_failure;
 
 include!("primitives/visit_steps.rs");
 visit_steps!(rust_items);
-include!("primitives/subscription_steps.rs");
-subscription_steps!(rust_items);
+mod subscription_steps;
+use subscription_steps::poll_retry;
 include!("primitives/reset_steps.rs");
 reset_steps!(rust_items);
-include!("primitives/credit_steps.rs");
-credit_steps!(rust_items);
-credit_budget!(rust_items);
+mod credit_steps;
+use credit_steps::{cancel_credit, give, needs_budget, poll_credit};
 include!("primitives/turn_steps.rs");
 include!("primitives/lease_steps.rs");
 lease_steps!(rust_items);

@@ -1,36 +1,9 @@
 // Projection from the actual pending map to temporal/permit.rs.
 // A tracked waiter is continuously registered until selection.
 include!("wait_queue.rs");
-include!("../src/primitives/grant_steps.rs");
-
-macro_rules! checked_grant {
-    (fn subscribe<W>($q:ident:&mut BTreeMap<u128,W>, $n:ident:&mut u128, $t:ident:&mut Option<u128>, $w:ident:W) $book:block
-     fn abandon<W>($a:ident:&mut BTreeMap<u128,W>, $h:ident:&mut Option<u128>) -> (Option<W>, bool) $drop:block) => {
-        verus! {
-            fn subscribe<W>($q:&mut BTreeMap<u128,W>, $n:&mut u128, $t:&mut Option<u128>, $w:W)
-                requires btree_map_wf(old($q)), fresh(old($q)@,*old($n)),
-                    *old($n)<u128::MAX, old($t).is_none(),
-                ensures btree_map_wf(final($q)), *final($n)==*old($n)+1,
-                    *final($t)==Some(*old($n)),
-                    final($q)@ == old($q)@.insert(*old($n),$w),
-                    fresh(final($q)@,*final($n)),
-            $book
-
-            fn abandon<W>($a:&mut BTreeMap<u128,W>, $h:&mut Option<u128>) -> (out:(Option<W>,bool))
-                requires btree_map_wf(old($a)),
-                ensures btree_map_wf(final($a)), final($h).is_none(),
-                    match *old($h) {
-                        None => out == (None::<W>,false) && final($a)@ == old($a)@,
-                        Some(id) => final($a)@ == old($a)@.remove(id)
-                            && (if old($a)@.contains_key(id) {
-                                out == (Some(old($a)@[id]), false)
-                            } else { out == (None::<W>,true) }),
-                    },
-            $drop
-        }
-    }
-}
-grant_steps!(checked_grant);
+#[path = "../src/primitives/grant_steps.rs"]
+mod grant_steps;
+use grant_steps::{abandon, subscribe};
 
 verus! {
 spec fn ahead<W>(q:Map<u128,W>, target:u128) -> Set<u128> {

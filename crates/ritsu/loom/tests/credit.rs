@@ -9,18 +9,20 @@ mod wait_steps;
 #[path = "../../../verus-async/src/waiter.rs"]
 mod waiter;
 use wait_steps::*;
-include!("../../src/primitives/grant_steps.rs");
+#[allow(dead_code)]
+#[path = "../../src/primitives/grant_steps.rs"]
+mod grant_steps;
+use grant_steps::*;
 include!("../../src/primitives/reset_steps.rs");
 include!("../../src/permit_steps.rs");
-include!("../../src/primitives/credit_steps.rs");
+#[path = "../../src/primitives/credit_steps.rs"]
+mod credit_steps;
+use credit_steps::{cancel_credit, give, needs_budget, poll_credit};
 macro_rules! run {
     ($($i:item)*) => { $(#[allow(dead_code)] $i)* };
 }
-grant_steps!(run);
 reset_steps!(run);
 permit_steps!(run);
-credit_steps!(run);
-credit_budget!(run);
 
 #[derive(Default)]
 struct State {

@@ -66,7 +66,7 @@ cp crates/ritsu/proofs/grant.rs "$tmp/proofs/"
 sed 's/ticket.take()/*ticket/' crates/ritsu/src/primitives/grant_steps.rs > "$tmp/src/primitives/grant_steps.rs"
 if "$verus" "$tmp/proofs/grant.rs" >"$tmp/log" 2>&1 ||
     ! grep -q 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'final($h).is_none()' "$tmp/log"; then
+    ! grep -Fq 'final(ticket).is_none()' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi

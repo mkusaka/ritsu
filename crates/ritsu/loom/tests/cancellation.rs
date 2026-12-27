@@ -14,13 +14,16 @@ include!("../../../verus-async/src/cancellation.rs");
 #[path = "../../src/primitives/wait_steps.rs"]
 mod wait_steps;
 use wait_steps::*;
-include!("../../src/primitives/grant_steps.rs");
-include!("../../src/primitives/subscription_steps.rs");
+#[allow(dead_code)]
+#[path = "../../src/primitives/grant_steps.rs"]
+mod grant_steps;
+use grant_steps::*;
+#[path = "../../src/primitives/subscription_steps.rs"]
+mod subscription_steps;
+use subscription_steps::poll_retry;
 macro_rules! items { ($($i:item)*) => { $(#[allow(dead_code)] $i)* }; }
 include!("../../src/sync/token_steps.rs");
 token_steps!(items);
-grant_steps!(items);
-subscription_steps!(items);
 
 #[derive(Default)]
 struct Flag {

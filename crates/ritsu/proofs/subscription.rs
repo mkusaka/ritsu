@@ -2,33 +2,9 @@
 // Dispatch, cancellation, spurious polls and retry after barging all
 // preserve this partition. A selected subscription owns a retry only.
 include!("grant.rs");
-include!("../src/primitives/subscription_steps.rs");
-
-macro_rules! checked_subscription {
-    (fn poll_retry<W>($q:ident:&mut BTreeMap<u128,W>, $n:ident:&mut u128, $t:ident:&mut Option<u128>, $v:ident:W, $r:ident:bool)->(bool,Option<W>) $body:block) => {
-        verus! {
-            fn poll_retry<W>($q:&mut BTreeMap<u128,W>, $n:&mut u128, $t:&mut Option<u128>, $v:W, $r:bool)
-                -> (out:(bool,Option<W>))
-                requires btree_map_wf(old($q)), fresh(old($q)@,*old($n)), *old($n)<u128::MAX ||
-                    $r || (old($t).is_some() && old($q)@.contains_key(old($t).unwrap())),
-                ensures btree_map_wf(final($q)), fresh(final($q)@,*final($n)),
-                    if old($t).is_some() && old($q)@.contains_key(old($t).unwrap()) {
-                        let id = old($t).unwrap();
-                        *final($t)==*old($t) && *final($n)==*old($n)
-                        && out==(false,Some(old($q)@[id]))
-                        && final($q)@==old($q)@.insert(id,$v)
-                    } else if $r {
-                        final($t).is_none() && *final($n)==*old($n)
-                        && out==(true,Some($v)) && final($q)@==old($q)@
-                    } else {
-                        *final($t)==Some(*old($n)) && *final($n)==*old($n)+1
-                        && out==(false,None::<W>) && final($q)@==old($q)@.insert(*old($n),$v)
-                    },
-            $body
-        }
-    }
-}
-subscription_steps!(checked_subscription);
+#[path = "../src/primitives/subscription_steps.rs"]
+mod subscription_steps;
+use subscription_steps::poll_retry;
 
 verus! {
 spec fn live_ok<W>(q:Map<u128,W>, live:Set<u128>, next:u128) -> bool {

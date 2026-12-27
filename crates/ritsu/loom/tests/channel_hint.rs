@@ -13,13 +13,13 @@ include!("../../src/channel_hint.rs");
 #[path = "../../src/primitives/wait_steps.rs"]
 mod wait_steps;
 use wait_steps::*;
-include!("../../src/primitives/grant_steps.rs");
-include!("../../src/primitives/subscription_steps.rs");
-macro_rules! run {
-    ($($i:item)*) => { $(#[allow(dead_code)] $i)* };
-}
-grant_steps!(run);
-subscription_steps!(run);
+#[allow(dead_code)]
+#[path = "../../src/primitives/grant_steps.rs"]
+mod grant_steps;
+use grant_steps::*;
+#[path = "../../src/primitives/subscription_steps.rs"]
+mod subscription_steps;
+use subscription_steps::poll_retry;
 
 #[test]
 fn stale_hint_cannot_replace_the_locked_recheck() {

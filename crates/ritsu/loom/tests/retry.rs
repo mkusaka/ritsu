@@ -19,9 +19,6 @@ use writer_steps::{pass_writer, start_writer};
 mod retry_steps;
 use retry_steps::{retry_ready, transfer_retry};
 include!("../../src/channel/drop_retry.rs");
-macro_rules! run {
-    ($($i:item)*) => { $(#[allow(dead_code)] $i)* };
-}
 
 struct State {
     values: VecDeque<usize>,
@@ -119,10 +116,13 @@ fn cancelled_reader_and_barging_receive() {
     race(false);
 }
 
-include!("../../src/primitives/grant_steps.rs");
-include!("../../src/primitives/subscription_steps.rs");
-grant_steps!(run);
-subscription_steps!(run);
+#[allow(dead_code)]
+#[path = "../../src/primitives/grant_steps.rs"]
+mod grant_steps;
+use grant_steps::*;
+#[path = "../../src/primitives/subscription_steps.rs"]
+mod subscription_steps;
+use subscription_steps::poll_retry;
 
 #[test]
 fn selected_retry_racing_refill_and_cancellation() {

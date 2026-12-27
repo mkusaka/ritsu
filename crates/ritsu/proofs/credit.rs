@@ -1,6 +1,8 @@
 include!("grant.rs");
 include!("../src/primitives/reset_steps.rs");
-include!("../src/primitives/credit_steps.rs");
+#[path = "../src/primitives/credit_steps.rs"]
+mod credit_steps;
+use credit_steps::{cancel_credit, give, needs_budget, poll_credit};
 include!("../src/permit_steps.rs");
 
 macro_rules! shared {
@@ -46,68 +48,6 @@ spec fn in_queue<W>(q:Map<u128,W>,ticket:Option<u128>) -> bool {
 }
 }
 
-macro_rules! checked_credit {
-    (fn give<W>($g:ident:&mut BTreeMap<u128,W>, $f:ident:&mut usize, $m:ident:bool)->Option<(u128,W)> $give:block
-     fn poll_credit<W>($q:ident:&mut BTreeMap<u128,W>, $n:ident:&mut u128,
-          $t:ident:&mut Option<u128>, $u:ident:&mut usize, $w:ident:W)->(bool,Option<W>) $poll:block
-     fn cancel_credit<W>($a:ident:&mut BTreeMap<u128,W>, $h:ident:&mut Option<u128>,
-          $b:ident:&mut usize, $c:ident:bool)->(Option<W>,Option<(u128,W)>) $cancel:block) => {
-        verus! {
-            fn give<W>($g:&mut BTreeMap<u128,W>,$f:&mut usize,$m:bool)->(out:Option<(u128,W)>)
-                requires *old($f)<usize::MAX, btree_map_wf(old($g)),
-                ensures btree_map_wf(final($g)), given(old($g)@,*old($f),final($g)@,*final($f),out,$m),
-            $give
-
-            fn poll_credit<W>($q:&mut BTreeMap<u128,W>,$n:&mut u128,$t:&mut Option<u128>,
-                $u:&mut usize,$w:W)->(out:(bool,Option<W>))
-                requires btree_map_wf(old($q)),fresh(old($q)@,*old($n)), *old($n)<u128::MAX || old($t).is_some() || *old($u)>0,
-                ensures btree_map_wf(final($q)),fresh(final($q)@,*final($n)),
-                    out.0==final($t).is_none(),
-                    if in_queue(old($q)@,*old($t)) {
-                        let id=old($t).unwrap();
-                        out==(false,Some(old($q)@[id])) && *final($t)==*old($t)
-                        && *final($u)==*old($u) && *final($n)==*old($n)
-                        && final($q)@==old($q)@.insert(id,$w)
-                    } else if old($t).is_none() && *old($u)==0 {
-                        out==(false,None::<W>) && *final($t)==Some(*old($n))
-                        && *final($u)==0 && *final($n)==*old($n)+1
-                        && final($q)@==old($q)@.insert(*old($n),$w)
-                    } else {
-                        out==(true,Some($w)) && *final($n)==*old($n) && final($q)@==old($q)@
-                        && *final($u) + (if old($t).is_none() {1int} else {0int}) == *old($u)
-                    },
-            $poll
-
-            fn cancel_credit<W>($a:&mut BTreeMap<u128,W>,$h:&mut Option<u128>,
-                $b:&mut usize,$c:bool)->(out:(Option<W>,Option<(u128,W)>))
-                requires btree_map_wf(old($a)),*old($b)<usize::MAX,
-                ensures btree_map_wf(final($a)),final($h).is_none(),
-                    if old($h).is_none() {
-                        final($a)@==old($a)@ && *final($b)==*old($b) && out==(None::<W>,None::<(u128,W)>)
-                    } else if in_queue(old($a)@,*old($h)) {
-                        let id=old($h).unwrap();
-                        out==(Some(old($a)@[id]),None::<(u128,W)>)
-                        && final($a)@==old($a)@.remove(id) && *final($b)==*old($b)
-                    } else {
-                        out.0.is_none() && given(old($a)@.remove(old($h).unwrap()),*old($b),
-                            final($a)@,*final($b),out.1,$c)
-                    },
-            $cancel
-        }
-    }
-}
-credit_steps!(checked_credit);
-
-macro_rules! checked_budget {
-    (fn needs_budget($t:ident:Option<u128>, $f:ident:usize)->bool $body:block) => {
-        verus! {
-            fn needs_budget($t:Option<u128>, $f:usize)->(due:bool)
-                ensures due==($t.is_none() && $f>0),
-            $body
-        }
-    }
-}
-credit_budget!(checked_budget);
 
 verus! {
 // Every live ticket is either queued or owns a selected credit. Subtract

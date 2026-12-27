@@ -139,8 +139,10 @@ fn revision_or_close_between_check_and_registration_is_not_lost() {
     }
 }
 
-include!("../../src/primitives/grant_steps.rs");
-grant_steps!(run);
+#[allow(dead_code)]
+#[path = "../../src/primitives/grant_steps.rs"]
+mod grant_steps;
+use grant_steps::*;
 
 #[test]
 fn selected_grant_forwarding_preserves_rank_under_later_arrival() {

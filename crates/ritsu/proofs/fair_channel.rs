@@ -3,30 +3,10 @@
 // rejected selected ticket is restored before considering forwarding.
 include!("retry.rs");
 include!("../src/channel/drop_retry.rs");
-include!("../src/primitives/grant_steps.rs");
+#[path = "../src/primitives/grant_steps.rs"]
+mod grant_steps;
+use grant_steps::abandon as abandon_waiter;
 
-// FairQueue::abandon has already removed the reservation. Check the
-// shared ticket take and map withdrawal before using the channel-specific
-// redispatch rule. Registration is checked separately in grant.rs.
-macro_rules! fair_abandon {
-    (fn subscribe<W>($($args:tt)*) $book:block
-     fn abandon<W>($q:ident:&mut BTreeMap<u128,W>, $t:ident:&mut Option<u128>) -> (Option<W>, bool) $body:block) => {
-        verus! {
-            fn abandon_waiter<W>($q:&mut BTreeMap<u128,W>, $t:&mut Option<u128>) -> (out:(Option<W>,bool))
-                requires btree_map_wf(old($q)),old($t).is_some(),
-                ensures btree_map_wf(final($q)), final($t).is_none(),
-                    ({
-                        let id=old($t).unwrap();
-                        &&& final($q)@==old($q)@.remove(id)
-                        &&& if old($q)@.contains_key(id) {
-                            out==(Some(old($q)@[id]),false)
-                        } else {out==(None::<W>,true)}
-                    }),
-            $body
-        }
-    }
-}
-grant_steps!(fair_abandon);
 #[path = "../src/sleeper_steps.rs"]
 mod sleeper_steps;
 use sleeper_steps::{enroll, resume, signal};

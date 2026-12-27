@@ -12,12 +12,14 @@ use std::collections::BTreeMap;
 #[path = "../../src/primitives/wait_steps.rs"]
 mod wait_steps;
 use wait_steps::*;
-include!("../../src/primitives/grant_steps.rs");
+#[allow(dead_code)]
+#[path = "../../src/primitives/grant_steps.rs"]
+mod grant_steps;
+use grant_steps::*;
 include!("../../src/sync/init_steps.rs");
 macro_rules! run {
     ($($i:item)*) => { $(#[allow(dead_code)] $i)* };
 }
-grant_steps!(run);
 init_steps!(run);
 
 #[test]
