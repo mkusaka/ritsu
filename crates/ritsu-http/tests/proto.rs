@@ -113,6 +113,19 @@ fn malformed() -> Vec<(Vec<u8>, ParseError)> {
     let get = |rest: &str| format!("GET / HTTP/1.1\r\n{rest}").into_bytes();
     let chunked = |rest: &str| post(&format!("Transfer-Encoding: chunked\r\n\r\n{rest}"));
     vec![
+        // Content-Length validation precedes the coding and version checks.
+        (
+            post("Transfer-Encoding: chunked\r\nContent-Length: 3, 4\r\n\r\n"),
+            ConflictingContentLength,
+        ),
+        (
+            post("Content-Length: 0, +0\r\nTransfer-Encoding: gzip\r\n\r\n"),
+            InvalidContentLength,
+        ),
+        (
+            post("Transfer-Encoding:\r\nContent-Length: 00, 0\r\n\r\n"),
+            AmbiguousLength,
+        ),
         // Line endings.
         (b"GET / HTTP/1.1\nHost: a\r\n\r\n".to_vec(), BareLf),
         (b"GET / HTTP/1.1\rHost: a\r\n\r\n".to_vec(), BareCr),

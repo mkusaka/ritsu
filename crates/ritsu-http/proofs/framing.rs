@@ -662,5 +662,65 @@ fn length_fields(fields:&Vec<Vec<u8>>)->(out:LengthResult)
     }
     match length {Some(n)=>LengthResult::Length(n),None=>LengthResult::Absent}
 }
+
+// Normalized fields in wire order. An empty token is invalid, not absent.
+enum Declared { Absent, Fixed(u64), Chunked, Rejected }
+
+spec fn uniform(fields:Seq<Vec<u8>>,n:u64)->bool {
+    fields.len()>0 && forall|i:int| 0<=i<fields.len() ==>
+        field_number((#[trigger] fields[i])@)==Some(n)
+}
+
+fn declared(fields:&Vec<Vec<u8>>,tokens:&[(bool,bool)],legacy:bool)->(out:Declared)
+    ensures (out==Declared::Absent)==(fields.len()==0 && tokens.len()==0),
+        (out==Declared::Chunked)==(fields.len()==0 && !legacy
+            && tokens.len()==1 && tokens@[0]==(true,true)),
+        forall|n:u64| #![trigger uniform(fields@,n)] (out==Declared::Fixed(n)) <==>
+            (tokens.len()==0 && uniform(fields@,n)),
+        fields.len()>0 && tokens.len()>0 ==> out==Declared::Rejected,
+{
+    let length=match length_fields(fields) {
+        LengthResult::Absent=>None,
+        LengthResult::Length(n)=>Some(n),
+        LengthResult::Malformed(at)=>{
+            assert forall|n:u64| !(#[trigger] uniform(fields@,n)) by {
+                if uniform(fields@,n) {assert(field_number(fields@[at as int]@)==Some(n));}
+            }
+            return Declared::Rejected;
+        }
+        LengthResult::Conflict(at)=>{
+            assert forall|n:u64| !(#[trigger] uniform(fields@,n)) by {
+                if uniform(fields@,n) {
+                    assert(field_number(fields@[0]@)==Some(n));
+                    assert(field_number(fields@[at as int]@)==Some(n));
+                }
+            }
+            return Declared::Rejected;
+        }
+    };
+    assert forall|n:u64| (#[trigger] uniform(fields@,n))==(length==Some(n)) by {
+        if uniform(fields@,n) {
+            assert(field_number(fields@[0]@)==Some(n));
+            assert(field_number(fields@[0]@)==length);
+        }
+        if length==Some(n) {
+            assert forall|j:int|0<=j<fields.len() implies
+                field_number((#[trigger] fields@[j])@)==Some(n) by {}
+        }
+    }
+    let present=!tokens.is_empty();
+    let transfer=if cfg!(ignore_transfer_control) {false} else {present};
+    assert(transfer==present);
+    match boundary(length,transfer,legacy) {
+        Boundary::Plain=>match length {
+            Some(n)=>Declared::Fixed(n), None=>Declared::Absent,
+        },
+        Boundary::Ambiguous | Boundary::InvalidVersion=>Declared::Rejected,
+        Boundary::CheckCoding=>match coding_list(tokens) {
+            Coding::Chunked=>Declared::Chunked,
+            _=>Declared::Rejected,
+        },
+    }
+}
 }
 }

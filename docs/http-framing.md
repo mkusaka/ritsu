@@ -92,3 +92,14 @@ token. The [source check](../scripts/http-fields.py) guards the two
 parser loops and rejects changes to field iteration, comparison, version
 handling and numeric radix. The loops assume correct field splitting,
 trimming and token classification. The clients do not parse raw TCP data.
+
+### Composed field decision
+
+The declared client links repeated decimal fields, the shared boundary
+decision and the coding fold. Each list follows the parser's encounter
+order and includes empty comma components. A fixed length requires
+unanimous bounded values and no transfer coding. Chunked framing requires
+a single valid chunked token, no length and a non-legacy version.
+Absent framing requires both lists empty. Rejections collapse to one
+outcome in the proof. The wire corpus separately checks error precedence
+at every split, including empty transfer fields and conflicting lengths.

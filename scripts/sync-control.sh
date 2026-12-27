@@ -528,3 +528,12 @@ if "$verus" "$tmp/proofs/elastic.rs" --verify-root --verify-function timeout_exi
     exit 1
 fi
 echo 'Rejected abandoning a queued job when the last idle worker times out.'
+
+if "$verus" crates/ritsu-http/proofs/framing.rs --cfg ignore_transfer_control \
+    --verify-only-module checked --verify-function declared >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(transfer==present)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected ignoring the presence of a transfer coding field.'
