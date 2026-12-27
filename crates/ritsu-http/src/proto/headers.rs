@@ -1,4 +1,5 @@
 //! Ordered header fields that cannot contain a line break.
+use super::redact::Value;
 use std::fmt;
 
 /// Why a header field was refused.
@@ -21,8 +22,42 @@ impl std::error::Error for InvalidHeader {}
 
 /// Header fields in wire order. Names compare without case. Every stored
 /// field has been validated, so encoding one cannot inject another line.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Headers(Vec<(String, Vec<u8>)>);
+///
+/// Debug output hides the values of fields that carry credentials, such as
+/// Authorization, Cookie and Set-Cookie, and of others whose name suggests it,
+/// such as X-Api-Key. Use [mark_sensitive](Self::mark_sensitive) for the rest.
+/// It also hides user information and queries in Location, Referer and similar
+/// fields. The accessors return every value unchanged.
+#[derive(Clone, Default)]
+pub struct Headers {
+    fields: Vec<(String, Vec<u8>)>,
+    /// Further names whose values Debug hides.
+    sensitive: Vec<String>,
+}
+
+/// Compares names and values in order. Marks do not count.
+impl PartialEq for Headers {
+    fn eq(&self, other: &Self) -> bool {
+        self.fields == other.fields
+    }
+}
+impl Eq for Headers {}
+
+impl fmt::Debug for Headers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let fields = self.iter().map(|(name, value)| {
+            let marked = |other: &String| other.eq_ignore_ascii_case(name);
+            let marked = self.sensitive.iter().any(marked);
+            let value = Value {
+                name,
+                value,
+                marked,
+            };
+            (name, value)
+        });
+        f.debug_map().entries(fields).finish()
+    }
+}
 
 impl Headers {
     /// Create an empty list.
@@ -43,12 +78,12 @@ impl Headers {
 
     /// Number of fields, counting repeated names separately.
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.fields.len()
     }
 
     /// True without any field.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.fields.is_empty()
     }
 
     /// Add a field after the existing ones. Spaces and tabs around the
@@ -61,20 +96,26 @@ impl Headers {
         if !value.iter().all(|&b| super::framing::is_text(b)) {
             return Err(InvalidHeader::Value);
         }
-        self.0.push((name.to_owned(), value.to_vec()));
+        self.fields.push((name.to_owned(), value.to_vec()));
         Ok(())
     }
 
     /// Replace every field of this name with one value.
     pub fn set(&mut self, name: &str, value: impl AsRef<[u8]>) -> Result<(), InvalidHeader> {
         self.append(name, value)?;
-        let last = self.0.len() - 1;
+        let last = self.fields.len() - 1;
         let mut index = 0;
-        self.0.retain(|(other, _)| {
+        self.fields.retain(|(other, _)| {
             index += 1;
             index - 1 == last || !other.eq_ignore_ascii_case(name)
         });
         Ok(())
+    }
+
+    /// Hide the values of this name in Debug output. This covers present and
+    /// later fields of this list and of its clones. Case is ignored.
+    pub fn mark_sensitive(&mut self, name: &str) {
+        self.sensitive.push(name.to_owned());
     }
 
     /// Remove every field of this name.
@@ -84,7 +125,7 @@ impl Headers {
 
     /// Keep only fields whose name is accepted.
     pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
-        self.0.retain(|(name, _)| keep(name));
+        self.fields.retain(|(name, _)| keep(name));
     }
 
     /// First value of this name.
@@ -161,7 +202,7 @@ impl Headers {
 
     /// Names and values in wire order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &[u8])> {
-        self.0.iter().map(|(n, v)| (n.as_str(), v.as_slice()))
+        self.fields.iter().map(|(n, v)| (n.as_str(), v.as_slice()))
     }
 }
 

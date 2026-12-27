@@ -135,10 +135,16 @@ impl From<InvalidHeader> for ParseError {
 
 /// Accumulates one CRLF-terminated line. Judging each byte as it arrives
 /// makes the result independent of how the input was split.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct Line {
     pub bytes: Vec<u8>,
     cr: bool,
+}
+/// The length only. A partial line can hold a credential.
+impl fmt::Debug for Line {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Line({} bytes)", self.bytes.len())
+    }
 }
 impl Line {
     /// Return true when the line is complete. The caller then takes it.
@@ -188,7 +194,6 @@ pub(super) fn push_header(
 }
 
 /// State shared by both message directions. T is the parsed start line.
-#[derive(Debug)]
 struct Head<T> {
     limits: Limits,
     line: Line,
@@ -198,6 +203,18 @@ struct Head<T> {
     // A server tolerates one empty line, which some clients append to a body.
     skip_blank: bool,
     failure: Option<ParseError>,
+}
+/// Without the start line, whose target can hold a credential.
+impl<T> fmt::Debug for Head<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Head")
+            .field("line", &self.line)
+            .field("total", &self.total)
+            .field("started", &self.start.is_some())
+            .field("headers", &self.headers)
+            .field("failure", &self.failure)
+            .finish_non_exhaustive()
+    }
 }
 impl<T> Head<T> {
     fn new(limits: Limits, skip_blank: bool) -> Self {

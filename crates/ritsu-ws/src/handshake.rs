@@ -5,7 +5,7 @@
 //! A client sends [`ClientHandshake::request`] and feeds it the response.
 //!
 //! No extension is ever offered or accepted.
-use crate::head::{is_target, is_token, is_value, Fields, HeadReader};
+use crate::head::{is_target, is_token, is_value, redacted_target, Fields, HeadReader, Redacted};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use sha1::{Digest, Sha1};
 use std::{fmt, io};
@@ -21,11 +21,25 @@ pub fn accept_key(key: &str) -> String {
 }
 
 /// The parsed head of a request. The caller has checked that it is HTTP/1.1.
-#[derive(Debug, Clone)]
+///
+/// Debug output leaves out the query and the values of all fields without a
+/// part in the handshake, since they can carry credentials. The same holds for
+/// the other types here that contain header fields.
+#[derive(Clone)]
 pub struct UpgradeRequest<'a> {
     method: &'a str,
     target: &'a str,
     headers: Vec<(&'a str, &'a [u8])>,
+}
+
+impl fmt::Debug for UpgradeRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpgradeRequest")
+            .field("method", &self.method)
+            .field("target", &redacted_target(self.target))
+            .field("headers", &Redacted(self.headers.iter().copied()))
+            .finish()
+    }
 }
 
 impl<'a> UpgradeRequest<'a> {
@@ -384,11 +398,17 @@ impl ServerOptions {
 }
 
 /// A request head read by [`RequestReader`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RequestHead {
     method: String,
     target: String,
     headers: Fields,
+}
+
+impl fmt::Debug for RequestHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_request().fmt(f)
+    }
 }
 
 impl RequestHead {
@@ -493,13 +513,32 @@ fn is_host(host: &str) -> bool {
 }
 
 /// Describes the request of a client.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ClientRequest {
     host: String,
     target: String,
     origin: Option<String>,
     protocols: Vec<String>,
     headers: Vec<(String, String)>,
+}
+
+fn redacted_fields(
+    headers: &[(String, String)],
+) -> Redacted<impl Iterator<Item = (&str, &[u8])> + Clone> {
+    let headers = headers.iter();
+    Redacted(headers.map(|(name, value)| (name.as_str(), value.as_bytes())))
+}
+
+impl fmt::Debug for ClientRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientRequest")
+            .field("host", &self.host)
+            .field("target", &redacted_target(&self.target))
+            .field("origin", &self.origin)
+            .field("protocols", &self.protocols.len())
+            .field("headers", &redacted_fields(&self.headers))
+            .finish()
+    }
 }
 
 impl ClientRequest {
@@ -605,7 +644,6 @@ impl ClientRequest {
 }
 
 /// One attempt to open a connection. The key must not be used twice.
-#[derive(Debug)]
 pub struct ClientHandshake {
     request: Vec<u8>,
     target: String,
@@ -613,6 +651,16 @@ pub struct ClientHandshake {
     accept: String,
     protocols: Vec<String>,
     reader: HeadReader,
+}
+
+impl fmt::Debug for ClientHandshake {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientHandshake")
+            .field("target", &redacted_target(&self.target))
+            .field("headers", &redacted_fields(&self.headers))
+            .field("reader", &self.reader)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ClientHandshake {

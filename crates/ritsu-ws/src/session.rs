@@ -107,7 +107,7 @@ impl Config {
 }
 
 /// Unpredictable masking keys, drawn from the system in batches.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Keys(Vec<[u8; 4]>);
 
 impl Keys {
@@ -123,7 +123,7 @@ impl Keys {
 
 /// Frames handed to the stream. They are contiguous, so a partial write is
 /// always continued before anything else is sent.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct Chunk {
     bytes: Vec<u8>,
     sent: usize,
@@ -223,7 +223,6 @@ enum Phase {
     Over(Outcome),
 }
 
-#[derive(Debug)]
 pub(crate) struct Outbound {
     role: Role,
     encoder: Encoder,
@@ -540,7 +539,6 @@ impl Outbound {
     }
 }
 
-#[derive(Debug)]
 pub(crate) struct Inbound {
     decoder: Decoder,
     buffer: Vec<u8>,

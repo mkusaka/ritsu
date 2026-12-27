@@ -171,7 +171,6 @@ struct Frame {
 }
 
 /// Fragments joined so far.
-#[derive(Debug)]
 enum Partial {
     Text(String, Utf8),
     Binary(Vec<u8>),
@@ -179,8 +178,8 @@ enum Partial {
 
 /// An incremental decoder for one direction of a connection.
 ///
-/// Memory grows with received payload, never with an announced length.
-#[derive(Debug)]
+/// Memory grows with received payload, never with an announced length. Debug
+/// output does not contain received payload.
 pub struct Decoder {
     role: Role,
     limits: Limits,
@@ -193,6 +192,19 @@ pub struct Decoder {
     control: Vec<u8>,
     failure: Option<ProtocolError>,
     closed: bool,
+}
+
+impl fmt::Debug for Decoder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Decoder")
+            .field("role", &self.role)
+            .field("limits", &self.limits)
+            .field("idle", &self.is_idle())
+            .field("size", &self.size)
+            .field("failure", &self.failure)
+            .field("closed", &self.closed)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Decoder {

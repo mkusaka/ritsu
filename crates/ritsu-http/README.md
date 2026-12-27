@@ -24,6 +24,17 @@ before an empty reason. Every line, count and total has a limit in `Limits`.
 The encoder accepts only validated names, values, methods and targets. The
 library alone writes the connection and framing fields.
 
+## Credentials in logs
+
+Debug output of heads, header lists, parsers, responses and URLs hides
+credentials. This covers Authorization, Cookie, Set-Cookie and every field
+whose name suggests a secret, such as `X-Api-Key`, as well as queries and user
+information in targets and in fields such as Location. Call
+`Headers::mark_sensitive` for any other name. Bodies are shown as a length.
+
+The accessors, and Display of `Url`, return complete values. A path is shown,
+so keep secrets out of it or do not log it.
+
 ## Dependencies
 
 Only `ritsu`. The types of the `http` crate were considered. They would need

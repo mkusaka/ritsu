@@ -9,12 +9,27 @@ use rustls::{
     server::{Accepted, ClientHello},
     ClientConfig, ClientConnection, ServerConfig,
 };
-use std::{future::poll_fn, io, sync::Arc};
+use std::{fmt, future::poll_fn, io, sync::Arc};
 
 /// Opens client connections with a shared configuration.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Connector {
     config: Arc<ClientConfig>,
+}
+
+/// Keys, resolvers and trust anchors are left out. Custom ones could print
+/// anything.
+fn describe(name: &str, alpn: &[Vec<u8>], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let alpn: Vec<_> = alpn.iter().map(|p| p.escape_ascii().to_string()).collect();
+    f.debug_struct(name)
+        .field("alpn", &alpn)
+        .finish_non_exhaustive()
+}
+
+impl fmt::Debug for Connector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        describe("Connector", &self.config.alpn_protocols, f)
+    }
 }
 
 impl Connector {
@@ -43,9 +58,15 @@ impl Connector {
 }
 
 /// Accepts server connections with a shared configuration.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Acceptor {
     config: Arc<ServerConfig>,
+}
+
+impl fmt::Debug for Acceptor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        describe("Acceptor", &self.config.alpn_protocols, f)
+    }
 }
 
 impl Acceptor {
@@ -76,8 +97,8 @@ pub struct Accepting<S: Transport> {
     accepted: Accepted,
 }
 
-impl<S: Transport> std::fmt::Debug for Accepting<S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<S: Transport> fmt::Debug for Accepting<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Accepting")
             .field("client_hello", &self.accepted.client_hello())
             .finish_non_exhaustive()

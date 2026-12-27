@@ -183,3 +183,17 @@ fn public_trust_stores_reject_a_private_authority() {
         }
     });
 }
+
+#[test]
+fn debug_output_leaves_out_the_configuration() {
+    let authority = Authority::new();
+    let (chain, key) = authority.identity("localhost");
+    let mut server = ritsu_tls::server_config(chain.clone(), key.clone_key()).unwrap();
+    server.alpn_protocols = vec![b"h2".to_vec()];
+    let client =
+        ritsu_tls::client_config_with_identity(authority.roots(), chain.clone(), key).unwrap();
+    let acceptor = format!("{:?}", ritsu_tls::Acceptor::new(Arc::new(server)));
+    assert_eq!(acceptor, r#"Acceptor { alpn: ["h2"], .. }"#);
+    let connector = format!("{:?}", ritsu_tls::Connector::new(Arc::new(client)));
+    assert_eq!(connector, "Connector { alpn: [], .. }");
+}

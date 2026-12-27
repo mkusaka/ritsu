@@ -2,8 +2,9 @@
 use super::{
     headers::is_token,
     parse::{valid_host, Framing},
-    Headers,
+    redact, Headers,
 };
+use std::fmt;
 
 /// A request method. Names are case-sensitive.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -197,7 +198,11 @@ impl Status {
 }
 
 /// The request line and header fields of a received request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Debug output leaves out the query of the target and the values that
+/// [Headers] hides. The path is shown, so do not log it if it can contain a
+/// secret.
+#[derive(Clone, PartialEq, Eq)]
 pub struct RequestHead {
     /// Request method.
     pub method: Method,
@@ -210,6 +215,18 @@ pub struct RequestHead {
     pub headers: Headers,
     /// How the body following this head is delimited.
     pub framing: Framing,
+}
+
+impl fmt::Debug for RequestHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RequestHead")
+            .field("method", &self.method)
+            .field("target", &redact::url(&self.target))
+            .field("version", &self.version)
+            .field("headers", &self.headers)
+            .field("framing", &self.framing)
+            .finish()
+    }
 }
 
 impl RequestHead {
@@ -241,7 +258,8 @@ impl RequestHead {
     }
 }
 
-/// The status line and header fields of a received response.
+/// The status line and header fields of a received response. Debug output
+/// leaves out the values that [Headers] hides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResponseHead {
     /// Status code.

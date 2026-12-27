@@ -1,5 +1,5 @@
 //! The part of URL syntax an HTTP client needs.
-use crate::proto::valid_host;
+use crate::proto::{redact, valid_host};
 use std::fmt;
 
 /// Transport security of an origin.
@@ -71,7 +71,10 @@ impl fmt::Display for InvalidUrl {
 impl std::error::Error for InvalidUrl {}
 
 /// An absolute http or https URL without its fragment.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Display writes the whole URL, which can be parsed again. A query can carry
+/// a token, so use Debug for logs, which leaves the query out.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Url {
     origin: Origin,
     target: String,
@@ -81,6 +84,12 @@ impl fmt::Display for Url {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let scheme = self.origin.scheme.name();
         write!(f, "{scheme}://{}{}", self.origin.authority(), self.target)
+    }
+}
+
+impl fmt::Debug for Url {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Url({})", redact::url(&self.to_string()))
     }
 }
 

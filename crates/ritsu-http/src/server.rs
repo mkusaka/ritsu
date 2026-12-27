@@ -16,6 +16,7 @@ use ritsu::{
     sync::CancellationToken,
 };
 use std::{
+    fmt,
     future::Future,
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -117,8 +118,9 @@ impl Default for ServerConfig {
     }
 }
 
-/// A complete response with a body in memory.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A complete response with a body in memory. Debug output contains the length
+/// of the body and leaves out the values that [Headers] hides.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Response {
     /// A final status, so not 1xx.
     pub status: Status,
@@ -126,6 +128,15 @@ pub struct Response {
     pub headers: Headers,
     /// Sent with Content-Length. Must be empty for 204, 205 and 304.
     pub body: Vec<u8>,
+}
+impl fmt::Debug for Response {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Response")
+            .field("status", &self.status)
+            .field("headers", &self.headers)
+            .field("body", &format_args!("{} bytes", self.body.len()))
+            .finish()
+    }
 }
 impl Response {
     /// A response without fields or body.

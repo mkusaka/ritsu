@@ -32,9 +32,61 @@ impl std::error::Error for HeadError {}
 
 pub(crate) type Fields = Vec<(String, Vec<u8>)>;
 
+/// Fields whose values Debug output shows. Any other can carry a credential,
+/// also Sec-WebSocket-Protocol, where browsers have to put tokens.
+const SHOWN: [&str; 12] = [
+    "host",
+    "upgrade",
+    "connection",
+    "origin",
+    "user-agent",
+    "content-length",
+    "transfer-encoding",
+    "sec-websocket-accept",
+    "sec-websocket-extensions",
+    "sec-websocket-key",
+    "sec-websocket-version",
+    "server",
+];
+
+/// Header fields for Debug output, with most values left out.
+pub(crate) struct Redacted<I>(pub I);
+
+impl<'a, I> fmt::Debug for Redacted<I>
+where
+    I: Iterator<Item = (&'a str, &'a [u8])> + Clone,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let fields = self.0.clone().map(|(name, value)| {
+            let shown = SHOWN.iter().any(|other| name.eq_ignore_ascii_case(other));
+            let value = match shown {
+                true => value.escape_ascii().to_string(),
+                false => "<redacted>".to_owned(),
+            };
+            (name, value)
+        });
+        f.debug_map().entries(fields).finish()
+    }
+}
+
+/// A request target for Debug output, without its query.
+pub(crate) fn redacted_target(target: &str) -> String {
+    match target.split_once('?') {
+        Some((path, _)) => format!("{path}?<redacted>"),
+        None => target.to_owned(),
+    }
+}
+
 /// Collects bytes up to the empty line.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct HeadReader(Vec<u8>);
+
+/// The length only. The bytes can hold a credential.
+impl fmt::Debug for HeadReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "HeadReader({} bytes)", self.0.len())
+    }
+}
 
 impl HeadReader {
     /// Return the number of bytes used once the head is complete. The rest of

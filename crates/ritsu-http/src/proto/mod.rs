@@ -14,6 +14,7 @@ mod encode;
 mod headers;
 mod message;
 mod parse;
+pub(crate) mod redact;
 
 pub use body::{BodyDecoder, BodyEvent, ChunkedDecoder};
 pub use date::http_date;
