@@ -72,9 +72,7 @@
   independent descriptor clones. Keep filesystem offset semantics external.
 - Repeat deadline refresh and cancellation cost on isolated hosts after
   idle join support. Separate lock and B-tree lookup time from scheduling.
-- Decide whether to retire the former macOS poll driver. It is now a test
-  fixture for poll_owner, poll_failure and their Loom client. Then share the
-  retry loop that the epoll and kqueue drivers currently duplicate.
+- Share the retry loop that the epoll and kqueue drivers currently duplicate.
 
 ## Concurrent integration checks
 

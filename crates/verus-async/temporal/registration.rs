@@ -137,7 +137,6 @@ macro_rules! checked_once {
     }
 }
 oneshot_steps!(checked_once);
-include!("../temporal/poll_failure.rs");
 include!("../temporal/oneshot_session.rs");
 
 verus! {

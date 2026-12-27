@@ -478,8 +478,8 @@ heavily loaded ten-core Mac. Use them for the trend, not absolute latency.
 #### Former poll driver
 
 The previous driver enrolled a duplicate descriptor in a one-shot poll set
-on each WouldBlock and scanned all pending registrations per event. It is
-kept as a test fixture. The results and checks below describe that driver.
+on each WouldBlock and scanned all pending registrations per event. It
+has been removed together with its proofs. The results and checks below describe that driver.
 
 [Apple CI](https://github.com/mkusaka/ritsu/actions/runs/51987435719/job/160737648852)
 on ec1ea7cb passed the dependency audit, Clippy, socket tests and
@@ -499,22 +499,11 @@ and keeps zero or one pending descriptor on the stack. The high-water
 vector capacity persists until worker shutdown. The fault test closes the
 control stream while 32 registrations are live, races one cancellation,
 requires BrokenPipe on all 31 remaining receivers and starts a new worker.
-Verus checks the shared batch handoff. Loom checks enrollment and
-cancellation around the terminal transition. The socket contract, fair
-worker service and delivery outside the map remain assumptions.
-
 [Snapshot reuse on 471f59da](https://github.com/mkusaka/ritsu/actions/runs/51988102676/job/160739770702)
 passed the Apple fault test. In [eight rounds](../perf/macos-reuse.csv),
 median allocations per trip fell to 3.00 TCP and 2.98 UDP. Ritsu p50
 was 72.38 and 64.96 µs respectively, versus 57.69 and 43.29 for smol.
 Absolute timings varied between hosts. Latency parity remains open.
-
-[Failed poll service](../crates/verus-async/temporal/poll_failure.rs)
-projects each ordered iterator step onto fair handoff and composes the
-selected reply with the one-shot publication and consumption code.
-It also checks sender recovery when the receiver closed first.
-The iterator order, pairing of sender with its slot, terminating callbacks
-and fair consumer repolls are premises.
 
 ### Borrowed Linux readiness registrations
 

@@ -42,9 +42,8 @@ future sets and shared relay, rate limiter and diagnostic counter updates.
 A counter can introduce an atomic increment without changing the scheduler
 protocol. Inspect the affected operation before classifying a gap.
 
-The [ledger](p0.md) distinguishes four boundaries identified in review.
+The [ledger](p0.md) distinguishes three boundaries identified in review.
 
-- The old portable poll batch and detached-batch progress are test fixtures.
 - [Registry operations](../crates/ritsu/proofs/registry.rs) now include the
   actual insert, remove and lookup bodies and macOS descriptor reservation.
   The driver lock and OS deletion are still trusted.

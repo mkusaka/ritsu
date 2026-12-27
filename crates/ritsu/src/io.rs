@@ -18,9 +18,6 @@ pub(crate) mod worker;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[path = "io/thread_only.rs"]
 pub(crate) mod worker;
-// The former macOS driver. Kept as a test fixture for its shared proofs.
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
-mod portable;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use driver::shutdown_idle_reactor;
 pub use driver::Async;
