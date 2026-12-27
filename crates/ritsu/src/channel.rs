@@ -23,6 +23,7 @@ mod fanout;
 pub mod pipe;
 pub mod priority;
 pub mod rendezvous;
+mod retry_charge;
 use crate::primitives::{retire_committed, wake_batch, wake_committed};
 use fair::FairQueue;
 pub use fanout::{broadcast, watch};
@@ -507,10 +508,9 @@ pub(crate) async fn wait_for_retry(mut listener: impl Future<Output = ()> + Unpi
     let mut immediate = true;
     std::future::poll_fn(|cx| {
         let result = Pin::new(&mut listener).poll(cx);
-        if immediate && result.is_ready() {
+        if retry_charge::observe(&mut immediate, result.is_ready()) {
             crate::coop::spend();
         }
-        immediate = false;
         result
     })
     .await;
@@ -1077,7 +1077,20 @@ mod budget_tests {
         let mut wait = std::pin::pin!(wait_for_retry(event.listen()));
         let mut cx = Context::from_waker(Waker::noop());
         exhausted(|| assert!(wait.as_mut().poll(&mut cx).is_pending()));
+        let signal = Arc::new(Count::default());
+        let waker = Waker::from(signal.clone());
+        let mut cx = Context::from_waker(&waker);
+        for _ in 0..3 {
+            coop::scoped(|| {
+                for _ in 1..coop::DEFAULT_BUDGET {
+                    coop::spend();
+                }
+                assert!(wait.as_mut().poll(&mut cx).is_pending());
+                assert!(!coop::exhausted());
+            });
+        }
         event.notify_guarded();
+        assert_eq!(signal.0.load(Ordering::Relaxed), 1);
         coop::scoped(|| {
             for _ in 1..coop::DEFAULT_BUDGET {
                 coop::spend();

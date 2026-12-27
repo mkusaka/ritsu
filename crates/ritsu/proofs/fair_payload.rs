@@ -555,6 +555,9 @@ fn tracked_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Opti
 // Expand the second set of shared macros only after the nested client.
 include!("fair_channel.rs");
 
+#[path = "../src/channel/retry_charge.rs"]
+mod retry_charge;
+
 // Priority and mailbox use listeners that may be detached before their
 // first poll. Polling a stale listener then starting another attempt must
 // make progress even though no payload transfer committed.
@@ -563,8 +566,10 @@ fn retry_observation(first:bool,ready:bool,left:u32)->(out:(bool,u32))
     ensures !out.0,
         if first && ready && left>0 {out.1+1==left} else {out.1==left},
 {
-    let after=if first && ready {quota::charge(left).0} else {left};
-    (false,after)
+    let mut immediate=first;
+    let debit=retry_charge::observe(&mut immediate,ready);
+    let after=if debit {quota::charge(left).0} else {left};
+    (immediate,after)
 }
 
 fn resume_listener(first:u32,resumed:u32)->(out:u32)
@@ -573,6 +578,26 @@ fn resume_listener(first:u32,resumed:u32)->(out:u32)
     let (next,kept)=retry_observation(true,false,first);
     assert(kept==first);
     retry_observation(next,true,resumed).1
+}
+
+// Repeated refreshes of one suspended listener, with independent
+// balances from the scheduler on every repoll, pay no retry debit.
+fn suspended_prefix(polls:&[u32],resumed:u32)->(out:u32)
+    requires polls.len()>0,
+    ensures out==resumed,
+{
+    let mut first=true;
+    let mut i=0usize;
+    while i<polls.len()
+        invariant i<=polls.len(),first==(i==0),polls.len()>0,
+        decreases polls.len()-i,
+    {
+        let (next,kept)=retry_observation(first,false,polls[i]);
+        assert(kept==polls[i as int]);
+        first=next;
+        i+=1;
+    }
+    retry_observation(first,true,resumed).1
 }
 
 // The schedule is an arbitrary finite prefix of attempted waits. On

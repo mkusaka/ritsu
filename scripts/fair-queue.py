@@ -213,8 +213,7 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         let mut immediate=true;
         std::future::poll_fn(|cx|{
             let result=Pin::new(&mut listener).poll(cx);
-            if immediate&&result.is_ready(){crate::coop::spend();}
-            immediate=false;
+            if retry_charge::observe(&mut immediate,result.is_ready()){crate::coop::spend();}
             result
         }).await;
     """)
@@ -779,8 +778,8 @@ if __name__ == "__main__":
         (11, "state.retire().unwrap_or_else", "None.unwrap_or_else"),
         (11, "self.0.changed.notify_guarded();drop(evicted);", "drop(evicted);self.0.changed.notify_guarded();"),
         (11, "crate::coop::spend();", ""),
-        (2, "immediate&&result.is_ready()", "result.is_ready()"),
-        (2, "immediate=false;", ""),
+        (2, "retry_charge::observe(&mutimmediate,result.is_ready())", "result.is_ready()"),
+        (2, "retry_charge::observe(&mutimmediate,result.is_ready())", "false"),
         (2, "wait_for_retry(waiting.0.as_mut().unwrap()).await;", "waiting.0.as_mut().unwrap().await;"),
         (7, "super::wait_for_retry(listener).await", "listener.await"),
         (8, "crate::channel::wait_for_retry(wait).await", "wait.await"),

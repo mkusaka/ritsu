@@ -213,12 +213,15 @@ that loop can continue without a successful operation or a suspension.
 that already returned pending does not spend the resuming turn's last
 unit merely to recheck availability.
 
-The `retry_prefix` proof uses the same charge function and bounds the
+The `retry_prefix` proof calls the [same first-poll
+decision](../crates/ritsu/src/channel/retry_charge.rs) and the quota
+charge function as the runtime. It bounds the
 number of immediate retries by the initial quota, even if an observer
 consumes additional quota. It assumes an active, finite Ritsu poll quota,
 a thread-local balance that never increases within the turn, and control
-return from user code. The source checks cover the retry sites and
-the first-poll predicate. The tests detach real listeners before polling
+return from user code. The `suspended_prefix` proof permits an arbitrary nonempty
+sequence of pending polls with independently refreshed budgets.
+A negative control keeps the first-poll flag set after suspension. The tests detach real listeners before polling
 and during suspension. Broadcast and watch also guard against a
 publisher delayed after unlocking. Its change may have been seen before
 the observer registration, so a late notification can be stale even

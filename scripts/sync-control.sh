@@ -393,7 +393,8 @@ for operation in direct_send direct_receive; do
         direct_send) change='s/let free=unreserved(limit-used,reserved);/let free=limit-used;/' ;;
         direct_receive) change='s/let free=unreserved(used,reserved);/let free=used;/' ;;
     esac
-    sed -e 's|include!("|include!("'"$PWD"'/crates/ritsu/proofs/|g' -e "$change" \
+    sed -e 's|include!("|include!("'"$PWD"'/crates/ritsu/proofs/|g' \
+        -e 's|path = "../src/|path = "'"$PWD"'/crates/ritsu/src/|g' -e "$change" \
         crates/ritsu/proofs/fair_payload.rs >"$tmp/fair_payload.rs"
     if "$verus" "$tmp/fair_payload.rs" --verify-only-module transaction \
         --verify-function "*$operation*" >"$tmp/log" 2>&1 ||
@@ -404,6 +405,28 @@ for operation in direct_send direct_receive; do
     fi
     echo "Rejected $operation stealing a reserved unit."
 done
+
+# A resumed listener must never pay again for the same registration.
+sed 's/\*first = false;/\*first = true;/' crates/ritsu/src/channel/retry_charge.rs >"$tmp/retry_charge.rs"
+printf '%s\n' 'mod retry_charge;' 'fn main() {}' >"$tmp/listener_debit.rs"
+if "$verus" "$tmp/listener_debit.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq '!*final(first)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected charging a resumed listener as an immediate retry.'
+
+# The actual watch decision cannot accept a stale expected revision.
+sed 's/seen != revision/seen == revision/' crates/ritsu/src/channel/fanout/update.rs >"$tmp/watch_update.rs"
+printf 'include!("%s/crates/ritsu/proofs/versioned.rs");\nmod watch_update;\n' "$PWD" >"$tmp/watch_publish.rs"
+if "$verus" "$tmp/watch_publish.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'watch_update.rs' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected a stale watch revision in the shared publication decision.'
 
 # Exhaustion defers a ready pipe operation, but must not replace a
 # genuine wait with a self-wake loop while there is no readable data.
