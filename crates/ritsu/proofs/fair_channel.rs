@@ -72,12 +72,17 @@ fn restore_retry<W>(waiting:&mut BTreeMap<u128,W>,id:u128,waker:W,available:usiz
     let ghost marked=overdue.insert(id);
     let replaced=waiting.insert(id,waker);
     assert(replaced.is_none());
-    let oldest=first(waiting).unwrap();
+    let choice=first(waiting);
+    assert(waiting@.contains_key(id));
+    assert(choice.is_some());
+    let oldest=choice.unwrap();
+    assert(waiting@.contains_key(oldest));
     assert((oldest<id)==earlier(old(waiting)@.dom(),id)) by {
         if earlier(old(waiting)@.dom(),id) {
             let j=choose|j:u128| #[trigger] old(waiting)@.dom().contains(j) && j<id;
             assert(waiting@.contains_key(j));
         } else if oldest<id {
+            assert(old(waiting)@.contains_key(oldest));
             assert(old(waiting)@.dom().contains(oldest));
         }
     }
