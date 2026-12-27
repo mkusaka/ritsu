@@ -225,3 +225,38 @@ fn cancelling_a_sealed_queue_keeps_only_the_upgraded_owner_alive() {
         verus_memory::InlineQueue::close,
     );
 }
+
+#[cfg(target_has_atomic = "64")]
+#[test]
+fn cancelled_upgrade_preserves_the_owner_in_a_sealed_queue() {
+    use verus_memory::BoxQueue;
+
+    for pinned in [false, true] {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let owner = StrongWithWeak::new(Enter {
+            callback: Mutex::new(None),
+            drops: drops.clone(),
+        });
+        let observer = owner.downgrade();
+        *owner.callback.lock().unwrap() = Some(observer.clone());
+
+        let queue = BoxQueue::new();
+        if pinned {
+            assert!(queue.try_push_local(Box::new(owner)).is_ok());
+        } else {
+            assert!(queue.try_push(Box::new(owner)).is_ok());
+        }
+        assert!(queue.close());
+        let remote = observer.clone();
+        std::thread::spawn(move || drop(remote.upgrade().unwrap()))
+            .join()
+            .unwrap();
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        let survivor = observer.upgrade().unwrap();
+        drop(queue);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        drop(survivor);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert!(observer.upgrade().is_none());
+    }
+}

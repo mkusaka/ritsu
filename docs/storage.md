@@ -4597,3 +4597,33 @@ snapshot, selected identifier, affinity flag and expected and next
 words in both the decision and atomic adapter. It checks positions
 even when two orderings currently have the same value. All 37
 BoxQueue source mutations fail their intended token checks locally.
+
+### B385. Return both fields of a weak-capable owner after rollback
+
+The generated queue projection can use the full checked_cycle body
+with an inserted transfer before the original owner's fast probe.
+The interrupted push transfers the payload and anchor handles
+together. Rollback must restore both handles and dispose an empty
+queue. The subsequent losing probe, upgrade, locked debit, callback
+and observer retirement use the returned handles. A mutation omits
+the debit of the returned anchor field. This covers upgrade after
+rollback. It does not yet interleave the upgrade with a staged slot.
+
+### B386. Cancel an upgrade while its predecessor remains in a sealed queue
+
+The same cycle can publish the pair and seal the pool before a
+guarded upgrade and cancellation. The queue owns the only external
+payload and anchor fields throughout both operations. Exclusive
+disposal must recover exactly that pair from a single occupied
+physical cell. The later rejected push and takeover continue with
+those returned fields. The weak observer and the internal payload
+credit remain outside the queue.
+
+### B387. Cancellation while an owner is staged or sealed
+
+The native test cancels an upgrade on a separate thread with the
+only external owner in a closed queue. A later upgrade must survive
+queue disposal. Both affinity policies are exercised. The Loom
+test cancels a temporary owner before rollback and now races the
+next observer against the actual rejected publication, removal
+and destructor. A reentrant destructor must see a closed anchor.

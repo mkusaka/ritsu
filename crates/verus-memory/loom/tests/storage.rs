@@ -406,10 +406,10 @@ mod cancelled {
             let index = q.0.reserve().unwrap();
             q.0.cells[index].store(Box::new(owner));
             assert!(q.close());
-            assert!(q.0.fifo.try_push(index as u8).is_err());
-            let rejected = q.0.release(index);
-            drop(q);
-
+            // Cancel one upgrade while the only external owner is
+            // still staged. The slot must keep both fields alive.
+            drop(observer.upgrade().unwrap());
+            assert_eq!(drops.load(Ordering::Relaxed), 0);
             let remote = observer.clone();
             let task = thread::spawn(move || {
                 let peer = remote.upgrade();
@@ -423,6 +423,9 @@ mod cancelled {
                     None
                 }
             });
+            assert!(q.0.fifo.try_push(index as u8).is_err());
+            let rejected = q.0.release(index);
+            drop(q);
             drop(rejected);
             let retained = task.join().unwrap();
             let expected = usize::from(retained.is_none());

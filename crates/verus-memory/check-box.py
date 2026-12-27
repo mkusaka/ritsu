@@ -332,8 +332,21 @@ def projection(owner):
     # Keep owner macros in their own module before importing the queue.
     # This is the same lexical separation used in index_progress.rs.
     client = (HERE / "proofs/support/owner_queue.rs").read_text()
-    return ("mod counted {\n" + owner.split("fn release_locked<T>", 1)[0] + "}\n"
-              + client + f'}}\ninclude!("{HERE}/proofs/index_overlap.rs");\n')
+    # Reuse the native count and anchor projections. Only the queue
+    # client inserts a rollback before the owner probe.
+    for original, changed in (
+        ("fn checked_cycle<T>(value:T)", "fn queued_cycle<T>(value:T,pinned:bool)"),
+        ("let owner=direct.unwrap();", """let owner=direct.unwrap();
+    let staged=park_owner((owner,anchor),pinned);"""),
+        ("assert(granted);", """assert(granted);
+    let (owner,anchor)=unpark_owner(staged);"""),
+        ("let pending=owner.release_if_shared(p,2,", """let (owner,anchor)=rollback_pair(owner,anchor,pinned);
+    let pending=owner.release_if_shared(p,2,"""),
+    ):
+        if owner.count(original) != 1:
+            raise ValueError(f"review queue weak projection: {original}")
+        owner = owner.replace(original, changed)
+    return ("mod counted {\n" + owner + client + f'}}\ninclude!("{HERE}/proofs/index_overlap.rs");\n')
 
 
 def verify(directory, verifier, owner):
@@ -350,4 +363,13 @@ def verify(directory, verifier, owner):
     if (not mutant.returncode or "assertion failed" not in mutant.stdout or
             "assert(rest.count.value()==1)" not in mutant.stdout):
         raise RuntimeError(f"unexpected queue debit mutation: {mutant.stdout}")
-    print("Queued owner projection matched. Missing debit rejected.")
+    release = "let Tracked(roots)=anchor.release(Tracked(roots),|_:Slot<T>| ()).unwrap_err();"
+    if source.count(release) != 2:
+        raise ValueError("review queued anchor field releases")
+    target.write_text(source.replace(release, "", 1))
+    mutant = subprocess.run([*command, "--verify-function", "queued_cycle"], cwd=HERE.parents[1],
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
+            "assert(roots.count.value()==2 && owners.count.value()==2)" not in mutant.stdout):
+        raise RuntimeError(f"unexpected queue anchor mutation: {mutant.stdout}")
+    print("Queued owner projection matched. Missing payload and anchor debits rejected.")
