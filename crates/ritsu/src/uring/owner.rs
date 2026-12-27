@@ -22,8 +22,7 @@ stage_steps!(rust_items);
 count_steps!(rust_items);
 include!("../freeze_steps.rs");
 freeze_steps!(rust_items);
-include!("../submission_steps.rs");
-submission_steps!(rust_items);
+use crate::files::submission_steps::plan;
 include!("../reaper_steps.rs");
 reaper_steps!(rust_items);
 

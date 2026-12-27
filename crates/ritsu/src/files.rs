@@ -26,8 +26,10 @@ macro_rules! documented_policy {
     };
 }
 file_policy!(documented_policy);
-include!("submission_steps.rs");
-submission_bounds!(items);
+#[path = "submission_steps.rs"]
+#[cfg_attr(not(all(feature = "uring", target_os = "linux")), allow(dead_code))]
+pub(crate) mod submission_steps;
+pub(crate) use submission_steps::supported;
 include!("buffer_steps.rs");
 buffer_steps!(items);
 

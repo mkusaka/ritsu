@@ -1,33 +1,7 @@
 include!("uring.rs");
-include!("../src/submission_steps.rs");
-macro_rules! checked_plan {
-    (pub(crate) fn supported($o:ident:u64,$l:ident:usize)->bool $body:block) => {
-        verus! {
-            fn supported($o:u64,$l:usize)->(out:bool)
-                ensures out <==> ($o<=i64::MAX && $l<=i32::MAX),
-            $body
-        }
-    };
-    ($entry:item fn plan($p:ident:*mut u8,$l:ident:usize,$o:ident:u64,$t:ident:u64,$w:ident:bool)->Option<EntryPlan> $body:block) => {
-        verus! {
-            $entry
-            fn plan($p:*mut u8,$l:usize,$o:u64,$t:u64,$w:bool)->(out:Option<EntryPlan>)
-                ensures out.is_some() <==> (0<$l<=i32::MAX && $o<=i64::MAX && $t!=u64::MAX),
-                    out.is_some() ==> {
-                        let e=out.unwrap();
-                        &&& e.base==$p
-                        &&& e.len==$l
-                        &&& e.offset==$o
-                        &&& e.token==$t
-                        &&& e.write==$w
-                    },
-            $body
-        }
-    };
-}
-submission_bounds!(checked_plan);
-submission_steps!(checked_plan);
-
+#[path = "../src/submission_steps.rs"]
+mod submission_steps;
+pub(crate) use submission_steps::{EntryPlan, plan, supported};
 verus! {
 // Preserve the same allocation and deallocation authority from the SQ
 // plan to the exact completion or the retained recovery slot.
