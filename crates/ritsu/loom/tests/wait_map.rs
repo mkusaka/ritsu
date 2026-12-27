@@ -475,8 +475,9 @@ fn target_withdrawal_cannot_recall_detached_or_reused_entries() {
     }
 }
 
-include!("../../src/primitives/failure_steps.rs");
-failure_steps!(run);
+#[path = "../../src/primitives/failure_steps.rs"]
+mod failure_steps;
+use failure_steps::retain_failure;
 
 #[test]
 fn withdrawal_and_failure_preserve_the_exact_dispatch_sequence() {

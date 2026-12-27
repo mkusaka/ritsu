@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 #[path = "../../../ritsu/src/primitives/wait_steps.rs"]
 mod wait_steps;
 use wait_steps::*;
+#[allow(dead_code)]
 #[path = "../../../ritsu/src/primitives/listener_steps.rs"]
 mod listener_steps;
 use listener_steps::{listening, poll_listener};

@@ -32,8 +32,9 @@ mod listener_steps;
 use listener_steps::{listening, poll_listener};
 include!("primitives/finish_steps.rs");
 finish_steps!(rust_items);
-include!("primitives/failure_steps.rs");
-failure_steps!(rust_items);
+mod failure_steps;
+use failure_steps::retain_failure;
+
 include!("primitives/visit_steps.rs");
 visit_steps!(rust_items);
 include!("primitives/subscription_steps.rs");
