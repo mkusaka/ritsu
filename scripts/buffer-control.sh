@@ -185,6 +185,13 @@ fi
 echo 'Rejected consuming a peer descriptor permission after reversed CQ order.'
 
 model=crates/ritsu/proofs/native_subscription.rs
+if "$verus" "$model" --cfg discard_stale_offer_control --verify-root --verify-function finish_history >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(offered==Some(Some(stamp)))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected discarding a deferred observer after concurrent selection.'
 if "$verus" "$model" --cfg lost_budget_control --verify-root --verify-function defer_hand >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'assert(members(head,tail@)[key]==Some(stamp))' "$tmp/log"; then

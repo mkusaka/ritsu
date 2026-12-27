@@ -139,3 +139,10 @@ broadcast consumes the final replacement. The harness supplies the
 yield labels and does not infer the scheduler's remaining budget.
 A notification that already removed the ticket is covered separately
 by the stale poll case. Callback delivery is still assumed.
+
+The settlement history also admits a budget yield among peer edits.
+After selection or batch detachment a stale refresh invalidates the
+local key, returns the offered observer and preserves all live entries,
+including subsequent registrations. Repeated probes use the original
+key. The negative control discards the stale offer. Observer labels
+cannot establish that a user callback runs or returns.

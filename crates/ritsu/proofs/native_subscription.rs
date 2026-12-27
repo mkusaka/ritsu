@@ -52,6 +52,7 @@ verus! {
 pub enum Edit {
     Enroll,
     Poll(u128),
+    Defer(usize),
     Cancel(u128),
     Notify,
     NotifyAll,
@@ -113,6 +114,23 @@ fn finish_history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut 
         match edits[i] {
             Edit::Enroll=>{
                 let _=subscribe_event(&mut head,&mut tail,&mut next,None);
+            }
+            Edit::Defer(stamp)=>{
+                let ghost before=members(head,tail@);
+                let mut ticket=key;
+                let returned=refresh_event(&mut head,&mut tail,&mut ticket,Some(stamp));
+                if captured.is_none() {
+                    assert(ticket==key);
+                    assert(returned==Ok::<Option<usize>,Option<usize>>(latest));
+                    latest=Some(stamp);
+                } else {
+                    assert(ticket==u128::MAX);
+                    let offered=if cfg!(discard_stale_offer_control) {None} else {match returned {
+                        Err(value)=>Some(value),Ok(_)=>None,
+                    }};
+                    assert(offered==Some(Some(stamp)));
+                    assert(members(head,tail@)==before);
+                }
             }
             Edit::Poll(id)=>{
                 if id<next {
