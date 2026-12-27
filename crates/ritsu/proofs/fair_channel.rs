@@ -1,11 +1,11 @@
 // Open queue under its mutex. The source projection in fair-queue.py
 // checks that both arrivals and retries use these counts and that a
-// rejected selected ticket is restored before considering forwarding.
+// rejected selected ticket is restored to its place.
 include!("retry.rs");
 include!("../src/channel/drop_retry.rs");
 #[path = "../src/primitives/grant_steps.rs"]
 mod grant_steps;
-use grant_steps::abandon as abandon_waiter;
+use grant_steps::{abandon as abandon_waiter,rejoin};
 
 #[path = "../src/sleeper_steps.rs"]
 mod sleeper_steps;
@@ -49,89 +49,6 @@ fn later_turn(available:usize,reserved:usize,older:usize,registered:bool,
 
 spec fn earlier(waiting:Set<u128>,id:u128)->bool {
     exists|k:u128| #[trigger] waiting.contains(k) && k<id
-}
-
-// The rejected retry transfers at most one other observer. Keep the
-// observer paired with its key until after the mutex has been released.
-fn restore_retry<W>(waiting:&mut BTreeMap<u128,W>,id:u128,waker:W,available:usize,
-    Ghost(overdue):Ghost<Set<u128>>)->(out:(Option<(u128,W)>,Ghost<Set<u128>>))
-    requires btree_map_wf(old(waiting)),!old(waiting)@.contains_key(id),
-        available<=ahead(overdue,id).len(),
-    ensures btree_map_wf(final(waiting)),out.1@==overdue.insert(id),
-        final(waiting)@.contains_key(id) && final(waiting)@[id]==waker,
-        out.0.is_some()==(available>0 && earlier(old(waiting)@.dom(),id)),
-        match out.0 {
-            Some((k,w))=>k<id && old(waiting)@.contains_key(k) && old(waiting)@[k]==w
-                && final(waiting)@==old(waiting)@.insert(id,waker).remove(k)
-                && forall|j:u128| #[trigger] old(waiting)@.contains_key(j) ==> k<=j,
-            None=>final(waiting)@==old(waiting)@.insert(id,waker),
-        },
-{
-    let ghost marked=overdue.insert(id);
-    let replaced=waiting.insert(id,waker);
-    assert(replaced.is_none());
-    let choice=first(waiting);
-    assert(waiting@.contains_key(id));
-    assert(choice.is_some());
-    let oldest=choice.unwrap();
-    assert(waiting@.contains_key(oldest));
-    assert((oldest<id)==earlier(old(waiting)@.dom(),id)) by {
-        if earlier(old(waiting)@.dom(),id) {
-            let j=choose|j:u128| #[trigger] old(waiting)@.dom().contains(j) && j<id;
-            assert(waiting@.contains_key(j));
-        } else if oldest<id {
-            assert(old(waiting)@.contains_key(oldest));
-            assert(old(waiting)@.dom().contains(oldest));
-        }
-    }
-    let forward=if available>0 && reservation::earlier_waiter(choice,id) {
-        let ghost prior=waiting@;
-        let (k,w)=extract(waiting).unwrap();
-        assert(prior.contains_key(oldest));
-        assert(k<=oldest);
-        assert forall|j:u128| #[trigger] old(waiting)@.contains_key(j) implies k<=j by {
-            assert(prior.contains_key(j));
-        }
-        Some((k,w))
-    } else {None};
-    (forward,Ghost(marked))
-}
-
-// The last selected retry cannot go back to sleep with a usable unit.
-// Every older overdue ticket is either waiting or independently selected.
-proof fn forwarding_required(waiting:Set<u128>,selected:Set<u128>,overdue:Set<u128>,id:u128,
-    available:usize)
-    requires overdue.subset_of(waiting.union(selected)),selected.contains(id),
-        !waiting.contains(id),0<available<=ahead(overdue,id).len(),
-    ensures earlier(waiting,id) || earlier(selected,id),
-{
-    let older=ahead(overdue,id);
-    assert(!older.is_empty());
-    let k=choose|k:u128| #[trigger] older.contains(k);
-    assert(overdue.contains(k));
-    assert(waiting.contains(k) || selected.contains(k));
-}
-
-fn denied_cut<W>(waiting:&mut BTreeMap<u128,W>,id:u128,waker:W,available:usize,
-    Ghost(overdue):Ghost<Set<u128>>,Ghost(selected):Ghost<Set<u128>>)
-    ->(out:(Option<(u128,W)>,Ghost<Set<u128>>))
-    requires btree_map_wf(old(waiting)),!old(waiting)@.contains_key(id),
-        selected.contains(id),overdue.subset_of(old(waiting)@.dom().union(selected)),
-        available<=ahead(overdue,id).len(),
-    ensures btree_map_wf(final(waiting)),out.1@==overdue.insert(id),
-        final(waiting)@.contains_key(id) && final(waiting)@[id]==waker,
-        available>0 ==> out.0.is_some() || earlier(selected.remove(id),id),
-{
-    let out=restore_retry(waiting,id,waker,available,Ghost(overdue));
-    if available>0 && out.0.is_none() {
-        proof {
-            forwarding_required(old(waiting)@.dom(),selected,overdue,id,available);
-            assert(earlier(selected,id));
-            let j=choose|j:u128| #[trigger] selected.contains(j) && j<id;
-            assert(selected.remove(id).contains(j));
-        }
-    }
-    out
 }
 
 // A reader gets a distinct retry per available item, while writers
@@ -216,63 +133,55 @@ proof fn credit(waiting:Set<u128>,selected:Set<u128>,first:u128,n:nat)
     }
 }
 
+// The loser gives up its selection, and still nobody has to be woken.
+// If an older ticket waits, the selections before that one cover the
+// loser and everybody behind it as well. If none waits, the older
+// overdue tickets that beat the loser are all selected.
 fn covered_retry<W>(waiting:&mut BTreeMap<u128,W>,id:u128,waker:W,available:usize,
     Ghost(overdue):Ghost<Set<u128>>,Ghost(selected):Ghost<Set<u128>>,Ghost(writer):Ghost<bool>)
-    ->(out:(Option<(u128,W)>,Ghost<Set<u128>>))
+    ->(marked:Ghost<Set<u128>>)
     requires btree_map_wf(old(waiting)),!old(waiting)@.contains_key(id),selected.contains(id),
         forall|j:u128| #[trigger] old(waiting)@.dom().contains(j) ==> !selected.contains(j),
         overdue.subset_of(old(waiting)@.dom().union(selected)),
         available<=ahead(overdue,id).len(),
         covers(old(waiting)@.dom(),selected,demand(writer,available as nat)),
-    ensures btree_map_wf(final(waiting)),out.1@==overdue.insert(id),
-        final(waiting)@.contains_key(id) && final(waiting)@[id]==waker,
-        out.0.is_some()==(available>0 && earlier(old(waiting)@.dom(),id)),
-        match out.0 {
-            Some((k,w))=>k<id && old(waiting)@.contains_key(k) && old(waiting)@[k]==w
-                && final(waiting)@==old(waiting)@.insert(id,waker).remove(k)
-                && forall|j:u128| #[trigger] old(waiting)@.contains_key(j) ==> k<=j,
-            None=>final(waiting)@==old(waiting)@.insert(id,waker),
-        },
-        covers(final(waiting)@.dom(),match out.0 {
-            None=>selected.remove(id),Some((k,_))=>selected.remove(id).insert(k),
-        },demand(writer,available as nat)),
+    ensures btree_map_wf(final(waiting)),marked@==overdue.insert(id),
+        final(waiting)@==old(waiting)@.insert(id,waker),
+        covers(final(waiting)@.dom(),selected.remove(id),demand(writer,available as nat)),
 {
-    let out=restore_retry(waiting,id,waker,available,Ghost(overdue));
+    // The production step.
+    let absent=rejoin(waiting,id,waker);
+    assert(absent);
     proof {
         let before=old(waiting)@.dom();
         let after=waiting@.dom();
         let n=demand(writer,available as nat);
-        let keys=before.insert(id);
         let rest=selected.remove(id);
-        if out.0.is_some() {
-            let k=out.0.unwrap().0;
-            assert(before.contains(k));
-            assert(!selected.contains(k));
-            assert(n>0);
-            join_waiting(before,selected,overdue,id,n);
-            debit(keys,selected,id,n,(n-1) as nat);
-            assert forall|j:u128| #[trigger] keys.contains(j) implies k<=j by {
-                if j!=id {assert(old(waiting)@.contains_key(j));}
-            }
-            credit(keys,rest,k,(n-1) as nat);
-            assert(after =~= keys.remove(k));
-        } else if available>0 {
-            assert(!earlier(before,id));
+        assert(after =~= before.insert(id));
+        if available>0 {
             assert forall|k:u128| #[trigger] after.contains(k)
                 implies n<=ahead(rest,k).len() by {
-                if k<id {assert(before.contains(k));}
-                assert(id<=k);
-                assert forall|j:u128| #[trigger] ahead(overdue,id).contains(j)
-                    implies ahead(rest,k).contains(j) by {
-                    assert(overdue.contains(j));
-                    assert(!before.contains(j));
+                if k<id {
+                    assert(before.contains(k));
+                    assert(ahead(rest,k) =~= ahead(selected,k));
+                } else if earlier(before,id) {
+                    let j=choose|j:u128| #[trigger] before.contains(j) && j<id;
+                    assert(n<=ahead(selected,j).len());
+                    assert(ahead(selected,j).subset_of(ahead(rest,k)));
+                    vstd::set_lib::lemma_len_subset(ahead(selected,j),ahead(rest,k));
+                } else {
+                    assert forall|j:u128| #[trigger] ahead(overdue,id).contains(j)
+                        implies ahead(rest,k).contains(j) by {
+                        assert(overdue.contains(j));
+                        assert(!before.contains(j));
+                    }
+                    assert(ahead(overdue,id).subset_of(ahead(rest,k)));
+                    vstd::set_lib::lemma_len_subset(ahead(overdue,id),ahead(rest,k));
                 }
-                assert(ahead(overdue,id).subset_of(ahead(rest,k)));
-                vstd::set_lib::lemma_len_subset(ahead(overdue,id),ahead(rest,k));
             }
         }
     }
-    out
+    Ghost(overdue.insert(id))
 }
 
 // Increasing supply, or reassigning a selected ticket's obligation,

@@ -32,7 +32,7 @@ macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 mod grant_steps;
-use grant_steps::{abandon, subscribe};
+use grant_steps::{abandon, rejoin, subscribe};
 mod listener_steps;
 use listener_steps::{listening, poll_listener};
 mod finish_steps;
@@ -136,8 +136,8 @@ impl<W> TicketQueue<W> {
 
     /// Return a selected ticket to its original position.
     pub(crate) fn restore(&mut self, ticket: Ticket, waker: W) {
-        let replaced = self.pending.insert(ticket, waker);
-        assert!(replaced.is_none(), "ticket was still waiting");
+        let absent = rejoin(&mut self.pending, ticket, waker);
+        assert!(absent, "ticket was still waiting");
     }
 
     pub(crate) fn batch(&mut self) -> BTreeMap<Ticket, W> {

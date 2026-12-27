@@ -528,7 +528,7 @@ fn budget_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Optio
             && !out.1 && !out.2 ==> ({
                 let id=old(ticket).unwrap();
                 &&& *final(ticket)==Some(id)
-                &&& out.4.is_some()==(available>0 && super::earlier(old(waiting)@.dom(),id))
+                &&& out.4.is_none()
                 &&& out.5@==overdue.insert(id)
             }),
         poll_change(old(waiting)@,final(waiting)@,if out.1 || out.2 {None} else {*final(ticket)},
@@ -578,18 +578,9 @@ fn budget_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Optio
             if waiting.contains_key(&id) {false}
             else if closed || admits(available,older) {true}
             else {
-                let (forward,marked)=super::covered_retry(waiting,id,wake,available,
+                let marked=super::covered_retry(waiting,id,wake,available,
                     Ghost(overdue),Ghost(selected),Ghost(writer));
-                proof {
-                    let middle=old(waiting)@.insert(id,wake);
-                    if let Some((k,_))=forward {
-                        assert forall|j:u128| #[trigger] middle.contains_key(j) implies k<=j by {
-                            if j!=id {assert(old(waiting)@.contains_key(j));}
-                        }
-                    }
-                    assert(removal(middle,waiting@,forward));
-                }
-                return (left,false,false,None,forward,marked);
+                return (left,false,false,None,None,marked);
             }
         },
     };
@@ -636,7 +627,7 @@ fn tracked_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Opti
             && !out.1 && !out.2 ==> ({
                 let id=old(ticket).unwrap();
                 &&& *final(ticket)==Some(id)
-                &&& out.4.is_some()==(available>0 && super::earlier(old(waiting)@.dom(),id))
+                &&& out.4.is_none()
                 &&& out.5@==overdue.insert(id)
             }),
         poll_change(old(waiting)@,final(waiting)@,if out.1 || out.2 {None} else {*final(ticket)},

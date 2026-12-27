@@ -223,7 +223,7 @@ within 3 seconds. Loom with its small programs needs up to 10, and 26 when it fi
 
 | Fault | sequences | threads | Loom | Shuttle |
 | --- | --- | --- | --- | --- |
-| `earlier_waiter` accepts the wait itself (`<` becomes `<=`) | 783 | 25 | - | 137 |
+| `earlier_waiter`, since removed, accepts the wait itself (`<` becomes `<=`) | 783 | 25 | - | 137 |
 | `admits` serves a wait before an overdue earlier one (`>` becomes `>=`) | 4 | 0 | 2 | 0 |
 | Overdue waits are counted from the wrong end | 55 | 8 | - | 8 |
 | A dropped wait keeps its wake | 6 | 25 | 45 | 25 |
@@ -425,37 +425,32 @@ four are the forwarding below.
 
 ### The fault that is none
 
-`turn.forward` in [fair.rs](../crates/ritsu/src/channel/fair.rs) passes a retry to an
-earlier wait. Without it nothing fails, also not in 150,000 random sequences. The fault
-`>` in `earlier_waiter` is the same one, because the condition is then never true.
-[retry-model.py](../scripts/retry-model.py) visits all states of a model of both waiting
-lines, with up to four waits on each side and capacities from 1 to 4. Without the
-forwarding no state has a wait that sleeps although it could finish. The control, a
-dropped wait that keeps its wake, is found at once.
+An overtaken wait used to pass its retry to an earlier one. Without this no check failed,
+also not in 150,000 random sequences. The fault `>` in `earlier_waiter` was the same one,
+because the condition was then never true. The forwarding is removed, see
+[decision 0075](decisions.md#decisions).
 
-The reason: the earliest overdue wait always holds a retry when a unit is free, and the
-others get theirs when it finishes or is dropped. The forwarding only wakes one of them
-sooner. A specification that notices this would have to promise that a woken operation
-which is never polled holds up one unit and no more. The documentation of the channel
-says the opposite, and for senders the present code does not keep it either. So the code
-can go, once the proof of the queue is adapted, or stay as a shortcut.
+**Nothing is lost, for any number of waits.** The invariant `covers` in
+[fair_channel.rs](../crates/ritsu/proofs/fair_channel.rs) says that every sleeping receiver
+has at least as many woken waits before it as there are values, and every sleeping sender
+at least one while a place is free. So the oldest wait is never asleep while a unit is
+free. A wait loses only if the overdue ones before it cover all units. If one of them
+sleeps, its own cover also covers the loser and everybody behind it. Otherwise they are
+all awake and are the cover.
 
-**A way to settle it for any number of waits.** The same script checks an invariant without
-the forwarding. It takes all states with up to seven waits in which the invariant holds,
-reachable or not, and each step keeps it. A lost wake contradicts it. The invariant:
+**What about a woken wait that is never polled?** Two tests asserted the forwarded wake, so
+this had to be asked. The documentation of the channel promises no more than the invariant
+says: a stuck receiver holds back one value, and a stuck sender can delay the others. A
+[bounded model](../scripts/retry-model.py) with up to four waits on each side shows what
+the forwarding added:
 
-1. Whoever was never woken stands behind everybody who was, because selection takes the
-   oldest.
-2. Receivers: an overdue wait sleeps only if at least as many overdue ones precede it as
-   there are values. While somebody sleeps, one wait is awake for each value.
-3. Senders: while a place is free, the first overdue wait is awake, and somebody is.
+- Receivers: nothing. The wait that it woke could never take a value at that moment.
+- Senders: with two or more free places it could wake a second sender early. That needed a
+  third one that was overtaken in the same moment, so nobody could rely on it. With and
+  without it, a stuck sender can hold back several places.
 
-Why each step keeps it does not depend on the number of waits. A wait goes back to sleep only
-if the overdue ones before it cover all units, and by 2 and 3 one of those is awake. When
-one is served or dropped, the next to be woken is the oldest sleeper, which by 1 is the
-one that 2 and 3 ask for. A Verus proof of these three statements over sets of tickets, as
-proofs/fair_channel.rs has them, would settle the decision. Until then this is a check
-with a bound and an argument, not a proof.
+The two tests now check the order in which the waits are served and who is woken. A new
+one checks the promise about a stuck receiver.
 
 ## State
 

@@ -698,8 +698,7 @@ fn cancelling_an_older_selected_reader_cannot_strand_a_restored_reader() {
                 false
             } else {
                 assert!(overdue.insert(1));
-                assert!(waiting.insert(1, 21).is_none());
-                assert!(!reservation::earlier_waiter(first(waiting), 1));
+                assert!(rejoin(waiting, 1, 21));
                 true
             }
         };
@@ -723,7 +722,7 @@ fn cancelling_an_older_selected_reader_cannot_strand_a_restored_reader() {
 }
 
 #[test]
-fn cancellation_racing_a_forwarded_retry_retires_each_observer_once() {
+fn cancellation_racing_a_lost_retry_retires_each_observer_once() {
     use std::collections::BTreeSet;
 
     loom::model(|| {
@@ -745,32 +744,18 @@ fn cancellation_racing_a_forwarded_retry_retires_each_observer_once() {
                 extract(waiting)
             )
         });
-        let forwarded = {
+        {
             let mut state = queue.lock().unwrap();
             let (overdue, waiting) = &mut *state;
             assert!(!reservation::admits(1, overdue.range(..2).count()));
             assert!(overdue.insert(2));
-            assert!(waiting.insert(2, 22).is_none());
-            if reservation::earlier_waiter(first(waiting), 2) {
-                extract(waiting)
-            } else {
-                None
-            }
-        };
-        let (withdrawn, successor) = cancel.join().unwrap();
+            // It wakes nobody. Ticket zero is awake and takes the item.
+            assert!(rejoin(waiting, 2, 22));
+        }
+        assert_eq!(cancel.join().unwrap(), (Some(11), None));
         let state = queue.lock().unwrap();
         assert_eq!(state.0, BTreeSet::from([0, 2]));
-        match forwarded {
-            Some((1, 11)) => {
-                assert_eq!((withdrawn, successor), (None, Some((2, 22))));
-                assert!(state.1.is_empty());
-            }
-            None => {
-                assert_eq!((withdrawn, successor), (Some(11), None));
-                assert_eq!(state.1, BTreeMap::from([(2, 22)]));
-            }
-            other => panic!("forwarded the wrong observer {other:?}"),
-        }
+        assert_eq!(state.1, BTreeMap::from([(2, 22)]));
     });
 }
 

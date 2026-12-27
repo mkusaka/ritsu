@@ -23,8 +23,6 @@ pub(super) struct FairQueue {
 pub(super) struct Turn {
     pub(super) granted: bool,
     pub(super) retired: Option<Waker>,
-    /// An older waiter that has to take over this one's retry.
-    pub(super) forward: Option<Waker>,
 }
 
 impl FairQueue {
@@ -66,7 +64,6 @@ impl FairQueue {
         let mut turn = Turn {
             granted: false,
             retired: None,
-            forward: None,
         };
         let Some(id) = *ticket else {
             let ready = closed || self.unreserved(available) > 0;
@@ -80,12 +77,9 @@ impl FairQueue {
             (turn.granted, turn.retired) = self.waiting.poll_retry(ticket, waker, true);
         } else {
             self.overdue.insert(id);
+            // The remaining units belong to older waiters, and enough of those are
+            // awake. So nobody has to be woken. See proofs/fair_channel.rs.
             self.waiting.restore(id, waker);
-            // The remaining units belong to older waiters. Pass the retry on
-            // if one of them is asleep. Otherwise each already owns a retry.
-            if available > 0 && reservation::earlier_waiter(self.waiting.first(), id) {
-                turn.forward = self.select();
-            }
         }
         turn
     }

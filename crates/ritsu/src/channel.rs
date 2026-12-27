@@ -447,9 +447,6 @@ impl<T, P, const SEND: bool, const ONE: bool> Subscription<'_, T, P, SEND, ONE> 
             )
         );
         drop(state);
-        if let Some(older) = turn.forward {
-            wake_committed(older);
-        }
         match result {
             Some(result) => {
                 retire_committed(old);

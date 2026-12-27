@@ -2242,7 +2242,7 @@ fn close_keeps_the_detached_observer_of_a_cancelled_sender() {
 }
 
 #[test]
-fn exhausted_retry_hands_off_before_immediate_sender_withdrawal() {
+fn exhausted_sender_withdraws_without_waking_an_overtaken_peer() {
     use ritsu::coop::{checkpoint, DEFAULT_BUDGET};
 
     struct Count(AtomicUsize);
@@ -2288,7 +2288,8 @@ fn exhausted_retry_hands_off_before_immediate_sender_withdrawal() {
         }
         let mut cx = Context::from_waker(&registered);
         assert!(third.as_mut().poll(&mut cx).is_pending());
-        assert_eq!(older.0.load(Ordering::Relaxed), 1);
+        // The oldest is awake for the only unit, so the peer sleeps on.
+        assert_eq!(older.0.load(Ordering::Relaxed), 0);
         assert_eq!(Arc::strong_count(&fresh), 3);
         drop(third);
     });
@@ -2298,6 +2299,8 @@ fn exhausted_retry_hands_off_before_immediate_sender_withdrawal() {
     assert_eq!(tail.0.load(Ordering::Relaxed), 0);
     assert_eq!(once(first.as_mut()), Poll::Ready(Ok(())));
     assert_eq!(*rx.try_recv().unwrap(), 1);
+    // The next free place is the peer's, and it is told.
+    assert_eq!(older.0.load(Ordering::Relaxed), 1);
     assert_eq!(once(second.as_mut()), Poll::Ready(Ok(())));
     assert_eq!(*rx.try_recv().unwrap(), 2);
     assert_eq!(once(last.as_mut()), Poll::Ready(Ok(())));
@@ -2305,7 +2308,7 @@ fn exhausted_retry_hands_off_before_immediate_sender_withdrawal() {
 }
 
 #[test]
-fn exhausted_reader_restores_its_ticket_before_a_failing_peer_wake() {
+fn exhausted_reader_withdraws_without_waking_an_overtaken_peer() {
     use ritsu::coop::{checkpoint, DEFAULT_BUDGET};
 
     struct Peer(AtomicUsize);
@@ -2344,7 +2347,8 @@ fn exhausted_reader_restores_its_ticket_before_a_failing_peer_wake() {
             checkpoint().await;
         }
         assert!(once(third.as_mut()).is_pending());
-        assert_eq!(older.0.load(Ordering::Relaxed), 1);
+        // The oldest is awake for the only unit, so the peer sleeps on.
+        assert_eq!(older.0.load(Ordering::Relaxed), 0);
         drop(third);
     });
     assert_eq!(once(first.as_mut()), Poll::Ready(Ok(4)));
@@ -2353,6 +2357,44 @@ fn exhausted_reader_restores_its_ticket_before_a_failing_peer_wake() {
     tx.try_send(6).unwrap();
     assert_eq!(once(last.as_mut()), Poll::Ready(Ok(6)));
     assert_eq!(older.0.load(Ordering::Relaxed), 1);
+}
+
+/// A woken receive that is never polled holds back one value and no more, also
+/// when waits before and behind it were overtaken.
+#[test]
+fn a_stuck_receive_holds_back_one_value() {
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let (tx, rx) = channel::bounded(2);
+    let mut stuck = std::pin::pin!(rx.recv());
+    let mut second = std::pin::pin!(rx.recv());
+    let mut third = std::pin::pin!(rx.recv());
+    assert!(once(stuck.as_mut()).is_pending());
+    assert!(once(second.as_mut()).is_pending());
+    assert!(once(third.as_mut()).is_pending());
+    // All three are woken and lose their value. The first is not polled again.
+    for value in 1..=3 {
+        tx.try_send(value).unwrap();
+        assert_eq!(rx.try_recv(), Ok(value));
+    }
+    let woken = Arc::new(Count(AtomicUsize::new(0)));
+    let waker = Waker::from(woken.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    assert!(third.as_mut().poll(&mut cx).is_pending());
+    tx.try_send(4).unwrap();
+    assert_eq!(woken.0.load(Ordering::Relaxed), 1);
+    assert_eq!(once(second.as_mut()), Poll::Ready(Ok(4)));
+    tx.try_send(5).unwrap();
+    tx.try_send(6).unwrap();
+    assert_eq!(woken.0.load(Ordering::Relaxed), 2);
+    // The other value is kept for the stuck one, which is older.
+    assert_eq!(once(stuck.as_mut()), Poll::Ready(Ok(5)));
+    assert_eq!(once(third.as_mut()), Poll::Ready(Ok(6)));
 }
 
 #[test]

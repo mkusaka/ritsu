@@ -198,10 +198,6 @@ Open, inherited from the cloud group:
 - **Shared macros in verus-memory and in ritsu's io, sync, uring, blocking and time**
   become plain functions with contracts, see [the assessment](verus-layer.md) and
   [the guide](proof-guide.md). io waits for the decision on the task core.
-- **The retry that an overtaken wait forwards**, `turn.forward` in channel/fair.rs. A
-  [bounded model](checking.md#the-fault-that-is-none) finds no case that needs it. A
-  proof for any number of waits, or a counterexample, settles
-  [decision 0075](decisions.md#decisions). Until then the code stays.
 - **Endurance.** The two-hour run has to be repeated for each later core and driver.
 
 ## Implementation milestones

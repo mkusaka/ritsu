@@ -12,8 +12,10 @@ offer from cancelling that offer.
 The [reservation proof](../crates/ritsu/proofs/fair_channel.rs) checks
 the count comparisons, insertion at the original ticket, selection
 by the existing minimum-key operation and transfer of the displaced
-callback. A failing retry with a unit available must pass the retry
-to an older waiting observer or leave another older observer selected.
+callback. A failing retry wakes nobody. While `n` units are available,
+every sleeping reader has at least `n` selected tickets before it, and
+every sleeping writer at least one. `covered_retry` proves that a loss
+keeps this for any number of waiters, on the production step `rejoin`.
 A subsequent single-item consumer with a younger ticket, or no ticket, leaves
 enough units for all earlier overdue registrations when it succeeds.
 
@@ -30,9 +32,9 @@ uses a separate broadcast. No bounded wall-clock delay is claimed.
 
 [Loom](../crates/ritsu/loom/tests/retry.rs) races a restored reader
 against cancellation of the selected owner of a reserved item. It also
-races forwarding with an older sleeper's cancellation while the oldest
-reader holds a selection. The traces check the precise observer that
-cancellation either retires or transfers. They use actual ticket methods,
+races a lost retry with an older sleeper's cancellation while the oldest
+reader holds a selection. The traces check that each observer is retired
+exactly once. They use actual ticket methods,
 reservation comparisons and cancellation logic under a model mutex.
 
 ## Conditional service
@@ -67,8 +69,8 @@ step that may still forward an observer into the prefix. Cancelling the
 target makes its absence permanent in the temporal model.
 `physical_selected` checks the admission comparison, retry restoration
 and writer handoff. A successful younger poll projects to consumption
-of a surplus unit. A failed younger poll can restore itself and forward
-an older observer without consuming any supply. An exhausted poll
+of a surplus unit. A failed younger poll restores itself without
+consuming any supply or waking anybody. An exhausted poll
 that defers is an internal step. The budget and payload client below
 checks those branches separately. `physical_fresh` checks the surplus
 rule for a caller without an earlier selection, under the same prefix.
@@ -263,10 +265,9 @@ fresh quota on a later executor poll.
 
 The executable `tracked_poll` proof derives the selected set from live
 tickets minus registered keys. A new registration cannot reclaim an older
-selection. A blocked retry records the owner's reservation and can select
-exactly the older waiter whose callback it forwards. A quota deferral
-preserves all three sets. Every non-grant maintains coverage for the
-same supply, including the forward after an unsuccessful poll.
+selection. A blocked retry records the owner's reservation and selects
+nobody. A quota deferral preserves all three sets. Every non-grant
+maintains coverage for the same supply.
 
 For a selected reader or writer with positive quota, the same poll feeds
 the actual deque transfer and both callback selections. Its result spends
@@ -578,7 +579,7 @@ through every outcome. Deferral retains it. A selected sender losing
 the race retains both the permission and its original ticket and gains
 the overdue claim. Close returns the original value. Only a successful
 send transfers the permission to the tail and selects both eligible
-callbacks. A blocked sender may forward a retry to an older waiter.
+callbacks. A blocked sender wakes nobody.
 
 The receiver cut also covers close after the two observer maps have
 detached. `queued_receive` drains the exact head permission even when a
@@ -629,20 +630,12 @@ The callback outcome model assumes that the runtime catches each unwind.
 
 `poll_registered` connects budgeted reader and writer polling to that same
 book. A deferred or granted poll returns the supplied observer intact. A
-pending poll installs it, returns a displaced registration if present, and
-can forward an older peer while restoring a selected ticket. In the latter
-case the returned peer comes from the original book and every other right
-except the restored ticket remains unchanged. The intermediate map is a
-proof view under the transaction lock and requires no runtime allocation.
+pending poll installs it and returns a displaced registration if present.
+Every other right remains unchanged.
 
-`restore_then_drop` composes two transactions when no intervening writer
-map mutation occurs. A selected sender loses its turn to an older reservation
-while room is available and an earlier registration waits. It owes that peer
-a callback even at zero budget. Immediate cancellation retires the freshly
-installed observer and discards the private input, with neither a duplicate
-handoff nor a remaining reservation for this sender. The dispatcher receives
-the exact detached peer before cancellation and must return. The four-sender
-regression in `native_sync` exercises this schedule at zero remaining budget.
+A selected sender that loses its turn and is dropped at once retires its own
+observer and wakes nobody. The four-sender regression in `native_sync`
+exercises this schedule at zero remaining budget.
 
 The temporal client `cancel_with_owner` uses the same registration book
 for both bounded queue roles. Its `step` identifies the cancelled ticket
@@ -668,11 +661,10 @@ from the prefix in the surrounding execution.
 
 `withdraw_after_loss` composes the exhausted retry with an immediate
 drop for either bounded role. The first step keeps coverage of the
-whole queue, including tickets after the tracked prefix. The selected
-older observer, if any, goes to the isolated callback before cancellation.
+whole queue, including tickets after the tracked prefix, and wakes nobody.
 The drop returns the exact restored observer, removes its reservation
 without a second transfer, and preserves the blocking notification rule.
-This cut assumes no intervening queue operation during that callback.
+This cut assumes no intervening queue operation.
 
 `withdraw_in_callback` covers a different interleaving. The owner of
 a selected retry cancels while a unit remains available. Its first

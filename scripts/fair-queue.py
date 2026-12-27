@@ -418,8 +418,9 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
               f"self.0.{method}::<{exclusive}>({argument})")
     exact(queue, "fn unreserved(", "reservation::unreserved(available,self.overdue.len())")
     exact(queue, "fn admits(", "reservation::admits(available,self.overdue.range(..ticket).count())")
-    if "letforward=ifavailable>0&&reservation::earlier_waiter(choice,id){" not in proof:
-        raise ValueError("review forwarding to the oldest waiting reservation")
+    # The proof of a loss that wakes nobody. It names no forwarded observer.
+    if "->(marked:Ghost<Set<u128>>)" not in proof or "covers(final(waiting)@.dom(),selected.remove(id)," not in proof:
+        raise ValueError("review the invariant that a loss keeps")
     exact(queue, "fn grantable(", """
         match ticket{
             None=>closed||self.unreserved(available)>0,
@@ -488,7 +489,7 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         }
     """)
     exact(queue, "fn poll(", """
-        let mut turn=Turn{granted:false,retired:None,forward:None,};
+        let mut turn=Turn{granted:false,retired:None,};
         let Some(id)=*ticket else{
             let ready=closed||self.unreserved(available)>0;
             (turn.granted,turn.retired)=self.waiting.poll_retry(ticket,waker,ready);
@@ -502,9 +503,6 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         }else{
             self.overdue.insert(id);
             self.waiting.restore(id,waker);
-            if available>0&&reservation::earlier_waiter(self.waiting.first(),id){
-                turn.forward=self.select();
-            }
         }
         turn
     """)
@@ -515,8 +513,8 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
     """)
     exact(primitives, "fn first(", "first(&self.pending)")
     exact(primitives, "fn restore(", """
-        let replaced=self.pending.insert(ticket,waker);
-        assert!(replaced.is_none(),"ticket was still waiting");
+        let absent=rejoin(&mut self.pending,ticket,waker);
+        assert!(absent,"ticket was still waiting");
     """)
     exact(primitives, "fn select(&mut self)->Option<(Ticket,W)>", """
         if self.is_empty(){return None;}
@@ -539,7 +537,6 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         let(result,old)=retry_cut!((turn.granted,turn.retired),
             operation(self.shared,&mut state,consume_pending(&mut self.pending),true));
         drop(state);
-        if let Some(older)=turn.forward{wake_committed(older);}
         match result{
             Some(result)=>{retire_committed(old);Poll::Ready(result)}
             None=>{crate::primitives::retire_observer(old);Poll::Pending}
@@ -786,7 +783,6 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
                 else if *closed{Some(Err(RecvError))}
                 else{Some(Ok(accept(writers,offers).unwrap()))};
             drop(state);
-            if let Some(older)=turn.forward{wake_committed(older);}
             let Some(result)=result else{
                 crate::primitives::retire_observer(turn.retired);
                 return Poll::Pending;
@@ -896,17 +892,16 @@ if __name__ == "__main__":
         (0, "range(..ticket)", "range(..=ticket)"),
         (0, "self.overdue.insert(id);", ""),
         (0, "self.waiting.restore(id,waker)", "self.waiting.restore(id+1,waker)"),
-        (0, "turn.forward=self.select();", ""),
         (0, "self.overdue.remove(id);", ""),
         (1, "state.free>0&&crate::coop::exhausted()", "false"),
         (1, "needs_budget(this.ticket,*free)", "false"),
         (1, "ifready{crate::coop::spend();}", ""),
-        (1, "self.pending.insert(ticket,waker)", "self.pending.insert(self.next,waker)"),
+        (1, "rejoin(&mutself.pending,ticket,waker)", "rejoin(&mutself.pending,self.next,waker)"),
         (2, "admit_input(state.closed,free,input)", "admit_input(false,free,input)"),
         (2, "permit_read(state.closed,free)", "permit_read(false,free)"),
         (2, "readers.unreserved(queue.len())", "queue.len()"),
         (3, "state.readers.unreserved(state.offers.len())", "state.offers.len()"),
-        (4, "reservation::earlier_waiter(choice,id)", "false"),
+        (4, "covers(final(waiting)@.dom(),selected.remove(id),", "covers(final(waiting)@.dom(),selected,"),
         (0, "self.overdue.range(..ticket).count()", "self.overdue.len()"),
         (2, "pass_writer(waited,", "pass_writer(false,"),
         (2, "start_writer(before,self.limit)", "start_writer(0,self.limit)"),
@@ -916,8 +911,6 @@ if __name__ == "__main__":
         (2, "limit-self.queue.len()", "limit"),
         (0, "!self.waiting.contains(id)", "true"),
         (2, "consume_pending(&mutself.pending),true", "consume_pending(&mutself.pending),false"),
-        (2, "drop(state);ifletSome(older)", "ifletSome(older)"),
-        (2, "wake_committed(older);", "drop(older);"),
         (2, "turn.retired),operation(", "turn.retired),returnoperation("),
         (2, "letbefore=state.queue.len();letvalue=consume", "letbefore=0;letvalue=consume"),
         (2, "letwriter=ifpass_writer", "crate::coop::spend();letwriter=ifpass_writer"),

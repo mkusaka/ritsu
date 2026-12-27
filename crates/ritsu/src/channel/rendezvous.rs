@@ -281,9 +281,6 @@ impl<T> Receiver<T> {
                 Some(Ok(accept(writers, offers).unwrap()))
             };
             drop(state);
-            if let Some(older) = turn.forward {
-                wake_committed(older);
-            }
             let Some(result) = result else {
                 crate::primitives::retire_observer(turn.retired);
                 return Poll::Pending;

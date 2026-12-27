@@ -149,7 +149,7 @@ fn poll_registered<W>(waiting:&mut BTreeMap<u128,PPtr<W>>,Tracked(book):Tracked<
             && !out.1 && !out.2 ==> ({
                 let id=old(ticket).unwrap();
                 &&& *final(ticket)==Some(id)
-                &&& out.5@.is_some()==(available>0 && super::earlier(old(waiting)@.dom(),id))
+                &&& out.5@.is_none()
                 &&& out.6@==overdue.insert(id)
             }),
         out.4==delivered_value(*old(book),out.5@),
@@ -187,59 +187,6 @@ fn poll_registered<W>(waiting:&mut BTreeMap<u128,PPtr<W>>,Tracked(book):Tracked<
     let (stale,wake_peer)=install_after_poll(Ghost(before),Ghost(waiting@),Tracked(&mut *book),
         Ghost(id),ptr,Tracked(own),retired,forward);
     (balance,defer,ready,stale,wake_peer,Ghost(chosen),due)
-}
-
-// A selected sender loses to a prior reservation while room still
-// exists. Between restoration and Drop, invoke the peer with no
-// intervening mutation of the writer map.
-fn restore_then_drop<T,W,F,B,A:Fn(W)->B,R:Fn(Withdrawal<W,T>)->Outcome<F>,D:Fn(F)>(
-    writers:&mut BTreeMap<u128,PPtr<W>>,Tracked(wr):Tracked<&mut WakeRights<W>>,
-    next:&mut u128,ticket:&mut Option<u128>,used:usize,limit:usize,
-    input:&mut Option<PPtr<T>>,Tracked(own):Tracked<PointsTo<T>>,
-    wake:W,older:usize,reserved:usize,left:u32,reserved_after:usize,
-    dispatch:A,run:R,dispose:D,Ghost(live):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
-    ->(out:(B,Ghost<Option<(u128,PPtr<W>)>>,Option<F>,Ghost<Seq<Outcome<F>>>,Ghost<Set<u128>>))
-    requires btree_map_wf(old(writers)),witnesses(old(writers)@,*old(wr)),
-        old(ticket).is_some(),used<limit,limit-used<=older,
-        !old(writers)@.contains_key(old(ticket).unwrap()),
-        super::earlier(old(writers)@.dom(),old(ticket).unwrap()),
-        pending_map(old(writers)@,live,*old(next),*old(ticket),overdue,true,used,limit),
-        own.is_init(),*old(input)==Some(own.pptr()),
-        reserved==overdue.len(),older==reserved_before(overdue,old(ticket).unwrap()).len(),
-        reserved_after==overdue.remove(old(ticket).unwrap()).len(),
-        forall|worker:W| #[trigger] dispatch.requires((worker,)),
-        forall|action:Withdrawal<W,T>| #[trigger] run.requires((action,)),
-        forall|failure:F| #[trigger] dispose.requires((failure,)),
-    ensures btree_map_wf(final(writers)),witnesses(final(writers)@,*final(wr)),
-        final(ticket).is_none(),final(input).is_none(),
-        out.4@==overdue.remove(old(ticket).unwrap()),
-        pending_map(final(writers)@,live.remove(old(ticket).unwrap()),*final(next),None,out.4@,true,used,limit),
-        out.1@.is_some(),out.1@.unwrap().0<old(ticket).unwrap(),
-        dispatch.ensures((delivered_value(*old(wr),out.1@).unwrap(),),out.0),
-        *final(wr)==remaining_rights(*old(wr),out.1@),
-        out.3@.len()==2,first_failure(out.3@,out.2),disposed(dispose,out.3@),
-        run.ensures((Withdrawal::Retire(wake),),out.3@[0]),
-        run.ensures((Withdrawal::Discard(Some(own.value())),),out.3@[1]),
-{
-    let ghost id=ticket.unwrap();
-    let (_,_,_,retired,peer,chosen,due)=poll_registered(writers,Tracked(&mut *wr),next,ticket,wake,
-        limit-used,false,reserved,older,left,Ghost(live),Ghost(overdue),Ghost(true));
-    proof {
-        assert(!entitled(old(writers)@,*old(ticket),(limit-used) as usize,false,overdue));
-        assert(*ticket==Some(id));
-        assert(add_ticket(remove_ticket(live,*old(ticket)),*ticket) =~= live);
-        assert(due@.remove(id) =~= overdue.remove(id));
-        assert(pending_map(writers@,live,*next,*ticket,due@,true,used,limit));
-        assert(retired.is_none());
-        assert(wr.contains_key(id) && wr[id].value()==wake);
-        assert(!old(wr).contains_key(id));
-        assert(remaining_rights(*old(wr),chosen@).remove(id) =~= remaining_rights(*old(wr),chosen@));
-    }
-    let receipt=dispatch(peer.unwrap());
-    let (first,log,_,rest)=cancel_registered(writers,Tracked(&mut *wr),*next,ticket,used,limit,
-        input,Tracked(own),reserved_after,run,dispose,Ghost(live),due);
-    assert(log@.last()==log@[1]);
-    (receipt,chosen,first,log,rest)
 }
 
 // The first wake destroys its own selected writer. Interpret its

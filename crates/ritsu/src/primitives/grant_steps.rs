@@ -54,3 +54,16 @@ pub(super) fn abandon<W>(
         }
     }
 }
+
+/// Put a waiter that lost a race for its unit back to its old place. It wakes
+/// nobody, see `covered_retry` in proofs/fair_channel.rs. Returns whether the
+/// ticket was absent, as it has to be.
+#[cfg_attr(verus_only, verus_spec(absent =>
+    requires btree_map_wf(old(queue)),
+    ensures
+        btree_map_wf(final(queue)), absent == !old(queue)@.contains_key(ticket),
+        final(queue)@ == old(queue)@.insert(ticket, observer),
+))]
+pub(super) fn rejoin<W>(queue: &mut BTreeMap<u128, W>, ticket: u128, observer: W) -> bool {
+    queue.insert(ticket, observer).is_none()
+}
