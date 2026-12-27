@@ -48,17 +48,18 @@ show that the specification covers an attack, so each layer has its own check.
 | Dependencies are checked for advisories, licenses and sources | cargo-deny in CI |
 | Problems can be reported in private | SECURITY.md before the first release |
 
-These rules shape the design. The prototype of the task core must follow them.
+These rules shape the design. The prototype of the task core must follow them. Its
+[requirements](task-core.md) are written down in advance.
 
 | Design rule | Reason | Now |
 | --- | --- | --- |
 | A stale wake or handle can never reach another task or socket. Identity comes from ownership or a generation that does not repeat, never from a bare index | Reuse would leak data between clients | Held for sockets, timers and tasks |
-| One place decides who may poll, and polling needs an exclusive right | Two threads polling one task corrupt memory | Held. A started task that moves needs a new argument |
+| One exclusive right allows to poll or destroy a task | Two threads polling one task, or one polling what another destroys, corrupt memory | Held. A started task that moves needs a new argument |
 | Work belongs to a scope with limits on tasks and time, and the end of the scope ends the work. A spawn that never fails needs such a scope around untrusted input | Otherwise one client can use all memory | Open. Limits are per worker, not per client |
 | Shared pools are divided by class of work | One client with slow files can occupy every blocking thread | Separate queues for general work, files and name resolution. [Capacity and pressure tests](blocking-comparison.md#shared-worker-isolation). Clients within a class still share its budget |
-| One stuck task does not stop its neighbours | One expensive input stops all clients of a worker | Open. The prototype has to measure it |
+| One stuck task does not stop neighbours that can move, while another worker is free | One expensive input stops all clients of a worker. A poll cannot be interrupted, so pinned neighbours still wait | Open. The prototype has to measure it |
 | Bytes become a validated type at the boundary, and later layers accept only that type | A missed check cannot be repeated in every caller | Held in HTTP heads and fields |
-| Secrets do not reach logs, and reused buffers are cleared | Data of one client must not appear elsewhere | Buffers are cleared. Debug output of HTTP fields shows credentials |
+| Secrets do not reach logs, and reused buffers are cleared | Data of one client must not appear elsewhere | Buffers are cleared. Debug output of HTTP, WebSocket and TLS types hides credentials, except in paths |
 | A failure closes. A panic ends one task, and a broken internal invariant never continues with doubtful state | Continuing turns a bug into an exploit | Panics are contained. Internal invariants need a review |
 
 Fuzzing and property testing may use crates. Keep them as development
