@@ -205,7 +205,90 @@ def check_release(source):
         raise ValueError("review terminal listener release")
 
 
+def check_broadcast(source):
+    # Guard the ordered-map projection and callback lock scopes.
+    def compact(text):
+        return re.sub(r"\s+", "", re.sub(r"//[^\n]*", "", text))
+
+    code = compact(source)
+    for expected in [
+        """fn notify_guarded(state: &Mutex<Self>) -> usize {
+        let (head, tail) = {
+            let mut queue = state.lock().unwrap();
+            if empty_event(&queue.head, &queue.tail) {
+                return 0;
+            }
+            queue.batch()
+        };
+        let count = usize::from(head.is_some()) + tail.len();
+        if let Some((_, Some(waker))) = head {
+            wake_committed(waker);
+        }
+        for waker in tail.into_values().flatten() {
+            wake_committed(waker);
+        }
+        count
+    }""",
+        """fn batch(&mut self) -> (Head<Option<Waker>>, Tail<Option<Waker>>) {
+        detach_event(&mut self.head, &mut self.tail)
+    }""",
+        """fn wake_committed(waker: Waker) {
+    let _ = crate::blocking::isolated(|| waker.wake());
+}""",
+        """let this = self.get_mut();
+        if !listening(this.ticket) {
+            return Poll::Ready(());
+        }
+        let next = cx.waker().clone();
+        let mut queue = this.queue.lock().unwrap();
+        let EventQueue { head, tail, .. } = &mut *queue;
+        let replacement = refresh_event(head, tail, &mut this.ticket, Some(next));
+        drop(queue);
+        match replacement {
+            Ok(old) => {
+                retire_observer(old);
+                Poll::Pending
+            }
+            Err(unused) => {
+                retire_observer(unused);
+                Poll::Ready(())
+            }
+        }
+    }""",
+        """if listening(self.ticket) {
+            let old = {
+                let mut queue = self.queue.lock().unwrap();
+                let EventQueue { head, tail, .. } = &mut *queue;
+                cancel_event(head, tail, self.ticket)
+            };
+            retire_observer(old.flatten());
+        }""",
+    ]:
+        if code.count(compact(expected)) != 1:
+            raise ValueError("review event dispatch at " + expected.splitlines()[0])
+
+
+def verify_broadcast():
+    source = (RITSU / "src/primitives.rs").read_text()
+    check_broadcast(source)
+    for old, new in [
+        ("queue.batch()", "queue.batch_reversed()"),
+        ("tail.into_values().flatten()", "tail.into_values().rev().flatten()"),
+        ("wake_committed(waker);", "drop(waker);"),
+        ("isolated(|| waker.wake())", "isolated(|| drop(waker))"),
+        ("drop(queue);", "let _locked = queue;"),
+        ("retire_observer(unused);", "drop(unused);"),
+        ("cancel_event(head, tail, self.ticket)", "cancel_event(head, tail, 0)"),
+    ]:
+        try:
+            check_broadcast(source.replace(old, new))
+        except ValueError:
+            continue
+        raise RuntimeError("missed event mutation at " + old)
+
+
 def verify():
+    verify_broadcast()
     source = (RITSU / "src/io/readiness.rs").read_text()
     check_budget(source)
     check_release(source)
