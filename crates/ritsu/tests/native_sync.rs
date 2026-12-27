@@ -2414,4 +2414,34 @@ fn forwarded_wake_can_cancel_its_own_selected_channel_request() {
     });
     assert_eq!(once(last.as_mut()), Poll::Ready(Ok(())));
     assert_eq!(rx.try_recv(), Ok(14));
+
+    // A forwarded wake destroys the middle sender. Its payload failure
+    // returns through wake() before the original sender retires its value.
+    struct Bomb(u8, Arc<AtomicUsize>);
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            if !std::thread::panicking() {
+                std::panic::panic_any(self.0);
+            }
+        }
+    }
+    let drops = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = channel::bounded(1);
+    assert!(tx.try_send(None).is_ok());
+    let mut first = Box::pin(tx.send(Some(Bomb(1, drops.clone()))));
+    let mut last = std::pin::pin!(tx.send(None));
+    assert!(once(first.as_mut()).is_pending());
+    let other = tx.clone();
+    let middle = Some(Bomb(2, drops.clone()));
+    race(async move { other.send(middle).await }, |tail| {
+        let mut cx = Context::from_waker(tail);
+        assert!(last.as_mut().poll(&mut cx).is_pending());
+        assert!(matches!(rx.try_recv(), Ok(None)));
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(first)));
+        assert_eq!(failure.unwrap_err().downcast_ref::<u8>(), Some(&2));
+    });
+    assert_eq!(drops.load(Ordering::Relaxed), 2);
+    assert!(matches!(once(last.as_mut()), Poll::Ready(Ok(()))));
+    assert!(matches!(rx.try_recv(), Ok(None)));
 }

@@ -240,4 +240,92 @@ fn restore_then_drop<T,W,F,B,A:Fn(W)->B,R:Fn(Withdrawal<W,T>)->Outcome<F>,D:Fn(F
     assert(log@.last()==log@[1]);
     (receipt,chosen,first,log,rest)
 }
+
+// The first wake destroys its own selected writer. Interpret its
+// return at the outer catch boundary, with no second callback. The
+// adapter accepts the completed wake and its actual nested result.
+fn nested_sender_drop<T,W,F,R:Fn(Withdrawal<W,T>)->Outcome<F>,
+    A:Fn(Withdrawal<(W,Option<F>),T>)->Outcome<F>,D:Fn(F)+Copy>(
+    writers:&mut BTreeMap<u128,PPtr<W>>,Tracked(wr):Tracked<&mut WakeRights<W>>,
+    next:u128,first:u128,target:u128,used:usize,limit:usize,
+    outer:&mut Option<PPtr<T>>,Tracked(a):Tracked<PointsTo<T>>,
+    inner:&mut Option<PPtr<T>>,Tracked(b):Tracked<PointsTo<T>>,
+    one:usize,two:usize,run:R,finish:A,dispose:D,
+    Ghost(live):Ghost<Set<u128>>,Ghost(due):Ghost<Set<u128>>)
+    ->(out:(Option<F>,Ghost<Option<F>>,Ghost<Seq<Outcome<F>>>,Ghost<Seq<Outcome<F>>>,
+        Ghost<Option<(u128,PPtr<W>)>>))
+    requires btree_map_wf(old(writers)),witnesses(old(writers)@,*old(wr)),
+        used<limit,first<target,!old(writers)@.contains_key(first),old(writers)@.contains_key(target),
+        forall|k:u128| #[trigger] old(writers)@.contains_key(k) ==> target<=k,
+        pending_map(old(writers)@,live,next,Some(first),due,true,used,limit),
+        live.contains(target),one==due.remove(first).len(),two==due.remove(first).remove(target).len(),
+        a.is_init(),*old(outer)==Some(a.pptr()),b.is_init(),*old(inner)==Some(b.pptr()),
+        forall|action:Withdrawal<W,T>| #[trigger] run.requires((action,)),
+        forall|action:Withdrawal<(W,Option<F>),T>| #[trigger] finish.requires((action,)),
+        forall|w:W,f:Option<F>,r:Outcome<F>|
+            #[trigger] finish.ensures((Withdrawal::Wake((w,f)),),r) ==>
+                r==match f {Some(e)=>Some((e,false)),None=>None},
+        forall|failure:F| #[trigger] dispose.requires((failure,)),
+    ensures btree_map_wf(final(writers)),witnesses(final(writers)@,*final(wr)),
+        final(outer).is_none(),final(inner).is_none(),
+        pending_map(final(writers)@,live.remove(first).remove(target),next,None,
+            due.remove(first).remove(target),true,used,limit),
+        super::minimum_claim(old(writers)@.remove(target),final(writers)@,out.4@),
+        *final(wr)==remaining_rights(old(wr).remove(target),out.4@),
+        first_failure(out.2@,out.1@),disposed(dispose,out.2@),
+        run.ensures((Withdrawal::Discard(Some(b.value())),),out.2@.last()),
+        if let Some((id,_))=out.4@ {
+            old(wr).contains_key(id) && target<id && out.2@.len()==2 &&
+                run.ensures((Withdrawal::Wake(old(wr)[id].value()),),out.2@[0])
+        } else {out.2@.len()==1},
+        out.3@.len()==2,first_failure(out.3@,out.0),disposed(dispose,out.3@),
+        finish.ensures((Withdrawal::Wake((old(wr)[target].value(),out.1@)),),out.3@[0]),
+        finish.ensures((Withdrawal::Discard(Some(a.value())),),out.3@[1]),
+        out.1@.is_some() ==> out.0==out.1@,
+{
+    let ghost before=writers@;
+    let mut ticket=Some(first);
+    let (retired,chosen,_,rest)=withdraw_live(writers,next,&mut ticket,true,used,limit,
+        one,0,Ghost(live),Ghost(due));
+    proof {
+        assert(!before.is_empty());
+        assert(super::minimum_claim(before,writers@,chosen));
+        assert(chosen.is_some());
+        let k=chosen.unwrap().0;
+        assert(k<=target && before.contains_key(k));
+        assert(k==target && old(wr).contains_key(target));
+        assert(removal(before,writers@,chosen));
+        assert(before.remove(first) =~= before);
+    }
+    let wake=take_callback(Ghost(before),Ghost(writers@),Tracked(&mut *wr),chosen).unwrap();
+    assert(wake==old(wr)[target].value());
+    assert(*wr==old(wr).remove(target));
+    assert(!wr.contains_key(target));
+    let mut nested=Some(target);
+    let (fault,log,peer,_)=cancel_registered(writers,Tracked(&mut *wr),next,&mut nested,
+        used,limit,inner,Tracked(b),two,run,dispose,Ghost(live.remove(first)),rest);
+    proof {
+        if let Some((k,_))=peer@ {
+            assert(before.remove(target).contains_key(k));
+            assert(before.contains_key(k) && old(wr).contains_key(k));
+            assert(target<k);
+        }
+    }
+    let ghost nested_fault=fault;
+    let mut value=Some(outer.take().unwrap().into_inner(Tracked(a)));
+    let (saved,outer_log)=withdraw_input(None,Some((wake,fault)),&mut value,finish,dispose);
+    proof {
+        let l=outer_log@;
+        assert(l.last()==l[1]);
+        if nested_fault.is_some() {
+            assert(l[0]==Some((nested_fault.unwrap(),false)));
+            assert(eligible(l[0]));
+            assert(saved.is_some());
+            let i=choose|i:int| #![trigger l[i]] 0<=i<l.len() && l[i]==Some((saved.unwrap(),false))
+                && forall|j:int| #![trigger l[j]] 0<=j<i ==> !eligible(l[j]);
+            assert(i==0);
+        }
+    }
+    (saved,Ghost(nested_fault),log,outer_log,peer)
+}
 }
