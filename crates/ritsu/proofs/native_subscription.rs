@@ -321,7 +321,7 @@ pub fn resume(h:Hand,origin:usize,at:usize,peer:bool,pending:bool,retire:bool,ed
     let Registry{mut head,mut tail,mut next}=h.queue;
     if h.selected {
         assert(!pending);
-        return Hand{selected:false,queue:h.queue,active:None};
+        return Hand{selected:false,queue:Registry{head,tail,next},active:None};
     }
     let (_,key,latest)=h.active.unwrap();
     if peer {let _=subscribe_event(&mut head,&mut tail,&mut next,None);}
