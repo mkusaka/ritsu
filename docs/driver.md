@@ -204,3 +204,25 @@ The Linux worker TCP workflow includes both rows.
 - A socket that moves between more than two threads stays on the reactor
   thread, even if it later settles on one worker.
 - The bound of 32 and the 10 ms check are not tuned.
+
+### First Linux run
+
+The [Linux worker TCP run](https://github.com/mkusaka/ritsu/actions/runs/52028493461)
+on 1d94e0b measured both modes with real epoll for the first time. The
+hosted runner passed its idle and steal checks. These are medians of the
+per-row percentiles, in microseconds.
+
+| Mode | p50 | p99 |
+|---|---:|---:|
+| fixed, reactor thread | 34.3 | 45.1 |
+| fixed, worker | 21.2 | 28.5 |
+| embedded, reactor thread | 34.1 | 45.1 |
+| embedded, worker | 21.0 | 28.8 |
+| Tokio, split runtimes | 21.2 | 30.2 |
+| Tokio, shared runtime | 13.0 | 18.6 |
+
+Worker mode lowers the median by 38 percent and matches Tokio when both
+sides stay on fixed threads. The remaining gap to a shared Tokio runtime
+comes with tasks that may run on the same worker, which Ritsu does not do
+after a task has started. One loopback connection says nothing about many
+connections, idle CPU or fairness.

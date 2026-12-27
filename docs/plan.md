@@ -22,7 +22,7 @@ puts shipped behavior ahead of further abstract clients.
 
 | Order | Work | Accept when |
 | --- | --- | --- |
-| 3 | Decide the default I/O driver. [Worker-driven readiness](driver.md) is on main behind RuntimeBuilder::io_driver. On a loaded Mac it lowered the worker_tcp median from 29.2 to 22.9 µs, level with split Tokio | Linux worker TCP runs with both modes, idle CPU, many connections per worker and a stress run on Linux. Then make it the default or record why not |
+| 3 | Decide the default I/O driver. [Worker-driven readiness](driver.md) is opt-in on main. On Linux it lowered the worker_tcp median from 34.3 to 21.2 µs and p99 from 45.1 to 28.5 µs, level with split Tokio | First explain the rare TLS echo stall below. Then idle CPU, many connections per worker and Linux stress runs with the driver on. Make it the default or record why not |
 | 4 | Choose one default worker backend. The builder hides the others behind an experimental enum. Bounded embedded wakes are the candidate, since Tokio also colocates small tasks and boxes large futures | One default, a measured size limit and item 3 resolved |
 | 5 | Prepare for publication | A license, documented public items (316 missing_docs warnings at a834982) and a small HTTP service under sustained load |
 
@@ -133,6 +133,12 @@ scanner, chunk counts and payload boundaries. Follow-up cloud changes
 target the encoder and iRC11 proofs of the actual rescan and return
 operations. Preserve these when integrating the corresponding Group L
 proofs. The Linux parked-worker experiment stays in the test harness.
+
+**Open incident.** crates/ritsu-tls/tests/duplex.rs stalled for 120 s in two
+Linux CI runs (52022365002 and 52028170564) instead of taking 0.3 s. Isolated
+repeats pass. It may be a lost wake in the core. Group L is investigating in
+a worktree. Please share findings here before changing readiness, timers or
+the TLS stream for it.
 
 No files are reserved at the moment. Large Group L branches will be
 announced here before they land.
