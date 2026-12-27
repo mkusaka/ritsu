@@ -3,6 +3,13 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_only, verus_spec(out =>
+    ensures out == (1 <= slots <= 256),
+))]
+pub(crate) fn valid_depth(slots: usize) -> bool {
+    slots != 0 && slots <= 256
+}
+
+#[cfg_attr(verus_only, verus_spec(out =>
     ensures out == (0 < n <= *old(free)),
         *final(free) + (if out { n as int } else { 0 }) == *old(free),
 ))]

@@ -516,6 +516,7 @@ fn replacement_capacity_requires_exit_and_terminal_retirement() {
     use loom::sync::Mutex;
     loom::model(|| {
         let free = Arc::new(Mutex::new(3usize));
+        assert!(ring_budget_steps::valid_depth(3));
         assert!(take_slots(&mut free.lock().unwrap(), 3));
         let state = Arc::new(Mutex::new((Some(3usize), false, 1usize)));
         let mut jobs = Vec::new();

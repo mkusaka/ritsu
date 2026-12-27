@@ -263,6 +263,15 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/flight_settlemen
 fi
 echo 'Rejected ignoring neighboring live descriptors and buffers at settlement.'
 
+sed 's/slots <= 256$/slots <= 257/' crates/ritsu/src/ring_budget_steps.rs >"$tmp/src/ring_budget_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/ring_budget.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq '1 <= slots <= 256' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected an oversized native ring.'
+
 for mutation in 's/reported.unwrap_or(0)/0/' 's/release_charge(charge, exited, pending).map(refund)/None/'; do
     sed "$mutation" crates/ritsu/src/ring_budget_steps.rs >"$tmp/src/ring_budget_steps.rs"
     if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/ring_budget.rs" >"$tmp/log" 2>&1 ||

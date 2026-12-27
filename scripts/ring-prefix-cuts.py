@@ -374,6 +374,18 @@ def check(driver, budget, owner, io, primitives):
             charge.refund()
         });
     """)
+    exact(budget, "fn reserve(", """
+        if !valid_depth(slots) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if !take_slots(&mut self.0.lock().unwrap(), slots) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(Charge {
+            budget: self.clone(),
+            slots,
+        })
+    """)
     exact(budget, "fn refund(", """
         refund_slots(&mut self.budget.0.lock().unwrap(), self.slots);
     """)
@@ -405,6 +417,8 @@ def verify():
         (0, "progress.exited=true;progress.settle();", "progress.settle();progress.exited=true;"),
         (1, "self.details.map(|d|d.status.unresolved)", "None"),
         (1, "charge.refund()", "drop(charge)"),
+        (1, "valid_depth(slots)", "valid_depth(1)"),
+        (1, "take_slots(&mutself.0.lock().unwrap(),slots)", "take_slots(&mutself.0.lock().unwrap(),1)"),
         (1, "self.slots);", "0);"),
         (2, "letunresolved=outstanding(batch);", "letunresolved=0;"),
         (2, "unresolved=outstanding(&batch);", "unresolved=0;"),
@@ -436,7 +450,7 @@ def verify():
                 raise
         else:
             raise ValueError(f"accepted ring mutation: {old}")
-    print("Checked ring settlement order and rejected forty source mutations.")
+    print("Checked ring settlement order and rejected forty-two source mutations.")
 
 
 if __name__ == "__main__":

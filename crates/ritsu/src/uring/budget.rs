@@ -7,6 +7,7 @@ use std::{
 
 #[path = "../ring_budget_steps.rs"]
 mod ring_budget_steps;
+pub(super) use ring_budget_steps::valid_depth;
 use ring_budget_steps::{refund_slots, settle_charge, take_slots};
 
 /// A shared ceiling on outstanding request slots across native drivers.
@@ -44,7 +45,7 @@ impl RingBudget {
     }
 
     pub(super) fn reserve(&self, slots: usize) -> io::Result<Charge> {
-        if !(1..=256).contains(&slots) {
+        if !valid_depth(slots) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         if !take_slots(&mut self.0.lock().unwrap(), slots) {
@@ -327,6 +328,31 @@ mod tests {
         recovery.report(terminal);
         drop(recovery);
         assert_eq!(budget.available(), 0);
+    }
+
+    #[test]
+    fn invalid_depth_precedes_exhaustion_and_never_debits() {
+        for available in [0, 256, usize::MAX] {
+            let budget = RingBudget::new(available);
+            for slots in [0, 257, usize::MAX] {
+                let error = budget.reserve(slots).err().unwrap();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+                assert_eq!(budget.available(), available);
+            }
+            for slots in [1, 256] {
+                match budget.reserve(slots) {
+                    Ok(charge) => {
+                        assert_eq!(budget.available(), available - slots);
+                        charge.refund();
+                    }
+                    Err(error) => {
+                        assert!(available < slots);
+                        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+                    }
+                }
+                assert_eq!(budget.available(), available);
+            }
+        }
     }
 
     #[test]

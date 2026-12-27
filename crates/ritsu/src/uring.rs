@@ -502,7 +502,7 @@ impl Driver {
             Staging::Eager => capacity,
             Staging::OnDemand => 0,
         };
-        if !(1..=256).contains(&capacity) {
+        if !budget::valid_depth(capacity) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let (handle, rx) = Handle::pair(capacity);
