@@ -40,11 +40,11 @@ fn timer_reset_listener_replacement_and_elapsed_deadline() {
     assert!(fired <= Instant::now());
     assert_eq!(counter.0.load(Ordering::Relaxed), 0);
     assert_eq!(
-        ex.run_until(io::deadline(Instant::now(), pending::<()>())),
+        ex.run_until(io::timeout_at(Instant::now(), pending::<()>())),
         Err(io::Elapsed)
     );
     assert_eq!(
-        ex.run_until(io::deadline(Instant::now(), async { 7 })),
+        ex.run_until(io::timeout_at(Instant::now(), async { 7 })),
         Ok(7)
     );
 }
@@ -211,7 +211,7 @@ fn expiration_drops_pending_once_and_ties_return_the_owned_value() {
         .run_until(io::timeout(Duration::ZERO, async move { value }))
         .unwrap();
     assert_eq!(count.load(Ordering::SeqCst), 0);
-    let result = ex.run_until(io::deadline(Instant::now(), async move {
+    let result = ex.run_until(io::timeout_at(Instant::now(), async move {
         pending::<()>().await;
         first
     }));

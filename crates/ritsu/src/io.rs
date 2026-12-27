@@ -344,9 +344,6 @@ pub use buffered::{AsyncBufRead, BufReader};
 mod buffers;
 pub use buffers::{BufferPool, OwnedBuffer};
 
-/// Absolute deadline with operation-first tie breaking.
-pub use timeout_at as deadline;
-
 /// Read bytes into a borrowed or owned buffer.
 ///
 /// # Cancellation
