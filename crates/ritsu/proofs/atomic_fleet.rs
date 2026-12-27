@@ -323,13 +323,14 @@ fn publish_lane(queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,
         old(word).id()==queue.id(),old(word).value()==encoded(p.rows[s.row].word),
     ensures final(word).id()==queue.id(),
         match out {
-            Ok(true)=>exists|w:[u8;8]| #[trigger] encoded(w)==final(word).value()
+            Ok(true)=>!closed(p.rows[s.row].word) && exists|w:[u8;8]| #[trigger] encoded(w)==final(word).value()
                 && consistent(changed_word(p,s,Phase::Published,w))
                 && contents(w)==contents(seen).push(if local {(s.index+128) as u8} else {s.index}),
             Ok(false)=>final(word).value()==old(word).value()
                 && can_install(p,s,s,true) && consistent(install(p,s,s,true))
                 && !runnable(install(p,s,s,true),s,p.jobs[s].serial,Operation::Begin),
-            Err(_)=>final(word).value()==old(word).value(),
+            Err(actual)=>actual==old(word).value() && actual!=encoded(seen)
+                && final(word).value()==old(word).value(),
         },
 {
     let ghost l=p.rows[s.row];
@@ -1083,11 +1084,12 @@ fn offer_physical<T>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,T)>,s:Seat,
                 &&& !runnable(q,s,name,Operation::Destroy)
                 &&& !runnable(q,s,name,Operation::Begin) && q.jobs[s].mode==Mode::Recovering
             },
-            Ok(None)=>final(slot).value()==old(slot).value()
+            Ok(None)=>!closed(p.rows[s.row].word) && final(slot).value()==old(slot).value()
                 && exists|w:[u8;8]| #[trigger] encoded(w)==final(word).value()
                     && consistent(changed_word(p,s,Phase::Published,w))
                     && contents(w)==contents(seen).push(if local {(s.index+128) as u8} else {s.index}),
-            Err(_)=>final(slot).value()==old(slot).value() && final(word).value()==old(word).value(),
+            Err(actual)=>actual==old(word).value() && actual!=encoded(seen)
+                && final(slot).value()==old(slot).value() && final(word).value()==old(word).value(),
         },
 {
     match publish_lane(queue,Tracked(word),s,seen,local,Ghost(p),Ghost(before)) {
@@ -1141,11 +1143,12 @@ fn submit_cut<F>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,Submission<F>)>,s:Seat,
                 &&& !q.jobs.contains_key(s) && q.issued.contains(p.jobs[s].serial)
                 &&& forall|a:Seat| #[trigger] q.jobs.contains_key(a) ==> q.jobs[a].serial!=p.jobs[s].serial
             },
-            Ok(None)=>*final(bits)==*old(bits) && final(slot).value()==old(slot).value()
+            Ok(None)=>!closed(p.rows[s.row].word) && *final(bits)==*old(bits) && final(slot).value()==old(slot).value()
                 && exists|w:[u8;8]| #[trigger] encoded(w)==final(word).value()
                     && consistent(changed_word(p,s,Phase::Published,w))
                     && contents(w)==contents(seen).push(if local {(s.index+128) as u8} else {s.index}),
-            Err(_)=>*final(bits)==*old(bits) && final(slot).value()==old(slot).value()
+            Err(actual)=>actual==old(word).value() && actual!=encoded(seen)
+                && *final(bits)==*old(bits) && final(slot).value()==old(slot).value()
                 && final(word).value()==old(word).value(),
         },
 {
@@ -1379,5 +1382,72 @@ fn claim_siblings(mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,
         }
     }
     (won,Ghost(after))
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn stage_replacement<F>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,Submission<F>)>,s:Seat,future:F,
+        queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,
+        mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,local:bool,
+        Ghost(p):Ghost<Pool>,Ghost(name):Ghost<nat>,Ghost(retired):Ghost<nat>)
+        ->(out:Option<F>)
+    requires consistent(p),retired_serial(p,retired),!p.issued.contains(name),
+        configured(p,s),phase(p,s)==Phase::Reserved,
+        old(word).id()==queue.id(),old(word).value()==encoded(p.rows[s.row].word),
+        old(bits).id()==mask.id(),old(bits).value()==p.rows[s.row].free,
+        old(slot).wf(),old(slot).value().is_none(),
+    ensures final(slot).wf(),final(bits).id()==mask.id(),final(word).id()==queue.id(),
+        if closed(p.rows[s.row].word) {
+            let q=recovered(stage(p,s,name),s,final(bits).value());
+            &&& out==Some(future) && final(slot).value().is_none()
+            &&& final(word).value()==old(word).value() && free_bit(final(bits).value(),s.index)
+            &&& consistent(q) && retired_serial(q,retired) && retired_serial(q,name)
+        } else {
+            &&& out.is_none() && *final(bits)==*old(bits)
+            &&& final(slot).value()==Some((s,Ghost(name),Submission{body:Some(future),worker:Some(None)}))
+            &&& exists|w:[u8;8]| #[trigger] encoded(w)==final(word).value() && ({
+                let q=changed_word(stage(p,s,name),s,Phase::Published,w);
+                &&& consistent(q) && q.jobs[s].serial==name && retired_serial(q,retired)
+                &&& contents(w)==contents(p.rows[s.row].word).push(if local {(s.index+128) as u8} else {s.index})
+            })
+        },
+{
+    let ghost staged=stage(p,s,name);
+    let packet=Submission{body:Some(future),worker:Some(None)};
+    stage_physical(slot,s,packet,Ghost(p),Ghost(name));
+    let raw=queue.load(Tracked(&*word));
+    let seen=u64_to_le_bytes(raw);
+    proof {
+        preserve_retired(p,staged,Cut::Stage(s,name),retired);
+        assert(staged.rows.contains_key(s.row));
+        assert(good(staged.rows[s.row]));
+        word_roundtrip(raw,p.rows[s.row].word);
+        assert(seen =~= staged.rows[s.row].word);
+    }
+    let result=submit_cut(slot,s,queue,Tracked(&mut *word),mask,Tracked(&mut *bits),seen,local,
+        Ghost(staged),Ghost(staged.rows[s.row]));
+    let mut outcome=result.unwrap();
+    if cfg!(drop_recovered_replacement_control) {outcome=None;}
+    assert(!closed(p.rows[s.row].word) || outcome.is_some());
+    proof {
+        if outcome.is_some() {
+            let q=recovered(staged,s,bits.value());
+            assert(q.jobs =~= staged.jobs.remove(s));
+            assert forall|a:Seat| #[trigger] q.jobs.contains_key(a) implies q.jobs[a].serial!=retired by {
+                assert(staged.jobs.contains_key(a));
+            }
+        } else {
+            let w=choose|w:[u8;8]| #[trigger] encoded(w)==word.value()
+                && consistent(changed_word(staged,s,Phase::Published,w))
+                && contents(w)==contents(seen).push(if local {(s.index+128) as u8} else {s.index});
+            let q=changed_word(staged,s,Phase::Published,w);
+            assert(q.jobs==staged.jobs);
+            assert(q.jobs[s].serial==name);
+            assert(retired_serial(q,retired));
+            assert(contents(w)==contents(p.rows[s.row].word).push(if local {(s.index+128) as u8} else {s.index}));
+        }
+    }
+    outcome
 }
 }

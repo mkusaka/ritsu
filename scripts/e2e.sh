@@ -248,6 +248,14 @@ if "$verus" --cfg lost_ready_after_abort_control --verify-only-module finish \
     exit 1
 fi
 echo 'Rejected losing an observed result when abort races an in-flight Ready.'
+if "$verus" --cfg drop_recovered_replacement_control --verify-root \
+    --verify-function stage_replacement crates/ritsu/proofs/atomic_fleet.rs >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq 'assert(!closed(p.rows[s.row].word) || outcome.is_some())' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected losing a replacement body on a sealed lane.'
 
 VERUS="$verus" python3 scripts/process-proof.py
 VERUS="$verus" python3 scripts/drive-proof.py

@@ -221,6 +221,31 @@ fn reclaim_weak<F>(dormant:Dormant<F>,weak:&PAtomicWeakUsize,
 }
 }
 verus! {
+#[verifier::spinoff_prover]
+fn release_retained<F>(empty:super::Payload<F>,strong:&PAtomicWeakUsize,weak:&PAtomicWeakUsize,
+        Tracked(a):Tracked<&mut AtomicPointsTo<usize>>,Tracked(b):Tracked<&mut AtomicPointsTo<usize>>,
+        Tracked(active):Tracked<&mut ViewSeen>,Tracked(rel):Tracked<ReleaseViewSeen>,
+        Tracked(other):Tracked<&mut ViewSeen>,Tracked(other_rel):Tracked<ReleaseViewSeen>,
+        Ghost(s):Ghost<Seq<Rmw<usize>>>,Ghost(w):Ghost<Seq<Rmw<usize>>>,
+        Ghost(bs):Ghost<nat>,Ghost(bw):Ghost<nat>)->(done:Tracked<ViewSeen>)
+    requires empty.owns(),empty.perm@.value().is_none(),
+        strong.loc()==old(a).loc(),weak.loc()==old(b).loc(),strong.loc()!=weak.loc(),
+        recording(s,*old(a),bs,1),recording(w,*old(b),bw,2),
+    ensures final(a).loc()==strong.loc(),final(b).loc()==weak.loc(),
+        frontier(*final(a),bs,bs+s.len()+1,0usize),frontier(*final(b),bw,bw+w.len()+2,0usize),
+        done@@.contains(old(active)@),
+{
+    let ghost prior=active@;
+    let dormant=defer_weak(empty,strong,weak,Tracked(a),Tracked(&mut *b),Tracked(active),Tracked(rel),
+        Ghost(s),Ghost(w),Ghost(bs),Ghost(bw),Ghost(2usize));
+    let ghost history=if cfg!(missing_implicit_release_control) {w} else {w.push(dormant.anchor@)};
+    assert(w.len()<history.len());
+    assert(history[w.len() as int]==dormant.anchor@);
+    let done=reclaim_weak(dormant,weak,Tracked(b),Tracked(other),Tracked(other_rel),
+        Ghost(history),Ghost(bw),Ghost(w.len() as int),Ghost(prior));
+    done
+}
+
 // The receipt was withdrawn. One weak observer survives the worker's
 // last strong and implicit weak. Only its release reclaims the storage.
 #[verifier::spinoff_prover]
@@ -259,13 +284,8 @@ fn rejected_with_weak<F>(cell:&super::PCell<Option<super::Cargo<super::Payload<F
         Ghost(q),Ghost(j),Ghost(init),Ghost(r));
     assert(!run && wake.is_none());
     let ghost prior=active@;
-    let dormant=defer_weak(empty,strong,weak,Tracked(a),Tracked(&mut *b),Tracked(active),Tracked(rel),
-        Ghost(s),Ghost(w),Ghost(bs),Ghost(bw),Ghost(2usize));
-    let ghost history=if cfg!(missing_implicit_release_control) {w} else {w.push(dormant.anchor@)};
-    assert(w.len()<history.len());
-    assert(history[w.len() as int]==dormant.anchor@);
-    let done=reclaim_weak(dormant,weak,Tracked(b),Tracked(other),Tracked(other_rel),
-        Ghost(history),Ghost(bw),Ghost(w.len() as int),Ghost(prior));
+    let done=release_retained(empty,strong,weak,Tracked(a),Tracked(b),Tracked(active),Tracked(rel),
+        Tracked(other),Tracked(other_rel),Ghost(s),Ghost(w),Ghost(bs),Ghost(bw));
     proof {
         let start=d.mask[d.release].start;
         vstd::thread_view::ThreadView::contains_trans(done@@,prior,start);
@@ -392,11 +412,11 @@ fn reject_credit<F,H>(job:super::Cargo<super::Payload<F>>,handle:H,parent:Option
 }
 }
 verus! {
-// A withdrawn joiner and no escaped handles leave only the worker's
-// strong count and its implicit weak. The worker view flows through
+// With a withdrawn joiner the last worker may have to wait for an
+// explicit weak observer. The worker view flows through
 // the read, release and last count without a guessed intermediate view.
 #[verifier::spinoff_prover]
-fn reject_last<F>(job:super::Cargo<super::Payload<F>>,parent:Option<usize>,clean:bool,
+fn reject_last<F>(job:super::Cargo<super::Payload<F>>,parent:Option<usize>,clean:bool,escaped:bool,
         control:&PAtomicWeakU64,mask:&PAtomicWeakU8,Tracked(word):Tracked<&AtomicPointsTo<u64>>,
         Tracked(bits):Tracked<&mut AtomicPointsTo<u8>>,Tracked(vs):Tracked<&mut ViewSeen>,
         Ghost(x):Ghost<super::Theft>,Ghost(q):Ghost<Seq<Rmw<u64>>>,Ghost(j):Ghost<int>,
@@ -404,6 +424,7 @@ fn reject_last<F>(job:super::Cargo<super::Payload<F>>,parent:Option<usize>,clean
         Ghost(base):Ghost<nat>,Ghost(id):Ghost<u8>,Ghost(lane):Ghost<usize>,
         strong:&PAtomicWeakUsize,weak:&PAtomicWeakUsize,
         Tracked(a):Tracked<&mut AtomicPointsTo<usize>>,Tracked(b):Tracked<&mut AtomicPointsTo<usize>>,
+        Tracked(other):Tracked<&mut ViewSeen>,Tracked(other_rel):Tracked<ReleaseViewSeen>,
         Tracked(rel):Tracked<ReleaseViewSeen>,Ghost(s):Ghost<Seq<Rmw<usize>>>,
         Ghost(w):Ghost<Seq<Rmw<usize>>>,Ghost(bs):Ghost<nat>,Ghost(bw):Ghost<nat>)
         ->(out:(Option<usize>,u8,Tracked<ViewSeen>))
@@ -416,11 +437,11 @@ fn reject_last<F>(job:super::Cargo<super::Payload<F>>,parent:Option<usize>,clean
         x.ready[x.steal].start.contains(prefix[0].end),
         x.origin.mask[x.origin.release].start.contains(x.empty.end),
         strong.loc()==old(a).loc(),weak.loc()==old(b).loc(),strong.loc()!=weak.loc(),
-        recording(s,*old(a),bs,1),recording(w,*old(b),bw,1),
+        recording(s,*old(a),bs,1),recording(w,*old(b),bw,if escaped {2usize} else {1usize}),
     ensures out.0==parent,out.1==1u8<<id,mask.loc()==final(bits).loc(),
         frontier(*final(bits),base,prefix.last().op.load_timestamp+2,prefix.last().next|out.1),
         final(a).loc()==strong.loc(),final(b).loc()==weak.loc(),
-        frontier(*final(a),bs,bs+s.len()+1,0usize),frontier(*final(b),bw,bw+w.len()+1,0usize),
+        frontier(*final(a),bs,bs+s.len()+1,0usize),frontier(*final(b),bw,bw+w.len()+(if escaped {2nat} else {1nat}),0usize),
         out.2@@.contains(x.initialized),out.2@@.contains(x.empty.end),out.2@@.contains(q[j].end),
 {
     let (empty,_,wake,removed,bit,_)=reject_credit(job,(),parent,true,true,clean,control,mask,
@@ -428,8 +449,13 @@ fn reject_last<F>(job:super::Cargo<super::Payload<F>>,parent:Option<usize>,clean
         Ghost(prefix),Ghost(base),Ghost(id),Ghost(lane));
     assert(wake.is_none());
     let ghost released=vs@;
-    let done=release_both(empty,strong,weak,Tracked(a),Tracked(b),Tracked(vs),Tracked(rel),
-        Ghost(s),Ghost(w),Ghost(bs),Ghost(bw));
+    let done=if escaped {
+        release_retained(empty,strong,weak,Tracked(a),Tracked(b),Tracked(vs),Tracked(rel),
+            Tracked(other),Tracked(other_rel),Ghost(s),Ghost(w),Ghost(bs),Ghost(bw))
+    } else {
+        release_both(empty,strong,weak,Tracked(a),Tracked(b),Tracked(vs),Tracked(rel),
+            Ghost(s),Ghost(w),Ghost(bs),Ghost(bw))
+    };
     proof {
         vstd::thread_view::ThreadView::contains_trans(done@@,released,x.initialized);
         vstd::thread_view::ThreadView::contains_trans(done@@,released,x.empty.end);

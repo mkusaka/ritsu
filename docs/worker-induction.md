@@ -696,8 +696,12 @@ successful in-place clearing and physical callback effects remain inputs.
 body permission to the last strong and implicit weak decrements. No
 extra thread view is supplied between reading the shutdown lane,
 returning the credit and reclaiming the body. This endpoint requires
-a withdrawn receipt and no escaped weak handles. The explicit weak
-case above assumes the worker view and returning lease event instead.
+a withdrawn receipt. It handles no external weak or one retained weak
+with a separate release view. In the latter case the initial weak
+count is two. The implicit decrement leaves empty storage attached to
+the explicit observer and the last observer's decrement consumes it.
+The earlier explicit weak client uses the same release helper with
+a supplied lease event.
 
 The runtime check
 `withdrawal_during_transfer_drops_the_body_with_an_escaped_abort_handle`
@@ -707,3 +711,13 @@ A thread-local guard signals after the worker stack has been unwound.
 A later abort must neither poll the removed job nor notify its parent.
 This checks the observable lifetime boundary on every stealing backend
 without relying on timing or a memory address.
+
+## Reusing a seat after cancellation
+
+A later producer may attempt publication through the seat of a cancelled
+generation. The current queue word permits a stronger result than a
+stale snapshot. There are two outcomes at a cut with no intervening
+modification. An open lane publishes the fresh body, a closed one
+returns it unstarted and restores the credit. The current proof clients
+can link the mask permission, physical slot and queue observation while
+excluding the old serial on both paths.

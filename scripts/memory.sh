@@ -493,7 +493,7 @@ if "$IRC11_VERUS" --cfg poll_rejected_transfer_control --verify-root --verify-fu
     exit 1
 fi
 echo "iRC11 rejected polling the uninstalled task after synchronized closure."
-if "$IRC11_VERUS" --cfg missing_implicit_release_control --verify-only-module counter --verify-function rejected_with_weak crates/verus-memory/irc11/worker_count.rs >"$log" 2>&1 ||
+if "$IRC11_VERUS" --cfg missing_implicit_release_control --verify-only-module counter --verify-function release_retained crates/verus-memory/irc11/worker_count.rs >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Fq 'assert(w.len()<history.len())' "$log"; then
     cat "$log" >&2
