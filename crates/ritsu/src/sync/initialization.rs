@@ -230,7 +230,7 @@ impl Condvar {
                     .unwrap()
                     .waits
                     .poll_retry(&mut registration, Some(observer), true);
-            drop(retired);
+            crate::primitives::retire_observer(retired.flatten());
             if ready {
                 Poll::Ready(())
             } else {

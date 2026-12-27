@@ -438,7 +438,7 @@ impl<T, P, const SEND: bool> Subscription<'_, T, P, SEND> {
                 Poll::Ready(result)
             }
             None => {
-                drop(old);
+                crate::primitives::retire_observer(old);
                 Poll::Pending
             }
         }

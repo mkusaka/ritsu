@@ -71,7 +71,7 @@ impl Future for Arrival<'_> {
         let registered = this.ticket.is_some();
         let (ready, old) = queue.poll_retry(&mut this.ticket, observer, registered);
         drop(queue);
-        drop(old);
+        crate::primitives::retire_observer(old);
         if ready {
             Poll::Ready(BarrierWaitResult(false))
         } else {
@@ -119,7 +119,7 @@ impl Future for Completion<'_> {
         let complete = work_ready(state.remaining, this.ticket.is_some());
         let (ready, old) = state.queue.poll_retry(&mut this.ticket, observer, complete);
         drop(state);
-        drop(old);
+        crate::primitives::retire_observer(old);
         if ready {
             Poll::Ready(())
         } else {

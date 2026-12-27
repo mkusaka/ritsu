@@ -192,7 +192,7 @@ impl<T> Sender<T> {
                 }
                 let old = refresh(writers, id, wake).unwrap();
                 drop(state);
-                drop(old);
+                crate::primitives::retire_observer(Some(old));
                 return Poll::Pending;
             }
             let value = value.take().unwrap();
@@ -269,7 +269,7 @@ impl<T> Receiver<T> {
                 wake_committed(older);
             }
             let Some(result) = result else {
-                drop(turn.retired);
+                crate::primitives::retire_observer(turn.retired);
                 return Poll::Pending;
             };
             retire_committed(turn.retired);

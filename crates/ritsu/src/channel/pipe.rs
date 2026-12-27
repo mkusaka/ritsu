@@ -106,7 +106,7 @@ impl<const WRITE: bool> Half<WRITE> {
                 wait.active = true;
                 let old = register(&mut observers[idx], next);
                 drop(ring);
-                drop(old);
+                crate::primitives::retire_observer(old);
                 return Poll::Pending;
             }
             let old = claim(&mut observers[idx]);

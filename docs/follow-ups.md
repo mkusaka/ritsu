@@ -80,11 +80,6 @@
   (14333917862663711414, 34 steps). Refund only the reservation of a
   pending attempt so a prefix of blocked children cannot starve a ready
   sibling. Preserve any charge incurred by a reentrant callback.
-- AtomicWaker's Observer adapter currently calls wake directly on
-  publication and abandonment. Both can propagate a hostile callback
-  despite the Observer return contract. Two isolated regressions fail.
-  Dispatch the extracted observer through the existing guarded helper
-  and keep direct user calls to AtomicWaker::wake unchanged.
 - In the one-shot receiver at `487d156b`, `is_ready()` unlocks before
   `poll_unmetered()` locks again. With an exhausted budget an empty
   first read bypasses the yield, then a concurrent send or sender drop
@@ -93,9 +88,3 @@
   Dispatch the self-wake only after unlocking. Retain the virtual clock's
   explicit unmetered entry point. Check both outcomes by pausing a sender
   between the two reads before replacing them.
-
-- While the channel and sync landing is in progress, retain the pending
-  observer retirement fixes. Nine refresh sites in channel.rs, rendezvous,
-  pipe, groups, locks and initialization need guarded waker destruction
-  during unwind. Recheck all nine against the landed code. Keep payload
-  drops separate from callback retirement.

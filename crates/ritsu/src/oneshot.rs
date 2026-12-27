@@ -12,7 +12,8 @@ use verus_async::waiter::{claim, register};
 
 impl verus_memory::Observer for AtomicWaker {
     fn notify(&self) {
-        self.wake();
+        // The slot has already changed. Observer::notify must return normally.
+        deliver(self.take());
     }
 }
 
@@ -141,7 +142,10 @@ impl<T> Receiver<T> {
         let (result, prior, cleanup) = poll_once(slot, waiting, next);
         drop(state);
         let result = match result {
-            Err(TryTakeError::Empty) => return Poll::Pending,
+            Err(TryTakeError::Empty) => {
+                crate::primitives::retire_observer(prior);
+                return Poll::Pending;
+            }
             Err(TryTakeError::Closed) => Err(Closed),
             Ok(value) => Ok(value),
         };

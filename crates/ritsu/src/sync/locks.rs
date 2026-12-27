@@ -189,7 +189,7 @@ impl<'a, T> Lock<'a, T> {
             }),
         };
         // A guard must already own any value if observer destruction unwinds.
-        drop(old);
+        crate::primitives::retire_observer(old);
         result
     }
 }
@@ -307,7 +307,7 @@ impl<T> Future for Drain<'_, T> {
         let mut data = this.lock.data.lock().unwrap();
         let (ready, old) = wait_writer(data.references, &mut data.writer, next);
         drop(data);
-        drop(old);
+        crate::primitives::retire_observer(old);
         if ready {
             Poll::Ready(this.permit.take().unwrap())
         } else {
