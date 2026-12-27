@@ -149,6 +149,8 @@ fn serve_link<T>(q:&mut AdmissionDeque<T>,target:usize,commands:Vec<(Option<T>,b
         final(q).cells[target as int].value.is_none(),final(q).free==target,
 {
     let mut turns=commands;
+    assert(occupied(q,ids,position));
+    assert(target<q.cells.len());
     let ghost original=q.cells[target as int].value;
     let ghost mut s=ids;
     let ghost mut f=holes;
@@ -157,6 +159,8 @@ fn serve_link<T>(q:&mut AdmissionDeque<T>,target:usize,commands:Vec<(Option<T>,b
     let mut owners=0usize;
     loop
         invariant good(q,s,f,m),0<=pos<s.len(),s[pos]==target,
+            target<old(q).cells.len(),target<q.cells.len(),
+            original==old(q).cells[target as int].value,
             q.cells[target as int].value==original,
             owners+pos<=position,position<usize::MAX,
         decreases turns.len(),pos,
@@ -168,6 +172,7 @@ fn serve_link<T>(q:&mut AdmissionDeque<T>,target:usize,commands:Vec<(Option<T>,b
             if q.cells.len()<usize::MAX {
                 let ghost id=fresh(q);
                 submit(q,value,mobile_or_steal,Ghost(s),Ghost(f),Ghost(m));
+                assert(occupied(q,s.push(id),pos));
                 assert(q.cells[s[pos] as int].value==original);
                 proof {
                     m=added(s,m,id,mobile_or_steal);
@@ -197,6 +202,7 @@ fn serve_link<T>(q:&mut AdmissionDeque<T>,target:usize,commands:Vec<(Option<T>,b
             }
             if id==target {
                 assert(k==pos);
+                assert(taken==original);
                 assert(vacant(q,seq![s[k]]+f,0));
                 return (taken.unwrap(),owners);
             }
