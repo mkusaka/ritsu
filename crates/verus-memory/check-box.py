@@ -405,20 +405,17 @@ def projection(owner):
         ("fn checked_cycle<T>(value:T,trace:", "fn queued_cycle<T>(value:T,pinned:bool,trace:"),
         ("let seen=trace[i].2;", """let seen=trace[i].2;
         let pinned=trace[i].0;
-        let staged=park_owner((owner,anchor),pinned);"""),
+        let staged=park_owner((current.owner.unwrap(),current.anchor),pinned);"""),
         ("p,owner,seen,Tracked(owners));", """p,owner,seen,Tracked(owners));
         assert(rest.count.value()==2);"""),
-        ("let held=new_owner.deref();", """let held=new_owner.deref();
+        ("let held=incoming.borrow_active();", """let held=incoming.borrow_active();
         let recovered=unpark_owner(staged);
-        owner=recovered.0;
-        anchor=recovered.1;
-        if trace[i].1%2==1 {
-            let returned=rollback_pair(owner,anchor,pinned);
-            owner=returned.0;
-            anchor=returned.1;
-        }
+        let returned=if trace[i].1%2==1 {
+            rollback_pair(recovered.0,recovered.1,pinned)
+        } else { recovered };
+        current=ActiveCopy{owner:Some(returned.0),anchor:returned.1};
         assert(owners.count.value()==3 && expanded.count.value()==3);"""),
-        ("let owner=direct.unwrap();", """let owner=direct.unwrap();
+        ("let anchor=direct.anchor;", """let anchor=direct.anchor;
     let staged=park_owner((owner,anchor),pinned);"""),
         ("assert(granted);", """assert(granted);
     let (owner,anchor)=unpark_owner(staged);"""),

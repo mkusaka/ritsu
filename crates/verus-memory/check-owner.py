@@ -200,7 +200,11 @@ def locked_projection(text):
         Self { owner: Some(owner), anchor, }
     """)
     downgrade = exact(text, "downgrade", "Weak { anchor: self.anchor.clone(), }")
-    exact(text, "deref", 'self.owner.as_deref().expect("active owner")')
+    borrow = exact(text, "deref", 'self.owner.as_deref().expect("active owner")')
+    borrow = compact(borrow).replace('.as_deref().expect("activeowner")',
+                                      '.as_ref().unwrap().deref()')
+    if compact(text).count("pubstructStrongWithWeak<T>{owner:Option<Strong<T>>,anchor:Anchor<T>,}") != 1:
+        raise ValueError("review active owner fields")
     active, weak = text.split("impl<T> Clone for Weak<T>", 1)
     exact(active, "clone", "self.clone_with(Strong::clone)")
     copy = exact(weak, "clone", "Self { anchor: self.anchor.clone(), }")
@@ -263,12 +267,17 @@ def locked_projection(text):
             .replace("retain(payload)",
                      "verus_exec_expr!(payload.clone_once(Tracked(&mut *owners)))"))
     release = compact(locked).split(";", 1)[1]
+    take = destructor.split(";", 1)[0].replace('.expect("active owner")', '.unwrap()')
+    start = compact(constructor).split(";", 2)[2].replace("Self{", "ActiveCopy{")
+    admitted = compact(upgrade).split("?;", 1)[1].replace("StrongWithWeak{", "ActiveCopy{")
+    if admitted != "Some(" + start + ")" or "let owner =" not in take:
+        raise ValueError("review active owner construction and withdrawal")
     dispatch = compact(destructor).split(";", 1)[1]
     dispatch = (dispatch.replace("owner.release_if_shared()", "probe")
                 .replace(",(),", ",verus_exec_expr!((None,Tracked(current))),")
                 .replace("release_locked(&self.anchor,active,Strong::strong_count)",
                          "verus_exec_expr!(release_locked(slot,p,active,Tracked(current)))"))
-    return init, pair, dispatch, downgrade, copy, (release.replace("drop(owner);", "let Tracked(rest)=owner.release(Tracked(pool),|_:T| ()).unwrap_err();")
+    return init, pair, dispatch, downgrade, copy, start, admitted, borrow, take, (release.replace("drop(owner);", "let Tracked(rest)=owner.release(Tracked(pool),|_:T| ()).unwrap_err();")
             .replace("detach_then_unlock!(", "let detached=detach_then_unlock!(")
             .replace('observe(slot.as_ref().expect("activeanchor"))',
                      "verus_exec_expr!(slot.as_ref().unwrap().strong_count(Tracked(&rest)))")
@@ -539,6 +548,28 @@ fn cancel_guarded<T>(weak:&Counted<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>
     let slot=weak.deref().borrow(Tracked(guard));
     cancel_pair(weak,Tracked(roots),slot,Tracked(&mut *owners))
 }
+struct ActiveCopy<T> {
+    owner:Option<Counted<T>>,
+    anchor:Counted<Slot<T>>,
+}
+
+impl<T> ActiveCopy<T> {
+    fn borrow_active(&self)->(out:&T)
+        requires self.owner.is_some(),
+            self.owner.unwrap().ownership@.resource().ptr()==self.owner.unwrap().ptr.as_ptr(),
+            self.owner.unwrap().ownership@.resource().is_init(),
+        ensures *out==self.owner.unwrap().ownership@.resource().value().value,
+    { ACTIVE_BORROW }
+
+    fn withdraw(&mut self)->(out:Counted<T>)
+        requires old(self).owner.is_some(),
+        ensures final(self).owner.is_none(),out==old(self).owner.unwrap(),
+            final(self).anchor==old(self).anchor,
+    {
+        ACTIVE_TAKE;
+        owner
+    }
+}
 struct ObserverCopy<T> {
     anchor:Counted<Slot<T>>,
 }
@@ -607,12 +638,12 @@ fn live_handoffs<T>(weak:&Counted<Slot<T>>,initial:Counted<Slot<T>>,first_owner:
     let tracked mut owners=initial_owners;
     let tracked mut roots=initial_roots;
     let p=first_owner.as_ptr();
-    let mut owner=first_owner;
-    let mut anchor=initial;
+    let mut current=ActiveCopy{owner:Some(first_owner),anchor:initial};
     let mut i=0usize;
     while i<trace.len()
-        invariant i<=trace.len(),active_rights(weak,&anchor,&owner,&roots,&owners,permit),
-            owner.ptr.as_ptr()==p,p==first_owner.ptr.as_ptr(),permit.value()==old(permit).value(),
+        invariant i<=trace.len(),current.owner.is_some(),
+            active_rights(weak,&current.anchor,&current.owner.unwrap(),&roots,&owners,permit),
+            current.owner.unwrap().ptr.as_ptr()==p,p==first_owner.ptr.as_ptr(),permit.value()==old(permit).value(),
             roots.credit.resource()==initial_roots.credit.resource(),roots.free==initial_roots.free,
             owners.credit.resource()==initial_owners.credit.resource(),owners.free==initial_owners.free,
         decreases trace.len()-i,
@@ -623,13 +654,17 @@ fn live_handoffs<T>(weak:&Counted<Slot<T>>,initial:Counted<Slot<T>>,first_owner:
         let occupied=slot.borrow(Tracked(&*permit));
         let (Tracked(expanded),pair)=retain_pair(weak,Tracked(roots),occupied,Tracked(&mut owners));
         let next=match pair {
-            Upgrade::Active(a,h)=>Some((a,h)),
+            Upgrade::Active(anchor,owner)=>ACTIVE_ADMIT,
             _=>None,
         };
-        let (new_anchor,new_owner)=next.unwrap();
+        let incoming=next.unwrap();
         assert(expanded.count.value()==3 && owners.count.value()==3);
-        proof {new_owner.ownership.borrow().agree(&owners.credit);}
-        let held=new_owner.deref();
+        let replacement=incoming.owner.as_ref().unwrap();
+        proof {replacement.ownership.borrow().agree(&owners.credit);}
+        let held=incoming.borrow_active();
+        let owner=current.withdraw();
+        assert(current.owner.is_none());
+        let anchor=current.anchor;
         let (removed,Tracked(rest))=drop_active(slot.borrow_mut(Tracked(&mut *permit)),
             p,owner,seen,Tracked(owners));
         assert(removed.is_none());
@@ -637,11 +672,10 @@ fn live_handoffs<T>(weak:&Counted<Slot<T>>,initial:Counted<Slot<T>>,first_owner:
         let still_live=use_ref(held);
         assert(*still_live==initial_owners.credit.resource().value().value);
         proof {roots=left;owners=rest;}
-        owner=new_owner;
-        anchor=new_anchor;
+        current=incoming;
         i+=1;
     }
-    (anchor,owner,Tracked(roots),Tracked(owners))
+    (current.anchor,current.owner.unwrap(),Tracked(roots),Tracked(owners))
 }
 
 // Both allocation receipts originate here. A real observer remains
@@ -659,10 +693,12 @@ fn checked_cycle<T>(value:T,trace:Vec<(bool,usize,usize)>)->(out:T)
     assert(owns(&roots,&anchor.ownership@));
     assert(owns(&roots,&weak.ownership@));
     assert(owns(&owners,&permit.value().unwrap().ownership@));
-    let direct=Some(owner);
-    let (Tracked(roots),cloned)=cancel_pair(&anchor,Tracked(roots),&direct,Tracked(&mut owners));
+    let mut direct=ACTIVE_START;
+    let (Tracked(roots),cloned)=cancel_pair(&direct.anchor,Tracked(roots),&direct.owner,Tracked(&mut owners));
     assert(cloned);
-    let owner=direct.unwrap();
+    let owner=direct.withdraw();
+    assert(direct.owner.is_none());
+    let anchor=direct.anchor;
     let (Tracked(roots),granted)=cancel_guarded(&weak,Tracked(roots),Tracked(&permit),Tracked(&mut owners));
     assert(granted);
     assert(owners.count.value()==2 && roots.count.value()==2);
@@ -698,6 +734,9 @@ fn checked_cycle<T>(value:T,trace:Vec<(bool,usize,usize)>)->(out:T)
     assert(*held==value);
     let (anchor,owner,Tracked(roots),Tracked(owners))=live_handoffs(&weak,replacement,successor,
         &trace,Tracked(roots),Tracked(owners),Tracked(&mut permit));
+    let mut last_owner=ActiveCopy{anchor,owner:Some(owner)};
+    let owner=last_owner.withdraw();
+    let anchor=last_owner.anchor;
     let (last,remaining)=drop_active(observer.borrow_mut(Tracked(&mut permit)),p,owner,3,Tracked(owners));
     let detached=last.unwrap();
     let payload=detached.as_ptr();
@@ -745,11 +784,13 @@ def checked_source():
             continue
         raise ValueError(f"Strong mutation survived: {mutation}")
     weak = (HERE / "src/weak.rs").read_text()
-    init, pair, dispatch, downgrade, copy, locked = locked_projection(weak)
+    init, pair, dispatch, downgrade, copy, start, admitted, borrow, take, locked = locked_projection(weak)
     observer = weak.split("impl<T> Clone for Weak<T>", 1)[1].split("#[cfg(test)]", 1)[0]
     for old, new in [(method(weak.split("#[cfg(test)]", 1)[0], "downgrade"),
                       "Weak { anchor: self.anchor, }"),
                      (method(observer, "clone"), "Self { anchor: self.anchor, }"),
+                     ("self.owner.take()", "self.owner.clone()"),
+                     ("self.owner.as_deref()", "None"),
                      ("upgrade_pair!(self.owner,", "upgrade_pair!(None,"),
                      ("drop(owner);", ""), ("drop(slot),", "(),"),
                      ("Strong::strong_count", "|_| 1")]:
@@ -760,6 +801,8 @@ def checked_source():
         raise ValueError(f"weak ownership mutation survived: {old}")
     return (projection.replace("LOCKED_SOURCE", locked).replace("UPGRADE_SOURCE", pair)
             .replace("INITIAL_SOURCE", init).replace("DROP_SOURCE", dispatch)
+            .replace("ACTIVE_START", start).replace("ACTIVE_ADMIT", admitted)
+            .replace("ACTIVE_BORROW", borrow).replace("ACTIVE_TAKE", take)
             .replace("NATIVE_DOWNGRADE", downgrade).replace("NATIVE_COPY", copy))
 
 
@@ -862,4 +905,4 @@ if __name__ == "__main__":
         (boxes["verify"],),
         (verify_owner_controls,),
     ))
-    print("Strong projection matched, twenty source and eight verifier mutations rejected.")
+    print("Strong projection matched, twenty-two source and eight verifier mutations rejected.")

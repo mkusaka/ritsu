@@ -6414,3 +6414,32 @@ A separate key lookup checks the presented index against the current
 shard count before validating the Arena identity and generation.
 The one-past-end mutation is anchored to the executable comparison
 so it cannot weaken its own specification.
+
+### B574. Active owner field feasibility
+
+The counted client projects anchor credits but still flattens the
+active owner's payload into a second argument. The initial and upgrade
+constructors both wrap it in a local Option. Preserve that field in
+the checked handoff loop and project the destructor prefix before the
+first debit. Since Counted has an inherent deref, expand as_deref on
+a known Some into as_ref followed by deref. Check the slot becomes
+None and the withdrawn receipt is the same one, with the replacement
+owner's borrow live through the two old credits' release. This can
+reuse existing ownership rights without changing production layout,
+orderings or the weak-memory model.
+
+### B575. Project active receipt withdrawal through live handoffs
+
+The counted client now checks the initial active initializer and
+the successful upgrade initializer with the native two fields.
+It expands the active borrow as described above, and executes the
+destructor's take with unwrap under an occupied-field precondition.
+Withdrawal empties exactly that field, preserves the anchor and
+returns its original payload receipt. Each handoff keeps the
+incoming borrow through both outgoing debits. Initial withdrawal
+also covers the deferred release after a missed fast probe. Final
+withdrawal feeds the detached payload into the existing last-owner
+client. Two new source mutations substitute clone for take and
+remove the payload dereference. Mutex scheduling, generated drop
+glue and the standard library's as_deref adapter remain outside
+this projected sequential proof.
