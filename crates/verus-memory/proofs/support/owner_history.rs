@@ -55,9 +55,20 @@ fn until_last<T,R,F:FnOnce(T)->R>(value:T,steps:Vec<(bool,usize,usize)>,finish:F
                     std::mem::swap(slot,&mut removed);
                 }
                 assert(removed==before[k as int]);
+                let witness=&handles[0];
+                if k==0 {
+                    assert(*witness==before[before.len()-1]);
+                } else {
+                    assert(*witness==before[0]);
+                }
+                assert(owns(&pool,&witness.ownership@));
+                proof {witness.ownership.borrow().agree(&pool.credit);}
+                let retained=witness.deref();
                 let Tracked(rest)=removed.release(Tracked(pool),|_:T| ()).unwrap_err();
                 proof {pool=rest;}
                 assert(pool.count.value()==handles.len());
+                let borrowed=use_ref(retained);
+                assert(*borrowed==value);
             }
             assert forall|j:int| #![trigger handles@[j]] 0<=j<handles.len() implies {
                 let h=handles@[j];

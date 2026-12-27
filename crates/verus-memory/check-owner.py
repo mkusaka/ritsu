@@ -518,6 +518,7 @@ fn cancel_guarded<T>(weak:&Counted<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>
 }
 // Both allocation receipts originate here. A real observer remains
 // live across the detached payload's callback and is the last root.
+#[verifier::spinoff_prover]
 fn checked_cycle<T>(value:T)->(out:T)
     requires size_of::<Allocation<T>>()>0,size_of::<Allocation<Slot<T>>>()>0,
     ensures out==value,
@@ -543,11 +544,45 @@ fn checked_cycle<T>(value:T)->(out:T)
     proof {weak.ownership.borrow().agree(&roots.credit);}
     let observer=weak.deref();
     let ghost saved=*observer;
+    // The original release loses its unlocked probe. A new pair
+    // appears before it enters the lock. The survivor keeps a loan
+    // through both the old payload debit and anchor field release.
+    let pending=owner.release_if_shared(p,2,Tracked(&mut owners)).unwrap_err();
+    let occupied=observer.borrow(Tracked(&permit));
+    let (Tracked(roots),upgrade)=retain_pair(&weak,Tracked(roots),occupied,Tracked(&mut owners));
+    let pair=match upgrade {
+        Upgrade::Active(root,active)=>Some((root,active)),
+        _=>None,
+    };
+    let (replacement,successor)=pair.unwrap();
+    assert(roots.count.value()==3 && owners.count.value()==3);
+    assert(owns(&roots,&anchor.ownership@));
+    assert(owns(&owners,&pending.ownership@));
+    proof {successor.ownership.borrow().agree(&owners.credit);}
+    let live=successor.deref();
+    let (detached,Tracked(owners))=release_locked(observer.borrow_mut(Tracked(&mut permit)),
+        p,pending,Tracked(owners));
+    assert(detached.is_none() && permit.value().is_some());
+    let Tracked(roots)=anchor.release(Tracked(roots),|_:Slot<T>| ()).unwrap_err();
+    assert(roots.count.value()==2 && owners.count.value()==2);
+    assert(owns(&roots,&replacement.ownership@));
+    assert(owns(&owners,&successor.ownership@));
+    let held=use_ref(live);
+    assert(*held==value);
+    let owner=successor;
+    let anchor=replacement;
     let (last,remaining)=drop_active(observer.borrow_mut(Tracked(&mut permit)),p,owner,3,Tracked(owners));
     let detached=last.unwrap();
     let payload=detached.as_ptr();
     assert(payload==p);
-    let result=detached.release(remaining,|v:T|->(x:T) ensures x==v, {
+    // The slot has been cleared and unlocked but the payload
+    // has not yet run its finalizer. Neither count may change.
+    let Tracked(mut last_pool)=remaining;
+    let absent=observer.borrow(Tracked(&permit));
+    let (Tracked(roots),outcome)=retain_pair(&weak,Tracked(roots),absent,Tracked(&mut last_pool));
+    assert(outcome is Closed);
+    assert(roots.count.value()==2 && last_pool.count.value()==1);
+    let result=detached.release(Tracked(last_pool),|v:T|->(x:T) ensures x==v, {
         let closed=observer.borrow(Tracked(&permit));
         assert(closed.is_none());
         v
@@ -606,6 +641,7 @@ def controls(source):
         ("clone_until_quiet", "Err(current)=>{candidate=current;}", "Err(_)=>return None"),
         ("release_locked", "slot.as_ref().unwrap().strong_count(Tracked(&rest))", "0usize"),
         ("drop_active", "release_locked(slot,p,active,Tracked(current))", "(None,Tracked(current))"),
+        ("retain_pair", "return (Tracked(current),Upgrade::Closed);", "return (Tracked(current),Upgrade::AnchorFull);"),
         ("retain_pair", "anchor.release(Tracked(current),|_:Slot<T>| ()).unwrap_err()", "Tracked(current)"),
     )
     for name, original, replacement in cases:
@@ -649,4 +685,4 @@ if __name__ == "__main__":
             if (not run.returncode or "postcondition not satisfied" not in run.stdout or
                     "owner_projection.rs" not in run.stdout or "verification results::" not in run.stdout):
                 raise RuntimeError(f"unexpected result for {function}: {run.stdout}")
-    print("Strong projection matched, fifteen source and six verifier mutations rejected.")
+    print("Strong projection matched, fifteen source and seven verifier mutations rejected.")

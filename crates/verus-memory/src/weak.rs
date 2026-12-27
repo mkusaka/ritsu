@@ -190,6 +190,9 @@ fn check_interleaving(stale: bool) {
     };
     let replacement = observer.upgrade().expect("not detached yet");
     // Replay both allowed observations across the lock-free retain.
+    // This loan must survive both the pending debit and the old
+    // owner's anchor field release, even with a stale observation.
+    let loan = &*replacement;
     let mut concurrent = None;
     release_locked(&anchor, pending, |held| {
         let before = held.strong_count();
@@ -212,7 +215,7 @@ fn check_interleaving(stale: bool) {
     assert_eq!(replacement.owner.as_ref().unwrap().strong_count(), 3);
     drop(concurrent);
     assert_eq!(observer.anchor.strong_count(), 2);
-    assert_eq!(*replacement, 7);
+    assert_eq!(*loan, 7);
     assert_eq!(replacement.owner.as_ref().unwrap().strong_count(), 2);
     assert!(observer.upgrade().is_some());
     drop(replacement);

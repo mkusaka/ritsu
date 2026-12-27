@@ -52,6 +52,8 @@ def project(owner, exact):
     exact(native, "acquire", """
         self.claim(key,Strong::clone).map(|group|Lease(Strong::new(group)))
     """)
+    exact(native, "clone", "Self(self.0.clone())")
+    exact(native, "deref", "&self.0.node.value")
     exact(native, "drop", """
         let right=self.node.release(self.key);
         let retired=group_remove!(right,self.arena.borrow().lock().unwrap());

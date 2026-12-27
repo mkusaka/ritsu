@@ -4420,3 +4420,44 @@ just the second attempt. The production macro arm must test the
 retired flag before holding the arena, cloning the node or retaining
 a group. Source checks reject removing the flag or the hold. The
 native lock and callback termination remain assumptions.
+
+### B367. Lost fast debit followed by a successful upgrade
+
+The SC projection can connect the native failed probe, pair retain,
+locked debit and field release in one executable trace. The original
+owner loses its probe with two credits. A weak observer upgrades before
+the lock is acquired. Its payload reference crosses the original
+owner's locked debit and the old anchor's field release. Both counts
+return to two and the anchor slot must remain populated. Only the
+upgraded owner can now initiate the final detach in this trace. The
+test-only takeover interleaving in weak.rs also exercises this order.
+Concurrent orderings are still handled separately by the weak clients.
+
+### B368. Keep the upgraded payload borrowed through takeover
+
+Both executions of check_interleaving now take the payload reference
+before the original locked release. They use that same reference
+after dropping the old anchor field and a competing owner. This keeps
+the loan alive in the native and Loom fixture for both the stale and
+the refreshed count observation. Only test code changes.
+
+### B369. Closed upgrade before physical payload destruction
+
+A post-detach upgrade can still encounter the unconsumed payload
+receipt. The projected retain_pair operation must reject the empty
+anchor without spending either count or borrowing that receipt.
+The checked cycle runs this operation after detachment and before
+the payload callback. The callback and the later observer still
+see the closed anchor. A negative control confuses closure with
+anchor exhaustion. This covers the selected order under exclusive
+slot access. It assumes the lock gives the corresponding order.
+
+### B370. Outstanding group loan at each physical debit
+
+The lease projection can borrow a surviving group before every
+nonfinal debit in the finite handle loop. It selects the new head
+after a swap removal, establishes that this handle still has its
+original credit and reads the same group through the loan after
+the other handle is released. The guard also checks the public
+Lease clone and dereference selectors. This is a group loan. The
+separate callback and final_drop proofs cover node loans.
