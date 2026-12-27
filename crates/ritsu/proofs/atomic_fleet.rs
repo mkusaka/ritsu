@@ -274,9 +274,10 @@ fn reserve_lane(mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,seen:u8
                 let s=Seat{row,index:k};
                 let l=updated(p.rows[row],k,Phase::Reserved,final(bits).value(),p.rows[row].word);
                 &&& configured(p,s) && phase(p,s)==Phase::Free && !p.jobs.contains_key(s)
+                &&& k==choose_slot(seen).0 && final(bits).value()==choose_slot(seen).1
                 &&& consistent(cut(p,s,l))
             },
-            _=>final(bits).value()==old(bits).value(),
+            _=>final(bits).value()==old(bits).value() && (seen==0 || seen!=old(bits).value()),
         },
 {
     let ghost l=p.rows[row];
@@ -1417,12 +1418,14 @@ fn stage_replacement<F>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,Submission<F>)>,s:
     let packet=Submission{body:Some(future),worker:Some(None)};
     stage_physical(slot,s,packet,Ghost(p),Ghost(name));
     let raw=queue.load(Tracked(&*word));
-    let seen=u64_to_le_bytes(raw);
+    let bytes=u64_to_le_bytes(raw);
+    let seen=[bytes[0],bytes[1],bytes[2],bytes[3],bytes[4],bytes[5],bytes[6],bytes[7]];
     proof {
         preserve_retired(p,staged,Cut::Stage(s,name),retired);
         assert(staged.rows.contains_key(s.row));
         assert(good(staged.rows[s.row]));
         word_roundtrip(raw,p.rows[s.row].word);
+        assert(bytes@==p.rows[s.row].word@);
         assert(seen =~= staged.rows[s.row].word);
     }
     let result=submit_cut(slot,s,queue,Tracked(&mut *word),mask,Tracked(&mut *bits),seen,local,
@@ -1449,5 +1452,61 @@ fn stage_replacement<F>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,Submission<F>)>,s:
         }
     }
     outcome
+}
+}
+
+verus! {
+// Pass the same permission to reserve and rollback. The slot is supplied
+// by the caller's array projection at the index selected by the free mask.
+#[verifier::spinoff_prover]
+fn reserve_replacement<F>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,Submission<F>)>,row:Row,future:F,
+        queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,
+        mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,local:bool,
+        Ghost(p):Ghost<Pool>,Ghost(name):Ghost<nat>,Ghost(retired):Ghost<nat>)
+        ->(out:(Seat,Option<F>))
+    requires consistent(p),retired_serial(p,retired),!p.issued.contains(name),
+        p.rows.contains_key(row),0<p.rows[row].free<128,
+        old(word).id()==queue.id(),old(word).value()==encoded(p.rows[row].word),
+        old(bits).id()==mask.id(),old(bits).value()==p.rows[row].free,
+        old(slot).wf(),old(slot).value().is_none(),
+    ensures final(slot).wf(),final(bits).id()==mask.id(),final(word).id()==queue.id(),
+        out.0.row==row,out.0.index==choose_slot(p.rows[row].free).0,
+        configured(p,out.0),phase(p,out.0)==Phase::Free,name!=retired,
+        ({
+            let s=out.0;
+            let l=p.rows[row];
+            let remaining=choose_slot(l.free).1;
+            let reserved=cut(p,s,updated(l,s.index,Phase::Reserved,remaining,l.word));
+            let staged=stage(reserved,s,name);
+            if closed(l.word) {
+                let q=recovered(staged,s,final(bits).value());
+                &&& out.1==Some(future) && final(slot).value().is_none()
+                &&& final(word).value()==old(word).value() && free_bit(final(bits).value(),s.index)
+                &&& consistent(q) && retired_serial(q,retired) && retired_serial(q,name)
+            } else {
+                &&& out.1.is_none() && final(bits).value()==remaining
+                &&& final(slot).value()==Some((s,Ghost(name),Submission{body:Some(future),worker:Some(None)}))
+                &&& exists|w:[u8;8]| #[trigger] encoded(w)==final(word).value() && ({
+                    let q=changed_word(staged,s,Phase::Published,w);
+                    &&& consistent(q) && q.jobs[s].serial==name && retired_serial(q,retired)
+                    &&& contents(w)==contents(l.word).push(if local {(s.index+128) as u8} else {s.index})
+                })
+            }
+        }),
+{
+    let seen=mask.load(Tracked(&*bits));
+    let claim=reserve_lane(mask,Tracked(&mut *bits),seen,Ghost(p),row);
+    let k=claim.unwrap().unwrap();
+    let s=Seat{row,index:k};
+    let ghost l=p.rows[row];
+    let ghost reserved=cut(p,s,updated(l,k,Phase::Reserved,bits.value(),l.word));
+    proof {
+        assert(reserved.jobs==p.jobs);
+        assert(retired_serial(reserved,retired));
+        assert(phase(reserved,s)==Phase::Reserved);
+    }
+    let result=stage_replacement(slot,s,future,queue,Tracked(word),mask,Tracked(bits),
+        local,Ghost(reserved),Ghost(name),Ghost(retired));
+    (s,result)
 }
 }

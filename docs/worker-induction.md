@@ -721,3 +721,11 @@ modification. An open lane publishes the fresh body, a closed one
 returns it unstarted and restores the credit. The current proof clients
 can link the mask permission, physical slot and queue observation while
 excluding the old serial on both paths.
+
+`reserve_replacement` starts one operation earlier. It takes a nonempty
+free mask, loads it, and uses the production reservation attempt to
+derive the selected seat and remaining mask. Rollback receives that
+same mask permission. No free bit for the chosen seat is assumed after
+the CAS. The caller supplies the physical slot corresponding to the
+selected index. Array projection and interference between cuts remain
+separate obligations.
