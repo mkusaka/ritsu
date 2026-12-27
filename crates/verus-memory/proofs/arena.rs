@@ -136,6 +136,70 @@ spec fn expired<T>(v:Seq<Cell<T>>,chain:Seq<usize>,id:usize,g:u64)->bool {
     &&& (g<v[id as int].generation || (v[id as int].generation==u64::MAX
         && !chain.contains(id) && v[id as int].value.is_none()))
 }
+spec fn retirement_effect<T>(before:Seq<Cell<T>>,cells:Seq<Cell<T>>,
+    head:Option<usize>,remaining:Option<usize>,id:usize,out:Option<T>)->bool {
+    let g=before[id as int].generation;
+    &&& out==before[id as int].value
+    &&& if g==u64::MAX {
+        &&& remaining==head
+        &&& cells==before.update(id as int,Cell{generation:g,next:None,value:None})
+    } else {
+        &&& remaining==Some(id)
+        &&& cells==before.update(id as int,Cell{generation:(g+1) as u64,next:head,value:None})
+    }
+}
+
+proof fn retirement_refines<T>(before:Seq<Cell<T>>,cells:Seq<Cell<T>>,
+    head:Option<usize>,remaining:Option<usize>,id:usize,out:Option<T>,chain:Seq<usize>,live:Set<usize>)
+    requires state(before,head,chain,live),live.contains(id),
+        retirement_effect(before,cells,head,remaining,id,out),
+    ensures
+        state(cells,remaining,recycle(chain,id,before[id as int].generation),live.remove(id)),
+        live.remove(id).len()+1==live.len(),
+        forall|i:usize,g:u64| #[trigger] expired(before,chain,i,g) ==>
+            expired(cells,recycle(chain,id,before[id as int].generation),i,g),
+        out==before[id as int].value,out.is_some(),
+        expired(cells,recycle(chain,id,before[id as int].generation),
+            id,before[id as int].generation),
+        before.len()==cells.len(),
+        forall|i:int| 0<=i<before.len() && i!=id ==> #[trigger] cells[i]==before[i],
+{
+    let g=before[id as int].generation;
+    if chain.contains(id) {in_chain(before,head,chain,live,id);}
+    let after=recycle(chain,id,g);
+    assert(after.no_duplicates());
+    assert forall|i:usize,t:u64| #[trigger] expired(before,chain,i,t) implies
+        expired(cells,after,i,t) by {
+        if i!=id && after.contains(i) && g<u64::MAX {
+            let j=choose|j:int| 0<=j<after.len() && after[j]==i;
+            assert(j>0 && chain[j-1]==i);
+        }
+    }
+    assert forall|j:int| 0<=j<after.len() implies #[trigger] linked_cell(cells,after,j) by {
+        if g==u64::MAX || j>0 {
+            let a=if g==u64::MAX {j} else {j-1};
+            assert(linked_cell(before,chain,a));
+            assert(chain[a]==after[j] && chain[a]!=id);
+        }
+    }
+    assert forall|i:usize| #[trigger] live.remove(id).contains(i) ==
+        (i<cells.len() && cells[i as int].value.is_some()) by {
+        assert(live.contains(i)==(i<before.len() && before[i as int].value.is_some()));
+    }
+    assert forall|i:usize| i<cells.len() && !after.contains(i) implies (
+        #[trigger] cells[i as int].next.is_none()
+        && (cells[i as int].value.is_none() ==> cells[i as int].generation==u64::MAX)) by {
+        if i==id && g<u64::MAX { assert(after[0]==id); }
+        if i!=id {
+            if chain.contains(i) {
+                let a=choose|a:int| 0<=a<chain.len() && chain[a]==i;
+                assert(after[a+1]==i);
+            }
+            assert(before[i as int].next.is_none());
+        }
+    }
+}
+
 fn retire<T>(v:&mut [Cell<T>],id:usize,free:&mut Option<usize>,
     Ghost(chain):Ghost<Seq<usize>>,Ghost(live):Ghost<Set<usize>>)
     ->(out:Option<T>)
@@ -152,45 +216,13 @@ fn retire<T>(v:&mut [Cell<T>],id:usize,free:&mut Option<usize>,
         forall|i:int| 0<=i<old(v).len() && i!=id ==> #[trigger] final(v)@[i]==old(v)@[i],
 {
     let ghost before=v@;
-    let ghost g=before[id as int].generation;
     proof {
         if chain.contains(id) {in_chain(before,*free,chain,live,id);}
         assert(before[id as int].next.is_none());
     }
     let result=retire_cell(&mut v[id],id,free);
     proof {
-        let after=recycle(chain,id,g);
-        assert(after.no_duplicates());
-        assert forall|i:usize,t:u64| #[trigger] expired(before,chain,i,t) implies
-            expired(v@,after,i,t) by {
-            if i!=id && after.contains(i) && g<u64::MAX {
-                let j=choose|j:int| 0<=j<after.len() && after[j]==i;
-                assert(j>0 && chain[j-1]==i);
-            }
-        }
-        assert forall|j:int| 0<=j<after.len() implies #[trigger] linked_cell(v@,after,j) by {
-            if g==u64::MAX || j>0 {
-                let a=if g==u64::MAX {j} else {j-1};
-                assert(linked_cell(before,chain,a));
-                assert(chain[a]==after[j] && chain[a]!=id);
-            }
-        }
-        assert forall|i:usize| #[trigger] live.remove(id).contains(i) ==
-            (i<v.len() && v@[i as int].value.is_some()) by {
-            assert(live.contains(i)==(i<before.len() && before[i as int].value.is_some()));
-        }
-        assert forall|i:usize| i<v.len() && !after.contains(i) implies (
-            #[trigger] v@[i as int].next.is_none()
-            && (v@[i as int].value.is_none() ==> v@[i as int].generation==u64::MAX)) by {
-            if i==id && g<u64::MAX { assert(after[0]==id); }
-            if i!=id {
-                if chain.contains(i) {
-                    let a=choose|a:int| 0<=a<chain.len() && chain[a]==i;
-                    assert(after[a+1]==i);
-                }
-                assert(before[i as int].next.is_none());
-            }
-        }
+        retirement_refines(before,v@,*old(free),*free,id,result,chain,live);
     }
     result
 }

@@ -82,4 +82,20 @@ impl<T> Arena<T> {
             None => None,
         }
     }
+
+    /// Remove a value. Its key never becomes valid again.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires removal_ready(old(self), key),
+        ensures removed_key(old(self), final(self), key, out),
+    ))]
+    pub fn remove(&mut self, key: Key) -> Option<T> {
+        match self.index(key) {
+            Some(index) => {
+                let old = retire_cell(&mut self.slots[index], index, &mut self.free);
+                self.len -= 1;
+                old
+            }
+            None => None,
+        }
+    }
 }

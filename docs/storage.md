@@ -7239,3 +7239,21 @@ preservation of stale generations, unrelated slots and occupancy from
 that effect. JoinSet now passes its handle through the native method,
 then applies the lemma. The two direct mutations return a key with
 the wrong owner or omit the length increment.
+
+### B650. Derive generation retirement from native removal
+
+The removed cell already records the prior value and generation.
+Specify its effect on the owner's vector, list head and count, then
+derive live-set removal, free-list shape and expiration with the same
+lemma as the standalone slice client. Invalid keys must leave the
+entire arena unchanged. No modeled destructor or callback is needed
+because ownership of the removed value returns to the caller.
+
+### B651. Reuse the checked retirement path at every owner
+
+The live-set clients now wrap the public insertion and removal
+methods in the standalone Arena key root. This includes the JoinSet
+and slab resident clients. The generator retains only the counter
+and filtered iterator adapters for the table. Two production controls
+omit the length debit or recycle the wrong index. The latter must fail
+even though the correct payload was extracted.

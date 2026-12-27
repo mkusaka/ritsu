@@ -53,7 +53,7 @@ fn reclaim_resident<T>(arena:&mut Arena<Resident<T>>,Ghost(counter):Ghost<PAtomi
     }
     let retired=group_remove!(@steps last,k,verus_exec_expr!({
         let key=Key{arena:k.0,index:k.1,generation:k.2};
-        arena.remove(key,Ghost(chain),Ghost(active))
+        arena.remove_live(key,Ghost(chain),Ghost(active))
     }));
     let entry=retired.unwrap().unwrap();
     assert(entry.retired);

@@ -150,7 +150,7 @@ fn complete<H,T>(tasks:&mut Arena<Member<H,T>>,owner:H,value:T,early:bool,cancel
     };
     assert(queue@.len()==0 && waiter.is_none());
     proof {value_frame(original,tasks.slots@,tasks.free,free,live,key.index);}
-    let empty=tasks.remove(key,Ghost(free),Ghost(live)).unwrap();
+    let empty=tasks.remove_live(key,Ghost(free),Ghost(live)).unwrap();
     assert(empty.0.is_none() && empty.1==Slot::<T,Key>::Taken);
     let old_lookup=tasks.get(key);
     assert(old_lookup.is_none());

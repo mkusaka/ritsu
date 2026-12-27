@@ -36,13 +36,6 @@ impl<T> Arena<T> {
     pub fn values(&self) -> impl Iterator<Item = &T> {
         self.slots.iter().filter_map(|slot| slot.value.as_ref())
     }
-    /// Remove a value. Its key never becomes valid again.
-    pub fn remove(&mut self, key: Key) -> Option<T> {
-        let index = self.index(key)?;
-        let old = retire_cell(&mut self.slots[index], index, &mut self.free);
-        self.len -= 1;
-        old
-    }
 }
 
 #[cfg(test)]
