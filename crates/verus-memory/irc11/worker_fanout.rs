@@ -44,6 +44,11 @@ fn clone_fanout(cell:&PAtomicWeakUsize,Tracked(s):Tracked<&mut Owners>,root:Trac
         }
         assert(s.size()==wakes.len());
     }
-    wakes.pop().unwrap()
+    assert(wakes.len()==1);
+    assert(wakes@[0]@.id()==root_id);
+    assert(wakes@[0]@.key()!=root_key);
+    let survivor=wakes.pop().unwrap();
+    assert(survivor@.key()!=root_key);
+    survivor
 }
 }
