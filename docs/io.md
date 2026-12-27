@@ -976,7 +976,7 @@ the registry lock and joins outside it. The [source check](../scripts/driver-tok
 compares these scopes and the two backends' calls to the shared flag
 operations. Loom models causal notification with a second atomic.
 
-The [SC history](../crates/ritsu/proofs/readiness.rs) tracks a monotone
+The [SC history](../crates/ritsu/proofs/registry.rs) tracks a monotone
 flag under its atomic permission. The [weak client](../crates/verus-memory/irc11/driver_stop.rs)
 checks an initially clear flag with one successful publication. Reading
 true acquires that publication. If the reader already observes the

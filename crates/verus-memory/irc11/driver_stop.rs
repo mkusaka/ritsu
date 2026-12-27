@@ -1,3 +1,5 @@
+// The SC client lives in ritsu/proofs/registry.rs. Keep shared readiness
+// clients free of PAtomic types when imported by weak-memory proofs.
 // The idle registry permits one successful shutdown and never resets
 // the stop bit. Kernel wake delivery is not itself a Rust synchronizes-with
 // edge. Distinguish a causal wake from a concurrent unrelated notification.
