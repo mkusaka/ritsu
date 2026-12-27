@@ -164,6 +164,9 @@ def marks_projection(template):
         raise ValueError("review mark scan masks")
     cut = (cut.replace("ifstep", "if step").replace("elseif", "else if")
            .replace("bits&=", "bits=bits & "))
+    origin = scan.split("=(from", 1)[1].split(",", 1)[0].replace("WIDTH", "64")
+    start = "let first=from" + origin + "; let start=(from%64) as u64;"
+    index = scan.split("letindex=", 1)[1].split(";", 1)[0]
     low = scan.split("from/WIDTH,", 1)[1].split(");letwords", 1)[0]
     low = low.replace("1<<(from%WIDTH)", "1u64<<start")
     pick = scan[-len(suffix):].split("then(||", 1)[1].removesuffix(")})")
@@ -185,6 +188,8 @@ def marks_projection(template):
     route = compact((ROOT / "crates/ritsu/src/ticket_route.rs").read_text())
     advance = body(route, "fn advance(").replace("ifshard", "if shard")
     return (template.replace("// RETIRE_MARK", step).replace("// FILTER_MARK", cut)
+            .replace("// MARK_START", start)
+            .replace("// MARK_INDEX", f"let index={index};")
             .replace("// LOW_MASK", f"let low={low};")
             .replace("// SELECT_MARK", f"Some({pick})").replace("// ADVANCE_MARK", advance))
 
@@ -255,6 +260,7 @@ def verify():
             ("bits=bits & low;", "bits=bits & !low;"),
             ("Some(index*64+offset as usize)", "Some(index*64)"),
             ("else{shard+1}", "else{shard}"),
+            ("let index=(first+step)%words;", "let index=first%words;"),
             ("(true,(cleared | concurrent) | mask)", "(true,cleared | concurrent)"),
             ("(false,cleared | concurrent)", "(false,cleared)"),
             ("left==0||elapsed_us>=50", "left==0"),

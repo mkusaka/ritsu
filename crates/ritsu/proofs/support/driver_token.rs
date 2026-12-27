@@ -135,6 +135,198 @@ fn mark_distance(first:usize,target:usize,words:usize)->(out:usize)
     if target>first {target-first} else {words-first+target}
 }
 
+fn mark_word(first:usize,step:usize,words:usize)->(out:usize)
+    requires first<words,step<=words,2*words<=usize::MAX,
+    ensures out<words,out==if first+step<words {first+step} else {first+step-words},
+{
+    // MARK_INDEX
+    proof {
+        if first+step<words {
+            vstd::arithmetic::div_mod::lemma_small_mod((first+step) as nat,words as nat);
+        } else {
+            let x=first+step-words;
+            vstd::arithmetic::div_mod::lemma_small_mod(x as nat,words as nat);
+            vstd::arithmetic::div_mod::lemma_mod_add_multiples_vanish(x,words as int);
+        }
+    }
+    index
+}
+
+// The starting word is visited twice. Route the target to the half
+// that contains it, or visit its entire word in the middle of the scan.
+fn target_turn(first:usize,start:u64,target:usize,bit:u64,words:usize)->(step:usize)
+    requires first<words,target<words,start<64,bit<64,2*words<=usize::MAX,
+    ensures step<=words,
+        (step==0)==(target==first && start<=bit),
+        (step==words)==(target==first && bit<start),
+        first+step==if first<target || (first==target && start<=bit)
+            {target as int} else {words+target},
+{
+    if first==target {if bit<start {words} else {0}}
+    else {mark_distance(first,target,words)}
+}
+
+#[verifier::spinoff_prover]
+proof fn eligible_bit(input:u64,start:u64,k:u64,low:u64,step:usize,words:usize,masked:u64)
+    requires start<64,k<64,low==sub(1u64<<start,1u64),step<=words,words>0,
+        masked==if step==0 {input & !low} else if step==words {input & low} else {input},
+    ensures set_bit(masked,k)==(set_bit(input,k) && (step!=0 || start<=k) && (step!=words || k<start)),
+{
+    if step==0 {upper_bit(input,start,k,low);}
+    if step==words {
+        assert(((input & low)>>k)&1u64==1u64 <==> k<start && (input>>k)&1u64==1u64)
+            by(bit_vector) requires start<64,k<64,low==sub(1u64<<start,1u64);
+    }
+}
+
+spec fn cyclic_index(first:usize,step:usize,words:usize)->int {
+    if first+step<words {first+step} else {first+step-words}
+}
+
+spec fn padded(bits:u64,index:int,count:usize)->bool {
+    forall|k:u64| k<64 && #[trigger] set_bit(bits,k) ==> index*64+k<count
+}
+
+// Compare offsets in lane units, not machine words. The last word may
+// be short, so the wrap cost is the actual queue count.
+proof fn earlier(first:usize,start:u64,target:usize,bit:u64,words:usize,count:usize,
+        step:usize,turn:usize,index:usize,k:u64)
+    requires first<words,target<words,start<64,bit<64,k<64,step<=turn<=words,
+        first*64+start<count,target*64+bit<count,index*64+k<count,
+        first+turn==if first<target || (first==target && start<=bit)
+            {target as int} else {words+target},
+        index==cyclic_index(first,step,words),
+        step==0 ==> start<=k,step==words ==> k<start,step==turn ==> k<=bit,
+    ensures distance((first*64+start) as usize,(index*64+k) as usize,count)
+        <=distance((first*64+start) as usize,(target*64+bit) as usize,count),
+{
+    assert((index*64+k<first*64+start)==(first+step>=words));
+    assert((target*64+bit<first*64+start)==(first+turn>=words));
+    if first+step<words && first+turn>=words {
+        assert(index*64+k<count);
+    } else {
+        assert(index*64+k<=target*64+bit);
+    }
+}
+
+#[verifier::spinoff_prover]
+fn scan_to_mark(first:usize,start:u64,target:usize,bit:u64,count:usize,words:usize,
+        inputs:&Vec<u64>)->(out:(usize,usize))
+    requires first<words,target<words,start<64,bit<64,
+        (words as int-1)*64<count<=words as int*64,2*words<=usize::MAX,
+        first*64+start<count,target*64+bit<count,
+        inputs.len()==words+1,
+        forall|i:int| 0<=i<=words ==> padded(#[trigger] inputs@[i],
+            cyclic_index(first,i as usize,words),count),
+        forall|i:int| 0<=i<=words && (i!=0 || start<=bit) && (i!=words || bit<start)
+            && cyclic_index(first,i as usize,words)==target
+            ==> set_bit(#[trigger] inputs@[i],bit),
+    ensures out.0<count,out.1<=words,distance((first*64+start) as usize,out.0,count)
+        <=distance((first*64+start) as usize,(target*64+bit) as usize,count),
+        ({
+            let base=cyclic_index(first,out.1,words)*64;
+            &&& base<=out.0<base+64
+            &&& set_bit(inputs@[out.1 as int],(out.0-base) as u64)
+        }),
+{
+    let turn=target_turn(first,start,target,bit,words);
+    assert((1u64<<start)>0u64) by(bit_vector) requires start<64;
+    // LOW_MASK
+    let mut step=0usize;
+    loop
+        invariant
+            first<words,target<words,start<64,bit<64,
+            (words as int-1)*64<count<=words as int*64,2*words<=usize::MAX,
+            first*64+start<count,target*64+bit<count,low==sub(1u64<<start,1u64),
+            step<=turn<=words,(turn==0)==(target==first && start<=bit),
+            (turn==words)==(target==first && bit<start),
+            first+turn==if first<target || (first==target && start<=bit)
+                {target as int} else {words+target},
+            inputs.len()==words+1,
+            forall|i:int| 0<=i<=words ==> padded(#[trigger] inputs@[i],
+                cyclic_index(first,i as usize,words),count),
+            forall|i:int| 0<=i<=words && (i!=0 || start<=bit) && (i!=words || bit<start)
+            && cyclic_index(first,i as usize,words)==target
+                ==> set_bit(#[trigger] inputs@[i],bit),
+        decreases words-step,
+    {
+        let index=mark_word(first,step,words);
+        let input=inputs[step];
+        let masked=filter_mark(input,low,step,words);
+        proof {
+            assert(padded(input,index as int,count));
+            assert forall|k:u64| k<64 && #[trigger] set_bit(masked,k) implies index as int*64+k<count by {
+                eligible_bit(input,start,k,low,step,words,masked);
+                assert(set_bit(input,k));
+            }
+            if step==turn {
+                assert(index==target);
+                assert(set_bit(input,bit));
+                eligible_bit(input,start,bit,low,step,words,masked);
+                assert(set_bit(masked,bit));
+                assert(masked!=0) by {
+                    if masked==0 {assert((0u64>>bit)&1u64==0u64) by(bit_vector);}
+                }
+            }
+        }
+        if let Some(lane)=first_mark(index,masked,count) {
+            proof {
+                let k=(lane-index as int*64) as u64;
+                assert(set_bit(masked,k));
+                eligible_bit(input,start,k,low,step,words,masked);
+                if step==turn {
+                    assert(set_bit(masked,bit));
+                    assert(k<=bit);
+                }
+                earlier(first,start,target,bit,words,count,step,turn,index,k);
+            }
+            return (lane,step);
+        }
+        assert(step<turn);
+        step+=1;
+    }
+}
+
+// Consume one scan and advance the owner. Only the observation at
+// which the target could be selected has to show its bit.
+#[verifier::spinoff_prover]
+fn service_turn(from:usize,target:usize,count:usize,words:usize,inputs:&Vec<u64>)
+    ->(out:(usize,Option<usize>))
+    requires from<count,target<count,words>0,
+        (words as int-1)*64<count<=words as int*64,2*words<=usize::MAX,
+        inputs.len()==words+1,
+        forall|i:int| 0<=i<=words ==> padded(#[trigger] inputs@[i],
+            cyclic_index((from/64) as usize,i as usize,words),count),
+        forall|i:int| 0<=i<=words && (i!=0 || from%64<=target%64)
+            && (i!=words || target%64<from%64)
+            && cyclic_index((from/64) as usize,i as usize,words)==target/64
+            ==> set_bit(#[trigger] inputs@[i],(target%64) as u64),
+    ensures out.0<count,out.1.is_none()==(out.0==target),
+        out.1.is_some() ==> out.1.unwrap()<count
+            && 0<=distance(out.1.unwrap(),target,count)<distance(from,target,count),
+{
+    // MARK_START
+    let goal=target/64;
+    let bit=(target%64) as u64;
+    assert(first*64+start==from && goal*64+bit==target);
+    let (selected,_)=scan_to_mark(first,start,goal,bit,count,words,inputs);
+    if selected==target {return (selected,None);}
+    let next=visit_mark(from,selected,target,count);
+    (selected,Some(next))
+}
+
+proof fn finite_skips(starts:Seq<usize>,count:usize,target:usize,n:nat)
+    requires n<starts.len(),target<count,
+        forall|i:int| 0<=i<starts.len() ==> #[trigger] starts[i]<count,
+        forall|i:int| 0<i<starts.len() ==> distance(#[trigger] starts[i],target,count)
+            <distance(starts[i-1],target,count),
+    ensures distance(starts[n as int],target,count)+n<=distance(starts[0],target,count),
+        n<count,
+    decreases n,
+{
+    if n>0 {finite_skips(starts,count,target,(n-1) as nat);}
+}
+
 // Concurrent producers may set any lanes, including this one, after
 // the clear. No other retire is modeled in this interval.
 fn retire_mark(word:u64,mask:u64,concurrent:u64,empty:bool)->(out:(bool,u64))

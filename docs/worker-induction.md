@@ -826,5 +826,17 @@ that stays marked and any number of changing lower-priority bits. At
 most the initial distance plus one visits are needed. A preceding live
 job may end an individual pop earlier. The bound counts visits across
 such calls. It assumes the owner resumes and the target remains marked,
-and does not yet cover arbitrary multiword scans. Two controls substitute
-the word base for the marked lane or freeze the owner's cursor.
+and does not assume any particular other word contents.
+
+The multiword extension projects the modulo index for every scan step.
+`scan_to_mark` accepts a sequence of independently observed words,
+including the two observations of the split word. Only the observation
+that can actually select the target has to show its bit. Clear padding
+on a partial last word remains a precondition. The returned lane must be
+present in its own observed word and precede or equal the target in cyclic
+order. `service_turn` uses that result to decrease the owner distance on
+each miss, and `finite_skips` bounds any sequence of such decreases by
+the initial distance. Selection stops the rank argument. Whether a peer
+has already taken the selected job is a separate question. Negative
+controls replace the first marked bit with the word base, freeze the
+owner cursor and repeatedly read the first word.
