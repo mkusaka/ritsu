@@ -5988,3 +5988,15 @@ where the initial empty observation races a publication before
 entire remaining queue. The cancellation-only pending path retains its
 separate registration proof. The new control consumes an extra key
 during the recheck.
+
+### B529. Isolate parallel ownership checks
+
+The initial owner projection must pass before any dependent family
+starts. Run `python3 crates/verus-memory/check-owner.py --jobs 2` to
+check independent Arena, slab, queue and Strong families concurrently.
+Each family uses a private directory, and a failure cancels queued work
+and propagates after running verifiers exit. `RITSU_OWNER_JOBS` supplies
+the default. Without it the checker stays serial so the outer proof
+runner can control its own parallelism. Run
+`python3 crates/verus-memory/tests/owner_workers.py` to test colliding
+filenames, cleanup and failure propagation without a verifier.

@@ -6,6 +6,7 @@ compiled into the verifier. The two Box conversions and NonNull::as_ref
 remain boundary operations, guarded here by exact source checks.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 import re
 import runpy
@@ -756,11 +757,54 @@ def controls(source):
         yield name, mutated
 
 
+def verify_owner_controls(directory, verifier, source):
+    target = Path(directory) / "owner_projection.rs"
+    for function, mutant in controls(source):
+        target.write_text(mutant)
+        run = subprocess.run([verifier, str(target)],
+                             cwd=HERE.parents[1], text=True, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT)
+        expected = ("invariant not satisfied" if function == "live_handoffs"
+                    else "postcondition not satisfied")
+        if (not run.returncode or expected not in run.stdout or
+                "owner_projection.rs" not in run.stdout or "verification results::" not in run.stdout):
+            raise RuntimeError(f"unexpected result for {function}: {run.stdout}")
+
+
+def verify_families(verifier, source, jobs, families):
+    """Share only immutable source, never a mutable verifier input path."""
+    def verify(family):
+        check, *extra = family
+        with tempfile.TemporaryDirectory() as directory:
+            check(directory, verifier, source, *extra)
+
+    if jobs == 1:
+        for family in families:
+            verify(family)
+        return
+
+    with ThreadPoolExecutor(max_workers=min(len(families), jobs)) as pool:
+        runs = [pool.submit(verify, family) for family in families]
+        try:
+            for run in as_completed(runs):
+                run.result()
+        except BaseException:
+            # Stop queued families. Active verifiers finish with their
+            # private files in place before leaving the executor.
+            for run in runs:
+                run.cancel()
+            raise
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--show", choices=("owner", "slab", "queue", "arena"),
                         help="write one generated Verus root to stdout without running Verus")
+    parser.add_argument("-j", "--jobs", type=int, default=os.environ.get("RITSU_OWNER_JOBS", "1"),
+                        help="parallel verifier families (default RITSU_OWNER_JOBS or 1)")
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
     boxes = runpy.run_path(str(HERE / "check-box.py"))
     slabs = runpy.run_path(str(HERE / "check-slab.py"))
     report = boxes["check"](compact, exact, HELPERS["ordered"])
@@ -786,17 +830,10 @@ if __name__ == "__main__":
         target.write_text(source)
         verifier = os.environ.get("VERUS", ".tools/verus-x86-linux/verus")
         subprocess.run([verifier, str(target)], cwd=HERE.parents[1], check=True)
-        arenas["verify"](directory, verifier, source, exact)
-        slabs["verify"](directory, verifier, source, exact)
-        boxes["verify"](directory, verifier, source)
-        for function, mutant in controls(source):
-            target.write_text(mutant)
-            run = subprocess.run([verifier, str(target)],
-                                 cwd=HERE.parents[1], text=True, stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT)
-            expected = ("invariant not satisfied" if function == "live_handoffs"
-                        else "postcondition not satisfied")
-            if (not run.returncode or expected not in run.stdout or
-                    "owner_projection.rs" not in run.stdout or "verification results::" not in run.stdout):
-                raise RuntimeError(f"unexpected result for {function}: {run.stdout}")
+    verify_families(verifier, source, args.jobs, (
+        (arenas["verify"], exact),
+        (slabs["verify"], exact),
+        (boxes["verify"],),
+        (verify_owner_controls,),
+    ))
     print("Strong projection matched, fifteen source and eight verifier mutations rejected.")
