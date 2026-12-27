@@ -3,13 +3,15 @@ use loom::{
     thread,
 };
 use std::collections::VecDeque;
-include!("../../src/channel_steps.rs");
+#[allow(dead_code)]
+#[path = "../../src/channel_steps.rs"]
+mod channel_steps;
+use channel_steps::{commit, consume, seal, TrySendError};
 include!("../../src/channel/actor_steps.rs");
 #[path = "../../../verus-memory/src/transitions.rs"]
 mod transitions;
 use transitions::*;
 macro_rules! run { ($($i:item)*)=>{$($i)*}; }
-channel_steps!(run);
 actor_steps!(run);
 
 #[test]

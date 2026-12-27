@@ -9,14 +9,15 @@ use std::collections::{BTreeMap, VecDeque};
 #[path = "../../src/primitives/wait_steps.rs"]
 mod wait_steps;
 use wait_steps::*;
-include!("../../src/channel_steps.rs");
+#[path = "../../src/channel_steps.rs"]
+mod channel_steps;
+use channel_steps::{admit_input, commit, consume, permit_read, seal, TryRecvError, TrySendError};
 include!("../../src/writer_steps.rs");
 include!("../../src/retry_steps.rs");
 include!("../../src/channel/drop_retry.rs");
 macro_rules! run {
     ($($i:item)*) => { $(#[allow(dead_code)] $i)* };
 }
-channel_steps!(run);
 writer_steps!(run);
 retry_steps!(run);
 

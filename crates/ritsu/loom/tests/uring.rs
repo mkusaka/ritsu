@@ -353,13 +353,15 @@ fn queue_loss_is_visible_before_inline_reaping() {
     });
 }
 
+#[allow(dead_code)]
+#[path = "../../src/channel_steps.rs"]
+mod channel_steps;
 mod reaper_queue {
+    use super::channel_steps::{commit, consume, seal, TrySendError};
     use super::{thread, Arc};
     use loom::sync::Mutex;
     use std::collections::VecDeque;
-    include!("../../src/channel_steps.rs");
     include!("../../src/reaper_steps.rs");
-    channel_steps!(items);
     reaper_steps!(items);
 
     #[test]

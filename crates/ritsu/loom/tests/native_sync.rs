@@ -5,7 +5,10 @@ use loom::{
     thread,
 };
 use std::collections::VecDeque;
-include!("../../src/channel_steps.rs");
+#[allow(dead_code)]
+#[path = "../../src/channel_steps.rs"]
+mod channel_steps;
+use channel_steps::{commit, consume, seal, TryRecvError, TrySendError};
 include!("../../src/sync/lock_steps.rs");
 #[path = "../../../verus-async/src/waiter.rs"]
 mod waiter;
@@ -14,7 +17,6 @@ include!("../../src/permit_steps.rs");
 macro_rules! run {
     ($($i:item)*) => { $($i)* };
 }
-channel_steps!(run);
 lock_steps!(run);
 permit_steps!(run);
 

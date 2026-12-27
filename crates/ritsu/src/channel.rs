@@ -44,23 +44,13 @@ use std::{
 };
 
 include!("channel_hint.rs");
-include!("channel_steps.rs");
+#[path = "channel_steps.rs"]
+mod channel_steps;
+use channel_steps::{admit_input, commit, consume, permit_read, seal};
+pub use channel_steps::{TryRecvError, TrySendError};
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
-// The shared body has no documentation because its clients match exact shapes.
-macro_rules! documented_errors {
-    ($send:item $recv:item $($i:item)*) => {
-        /// Why a nonblocking send failed. `Full` means there was no capacity.
-        /// `Closed` means no send can succeed again. Both return the value.
-        $send
-        /// Why a nonblocking receive returned nothing. `Empty` means a value
-        /// may still arrive. `Closed` means the channel is closed and drained.
-        $recv
-        $($i)*
-    };
-}
-channel_steps!(documented_errors);
 include!("retire_fifo.rs");
 include!("close_channel.rs");
 include!("sleeper_steps.rs");

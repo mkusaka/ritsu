@@ -2,58 +2,9 @@
 // conservation across full rejection, sealing, draining and disconnection.
 use vstd::prelude::*;
 use std::collections::VecDeque;
-include!("../src/channel_steps.rs");
-
-macro_rules! checked {
-    ($tx:item $rx:item
-     #[cfg_attr(test, allow(dead_code))]
-     fn admit_input<P>($closed_in:ident:bool,$free:ident:usize,$input:ident:P)->Result<P,TrySendError<P>> $admit:block
-     #[cfg_attr(test, allow(dead_code))]
-     fn permit_read($read_closed:ident:bool,$readable:ident:usize)->bool $permit:block
-     fn commit<T>($q:ident: &mut VecDeque<T>, $c:ident: bool, $n:ident: usize, $v:ident: T) -> Result<(), TrySendError<T>> $push:block
-     fn consume<T>($s:ident: &mut VecDeque<T>, $done:ident: bool) -> Result<T, TryRecvError> $pop:block
-     fn seal($closed:ident: &mut bool) -> bool $seal:block) => {
-        verus! {
-            $tx
-            $rx
-
-            pub fn admit_input<P>($closed_in:bool,$free:usize,$input:P)->(out:Result<P,TrySendError<P>>)
-                ensures if $closed_in {
-                    out==Err::<P,_>(TrySendError::Closed($input))
-                } else if $free==0 {
-                    out==Err::<P,_>(TrySendError::Full($input))
-                } else {out==Ok::<P,TrySendError<P>>($input)},
-            $admit
-            pub fn permit_read($read_closed:bool,$readable:usize)->(out:bool)
-                ensures out==($read_closed || $readable>0),
-            $permit
-            fn commit<T>($q: &mut VecDeque<T>, $c: bool, $n: usize, $v: T) -> (out: Result<(),TrySendError<T>>)
-                requires old($q)@.len() <= $n,
-                ensures
-                    final($q)@.len() <= $n,
-                    $c ==> out == Err::<(),_>(TrySendError::Closed($v)),
-                    !$c && old($q)@.len() == $n ==> out == Err::<(),_>(TrySendError::Full($v)),
-                    !$c && old($q)@.len() < $n ==> out == Ok::<(),TrySendError<T>>(()),
-                    out.is_ok() ==> final($q)@ == old($q)@.push($v),
-                    out.is_err() ==> final($q)@ == old($q)@,
-            $push
-
-            fn consume<T>($s: &mut VecDeque<T>, $done: bool) -> (out: Result<T,TryRecvError>)
-                ensures
-                    old($s)@.len() > 0 ==> out == Ok::<T,TryRecvError>(old($s)@[0])
-                        && final($s)@ == old($s)@.subrange(1,old($s)@.len() as int),
-                    old($s)@.len() == 0 ==> final($s)@ == old($s)@
-                        && out == Err::<T,_>(if $done { TryRecvError::Closed } else { TryRecvError::Empty }),
-            $pop
-
-            fn seal($closed: &mut bool) -> (changed: bool)
-                ensures *final($closed), changed == !*old($closed),
-            $seal
-        }
-    }
-}
-channel_steps!(checked);
-
+#[path = "../src/channel_steps.rs"]
+mod channel_steps;
+pub(crate) use channel_steps::{admit_input, commit, consume, permit_read, seal, TryRecvError, TrySendError};
 verus! {
 fn bounded_history<T>(first: T, second: T, overflow: T, late: T)
    -> (out: (Result<T,TryRecvError>, Result<T,TryRecvError>, Result<(),TrySendError<T>>, Result<(),TrySendError<T>>))
