@@ -184,9 +184,10 @@ fn slot_reuse_requires_the_current_generation() {
     });
 }
 
-include!("../../src/batch_steps.rs");
+#[path = "../../src/batch_steps.rs"]
+mod batch_steps;
+use batch_steps::detach_batch;
 use std::collections::VecDeque;
-batch_steps!(items);
 #[test]
 fn drain_swap_and_concurrent_admission_preserve_fifo() {
     loom::model(|| {

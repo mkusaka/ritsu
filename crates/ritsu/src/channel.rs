@@ -54,8 +54,9 @@ macro_rules! rust_items {
 include!("retire_fifo.rs");
 include!("close_channel.rs");
 include!("sleeper_steps.rs");
-include!("batch_steps.rs");
-batch_steps!(rust_items);
+#[path = "batch_steps.rs"]
+mod batch_steps;
+use batch_steps::detach_batch;
 sleeper_steps!(rust_items);
 retire_fifo!(rust_items);
 include!("writer_steps.rs");
