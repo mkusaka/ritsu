@@ -146,6 +146,8 @@ def marks_projection(template):
             .replace("ifempty()", "if empty ")
             .replace("returnfalse;", "return (false,cleared | concurrent);")
             .replace("self.set(queue);true", "(true,(cleared | concurrent) | mask)"))
+    if body(source, "fn any(") != "self.0.iter().any(|w|w.load(Ordering::Acquire)!=0)":
+        raise ValueError("review aggregate mark observation")
     scan = body(source, "fn next(")
     prefix = compact("""
         let (first, low) = (from / WIDTH, (1 << (from % WIDTH)) - 1);

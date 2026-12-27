@@ -3887,3 +3887,33 @@ and orderings. The weak proof assumes the supplied histories belong to
 the selected queue and mark word, and that publication and callback
 views follow program order. It does not prove an atomic multiword scan
 or delivery by the operating system.
+
+### B323. Physical rearming after the packed queue check
+
+The mark client now follows the acquired queue word through the
+little-endian occupancy test and the Release OR. At an unchanged
+frontier the result equals the low three bits of the last byte being
+nonzero, independently of the close flag. Empty returns leave the mark
+permission unchanged. A positive result leaves the selected bit set
+and the repair event carries the publication view. The operation may
+start with other bits changed since retirement.
+
+### B324. Scanning older mark words
+
+`marks::inspect_mark` checks an Acquire read against every intermediate
+image since a producer OR. If no operation has cleared its selected
+bit, observing the mark at or after that write imports the producer's
+view, even when the snapshot is older than the frontier. A missing bit
+must come from a timestamp before publication. The proof bounds stale
+observations per word. A scan that starts behind the publication still
+needs a separate notification mechanism.
+
+### B325. Driver notification before a marked scan
+
+`marks::after_token` composes two modification orders. The producer
+sets its queue bit before an AcqRel driver notification. A later
+AcqRel token consumption on that byte transfers the mark view to
+the scanner. With no intervening clear of this queue, the physical
+scan can no longer report a word missing the bit. This assumes a
+completed consumer RMW and the matching physical locations. It does
+not prove thread unpark, driver delivery or scheduling fairness.
