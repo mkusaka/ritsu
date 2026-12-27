@@ -1,5 +1,12 @@
+include!("connection_steps.rs");
+macro_rules! connection_items {
+    ($($item:item)*) => { $($item)* };
+}
+connection_steps!(connection_items);
+
 pub(super) fn check(fd: &impl AsFd, mask: PollFlags) -> io::Result<()> {
-    if poll(&mut [PollFd::new(fd, mask)], Some(&Timespec::default()))? == 0 {
+    let count = poll(&mut [PollFd::new(fd, mask)], Some(&Timespec::default()))?;
+    if !poll_ready(count) {
         Err(io::ErrorKind::WouldBlock.into())
     } else {
         Ok(())
@@ -30,11 +37,8 @@ impl Async<TcpStream> {
     pub(super) async fn established(fd: OwnedFd) -> io::Result<Self> {
         let stream = Self::new(fd.into())?;
         stream.writable().await?;
-        if let Some(e) = stream.get_ref().take_error()? {
-            return Err(e);
-        }
-        stream.get_ref().peer_addr()?;
-        Ok(stream)
+        let status = stream.get_ref().take_error();
+        connected(stream, status, |s| s.get_ref().peer_addr())
     }
 }
 impl Async<UnixStream> {
@@ -48,11 +52,8 @@ impl Async<UnixStream> {
         if pending {
             stream.writable().await?;
         }
-        if let Some(e) = stream.get_ref().take_error()? {
-            return Err(e);
-        }
-        stream.get_ref().peer_addr()?;
-        Ok(stream)
+        let status = stream.get_ref().take_error();
+        connected(stream, status, |s| s.get_ref().peer_addr())
     }
 }
 impl Async<UnixListener> {
@@ -60,4 +61,25 @@ impl Async<UnixListener> {
         let (s, a) = self.read_with(UnixListener::accept).await?;
         Ok((Async::new(s)?, a))
     }
+}
+
+// No real descriptor is needed to exercise error priority and ownership.
+#[cfg(test)]
+#[test]
+fn connection_outcome_keeps_the_first_error_and_transfers_one_owner() {
+    use std::rc::Rc;
+    let owner = Rc::new(());
+    for status in [Err(7), Ok(Some(7))] {
+        let result = connected(owner.clone(), status, |_| -> Result<(), i32> {
+            panic!("peer probe after socket error")
+        });
+        assert_eq!(result, Err(7));
+        assert_eq!(Rc::strong_count(&owner), 1);
+    }
+    let failed = connected(owner.clone(), Ok(None), |_| Err::<(), _>(9));
+    assert_eq!(failed, Err(9));
+    assert_eq!(Rc::strong_count(&owner), 1);
+    let live = connected(owner.clone(), Ok(None), |_| Ok::<_, i32>(())).unwrap();
+    assert!(Rc::ptr_eq(&owner, &live));
+    assert_eq!(Rc::strong_count(&owner), 2);
 }

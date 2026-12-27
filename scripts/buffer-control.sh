@@ -240,3 +240,16 @@ echo 'Rejected dropping the terminal registration without assigning retirement o
 bash scripts/edge-control.sh
 python3 scripts/dispatch-cuts.py
 python3 scripts/driver-token.py
+
+model=crates/ritsu/proofs/connection.rs
+"$verus" "$model"
+sed 's/Err(e) | Ok(Some(e)) => Err(e)/Err(e) | Ok(Some(e)) => Ok(stream)/' \
+    crates/ritsu/src/io/connection_steps.rs >"$tmp/crates/ritsu/proofs/broken.rs"
+sed 's|../src/io/connection_steps.rs|broken.rs|' "$model" >"$tmp/$model"
+if "$verus" "$tmp/$model" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'connection.rs:' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected transferring a writable stream after a socket error.'
