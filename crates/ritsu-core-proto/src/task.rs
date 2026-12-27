@@ -27,7 +27,9 @@
 //! Three more facts are not in the proof. Miri and Loom test them:
 //!
 //! - **Pinning.** The future is created inside the allocation, is only reached through
-//!   `Pin`, and is dropped in place before its memory gets another value.
+//!   `Pin`, and is dropped in place before its memory gets another value. Nobody makes a
+//!   shared reference to it, not even to read a field beside it: that would end the
+//!   borrows that the future keeps into itself. Miri found this mistake in `OnThread`.
 //! - **Threads.** `Cell<T>` is `Sync` for `T: Send`, like a mutex, because its owners
 //!   can be different threads, but never at once.
 //! - **Panics.** Each access ends before a caller can see its panic. A destructor that
@@ -36,6 +38,7 @@
 //! If an operation finds that the right was duplicated, the process ends.
 #![allow(unsafe_code)]
 #![cfg_attr(feature = "checked-cells", allow(unused_unsafe))]
+#![allow(clippy::redundant_pattern_matching)]
 use crate::{
     state::{self, Op},
     sys::sync::atomic::{AtomicU32, Ordering::SeqCst},
@@ -175,15 +178,15 @@ impl<T> OnThread<T> {
         }
     }
 
-    fn check(&self) {
-        if thread::current().id() != self.thread {
-            broken();
-        }
-    }
-
     pub(crate) fn into_inner(mut self) -> T {
-        self.check();
+        check(self.thread);
         self.value.take().unwrap_or_else(|| broken())
+    }
+}
+
+fn check(owner: ThreadId) {
+    if thread::current().id() != owner {
+        broken();
     }
 }
 
@@ -191,19 +194,24 @@ impl<F: Future> Future for OnThread<F> {
     type Output = OnThread<F::Output>;
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        self.check();
-        // SAFETY: the value is pinned with the wrapper. It is only taken out by
-        // `into_inner`, which needs a wrapper that is not pinned.
-        let value = unsafe { self.map_unchecked_mut(|this| &mut this.value) };
-        let future = value.as_pin_mut().unwrap_or_else(|| broken());
+        // SAFETY: nothing is moved out of the wrapper here. The value is pinned with it and
+        // only taken out by `into_inner`, which needs a wrapper that is not pinned.
+        let this = unsafe { self.get_unchecked_mut() };
+        check(this.thread);
+        let Some(future) = &mut this.value else {
+            broken()
+        };
+        // SAFETY: as above.
+        let future = unsafe { Pin::new_unchecked(future) };
         future.poll(context).map(OnThread::new)
     }
 }
 
 impl<T> Drop for OnThread<T> {
     fn drop(&mut self) {
-        if self.value.is_some() {
-            self.check();
+        // Not `is_some`, because that would borrow the future.
+        if let Some(_) = self.value {
+            check(self.thread);
         }
     }
 }

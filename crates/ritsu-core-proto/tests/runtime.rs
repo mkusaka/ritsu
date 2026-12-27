@@ -56,7 +56,7 @@ fn many_tasks_from_inside_and_outside() {
     within(|| {
         for workers in [1, 2, 4] {
             let runtime = runtime(workers);
-            let handles: Vec<_> = (0..100usize)
+            let handles: Vec<_> = (0..if cfg!(miri) { 5 } else { 100usize })
                 .map(|id| {
                     runtime.spawn(async move {
                         let spawner = Spawner::current().unwrap();
@@ -208,7 +208,9 @@ fn a_stuck_worker_is_reported_and_its_tasks_still_end() {
                 })
             })
             .collect();
-        let error = runtime.shutdown(Duration::from_millis(50)).unwrap_err();
+        // Long enough for the other worker to end, also in Miri.
+        let limit = Duration::from_millis(if cfg!(miri) { 5000 } else { 300 });
+        let error = runtime.shutdown(limit).unwrap_err();
         assert_eq!(error.workers.len(), 1);
         assert_ne!(error, Stuck { workers: vec![] });
         release.send(()).unwrap();

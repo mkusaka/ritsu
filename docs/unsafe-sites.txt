@@ -17,7 +17,8 @@ crates/ritsu-core-proto/src/task.rs  unsafe impl<T: Send> Sync for Cell<T> {}
 crates/ritsu-core-proto/src/task.rs  pub(super) unsafe fn with<R>(&self, access: impl FnOnce(&mut T) -> R) -> R {
 crates/ritsu-core-proto/src/task.rs  self.0.with_mut(|value| access(unsafe { &mut *value }))
 crates/ritsu-core-proto/src/task.rs  unsafe impl<T> Send for OnThread<T> {}
-crates/ritsu-core-proto/src/task.rs  let value = unsafe { self.map_unchecked_mut(|this| &mut this.value) };
+crates/ritsu-core-proto/src/task.rs  let this = unsafe { self.get_unchecked_mut() };
+crates/ritsu-core-proto/src/task.rs  let future = unsafe { Pin::new_unchecked(future) };
 crates/ritsu-core-proto/src/task.rs  let destroyed = catch_unwind(AssertUnwindSafe(|| unsafe {
 crates/ritsu-core-proto/src/task.rs  unsafe { self.stage.with(|stage| *stage = Stage::Output(result)) };
 crates/ritsu-core-proto/src/task.rs  let waker = unsafe { self.waker.with(Option::take) };
