@@ -1,5 +1,18 @@
 # Waiting spawn verification
 
+## Backend removal and verification tooling
+
+The default mutex checks share `scripts/vacancy-proof.py` with the
+experimental admission checks. The default clients use
+`proofs/vacancy.rs`, `proofs/support/locked_fleet.rs` and
+`proofs/support/linked_fleet.rs` under `crates/ritsu`. They also import
+the fleet, return handshake, admission links and raw allocation proofs.
+Keep the physical module and its two negative controls when relocating
+these files. The generic retry loop can take the target scan from
+`Spawner::submit` and the paired notifications from `Reservation::drop`
+when the experimental admission code is removed. Only the separate
+claim, rollback and seat checks depend on that backend.
+
 ## Feasibility
 
 The locked waiting map, ticket identity, separate cancellation and
@@ -498,3 +511,18 @@ request. The checked worker plan skips polling. An attached observer
 receives the cancellation wake. A withdrawn observer retires without
 a wake. The caller receives a single token representing destruction
 of the original payload and the empty allocation is reclaimed.
+
+`boxed_pending` additionally borrows the initialized payload for a poll
+that returns Pending. A request may take its worker wake on either side
+of the pending transition. The next turn must skip user polling. The
+owner then clears the payload, resolves the cancellation, frees the
+empty storage and drains the credit.
+
+The runtime counterpart in `tests/worker_cleanup.rs` forces a steal of
+an over-aligned `!Unpin` future before its first poll. It compares
+the actual address and worker thread at two polls and at destruction
+for Ready and cancellation. The test retains both wakers through
+destruction, fills the destination again, and checks stale wake and
+abort requests cannot reenter the retired body. It runs in the existing
+Miri task target. This is dynamic evidence for the pin and destructor
+boundary.

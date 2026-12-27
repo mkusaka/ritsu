@@ -635,7 +635,7 @@ fn boxed_pending<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observ
     let started=begin_after_callback(&mut worker,wake,Ghost(cuts),Ghost(events),
         Ghost(cap),Ghost(j),Ghost(d));
     assert(started.0);
-    let seen=read_active(entry.1.ptr,entry.1.block.borrow(),entry.1.contents.borrow());
+    let seen=read_active(entry.1.ptr,Tracked(entry.1.block.borrow()),Tracked(entry.1.contents.borrow()));
     assert(*seen==value);
     let ghost run=began(active,j);
     let signal=request_across_pending(&mut worker,early,Ghost(run),Ghost(cap),Ghost(j),Ghost(d));
