@@ -441,6 +441,17 @@ if "$verus" "$tmp/proofs/inline_queue.rs" --verify-root --verify-function insert
 fi
 echo 'Negative control passed: inline rollback must restore its mask credit.'
 
+# The checked placement adapter must demand an empty prior slot.
+cp -r crates/verus-memory/{src,proofs} "$tmp"
+sed -i 's/matches!(\$exchange, Ok(None))/matches!($exchange, Ok(Some(_)))/' "$tmp/src/transport_api.rs"
+if "$verus" "$tmp/proofs/inline_queue.rs" --verify-root --verify-function insert >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(vacant)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: private placement must accept a vacant slot.'
+
 # Once placed, the original value has moved. A failed publication
 # cannot return the caller's variable again instead of recovering it.
 cp -r crates/verus-memory/{src,proofs} "$tmp"

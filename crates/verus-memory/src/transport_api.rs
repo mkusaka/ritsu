@@ -55,3 +55,18 @@ macro_rules! transport_api {
         }
     };
 }
+
+// The reservation protects a vacant cell for placement and an
+// occupied cell for removal. The adapter must not lose a success.
+#[allow(unused_macros)]
+macro_rules! leased_transfer {
+    (place $exchange:expr) => {
+        matches!($exchange, Ok(None))
+    };
+    (take $exchange:expr) => {
+        match $exchange {
+            Ok(Some(value)) => Some(value),
+            _ => None,
+        }
+    };
+}

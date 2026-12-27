@@ -190,7 +190,7 @@ fn reserve_attempt(
         old(perm).id()==cell.id(),
     ensures final(perm).id()==cell.id(),
         match out {
-            Err(actual) => actual==old(perm).value() && actual!=seen
+            Err(actual) => seen!=0 && actual==old(perm).value() && actual!=seen
                 && final(perm).value()==actual,
             Ok(None) => seen==0 && final(perm).value()==old(perm).value(),
             Ok(Some(id)) => seen!=0 && seen==old(perm).value() && id<7 && slots[id]==Phase::Free

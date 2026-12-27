@@ -3,18 +3,20 @@ use super::{
     box_queue::{Transfer, Transport},
 };
 
+include!("transport_api.rs");
+
 impl<T> Transfer for LeasedSlot<T> {
     type Value = T;
     fn place(&self, value: T) {
         // Only a successful reservation reaches this slot. Retirement
         // consumes the old payload before returning its reservation.
         assert!(
-            matches!(self.exchange(Some(value)), Ok(None)),
+            leased_transfer!(place self.exchange(Some(value))),
             "occupied reservation"
         );
     }
     fn remove(&self) -> Option<T> {
-        self.exchange(None).ok().flatten()
+        leased_transfer!(take self.exchange(None))
     }
 }
 
@@ -30,5 +32,4 @@ impl<T> Transfer for LeasedSlot<T> {
 /// std::thread::spawn(move || queue.try_pop().is_some());
 /// ```
 pub struct InlineQueue<T>(Transport<LeasedSlot<T>>);
-include!("transport_api.rs");
 transport_api!(InlineQueue, T);

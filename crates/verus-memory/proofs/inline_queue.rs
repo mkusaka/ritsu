@@ -2,6 +2,7 @@
 // publication call the packed CAS proof. Each individual transfer calls
 // the exclusive AtomicSlot proof, including the close rollback path.
 include!("transport_close.rs");
+include!("../src/transport_api.rs");
 mod slot {include!("exclusive_slot.rs");}
 use slot::AtomicSlot;
 
@@ -104,7 +105,8 @@ fn insert<T>(q:&mut Inline<T>,value:T,local:bool)->(out:Result<u8,T>)
         verus_exec_expr!({
             proof {assert(matches_slot(old(q),id));}
             let placed=q.cells[id as usize].exchange_held(Some(value));
-            assert(placed==Ok::<Option<T>,Option<T>>(None));
+            let vacant=leased_transfer!(place placed);
+            assert(vacant);
         }),
         verus_exec_expr!({
             let ghost reserved=q.phases@.insert(id,Phase::Reserved);
@@ -159,8 +161,8 @@ fn remove_held<T>(slot:&mut AtomicSlot<T>)->(out:T)
     requires old(slot).wf(),old(slot).value().is_some(),
     ensures final(slot).wf(),final(slot).value().is_none(),old(slot).value()==Some(out),
 {
-    let Ok(Some(value))=slot.exchange_held(None) else {assert(false);unreachable!()};
-    value
+    let removed=slot.exchange_held(None);
+    leased_transfer!(take removed).unwrap()
 }
 
 fn extract<T>(q:&mut Inline<T>,steal:bool,oldest:bool)->(out:Option<(u8,T)>)

@@ -3590,3 +3590,13 @@ original load while a concurrent return restores capacity. A seal
 cannot disappear. The final quiet iteration supplies termination,
 so this is conditional progress. Interference swaps summarize writes
 and do not occur in the production loop.
+
+### B298. Leased transfer result handling
+
+The private inline adapter can share its result handling with the
+SC clients without exposing a cell reference. Both quiescent and
+overlapping placements check the production vacancy predicate.
+Rollback and delivery unwrap the same extraction result under an
+exclusive lease. The vacancy mutation rejects an empty prior cell
+and must fail the insertion proof. The raw move inside UnsafeCell
+still depends on the exclusive-access argument and Miri checks.

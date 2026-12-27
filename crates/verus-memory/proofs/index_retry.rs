@@ -199,6 +199,7 @@ fn reserve_until_quiet(
             return (i,answer);
         }
         assert(current==now);
+        assert(0<words@[i as int]<128);
         assert(words@[i as int]!=words@[j as int]);
         i+=1;
     }
