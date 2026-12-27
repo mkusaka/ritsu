@@ -304,13 +304,17 @@ pub fn resume(h:Hand,origin:usize,at:usize,peer:bool,pending:bool,retire:bool)->
 verus! {
 // A scheduler may exhaust the poll budget repeatedly before the next
 // syscall. Each label is the new waker, in the order of those yields.
+pub closed spec fn refreshed(h:Hand,out:Hand,labels:Seq<usize>)->bool {
+    out.queue.next==h.queue.next &&
+        out.active==if h.active.is_some() && labels.len()>0 {
+            Some((h.active.unwrap().0,h.active.unwrap().1,Some(labels.last())))
+        } else {h.active}
+}
+
 pub fn defer_hand(h:Hand,at:usize,origin:Option<usize>,labels:&Vec<usize>)->(out:Hand)
     requires h.agrees(at,origin),
     ensures out.agrees(at,origin),
-        out.queue.next==h.queue.next,
-        out.active==if h.active.is_some() && labels.len()>0 {
-            Some((h.active.unwrap().0,h.active.unwrap().1,Some(labels@.last())))
-        } else {h.active},
+        refreshed(h,out,labels@),
 {
     let Some((start,key,prior))=h.active else {return h;};
     let Registry{mut head,mut tail,next}=h.queue;
