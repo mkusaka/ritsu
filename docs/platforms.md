@@ -45,10 +45,6 @@ macOS a runtime worker fires its own timers by default, see the
 - **Dependencies.** Targets other than Linux and macOS pull in `async-io`
   and its helper thread. `shutdown_idle_reactor` does not exist there, so
   that thread cannot be joined.
-- **Fairness.** A direct socket read or write does not use the
-  cooperative budget of `ritsu::coop`. A task that loops over a socket that is
-  always ready can delay its peers. `Transfer` and `CopyState` do use the
-  budget. Elsewhere call `coop::checkpoint` in such loops.
 - **Performance.** Not measured. The figures in [I/O](io.md) are for Linux
   and macOS.
 
