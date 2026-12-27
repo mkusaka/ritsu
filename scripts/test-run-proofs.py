@@ -15,7 +15,8 @@ MODULE = runpy.run_path(str(Path(__file__).with_name("run-proofs.py")))
 VERIFIER = """#!/bin/sh
 for root; do :; done
 echo "$root" >> runs
-echo "proof of $root"
+echo "Proof of $root"
+echo "note: automatic trigger"
 ! grep -q BROKEN "$root"
 """
 
@@ -87,7 +88,8 @@ class Runner(unittest.TestCase):
         for expected in (["one", "two"], ["one"]):
             code, output, ran = self.run_all()
             self.assertEqual((code, ran), (1, expected))
-            self.assertEqual(output.count("proof of crates/a/proofs/one.rs"), 1)
+            self.assertEqual(output.count("Proof of crates/a/proofs/one.rs"), 1)
+            self.assertEqual(output.count("automatic trigger"), 1)
             self.assertIn("Failed: crates/a/proofs/one.rs", output)
 
     def test_missing_verifier_is_not_a_pass(self):

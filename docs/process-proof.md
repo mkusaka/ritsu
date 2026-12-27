@@ -22,7 +22,7 @@ separate PID-based kill atomic with the check.
 
 ## What runs
 
-`scripts/e2e.sh` runs `python3 scripts/process-proof.py`. It reads
+`bash scripts/check.sh runtime-proofs` runs `scripts/process-proof.py`. It reads
 `src/process.rs` and `src/process/orphan.rs` from the ritsu crate.
 The projection inlines `running`, expands error propagation, substitutes
 opaque status and error representatives, and returns the value moved to

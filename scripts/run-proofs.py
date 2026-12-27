@@ -312,7 +312,10 @@ def run(checks, names, jobs, fresh=False):
             name = runs[task]
             code, log, elapsed = task.result()
             print(f"Checking {name}", flush=True)
-            sys.stdout.buffer.write(log)
+            # Keep results and rejected controls of a pass, and everything of a failure.
+            sys.stdout.buffer.write(log if code else b"".join(
+                line for line in log.splitlines(keepends=True) if re.match(rb"verification results|[A-Z]", line)
+            ))
             sys.stdout.buffer.flush()
             print(f"Finished {name} in {elapsed:.2f}s (exit {code})", flush=True)
             if code:
