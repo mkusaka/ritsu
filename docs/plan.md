@@ -38,7 +38,6 @@ Open rows are free to take. Remove a row once its fix is on main.
 
 | Area | Problem | Wanted | State |
 | --- | --- | --- | --- |
-| Mutex | Lock and unlock move the protected value | Keep the value in place. Needs a safety argument | Open |
 | Sources | 170 include! and 251 macro_rules! uses at a834982 obscure navigation | No new step files without a proof client. Merge those with one user | Open |
 | Release | No license | Owner decision | Owner |
 
@@ -140,7 +139,6 @@ announced here before they land.
 | Group L scope | Paths |
 | --- | --- |
 | Default I/O driver and default worker backend evaluation | docs/driver.md, perf/src/bin, runtime/builder.rs defaults |
-| Mutex value kept in place | crates/ritsu/src/sync/locks.rs |
 | Acceptance application over HTTP, TLS, WebSocket, files and signals | crates/ritsu-demo |
 
 ## Implementation milestones
