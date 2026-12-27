@@ -3,8 +3,11 @@
 //!
 //! Prints `metric,runtime,value`. Allocation counts include reallocations,
 //! which `grown` also lists alone. Everything is per operation, after a
-//! warm-up of the same length. The allocator sees the whole process, so
-//! clients of the HTTP server use blocking sockets and fixed buffers.
+//! warm-up of the same length, and the lowest of several repetitions. A queue
+//! grows whenever a thread falls further behind than before. That depends on the
+//! machine and is not in every repetition, but a cost of the code is. The
+//! allocator sees the whole process, so clients of the HTTP server use blocking
+//! sockets and fixed buffers.
 #![forbid(unsafe_code)]
 use stats_alloc::{Region, Stats, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{
@@ -29,6 +32,7 @@ const MILLION: usize = 1_000_000;
 const HOUR: Duration = Duration::from_secs(3600);
 const IN_FLIGHT: usize = 1000;
 const OPS: usize = 10_000;
+const REPEATS: usize = 5;
 
 fn row(metric: &str, runtime: &str, value: f64) {
     println!("{metric},{runtime},{value:.3}");
@@ -53,13 +57,22 @@ fn cost(metric: &str, runtime: &str, ops: usize, stats: Stats) {
     }
 }
 
-/// Run the work once to warm up and once to count.
+/// Run the work once to warm up, then count each repetition and report the
+/// one with the lowest cost.
 macro_rules! counted {
     ($metric:expr, $runtime:expr, $ops:expr, $work:expr) => {{
-        $work;
-        let region = Region::new(GLOBAL);
-        $work;
-        cost($metric, $runtime, $ops, region.change());
+        let mut lowest = None;
+        for repeat in 0..=REPEATS {
+            let region = Region::new(GLOBAL);
+            $work;
+            let stats = region.change();
+            let calls = |s: &Stats| s.allocations + s.reallocations;
+            let key = |s: &Stats| (calls(s), s.bytes_allocated);
+            if repeat > 0 && lowest.as_ref().is_none_or(|low| key(&stats) < key(low)) {
+                lowest = Some(stats);
+            }
+        }
+        cost($metric, $runtime, $ops, lowest.unwrap());
     }};
 }
 
@@ -246,8 +259,8 @@ macro_rules! messages {
         let (tx, mut echo) = $channel(1);
         let (back, mut rx) = $channel(1);
         let task = $spawn(async move {
-            // Ends when the other task drops its sender.
-            for _ in 0..OPS {
+            // As many as the other task sends, with its warm-up.
+            for _ in 0..(1 + REPEATS) * OPS / 2 {
                 let n: usize = echo.recv().await.unwrap();
                 back.send(n).await.unwrap();
             }
@@ -286,22 +299,25 @@ fn channels() {
     }));
 }
 
-fn live(region: &Region<System>) -> usize {
+fn live(region: &Region<System>) -> isize {
     let stats = region.change();
-    stats.bytes_allocated - stats.bytes_deallocated
+    stats.bytes_allocated as isize - stats.bytes_deallocated as isize
 }
 
-/// Bytes per task once a million of them have been polled and wait.
+/// Bytes per task once a million of them have been polled and wait. Tasks start
+/// in small groups, so the queues of the runtime do not grow with a backlog.
 fn sleepers(metric: &str, name: &str, start: impl Fn(Arc<AtomicUsize>), drive: impl Fn()) {
     let polled = Arc::new(AtomicUsize::new(0));
     let region = Region::new(GLOBAL);
-    for _ in 0..MILLION {
-        start(polled.clone());
-    }
     let deadline = Instant::now() + Duration::from_secs(300);
-    while polled.load(Ordering::Acquire) < MILLION {
-        assert!(Instant::now() < deadline, "tasks did not start");
-        drive();
+    for started in (IN_FLIGHT..=MILLION).step_by(IN_FLIGHT) {
+        for _ in 0..IN_FLIGHT {
+            start(polled.clone());
+        }
+        while polled.load(Ordering::Acquire) < started {
+            assert!(Instant::now() < deadline, "tasks did not start");
+            drive();
+        }
     }
     let each = live(&region) as f64 / MILLION as f64;
     row(&format!("sleeping_task/{metric}/bytes"), name, each);
@@ -321,7 +337,7 @@ async fn sleeps<F: Future>(polled: Arc<AtomicUsize>, sleep: impl FnOnce() -> F) 
 }
 
 fn memory(which: &str) {
-    let nap = || thread::sleep(Duration::from_millis(5));
+    let nap = thread::yield_now;
     match which {
         "ritsu" => {
             let workers = runtime(2 * MILLION);
@@ -427,35 +443,44 @@ fn http() {
         });
     }
     let mut sockets = Vec::with_capacity(2 * CONNECTIONS);
-    // The first half grows the tables of the runtime.
+    // The warm-up grows the tables of the runtime. Later ones reuse its places.
     counted!("http_connection/open", "ritsu", CONNECTIONS, {
+        sockets.clear();
+        settle();
         for _ in 0..CONNECTIONS {
             sockets.push(TcpStream::connect(address).unwrap());
         }
         settle();
     });
-    sockets.truncate(CONNECTIONS);
-    settle();
-    let region = Region::new(GLOBAL);
-    for _ in 0..CONNECTIONS {
-        sockets.push(TcpStream::connect(address).unwrap());
+    let [new, used] = idle(&mut sockets, CONNECTIONS, || {
+        TcpStream::connect(address).unwrap()
+    });
+    row("http_connection/idle_new/bytes", "ritsu", new);
+    row("http_connection/idle_used/bytes", "ritsu", used);
+}
+
+/// Live bytes for each of `count` more connections, before and after a request.
+/// The lowest of the repetitions, which reuse the places of the first.
+fn idle(sockets: &mut Vec<TcpStream>, count: usize, open: impl Fn() -> TcpStream) -> [f64; 2] {
+    let kept = sockets.len();
+    let mut lowest = [f64::INFINITY; 2];
+    for repeat in 0..=REPEATS {
+        sockets.truncate(kept);
+        settle();
+        let region = Region::new(GLOBAL);
+        sockets.extend((0..count).map(|_| open()));
+        settle();
+        let new = live(&region) as f64 / count as f64;
+        for socket in &mut sockets[kept..] {
+            exchange(socket, TEN_FIELDS);
+        }
+        settle();
+        let used = live(&region) as f64 / count as f64;
+        if repeat > 0 {
+            lowest = [lowest[0].min(new), lowest[1].min(used)];
+        }
     }
-    settle();
-    let each = |bytes: usize| bytes as f64 / CONNECTIONS as f64;
-    row(
-        "http_connection/idle_new/bytes",
-        "ritsu",
-        each(live(&region)),
-    );
-    for socket in &mut sockets[CONNECTIONS..] {
-        exchange(socket, TEN_FIELDS);
-    }
-    settle();
-    row(
-        "http_connection/idle_used/bytes",
-        "ritsu",
-        each(live(&region)),
-    );
+    lowest
 }
 
 /// An echo server that receives masked binary messages.
@@ -514,13 +539,19 @@ fn websocket() {
             settle();
         });
     }
-    let mut sockets: Vec<_> = (0..CONNECTIONS).map(|_| open()).collect();
-    settle();
-    let region = Region::new(GLOBAL);
-    sockets.extend((0..CONNECTIONS).map(|_| open()));
-    settle();
-    let each = live(&region) as f64 / CONNECTIONS as f64;
-    row("websocket_connection/idle/bytes", "ritsu", each);
+    let mut sockets: Vec<_> = Vec::with_capacity(CONNECTIONS);
+    let mut lowest = f64::INFINITY;
+    for repeat in 0..=REPEATS {
+        sockets.clear();
+        settle();
+        let region = Region::new(GLOBAL);
+        sockets.extend((0..CONNECTIONS).map(|_| open()));
+        settle();
+        if repeat > 0 {
+            lowest = lowest.min(live(&region) as f64 / CONNECTIONS as f64);
+        }
+    }
+    row("websocket_connection/idle/bytes", "ritsu", lowest);
 }
 
 /// Sizes of futures that programs commonly hold in a task.
@@ -709,7 +740,7 @@ mod on_proto {
     }
 
     pub fn memory() {
-        let nap = || thread::sleep(Duration::from_millis(5));
+        let nap = thread::yield_now;
         let workers = Builder::new(WORKERS).build().unwrap();
         let start = |polled| workers.spawn(waits(polled)).detach();
         sleepers("worker/trivial", "proto", start, nap);

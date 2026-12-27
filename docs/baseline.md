@@ -113,6 +113,9 @@ The last column names the runtimes that Ritsu beats (+) or loses to (-) in both 
 These do not depend on the load. CI repeats them on Linux x86_64 and fails when a
 Ritsu number passes its [limit](../perf/baseline/limits.csv). Values are from
 [Checks 52107955344](https://github.com/mkusaka/ritsu/actions/runs/52107955344).
+Allocations, bytes and connections are the lowest of five repetitions. A queue grows
+when a worker falls further behind than before, and that is not a cost of each task.
+Sleeping tasks start in groups of 1,000 for the same reason.
 [Room for optimization](optimization.md) has the allocations on macOS, which differ.
 
 | Count | Ritsu | Tokio | smol | Go |

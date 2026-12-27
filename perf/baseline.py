@@ -215,7 +215,7 @@ def limit_for(metric, value):
     if metric.startswith("system_calls/"):
         return math.ceil(10 * value + 5) / 10
     if metric.endswith("/bytes"):
-        return math.ceil(value * 1.02) + 1
+        return math.ceil(value * 1.005 + 0.5)
     return math.ceil(10 * value + 1) / 10
 
 
@@ -252,7 +252,7 @@ def check(rows):
         if over:
             broken.append(f"{metric} is {value:.3f}, over its limit of {limit}")
         lower = limit_for(metric, value) if value is not None and limit is not None else None
-        if LINUX and lower is not None and lower < 0.95 * limit:
+        if LINUX and lower is not None and lower < 0.98 * limit:
             loose.append(f"{metric},{lower:.10g}")
         note = "none" if limit is None else f"**{show(limit)}, broken**" if over else show(limit)
         print(f"| {metric} | " + " | ".join(show(values.get(name)) for name in RUNTIMES) + f" | {note} |")
