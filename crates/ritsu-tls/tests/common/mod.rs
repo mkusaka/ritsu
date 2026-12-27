@@ -21,7 +21,11 @@ use std::{
 
 /// Only a hang reaches this. The bound is generous for loaded machines.
 pub fn run<T>(future: impl Future<Output = T>) -> T {
-    let executor = LocalExecutor::new();
+    // Set by the stress workflow to cover both ways of waiting for sockets.
+    let executor = match std::env::var("RITSU_TEST_IO_DRIVER").as_deref() {
+        Ok("worker") => LocalExecutor::with_io_driver(ritsu::io::IoDriver::Worker),
+        _ => LocalExecutor::new(),
+    };
     executor
         .run_until(ritsu::io::timeout(Duration::from_secs(120), future))
         .expect("the test made no progress")

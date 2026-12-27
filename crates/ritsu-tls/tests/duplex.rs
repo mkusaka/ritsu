@@ -3,12 +3,12 @@ mod common;
 use common::*;
 use ritsu::{
     coop::yield_now,
-    future::{join, try_join},
-    io::{timeout, AsyncWrite, Listener, Stream, Transfer},
+    future::{join, race, try_join},
+    io::{timeout, AsyncRead, AsyncWrite, Listener, Stream, Transfer},
     Runtime,
 };
 use ritsu_tls::{Acceptor, Connector, TlsReadHalf, TlsStream, TlsWriteHalf, Transport, Unsplit};
-use std::{io, sync::Arc, time::Duration};
+use std::{cell::Cell, io, sync::Arc, time::Duration};
 
 async fn secure<S: Transport>(a: S, b: S) -> (TlsStream<S>, TlsStream<S>) {
     let ca = Authority::new();
@@ -19,49 +19,124 @@ async fn secure<S: Transport>(a: S, b: S) -> (TlsStream<S>, TlsStream<S>) {
         .unwrap()
 }
 
+/// Bytes moved so far, to tell a stall from slowness.
+#[derive(Debug, Default)]
+struct Progress {
+    sent: Cell<usize>,
+    received: Cell<usize>,
+    echo_read: Cell<usize>,
+    echo_written: Cell<usize>,
+    /// The operation that each side is in.
+    client: Cell<&'static str>,
+    echo: Cell<&'static str>,
+}
+
 /// One task that gives each direction 20 ms in turn.
-async fn alternate<S: Transport>(stream: &mut TlsStream<S>, data: &[u8]) -> io::Result<()> {
+async fn alternate<S: AsyncRead + AsyncWrite>(
+    stream: &mut S,
+    data: &[u8],
+    progress: &Progress,
+) -> io::Result<()> {
     let slice = Duration::from_millis(20);
     let mut sent = Transfer::new(data);
     let mut received = vec![0; data.len()];
     let mut arrived = Transfer::new(&mut received[..]);
     while sent.position() < data.len() || arrived.position() < data.len() {
+        progress.client.set("write");
         if let Ok(result) = timeout(slice, sent.write_all(stream)).await {
             result?;
         }
+        progress.sent.set(sent.position());
+        progress.client.set("read");
         if let Ok(result) = timeout(slice, arrived.read_exact(stream)).await {
             result?;
         }
+        progress.received.set(arrived.position());
     }
     assert!(received == data);
-    stream.shutdown().await
+    progress.client.set("close");
+    stream.close_write().await
 }
 
 /// Return every piece before reading the next one.
-async fn echo<S: Transport>(stream: &mut TlsStream<S>) -> io::Result<()> {
+async fn echo<S: AsyncRead + AsyncWrite>(stream: &mut S, progress: &Progress) -> io::Result<()> {
     let mut piece = vec![0; 16 * 1024];
     loop {
+        progress.echo.set("read");
         let count = stream.read(&mut piece).await?;
         if count == 0 {
+            progress.echo.set("done");
             return Ok(());
         }
-        stream.write_all(&piece[..count]).await?;
+        progress.echo_read.set(progress.echo_read.get() + count);
+        progress.echo.set("write");
+        Transfer::new(&piece[..count]).write_all(stream).await?;
+        progress
+            .echo_written
+            .set(progress.echo_written.get() + count);
     }
 }
 
-async fn alternate_with_echo<S: Transport>(a: S, b: S) {
-    let (mut client, mut server) = secure(a, b).await;
+/// Fail with a report if nothing moves for a long time.
+async fn alternate_with_echo<S: AsyncRead + AsyncWrite>(
+    mut client: S,
+    mut server: S,
+    ports: [u16; 2],
+    describe: impl Fn(&S) -> String,
+) {
     let data = pattern(8 << 20);
-    try_join(alternate(&mut client, &data), echo(&mut server))
-        .await
-        .unwrap();
+    let progress = Progress::default();
+    let work = async {
+        let both = try_join(
+            alternate(&mut client, &data, &progress),
+            echo(&mut server, &progress),
+        );
+        both.await.unwrap();
+        true
+    };
+    let watch = async {
+        let mut last = String::new();
+        loop {
+            ritsu::io::sleep(Duration::from_secs(30)).await;
+            let now = format!("{progress:?}");
+            if now == last {
+                return false;
+            }
+            last = now;
+        }
+    };
+    if race(work, watch).await {
+        return;
+    }
+    eprintln!("client {}\nserver {}", describe(&client), describe(&server));
+    // Queues, windows and timers of both sockets, as the kernel sees them.
+    for port in ports {
+        let filter = format!("sport = :{port}");
+        let sockets = std::process::Command::new("ss")
+            .args(["-tinmo", &filter])
+            .output();
+        if let Ok(output) = sockets {
+            eprintln!("{}", String::from_utf8_lossy(&output.stdout));
+        }
+    }
+    panic!("stalled at {progress:?}");
+}
+
+async fn alternate_over_tls<S: Transport>(a: S, b: S, ports: [u16; 2]) {
+    let (client, server) = secure(a, b).await;
+    alternate_with_echo(client, server, ports, |stream| format!("{stream:?}")).await;
+}
+
+fn ports(a: &Stream, b: &Stream) -> [u16; 2] {
+    [a, b].map(|stream| stream.local_addr().unwrap().port())
 }
 
 #[test]
 fn alternating_with_an_echo_server_finishes() {
     run(async {
         let (a, b) = sockets().await;
-        alternate_with_echo(a, b).await;
+        let ports = ports(&a, &b);
+        alternate_over_tls(a, b, ports).await;
     });
 }
 
@@ -69,7 +144,18 @@ fn alternating_with_an_echo_server_finishes() {
 fn alternating_with_an_echo_server_finishes_unsplit() {
     run(async {
         let (a, b) = sockets().await;
-        alternate_with_echo(Unsplit(a), Unsplit(b)).await;
+        let ports = ports(&a, &b);
+        alternate_over_tls(Unsplit(a), Unsplit(b), ports).await;
+    });
+}
+
+/// The same without TLS, to tell the layers apart.
+#[test]
+fn alternating_with_an_echo_server_finishes_without_tls() {
+    run(async {
+        let (a, b) = sockets().await;
+        let ports = ports(&a, &b);
+        alternate_with_echo(a, b, ports, |_| "plain".to_owned()).await;
     });
 }
 
@@ -180,9 +266,13 @@ fn two_alternating_peers_finish() {
         let (a, b) = sockets().await;
         let (mut client, mut server) = secure(a, b).await;
         let data = pattern(4 << 20);
-        try_join(alternate(&mut client, &data), alternate(&mut server, &data))
-            .await
-            .unwrap();
+        let (left, right) = (Progress::default(), Progress::default());
+        try_join(
+            alternate(&mut client, &data, &left),
+            alternate(&mut server, &data, &right),
+        )
+        .await
+        .unwrap();
     });
 }
 
@@ -321,6 +411,60 @@ fn an_unsplit_stream_is_full_duplex() {
             try_join(swap(&mut client, &data), swap(&mut server, &data))
                 .await
                 .unwrap();
+        }
+    });
+}
+
+/// The write stays blocked throughout. Reads that give up and come back must
+/// still get the stream, whatever their rhythm. A handover after 64 ms used to
+/// fall between reads of 20 ms in every cycle of 40 ms.
+#[test]
+fn a_blocked_write_cannot_starve_repeated_reads_of_an_unsplit_stream() {
+    run(async {
+        for (reading, writing) in [(20, 20), (5, 35), (30, 10)] {
+            let (a, b) = pipe(4096, SMOOTH, SMOOTH);
+            let (mut client, mut server) = secure(Unsplit(a), Unsplit(b)).await;
+            assert_eq!(client.write(&pattern(50_000)).await.unwrap(), 50_000);
+            let mut answer = [0; 1];
+            let mut cycle = 0;
+            loop {
+                let write = client.write(b"blocked");
+                let blocked = timeout(Duration::from_millis(writing), write).await;
+                assert!(blocked.is_err());
+                let read = client.read(&mut answer);
+                if let Ok(count) = timeout(Duration::from_millis(reading), read).await {
+                    assert_eq!(count.unwrap(), 1);
+                    break;
+                }
+                cycle += 1;
+                if cycle == 10 {
+                    server.write_all(b"!").await.unwrap();
+                    server.flush().await.unwrap();
+                }
+            }
+        }
+    });
+}
+
+/// As above with reads that are polled once and dropped, like a probe.
+#[test]
+fn a_blocked_write_cannot_starve_probes_of_an_unsplit_stream() {
+    run(async {
+        let (a, b) = pipe(4096, SMOOTH, SMOOTH);
+        let (mut client, mut server) = secure(Unsplit(a), Unsplit(b)).await;
+        assert_eq!(client.write(&pattern(50_000)).await.unwrap(), 50_000);
+        server.write_all(b"!").await.unwrap();
+        server.flush().await.unwrap();
+        let mut answer = [0; 1];
+        loop {
+            let read = client.read(&mut answer);
+            if let Ok(count) = timeout(Duration::ZERO, read).await {
+                assert_eq!(count.unwrap(), 1);
+                break;
+            }
+            let write = client.write(b"blocked");
+            let blocked = timeout(Duration::from_millis(3), write).await;
+            assert!(blocked.is_err());
         }
     });
 }
