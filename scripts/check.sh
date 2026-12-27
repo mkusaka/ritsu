@@ -113,6 +113,13 @@ case "${1:-all}" in
       bash scripts/ring-start.sh
     fi
     ;;
+  affected)
+    # Run this before each push. It takes seconds unless proofs changed.
+    cargo +stable fmt --all -- --check
+    python3 scripts/tcb.py
+    python3 scripts/proof-coverage.py --check
+    python3 scripts/run-proofs.py --changed "${@:2}"
+    ;;
   temporal)
     for suite in liveness runtime-controls io-controls storage-controls; do bash "$0" "$suite"; done
     ;;
@@ -150,5 +157,5 @@ case "${1:-all}" in
   extended)
     for suite in all models temporal comparison compact; do bash scripts/check.sh "$suite"; done
     ;;
-  *) echo "Usage: bash scripts/check.sh [miri|miri-memory|miri-tasks|miri-sync|miri-io|fast|stable|compact|uring|proofs|runtime-proofs|library-proofs|models|temporal|liveness|runtime-controls|io-controls|storage-controls|comparison|all|extended]" >&2; exit 2 ;;
+  *) echo "Usage: bash scripts/check.sh [miri|miri-memory|miri-tasks|miri-sync|miri-io|fast|stable|compact|uring|affected|proofs|runtime-proofs|library-proofs|models|temporal|liveness|runtime-controls|io-controls|storage-controls|comparison|all|extended]" >&2; exit 2 ;;
 esac

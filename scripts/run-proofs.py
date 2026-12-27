@@ -1,61 +1,409 @@
-"""Run independent Verus roots concurrently and keep each diagnostic log together."""
+"""Check proof roots in parallel, skipping those whose inputs already passed.
+
+    python3 scripts/run-proofs.py --changed [REV]  what your commits and edits affect
+    python3 scripts/run-proofs.py --all            every root this machine can check
+    python3 scripts/run-proofs.py FILE...          the named roots or source checks
+
+Add --list to print the selection without running it, --fresh to ignore earlier
+results and -j N to set the number of parallel checks. REV defaults to the
+merge base with origin/main. See docs/proof-guide.md.
+
+A root is one Verus invocation. Its inputs are the files it reaches through
+include! and module declarations. A source check is a script that compares or
+projects production text, and its inputs are the files it opened last time.
+A passing result is stored under a hash of the inputs and the verifier, so an
+edit to any of them runs the check again. Failures are never stored.
+"""
+import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
+import json
 import os
 from pathlib import Path
+import platform
+import re
+import runpy
 import subprocess
 import sys
+import tarfile
 import time
+import traceback
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+CACHE = ".tools/proof-cache"
+# Change this when the commands below change what a stored pass means.
+FORMAT = "1"
+SCRIPTS = [
+    *(f"scripts/{name}.py" for name in (
+        "future-cuts", "ordered-set", "shared-driver", "observer-cuts", "fair-queue", "http-fields",
+        "dispatch-cuts", "ring-prefix-cuts", "subscription", "driver-token", "drive-proof",
+        "process-proof", "vacancy-proof", "shutdown-proof",
+    )),
+    *(f"crates/verus-memory/check-{name}.py" for name in ("owner", "box", "slab")),
+]
+# These roots hold placeholders. Only their script can fill them in.
+PROJECTED = {
+    f"crates/ritsu/proofs/{name}.rs": f"scripts/{name}-proof.py" for name in ("process", "vacancy", "shutdown")
+}
+SUITES = {
+    "liveness": ["scripts/temporal.sh"],
+    "runtime-controls": ["scripts/slot-control.sh", "scripts/e2e.sh"],
+    "io-controls": ["scripts/buffer-control.sh", "scripts/ring-control.sh", "scripts/sync-control.sh"],
+    "storage-controls": ["crates/verus-memory/check-controls.sh"],
+}
+TLA_REVISION = "ff97d67bd2dd1e3f277dbf182d4c907aa7b0eee8"
+TLA_DIGEST = "4029d04ac2ac78bf94dd99a0bea9b98accd77aa80344187c17817f7ac3902864"
+
+INCLUDE = re.compile(r'include(?:_str|_bytes)?!\s*[({\[]\s*"([^"]+)"|\bpath\s*=\s*"([^"]+)"')
+MODULE = re.compile(r"\bmod\s+(\w+)\s*;")
 
 
-def projected(path):
-    return path.parent == Path("crates/ritsu/proofs") and path.stem in {
-        "process", "vacancy", "shutdown"
-    }
+def inputs(root, start, cache):
+    """Files that start can read, by a scan that may only include too many.
+
+    It also follows include! inside macro definitions and inactive cfg, and
+    keeps every location where a module could live.
+    """
+    seen, queue = set(), [Path(os.path.normpath(root / start))]
+    while queue:
+        path = queue.pop()
+        if path in seen or not path.is_file():
+            continue
+        seen.add(path)
+        if path.suffix != ".rs":
+            continue
+        if path not in cache:
+            text = path.read_text()
+            found = [path.parent / (a or b) for a, b in INCLUDE.findall(text)]
+            for name in MODULE.findall(text):
+                for base in (path.parent, path.parent / path.stem):
+                    found += [base / f"{name}.rs", base / name / "mod.rs"]
+            cache[path] = [Path(os.path.normpath(p)) for p in found]
+        queue += cache[path]
+    return {p.relative_to(root).as_posix() for p in seen if p.is_relative_to(root)}
 
 
-def schedule(paths, jobs):
-    # Generated clients also run mutation controls. Start them early so
-    # another worker can consume ordinary roots during the longer runs.
-    if jobs == 1:
-        return paths
-    return sorted(paths, key=lambda path: not projected(path))
+class Checks:
+    def __init__(self, root=ROOT, environment=os.environ):
+        self.root, self.scanned, self.digests = Path(root).resolve(), {}, {}
+        self.cache = self.root / CACHE
+        local = {"Darwin arm64": "verus-arm64-macos"}.get(f"{platform.system()} {platform.machine()}", "verus-x86-linux")
+        # A worktree shares the tools of the main checkout.
+        folders = [self.root, *self.root.parents]
+        installed = [f / ".tools" / local / "verus" for f in folders if (f / ".tools" / local / "verus").is_file()]
+        self.verus = environment.get("VERUS") or str((installed or [self.root / ".tools" / local / "verus"])[0])
+        self.weak = environment.get("IRC11_VERUS")
+        self.environment = dict(environment, VERUS=self.verus)
+        # A debug build of the weak-memory verifier needs a deeper stack.
+        self.environment.setdefault("RUST_MIN_STACK", str(64 * 1024 * 1024))
+        self.versions = {}
+
+    def kind(self, name):
+        if name.endswith(".py"):
+            return "script"
+        return {"temporal": "temporal", "irc11": "weak"}.get(Path(name).parent.name, "proof")
+
+    def roots(self):
+        """Every root. In temporal and irc11 only the files that nothing includes."""
+        always = [p.relative_to(self.root).as_posix() for p in self.root.glob("crates/*/proofs/*.rs")]
+        chosen = {
+            p.relative_to(self.root).as_posix()
+            for folder in ("verus-async/temporal", "verus-memory/irc11")
+            for p in self.root.glob(f"crates/{folder}/*.rs")
+        }
+        included = set()
+        for name in chosen:
+            included |= inputs(self.root, name, self.scanned) - {name}
+        roots = [PROJECTED.get(name, name) for name in always] + sorted(chosen - included)
+        return sorted({*roots, *(s for s in SCRIPTS if (self.root / s).is_file())})
+
+    def trace(self, name):
+        return self.cache / "reads" / (name.replace("/", "-") + ".json")
+
+    def inputs(self, name):
+        """The files a check depends on, or None for a script never seen to pass."""
+        if self.kind(name) != "script":
+            return inputs(self.root, name, self.scanned)
+        try:
+            reads = json.loads(self.trace(name).read_text())["files"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return set().union(*(inputs(self.root, r, self.scanned) or {r} for r in reads), {name})
+
+    def digest(self, path):
+        if path not in self.digests:
+            self.digests[path] = digest(self.root / path)
+        return self.digests[path]
+
+    def version(self, verifier):
+        """Identify a verifier by its release and its standard library."""
+        if verifier not in self.versions:
+            folder, total = Path(verifier).resolve().parent, hashlib.sha256()
+            # A source build has version.txt instead of version.json.
+            release = [folder / name for name in ("version.json", "version.txt") if (folder / name).is_file()]
+            if not release or not (folder / "vstd.vir").is_file():
+                raise SystemExit(f"No Verus release at {verifier}. Run scripts/bootstrap.sh or set VERUS")
+            for path in (*release, folder / "vstd.vir"):
+                total.update(path.read_bytes())
+            self.versions[verifier] = total.hexdigest()
+        return self.versions[verifier]
+
+    def key(self, name):
+        files = self.inputs(name)
+        if files is None:
+            return None
+        verifier = self.weak if self.kind(name) == "weak" else self.verus
+        lines = [FORMAT, name, self.version(verifier), TLA_REVISION]
+        lines += [f"{path} {self.digest(path)}" for path in sorted(files)]
+        return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+    def passed(self, name):
+        key = self.key(name)
+        if key is None or not (self.cache / "passed" / key).is_file():
+            return False
+        (self.cache / "passed" / key).touch()
+        return True
+
+    def forget(self, days=30):
+        """Drop results that no run has used for a while."""
+        for path in (self.cache / "passed").glob("*"):
+            if path.stat().st_mtime < time.time() - days * 86400:
+                path.unlink(missing_ok=True)
+
+    def record(self, name, started):
+        """Store a pass unless an input changed while the check ran."""
+        self.digests, self.scanned = {}, {}
+        key, files = self.key(name), [self.root / path for path in self.inputs(name) or ()]
+        if key and all(f.is_file() and f.stat().st_mtime < started for f in files):
+            (self.cache / "passed").mkdir(parents=True, exist_ok=True)
+            (self.cache / "passed" / key).write_text(name + "\n")
+
+    def temporal(self):
+        """Build the pinned temporal logic library once per verifier."""
+        folder = self.cache / f"tla-{self.version(self.verus)[:16]}"
+        library, export = folder / "libverus_temporal_logic.rlib", folder / "tla.vir"
+        if not (library.is_file() and export.is_file()):
+            archive = self.root / f".tools/verus-tla-{TLA_REVISION}.tar.gz"
+            if not archive.is_file() or hashlib.sha256(archive.read_bytes()).hexdigest() != TLA_DIGEST:
+                archive.parent.mkdir(exist_ok=True)
+                url = f"https://codeload.github.com/anvil-verifier/verus-tla/tar.gz/{TLA_REVISION}"
+                data = urllib.request.urlopen(url, timeout=60).read()
+                if hashlib.sha256(data).hexdigest() != TLA_DIGEST:
+                    raise SystemExit("The verus-tla archive does not match its pinned digest")
+                archive.write_bytes(data)
+            source = folder / "source"
+            source.mkdir(parents=True, exist_ok=True)
+            with tarfile.open(archive) as package:
+                package.extractall(source, filter="data")
+            subprocess.run([
+                self.verus, "--crate-type=lib", "--crate-name", "verus_temporal_logic", "--export", export,
+                "--compile", "--out-dir", folder, source / f"verus-tla-{TLA_REVISION}" / "src/lib.rs",
+            ], check=True, stdout=subprocess.DEVNULL)
+        return ["--extern", f"verus_temporal_logic={library}", "--import", f"verus_temporal_logic={export}"]
+
+    def command(self, name):
+        kind = self.kind(name)
+        if kind == "script":
+            return [sys.executable, str(Path(__file__).resolve()), "--trace", str(self.trace(name)), name]
+        if kind == "weak":
+            return [self.weak, name]
+        return [self.verus, *(self.temporal() if kind == "temporal" else []), name]
 
 
-def command(path):
-    if projected(path):
-        return [sys.executable, f"scripts/{path.stem}-proof.py"]
-    return [os.environ.get("VERUS") or ".tools/verus-x86-linux/verus", str(path)]
+def edits(path, commit):
+    """Describe the line ranges of path that differ from commit, if git still knows it."""
+    result = subprocess.run(
+        ["git", "diff", "--unified=0", commit, "--", path], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
+    )
+    for start, size, place in re.findall(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@ ?(.*)$", result.stdout, re.M):
+        last = int(start) + max(int(size or 1), 1) - 1
+        yield f"{path}:{start}" + (f"-{last}" if last > int(start) else "") + (f"  in {place.strip()}" if place else "")
 
 
-def verify(path):
+def explain(script, reads, before):
+    """Say which production text moved under a source check that failed."""
+    moved = [path for path in reads if before.get("files", {}).get(path) != digest(ROOT / path)]
+    lines = [f"\n{script} compares production text with text that a proof was reviewed against."]
+    if before and moved:
+        lines.append(f"Changed since it last passed here, at {before['commit'][:10]}:")
+        for path in moved:
+            lines += [f"  {line}" for line in edits(path, before["commit"])] or [f"  {path}"]
+    else:
+        lines.append("It has no earlier pass on this machine to compare with. It reads:")
+        lines += [f"  {path}" for path in reads if "/src/" in path]
+    lines += [
+        "If the change only moves or renames code, update the expected text in the script.",
+        "If it changes an operation, its order, a lock scope or a memory ordering, update the",
+        "proof that the script feeds first. See docs/proof-guide.md.",
+    ]
+    print("\n".join(lines), file=sys.stderr)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "missing"
+
+
+def trace(output, script):
+    """Run one script in this process and record the repository files it opens."""
+    reads, output = set(), Path(output)
+
+    def hook(event, arguments):
+        if event == "open" and isinstance(arguments[0], (str, os.PathLike)):
+            path = Path(os.path.abspath(arguments[0]))
+            if path.is_relative_to(ROOT):
+                reads.add(path.relative_to(ROOT).as_posix())
+
+    def kept():
+        return sorted(r for r in reads if not r.startswith((".tools/", ".git/")) and "__pycache__" not in r)
+
+    sys.addaudithook(hook)
+    sys.argv = [script]
+    sys.path[0] = str(Path(script).resolve().parent)
+    try:
+        runpy.run_path(script, run_name="__main__")
+    except SystemExit as stop:
+        failed = stop.code
+        if isinstance(failed, str):
+            print(failed, file=sys.stderr)
+    except Exception:
+        failed = True
+        traceback.print_exc()
+    else:
+        failed = False
+    files = kept()
+    if failed:
+        try:
+            before = json.loads(output.read_text())
+        except (OSError, ValueError):
+            before = {}
+        explain(script, files, before if isinstance(before, dict) else {})
+        return 1
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, stdout=subprocess.PIPE, text=True).stdout.strip()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps({"commit": commit, "files": {f: digest(ROOT / f) for f in files}}, indent=1))
+    return 0
+
+
+def verify(checks, name):
     start = time.monotonic()
-    result = subprocess.run(command(path), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    result = subprocess.run(
+        checks.command(name), cwd=checks.root, env=checks.environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+    )
     return result.returncode, result.stdout, time.monotonic() - start
 
 
-def run(paths, jobs):
-    if not paths or jobs < 1:
+def run(checks, names, jobs, fresh=False):
+    if not names or jobs < 1:
         raise ValueError("Expected proof roots and a positive job count")
-    start = time.monotonic()
-    failures = []
+    start, started, failures = time.monotonic(), time.time(), []
+    checks.forget()
+    waiting = [n for n in names if fresh or not checks.passed(n)]
+    if reused := len(names) - len(waiting):
+        print(f"{reused} of {len(names)} checks already passed with the same inputs")
+    if any(checks.kind(n) == "temporal" for n in waiting):
+        checks.temporal()
+    # Scripts also run mutation controls. Start them early so that another
+    # worker can consume ordinary roots during the longer runs.
+    waiting.sort(key=lambda n: checks.kind(n) != "script")
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        runs = {pool.submit(verify, path): path for path in schedule(paths, jobs)}
+        runs = {pool.submit(verify, checks, name): name for name in waiting}
         for task in as_completed(runs):
-            path = runs[task]
+            name = runs[task]
             code, log, elapsed = task.result()
-            print(f"Checking {path}", flush=True)
+            print(f"Checking {name}", flush=True)
             sys.stdout.buffer.write(log)
             sys.stdout.buffer.flush()
-            print(f"Finished {path} in {elapsed:.2f}s (exit {code})", flush=True)
+            print(f"Finished {name} in {elapsed:.2f}s (exit {code})", flush=True)
             if code:
-                failures.append(path)
-    print(f"Verified {len(paths) - len(failures)}/{len(paths)} roots in "
+                failures.append(name)
+            else:
+                checks.record(name, started)
+    print(f"Verified {len(names) - len(failures)}/{len(names)} checks in "
           f"{time.monotonic() - start:.2f}s with {jobs} workers")
-    for path in sorted(failures):
-        print(f"Failed proof root: {path}", file=sys.stderr)
+    for name in sorted(failures):
+        print(f"Failed: {name}. Run it alone with python3 scripts/run-proofs.py {name}", file=sys.stderr)
     return int(bool(failures))
 
 
+def git(root, *arguments):
+    result = subprocess.run(["git", *arguments], cwd=root, stdout=subprocess.PIPE, text=True, check=True)
+    return result.stdout.splitlines()
+
+
+def changed(root, revision):
+    if not revision:
+        try:
+            revision = git(root, "merge-base", "HEAD", "origin/main")[0]
+        except subprocess.CalledProcessError:
+            raise SystemExit("Cannot find origin/main. Name a revision after --changed")
+    # Without rename detection a moved file counts at both of its paths.
+    files = git(root, "diff", "--name-only", "--no-renames", revision, "--")
+    return set(files) | set(git(root, "ls-files", "--others", "--exclude-standard"))
+
+
+def suites(checks, files):
+    """Control suites that name an affected file or a root that reads one."""
+    sources = {p.relative_to(checks.root).as_posix() for p in checks.root.glob("crates/*/**/*.rs") if "target" not in p.parts}
+    found = []
+    for suite, scripts in SUITES.items():
+        text = "\n".join((checks.root / s).read_text() for s in scripts if (checks.root / s).is_file())
+        tails = set(re.findall(r"(?:src|proofs|temporal|irc11)/[\w/-]+\.rs", text))
+        # Some loops name only the stems of the roots that they check.
+        for line in re.findall(r"^\s*for \w+ in (.*?);? *(?:do)?$", text, re.M):
+            tails |= {f"proofs/{stem}.rs" for stem in line.split()}
+        named = {p for p in sources if any(p.endswith("/" + tail) for tail in tails)}
+        if set(scripts).union(*(inputs(checks.root, name, checks.scanned) for name in named)) & files:
+            found.append(suite)
+    return found
+
+
+def select(checks, files):
+    picked = []
+    for name in checks.roots():
+        reads = checks.inputs(name)
+        if reads is None or reads & files:
+            picked.append(name)
+    return picked
+
+
+def main(arguments):
+    if arguments[:1] == ["--trace"]:
+        return trace(*arguments[1:])
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("names", nargs="*")
+    parser.add_argument("--changed", nargs="?", const="", metavar="REV")
+    parser.add_argument("--all", action="store_true")
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--fresh", action="store_true")
+    parser.add_argument("-j", "--jobs", type=int, default=int(os.getenv("RITSU_PROOF_JOBS") or os.cpu_count() or 1))
+    options = parser.parse_args(arguments)
+    if sum((bool(options.names), options.changed is not None, options.all)) != 1:
+        parser.error("name some roots, or use one of --changed and --all")
+    checks = Checks()
+    if options.names:
+        names = [Path(os.path.relpath(p, ROOT)).as_posix() for p in options.names]
+        if absent := [n for n in names if not (ROOT / n).is_file()]:
+            parser.error(f"no such root: {', '.join(absent)}")
+        names = sorted({PROJECTED.get(n, n) for n in names})
+    elif options.all:
+        names = checks.roots()
+    else:
+        files = changed(ROOT, options.changed)
+        names = select(checks, files)
+        for suite in suites(checks, files):
+            print(f"Negative controls also read a changed file. CI runs them, or use bash scripts/check.sh {suite}")
+    if not checks.weak and (weak := [n for n in names if checks.kind(n) == "weak"]):
+        print(f"Skipping {len(weak)} weak-memory roots. Set IRC11_VERUS as described in docs/memory.md")
+        names = [n for n in names if n not in weak]
+    if options.list:
+        print("\n".join(names))
+        return 0
+    if not names:
+        print("No proof reads a changed file")
+        return 0
+    return run(checks, names, options.jobs, options.fresh)
+
+
 if __name__ == "__main__":
-    default = "2" if os.getenv("GITHUB_ACTIONS") == "true" else "1"
-    sys.exit(run([Path(arg) for arg in sys.argv[1:]], int(os.getenv("RITSU_PROOF_JOBS", default))))
+    sys.exit(main(sys.argv[1:]))

@@ -41,7 +41,20 @@ jobs:
       - run: WITH_OHM=0 bash scripts/bootstrap.sh
       - if: startsWith(matrix.suite, 'miri-')
         run: rustup toolchain install nightly --profile minimal --component miri
+      # Roots whose inputs already passed are not verified again. Results
+      # are stored under a hash of the inputs, so an old entry is never wrong.
+      - if: endsWith(matrix.suite, '-proofs')
+        uses: actions/cache/restore@v4
+        with:
+          path: .tools/proof-cache
+          key: proofs-v1-${{ matrix.suite }}-${{ github.sha }}
+          restore-keys: proofs-v1-${{ matrix.suite }}-
       - run: bash scripts/check.sh ${{ matrix.suite }}
+      - if: always() && endsWith(matrix.suite, '-proofs')
+        uses: actions/cache/save@v4
+        with:
+          path: .tools/proof-cache
+          key: proofs-v1-${{ matrix.suite }}-${{ github.sha }}
 
   coverage:
     runs-on: ubuntu-24.04
