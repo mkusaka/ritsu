@@ -51,7 +51,7 @@ macro_rules! framing {
      }
      pub(super) fn write_length($output:ident:&mut Vec<u8>,$length_arg:ident:BodyLength) $wire:block
      pub(super) fn write_chunk($sink:ident:&mut Vec<u8>,$payload_arg:ident:&[u8]) $chunk_wire:block
-     pub(super) fn write_terminator($end:ident:&mut Vec<u8>) $stop_wire:block) => {
+     pub(super) fn write_terminator($terminator_dst:ident:&mut Vec<u8>) $stop_wire:block) => {
         verus! {
             $line
             $boundary
@@ -277,8 +277,8 @@ macro_rules! framing {
                 },
             $chunk_wire
 
-            fn write_terminator($end:&mut Vec<u8>)
-                ensures final($end)@==old($end)@+seq![48u8,13u8,10u8,13u8,10u8],
+            fn write_terminator($terminator_dst:&mut Vec<u8>)
+                ensures final($terminator_dst)@==old($terminator_dst)@+seq![48u8,13u8,10u8,13u8,10u8],
             $stop_wire
         }
     }
