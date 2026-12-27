@@ -110,3 +110,56 @@ proof fn after_handoff(q:Seq<Rmw<bool>>,j:int,init:ThreadView,start:ThreadView,
     suffix(q,j,init,t,v,msg);
 }
 }
+
+verus! {
+proof fn suffix_after_start(q:Seq<Rmw<bool>>,j:int)
+    requires cancels(q,j),
+    ensures q[j].op.load_timestamp==q[0].op.load_timestamp+j,
+    decreases j,
+{
+    reveal(linked);
+    if j>0 {suffix_after_start(q,j-1);}
+}
+
+// A successful load need not read the final exchange. Walk the actual
+// history to its observed message. The initial false cannot witness
+// success, and every later message carries the winner's publication.
+proof fn published_message(q:Seq<Rmw<bool>>,j:int,init:ThreadView,t:nat,msg:ThreadView)
+    requires cancels(q,j),q[0].before.hist().is_singleton(q[0].op.load_timestamp,(false,init)),
+        q[j].after.hist().get(t)==Some((true,msg)),
+    ensures t>q[0].op.load_timestamp, msg.contains(q[0].start),
+    decreases j,
+{
+    reveal(linked);
+    let c=q[j];
+    let ts=c.op.load_timestamp+1;
+    assert(c.after.hist().contains_timestamp(t));
+    history_insert_contains_timestamp_cases(c.before.hist(),ts,c.next,c.op.store_message_view,t);
+    if t==ts {
+        assert(c.after.hist().get(ts)==Some((c.next,c.op.store_message_view)));
+        if sends(q[0]) {carries(q,0,j);}
+        suffix_after_start(q,j);
+    } else if j>0 {
+        published_message(q,j-1,init,t,msg);
+    } else {
+        assert(false);
+    }
+}
+
+// Neither the initial fast read nor the locked recheck needs a
+// preceding lock handoff when the returned bit itself is true.
+proof fn read_any_cancellation(q:Seq<Rmw<bool>>,j:int,init:ThreadView,start:ThreadView,
+    end:ThreadView,acquire:ThreadView,t:nat,msg:ThreadView)
+    requires cancels(q,j),q[0].before.hist().is_singleton(q[0].op.load_timestamp,(false,init)),
+        if read_order()==Ordering::Acquire {
+            load_acquire(q[j].after,start,end,true,t,msg)
+        } else {
+            load_relaxed(q[j].after,start,end,acquire,true,t,msg)
+        },
+    ensures t>q[0].op.load_timestamp,end.contains(q[0].start),
+{
+    published_message(q,j,init,t,msg);
+    assert(end.contains(msg));
+    ThreadView::contains_trans(end,msg,q[0].start);
+}
+}

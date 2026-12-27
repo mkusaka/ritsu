@@ -122,6 +122,25 @@ if "$IRC11_VERUS" --cfg weak_token_control --verify-root --verify-function winne
 fi
 echo "iRC11 rejected a relaxed cancellation swap."
 
+# Check the source ordering itself, including reads that do not see
+# the most recent swap in the supplied modification history.
+(
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    mkdir -p "$tmp/verus-memory/irc11" "$tmp/ritsu/src/sync" "$tmp/verus-async/src"
+    cp "$model" crates/verus-memory/irc11/queue.rs "$tmp/verus-memory/irc11/"
+    cp crates/verus-async/src/cancellation.rs "$tmp/verus-async/src/"
+    python3 scripts/mutate.py crates/ritsu/src/sync/token_steps.rs "$tmp/ritsu/src/sync/token_steps.rs" \
+        'flag.load(Ordering::Acquire)' 'flag.load(Ordering::Relaxed)'
+    if "$IRC11_VERUS" --verify-root --verify-function read_any_cancellation \
+       "$tmp/verus-memory/irc11/token.rs" >"$log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$log" ||
+       ! grep -Fq 'assert(end.contains(msg))' "$log"; then
+        cat "$log" >&2
+        exit 1
+    fi
+)
+echo "iRC11 rejected a relaxed subscriber load in the cancellation source."
 fi
 if [[ $share == even ]]; then exit 0; fi
 

@@ -13,7 +13,7 @@ verus! {
 // does not represent an allocation by the runtime. Fix any target key,
 // including a waiter whose waker compares equal to another's.
 #[verifier::spinoff_prover]
-fn ordered_values<W>(mut queue:BTreeMap<u128,W>,target:u128)->(items:Vec<W>)
+fn ordered_values<W>(queue:BTreeMap<u128,W>,target:u128)->(items:Vec<W>)
     requires btree_map_wf(&queue),queue@.contains_key(target),
         queue@.dom().len()<=usize::MAX,
     ensures items.len()==queue@.dom().len(),ahead(queue@,target).len()<items.len(),
@@ -21,30 +21,35 @@ fn ordered_values<W>(mut queue:BTreeMap<u128,W>,target:u128)->(items:Vec<W>)
 {
     let ghost start=queue@;
     let ghost rank=ahead(start,target).len();
+    let mut remaining=queue;
     let mut values=Vec::<W>::new();
     assert(start.contains_key(target));
     loop
         invariant
-            btree_map_wf(&queue),
+            start==queue@,start.contains_key(target),rank==ahead(start,target).len(),
+            btree_map_wf(&remaining),
             start.dom().len()<=usize::MAX,
-            values.len()+queue@.dom().len()==start.dom().len(),
-            if queue@.contains_key(target) {
-                values.len()+ahead(queue@,target).len()==rank && queue@[target]==start[target]
+            values.len()+remaining@.dom().len()==start.dom().len(),
+            if remaining@.contains_key(target) {
+                values.len()+ahead(remaining@,target).len()==rank && remaining@[target]==start[target]
             } else {
                 rank<values.len() && values@[rank as int]==start[target]
             },
-        decreases queue@.dom().len(),
+        decreases remaining@.dom().len(),
     {
-        let ghost before=queue@;
-        let Some((key,observer))=extract(&mut queue) else {
-            assert(queue@ =~= Map::<u128,W>::empty());
-            assert(before==queue@);
+        let ghost before=remaining@;
+        let Some((key,observer))=extract(&mut remaining) else {
+            assert(remaining@ =~= Map::<u128,W>::empty());
+            assert(before==remaining@);
             assert(!before.contains_key(target));
+            assert(remaining@.dom().len()==0);
+            assert(values.len()==start.dom().len());
+            assert(rank<values.len());
             return values;
         };
         proof {
-            assert(queue@.dom() =~= before.dom().remove(key));
-            assert(queue@.dom().len()+1==before.dom().len());
+            assert(remaining@.dom() =~= before.dom().remove(key));
+            assert(remaining@.dom().len()+1==before.dom().len());
             if before.contains_key(target) {
                 if key==target {
                     assert(ahead(before,target) =~= Set::<u128>::empty());
