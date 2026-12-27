@@ -159,7 +159,7 @@ proof without counting as a gap.
 | no-source | 8 |
 | model-only | 9 |
 | not-run | 0 |
-| direct | 82 |
+| direct | 80 |
 
 | Shared body | Production modules | Proof roots | Loom |
 | --- | --- | --- | --- |
@@ -349,7 +349,7 @@ proof without counting as a gap.
 | verus-async/machine `define_machine!` | verus-async/lib | ritsu/proofs/atomic_fleet, ritsu/proofs/atomic_pool, ritsu/proofs/e2e, ritsu/proofs/inline and 44 more | none |
 | verus-async/receipt `receipt_steps!` | verus-async/lib | ritsu/proofs/atomic_fleet, ritsu/proofs/atomic_pool, ritsu/proofs/inline, ritsu/proofs/inline_exit and 30 more | ritsu/join_set, ritsu/ticket_words |
 | verus-async/remote `remote_steps!` | verus-async/lib | ritsu/proofs/atomic_fleet, ritsu/proofs/atomic_pool, ritsu/proofs/control, ritsu/proofs/e2e and 42 more | ritsu/atomic_pool, ritsu/remote, ritsu/steal, ritsu/ticket_words |
-| verus-async/waiter `waiter_transitions!` | verus-async/lib | ritsu/proofs/drain, ritsu/proofs/e2e, ritsu/proofs/turnstile, verus-async/proofs/registration and 2 more | ritsu/credit, ritsu/drain, ritsu/native_sync, ritsu/registration |
+| verus-async/waiter `waiter_transitions!` | verus-async/lib | ritsu/proofs/cancellation, ritsu/proofs/drain, ritsu/proofs/e2e, ritsu/proofs/panic_payload and 7 more | ritsu/credit, ritsu/drain, ritsu/native_sync, ritsu/registration |
 | verus-memory/admission_links `admission_links!` | verus-memory/deque | ritsu/proofs/steal_dispatch, verus-memory/proofs/admission_progress, verus-memory/proofs/links | none |
 | verus-memory/admission_steps `admission_steps!` | verus-memory/deque | ritsu/proofs/steal_dispatch, verus-memory/proofs/admission, verus-memory/proofs/admission_progress, verus-memory/proofs/links | none |
 | verus-memory/anchor_steps `anchor_steps!` | verus-memory/strong | verus-memory/irc11/strong_anchor, verus-memory/irc11/strong_churn, verus-memory/irc11/strong_clear, verus-memory/irc11/strong_collect and 20 more | verus-memory/storage |
@@ -411,7 +411,7 @@ proof without counting as a gap.
 | verus-memory/strong_layout `owner_cas!` | verus-memory/strong | verus-memory/irc11/slab_claim, verus-memory/irc11/slab_node, verus-memory/irc11/slab_retire, verus-memory/irc11/strong_anchor and 32 more | verus-memory/storage |
 | verus-memory/strong_layout `owner_count!` | verus-memory/strong | verus-memory/irc11/strong_churn, verus-memory/irc11/strong_clear, verus-memory/irc11/strong_collect, verus-memory/irc11/strong_concurrent and 18 more | verus-memory/storage |
 | verus-memory/strong_layout `owner_init!` | verus-memory/strong | verus-memory/irc11/slab_claim, verus-memory/irc11/slab_node, verus-memory/irc11/slab_retire, verus-memory/irc11/strong_anchor and 32 more | verus-memory/storage |
-| verus-memory/strong_layout `owner_pointer!` | verus-memory/strong | verus-memory/proofs/index_progress, verus-memory/proofs/slab_node, verus-memory/proofs/slab_raw, verus-memory/proofs/strong_borrow and 5 more | verus-memory/storage |
+| verus-memory/strong_layout `owner_pointer!` | verus-memory/strong | verus-memory/irc11/slab_claim, verus-memory/irc11/slab_node, verus-memory/irc11/slab_retire, verus-memory/irc11/strong_anchor and 33 more | verus-memory/storage |
 | verus-memory/strong_layout `owner_value!` | verus-memory/strong | verus-memory/irc11/slab_claim, verus-memory/irc11/slab_node, verus-memory/irc11/slab_retire, verus-memory/irc11/strong_anchor and 32 more | verus-memory/storage |
 | verus-memory/strong_layout `release_owner!` | verus-memory/strong | verus-memory/irc11/slab_claim, verus-memory/irc11/slab_node, verus-memory/irc11/slab_retire, verus-memory/irc11/strong_anchor and 33 more | verus-memory/storage |
 | verus-memory/strong_layout `strong_layout!` | verus-memory/strong | verus-memory/irc11/slab_claim, verus-memory/irc11/slab_node, verus-memory/irc11/slab_retire, verus-memory/irc11/strong_anchor and 33 more | verus-memory/storage |

@@ -70,14 +70,12 @@ direct  crates/ritsu/src/runtime/atomic_pool.rs grow
 direct  crates/ritsu/src/runtime/atomic_pool.rs refuse
 direct  crates/ritsu/src/runtime/atomic_pool.rs submit
 direct  crates/ritsu/src/runtime/idle.rs leave
-direct  crates/ritsu/src/runtime/join_set.rs drop
 direct  crates/ritsu/src/runtime/vacancy.rs update
 direct  crates/ritsu/src/sim.rs advance
 direct  crates/ritsu/src/sim.rs drop
 direct  crates/ritsu/src/sim.rs register
 direct  crates/ritsu/src/stdio.rs read
 direct  crates/ritsu/src/supervisor.rs submit
-direct  crates/ritsu/src/sync.rs drop
 direct  crates/ritsu/src/ticket_executor.rs publish_claim
 direct  crates/ritsu/src/time/rate.rs acquire
 direct  crates/ritsu/src/time/rate.rs try_acquire
