@@ -378,7 +378,7 @@ def main(arguments):
     parser.add_argument("--changed", nargs="?", const="", metavar="REV")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--list", action="store_true")
-    parser.add_argument("--fresh", action="store_true")
+    parser.add_argument("--fresh", action="store_true", default=bool(os.getenv("RITSU_PROOF_FRESH")))
     parser.add_argument("-j", "--jobs", type=int, default=int(os.getenv("RITSU_PROOF_JOBS") or os.cpu_count() or 1))
     options = parser.parse_args(arguments)
     if sum((bool(options.names), options.changed is not None, options.all)) != 1:

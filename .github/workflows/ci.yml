@@ -3,36 +3,51 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Every suite, whatever passed before. See docs/ci.md.
+  schedule:
+    - cron: '7 18 * * *'
+  workflow_dispatch:
 permissions:
   contents: read
+  # Look up stored passes and the jobs of this run
+  actions: read
+env:
+  FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
 jobs:
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.decide.outputs.matrix }}
+      same: ${{ steps.decide.outputs.same }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: python3 scripts/test-ci-select.py
+      - id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $FULL == true ]]; then set -- --full; fi
+          python3 scripts/ci-select.py "$@"
+
   check:
+    needs: select
+    if: needs.select.outputs.matrix != '[]'
+    name: check (${{ matrix.suite }})
     # A long Miri run must not delay the next independent proof check.
     # Finish the current main job, then run its newest pending revision.
     concurrency:
-      group: suite-${{ github.workflow }}-${{ github.ref }}-${{ matrix.suite }}
+      group: suite-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ matrix.suite }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        suite:
-          - stable
-          - runtime-proofs
-          - library-proofs
-          - models
-          - liveness
-          - runtime-controls
-          - io-controls
-          - storage-controls
-          - comparison
-          - features
-          - uring
-          - miri-memory
-          - miri-tasks
-          - miri-sync
-          - miri-io
+        include: ${{ fromJSON(needs.select.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -49,12 +64,61 @@ jobs:
           path: .tools/proof-cache
           key: proofs-v1-${{ matrix.suite }}-${{ github.sha }}
           restore-keys: proofs-v1-${{ matrix.suite }}-
+      # Saved after the last step, and only if every step passed
+      - uses: actions/cache@v4
+        with:
+          path: .tools/passed
+          key: ${{ matrix.key }}
+      - run: mkdir -p .tools/passed && echo "$GITHUB_SHA" > .tools/passed/commit
       - run: bash scripts/check.sh ${{ matrix.suite }}
+        env:
+          RITSU_PROOF_FRESH: ${{ env.FULL == 'true' && '1' || '' }}
       - if: always() && endsWith(matrix.suite, '-proofs')
         uses: actions/cache/save@v4
         with:
           path: .tools/proof-cache
           key: proofs-v1-${{ matrix.suite }}-${{ github.sha }}
+
+  # A complete run failed in a suite that selection would have skipped.
+  missed:
+    needs: [select, check]
+    if: failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SAME: ${{ needs.select.outputs.same }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name' > failed
+          result=0
+          for suite in $(jq -r '.[]' <<< "$SAME"); do
+            if grep -Fqx "check ($suite)" failed; then
+              echo "::error title=Selection would have skipped this failure::$suite failed with inputs that passed before. Add the missing input to scripts/ci-select.py, or fix the unstable check."
+              echo "- $suite failed with inputs that passed before" >> "$GITHUB_STEP_SUMMARY"
+              result=1
+            fi
+          done
+          exit "$result"
+
+  shear:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      VERSION: 1.14.1
+      DIGEST: 282df08ba38e7fb2156d4e40bfd70bb9269c9c0563431d7865594ffcd422bb91
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: |
+          curl --retry 3 -fsSL "https://github.com/Boshen/cargo-shear/releases/download/v$VERSION/cargo-shear-x86_64-unknown-linux-gnu.tar.gz" -o "$RUNNER_TEMP/shear.tgz"
+          echo "$DIGEST  $RUNNER_TEMP/shear.tgz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/shear.tgz" -C ~/.cargo/bin cargo-shear
+      - run: bash scripts/shear.sh
 
   coverage:
     runs-on: ubuntu-24.04
