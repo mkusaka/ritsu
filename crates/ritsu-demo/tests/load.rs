@@ -2,7 +2,8 @@
 //!
 //! RITSU_DEMO_SECONDS sets the length of the main phase, RITSU_DEMO_CLIENTS
 //! the number of paste and chat clients of each kind, RITSU_DEMO_BACKEND the
-//! worker backend of the server. RITSU_DEMO_STEALING turns work stealing on.
+//! worker backend of the server, RITSU_DEMO_RESTARTS how often it is stopped
+//! under load. RITSU_DEMO_STEALING turns work stealing on.
 #![cfg(unix)]
 mod common;
 
@@ -412,13 +413,21 @@ impl Listener {
 async fn chat(ctl: Arc<Ctl>, id: usize, round: usize) -> Model {
     let name = format!("chat-{id}-{round}");
     if id % 2 == 0 {
-        let stream = Stream::connect(ctl.http).await.unwrap();
+        let stream = Stream::connect(ctl.http).await;
+        let Some(stream) = ctl.accept(stream, "chat connect") else {
+            return Model::new();
+        };
         let host = ctl.http.to_string();
         converse(ctl, stream, host, name).await;
     } else {
-        let stream = Stream::connect(ctl.https).await.unwrap();
-        let server = ServerName::try_from("localhost").unwrap();
-        let stream = ctl.connector.connect(server, stream).await.unwrap();
+        let secure = async {
+            let stream = Stream::connect(ctl.https).await?;
+            let server = ServerName::try_from("localhost").unwrap();
+            ctl.connector.connect(server, stream).await
+        };
+        let Some(stream) = ctl.accept(secure.await, "chat handshake") else {
+            return Model::new();
+        };
         let host = format!("localhost:{}", ctl.https.port());
         converse(ctl, stream, host, name).await;
     }
@@ -431,7 +440,8 @@ where
 {
     let request = ClientRequest::new(host, format!("/chat?name={name}"));
     let socket = ritsu_ws::connect(stream, &request, Config::default());
-    let socket: WebSocket<S> = socket.await.unwrap();
+    let socket: Option<WebSocket<S>> = ctl.accept(socket.await, "chat upgrade");
+    let Some(socket) = socket else { return };
     let (mut receiver, mut sender) = socket.into_split(S::into_halves);
     let sent = AtomicU64::new(0);
     let finished = AtomicBool::new(false);
@@ -718,38 +728,41 @@ fn load(driver: IoDriver) {
     }
     assert!(metric(&page, "demo_janitor_starts_total") > 1, "{page}");
 
-    // Stop under load.
-    let ctl = control(&site, &server);
-    let tasks = launch(&runtime, &site, &ctl, 3);
-    runtime.block_on(sleep(Duration::from_millis(1500)));
-    ctl.draining.store(true, SeqCst);
-    let start = Instant::now();
-    server.signal("-TERM");
-    let status = server.wait(DRAIN + Duration::from_secs(2));
-    let took = start.elapsed();
-    ctl.stop.cancel();
-    model.extend(runtime.block_on(finish(tasks)));
-    println!("{name} {backend}: stopped in {took:?} with {status}");
-    assert_eq!(status.code(), Some(0), "{}", read(&server.log));
+    for cycle in 0..env("RITSU_DEMO_RESTARTS", 2) {
+        // Stop under load, each time at another moment.
+        let ctl = control(&site, &server);
+        let tasks = launch(&runtime, &site, &ctl, 3 + cycle as usize);
+        let delay = 100 + cycle * 700 % 1900;
+        runtime.block_on(sleep(Duration::from_millis(delay)));
+        ctl.draining.store(true, SeqCst);
+        let start = Instant::now();
+        server.signal("-TERM");
+        let status = server.wait(DRAIN + Duration::from_secs(2));
+        let took = start.elapsed();
+        ctl.stop.cancel();
+        model.extend(runtime.block_on(finish(tasks)));
+        assert_eq!(status.code(), Some(0), "{}", read(&server.log));
 
-    // Everything acknowledged is there after a restart.
-    let mut server = site.start(&args);
-    runtime.block_on(async {
-        for (name, allowed) in &model {
-            let url = server.url(false, &format!("/pastes/{name}"));
-            let result = request(&probe, Method::Get, &url, Body::empty()).await;
-            let (status, _, body) = result.unwrap();
-            let found = (status == Status::OK).then(|| Content::verify(&body));
-            assert!(
-                allowed.contains(&found),
-                "{name}: {found:?}, not {allowed:?}"
-            );
-        }
-    });
-    println!(
-        "{name} {backend}: verified {} names after the restart",
-        model.len()
-    );
+        // Everything acknowledged is there after a restart.
+        server = site.start(&args);
+        let verify = async {
+            for (name, allowed) in &model {
+                let url = server.url(false, &format!("/pastes/{name}"));
+                let result = request(&probe, Method::Get, &url, Body::empty()).await;
+                let (status, _, body) = result.unwrap();
+                let found = (status == Status::OK).then(|| Content::verify(&body));
+                assert!(
+                    allowed.contains(&found),
+                    "{name}: {found:?}, not {allowed:?}"
+                );
+            }
+        };
+        runtime.block_on(verify);
+        println!(
+            "{name} {backend}: stopped after {delay} ms in {took:?}, verified {} names",
+            model.len()
+        );
+    }
     server.signal("-INT");
     assert_eq!(server.wait(DRAIN).code(), Some(0));
     runtime.shutdown();

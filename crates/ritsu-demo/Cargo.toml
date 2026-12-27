@@ -9,17 +9,25 @@ description = "A paste and chat service that uses the Ritsu crates together"
 # The whole program. Cargo unifies features in workspace builds, so without
 # this gate the tests of every other crate would run with diagnostics, signal
 # and process enabled.
-service = ["ritsu/diagnostics", "ritsu/process"]
+# The HTTPS connector is only for the clients in the tests.
+service = [
+    "dep:ritsu",
+    "dep:ritsu-http",
+    "dep:ritsu-tls",
+    "dep:ritsu-ws",
+    "ritsu/diagnostics",
+    "ritsu/process",
+    "ritsu-tls/http",
+]
 
 [dependencies]
-ritsu = { path = "../ritsu" }
-ritsu-http = { path = "../ritsu-http" }
-ritsu-tls = { path = "../ritsu-tls" }
-ritsu-ws = { path = "../ritsu-ws" }
+ritsu = { path = "../ritsu", optional = true }
+ritsu-http = { path = "../ritsu-http", optional = true }
+ritsu-tls = { path = "../ritsu-tls", optional = true }
+ritsu-ws = { path = "../ritsu-ws", optional = true }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
-ritsu-tls = { path = "../ritsu-tls", features = ["http"] }
 
 [[bin]]
 name = "ritsu-demo"
