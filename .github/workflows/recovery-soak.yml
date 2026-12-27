@@ -25,7 +25,11 @@ jobs:
           # Check both sides of the SQ-depth guard before the timed waves.
           # The replacement must survive an interrupted enter. Also test
           # the full batch while replacement capacity is still charged.
-          for case in native_loss_with_unentered_tail_never_replays_writes \
+          # A late error must not erase an earlier confirmed drain.
+          # A data tag later in that window must win its own slot first.
+          for case in drain_window_keeps_confirmation_and_dispatches_later_data_first \
+                      failed_drain_cannot_claim_slot_255_or_recycle_a_new_loan \
+                      native_loss_with_unentered_tail_never_replays_writes \
                       native_drain_reclaims_a_missing_completion_without_replay \
                       native_mixed_loss_recovers_full_batch_after_observer_disconnect; do
             timeout 60s cargo +stable test --release --locked -p ritsu --lib --features uring \
