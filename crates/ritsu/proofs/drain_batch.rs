@@ -418,6 +418,12 @@ fn no_tag_no_prepare<T,P:FnOnce(u64)->Option<T>>(
 mod recovery_budget {
     include!("ring_settlement.rs");
     verus! {
+    pub(super) fn unresolved<T>(slots:&[Option<T>])->(out:bool)
+        ensures !out <==> forall|j:int|0<=j<slots.len() ==> (#[trigger] slots@[j]).is_none(),
+    {
+        observed::count(slots)!=0
+    }
+
     // Count the live array in place. No second copy of a raw permission.
     pub(super) fn finish_scan<T>(capacity:usize,depth:usize,slots:&[Option<T>],exited:bool)
         ->(out:(usize,Option<usize>))
@@ -832,6 +838,8 @@ fn disconnected_window<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
 verus! {
 struct PhysicalScan {
     sq_depth:usize,
+    backup_push:bool,
+    backup_depth:usize,
     events:Vec<(u64,i32)>,
 }
 
@@ -858,9 +866,15 @@ fn disconnected_history<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
     let mut state=if eligible {Marker::Queued} else {Marker::Absent};
     let mut i=0usize;
     let ghost mut released=0nat;
+    let mut backup=Marker::Absent;
+    let mut scans=5u8;
+    let ghost mut charged=0nat;
+    let ghost mut attempted=false;
     while i<passes.len()
         invariant i<=passes.len(),slots.len()==old(slots).len(),
             size_of::<T>()>0,image.len()==slots.len(),
+            scans+charged==5,attempted==(scans==0),
+            backup!=Marker::Absent ==> state==Marker::Armed && attempted,
             state!=Marker::Absent ==> total==slots.len() && pending==0 && pushed,
             released+remaining(slots@,slots@.len())==remaining(old(slots)@,old(slots)@.len()),
             forall|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some()
@@ -882,6 +896,26 @@ fn disconnected_history<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
             assert forall|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some()
                 implies slots@[j]==old(slots)@[j] && slots@[j].unwrap().token<u64::MAX by {
                 assert(slots@[j]==prev[j]);
+            }
+        }
+        if recovery_budget::unresolved(slots) {
+            let old_left=scans;
+            let queued=backup;
+            let armed=matches!(state,Marker::Armed);
+            if cfg!(early_backup_control) && armed && scans==5 {scans=4;}
+            backup=backup_step(state,queued,&mut scans,|kind:Marker| {
+                if matches!(kind,Marker::Absent) && !w.backup_push {Marker::Absent}
+                else {marker_state(Marker::Queued,w.backup_depth)}
+            });
+            proof {
+                if armed && old_left>0 {charged=charged+1;}
+                assert(scans+charged==5);
+                if armed && old_left==1 {
+                    assert(!attempted && queued==Marker::Absent);
+                    attempted=true;
+                    assert(!w.backup_push ==> backup==Marker::Absent);
+                }
+                if queued==Marker::Armed {assert(backup==Marker::Armed);}
             }
         }
         i+=1;

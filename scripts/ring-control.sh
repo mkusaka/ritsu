@@ -370,3 +370,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs -
     exit 1
 fi
 echo 'Rejected refunding an empty write history before owner exit.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs --cfg early_backup_control --verify-root --verify-function disconnected_history >"$tmp/backup" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/backup" ||
+   ! grep -Fq 'assert(scans+charged==5)' "$tmp/backup"; then
+    cat "$tmp/backup" >&2
+    exit 1
+fi
+echo 'Rejected charging two backup ticks on the first armed scan.'

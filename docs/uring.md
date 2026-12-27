@@ -1092,7 +1092,13 @@ The final scan borrows the same array for the outstanding count and
 settles the reservation with the observed owner exit. No second array
 of allocation rights is required. A mutation treats scanning as exit.
 The original push decision, acquired depths and authentic events are
-inputs. The client does not derive the redundant NOP countdown.
+inputs. After each window the shared outstanding scan determines whether to
+advance the backup drain. Only unresolved scans with an armed primary
+consume one of five ticks. The zero transition allows one fresh attempt.
+An interrupted backup can retry its enter without recharging the counter.
+The secondary marker never independently authorizes bulk release.
+Backup push acceptance and the SQ depth on return are observations.
+A control charges two ticks on the first armed scan.
 
 ### Returning a loan to the oldest observer
 
