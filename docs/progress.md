@@ -2616,3 +2616,15 @@ It does not imply an eventfd write. Large bursts improved on this runner,
 but single-task results vary and the burst heuristic increased CPU cost
 for singles. No default changes. Idle CPU, mixed I/O and timer tails still
 need evaluation before enabling any nonzero budget.
+
+## Concurrency, reclamation and group withdrawal at cb33359
+
+| Area | Execution | Verification | Performance | Trust and remaining work |
+| --- | --- | --- | --- | --- |
+| FIFO | Fair reservation checks and callback dispatch now share runtime steps. | [Fair queue and payload clients](https://github.com/mkusaka/ritsu/actions/runs/52070359329) check ownership at selected push and pop. Tests exercise cancellation, reentry and hostile wakes. | No new throughput comparison in this change. | Standard maps, lock exclusion and callback isolation still underpin the argument. |
+| Storage | Two publishers compete for the last queue slot across close. A live observer hands off the same allocation twice. | [Native, Loom, Miri and iRC11](https://github.com/mkusaka/ritsu/actions/runs/52070359329) exercise the handoff. [Close controls](https://github.com/mkusaka/ritsu/actions/runs/52070287738) check rollback. Once closed, only the owner can remove accepted items. | No new allocation or latency baseline. | The handoff proof assumes the mailbox transfer and an isolated pair of participants. It does not justify replacing admission locks. |
+| Runtime | Worker cleanup includes outstanding count reads during destructor reentry. | [Temporal discharge](https://github.com/mkusaka/ritsu/actions/runs/52069879358) follows the actual withdrawal log through claims and migrations. The control retaining an obligation fails verification. | No new migration benchmark. | Progress requires fair service. Partial result collection and physical reclamation need separate evidence. |
+
+The [driver decision](defaults.md) now includes two successful performance
+runs. The earlier microbenchmarks diagnose submission costs. The separate
+shutdown issue in the [plan](plan.md) still needs its own regression check.
