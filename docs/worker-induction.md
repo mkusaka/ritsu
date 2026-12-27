@@ -403,10 +403,40 @@ guard must fail verification. The regression in `tests/spawn.rs` holds
 both workers until the timeout, with one blocked inside the notification
 for the stolen job. Neither that job nor any executor installation of
 it may precede cleanup. The check does not prevent shutdown racing a
-later event between installation and a tick. The worker passes a present pool to dispatch. The
+later event between installation and a tick.
+
+The worker passes a present pool to dispatch. The
 projected admission expression therefore requires a rescan, even when
 the original local queue had no successor. A completed ticket tick
 also continues before parking. The check extracts these two conditions
 from `runtime.rs` and `runtime/ticket_pool.rs`. Controls remove the
 pool test and ignore a successful tick. The result assumes the scan
 with no admission and a failed ticket tick run no other user code.
+
+## Abandonment after ownership transfer
+
+`execution::abandoned_transfer` checks the closed-destination branch
+with the fleet invariant. Here Install means the reservation moved to
+the thief, before executor installation. After a destination Stop,
+Release must account for the credit at that worker. The source remains
+one credit lower, the destination returns to its former count and a
+second Release is disabled. Retirement leaves one cleanup right and no
+poll or ticket rights. Finishing the waiting slot transfers its exact
+observer and installs the supplied cancellation once.
+
+The proof uses the actual `transfer_live`, `release_live` and `finish`
+operations. The counter decrement represents accounting for this one
+return. The runtime can defer that decrement and drain other credits
+together. The connection from the projected post-callback guard to
+this particular Stop, identity of the dropped job, completion of user
+destructors and eventual wake delivery remain assumptions.
+
+`callback_interval` permits any finite enabled trace while the stolen
+entry is inaccessible inside a callback. Other jobs can take arbitrary
+steps, including refilling the source. This job can receive an abort
+request and workers may stop. The new owner and the fresh, unpolled
+rights must persist. A closed destination cannot reopen in that interval.
+`retire_after_callback` then discharges the credit at the current
+destination count, even if unrelated jobs changed it during notification.
+Exclusive access to the held entry and consistency of the initial
+installation remain premises.

@@ -232,6 +232,64 @@ fn move_credit(Ghost(f): Ghost<Fleet>, Ghost(cap): Ghost<nat>,
     transfer_live(src,dst);
 }
 
+// The destination closed while the successful thief was executing a
+// notification. Account for the transferred credit at its new owner.
+// The physical pending count can be drained later by that inbox.
+#[verifier::spinoff_prover]
+fn abandoned_transfer<R,W>(Ghost(f):Ghost<Fleet>,Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,
+        Ghost(w):Ghost<nat>,src:&mut usize,dst:&mut usize,slot:&mut Slot<R,W>,cancelled:R)
+        ->(out:Result<Option<W>,R>)
+    requires consistent(f,cap),allowed(f,cap,j,Action::Install(w)),w!=f.jobs[j].owner,
+        *old(src)==f.workers[f.jobs[j].owner].live,*old(dst)==f.workers[w].live,
+        matches!(*old(slot),Slot::Waiting(_)),
+    ensures *final(src)+1==*old(src),*final(dst)==*old(dst),
+        *final(slot)==Slot::<R,W>::Finished(cancelled),
+        out==match *old(slot) {Slot::Waiting(observer)=>Ok(observer),_=>Err(cancelled)},
+        ({
+            let moved=evolve(f,j,Action::Install(w));
+            let stopped=evolve(moved,j,Action::Stop(w));
+            let retired=evolve(stopped,j,Action::Release);
+            &&& allowed(moved,cap,j,Action::Stop(w)) && allowed(stopped,cap,j,Action::Release)
+            &&& consistent(retired,cap) && !allowed(retired,cap,j,Action::Release)
+            &&& retired.jobs[j].owner==w && retired.jobs[j].released
+            &&& retired.workers[w].live==*final(dst)
+            &&& retired.workers[f.jobs[j].owner].live==*final(src)
+            &&& tickets(retired.jobs[j].rights)+retired.jobs[j].rights.polling==0
+            &&& retired.jobs[j].rights.cleanup==1
+        }),
+{
+    let ghost previous=*slot;
+    let ghost moved=evolve(f,j,Action::Install(w));
+    let ghost stopped=evolve(moved,j,Action::Stop(w));
+    let ghost retired=evolve(stopped,j,Action::Release);
+    move_credit(Ghost(f),Ghost(cap),Ghost(j),Ghost(w),src,dst);
+    proof {
+        assert(sound(f.jobs[j]));
+        assert(moved.jobs[j].rights==fresh());
+        assert(*dst==*old(dst)+1);
+        preserve(moved,cap,j,Action::Stop(w));
+        preserve(stopped,cap,j,Action::Release);
+        retire_invalidates_tickets(fresh());
+        assert(retired.jobs[j].rights==owner_retire(fresh()));
+    }
+    let _=release_live(dst,None);
+    let out=finish(slot,cancelled);
+    proof {
+        let t=cleanup_refines_sender_drop(fresh(),previous,cancelled,*slot,out);
+        // The queue_or_join side discharges cleanup. No wake dispatch
+        // is needed for this state change.
+        assert(queue_or_join(retired.jobs[j].rights,t));
+        let settle=Action::Local(Event::Wake,t);
+        assert(allowed(retired,cap,j,settle));
+        preserve(retired,cap,j,settle);
+        let done=evolve(retired,j,settle);
+        assert(done.jobs[j].rights.destroyed==1);
+        assert(done.jobs[j].rights.written==1);
+        assert(!allowed(done,cap,j,Action::Release));
+    }
+    out
+}
+
 spec fn follows(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat)->bool {
         forall|i:int| 0<=i<events.len() ==> (
             allowed(states[i],cap,events[i].0,events[i].1)
@@ -253,5 +311,77 @@ proof fn trace(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,n:nat)
     }
 }
 
+
+spec fn held_for_callback(f:Fleet,j:Job,w:nat)->bool {
+    &&& f.jobs.contains_key(j)
+    &&& f.jobs[j].local && f.jobs[j].owner==w && !f.jobs[j].released
+    &&& f.jobs[j].rights==fresh()
+}
+
+spec fn concurrent(j:Job,step:(Job,Action))->bool {
+    step.0!=j || step.1 is Stop || step.1 is Request
+}
+
+// During a returning vacancy callback no other thread may poll the
+// transferred payload. Requests and closure are allowed at any point.
+#[verifier::spinoff_prover]
+proof fn callback_interval(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,
+        n:nat,j:Job,w:nat)
+    requires states.len()==events.len()+1,n<=events.len(),consistent(states[0],cap),
+        follows(states,events,cap),held_for_callback(states[0],j,w),
+        forall|i:int|0<=i<n ==> concurrent(j,events[i]),
+    ensures consistent(states[n as int],cap),held_for_callback(states[n as int],j,w),
+        states[0].jobs[j].aborted ==> states[n as int].jobs[j].aborted,
+        (forall|i:int|0<=i<=n && (#[trigger] states[i]).workers[w].closed
+            ==> states[n as int].workers[w].closed),
+    decreases n,
+{
+    if n>0 {
+        callback_interval(states,events,cap,(n-1) as nat,j,w);
+        let i=n-1;
+        let pre=states[i];
+        let (k,a)=events[i];
+        let post=states[i+1];
+        assert(post==evolve(pre,k,a));
+        assert(concurrent(j,events[i]));
+        no_reuse(pre,cap,k,a,j);
+        preserve(pre,cap,k,a);
+        match a {
+            Action::Stop(_)=>{},
+            Action::Request=>{},
+            _=>{assert(k!=j);}
+        }
+        assert(pre.workers[w].closed ==> post.workers[w].closed);
+        assert forall|k:int|0<=k<=n && (#[trigger] states[k]).workers[w].closed
+                implies post.workers[w].closed by {
+            if k<=i {assert(pre.workers[w].closed);}
+        }
+    }
+}
+
+#[verifier::spinoff_prover]
+proof fn retire_after_callback(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,
+        j:Job,w:nat,at:int)
+    requires states.len()==events.len()+1,consistent(states[0],cap),
+        follows(states,events,cap),held_for_callback(states[0],j,w),
+        forall|i:int|0<=i<events.len() ==> concurrent(j,events[i]),
+        0<=at<states.len(),states[at].workers[w].closed,
+    ensures ({
+        let end=states[events.len() as int];
+        let next=evolve(end,j,Action::Release);
+        &&& allowed(end,cap,j,Action::Release)
+        &&& consistent(next,cap) && next.jobs[j].owner==w
+        &&& next.jobs[j].released && !allowed(next,cap,j,Action::Release)
+        &&& next.jobs[j].rights==owner_retire(fresh())
+        &&& next.workers[w].live+1==end.workers[w].live
+    }),
+{
+    callback_interval(states,events,cap,events.len(),j,w);
+    let end=states[events.len() as int];
+    assert(end.workers[w].closed);
+    assert(ties(end,w,j));
+    super::release(end.workers[w],j,cap);
+    preserve(end,cap,j,Action::Release);
+}
 }
 }
