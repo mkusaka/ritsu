@@ -2771,3 +2771,102 @@ fn readers_can_drain_after_both_commit_and_final_close_callbacks_fail() {
     assert_eq!(once(first.as_mut()), Poll::Ready(Err(channel::RecvError)));
     assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
 }
+
+mod exclusive_orphan {
+    use super::*;
+
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    impl Count {
+        fn polls(&self) -> usize {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    fn pending<F: Future + Unpin>(future: &mut F, calls: &Arc<Count>) {
+        let wake = Waker::from(calls.clone());
+        let mut cx = Context::from_waker(&wake);
+        assert!(Pin::new(future).poll(&mut cx).is_pending());
+    }
+
+    fn forget<F: Future + Unpin>(mut future: F, calls: &Arc<Count>) {
+        pending(&mut future, calls);
+        std::mem::forget(future);
+    }
+
+    #[test]
+    fn mpsc_receiver_replaces_a_forgotten_registration() {
+        let (tx, mut rx) = channel::mpsc::bounded(1);
+        let old = Arc::new(Count::default());
+        let live = Arc::new(Count::default());
+        forget(rx.recv(), &old);
+        let mut current = rx.recv();
+        pending(&mut current, &live);
+        tx.try_send(7).unwrap();
+        assert_eq!(live.polls(), 1);
+        assert_eq!(old.polls(), 0);
+        assert_eq!(Arc::strong_count(&old), 1);
+        assert_eq!(once(Pin::new(&mut current)), Poll::Ready(Ok(7)));
+    }
+
+    #[test]
+    fn spsc_sender_replaces_a_forgotten_registration() {
+        let (mut tx, mut rx) = channel::spsc::bounded(1);
+        let old = Arc::new(Count::default());
+        let live = Arc::new(Count::default());
+        tx.try_send(7).unwrap();
+        forget(tx.send(8), &old);
+        let mut current = tx.send(9);
+        pending(&mut current, &live);
+        assert_eq!(rx.try_recv(), Ok(7));
+        assert_eq!(live.polls(), 1);
+        assert_eq!(old.polls(), 0);
+        assert_eq!(Arc::strong_count(&old), 1);
+        assert_eq!(once(Pin::new(&mut current)), Poll::Ready(Ok(())));
+        assert_eq!(rx.try_recv(), Ok(9));
+    }
+
+    #[test]
+    fn spsc_receiver_can_cancel_a_replacement_before_the_next_wait() {
+        let (mut tx, mut rx) = channel::spsc::bounded(1);
+        let old = Arc::new(Count::default());
+        let live = Arc::new(Count::default());
+        forget(rx.recv(), &old);
+        pending(&mut rx.recv(), &live);
+        assert_eq!(Arc::strong_count(&old), 1);
+        assert_eq!(Arc::strong_count(&live), 1);
+        let mut current = rx.recv();
+        pending(&mut current, &live);
+        tx.try_send(8).unwrap();
+        assert_eq!(old.polls(), 0);
+        assert_eq!(live.polls(), 1);
+        assert_eq!(once(Pin::new(&mut current)), Poll::Ready(Ok(8)));
+    }
+
+    #[test]
+    fn an_already_selected_or_orphaned_call_does_not_reserve_a_value() {
+        let (mut tx, mut rx) = channel::spsc::bounded(1);
+        let old = Arc::new(Count::default());
+        forget(rx.recv(), &old);
+        tx.try_send(1).unwrap();
+        assert_eq!(old.polls(), 1);
+        assert_eq!(once(Pin::new(&mut rx.recv())), Poll::Ready(Ok(1)));
+        tx.try_send(2).unwrap();
+        let mut prior = tx.send(3);
+        pending(&mut prior, &old);
+        assert_eq!(rx.try_recv(), Ok(2));
+        assert_eq!(old.polls(), 2);
+        std::mem::forget(prior);
+        tx.try_send(4).unwrap();
+        assert_eq!(rx.try_recv(), Ok(4));
+        forget(rx.recv(), &old);
+        drop(tx);
+        assert_eq!(old.polls(), 3);
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+    }
+}

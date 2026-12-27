@@ -651,7 +651,7 @@ def check_private_drop(fifo, rendezvous):
             "crate::primitives::run_batch(actions,|action|match action{",
             "Action::Retire(waker)=>drop(waker),Action::Wake(waker)=>waker.wake(),",
             "Action::Discard=>drop(input.take()),")
-    ordered(body(fifo, "impl<T,P,const SEND:bool> Drop for Subscription"),
+    ordered(body(fifo, "impl<T,P,const SEND:bool,const ONE:bool> Drop for Subscription"),
             "if self.pending.role.ticket.is_none(){",
             "if SEND && std::mem::needs_drop::<P>() && self.pending.payload.is_some(){",
             "abandon_input(None,None,&mut self.pending.payload);}return;}",

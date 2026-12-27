@@ -405,6 +405,17 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
     if channel.count(".hint.publish(") != 3 or channel.count(".hint.probe(") != 1:
         raise ValueError("review all channel probe sites")
     queue = body(fair, "impl FairQueue")
+    exact(queue, "fn recover_exclusive(", """
+        if ticket.is_none(){*ticket=self.waiting.first();}
+    """)
+    for endpoint, method, argument, exclusive in [
+        ("SingleSender", "send", "value", "true"),
+        ("SingleReceiver", "recv", "", "true"),
+        ("Sender", "send", "value", "false"),
+        ("Receiver", "recv", "", "false"),
+    ]:
+        exact(body(channel, f"impl<T> {endpoint}<T>"), f"pub fn {method}(",
+              f"self.0.{method}::<{exclusive}>({argument})")
     exact(queue, "fn unreserved(", "reservation::unreserved(available,self.overdue.len())")
     exact(queue, "fn admits(", "reservation::admits(available,self.overdue.range(..ticket).count())")
     if "letforward=ifavailable>0&&reservation::earlier_waiter(choice,id){" not in proof:
@@ -519,6 +530,7 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         let mut state=self.shared.state.lock().unwrap();
         let available=state.available(SEND,self.shared.limit);
         let closed=state.closed;
+        if ONE{Self::queue(&mut state).recover_exclusive(&mut self.pending.role.ticket);}
         if crate::coop::exhausted()&&Self::queue(&mut state).grantable(self.pending.role.ticket,available,closed){
             drop(state);retire_committed(Some(wake));return crate::coop::defer(cx);
         }
@@ -800,6 +812,10 @@ if __name__ == "__main__":
     )]
     check(*inputs)
     changes = [
+        (0, "*ticket=self.waiting.first()", "*ticket=None"),
+        (2, "ifONE{Self::queue", "if!ONE{Self::queue"),
+        (2, "self.0.send::<true>", "self.0.send::<false>"),
+        (2, "self.0.recv::<false>", "self.0.recv::<true>"),
         (2, "Self(self.0.clone())", "Self(self.0)"),
         (2, "common!(Receiver);", "observers!(Receiver);"),
         (2, "final_endpoint(SEND)", "final_endpoint(!SEND)"),

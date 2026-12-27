@@ -353,15 +353,15 @@ pub fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
 // Each successful transfer wakes at most one asynchronous peer. A ticket
 // removed by the peer carries a retry opportunity, never ownership of data.
 // Cancelling it must forward the wake while the condition still holds.
-struct Subscription<'a, T, P, const SEND: bool> {
+struct Subscription<'a, T, P, const SEND: bool, const ONE: bool = false> {
     shared: &'a Shared<T>,
     pending: Suspended<P, SEND>,
 }
 // The payload is never structurally pinned. No pinned reference to it
 // escapes and the commit consumes it by value, even for a !Unpin message.
-impl<T, P, const SEND: bool> Unpin for Subscription<'_, T, P, SEND> {}
+impl<T, P, const SEND: bool, const ONE: bool> Unpin for Subscription<'_, T, P, SEND, ONE> {}
 
-impl<T, P, const SEND: bool> Subscription<'_, T, P, SEND> {
+impl<T, P, const SEND: bool, const ONE: bool> Subscription<'_, T, P, SEND, ONE> {
     fn queue(state: &mut State<T>) -> &mut FairQueue {
         route::<_, SEND>(&mut state.readers, &mut state.writers)
     }
@@ -419,6 +419,9 @@ impl<T, P, const SEND: bool> Subscription<'_, T, P, SEND> {
         let mut state = self.shared.state.lock().unwrap();
         let available = state.available(SEND, self.shared.limit);
         let closed = state.closed;
+        if ONE {
+            Self::queue(&mut state).recover_exclusive(&mut self.pending.role.ticket);
+        }
         // Waiting observers still need a refresh on an exhausted poll.
         // Defer only an actual grant, keeping any selected ticket live.
         if crate::coop::exhausted()
@@ -459,7 +462,7 @@ impl<T, P, const SEND: bool> Subscription<'_, T, P, SEND> {
     }
 }
 
-impl<T> Future for Subscription<'_, T, T, true> {
+impl<T, const ONE: bool> Future for Subscription<'_, T, T, true, ONE> {
     type Output = Result<(), SendError<T>>;
     #[inline(always)]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -476,7 +479,7 @@ impl<T> Future for Subscription<'_, T, T, true> {
     }
 }
 
-impl<T> Future for Subscription<'_, T, (), false> {
+impl<T, const ONE: bool> Future for Subscription<'_, T, (), false, ONE> {
     type Output = Result<T, RecvError>;
     #[inline(always)]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -558,7 +561,7 @@ fn abandon_input<T>(old: Option<Waker>, forward: Option<Waker>, input: &mut Opti
     });
 }
 
-impl<T, P, const SEND: bool> Drop for Subscription<'_, T, P, SEND> {
+impl<T, P, const SEND: bool, const ONE: bool> Drop for Subscription<'_, T, P, SEND, ONE> {
     #[inline]
     fn drop(&mut self) {
         if self.pending.role.ticket.is_none() {
@@ -672,7 +675,7 @@ impl<T> Producers<T> {
     }
 
     /// Cancelling a pending send discards its uncommitted value.
-    fn send(&self, value: T) -> Subscription<'_, T, T, true> {
+    fn send<const ONE: bool>(&self, value: T) -> Subscription<'_, T, T, true, ONE> {
         Subscription {
             shared: &self.shared,
             pending: suspend(value),
@@ -695,7 +698,7 @@ impl<T> Consumers<T> {
         Ok(value)
     }
     /// Cancelling a receive before Ready consumes nothing.
-    fn recv(&self) -> Subscription<'_, T, (), false> {
+    fn recv<const ONE: bool>(&self) -> Subscription<'_, T, (), false, ONE> {
         Subscription {
             shared: &self.shared,
             pending: suspend(()),
@@ -798,7 +801,7 @@ impl<T> Sender<T> {
         &self,
         value: T,
     ) -> impl std::future::Future<Output = Result<(), SendError<T>>> + '_ {
-        self.0.send(value)
+        self.0.send::<false>(value)
     }
 }
 
@@ -819,7 +822,7 @@ impl<T> Receiver<T> {
     /// # Panics
     /// The future panics if polled again after completing.
     pub fn recv(&self) -> impl std::future::Future<Output = Result<T, RecvError>> + '_ {
-        self.0.recv()
+        self.0.recv::<false>()
     }
     /// Block the thread until a value arrives or the channel is closed and
     /// drained. For dedicated blocking threads. Never call this from a future,
@@ -878,7 +881,7 @@ impl<T> SingleSender<T> {
         &mut self,
         value: T,
     ) -> impl std::future::Future<Output = Result<(), SendError<T>>> + '_ {
-        self.0.send(value)
+        self.0.send::<true>(value)
     }
 }
 impl<T> SingleReceiver<T> {
@@ -892,7 +895,7 @@ impl<T> SingleReceiver<T> {
     /// # Panics
     /// The future panics if polled again after completing.
     pub fn recv(&mut self) -> impl std::future::Future<Output = Result<T, RecvError>> + '_ {
-        self.0.recv()
+        self.0.recv::<true>()
     }
     /// Block the thread until a value arrives or the channel is closed and
     /// drained. Never call this from a future, because it stalls the executor.
@@ -1147,7 +1150,7 @@ mod budget_tests {
         let mut other = Context::from_waker(&waker);
         assert!(older.as_mut().poll(&mut cx).is_pending());
         assert!(next.as_mut().poll(&mut other).is_pending());
-        let mut fresh = tx.0.send(5);
+        let mut fresh = tx.0.send::<false>(5);
         // Reproduce the second lock acquisition after two concurrent
         // receives. Only the first receiver selected a waiting writer.
         assert_eq!(rx.try_recv(), Ok(1));

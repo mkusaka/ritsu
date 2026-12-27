@@ -37,6 +37,16 @@ impl FairQueue {
         reservation::admits(available, self.overdue.range(..ticket).count())
     }
 
+    // A new exclusive borrow proves that any older operation cannot
+    // be polled again. A forgotten future may have left one registration.
+    // Refresh that ticket in poll(), retiring the old waker after unlock.
+    // An already selected observer is absent and cannot be reclaimed.
+    pub(super) fn recover_exclusive(&self, ticket: &mut Option<Ticket>) {
+        if ticket.is_none() {
+            *ticket = self.waiting.first();
+        }
+    }
+
     // Only the exhausted path needs a non-mutating preview. A waiter
     // still present in the map must refresh its observer before sleeping.
     pub(super) fn grantable(&self, ticket: Option<Ticket>, available: usize, closed: bool) -> bool {
