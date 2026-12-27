@@ -517,3 +517,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/active_prefix.rs
     exit 1
 fi
 echo 'Rejected losing a prior completion at an invalid receipt.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs --cfg split_live_charge_control --verify-only-module recovery_budget --verify-function finish_scan >"$tmp/partial" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/partial" ||
+   ! grep -Fq 'out.1.is_some() ==> out.1==Some(depth)' "$tmp/partial"; then
+    cat "$tmp/partial" >&2
+    exit 1
+fi
+echo 'Rejected a partial refund that conserves the sum but spends a live ring credit.'
