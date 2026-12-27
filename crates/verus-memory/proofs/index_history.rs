@@ -172,8 +172,10 @@ fn extract<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,steal:bool,oldest:bo
     ensures ready(q,final(r)), closed(final(r).bytes)==closed(old(r).bytes),
         match out {
             None => final(r).bytes==old(r).bytes && final(r).owned==old(r).owned
+                && final(r).bits.value()==old(r).bits.value()
                 && (if steal || oldest {blocked(old(r).bytes)} else {len(old(r).bytes)==0}),
             Some((id,p,right)) => old(r).owned.dom().contains(id)
+                && id<7 && final(r).bits.value()==old(r).bits.value()|(1u8<<id)
                 && right@==old(r).owned[id] && allocated(p,&right@)
                 && final(r).owned==old(r).owned.remove(id)
                 && (if oldest {matched_oldest(old(r).bytes,final(r).bytes,id)}
@@ -482,5 +484,37 @@ fn thief_reclaim<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,oldest:bool)
             Some((id,value))
         }
     }
+}
+}
+
+verus! {
+fn retry_box<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,value:T,local:bool)
+    ->(out:(u8,T))
+    requires ready(q,old(r)),old(r).bits.value()==0,len(old(r).bytes)==7,!closed(old(r).bytes),
+    ensures ready(q,final(r)),final(r).bits.value()==0,len(final(r).bytes)==7,
+        out.0<7,out.0==ids(old(r).bytes)[0],occupied_value(old(r),out.0)==Some(out.1),
+        occupied_value(final(r),out.0)==Some(value),
+        final(r).owned.remove(out.0)==old(r).owned.remove(out.0),
+        contents(final(r).bytes)==contents(old(r).bytes).remove(0).push(
+            if local {(out.0+128) as u8} else {out.0}),
+{
+    let (p,token)=pack(value);
+    let Err(returned)=insert(q,Tracked(&mut *r),p,token,local) else {assert(false);unreachable!()};
+    let (id,prior,receipt)=extract(q,Tracked(&mut *r),false,false).unwrap();
+    proof {
+        projection(old(r).bytes);
+        assert(contents(old(r).bytes)[0]==old(r).bytes[0]);
+        assert(id==ids(old(r).bytes)[0]);
+        assert(receipt@==old(r).owned[id]);
+        sole_return(id);
+        assert((0u8|(1u8<<id))==(1u8<<id)) by(bit_vector);
+        assert(r.bits.value()==1u8<<id);
+    }
+    let Ok(selected)=insert(q,Tracked(&mut *r),p,returned,local) else {assert(false);unreachable!()};
+    assert(selected==id);
+    assert(r.owned.remove(id) =~= old(r).owned.remove(id));
+    assert(r.owned[id]==token@);
+    let old_value=box_extract!(prior,consume(prior,receipt)).unwrap();
+    (id,old_value)
 }
 }

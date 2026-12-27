@@ -3506,3 +3506,20 @@ The inline case moves a boxed sentinel into the leased cell to retain
 an allocation identity that is independent of the queue. The test
 pauses after placement, closes, resumes, and checks the original
 handle, no pending ticket, empty slot and complete sealed mask.
+
+### B290. Saturated queue retry with one returned credit
+
+The quiescent extraction clients can expose the bit added by the
+actual release OR. A failed claim changes no bit. In the inline
+client, reject an offer against a full queue, pop the owner's oldest
+item and retry the very same value. Only the retired seat can be
+reused. The other six occupants survive in order with unchanged
+affinity and the mask returns to zero.
+
+### B291. Keeping the old receipt live across boxed retry
+
+The full-queue client can retry the identical input pointer and
+linear receipt. It delays consuming the removed head's receipt
+until after the new allocation has been published into that same
+physical cell. The other six receipts are unchanged. This argument
+does not assume distinct pointer addresses for zero-sized values.

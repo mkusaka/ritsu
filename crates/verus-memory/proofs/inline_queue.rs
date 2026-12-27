@@ -166,8 +166,10 @@ fn extract<T>(q:&mut Inline<T>,steal:bool,oldest:bool)->(out:Option<(u8,T)>)
         closed(final(q).bytes@)==closed(old(q).bytes@),
         match out {
             None=>final(q).bytes@==old(q).bytes@ && final(q).cells@==old(q).cells@
+                && final(q).bits@.value()==old(q).bits@.value()
                 && (if steal || oldest {blocked(old(q).bytes@)} else {len(old(q).bytes@)==0}),
             Some((id,v))=>id<7 && old(q).cells@[id as int].value()==Some(v)
+                && final(q).bits@.value()==old(q).bits@.value()|(1u8<<id)
                 && final(q).cells@[id as int].value().is_none()
                 && (if oldest {matched_oldest(old(q).bytes@,final(q).bytes@,id)}
                     else {matched(old(q).bytes@,final(q).bytes@,id,steal)})

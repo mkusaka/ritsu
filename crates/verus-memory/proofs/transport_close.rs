@@ -72,11 +72,27 @@ fn return_credit(mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,id:u8,
     requires old(bits).id()==mask.id(),live_word(low(old(bits).value()),now,slots),
         id<7,slots[id]==Phase::Returned,
     ensures final(bits).id()==mask.id(),(final(bits).value()>=128)==(old(bits).value()>=128),
+        final(bits).value()==old(bits).value()|(1u8<<id),
         live_word(low(final(bits).value()),now,slots.insert(id,Phase::Free)),
 {
     let prior=mask.fetch_or(Tracked(bits),released(id));
     proof {projection_mask(prior,id);}
     let returned=prior & 127;
     let _=return_cut(returned,id,Ghost(plain(now)),Ghost(slots));
+}
+}
+
+verus! {
+proof fn sole_return(id:u8)
+    requires id<7,
+    ensures 0<(1u8<<id)<128,choose_slot(1u8<<id)==(id,0u8),
+{
+    let bit=1u8<<id;
+    assert(0u8<bit && bit<128u8) by(bit_vector)
+        requires id<7u8,bit==1u8<<id;
+    selection(bit);
+    let (k,left)=choose_slot(bit);
+    assert(k==id && left==0u8) by(bit_vector)
+        requires k<7u8,id<7u8,left|(1u8<<k)==(1u8<<id),left&(1u8<<k)==0u8;
 }
 }

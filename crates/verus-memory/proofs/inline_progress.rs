@@ -222,3 +222,42 @@ fn last_offer<T>(q:&mut Inline<T>,value:T,local:bool)->(out:(Option<T>,Vec<T>))
     (rejected,items)
 }
 }
+
+verus! {
+fn retry_saturated<T>(q:&mut Inline<T>,value:T,local:bool)->(out:(u8,T))
+    requires ready(old(q)),old(q).bits@.value()==0,len(old(q).bytes@)==7,!closed(old(q).bytes@),
+    ensures ready(final(q)),final(q).bits@.value()==0,len(final(q).bytes@)==7,
+        out.0<7,out.0==ids(old(q).bytes@)[0],out.1==original_inline(old(q),0),
+        final(q).cells@[out.0 as int].value()==Some(value),
+        contents(final(q).bytes@)==contents(old(q).bytes@).remove(0).push(
+            if local {(out.0+128) as u8} else {out.0}),
+        forall|k:int|0<=k<7 && k!=out.0 ==>
+            #[trigger] final(q).cells@[k].value()==old(q).cells@[k].value(),
+{
+    let returned=insert(&mut *q,value,local).unwrap_err();
+    let ghost unchanged=q.cells@;
+    let (id,prior)=extract(&mut *q,false,false).unwrap();
+    proof {
+        projection(old(q).bytes@);
+        assert(contents(old(q).bytes@)[0]==old(q).bytes@[0]);
+        assert(id==ids(old(q).bytes@)[0]);
+        assert(unchanged[id as int].value()==old(q).cells@[id as int].value());
+        assert(prior==original_inline(old(q),0));
+        sole_return(id);
+        assert((0u8|(1u8<<id))==(1u8<<id)) by(bit_vector);
+        assert(q.bits@.value()==1u8<<id);
+        assert forall|k:int|0<=k<7 && k!=id implies
+            #[trigger] q.cells@[k].value()==old(q).cells@[k].value() by {
+            assert(unchanged[k].value()==old(q).cells@[k].value());
+        }
+    }
+    let ghost pending=q.cells@;
+    let Ok(selected)=insert(&mut *q,returned,local) else {assert(false);unreachable!()};
+    assert(selected==id);
+    assert forall|k:int|0<=k<7 && k!=id implies
+        #[trigger] q.cells@[k].value()==old(q).cells@[k].value() by {
+        assert(pending[k].value()==old(q).cells@[k].value());
+    }
+    (id,prior)
+}
+}
