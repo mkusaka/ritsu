@@ -232,6 +232,11 @@ a future sent to another thread, tries again and moves its socket or timer. For
 a local executor this means one extra poll per waiting task and call of
 run_until.
 
+A callback that runs in a look can block until `shutdown_timeout` has given the
+worker up. The worker therefore checks for shutdown again after a look that ran
+between the admission of a task and the next poll. Everywhere else the check of
+the next admission comes first. Looks that were skipped cost nothing.
+
 A nested run_until or `Runtime::block_on` hides the outer driver, so waits
 inside it move to the inner driver or the reactor thread.
 

@@ -606,6 +606,18 @@ impl LocalExecutor {
     /// # Panics
     /// Panics if called recursively on the same executor.
     pub fn run_until_with_spin_budget<F: Future>(&self, future: F, budget: u16) -> F::Output {
+        self.run_until_stopped(future, budget, || false)
+    }
+
+    /// Like [`Self::run_until_with_spin_budget`]. Once `stopped` returns true
+    /// the root must finish on its next poll. No task is polled before that.
+    /// It is only called after a look that could run callbacks.
+    pub(crate) fn run_until_stopped<F: Future>(
+        &self,
+        future: F,
+        budget: u16,
+        stopped: impl Fn() -> bool,
+    ) -> F::Output {
         assert!(!self.driving.replace(true), "nested run_until");
         let mut misses = 0;
         struct Reset<'a>(&'a Cell<bool>);
@@ -624,22 +636,27 @@ impl LocalExecutor {
         self.queue.wake_by_ref();
         loop {
             let next = self.queue.wait(budget, &mut misses, poller.as_deref_mut());
-            let mut look = || {
-                if let Some(poller) = &mut poller {
-                    poller.turn();
-                }
-            };
+            let mut look = || poller.as_mut().is_some_and(|poller| poller.turn());
             match next {
-                Dispatch::Task(signal) => self.dispatch(signal, look),
-                Dispatch::Root => {
-                    if let Poll::Ready(value) =
-                        crate::coop::scoped(|| future.as_mut().poll(&mut cx))
-                    {
-                        return value;
-                    }
+                Dispatch::Task(signal) => self.dispatch(signal, || {
                     look();
+                }),
+                Dispatch::Root => {
+                    loop {
+                        if let Poll::Ready(value) =
+                            crate::coop::scoped(|| future.as_mut().poll(&mut cx))
+                        {
+                            return value;
+                        }
+                        // A callback may have blocked across shutdown.
+                        if !(look() && stopped()) {
+                            break;
+                        }
+                    }
                     // Give a runnable peer a turn even if the root woke itself.
-                    self.step(look);
+                    self.step(|| {
+                        look();
+                    });
                 }
             }
         }

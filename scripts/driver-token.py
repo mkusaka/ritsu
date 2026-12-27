@@ -67,6 +67,48 @@ def check_stop_edges():
     print("Rejected twelve native shutdown mutations")
 
 
+def root_edges(executor, runtime):
+    """No task poll follows a look after the root poll without a new check.
+
+    Every other callback of a mutex worker runs before Queue::wait, which picks
+    the root first. Closing wakes the root, and its poll checks for closure.
+    """
+    root = compact("""
+        Dispatch::Root => {
+            loop {
+                if let Poll::Ready(value) = crate::coop::scoped(|| future.as_mut().poll(&mut cx)) {
+                    return value;
+                }
+                if !(look() && stopped()) { break; }
+            }
+            self.step(|| { look(); });
+        }
+    """)
+    if root not in body(executor, "fn run_until_stopped<"):
+        raise ValueError("review the step after a root poll")
+    drive = body(runtime, "fn drive(")
+    if not drive.endswith("executor.run_until_stopped(admit,0,||owner.0.lock().unwrap().closed);"):
+        raise ValueError("review when a worker counts as stopped")
+
+
+def check_root_edges():
+    executor = compact((ROOT / "crates/ritsu/src/executor.rs").read_text())
+    runtime = compact((ROOT / "crates/ritsu/src/runtime.rs").read_text())
+    root_edges(executor, runtime)
+    for case in (
+        (executor.replace("if!(look()&&stopped()){break;}", "look();break;"), runtime),
+        (executor, runtime.replace("||owner.0.lock().unwrap().closed);", "||false);")),
+    ):
+        if case == (executor, runtime):
+            raise ValueError("missing root step mutation")
+        try:
+            root_edges(*case)
+        except ValueError:
+            continue
+        raise ValueError("accepted a poll after shutdown")
+    print("Rejected two root step mutations")
+
+
 def owner_edges(worker):
     attend = body(worker, "fn attend(")
     serve = body(worker, "fn serve(")
@@ -507,6 +549,7 @@ def project():
         template = template.replace("// " + name.upper(), code)
     worker = compact((IO / "worker.rs").read_text())
     check_owner_edges(worker)
+    check_root_edges()
     check_occupancy(text, worker)
     check_timers(worker)
     template = alarm_projection(template)

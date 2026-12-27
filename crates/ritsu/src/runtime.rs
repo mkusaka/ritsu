@@ -846,7 +846,7 @@ fn dispatch(
 
 fn drive(owner: Owner, id: usize, pool: Option<Spawner>, driver: Option<Driver>) {
     let executor = LocalExecutor::with_driver(driver);
-    executor.run_until(poll_fn(|cx| {
+    let admit = poll_fn(|cx| {
         match dispatch(&owner, id, pool.as_ref(), cx.waker(), true) {
             Dispatch::Stop => return Poll::Ready(()),
             Dispatch::Wait => {}
@@ -864,7 +864,8 @@ fn drive(owner: Owner, id: usize, pool: Option<Spawner>, driver: Option<Driver>)
             }
         }
         Poll::Pending
-    }));
+    });
+    executor.run_until_stopped(admit, 0, || owner.0.lock().unwrap().closed);
 }
 
 /// A fixed set of worker threads. Started tasks stay on their owner.
