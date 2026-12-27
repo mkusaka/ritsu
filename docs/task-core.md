@@ -26,6 +26,10 @@ other way round. Two reviews contributed. Nothing here is implemented yet. See t
 | 6 | An operation keeps its buffer and driver entry until the kernel is done, wherever the task is | Present ring and registry proofs, extended to moves |
 | 7 | A runnable task that can move gets service while some worker is not blocked. A pinned task depends on its worker | Temporal proof with stated fairness |
 
+The [prototype](task-core-prototype.md) proves 1, 3 and the state part of 2 for any number
+of threads. That proof assumes sequential consistency, so the word of a task uses only
+SeqCst operations. They [cost nothing](task-core-prototype.md#memory-orderings).
+
 If invariant 1 is found broken at run time, the process ends. Memory may be damaged,
 and catching a panic does not repair that.
 

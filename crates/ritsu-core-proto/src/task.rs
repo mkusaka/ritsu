@@ -14,9 +14,11 @@
 //! | `waker`, JOINING clear | The handle |
 //! | `waker`, JOINING set before DONE | Nobody, and at DONE the one who sets it |
 //!
-//! Ownership changes only with the operations of [`state`](crate::state), all of which
-//! are acquire and release on one word. So the next owner sees what the previous
-//! one wrote. `proofs/task_state.rs` proves the table for any number of threads.
+//! Ownership changes only with the operations of [`state`](crate::state) on one word.
+//! `proofs/task_state.rs` proves the table for any number of threads. The proof
+//! assumes sequential consistency, so all of them are `SeqCst`. That costs nothing:
+//! x86-64 has the same code for every ordering, and arm64 the same as for acquire
+//! and release, except for one load. See `docs/task-core-prototype.md`.
 //!
 //! Three more facts are not in the proof. Miri and Loom test them:
 //!
@@ -32,7 +34,7 @@
 #![cfg_attr(feature = "checked-cells", allow(unused_unsafe))]
 use crate::{
     state::{self, Op},
-    sys::sync::atomic::{AtomicU32, Ordering},
+    sys::sync::atomic::{AtomicU32, Ordering::SeqCst},
 };
 use std::{
     any::Any,
@@ -165,11 +167,15 @@ fn discard<T>(value: T) {
 fn apply(word: &AtomicU32, op: Op) -> u32 {
     use state::Change;
     match state::change(op) {
-        Change::Set(bits) => word.fetch_or(bits, Ordering::AcqRel),
-        Change::Clear(bits) => word.fetch_and(!bits, Ordering::AcqRel),
-        Change::Add(bits) => word.fetch_add(bits, Ordering::AcqRel),
+        Change::Set(bits) => word.fetch_or(bits, SeqCst),
+        Change::Clear(bits) => word.fetch_and(!bits, SeqCst),
+        Change::Add(bits) => word.fetch_add(bits, SeqCst),
     }
 }
+
+/// Futures above this size get an allocation of their own. A waker that somebody
+/// forgot keeps the memory of a task, but not that of such a future.
+pub const LARGE: usize = 2048;
 
 /// A new task with its first execution right and its handle.
 pub fn new<F, H>(future: F, header: H) -> (Runnable<H>, Handle<F::Output>)
@@ -179,8 +185,22 @@ where
     H: Schedule,
 {
     #[cfg(feature = "boxed-futures")]
-    let future = Box::pin(future);
-    let task = Arc::new(Task {
+    return allocate::<F, H>(Box::pin(future), header);
+    #[cfg(not(feature = "boxed-futures"))]
+    if mem::size_of::<F>() > LARGE {
+        allocate::<Pin<Box<F>>, H>(Box::pin(future), header)
+    } else {
+        allocate::<F, H>(future, header)
+    }
+}
+
+fn allocate<F, H>(future: Held<F>, header: H) -> (Runnable<H>, Handle<F::Output>)
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+    H: Schedule,
+{
+    let task = Arc::new(Task::<F, H> {
         word: AtomicU32::new(state::START),
         header,
         waker: Cell::new(None),
@@ -446,7 +466,7 @@ where
 
     fn is_finished(&self) -> bool {
         // DONE never goes away. If it is missing here, a later operation decides.
-        state::is_done(self.word.load(Ordering::Acquire))
+        state::is_done(self.word.load(SeqCst))
     }
 }
 

@@ -14,10 +14,8 @@
 // The bodies of run, cancel, join and detach mirror src/task.rs step by step. They
 // are not the same text.
 //
-// Assumed: sequential consistency. All operations on the word are acquire and
-// release read-modify-writes, so each reads from the one before it and ownership
-// passes along that chain. Loom checks the real orderings. The load in is_finished
-// is outside this argument and only trusts DONE, which is final. Also assumed: a
+// Assumed: sequential consistency. Production uses SeqCst for every operation on the
+// word, so the proof covers the orderings that run. Also assumed: a
 // Runnable is run or cancelled in the end, because Verus lets a linear value be
 // forgotten. Drop of Runnable and the queues are responsible for that.
 #![feature(proc_macro_hygiene)]
