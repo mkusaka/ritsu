@@ -1,7 +1,7 @@
 #![cfg(all(any(target_os = "linux", target_os = "macos"), feature = "process"))]
 use ritsu::{
     future::{join, try_join},
-    io::{shutdown_idle_reactor, timeout, AsyncRead, AsyncWrite},
+    io::{shutdown_idle_reactor, timeout, AsyncRead, AsyncWrite, Transfer},
     process::{Child, Command, Overflow},
     signal::SignalKind,
     LocalExecutor, Runtime,
@@ -168,6 +168,34 @@ fn writing_to_an_exited_child_is_a_broken_pipe() {
     let mut stdin = child.stdin.take().unwrap();
     within(child.wait()).unwrap();
     let error = within(stdin.write_all(b"late")).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+}
+
+/// Generic code ends the data like this. The child must see it.
+#[test]
+fn close_write_ends_the_input_of_a_child() {
+    async fn send(sink: &mut impl AsyncWrite, bytes: &[u8]) -> io::Error {
+        Transfer::new(bytes).write_all(sink).await.unwrap();
+        sink.close_write().await.unwrap();
+        // Another call has no effect.
+        sink.close_write().await.unwrap();
+        sink.write(b"late").await.unwrap_err()
+    }
+    // A launch elsewhere could hold a copy of the pipe.
+    let _guard = DRIVER.write().unwrap_or_else(|e| e.into_inner());
+    let mut child = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // The handle stays, so only close_write can end the input.
+    let late = within(send(&mut stdin, b"all of it"));
+    assert_eq!(late.kind(), io::ErrorKind::BrokenPipe);
+    let output = within(child.wait_with_output()).unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"all of it");
+    let error = stdin.into_stdio().unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
 }
 

@@ -139,6 +139,7 @@ row itself only when new evidence confirms or refines it.
 | 0108 | 2026-12-28 | Local tasks in the prototype have a queue without a lock | adopted | Only their worker touches them, but their spawn, each wake and their end took the lock. | [local tasks](task-core-prototype.md#unsafe-code-and-its-alternatives) |
 | 0109 | 2026-12-28 | Counts and simulation for 4 to 64 workers in place of a measurement of time with eight or more | adopted | No idle machine with that many cores is available, so speed with more than two workers stays unverified. Access to one with eight or more cores would change this. | [conditions](task-core-report.md#conditions-before-the-core-is-replaced) |
 | 0110 | 2026-12-28 | A timerfd for the one event queue of the prototype, and no epoll_pwait2 | adopted | Any thread can set an earlier time without waking the one that waits, which a timeout cannot do. | [timers](task-core-prototype.md#timers) |
+| 0111 | 2026-12-28 | `close_write` on the stdin of a child closes the descriptor | adopted | Generic code over AsyncWrite expects that the reader sees the end, and it got Unsupported, while later writes now fail with BrokenPipe as after a drop. | [code](../crates/ritsu/src/process.rs) |
 
 ## Sources that disagree
 

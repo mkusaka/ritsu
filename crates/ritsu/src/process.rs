@@ -270,7 +270,10 @@ impl Command {
             kill_on_drop: true,
             leads_group: self.leads_group,
         };
-        let stdin = stdin.map(pipe).transpose()?.map(ChildStdin);
+        let stdin = stdin
+            .map(pipe)
+            .transpose()?
+            .map(|pipe| ChildStdin(Some(pipe)));
         let stdout = stdout.map(pipe).transpose()?.map(ChildStdout);
         let stderr = stderr.map(pipe).transpose()?.map(ChildStderr);
         handle.kill_on_drop = self.kill_on_drop;
@@ -300,8 +303,12 @@ fn blocking(end: Async<File>) -> io::Result<Stdio> {
     Ok(file.into())
 }
 
-/// The write end of a child's stdin. Dropping it signals EOF.
-pub struct ChildStdin(Async<File>);
+/// The write end of a child's stdin.
+///
+/// Dropping it ends the input of the child, and so does
+/// [`close_write`](AsyncWrite::close_write). Both close the descriptor, since a pipe has
+/// no other way to say it. Later writes fail with BrokenPipe.
+pub struct ChildStdin(Option<Async<File>>);
 /// The read end of a child's stdout.
 pub struct ChildStdout(Async<File>);
 /// The read end of a child's stderr.
@@ -314,13 +321,15 @@ impl ChildStdin {
     /// the launch, or this child never sees EOF. An error closes this end.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn into_stdio(self) -> io::Result<Stdio> {
-        blocking(self.0)
+        blocking(self.0.ok_or(io::ErrorKind::BrokenPipe)?)
     }
 
-    /// Write a prefix. Cancellation before completion writes nothing. A
-    /// closed read end reports BrokenPipe.
+    /// Write a prefix. Cancellation before completion writes nothing. Fails with
+    /// BrokenPipe if the read end is closed, or this end by
+    /// [`close_write`](AsyncWrite::close_write).
     pub async fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.write_with(|mut file| file.write(bytes)).await
+        let pipe = self.0.as_ref().ok_or(io::ErrorKind::BrokenPipe)?;
+        pipe.write_with(|mut file| file.write(bytes)).await
     }
 
     /// Write everything. Cancellation may leave a written prefix. Use
@@ -332,6 +341,10 @@ impl ChildStdin {
 impl AsyncWrite for ChildStdin {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         Self::write(self, src).await
+    }
+    async fn close_write(&mut self) -> io::Result<()> {
+        self.0 = None;
+        Ok(())
     }
 }
 
