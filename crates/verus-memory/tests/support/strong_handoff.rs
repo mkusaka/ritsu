@@ -97,3 +97,36 @@ fn drain_last_group() {
     assert_eq!(order[2].load(Ordering::Relaxed), 1);
     assert_eq!(order[1].load(Ordering::Relaxed), 2);
 }
+
+fn live_successors() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let initial = StrongWithWeak::new(Record {
+        initialized: AtomicUsize::new(3),
+        creator: AtomicUsize::new(0),
+        worker: AtomicUsize::new(0),
+        drops: drops.clone(),
+    });
+    let observer = initial.downgrade();
+    let next = observer.upgrade().unwrap();
+    let loan = &*next;
+    assert!(std::ptr::eq(loan, &*initial));
+    thread::spawn(move || {
+        initial.creator.store(5, Ordering::Relaxed);
+        drop(initial);
+    })
+    .join()
+    .unwrap();
+    assert_eq!(loan.initialized.load(Ordering::Relaxed), 3);
+    assert_eq!(drops.load(Ordering::Relaxed), 0);
+
+    let last = observer.upgrade().unwrap();
+    assert!(std::ptr::eq(loan, &*last));
+    let other = thread::spawn(move || {
+        next.worker.store(7, Ordering::Relaxed);
+        drop(next);
+    });
+    drop(last);
+    other.join().unwrap();
+    assert!(observer.upgrade().is_none());
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}

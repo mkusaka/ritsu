@@ -239,6 +239,101 @@ fn measured_cycle<T>(value:T,worker_last:bool,Tracked(peer):Tracked<ViewSeen>)->
     assert(granted ==> creator@.contains(peer@));
     (result,granted,Tracked(creator))
 }
+
+#[verifier::spinoff_prover]
+fn rotate_credit<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<Pool<T>>,
+    Tracked(current):Tracked<Share<T>>,Tracked(active):Tracked<ViewSeen>,Tracked(standby):Tracked<ViewSeen>)
+    ->(out:(Tracked<Pool<T>>,Tracked<Share<T>>,Tracked<ViewSeen>,Tracked<ViewSeen>,bool,Ghost<ThreadView>))
+    requires linked(p,&pool),owns(&pool,&current),pool.n==1,
+    ensures linked(p,&out.0@),owns(&out.0@,&out.1@),out.0@.n==1,
+        out.0@.free==pool.free,out.0@.credit.resource()==pool.credit.resource(),
+        out.2@@.contains(active@),
+        if out.4 {
+            out.2@@.contains(standby@) && out.3@@.contains(out.5@) &&
+            out.5@.contains(active@) && out.0@.seen==pool.seen.insert(out.5@)
+        } else {
+            out.1@==current && out.0@.seen==pool.seen && out.3@==standby
+        },
+{
+    let tracked mut state=pool;
+    let tracked mut source=active;
+    let (trial,_)=measured_retain(p,Tracked(&mut state),Tracked(&current),Tracked(&mut source));
+    let Some(offer)=trial else {
+        return (Tracked(state),Tracked(current),Tracked(source),Tracked(standby),false,Ghost(active@));
+    };
+    let ghost prepared=source@;
+    let (received,Tracked(mut origin),recipient)=hand_over(p,offer,Tracked(source),Tracked(standby));
+    let ghost departure=origin@;
+    proof {
+        ThreadView::contains_trans(departure,prepared,active@);
+        ThreadView::contains_trans(recipient@@,departure,active@);
+        received.borrow().agree(&state.credit);
+    }
+    let loan=owner_value!(wrap_owner(p),[verus_exec_expr!(Tracked(received.borrow()))]);
+    let Tracked(rest)=release(p,Tracked(state),Tracked(current),Tracked(&mut origin),|_ignored:T| ()).unwrap_err();
+    let survivor=use_ref(loan);
+    assert(*survivor==pool.credit.resource().value().value);
+    (Tracked(rest),received,recipient,Tracked(origin),true,Ghost(departure))
+}
+
+#[verifier::spinoff_prover]
+fn rotate_many<T>(value:T,budget:usize,Tracked(peer):Tracked<ViewSeen>)
+    ->(out:(T,Ghost<Seq<ThreadView>>,Tracked<ViewSeen>))
+    requires size_of::<Allocation<T>>()>0,
+    ensures out.0==value,out.1@.len()<=budget,
+        out.1@.len()>0 ==> out.2@@.contains(peer@),
+        forall|j:int| 0<=j<out.1@.len() ==> out.2@@.contains(#[trigger] out.1@[j]),
+{
+    let (p,Tracked(mut pool),Tracked(mut credit),Tracked(mut active))=create(value);
+    let tracked mut standby=peer;
+    let ghost original=pool.credit.resource();
+    let ghost free=pool.free;
+    let ghost mut departed=Seq::<ThreadView>::empty();
+    let mut i=0usize;
+    while i<budget
+        invariant i<=budget,departed.len()<=i,
+            linked(p,&pool),owns(&pool,&credit),pool.n==1,
+            pool.credit.resource()==original,pool.free==free,original.value().value==value,
+            departed.len()==0 ==> standby==peer,
+            departed.len()>0 ==> active@.contains(peer@),
+            forall|j:int| 0<=j<departed.len() ==> pool.seen.contains(#[trigger] departed[j]),
+        decreases budget-i,
+    {
+        let ghost previous=active@;
+        let ghost seen=pool.seen;
+        let (Tracked(next),Tracked(held),Tracked(caller),Tracked(other),sent,Ghost(debit))=
+            rotate_credit(p,Tracked(pool),Tracked(credit),Tracked(active),Tracked(standby));
+        proof {
+            if departed.len()>0 {
+                ThreadView::contains_trans(caller@,previous,peer@);
+            }
+            let prior=departed;
+            if sent {departed=departed.push(debit);}
+            assert forall|j:int| 0<=j<departed.len() implies next.seen.contains(#[trigger] departed[j]) by {
+                if j<prior.len() {
+                    assert(prior[j]==departed[j]);
+                    assert(seen.contains(prior[j]));
+                } else {
+                    assert(departed[j]==debit);
+                }
+            }
+            pool=next;
+            credit=held;
+            active=caller;
+            standby=other;
+        }
+        i+=1;
+    }
+    let ghost previous=active@;
+    let (result,_)=retire_measured(p,Tracked(pool),Tracked(credit),Tracked(&mut active));
+    proof {
+        if departed.len()>0 {ThreadView::contains_trans(active@,previous,peer@);}
+        assert forall|j:int| 0<=j<departed.len() implies active@.contains(#[trigger] departed[j]) by {
+            assert(pool.seen.contains(departed[j]));
+        }
+    }
+    (result,Ghost(departed),Tracked(active))
+}
 }
 }
 include!("strong_retry.rs");

@@ -611,7 +611,7 @@ fn live_handoffs<T>(weak:&Counted<Slot<T>>,initial:Counted<Slot<T>>,first_owner:
         let (removed,Tracked(rest))=drop_active(slot.borrow_mut(Tracked(&mut *permit)),
             p,owner,seen,Tracked(owners));
         assert(removed.is_none());
-        let Tracked(left)=anchor.release(Tracked(expanded),|_:Slot<T>| ()).unwrap_err();
+        let Tracked(left):Tracked<Pool<Slot<T>>> = anchor.release(Tracked(expanded),|_:Slot<T>| ()).unwrap_err();
         let still_live=use_ref(held);
         assert(*still_live==initial_owners.credit.resource().value().value);
         proof {roots=left;owners=rest;}
@@ -738,6 +738,7 @@ def checked_source():
 
 def controls(source):
     cases = (
+        ("live_handoffs", "anchor.release(Tracked(expanded),|_:Slot<T>| ()).unwrap_err()", "Tracked(expanded)"),
         ("clone_observed", "Some(cloned_owner!(Self, self, credit))", "None"),
         ("clone_retry", "return Err(previous)", "return Err(seen)"),
         ("clone_until_quiet", "Err(current)=>{candidate=current;proof {misses=misses+1;}}", "Err(_)=>return (None,Ghost(1nat))"),
@@ -785,7 +786,9 @@ if __name__ == "__main__":
             run = subprocess.run([verifier, str(target)],
                                  cwd=HERE.parents[1], text=True, stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT)
-            if (not run.returncode or "postcondition not satisfied" not in run.stdout or
+            expected = ("invariant not satisfied" if function == "live_handoffs"
+                        else "postcondition not satisfied")
+            if (not run.returncode or expected not in run.stdout or
                     "owner_projection.rs" not in run.stdout or "verification results::" not in run.stdout):
                 raise RuntimeError(f"unexpected result for {function}: {run.stdout}")
-    print("Strong projection matched, fifteen source and seven verifier mutations rejected.")
+    print("Strong projection matched, fifteen source and eight verifier mutations rejected.")

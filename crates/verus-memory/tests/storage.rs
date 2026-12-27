@@ -534,9 +534,14 @@ fn concurrent_retain_and_release_keep_borrowed_value_until_final_drop() {
 
 mod handoff {
     use std::{sync, thread};
-    use verus_memory::Strong;
+    use verus_memory::{Strong, StrongWithWeak};
 
     include!("support/strong_handoff.rs");
+
+    #[test]
+    fn live_observer_hands_off_the_same_allocation_twice() {
+        live_successors();
+    }
 
     #[test]
     fn acquired_peer_and_final_debit_publish_both_writes() {

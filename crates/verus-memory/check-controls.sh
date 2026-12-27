@@ -2580,6 +2580,15 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     cp crates/verus-memory/irc11/strong_resume.rs "$tmp/irc11/"
     echo 'Negative control passed: the worker must record the actual creator debit.'
+    sed -i 's/departed.push(debit)/departed.push(caller@)/' "$tmp/irc11/strong_resume.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_resume.rs" --verify-only-module physical --verify-function rotate_many >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(departed[j]==debit)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp crates/verus-memory/irc11/strong_resume.rs "$tmp/irc11/"
+    echo 'Negative control passed: a receiver cannot impersonate the leaving credit owner.'
     sed -i 's/if let Some(extra)=fresh {/if let Some(extra)=fresh { if false {/;s/^    assert(live.n==1);/    } assert(live.n==1);/' "$tmp/irc11/strong_resume.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_resume.rs" --verify-only-module physical --verify-function finish_retry >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||

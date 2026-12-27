@@ -476,9 +476,14 @@ fn final_slab_release_can_reenter_after_removal() {
 }
 
 mod handoff {
-    use super::{sync, thread, Strong};
+    use super::{sync, thread, weak::StrongWithWeak, Strong};
 
     include!("../../tests/support/strong_handoff.rs");
+
+    #[test]
+    fn live_observer_hands_off_the_same_allocation_twice() {
+        loom::model(live_successors);
+    }
 
     #[test]
     fn acquired_peer_and_final_debit_publish_both_writes() {

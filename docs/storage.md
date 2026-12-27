@@ -5291,3 +5291,55 @@ to select the fast or locked path. The surviving pair must restore both
 counts to two, keep the original slot credit and preserve each allocation's
 resource and deallocator. The caller then performs the existing final close,
 denied upgrade and observer drain.
+
+### B457. Run live succession through the public weak API
+
+The native and Loom storage targets share two upgrades. The successor
+retains a borrow through its predecessor's cross-thread retirement. The
+next two physical releases then race. Both relaxed payload writes must be
+visible in the unique destructor. The original observer cannot revive the
+allocation after the join.
+
+### B458. Reject a leaked predecessor anchor
+
+A focused owner mutation skips the physical predecessor anchor release
+while retaining the successful payload debit. The loop must fail its
+two-root invariant. Existing postcondition controls still require their
+own diagnostic category.
+
+### B459. Feasibility of repeated physical ownership transfer
+
+The weak Strong verifier already executes a measured retention, a
+permissioned release and an acquire mailbox handoff. Their contracts
+can be composed for alternating owner threads. The useful target is
+a loop in which a successful retain transfers a real share, its loan
+survives the previous physical debit, and the final owner imports all
+predecessor release views. A failed retain must leave its current
+share intact. The mailbox models the handoff and the weak CAS
+wrapper does not establish eventual acquisition. This is a physical
+Strong claim, separate from the SC two-allocation Weak protocol.
+
+### B460. Rotate a physical credit after a measured retain
+
+The rotating cut accepts a sole live owner and two thread views. A failed
+retain returns the same share and leaves the other view untouched. On
+success the mailbox transfers the new physical share. A borrow via that
+share survives the predecessor's debit. The two views exchange roles and
+the counter records the exact pre-release view. Both exits preserve the
+typed allocation and deallocator.
+
+### B461. Transfer back and forth, then import every predecessor
+
+A bounded loop now alternates the two executing views on each successful
+transfer. A separate sequence records the physical release views in order,
+including repeated entries. The remaining owner calls the measured retirement
+path and returns the original payload. Its final view must contain every
+recorded departure and, after any success, the original peer view. The budget
+bounds attempts and does not require a successful transfer.
+
+### B462. Distinguish the receiver from the retiring owner
+
+A weak control substitutes the receiver's view for the physical debit
+view in the recorded sequence. The new sequence entry must match the
+predecessor's departure. The control requires a verifier assertion
+failure at that equality.
