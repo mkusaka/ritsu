@@ -4327,3 +4327,20 @@ the actual count. Only an invalid zero or saturation can return no
 handle. A control returns immediately after a lost CAS. This proves
 the quiet suffix, without assuming the native caller will eventually
 get such an interval.
+
+### B359. Execute the address part of both weak swaps
+
+The pinned iRC11 library supports an executable atomic word but not
+AtomicPtr. The [address client](../crates/verus-memory/irc11/box_address.rs)
+uses a weak usize swap with the BoxQueue exchange order and the
+production PCell pointer projection. Each returned address must agree
+with the pointer from the corresponding destructive exchange. The
+client derives visibility from the two executable RMW receipts and
+checks recovery with the typed allocation permission. A control
+publishes zero instead of the initialized address.
+
+No integer becomes a pointer. The typed cell retains provenance even
+when distinct zero-sized values have equal addresses. Treating the
+address RMW and exclusive cell change as the same native AtomicPtr
+operation remains a refinement premise. This checks a single cell
+under exclusive access, without modeling concurrent queue placement.

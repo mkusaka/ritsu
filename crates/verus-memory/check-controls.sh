@@ -3000,3 +3000,17 @@ if "$verus" "$tmp/proofs/exclusive_slot.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Negative control passed: the leased swap restores the exact exclusive occupancy.'
+
+# Execute weak address swaps alongside the exclusive pointer cell.
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_address.rs
+    sed -i 's/exchange_address(\&address,raw.addr(),/exchange_address(\&address,0,/' "$tmp/irc11/box_address.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_address.rs" --verify-root --verify-function transfer_address >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(put.next==raw.addr())' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: address publication must match the initialized pointer.'
+fi
