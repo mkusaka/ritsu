@@ -1,10 +1,11 @@
 //! An accept loop with a connection limit and graceful shutdown.
 use crate::{
     monitor::{Event, Monitor, Stage},
-    transport::{now, race, Either},
+    transport::now,
     Error, Exchange, ServerConfig, ServerConnection,
 };
 use ritsu::{
+    future::{either, Either},
     io::{sleep, timeout, timeout_at, AsyncRead, AsyncWrite, Listener, Stream},
     primitives::OwnedPermit,
     runtime::Spawner,
@@ -181,7 +182,7 @@ where
             // Responses are written whole, so delaying them gains nothing.
             let _ = stream.set_nodelay(true);
             let ready = timeout(config.setup_timeout, setup(stream));
-            let stream = match race(ready, closing.cancelled()).await {
+            let stream = match either(ready, closing.cancelled()).await {
                 Either::Left(Ok(Ok(stream))) => stream,
                 Either::Left(Ok(Err(error))) => return Err((Stage::Setup, error.into())),
                 Either::Left(Err(_)) => {
@@ -264,10 +265,10 @@ where
         while let Some(Some((key, _))) = now(tasks.join_next()).await {
             peers.remove(&key);
         }
-        let Either::Right(permit) = race(stop.requested(), seats.acquire()).await else {
+        let Either::Right(permit) = either(stop.requested(), seats.acquire()).await else {
             break Ok(());
         };
-        let Either::Right(accepted) = race(stop.requested(), listener.accept()).await else {
+        let Either::Right(accepted) = either(stop.requested(), listener.accept()).await else {
             break Ok(());
         };
         let (stream, peer) = match accepted {
@@ -314,7 +315,7 @@ where
             drop(seat);
         });
         // A full runtime delays the connection instead of losing it.
-        match race(stop.requested(), tasks.spawn_wait(connection)).await {
+        match either(stop.requested(), tasks.spawn_wait(connection)).await {
             Either::Left(()) => break Ok(()),
             Either::Right(Ok(key)) => {
                 peers.insert(key, peer);
@@ -332,7 +333,7 @@ where
             peers.remove(&key);
         }
     });
-    let finished = race(finished, config.abort.cancelled()).await;
+    let finished = either(finished, config.abort.cancelled()).await;
     if !matches!(finished, Either::Left(Ok(()))) {
         report.aborted = tasks.len();
         tasks.abort_all();
@@ -358,7 +359,7 @@ struct Stop {
 }
 impl Stop {
     async fn requested(&self) {
-        race(self.shutdown.cancelled(), self.abort.cancelled()).await;
+        either(self.shutdown.cancelled(), self.abort.cancelled()).await;
     }
 }
 
@@ -367,7 +368,7 @@ async fn pause(backoff: &mut Duration, config: &ServeConfig, stop: &Stop) -> boo
     let delay = *backoff;
     *backoff = delay.saturating_mul(2).min(config.max_backoff);
     matches!(
-        race(stop.requested(), sleep(delay)).await,
+        either(stop.requested(), sleep(delay)).await,
         Either::Right(())
     )
 }

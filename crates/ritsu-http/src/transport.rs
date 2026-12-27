@@ -16,6 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+// The server still uses this name.
+pub(crate) use ritsu::future::{either as race, Either};
+
 const BUFFER: usize = 8 * 1024;
 
 /// One stream with its over-read input and its unsent output.
@@ -315,11 +318,6 @@ async fn write_once<S: AsyncWrite>(
     }
 }
 
-pub(crate) enum Either<A, B> {
-    Left(A),
-    Right(B),
-}
-
 /// Poll a future once and drop it. None means that it cannot proceed, not
 /// that the poll budget is spent.
 pub(crate) async fn now<F: Future>(future: F) -> Option<F::Output> {
@@ -329,19 +327,6 @@ pub(crate) async fn now<F: Future>(future: F) -> Option<F::Output> {
             Poll::Ready(output) => Some(output),
             Poll::Pending => None,
         })
-    })
-    .await
-}
-
-/// Wait for either future, preferring the first. The other one is dropped.
-pub(crate) async fn race<A: Future, B: Future>(a: A, b: B) -> Either<A::Output, B::Output> {
-    let mut a = pin!(a);
-    let mut b = pin!(b);
-    poll_fn(|cx| {
-        if let Poll::Ready(value) = a.as_mut().poll(cx) {
-            return Poll::Ready(Either::Left(value));
-        }
-        b.as_mut().poll(cx).map(Either::Right)
     })
     .await
 }

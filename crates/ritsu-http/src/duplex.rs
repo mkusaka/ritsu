@@ -2,11 +2,12 @@
 use crate::{
     body::{Body, Content, Source},
     proto::{encode_chunk, encode_last_chunk, Headers},
-    transport::{now, race, Either, Transport},
+    transport::{now, Transport},
     Error,
 };
 use ritsu::{
     coop::checkpoint,
+    future::{either, Either},
     io::{timeout, AsyncRead, AsyncWrite},
 };
 use std::{
@@ -211,7 +212,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
         if let Some(source) = upload.source.as_mut().filter(|_| settled) {
             // Only the application delays the request now, so no limit applies.
             let next = poll_fn(|cx| source.as_mut().poll_next(cx));
-            match race(io.fill(), next).await {
+            match either(io.fill(), next).await {
                 Either::Left(filled) => return Ok(Some(filled?)),
                 Either::Right(piece) => upload.accept(piece)?,
             }
