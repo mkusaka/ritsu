@@ -12,6 +12,7 @@ use ritsu::{
 };
 use std::{
     collections::HashMap,
+    fmt,
     future::Future,
     io,
     net::SocketAddr,
@@ -22,14 +23,19 @@ use std::{
     time::Duration,
 };
 
-/// Limits for a listening server.
-#[derive(Debug, Clone)]
+/// Limits for a listening server. Clones share the monitor and the token.
+#[derive(Clone)]
 pub struct ServeConfig {
     /// Limits for each connection.
     pub connection: ServerConfig,
     /// Most connections open at once. Further clients wait in the listen
     /// backlog. The runtime needs capacity for this many tasks. If it is
     /// full, an accepted connection waits for a place.
+    ///
+    /// Also keep this below the limit on open files, with room for the files
+    /// and connections of the handlers. macOS takes a connection out of the
+    /// backlog before accept fails for lack of a descriptor, so such clients
+    /// are lost instead of waiting.
     pub max_connections: usize,
     /// Longest time for the setup function of [serve_with].
     pub setup_timeout: Duration,
@@ -37,6 +43,11 @@ pub struct ServeConfig {
     /// still running afterwards are dropped. This does not reach an
     /// [Exchange] that a handler moved to a task of its own.
     pub grace: Duration,
+    /// Cancel this to end the grace period at once, at any time. It also
+    /// begins the shutdown if that has not happened. Use it to give several
+    /// servers and other work one common deadline, instead of dividing it into
+    /// durations in advance.
+    pub abort: CancellationToken,
     /// First delay after running out of a resource. It doubles up to
     /// max_backoff while the condition lasts.
     pub min_backoff: Duration,
@@ -46,6 +57,20 @@ pub struct ServeConfig {
     /// made by [Monitor::with_events].
     pub monitor: Monitor,
 }
+impl fmt::Debug for ServeConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServeConfig")
+            .field("connection", &self.connection)
+            .field("max_connections", &self.max_connections)
+            .field("setup_timeout", &self.setup_timeout)
+            .field("grace", &self.grace)
+            .field("aborted", &self.abort.is_cancelled())
+            .field("min_backoff", &self.min_backoff)
+            .field("max_backoff", &self.max_backoff)
+            .field("monitor", &self.monitor)
+            .finish()
+    }
+}
 impl Default for ServeConfig {
     fn default() -> Self {
         Self {
@@ -53,6 +78,7 @@ impl Default for ServeConfig {
             max_connections: 1024,
             setup_timeout: Duration::from_secs(10),
             grace: Duration::from_secs(30),
+            abort: CancellationToken::new(),
             min_backoff: Duration::from_millis(5),
             max_backoff: Duration::from_secs(1),
             monitor: Monitor::new(),
@@ -85,6 +111,9 @@ pub struct ServeReport {
 ///
 /// Dropping this future closes the listener and cancels every connection
 /// without waiting.
+///
+/// To serve several listeners, give all calls the same token and join them.
+/// Cancel the token when any of them returns, so that one failure stops all.
 pub async fn serve<H, F>(
     listener: Listener,
     spawner: Spawner,
@@ -102,7 +131,8 @@ where
 
 /// As [serve], converting each accepted stream first. Use this for a TLS
 /// handshake. The conversion runs in the task of its connection, so a slow
-/// client does not delay others.
+/// client does not delay others. [Stream::peer_addr] tells the function who
+/// connects, for example to refuse an address before the handshake.
 pub async fn serve_with<W, G, S, H, F>(
     listener: Listener,
     spawner: Spawner,
@@ -203,15 +233,20 @@ where
     let mut backoff = config.min_backoff;
     let mut broken = 0;
 
+    let stop = Stop {
+        shutdown,
+        abort: config.abort.clone(),
+    };
+
     let result = loop {
         let ended = std::mem::take(&mut *finished.lock().unwrap());
         for id in ended {
             tasks.remove(&id);
         }
-        let Either::Right(permit) = race(shutdown.cancelled(), seats.acquire()).await else {
+        let Either::Right(permit) = race(stop.requested(), seats.acquire()).await else {
             break Ok(());
         };
-        let Either::Right(accepted) = race(shutdown.cancelled(), listener.accept()).await else {
+        let Either::Right(accepted) = race(stop.requested(), listener.accept()).await else {
             break Ok(());
         };
         let (stream, peer) = match accepted {
@@ -230,7 +265,7 @@ where
                 report.accept_errors += 1;
                 config.monitor.report(Event::AcceptFailed { error });
                 let delay = !matches!(failure, Failure::Connection);
-                if delay && !pause(&mut backoff, &config, &shutdown).await {
+                if delay && !pause(&mut backoff, &config, &stop).await {
                     break Ok(());
                 }
                 continue;
@@ -262,7 +297,7 @@ where
             drop(seat);
         });
         // A full runtime delays the connection instead of losing it.
-        match race(shutdown.cancelled(), spawner.spawn_wait(connection)).await {
+        match race(stop.requested(), spawner.spawn_wait(connection)).await {
             Either::Left(()) => break Ok(()),
             Either::Right(Ok(task)) => {
                 tasks.insert(id, task);
@@ -274,7 +309,11 @@ where
     // Refuse new clients before waiting for the present ones.
     drop(listener);
     closing.cancel();
-    if timeout(config.grace, active.wait()).await.is_err() {
+    let finished = timeout(config.grace, active.wait());
+    if !matches!(
+        race(finished, config.abort.cancelled()).await,
+        Either::Left(Ok(()))
+    ) {
         report.aborted = active.remaining();
         tasks.clear();
         active.wait().await;
@@ -283,12 +322,22 @@ where
     result.map(|()| report)
 }
 
+struct Stop {
+    shutdown: CancellationToken,
+    abort: CancellationToken,
+}
+impl Stop {
+    async fn requested(&self) {
+        race(self.shutdown.cancelled(), self.abort.cancelled()).await;
+    }
+}
+
 /// Wait before another attempt. Returns false if shutdown began instead.
-async fn pause(backoff: &mut Duration, config: &ServeConfig, stop: &CancellationToken) -> bool {
+async fn pause(backoff: &mut Duration, config: &ServeConfig, stop: &Stop) -> bool {
     let delay = *backoff;
     *backoff = delay.saturating_mul(2).min(config.max_backoff);
     matches!(
-        race(stop.cancelled(), sleep(delay)).await,
+        race(stop.requested(), sleep(delay)).await,
         Either::Right(())
     )
 }

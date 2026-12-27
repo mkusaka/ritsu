@@ -70,6 +70,17 @@ impl From<io::Error> for Error {
         Self::Io(error)
     }
 }
+impl From<Box<dyn std::error::Error + Send + Sync>> for Error {
+    fn from(error: Box<dyn std::error::Error + Send + Sync>) -> Self {
+        Self::Other(error)
+    }
+}
+/// From a timeout set by the application itself.
+impl From<ritsu::io::Elapsed> for Error {
+    fn from(_: ritsu::io::Elapsed) -> Self {
+        Self::Timeout("application")
+    }
+}
 impl From<ParseError> for Error {
     fn from(error: ParseError) -> Self {
         Self::Parse(error)

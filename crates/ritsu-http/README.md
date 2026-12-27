@@ -126,7 +126,11 @@ inside its own task, which suits a TLS handshake.
   client, the stage it reached and the error. The server never waits for the
   receiver. Events that do not fit are dropped and counted
 - Cancelling the token stops accepting and waits up to `grace` for active
-  requests. The remaining handlers are then dropped and counted as aborted
+  requests. The remaining handlers are then dropped and counted as aborted.
+  Cancelling `abort` ends that wait early, so several servers and other work can
+  share one deadline
+- Several listeners take one call each, with the same token and monitor. Cancel
+  the token when any call returns
 
 ## Client
 

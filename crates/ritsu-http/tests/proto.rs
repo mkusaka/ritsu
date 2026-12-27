@@ -772,3 +772,36 @@ fn brackets_contain_only_ipv6_addresses() {
         assert!(ritsu_http::Url::parse(&format!("http://{invalid}/")).is_err());
     }
 }
+
+#[test]
+fn entity_tags_compare_exactly_and_weakly() {
+    let list = |value: &str| Headers::from_pairs([("If-None-Match", value)]).unwrap();
+    for (value, etag, matches) in [
+        (r#""a""#, r#""a""#, true),
+        (r#""A""#, r#""a""#, false),
+        (r#""x", W/"a""#, r#""a""#, true),
+        (r#""a""#, r#"W/"a""#, true),
+        (r#""x,"a",y""#, r#""a""#, false),
+        (r#""x, y","a""#, r#""a""#, true),
+        (r#""x, y""#, r#""x, y""#, true),
+        ("*", r#""a""#, true),
+        ("a", r#""a""#, false),
+        (r#""a"#, r#""a""#, false),
+        ("", r#""a""#, false),
+    ] {
+        assert_eq!(
+            list(value).matches_etag("if-none-match", etag),
+            matches,
+            "{value}"
+        );
+    }
+    assert!(!Headers::new().matches_etag("If-None-Match", "\"a\""));
+}
+
+#[test]
+fn statuses_can_be_constants() {
+    const TEAPOT: Status = Status::from_static(418);
+    assert_eq!((TEAPOT.code(), TEAPOT.reason()), (418, ""));
+    assert_eq!(Status::MISDIRECTED_REQUEST.code(), 421);
+    assert!(Status::new(99).is_none() && Status::new(600).is_none());
+}

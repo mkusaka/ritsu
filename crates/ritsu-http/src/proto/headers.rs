@@ -121,11 +121,42 @@ impl Headers {
         self.get(name).is_some()
     }
 
-    /// True if a comma-separated list field contains this token.
+    /// True if a comma-separated list field contains this token. Case is
+    /// ignored, so do not use this for values such as entity tags.
     pub fn has_token(&self, name: &str, token: &str) -> bool {
         self.get_all(name)
             .flat_map(|value| value.split(|&b| b == b','))
             .any(|item| trim(item).eq_ignore_ascii_case(token.as_bytes()))
+    }
+
+    /// True if a list of entity tags, such as If-None-Match, contains this
+    /// one or is an asterisk. The tag includes its quotes. Weak and strong
+    /// tags compare equal, as RFC 9110 requires for If-None-Match. If-Match
+    /// needs a strong comparison instead. A malformed list ends there.
+    pub fn matches_etag(&self, name: &str, etag: &str) -> bool {
+        let wanted = etag.strip_prefix("W/").unwrap_or(etag).as_bytes();
+        self.get_all(name).any(|mut rest| {
+            loop {
+                while let [b' ' | b'\t' | b',', tail @ ..] = rest {
+                    rest = tail;
+                }
+                if rest == b"*" {
+                    return true;
+                }
+                rest = rest.strip_prefix(b"W/").unwrap_or(rest);
+                let Some(text) = rest.strip_prefix(b"\"") else {
+                    return false;
+                };
+                // A tag may contain commas.
+                let Some(end) = text.iter().position(|&b| b == b'"') else {
+                    return false;
+                };
+                if &rest[..end + 2] == wanted {
+                    return true;
+                }
+                rest = &rest[end + 2..];
+            }
+        })
     }
 
     /// Names and values in wire order.

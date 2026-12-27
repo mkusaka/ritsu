@@ -129,10 +129,20 @@ statuses! {
     NOT_FOUND 404 "Not Found",
     METHOD_NOT_ALLOWED 405 "Method Not Allowed",
     REQUEST_TIMEOUT 408 "Request Timeout",
+    NOT_ACCEPTABLE 406 "Not Acceptable",
     CONFLICT 409 "Conflict",
+    GONE 410 "Gone",
+    LENGTH_REQUIRED 411 "Length Required",
+    PRECONDITION_FAILED 412 "Precondition Failed",
     CONTENT_TOO_LARGE 413 "Content Too Large",
     URI_TOO_LONG 414 "URI Too Long",
+    UNSUPPORTED_MEDIA_TYPE 415 "Unsupported Media Type",
+    RANGE_NOT_SATISFIABLE 416 "Range Not Satisfiable",
     EXPECTATION_FAILED 417 "Expectation Failed",
+    MISDIRECTED_REQUEST 421 "Misdirected Request",
+    UNPROCESSABLE_CONTENT 422 "Unprocessable Content",
+    UPGRADE_REQUIRED 426 "Upgrade Required",
+    PRECONDITION_REQUIRED 428 "Precondition Required",
     TOO_MANY_REQUESTS 429 "Too Many Requests",
     HEADER_FIELDS_TOO_LARGE 431 "Request Header Fields Too Large",
     INTERNAL_SERVER_ERROR 500 "Internal Server Error",
@@ -141,12 +151,33 @@ statuses! {
     SERVICE_UNAVAILABLE 503 "Service Unavailable",
     GATEWAY_TIMEOUT 504 "Gateway Timeout",
     VERSION_NOT_SUPPORTED 505 "HTTP Version Not Supported",
+    INSUFFICIENT_STORAGE 507 "Insufficient Storage",
 }
 
 impl Status {
     /// Accept codes from 100 to 599.
-    pub fn new(code: u16) -> Option<Self> {
-        (100..600).contains(&code).then_some(Self(code))
+    pub const fn new(code: u16) -> Option<Self> {
+        match code {
+            100..=599 => Some(Self(code)),
+            _ => None,
+        }
+    }
+
+    /// A status from a literal, for codes without a constant.
+    ///
+    /// ```
+    /// use ritsu_http::proto::Status;
+    /// const TEAPOT: Status = Status::from_static(418);
+    /// ```
+    ///
+    /// # Panics
+    /// Panics if the code is not from 100 to 599. In a constant, this is a
+    /// compile error.
+    pub const fn from_static(code: u16) -> Self {
+        match Self::new(code) {
+            Some(status) => status,
+            None => panic!("a status code is from 100 to 599"),
+        }
     }
 
     /// The numeric code.

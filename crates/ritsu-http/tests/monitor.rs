@@ -257,3 +257,27 @@ fn events_end_with_the_last_monitor() {
     drop(monitor);
     assert!(within(events.recv()).is_none());
 }
+
+#[test]
+fn abort_ends_the_grace_period_and_the_server() {
+    // During the grace period, and without a shutdown before.
+    for announced in [true, false] {
+        let abort = CancellationToken::new();
+        let token = abort.clone();
+        let server = start(8, move |config| {
+            config.grace = Duration::from_secs(1000);
+            config.abort = token;
+        });
+        within(async {
+            let _stuck = server.send(&get("/forever")).await;
+            until(&server.monitor, 1, 1).await;
+            if announced {
+                server.stop.cancel();
+                ritsu::io::sleep(Duration::from_millis(5)).await;
+                assert_eq!(server.monitor.stats().connections, 1);
+            }
+            abort.cancel();
+            assert_eq!(server.task.await.unwrap().unwrap().aborted, 1);
+        });
+    }
+}
