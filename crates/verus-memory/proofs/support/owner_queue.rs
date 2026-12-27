@@ -240,7 +240,8 @@ fn dispose_without_anchor<T>(q:super::Pool<Counted<T>>,Tracked(r):Tracked<super:
                     assert(pending.dom() =~= Set::<u8>::empty());
                     return value;
                 },
-                Err(Tracked(rest))=>{
+                Err(remainder)=>{
+                    let Tracked(rest)=remainder;
                     assert(rest.count.value()+1==before);
                     proof {current=rest;}
                 },
