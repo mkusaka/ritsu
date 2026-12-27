@@ -1,7 +1,6 @@
 # Mutations that no test notices, with a verdict and a reason. Checked by scripts/mutation-gaps.py, see its head for the form.
 accepted  crates/ritsu/src/channel/fair.rs  replace || with && in FairQueue::grantable  None => closed || self.unreserved(available) > 0,  Matters only if the budget is spent and a unit appears between two locks of one poll. The call then takes one unit more than its budget
 accepted  crates/ritsu/src/channel/fair.rs  replace > with < in FairQueue::grantable  None => closed || self.unreserved(available) > 0,  As above
-accepted  crates/ritsu-http/src/proto/headers.rs  replace <impl fmt::Debug for Incoming>::fmt -> fmt::Result with Ok(Default::default())  f.debug_struct("Incoming")  Lengths for debugging, inside a decoder
-same  crates/ritsu-http/src/proto/headers.rs  replace Incoming::reserve with ()  self.headers.text.reserve_exact(size);  Only the number of allocations changes. perf/baseline limits those
-same  crates/ritsu-http/src/proto/headers.rs  replace + with - in Incoming::push  let blank = line[colon + 1..].iter().rev();  Counts blanks from the end up to the first other byte. A value that is not empty has one, and an empty value is handled after it
-same  crates/ritsu-http/src/proto/headers.rs  replace + with * in Incoming::push  let blank = line[colon + 1..].iter().rev();  As above
+accepted  crates/ritsu-http-proto/src/headers.rs  replace <impl fmt::Debug for Incoming>::fmt -> fmt::Result with Ok(Default::default())  f.debug_struct("Incoming")  Lengths for debugging, inside a decoder
+same  crates/ritsu-http-proto/src/headers.rs  replace + with - in Incoming::push  let blank = line[colon + 1..].iter().rev();  Counts blanks from the end up to the first other byte. A value that is not empty has one, and an empty value is handled after it
+same  crates/ritsu-http-proto/src/headers.rs  replace + with * in Incoming::push  let blank = line[colon + 1..].iter().rev();  As above

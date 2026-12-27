@@ -842,3 +842,26 @@ fn statuses_can_be_constants() {
     assert_eq!(Status::MISDIRECTED_REQUEST.code(), 421);
     assert!(Status::new(99).is_none() && Status::new(600).is_none());
 }
+
+#[test]
+fn received_fields_can_be_extended() {
+    let input =
+        b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nSum: 1\r\n\r\n";
+    let (used, head) = RequestParser::new(Limits::default()).parse(input).unwrap();
+    let mut head = head.unwrap();
+    let framing = head.framing;
+    let mut body = BodyDecoder::new(framing, Limits::default());
+    let mut rest = &input[used..];
+    while !body.is_done() {
+        let (used, _) = body.decode(rest, 7).unwrap();
+        rest = &rest[used..];
+    }
+    let mut trailers = body.trailers().unwrap().clone();
+    // The buffer of a parser ends with the start of a line that never came.
+    for (fields, count) in [(&mut head.headers, 2), (&mut trailers, 1)] {
+        fields.append("Added", "x").unwrap();
+        assert_eq!(fields.len(), count + 1);
+        assert_eq!(fields.get("Added"), Some(&b"x"[..]));
+        assert_eq!(fields.iter().last(), Some(("Added", &b"x"[..])));
+    }
+}

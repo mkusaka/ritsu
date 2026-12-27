@@ -408,3 +408,19 @@ pub(crate) fn trim(mut bytes: &[u8]) -> &[u8] {
     }
     bytes
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_head_in_one_piece_gets_one_buffer_of_its_size() {
+        let input = b"GET /a HTTP/1.1\r\nHost: example.org\r\nAccept: text/html\r\nUser-Agent: test\r\n\r\n";
+        let (_, head) = crate::RequestParser::new(crate::Limits::default())
+            .parse(input)
+            .unwrap();
+        let headers = head.unwrap().headers;
+        let needed = headers.text.len();
+        // One prefix for the empty line, and a carriage return for each field.
+        let most = needed + super::PREFIX + headers.len();
+        assert!((needed..=most).contains(&headers.text.capacity()));
+    }
+}

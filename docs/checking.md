@@ -298,6 +298,12 @@ difference that is not worth a test, and two showed a missing test, for
 `ManualResetEvent::is_set` and `Address::is_closed`. Both have one now. None is a fault
 in the code.
 
+The same part again at 1cc22441 noticed 155 of 168. In the HTTP parser it was 61 of 72, with
+seven new survivors in code that had changed. All seven were missing tests. One was for
+something that users rely on: adding a field to a received head. The other six were for
+the size of the buffer. Both have a test now, which also catches an entry that was in the
+list before. The code was right in all cases.
+
 [mutation-gaps.txt](mutation-gaps.txt) lists the accepted ones with a reason.
 [mutation-gaps.py](../scripts/mutation-gaps.py) fails the night job for a survivor that is
 not in it, and prints the share and the number of entries that nobody has looked at. An
