@@ -150,7 +150,7 @@ wakes itself are in a queue without a lock. See the rules at the top of
 | Spawn or wake on a worker | It stays there. A sleeper is called only if a task waits behind another one |
 | Wake from outside | The workers in turn. The chosen one is woken if it sleeps |
 | Search | Half of a queue, [without a limit](#why-the-p99-with-1000-connections-was-high). While one worker searches, no other is called |
-| Long poll | Every worker looks at the others once in a millisecond. An idle one takes any waiting task, a busy one helps only a worker that is still in the same turn. One sleeper keeps this limit while anyone is awake, see `Shared::watch` |
+| Long poll | Every worker looks at the others once in a millisecond. An idle one takes any waiting task, a busy one helps only a worker that is still in the same turn. One sleeper keeps this limit while anyone is awake, see [duty.rs](../crates/ritsu-core-proto/src/duty.rs) |
 | Idle process | No periodic wakes. The watching sleeper has no limit while all sleep |
 | End of a worker | It refuses new tasks, aborts those in its list and stays until its queue is empty and its pinned tasks are gone. Later wakes go to other workers, or destroy the task if none is left |
 | Pinned against movable | They alternate |
@@ -200,7 +200,7 @@ At 5,000 requests/s the first version made 0.43 extra wakes for each reply: 0.25
 out, and 0.18 woke a sleeper to watch. A worker that had just fallen asleep counted as a watcher, so the
 real one gave up its duty and was woken for it a millisecond later. Now one sleeper has the duty and keeps it
 until it finds work. Others sleep without a limit at once. The [proof](../crates/ritsu-core-proto/proofs/watch.rs)
-covers these rules for any number of workers and refuses six wrong versions of them.
+covers these rules for any number of workers and refuses wrong versions of them.
 
 ## Driver
 
@@ -279,9 +279,29 @@ found it at seed 1. The third version had a race in which two sleepers both took
 themselves for the last one with a limit. The simulation found that at seed 23.
 
 **The rules are now [proved](../crates/ritsu-core-proto/proofs/watch.rs)** for any number
-of workers, including who waits for events. The proof refuses all earlier versions. It is a
-transcript and shares no text with the code, see [the requirements](task-core.md#scheduler-first-version).
-It assumes that a limited sleep ends and that a worker on its way gets the processor.
+of workers. Verus reads [duty.rs](../crates/ritsu-core-proto/src/duty.rs) as it is compiled.
+
+| Part | State |
+| --- | --- |
+| Order of the steps of a sleeper | Proved on the production text. Each worker has a value that carries its place in the rules, and a step from a wrong place does not verify |
+| Each atomic operation is a step of the rules | Proved for a replacement of [marks.rs](../crates/ritsu-core-proto/src/marks.rs) with the same operations. That each production function is this operation is trusted |
+| Earlier and other wrong rules | [duty-proof.py](../scripts/duty-proof.py) puts 17 of them into duty.rs. All are refused |
+| What runtime.rs does between the steps: look, park, wake | Assumed, as contracts of `Sleeper` |
+| Who waits for events | Proved for the rules only. The model lets every worker that parks take a free role. The code does so only while there are sources or timers |
+| Condition variables, the kernel queue, clocks, fairness of the system | Assumed: a limited sleep ends, and a worker on its way gets the processor |
+
+**Why the proof has to read the production text.** The transcript before it ended a sleep in one
+step: the token was taken and the bit in `deep` cleared together. The code does the former in
+`park` and the latter afterwards. In between, the claim of the transcript was false, because such a
+worker neither had a limit nor counted as on its way to one. It is on its way, so the code was
+right. But nothing had compared the two, and a fault would have looked the same.
+
+- **A runtime without a watcher** is there for tests, because a watcher would hide a lost wake. It
+  uses the same functions, and its workers sleep outside of the claim.
+- **A worker that ends** waits for its own tasks, without a limit and outside of the claim. It
+  registers, looks, sleeps and hands on its duties in the same order as others, so whoever rests or
+  sleeps without a limit is told by it as well. The end itself is
+  told to every worker.
 
 ### Who helps a long poll
 
@@ -358,7 +378,7 @@ sockets, no precise timer on Linux and no diagnostics, so the difference will sh
 | --- | --- |
 | The word, with contracts on the production bodies | The proof exists, moving the contracts was tried on one function |
 | Sleep bit and queue: a worker sleeps without a limit only if its queue is empty or somebody has to wake it | Provable. One lock and one read-modify-write on each side |
-| At least one sleeper has a limit while a worker is awake | Done for the rules, not for the production text |
+| At least one sleeper has a limit while a worker is awake | Done on the production text, with the assumptions [above](#a-fault-in-the-first-version) |
 | READY with its counter | Provable. One word and one lock |
 | A short transfer means that nothing is left | An assumption about the kernel. Not provable |
 | Service within a bound | Only with assumptions about the clock and the system scheduler |

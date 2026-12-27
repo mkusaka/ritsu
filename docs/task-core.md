@@ -109,14 +109,12 @@ charges and its sockets do not change.
 - A wake from outside goes to a worker in turn, without a global queue.
 - A sleeper registers, then looks at all queues once more. A wake publishes its work,
   then looks for sleepers, and wakes at most one.
-- **These rules are [proved](../crates/ritsu-core-proto/proofs/watch.rs) as a transcript.** For
-  any number of workers somebody has a limit, or is about to get one, while a worker is awake
-  and another sleeps. The same holds for the event queue: while nobody waits in it, somebody
-  will take that role. **The proof shares no text with the code.** To connect them, each
-  atomic step of `sleep`, `watch` and `park` has to become a small function with a contract
-  over the shared words, as for the word of a task. The control flow between them can then be
-  checked on the production text. Not covered: a source that a thread outside adds while
-  all workers sleep without sources. The simulation tests that.
+- **These rules are [proved](../crates/ritsu-core-proto/proofs/watch.rs)** for any number of
+  workers: somebody has a limit, or is about to get one, while a worker is awake and another
+  sleeps by the rules. Verus reads the order of the steps in the production text. What a worker
+  does between them is assumed, see the [list](task-core-prototype.md#a-fault-in-the-first-version).
+  Who waits for events is proved for the rules only. Not covered: a source that a thread
+  outside adds while all workers sleep without sources. The simulation tests that.
 
 ### Driver, two candidates
 

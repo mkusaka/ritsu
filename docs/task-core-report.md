@@ -96,13 +96,13 @@ The prototype still lacks features, see below, so the difference will shrink.
 | Lost | Return handshake, credits and vacancy, the fleet of pinned workers, moves of a registration, watchdog, shutdown |
 | Kept in substance | Token of a sleeping worker, registry of sources on a simpler table |
 | New and done | The word of a task for any number of threads. Who helps a long turn and who waits for events, for any number of workers |
-| New and open | Both new proofs mirror the code and share no function bodies with it. The queue with its sleep bit, readiness and shutdown |
+| New and open | What a worker does between the steps of its sleep, the role in the event queue, the queue with its sleep bit, readiness and shutdown |
 
 ## Risks
 
 | Risk | State |
 | --- | --- |
-| The idle protocol | Wrong three times on the way. A test on CI, writing down the rules and the simulation found one fault each. The rules are proved now, the code is not |
+| The idle protocol | Wrong three times on the way. A test on CI, writing down the rules and the simulation found one fault each. The rules are proved now, and the [order of their steps](task-core-prototype.md#a-fault-in-the-first-version) in the code |
 | More than two workers | Counts and simulation only. No time was measured with more than two |
 | The measurements | Shared virtual machines and loopback. p99 of 1,000 connections differs a lot between hosts |
 | Libraries that keep thread-local values across an await | They break with tasks that move. Such code needs `spawn_local` |

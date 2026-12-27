@@ -9,24 +9,33 @@ direct  crates/ritsu-check/src/subject.rs drop
 direct  crates/ritsu-check/src/subject.rs payload
 direct  crates/ritsu-core-proto/src/driver.rs alarm
 direct  crates/ritsu-core-proto/src/driver.rs cancel
-direct  crates/ritsu-core-proto/src/driver.rs deliver
 direct  crates/ritsu-core-proto/src/driver.rs look
 direct  crates/ritsu-core-proto/src/driver.rs park
 direct  crates/ritsu-core-proto/src/driver.rs remove
 direct  crates/ritsu-core-proto/src/driver.rs renew
 direct  crates/ritsu-core-proto/src/driver.rs take_role
 direct  crates/ritsu-core-proto/src/driver.rs unpark
-direct  crates/ritsu-core-proto/src/idle.rs call
-direct  crates/ritsu-core-proto/src/idle.rs enter
-direct  crates/ritsu-core-proto/src/idle.rs found
-direct  crates/ritsu-core-proto/src/idle.rs leave
+direct  crates/ritsu-core-proto/src/marks.rs clear_asleep
+direct  crates/ritsu-core-proto/src/marks.rs clear_deep
+direct  crates/ritsu-core-proto/src/marks.rs clear_resting
+direct  crates/ritsu-core-proto/src/marks.rs count
+direct  crates/ritsu-core-proto/src/marks.rs end_watch
+direct  crates/ritsu-core-proto/src/marks.rs found
+direct  crates/ritsu-core-proto/src/marks.rs set_asleep
+direct  crates/ritsu-core-proto/src/marks.rs set_deep
+direct  crates/ritsu-core-proto/src/marks.rs set_resting
+direct  crates/ritsu-core-proto/src/marks.rs set_searching
+direct  crates/ritsu-core-proto/src/marks.rs take_asleep
+direct  crates/ritsu-core-proto/src/marks.rs take_resting
+direct  crates/ritsu-core-proto/src/marks.rs try_uncount
+direct  crates/ritsu-core-proto/src/marks.rs try_watch
+direct  crates/ritsu-core-proto/src/marks.rs uncount
 direct  crates/ritsu-core-proto/src/park.rs unpark
 direct  crates/ritsu-core-proto/src/runtime.rs close
 direct  crates/ritsu-core-proto/src/runtime.rs count
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
 direct  crates/ritsu-core-proto/src/runtime.rs drop
 direct  crates/ritsu-core-proto/src/runtime.rs end
-direct  crates/ritsu-core-proto/src/runtime.rs leave_unless_last
 direct  crates/ritsu-core-proto/src/runtime.rs level
 direct  crates/ritsu-core-proto/src/runtime.rs list_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs nearest
@@ -35,9 +44,7 @@ direct  crates/ritsu-core-proto/src/runtime.rs offer
 direct  crates/ritsu-core-proto/src/runtime.rs pop_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs push_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs retire
-direct  crates/ritsu-core-proto/src/runtime.rs sleep
 direct  crates/ritsu-core-proto/src/runtime.rs start
-direct  crates/ritsu-core-proto/src/runtime.rs watch
 direct  crates/ritsu-core-proto/src/runtime.rs work
 direct  crates/ritsu-core-proto/src/scope.rs give_back
 direct  crates/ritsu-core-proto/src/scope.rs take
@@ -119,7 +126,6 @@ no-proof  crates/verus-memory/src/slab.rs
 no-proof  crates/verus-memory/src/slot.rs
 no-proof  crates/verus-memory/src/strong.rs
 no-proof  crates/verus-memory/src/weak.rs
-no-source  crates/ritsu-core-proto/proofs/watch.rs
 no-source  crates/ritsu/proofs/process.rs
 no-source  crates/ritsu/proofs/shutdown.rs
 no-source  crates/verus-memory/irc11/message_passing.rs

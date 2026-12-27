@@ -1,0 +1,103 @@
+"""Change src/duty.rs of the prototype to wrong rules. The proof has to refuse each one."""
+from pathlib import Path
+import os
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+CRATE = ROOT / "crates/ritsu-core-proto"
+VERUS = os.getenv("VERUS", ".tools/verus-x86-linux/verus")
+
+RELIEVE = """        if self.watched && self.marks.counted(me) == 0 {
+            let deep = self.marks.deep(me);
+            if deep != 0 {
+                sleeper.relieve(me, deep.trailing_zeros() as usize);
+            }
+        }
+"""
+REST = """        if self.marks.is_resting(me) {
+            if let Some(resting) = self.marks.take_resting(me) {
+                sleeper.end_rest(me, resting);
+            }
+        }
+"""
+CLEAR = "        self.marks.clear_asleep(me);\n"
+# The first three are like the versions that were in use before the proof.
+WRONG = [
+    ("nobody hands the limit on", RELIEVE, ""),
+    ("only a worker that slept hands its duties on", """                sleeper.sleep(me);
+            }
+        }
+        // Also after finding work at once.
+        self.leave(me, sleeper);
+""", """                sleeper.sleep(me);
+            }
+            self.leave(me, sleeper);
+        }
+"""),
+    ("the last limit is given up for a moment", "            let left = self.leave_unless_last(me);\n", """            self.marks.uncount(me);
+            let left = self.marks.counted(me) > 0;
+            if !left {
+                self.marks.count(me);
+            }
+"""),
+    ("the last limit can be given up", "while seen > 1 {", "while seen > 0 {"),
+    ("the watcher that rests is not told", REST, ""),
+    ("the duties are handed on before the bit is cleared", CLEAR + REST + RELIEVE, REST + RELIEVE + CLEAR),
+    ("a sleeper without a limit has no bit", "            self.marks.set_deep(me);\n            // A watcher", "            // A watcher"),
+    ("the watcher is not looked for again after the bit", "let watched = self.marks.is_watched(me);", "let watched = true;"),
+    ("a limit is not counted", "            self.marks.count(me);\n", ""),
+    ("the count goes before the duty of the watcher", """                self.marks.end_watch(me);
+                self.marks.uncount(me);
+""", """                self.marks.uncount(me);
+                self.marks.end_watch(me);
+"""),
+    ("the watcher keeps its number after it left", "                self.marks.end_watch(me);\n", ""),
+    ("the watcher rests without a second look", "if self.marks.are_asleep(self.all, me) {", "if true {"),
+    ("the watcher rests before it says so", "                self.marks.set_resting(me);\n", ""),
+    ("the watcher rests although one is awake", "let all = u64::MAX >> (MOST - workers);", "let all = u64::MAX >> (MOST - workers) >> 1;"),
+    ("a sleeper sleeps on although it could not leave", """            if left {
+                sleeper.sleep(me);
+            }
+""", "            sleeper.sleep(me);\n"),
+    ("a sleeper looks before its bit is set", """        self.enter(me);
+        // Everything queued before the bit was visible is seen here.
+        if !sleeper.look(me) {
+""", """        let found = sleeper.look(me);
+        self.enter(me);
+        if !found {
+"""),
+    ("a worker beyond the last is woken", "let worker = asleep.trailing_zeros() as usize;", "let worker = 1 + asleep.trailing_zeros() as usize;"),
+]
+
+
+def verify(folder, text):
+    (folder / "src/duty.rs").write_text(text)
+    command = [VERUS, folder / "proofs/watch.rs"]
+    return subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+
+def main():
+    source = (CRATE / "src/duty.rs").read_text()
+    with tempfile.TemporaryDirectory(dir=ROOT / ".tools") as folder:
+        folder = Path(folder)
+        for name in ("src", "proofs"):
+            (folder / name).mkdir()
+        (folder / "proofs/watch.rs").write_text((CRATE / "proofs/watch.rs").read_text())
+        result = verify(folder, source)
+        if result.returncode:
+            raise SystemExit(result.stdout)
+        for reason, old, new in WRONG:
+            if source.count(old) != 1:
+                raise SystemExit(f"review the text of: {reason}")
+            result = verify(folder, source.replace(old, new))
+            # A wrong rule and not a program that does not compile.
+            refused = "precondition not satisfied", "postcondition not satisfied", "invariant not satisfied"
+            if result.returncode == 0 or not any(r in result.stdout for r in refused) or "verification results::" not in result.stdout:
+                raise SystemExit(f"not refused: {reason}\n{result.stdout}")
+            print("Rejected:", reason)
+    print(f"Rejected {len(WRONG)} wrong rules")
+
+
+if __name__ == "__main__":
+    main()
