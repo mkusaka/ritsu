@@ -6504,3 +6504,49 @@ replacing every saved candidate by one must fail the resumed
 retain contract. This conditional SC theorem neither proves that
 those input counts occur together nor sets a bound on competing
 writers.
+
+### B581. Feasibility of a physical public lease borrow
+
+The slab projection validates the public acquire, clone and deref
+bodies, then drains anonymous counted claims. It can preserve the
+Lease wrapper across the first clone and dereference instead.
+The physical claim holds a node credit, so the payload borrow can
+outlive release of the original Lease. Return the surviving claim
+owner to the existing finite drain and keep the acquisition group
+count unchanged. This uses the typed storage model and requires
+no assumption about how Rust lowers Deref or a new unsafe site.
+
+### B582. Hold a borrowed slab payload across the first lease debit
+
+Extract the native lease construction, clone and access expressions.
+The slab projection represents the outer and inner dereference by
+the two checked Counted accesses. A loan from the clone remains live
+through the first lease release. It returns the exact original node
+payload, and the surviving counted claim enters the existing drain.
+A control suppresses that first debit and must fail the one-owner
+assertion. The drain cost bound starts after the extra clone and
+release. The model continues to represent unwinding and field drop
+order explicitly.
+
+### B583. Feasibility of nested, scoped final retirement
+
+The storage regression scoped_last_release_after_nested_retirement_and_unwind
+has no escaping lease. The current finalizer projection always mints a
+lease object and a table credit. Reuse the pre-wrapper final_drop
+projection to check a second branch in which both callbacks borrow
+their table. Keep the outer payload live across inner retirement and
+inner node release. Run the same generation, slot and physical checks
+when the outer claim returns. The actual unwinder remains covered by
+the regression, since Verus checks explicit cleanup here.
+
+### B584. Reclaim a retired node with only borrowed claims
+
+The checked callback argument now borrows the outer node across
+a nested acquisition, retirement, rejected reacquisition and
+nested release. Final dispatch can take the scoped path directly,
+without creating a counted lease or taking the table credit.
+It checks stale-key rejection after removal and consumes the
+resident node credit before the claim's final debit. A mutation
+retains the resident credit in this branch alone. The escaping
+lease path keeps its independent mutation. Explicit finalization
+models the same releases performed by unwind in the storage test.

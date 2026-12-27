@@ -1,4 +1,5 @@
 """Use projected Strong bodies in the slab's existing retirement proof."""
+import re
 import subprocess
 from pathlib import Path
 
@@ -87,15 +88,25 @@ def project(owner, exact):
         let entry=arena.get(key)?;
         group_claim!(entry,hold(&self.0),key)
     """)
-    exact(native, "with<R>", """
+    scoped = exact(native, "with<R>", """
         let claim=self.claim(key,|arena|arena)?;
         Some(f(&claim.node.value))
     """)
-    exact(native, "acquire", """
+    callback = "".join(scoped.split()).split("Some(f(", 1)[1][:-2]
+    callback = callback.replace("claim.node.value", "share.deref().1")
+    acquire = exact(native, "acquire", """
         self.claim(key,Strong::clone).map(|group|Lease(Strong::new(group)))
     """)
-    exact(native, "clone", "Self(self.0.clone())")
-    exact(native, "deref", "&self.0.node.value")
+    clone = exact(native, "clone", "Self(self.0.clone())")
+    deref = exact(native, "deref", "&self.0.node.value")
+    constructor = "".join(acquire.split()).split("|group|", 1)[1][:-1]
+    constructor = constructor.replace("Lease(Strong::new(group))", "PublicLease(root)")
+    copy = "".join(clone.split()).replace("Self(", "PublicLease(").replace(
+        "self.0.clone()", "first.0.clone_once(Tracked(&mut pool)).unwrap()")
+    # StoredClaim holds (lease, table) and its lease holds (key, group, node).
+    # The projected Node is a (counter, value) pair. Expand both derefs.
+    borrow = "".join(deref.split()).replace("self.0", "copy.0.deref()").replace(
+        ".node.value", ".0.2.deref().1")
     exact(native, "drop", """
         let right=self.node.release(self.key);
         let retired=group_remove!(right,self.arena.borrow().lock().unwrap());
@@ -155,6 +166,14 @@ def project(owner, exact):
         raise ValueError("review slab lease layout obligations")
     source = source.replace("owner::sized::<Lease<T>>()",
                             "size_of::<Allocation<StoredClaim<T>>>()>0,size_of::<Allocation<Table<T>>>()>0")
+    # A final scoped Claim borrows the arena. It never owns the release
+    # of its table and needs no Lease allocation. Keep this finalizer
+    # before substituting the owned-table accessors for escaping leases.
+    begin = source.index("fn final_drop<T>(")
+    end = source.index("fn handoff<T>(", begin)
+    final_scoped = source[begin:end].replace("fn final_drop", "fn final_scoped")
+    final_scoped = re.sub(r"\bslot\b", "resident", final_scoped)
+
     # Move the physical arena handle into the group, then release it
     # between removal of the retired entry and Drop of Claim.node.
     for old, new in (
@@ -163,8 +182,15 @@ def project(owner, exact):
     let n=body.0.load(Tracked(&groups.count));
     let result=release_group(&body.0,Tracked(&mut groups),n,Tracked(admission),key).unwrap();
     assert(result.is_none());""", """
+            proof {share.ownership.borrow().agree(&node.credit);}
+            let outer=CALLBACK;
             let Tracked(node)=scoped_retire(entry,key,&mut closed,Tracked(node),
-                Tracked(&mut groups),Tracked(admission));"""),
+                Tracked(&mut groups),Tracked(admission));
+            let held=use_ref(outer);
+            assert(*held==node.credit.resource().value().value.1);""".replace("CALLBACK", callback)),
+        ("fn retire<T>(arena:usize,", "fn retire<T>(scoped:bool,arena:usize,"),
+        ("let out=handoff(slots,", "let out=handoff(scoped,slots,"),
+        ("fn handoff<T>(slots:", "fn handoff<T>(scoped:bool,slots:"),
         ("fn final_drop<T>(slots:Arena<T>,", "fn final_drop<T>(keep:HeldTable<T>,"),
         ("requires valid(&slots,free,groups,node,r,",
          "requires holds_table(&keep),valid(keep.2@.value(),free,groups,node,r,"),
@@ -186,8 +212,12 @@ def project(owner, exact):
             {t.into_inner(Tracked(guard))}).unwrap();
             let remaining=use_ref(body);"""),
         ("until_last(receipt,trace,|r:Lease<T>|", """
+            if scoped {
+                return final_scoped(slots,free,groups,node,receipt,chain,active);
+            }
             let stored=(receipt,hold_table(slots));
-            let (result,Ghost(visits),Ghost(spent))=until_last(stored,trace,|r:StoredClaim<T>|"""),
+            let (root,pool)=lease_copy(stored,Tracked(node.borrow()));
+            let (result,Ghost(visits),Ghost(spent))=drain_existing(root,pool,trace,|r:StoredClaim<T>|"""),
         ("requires r==receipt,", "requires r==stored,"),
         ("ensures returned(v,node@.credit.resource().value().value.1,r.0,",
          "ensures returned(v,node@.credit.resource().value().value.1,r.0.0,"),
@@ -200,8 +230,38 @@ def project(owner, exact):
         if source.count(old) != 1:
             raise ValueError(f"review arena substitution: {old}")
         source = source.replace(old, new)
+    source = source.replace("fn handoff<T>(", final_scoped + "fn handoff<T>(")
     history = f'include!("{HERE}/proofs/support/owner_history.rs");'
-    return source.replace(history, history + f'\ninclude!("{HERE}/proofs/support/owner_arena.rs");')
+    lease = LEASE.replace("CONSTRUCTOR", constructor).replace("COPY", copy).replace("BORROW", borrow)
+    return source.replace(history, history + f'\ninclude!("{HERE}/proofs/support/owner_arena.rs");' + lease)
+
+
+LEASE = r"""
+verus! {
+struct PublicLease<T>(Counted<StoredClaim<T>>);
+
+fn lease_copy<T>(group:StoredClaim<T>,Tracked(node):Tracked<&Pool<Node<T>>>)
+    ->(out:(Counted<StoredClaim<T>>,Tracked<Pool<StoredClaim<T>>>))
+    requires size_of::<Allocation<StoredClaim<T>>>()>0,
+        linked(group.0.2.ptr.as_ptr(),node),owns(node,&group.0.2.ownership@),
+    ensures linked(out.0.ptr.as_ptr(),&out.1@),owns(&out.1@,&out.0.ownership@),
+        out.1@.count.value()==1,out.1@.credit.resource().value().value==group,
+{
+    let (root,Tracked(mut pool))=Counted::start(group);
+    let first=CONSTRUCTOR;
+    let copy=COPY;
+    proof {copy.0.ownership.borrow().agree(&pool.credit);}
+    let claim=copy.0.deref();
+    proof {claim.0.2.ownership.borrow().agree(&node.credit);}
+    let loan=BORROW;
+    let rest=first.0.release(Tracked(pool),|_:StoredClaim<T>| ()).unwrap_err();
+    assert(rest@.count.value()==1);
+    let held=use_ref(loan);
+    assert(*held==node.credit.resource().value().value.1);
+    (copy.0,rest)
+}
+}
+"""
 
 
 def verify(directory, verifier, owner, exact):
@@ -215,6 +275,10 @@ def verify(directory, verifier, owner, exact):
     expanded = source.replace(f'include!("{history}");', history.read_text())
     expanded = expanded.replace(f'include!("{arena}");', arena.read_text())
     for function, binding, annotated, assertion in (
+        ("lease_copy", "let rest=first.0.release(Tracked(pool),|_:StoredClaim<T>| ()).unwrap_err()",
+         "let rest:Tracked<Pool<StoredClaim<T>>> = Tracked(pool)", "assert(rest@.count.value()==1)"),
+        ("final_scoped", "let Tracked(rest)=resident.release(Tracked(s),|_:Node<T>| ()).unwrap_err()",
+         "let Tracked(rest):Tracked<Pool<Node<T>>> = Tracked(s)", "assert(rest.count.value()==1)"),
         ("final_drop", "let Tracked(rest)=slot.release(Tracked(s),|_:Node<T>| ()).unwrap_err()",
          "let Tracked(rest):Tracked<Pool<Node<T>>> = Tracked(s)", "assert(rest.count.value()==1)"),
         ("scoped_retire", "let result=active.release(Tracked(current),|_:Node<T>| ()).unwrap_err()",
@@ -239,4 +303,4 @@ def verify(directory, verifier, owner, exact):
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or assertion not in mutant.stdout):
             raise RuntimeError(f"unexpected ownership mutation for {function}: {mutant.stdout}")
-    print("Slab projection matched. Four missing debits, reopened claim, two stale retries and incorrect cost rejected.")
+    print("Slab projection matched. Six missing debits, reopened claim, two stale retries and incorrect cost rejected.")
