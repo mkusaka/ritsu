@@ -281,8 +281,7 @@ partial transfers, UDP and Unix sockets.
 - No release, license or stable API yet.
 - Linux and macOS have native readiness drivers. Other platforms use a fallback
   based on `async-io`.
-- No process or signal handling, TLS or HTTP.
 - Libraries that require a Tokio runtime or its I/O traits do not work directly.
-- No task-local values, tracing integration or runtime metrics.
+- No tracing integration. Metrics are limited to the [diagnostics](diagnostics.md) counters.
 - The proofs cover parts of the implementation. See
   [trusted boundaries](tcb.md) before relying on them.
