@@ -14,6 +14,7 @@ use std::{
         Arc,
     },
     task::{Context, Poll, Wake, Waker},
+    time::Duration,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -472,7 +473,91 @@ fn nesting() -> impl Strategy<Value = Vec<(Control, bool)>> {
     prop::collection::vec((control, any::<bool>()), 1..10)
 }
 
+struct WorkerReceipt {
+    polls: Arc<AtomicUsize>,
+    drops: Arc<AtomicUsize>,
+    first: Option<std::sync::mpsc::Sender<Waker>>,
+}
+
+impl Future for WorkerReceipt {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.polls.fetch_add(1, Ordering::Relaxed);
+        if let Some(sender) = self.first.take() {
+            sender.send(cx.waker().clone()).unwrap();
+        }
+        Poll::Pending
+    }
+}
+
+impl Drop for WorkerReceipt {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn close_workers(workers: usize, actions: Vec<(Control, bool)>) {
+    let runtime = ritsu::Runtime::with_work_stealing(workers, actions.len()).unwrap();
+    let spawner = runtime.spawner();
+    let mut live = Vec::new();
+    let mut joins = Vec::new();
+    let mut held = Vec::new();
+    for (control, wake) in actions {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let (first, wait) = std::sync::mpsc::channel();
+        let task = runtime
+            .spawn(WorkerReceipt {
+                polls: polls.clone(),
+                drops: drops.clone(),
+                first: Some(first),
+            })
+            .unwrap();
+        live.push((wait, task, polls, drops, control, wake));
+    }
+    for (wait, task, polls, drops, control, wake) in live {
+        let signal = wait.recv_timeout(Duration::from_secs(60)).unwrap();
+        let abort = task.abort_handle();
+        if wake {
+            signal.wake_by_ref();
+        }
+        match control {
+            Control::Keep => joins.push(task),
+            Control::Abort => {
+                abort.abort();
+                joins.push(task);
+            }
+            Control::Drop => task.detach(),
+        }
+        held.push((signal, abort, polls, drops));
+    }
+    drop(runtime);
+    assert_eq!(spawner.outstanding_tasks(), 0);
+    let owner = LocalExecutor::new();
+    for task in joins {
+        assert!(owner.run_until(task).unwrap_err().is_cancelled());
+    }
+    for (signal, abort, polls, drops) in held {
+        let before = polls.load(Ordering::Relaxed);
+        assert!(before > 0);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        abort.abort();
+        signal.wake();
+        assert_eq!(polls.load(Ordering::Relaxed), before);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+    }
+    assert_eq!(spawner.outstanding_tasks(), 0);
+}
+
 proptest! {
+    #[test]
+    fn worker_shutdown_reclaims_bodies_with_escaped_signals(
+        workers in 1..4usize, schedule in nesting()
+    ) {
+        close_workers(workers, schedule);
+    }
+
     #[test]
     fn nested_polls_preserve_outer_leases(schedule in nesting()) {
         nested_ticks(schedule);
