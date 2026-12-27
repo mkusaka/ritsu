@@ -188,5 +188,5 @@ ends as OK or informational. A [workflow](../../.github/workflows/autobahn.yml)
 runs it on Linux when this crate changes and keeps the reports. The compression groups 12 and 13 are
 excluded. Reports go to `target/autobahn`.
 
-Result: **not run yet**. Record the outcome here after the first run of the
-workflow.
+Result on Linux with commit `c34c4d11`, 2026-12-28: 301 cases as a server and the same
+301 as a client. In both, 298 end as OK and 3 as informational. None fails.

@@ -380,8 +380,12 @@ fn upgradable(input: &[u8], request: &UpgradeRequest<'_>) {
     let host = request.header("Host").next().unwrap();
     let host = std::str::from_utf8(host).unwrap().to_ascii_lowercase();
     let target = request.target().to_ascii_lowercase();
-    let own = ["http://", "https://"].map(|scheme| [scheme, &host].concat());
-    assert!(target.starts_with('/') || own.iter().any(|own| target.starts_with(own)));
+    // Any scheme is accepted, but only with this host.
+    let own = target.split_once("://").is_some_and(|(_, rest)| {
+        let end = rest.find(['/', '?']).unwrap_or(rest.len());
+        rest[..end] == host
+    });
+    assert!(target.starts_with('/') || own);
     assert_eq!(request.header("Transfer-Encoding").count(), 0);
     assert!(request.header("Content-Length").all(|size| size == b"0"));
 }

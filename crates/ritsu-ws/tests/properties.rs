@@ -171,7 +171,7 @@ proptest! {
 
     #[test]
     fn handshakes_have_one_meaning(
-        start in "(\r\n)?(GET /[a-z?]{0,3} HTTP/1\\.1|GET (\\*|a|a:1|http://a/b|ws://a|//a/b|/a#b)[a-z/?:]{0,3} HTTP/1\\.[0-2]|HTTP/1\\.1 101( [a-z]{0,3})?|[ -~]{0,20})\r\n",
+        start in "(\r\n)?(GET /[a-z?]{0,3} HTTP/1\\.1|GET (\\*|a|a:1|http://a/b|[a-z]{1,4}://a|//a/b|/a#b)[a-z/?:]{0,3} HTTP/1\\.[0-2]|HTTP/1\\.1 101( [a-z]{0,3})?|[ -~]{0,20})\r\n",
         fields in vec(prop_oneof![
             Just("Host: a\r\n".to_owned()),
             Just("Upgrade: websocket\r\n".to_owned()),
