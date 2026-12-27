@@ -6,11 +6,9 @@ use loom::{
 };
 #[path = "../../../verus-memory/src/tickets.rs"]
 mod tickets;
-include!("../../src/mailbox_steps.rs");
-macro_rules! execute {
-    ($($item:item)*) => { $($item)* };
-}
-mailbox_steps!(execute);
+#[path = "../../src/mailbox_steps.rs"]
+mod mailbox_steps;
+use mailbox_steps::{install, reclaim, retire, vacancy};
 
 struct Pair {
     slots: Mutex<([Option<u8>; 7], bool)>,

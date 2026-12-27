@@ -1,5 +1,7 @@
 include!("wait_queue.rs");
-include!("../src/channel/rendezvous_steps.rs");
+#[path = "../src/channel/rendezvous_steps.rs"]
+mod rendezvous_steps;
+use rendezvous_steps::{accept, deposit};
 use vstd::simple_pptr::PPtr;
 
 verus! {
@@ -8,30 +10,6 @@ spec fn head<W>(queue:Map<u128,W>, id:u128, observer:W)->bool {
         && forall|j:u128| #[trigger] queue.contains_key(j) ==> id<=j
 }
 }
-macro_rules! checked_match {
-    (fn deposit<T>($m:ident:&mut BTreeMap<u128,T>,$k:ident:u128,$x:ident:T) $deposit:block
-     fn accept<T,W>($w:ident:&mut BTreeMap<u128,W>,$a:ident:&mut BTreeMap<u128,T>)->Option<(W,T)> $accept:block) => {
-        verus! {
-            fn deposit<T>($m:&mut BTreeMap<u128,T>,$k:u128,$x:T)
-                requires btree_map_wf(old($m)), !old($m)@.contains_key($k),
-                ensures btree_map_wf(final($m)), final($m)@==old($m)@.insert($k,$x),
-            $deposit
-
-            fn accept<T,W>($w:&mut BTreeMap<u128,W>,$a:&mut BTreeMap<u128,T>)->(out:Option<(W,T)>)
-                requires btree_map_wf(old($w)),btree_map_wf(old($a)),old($w)@.dom()==old($a)@.dom(),
-                ensures btree_map_wf(final($w)),btree_map_wf(final($a)),final($w)@.dom()==final($a)@.dom(),
-                  match out {
-                    Some((observer,value))=>exists|id:u128| head(old($w)@,id,observer)
-                        && final($w)@==#[trigger] old($w)@.remove(id)
-                        && value==old($a)@[id] && final($a)@==old($a)@.remove(id),
-                    None=>old($w)@==Map::<u128,W>::empty()
-                        && final($w)@==old($w)@ && final($a)@==old($a)@,
-                  },
-            $accept
-        }
-    }
-}
-rendezvous_steps!(checked_match);
 
 verus! {
 fn offer_lifetime<T>(value:T,closed:bool)->(out:T)

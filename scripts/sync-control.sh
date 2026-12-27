@@ -678,3 +678,18 @@ if "$verus" "$tmp/close_role.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected discarding the FIFO on final producer release.'
+
+# Choosing the second empty slot still succeeds but violates first fit.
+sed 's/if slots\[0\].is_none() {/if slots[0].is_none() \&\& slots[1].is_some() {/' \
+    crates/ritsu/src/mailbox_steps.rs >"$tmp/skipped_slot.rs"
+sed -e 's|include!("|include!("'"$PWD"'/crates/ritsu/proofs/|g' \
+    -e 's|path = "../src/|path = "'"$PWD"'/crates/ritsu/src/|g' \
+    -e 's|path = ".*src/mailbox_steps.rs"|path = "skipped_slot.rs"|' \
+    crates/ritsu/proofs/mailbox.rs >"$tmp/free_cell.rs"
+if "$verus" "$tmp/free_cell.rs" --verify-only-module mailbox_steps --verify-function vacancy >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq '0 <= k < out.unwrap()' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected skipping an earlier free mailbox slot.'

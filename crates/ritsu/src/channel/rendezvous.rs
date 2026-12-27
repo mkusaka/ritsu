@@ -10,11 +10,9 @@ use std::{
     task::{Poll, Waker},
 };
 
-include!("rendezvous_steps.rs");
-macro_rules! run {
-    ($($i:item)*) => { $($i)* };
-}
-rendezvous_steps!(run);
+#[path = "rendezvous_steps.rs"]
+mod rendezvous_steps;
+use rendezvous_steps::{accept, deposit};
 
 struct State<T> {
     closed: bool,

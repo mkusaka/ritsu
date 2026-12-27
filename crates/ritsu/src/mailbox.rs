@@ -6,23 +6,12 @@ use std::sync::{Arc, Mutex};
 pub use tickets::CAPACITY;
 use verus_memory::tickets;
 
-include!("mailbox_steps.rs");
-macro_rules! execute {
-    ($($item:item)*) => { $($item)* };
-}
-mailbox_steps!(execute);
+#[path = "mailbox_steps.rs"]
+mod mailbox_steps;
+use mailbox_steps::{install, reclaim, retire, vacancy};
 
-// The shared retry decisions name a single receive error.
-mod retry {
-    use super::{TryRecvError as RecvError, TrySendError};
-    include!("mailbox_retry.rs");
-    macro_rules! visible {
-        ($(fn $name:ident<T>($input:ident: $from:ty) -> $to:ty $body:block)*) => {
-            $(pub(super) fn $name<T>($input: $from) -> $to $body)*
-        };
-    }
-    mailbox_retry!(visible);
-}
+#[path = "mailbox_retry.rs"]
+mod retry;
 use retry::{resolve_receive, resolve_send};
 
 struct Slots<T> {

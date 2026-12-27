@@ -43,8 +43,10 @@ state, the FIFO has distinct indices into occupied slots and its length
 equals the number of occupied slots. Looking up those indices defines
 the payload sequence.
 
-Verus checks the production vacancy, insertion, reclamation and retirement
-bodies. The composition proves that insertion appends, removal returns the
+Verus checks the [slot operations](../crates/ritsu/src/mailbox_steps.rs)
+directly. Vacancy returns the lowest free index. A negative control makes
+it skip a free cell when the next one is also empty. The composition
+proves that insertion appends, removal returns the
 oldest value, closure preserves the pending sequence and receiver teardown
 moves the entire array out. After retirement the ticket word can still
 name slots whose values now belong to the detached array. For nonempty
@@ -80,7 +82,9 @@ suspension, contention or the first allocation on the waiting path.
 
 The listener proof includes
 [mailbox progress](../crates/verus-async/temporal/mailbox_progress.rs).
-The production retry branches distinguish a full queue from closure and
+The [retry decisions](../crates/ritsu/src/mailbox_retry.rs) use the same
+error enums in the temporal proof and runtime. They distinguish a full
+queue from closure and
 keep the original offer until a successful commit or rejection. The proof
 connects the packed-word and slot transitions to those branches at both
 checks. Metered attempts compose the same ticket and slot proof with

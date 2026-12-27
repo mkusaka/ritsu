@@ -7,11 +7,9 @@ use std::collections::BTreeMap;
 #[path = "../../src/primitives/wait_steps.rs"]
 mod wait_steps;
 use wait_steps::*;
-include!("../../src/channel/rendezvous_steps.rs");
-macro_rules! run {
-    ($($i:item)*) => { $(#[allow(dead_code)] $i)* };
-}
-rendezvous_steps!(run);
+#[path = "../../src/channel/rendezvous_steps.rs"]
+mod rendezvous_steps;
+use rendezvous_steps::{accept, deposit};
 
 #[test]
 fn either_a_match_or_withdrawal_recovers_the_offer() {

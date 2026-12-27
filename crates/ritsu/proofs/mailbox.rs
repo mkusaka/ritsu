@@ -1,7 +1,15 @@
 // The enclosing mutex grants exclusive access to both the permission for
 // the packed word and the payload array throughout each commit.
 include!("../../verus-memory/proofs/word_cas.rs");
-include!("../src/mailbox_steps.rs");
+#[path = "../src/mailbox_steps.rs"]
+mod mailbox_steps;
+#[path = "../src/channel_steps.rs"]
+mod channel_results;
+use channel_results::{TryRecvError, TrySendError};
+#[path = "../src/mailbox_retry.rs"]
+mod retry;
+use retry::{resolve_receive, resolve_send};
+use mailbox_steps::{install, reclaim, retire, vacancy};
 
 verus! {
 spec fn full<T>(s:Seq<Option<T>>)->int {
@@ -27,33 +35,6 @@ proof fn changed_count<T>(s:Seq<Option<T>>,i:int,v:Option<T>)
 }
 }
 
-macro_rules! check_slots {
-    (fn vacancy<T>($s:ident:&[Option<T>;7])->Option<u8> $find:block
-     fn install<T>($a:ident:&mut [Option<T>;7],$i:ident:u8,$v:ident:T) $put:block
-     fn retire<T>($r:ident:&mut [Option<T>;7])->[Option<T>;7] $discard:block
-     fn reclaim<T>($b:ident:&mut [Option<T>;7],$j:ident:u8)->T $take:block) => {
-        verus! {
-            fn vacancy<T>($s:&[Option<T>;7])->(out:Option<u8>)
-                ensures out.is_some()==(full($s@)<7),
-                    out.is_some() ==> out.unwrap()<7 && $s@[out.unwrap() as int].is_none(),
-                    out.is_none() ==> full($s@)==7,
-            $find
-            fn install<T>($a:&mut [Option<T>;7],$i:u8,$v:T)
-                requires $i<7,old($a)@[$i as int].is_none(),
-                ensures final($a)@==old($a)@.update($i as int,Some($v)),
-            $put
-            fn retire<T>($r:&mut [Option<T>;7])->(out:[Option<T>;7])
-                ensures out==*old($r),full(final($r)@)==0,forall|k:int|0<=k<7 ==> #[trigger] final($r)@[k].is_none(),
-            $discard
-            fn reclaim<T>($b:&mut [Option<T>;7],$j:u8)->(out:T)
-                requires $j<7,old($b)@[$j as int].is_some(),
-                ensures final($b)@==old($b)@.update($j as int,None),
-                    old($b)@[$j as int]==Some(out),
-            $take
-        }
-    }
-}
-mailbox_steps!(check_slots);
 
 verus! {
 spec fn next_tickets(q:Seq<u8>,op:Request)->Seq<u8> {

@@ -8,7 +8,6 @@ use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
 use vstd::std_specs::btree::btree_map_wf;
 include!("../../ritsu/proofs/mailbox.rs");
-include!("../../ritsu/src/mailbox_retry.rs");
 
 verus! {
 struct Retry { wait:Cursor, overtakes:nat, sealed:bool }
@@ -91,32 +90,7 @@ proof fn consumer_releases_capacity(b:[u8;8],c:[u8;8],phase:WaitPhase,n:nat)
     ensures step()(view(b,true,phase,n),view(c,true,phase,n)),
         !ready(b,true) ==> advance()(view(b,true,phase,n),view(c,true,phase,n)),
 { assert(contents(b).len()==contents(c).len()+1); assert(len(b)==len(c)+1); }
-
-enum TrySendError<T>{Full(T),Closed(T)}
 }
-
-macro_rules! check_retry {
-    (fn resolve_send<T>($s:ident:Result<(),TrySendError<T>>)->Result<Result<(),T>,T> $send:block
-     fn resolve_receive<T>($r:ident:Result<T,RecvError>)->Option<Option<T>> $receive:block) => {
-        verus! {
-            fn resolve_send<T>($s:Result<(),TrySendError<T>>)->(out:Result<Result<(),T>,T>)
-                ensures out==match $s {
-                    Ok(())=>Ok(Ok(())),
-                    Err(TrySendError::Full(v))=>Err(v),
-                    Err(TrySendError::Closed(v))=>Ok(Err(v)),
-                },
-            $send
-            fn resolve_receive<T>($r:Result<T,RecvError>)->(out:Option<Option<T>>)
-                ensures out==match $r {
-                    Ok(v)=>Some(Some(v)),
-                    Err(RecvError::Empty)=>None,
-                    Err(RecvError::Closed)=>Some(None),
-                },
-            $receive
-        }
-    }
-}
-mailbox_retry!(check_retry);
 
 verus! {
 spec fn rechecked(phase:WaitPhase,done:bool)->WaitPhase {
@@ -158,7 +132,11 @@ fn attempt_receive<T>(cell:&PAtomicU64,Tracked(p):Tracked<&mut PermissionU64>,
         len(b)>0 ==> out==Some(Some(payloads(contents(b),old(slots)@)[0])) &&
             mailbox(final(p).value(),final(slots)@,payloads(contents(b),old(slots)@).drop_first(),closed(b)),
 {
-    resolve_receive(receive(cell,Tracked(p),slots,Ghost(b)))
+    resolve_receive(match receive(cell,Tracked(p),slots,Ghost(b)) {
+        Ok(value)=>Ok(value),
+        Err(RecvError::Empty)=>Err(TryRecvError::Empty),
+        Err(RecvError::Closed)=>Err(TryRecvError::Closed),
+    })
 }
 
 // One metered attempt. The first result component is notification debt.
