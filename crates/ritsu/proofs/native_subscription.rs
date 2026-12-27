@@ -615,7 +615,11 @@ fn terminal_peer<T>(first:T,second:T,early:bool)->(out:(T,T,bool))
     };
     let parked=result.is_ok();
     assert(parked==!early);
+    let ghost before_selection=members(h,t@);
+    assert(before_selection.contains_key(a));
     let (id,cb)=select_event(&mut h,&mut t).unwrap();
+    assert(before_selection.contains_key(a));
+    assert(id<=a);
     assert(id==a);
     let prior_peer=cb.unwrap().into_inner(Tracked(left));
     let stale=if cfg!(steal_detached_control) {

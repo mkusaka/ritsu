@@ -112,7 +112,9 @@ fn detached_callback_cannot_be_reclaimed_by_a_stale_ticket() {
 #[test]
 fn failure_after_would_block_cannot_leave_a_parked_listener() {
     loom::model(|| {
-        let queue = Arc::new(Mutex::new(Queue::default()));
+        let mut initial = Queue::default();
+        let first = initial.register(0);
+        let queue = Arc::new(Mutex::new(initial));
         let terminal = Arc::new(AtomicBool::new(false));
         let signal = terminal.clone();
         let source = queue.clone();
@@ -145,9 +147,16 @@ fn failure_after_would_block_cannot_leave_a_parked_listener() {
             }
         }
         let notifications = failure.join().unwrap();
-        assert_eq!(notifications.len(), usize::from(parked));
+        // Publication must select the first ticket exactly once even
+        // when a second listener observes failure and cancels itself.
+        if parked {
+            assert_eq!(notifications, [0, 1]);
+        } else {
+            assert_eq!(notifications, [0]);
+        }
         let mut guard = queue.lock().unwrap();
         let Queue { head, tail, .. } = &mut *guard;
+        assert!(cancel_event(head, tail, first).is_none());
         assert!(select_event(head, tail).is_none());
     });
 }
