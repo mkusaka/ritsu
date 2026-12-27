@@ -199,3 +199,36 @@ fn abandon_reacquisition<M,C>(locks:&mut BTreeMap<u128,M>,reserved:&mut bool,
     (turn,notification)
 }
 }
+
+verus! {
+// Success dual to abandon_reacquisition. The selected mutex ticket
+// transfers the actual payload before the condition right is disarmed.
+// A broadcast may have advanced the watermark in the meantime.
+fn complete_reacquisition<T,M,C>(slot:&mut Option<T>,locks:&BTreeMap<u128,M>,
+    reserved:&mut bool,lock_id:&mut Option<u128>,next:u128,Ghost(live):Ghost<Set<u128>>,
+    conditions:&BTreeMap<u128,C>,single:&mut BTreeMap<u128,()>,right:&mut Option<u128>,end:u128)
+    ->(value:T)
+    requires btree_map_wf(locks),valid(locks@,live,next,old(slot).is_some(),*old(reserved)),
+        old(lock_id).is_some(),live.contains(old(lock_id).unwrap()),
+        !locks@.contains_key(old(lock_id).unwrap()),
+        btree_map_wf(old(single)),condition_owners(conditions@,old(single)@,end),
+        old(right).is_some(),old(single)@.contains_key(old(right).unwrap()) || old(right).unwrap()<end,
+    ensures Some(value)==*old(slot),final(slot).is_none(),!*final(reserved),
+        final(lock_id).is_none(),final(right).is_none(),btree_map_wf(final(single)),
+        valid(locks@,live.remove(old(lock_id).unwrap()),next,false,false),
+        condition_owners(conditions@,final(single)@,end),
+        final(single)@==old(single)@.remove(old(right).unwrap()),
+        !conditions@.contains_key(old(right).unwrap()),
+{
+    proof {selected_owner(locks@,live,next,slot.is_some(),*reserved,lock_id.unwrap());}
+    let (grant,prior)=claim_mutex(slot,reserved,locks,lock_id);
+    assert(prior.is_none());
+    let value=grant.unwrap();
+    let ticket=right.unwrap();
+    assert(!conditions@.contains_key(ticket));
+    *right=None;
+    let _=finish_single(single,ticket,0);
+    assert(condition_owners(conditions@,single@,end));
+    value
+}
+}

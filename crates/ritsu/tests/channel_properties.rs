@@ -5,6 +5,7 @@ use ritsu::channel::{self, RecvError, SendError, TryRecvError, TrySendError};
 use std::{
     collections::VecDeque,
     future::Future,
+    sync::Arc,
     task::{Context, Poll, Waker},
 };
 
@@ -29,7 +30,10 @@ impl Turn {
 
 fn trace(capacity: usize, steps: &[u8], close: usize) {
     let (tx, rx) = channel::bounded(capacity);
-    let mut fifo = VecDeque::new();
+    // Hold one test reference to each distinct input. The channel can
+    // own an additional reference only in a pending send or in its FIFO.
+    let inputs: Vec<_> = (0..steps.len()).map(Arc::new).collect();
+    let mut fifo = VecDeque::<usize>::new();
     let mut offer = None;
     let mut receive = None;
     let mut reader = Turn::default();
@@ -44,15 +48,15 @@ fn trace(capacity: usize, steps: &[u8], close: usize) {
         match op {
             0 => {
                 let expected = if closed {
-                    Err(TrySendError::Closed(index))
+                    Err(TrySendError::Closed(inputs[index].clone()))
                 } else if fifo.len() + usize::from(writer.protected) >= capacity {
-                    Err(TrySendError::Full(index))
+                    Err(TrySendError::Full(inputs[index].clone()))
                 } else {
                     fifo.push_back(index);
                     reader.supply();
                     Ok(())
                 };
-                assert_eq!(tx.try_send(index), expected);
+                assert_eq!(tx.try_send(inputs[index].clone()), expected);
             }
             1 => {
                 let expected = if closed && fifo.is_empty() {
@@ -61,15 +65,15 @@ fn trace(capacity: usize, steps: &[u8], close: usize) {
                     Err(TryRecvError::Empty)
                 } else {
                     writer.supply();
-                    Ok(fifo.pop_front().unwrap())
+                    Ok(inputs[fifo.pop_front().unwrap()].clone())
                 };
                 assert_eq!(rx.try_recv(), expected);
             }
             2 => {
-                let start = || (index, Box::pin(tx.send(index)));
+                let start = || (index, Box::pin(tx.send(inputs[index].clone())));
                 let (id, pending) = offer.get_or_insert_with(start);
                 let expected = if closed {
-                    Poll::Ready(Err(SendError(*id)))
+                    Poll::Ready(Err(SendError(inputs[*id].clone())))
                 } else if fifo.len() < capacity {
                     fifo.push_back(*id);
                     reader.supply();
@@ -88,7 +92,7 @@ fn trace(capacity: usize, steps: &[u8], close: usize) {
                 let pending = receive.get_or_insert_with(|| Box::pin(rx.recv()));
                 let expected = if let Some(value) = fifo.pop_front() {
                     writer.supply();
-                    Poll::Ready(Ok(value))
+                    Poll::Ready(Ok(inputs[value].clone()))
                 } else if closed {
                     Poll::Ready(Err(RecvError))
                 } else {
@@ -110,7 +114,8 @@ fn trace(capacity: usize, steps: &[u8], close: usize) {
                 reader = Turn::default();
             }
             6 => {
-                offer.get_or_insert_with(|| (index, Box::pin(tx.send(index))));
+                let start = || (index, Box::pin(tx.send(inputs[index].clone())));
+                offer.get_or_insert_with(start);
             }
             _ => {
                 receive.get_or_insert_with(|| Box::pin(rx.recv()));
@@ -118,14 +123,20 @@ fn trace(capacity: usize, steps: &[u8], close: usize) {
         }
         assert_eq!(rx.len(), fifo.len());
         assert_eq!(tx.is_closed(), closed);
+        let private = offer.as_ref().map(|(id, _)| *id);
+        for (id, input) in inputs[..=index].iter().enumerate() {
+            let live = private == Some(id) || fifo.contains(&id);
+            assert_eq!(Arc::strong_count(input), 1 + usize::from(live));
+        }
     }
     drop(offer);
     drop(receive);
     assert_eq!(tx.close(), !closed);
     for item in fifo {
-        assert_eq!(rx.try_recv(), Ok(item));
+        assert!(Arc::ptr_eq(&rx.try_recv().unwrap(), &inputs[item]));
     }
     assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+    assert!(inputs.iter().all(|item| Arc::strong_count(item) == 1));
 }
 
 proptest! {
@@ -133,5 +144,140 @@ proptest! {
     fn bounded_fifo_matches_retries(capacity in 1usize..=4, close in 0usize..180,
         steps in prop::collection::vec(0u8..8, 1..160)) {
         trace(capacity, &steps, close);
+    }
+}
+
+fn once<F: Future>(call: F) -> Poll<F::Output> {
+    std::pin::pin!(call).poll(&mut Context::from_waker(Waker::noop()))
+}
+
+// Each pending poll is cancelled at the end of the operation. A new
+// exclusive borrower must never inherit the previous call's payload.
+fn exclusive(
+    capacity: usize,
+    steps: &[u8],
+    mut rx: channel::SingleReceiver<usize>,
+    mut send: impl FnMut(usize, bool) -> Poll<Result<(), SendError<usize>>>,
+) {
+    let mut fifo = VecDeque::new();
+    for (id, op) in steps.iter().copied().enumerate() {
+        if op <= 1 {
+            let expected = if fifo.len() == capacity {
+                Poll::Pending
+            } else {
+                fifo.push_back(id);
+                Poll::Ready(Ok(()))
+            };
+            assert_eq!(send(id, op == 1), expected);
+        } else {
+            let expected = match fifo.pop_front() {
+                Some(v) => Poll::Ready(Ok(v)),
+                None => Poll::Pending,
+            };
+            assert_eq!(once(rx.recv()), expected);
+        }
+        assert_eq!(rx.len(), fifo.len());
+    }
+    drop(send);
+    assert!(rx.is_closed());
+    for id in fifo {
+        assert_eq!(once(rx.recv()), Poll::Ready(Ok(id)));
+    }
+    assert_eq!(once(rx.recv()), Poll::Ready(Err(RecvError)));
+}
+
+proptest! {
+    #[test]
+    fn exclusive_endpoints_drain_after_producer_drop(capacity in 1usize..=4,
+        steps in prop::collection::vec(0u8..4, 1..160)) {
+        let (mut tx, rx) = channel::spsc::bounded(capacity);
+        exclusive(capacity, &steps, rx, move |id, _| once(tx.send(id)));
+
+        let (a, rx) = channel::mpsc::bounded(capacity);
+        let b = a.clone();
+        exclusive(capacity, &steps, rx, move |id, other| {
+            let tx = if other { &b } else { &a };
+            once(tx.send(id))
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Offer {
+    Private(usize),
+    Published(usize),
+    Accepted,
+}
+
+fn rendezvous(steps: &[(u8, usize)], close: usize) {
+    const SENDERS: usize = 4;
+    let (tx, rx) = channel::rendezvous::channel();
+    let mut calls = [const { None }; SENDERS];
+    let mut offered = VecDeque::new();
+    let inputs: Vec<_> = (0..steps.len()).map(Arc::new).collect();
+    let mut cx = Context::from_waker(Waker::noop());
+    for (index, &(op, id)) in steps.iter().enumerate() {
+        if index == close {
+            assert!(tx.close());
+        }
+        let closed = index >= close;
+        match op {
+            0 | 1 => {
+                let (state, call) = calls[id].get_or_insert_with(|| {
+                    let future = tx.send(inputs[index].clone());
+                    (Offer::Private(index), Box::pin(future))
+                });
+                if op == 0 {
+                    continue;
+                }
+                let expected = match *state {
+                    Offer::Accepted => Poll::Ready(Ok(())),
+                    Offer::Private(key) | Offer::Published(key) if closed => {
+                        offered.retain(|&sender| sender != id);
+                        Poll::Ready(Err(SendError(inputs[key].clone())))
+                    }
+                    Offer::Private(key) => {
+                        offered.push_back(id);
+                        *state = Offer::Published(key);
+                        Poll::Pending
+                    }
+                    Offer::Published(_) => Poll::Pending,
+                };
+                assert_eq!(call.as_mut().poll(&mut cx), expected);
+                if expected.is_ready() {
+                    calls[id] = None;
+                }
+            }
+            2 => {
+                offered.retain(|&sender| sender != id);
+                calls[id] = None;
+            }
+            _ => {
+                let result = rx.try_recv();
+                if closed {
+                    assert_eq!(result, Err(TryRecvError::Closed));
+                } else if let Some(sender) = offered.pop_front() {
+                    let (state, _) = calls[sender].as_mut().unwrap();
+                    let Offer::Published(key) = *state else {
+                        panic!("receiver took an unpublished offer");
+                    };
+                    assert!(Arc::ptr_eq(&result.unwrap(), &inputs[key]));
+                    *state = Offer::Accepted;
+                } else {
+                    assert_eq!(result, Err(TryRecvError::Empty));
+                }
+            }
+        }
+    }
+    drop(calls);
+    assert!(inputs.iter().all(|item| Arc::strong_count(item) == 1));
+}
+
+proptest! {
+    #[test]
+    fn rendezvous_withdrawal_preserves_fifo(
+        steps in prop::collection::vec((0u8..4, 0usize..4), 1..160), close in 0usize..180
+    ) {
+        rendezvous(&steps, close);
     }
 }

@@ -390,3 +390,60 @@ fn final_reader_during_refresh<T,W>(gate:&mut Gate,value:T,previous:W,next:W,wak
     (retired.unwrap(),selected.unwrap(),handoff.1,unused,payload)
 }
 }
+
+verus! {
+// Two lock references remain. The callback cancels the only other
+// owner and then fails. The guard must retain its reference until it
+// has returned the turn, including a reentrant writer cancellation.
+fn final_guard_notification<T>(gate:&mut Gate,value:T,wake:u128,writer:bool)
+    ->(out:(u128,T))
+    requires old(gate).ok(),old(gate).owner()==Some(Turn::Write),
+        old(gate).fresh()<u128::MAX,old(gate).queue().is_empty(),old(gate).calls().is_empty(),
+    ensures final(gate).ok(),final(gate).owner().is_none(),
+        final(gate).queue().is_empty(),final(gate).calls().is_empty(),out==(wake,value),
+{
+    let (ptr,Tracked(payload))=PPtr::new(value);
+    let (owners,Tracked(mut refs))=PAtomicUsize::new(2);
+    let mut slot=Some(ptr);
+    let notification=if writer {
+        let mut held=reserve(&mut slot,1);
+        let id=gate.enqueue_turn(Turn::Read,wake);
+        let mut permit=gate.current();
+        let turn=transfer_and_return(&mut slot,&mut permit,&mut held);
+        assert(turn==Turn::Write && slot==Some(ptr));
+        let ghost queued=gate.queue();
+        assert(queued.contains_pair(id,wake));
+        let selected=gate.release_notice().unwrap();
+        assert(queued.contains_key(selected.0));
+        assert(selected==(id,wake));
+        assert(gate.queue() =~= Map::empty());
+        let (retired,forward)=gate.cancel_notice(id);
+        assert(retired.is_none() && forward.is_none());
+        assert(gate.calls() =~= Map::empty());
+        selected.1
+    } else {
+        // A draining writer already holds the turn while the final
+        // reader leaves. Its cancellation releases the gate itself.
+        let mut count=2usize;
+        let mut observer=Some(wake);
+        let selected=finish_reader(&mut count,&mut observer).unwrap();
+        assert(count==1 && observer.is_none());
+        let stale=claim(&mut observer);
+        let forwarded=gate.release_notice();
+        assert(stale.is_none() && forwarded.is_none());
+        selected
+    };
+    assert(slot==Some(ptr) && gate.owner().is_none());
+    let (lock,Tracked(storage))=PPtr::new(slot);
+    let mut owner=Some(lock);
+    let other=owners.fetch_sub(Tracked(&mut refs),1);
+    assert(other==2 && refs.value()==1);
+    // The outstanding callback unwinds into the final field destructor.
+    let isolated=guard_steps::take_on_panic(&mut owner,true).unwrap();
+    assert(owner.is_none() && isolated==lock);
+    let last=owners.fetch_sub(Tracked(&mut refs),1);
+    assert(last==1 && refs.value()==0);
+    let restored=isolated.into_inner(Tracked(storage)).unwrap();
+    (notification,restored.into_inner(Tracked(payload)))
+}
+}

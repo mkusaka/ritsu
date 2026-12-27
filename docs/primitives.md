@@ -2630,6 +2630,15 @@ uses a panicking mutex callback while the condition recipient is still
 waiting. Rust unwind cleanup and actual callback execution are tested
 assumptions. The proof checks the transfers themselves.
 
+On successful reacquisition the selected ticket claims the exact mutex
+payload before the condition right is disarmed. The waiter removes only
+its own single notification. A broadcast recipient returns the same
+payload without removing a different waiter's selection. The successful
+cut checks this for any current notification map, including a later
+broadcast. Loom races completion against another selection. The runtime
+test checks the late waiter remains blocked through guard release and
+observes the updated value after its own notification.
+
 ### Reentrant observer retirement
 
 A mutex waiter refresh can drop an old observer that owns the selected
@@ -3400,3 +3409,38 @@ They check the original failure and exactly one destructor call for each
 owned guard and for cancellation before and after polling. Miri runs the
 same cases directly. No additional reference count increment or heap
 allocation is required.
+
+The last notification may also trigger the original failure. A
+selected callback cancels its own pending call and then panics, leaving
+the releasing guard as the sole owner. The mutex and turnstile witnesses
+check the cancellation of that exact successor and the absence of a
+second notification. The reader and writer cases use separate branches
+because a draining writer already holds the permit. The runtime
+regression checks all three with a failing payload destructor.
+
+### Generated synchronization histories
+
+The [synchronization properties](../crates/ritsu/tests/sync_properties.rs)
+compare live calls with five-client models after every operation.
+The mutex and semaphore model distinguishes unpolled, queued, selected
+and held calls. It checks permit availability, changes of observer,
+exact wake counts, transfer on cancellation and the protected value.
+The reader/writer model keeps a blocked writer at the head until old
+readers leave. It checks both immediate admission paths after each step.
+The listener model treats notification as an edge. A selected listener
+can be cancelled without forwarding a permit. The atomic waker model
+checks the number of live observer references after every replacement,
+take, wake and drop.
+
+The [channel properties](../crates/ritsu/tests/channel_properties.rs)
+compare bounded sends and receives to a deque. One outstanding call per
+direction can lose to an immediate operation and then reserve its next
+unit. The oracle checks private send inputs, cancellation, close and
+the accepted suffix. Exclusive endpoint traces cancel every pending
+poll and drain after dropping all producers.
+
+Run `PROPTEST_CASES=10000 cargo test --locked -p ritsu --test sync_properties --test channel_properties`
+to increase the sample count. Preserve shrunk failures as regression
+tests. The traces are sequential and exclude executor scheduling,
+callback reentry and thread races. The Loom tests cover separate
+concurrent cases. The generator is a development dependency only.

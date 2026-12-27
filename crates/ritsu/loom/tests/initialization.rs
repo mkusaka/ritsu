@@ -196,3 +196,46 @@ fn cancelling_reacquisition_during_release_keeps_the_two_queues_independent() {
         assert!(key.is_none() && !*busy && queue.is_empty());
     });
 }
+
+#[test]
+fn completing_reacquisition_preserves_a_concurrent_notification() {
+    use mutex_steps::{claim_mutex, select_lock};
+
+    loom::model(|| {
+        let mut q = BTreeMap::new();
+        let mut next = 0;
+        let id = book(&mut q, &mut next, 10);
+        let mut single = BTreeMap::new();
+        let notification = extract(&mut q);
+        grant_single(&mut single, &notification);
+        assert_eq!(notification, Some((id, 10)));
+        let other = book(&mut q, &mut next, 11);
+        let shared = Arc::new(Mutex::new((q, single)));
+        let peer = shared.clone();
+        let notify = thread::spawn(move || {
+            let mut state = peer.lock().unwrap();
+            let (q, single) = &mut *state;
+            let chosen = extract(q);
+            grant_single(single, &chosen);
+            chosen
+        });
+
+        // The lock registry is independent, even when ticket numbers
+        // agree. A successful claim consumes only its own condition right.
+        let mut locks = BTreeMap::new();
+        let mut counter = 0;
+        let mut key = Some(book(&mut locks, &mut counter, 20));
+        assert_eq!(key, Some(id));
+        let mut slot = Some(42);
+        let mut busy = false;
+        assert_eq!(select_lock(&mut locks, &mut busy), Some((id, 20)));
+        let (value, old) = claim_mutex(&mut slot, &mut busy, &locks, &mut key);
+        assert_eq!((value, old), (Some(42), None));
+        assert!(key.is_none() && !busy && slot.is_none());
+        finish_single(&mut shared.lock().unwrap().1, id, 0);
+        assert_eq!(notify.join().unwrap(), Some((other, 11)));
+        let state = shared.lock().unwrap();
+        assert!(state.0.is_empty());
+        assert_eq!(state.1, BTreeMap::from([(other, ())]));
+    });
+}
