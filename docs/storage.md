@@ -8,7 +8,7 @@ admission deque or the bounded ticket queue. No normal library dependency was ad
 | Component | Implementation and contract | Evidence and open work |
 | --- | --- | --- |
 | [Ring](../crates/verus-memory/src/deque.rs) | Fixed-capacity, single-owner FIFO. All positions usable. A full or zero-capacity push returns its element. | [Shared push and pop bodies](../crates/verus-memory/proofs/ring.rs) refine generic FIFO sequences across wrap, full rejection and zero capacity. The initial slice must contain only empty slots. Tests compare wrapped histories to the standard deque. |
-| StealDeque | Growable ring. The owner pops oldest first. A thief takes the newest matching job while retaining all other relative order. No mutation until the predicate succeeds. | [Verified shift loop](../crates/verus-memory/proofs/erase.rs) removes any selected position while preserving relative order, including across wrap. Removal shifts the shorter side. Selection still scans for the newest eligible entry. [Verified growth](../crates/verus-memory/proofs/grow.rs) empties the wrapped source and preserves payload order before appending. Predicate evaluation, vector allocation and external locking remain separate obligations. |
+| StealDeque | Growable ring. The owner pops oldest first. A thief takes the newest matching job while retaining all other relative order. No mutation until the predicate succeeds. | [Verified shift loop](../crates/verus-memory/proofs/erase.rs) removes any selected position while preserving relative order, including across wrap. Removal shifts the shorter side. [Probe histories](../crates/verus-memory/proofs/support/scan_history.rs) connect the wrapped scan to the first accepting callback ordinal. [Verified growth](../crates/verus-memory/proofs/grow.rs) empties the wrapped source and preserves payload order before appending. Predicate evaluation, vector allocation and external locking remain separate obligations. |
 | AdmissionDeque | A single vector contains doubly linked FIFO indices, reusable slots and a backward chain of movable jobs. The runtime owner pops the oldest job. A thief takes the newest movable job in constant time. | [The shared push and unlink proof](../crates/verus-memory/proofs/links.rs) checks the live and reusable chains, movable subsequence and all unaffected payloads. External locking remains trusted. Tests compare 100,000 operations with VecDeque under reuse. |
 | [Arena](../crates/verus-memory/src/storage.rs) | Arena ID, index and generation name a value. An exhausted generation retires its index permanently. Process-local arena identifiers never wrap. | [Free-list proof](../crates/verus-memory/proofs/arena.rs) checks shared allocation and retirement bodies. Active counts, retained successor links and permanent stale key rejection hold through arbitrary reuse. [Key dispatch](../crates/verus-memory/proofs/arena_key.rs) checks the arena tag, bounds, generation and occupancy. The ID CAS step uses the SC contract. Loom runs the Relaxed allocation loop near exhaustion. [The Relaxed ID proof](../crates/verus-memory/irc11/arena.rs) checks uniqueness and exhaustion. Vec allocation and the atomic wrapper remain trusted. |
 | [ConcurrentSlab](../crates/verus-memory/src/slab.rs) | A mutex serializes insertion, acquisition and retirement. Retirement revokes admission. Existing leases may be cloned. Reclamation needs retirement and the last release. | The logical reference count controls index recycling. Strong owns the slab, nodes and observer groups. Weak references are unsupported. Loom runs real clone and retirement paths. Full physical memory refinement remains open. |
@@ -3707,3 +3707,16 @@ preserve the protected slot, and return its own root. Only the
 successor may detach the saved share after the next decrement.
 A mutation forces the premature final count. This SC interleaving
 does not establish lock fairness or arbitrary native histories.
+
+### B309. Stateful wrapped scan with equal values
+
+The physical scan can be projected with a callback indexed by
+invocation number. Two equal elements may now receive different
+answers. The client verifies the exact argument at each probe on
+both sides of the wrap and stops on the first accepting response
+or an explicit interruption. An interrupted or exhausted scan
+returns the deque unchanged. Success uses the existing head, prefix
+and suffix removal bodies. Callback termination, the mapping from
+FnMut state to the supplied reply sequence and actual panic unwinding
+remain assumptions. Native tests distinguish equal-valued boxes by
+address over every offset, stop ordinal and width through seven.

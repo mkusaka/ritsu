@@ -444,3 +444,46 @@ fn final_slab_destructor_can_reenter_then_unwind_without_poisoning() {
         assert!(table.retire(current));
     }
 }
+
+#[test]
+fn wrapped_steal_distinguishes_equal_payloads_by_probe_order() {
+    for width in 1..=7 {
+        for shift in 0..width {
+            for stop in 0..=width {
+                let mut queue = StealDeque::with_capacity(width);
+                let mut expected = VecDeque::new();
+                for i in 0..width + shift {
+                    if i >= width {
+                        drop(queue.pop_front().unwrap());
+                        expected.pop_front();
+                    }
+                    let value = Box::new(42u8);
+                    expected.push_back(std::ptr::from_ref(&*value));
+                    queue.push_back(value);
+                }
+                let mut probes = 0;
+                let result = queue.steal_matching(|item| {
+                    let address = std::ptr::from_ref(&**item);
+                    assert_eq!(address, expected[width - 1 - probes]);
+                    probes += 1;
+                    probes == stop + 1
+                });
+                assert_eq!(probes, width.min(stop + 1));
+                if stop < width {
+                    let chosen = result.unwrap();
+                    assert_eq!(
+                        std::ptr::from_ref(&*chosen),
+                        expected.remove(width - 1 - stop).unwrap()
+                    );
+                } else {
+                    assert!(result.is_none());
+                }
+                for address in expected {
+                    let survivor = queue.pop_front().unwrap();
+                    assert_eq!(std::ptr::from_ref(&*survivor), address);
+                }
+                assert!(queue.is_empty());
+            }
+        }
+    }
+}

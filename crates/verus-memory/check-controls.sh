@@ -1133,6 +1133,16 @@ if "$verus" "$tmp/proofs/steal.rs" --verify-root --verify-function newest_slot >
 fi
 echo 'Negative control passed: the thief must choose an eligible job.'
 
+cp crates/verus-memory/src/steal_steps.rs "$tmp/src/"
+sed -i 's/return Some(i);/return Some(0usize);/' "$tmp/src/steal_steps.rs"
+if "$verus" "$tmp/proofs/steal_progress.rs" --verify-root --verify-function ordered_scan >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'observed_scan(replies,out)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: probe history selects the accepted index.'
+
 cp -r crates/verus-memory/{src,proofs} "$tmp/"
 "$verus" crates/verus-memory/proofs/steal_progress.rs
 sed -i 's/{p-1} else {p}/{p} else {p}/' "$tmp/proofs/support/queue_service.rs"

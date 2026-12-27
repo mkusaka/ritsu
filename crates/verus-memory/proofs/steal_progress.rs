@@ -56,3 +56,5 @@ fn thief<T,F:Fn(&T)->bool>(slots:&mut [Option<T>],head:&mut usize,len:&mut usize
     result
 }
 }
+
+include!("support/scan_history.rs");
