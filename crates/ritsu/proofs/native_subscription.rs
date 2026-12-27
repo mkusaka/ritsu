@@ -101,7 +101,7 @@ fn finish_history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut 
     let mut captured=None;
     let mut i=0;
     while i<edits.len()
-        invariant i<=edits.len(),next<=base+i, next+edits.len()-i<u128::MAX, key<next,
+        invariant i<=edits.len(),base<=next<=base+i, next+edits.len()-i<u128::MAX, key<next,
             fifo(head,tail@),btree_map_wf(&tail),fresh(members(head,tail@),next),
             if captured.is_none() {
                 members(head,tail@).contains_key(key) && members(head,tail@)[key]==latest
