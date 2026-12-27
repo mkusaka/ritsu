@@ -200,3 +200,117 @@ fn forwarding_race<W>(head:W,stale:W,fresh:W,recheck:W)->(out:(W,W,W,W))
     (detached.unwrap(),retired.unwrap(),forward.unwrap(),probe.unwrap())
 }
 }
+
+verus! {
+// The withdrawing target ends the pending replay without ever exposing
+// a charge. The event distinguishes withdrawal from a failed delivery.
+spec fn withdrawn<P,W>(before:Grant<P,W>,q:WakeRights<W>,old:Option<W>,forward:Option<W>)
+    ->Grant<P,W>{
+    Grant{queue:q,transfer:Transfer::Returned(false),
+        last:Change::Withdraw(before.key,old,forward),..before}
+}
+
+// Use the common postcondition of cancel_permit and cancel_signal_observer.
+// Preserve an earlier dispatcher's receipt even when withdrawal transfers
+// a second notification to a different observer.
+proof fn withdrawal_frame<P,W>(before:Grant<P,W>,q:WakeRights<W>,old:Option<W>,forward:Option<W>)
+    requires valid_grant(before),before.transfer==Transfer::Waiting,
+        cancelled_observer(before.queue,q,before.key,old,forward),
+    ensures ({
+        let t=withdrawn(before,q,old,forward);
+        &&& valid_grant(t)
+        &&& !t.queue.contains_key(t.key)
+        &&& t.debt==before.debt
+        &&& t.debt.is_some() ==> old.is_none()
+        &&& forward.is_some() ==> old.is_none()
+        &&& t.debt.is_none() ==> grant_done()(t)
+    }),
+{
+    assert forall|k:u128| #[trigger] q.contains_key(k) implies q[k].is_init() by {
+        assert(before.queue.contains_key(k));
+        assert(q[k]==before.queue[k]);
+    }
+}
+
+spec fn pending_receipt<P,W>()->StatePred<Grant<P,W>>{
+    |s:Grant<P,W>|valid_grant(s) && !s.queue.contains_key(s.key)
+        && s.transfer==Transfer::Returned(false) && s.debt.is_some()
+}
+
+proof fn withdrawal_settles<P,W>(model:TempPred<Grant<P,W>>)
+    requires model.entails(always(lift_action(grant_step()))),
+        model.entails(weak_fairness(protocol().duty(GrantRole::Callback))),
+    ensures model.entails(lift_state(pending_receipt()).leads_to(always(lift_state(grant_done())))),
+{
+    let active=pending_receipt::<P,W>();
+    let service=protocol::<P,W>().duty(GrantRole::Callback);
+    let finish=grant_done::<P,W>();
+    let next=grant_step::<P,W>();
+    assert forall|s:Grant<P,W>| #[trigger] active(s) implies enabled(service)(s) by {
+        let t=Grant{last:Change::Resolve(s.debt.unwrap()),..s};
+        assert(service(s,t));
+    }
+    assert forall|s:Grant<P,W>,t:Grant<P,W>| active(s) && #[trigger] next(s,t)
+        implies (active(t) || finish(t)) && (service(s,t) ==> finish(t)) by {
+        grant_projection(s,t);
+        service_step(s,t);
+        assert(phase(s)==Phase::Complete(false));
+        assert(phase(t)==Phase::Complete(false));
+    }
+    wf1(model,next,service,active,finish);
+    let step=lift_action(next);
+    let done=lift_state(finish);
+    assert forall|e:Execution<Grant<P,W>>| #[trigger] step.satisfied_by(e) implies
+        done.and(step).implies(later(done)).satisfied_by(e) by {
+        service_step(e.head(),e.head_next());
+    }
+    always_weaken(model,step,done.and(step).implies(later(done)));
+    leads_to_stable(model,step,lift_state(active),done);
+}
+}
+
+verus! {
+fn cancel_permit_target<P,W>(s:&mut Pool<P,PPtr<W>>,Tracked(r):Tracked<&mut WakeRights<W>>,
+    pool:P,id:u128,Tracked(h):Tracked<Waiting<P>>,Ghost(a):Ghost<Grant<P,W>>)->(out:(P,Option<W>,Option<W>))
+    requires old(s).inv(),witnesses(old(s).queue@,*old(r)),
+        h.id()==old(s).live@.id(),h.key()==id,h.value()==pool,
+        a.key==id,a.source==h.value(),a.queue==*old(r),a.transfer==Transfer::Waiting,valid_grant(a),
+    ensures final(s).inv(),same_pool(old(s),final(s)),witnesses(final(s).queue@,*final(r)),
+        final(s).live@@==old(s).live@@.remove(id),final(s).held==old(s).held,
+        out.0==pool,cancelled_observer(*old(r),*final(r),id,out.1,out.2),
+        !old(r).contains_key(id) ==> final(s).free==old(s).free+(if out.2.is_none() {1int} else {0int}),
+        ({
+            let t=withdrawn(a,*final(r),out.1,out.2);
+            &&& valid_grant(t) && !t.queue.contains_key(id) && t.debt==a.debt
+            &&& grant_done()(t) || pending_receipt()(t)
+        }),
+{
+    let out=cancel_permit(s,Tracked(r),pool,id,Tracked(h));
+    proof {withdrawal_frame(a,*r,out.1,out.2);}
+    out
+}
+}
+
+verus! {
+fn cancel_signal_observer_target<P,W>(s:&mut Signals<P,PPtr<W>>,Tracked(r):Tracked<&mut WakeRights<W>>,
+    id:u128,Tracked(h):Tracked<Waiting<P>>,Ghost(a):Ghost<Grant<P,W>>)->(out:(Option<W>,Option<W>))
+    requires old(s).inv(),witnesses(old(s).queue@,*old(r)),h.id()==old(s).live@.id(),h.key()==id,
+        a.key==id,a.source==h.value(),a.queue==*old(r),a.transfer==Transfer::Waiting,valid_grant(a),
+    ensures final(s).inv(),linked(old(s),final(s)),witnesses(final(s).queue@,*final(r)),
+        final(s).live@@==old(s).live@@.remove(id),final(s).consumed==old(s).consumed,
+        cancelled_observer(*old(r),*final(r),id,out.0,out.1),
+        final(s).published==old(s).published,
+        final(s).merged@==old(s).merged@+(if out.0.is_none() && old(s).free>0 {1nat} else {0nat}),
+        !old(r).contains_key(id) ==> final(s).free==old(s).free+
+            (if out.1.is_none() && old(s).free==0 {1int} else {0int}),
+        ({
+            let t=withdrawn(a,*final(r),out.0,out.1);
+            &&& valid_grant(t) && !t.queue.contains_key(id) && t.debt==a.debt
+            &&& grant_done()(t) || pending_receipt()(t)
+        }),
+{
+    let out=cancel_signal_observer(s,Tracked(r),id,Tracked(h));
+    proof {withdrawal_frame(a,*r,out.0,out.1);}
+    out
+}
+}

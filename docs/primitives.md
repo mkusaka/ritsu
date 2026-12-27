@@ -2635,7 +2635,10 @@ detached callback outstanding. In the same step it reserves the payload
 for the oldest successor and returns that successor's callback, or clears
 the reservation when nobody remains. Neither case creates a guard or
 changes payload ownership. The non-cancelling service theorem ends at
-this boundary. The actual Waker vtable and executor repoll remain trusted.
+this boundary. The `after_withdrawal` theorem separately checks that the
+old callback obligation eventually clears and stays cleared, assuming
+only fair service of the callback. Later guard owners need not release
+for this result. The actual Waker vtable and executor repoll remain trusted.
 
 ### Grant callback ownership
 
@@ -2806,6 +2809,21 @@ shared `role_progress.rs` lemma turns independently fair actions and a
 non-increasing measure into a one-step reduction. It also checks that the
 responsible action stays enabled. This does not guarantee that user code
 will release a held guard or that an external executor will schedule it.
+
+### Withdrawing a credit request during notification
+
+A target can disappear after its callback has been removed from the
+queue. The semaphore then transfers that credit to the next observer
+or restores one free unit. A signal can also merge with an already
+stored signal. The registered cancellation proofs check these counts
+alongside the exact observer map and the live registration authority.
+
+The `withdrawal_frame` projection records withdrawal without exposing
+a charge. A callback already detached for the cancelled waiter has its
+own outstanding obligation, even if a successor was notified during
+withdrawal. For a legal continuation, `withdrawal_settles` requires fair
+service only for this callback. It does not assume another permit return
+or signal publication.
 
 ### Credit delivery with detached notifications
 

@@ -363,6 +363,7 @@ fn withdraw_target<T,W>(q:&mut RawLock<T,W>,Tracked(r):Tracked<&mut WakeRights<W
         s.q.live@@.contains_key(id),final(q).live@@==s.q.live@@.remove(id),
         final(q).next==s.q.next,final(q).owner==s.q.owner,final(q).lease==s.q.lease,
         out.2@.debt==s.debt,out.2@.guard.is_none(),!final(r).contains_key(id),
+        late_callback()(out.2@) || handed_off()(out.2@),
         out.0==value_of(right_at(s.r,id)),
         if s.r.contains_key(id) {
             out.0.is_some() && out.1.is_none() && *final(r)==s.r.remove(id) && s.debt.is_none()
@@ -408,5 +409,53 @@ fn withdraw_target<T,W>(q:&mut RawLock<T,W>,Tracked(r):Tracked<&mut WakeRights<W
         assert(coherent(t));
     }
     (removed,wake,Ghost(t))
+}
+}
+
+verus! {
+// The cancelling thread can be gone while an earlier dispatcher still
+// owns its observer. Once the ticket is retired, only that callback
+// needs fair service. No later lock owner is required to release.
+spec fn late_callback<T,W>()->StatePred<Physical<T,W>>{
+    |s:Physical<T,W>|coherent(s) && !s.q.live@@.contains_key(s.key)
+        && !s.r.contains_key(s.key) && s.debt.is_some()
+}
+
+proof fn after_withdrawal<T,W>(model:TempPred<Physical<T,W>>)
+    requires model.entails(always(lift_action(physical_step()))),
+        model.entails(weak_fairness(duty(Role::Callback))),
+    ensures model.entails(lift_state(late_callback()).leads_to(always(lift_state(handed_off())))),
+        model.entails(lift_state(handed_off()).leads_to(always(lift_state(handed_off())))),
+{
+    let active=late_callback::<T,W>();
+    let service=duty::<T,W>(Role::Callback);
+    let finish=handed_off::<T,W>();
+    let next=physical_step::<T,W>();
+    assert forall|s:Physical<T,W>| #[trigger] active(s) implies enabled(service)(s) by {
+        let t=Physical{call:Call::Resolve,..s};
+        assert(role(s)==Role::Callback);
+        assert(service(s,t));
+    }
+    assert forall|s:Physical<T,W>,t:Physical<T,W>| active(s) && #[trigger] next(s,t)
+        implies (active(t) || finish(t)) && (service(s,t) ==> finish(t)) by {
+        acquired_once(s,t);
+        assert(!t.q.queue@.contains_key(t.key));
+        assert(!t.r.contains_key(t.key));
+        if service(s,t) {assert(t.call==Call::Resolve);}
+    }
+    wf1(model,next,service,active,finish);
+    let step=lift_action(next);
+    let done=lift_state(finish);
+    assert forall|e:Execution<Physical<T,W>>| #[trigger] step.satisfied_by(e)
+        implies done.and(step).implies(later(done)).satisfied_by(e) by {
+        let s=e.head();
+        let t=e.head_next();
+        acquired_once(s,t);
+        if finish(s) {assert(finish(t));}
+    }
+    always_weaken(model,step,done.and(step).implies(later(done)));
+    leads_to_stable(model,step,lift_state(active),done);
+    entails_implies_leads_to(model,done,done);
+    leads_to_stable(model,step,done,done);
 }
 }

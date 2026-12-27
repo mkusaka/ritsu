@@ -177,8 +177,16 @@ fn cancel_permit<P,W>(s:&mut Pool<P,PPtr<W>>,Tracked(r):Tracked<&mut WakeRights<
     ensures final(s).inv(),same_pool(old(s),final(s)),witnesses(final(s).queue@,*final(r)),
         final(s).live@@==old(s).live@@.remove(id),final(s).held==old(s).held,
         out.0==pool,cancelled_observer(*old(r),*final(r),id,out.1,out.2),
+        !old(r).contains_key(id) ==> final(s).free==old(s).free+(if out.2.is_none() {1int} else {0int}),
 {
     let (pool,retired,wake)=s.withdraw_waiter(pool,id,Tracked(h));
+    proof {
+        if !old(r).contains_key(id) {
+            assert(retired.is_none());
+            assert(wake.is_none()==old(s).queue@.is_empty());
+            assert(old(s).queue@.is_empty()==old(r).is_empty());
+        }
+    }
     let (unused,next)=withdraw_notice(Ghost(old(s).queue@),Ghost(s.queue@),Tracked(r),id,retired,wake,
         Ghost(old(s).free),Ghost(s.free),Ghost(false));
     (pool,unused,next)
@@ -190,8 +198,19 @@ fn cancel_signal_observer<P,W>(s:&mut Signals<P,PPtr<W>>,Tracked(r):Tracked<&mut
     ensures final(s).inv(),linked(old(s),final(s)),witnesses(final(s).queue@,*final(r)),
         final(s).live@@==old(s).live@@.remove(id),final(s).consumed==old(s).consumed,
         cancelled_observer(*old(r),*final(r),id,out.0,out.1),
+        final(s).published==old(s).published,
+        final(s).merged@==old(s).merged@+(if out.0.is_none() && old(s).free>0 {1nat} else {0nat}),
+        !old(r).contains_key(id) ==> final(s).free==old(s).free+
+            (if out.1.is_none() && old(s).free==0 {1int} else {0int}),
 {
     let (retired,wake)=s.cancel(id,Tracked(h));
+    proof {
+        if !old(r).contains_key(id) {
+            assert(retired.is_none());
+            if old(s).free==0 {assert(wake.is_none()==old(s).queue@.is_empty());}
+            assert(old(s).queue@.is_empty()==old(r).is_empty());
+        }
+    }
     withdraw_notice(Ghost(old(s).queue@),Ghost(s.queue@),Tracked(r),id,retired,wake,
         Ghost(old(s).free),Ghost(s.free),Ghost(true))
 }
