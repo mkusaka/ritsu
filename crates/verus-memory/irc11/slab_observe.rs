@@ -1,8 +1,7 @@
 // A read-only projection for a nonspurious miss. A matching
 // observation cannot replace the real CAS in slab_node.
-include!("slab_claim.rs");
-
 mod observation {
+include!("../src/group_steps.rs");
 include!("retry.rs");
 include!("../proofs/support/failed_load.rs");
 use vstd::thread_view::ViewSeen;
@@ -38,6 +37,7 @@ pub(super) fn sample(counter:&PAtomicWeakUsize,mut expected:usize,retain:bool,
 
 }
 
+include!("slab_claim.rs");
 verus! {
 #[verifier::spinoff_prover]
 fn after_read<T>(p:*mut Allocation<Node<T>>,Tracked(s):Tracked<&Pool<Node<T>>>,
