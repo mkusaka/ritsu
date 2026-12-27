@@ -158,7 +158,7 @@ proof without counting as a gap.
 | no-source | 9 |
 | model-only | 13 |
 | not-run | 0 |
-| direct | 101 |
+| direct | 100 |
 
 | Shared body | Production modules | Proof roots | Loom |
 | --- | --- | --- | --- |
@@ -238,13 +238,13 @@ proof without counting as a gap.
 | ritsu/position_steps `position_steps!` | ritsu/fs | ritsu/proofs/flight_descriptor, ritsu/proofs/flight_settlement, ritsu/proofs/position | none |
 | ritsu/primitives/credit_steps `credit_budget!` | ritsu/primitives | ritsu/proofs/credit, ritsu/proofs/credit_handles, ritsu/proofs/flight_descriptor, ritsu/proofs/flight_settlement and 11 more | ritsu/credit |
 | ritsu/primitives/credit_steps `credit_steps!` | ritsu/primitives | ritsu/proofs/credit, ritsu/proofs/credit_handles, ritsu/proofs/flight_descriptor, ritsu/proofs/flight_settlement and 11 more | ritsu/credit |
-| ritsu/primitives/empty_event `empty_event_step!` | ritsu/primitives | ritsu/proofs/flight_settlement, ritsu/proofs/inline_event, ritsu/proofs/native_subscription, ritsu/proofs/owner_exit and 5 more | none |
-| ritsu/primitives/failure_steps `failure_steps!` | ritsu/primitives | ritsu/proofs/flight_settlement, ritsu/proofs/inline_event, ritsu/proofs/listener, ritsu/proofs/native_subscription and 11 more | ritsu/wait_map |
+| ritsu/primitives/empty_event `empty_event_step!` | ritsu/primitives | ritsu/proofs/drain_batch, ritsu/proofs/flight_settlement, ritsu/proofs/inline_event, ritsu/proofs/native_subscription and 9 more | none |
+| ritsu/primitives/failure_steps `failure_steps!` | ritsu/primitives | ritsu/proofs/drain_batch, ritsu/proofs/flight_settlement, ritsu/proofs/inline_event, ritsu/proofs/listener and 15 more | ritsu/wait_map |
 | ritsu/primitives/finish_steps `finish_steps!` | ritsu/primitives | verus-async/temporal/listener, verus-async/temporal/permit, verus-async/temporal/registration | none |
 | ritsu/primitives/grant_steps `grant_steps!` | ritsu/primitives | ritsu/proofs/cancellation, ritsu/proofs/channel_hint, ritsu/proofs/composed, ritsu/proofs/credit and 34 more | ritsu/cancellation, ritsu/channel_hint, ritsu/credit, ritsu/groups, ritsu/initialization, ritsu/mutex, ritsu/retry, ritsu/wait_map |
-| ritsu/primitives/inline_event_steps `inline_event_steps!` | ritsu/primitives | ritsu/proofs/flight_settlement, ritsu/proofs/inline_event, ritsu/proofs/native_subscription, ritsu/proofs/owner_exit and 5 more | ritsu/wait_map |
+| ritsu/primitives/inline_event_steps `inline_event_steps!` | ritsu/primitives | ritsu/proofs/drain_batch, ritsu/proofs/flight_settlement, ritsu/proofs/inline_event, ritsu/proofs/native_subscription and 9 more | ritsu/wait_map |
 | ritsu/primitives/lease_steps `lease_steps!` | ritsu/primitives | ritsu/proofs/credit_handles, ritsu/proofs/holders, ritsu/proofs/lease, ritsu/proofs/notify and 6 more | ritsu/credit |
-| ritsu/primitives/listener_steps `listener_steps!` | ritsu/primitives | ritsu/proofs/flight_settlement, ritsu/proofs/inline_event, ritsu/proofs/listener, ritsu/proofs/native_subscription and 7 more | ritsu/wait_map |
+| ritsu/primitives/listener_steps `listener_steps!` | ritsu/primitives | ritsu/proofs/drain_batch, ritsu/proofs/flight_settlement, ritsu/proofs/inline_event, ritsu/proofs/listener and 11 more | ritsu/wait_map |
 | ritsu/primitives/mutex_steps `mutex_steps!` | ritsu/primitives | ritsu/proofs/guard, ritsu/proofs/initialization, ritsu/proofs/lock_handles, ritsu/proofs/mutex and 2 more | ritsu/mutex |
 | ritsu/primitives/park `park_items!` | ritsu/primitives/signals | none | ritsu/parker |
 | ritsu/primitives/park `runtime_atomics!` | ritsu/primitives/signals | none | ritsu/parker |
@@ -255,17 +255,17 @@ proof without counting as a gap.
 | ritsu/primitives/turn_steps `claim_turn!` | ritsu/primitives | verus-async/temporal/drain | ritsu/credit |
 | ritsu/primitives/version_steps `version_steps!` | ritsu/channel/fanout, ritsu/primitives/versioned | ritsu/proofs/fanout, ritsu/proofs/versioned, verus-async/temporal/listener | ritsu/fanout, ritsu/wait_map |
 | ritsu/primitives/visit_steps `visit_steps!` | ritsu/primitives | ritsu/proofs/visits, verus-async/proofs/shared_driver, verus-async/temporal/listener, verus-async/temporal/shared_driver | none |
-| ritsu/primitives/wait_steps `ticket_map!` | ritsu/channel/priority, ritsu/channel/rendezvous, ritsu/primitives | ritsu/proofs/cancellation, ritsu/proofs/channel_hint, ritsu/proofs/composed, ritsu/proofs/credit and 50 more | ritsu/cancellation, ritsu/channel_hint, ritsu/credit, ritsu/groups, ritsu/initialization, ritsu/mutex, ritsu/priority, ritsu/rendezvous, ritsu/reset, ritsu/retry, ritsu/wait_map |
-| ritsu/primitives/wait_steps `wait_steps!` | ritsu/channel/priority, ritsu/channel/rendezvous, ritsu/primitives | ritsu/proofs/cancellation, ritsu/proofs/channel_hint, ritsu/proofs/composed, ritsu/proofs/credit and 50 more | ritsu/cancellation, ritsu/channel_hint, ritsu/credit, ritsu/groups, ritsu/initialization, ritsu/mutex, ritsu/priority, ritsu/rendezvous, ritsu/reset, ritsu/retry, ritsu/wait_map |
+| ritsu/primitives/wait_steps `ticket_map!` | ritsu/channel/priority, ritsu/channel/rendezvous, ritsu/primitives | ritsu/proofs/cancellation, ritsu/proofs/channel_hint, ritsu/proofs/composed, ritsu/proofs/credit and 54 more | ritsu/cancellation, ritsu/channel_hint, ritsu/credit, ritsu/groups, ritsu/initialization, ritsu/mutex, ritsu/priority, ritsu/rendezvous, ritsu/reset, ritsu/retry, ritsu/wait_map |
+| ritsu/primitives/wait_steps `wait_steps!` | ritsu/channel/priority, ritsu/channel/rendezvous, ritsu/primitives | ritsu/proofs/cancellation, ritsu/proofs/channel_hint, ritsu/proofs/composed, ritsu/proofs/credit and 54 more | ritsu/cancellation, ritsu/channel_hint, ritsu/credit, ritsu/groups, ritsu/initialization, ritsu/mutex, ritsu/priority, ritsu/rendezvous, ritsu/reset, ritsu/retry, ritsu/wait_map |
 | ritsu/reaper_steps `reaper_steps!` | ritsu/uring/owner (uring) | ritsu/proofs/reaper | ritsu/uring |
 | ritsu/region_steps `region_steps!` | ritsu/ticket_executor | ritsu/proofs/atomic_pool, ritsu/proofs/e2e, ritsu/proofs/inline, ritsu/proofs/inline_exit and 38 more | ritsu/ticket_words |
-| ritsu/report_steps `count_steps!` | ritsu/uring/owner (uring) | ritsu/proofs/flight_settlement, ritsu/proofs/owner_exit, ritsu/proofs/retirement_wait, ritsu/proofs/ring_settlement and 1 more | ritsu/uring, ritsu/wait_map |
-| ritsu/report_steps `partition_steps!` | ritsu/uring (uring) | ritsu/proofs/flight_settlement, ritsu/proofs/owner_exit, ritsu/proofs/retirement_wait, ritsu/proofs/ring_settlement and 1 more | ritsu/uring, ritsu/wait_map |
-| ritsu/report_steps `report_steps!` | ritsu/uring (uring) | ritsu/proofs/flight_settlement, ritsu/proofs/owner_exit, ritsu/proofs/retirement_wait, ritsu/proofs/ring_settlement and 1 more | ritsu/uring, ritsu/wait_map |
+| ritsu/report_steps `count_steps!` | ritsu/uring/owner (uring) | ritsu/proofs/drain_batch, ritsu/proofs/flight_settlement, ritsu/proofs/owner_exit, ritsu/proofs/retirement_wait and 5 more | ritsu/uring, ritsu/wait_map |
+| ritsu/report_steps `partition_steps!` | ritsu/uring (uring) | ritsu/proofs/drain_batch, ritsu/proofs/flight_settlement, ritsu/proofs/owner_exit, ritsu/proofs/retirement_wait and 5 more | ritsu/uring, ritsu/wait_map |
+| ritsu/report_steps `report_steps!` | ritsu/uring (uring) | ritsu/proofs/drain_batch, ritsu/proofs/flight_settlement, ritsu/proofs/owner_exit, ritsu/proofs/retirement_wait and 5 more | ritsu/uring, ritsu/wait_map |
 | ritsu/retire_fifo `retire_fifo!` | ritsu/channel | ritsu/proofs/composed, ritsu/proofs/delivery, ritsu/proofs/endpoint_groups, ritsu/proofs/endpoints and 8 more | ritsu/endpoint_groups, ritsu/retry |
 | ritsu/retry_cut `retry_cut!` | ritsu/channel | ritsu/proofs/composed, ritsu/proofs/delivery, ritsu/proofs/endpoint_groups, ritsu/proofs/endpoints and 8 more | ritsu/retry |
 | ritsu/retry_steps `retry_steps!` | ritsu/channel | ritsu/proofs/composed, ritsu/proofs/delivery, ritsu/proofs/endpoint_groups, ritsu/proofs/endpoints and 11 more | ritsu/retry |
-| ritsu/ring_budget_steps `ring_budget_steps!` | ritsu/uring/budget (uring) | ritsu/proofs/flight_settlement, ritsu/proofs/ring_budget, ritsu/proofs/ring_prefix, ritsu/proofs/ring_settlement | ritsu/uring |
+| ritsu/ring_budget_steps `ring_budget_steps!` | ritsu/uring/budget (uring) | ritsu/proofs/drain_batch, ritsu/proofs/flight_settlement, ritsu/proofs/ring_budget, ritsu/proofs/ring_prefix and 4 more | ritsu/uring |
 | ritsu/ring_steps `fence_steps!` | ritsu/uring/owner (uring) | ritsu/proofs/drain_batch, ritsu/proofs/flight_descriptor, ritsu/proofs/flight_settlement, ritsu/proofs/gate_loop and 12 more | ritsu/uring |
 | ritsu/ring_steps `flight_pair!` | ritsu/uring/owner (uring) | ritsu/proofs/flight_descriptor, ritsu/proofs/flight_settlement | none |
 | ritsu/ring_steps `generation_steps!` | ritsu/uring/owner (uring) | ritsu/proofs/drain_batch, ritsu/proofs/flight_descriptor, ritsu/proofs/flight_settlement, ritsu/proofs/gate_loop and 12 more | ritsu/uring |
@@ -300,7 +300,7 @@ proof without counting as a gap.
 | ritsu/runtime/seat `seat_items!` | ritsu/runtime/atomic_pool | none | ritsu/atomic_pool, verus-memory/lease_visibility |
 | ritsu/runtime/vacancy | ritsu/runtime/vacancy | none | ritsu/vacancy |
 | ritsu/runtime/victim_steps `victim_steps!` | ritsu/runtime/atomic_pool | ritsu/proofs/atomic_pool, ritsu/proofs/victim, verus-async/temporal/victim_service, verus-memory/irc11/worker_visits | none |
-| ritsu/scan_steps `scan_steps!` | ritsu/uring (uring) | ritsu/proofs/flight_settlement, ritsu/proofs/owner_exit, ritsu/proofs/retirement_wait, ritsu/proofs/ring_settlement and 1 more | ritsu/uring |
+| ritsu/scan_steps `scan_steps!` | ritsu/uring (uring) | ritsu/proofs/drain_batch, ritsu/proofs/flight_settlement, ritsu/proofs/owner_exit, ritsu/proofs/retirement_wait and 5 more | ritsu/uring |
 | ritsu/sleeper_steps `sleeper_steps!` | ritsu/channel | verus-async/temporal/permit | ritsu/retry |
 | ritsu/stall_steps `stall_reset!` | ritsu/uring/owner (uring) | ritsu/proofs/stall, verus-async/temporal/stall | ritsu/uring |
 | ritsu/stall_steps `stall_steps!` | ritsu/uring/owner (uring) | ritsu/proofs/stall, verus-async/temporal/stall | ritsu/uring |
@@ -377,7 +377,7 @@ proof without counting as a gap.
 | verus-memory/packed_steps `packed_steps!` | verus-memory/box_queue, verus-memory/tickets | ritsu/proofs/atomic_fleet, ritsu/proofs/atomic_pool, ritsu/proofs/e2e, ritsu/proofs/inline and 132 more | ritsu/atomic_pool, ritsu/mailbox, ritsu/ticket_pool, ritsu/ticket_words, verus-memory/box_queue, verus-memory/inline_queue, verus-memory/lease_visibility, verus-memory/storage, verus-memory/ticket_gate, verus-memory/tickets |
 | verus-memory/prefix_steps `prefix_steps!` | verus-memory/deque | verus-memory/proofs/steal, verus-memory/proofs/steal_progress | none |
 | verus-memory/queue_orders `box_orderings!` | verus-memory/box_queue | verus-memory/irc11/atomic_slot, verus-memory/irc11/box_admit, verus-memory/irc11/box_balance, verus-memory/irc11/box_bijection and 130 more | ritsu/atomic_pool, verus-memory/box_queue, verus-memory/inline_queue, verus-memory/lease_visibility, verus-memory/storage |
-| verus-memory/queue_orders `queue_atomic!` | verus-memory/box_queue | verus-memory/irc11/box_admit, verus-memory/irc11/box_balance, verus-memory/irc11/box_bijection, verus-memory/irc11/box_build and 62 more | ritsu/atomic_pool, verus-memory/box_queue, verus-memory/inline_queue, verus-memory/lease_visibility, verus-memory/storage |
+| verus-memory/queue_orders `queue_atomic!` | verus-memory/box_queue | verus-memory/irc11/box_admit, verus-memory/irc11/box_balance, verus-memory/irc11/box_bijection, verus-memory/irc11/box_build and 72 more | ritsu/atomic_pool, verus-memory/box_queue, verus-memory/inline_queue, verus-memory/lease_visibility, verus-memory/storage |
 | verus-memory/queue_orders `rust_ticket_orderings!` | verus-memory/box_queue, verus-memory/tickets | none | ritsu/atomic_pool, ritsu/mailbox, ritsu/ticket_pool, ritsu/ticket_words, verus-memory/box_queue, verus-memory/inline_queue, verus-memory/lease_visibility, verus-memory/storage, verus-memory/ticket_gate, verus-memory/tickets |
 | verus-memory/queue_orders `ticket_orderings!` | verus-memory/box_queue, verus-memory/tickets | verus-memory/irc11/atomic_slot, verus-memory/irc11/box_admit, verus-memory/irc11/box_balance, verus-memory/irc11/box_bijection and 130 more | ritsu/atomic_pool, ritsu/mailbox, ritsu/ticket_pool, ritsu/ticket_words, verus-memory/box_queue, verus-memory/inline_queue, verus-memory/lease_visibility, verus-memory/storage, verus-memory/ticket_gate, verus-memory/tickets |
 | verus-memory/ring_steps `ring_steps!` | verus-memory/deque | verus-memory/proofs/erase, verus-memory/proofs/grow, verus-memory/proofs/ring, verus-memory/proofs/steal and 1 more | none |
@@ -408,7 +408,7 @@ proof without counting as a gap.
 | verus-memory/ticket_steps `ticket_steps!` | verus-memory/box_queue | ritsu/proofs/atomic_fleet, ritsu/proofs/atomic_pool, ritsu/proofs/e2e, ritsu/proofs/inline and 138 more | ritsu/atomic_pool, verus-memory/box_queue, verus-memory/inline_queue, verus-memory/lease_visibility, verus-memory/storage |
 | verus-memory/tickets `rust_items!` | verus-memory/tickets | none | ritsu/mailbox, ritsu/ticket_pool, ritsu/ticket_words, verus-memory/ticket_gate, verus-memory/tickets |
 | verus-memory/transitions `slot_transitions!` | ritsu/oneshot, verus-memory/slot | ritsu/proofs/actor, ritsu/proofs/blocking, ritsu/proofs/e2e, ritsu/proofs/files and 11 more | ritsu/actor, ritsu/registration, verus-memory/protocol |
-| verus-memory/transport_api `leased_transfer!` | verus-memory/inline_queue | verus-memory/irc11/inline_budget, verus-memory/irc11/inline_ceiling, verus-memory/irc11/inline_close, verus-memory/irc11/inline_consume and 22 more | ritsu/atomic_pool, verus-memory/inline_queue |
+| verus-memory/transport_api `leased_transfer!` | verus-memory/inline_queue | verus-memory/irc11/inline_budget, verus-memory/irc11/inline_ceiling, verus-memory/irc11/inline_close, verus-memory/irc11/inline_consume and 20 more | verus-memory/inline_queue |
 | verus-memory/transport_api `transport_api!` | verus-memory/box_queue, verus-memory/inline_queue | verus-memory/proofs/inline_progress | ritsu/atomic_pool, verus-memory/box_queue, verus-memory/inline_queue, verus-memory/lease_visibility, verus-memory/storage |
 | verus-memory/transport_close `close_transport!` | verus-memory/box_queue | verus-memory/irc11/box_admit, verus-memory/irc11/box_balance, verus-memory/irc11/box_bijection, verus-memory/irc11/box_build and 51 more | ritsu/atomic_pool, verus-memory/box_queue, verus-memory/inline_queue, verus-memory/lease_visibility, verus-memory/storage |
 | verus-memory/transport_close `push_transport!` | verus-memory/box_queue | verus-memory/proofs/index_history, verus-memory/proofs/index_overlap, verus-memory/proofs/index_progress, verus-memory/proofs/inline_overlap and 2 more | ritsu/atomic_pool, verus-memory/box_queue, verus-memory/inline_queue, verus-memory/lease_visibility, verus-memory/storage |
