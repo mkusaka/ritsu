@@ -110,7 +110,7 @@ fn retirement_wait<T>(cut:u8,late:bool,first:T,second:T)->(out:(T,T))
 }
 }
 
-include!("support/remaining.rs");
+include!("specs/slots.rs");
 macro_rules! checked_count {
     (fn outstanding<T>($b:ident:&[Option<T>])->usize {
         let mut $i:ident=0usize;

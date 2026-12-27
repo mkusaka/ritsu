@@ -16,14 +16,14 @@ macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 #[path = "../flight_pair.rs"]
 mod flight_pair;
 use flight_pair::{decode_result, hold_pair, thaw_pair};
-include!("../drain_steps.rs");
-retire_steps!(rust_items);
-observe_marker_steps!(rust_items);
-tail_steps!(rust_items);
-batch_claim_steps!(rust_items);
 #[path = "../active_count.rs"]
 mod active_count;
 use active_count::debit;
+#[path = "../drain_steps.rs"]
+mod drain_steps;
+use drain_steps::{
+    claim_batch, frozen_cut, observe_marker, pending_prefix, retire_prefix, return_suffix,
+};
 count_steps!(rust_items);
 include!("../freeze_steps.rs");
 freeze_steps!(rust_items);
@@ -204,7 +204,6 @@ fn run_batch(
 // Payloads are protected by ManuallyDrop even if the driver unwinds.
 // A final CQE, an unsubmitted slot or an acknowledged drain returns
 // ownership. Never enter the kernel with an unconsumed data SQE.
-pending_steps!(rust_items);
 fn drain_visible(ring: &mut IoUring, batch: &mut [Option<Flight>], consumed: usize) {
     for cqe in ring.completion() {
         // A corrupt or duplicate token cannot authorize a different slot.

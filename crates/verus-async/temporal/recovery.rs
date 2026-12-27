@@ -1,8 +1,10 @@
+// Loop invariants in src/ are attributes on statements, which need this feature.
+#![feature(proc_macro_hygiene)]
 // Reaper projection for a consumed entry after disconnection. This
 // imports the executable tag, marker and permission-transfer witnesses.
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
-include!("../../ritsu/proofs/drain_batch.rs");
+include!("../../ritsu/proofs/support/drain_batch.rs");
 
 verus! {
 enum RecoveryPhase { Scanning(nat), Missing, Visible(nat), Released }
@@ -198,7 +200,7 @@ fn project_batch<T,F:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],id:u64,
     } else {
         let ghost project=|x:Entry<T>| x.token;
         let get=|x:&Entry<T>| ->(y:u64) ensures y==x.token, {x.token};
-        let item=claim_batch(slots,token,get,Ghost(project));
+        let item=claim_tagged(slots,token,get,Ghost(project));
         if let Some(done)=item { dispose(done); }
     }
 }

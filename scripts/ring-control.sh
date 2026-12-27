@@ -111,7 +111,7 @@ echo "Rejected arming an unconsumed drain marker"
 
 cp crates/ritsu/src/ring_steps.rs "$tmp/src/"
 cp crates/ritsu/proofs/drain_batch.rs "$tmp/proofs/"
-cp crates/ritsu/proofs/support/remaining.rs "$tmp/proofs/support/"
+cp crates/ritsu/proofs/specs/slots.rs "$tmp/proofs/specs/"
 cp crates/ritsu/src/drain_steps.rs "$tmp/src/"
 cp crates/ritsu/proofs/stall.rs "$tmp/proofs/"
 sed 's/&& after < before$/\&\& after <= before/' crates/ritsu/src/stall_steps.rs >"$tmp/src/stall_steps.rs"
@@ -212,21 +212,23 @@ echo 'Rejected counting alignment padding in an I/O result'
 
 cp crates/ritsu/proofs/drain_batch.rs "$tmp/proofs/"
 mkdir -p "$tmp/proofs/support"
-cp crates/ritsu/proofs/support/remaining.rs "$tmp/proofs/support/"
+cp crates/ritsu/proofs/specs/slots.rs "$tmp/proofs/specs/"
 cp crates/ritsu/src/ring_steps.rs "$tmp/src/"
-sed 's/retired+=1/retired+=0/' crates/ritsu/src/drain_steps.rs >"$tmp/src/drain_steps.rs"
-if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verify-root --verify-function retire_prefix >"$tmp/log" 2>&1 ||
+python3 scripts/mutate.py crates/ritsu/src/drain_steps.rs "$tmp/src/drain_steps.rs" \
+    'retired += 1;' 'retired += 0;'
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verify-only-module drain_steps --verify-function retire_prefix >"$tmp/log" 2>&1 ||
    ! grep -Fq 'invariant not satisfied at end of loop body' "$tmp/log" ||
-   ! grep -Fq 'let mut retired=0usize' "$tmp/log"; then
+   ! grep -Fq 'retired == remaining(old(slots)@, i as nat)' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi
 echo 'Rejected dropping an unresolved slot without recording its retirement'
 
-sed 's/claim_completion(\&mut batch\[i\],expected,token)/claim_completion(\&mut batch[i],expected,expected)/' crates/ritsu/src/drain_steps.rs >"$tmp/src/drain_steps.rs"
-if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verify-root --verify-function claim_batch >"$tmp/log" 2>&1 ||
+python3 scripts/mutate.py crates/ritsu/src/drain_steps.rs "$tmp/src/drain_steps.rs" \
+    'claim_completion(&mut batch[i], expected, token)' 'claim_completion(&mut batch[i], expected, expected)'
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verify-only-module drain_steps --verify-function claim_batch >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'ensures claimed(' "$tmp/log"; then
+   ! grep -Fq 'if i < old(batch).len() && old(batch)@[i].is_some()' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi
@@ -253,7 +255,7 @@ fi
 echo 'Rejected reusing slot zero during batch preparation.'
 
 cp crates/ritsu/src/ring_steps.rs "$tmp/src/"
-sed 's/let replay=active_cqe(slots,token,left)/let replay=active_cqe(slots,0,left)/' crates/ritsu/proofs/drain_batch.rs >"$tmp/proofs/drain_batch.rs"
+sed 's/let replay=active_cqe(slots,token,left)/let replay=active_cqe(slots,0,left)/' crates/ritsu/proofs/support/drain_batch.rs >"$tmp/proofs/support/drain_batch.rs"
 if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verify-root --verify-function reclaim_active >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'assert(replay.is_none())' "$tmp/log"; then

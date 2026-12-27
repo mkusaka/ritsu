@@ -1,8 +1,10 @@
+// Loop invariants in src/ are attributes on statements, which need this feature.
+#![feature(proc_macro_hygiene)]
 // Active scans spend deadline budget. Frozen recovery retains one unit
 // per occupied slot and needs terminal observations for progress.
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
-include!("../../ritsu/proofs/stall.rs");
+include!("../../ritsu/proofs/support/stall.rs");
 
 verus! {
 spec fn step()->ActionPred<nat> {
