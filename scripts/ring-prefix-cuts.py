@@ -5,11 +5,7 @@ import runpy
 ROOT = Path(__file__).resolve().parents[1]
 helpers = runpy.run_path(str(ROOT / "scripts/future-cuts.py"))
 body, compact = helpers["body"], helpers["compact"]
-
-
-def exact(text, signature, statements):
-    if body(text, signature) != compact(statements):
-        raise ValueError(f"review ring prefix projection in {signature}")
+exact = helpers["exact"]
 
 
 def check(driver, budget, owner, io, primitives):
@@ -436,7 +432,7 @@ def verify():
         try:
             check(*changed)
         except ValueError as error:
-            if not str(error).startswith("review ring prefix"):
+            if not isinstance(error, helpers["Mismatch"]) and not str(error).startswith("review ring prefix"):
                 raise
         else:
             raise ValueError(f"accepted ring mutation: {old}")

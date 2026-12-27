@@ -22,7 +22,7 @@ def body(text, signature):
     """Extract one method, including nested Rust blocks."""
     prefix = compact(signature)
     if text.count(prefix) != 1:
-        raise ValueError(f"expected one {signature}")
+        raise ValueError(f"expected one {signature} in the source, found {text.count(prefix)}")
     tail = text.split(prefix, 1)[1].split("{", 1)[1]
     depth = 1
     for i, char in enumerate(tail):
@@ -30,6 +30,23 @@ def body(text, signature):
         if not depth:
             return tail[:i]
     raise ValueError(f"unclosed {signature}")
+
+
+class Mismatch(ValueError):
+    """A production body differs from the text that a proof was reviewed against."""
+
+
+def exact(text, signature, expected):
+    """Require the reviewed body and show where the source leaves it."""
+    found, wanted = body(text, signature), compact(expected)
+    if found != wanted:
+        same = next((i for i, (a, b) in enumerate(zip(found, wanted)) if a != b), min(len(found), len(wanted)))
+        start = max(0, same - 30)
+        raise Mismatch(
+            f"{signature} differs from its reviewed text at character {same}, ignoring whitespace\n"
+            f"  reviewed: ...{wanted[start:same + 50]}\n"
+            f"  source:   ...{found[start:same + 50]}"
+        )
 
 
 def ordered(text, *operations):

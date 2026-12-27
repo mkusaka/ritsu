@@ -6,11 +6,7 @@ from pathlib import Path
 
 helpers = runpy.run_path(str(Path(__file__).with_name("future-cuts.py")))
 compact, body = helpers["compact"], helpers["body"]
-
-
-def exact(source, signature, expected):
-    if body(source, signature) != compact(expected):
-        raise ValueError(f"observer protocol changed in {signature}")
+exact = helpers["exact"]
 
 
 def check(source, registration):

@@ -4,11 +4,7 @@ from pathlib import Path
 
 helpers = runpy.run_path(str(Path(__file__).with_name("future-cuts.py")))
 compact, body, source = helpers["compact"], helpers["body"], helpers["source"]
-
-
-def exact(text, signature, expected):
-    if body(text, signature) != compact(expected):
-        raise ValueError(f"review reservation projection at {signature}")
+exact = helpers["exact"]
 
 
 def check_admission(primitives, locks):
