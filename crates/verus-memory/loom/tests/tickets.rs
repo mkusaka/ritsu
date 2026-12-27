@@ -177,13 +177,30 @@ fn weakened_occupancy_can_lose_publication() {
         let data = sync::Arc::new(AtomicUsize::new(0));
         let peer = lane.clone();
         let payload = data.clone();
-        let reader = thread::spawn(move || {
-            if !peer.is_empty() {
-                assert_eq!(payload.load(Ordering::Relaxed), 42, "stale occupancy");
-            }
-        });
+        let reader =
+            thread::spawn(move || (!peer.is_empty()).then(|| payload.load(Ordering::Relaxed)));
         data.store(42, Ordering::Relaxed);
         lane.try_send(0).unwrap();
-        reader.join().unwrap();
+        if let Some(seen) = reader.join().unwrap() {
+            assert_eq!(seen, 42, "stale occupancy");
+        }
+    });
+}
+
+#[test]
+fn occupied_lane_acquires_publication() {
+    use sync::atomic::{AtomicUsize, Ordering};
+    loom::model(|| {
+        let lane = sync::Arc::new(tickets::Word::new());
+        let data = sync::Arc::new(AtomicUsize::new(0));
+        let peer = lane.clone();
+        let payload = data.clone();
+        let reader =
+            thread::spawn(move || (!peer.is_empty()).then(|| payload.load(Ordering::Relaxed)));
+        data.store(42, Ordering::Relaxed);
+        lane.try_send(0).unwrap();
+        if let Some(seen) = reader.join().unwrap() {
+            assert_eq!(seen, 42, "stale occupancy");
+        }
     });
 }

@@ -126,6 +126,14 @@ def marks_projection(template):
     source = compact((ROOT / "crates/ritsu/src/marks.rs").read_text())
     if "constWIDTH:usize=u64::BITSasusize;" not in source:
         raise ValueError("review mark width")
+    memory = ROOT / "crates/verus-memory/src"
+    orders = compact((memory / "queue_orders.rs").read_text())
+    tickets = compact((memory / "tickets.rs").read_text())
+    if ("$emit!(Acquire,AcqRel,Acquire);" not in body(orders, "macro_rules! ticket_orderings") or
+            "constSNAPSHOT:Ordering=Ordering::$load;" not in body(orders, "macro_rules! rust_ticket_orderings") or
+            "ticket_orderings!(rust_ticket_orderings);" not in tickets or
+            body(tickets, "fn is_empty(") != "self.0.load(SNAPSHOT).to_le_bytes()[7]&7==0"):
+        raise ValueError("review queue occupancy observation")
     lane = "self.0[queue/WIDTH]"
     mask = "1<<(queue%WIDTH)"
     if body(source, "fn set(") != lane + ".fetch_or(" + mask + ",Ordering::Release);":
