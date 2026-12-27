@@ -12,6 +12,10 @@ use loom::{
 #[allow(dead_code)]
 mod parker;
 use parker::{Occupancy, Rest, Token};
+use std::collections::BTreeMap;
+include!("../../src/io/deadline_steps.rs");
+macro_rules! items { ($($i:item)*) => { $($i)* }; }
+deadline_steps!(items);
 
 /// Events stay queued until one waiter takes them, as in epoll and kqueue.
 #[derive(Default)]
@@ -238,6 +242,187 @@ fn relief_races_with_parking_and_a_waker() {
         owner.until(|o| o.delivered.load(Ordering::Relaxed));
         relief.join().unwrap();
         waker.join().unwrap();
+    });
+}
+
+/// The timers of an owner and the alarm that ends its sleep. The steps of the
+/// store and the token are production code. Time is a counter.
+struct Timers {
+    owner: Arc<Owner>,
+    store: Mutex<BTreeMap<(u64, u64), usize>>,
+    count: Occupancy,
+    // The time, and when the alarm goes off. It uses the interrupt's token.
+    clock: Mutex<(u64, Option<u64>)>,
+}
+impl Timers {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            owner: Owner::new(),
+            store: Mutex::new(BTreeMap::new()),
+            count: Occupancy::new(),
+            clock: Mutex::new((0, None)),
+        })
+    }
+    fn now(&self) -> u64 {
+        self.clock.lock().unwrap().0
+    }
+    fn pass(&self, now: u64) {
+        let mut clock = self.clock.lock().unwrap();
+        clock.0 = now;
+        if clock.1.is_some_and(|at| at <= now) {
+            clock.1 = None;
+            self.owner.kernel.interrupt();
+        }
+    }
+    fn arm(&self, due: u64) {
+        let mut clock = self.clock.lock().unwrap();
+        clock.1 = Some(due);
+        if due <= clock.0 {
+            clock.1 = None;
+            self.owner.kernel.interrupt();
+        }
+    }
+    fn change<T>(&self, change: impl FnOnce(&mut BTreeMap<(u64, u64), usize>) -> T) -> T {
+        let mut store = self.store.lock().unwrap();
+        let value = change(&mut store);
+        self.count.set(store.len());
+        value
+    }
+    /// Owner only. The value is the task to wake.
+    fn add(&self, key: (u64, u64), task: usize) {
+        self.change(|store| update_timer(store, key, task, false));
+        assert!(!self.count.vacant());
+    }
+    fn cancel(&self, key: (u64, u64)) -> bool {
+        self.change(|store| remove_timer(store, key)).is_some()
+    }
+    fn expire(&self, now: u64) {
+        while !self.count.vacant() {
+            let Some(task) = self.change(|store| check_clock(store, now).1) else {
+                return;
+            };
+            self.owner.wake(task);
+        }
+    }
+    /// The production order: token, next deadline, alarm, wait.
+    fn park(&self, alarm: &mut Option<u64>) {
+        let owner = &self.owner;
+        if owner.token.prepare() {
+            let head = if self.count.vacant() {
+                None
+            } else {
+                deadline_head(&self.store.lock().unwrap())
+            };
+            let now = self.now();
+            let events = match head {
+                Some((due, _)) if due <= now => owner.kernel.poll(),
+                head => {
+                    if let Some((due, _)) = head {
+                        *alarm = alarm.filter(|&at| at > now);
+                        if advance_sleep(alarm, due) {
+                            self.arm(due);
+                        }
+                    }
+                    owner.kernel.wait()
+                }
+            };
+            owner.token.resume();
+            owner.deliver(events);
+        }
+        self.expire(self.now());
+    }
+}
+
+// The peer cancels the timer that the owner sleeps for, or one that is just
+// firing. The later one must still end a sleep, beside a wake of a task.
+#[test]
+fn a_deadline_ends_the_sleep_beside_a_cancellation_and_a_waker() {
+    bounded(|| {
+        let timers = Timers::new();
+        timers.add((1, 1), 1);
+        timers.add((2, 2), 0);
+        let peer = {
+            let timers = timers.clone();
+            thread::spawn(move || {
+                timers.pass(1);
+                timers.cancel((1, 1))
+            })
+        };
+        let time = {
+            let timers = timers.clone();
+            thread::spawn(move || {
+                let cancelled = peer.join().unwrap();
+                timers.pass(2);
+                cancelled
+            })
+        };
+        let mut alarm = None;
+        while !timers.owner.has(0) {
+            timers.park(&mut alarm);
+        }
+        assert!(timers.now() == 2, "fired early");
+        // Exactly one of the two got the first timer.
+        assert_ne!(time.join().unwrap(), timers.owner.has(1));
+        assert!(timers.count.vacant());
+    });
+}
+
+#[test]
+fn a_remote_wake_races_with_a_deadline() {
+    bounded(|| {
+        let timers = Timers::new();
+        let waker = {
+            let timers = timers.clone();
+            thread::spawn(move || timers.owner.wake(1))
+        };
+        let time = {
+            let timers = timers.clone();
+            thread::spawn(move || timers.pass(1))
+        };
+        let mut alarm = None;
+        // The task that was woken registers the timer, so the owner may
+        // already have slept without one.
+        while !timers.owner.has(1) {
+            timers.park(&mut alarm);
+        }
+        timers.add((1, 1), 0);
+        while !timers.owner.has(0) {
+            timers.park(&mut alarm);
+        }
+        waker.join().unwrap();
+        time.join().unwrap();
+    });
+}
+
+// The watchdog decided to help just before the owner parked. It can take the
+// alarm and the timer.
+#[test]
+fn relief_races_with_a_sleep_until_a_deadline() {
+    bounded(|| {
+        let timers = Timers::new();
+        timers.add((1, 1), 0);
+        let relief = {
+            let timers = timers.clone();
+            thread::spawn(move || {
+                let events = timers.owner.kernel.poll();
+                timers.owner.deliver(events);
+                if events.interrupt {
+                    timers.owner.kernel.interrupt();
+                }
+                timers.expire(timers.now());
+            })
+        };
+        let time = {
+            let timers = timers.clone();
+            thread::spawn(move || timers.pass(1))
+        };
+        let mut alarm = None;
+        while !timers.owner.has(0) {
+            timers.park(&mut alarm);
+        }
+        relief.join().unwrap();
+        time.join().unwrap();
+        assert!(timers.count.vacant());
     });
 }
 
