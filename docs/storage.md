@@ -5868,3 +5868,22 @@ the elected key and generation must match, and the projected temporary
 guard ends before handing the node to its destructor. Both physical
 release orders now use this client and feed the returned owner into the
 counted teardown. The control retains the guard through that handoff.
+
+### B517. Bind the native slab adapters to their proof operands
+
+The owner gate now checks the first production arm of each group macro.
+This covers the initial live counter and open flag, independent node
+retention, propagation of the elected key and lazy removal from the
+table. Nine source mutations exercise those bindings. The public
+constructor, insertion and occupied-count wrappers are also checked
+for drift. These are source checks in addition to the verified shared
+steps, not proofs of Mutex internals.
+
+### B518. Route scoped reentry through the public claim method
+
+The physical retirement client now extracts the public slab lookup,
+early return and group-claim call. On a valid open key, the checked
+node clone precedes the logical credit. On a stale or closed key,
+neither the physical pool nor the group changes. The independent group
+uses this path and repeats the lookup during retirement before finishing
+its callback. The table remains borrowed in this scoped projection.

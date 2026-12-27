@@ -68,6 +68,43 @@ fn carry_table<T>(state:Entries<T>,receipt:Claim<T>,trace:NodeTrace)
     }
 }
 
+spec fn available<T>(table:&Entries<T>,key:Key)->bool {
+    super::valid_key(table,key) && !table.slots@[key.index as int].value.unwrap().retired
+}
+
+// Scoped access borrows the table throughout the claim. A missing key
+// or closed entry must leave both physical and logical state untouched.
+#[verifier::spinoff_prover]
+fn scoped_claim<T>(table:&Entries<T>,key:Key,
+    Tracked(pool):Tracked<&mut Pool<ResidentNode<T>>>,Tracked(g):Tracked<&mut Groups>)
+    ->(out:Option<(Counted<ResidentNode<T>>,Tracked<Group>)>)
+    requires available(table,key) ==> {
+        let node=table.slots@[key.index as int].value.unwrap().node;
+        &&& linked(node.ptr.as_ptr(),old(pool)) && owns(old(pool),&node.ownership@)
+        &&& live(&old(pool).credit.resource().value().value.0,old(g))
+        &&& admitted(old(g)) && old(g).key==(key.arena,key.index,key.generation)
+        &&& old(pool).count.value()<usize::MAX && 0<old(g).count.value()<usize::MAX
+    },
+    ensures out.is_some()==available(table,key),
+        match out {
+            None=>*final(g)==*old(g) && *final(pool)==*old(pool),
+            Some((owner,ticket))=>{
+                let node=table.slots@[key.index as int].value.unwrap().node;
+                &&& linked(node.ptr.as_ptr(),final(pool)) && owns(final(pool),&node.ownership@)
+                &&& owner.ptr.as_ptr()==node.ptr.as_ptr() && owns(final(pool),&owner.ownership@)
+                &&& final(pool).credit.resource()==old(pool).credit.resource()
+                &&& final(pool).credit.id()==old(pool).credit.id() && final(pool).free==old(pool).free
+                &&& final(pool).count.value()==old(pool).count.value()+1
+                &&& live(&final(pool).credit.resource().value().value.0,final(g))
+                &&& final(g).key==old(g).key && final(g).auth.id()==old(g).auth.id()
+                &&& admitted(final(g)) && final(g).count.value()==old(g).count.value()+1
+                &&& held(final(g),&ticket@) && ticket@.key()!=0
+            },
+        },
+{
+    NATIVE_SCOPED_CLAIM
+}
+
 // Simulate a competing group release between observing the logical
 // count and committing the new claim. The candidate already has a
 // physical share throughout the failed and retried CAS operations.
@@ -161,22 +198,16 @@ fn retire_node<T>(arena:&mut Entries<T>,value:T,early:bool,trace:NodeTrace,
     let (lease,ticket,Tracked(mut pool))=competing_claim(resident,identity,Tracked(pool),Tracked(&mut groups));
     proof {lease.ownership.borrow().agree(&pool.credit);}
     let result=if early {
-        let extra=arena.get(key).unwrap();
-        proof {extra.node.ownership.borrow().agree(&pool.credit);}
-        let (other,observer)=group_claim!(@steps extra.retired,
-            current=verus_exec_expr!(extra.node.deref()),
-            copy=verus_exec_expr!(extra.node.clone_once(Tracked(&mut pool)).unwrap()),
-            right=verus_exec_expr!({
-                let n=current.0.load(Tracked(&groups.count));
-                claim_group(&current.0,Tracked(&mut groups),n).unwrap().unwrap()
-            }),
-            (copy,right)
-        ).unwrap();
+        let (other,observer)=scoped_claim(&*arena,key,Tracked(&mut pool),Tracked(&mut groups)).unwrap();
         proof {other.ownership.borrow().agree(&pool.credit);}
         let observer_body=other.deref();
         let callback=&observer_body.1;
         let once=close_resident(arena,key,Ghost(free),Ghost(occupied));
         assert(once);
+        let ghost before_reentry=pool;
+        let ghost rights_before=groups;
+        let reentry=scoped_claim(&*arena,key,Tracked(&mut pool),Tracked(&mut groups));
+        assert(reentry.is_none() && pool==before_reentry && groups==rights_before);
         let owner=arena.get(key).unwrap();
         proof {owner.node.ownership.borrow().agree(&pool.credit);}
         let admission_loan=owner.node.deref();

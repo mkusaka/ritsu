@@ -8,29 +8,71 @@ HERE = Path(__file__).resolve().parent
 def project(owner, exact):
     native = (HERE / "src/slab.rs").read_text()
     steps = (HERE / "src/group_steps.rs").read_text()
-    binding = """
-        ($entry:ident, $hold:expr, $key:ident) => {
-            group_claim!(
-                @steps $entry.retired,
-                arena = $hold,
-                node = $entry.node.clone(),
-                () = node.retain(),
-                Claim { $key, node, arena },
-            )
-        };
-    """
-    def matches(text):
-        return "".join(text.split()).count("".join(binding.split())) == 1
+    # The proof clients supply the @steps operands. Match each native
+    # adapter separately, including the lazy table expression on removal.
+    def adapter(name, expected, mutations):
+        def matches(text):
+            return "".join(text.split()).count("".join(expected.split())) == 1
 
-    if not matches(steps) or any(matches(steps.replace(before, after, 1)) for before, after in (
-        ("@steps $entry.retired", "@steps false"), ("arena = $hold", "arena = ()")
-    )):
-        raise ValueError("review slab group claim expansion")
+        if not matches(steps):
+            raise ValueError(f"review slab {name} adapter")
+        for before, after in mutations:
+            if steps.count(before) != 1 or matches(steps.replace(before, after)):
+                raise ValueError(f"review slab {name} control {before}")
+
+    adapter("group_claim", """
+        macro_rules! group_claim {
+            ($entry:ident, $hold:expr, $key:ident) => {
+                group_claim!(
+                    @steps $entry.retired,
+                    arena = $hold,
+                    node = $entry.node.clone(),
+                    () = node.retain(),
+                    Claim { $key, node, arena },
+                )
+            };
+    """, (
+        ("@steps $entry.retired", "@steps false"),
+        ("arena = $hold,", "arena = (),"),
+        ("node = $entry.node.clone()", "node = $entry.node"),
+        ("() = node.retain()", "() = ()"),
+    ))
+    adapter("group_remove", """
+        macro_rules! group_remove {
+            ($right:expr, $arena:expr) => {
+                group_remove!(@steps $right, key, $arena.remove(key))
+            };
+    """, (
+        ("$arena.remove(key)", "$arena.get(key)"),
+        ("@steps $right, key", "@steps None, key"),
+    ))
+    adapter("group_insert", """
+        macro_rules! group_insert {
+            ($arena:expr, $value:expr) => {
+                group_insert!(
+                    @steps initial,
+                    node = Strong::new(Node {
+                        count: AtomicUsize::new(initial),
+                        value: $value,
+                    }),
+                    retired,
+                    $arena.lock().unwrap().insert(Entry { node, retired }),
+                )
+            };
+    """, (
+        ("AtomicUsize::new(initial)", "AtomicUsize::new(0)"),
+        ("Entry { node, retired }", "Entry { node, retired: true }"),
+        ("value: $value", "value: other"),
+    ))
+
     # Rust drops fields in declaration order after Claim::drop returns.
     # Preserve the modeled order of arena and node releases.
     shape = "structClaim<T,A:Borrow<Shared<T>>=Shared<T>>{key:Key,arena:A,node:Strong<Node<T>>,}"
     if "".join(native.split()).count(shape) != 1:
         raise ValueError("review Claim field drop order")
+    exact(native, "new", "Self(Strong::new(Mutex::new(Arena::new())))")
+    exact(native, "insert", "group_insert!(self.0,value)")
+    exact(native, "occupied", "self.0.lock().unwrap().len()")
     exact(native, "update", """
         let mut n=self.count.load(READ);
         loop {

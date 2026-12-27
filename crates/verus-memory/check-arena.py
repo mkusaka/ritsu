@@ -507,6 +507,38 @@ def project_claim_drop(exact):
     return spec.replace("NATIVE_CLAIM_DROP", body)
 
 
+
+def project_claim(exact):
+    native = (HERE / "src/slab.rs").read_text()
+    body = exact(native, "claim<'a, A: Borrow<Shared<T>>>", """
+        let arena=self.0.lock().unwrap();
+        let entry=arena.get(key)?;
+        group_claim!(entry,hold(&self.0),key)
+    """)
+    for site, implementation in (
+        ("self.0.lock().unwrap()", "table"),
+        ("let entry = arena.get(key)?;", "let Some(entry)=arena.get(key) else {return None;};"),
+        ("group_claim!(entry, hold(&self.0), key)", """
+            group_claim!(@steps entry.retired,
+                header=verus_exec_expr!({
+                    proof {entry.node.ownership.borrow().agree(&pool.credit);}
+                    entry.node.deref()
+                }),
+                peer=verus_exec_expr!(entry.node.clone_once(Tracked(&mut *pool)).unwrap()),
+                right=verus_exec_expr!({
+                    let n=header.0.load(Tracked(&g.count));
+                    claim_group(&header.0,Tracked(&mut *g),n).unwrap().unwrap()
+                }),
+                (peer,right)
+            )
+        """),
+    ):
+        if body.count(site) != 1:
+            raise ValueError(f"review claim binding {site}")
+        body = body.replace(site, implementation)
+    return body
+
+
 def projection(owner, exact):
     text = (HERE / "src/storage.rs").read_text()
     frame = HERE / "proofs/support/slot_frame.rs"
@@ -521,6 +553,9 @@ def projection(owner, exact):
     if owner.count(cut) != 1:
         raise ValueError("review projected Counted method boundary")
     physical = (HERE / "proofs/support/arena_owner.rs").read_text()
+    if physical.count("NATIVE_SCOPED_CLAIM") != 1:
+        raise ValueError("review scoped claim projection")
+    physical = physical.replace("NATIVE_SCOPED_CLAIM", project_claim(exact))
     history = f'include!("{HERE}/proofs/support/owner_history.rs");\n'
     combined += "\nmod resident_owner {\n" + owner.split(cut, 1)[0] + "}\n" + history + physical + "}\n"
     return source, combined
