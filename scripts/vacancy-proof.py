@@ -138,6 +138,24 @@ def terminal_client():
           'let original=self.0.take().unwrap(); self.0=Some(Arc::new(Relay(original))); } self.abort_handle()',
           'if let Some(shared)=self.0.as_ref().and_then(Weak::upgrade){shared.request();}',
           'impl<T,O> Cancel for Relay<T,O>{fn request(&self){self.0.request()}}')
+    public = (RUNTIME / 'join_error.rs').read_text()
+    check(public, 'enum Reason{Cancelled,Panic(Box<Mutex<Payload>>),}',
+          'self.try_into_panic().expect("the task was cancelled and has no panic payload")')
+    for key, start in [
+        ('ERROR_CANCELLED', 'pub(super) fn cancelled() -> Self {'),
+        ('ERROR_PANIC', 'pub(crate) fn panic(payload: Payload) -> Self {'),
+        ('ERROR_KIND', 'pub fn is_cancelled(&self) -> bool {'),
+        ('ERROR_STATUS', 'pub fn is_panic(&self) -> bool {'),
+        ('ERROR_EXTRACT', 'pub fn try_into_panic(self) -> Result<Box<dyn Any + Send>, Self> {'),
+    ]:
+        code = body(public, start, '\n    }')
+        if key == 'ERROR_PANIC':
+            code = change(code, 'Box::new(Mutex::new(payload))', 'super::Storage::create(payload)')
+        if key == 'ERROR_EXTRACT':
+            code = change(code, 'Ok(payload.into_inner().unwrap_or_else(PoisonError::into_inner))',
+                          'let (original,shell)=payload.clear(Ghost(expected.unwrap()));'
+                          'shell.reclaim();Ok(original)')
+        client = change(client, '// ' + key, code)
     detach = body(reply, 'pub fn detach(mut self) {', '\n    }')
     detach = split(detach, 'let Some(handle) = self.0.take() else { return };')[1]
     detach = change(detach, 'if handle.relayed()', 'if relay.is_some()')
@@ -177,8 +195,10 @@ def terminal_client():
     settle = change(settle, 'drop(this.reservation.take());',
                     'let (credit,armed)=crate::live::post(false); credit.drain(live);')
     settle = change(settle, 'this.result.resolve(result);',
-                    'let (retired,marks,destination,owned)=deliver(worker,result,observer,early,late,cancelled,'
-                    'Ghost(states),Ghost(events),Ghost(cap),Ghost(j),Ghost(w),Ghost(other));')
+                    'let ghost expected=result;let wrapped=enclose(result);'
+                    'let (retired,marks,destination,received)=deliver(worker,wrapped,observer,early,late,cancelled,'
+                    'Ghost(states),Ghost(events),Ghost(cap),Ghost(j),Ghost(w),Ghost(other));'
+                    'let owned=recover(received,early||late,Ghost(expected));')
     settle = change(settle, 'discard(rejected);', 'let displaced=rejected;')
     settle = change(settle, 'discard(panics);', 'let secondary=panics.later;')
     return change(client, '// CLIENT_SETTLE', settle)
@@ -387,6 +407,7 @@ if __name__ == '__main__':
             print(f'Rejected linked worker registration mutation in {target}')
         for target, old, new in [
             ('settle_refilled', 'let secondary=panics.later;', 'let secondary=None;'),
+            ('recover', 'assert(failed);Err(Some(panic))', 'assert(failed);Err(None)'),
             ('detach_slot', 'observe(slot,Some(keep))', 'observe(slot,None)'),
             ('pending_cleanup', '(signal,marks,sink,who)', '(None,marks,sink,who)'),
             ('deliver', '(wake,(removed,None),Destination::Worker,value)',

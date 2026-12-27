@@ -1252,11 +1252,14 @@ fn ready_with_abort(during_refill: bool) {
 
 #[test]
 fn busy_abort_and_stale_wakes_during_failed_cleanup() {
+    use std::cell::Cell;
+
+    // A panic payload need only be Send. Only the JoinError wrapper is Sync.
     #[derive(Debug)]
-    struct Token(usize, Arc<AtomicUsize>);
+    struct Token(Cell<usize>, Arc<AtomicUsize>);
     impl Drop for Token {
         fn drop(&mut self) {
-            self.1.fetch_add(self.0, Ordering::SeqCst);
+            self.1.fetch_add(self.0.get(), Ordering::SeqCst);
         }
     }
 
@@ -1275,7 +1278,7 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
             if self.cancel {
                 return Poll::Pending;
             }
-            let value = Token(1, self.disposed.clone());
+            let value = Token(Cell::new(1), self.disposed.clone());
             if self.fail_poll {
                 std::panic::panic_any(value);
             }
@@ -1284,7 +1287,7 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
     }
     impl Drop for Body {
         fn drop(&mut self) {
-            std::panic::panic_any(Token(2, self.disposed.clone()));
+            std::panic::panic_any(Token(Cell::new(2), self.disposed.clone()));
         }
     }
 
@@ -1353,8 +1356,10 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
                     drop(done);
                 } else {
                     let error = rt.block_on(done).unwrap_err();
-                    let retained = error.into_panic().downcast::<Token>().unwrap();
-                    assert_eq!(retained.0, primary);
+                    assert!(error.is_panic() && !error.is_cancelled());
+                    let payload = error.try_into_panic().unwrap();
+                    let retained = payload.downcast::<Token>().unwrap();
+                    assert_eq!(retained.0.get(), primary);
                     drop(retained);
                 }
             }

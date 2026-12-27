@@ -4,11 +4,12 @@
 
 The default mutex checks share `scripts/vacancy-proof.py` with the
 experimental admission checks. The default clients use
-`proofs/vacancy.rs`, `proofs/support/locked_fleet.rs` and
-`proofs/support/linked_fleet.rs` under `crates/ritsu`. They also import
+`proofs/vacancy.rs`, `proofs/support/locked_fleet.rs`,
+`proofs/support/linked_fleet.rs` and `proofs/support/terminal_reply.rs`
+under `crates/ritsu`. They also import
 the fleet, return handshake, admission links and raw allocation proofs.
-Keep the physical module and its two negative controls when relocating
-these files. The generic retry loop can take the target scan from
+Keep the physical and terminal modules and their mutation checks when
+relocating these files. The generic retry loop can take the target scan from
 `Spawner::submit` and the paired notifications from `Reservation::drop`
 when the experimental admission code is removed. Only the separate
 claim, rollback and seat checks depend on that backend.
@@ -645,3 +646,23 @@ destructor thread, then fires the remaining stale signals after a new
 task fills the same lane. It keeps a direct handle issued before the
 optional relay, so two requests can race the same registration. The
 released value's destructor panics in all four cases.
+
+### Public join errors
+
+The terminal proof carries the public error discriminant across the
+reply slot. It uses the constructors, predicates and consuming match
+from `runtime/join_error.rs`. A cancellation returns the original
+error from `try_into_panic`. A panic returns its original payload once.
+An unobserved reply retains the payload for disposal without calling the
+public extraction method. A control replaces a recovered panic with cancellation.
+
+The owned box and mutex are represented by a typed cell with allocation
+and initialization permissions. The client introduces that cell at
+the delivery boundary, abstracting the timing of error construction.
+It assumes mutex extraction returns the inner value on both clean and
+poisoned paths. The proof does not cover downcasting or formatting.
+
+The worker cleanup regression uses a Send-only payload containing
+`Cell<usize>` and checks consuming extraction after a capacity refill.
+The drop counters distinguish the first failure from the displaced
+output or secondary failure.

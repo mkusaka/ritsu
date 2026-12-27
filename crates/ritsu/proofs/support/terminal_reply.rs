@@ -323,5 +323,105 @@ fn detach_delivery<T,B,O,K>(value:T,wake:B,parent:O,relay:Option<K>,before:bool,
     clear.reclaim();
     (output,signalled,retired,original,closed)
 }
+
+// Keep the public discriminant and recovery code. Project the owned
+// boxed mutex to a single cell holding the concrete panic payload.
+enum Reason<P> {
+    Cancelled,
+    Panic(super::Storage<P>),
+}
+struct JoinError<P>(Reason<P>);
+
+impl<P> JoinError<P> {
+    spec fn contains(&self,expected:Option<P>)->bool {
+        match self.0 {
+            Reason::Cancelled=>expected.is_none(),
+            Reason::Panic(storage)=>expected.is_some() && storage.owns(expected),
+        }
+    }
+
+    fn cancelled()->(out:Self)
+        ensures out.contains(None),
+    {
+        // ERROR_CANCELLED
+    }
+
+    fn panic(payload:P)->(out:Self)
+        ensures out.contains(Some(payload)),
+    {
+        // ERROR_PANIC
+    }
+
+    fn is_cancelled(&self)->(out:bool)
+        ensures out==(self.0 is Cancelled),
+    {
+        // ERROR_KIND
+    }
+
+    fn is_panic(&self)->(out:bool)
+        ensures out==(self.0 is Panic),
+    {
+        // ERROR_STATUS
+    }
+
+    fn try_into_panic(self,Ghost(expected):Ghost<Option<P>>)->(out:Result<P,Self>)
+        requires self.contains(expected),
+        ensures match out {
+            Ok(payload)=>expected==Some(payload),
+            Err(error)=>expected.is_none() && error==self,
+        },
+    {
+        // ERROR_EXTRACT
+    }
+}
+
+spec fn stores<T,P>(wrapped:Result<T,JoinError<P>>,expected:Result<T,Option<P>>)->bool {
+    match (wrapped,expected) {
+        (Ok(a),Ok(b))=>a==b,
+        (Err(error),Err(payload))=>error.contains(payload),
+        _=>false,
+    }
+}
+
+fn enclose<T,P>(value:Result<T,Option<P>>)->(out:Result<T,JoinError<P>>)
+    ensures stores(out,value),
+{
+    match value {
+        Ok(v)=>Ok(v),
+        Err(None)=>Err(JoinError::cancelled()),
+        Err(Some(p))=>Err(JoinError::panic(p)),
+    }
+}
+
+// Detached cleanup releases the same resource but never calls a
+// public extraction method on behalf of the absent user.
+fn recover<T,P>(wrapped:Result<T,JoinError<P>>,discarded:bool,Ghost(expected):Ghost<Result<T,Option<P>>>)
+        ->(out:Result<T,Option<P>>)
+    requires stores(wrapped,expected),
+    ensures out==expected,
+{
+    match wrapped {
+        Ok(value)=>Ok(value),
+        Err(error)=>{
+            let ghost payload=match expected {Err(p)=>p,Ok(_)=>None};
+            if discarded {
+                match error.0 {
+                    Reason::Cancelled=>Err(None),
+                    Reason::Panic(storage)=>{
+                        let (original,freed)=storage.clear(Ghost(payload.unwrap()));
+                        freed.reclaim();
+                        Err(Some(original))
+                    }
+                }
+            } else {
+                let failed=error.is_panic();
+                match error.try_into_panic(Ghost(payload)) {
+                    Err(cancelled)=>{assert(!failed && cancelled==error);Err(None)},
+                    Ok(panic)=>{assert(failed);Err(Some(panic))}
+                }
+            }
+        }
+    }
+}
 }
 }
