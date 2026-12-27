@@ -9,7 +9,6 @@ use crate::{
     metrics::Metrics,
     route,
     store::{Quota, Store},
-    tracked::{Guard, Tracked},
 };
 use ritsu::{
     channel::mpmc,
@@ -21,7 +20,9 @@ use ritsu::{
     sync::{CancellationToken, WaitGroup},
     time::Backoff,
 };
-use ritsu_http::{serve_with, BodyRate, ServeConfig, ServeReport, ServerConfig};
+use ritsu_http::{
+    serve_with, BodyRate, Event, Monitor, ServeConfig, ServeReport, ServerConfig, Stage,
+};
 use ritsu_tls::{
     rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
     Acceptor, Transport,
@@ -98,8 +99,10 @@ fn acceptor(cert: &Path, key: &Path) -> Result<Acceptor, Box<dyn Error>> {
     Ok(Acceptor::new(Arc::new(config)))
 }
 
-fn limits(config: &Config) -> ServeConfig {
+fn limits(app: &App) -> ServeConfig {
+    let config = &app.config;
     ServeConfig {
+        monitor: app.metrics.http.clone(),
         max_connections: config.max_connections,
         // The rest of the time belongs to commands and to the runtime.
         grace: config.drain * 7 / 10,
@@ -139,6 +142,7 @@ async fn serve(
     let limiter = || config.rate.map(|rate| Limits::new(rate, config.burst));
     let (queue, jobs) = mpmc::bounded::<Job>(64);
     let stop = CancellationToken::new();
+    let (monitor, mut events) = Monitor::with_events(256);
     let drain = config.drain;
     let app = Arc::new(App {
         room: Room::new(hosts.clone(), limiter()),
@@ -149,7 +153,7 @@ async fn serve(
             .unwrap_or_default()
             .as_secs(),
         store,
-        metrics: Metrics::new(),
+        metrics: Metrics::new(monitor),
         queue: config.hook.is_some().then_some(queue),
         pending: WaitGroup::new(),
         stop: stop.clone(),
@@ -229,10 +233,41 @@ async fn serve(
         secure?;
         Ok((outcome, deadline))
     };
-    match either(signals, future::join(main, supervisor)).await {
-        Either::Left(()) => unreachable!("the signal loop never ends"),
+    let watch = async {
+        while let Some(event) = events.recv().await {
+            observe(&app, &event);
+        }
+    };
+    let endless = future::join(signals, watch);
+    let result = match either(endless, future::join(main, supervisor)).await {
+        Either::Left(_) => unreachable!("the signal loop never ends"),
         Either::Right((result, ())) => result,
+    };
+    // Those of the last connections.
+    while let Some(event) = events.try_recv() {
+        observe(&app, &event);
     }
+    result
+}
+
+/// Log what went wrong outside of a request. Requests log themselves.
+fn observe(app: &App, event: &Event) {
+    let (message, peer, error): (_, _, &dyn Display) = match event {
+        Event::Failed { peer, stage, error } => {
+            let (counter, message) = match stage {
+                Stage::Setup => (&app.metrics.handshakes_failed, "handshake failed"),
+                Stage::Head => (&app.metrics.heads_failed, "no valid request"),
+                _ => return,
+            };
+            counter.add(1);
+            (message, Some(peer), error)
+        }
+        Event::Aborted { peer } => ("connection cut off", Some(peer), &"deadline"),
+        Event::AcceptFailed { error } => ("cannot accept", None, error),
+        _ => return,
+    };
+    let peer = peer.map_or("unknown".to_owned(), ToString::to_string);
+    log::event("warn", message, &[("peer", &peer), ("error", error)]);
 }
 
 /// Serve one listener. If it fails, the other one stops as well.
@@ -249,20 +284,11 @@ where
     let Some(listener) = listener else {
         return Ok(ServeReport::default());
     };
-    let gauge = app.metrics.connections.clone();
-    let setup = move |stream| {
-        let guard = Guard::new(&gauge);
-        let ready = secure(stream);
-        async move {
-            let stream = ready.await?;
-            Ok(Tracked { stream, guard })
-        }
-    };
     let shared = app.clone();
     let handler = move |exchange| route::handle(shared.clone(), exchange);
-    let config = limits(&app.config);
+    let config = limits(app);
     let stop = app.stop.clone();
-    let result = serve_with(listener, spawner.clone(), config, stop, setup, handler).await;
+    let result = serve_with(listener, spawner.clone(), config, stop, secure, handler).await;
     app.stop.cancel();
     result
 }

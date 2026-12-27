@@ -4,11 +4,10 @@ use crate::{
     log,
     server::App,
     store::{valid_name, Refused, Upload},
-    tracked::{Guard, Tracked},
 };
 use ritsu::io::{AsyncRead, AsyncWrite};
 use ritsu_http::{
-    proto::{Framing, Headers, Method, Status},
+    proto::{Headers, Method, Status},
     Error, Exchange, Response,
 };
 use ritsu_tls::Transport;
@@ -53,7 +52,7 @@ fn route(path: &str) -> Route<'_> {
 }
 
 /// Serve one request under its own id.
-pub async fn handle<S>(app: Arc<App>, exchange: Exchange<Tracked<S>>) -> Result<(), Error>
+pub async fn handle<S>(app: Arc<App>, exchange: Exchange<S>) -> Result<(), Error>
 where
     S: Transport + AsyncRead + AsyncWrite,
 {
@@ -63,12 +62,11 @@ where
 }
 
 /// Log and count the outcome.
-async fn observe<S>(app: Arc<App>, number: u64, exchange: Exchange<Tracked<S>>) -> Result<(), Error>
+async fn observe<S>(app: Arc<App>, number: u64, exchange: Exchange<S>) -> Result<(), Error>
 where
     S: Transport + AsyncRead + AsyncWrite,
 {
     let start = Instant::now();
-    let _active = Guard::new(&app.metrics.active);
     let request = exchange.request();
     let method = request.method.clone();
     let path: String = request.path().chars().take(200).collect();
@@ -116,11 +114,7 @@ fn trusted(app: &App, headers: &Headers) -> bool {
         })
 }
 
-async fn answer<S>(
-    app: &Arc<App>,
-    number: u64,
-    mut exchange: Exchange<Tracked<S>>,
-) -> Result<Status, Error>
+async fn answer<S>(app: &Arc<App>, number: u64, mut exchange: Exchange<S>) -> Result<Status, Error>
 where
     S: Transport + AsyncRead + AsyncWrite,
 {
@@ -129,8 +123,8 @@ where
     let path = request.path().to_owned();
     let route = route(&path);
     if !trusted(app, &request.headers) {
-        let status = Status::new(421).unwrap_or(Status::BAD_REQUEST);
-        return reply(&mut exchange, Response::text(status, "Unknown host\n")).await;
+        let response = Response::text(Status::MISDIRECTED_REQUEST, "Unknown host\n");
+        return reply(&mut exchange, response).await;
     }
     if let (Some(limits), Some(peer)) = (&app.limits, exchange.peer()) {
         if let Err(delay) = limits.check(peer.ip()) {
@@ -233,27 +227,22 @@ async fn metrics(app: &App) -> String {
     app.metrics.render(&extra)
 }
 
-fn failure(status: u16, text: &str) -> Response {
-    let status = Status::new(status).unwrap_or(Status::INTERNAL_SERVER_ERROR);
-    Response::text(status, text)
-}
-
 async fn upload<S: AsyncRead + AsyncWrite>(
     app: &App,
     exchange: &mut Exchange<S>,
     name: String,
 ) -> Result<Status, Error> {
-    let too_large = || Response::text(Status::CONTENT_TOO_LARGE, "The paste is too large\n");
-    if matches!(exchange.request().framing, Framing::Length(n) if n > app.config.max_paste) {
-        // Without a read the client is not asked to continue either.
-        return reply(exchange, too_large()).await;
-    }
+    exchange.limit_body(app.config.max_paste);
     let mut upload = app.store.upload().await?;
     let stored = match receive(app, exchange, &mut upload).await {
         Ok(Ok(())) => upload.commit(name.clone()).await,
         Ok(Err(refused)) => {
             upload.abandon().await;
             Err(refused)
+        }
+        Err(Error::BodyTooLarge) => {
+            upload.abandon().await;
+            Err(Refused::TooLarge)
         }
         Err(error) => {
             upload.abandon().await;
@@ -282,11 +271,13 @@ async fn upload<S: AsyncRead + AsyncWrite>(
                 .header("Location", format!("/pastes/{name}"))?
                 .header("ETag", format!("\"{}\"", entry.version))?
         }
-        Err(Refused::TooLarge) => too_large(),
-        Err(Refused::Full) => failure(507, "The store is full\n"),
+        Err(Refused::TooLarge) => {
+            Response::text(Status::CONTENT_TOO_LARGE, "The paste is too large\n")
+        }
+        Err(Refused::Full) => Response::text(Status::INSUFFICIENT_STORAGE, "The store is full\n"),
         Err(Refused::Io(error)) => {
             log::event("error", "cannot store a paste", &[("error", &error)]);
-            failure(500, "The paste was not stored\n")
+            Response::text(Status::INTERNAL_SERVER_ERROR, "The paste was not stored\n")
         }
     };
     reply(exchange, response).await
@@ -327,7 +318,11 @@ async fn download<S: AsyncRead + AsyncWrite>(
     common(&mut headers)?;
     let etag = format!("\"{}\"", entry.version);
     headers.set("ETag", &etag)?;
-    if exchange.request().headers.has_token("if-none-match", &etag) {
+    if exchange
+        .request()
+        .headers
+        .matches_etag("if-none-match", &etag)
+    {
         exchange
             .respond(Response {
                 status: Status::NOT_MODIFIED,

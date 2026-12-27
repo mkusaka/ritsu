@@ -1,5 +1,5 @@
 //! Runs the configured command for each stored paste.
-use crate::{log, server::App, tracked::Guard};
+use crate::{log, metrics::Guard, server::App};
 use ritsu::{
     channel::mpmc,
     io::timeout,

@@ -10,7 +10,7 @@
 //!
 //! Sequence numbers grow by one, so a gap is always explained by a `lagged`
 //! line. A client that keeps falling behind is disconnected.
-use crate::{limit::Limits, log, metrics::Metrics, tracked::Tracked};
+use crate::{limit::Limits, log, metrics::Metrics};
 use ritsu::{
     channel::{broadcast, watch},
     future::{either, Either},
@@ -110,7 +110,7 @@ impl Room {
         metrics: &Metrics,
         id: u64,
         name: &str,
-        exchange: Exchange<Tracked<S>>,
+        exchange: Exchange<S>,
     ) -> Result<Status, Error>
     where
         S: Transport + AsyncRead + AsyncWrite,
@@ -138,7 +138,7 @@ impl Room {
     async fn talk<S>(
         &self,
         (metrics, id, name, ip): (&Metrics, u64, &str, Option<IpAddr>),
-        socket: WebSocket<Tracked<S>>,
+        socket: WebSocket<S>,
         shutdown: CancellationToken,
     ) -> Result<(), ritsu_ws::Error>
     where
@@ -152,12 +152,7 @@ impl Room {
         let mut feed = self.messages.subscribe();
         let mut presence = self.members.subscribe();
         let _seat = self.join(id, name);
-        // The connection counts until both halves are gone.
-        let mut _guard = None;
-        let (mut receiver, mut sender) = socket.into_split(|Tracked { stream, guard }| {
-            _guard = Some(guard);
-            stream.into_halves()
-        });
+        let (mut receiver, mut sender) = socket.into_split(S::into_halves);
 
         let receive = async {
             loop {

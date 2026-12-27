@@ -81,23 +81,32 @@ Start it by hand for a longer run.
 Impact is the author's judgment: high means a wrong or incomplete program is
 likely, medium means a workaround was needed, low means an annoyance.
 
+### Resolved in ritsu-http
+
+| Was | Now |
+| --- | --- |
+| `serve` never told the program about a failed connection | `Monitor::with_events` queues each failure with the peer, the stage and the error. The service logs and counts failed handshakes and malformed requests |
+| No count of live connections. Every stream needed a wrapper | `Monitor::stats` |
+| Shutdown took a full second if any client kept an idle connection | Only if its last response is younger than `drain_timeout` |
+| A handler that reads in pieces had to check the length itself, and nothing described the status of a failed handler | `Exchange::limit_body`, and a description at `ServerConnection::run` |
+| No constants for 421 and 507, no const constructor | Constants and `Status::from_static` |
+| `has_token` was the only way to look for an ETag and ignored case | `Headers::matches_etag` |
+| Slow readers could hold a connection, as long as they took a byte now and then | `ServerConfig::min_response_rate` |
+| Nothing warned that macOS loses waiting clients without descriptors, or that the setup function can ask the stream for the peer | Documented at `ServeConfig` and `serve_with` |
+
 ### Missing
 
 | Impact | What | Workaround here | Suggestion |
 | --- | --- | --- | --- |
-| High | `serve` never tells the program about a failed connection. Malformed requests, handshake errors and timeouts are answered or dropped inside, and only a total appears in the `ServeReport` at the end. A service cannot log or count attacks | None. The log and the metrics have this gap | A callback in `ServeConfig` with the peer and the error |
 | High | No way to run a section to its end if the caller is dropped. A cancelled rename still happens later, so the lock around it must outlive the request | `uninterrupted` in [store.rs](../crates/ritsu-demo/src/store.rs): `Spawner::current`, `spawn_wait`, `detach` and a oneshot | Such a function on `Spawner`. Owned guards for `RwLock` and `Mutex` would help as well |
 | High | `Command::output` collects without a limit, so a child can exhaust memory | Discard the output | A limit, as `read_to_end` of ritsu-http has |
 | Medium | A timeout kills the child but not its descendants. `process_group` is reachable through `as_std_mut`, but no method signals the group | None. Documented | `kill_group_on_drop`, `signal_group` |
-| Medium | No count of live connections, although `serve` holds one | A wrapper for every stream, [tracked.rs](../crates/ritsu-demo/src/tracked.rs) | A gauge that can be read while serving |
 | Medium | No count of live tasks per runtime or worker. `diagnostics::snapshot` has process totals of polls, but not tasks | Counters in the program. The test cannot see a leaked task that owns no connection | `Runtime::outstanding` |
 | Medium | A broadcast receiver learns of its lag only from its next receive. While its task waits for a slow socket, nobody notices, and the sender cannot tell either | `send_timeout` of the WebSocket | `Receiver::len`, or the largest lag on the sender |
-| Medium | A shutdown has several stages, and each takes a duration fixed in advance. `ServeConfig::grace` is set before the server starts | Fixed shares of one deadline in [server.rs](../crates/ritsu-demo/src/server.rs) | A deadline shared by `serve`, a wait group and `shutdown_graceful` |
+| Medium | A shutdown has several stages, and each takes a duration fixed in advance. `ServeConfig::grace` is set before the server starts | Fixed shares of one deadline in [server.rs](../crates/ritsu-demo/src/server.rs) | `ServeConfig::abort` now ends the grace period at any time. The runtime still takes durations |
 | Medium | A supervisor reports only the last failure of a child, after it ended | Log inside the child, count in the start function | An `on_restart` callback |
 | Low | `RateLimiter` cannot say whether it is full, which decides if an idle client can be forgotten. `Limited::Queued` has no delay | A timestamp for each client | `available` |
 | Low | `FileSystem` has no file locks and does not say that a directory can be opened and synced, which an atomic replace needs | `std::fs::File::try_lock`, and `open(dir).sync_all()` | Document it, or add `replace` |
-| Low | No constants for 421 and 507, and `Status::new` returns an Option even for literals. Their reason phrase is empty | `unwrap_or` | A const constructor |
-| Low | The setup function of `serve_with` does not get the address of the peer | Not needed so far | Pass it, for limits before a handshake |
 | Low | `IoDriver` and `ExperimentalBackend` cannot be parsed from text, and `RuntimeBuilder` does not reveal its default number of workers | Two matches and `available_parallelism` | `FromStr` |
 
 ### Surprising
@@ -106,18 +115,15 @@ likely, medium means a workaround was needed, low means an annoyance.
 | --- | --- |
 | High | `ChildSpec::new` allows five restarts per minute, and one exhausted child stops all others. The cleanup of temporary files could have stopped the command runners. It is documented, but an unattended service wants `limit: None` |
 | Medium | A connection costs one task, and so does any detached section. The capacity must cover all listeners and those sections, or `spawn_wait` inside a connection can wait for itself. `Config::check` computes this by hand |
-| Medium | Shutdown takes a full second, measured 1.1 s, whenever a client keeps an idle connection open and does not close it. This is `drain_timeout`, whose documentation speaks of discarding input |
-| Medium | macOS takes a connection out of the backlog before accept fails with EMFILE, so `serve` loses clients that would otherwise wait. 22 of 60 were lost with a limit of 48 descriptors. The kernel does this, but nothing warns of it. The connection limit must stay below the descriptor limit |
 | Low | `signal::shutdown` cannot see a second Ctrl-C and leaves both signals ignored, so a stuck shutdown cannot be interrupted. Two `Signal` values are needed for a program with a drain |
 | Low | Reading a `fs::File` into a slice needs `AsyncRead::read(&mut file, ..)`, while writing a slice needs `AsyncWrite::write`. The inherent `write_all` takes a vector and hides the one of the trait |
-| Low | `Headers::has_token` ignores case, so it is not correct for the ETags in If-None-Match. The demo only creates numeric ones |
 
 ### Verbose
 
 - Each crate has its own error. Those of ritsu-ws convert into `io::Error` and the
   error of ritsu-http, others do not convert. `SpawnError` owns the future, so `?` rarely works.
 - Two listeners need two calls of `serve_with` with different stream types, a join
-  and a rule for the case that one fails.
+  and a rule for the case that one fails. ritsu-http now documents the pattern.
 - Running a supervised child on a worker needs a wrapper that turns a rejected
   spawn, a panic and an error into one type.
 
@@ -126,10 +132,6 @@ likely, medium means a workaround was needed, low means an annoyance.
 - The [guide](guide.md) said that there was no HTTP, TLS, process handling, signals
   or task locals. It still does not introduce them, nor streams and
   supervisors.
-- The status of the response when a handler fails before it answered. It follows
-  from the last failed read of the body, not from the error that the handler
-  returns: 413 after `read_to_end`, 408 after a timeout, 400 for bad chunks,
-  otherwise 500. A handler that reads in pieces has to answer 413 itself.
 - How to load PEM files. The examples generate certificates in memory.
   `ritsu_tls::rustls::pki_types::pem::PemObject` does it without another crate.
 - That `process_group(0)` is needed to keep Ctrl-C away from children during a

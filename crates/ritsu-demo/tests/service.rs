@@ -455,3 +455,27 @@ fn one_process_owns_the_directory() {
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("in use"));
 }
+
+#[test]
+fn failures_before_a_request_are_logged_and_counted() {
+    let site = Site::new();
+    let server = site.start(&[]);
+    let web = site.web();
+    run(async {
+        assert!(raw(&server, "GET\r\n\r\n")
+            .await
+            .starts_with("HTTP/1.1 400"));
+        // Plain HTTP on the TLS port.
+        let mut stream = Stream::connect(server.https).await.unwrap();
+        let peer = stream.local_addr().unwrap();
+        stream.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+        reaches(&web, &server, "demo_bad_heads_total", 1).await;
+        reaches(&web, &server, "demo_handshakes_failed_total", 1).await;
+        // The log has its own task.
+        let line = format!("\"message\":\"handshake failed\",\"peer\":\"{peer}\"");
+        while !read(&server.log).contains(&line) {
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert!(read(&server.log).contains("InvalidRequestLine"));
+    });
+}

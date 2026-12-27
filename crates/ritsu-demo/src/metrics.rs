@@ -1,4 +1,5 @@
 //! Counters of this program and of the runtime, as Prometheus text.
+use ritsu_http::Monitor;
 use std::{
     fmt::Write,
     sync::{
@@ -7,6 +8,20 @@ use std::{
     },
     time::Instant,
 };
+
+/// Adds one to a gauge until dropped.
+pub struct Guard(Arc<AtomicUsize>);
+impl Guard {
+    pub fn new(gauge: &Arc<AtomicUsize>) -> Self {
+        gauge.fetch_add(1, Relaxed);
+        Self(gauge.clone())
+    }
+}
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
+}
 
 #[derive(Default)]
 pub struct Counter(AtomicU64);
@@ -25,10 +40,11 @@ impl Counter {
 
 pub struct Metrics {
     pub started: Instant,
-    /// Connection tasks, including those in a TLS handshake.
-    pub connections: Arc<AtomicUsize>,
-    /// Requests being handled, including WebSocket conversations.
-    pub active: Arc<AtomicUsize>,
+    /// Connections and requests of both listeners.
+    pub http: Monitor,
+    /// Connections that failed before a request, by reason.
+    pub handshakes_failed: Counter,
+    pub heads_failed: Counter,
     /// Commands running.
     pub hooks: Arc<AtomicUsize>,
     pub requests: Counter,
@@ -51,11 +67,12 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    pub fn new() -> Self {
+    pub fn new(http: Monitor) -> Self {
         Self {
             started: Instant::now(),
-            connections: Arc::default(),
-            active: Arc::default(),
+            http,
+            handshakes_failed: Counter::default(),
+            heads_failed: Counter::default(),
             hooks: Arc::default(),
             requests: Counter::default(),
             responses: Default::default(),
@@ -82,8 +99,15 @@ impl Metrics {
             let _ = writeln!(text, "{name} {value}");
         };
         line("demo_uptime_seconds", self.started.elapsed().as_secs());
-        line("demo_connections", self.connections.load(Relaxed) as u64);
-        line("demo_active_requests", self.active.load(Relaxed) as u64);
+        let http = self.http.stats();
+        line("demo_connections", http.connections as u64);
+        line("demo_active_requests", http.requests as u64);
+        line("demo_connections_total", http.total_connections);
+        line("demo_connections_failed_total", http.failed);
+        line("demo_handshakes_failed_total", self.handshakes_failed.get());
+        line("demo_bad_heads_total", self.heads_failed.get());
+        line("demo_connections_aborted_total", http.aborted);
+        line("demo_accept_errors_total", http.accept_errors);
         line("demo_hooks_running", self.hooks.load(Relaxed) as u64);
         line("demo_requests_total", self.requests.get());
         for (class, counter) in self.responses.iter().enumerate() {
