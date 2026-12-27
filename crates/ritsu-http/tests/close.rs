@@ -202,3 +202,78 @@ fn complete_output_is_flushed_and_closed_but_a_truncated_one_is_not() {
     assert_eq!(run(false, false, unread), "E");
     assert_eq!(run(true, false, unread), "CE");
 }
+
+#[test]
+fn a_long_idle_client_does_not_delay_shutdown() {
+    let handler = |mut exchange: Exchange<Stream>| async move {
+        exchange.respond(Response::new(Status::OK).body("ok")).await
+    };
+    let runtime = Runtime::new(2, 16).unwrap();
+    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = listener.local_addr().unwrap();
+    let stop = CancellationToken::new();
+    let mut config = ServeConfig::default();
+    // Without the fix each idle client costs this much.
+    config.connection.drain_timeout = Duration::from_secs(5);
+    config.grace = Duration::from_secs(60);
+    let serving = serve(listener, runtime.spawner(), config, stop.clone(), handler);
+    let server = runtime.spawn(serving).unwrap();
+    within(async {
+        // One that never asked for anything and one that got an answer.
+        let mut silent = Stream::connect(address).await.unwrap();
+        let mut served = Stream::connect(address).await.unwrap();
+        let request = b"GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+        served.write_all(request).await.unwrap();
+        served.read_exact(&mut [0; 12]).await.unwrap();
+        sleep(Duration::from_secs(6)).await;
+        let start = std::time::Instant::now();
+        stop.cancel();
+        assert_eq!(server.await.unwrap().unwrap().aborted, 0);
+        // The clients are still open, so only a missing wait explains this.
+        assert!(start.elapsed() < Duration::from_secs(4));
+        assert_eq!(read_all(&mut silent).await.unwrap(), b"");
+        assert!(read_all(&mut served).await.unwrap().ends_with(b"ok"));
+    });
+}
+
+#[test]
+fn a_request_that_arrived_before_shutdown_is_answered() {
+    let handler = |mut exchange: Exchange<Stream>| async move {
+        exchange.respond(Response::new(Status::OK).body("ok")).await
+    };
+    // Never polled between the arrival and the shutdown.
+    for spent in [0, 63, 64] {
+        within(async {
+            let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+            let mut client = Stream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let token = CancellationToken::new();
+            let connection =
+                ServerConnection::new(stream, ServerConfig::default()).shutdown(token.clone());
+            let mut running = Box::pin(connection.run(&handler));
+            let pending = std::future::poll_fn(|cx| {
+                use std::future::Future;
+                std::task::Poll::Ready(running.as_mut().poll(cx).is_pending())
+            });
+            assert!(pending.await);
+            let request = b"GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+            client.write_all(request).await.unwrap();
+            // Loopback delivers without the help of either side.
+            sleep(Duration::from_millis(20)).await;
+            token.cancel();
+            ritsu::coop::yield_now().await;
+            for _ in 0..spent {
+                ritsu::coop::checkpoint().await;
+            }
+            let reading = async {
+                let all = read_all(&mut client).await.unwrap();
+                assert!(all.ends_with(b"Connection: close\r\nContent-Length: 2\r\n\r\nok"));
+                drop(client);
+            };
+            let (result, ()) = ritsu::future::join(running, reading).await;
+            result.unwrap();
+        });
+    }
+}

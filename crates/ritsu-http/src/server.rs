@@ -6,7 +6,7 @@ use crate::{
         BodyEvent, BodyLength, Framing, Headers, InvalidHeader, Limits, Method, ParseError,
         RequestHead, RequestParser, Status, Version,
     },
-    transport::{guarded, race, Either, Transport},
+    transport::{guarded, now, race, Either, Transport},
     upgrade::Upgraded,
     Error,
 };
@@ -54,8 +54,15 @@ pub struct ServerConfig {
     /// Unread request body bytes discarded to keep a connection usable.
     /// A connection with more unread data is closed instead.
     pub max_drain_bytes: u64,
-    /// Longest time spent discarding input before the next request, and again
-    /// before closing. Closing with unread input could destroy the response.
+    /// Longest time to protect a response from being cut off. Input that
+    /// arrives at a closed socket makes the system reset the connection,
+    /// and the client may lose what it has not read yet. So a connection
+    /// that ends is first closed in one direction, and then waits this long
+    /// after its last response for the client to close as well. An idle
+    /// connection has usually waited longer already and closes at once.
+    ///
+    /// Also the longest time to discard the unread rest of a request body
+    /// before the next request.
     pub drain_timeout: Duration,
 }
 /// A lower bound on the speed of a request body.
@@ -179,6 +186,8 @@ struct Core<S> {
     gone: bool,
     /// Input has no known boundary.
     lost: bool,
+    /// When the last response was complete.
+    answered: Option<Instant>,
 }
 
 impl<S: AsyncRead + AsyncWrite> Core<S> {
@@ -199,6 +208,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             failure: None,
             gone: false,
             lost: false,
+            answered: None,
         }
     }
 
@@ -211,8 +221,14 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             let shutdown = self.shutdown.clone();
             let first = timeout(self.config.idle_timeout, self.io.fill());
             match race(first, shutdown.cancelled()).await {
-                Either::Left(Ok(Ok(count))) if count > 0 => (),
-                _ => return Ok(None),
+                Either::Left(Ok(Ok(1..))) => (),
+                Either::Left(Ok(_)) => return Ok(None),
+                // About to close. Answer a request that has already arrived.
+                Either::Left(Err(_)) | Either::Right(()) => {
+                    if !matches!(now(self.io.fill()).await, Some(Ok(1..))) {
+                        return Ok(None);
+                    }
+                }
             }
         }
         let limit = self.config.header_timeout;
@@ -460,6 +476,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         if self.gone || self.io.is_broken() || self.sending != Sending::Complete {
             return Ok(false);
         }
+        self.answered = Some(Instant::now());
         let mut result = Ok(false);
         if clean && self.keep_alive {
             match self.drain().await {
@@ -472,7 +489,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                 Ok(false) | Err(_) => (),
             }
         }
-        self.close().await;
+        self.close(self.config.drain_timeout).await;
         result
     }
 
@@ -521,15 +538,30 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     /// A stream without a half close tells the peer nothing until it is
     /// dropped. It is dropped at once, unless input is known to be unread and
     /// the response has its own end.
-    async fn close(&mut self) {
+    async fn close(&mut self, linger: Duration) {
         let half_closed = match self.io.close_write(self.config.write_timeout).await {
             Ok(half_closed) => half_closed,
             Err(_) => return,
         };
         let unread = !self.body.is_done() || !self.io.buffered().is_empty() || self.lost;
         if half_closed || (unread && !self.until_close) {
-            self.io.discard_input(self.config.drain_timeout).await;
+            self.io.discard_input(linger).await;
         }
+    }
+
+    /// End a connection between requests. Its last response has had some
+    /// time to arrive, so only the rest of the drain timeout is left. That
+    /// is nothing for a connection that has been idle longer.
+    ///
+    /// A request still on its way is lost, as with every HTTP/1.1 server. Its
+    /// client sees the connection end without any byte of a response, which
+    /// permits repeating an idempotent request.
+    async fn close_idle(&mut self) {
+        let limit = self.config.drain_timeout;
+        let linger = self.answered.map_or(Duration::ZERO, |answered| {
+            limit.saturating_sub(answered.elapsed())
+        });
+        self.close(linger).await;
     }
 }
 
@@ -771,8 +803,10 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
         self
     }
 
-    /// Stop gracefully once this token is cancelled. An idle connection
-    /// closes at once, but waits up to the drain timeout for its peer. A request in progress completes first.
+    /// Stop gracefully once this token is cancelled. A request in
+    /// progress, or one that has already arrived, is answered first. An idle
+    /// connection closes, after what is left of
+    /// [drain_timeout](ServerConfig::drain_timeout) since its last response.
     pub fn shutdown(mut self, token: CancellationToken) -> Self {
         self.core.shutdown = token;
         self
@@ -816,7 +850,7 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             let head = match core.next_head(&mut parser).await {
                 Ok(Some(head)) => head,
                 Ok(None) => {
-                    core.close().await;
+                    core.close_idle().await;
                     return Ok(());
                 }
                 Err(error) => {

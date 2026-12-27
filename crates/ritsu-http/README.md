@@ -58,10 +58,18 @@ connection. Requests on one connection are handled strictly in order.
 | Malformed request | One error response, then close |
 | Handler fails or panics before responding | 500, or the status matching a failed body read, then close |
 | Handler fails after starting a response | Truncate the response and close |
-| Shutdown token cancelled | Idle connections half-close and wait up to `drain_timeout` for the client, active ones finish their response first |
+| Shutdown token cancelled | Requests that have started or arrived are answered with `Connection: close`. Idle connections close |
 | Upgrade offered | Ignored unless the handler calls `upgrade` |
-| Connection ends | Half-close, then discard input until the client closes, for up to `drain_timeout` |
+| Connection ends | Half-close, then discard input until the client closes, for up to `drain_timeout` after the last response |
 | CONNECT | 501, then close |
+
+Closing an idle connection races with a request on its way, which HTTP/1.1
+cannot prevent. nginx and hyper close at once, without looking for a request
+that has arrived. This server looks once more, and protects the last response
+for the rest of `drain_timeout`, so a connection that was idle for longer adds
+no delay. nginx offers `keepalive_min_timeout` for a similar purpose. A client
+whose request was lost sees the connection end without a response, and may repeat
+an idempotent one. `Client` does so.
 
 Timeouts cover the wait for a request, the whole head, each body read and
 each write. In addition, a request body must average 240 bytes per second after
