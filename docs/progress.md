@@ -2193,3 +2193,23 @@ cross-platform checks are separate gates.
   Its exclusive mutable borrow excludes replacement by another waiter.
   Cancellation removes only the parent registration. The actual lock
   order and any concurrent selection remain separate from the model.
+
+## 2026-12-27 — Registration, physical retry and worker ownership
+
+- [All 16 checks](https://github.com/mkusaka/ritsu/actions/runs/52042469641)
+  passed. The [Miri job](https://github.com/mkusaka/ritsu/actions/runs/52042469641/job/160914182659)
+  exercised deferred observer withdrawal racing terminal delivery and
+  peer reuse under both configurations. The subscription proof follows
+  the same physical ticket through replacement and peer history. OS
+  delivery and a live registry remain premises.
+- The [replacement weak run](https://github.com/mkusaka/ritsu/actions/runs/52041665353)
+  passed after isolating the SC imports and disambiguating the count
+  operations. This result predates the new producer and worker paths.
+  The executable failed-CAS payload remains a separate obligation.
+- Shared and FutureSet now expose registration and handoff steps to
+  proof clients. The coverage scan removed eight direct sites and one
+  file without a client. This is source linkage, not a proof of lock
+  implementation or fairness. See [future service](future-service.md).
+- The [driver replay](https://github.com/mkusaka/ritsu/actions/runs/52043021369)
+  measures the poll time bound against the original decision limits.
+  Results pending. Retain both existing defaults.
