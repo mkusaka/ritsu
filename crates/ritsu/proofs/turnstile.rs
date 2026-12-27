@@ -248,7 +248,7 @@ fn run<T>(initial:T,mut events:Vec<Event<T>>)->(out:(Vec<T>,T))
                         let mut turn=gate.current();
                         let (grant,_,_)=probe_writer(&mut slot,&mut turn,&mut observer,
                             reports,reports,same,|| wake);
-                        if let Some((permit,payload))=grant {
+                        if let Some((payload,permit))=grant {
                             assert(physical.value()==1 && turn.is_none());
                             assert(permit==Turn::Write && payload==pointer);
                             writer=Some(payload);

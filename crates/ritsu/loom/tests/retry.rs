@@ -886,3 +886,86 @@ fn exclusive_replacement_racing_selection_uses_the_live_observer() {
         }
     }
 }
+
+#[test]
+fn releasing_a_reserved_item_races_sleep_enrollment_and_forwarded_receive() {
+    use loom::sync::Condvar;
+
+    loom::model(|| {
+        // The only item belongs to selected reader zero. A blocking
+        // receiver can arrive on either side of its cancellation.
+        let writers = BTreeMap::from([(0, 21)]);
+        let initial = (VecDeque::from([7]), 1usize, 0usize, writers);
+        let state = Arc::new((Mutex::new(initial), Condvar::new()));
+        let other = state.clone();
+        let sleeping = thread::spawn(move || {
+            let mut guard = other.0.lock().unwrap();
+            loop {
+                let (fifo, reserved, sleepers, writers) = &mut *guard;
+                let free = reservation::unreserved(fifo.len(), *reserved);
+                if !enroll(sleepers, free, false) {
+                    let before = fifo.len();
+                    let item = consume(fifo, false).unwrap();
+                    assert!(start_writer(before, 1));
+                    return (item, extract(writers));
+                }
+                guard = other.1.wait(guard).unwrap();
+                resume(&mut guard.2);
+            }
+        });
+        let (notify, selected) = {
+            let mut guard = state.0.lock().unwrap();
+            let (fifo, reserved, sleepers, _) = &mut *guard;
+            let mut readers = BTreeMap::from([(1, 11)]);
+            let mut ticket = Some(0);
+            *reserved -= 1;
+            let (old, forward) = cancel_retry!(
+                abandon(&mut readers, &mut ticket),
+                retry_ready(false, false, fifo.len(), 1),
+                extract(&mut readers)
+            );
+            assert!(old.is_none() && ticket.is_none());
+            let free = reservation::unreserved(fifo.len(), *reserved);
+            (signal(*sleepers) && free > 0, forward)
+        };
+        if notify {
+            state.1.notify_one();
+        }
+        assert_eq!(selected, Some((1, 11)));
+
+        // Deliver the forwarded wake. If it wins, only its writer
+        // callback can supply the next item to the blocking receiver.
+        let won = {
+            let mut guard = state.0.lock().unwrap();
+            let (fifo, _, _, writers) = &mut *guard;
+            let before = fifo.len();
+            if let Ok(item) = consume(fifo, false) {
+                assert_eq!(item, 7);
+                assert!(start_writer(before, 1));
+                assert_eq!(extract(writers), Some((0, 21)));
+                true
+            } else {
+                false
+            }
+        };
+        if won {
+            let notify = {
+                let mut guard = state.0.lock().unwrap();
+                commit(&mut guard.0, false, 1, 8).unwrap();
+                signal(guard.2)
+            };
+            if notify {
+                state.1.notify_one();
+            }
+        }
+        let received = sleeping.join().unwrap();
+        if won {
+            assert_eq!(received, (8, None));
+        } else {
+            assert_eq!(received, (7, Some((0, 21))));
+        }
+        let guard = state.0.lock().unwrap();
+        assert_eq!(guard.2, 0);
+        assert!(guard.0.is_empty() && guard.3.is_empty());
+    });
+}
