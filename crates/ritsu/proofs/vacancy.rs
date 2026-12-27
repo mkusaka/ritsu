@@ -954,6 +954,7 @@ fn locked_retry<F,W>(inbox:&mut Locked<F,W>,capacity:usize,returned:usize,
         old(inbox).movable<=old(inbox).queue.len(),movable ==> directory,old(pending).is_some(),
     ensures final(inbox).live<=capacity,final(inbox).queue.len()<=final(inbox).live,
         final(inbox).movable<=final(inbox).queue.len(),
+        final(inbox).closed==old(inbox).closed,final(inbox).refusing==old(inbox).refusing,
         if old(inbox).refusing || old(inbox).closed {
             out==(Poll::Ready(Err(SpawnError{kind:SpawnErrorKind::Closed,future:old(pending).unwrap()})),None)
             && final(pending).is_none() && *final(inbox)==*old(inbox)
@@ -965,8 +966,79 @@ fn locked_retry<F,W>(inbox:&mut Locked<F,W>,capacity:usize,returned:usize,
             &&& final(inbox).queue@==old(inbox).queue@.push((movable,old(pending).unwrap(),join))
             &&& final(inbox).waiter.is_none()
             &&& final(inbox).live+returned==old(inbox).live+1
+            &&& final(inbox).movable==old(inbox).movable+(if movable {1int} else {0int})
         },
 {
     // LOCKED_RETRY
+}
+}
+
+// Project the nonempty owner case. The queue guard is held up to the
+// return cut. A local claim transfers the reservation without releasing it.
+verus! {
+fn locked_dispatch<F,W>(inbox:&mut Locked<F,W>,directory:bool,waiter:W,available:bool)
+        ->(out:(Option<(bool,F,u64)>,bool,bool))
+    requires 0<old(inbox).queue.len()<=old(inbox).live,
+        old(inbox).movable<=old(inbox).queue.len(),
+        if old(inbox).queue@[0].0 {directory && old(inbox).movable>0}
+        else {old(inbox).movable<old(inbox).queue.len()},
+    ensures final(inbox).live==old(inbox).live,final(inbox).queue.len()<=final(inbox).live,
+        final(inbox).movable<=final(inbox).queue.len(),out.2==old(inbox).closed,
+        final(inbox).closed==old(inbox).closed,final(inbox).refusing==old(inbox).refusing,
+        if old(inbox).closed {
+            out.0.is_none() && !out.1 && *final(inbox)==*old(inbox)
+        } else {
+            &&& final(inbox).waiter==if old(inbox).waiter.is_some() {old(inbox).waiter} else {Some(waiter)}
+            &&& if !available {
+                out.0.is_none() && !out.1 && final(inbox).queue@==old(inbox).queue@ &&
+                final(inbox).movable==old(inbox).movable && final(inbox).work==old(inbox).work
+            } else {
+                &&& out.0==Some(old(inbox).queue@[0])
+                &&& out.1==(old(inbox).queue.len()>1)
+                &&& final(inbox).queue@==old(inbox).queue@.remove(0)
+                &&& if old(inbox).queue@[0].0 {
+                    final(inbox).movable+1==old(inbox).movable &&
+                    final(inbox).work==(old(inbox).work && old(inbox).movable>1)
+                } else {
+                    final(inbox).movable==old(inbox).movable && final(inbox).work==old(inbox).work
+                }
+            }
+        },
+{
+    // LOCKED_DISPATCH
+}
+}
+
+// The sole active reservation was published between the failed probe
+// and retry. With no intervening queue edits the next owner turn gets
+// this exact job. The admission ticket can now unregister independently.
+verus! {
+fn pinned_turn<F,W,H>(queue:&mut Queue<W>,ticket:&mut Option<u64>,observer:W,
+        inbox:&mut Locked<F,H>,pending:&mut Option<F>,join:u64,worker:H,directory:bool)
+        ->(out:(Option<W>,Option<H>,Poll<Result<u64,SpawnError<F>>>,(bool,F,u64),Option<W>,bool))
+    requires valid(*old(queue)),old(pending).is_some(),!old(inbox).closed,!old(inbox).refusing,
+        old(inbox).queue.len()==0,old(inbox).movable==0,old(inbox).live==1,
+        match *old(ticket) {
+            None=>old(queue).next<u64::MAX,Some(k)=>0<k<=old(queue).next,
+        },
+    ensures valid(*final(queue)),final(ticket).is_none(),final(pending).is_none(),
+        out.1==old(inbox).waiter,out.2==Poll::Ready(Ok(join)),
+        out.3==(false,old(pending).unwrap(),join),out.4==Some(observer),!out.5,
+        final(inbox).live==1,final(inbox).queue.len()==0,final(inbox).movable==0,
+        final(inbox).waiter==Some(worker),({
+            let m=old(queue).parked@;
+            let id=if old(ticket).is_some(){old(ticket).unwrap()} else {final(queue).next};
+            &&& final(queue).parked@==m.remove(id)
+            &&& out.0==if m.contains_key(id){Some(m[id])} else {None}
+        }),
+{
+    let retired=register(queue,ticket,observer);
+    let ghost id=ticket.unwrap();
+    let (result,wake)=locked_retry(inbox,1,1,false,directory,pending,join);
+    assert(inbox.queue.len()==1);
+    let (received,more,stop)=locked_dispatch(inbox,directory,worker,true);
+    let (displaced,relay)=cancel(queue,ticket.take());
+    assert(queue.parked@ =~= old(queue).parked@.remove(id));
+    (retired,wake,result,received.unwrap(),displaced,relay)
 }
 }

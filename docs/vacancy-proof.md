@@ -331,3 +331,18 @@ Closing returns the payload in the terminal error. A drained credit can
 admit a previously blocked submitter, consuming its payload and moving
 the prior worker waker exactly once. Negative controls flip the queued
 mobility flag and remove the restoration on a full retry.
+
+For a nonempty queue the owner dispatch projection preserves the live
+charge even on a successful claim. It checks the preexisting worker
+waiter, closed and unavailable branches, exact FIFO head, remaining
+work and clearing the final movable hint. The empty scan and cross-worker
+transfer have separate clients in the drive checks.
+
+`pinned_turn` composes enrollment, a single returned credit, the
+registered retry, owner dispatch and ticket withdrawal on a one-credit
+lane. Under the explicit no-interference cut the consumer takes the
+original payload and matching join identity, the previous owner wake
+is emitted, the next owner wake is installed and the refreshed vacancy
+observer is withdrawn without relaying. This schedule witnesses a
+successful path. Intervening callbacks require the separate relay and
+retry history proofs.

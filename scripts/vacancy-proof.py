@@ -58,6 +58,27 @@ def mutex_offer():
     return guards + 'let job=future; live::admit_live(&mut inbox.live);' + publish + '(Ok(join),waiter)'
 
 
+def mutex_dispatch():
+    code = body(SPAWN, '\nfn dispatch(', '\n}')
+    code = body(code, 'let mut inbox = owner.0.lock().unwrap();', 'drop(inbox);')
+    code = change(code, 'return Dispatch::Stop;', 'return (None,false,true);')
+    code = change(code, 'inbox.waiter.get_or_insert_with(|| waiter.clone());',
+                  'if inbox.waiter.is_none() {inbox.waiter=Some(waiter);}')
+    code = change(code, 'return Dispatch::Wait;', 'return (None,false,false);')
+    code = change(code, 'inbox.queue.pop_front()', 'Some(inbox.queue.remove(0))')
+    code = change(code, '!inbox.queue.is_empty()', 'inbox.queue.len()>0')
+    code = change(code, 'let mut scan = false;', '')
+    code = change(code, 'if let Some(pool) = pool {', 'if directory {')
+    code = change(code, 'let dir = pool.directory.as_ref().unwrap();', '')
+    code = change(code, 'job.as_ref().is_some_and(|e| e.movable)', 'job.as_ref().unwrap().0')
+    code = change(code, 'dir.work.clear(id);', 'inbox.work=false;')
+    # This client has a nonempty owner queue, so short circuit the scan.
+    code = change(code, 'if job.is_none() && owner.0.returns.can_scan(&mut inbox.live, pool.capacity) {\n'
+                  '            dir.idle.set(id);\n            scan = true;\n        }',
+                  'assert(job.is_some());')
+    return code + '(job,more,false)'
+
+
 def project():
     check(QUEUE,
           'let result=change(&mut queue); self.waiting.store(queue.parked.len(),Ordering::Relaxed); result',
@@ -166,6 +187,7 @@ def project():
                      'let (answer,wake)=locked_submit(inbox,capacity,returned,movable,directory,next,join);'
                      'let outcome=match answer')
     code = change(code, '// LOCKED_RETRY', attempt + '; (outcome,wake)')
+    code = change(code, '// LOCKED_DISPATCH', mutex_dispatch())
     return change(code, '// LOCKED_SUBMIT', mutex_offer())
 
 
@@ -177,6 +199,10 @@ if __name__ == '__main__':
         verus = os.getenv('VERUS', '.tools/verus-x86-linux/verus')
         subprocess.run([verus, path], check=True)
         controls = [
+            ('(retired,wake,result,received.unwrap(),displaced,relay)',
+             '(displaced,wake,result,received.unwrap(),retired,relay)',
+             'pinned_turn', 'postcondition not satisfied'),
+            ('(job,more,false)', '(job,false,false)', 'locked_dispatch', 'postcondition not satisfied'),
             ('*pending = Some(error.into_inner());', '', 'locked_retry', 'postcondition not satisfied'),
             ('inbox.queue.push((movable,job,join));', 'inbox.queue.push((!movable,job,join));',
              'locked_submit', 'postcondition not satisfied'),

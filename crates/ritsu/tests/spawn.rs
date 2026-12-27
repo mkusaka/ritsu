@@ -1123,3 +1123,56 @@ fn panic_recovery_skips_a_ticket_rearmed_inside_its_own_callback() {
         }
     });
 }
+
+#[test]
+fn pinned_reentry_can_cancel_before_the_owner_dispatches() {
+    bounded(|| {
+        for start in backends::ALL {
+            let rt = start(1, 1).unwrap();
+            let held = Held::new(&rt);
+            let spawner = rt.spawner();
+            let marker = Arc::new(());
+            let captured = marker.clone();
+            let polls = Arc::<AtomicUsize>::default();
+            let called = polls.clone();
+            let mut first = Box::pin(async move {
+                spawner
+                    .spawn_on_wait(0, async move {
+                        drop(captured);
+                        called.fetch_add(1, Ordering::SeqCst);
+                    })
+                    .await
+            });
+            let repoll = Arc::new(Repoll(std::sync::Mutex::new(None)));
+            let wake = Waker::from(repoll.clone());
+            assert!(first
+                .as_mut()
+                .poll(&mut Context::from_waker(&wake))
+                .is_pending());
+            let spawner = rt.spawner();
+            let mut second = std::pin::pin!(spawner.spawn_on_wait(0, async { 73 }));
+            let later = Arc::<Parent>::default();
+            assert!(later.poll(second.as_mut()).is_pending());
+
+            let (sent, delivered) = mpsc::channel();
+            let replacement = Arc::<Parent>::default();
+            let registered = replacement.clone();
+            *repoll.0.lock().unwrap() = Some(Box::new(move || {
+                let Poll::Ready(Ok(task)) = registered.poll(first.as_mut()) else {
+                    panic!("the returned credit must admit the pinned job");
+                };
+                task.abort();
+                sent.send(task).unwrap();
+            }));
+            held.finish();
+            let task = delivered.recv_timeout(LIMIT).unwrap();
+            assert!(rt.block_on(task).unwrap_err().is_cancelled());
+            assert_eq!(Arc::strong_count(&marker), 1);
+            assert_eq!(polls.load(Ordering::SeqCst), 0);
+            assert_eq!(replacement.wakes(), 0);
+            assert_eq!(later.wakes(), 1);
+            let successor = rt.block_on(second).unwrap();
+            assert_eq!(rt.block_on(successor).unwrap(), 73);
+        }
+    });
+}
