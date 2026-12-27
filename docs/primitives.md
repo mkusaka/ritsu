@@ -782,6 +782,9 @@ and `build` constructs and drops one.
 
 - Moving cost four times as much at 1 KiB and over a hundred times as much at
   64 KiB. Its guard for 64 KiB took 65,552 bytes. All guards now take 16.
+- For 8 bytes the box did not differ from moving the value. The
+  [earlier prototype](in-place.md#local-timing) found it faster. The results disagree, and
+  nobody has resolved it. See the [decision](decisions/0035-mutex-storage.md).
 - The cell and the box did not differ measurably on the lock paths up to
   1 KiB. The medians at 64 KiB differ by less than the quartiles.
 - The cell saves the allocation, about 11 ns for a small value and 32 ns at

@@ -27,7 +27,7 @@
 
 - The storage probe shows cold batches, large values and retained wakers still allocate about three times per task. Local reuse retains up to 256 empty pairs. Consider a single-allocation cold path only with a pinning and lifetime argument.
 - Repeat p99.9 measurements on an isolated host. Collect CPU migrations and allocator overhead. Compare open-loop arrivals with the closed-loop remote wake probe.
-- Test targeted notifications on multiple bitmap words under skew, including starvation of high indices. Require a park protocol and ordering proof before experimenting with a lock-free ready queue. Keep started tasks on their owner.
+- Test targeted notifications on multiple bitmap words under skew, including starvation of high indices. Require a park protocol and ordering proof before experimenting with a lock-free ready queue. Started tasks stay on their owner until the [prototype](decisions/0001-pinned-tasks.md) decides.
 - Extend CI to other operating systems. Cache pinned tools and isolate the optional iRC11 build. The explicit Actions checkout ref can move between dispatch and checkout.
 - Review public error types, cooperative budgets, timer overflow behavior and documentation before publication. The crates remain unpublished.
 

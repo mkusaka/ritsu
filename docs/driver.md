@@ -339,9 +339,11 @@ The Linux worker TCP workflow includes both rows.
   thread, even if it later settles on one worker.
 - With a registered socket or timer the clock is still read after every turn,
   about 25 ns.
-- The Linux [comparison](defaults.md) predates the skipped looks. Repeat it
-  before changing the default.
-- The bounds of 50 µs and 255 turns and the 10 ms check are not tuned.
+- The bound of 255 turns and the 10 ms check are not tuned. For 50 µs see the
+  [decision](decisions/0015-look-interval.md).
+
+The default changed after two complete Linux runs with the skipped looks and plain
+sleeps, see the [decision](decisions/0012-worker-driver.md).
 
 ### First Linux run
 

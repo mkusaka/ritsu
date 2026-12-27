@@ -2,21 +2,20 @@
 
 **Question.** Which known techniques does Ritsu leave out?
 
-The [list](../optimization.md#decisions) comes from a review of the code. It names most
-ideas without a reason. The table separates what the repository shows.
+The [list](../optimization.md#decisions) comes from a review of the code. The reasons
+marked with * were stated afterwards, 2026-12-27.
 
-| Idea | Evidence in the repository |
+| Idea | Reason |
 | --- | --- |
-| Timer wheel | Measured, see 0018 |
-| Busy polling | Not measured for sockets. Spinning before a park was, see 0019 |
-| Weaker atomics | Need a measurement and a proof, see 0055 |
-| Intrusive channel lists | None. They would need unsafe code (inferred) |
-| MSG_ZEROCOPY | None |
-| splice and sendfile by default | None |
-| EPOLLEXCLUSIVE | None. One queue for each worker leaves it little use (inferred) |
-| Arena for tasks | Stated: tasks end in any order, so an arena would hold their memory |
-| Arena for a connection | Stated: it keeps the peak that a client chose |
-| compact_str for received fields | Stated: offsets into the buffer serve better, and values are bytes |
+| MSG_ZEROCOPY, splice, sendfile by default | Buffers stay owned until completion, a pipe costs extra, TLS cannot use them, small messages gain nothing * |
+| EPOLLEXCLUSIVE | A listener has one owner, so there is no herd to avoid * |
+| Busy polling, SO_BUSY_POLL | Polling costs CPU *. For spinning before a park see 0019 |
+| Intrusive channel lists | Channels already use a VecDeque, without a node for each message * |
+| Weaker atomics and padding | Wait for a measurement of contention *. Weaker atomics also need a proof, 0055 |
+| Timer wheel | Measured, 0018 |
+| Arena for tasks | Tasks end in any order, so an arena would hold their memory |
+| Arena for a connection | It keeps the peak that a client chose |
+| compact_str for received fields | Offsets into the buffer serve better, and values are bytes |
 
 **Decision.** Do not work on these now. An arena for one request and compact_str for
 text that the program builds are accepted ideas.

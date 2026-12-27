@@ -36,8 +36,9 @@ Each proof library is checked separately for normal and build dependencies.
 | Child processes | Feature `process`, tested in CI | Feature `process`, tested in CI | Not implemented | Not implemented |
 | Async standard streams | Tested in CI | Tested in CI | Not implemented | Not implemented |
 
-Timers use one Ritsu thread and the monotonic clock of the standard library
-on every target.
+Timers use the monotonic clock of the standard library on every target. On Linux and
+macOS a runtime worker fires its own timers by default, see the
+[decision](decisions/0017-timers-in-driver.md). Everything else uses one Ritsu thread.
 
 ## Limits of the fallback
 

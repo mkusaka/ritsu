@@ -77,9 +77,9 @@ A failing case is shrunk and committed. Existing random tests with their own
 generator move to the crate when they are touched. A property test does not
 replace a proof, and a proof does not replace a property test.
 
-**Open now, after the bounded shutdown:** redacted credentials in Debug output of
-HTTP fields, fuzz targets, cargo-deny, a default limit
-for a whole HTTP request body, SECURITY.md and the first property tests.
+**Done and on main:** redacted credentials in Debug output, fuzz targets, cargo-deny, a
+default limit of 1 MiB for an HTTP request body, see the [decision](decisions.md#decisions)
+0060, SECURITY.md and the first property tests.
 
 ## Current priorities
 
@@ -118,9 +118,9 @@ expected benefit. L marks work group L has started.
 | Order | Topic | Tokio and smol | Ritsu now | Direction | State |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Who waits for I/O | A parked Tokio worker drives the reactor. async-io lets block_on callers drive it, with a helper thread as backup | Each worker waits on its own queue, and the reactor thread relieves a stuck owner | None | Done |
-| 2 | Where a woken task runs, see the [recorded experiment](../perf/wake-order.md) | Tokio puts a task woken by a worker into that worker's LIFO slot, limited to 3 consecutive polls | The task returns to the FIFO of its owner | Try a bounded LIFO slot, with a fairness bound and tail latency | Open |
-| 3 | Moving started tasks | Both let another worker run a task after it has started | Only unstarted jobs move, so a busy owner delays its tasks | Measure skew first. Moving a started task needs a pinning and wake-route argument | Open |
-| 4 | Timers | Tokio keeps a hierarchical wheel in the runtime driver | A BTreeMap behind one mutex and a separate thread. The verus-memory wheel now supports next-deadline lookup and opt-in overflow storage. The original bounded API is unchanged, see [time](time.md) | Keep the tree. The [long-range sweep](time.md#jump-and-overflow-measurement) loses by 4.6x. Reduce sparse storage and migration overhead before driver integration | Open |
+| 2 | Where a woken task runs, see the [recorded experiment](../perf/wake-order.md) | Tokio puts a task woken by a worker into that worker's LIFO slot, limited to 3 consecutive polls | The task returns to the FIFO of its owner | FIFO stays. The slot is a second variant of the prototype, see the [decision](decisions/0007-wake-order.md) | Open |
+| 3 | Moving started tasks | Both let another worker run a task after it has started | Only unstarted jobs move, so a busy owner delays its tasks | Skew is measured. A prototype decides, see the [decision](decisions/0001-pinned-tasks.md) | Open |
+| 4 | Timers | Tokio keeps a hierarchical wheel in the runtime driver | One BTreeMap for each worker, which fires its own timers. The timer thread serves the rest. The verus-memory wheel now supports next-deadline lookup and opt-in overflow storage. The original bounded API is unchanged, see [time](time.md) | Keep the tree. The wheel is rejected for now, see the [decision](decisions/0018-timing-wheel.md) | Done |
 | 5 | Admission | Tokio and smol spawn never report Full | Bounded per worker, with spawn_wait and pinned waiting forms | The bound moves from the worker to a scope, see [task core](task-core.md#limits-for-clients). Unlimited is an explicit choice for trusted work | Changed with the task core |
 | 6 | Blocking work | Pools grow on demand, up to 512 threads in Tokio and 500 in blocking. Tokio also has block_in_place | A shared pool grows to 512 threads and exits when idle. block_in_place is not feasible while started tasks stay put | Tune the limits | Done |
 | 7 | Task layout | Tokio uses one allocation and boxes futures above 16 KiB. async-task also uses one allocation | Two allocations for a remote job, see [worker storage](runtime.md) | One allocation for small futures, behind the same inbox. Measure first. The deleted embedded backend used less memory per task but more CPU, with longer tails, see [defaults](defaults.md) | Open |

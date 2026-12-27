@@ -26,7 +26,8 @@ production scheduler, admission path or reactor.
 
 ## Method and decision
 
-Keep FIFO for general workloads. A preferred slot substantially reduces
+Keep FIFO for general workloads. The slot is a second variant of the task core
+prototype, see the [decision](../docs/decisions/0007-wake-order.md). A preferred slot substantially reduces
 the latency of a single active handoff chain, but changes its share of
 dispatches. With 32 background tasks and a limit of three the pair takes
 75% of all polls. Its share under FIFO is about 3%. Even a limit of one

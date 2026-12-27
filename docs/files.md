@@ -255,6 +255,9 @@ path. At depth 32 it increased median total time by about 8 percent.
 Keep pooling explicit. These cached reads provide no evidence of durable
 write throughput or cold device performance.
 
+The two runs at depth 32 disagree on whether the ring beats blocking threads, and
+nobody has resolved it. See the [decision](decisions/0025-io-uring.md).
+
 ### Adopting a configured ring
 
 With Linux uring enabled, `files::Driver::from_native` takes ownership
@@ -287,6 +290,9 @@ round with nearly unchanged total time. Blocking pooled had the
 lowest median total time at both depths. Preserve explicit backend
 and pool selection. The host was shared and these measurements do
 not isolate device latency, cold starts or cancellation cost.
+
+The two runs at depth 32 disagree on whether the ring beats blocking threads, and
+nobody has resolved it. See the [decision](decisions/0025-io-uring.md).
 
 ### Closing admission without blocking a runtime worker
 

@@ -10,8 +10,11 @@ the real clock and with a test clock.
 | Polled on | Waits with | Fired by |
 | --- | --- | --- |
 | A worker or local executor with [IoDriver::Worker](driver.md) | That thread | The thread itself. It sleeps until its next deadline |
-| Anything else, such as the default driver or a foreign executor | The process | The timer thread |
+| Anything else, such as a plain `LocalExecutor`, `IoDriver::ReactorThread` or a foreign executor | The process | The timer thread |
 | Any thread, with a [test clock](#testing-with-a-stopped-clock) | The clock | Whoever moves the clock. Once resumed, the timer thread |
+
+Workers of a `Runtime` use the first row by default on Linux and macOS, see the
+[decision](decisions/0017-timers-in-driver.md).
 
 Creating a timer does not register it. Each poll does, and a timer that waited
 elsewhere moves. It is added at the new place before it leaves the old one.

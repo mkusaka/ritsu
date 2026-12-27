@@ -15,8 +15,7 @@ both hosts exceed it in at least 4 of 5 rounds.
 | 8206fc20 | [2](../defaults.md#two-runs-with-plain-sleeps-for-workers-without-sockets) | No limit broke | Default changed |
 
 **Gain.** With 1,000 busy connections: replies per second +10 to +44%, p99 -68 to -30%,
-p50 -3 to +29%, see [defaults](../defaults.md). The median is often slower. No limit
-covered that.
+p50 -3 to +29%, see [defaults](../defaults.md).
 
 **Decision.** The worker driver is the default of a `Runtime` on Linux and macOS since
 [3dcd57f8](https://github.com/mkusaka/ritsu/commit/3dcd57f8). The owner chose it.
@@ -25,6 +24,11 @@ covered that.
 **Why.** The event no longer needs a second thread. Earlier
 [placement tests](../io.md#linux-placement-decision) with Tokio showed that moving only
 the readiness to another thread costs 13.61 µs for each round trip.
+
+**The slower median.** Stated afterwards, 2026-12-27. The limits were fixed before the runs
+and had none for the median under saturation. The owner had agreed to change the default
+once every limit held in two runs. The slower median was found and published with the
+change. It was judged acceptable against the gain in replies and p99.
 
 **Not covered.** More than two workers, physical networks, and macOS with this rule.
 The judge script still prints that the candidate fails, because its gain rule also counts

@@ -14,8 +14,9 @@ Checked with a search of the runtime and protocol crates at a6be6e51. They use o
 | StealDeque | VecDeque | Trails it away from the ends. Replaced by 0030 | [storage](../storage.md#b92-move-the-shorter-side-when-stealing) |
 | TimingWheel | BTreeMap | See 0018 | [time](../time.md#storage) |
 
-**Decision.** Keep them for now. No new proofs for them. After the prototype, delete
-the types that [neither design uses](../plan.md#direction-from-2026-12-27).
+**Decision.** Keep them until the prototype decides, because BoxQueue and Strong may fit
+it (stated afterwards, 2026-12-27). No new proofs for them. Then delete the types that
+[neither design uses](../plan.md#direction-from-2026-12-27).
 
 **Why they were built.** The first [plan](../plan.md#parallel-work-and-integration-order)
 had storage as its own track, beside the runtime. A result to keep the reference was

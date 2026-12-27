@@ -28,4 +28,4 @@ Contention for the inbox should grow with workers, so this is the least tested p
 (inferred).
 
 **What would change it.** A profile that shows the inbox lock as a cost with 8 or more
-workers. The prototype keeps the mutex as the reference for such a test.
+workers. The prototype keeps the mutex as the reference for such a test, 0065.

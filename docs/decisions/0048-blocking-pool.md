@@ -26,7 +26,8 @@ queues: 512, 32 and 8 threads. The queue is bounded, and submitters wait.
 [security policy](../plan.md#security-policy) asks for this division.
 
 **Not covered.** Clients within one class still share its budget. The limits
-[follow Tokio and smol](../runtime.md#shared-blocking-pool) and were not tuned. The
+[follow Tokio and smol](../runtime.md#shared-blocking-pool) and were not tuned. No reason
+recorded for 32 and 8. The
 single thread in the test shows the effect, not the case with 512 threads.
 
 **What would change it.** The task core plans a reserved share for each class below

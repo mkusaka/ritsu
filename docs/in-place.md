@@ -17,6 +17,9 @@ access still allows replacing the value.
 
 ## Local timing
 
+The [later comparison](primitives.md#mutex-value-storage) found no difference for 8 bytes.
+The results disagree, and nobody has resolved it. See the [decision](decisions/0035-mutex-storage.md).
+
 Median ns/operation over ten measured rounds per implementation, release
 builds on one shared Linux host pinned to CPU 5. Run order was baseline,
 prototype, prototype, baseline. Each run discarded one warmup round.

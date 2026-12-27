@@ -49,7 +49,7 @@ WebSocket crates.
   extension methods. Received fields are better served by offsets. Values are bytes.
 - An arena suits data of one request. Tasks end in any order, so an arena would hold
   their memory. An arena for a whole connection keeps the peak that a client chose.
-- Rejected for now: MSG_ZEROCOPY, splice and sendfile by default, busy polling,
+- Rejected for now, see the [reasons](decisions/0063-rejected-optimizations.md): MSG_ZEROCOPY, splice and sendfile by default, busy polling,
   EPOLLEXCLUSIVE, intrusive channel lists, a timer wheel, and weaker atomics without
   a measurement and a proof.
 - CI should guard allocations per task and request, sizes of typical tasks, system

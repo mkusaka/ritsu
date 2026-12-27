@@ -21,10 +21,10 @@ started tasks exists.
 choice. It is still in force. The [plan](../plan.md#direction-from-2026-12-27) now has a
 prototype of tasks that move, 0002.
 
-**Why the plan changed.** The owner set the goal of light M:N tasks. One stuck task
-must also not stop neighbours that could move, see the
-[design rules](../plan.md#security-policy). The skew results show the cost, but the plan
-does not name them as the reason.
+**Why the plan changed.** The owner set the goal of light M:N tasks and agreed to the
+[direction](../plan.md#direction-from-2026-12-27) on 2026-12-27 (stated afterwards). One
+stuck task should also not stop neighbours that could move, see the
+[design rules](../plan.md#security-policy).
 
 **Earlier advice.** The skew page suggests splitting work before moving a started task.
 The plan goes further.

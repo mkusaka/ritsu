@@ -25,8 +25,7 @@ does not read the clock.
 **Why.** An event waits less than 50 µs plus one turn. The count of 32 also made short
 turns, such as those of timers, look several times as often.
 
-**Sources disagree.** The [driver page](../driver.md#open) still says that the bounds are
-not tuned. That holds for 255 turns and for the watchdog.
+**Not tuned.** The count of 255 turns and the 10 ms check of the watchdog.
 
 **What would change it.** Measurements over TCP or a physical network. The clock read
 costs about 25 ns after each turn.

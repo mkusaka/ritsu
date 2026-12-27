@@ -18,7 +18,9 @@ reversed, keep its row, set the status to its successor and add a new row. Updat
 row itself only when new evidence confirms or refines it.
 
 - The date is the day of the decision. A later change of status does not change it.
-- The reason is one sentence. Mark it as inferred if no source states it.
+- The reason is one sentence. Mark it as (inferred) if no source states it, and as
+  (stated afterwards, date) if it was added later by someone who took part. Otherwise
+  write "No reason recorded".
 - Add a page from the [template](decisions/template.md) only if a row is not enough.
   Name it `decisions/NNNN-short-name.md`.
 - `python3 scripts/decisions.py` checks numbers, dates, status, successors and links.
@@ -28,14 +30,14 @@ row itself only when new evidence confirms or refines it.
 | Number | Date | Topic | Status | Reason | Evidence |
 | --- | --- | --- | --- | --- | --- |
 | 0001 | 2026-12-26 | A started task stays on its worker | adopted | Only the owner may poll or destroy a task, which keeps the first design and its proofs simple (partly inferred). | [details](decisions/0001-pinned-tasks.md) |
-| 0002 | 2026-12-27 | A started task may move to another worker | open | One busy worker delays all its started tasks, so a prototype has to show whether moving them pays. | [requirements](task-core.md), [details](decisions/0001-pinned-tasks.md) |
+| 0002 | 2026-12-27 | A started task may move to another worker | open | The owner agreed to the goal of light M:N tasks, and a prototype has to show whether moving them pays (stated afterwards, 2026-12-27). | [requirements](task-core.md), [details](decisions/0001-pinned-tasks.md) |
 | 0003 | 2026-12-26 | Stealing only before the first poll, off by default | adopted | An unstarted job can move without an argument about pinning and wakes. | [details](decisions/0003-steal-before-first-poll.md) |
 | 0004 | 2026-12-26 | Wake at most one idle worker for each job that can move | adopted | Waking all peers made submission slower with 4 and 8 workers. | [measurement](fanout.md#measurement) |
 | 0005 | 2026-12-27 | Worker backends Ticket, Inline, Atomic, AtomicSlots and Embedded | rejected | Atomic slots broke six fixed limits and Embedded cost more CPU, so the mutex inbox is the only one left. | [details](decisions/0005-worker-backends.md) |
 | 0006 | 2026-12-27 | Local executors ticket_executor and compact | rejected | The first lost its only users with the backends, and the second was unused. | [details](decisions/0006-local-executors.md) |
 | 0007 | 2026-12-27 | A slot for the latest wake instead of a plain FIFO | open | It helps one pair of tasks but delays all others, so FIFO stays until a server load shows a gain. | [details](decisions/0007-wake-order.md) |
 | 0008 | 2026-12-27 | Serve a new priority job in the first tick | rejected | The measurements depended on CPU placement, and no numbers for this variant are recorded. | [log](progress.md#guard-ownership-peer-service-and-timeout-disposition) |
-| 0009 | 2026-12-26 | One run queue for each worker, no shared one | adopted | Each task has one owner today, and the prototype keeps the choice without a recorded comparison. | [worker](runtime.md#admission-and-wakeups), [prototype](task-core.md#scheduler-first-version) |
+| 0009 | 2026-12-26 | One run queue for each worker, no shared one | adopted | No reason recorded, and no measurement compares the two. | [worker](runtime.md#admission-and-wakeups), [prototype](task-core.md#scheduler-first-version) |
 | 0010 | 2026-12-27 | One I/O queue for each worker instead of a shared one | adopted | A started task never leaves its worker, so an event in a shared queue often reaches the wrong thread. | [details](decisions/0010-io-queue-per-worker.md) |
 | 0011 | 2026-12-26 | A reactor thread waits for all sockets by default | replaced by 0012 | Each event had to cross from that thread to the worker. | [placement experiment](io.md#linux-placement-decision) |
 | 0012 | 2026-12-27 | Workers wait for their own sockets by default | adopted | Two complete evaluations broke no limit, with 10 to 44% more replies per second at 1,000 busy connections. | [details](decisions/0012-worker-driver.md) |
@@ -58,8 +60,8 @@ row itself only when new evidence confirms or refines it.
 | 0029 | 2026-12-26 | Search the inbox for a job that can move | replaced by 0030 | With one such job in four the scan took 506 µs against 227 for VecDeque. | [measurement](storage.md#storage-and-admission-comparisons) |
 | 0030 | 2026-12-26 | Keep links to the jobs that can move in the inbox | adopted | The newest one is found and removed in constant time. | [measurement](storage.md#storage-and-admission-comparisons) |
 | 0031 | 2026-12-26 | Recycle the signal and join cell of finished local tasks | adopted | A warm spawn needs one allocation in place of three. | [details](decisions/0031-task-allocations.md) |
-| 0032 | 2026-12-27 | One allocation for each task that is spawned on a worker | open | A spawn and join takes 5 allocations against 1 in Tokio, but the backend that embedded tasks lost. | [details](decisions/0031-task-allocations.md) |
-| 0033 | 2026-12-27 | Storage types of verus-memory that the runtime does not use | open | None of them won where it could be used, and their removal waits for the prototype. | [details](decisions/0033-unused-storage-types.md) |
+| 0032 | 2026-12-27 | One allocation for each task that is spawned on a worker | open | A spawn and join takes 3 allocations on Linux and 5 on macOS against 1 in Tokio, but the backend that embedded tasks lost. | [details](decisions/0031-task-allocations.md) |
+| 0033 | 2026-12-27 | Storage types of verus-memory that the runtime does not use | open | They are kept until the prototype decides, because BoxQueue and Strong may fit it (stated afterwards, 2026-12-27). | [details](decisions/0033-unused-storage-types.md) |
 | 0034 | 2026-12-26 | A mutex moves its value into the guard | replaced by 0035 | Moving cost four times as much at 1 KiB and made futures large. | [details](decisions/0035-mutex-storage.md) |
 | 0035 | 2026-12-27 | A mutex keeps its value in a box | adopted | It is as fast as UnsafeCell on the lock paths and needs no unsafe code. | [details](decisions/0035-mutex-storage.md) |
 | 0036 | 2026-12-26 | A bounded channel wakes one writer after another | adopted | Waking all writers took a median of 874 ms, the chain 67 ms. | [measurement](primitives.md#channel-contention) |
@@ -73,55 +75,44 @@ row itself only when new evidence confirms or refines it.
 | 0044 | 2026-12-27 | JoinSet has a queue of completed children instead of a scan | adopted | A poll with 1,024 waiting children takes 8.4 ns in place of 9,564. | [measurement](join-set.md#comparison-with-scanning) |
 | 0045 | 2026-12-26 | A bound on tasks for each worker | adopted | Accepted work stays limited, and a full worker returns the future. | [details](decisions/0045-bounded-admission.md) |
 | 0046 | 2026-12-27 | Move the bound from the worker to a scope | open | A limit per worker does not separate clients. | [details](decisions/0045-bounded-admission.md) |
-| 0047 | 2026-12-26 | Dropping a task handle cancels the task | adopted | The plan calls it a deliberate difference from Tokio but gives no reason. | [guide](guide.md#dropping-a-handle-cancels-the-task), [plan](plan.md#comparison-with-tokio-and-smol) |
+| 0047 | 2026-12-26 | Dropping a task handle cancels the task | adopted | No reason recorded, only that the difference from Tokio is deliberate. | [guide](guide.md#dropping-a-handle-cancels-the-task), [plan](plan.md#comparison-with-tokio-and-smol) |
 | 0048 | 2026-12-27 | One shared blocking pool that grows on demand | adopted | It needs no setup, and its limits follow Tokio and smol. | [details](decisions/0048-blocking-pool.md) |
 | 0049 | 2026-12-27 | Separate blocking threads and queues for files and name resolution | adopted | With one shared thread, a general job that slept for 25 ms delayed a file call as long. | [details](decisions/0048-blocking-pool.md) |
 | 0050 | 2026-12-27 | block_in_place | rejected | A started task cannot leave its worker, so its neighbours would still stall. | [reasons](runtime.md#why-there-is-no-block_in_place) |
 | 0051 | 2026-12-26 | Share production steps with proofs as macros | replaced by 0052 | Each client matched exact tokens and repeated the contract. | [details](decisions/0052-verus-contracts.md) |
 | 0052 | 2026-12-27 | Verus contracts on plain functions | adopted | A pilot kept proofs and controls, needed no dependency and survived harmless edits. | [details](decisions/0052-verus-contracts.md) |
-| 0053 | 2026-12-27 | Commit the generated table of proof coverage | replaced by 0054 | No reason is recorded, but parallel branches would conflict in it (inferred). | [commit](https://github.com/mkusaka/ritsu/commit/5458156d) |
+| 0053 | 2026-12-27 | Commit the generated table of proof coverage | replaced by 0054 | Two groups regenerated it all the time, and it conflicted in almost every merge (stated afterwards, 2026-12-27). | [commit](https://github.com/mkusaka/ritsu/commit/5458156d) |
 | 0054 | 2026-12-27 | Commit only the list of reviewed proof gaps | adopted | CI prints the table, and a new or closed gap still fails the check. | [coverage](proof-coverage.md) |
 | 0055 | 2026-12-26 | Sequentially consistent proofs do not justify weaker atomics | adopted | They say nothing about visibility, so weaker orderings need iRC11 or Loom evidence. | [details](decisions/0055-sc-and-weak-proofs.md) |
-| 0056 | 2026-12-27 | Derive all concurrency tests from one specification | open | A tool that someone has to remember will be forgotten. | [design](checking.md) |
+| 0056 | 2026-12-27 | Derive all concurrency tests from one specification, ritsu-check | open | A tool that someone has to remember will be forgotten. | [design](checking.md) |
 | 0057 | 2026-12-26 | Own primitives on Linux in place of async-task, event-listener and similar crates | adopted | The core shall not depend on another runtime, and native parts can share code with proofs (partly inferred). | [policy](plan.md#dependency-and-verification-policy) |
 | 0058 | 2026-12-27 | The HTTP client repeats a request at most once | adopted | Only an idempotent request on a reused connection that closed without a response byte is safe to repeat. | [client](../crates/ritsu-http/README.md#client) |
 | 0059 | 2026-12-27 | No limit for an HTTP request body by default | replaced by 0060 | A handler that forgot the limit left memory open to a client (inferred). | [commit](https://github.com/mkusaka/ritsu/commit/275a0097) |
-| 0060 | 2026-12-27 | A limit of 1 MiB for an HTTP request body by default | adopted | Every resource that a client holds needs a limit, but the choice of 1 MiB has no recorded reason. | [limits](../crates/ritsu-http/README.md#facing-untrusted-clients), [policy](plan.md#security-policy) |
+| 0060 | 2026-12-27 | A limit of 1 MiB for an HTTP request body by default | adopted | It is a safe default for handlers that never set one, and the value was a judgement without a measurement (stated afterwards, 2026-12-27). | [limits](../crates/ritsu-http/README.md#facing-untrusted-clients), [policy](plan.md#security-policy) |
 | 0061 | 2026-12-27 | A supervisor gives up on a child only on request | adopted | Giving up stops all siblings, which is wrong for a child such as a periodic cleanup. | [supervision](futures.md#supervision) |
 | 0062 | 2026-12-27 | AWS-LC as the default provider of TLS | adopted | It is the default of rustls, although it takes longer to build. | [providers](../crates/ritsu-tls/README.md) |
-| 0063 | 2026-12-27 | Zero copy sends, busy polling, EPOLLEXCLUSIVE, arenas and others | rejected | They are rejected for now, most of them without a recorded measurement. | [details](decisions/0063-rejected-optimizations.md) |
-| 0064 | 2026-12-27 | Results of the architecture reviews | open | They led to the prototype of the task core, but the reviews themselves are not in the repository. | [details](decisions/0064-architecture-review.md) |
+| 0063 | 2026-12-27 | Zero copy sends, busy polling, EPOLLEXCLUSIVE, arenas and others | rejected | Each has a cost or no use in the present design (stated afterwards, 2026-12-27). | [details](decisions/0063-rejected-optimizations.md) |
+| 0064 | 2026-12-27 | Results of the architecture reviews | open | They shaped the task core, whose prototype has to confirm them. | [details](decisions/0064-architecture-review.md) |
+| 0065 | 2026-12-27 | A lock-free run queue after the mutex version of the prototype | open | The mutex version comes first, as the reference for it. | [prototype](task-core.md#scheduler-first-version), [earlier attempts](decisions/0028-lock-free-queues.md) |
+| 0066 | 2026-12-27 | One driver queue for the runtime instead of one for each worker | open | Tasks that move remove the main reason for separate queues, so both are prototyped. | [candidates](task-core.md#driver-two-candidates), [details](decisions/0010-io-queue-per-worker.md) |
 
 ## Sources that disagree
 
-Remove a row once the pages agree.
+Nobody has resolved these. Both sides say so. Remove a row once the pages agree.
 
 | Topic | One source | Another source |
 | --- | --- | --- |
-| Default of the worker driver | [defaults](defaults.md) and [plan](plan.md#current-priorities): it is the default after two complete runs | [driver](driver.md#open): repeat the Linux comparison before changing the default |
-| Who fires timers | [driver](driver.md#timers): workers do by default on Linux and macOS | [time](time.md#who-fires-a-timer) gives the default driver to the timer thread. [Platforms](platforms.md#features) names one timer thread for every target. The [plan](plan.md#comparison-with-tokio-and-smol) still has one map and one thread |
-| Bound of 50 µs | [polling](polling.md#polling-interval) compared 25, 50 and 100 µs | [driver](driver.md#open): the bounds are not tuned. For 255 turns and the 10 ms check this still holds |
-| Slot for the latest wake | [wake order](../perf/wake-order.md#method-and-decision): keep FIFO | [plan](plan.md#comparison-with-tokio-and-smol): try a bounded slot |
-| Started tasks | [follow-ups](follow-ups.md#performance-and-usability): keep them on their owner | [plan](plan.md#direction-from-2026-12-27): prototype tasks that move |
-| Timing wheel | [optimization](optimization.md#decisions): rejected for now | [plan](plan.md#comparison-with-tokio-and-smol): open |
-| Allocations of a remote spawn and join | [optimization](optimization.md): 5 | [spawn-wait](../perf/spawn-wait.md#exploratory-linux-run): 3 for each task. [Runtime](runtime.md#shared-remote-ownership): 2 for the submission alone. The measured regions differ, and no page connects them |
 | Mutex with 8 bytes, boxed against moved | [in-place](in-place.md#local-timing): the box is faster | [primitives](primitives.md#mutex-value-storage): no difference. Hosts and prototypes differ |
 | Ring against blocking threads at depth 32 | [Run at aa9fae14](files.md#fresh-and-pooled-reads-at-depth): the ring is faster with fresh buffers | [Run at d80c1787](files.md#repeat-on-d80c1787): blocking threads are faster |
-| Work on limits and checks | [plan](plan.md#security-policy) lists fuzz targets, cargo-deny and the body limit as open | They are on main, see [the parsers](../crates/ritsu-http/README.md#tests-with-generated-input) and [the body limit](../crates/ritsu-http/README.md#facing-untrusted-clients) |
 
-## Reasons that are not recorded
+## No reason recorded
 
-The owner can fill these in. Then remove the line.
+Remove a line once the reason is known.
 
-- 0003: why stealing is off by default. No comparison under even load is recorded.
-- 0003: why a thief takes the newest job and not the oldest.
-- 0009: why there is no shared run queue. No measurement compares the two.
-- 0012: why a median reply that is up to 29% slower was acceptable.
+- 0003: why stealing is off by default, and why a thief takes the newest job.
+- 0008: which numbers spoke against priority in the first tick.
+- 0009: why there is no shared run queue.
+- 0025: whether sockets on io_uring were considered.
 - 0045: why the default is 1,024 tasks for each worker.
 - 0047: why dropping a handle cancels.
 - 0048: why 32 threads for files and 8 for name resolution.
-- 0025: whether sockets on io_uring were considered.
-- 0053: why the table is no longer committed.
-- 0060: why 1 MiB.
-- 0063: why most ideas in that list were rejected.
-- 0064: who reviewed, what was asked and which advice was not followed.

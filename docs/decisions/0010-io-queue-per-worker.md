@@ -25,6 +25,6 @@ driver page, not a measurement.
 **Costs.** The registration has to move, and a watchdog has to serve the queue of a
 stuck worker.
 
-**What would change it.** Tasks that move remove the main reason. The prototype builds
+**What would change it.** Tasks that move remove the main reason, 0066. The prototype builds
 [both forms](../task-core.md#driver-two-candidates). The shared one is rejected if it has
 over 10% less throughput or 15% higher p99.
