@@ -1176,6 +1176,48 @@ mod budget_tests {
     }
 
     #[test]
+    fn deferred_close_drains_reserved_payload_and_returns_private_input() {
+        let (tx, rx) = bounded(1);
+        let mut idle = Context::from_waker(Waker::noop());
+        let mut owner = std::pin::pin!(rx.recv());
+        assert!(owner.as_mut().poll(&mut idle).is_pending());
+        tx.try_send(Arc::new(0)).unwrap();
+        assert_eq!(rx.try_recv(), Ok(Arc::new(0)));
+        assert!(owner.as_mut().poll(&mut idle).is_pending());
+
+        let accepted = Arc::new(1);
+        let private = Arc::new(2);
+        tx.try_send(accepted.clone()).unwrap();
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+        let count = Arc::new(Count::default());
+        let observer = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&observer);
+        let mut writer = std::pin::pin!(tx.send(private.clone()));
+        assert!(writer.as_mut().poll(&mut cx).is_pending());
+        assert!(tx.close());
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
+
+        exhausted(|| {
+            assert!(owner.as_mut().poll(&mut idle).is_pending());
+            assert!(writer.as_mut().poll(&mut idle).is_pending());
+        });
+        assert_eq!(rx.len(), 1);
+        let mut fresh = std::pin::pin!(rx.recv());
+        exhausted(|| assert!(fresh.as_mut().poll(&mut idle).is_pending()));
+        let Poll::Ready(Ok(value)) = fresh.as_mut().poll(&mut idle) else {
+            panic!("closed queue did not drain");
+        };
+        assert!(Arc::ptr_eq(&value, &accepted));
+        assert_eq!(owner.as_mut().poll(&mut idle), Poll::Ready(Err(RecvError)));
+        let Poll::Ready(Err(SendError(input))) = writer.as_mut().poll(&mut idle) else {
+            panic!("close did not return the original input");
+        };
+        assert!(Arc::ptr_eq(&input, &private));
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+    }
+
+    #[test]
     fn blocked_attempts_leave_room_for_a_ready_sibling() {
         let (_tx, rx) = bounded::<u8>(1);
         let (tx, ready) = bounded(1);

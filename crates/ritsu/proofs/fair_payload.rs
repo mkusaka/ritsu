@@ -8,6 +8,11 @@ mod transaction {
 include!("composed.rs");
 use vstd::simple_pptr::PPtr;
 include!("shared/fifo_slots.rs");
+include!("support/failure.rs");
+include!("shared/visits.rs");
+include!("shared/withdraw_input.rs");
+include!("../src/close_channel.rs");
+include!("../src/channel/drop_retry.rs");
 include!("shared/fair_slots.rs");
 use super::{admits,ahead as reserved_before,covers,demand,finish_turn,join_waiting,service_count,supply,unreserved};
 

@@ -2170,3 +2170,55 @@ fn writer_turn_starts_only_on_full_and_stops_on_refill() {
     assert_eq!(rx.try_recv(), Ok(7));
     assert_eq!(*log.lock().unwrap(), [0, 1, 2, 3, 4]);
 }
+
+#[test]
+fn close_keeps_the_detached_observer_of_a_cancelled_sender() {
+    type Pending = Pin<Box<dyn Future<Output = ()> + Send>>;
+    struct Cancel(std::sync::Mutex<Option<Pending>>);
+    impl Wake for Cancel {
+        fn wake(self: Arc<Self>) {
+            let victim = self.0.lock().unwrap().take();
+            drop(victim);
+        }
+    }
+    struct Visit(std::sync::Weak<usize>, AtomicUsize);
+    impl Wake for Visit {
+        fn wake(self: Arc<Self>) {
+            assert!(self.0.upgrade().is_none());
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let (tx, rx) = channel::bounded(1);
+    tx.try_send(Arc::new(7)).unwrap();
+    let cancel = Arc::new(Cancel(std::sync::Mutex::new(None)));
+    let wake = Waker::from(cancel.clone());
+    let mut first = std::pin::pin!(tx.send(Arc::new(8)));
+    assert!(first
+        .as_mut()
+        .poll(&mut Context::from_waker(&wake))
+        .is_pending());
+
+    let private = Arc::new(9);
+    let seen = Arc::new(Visit(Arc::downgrade(&private), AtomicUsize::new(0)));
+    let stale = Waker::from(seen.clone());
+    let other = tx.clone();
+    let mut second: Pending = Box::pin(async move {
+        let _ = other.send(private).await;
+    });
+    assert!(second
+        .as_mut()
+        .poll(&mut Context::from_waker(&stale))
+        .is_pending());
+    *cancel.0.lock().unwrap() = Some(second);
+    assert!(tx.close());
+    assert_eq!(seen.1.load(Ordering::Relaxed), 1);
+    let Poll::Ready(Err(channel::SendError(value))) = once(first.as_mut()) else {
+        panic!("live sender lost its input on close");
+    };
+    assert_eq!(*value, 8);
+    assert_eq!(rx.try_recv(), Ok(Arc::new(7)));
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+    assert!(!tx.close());
+    assert_eq!(seen.1.load(Ordering::Relaxed), 1);
+}

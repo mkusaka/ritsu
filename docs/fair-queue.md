@@ -579,3 +579,33 @@ the race retains both the permission and its original ticket and gains
 the overdue claim. Close returns the original value. Only a successful
 send transfers the permission to the tail and selects both eligible
 callbacks. A blocked sender may forward a retry to an older waiter.
+
+The receiver cut also covers close after the two observer maps have
+detached. `queued_receive` drains the exact head permission even when a
+previously overdue reader reserved it. Closing cannot produce a second
+writer callback. Empty closure returns end of stream and a deferred
+attempt changes neither the FIFO nor the permission sequence.
+
+A pending turn now exposes the live ticket set, reservations and
+selected coverage required for withdrawal. For a registered writer in
+an open channel, `cancel_pending` passes these facts to the real
+cancellation cut and consumes the private permission. It either retires
+the registration or forwards the retry, then performs the final input
+visit through the same failure-aware loop as the journal. The map can
+change between poll and cancellation if the intervening cut preserves
+the pending invariant and private right. A never-registered input
+relies on Rust field destruction.
+
+`withdraw_live` preserves this invariant for the remaining population.
+Withdrawal of a sleeping future removes only its registration. A detached
+future transfers to the oldest observer only when supply exists. If
+supply is absent, the observer map cannot change. The reader branch
+also accounts for the blocking notification when removing a reservation
+exposes a value.
+
+The complementary `close_then_cancel` cut uses the production close
+and cancellation operations. Close detaches both registration maps.
+A sender cancelled before dispatch still owns its private value, but
+can neither retire the detached waker nor select a replacement. Its
+only visit is the input destructor. The proof returns the two complete
+maps for the separate close dispatcher and preserves the queued prefix.

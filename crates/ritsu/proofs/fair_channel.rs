@@ -408,6 +408,8 @@ fn leave<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
         out.0.is_some()==old(waiting)@.contains_key(id),
         selected.contains(id) && service_count(writer,used,limit)>0 ==>
             minimum_claim(old(waiting)@,final(waiting)@,out.1),
+        claim_if(old(waiting)@.remove(id),final(waiting)@,out.1,
+            selected.contains(id) && service_count(writer,used,limit)>0),
         out.0.is_some() ==> out.1.is_none() && out.0.unwrap()==old(waiting)@[id],
         match out.1 {
             Some((k,w))=>old(waiting)@.contains_key(k) && old(waiting)@[k]==w
@@ -476,6 +478,8 @@ fn cancel_live<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usi
                 Some((k,_))=>selected.remove(id).insert(k),None=>selected.remove(id),
             };
             &&& out.0.is_some()==old(waiting)@.contains_key(id)
+            &&& claim_if(old(waiting)@.remove(id),final(waiting)@,out.1,
+                selected.contains(id) && service_count(writer,used,limit)>0)
             &&& selected.contains(id) && service_count(writer,used,limit)>0 ==>
                 minimum_claim(old(waiting)@,final(waiting)@,out.1)
             &&& out.0.is_some() ==> out.0.unwrap()==old(waiting)@[id] && out.1.is_none()
