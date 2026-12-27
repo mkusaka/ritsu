@@ -207,3 +207,12 @@ under the queue lock. If the second check misses publication, either
 refresh finds a detached key or the registered observer must be called.
 This models one publisher and one listener. Error identity and OS
 delivery are outside the exploration.
+
+The terminal_observer proof connects both production retry_interest
+calls to physical enrollment. It distinguishes failure before retry,
+between retry and enrollment, during recheck, between recheck and
+refresh, and after refresh. In the third case the writer may already
+have detached the empty slot. In the last two cases a callback
+permission follows the rejected offer or the selected label back to
+its unique owner. The control skips the terminal detach before refresh.
+The observation cuts assume publication precedes the final broadcast.

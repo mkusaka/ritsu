@@ -309,3 +309,11 @@ if "$verus" crates/ritsu/proofs/native_subscription.rs --cfg cancel_newcomer_con
     exit 1
 fi
 echo 'Rejected withdrawing a replacement listener during a suspended broadcast.'
+
+if "$verus" crates/ritsu/proofs/native_subscription.rs --cfg skip_failure_detach_control --verify-root --verify-function terminal_observer >"$tmp/failure-detach" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/failure-detach" ||
+   ! grep -Fq 'assert(parked==(cut==4))' "$tmp/failure-detach"; then
+    cat "$tmp/failure-detach" >&2
+    exit 1
+fi
+echo 'Rejected parking after the final failure notification.'

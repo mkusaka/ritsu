@@ -516,3 +516,70 @@ fn delayed_peer(first:usize,peer:usize,newcomer:usize,edits:&Vec<Edit>,retire:bo
     (new_wake,old_wake,live)
 }
 }
+
+mod failure_path {
+    include!("readiness.rs");
+    verus! {
+    pub(super) fn check_retry(slot:&mut Option<u128>,failed:bool)->(out:Result<Option<u128>,u8>)
+        ensures if failed {out==Err(5u8) && *final(slot)==*old(slot)}
+            else {out==Ok(*old(slot)) && final(slot).is_none()},
+    {
+        retry_interest(slot,if failed {Some(5u8)} else {None})
+    }
+    }
+}
+
+verus! {
+// Project the publication and detach cuts of the terminal writer.
+// Earlier failures leave the callback with the caller. A later failure
+// must select the installed observer or invalidate its ticket before park.
+fn terminal_observer<T>(observer:T,cut:u8,detached:bool)->(out:(T,bool))
+    requires cut<=4,
+    ensures out.0==observer,out.1==(cut==4),
+{
+    let mut slot=None;
+    let initial=failure_path::check_retry(&mut slot,cut==0);
+    if initial.is_err() {return (observer,false);}
+    let mut head=None;
+    let mut tail=BTreeMap::<u128,Option<PPtr<T>>>::new();
+    let mut next=0u128;
+    assert(fresh(members(head,tail@),next));
+    let key=subscribe_event(&mut head,&mut tail,&mut next,None);
+    slot=Some(key);
+    if cut==2 && detached {
+        let (h,t)=detach_event(&mut head,&mut tail);
+        let label=visit_history(h,t,key);
+        assert(label==Some(None));
+    }
+    let retry=failure_path::check_retry(&mut slot,cut<=2);
+    let mut ticket=match retry {
+        Err(_)=>{
+            let removed=cancel_event(&mut head,&mut tail,slot.unwrap());
+            assert(removed==if cut==2 && detached {None} else {Some(None)});
+            return (observer,false);
+        }
+        Ok(k)=>k.unwrap(),
+    };
+    if cut==3 && !cfg!(skip_failure_detach_control) {
+        let (h,t)=detach_event(&mut head,&mut tail);
+        let label=visit_history(h,t,key);
+        assert(label==Some(None));
+    }
+    let (value,Tracked(right))=PPtr::new(observer);
+    let result=refresh_event(&mut head,&mut tail,&mut ticket,Some(value));
+    let parked=result.is_ok();
+    assert(parked==(cut==4));
+    let returned=match result {
+        Err(unused)=>{
+            assert(ticket==u128::MAX);
+            unused.unwrap()
+        }
+        Ok(prior)=>{
+            assert(prior.is_none());
+            let (h,t)=detach_event(&mut head,&mut tail);
+            visit_history(h,t,key).unwrap().unwrap()
+        }
+    };
+    (returned.into_inner(Tracked(right)),parked)
+}
+}
