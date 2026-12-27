@@ -159,7 +159,7 @@ proof without counting as a gap.
 | no-source | 8 |
 | model-only | 9 |
 | not-run | 0 |
-| direct | 78 |
+| direct | 75 |
 
 | Shared body | Production modules | Proof roots | Loom |
 | --- | --- | --- | --- |
@@ -219,7 +219,7 @@ proof without counting as a gap.
 | ritsu/io/connect_steps `connect_steps!` | ritsu/io | ritsu/proofs/connect | none |
 | ritsu/io/copy_steps `copy_steps!` | ritsu/io/transfer | ritsu/proofs/copy, verus-async/temporal/transfer | none |
 | ritsu/io/cursor `cursor_steps!` | ritsu/io/buffered, ritsu/io/transfer | ritsu/proofs/buffered, ritsu/proofs/copy, verus-async/temporal/transfer | none |
-| ritsu/io/deadline_steps `deadline_steps!` | ritsu/io/time | ritsu/proofs/clock_owner, ritsu/proofs/connect, ritsu/proofs/deadline, verus-async/temporal/deadline | ritsu/deadline |
+| ritsu/io/deadline_steps `deadline_steps!` | ritsu/io/time, ritsu/sim | ritsu/proofs/clock_owner, ritsu/proofs/connect, ritsu/proofs/deadline, verus-async/temporal/deadline | ritsu/deadline |
 | ritsu/io/delimiter_steps `delimiter_steps!` | ritsu/io/buffered | ritsu/proofs/buffered, ritsu/proofs/copy, verus-async/temporal/transfer | none |
 | ritsu/io/edge_steps `edge_steps!` | ritsu/io/edge (inline-readiness) | ritsu/proofs/edge, verus-async/temporal/driver, verus-async/temporal/edge | ritsu/readiness, ritsu/wait_map |
 | ritsu/io/edge_steps `refresh_steps!` | ritsu/io/edge (inline-readiness) | ritsu/proofs/edge, verus-async/temporal/driver, verus-async/temporal/edge | none |
@@ -233,7 +233,7 @@ proof without counting as a gap.
 | ritsu/io/readiness_steps `registry_steps!` | ritsu/io/readiness | ritsu/proofs/registry | ritsu/readiness |
 | ritsu/io/readiness_steps `shutdown_steps!` | ritsu/io/readiness | ritsu/proofs/edge_budget, ritsu/proofs/flight_descriptor, ritsu/proofs/flight_settlement, ritsu/proofs/pooled_recovery and 9 more | ritsu/readiness |
 | ritsu/io/socket_ops | ritsu/io/kqueue, ritsu/io/linux | none | none |
-| ritsu/io/timer_steps `timer_steps!` | ritsu/io/time | ritsu/proofs/file_cursor | none |
+| ritsu/io/timer_steps `timer_steps!` | ritsu/io/time, ritsu/sim | ritsu/proofs/file_cursor | none |
 | ritsu/io/transfer_steps `transfer_steps!` | ritsu/io/transfer | ritsu/proofs/buffered, ritsu/proofs/copy, verus-async/temporal/transfer | none |
 | ritsu/io/window_steps `window_steps!` | ritsu/io/buffers | ritsu/proofs/alignment, ritsu/proofs/flight_descriptor, ritsu/proofs/flight_settlement, ritsu/proofs/padded and 2 more | none |
 | ritsu/mailbox_retry `mailbox_retry!` | ritsu/mailbox | verus-async/temporal/listener | none |
