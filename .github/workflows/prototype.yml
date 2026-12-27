@@ -66,6 +66,10 @@ jobs:
           set -o pipefail
           command -v strace || sudo apt-get install -y strace
           python3 perf/baseline.py prototype-counts --runtimes "$RUNTIMES" | tee -a "$GITHUB_STEP_SUMMARY"
+          for features in counters counters,shared-driver; do
+            echo "Looks at other workers for each second, $features" | tee -a "$GITHUB_STEP_SUMMARY"
+            cargo "+$BASELINE_RUST" run --locked --release -p ritsu-core-proto --features "$features" --example watching | tee -a "$GITHUB_STEP_SUMMARY"
+          done
           python3 perf/baseline.py prototype-work --runtimes "$RUNTIMES" --only 'closed-64-64|closed-1000-64|paced-64|even-paced|busy-worker|blocked-worker' | tee -a "$GITHUB_STEP_SUMMARY"
   measure:
     runs-on: ubuntu-24.04

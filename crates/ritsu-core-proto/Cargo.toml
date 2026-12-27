@@ -23,6 +23,10 @@ tell-always = []
 # Count moves, wakes and sleeps.
 counters = []
 
+[[example]]
+name = "watching"
+required-features = ["counters"]
+
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["event", "fs", "net"] }
 

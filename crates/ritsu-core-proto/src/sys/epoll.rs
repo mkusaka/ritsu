@@ -6,7 +6,6 @@ use rustix::{
         epoll::{self, EventData, EventFlags},
         eventfd, EventfdFlags, Timespec,
     },
-    io::Errno,
 };
 use std::{
     io,
@@ -61,22 +60,12 @@ impl Queue {
         let limit = super::limit(look, deadline);
         let limit = limit.map(|limit| Timespec::try_from(limit).expect("at most a day"));
         raw.clear();
-        match epoll::wait(&self.epoll, spare_capacity(raw), limit.as_ref()) {
-            Ok(_) | Err(Errno::INTR) => {}
-            Err(error) => panic!("epoll_wait failed: {error}"),
-        }
-        events.extend(raw.iter().filter_map(|event| {
-            let (key, flags) = (event.data.u64(), event.flags);
-            let ended = flags.intersects(EventFlags::RDHUP | EventFlags::HUP | EventFlags::ERR);
-            let failed = flags.intersects(EventFlags::HUP | EventFlags::ERR);
-            (key != NOTIFY).then_some(Event {
-                key,
-                readable: ended || flags.intersects(EventFlags::IN | EventFlags::PRI),
-                writable: failed || flags.contains(EventFlags::OUT),
-                closed: ended,
-                urgent: flags.contains(EventFlags::PRI),
-            })
-        }));
+        super::waited(epoll::wait(
+            &self.epoll,
+            spare_capacity(raw),
+            limit.as_ref(),
+        ));
+        events.extend(raw.iter().filter_map(translate));
     }
 
     /// Make one present or future `wait` return.
@@ -84,4 +73,18 @@ impl Queue {
         // Full after 2^64 calls. Then there is an edge that nobody has taken.
         let _ = rustix::io::write(&self.bell, &1u64.to_ne_bytes());
     }
+}
+
+/// None for the bell.
+fn translate(event: &epoll::Event) -> Option<Event> {
+    let (key, flags) = (event.data.u64(), event.flags);
+    let ended = flags.intersects(EventFlags::RDHUP | EventFlags::HUP | EventFlags::ERR);
+    let failed = flags.intersects(EventFlags::HUP | EventFlags::ERR);
+    (key != NOTIFY).then_some(Event {
+        key,
+        readable: ended || flags.intersects(EventFlags::IN | EventFlags::PRI),
+        writable: failed || flags.contains(EventFlags::OUT),
+        closed: ended,
+        urgent: flags.contains(EventFlags::PRI),
+    })
 }

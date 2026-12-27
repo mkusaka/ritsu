@@ -48,3 +48,12 @@ fn limit(look: bool, deadline: Option<std::time::Instant>) -> Option<std::time::
     }
     deadline.map(|due| due.saturating_duration_since(time::now()).min(DAY))
 }
+
+/// The queue of the kernel is private and open, so only a signal can end a wait early.
+#[cfg(not(ritsu_model))]
+fn waited<T>(result: rustix::io::Result<T>) {
+    match result {
+        Ok(_) | Err(rustix::io::Errno::INTR) => {}
+        Err(error) => panic!("waiting for events failed: {error}"),
+    }
+}

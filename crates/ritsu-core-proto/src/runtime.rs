@@ -73,11 +73,15 @@ pub enum Count {
     Looks,
     /// A watcher left and woke another sleeper.
     Relieved,
+    /// Another worker was awake at a look, so its state was read.
+    Reads,
+    /// A sleep ended because of its limit.
+    Limits,
 }
 
 #[cfg(feature = "counters")]
-static COUNTS: [std::sync::atomic::AtomicU64; 6] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+static COUNTS: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
 
 #[inline(always)]
 fn count(_what: Count, _by: usize) {
@@ -87,8 +91,17 @@ fn count(_what: Count, _by: usize) {
 
 /// Everything counted so far in this process.
 #[cfg(feature = "counters")]
-pub fn counts() -> [(&'static str, u64); 6] {
-    let names = ["calls", "moves", "handovers", "sleeps", "looks", "relieved"];
+pub fn counts() -> [(&'static str, u64); 8] {
+    let names = [
+        "calls",
+        "moves",
+        "handovers",
+        "sleeps",
+        "looks",
+        "relieved",
+        "reads",
+        "limits",
+    ];
     std::array::from_fn(|at| {
         let value = COUNTS[at].load(std::sync::atomic::Ordering::Relaxed);
         (names[at], value)
@@ -464,10 +477,16 @@ impl Shared {
         })
     }
 
-    /// Look at the others. An idle worker takes any task that waits, so that none waits
-    /// longer than the time between two looks. A busy one only helps a worker that is in
-    /// the same turn as before. The events of such a worker come here as well. Returns
-    /// whether there is something to run.
+    /// Look at the others. An idle worker looks at all of them and takes any task that
+    /// waits, so that none waits longer than the time between two looks. Only one sleeper
+    /// does this, see `watch`.
+    ///
+    /// A busy one only helps a worker that is in the same turn as before. It looks at the
+    /// next one that is awake, and further only if that one is stuck. So each worker is
+    /// looked at by one other, and the cost for each does not grow with their number.
+    ///
+    /// The events of a stuck worker come here as well. Returns whether there is something
+    /// to run.
     fn patrol(&self, own: &mut Own, now: Instant, idle: bool) -> bool {
         let Some(watch) = self.watch else {
             return false;
@@ -475,17 +494,21 @@ impl Shared {
         own.patrol = now + watch;
         count(Count::Looks, 1);
         for peer in self.others(own.me) {
-            let turns = self.workers[peer].turns.load(Relaxed);
-            let before = own.seen[peer].replace(turns);
             if self.idle.is_asleep(peer) {
                 continue;
             }
+            count(Count::Reads, 1);
+            let turns = self.workers[peer].turns.load(Relaxed);
+            let before = own.seen[peer].replace(turns);
             let stuck = before == Some(turns);
             if stuck && Driver::hub_of(peer) != Driver::hub_of(own.me) {
                 self.driver.look(own.me, peer, &mut own.scratch);
             }
             if stuck || idle {
                 self.steal(own.me, peer, true);
+            }
+            if !stuck && !idle {
+                break;
             }
         }
         self.has_work(own.me)
@@ -599,7 +622,11 @@ impl Shared {
         if self.park(own, deadline) || self.has_work(own.me) || !self.idle.is_asleep(own.me) {
             return true;
         }
-        limited && self.patrol(own, sys::time::now(), true)
+        if !limited {
+            return false;
+        }
+        count(Count::Limits, 1);
+        self.patrol(own, sys::time::now(), true)
     }
 
     /// One worker, until the runtime closes.

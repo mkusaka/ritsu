@@ -5,7 +5,6 @@ use rustix::{
     event::kqueue::{
         self, EventFilter as Filter, EventFlags as Flags, UserDefinedFlags, UserFlags,
     },
-    io::Errno,
 };
 use std::{
     io,
@@ -79,25 +78,8 @@ impl Queue {
     ) {
         raw.clear();
         let limit = super::limit(look, deadline);
-        match kevent(&self.0, &[], spare_capacity(raw), limit) {
-            Ok(_) | Err(Errno::INTR) => {}
-            Err(error) => panic!("kevent failed: {error}"),
-        }
-        events.extend(raw.iter().filter_map(|event| {
-            let (readable, writable) = match event.filter() {
-                Filter::Read(_) => (true, false),
-                Filter::Write(_) => (false, true),
-                _ => return None,
-            };
-            Some(Event {
-                key: event.udata().addr() as u64,
-                readable,
-                writable,
-                closed: event.flags().contains(Flags::EOF),
-                // EV_OOBAND has the bit of EV_FLAG1.
-                urgent: event.flags().bits() & 0x2000 != 0,
-            })
-        }));
+        super::waited(kevent(&self.0, &[], spare_capacity(raw), limit));
+        events.extend(raw.iter().filter_map(translate));
     }
 
     /// Make one present or future `wait` return.
@@ -105,4 +87,21 @@ impl Queue {
         let event = Self::bell(UserFlags::TRIGGER, Flags::empty());
         let _ = kevent(&self.0, &[event], &mut [] as &mut [kqueue::Event], None);
     }
+}
+
+/// None for the bell.
+fn translate(event: &kqueue::Event) -> Option<Event> {
+    let (readable, writable) = match event.filter() {
+        Filter::Read(_) => (true, false),
+        Filter::Write(_) => (false, true),
+        _ => return None,
+    };
+    Some(Event {
+        key: event.udata().addr() as u64,
+        readable,
+        writable,
+        closed: event.flags().contains(Flags::EOF),
+        // EV_OOBAND has the bit of EV_FLAG1.
+        urgent: event.flags().bits() & 0x2000 != 0,
+    })
 }

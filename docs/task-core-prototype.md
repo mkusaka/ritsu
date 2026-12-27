@@ -194,6 +194,26 @@ could use the watcher.
 | B | Workers look at each other once in a millisecond | In use |
 | C | The owner tells a sleeper once its turn has lasted long | Ruled out. A stuck owner cannot tell anyone |
 
+#### Cost of looking
+
+Events for each second, driver A, counted on a Mac with ten cores and a load average near
+290. So the clock ticks late, and the rates are lower than on a quiet machine. The
+[program](../crates/ritsu-core-proto/examples/watching.rs) runs on Linux in the workflow.
+
+| Workers | Load | Timed wakes | Reads of another worker |
+| ---: | --- | ---: | ---: |
+| 2, 8, 64 | None | 0 | 0 |
+| 2 / 8 / 64 | One turn that does not end | 576 / 589 / 603 | 576 / 589 / 603 |
+| 2 / 8 / 64 | One worker with turns of 20 µs | 562 / 600 / 641 | 562 / 600 / 641 |
+| 2 / 8 / 64 | 1,000 short tasks a second from outside | 904 / 1,940 / 2,336 | 150 / 818 / 1,086 |
+| 2 / 8 / 64 | All busy with turns of 20 µs | 0 | 476 / 3,342 / 17,103 |
+
+- With one busy worker the cost is the same for 2 and 64 workers.
+- The light load rises, because tasks from outside go to all workers in turn, and each
+  one that falls asleep has one timed period first. It stays below three wakes for each task.
+- If all are busy, each worker makes its own look. With 64 threads on ten cores many of them
+  are not running and look stuck, so a look goes past about three of them.
+
 Counts and times for A and B, and for looks every 1, 2 and 5 ms, follow with the next run.
 
 ### Checks

@@ -97,7 +97,13 @@ charges and its sockets do not change.
   that is queued during a long poll tells nobody, and a sleeper without a limit never
   looks. So every worker looks at the others once in a millisecond, also from its sleep,
   and while any worker is awake at least one sleeper has that limit. An idle worker then
-  takes any waiting task. See the [options](task-core-prototype.md#who-helps-a-long-poll).
+  takes any waiting task.
+- **The cost does not grow with the workers.** One sleeper looks at a time and hands that
+  on. It reads the state of the workers that are awake. A busy worker looks at the next
+  one that is awake, and further only past stuck ones. So each worker is looked at by one
+  other, and if all are busy, a stuck one is found within about 2 ms with any number of workers.
+  An idle process has no timed wakes. See the [counts](task-core-prototype.md#cost-of-looking)
+  and the [options](task-core-prototype.md#who-helps-a-long-poll).
 - A wake from outside goes to a worker in turn, without a global queue.
 - A sleeper registers, then looks at all queues once more. A wake publishes its work,
   then looks for sleepers, and wakes at most one.
