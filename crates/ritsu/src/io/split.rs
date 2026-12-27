@@ -283,16 +283,6 @@ pub(super) fn close_write<S: Socket>(stream: &S) -> io::Result<()> {
     }
 }
 
-impl<S: Socket> PollRead for S {
-    fn poll_read(
-        &mut self,
-        state: &mut PollState,
-        cx: &mut Context<'_>,
-        dst: &mut [u8],
-    ) -> Poll<io::Result<usize>> {
-        ReadHalf(&*self).poll_read(state, cx, dst)
-    }
-}
 impl<P: Share> PollRead for ReadHalf<P> {
     fn poll_read(
         &mut self,
@@ -305,27 +295,6 @@ impl<P: Share> PollRead for ReadHalf<P> {
     }
 }
 
-impl<S: Socket> PollWrite for S {
-    fn poll_write(
-        &mut self,
-        state: &mut PollState,
-        cx: &mut Context<'_>,
-        src: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        WriteHalf::new(&*self).poll_write(state, cx, src)
-    }
-    fn poll_write_vectored(
-        &mut self,
-        state: &mut PollState,
-        cx: &mut Context<'_>,
-        src: &[IoSlice<'_>],
-    ) -> Poll<io::Result<usize>> {
-        WriteHalf::new(&*self).poll_write_vectored(state, cx, src)
-    }
-    fn poll_close_write(&mut self, _: &mut PollState, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(close_write(self))
-    }
-}
 impl<P: Share> PollWrite for WriteHalf<P> {
     fn poll_write(
         &mut self,
@@ -349,3 +318,47 @@ impl<P: Share> PollWrite for WriteHalf<P> {
         Poll::Ready(self.shutdown())
     }
 }
+
+// Not for every Socket at once, which would exclude references to other streams.
+macro_rules! poll_stream {
+    ($stream:ty) => {
+        impl PollRead for $stream {
+            fn poll_read(
+                &mut self,
+                state: &mut PollState,
+                cx: &mut Context<'_>,
+                dst: &mut [u8],
+            ) -> Poll<io::Result<usize>> {
+                ReadHalf(&*self).poll_read(state, cx, dst)
+            }
+        }
+        impl PollWrite for $stream {
+            fn poll_write(
+                &mut self,
+                state: &mut PollState,
+                cx: &mut Context<'_>,
+                src: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                WriteHalf::new(&*self).poll_write(state, cx, src)
+            }
+            fn poll_write_vectored(
+                &mut self,
+                state: &mut PollState,
+                cx: &mut Context<'_>,
+                src: &[IoSlice<'_>],
+            ) -> Poll<io::Result<usize>> {
+                WriteHalf::new(&*self).poll_write_vectored(state, cx, src)
+            }
+            fn poll_close_write(
+                &mut self,
+                _: &mut PollState,
+                _: &mut Context<'_>,
+            ) -> Poll<io::Result<()>> {
+                Poll::Ready(close_write(self))
+            }
+        }
+    };
+}
+poll_stream!(TcpStream);
+#[cfg(unix)]
+poll_stream!(super::UnixStream);

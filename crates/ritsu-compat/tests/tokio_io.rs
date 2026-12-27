@@ -70,3 +70,25 @@ fn vectored_writes_reach_the_inner_stream_in_one_call() {
         assert_eq!(&bytes, b"abcde");
     });
 }
+
+/// A library can borrow a stream for one step and leave it usable.
+#[test]
+fn a_borrowed_stream_can_be_wrapped() {
+    let ex = LocalExecutor::new();
+    ex.run_until(timeout(Duration::from_secs(20), async {
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        Compat::new(&mut client).write_all(b"ab").await.unwrap();
+        client.write_all(b"c").await.unwrap();
+        let mut bytes = [0; 3];
+        Compat::new(&mut server)
+            .read_exact(&mut bytes)
+            .await
+            .unwrap();
+        assert_eq!(&bytes, b"abc");
+    }))
+    .unwrap();
+}

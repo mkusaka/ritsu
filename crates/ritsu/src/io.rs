@@ -348,6 +348,7 @@ impl UnixListener {
     }
 }
 
+mod borrowed;
 mod net;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod socket_builder;
