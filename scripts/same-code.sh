@@ -59,6 +59,9 @@ fn main() {
         signal.notified().await;
         all.send(*table.read().await).unwrap();
         println!("{}", one.recv().await.unwrap());
+        let token = ritsu::sync::CancellationToken::new();
+        token.cancel();
+        token.cancelled().await;
     });
 }
 EOF

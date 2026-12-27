@@ -35,6 +35,8 @@ pub(crate) struct Task<O> {
     worker: usize,
     op: O,
     patience: Patience,
+    // Set before a run with weak memory.
+    stale: bool,
 }
 
 pub(crate) fn generate<S: Generate>(
@@ -43,10 +45,12 @@ pub(crate) fn generate<S: Generate>(
     workers: usize,
     tasks: usize,
 ) -> Vec<Task<S::Op>> {
+    assert!(workers <= crate::CLIENTS, "more threads than clients");
     (0..workers * tasks)
         .map(|serial| Task {
             worker: serial % workers,
-            op: initial.op(rng, serial as u32),
+            stale: false,
+            op: initial.op_of(rng, serial as u32, serial % workers),
             patience: match rng.below(8) {
                 0 => Patience::Polls(1),
                 1 => Patience::Polls(2),
@@ -62,6 +66,8 @@ struct Worker<T> {
     current: Option<OpId>,
     woken: bool,
     parked: Option<T>,
+    // When its previous operation was over.
+    finished: u64,
 }
 
 struct Board<S: Spec, T> {
@@ -154,7 +160,12 @@ impl<S: Spec, E: Engine> Monitor<S, E> {
             let id = board.history.begin(task.op.clone());
             board.workers[worker].current = Some(id);
             board.workers[worker].woken = false;
-            (id, board.history.start(id))
+            let start = board.history.start(id);
+            if task.stale {
+                let since = board.workers[worker].finished;
+                board.history.stale(id, since);
+            }
+            (id, start)
         };
         let waker = Waker::from(Arc::new(Bell {
             monitor: self.clone(),
@@ -168,7 +179,9 @@ impl<S: Spec, E: Engine> Monitor<S, E> {
             match polled {
                 Ok(Poll::Pending) => {}
                 Ok(Poll::Ready(ret)) => {
-                    self.board().history.ready(id, start, ret);
+                    let mut board = self.board();
+                    board.history.ready(id, start, ret);
+                    board.workers[worker].finished = board.history.now();
                     return true;
                 }
                 Err(panic) => {
@@ -196,7 +209,9 @@ impl<S: Spec, E: Engine> Monitor<S, E> {
             }
             let start = self.board().history.now();
             drop(call);
-            self.board().history.dropped(id, start);
+            let mut board = self.board();
+            board.history.dropped(id, start);
+            board.workers[worker].finished = board.history.now();
             return true;
         }
         self.fail(format!(
@@ -227,13 +242,14 @@ impl<S: Spec, E: Engine> Wake for Bell<S, E> {
 
 pub(crate) fn run<S, A, E>(initial: &S, tasks: &[Task<S::Op>]) -> Result<(), String>
 where
-    S: Spec,
+    S: Generate,
     A: Subject<S>,
     E: Engine,
 {
     let ledger = Ledger::default();
     let subject = Arc::new(A::new(initial, &ledger));
     let count = tasks.iter().map(|task| task.worker + 1).max().unwrap_or(0);
+    let count = count.max(initial.clients());
     let monitor = Arc::new(Monitor::<S, E>(Mutex::new(Board {
         history: History::default(),
         workers: (0..count)
@@ -241,6 +257,7 @@ where
                 current: None,
                 woken: false,
                 parked: None,
+                finished: 0,
             })
             .collect(),
         running: count,
@@ -249,11 +266,20 @@ where
     })));
     let mut handles = Vec::new();
     for worker in 0..count {
-        let own: Vec<_> = tasks
+        let mut own: Vec<_> = tasks
             .iter()
             .filter(|t| t.worker == worker)
             .cloned()
             .collect();
+        own.extend(initial.last(worker).map(|op| Task {
+            worker,
+            op,
+            patience: Patience::Endless,
+            stale: false,
+        }));
+        for task in &mut own {
+            task.stale = E::WEAK && initial.may_be_stale(&task.op);
+        }
         let (monitor, subject) = (monitor.clone(), subject.clone());
         handles.push(E::spawn(Box::new(move || {
             let finished = own.iter().all(|task| {

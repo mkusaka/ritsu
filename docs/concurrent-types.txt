@@ -2,9 +2,9 @@
 # A type without a check needs a date and a reason. See docs/checking.md.
 
 channel.rs  RecvError, SendError, SingleSender, SingleReceiver  none 2026-12-27 Error values, and the same queue with one endpoint. sync_properties and channel_properties test it
-channel.rs  Sender, Receiver  check channel::bounded
+channel.rs  Sender, Receiver  check channel::bounded, endpoints::sides, endpoints::blocking
 channel/actor.rs  Address, Mailbox, Envelope  none 2026-12-27 Open. Its own tests exist, a specification does not
-channel/fanout.rs  Sender, Receiver  none 2026-12-27 Open, broadcast and watch are the next clients. tests/channel_properties.rs compares broadcast with a log
+channel/fanout.rs  Sender, Receiver  check fanout::broadcast, fanout::watch
 channel/pipe.rs  Reader, Writer  none 2026-12-27 Open. Its own tests exist, a specification does not
 channel/priority.rs  Sender, Receiver  none 2026-12-27 Open. Its own tests exist, a specification does not
 channel/rendezvous.rs  Sender, Receiver  none 2026-12-27 Open. tests/channel_properties.rs compares it with a FIFO of offers
@@ -29,19 +29,20 @@ primitives.rs  Event, Listener  none 2026-12-27 Broadcast without memory. The sp
 primitives.rs  Semaphore, OwnedPermit, Acquire  check locks::semaphore
 primitives/registration.rs  AtomicWaker, WaitQueue  none 2026-12-27 One observer each. tests/sync_properties.rs compares both with a model
 primitives/reset.rs  ManualResetEvent, ManualWait  none 2026-12-27 Open. Its own tests exist, a specification does not
-primitives/signals.rs  Notify, Notified, AutoResetEvent, Parker, Unparker  none 2026-12-27 Notify stores one signal only if nobody waits, so a step has to know the number of waits. Next extension of Spec
+primitives/signals.rs  Notify, Notified, AutoResetEvent  check signals::notify
+primitives/signals.rs  Parker, Unparker  none 2026-12-28 They block a thread. Loom has no wait with a time limit and a condition
 primitives/versioned.rs  VersionedEvent, VersionListener  none 2026-12-27 Open. Its own tests exist, a specification does not
 process.rs  Command, ChildStdin, ChildStdout, ChildStderr, LimitedOutput, Child  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 runtime.rs  Spawner, Runtime, TaskGroup  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
 runtime/join_error.rs  JoinError  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
-runtime/join_set.rs  JoinSet  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
+runtime/join_set.rs  JoinSet  none 2026-12-28 It needs an executor, and the task core will replace the present one. Its specification comes with that
 runtime/reply.rs  Handle, AbortHandle  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
 runtime/shield.rs  DetachOnDrop  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
 runtime/shutdown.rs  RunningWorker, ShutdownTimeout  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
 sim.rs  Clock, Sleep, Interval, Id, Completion, Driver  none 2026-12-27 A tool for tests
 stdio.rs  Stdin, Stdout, Stderr  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 supervisor.rs  RestartLimit, ChildSpec, Report, ChildId, SupervisorClosed, Restarting, SupervisorHandle, Supervisor  none 2026-12-27 Open. Its own tests exist, a specification does not
-sync.rs  CancellationToken  none 2026-12-27 Open. Its own tests exist, a specification does not
+sync.rs  CancellationToken  check signals::token
 sync/groups.rs  Barrier, BarrierWaitResult, CountdownLatch, WaitGroup, Worker  none 2026-12-27 Open. Its own tests exist, a specification does not
 sync/initialization.rs  OnceCell, Condvar  none 2026-12-27 Open. Its own tests exist, a specification does not
 sync/locks.rs  Mutex, Lock, MutexGuard, OwnedMutexGuard  check locks::mutex

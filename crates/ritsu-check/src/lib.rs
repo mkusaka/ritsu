@@ -23,8 +23,8 @@ pub use derive::{loom, sequences, shuttle, simulate, threads, Site};
 pub use held::Held;
 pub use history::{End, History, Interval, OpId, Poll, Record};
 pub use rng::Rng;
-pub use spec::{Dropped, Line, Rule, Spec};
-pub use subject::{Call, Generate, Ledger, Payload, Subject};
+pub use spec::{Change, Dropped, Line, Rule, Spec};
+pub use subject::{Call, Generate, Ledger, Payload, Subject, CLIENTS};
 
 #[doc = include_str!("misuse.md")]
 mod misuse {}

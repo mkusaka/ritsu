@@ -111,8 +111,8 @@ all three builds.
 
 A normal build is unchanged: [same-code.sh](../scripts/same-code.sh) builds one release
 program before and after and compares symbols and instructions. For the channel all
-1,364 symbols and 77,213 instruction lines are identical, and with the locks 1,490
-and 87,904. A change of one constant is found.
+1,364 symbols and 77,213 instruction lines are identical, and with all types moved so
+far 1,504 and 88,590. A change of one constant is found.
 
 ### Replacing the two Loom crates
 
@@ -179,6 +179,15 @@ types that a macro makes, and it cannot tell whether a specification is complete
 
 The same sequential model should later be the abstract state of the Verus contract.
 
+## Further parts of a specification
+
+| Part | For |
+| --- | --- |
+| `Spec::waiting` | Tells the state how many calls wait. `Notify` stores a signal only if nobody does |
+| `Spec::may_be_stale` | A call that is one atomic load, such as `is_cancelled`. In Loom it can miss what another thread has just finished, which C11 allows |
+| `Generate::op_of` | Calls of one client, which can own an endpoint that a call borrows |
+| `Generate::last` | The last call of a client. If it ends the waits of all others, a run can contain calls that block their thread. A lost wake is then a deadlock |
+
 ## The checker
 
 It is our own, about 350 lines after Wing and Gong with the cache of Lowe. These
@@ -223,7 +232,9 @@ The first fault passed 3,000 cases of each present property test. A wait wakes i
 over and over and uses a processor while another one owns the unit. The harness reports
 operations that wake each other forever, here with eight steps.
 
-The locks and `oneshot` have their own clients. These faults were put into the locks:
+The locks, `oneshot`, the signals, `broadcast` and `watch` have their own clients, and the
+channel has two more: one in which every client owns an endpoint and can give it up, and
+one with receivers that block their thread. These faults were put into the locks:
 
 | Fault | Client | sequences | threads | Loom | Shuttle |
 | --- | --- | --- | --- | --- | --- |
@@ -234,7 +245,27 @@ The locks and `oneshot` have their own clients. These faults were put into the l
 | The last reader does not wake the writer | rwlock | 3 | 5 | 7 | 0 |
 | The writer does not look again before it waits | rwlock | - | 48 | 7 | 0 |
 
-The two marked `found` ended the process before it could print the seed. The seed is
+And into the signals, the fanout channels and the ends of the bounded channel:
+
+| Fault | Client | sequences | threads | Loom | Shuttle |
+| --- | --- | --- | --- | --- | --- |
+| The signal of a dropped wait is lost | notify | 1 | 2 | 4 | 0 |
+| Stored signals do not merge | notify | 0 | 1 | 25 | 1 |
+| Cancelling wakes nobody | token | 4 | 1 | 0 | 1 |
+| A broadcast receiver does not look again before it waits | broadcast | - | 0 | 0 | 0 |
+| The same | watch | - | 2 | 0 | 1 |
+| Closing wakes no receiver | broadcast | 488 | 12 | 0 | 12 |
+| The same | watch | 70 | 14 | 21 | 2 |
+| The last sender leaves the channel open | sides | 92 | 7 | - | 7 |
+| The last receiver leaves the values behind | sides | 460 | 0 | - | 0 |
+| A blocked receiver is not notified | blocking | cannot run | 0 | 0 | 0 |
+| A batch from a full queue wakes no sender | blocking | cannot run | 9 | - | 6 |
+
+The fault of the last receiver was not found at first, because no call could see the
+values. The client asks for the length since then. A specification finds only what its
+calls can observe.
+
+The two marked `found` in the table of the locks ended the process before it could print the seed. The seed is
 printed since then. No client has found a fault in the code on main.
 
 All four checks of the channel need about 12 seconds of processor time together. Miri runs
@@ -247,11 +278,35 @@ the crate and the tests follow each. A small change of the channel has dozens. T
 night job takes 1,700 mutations of the channels, sync, primitives and the HTTP parser in
 seven parts.
 
-A first run on fair.rs and fair/reservation.rs with the derived checks alone: 41 mutations,
-22 noticed, 5 do not compile, 14 missed. Nine of the missed ones are in `grantable`, which
-only a spent budget reaches, one in `recover_exclusive` for single endpoints, and four are
-the forwarding below. So all of them are in known gaps. The night job also runs the tests
-of `ritsu`, which know budgets and single endpoints.
+**First measurement**, one seventh of each area at 635a81ed, with the tests of the crate
+and the derived checks together:
+
+| Area | Noticed | Share |
+| --- | --- | --- |
+| channel | 36 of 39 | 92% |
+| sync | 12 of 12 | 100% |
+| primitives | 44 of 45 | 98% |
+| HTTP parser | 60 of 64 | 94% |
+| Together | 152 of 160 | 95% |
+
+A mutation that makes the tests hang counts as noticed, which are 8 of these. Mutations
+that do not compile are left out. The other six parts follow in the next nights, so these
+shares are a sample.
+
+The eight survivors: three change nothing that anyone can observe, three make a
+difference that is not worth a test, and two showed a missing test, for
+`ManualResetEvent::is_set` and `Address::is_closed`. Both have one now. None is a fault
+in the code.
+
+[mutation-gaps.txt](mutation-gaps.txt) lists the accepted ones with a reason.
+[mutation-gaps.py](../scripts/mutation-gaps.py) fails the night job for a survivor that is
+not in it, and prints the share and the number of entries that nobody has looked at. An
+entry names the source line and not its number. If that line changes, the entry no longer
+applies and the survivor counts as new.
+
+With the derived checks alone, fair.rs and fair/reservation.rs had 14 survivors of 36. Nine
+are in `grantable`, which only a spent budget reaches, one is for single endpoints and
+four are the forwarding below.
 
 ### The fault that is none
 
@@ -279,12 +334,12 @@ can go, once the proof of the queue is adapted, or stay as a shortcut.
 | Module for atomics, locks and time | Done for the channel. Plan [above](#replacing-the-two-loom-crates) |
 | Simulated events, sockets and clock | Done. The first user is the prototype of the task core |
 | Semaphore, Mutex, RwLock, oneshot | Done |
-| Gate | Done, with 5 rows checked and 44 with a reason |
-| Notify | Needs the number of waiting calls in a step, because a signal is stored only if nobody waits |
+| Gate | Done, with 8 rows checked and 42 with a reason |
+| Notify, AutoResetEvent, CancellationToken, broadcast, watch | Done |
+| JoinSet | Waits for the task core, because it needs an executor |
 | Nightly jobs: 20 times the seeds, ThreadSanitizer, mutations | See [deep-checks.yml](../.github/workflows/deep-checks.yml). ThreadSanitizer found nothing in its first run in CI |
 | Wrong use that must not compile | Done for tasks and guards, see [misuse.md](../crates/ritsu-check/src/misuse.md) |
-| watch, broadcast | Open |
 
-Gaps of the channel: `recv_blocking` and `recv_batch_blocking`, the close by the last
-endpoint, unbounded and single endpoints, budgets, wakers that panic. The present tests
-of `ritsu` cover them.
+Gaps of the channel: unbounded and single endpoints, budgets, wakers that panic. The present
+tests of `ritsu` cover them. `watch` has no check of `send_modify`, which is a loop of two
+steps.

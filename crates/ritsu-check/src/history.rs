@@ -89,6 +89,12 @@ impl<O, R> History<O, R> {
         OpId(self.records.len() - 1)
     }
 
+    /// Let an operation take effect as early as `since`, before it started. See
+    /// [`crate::Spec::may_be_stale`].
+    pub fn stale(&mut self, id: OpId, since: u64) {
+        self.records[id.0].start = since;
+    }
+
     /// When an operation started.
     pub fn start(&self, id: OpId) -> u64 {
         self.records[id.0].start

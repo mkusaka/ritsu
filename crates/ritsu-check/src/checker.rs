@@ -7,7 +7,7 @@
 //! An asynchronous operation is not one event but a short chain of them: it joins
 //! its line, may lose a unit, takes effect or leaves. Each has a point inside
 //! its own interval.
-use crate::{Dropped, End, History, Interval, Line, Rule, Spec};
+use crate::{Change, Dropped, End, History, Interval, Line, Rule, Spec};
 use std::{
     collections::HashSet,
     fmt::{self, Debug},
@@ -30,6 +30,8 @@ impl fmt::Display for Violation {
 enum Kind {
     // The first pending poll.
     Join,
+    // The same within a poll that returned ready, where nobody can see it.
+    MayJoin,
     // A wake was used up without a unit.
     Lose,
     // The value that the caller saw.
@@ -138,7 +140,7 @@ fn events<S: Spec>(initial: &S, history: &History<S::Op, S::Ret>) -> Vec<Event> 
         if let (true, [], End::Ready(at, _)) = (queues, &call.pending[..], &call.end) {
             // It can queue and be served within one poll, and others who come in
             // between are behind it.
-            add(Kind::Join, *at);
+            add(Kind::MayJoin, *at);
         }
         if let (Some(line), Some((first, later))) = (line, call.pending.split_first()) {
             add(Kind::Join, first.at);
@@ -258,12 +260,27 @@ impl<S: Spec> Search<'_, S> {
         let place = world.waiting.iter().position(|w| w.record == record);
         let (claimed, entitled) = world.entitled(line, place);
         match kind {
-            Kind::Join => world.waiting.push(Waiting {
-                record,
-                line: line.expect("only lines are joined").id,
-                needs: line.expect("only lines are joined").needs,
-                overdue: false,
-            }),
+            Kind::Join | Kind::MayJoin => {
+                if matches!(kind, Kind::MayJoin) {
+                    out.push(world.clone());
+                }
+                let line = line.expect("only lines are joined");
+                world.waiting.push(Waiting {
+                    record,
+                    line: line.id,
+                    needs: line.needs,
+                    overdue: false,
+                });
+                if !world.spec.waiting(Change::Joined, world.waiting.len()) {
+                    if matches!(kind, Kind::MayJoin) {
+                        return None;
+                    }
+                    return Some(format!(
+                        "#{record} {:?} waited, although {:?} had something for it",
+                        call.op, world.spec
+                    ));
+                }
+            }
             Kind::Lose => {
                 if entitled {
                     return Some(format!(
@@ -306,6 +323,9 @@ impl<S: Spec> Search<'_, S> {
                 }
                 if let Some(place) = place {
                     world.waiting.remove(place);
+                    if !world.spec.waiting(Change::Served, world.waiting.len()) {
+                        return Some(format!("#{record} {:?} cannot be over", call.op));
+                    }
                 }
             }
             Kind::Perhaps => {
@@ -317,6 +337,9 @@ impl<S: Spec> Search<'_, S> {
             Kind::Leave => {
                 if let Some(place) = place {
                     world.waiting.remove(place);
+                    if !world.spec.waiting(Change::Left, world.waiting.len()) {
+                        return Some(format!("#{record} {:?} cannot be over", call.op));
+                    }
                 }
             }
         }

@@ -3,7 +3,7 @@
 Compares docs/concurrent-types.txt with the public structs of crates/ritsu/src. A file
 counts if it uses locks or atomics, or lies in channel/ or sync/. A line of the list is
 
-    path  Type, Type  check TEST::NAME        derived by ritsu-check
+    path  Type, Type  check TEST::NAME, ...   derived by ritsu-check
     path  Type, Type  none YYYY-MM-DD reason  no specification yet, or none needed
 
 See docs/checking.md.
@@ -34,19 +34,22 @@ def problems(root, text, today):
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.startswith("#"):
             continue
-        row = re.fullmatch(r"(\S+)  (\w+(?:, \w+)*)  (?:check (\w+)::(\w+)|none (\S+) (\S.*))", line)
+        row = re.fullmatch(r"(\S+)  (\w+(?:, \w+)*)  (?:check (\w+::\w+(?:, \w+::\w+)*)|none (\S+) (\S.*))", line)
         if not row:
             yield f"line {number} has another form: {line}"
             continue
-        path, types, test, name, date, _ = row.groups()
+        path, types, checks, date, _ = row.groups()
         for kind in types.split(", "):
             if (path, kind) in listed:
                 yield f"line {number} repeats {path} {kind}"
             listed[path, kind] = number
-        if test:
-            client = root / f"crates/ritsu-check/tests/{test}.rs"
-            if not client.exists() or not re.search(rf"check!\(\s*{name},", client.read_text()):
-                yield f"line {number} names a missing check {test}::{name}"
+        if checks:
+            for check in checks.split(", "):
+                test, name = check.split("::")
+                client = root / f"crates/ritsu-check/tests/{test}.rs"
+                # A client can define its checks with a macro of its own.
+                if not client.exists() or not re.search(rf"\w+!\(\s*{name},", client.read_text()):
+                    yield f"line {number} names a missing check {check}"
         else:
             try:
                 if datetime.date.fromisoformat(date) > today:

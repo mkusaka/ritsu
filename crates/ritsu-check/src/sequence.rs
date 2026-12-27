@@ -11,7 +11,7 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
-const SLOTS: usize = 7;
+const SLOTS: usize = crate::CLIENTS;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Step<O> {
@@ -30,7 +30,7 @@ pub(crate) fn generate<S: Generate>(rng: &mut Rng, initial: &S, length: usize) -
             let slot = rng.below(SLOTS);
             match rng.below(20) {
                 0..=9 => {
-                    let op = initial.op(rng, serial as u32);
+                    let op = initial.op_of(rng, serial as u32, slot);
                     Step::Start(slot, op, rng.chance(90))
                 }
                 10..=16 => Step::Poll(slot),

@@ -35,13 +35,14 @@ pub use locks::{
 };
 
 use crate::primitives::{wake_batch, RegisteredTickets, Ticket};
+use crate::sys::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex as Cell,
+};
 use std::{
     future::Future,
     pin::Pin,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex as Cell,
-    },
+    sync::Arc,
     task::{Context, Poll},
 };
 use verus_async::sticky_broadcast;

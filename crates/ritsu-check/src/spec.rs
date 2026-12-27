@@ -34,6 +34,32 @@ pub trait Spec: Clone + Eq + Hash + Debug + Send + Sync + 'static {
     fn set_aside(&self, _op: &Self::Op) -> Option<Self::Ret> {
         None
     }
+
+    /// Whether this call reads memory without a lock, so that it can miss what
+    /// another thread has just finished. C11 allows that if nothing else orders the
+    /// two. Only Loom shows it, and there the call can be explained at any moment
+    /// since the previous call of its own thread.
+    fn may_be_stale(&self, _op: &Self::Op) -> bool {
+        false
+    }
+
+    /// The number of calls that wait in a line is now `calls`. A type whose steps
+    /// depend on it, such as a signal that is stored only if nobody waits, keeps the
+    /// number in its state. False means that this change is impossible here.
+    fn waiting(&mut self, _change: Change, _calls: usize) -> bool {
+        true
+    }
+}
+
+/// Why the number of waiting calls changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Change {
+    /// A call found nothing for it and waits.
+    Joined,
+    /// A waiting call returned. Its step ran before.
+    Served,
+    /// A waiting call was dropped.
+    Left,
 }
 
 /// The effect of a call that was dropped before it returned.

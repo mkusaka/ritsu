@@ -10,6 +10,9 @@ use std::{
     },
 };
 
+/// The highest number of clients in a run.
+pub const CLIENTS: usize = 7;
+
 /// Random starting points and operations.
 pub trait Generate: Spec {
     /// An initial state, for example an empty queue with some capacity.
@@ -17,6 +20,23 @@ pub trait Generate: Spec {
     /// A call on an object that started as `self`. `serial` is different for
     /// each operation of a run, so use it as the payload.
     fn op(&self, rng: &mut Rng, serial: u32) -> Self::Op;
+    /// A call of one client. A client has one call at a time, so it can own an
+    /// endpoint that a call borrows exclusively. There are [`CLIENTS`] at most.
+    fn op_of(&self, rng: &mut Rng, serial: u32, _client: usize) -> Self::Op {
+        self.op(rng, serial)
+    }
+    /// Clients that take part in every run on several threads, also if they have
+    /// no other call than [`Generate::last`].
+    fn clients(&self) -> usize {
+        0
+    }
+    /// The last call of a client on its own thread. It is never dropped. If it
+    /// makes every call of the others return, as the end of the last sender does, then
+    /// a run may also contain calls that block their thread: a lost wake then ends
+    /// in a deadlock, which Loom and Shuttle report.
+    fn last(&self, _client: usize) -> Option<Self::Op> {
+        None
+    }
 }
 
 /// The real type behind the operations of a specification.
