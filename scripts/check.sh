@@ -4,6 +4,15 @@ cd "$(dirname "$0")/.."
 if [[ $(uname -sm) == 'Darwin arm64' ]]; then
   export VERUS="${VERUS:-$PWD/.tools/verus-arm64-macos/verus}"
 fi
+# Repeat stored answers of the verifier for the same input. See docs/ci.md.
+if [[ -f "${VERUS:-.tools/verus-x86-linux/verus}" ]]; then
+  VERUS=$(python3 scripts/cached-verus.py --install "${VERUS:-.tools/verus-x86-linux/verus}")
+  export VERUS
+fi
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+  IRC11_VERUS=$(python3 scripts/cached-verus.py --install "$IRC11_VERUS")
+  export IRC11_VERUS
+fi
 case "${1:-all}" in
   fast)
     cargo +ohm check --workspace --all-targets --locked
@@ -12,11 +21,7 @@ case "${1:-all}" in
   stable)
     python3 scripts/test-run-proofs.py
     python3 scripts/test-mutate.py
-    python3 scripts/test-decisions.py
-    python3 scripts/decisions.py
     python3 scripts/tcb.py
-    # The runner names the production lines that changed when one fails.
-    python3 scripts/run-proofs.py scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue}.py
     cargo +stable fmt --all -- --check
     cargo +stable clippy --workspace --all-targets --locked -- -D warnings
     cargo +stable nextest run --workspace --locked
@@ -112,6 +117,7 @@ case "${1:-all}" in
     cargo +stable fmt --all -- --check
     python3 scripts/tcb.py
     python3 scripts/proof-coverage.py --check
+    python3 scripts/decisions.py
     python3 scripts/run-proofs.py --changed "${@:2}"
     ;;
   temporal)
@@ -142,6 +148,8 @@ case "${1:-all}" in
       esac
       roots+=("$model")
     done
+    # Source checks need no build. The runner names the production lines that changed when one fails.
+    if [[ $1 != runtime-proofs ]]; then roots+=(scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue}.py); fi
     python3 scripts/run-proofs.py "${roots[@]}"
     ;;
   all)

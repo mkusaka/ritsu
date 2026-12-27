@@ -23,12 +23,15 @@ from pathlib import Path
 import platform
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 import tarfile
 import time
 import traceback
 import urllib.request
+
+from proof_inputs import reached
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ".tools/proof-cache"
@@ -55,33 +58,10 @@ SUITES = {
 TLA_REVISION = "ff97d67bd2dd1e3f277dbf182d4c907aa7b0eee8"
 TLA_DIGEST = "4029d04ac2ac78bf94dd99a0bea9b98accd77aa80344187c17817f7ac3902864"
 
-INCLUDE = re.compile(r'include(?:_str|_bytes)?!\s*[({\[]\s*"([^"]+)"|\bpath\s*=\s*"([^"]+)"')
-MODULE = re.compile(r"\bmod\s+(\w+)\s*;")
-
 
 def inputs(root, start, cache):
-    """Files that start can read, by a scan that may only include too many.
-
-    It also follows include! inside macro definitions and inactive cfg, and
-    keeps every location where a module could live.
-    """
-    seen, queue = set(), [Path(os.path.normpath(root / start))]
-    while queue:
-        path = queue.pop()
-        if path in seen or not path.is_file():
-            continue
-        seen.add(path)
-        if path.suffix != ".rs":
-            continue
-        if path not in cache:
-            text = path.read_text()
-            found = [path.parent / (a or b) for a, b in INCLUDE.findall(text)]
-            for name in MODULE.findall(text):
-                for base in (path.parent, path.parent / path.stem):
-                    found += [base / f"{name}.rs", base / name / "mod.rs"]
-            cache[path] = [Path(os.path.normpath(p)) for p in found]
-        queue += cache[path]
-    return {p.relative_to(root).as_posix() for p in seen if p.is_relative_to(root)}
+    """Files below root that start can read, by a scan that may only include too many."""
+    return {p.relative_to(root).as_posix() for p in reached([root / start], cache) if p.is_relative_to(root)}
 
 
 class Checks:
@@ -98,6 +78,11 @@ class Checks:
         # A debug build of the weak-memory verifier needs a deeper stack.
         self.environment.setdefault("RUST_MIN_STACK", str(64 * 1024 * 1024))
         self.versions = {}
+
+    def launcher(self):
+        """The verifier for source checks. It stores the answer of each negative control."""
+        install = [sys.executable, str(Path(__file__).with_name("cached-verus.py")), "--install", self.verus]
+        return subprocess.run(install, stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
 
     def kind(self, name):
         if name.endswith(".py"):
@@ -167,9 +152,13 @@ class Checks:
 
     def forget(self, days=30):
         """Drop results that no run has used for a while."""
+        old = time.time() - days * 86400
         for path in (self.cache / "passed").glob("*"):
-            if path.stat().st_mtime < time.time() - days * 86400:
+            if path.stat().st_mtime < old:
                 path.unlink(missing_ok=True)
+        for path in (self.cache / "verus").glob("*"):
+            if path.stat().st_mtime < old:
+                shutil.rmtree(path, ignore_errors=True)
 
     def record(self, name, started):
         """Store a pass unless an input changed while the check ran."""
@@ -287,8 +276,9 @@ def trace(output, script):
 
 def verify(checks, name):
     start = time.monotonic()
+    environment = dict(checks.environment, VERUS=checks.launcher()) if checks.kind(name) == "script" else checks.environment
     result = subprocess.run(
-        checks.command(name), cwd=checks.root, env=checks.environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+        checks.command(name), cwd=checks.root, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
     )
     return result.returncode, result.stdout, time.monotonic() - start
 

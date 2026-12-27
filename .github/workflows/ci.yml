@@ -129,6 +129,8 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - run: python3 scripts/test-proof-coverage.py
+      # Reads links in every page, so it runs for every change
+      - run: python3 scripts/test-decisions.py && python3 scripts/decisions.py
       - run: |
           result=0
           python3 scripts/proof-coverage.py --check || result=$?
