@@ -3,6 +3,7 @@ use crate::{
     engine::{Loom, Shuttle, Threads},
     program, sequence,
     sim::{Faults, World},
+    stall::Stalls,
     Generate, Rng, Subject,
 };
 use std::{
@@ -317,6 +318,20 @@ pub fn shuttle<S: Generate, A: Subject<S>>(site: Site, effort: Effort) {
 }
 
 fn random_orders(seed: u64, orders: usize, test: impl Fn() + Send + Sync + 'static) {
+    // Few forced switches find other faults than many random ones.
+    if seed % 2 == 0 {
+        let order = shuttle::scheduler::RandomScheduler::new_from_seed(seed, orders);
+        run_orders(order, test);
+    } else {
+        let order = shuttle::scheduler::PctScheduler::new_from_seed(seed, 3, orders);
+        run_orders(order, test);
+    }
+}
+
+fn run_orders(
+    order: impl shuttle::scheduler::Scheduler + 'static,
+    test: impl Fn() + Send + Sync + 'static,
+) {
     let mut config = shuttle::Config::new();
     config.failure_persistence = shuttle::FailurePersistence::None;
     config.silence_warnings = true;
@@ -325,22 +340,41 @@ fn random_orders(seed: u64, orders: usize, test: impl Fn() + Send + Sync + 'stat
         shuttle::thread::spawn(|| ());
         test();
     };
-    // Few forced switches find other faults than many random ones.
-    if seed % 2 == 0 {
-        let order = shuttle::scheduler::RandomScheduler::new_from_seed(seed, orders);
-        shuttle::Runner::new(order, config).run(test);
-    } else {
-        let order = shuttle::scheduler::PctScheduler::new_from_seed(seed, 3, orders);
-        shuttle::Runner::new(order, config).run(test);
-    }
+    shuttle::Runner::new(order, config).run(test);
 }
+
+type Order = fn(u64, usize, Box<dyn Fn() + Send + Sync>);
 
 #[doc(hidden)]
 pub fn simulate(
     site: Site,
+    effort: (u64, usize),
+    faults: Faults,
+    test: impl Fn(World, Rng) + Send + Sync + 'static,
+) {
+    simulate_in(site, effort, faults, test, |seed, orders, test| {
+        random_orders(seed, orders, test)
+    });
+}
+
+#[doc(hidden)]
+pub fn simulate_stalls(
+    site: Site,
+    effort: (u64, usize),
+    faults: Faults,
+    test: impl Fn(World, Rng) + Send + Sync + 'static,
+) {
+    simulate_in(site, effort, faults, test, |seed, orders, test| {
+        run_orders(Stalls::new(seed, orders), test)
+    });
+}
+
+fn simulate_in(
+    site: Site,
     (count, orders): (u64, usize),
     faults: Faults,
     test: impl Fn(World, Rng) + Send + Sync + 'static,
+    order: Order,
 ) {
     announce_panics();
     let test = Arc::new(test);
@@ -348,7 +382,7 @@ pub fn simulate(
         let test = test.clone();
         COMMAND.set(Some(site.command(seed)));
         let run = move || test(World::new(!seed, faults), Rng::new(seed));
-        let result = catch_unwind(AssertUnwindSafe(|| random_orders(seed, orders, run)));
+        let result = catch_unwind(AssertUnwindSafe(|| order(seed, orders, Box::new(run))));
         COMMAND.set(None);
         if let Err(panic) = result {
             let (check, reason) = (site.check, message(&*panic));
@@ -368,8 +402,20 @@ pub fn simulate(
 ///
 /// The pair holds the number of seeds and of random orders for each. The run fails
 /// if a thread panics or if all of them are blocked.
+///
+/// With the word `stalls` before the program, one thread at a time is held up for up to
+/// hundreds of steps of the others. That finds faults in a window between two operations
+/// which is too narrow for other orders.
 #[macro_export]
 macro_rules! simulate {
+    ($name:ident, $effort:expr, $faults:expr, stalls $test:expr) => {
+        #[test]
+        #[cfg_attr(miri, ignore = "Shuttle switches stacks")]
+        fn $name() {
+            let site = $crate::site!($name);
+            $crate::simulate_stalls(site, $effort, $faults, $test);
+        }
+    };
     ($name:ident, $effort:expr, $faults:expr, $test:expr) => {
         #[test]
         #[cfg_attr(miri, ignore = "Shuttle switches stacks")]
