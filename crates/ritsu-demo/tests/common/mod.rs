@@ -15,8 +15,11 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
-    time::{Duration, Instant},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        mpsc::RecvTimeoutError,
+    },
+    time::Duration,
 };
 
 pub type Web = Client<HttpsConnector>;
@@ -139,14 +142,22 @@ impl Server {
 
     /// Wait for the exit, blocking this thread.
     pub fn wait(&mut self, limit: Duration) -> ExitStatus {
-        let end = Instant::now() + limit;
-        loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                return status;
+        // Do not poll. On macOS a sleep of 5 ms can take 100 and would count
+        // as part of the shutdown.
+        let (done, late) = std::sync::mpsc::channel::<()>();
+        let pid = self.pid().to_string();
+        let guard = std::thread::spawn(move || {
+            let late = late.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
+            if late {
+                let _ = Command::new("kill").args(["-KILL", &pid]).status();
             }
-            assert!(Instant::now() < end, "still running: {}", read(&self.log));
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            late
+        });
+        let status = self.child.wait().unwrap();
+        drop(done);
+        let late = guard.join().unwrap();
+        assert!(!late, "still running: {}", read(&self.log));
+        status
     }
 
     /// Resident memory in KiB, as reported by the system.

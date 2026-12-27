@@ -51,7 +51,7 @@ def project():
     waiting = capture(r'rung = match deadline\.map\(\|at\| at\.saturating_duration_since\(Instant::now\(\)\)\) \{\s*'
                       r'None => self\.changed\.wait\(rung\)\.unwrap\(\),\s*'
                       r'Some\(Duration::ZERO\) => return (false|true),\s*'
-                      r'Some\(rest\) => self\.changed\.wait_timeout\(rung, rest\)\.unwrap\(\)\.0,\s*\};')
+                      r'Some\(rest\) => self\.changed\.wait_timeout\(&self\.rung, rung, rest\),\s*\};')
     wait = capture(r'(rung = match deadline\.map[\s\S]*?\};)')
     bell = change(bell, 'while !*rung {', 'if !*rung {')
     bell = change(bell, wait, 'return if expired {Some(' + waiting + ')} else {None};')

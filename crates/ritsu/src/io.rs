@@ -20,6 +20,8 @@ pub(crate) mod worker;
 pub(crate) mod worker;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use driver::shutdown_idle_reactor;
+#[cfg(target_os = "macos")]
+pub(crate) use driver::Alert;
 pub use driver::Async;
 pub use polling::{PollRead, PollState, PollWrite};
 mod interval;

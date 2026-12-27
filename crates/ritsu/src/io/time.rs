@@ -2,11 +2,12 @@
 //! A timer waits in the store of the driver that polls it, or with the
 //! process-wide thread if there is none. See docs/time.md.
 use super::worker::{self, Store};
+use crate::timed::TimedCondvar;
 use std::{
     collections::BTreeMap,
     future::Future,
     pin::Pin,
-    sync::{Arc, Condvar, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
@@ -140,13 +141,14 @@ impl Pending {
 #[derive(Default)]
 struct Deadlines {
     worker: Option<std::thread::JoinHandle<()>>,
+    // Of the current worker. An old one that has not left yet has its own.
+    changed: Arc<TimedCondvar>,
     waiting: Option<Instant>,
     pending: Pending,
 }
 #[derive(Default)]
 struct Clock {
     state: Mutex<Deadlines>,
-    changed: Condvar,
 }
 fn clock() -> &'static Clock {
     static CLOCK: OnceLock<Clock> = OnceLock::new();
@@ -176,9 +178,7 @@ pub fn shutdown_idle_timer() -> std::io::Result<bool> {
             return Ok(false);
         };
         state.waiting = None;
-        // Notify before unlocking so the old waiter cannot steal a
-        // notification intended for a replacement.
-        clock.changed.notify_all();
+        state.changed.notify_one();
         worker
     };
     worker
@@ -188,7 +188,7 @@ pub fn shutdown_idle_timer() -> std::io::Result<bool> {
 }
 
 impl Clock {
-    fn run(&self) {
+    fn run(&self, changed: &TimedCondvar) {
         let me = std::thread::current().id();
         let mut state = self.state.lock().unwrap();
         while drives_clock(state.worker.as_ref().map(|w| w.thread().id() == me)) {
@@ -200,9 +200,9 @@ impl Clock {
                 let _ = crate::blocking::isolated(|| wake.wake());
                 state = self.state.lock().unwrap();
             } else if let Some(due) = wait {
-                state = self.changed.wait_timeout(state, due - now).unwrap().0;
+                state = changed.wait_timeout(&self.state, state, due - now);
             } else {
-                state = self.changed.wait(state).unwrap();
+                state = changed.wait(state).unwrap();
             }
         }
     }
@@ -217,11 +217,13 @@ impl Clock {
         if state.worker.is_none() {
             // The worker must acquire this lock before taking its first
             // deadline. Publish its identity and the entry together.
+            let changed = Arc::<TimedCondvar>::default();
+            let own = changed.clone();
             match std::thread::Builder::new()
                 .name("ritsu-timers".into())
-                .spawn(move || self.run())
+                .spawn(move || self.run(&own))
             {
-                Ok(worker) => state.worker = Some(worker),
+                Ok(worker) => (state.worker, state.changed) = (Some(worker), changed),
                 Err(error) => {
                     drop(state);
                     panic!("cannot start timer thread: {error}");
@@ -234,9 +236,10 @@ impl Clock {
         };
         let (expired, old, unused) = state.pending.place(key, next);
         let signal = !expired && advance_sleep(&mut state.waiting, due);
+        let signal = signal.then(|| state.changed.clone());
         drop(state);
-        if signal {
-            self.changed.notify_one()
+        if let Some(changed) = signal {
+            changed.notify_one()
         }
         retire_wakers(old, unused);
         (!expired).then_some(key)

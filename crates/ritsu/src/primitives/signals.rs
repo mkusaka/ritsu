@@ -1,14 +1,16 @@
 //! Coalescing asynchronous notifications and single-consumer thread parking.
 use super::{release, take_signal, Acquire, Pool, RegisteredTickets, Shared};
+// The name that the shared parking steps expect.
+use crate::timed::TimedCondvar as Condvar;
 use std::{
     future::Future,
     pin::Pin,
     sync::{
         atomic::{AtomicU8, Ordering},
-        Arc, Condvar, Mutex,
+        Arc, Mutex,
     },
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// A signal for one waiting task at a time.
@@ -158,12 +160,15 @@ impl Parker {
         if self.0.claim() {
             return true;
         }
-        let guard = self.0.sleeping.lock().unwrap();
-        let (_guard, _) = self
-            .0
-            .changed
-            .wait_timeout_while(guard, duration, |_| self.0.waiting())
-            .unwrap();
+        let start = Instant::now();
+        let mut guard = self.0.sleeping.lock().unwrap();
+        while self.0.waiting() {
+            let rest = duration.saturating_sub(start.elapsed());
+            if rest.is_zero() {
+                break;
+            }
+            guard = self.0.changed.wait_timeout(&self.0.sleeping, guard, rest);
+        }
         self.0.finish()
     }
 }

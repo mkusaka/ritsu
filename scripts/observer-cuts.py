@@ -179,8 +179,13 @@ def check_park(word, public):
     exact(parker, "fn park(", "self.0.park();")
     exact(parker, "fn park_timeout(", """
         if self.0.claim(){return true;}
-        let guard=self.0.sleeping.lock().unwrap();
-        let (_guard,_)=self.0.changed.wait_timeout_while(guard,duration,|_|self.0.waiting()).unwrap();
+        let start=Instant::now();
+        let mut guard=self.0.sleeping.lock().unwrap();
+        while self.0.waiting(){
+            let rest=duration.saturating_sub(start.elapsed());
+            if rest.is_zero(){break;}
+            guard=self.0.changed.wait_timeout(&self.0.sleeping,guard,rest);
+        }
         self.0.finish()
     """)
     exact(body(public, "impl Unparker"), "fn unpark(", "self.0.wake();")

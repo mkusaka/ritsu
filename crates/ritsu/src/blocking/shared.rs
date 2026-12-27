@@ -255,6 +255,8 @@ impl Elastic {
             if state.threads > state.limit {
                 break;
             }
+            // Nobody notices if an idle thread leaves a little later, and many
+            // threads wait here.
             let (next, wait) = self.work.wait_timeout(state, self.keep_alive).unwrap();
             state = next;
             // A job can arrive just as the wait ends. Its submitter counted on

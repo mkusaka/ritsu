@@ -61,6 +61,9 @@ impl Table {
         }
     }
 }
+/// The longest timeout given to kevent, in case a kernel rejects very long
+/// ones. Waking up once a day costs nothing.
+const LONGEST: Duration = Duration::from_secs(24 * 60 * 60);
 pub(super) type Events = Vec<Event>;
 /// The token of a registration and the descriptor number it reserves.
 pub(super) type Key = (u64, RawFd);
@@ -269,9 +272,6 @@ impl Reactor {
         due: Option<Instant>,
         _: &mut Alarm,
     ) -> rustix::io::Result<()> {
-        // In case a kernel rejects very long timeouts. Waking up once a day
-        // costs nothing.
-        const LONGEST: Duration = Duration::from_secs(24 * 60 * 60);
         let left = due.map(|due| due.saturating_duration_since(Instant::now()));
         self.wait(events, left.map(|left| left.min(LONGEST)))
     }
@@ -366,6 +366,32 @@ impl Reactor {
             let _ = change(&self.queue, raw, Flags::DELETE, key);
         });
         self.occupancy.set(table.live.len());
+    }
+}
+
+/// A wait with a limit that another thread can end. For one waiter at a time.
+pub(crate) struct Alert(Arc<Reactor>);
+impl Alert {
+    /// None if the system has no descriptor left.
+    pub(crate) fn new() -> Option<Self> {
+        if cfg!(miri) {
+            return None;
+        }
+        let queue = Reactor::create().ok()?;
+        queue.enable_interrupt().ok()?;
+        Some(Self(queue))
+    }
+    /// Returns after a trigger, also an earlier one, or once the limit has
+    /// passed. Can return early.
+    pub(crate) fn wait(&self, limit: Duration) {
+        let mut events = Events::with_capacity(1);
+        if self.0.wait(&mut events, Some(limit.min(LONGEST))).is_err() {
+            // Not expected. The caller looks again, so do not let it spin.
+            std::thread::sleep(limit.min(Duration::from_millis(1)));
+        }
+    }
+    pub(crate) fn trigger(&self) {
+        self.0.interrupt();
     }
 }
 

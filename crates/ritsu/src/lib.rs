@@ -44,3 +44,4 @@ pub mod supervisor;
 mod sys;
 pub mod task_local;
 pub mod time;
+mod timed;

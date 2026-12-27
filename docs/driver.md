@@ -185,6 +185,51 @@ the clock and fires what is due.
 The timerfd shares the token of the interrupt. If the watchdog takes its event,
 it sends an interrupt, and it fires the due timers itself.
 
+## Timed waits outside of the driver
+
+On macOS, `Condvar::wait_timeout` and `thread::park_timeout` can end 160 ms late.
+The delay does not depend on the length of the wait. These are 10 waits of 1 s per kind
+in the [first run](https://github.com/mkusaka/ritsu/actions/runs/52106519904) on
+macos-15:
+
+| Wait | Least | Median | Most |
+|---|---:|---:|---:|
+| Worker driver, kevent | 0.2 ms | 2.8 ms | 7.4 ms |
+| Timer thread, on a condition variable then | 9.4 ms | 92 ms | 160 ms |
+| `thread::park_timeout` | 3.7 ms | 89 ms | 151 ms |
+| `Condvar::wait_timeout` | 3.0 ms | 94 ms | 160 ms |
+
+A wait whose end a user can see therefore uses `TimedCondvar` in
+[timed.rs](../crates/ritsu/src/timed.rs). A timed wait blocks in a kqueue of its own
+there, and a wait without a limit still blocks in the condition variable. The kqueue
+is created by the first timed wait. If the process has no descriptor left, the wait
+falls back to the condition variable. On other systems the type is only that.
+
+| Wait | On macOS |
+|---|---|
+| `Parker::park_timeout`, for code outside of an executor | kqueue |
+| End of the workers and of a graceful drain in a bounded shutdown | kqueue |
+| Timer thread | kqueue |
+| Worker driver, reactor thread and watchdog | kqueue, as before |
+| Keep-alive of a blocking thread | Condition variable. Nobody waits for its end |
+| Retry of 1 ms after a failed queue or terminal | Sleep. These only prevent a tight loop |
+| Poll every 100 ms for an orphaned child that cannot be watched | Sleep. It only collects the process |
+
+**No lost wake.** The waiter says under the mutex which way it is going to block. A
+notifier changes the condition under the same mutex, so it either sees that choice or
+the waiter sees the change. An event sent before the wait stays in the kqueue. A late
+one ends a later wait early, and each caller checks its condition in a loop. The
+[Loom model](../crates/ritsu/loom/tests/timed.rs) covers both kinds of wait, with
+notifications inside and outside of the mutex.
+
+**Budget of a bounded shutdown.** The demo may end 100 ms after its deadlines on the
+runner above. The worst times measured there were 15 ms until the signal arrived and
+56 ms for the exit of the process. Two waits with a limit follow each other in the
+runtime, for about 8 ms each. That adds up to 87 ms.
+
+NOTE_CRITICAL would end a wait within about 0.05 ms, but it asks the system to give up
+saving energy, and the budget does not need it.
+
 ## Sockets that move
 
 A socket registers with the driver of the thread that creates it, or with the

@@ -115,7 +115,8 @@ fn reap() {
             Ok(signals) => {
                 let _ = (&signals.socket).read(&mut [0; 64]);
             }
-            // Out of descriptors. Polling is slow but still reaps.
+            // Out of descriptors. Polling is slow but still reaps, and nobody
+            // notices if a sleep ends late.
             Err(_) => thread::sleep(Duration::from_millis(100)),
         }
     }

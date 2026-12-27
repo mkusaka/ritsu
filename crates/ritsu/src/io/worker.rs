@@ -296,7 +296,7 @@ impl Poller {
         }
         if self.driver.queue.failed() {
             // Interrupts may be lost too. Look at the token and the timers
-            // instead.
+            // instead. Late ends of these sleeps do not matter beside that.
             let timers = &self.driver.queue.deadlines;
             while token.parked() && timers.next().is_none_or(|due| due > Instant::now()) {
                 std::thread::sleep(Duration::from_millis(1));

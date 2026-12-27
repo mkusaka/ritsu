@@ -66,6 +66,7 @@ direct  crates/ritsu/src/runtime.rs set
 direct  crates/ritsu/src/runtime.rs spawn_observed
 direct  crates/ritsu/src/runtime/vacancy.rs update
 direct  crates/ritsu/src/supervisor.rs submit
+direct  crates/ritsu/src/timed/condvar.rs wait_timeout
 model-only  crates/verus-async/temporal/connect.rs
 model-only  crates/verus-memory/irc11/queue.rs
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
@@ -73,6 +74,7 @@ no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
 no-proof  crates/ritsu/src/io/plain.rs
 no-proof  crates/ritsu/src/runtime/returns.rs
 no-proof  crates/ritsu/src/runtime/vacancy.rs
+no-proof  crates/ritsu/src/timed/condvar.rs
 no-proof  crates/verus-memory/src/shard.rs
 no-proof  crates/verus-memory/src/slab.rs
 no-proof  crates/verus-memory/src/slot.rs

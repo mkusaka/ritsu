@@ -4,9 +4,9 @@
 //! keeps its thread. A bounded shutdown gives such a thread up. The thread
 //! still owns its tasks and destroys them itself once the call returns.
 use super::{Arc, Mutex, Runtime, Ticket};
+use crate::timed::TimedCondvar;
 use std::{
     fmt,
-    sync::Condvar,
     task::{Wake, Waker},
     thread,
     time::{Duration, Instant},
@@ -16,7 +16,8 @@ use std::{
 // under the lock, so it is never poisoned.
 pub(super) struct Exits {
     running: Mutex<Vec<bool>>,
-    changed: Condvar,
+    // Only the thread that shuts the runtime down waits.
+    changed: TimedCondvar,
     #[cfg(feature = "diagnostics")]
     labels: Vec<Arc<crate::diagnostics::Labels>>,
 }
@@ -27,7 +28,7 @@ pub(super) struct Exit(Arc<Exits>, usize);
 impl Drop for Exit {
     fn drop(&mut self) {
         self.0.running.lock().unwrap()[self.1] = false;
-        self.0.changed.notify_all();
+        self.0.changed.notify_one();
     }
 }
 
@@ -35,7 +36,7 @@ impl Exits {
     pub(super) fn new(workers: usize) -> Arc<Self> {
         Arc::new(Self {
             running: Mutex::new(vec![true; workers]),
-            changed: Condvar::new(),
+            changed: TimedCondvar::default(),
             #[cfg(feature = "diagnostics")]
             labels: (0..workers).map(|_| Arc::default()).collect(),
         })
@@ -67,7 +68,7 @@ impl Exits {
                         })
                         .collect();
                 }
-                Some(rest) => self.changed.wait_timeout(running, rest).unwrap().0,
+                Some(rest) => self.changed.wait_timeout(&self.running, running, rest),
             };
         }
     }
@@ -143,7 +144,7 @@ impl std::error::Error for ShutdownTimeout {}
 #[derive(Default)]
 struct Bell {
     rung: Mutex<bool>,
-    changed: Condvar,
+    changed: TimedCondvar,
 }
 
 impl Wake for Bell {
@@ -161,7 +162,7 @@ impl Bell {
             rung = match deadline.map(|at| at.saturating_duration_since(Instant::now())) {
                 None => self.changed.wait(rung).unwrap(),
                 Some(Duration::ZERO) => return false,
-                Some(rest) => self.changed.wait_timeout(rung, rest).unwrap().0,
+                Some(rest) => self.changed.wait_timeout(&self.rung, rung, rest),
             };
         }
         *rung = false;
