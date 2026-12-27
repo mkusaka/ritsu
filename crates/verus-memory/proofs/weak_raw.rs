@@ -57,6 +57,17 @@ fn nonfinal<T>(p:*mut Allocation<T>,s:Tracked<Pool<T>>,h:Tracked<Share<T>>)
 }
 
 type Slot<T>=PCell<Option<Counted<T>>>;
+fn saved_count<T>(source:&Counted<T>,Tracked(s):Tracked<&Pool<T>>)->(out:usize)
+    requires linked(source.ptr.as_ptr(),s),owns(s,&source.ownership@),
+    ensures out==s.count.value(),
+{
+    let tracked loan=source.ownership.borrow();
+    proof {loan.agree(&s.credit);}
+    let owner=wrap_owner(owner_pointer!(raw source.ptr));
+    let permission=Tracked(&s.count);
+    owner_count!(owner,[verus_exec_expr!(Tracked(loan.borrow()))],[sc permission])
+}
+
 fn anchor_lifetime<T>(value:T)->(out:T)
     requires size_of::<Allocation<T>>()>0,
         size_of::<Allocation<Slot<T>>>()>0,
@@ -90,14 +101,22 @@ fn anchor_lifetime<T>(value:T)->(out:T)
     // locked decrement. Only the anchor's own payload share survives.
     let held=fast(p,Tracked(&mut owners),owner,3).unwrap();
     let Tracked(owners)=nonfinal(p,Tracked(owners),held);
-    let body=ptr_ref(p as *const Allocation<T>,Tracked(owners.credit.borrow()));
-    let count=body.owners.load(Tracked(&owners.count));
-    let last=detach_last(observer.borrow_mut(Tracked(&mut permission)),count);
+    let stored=observer.borrow(Tracked(&permission)).as_ref().unwrap();
+    let count=saved_count(stored,Tracked(&owners));
+    let tracked unlocked;
+    let last=detach_then_unlock!(
+        count,verus_exec_expr!(observer.borrow_mut(Tracked(&mut permission))),
+        verus_exec_expr!({proof {unlocked=permission;}}),
+        detached=>verus_exec_expr!({
+            let closed=observer.borrow(Tracked(&unlocked));
+            assert(closed.is_none());
+            detached
+        })
+    );
+    let tracked permission=unlocked;
     let saved=last.unwrap();
     let payload=owner_pointer!(raw saved.ptr);
     let credit=saved.ownership;
-    let closed=observer.borrow(Tracked(&permission));
-    assert(closed.is_none());
     let result=release_share(payload,Tracked(owners),credit,|v:T| -> (x:T) ensures x==v, {
         let visible=observer.borrow(Tracked(&permission));
         assert(visible.is_none());

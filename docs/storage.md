@@ -3409,3 +3409,23 @@ may occur. The production `release_or_lock!` dispatch also selects
 whether the paired handle can be used in the slower release. The
 anchor is exclusively borrowed at the relevant cuts. The proof does
 not establish progress of the native mutex.
+
+### B279. Observing the anchor's own payload credit
+
+The final observation before detachment can use the anchor's retained
+fraction to borrow the initialized header. Only the count permission
+is supplied by the pool. Both the standalone weak client and boxed
+cancellation client use the same owner and field projection as
+`Strong::strong_count`. The SC read supplies its permission in place
+of the ordering argument. The existing iRC11 projection still checks
+the ordering. A forced count of two must prevent final detachment.
+
+### B280. Handing back the anchor permission before reentry
+
+Use `detach_then_unlock!` to transfer the exclusive anchor permission
+to an unlocked binding and inspect the same cell through that binding
+before returning the detached credit. The reentrant payload callback
+borrows the transferred permission. Both SC cancellation and standalone
+release now depend on this ordering. The permission handoff represents
+successful guard release. Mutex internals and OS wakeup are separate
+obligations.

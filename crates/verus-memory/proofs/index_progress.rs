@@ -98,14 +98,22 @@ mod cancelled_weak {
         assert(owners.count.value()==2 && roots.count.value()==2);
         let held=fast(payload,Tracked(&mut owners),remaining,seen).unwrap();
         let Tracked(owners)=nonfinal(payload,Tracked(owners),held);
-        let body=ptr_ref(payload as *const Allocation<T>,Tracked(owners.credit.borrow()));
-        let count=body.owners.load(Tracked(&owners.count));
-        let last=detach_last(observer.borrow_mut(Tracked(&mut permission)),count);
+        let stored=observer.borrow(Tracked(&permission)).as_ref().unwrap();
+        let count=saved_count(stored,Tracked(&owners));
+        let tracked unlocked;
+        let last=detach_then_unlock!(
+            count,verus_exec_expr!(observer.borrow_mut(Tracked(&mut permission))),
+            verus_exec_expr!({proof {unlocked=permission;}}),
+            detached=>verus_exec_expr!({
+                let closed=observer.borrow(Tracked(&unlocked));
+                assert(closed.is_none());
+                detached
+            })
+        );
+        let tracked permission=unlocked;
         let saved=last.unwrap();
         let saved_ptr=owner_pointer!(raw saved.ptr);
         let saved_credit=saved.ownership;
-        let closed=observer.borrow(Tracked(&permission));
-        assert(closed.is_none());
         let result=release_share(saved_ptr,Tracked(owners),saved_credit,|v:T| -> (x:T) ensures x==v, {
             let visible=observer.borrow(Tracked(&permission));
             assert(visible.is_none());

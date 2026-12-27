@@ -545,7 +545,7 @@ echo 'Negative control passed: outstanding borrows prevent final release.'
 # Using the pre-decrement count would leave the last anchor still open.
 cp -r crates/verus-memory/{src,proofs} "$tmp"
 "$verus" crates/verus-memory/proofs/weak_raw.rs
-sed -i 's/let count=body.owners.load(Tracked(\&owners.count));/let count=2usize;/' "$tmp/proofs/weak_raw.rs"
+sed -i 's/let count=saved_count(stored,Tracked(\&owners));/let count=2usize;/' "$tmp/proofs/weak_raw.rs"
 if "$verus" "$tmp/proofs/weak_raw.rs" --verify-root --verify-function anchor_lifetime >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'assert(closed.is_none());' "$tmp/log"; then

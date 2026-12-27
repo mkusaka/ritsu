@@ -102,10 +102,16 @@ macro_rules! owner_value {
     };
 }
 
-#[allow(unused_macros)] // The raw SC client needs no lock-side read.
+#[allow(unused_macros)]
 macro_rules! owner_count {
-    ($owner:expr, [$($loan:expr),*], [$($arg:expr),*]) => {
-        $owner.allocation($($loan),*).owners.load(COUNT_READ $(, $arg)*)
+    (@read $counter:expr, [sc $permission:expr]) => {
+        $counter.load($permission)
+    };
+    (@read $counter:expr, [$($arg:expr),*]) => {
+        $counter.load(COUNT_READ $(, $arg)*)
+    };
+    ($owner:expr, [$($loan:expr),*], $args:tt) => {
+        owner_count!(@read $owner.allocation($($loan),*).owners, $args)
     };
 }
 
