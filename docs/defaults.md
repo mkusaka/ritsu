@@ -1,5 +1,7 @@
 # Default I/O driver and worker backend
 
+The [1,000-connection experiments](polling.md) compare busy polling intervals and socket waiters.
+
 **Current defaults.** Workers wait for their own sockets and fire their own
 timers, on the mutex inbox backend. The owner chose the worker driver on
 2026-12-27, after [two complete runs without a broken limit](#two-runs-with-plain-sleeps-for-workers-without-sockets).
