@@ -39,7 +39,6 @@ Open rows are free to take. Remove a row once its fix is on main.
 | Area | Problem | Wanted | State |
 | --- | --- | --- | --- |
 | Sources | 170 include! and 251 macro_rules! uses at a834982 obscure navigation | No new step files without a proof client. Merge those with one user | Open |
-| Release | No license | Owner decision | Owner |
 
 ### Comparison with Tokio and smol
 

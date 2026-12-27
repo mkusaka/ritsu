@@ -70,3 +70,10 @@ temporal checks, controls and comparison builds. Install nightly with Miri
 before `bash scripts/check.sh miri`. A host permitting ring setup is
 required for `bash scripts/check.sh uring`. The strict job forbids fallback.
 See the ledger for the distinction between these tests and verification.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option. Unless you state otherwise, any
+contribution you submit for inclusion is dual licensed as above, without
+additional terms or conditions.
