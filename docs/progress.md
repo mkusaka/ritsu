@@ -2364,3 +2364,20 @@ cross-platform checks are separate gates.
 - Vectored cursor calls now preserve all input allocations across
   syscall errors. The new regression checks read-only failure and EOF.
   Physical queue ranks and full-map service are awaiting verification.
+
+## 2026-12-27 — Readiness, worker visibility and storage controls
+
+- [Stable](https://github.com/mkusaka/ritsu/actions/runs/52052928772/job/160947991106)
+  passed 1,082 tests with three skips in the main suite. The two
+  smaller suites passed six and nine respectively. This includes
+  vectored cursor allocation recovery after EOF and an I/O error.
+- [Weak memory](https://github.com/mkusaka/ritsu/actions/runs/52052145520/job/160946317999)
+  passed worker visibility and SC storage. The weak storage negative
+  test at line 2553 again exhausted the stack. This revision predates
+  the stack increase. Two independent partitions now run the storage
+  guards, keeping the visibility and SC checks in separate jobs.
+- The coverage review on c9b823a1 found 394 of 411 roots with a path
+  to production. Reachability alone cannot establish refinement.
+  New checks cover stale peer repoll during nested notification and
+  the result or pre-poll cancellation of direct and stolen packets.
+  Verification and comparative timings remain separate gates.
