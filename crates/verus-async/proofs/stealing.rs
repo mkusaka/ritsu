@@ -179,3 +179,61 @@ proof fn close(s: Inbox, dst: Inbox, j: Job, cap: nat)
 }
 
 fn main() {}
+
+// Reuse the live counter proof from the actual mutex-backed worker.
+// A drained credit represents a job already absent from held. Its
+// physical count may lag this projection until the next locked turn.
+mod return_counts {
+    include!("../../ritsu/proofs/returns.rs");
+    verus! {
+        pub(super) fn transfer_count(src:&mut usize,dst:&mut usize)
+            requires *old(src)>0,*old(dst)<usize::MAX,
+            ensures *final(src)+1==*old(src),*final(dst)==*old(dst)+1,
+        {
+            transfer_live(src,dst);
+        }
+    }
+}
+
+verus! {
+fn drain_and_admit(live:&mut usize,batch:usize,cap:usize,closed:bool,
+    Ghost(s):Ghost<Inbox>,Ghost(j):Ghost<Job>)->(ok:bool)
+    requires valid(s,cap as nat),j.home==s.worker,!s.held.contains(j),
+        *old(live)==s.live+batch,*old(live)<=cap,closed==s.closed,
+    ensures ({
+        let next=try_admit(s,j,cap as nat);
+        &&& valid(next,cap as nat)
+        &&& ok==next.held.contains(j)
+        &&& ok==(!closed && s.live<cap)
+        &&& *final(live)==next.live+(if closed {batch as nat}else{0nat})
+    }),
+{
+    proof {admission_gate(s,j,cap as nat);}
+    if closed {return false;}
+    return_counts::apply_returns(live,batch);
+    if *live==cap {return false;}
+    return_counts::admit_live(live);
+    true
+}
+
+// The source need not be drained before a steal. Its outstanding
+// credits survive unchanged. Only the destination reclaims its batch.
+fn drain_then_move(src:&mut usize,dst:&mut usize,batch:usize,cap:usize,
+    Ghost(a):Ghost<Inbox>,Ghost(b):Ghost<Inbox>,Ghost(j):Ghost<Job>,Ghost(debt):Ghost<nat>)
+    requires valid(a,cap as nat),valid(b,cap as nat),a.held.disjoint(b.held),
+        eligible(a,b,j,cap as nat),
+        *old(src)==a.live+debt,*old(src)<=cap,
+        *old(dst)==b.live+batch,*old(dst)<=cap,
+    ensures *final(src)==remove(a,j).live+debt,*final(dst)==receive(b,j).live,
+        *final(src)+*final(dst)+batch==*old(src)+*old(dst),
+        remove(a,j).held.disjoint(receive(b,j).held),
+        receive(b,j).held.contains(j),!remove(a,j).held.contains(j),
+{
+    proof {
+        transfer(a,b,j,cap as nat);
+        release(a,j,cap as nat);
+    }
+    return_counts::apply_returns(dst,batch);
+    return_counts::transfer_count(src,dst);
+}
+}

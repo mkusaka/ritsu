@@ -254,6 +254,31 @@ if __name__ == "__main__":
 
 def check_retirement(runtime, future, stream, supervisor):
     """Check the sites that hand completed outputs to the verified loop."""
+    submit = body(runtime, "fn submit<F, O: Observer>(")
+    ordered(submit.split("foridintargets{")[-1],
+            "let mut inbox=shard.lock().unwrap();",
+            "if inbox.refusing||inbox.closed{continue;}",
+            "shard.returns.drain(&mut inbox.live);",
+            "if inbox.live==self.capacity{kind=SpawnErrorKind::Full;continue;}",
+            "admit_live(&mut inbox.live);inbox.queue.push_back(Entry{movable,job},movable);")
+    group = body(runtime, "impl<T: Send + 'static> TaskGroup<T>")
+    if body(group, "fn spawn<F>(") != compact("""
+        self.children.push_back(self.spawner.spawn(future)?);
+        Ok(())
+    """) or body(group, "fn spawn_wait<F>(") != compact("""
+        let child=self.spawner.spawn_wait(future).await?;
+        self.children.push_back(child);
+        Ok(())
+    """):
+        raise ValueError("review group admission and submission order")
+    if body(group, "fn join_next(") != compact("""
+        let child=self.children.front_mut()?;
+        crate::coop::checkpoint().await;
+        let result=child.wait().await;
+        drop(verus_async::completion_queue::take_ready(&mut self.children,));
+        Some(result)
+    """):
+        raise ValueError("review ordered child retirement against the group proof")
     ordered(body(runtime, "impl<T> Drop for Collected<T>"),
             "retire_collected(take_collected(&mut self.0), discard);")
     ordered(body(runtime, "impl<T> Collected<T>"),
@@ -304,6 +329,10 @@ if __name__ == "__main__":
              for name in ("runtime", "future", "stream", "supervisor")]
     check_retirement(*sites)
     for index, operation in [
+        (0, "admit_live(&mutinbox.live);"),
+        (0, "self.children.push_back(self.spawner.spawn(future)?);"),
+        (0, "self.children.push_back(child);"),
+        (0, "verus_async::completion_queue::take_ready(&mutself.children,)"),
         (0, "retire_collected(take_collected(&mutself.0),discard);"),
         (1, "results.0[key.0asusize]"),
         (1, "outputs.0[key.0asusize]"),
@@ -320,4 +349,4 @@ if __name__ == "__main__":
         except ValueError:
             continue
         raise ValueError(f"retirement mutation unexpectedly succeeded: {operation}")
-    print("Output retirement cuts matched, eight source mutations rejected")
+    print("Output retirement cuts matched, twelve source mutations rejected")

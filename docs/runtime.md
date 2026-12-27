@@ -262,6 +262,22 @@ or the consuming join_all future cancels outstanding children. Each
 nonempty ordered join charges the ambient budget before accessing the
 result. This is an owned scope and does not permit borrowing stack data.
 
+The [worker counter client](../crates/verus-async/proofs/stealing.rs)
+uses the real admission and return operations. It accounts for delayed
+returns before admitting a job, and proves that draining the thief's
+credits leaves the source's outstanding returns unchanged. It assumes
+the locked snapshot, a complete drained batch, and that a transferred
+queued job owns a live credit distinct from every pending return.
+
+The [group proof](../crates/verus-async/proofs/group.rs) can verify the
+real handle removal because the queue uses the same FIFO operation as a
+completion queue. Ghost identities pair each handle with a job, including
+results whose reservations may have already been released. The proof
+filters out completed releases, splits the oldest handle from the remaining
+cancellation requests and accounts for both workers. It assumes unique
+identities, faithful job membership and eventual worker cleanup. Removing a
+handle by itself does not synchronously release a worker reservation.
+
 The [Verus completion queue harness](../crates/verus-async/proofs/completion_queue.rs)
 also checks JoinSet service with a quota and interleaved arrivals.
 Each published occurrence has finitely many older probes. A probe that

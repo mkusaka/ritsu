@@ -68,3 +68,76 @@ proof fn cleanup(a: Inbox, b: Inbox, group: Set<Job>, cap: nat)
     }
 }
 }
+
+use std::collections::VecDeque;
+include!("../src/completion_queue.rs");
+macro_rules! checked_group_pop {
+    ($publish:item pub fn take_ready<K>($q:ident:&mut VecDeque<K>)->Option<K> $pop:block
+     $select:item) => {
+        verus! {
+            fn take_ready<K>($q:&mut VecDeque<K>)->(out:Option<K>)
+                requires old($q)@.len()>0,
+                ensures out==Some(old($q)@[0]),final($q)@==old($q)@.drop_first(),
+            $pop
+        }
+    }
+}
+completion_steps!(checked_group_pop);
+
+verus! {
+// Some joined results have already released their worker reservations.
+// Filter those out before counting live cleanup obligations.
+spec fn reservations<H>(handles:Seq<(H,Ghost<Job>)>,held:Set<Job>)->Set<Job>
+    decreases handles.len(),
+{
+    if handles.len()==0 {Set::<Job>::empty()}
+    else {
+        let tail=reservations(handles.drop_first(),held);
+        let job=handles[0].1@;
+        if held.contains(job) {tail.insert(job)} else {tail}
+    }
+}
+
+proof fn only_held<H>(handles:Seq<(H,Ghost<Job>)>,held:Set<Job>)
+    ensures reservations(handles,held).subset_of(held),
+    decreases handles.len(),
+{
+    if handles.len()>0 {only_held(handles.drop_first(),held);}
+}
+
+// The first handle has yielded a result. The remainder can be cancelled
+// immediately. Keep the first worker's outstanding release separate even
+// when the result was visible before its worker returned capacity.
+fn collect_oldest<H>(handles:&mut VecDeque<(H,Ghost<Job>)>,
+    Ghost(a):Ghost<Inbox>,Ghost(b):Ghost<Inbox>,Ghost(cap):Ghost<nat>)
+    ->(out:(H,Ghost<Job>))
+    requires valid(a,cap),valid(b,cap),a.held.disjoint(b.held),
+        old(handles)@.len()>0,
+        !reservations(old(handles)@.drop_first(),a.held.union(b.held)).contains(old(handles)@[0].1@),
+    ensures out==old(handles)@[0],final(handles)@==old(handles)@.drop_first(),
+        ({
+            let held=a.held.union(b.held);
+            let prior=reservations(old(handles)@,held);
+            let rest=reservations(final(handles)@,held);
+            let head=out.1@;
+            &&& rest==prior.remove(head)
+            &&& prior.len()==rest.len()+(if held.contains(head){1nat}else{0nat})
+            &&& cleaned(a,rest).live+cleaned(b,rest).live+rest.len()==a.live+b.live
+            &&& cleaned(a,prior).live+cleaned(b,prior).live+prior.len()==a.live+b.live
+            &&& cleaned(a,rest).held.disjoint(rest) && cleaned(b,rest).held.disjoint(rest)
+        }),
+{
+    let first=take_ready(handles).unwrap();
+    proof {
+        let held=a.held.union(b.held);
+        let prior=reservations(old(handles)@,held);
+        let rest=reservations(handles@,held);
+        only_held(old(handles)@,held);
+        only_held(handles@,held);
+        assert(rest =~= prior.remove(first.1@));
+        cleanup(a,b,rest,cap);
+        cleanup(a,b,prior,cap);
+    }
+    first
+}
+}
