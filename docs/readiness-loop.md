@@ -190,3 +190,12 @@ callback still runs once. The proof additionally admits a finite history
 of live registrations and edits before the suspended batch resumes.
 The control withdraws the replacement with the wrong key. Listener
 progress still depends on the leading callback returning.
+
+The [Loom client](../crates/verus-memory/loom/tests/detached_event.rs)
+reuses the ticket, listener and inline queue operations. A second
+thread detaches a batch while a peer changes its callback, registers
+another listener and withdraws the earlier ticket. Each broadcast
+must visit its own labels in order. The two batches plus all displaced
+or withdrawn labels must be a permutation of the four input labels.
+The client treats dispatch as a yield followed by label collection.
+Actual callbacks and destructor behavior require the separate Miri tests.
