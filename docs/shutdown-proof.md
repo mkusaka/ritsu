@@ -98,3 +98,18 @@ element. A mutation omitting the push must break the loop invariant.
 `loom/tests/steal.rs` covers the higher-to-lower transfer with production
 credit operations and gives a deterministic counterexample to separately
 unlocking the inboxes.
+
+## Shutdown comparison
+
+Run `cargo run --release --locked --manifest-path perf/Cargo.toml --bin shutdown`.
+One and four worker configurations alternate order across eight rounds.
+The timer covers only `shutdown_timeout` with a generous 30-second limit.
+The zero-task case immediately stops a new runtime, so it can include
+unfinished startup. The loaded case waits for every submitted task to
+enter its first poll. The last one may still be returning Pending.
+Handles stay alive outside the timing window. Every body must be dropped
+before shutdown returns. The harness checks the count even for Tokio,
+whose shutdown call has no timeout result. Counts are process-wide
+allocator deltas. The comparison excludes blocking tasks, callbacks
+that never return and application I/O. It measures ordinary cleanup,
+not behavior when the deadline expires.
