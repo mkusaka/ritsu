@@ -1,7 +1,8 @@
 // Open queue under its mutex. The source projection in fair-queue.py
 // checks that both arrivals and retries use these counts and that a
 // rejected selected ticket is restored before considering forwarding.
-include!("wait_queue.rs");
+include!("retry.rs");
+include!("../src/channel/drop_retry.rs");
 
 verus! {
 spec fn ahead(overdue:Set<u128>,ticket:u128)->Set<u128> {
@@ -318,5 +319,127 @@ proof fn counts(writer:bool,available:nat,cancel:bool)
                 + (if pass {1nat} else {0nat})
         }),
 {
+}
+
+spec fn service_count(writer:bool,used:usize,limit:usize)->nat {
+    demand(writer,if writer {(limit-used) as nat} else {used as nat})
+}
+
+spec fn picked(selected:Set<u128>,id:u128,next:Option<u128>)->Set<u128> {
+    match next { Some(k)=>selected.remove(id).insert(k),None=>selected.remove(id) }
+}
+
+proof fn redirect(waiting:Set<u128>,selected:Set<u128>,id:u128,n:nat,k:u128)
+    requires n>0,covers(waiting,selected,n),waiting.contains(k),!selected.contains(k),
+        forall|j:u128| #[trigger] waiting.contains(j) ==> k<=j,
+    ensures covers(waiting.remove(k),picked(selected,id,Some(k)),n),
+{
+    debit(waiting,selected,id,n,(n-1) as nat);
+    credit(waiting,selected.remove(id),k,(n-1) as nat);
+}
+
+// A cancellation uses physical membership to decide on transfer. A
+// removed waiting ticket cannot also have a retry to forward.
+fn leave<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
+    id:u128,Ghost(selected):Ghost<Set<u128>>)->(out:(Option<W>,Option<(u128,W)>))
+    requires btree_map_wf(old(waiting)),used<=limit,
+        forall|j:u128| #[trigger] old(waiting)@.dom().contains(j) ==> !selected.contains(j),
+        old(waiting)@.contains_key(id) || selected.contains(id),
+        covers(old(waiting)@.dom(),selected,service_count(writer,used,limit)),
+    ensures btree_map_wf(final(waiting)),!final(waiting)@.contains_key(id),
+        out.0.is_some()==old(waiting)@.contains_key(id),
+        out.0.is_some() ==> out.1.is_none() && out.0.unwrap()==old(waiting)@[id],
+        match out.1 {
+            Some((k,w))=>old(waiting)@.contains_key(k) && old(waiting)@[k]==w
+                && final(waiting)@==old(waiting)@.remove(k)
+                && covers(final(waiting)@.dom(),picked(selected,id,Some(k)),service_count(writer,used,limit)),
+            None=>final(waiting)@==old(waiting)@.remove(id)
+                && covers(final(waiting)@.dom(),selected.remove(id),service_count(writer,used,limit)),
+        },
+{
+    proof { if !waiting@.contains_key(id) {assert(waiting@.remove(id) =~= waiting@);} }
+    let (old_waker,wake)=cancel_retry!(
+        (withdraw(waiting,id),()),
+        retry_ready(writer,false,used,limit),
+        extract(waiting)
+    );
+    proof {
+        let keys=old(waiting)@.dom();
+        let n=service_count(writer,used,limit);
+        if wake.is_some() {
+            let k=wake.unwrap().0;
+            assert(keys.contains(k));
+            assert(!selected.contains(k));
+            assert forall|j:u128| #[trigger] keys.contains(j) implies k<=j by {
+                assert(old(waiting)@.contains_key(j));
+            }
+            redirect(keys,selected,id,n,k);
+            assert(waiting@.dom() =~= keys.remove(k));
+        } else if old_waker.is_some() {
+            assert(keys.contains(id));
+            assert(!selected.contains(id));
+            assert(selected.remove(id) =~= selected);
+            assert forall|j:u128| #[trigger] waiting@.dom().contains(j)
+                implies n<=ahead(selected,j).len() by {assert(keys.contains(j));}
+        } else if n>0 {
+            assert(waiting@.dom() =~= Set::empty());
+        }
+    }
+    (old_waker,wake)
+}
+
+// Readers select on every increment. Writers begin one chain on becoming writable.
+fn supply<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
+    Ghost(selected):Ghost<Set<u128>>)->(out:Option<(u128,W)>)
+    requires btree_map_wf(old(waiting)),used<=limit,
+        if writer {used>0} else {used<limit},
+        forall|j:u128| #[trigger] old(waiting)@.dom().contains(j) ==> !selected.contains(j),
+        covers(old(waiting)@.dom(),selected,service_count(writer,used,limit)),
+    ensures btree_map_wf(final(waiting)),
+        ({
+            let required=service_count(writer,if writer {(used-1) as usize} else {(used+1) as usize},limit);
+            match out {
+                Some((k,w))=>old(waiting)@.contains_key(k) && old(waiting)@[k]==w
+                    && final(waiting)@==old(waiting)@.remove(k)
+                    && covers(final(waiting)@.dom(),selected.insert(k),required),
+                None=>final(waiting)@==old(waiting)@
+                    && covers(final(waiting)@.dom(),selected,required),
+            }
+        }),
+{
+    let ghost n=service_count(writer,used,limit);
+    if !writer || start_writer(used,limit) {
+        select_retry(waiting,Ghost(selected),Ghost(n))
+    } else {None}
+}
+
+// Selected writers pass a turn while room remains after committing.
+fn finish_turn<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
+    id:u128,Ghost(selected):Ghost<Set<u128>>)->(out:Option<(u128,W)>)
+    requires btree_map_wf(old(waiting)),used<=limit,selected.contains(id),
+        if writer {used<limit} else {used>0},
+        forall|j:u128| #[trigger] old(waiting)@.dom().contains(j) ==> !selected.contains(j),
+        covers(old(waiting)@.dom(),selected,service_count(writer,used,limit)),
+    ensures btree_map_wf(final(waiting)),
+        ({
+            let required=service_count(writer,if writer {(used+1) as usize} else {(used-1) as usize},limit);
+            match out {
+                Some((k,w))=>old(waiting)@.contains_key(k) && old(waiting)@[k]==w
+                    && final(waiting)@==old(waiting)@.remove(k)
+                    && covers(final(waiting)@.dom(),selected.remove(id).insert(k),required),
+                None=>final(waiting)@==old(waiting)@
+                    && covers(final(waiting)@.dom(),selected.remove(id),required),
+            }
+        }),
+{
+    let ghost n=service_count(writer,used,limit);
+    let ghost rest=selected.remove(id);
+    proof {debit(waiting@.dom(),selected,id,n,(n-1) as nat);}
+    if writer && pass_writer(true,used+1,limit) {
+        assert forall|j:u128| #[trigger] waiting@.dom().contains(j) implies !rest.contains(j) by {
+            assert(!selected.contains(j));
+        }
+        select_retry(waiting,Ghost(rest),Ghost((n-1) as nat))
+    } else {None}
 }
 }

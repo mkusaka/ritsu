@@ -39,11 +39,15 @@ available because the selected writer passes its retry. This implies
 that the oldest live key has been selected whenever supply is positive.
 The proof checks the minimum extraction and rejected retry against this
 invariant. Removing a selected key costs at most one unit of coverage.
-The supply, success and cancellation counts identify when to replace it.
+The proofs call the shared writer eligibility and retry transfer code,
+including the cancellation macro. They check supply, completion and
+withdrawal against actual map extraction and the two coverage counts.
 
 This proves eventual service or cancellation if an empty supply eventually
 receives a unit and a continuously responsible owner eventually polls.
-Younger traffic can continue throughout. Translating all successful and
-cancelled operations under the mutex into the counted steps remains an
-assumption. The argument excludes withdrawals of unconsumed rendezvous
-offers and closing the channel.
+Younger traffic can continue throughout. The source checker compares the
+capacity calculation and the selection sites with the implementation.
+Binding the supplied counts to the live payload deque at every call and
+tracking owners across separate mutex acquisitions remain assumptions.
+The argument excludes withdrawals of unconsumed rendezvous offers and
+closing the channel.

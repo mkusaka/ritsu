@@ -56,7 +56,18 @@ def check(fair, primitives, channel, rendezvous, proof):
         let available=state.available(SEND,self.shared.limit);
         state.closed||Self::queue(state).unreserved(available)>0
     """)
+    exact(channel, "fn available(", """
+        if sending { limit - self.queue.len() } else { self.queue.len() }
+    """)
+    exact(channel, "fn ready(&self,state:", """
+        retry_ready(SEND,state.closed,state.queue.len(),self.shared.limit)
+    """)
     for text, operation in [
+        (channel, "let reader=state.readers.select();"),
+        (channel, "if pass_writer(waited,state.queue.len(),self.limit){state.writers.select()}else{None}"),
+        (channel, "if start_writer(before,self.limit){state.writers.select()}else{None}"),
+        (channel, "if start_writer(before,shared.limit){state.writers.select()}else{None}"),
+        (channel, "cancel_retry!(Self::queue(&mut state).abandon(&mut self.pending.role.ticket),self.ready(&state),Self::queue(&mut state).select())"),
         (channel, "Self::queue(&mut state).poll(&mut self.pending.role.ticket,wake,available,closed)"),
         (channel, ".writers.unreserved(state.available(true,shared.limit))"),
         (channel, "state.readers.unreserved(state.queue.len())==0"),
@@ -85,6 +96,12 @@ if __name__ == "__main__":
         (2, "readers.unreserved(queue.len())", "queue.len()"),
         (3, "state.readers.unreserved(state.offers.len())", "state.offers.len()"),
         (4, "available>older", "available>=older"),
+        (2, "pass_writer(waited,", "pass_writer(false,"),
+        (2, "start_writer(before,self.limit)", "start_writer(0,self.limit)"),
+        (2, "start_writer(before,shared.limit)", "start_writer(0,shared.limit)"),
+        (2, "letreader=state.readers.select();", "letreader=None;"),
+        (2, "self.ready(&state),Self::queue", "false,Self::queue"),
+        (2, "limit-self.queue.len()", "limit"),
     ]
     for index, old, new in changes:
         changed = inputs.copy()
