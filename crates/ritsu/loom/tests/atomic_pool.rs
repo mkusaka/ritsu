@@ -202,6 +202,40 @@ mod protocol {
     }
 
     #[test]
+    fn returning_a_stolen_credit_preserves_a_competing_pair() {
+        loom::model(|| {
+            let source = Arc::new(vec![Lane::new(1)]);
+            let destination = Arc::new(vec![Lane::new(3)]);
+            let mut task = Lease::claim(&source, 0).unwrap();
+            let incoming = Lease::claim(&destination, 0).unwrap();
+            drop(transfer_credit(&mut task, incoming));
+            let reused = Lease::claim(&source, 0).unwrap();
+            // Hold the stolen credit until cleanup. Either claim may
+            // observe its release or lose a CAS to the returning worker.
+            let other = destination.clone();
+            let submitter = thread::spawn(move || {
+                let first = Lease::claim(&other, 0).unwrap();
+                let second = Lease::claim(&other, 0).unwrap();
+                (first, second)
+            });
+            drop(task);
+            let (first, second) = submitter.join().unwrap();
+            let a = locate(first.position).1;
+            let b = locate(second.position).1;
+            assert_ne!(a, b);
+            let free = destination[0].free.load(Ordering::Acquire);
+            assert_eq!(free, 7 & !(1 << a) & !(1 << b));
+            assert_eq!(source[0].free.load(Ordering::Acquire), 0);
+            let last = Lease::claim(&destination, 0).unwrap();
+            assert_eq!(free, 1 << locate(last.position).1);
+            assert!(Lease::claim(&destination, 0).is_none());
+            drop((first, second, last, reused));
+            assert_eq!(destination[0].free.load(Ordering::Acquire), 7);
+            assert_eq!(source[0].free.load(Ordering::Acquire), 1);
+        });
+    }
+
+    #[test]
     fn competing_reservations_are_disjoint() {
         loom::model(|| {
             let source = Arc::new(vec![Lane::new(2)]);

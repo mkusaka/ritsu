@@ -232,6 +232,14 @@ if "$verus" --cfg rearm_cancelled_control --verify-only-module finish \
     exit 1
 fi
 echo 'Rejected reopening the poll route of an aborted worker.'
+if "$verus" --cfg duplicate_running_credit_control --verify-root \
+   --verify-function claim_siblings crates/ritsu/proofs/atomic_fleet.rs >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(won@[prior.len() as int]!=seat.index)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected giving a cancellation seat to an interfering submitter.'
 
 VERUS="$verus" python3 scripts/process-proof.py
 VERUS="$verus" python3 scripts/drive-proof.py

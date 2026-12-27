@@ -608,3 +608,25 @@ This claim assumes the held body and waiting joiner are not withdrawn
 between the two turns and identifies cancellation at the unit-error
 projection. It does not establish arbitrary mask interference, callback
 delivery or deallocation of outstanding external handles.
+
+## Changes to the same free mask
+
+Another worker can claim a different seat in the same lane during the
+gap before cancellation runs. Replaying any finite list of reservation
+attempts using the existing atomic permission can rule out duplicate
+claims and verify that the terminal release preserves each winning bit.
+This checks one class of mask interference, with queue words and
+publication held fixed. The caller must account for the successful
+reservations after this cut.
+
+Before delivering the cancellation turn, `suspend_then_cancel` now runs
+`claim_siblings` with the same mask permission. Every candidate uses the
+checked reservation CAS. Stale observations return no index. Successful
+attempts yield distinct configured indices, excluding the pending job.
+The final release leaves all of them reserved and frees the pending
+job's seat. The control names that job as a winning peer instead.
+
+`returning_a_stolen_credit_preserves_a_competing_pair` adds the crossing
+case in Loom. It races the final lease drop against two claims, allows
+the original position to be taken again, and checks the exact remaining
+bit, old source reuse and eventual return of both masks.

@@ -620,8 +620,8 @@ fn suspend_then_cancel<F,T,B,W,H>(exit:Exit<F,T,B,W>,seat:Seat,handle:H,
         clean:bool,same:bool,mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,
         Ghost(name):Ghost<nat>,Ghost(parent):Ghost<Option<W>>,
         Ghost(states):Ghost<Seq<Pool>>,Ghost(events):Ghost<Seq<Cut>>,Ghost(i):Ghost<int>,
-        Ghost(wait):Ghost<Seq<Pool>>,Ghost(between):Ghost<Seq<Cut>>)
-        ->(out:(Exit<F,T,B,W>,H,Result<T,()>,Option<B>))
+        Ghost(wait):Ghost<Seq<Pool>>,Ghost(between):Ghost<Seq<Cut>>,attempts:Vec<u8>)
+        ->(out:(Exit<F,T,B,W>,H,Result<T,()>,Option<B>,Vec<u8>,Ghost<Pool>))
     requires exit.owns(),exit.locked,exit.perm@.value().is_some(),
         exit.returned.is_none(),exit.sent.is_none(),exit.rejected.is_none(),
         exit.worker.is_some(),exit.worker.unwrap().is_some(),
@@ -635,13 +635,15 @@ fn suspend_then_cancel<F,T,B,W,H>(exit:Exit<F,T,B,W>,seat:Seat,handle:H,
         wait[0]==lifecycle(states[events.len() as int],seat,Operation::Suspend),
         forall|k:int|0<=k<between.len() ==> !touches(#[trigger] between[k],seat),
         wait[between.len() as int].rows[seat.row].free==old(bits).value(),
+        forall|k:int|0<=k<attempts.len() ==> #[trigger] attempts@[k]<128,
     ensures out.0.owns(),out.0.body==exit.body,out.0.perm@.value().is_none(),
         out.0.returned==Some(seat.index as usize),!out.0.locked,out.0.worker.is_none(),
         out.0.slot==Slot::<Result<T,()>,W>::Taken,out.0.sent==Some((None,Ok(parent))),
         out.0.rejected.is_none()==clean,out.1==handle,out.2==Err(()),out.3==exit.worker.unwrap(),
         final(bits).id()==mask.id(),
-        super::retired_serial(reclaimed(wait[between.len() as int],seat,final(bits).value()),name),
-        consistent(reclaimed(wait[between.len() as int],seat,final(bits).value())),
+        super::retired_serial(out.5@,name),consistent(out.5@),
+        out.5@.rows[seat.row].free==final(bits).value(),phase(out.5@,seat)==Phase::Free,
+        super::peer_credits(out.5@,seat,out.4@),out.4.len()<=attempts.len(),
 {
     let (pending,credit,wake)=suspend_aborted(exit,seat,Ghost(name),mask,Tracked(&mut *bits),
         Ghost(states),Ghost(events),Ghost(i));
@@ -651,9 +653,20 @@ fn suspend_then_cancel<F,T,B,W,H>(exit:Exit<F,T,B,W>,seat:Seat,handle:H,
         assert(wait[0].jobs[seat].aborted);
         assert(last.jobs[seat].aborted);
     }
-    let (cleared,owner,value)=cancel_turn(pending,credit,handle,clean,same,mask,Tracked(bits),
-        Ghost(last),Ghost(name),Ghost(seat),Ghost(parent));
-    (cleared,owner,value,wake)
+    let (peers,Ghost(now))=super::claim_siblings(mask,Tracked(&mut *bits),seat,attempts,Ghost(last),Ghost(name));
+    let (cleared,owner,value)=cancel_turn(pending,credit,handle,clean,same,mask,Tracked(&mut *bits),
+        Ghost(now),Ghost(name),Ghost(seat),Ghost(parent));
+    let ghost after=reclaimed(now,seat,bits.value());
+    proof {
+        assert forall|k:int|0<=k<peers.len() implies super::peer_credit(after,seat,#[trigger] peers@[k]) by {
+            let t=Seat{row:seat.row,index:peers@[k]};
+            assert(super::peer_credit(now,seat,peers@[k]));
+            assert(t.index!=seat.index);
+            assert(phase(after,t)==phase(now,t));
+        }
+        assert(phase(after,seat)==Phase::Free);
+    }
+    (cleared,owner,value,wake,peers,Ghost(after))
 }
 }
 }
@@ -1237,5 +1250,69 @@ proof fn never_restaged(states:Seq<Pool>,events:Seq<Cut>,name:nat,n:nat)
         never_restaged(states,events,name,(n-1) as nat);
         preserve_retired(states[n-1],states[n as int],events[n-1],name);
     }
+}
+}
+
+verus! {
+spec fn peer_credit(p:Pool,s:Seat,k:u8)->bool {
+    let t=Seat{row:s.row,index:k};
+    &&& t!=s && configured(p,t)
+    &&& phase(p,t)==Phase::Reserved && !p.jobs.contains_key(t)
+}
+spec fn peer_credits(p:Pool,s:Seat,won:Seq<u8>)->bool {
+    &&& forall|i:int|0<=i<won.len() ==> peer_credit(p,s,#[trigger] won[i])
+    &&& forall|i:int,j:int|#![trigger won[i],won[j]] 0<=i<j<won.len() ==> won[i]!=won[j]
+}
+
+#[verifier::spinoff_prover]
+fn claim_siblings(mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,
+        seat:Seat,mut attempts:Vec<u8>,Ghost(p):Ghost<Pool>,Ghost(name):Ghost<nat>)
+        ->(out:(Vec<u8>,Ghost<Pool>))
+    requires consistent(p),transferred(p,seat,name),
+        old(bits).id()==mask.id(),old(bits).value()==p.rows[seat.row].free,
+        forall|i:int|0<=i<attempts.len() ==> #[trigger] attempts@[i]<128,
+    ensures final(bits).id()==mask.id(),final(bits).value()==out.1@.rows[seat.row].free,
+        consistent(out.1@),transferred(out.1@,seat,name),out.1@.jobs==p.jobs,
+        out.0.len()<=attempts.len(),peer_credits(out.1@,seat,out.0@),
+    decreases attempts.len(),
+{
+    if attempts.len()==0 {return (Vec::new(),Ghost(p));}
+    let ghost calls=attempts@;
+    let seen=attempts.pop().unwrap();
+    assert(calls[attempts.len() as int]==seen);
+    assert forall|i:int|0<=i<attempts.len() implies #[trigger] attempts@[i]<128 by {
+        assert(calls[i]==attempts@[i]);
+    }
+    let (mut won,Ghost(now))=claim_siblings(mask,Tracked(&mut *bits),seat,attempts,Ghost(p),Ghost(name));
+    proof {assert(linked_job(now,seat));}
+    let result=reserve_lane(mask,Tracked(&mut *bits),seen,Ghost(now),seat.row);
+    let Ok(Some(k))=result else {return (won,Ghost(now));};
+    let ghost t=Seat{row:seat.row,index:k};
+    let ghost l=now.rows[seat.row];
+    let ghost after=cut(now,t,updated(l,k,Phase::Reserved,bits.value(),l.word));
+    let ghost prior=won@;
+    won.push(if cfg!(duplicate_running_credit_control) {seat.index} else {k});
+    proof {
+        assert(t!=seat);
+        assert(won@[prior.len() as int]!=seat.index);
+        assert(transferred(after,seat,name));
+        assert forall|i:int|0<=i<won.len() implies peer_credit(after,seat,#[trigger] won@[i]) by {
+            if i<prior.len() {
+                let a=Seat{row:seat.row,index:prior[i]};
+                assert(peer_credit(now,seat,prior[i]));
+                assert(phase(now,a)==Phase::Reserved);
+                assert(a!=t);
+            } else {assert(won@[i]==k);}
+        }
+        assert forall|i:int,j:int|#![trigger won@[i],won@[j]] 0<=i<j<won.len() implies won@[i]!=won@[j] by {
+            if j==prior.len() {
+                let a=Seat{row:seat.row,index:prior[i]};
+                assert(peer_credit(now,seat,prior[i]));
+                assert(phase(now,a)==Phase::Reserved);
+                assert(prior[i]!=k);
+            } else {assert(prior[i]!=prior[j]);}
+        }
+    }
+    (won,Ghost(after))
 }
 }
