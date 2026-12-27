@@ -220,6 +220,16 @@ impl AsyncWrite for WriteEnd {
         })
         .await
     }
+    async fn close_write(&mut self) -> io::Result<()> {
+        poll_fn(|cx| {
+            if stutter(self.shape, &mut self.suspend, cx) {
+                return Poll::Pending;
+            }
+            close(&self.channel);
+            Poll::Ready(Ok(()))
+        })
+        .await
+    }
 }
 
 impl AsyncRead for End {
@@ -230,6 +240,9 @@ impl AsyncRead for End {
 impl AsyncWrite for End {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         self.writer.write(src).await
+    }
+    async fn close_write(&mut self) -> io::Result<()> {
+        self.writer.close_write().await
     }
 }
 

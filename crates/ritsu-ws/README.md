@@ -128,7 +128,8 @@ The end of the connection for any reason also ends a blocked `Sender`. An error
 of `flush` means that a queued message was not handed over completely.
 
 **Closing.** `close` sends a status, discards remaining messages and waits for
-the peer. `recv` returns `None` once both sides have closed. A stream that ends
+the peer. `recv` returns `None` once both sides have closed. It ends the
+stream for writing before it reports any end, so TLS is not truncated. A stream that ends
 earlier is reported as `Error::Eof`, since data may be missing.
 
 ## Examples

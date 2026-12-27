@@ -766,18 +766,22 @@ fn client_waits_for_the_server_to_close_the_stream() {
         ..Default::default()
     };
     // The server closes, after data that no longer counts.
-    let (mut client, mut server) = sockets(WIDE, &config(LONG));
+    let (a, mut server) = pipe(WIDE);
+    let mut client = WebSocket::new(a, Role::Client, config(LONG), vec![]).unwrap();
     run(async {
         let closed = std::cell::Cell::new(false);
         let serve = async {
-            assert_eq!(server.recv().await.unwrap(), None);
-            sleep(Duration::from_millis(10)).await;
-            let mut stream = server.into_inner();
-            Transfer::new(&b"\xff\xff"[..])
-                .write_all(&mut stream)
+            Transfer::new(&mut [0; 6][..])
+                .read_exact(&mut server)
                 .await
                 .unwrap();
+            let mut send = Transfer::new(&b"\x88\x00"[..]);
+            send.write_all(&mut server).await.unwrap();
+            sleep(Duration::from_millis(10)).await;
+            let mut send = Transfer::new(&b"\xff\xff"[..]);
+            send.write_all(&mut server).await.unwrap();
             closed.set(true);
+            drop(server);
         };
         // Cancellation neither restarts nor skips the wait.
         client.start_close(None);

@@ -151,16 +151,9 @@ smuggling attempts were refused without any work in the application.
 
 ### Library bugs
 
-No corruption, stall, leak or lost paste was found. One defect remains:
-
-A divided WebSocket over TLS always ends as a truncated TLS stream, because
-nothing in `Receiver` or `Sender` reaches the stream after the closing handshake.
-To reproduce, start the demo with `--https`, upgrade `/chat?name=a` over a
-`TlsStream`, send an empty masked close frame and read until the end. The answering
-close frame arrives, and then the read fails with `UnexpectedEof`, "peer closed
-connection without sending TLS close_notify". Location: `finish` and the
-destructor of `Half` in [split.rs](../crates/ritsu-ws/src/split.rs), which could
-call `close_write` after the last frame of a server.
+No corruption, stall, leak or lost paste was found. One defect was found and
+fixed: a WebSocket over TLS always ended as a truncated TLS stream. Now the end of
+a connection includes `close_notify`.
 
 ### Runs
 

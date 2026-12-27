@@ -20,6 +20,10 @@ use std::{
 /// each of a few pings gets them all.
 const MAX_PONGS: usize = 16;
 
+/// Time to close the stream after an end that was not negotiated. Output may be
+/// blocked then, and the application waits for the error.
+const LEAVE: Duration = Duration::from_millis(100);
+
 /// Limits and timing of a connection.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -214,6 +218,8 @@ enum Phase {
     Open,
     Failed(ProtocolError),
     PeerClosed,
+    /// The outcome is certain. The stream still has to learn of the end.
+    Ending(Outcome),
     Over(Outcome),
 }
 
@@ -251,6 +257,9 @@ pub(crate) struct Outbound {
     peer_closed: bool,
     failure: Option<ProtocolError>,
     stop: Option<Stop>,
+    /// Decided, but not reported before the stream was closed for writing.
+    ending: Option<Outcome>,
+    end_deadline: Option<Instant>,
     outcome: Option<Outcome>,
 }
 
@@ -282,6 +291,8 @@ impl Outbound {
             peer_closed: false,
             failure: None,
             stop: None,
+            ending: None,
+            end_deadline: None,
             outcome: None,
         }
     }
@@ -460,9 +471,15 @@ impl Outbound {
         }
     }
 
+    /// Decide the outcome and the limit for closing the stream. Both stay the
+    /// same if a receive is dropped and repeated.
     fn end(&mut self, outcome: Outcome) {
-        self.outcome = Some(outcome);
         self.halt(Stop::Ended);
+        self.ending = Some(outcome);
+        let least = Instant::now().checked_add(LEAVE);
+        // After a proper close, the rest of its time is available.
+        let orderly = matches!(outcome, Outcome::Closed | Outcome::Protocol(_));
+        self.end_deadline = least.max(self.close_deadline.filter(|_| orderly));
     }
 
     /// The limit on output, once either side started to close.
@@ -472,7 +489,7 @@ impl Outbound {
 
     /// Whether the peer was told about the close, as far as it still listens.
     pub(crate) fn close_result(&self) -> Result<(), Error> {
-        if self.close_sent || matches!(self.outcome, Some(Outcome::Closed)) {
+        if self.close_sent || matches!(self.ending, Some(Outcome::Closed)) {
             return Ok(());
         }
         self.usable()
@@ -490,6 +507,9 @@ impl Outbound {
     }
 
     fn phase(&self) -> Phase {
+        if let (None, Some(outcome)) = (self.outcome, self.ending) {
+            return Phase::Ending(outcome);
+        }
         match (self.outcome, self.failure) {
             (Some(outcome), _) => Phase::Over(outcome),
             (None, Some(error)) => Phase::Failed(error),
@@ -664,6 +684,9 @@ pub(crate) trait Link: Send {
     fn with_out<T>(&mut self, run: impl FnOnce(&mut Outbound) -> T) -> T;
     /// Send everything pending, no longer than the closing handshake may take.
     fn finish(&mut self) -> impl Future<Output = ()> + Send;
+    /// Close the stream for writing, so that the peer sees a proper end. The
+    /// caller sets the limit. A failure has no consequence.
+    fn close_write(&mut self) -> impl Future<Output = ()> + Send;
     /// Wait for input while pending output makes progress. Write errors are
     /// only recorded.
     fn wait(
@@ -710,6 +733,13 @@ pub(crate) async fn receive<L: Link>(
                 Progress::End(outcome) => outcome,
             },
             Phase::Over(outcome) => return outcome.report(),
+            Phase::Ending(outcome) => {
+                // Without this a TLS stream looks truncated.
+                let end = link.with_out(|out| out.end_deadline);
+                let _ = bounded(end, link.close_write()).await;
+                link.with_out(|out| out.outcome = Some(outcome));
+                continue;
+            }
             Phase::Failed(error) => {
                 link.finish().await;
                 Outcome::Protocol(error)

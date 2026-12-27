@@ -3,15 +3,16 @@ mod common;
 use common::{name, run, Authority};
 use ritsu::{
     future::{join, try_join},
-    io::{Listener, Stream},
+    io::{AsyncRead, AsyncWrite, Listener, Stream},
 };
 use ritsu_tls::{Acceptor, Connector, TlsStream};
 use ritsu_ws::{
     accept, connect,
+    frame::Role,
     handshake::{ClientRequest, OriginPolicy, Scheme, ServerOptions},
     CloseCode, CloseFrame, Config, Error, Message, WebSocket,
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 type Secure = WebSocket<TlsStream<Stream>>;
 
@@ -165,4 +166,94 @@ fn divided_tls_streams_carry_both_directions() {
             .await
             .unwrap();
     });
+}
+
+/// How a connection ends, seen from the tested side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum End {
+    PeerCloses,
+    Violation,
+    Silence,
+    CloseUnanswered,
+}
+
+/// Read until the peer ends the TLS stream. An end without `close_notify` is an
+/// error, because an attacker could have cut the connection.
+async fn rest(stream: &mut TlsStream<Stream>) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut piece = [0; 256];
+    loop {
+        match stream.read(&mut piece).await? {
+            0 => return Ok(bytes),
+            count => bytes.extend(&piece[..count]),
+        }
+    }
+}
+
+async fn finish<S: AsyncRead + AsyncWrite>(mut socket: WebSocket<S>, end: End) {
+    if end == End::CloseUnanswered {
+        assert!(socket.close(None).await.is_err());
+    } else {
+        assert_eq!(socket.recv().await.is_ok(), end == End::PeerCloses);
+    }
+}
+
+#[test]
+fn every_end_of_a_websocket_ends_tls_properly() {
+    for role in [Role::Server, Role::Client] {
+        for divided in [false, true] {
+            for end in [
+                End::PeerCloses,
+                End::Violation,
+                End::Silence,
+                End::CloseUnanswered,
+            ] {
+                run(Box::pin(async {
+                    let (client, server) = tls().await;
+                    let (mut peer, stream) = match role {
+                        Role::Server => (client, server),
+                        Role::Client => (server, client),
+                    };
+                    let config = Config {
+                        idle_timeout: Some(Duration::from_millis(50)),
+                        close_timeout: Duration::from_millis(50),
+                        server_close_timeout: Duration::from_millis(20),
+                        ..Config::default()
+                    };
+                    let socket = WebSocket::new(stream, role, config, vec![]).unwrap();
+                    let close: &[u8] = match role {
+                        Role::Server => b"\x88\x80\0\0\0\0",
+                        Role::Client => b"\x88\x00",
+                    };
+                    let other = async {
+                        match end {
+                            End::PeerCloses => peer.write_all(close).await.unwrap(),
+                            End::Violation => peer.write_all(b"\xff").await.unwrap(),
+                            End::Silence | End::CloseUnanswered => {}
+                        }
+                        peer.flush().await.unwrap();
+                        rest(&mut peer).await
+                    };
+                    let this = async {
+                        if divided {
+                            let (mut receiver, _sender) = socket.into_split(TlsStream::into_split);
+                            if end == End::CloseUnanswered {
+                                assert!(receiver.close(None).await.is_err());
+                            } else {
+                                let clean = receiver.recv().await.is_ok();
+                                assert_eq!(clean, end == End::PeerCloses);
+                            }
+                        } else {
+                            finish(socket, end).await;
+                        }
+                    };
+                    let (bytes, ()) = join(other, this).await;
+                    let case = format!("{role:?}, {end:?}, divided {divided}");
+                    let bytes = bytes.unwrap_or_else(|error| panic!("{case}: {error}"));
+                    // Silence has no close frame.
+                    assert_eq!(bytes.is_empty(), end == End::Silence, "{case}");
+                }));
+            }
+        }
+    }
 }

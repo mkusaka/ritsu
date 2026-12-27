@@ -454,7 +454,8 @@ macro_rules! byte_stream {
                 max_unread: usize,
                 end: std::time::Instant,
             ) -> io::Result<usize> {
-                self.shutdown(std::net::Shutdown::Write)?;
+                // Writing may have ended before, which macOS reports as an error.
+                split::close_write(&self)?;
                 timeout_at(end, discard_tail(&mut self, max_unread, end))
                     .await
                     .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))

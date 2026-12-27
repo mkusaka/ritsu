@@ -287,6 +287,42 @@ fn admission_counts_the_chunk_that_the_receiver_writes() {
 }
 
 #[test]
+fn the_stream_is_closed_for_writing_before_the_end_is_reported() {
+    let shape = Shape {
+        stutter: true,
+        ..WIDE
+    };
+    for polls in 1..6 {
+        for split in [false, true] {
+            // One end closes properly and one breaks the protocol.
+            for input in [CLOSE, b"\xff"] {
+                let (mut peer, mut socket) = server(shape, quiet());
+                run(async {
+                    feed(&mut peer, input).await;
+                    // Every receive is dropped, also while it closes the stream.
+                    let (result, _keep);
+                    if split {
+                        let mut halves = socket.into_split(End::split);
+                        result = dropping!(polls, halves.0.recv());
+                        _keep = (Some(halves), None);
+                    } else {
+                        result = dropping!(polls, socket.recv());
+                        _keep = (None, Some(socket));
+                    }
+                    assert_eq!(result.is_ok(), input == CLOSE);
+                    let mut bytes = [0; 64];
+                    assert_eq!(
+                        peer.read(&mut bytes).await.unwrap(),
+                        2 + 2 * usize::from(input != CLOSE)
+                    );
+                    assert_eq!(peer.read(&mut bytes).await.unwrap(), 0);
+                });
+            }
+        }
+    }
+}
+
+#[test]
 fn unusable_configurations_are_refused() {
     // L6. A zero interval would send pings without a pause.
     let base = Config::default;

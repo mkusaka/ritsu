@@ -10,7 +10,11 @@ use ritsu_ws::{
     accept, connect, frame::Role, handshake::ClientRequest, handshake::ServerOptions, CloseCode,
     CloseFrame, Config, Error, Message, WebSocket,
 };
-use std::{net::SocketAddr, num::NonZeroUsize, time::Duration};
+use std::{
+    net::SocketAddr,
+    num::NonZeroUsize,
+    time::{Duration, Instant},
+};
 
 const CONNECTIONS: usize = 48;
 const MESSAGES: usize = 30;
@@ -158,6 +162,37 @@ fn divided_sockets_exchange_in_both_directions() {
         let (client, server) = UnixStream::pair().unwrap();
         exchange(client, server, UnixStream::into_split);
     }
+}
+
+#[test]
+fn a_violation_reaches_the_peer_before_the_socket_is_discarded() {
+    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = listener.local_addr().unwrap();
+    run(async {
+        let (mut peer, (stream, _)) = try_join(Stream::connect(address), listener.accept())
+            .await
+            .unwrap();
+        let mut server = WebSocket::new(stream, Role::Server, Config::default(), vec![]).unwrap();
+        // Unread input would turn the end into a reset.
+        peer.write_all(&[0xff; 60_000]).await.unwrap();
+        assert!(matches!(server.recv().await, Err(Error::Protocol(_))));
+        let end = Instant::now() + Duration::from_secs(20);
+        let close = server.into_inner().close_gracefully(1 << 20, end);
+        let read = async {
+            let mut bytes = Vec::<u8>::new();
+            let mut piece = [0; 64];
+            loop {
+                match peer.read(&mut piece).await? {
+                    0 => break,
+                    count => bytes.extend(&piece[..count]),
+                }
+            }
+            drop(peer);
+            Ok::<_, std::io::Error>(bytes)
+        };
+        let (bytes, _) = try_join(read, close).await.unwrap();
+        assert_eq!(bytes, b"\x88\x02\x03\xea");
+    });
 }
 
 #[test]

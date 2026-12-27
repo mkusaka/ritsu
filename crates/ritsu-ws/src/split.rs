@@ -200,7 +200,10 @@ impl<R, W> Drop for Half<R, W> {
 /// and sends what a cancelled send left behind. It does so while
 /// [`recv`](Self::recv) is pending, even after the [`Sender`] is dropped.
 ///
-/// Dropping the receiver ends the connection. The sender then fails with
+/// As with [`WebSocket`](crate::WebSocket#closing), the end reported by `recv`
+/// includes the end of the stream for writing.
+///
+/// Dropping the receiver earlier cuts the connection off. The sender then fails with
 /// [`Error::Closed`]. So does a blocked send when [`recv`](Self::recv) reports
 /// the end of the connection for any reason.
 pub struct Receiver<R, W> {
@@ -324,6 +327,14 @@ impl<R: AsyncRead, W: AsyncWrite> Link for Half<R, W> {
     async fn finish(&mut self) {
         // An error stays recorded.
         let _ = self.shared.flush().await;
+    }
+
+    async fn close_write(&mut self) {
+        // A blocked sender returns the port, because the connection has ended.
+        let mut lease = self.shared.lease().await;
+        if let Some(port) = &mut lease.port {
+            let _ = attempt(port.writer.close_write()).await;
+        }
     }
 
     async fn wait(&mut self, buffer: &mut [u8], wake: Option<Instant>) -> Waited {

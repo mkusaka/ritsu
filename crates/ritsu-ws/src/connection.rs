@@ -51,12 +51,15 @@ const MAX_SLICE: Duration = Duration::from_millis(320);
 ///
 /// # Closing
 ///
-/// After [`recv`](Self::recv) returns `None`, take the stream with
-/// [`into_inner`](Self::into_inner) to close it in its own way, such as a TLS
-/// shutdown. A server should do so at once. A client's last `recv` or `close`
-/// waits for that, see [`Config::server_close_timeout`]. After a protocol error, closing a
-/// socket with unread input can discard the close frame before the peer reads
-/// it. `close_gracefully` of Ritsu's streams avoids that.
+/// Before [`recv`](Self::recv) reports the end of the connection for any reason,
+/// it closes the stream for writing. So a TLS peer sees a proper end instead of a
+/// truncated stream. Nothing is left to do but drop the connection, which a
+/// server should do at once. A client's last `recv` or `close` waits for that, see
+/// [`Config::server_close_timeout`]. Dropping the connection earlier cuts it off.
+///
+/// After a protocol error, dropping a socket with unread input can discard the
+/// close frame before the peer reads it. Take the stream with
+/// [`into_inner`](Self::into_inner) and call `close_gracefully` to avoid that.
 pub struct WebSocket<S> {
     link: Whole<S>,
     inbound: Inbound,
@@ -427,6 +430,10 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
             ritsu::coop::yield_now().await;
         }
         self.out.halt(Stop::CloseTimeout);
+    }
+
+    async fn close_write(&mut self) {
+        let _ = attempt(self.stream.close_write()).await;
     }
 
     async fn wait(&mut self, buffer: &mut [u8], wake: Option<Instant>) -> Waited {
