@@ -6777,3 +6777,36 @@ occurs across the schedule and final drain. Earlier deliveries plus
 the pending tail account for every accepted ticket. The abstract
 history stores one extra initial word, so this client excludes a
 command vector of length usize::MAX.
+
+### B607. Feasibility of interrupted publisher cancellation
+
+The weak pointer client already checks close against a private
+publication and a separate rollback attempt. Compose them over
+a finite service budget. Both pieces preserve the slot mirror
+and can expose the same cell set, FIFO and mask locations and
+history origins to callers. Once the mask is sealed, a retry
+cannot return to open admission. Exhausting service must return
+the still-owned cell and its phase. A caller already observing
+the closing FIFO message can finish rollback in one service
+step. The verifier's failed-CAS mismatch still rules out a
+general bound to first observation.
+
+### B608. Preserve the exact suspended placement across close
+
+The weak close and rollback methods now export equality of
+the physical cell ledger, sender's ticket, mask and FIFO
+locations and both history origins. A step that does not
+advance phase preserves both atomic histories. The composed
+step keeps sender visibility monotone and cannot reconstruct
+before close. If the sender has observed the close, the next
+rollback must succeed.
+
+### B609. Budgeted cancellation keeps every unrecovered box
+
+The composed loop returns the original value or the same suspended
+cell and phase when the budget runs out. Starting open needs at
+least a close and a rollback step. Starting sealed with observed
+closure and a positive budget consumes exactly one step. Repeated
+attempts cannot reopen the queue or lose the placement. Two weak
+controls clear the phase on a successful close or while resuming
+an already sealed publisher.

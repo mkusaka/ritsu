@@ -1384,6 +1384,15 @@ fn closed_publish_retry(fifo:&PAtomicWeakU64,id:u8,local:bool,Tracked(point):Tra
 }
 
 verus! {
+// Retry can advance views but must keep the same physical placement,
+// history origins and ownership identities until reconstruction.
+spec fn same_escrow<T>(a:&Suspended<T>,b:&Suspended<T>)->bool {
+    &&& a.cells==b.cells && a.states@==b.states@
+    &&& a.fifo.loc()==b.fifo.loc() && a.mask.loc()==b.mask.loc()
+    &&& a.head@==b.head@ && a.base@==b.base@
+    &&& a.id==b.id && a.local==b.local && a.stage==b.stage
+}
+
 spec fn rejected_loan<T>(s:&Suspended<T>,value:T,local:bool)->bool {
     &&& owns_loan(s,value,local)
     &&& s.stage==RetryPoint::Publish
@@ -1399,9 +1408,10 @@ fn seal_private<T>(state:Suspended<T>,Ghost(value):Ghost<T>)->(out:Result<Suspen
     requires recoverable(&state,value,state.local),state.stage==RetryPoint::Publish,
     ensures match out {
         Ok(sealed)=>rejected_loan(&sealed,value,state.local) && sealed.states@==state.states@ &&
-            sealed.cells==state.cells && sealed.sender@@==state.sender@@,
+            sealed.cells==state.cells && sealed.sender@@==state.sender@@ && same_escrow(&sealed,&state),
         Err(retry)=>recoverable(&retry,value,state.local) && retry.stage==RetryPoint::Publish &&
-            retry.states@==state.states@ && retry.cells==state.cells && retry.sender@@==state.sender@@,
+            retry.states@==state.states@ && retry.cells==state.cells && retry.sender@@==state.sender@@ &&
+            same_escrow(&retry,&state) && retry.point@==state.point@ && retry.bits@==state.bits@,
     },
 {
     let Suspended{cells,states,fifo,point,mask,bits,sender,view,head,base,id,local,stage}=state;
@@ -1433,7 +1443,8 @@ fn rollback_private<T>(state:Suspended<T>,Ghost(value):Ghost<T>)->(out:Result<T,
     ensures match out {
         Ok(v)=>v==value,
         Err(retry)=>rejected_loan(&retry,value,state.local) && retry.states@==state.states@ &&
-            retry.cells==state.cells && retry.point@==state.point@ && retry.bits@==state.bits@,
+            retry.cells==state.cells && retry.point@==state.point@ && retry.bits@==state.bits@ &&
+            same_escrow(&retry,&state) && retry.sender@@.contains(state.sender@@),
     },
     state.point@.get_timestamp(state.sender@@).is_some() &&
         state.point@.get_timestamp(state.sender@@).unwrap()>=state.head@+1 ==> out.is_ok(),
@@ -1465,5 +1476,95 @@ fn rollback_private<T>(state:Suspended<T>,Ghost(value):Ghost<T>)->(out:Result<T,
         }
     }
     Ok(box_extract!(p,consume(p,receipt)).unwrap())
+}
+}
+
+verus! {
+spec fn private_phase<T>(s:&Suspended<T>,value:T,local:bool,sealed:bool)->bool {
+    if sealed {rejected_loan(s,value,local)}
+    else {recoverable(s,value,local) && s.stage==RetryPoint::Publish}
+}
+
+spec fn observed_seal<T>(s:&Suspended<T>)->bool {
+    s.point@.get_timestamp(s.sender@@).is_some() &&
+        s.point@.get_timestamp(s.sender@@).unwrap()>=s.head@+1
+}
+
+// One service step either closes admission or attempts private rollback.
+// A successful close alone cannot return the still-installed payload.
+#[verifier::spinoff_prover]
+fn cancel_step<T>(state:Suspended<T>,sealed:bool,Ghost(value):Ghost<T>)
+    ->(out:Result<T,(Suspended<T>,bool)>)
+    requires private_phase(&state,value,state.local,sealed),
+    ensures match out {
+        Ok(v)=>sealed && v==value,
+        Err(rest)=>private_phase(&rest.0,value,state.local,rest.1) && same_escrow(&rest.0,&state)
+            && rest.0.sender@@.contains(state.sender@@) && (sealed ==> rest.1)
+            && (sealed==rest.1 ==> rest.0.point@==state.point@ && rest.0.bits@==state.bits@),
+    },
+    sealed && observed_seal(&state) ==> out.is_ok(),
+{
+    if sealed {
+        match rollback_private(state,Ghost(value)) {
+            Ok(payload)=>Ok(payload),
+            Err(held)=>Err((held,true)),
+        }
+    } else {
+        proof {ThreadView::contains_refl(state.sender@@);}
+        match seal_private(state,Ghost(value)) {
+            Ok(closed)=>{
+                let next=true;
+                assert(private_phase(&closed,value,state.local,next));
+                Err((closed,next))
+            },
+            Err(waiting)=>Err((waiting,false)),
+        }
+    }
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn cancel_budget<T>(state:Suspended<T>,already:bool,budget:usize,Ghost(value):Ghost<T>)
+    ->(out:(Result<T,(Suspended<T>,bool)>,usize))
+    requires private_phase(&state,value,state.local,already),
+    ensures out.1<=budget,
+        already && observed_seal(&state) && budget>0 ==> out.0.is_ok() && out.1==1,
+        match out.0 {
+            Ok(v)=>v==value && out.1>0 && (already || out.1>=2),
+            Err(rest)=>out.1==budget && same_escrow(&rest.0,&state)
+                && private_phase(&rest.0,value,state.local,rest.1)
+                && rest.0.sender@@.contains(state.sender@@)
+                && (already ==> rest.1) && (budget==0 ==> rest.1==already)
+                && (already==rest.1 ==> rest.0.point@==state.point@ && rest.0.bits@==state.bits@),
+        },
+{
+    let mut held=state;
+    let mut sealed=already;
+    let mut visits=0usize;
+    proof {ThreadView::contains_refl(state.sender@@);}
+    while visits<budget
+        invariant visits<=budget,same_escrow(&held,&state),
+            private_phase(&held,value,state.local,sealed),
+            held.sender@@.contains(state.sender@@),
+            already ==> sealed,
+            already==sealed ==> held.point@==state.point@ && held.bits@==state.bits@,
+            visits==0 ==> sealed==already && held.sender@@==state.sender@@,
+            already && observed_seal(&state) ==> visits==0,
+        decreases budget-visits,
+    {
+        let ghost before=held.sender@@;
+        visits+=1;
+        let next=cancel_step(held,sealed,Ghost(value));
+        let (pending,phase)=match next {
+            Ok(payload)=>return (Ok(payload),visits),
+            Err(rest)=>rest,
+        };
+        proof {ThreadView::contains_trans(pending.sender@@,before,state.sender@@);}
+        held=pending;
+        sealed=phase;
+        assert(already ==> sealed);
+    }
+    (Err((held,sealed)),visits)
 }
 }
