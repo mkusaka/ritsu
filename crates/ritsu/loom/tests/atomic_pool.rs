@@ -376,6 +376,55 @@ mod callback {
         }
     }
 
+    use super::slot::AtomicSlot;
+    include!("../../src/runtime/handoff_steps.rs");
+    include!("../../src/runtime/reply/transfer_steps.rs");
+    macro_rules! items { ($($i:item)*) => { $($i)* }; }
+    handoff_steps!(items);
+    transfer_steps!(items);
+
+    #[test]
+    fn synchronized_callback_rejects_the_stolen_lease_after_close() {
+        loom::model(|| {
+            let gate = Arc::new(Gate::default());
+            let source = Arc::new(Lanes {
+                lanes: vec![Lane::new(1)],
+                waiter: Mutex::new(Some(gate.clone())),
+            });
+            let dest = Arc::new(Lanes {
+                lanes: vec![Lane::new(1)],
+                waiter: Mutex::new(None),
+            });
+            let slot = AtomicSlot::new();
+            stage_slot(&slot, Lease::claim(&source, 0).unwrap());
+            source[0].ready.try_push(0).unwrap();
+            let reserved = Lease::claim(&dest, 0).unwrap();
+            assert_eq!(source[0].ready.try_steal(), Some(0));
+            let mut job = take_slot(&slot);
+            let owner = dest.clone();
+            let worker = thread::spawn(move || {
+                drop(transfer_credit(&mut job, reserved));
+                let claim = accept_claim(Some(job), owner[0].ready.is_closed());
+                let rejected = claim.err().expect("synchronized close").unwrap();
+                assert!(Arc::ptr_eq(&rejected.lanes, &owner));
+                assert_eq!(owner[0].free.load(Ordering::Acquire), 0);
+                drop(rejected);
+            });
+            // The source credit can already belong to a different job.
+            // Closing the destination before opening the gate orders the
+            // shutdown before the worker's post-callback observation.
+            let next = Lease::claim(&source, 0);
+            assert!(dest[0].ready.close());
+            gate.open();
+            worker.join().unwrap();
+            assert_eq!(dest[0].free.load(Ordering::Acquire), 1);
+            let next = next.or_else(|| Lease::claim(&source, 0)).unwrap();
+            assert_eq!(source[0].free.load(Ordering::Acquire), 0);
+            drop(next);
+            assert_eq!(source[0].free.load(Ordering::Acquire), 1);
+        });
+    }
+
     // Sleeps on the thread token, or on the private token of a driver whose
     // kernel queue keeps an interrupt until the owner takes it.
     struct Sleeper {

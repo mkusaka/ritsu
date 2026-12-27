@@ -839,6 +839,31 @@ mod tests {
     }
 
     #[test]
+    fn a_transfer_can_fill_two_seats_before_returning_the_origin() {
+        use std::{future::pending, task::Waker};
+
+        let pool = [Inbox::new(1, true, 0), Inbox::new(1, true, 0)];
+        let first = submit::<_, Waker>(&pool, 0..2, pending::<()>(), true).unwrap();
+        // Stop the thief between its successful claim and transfer.
+        let destination = pool[1].claim().unwrap();
+        let index = pool[0].lanes[0].ready.try_steal_oldest().unwrap();
+        let mut stolen = pool[0].take(restore(0, index));
+        let Err(rejected) = submit::<_, Waker>(&pool, 0..2, pending::<()>(), true) else {
+            panic!("both seats are reserved")
+        };
+        assert!(rejected.is_full());
+        stolen.transfer(destination);
+        let second = submit::<_, Waker>(&pool, 0..2, rejected.into_inner(), true).unwrap();
+        assert!(!pool[0].vacant() && !pool[1].vacant());
+        drop(stolen);
+        drop(pool[0].pop(&mut 0).unwrap());
+        assert!(pool.iter().all(Inbox::vacant));
+        let ex = LocalExecutor::new();
+        assert_eq!(ex.run_until(first), Err(Cancelled.into()));
+        assert_eq!(ex.run_until(second), Err(Cancelled.into()));
+    }
+
+    #[test]
     fn close_between_steal_and_install_returns_destination_lease() {
         let pool = [Inbox::new(1, true, 0), Inbox::new(1, true, 0)];
         let join = submit::<_, std::task::Waker>(

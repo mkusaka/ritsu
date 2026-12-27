@@ -514,3 +514,16 @@ negative control discards the observer. `callback_observe` produces that
 read event using `queue_atomic!` on a weak atomic with its permission
 and a tracked thread view. The caller still supplies the history, lane
 identity, synchronization and composition of the two steps.
+
+Without synchronization, `callback_read` permits every earlier open
+timestamp. `callback_select` decodes the loaded word and proves that
+acceptance returns precisely the same task and implies both an older
+timestamp and absence of the close from the input view. Rejection
+imports the shutdown view. This gives a necessary condition on stale
+acceptance, not permission to start a task after an ordered shutdown.
+
+The atomic pool Loom test `synchronized_callback_rejects_the_stolen_lease_after_close`
+holds a real destination credit across release of the source. The
+source callback returns through a gate opened after lane closure.
+The test allows source reuse before the gate opens and checks both
+masks and the identity of the rejected lease.

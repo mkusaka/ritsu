@@ -201,6 +201,45 @@ const SNAPSHOT:Ordering=Ordering::Acquire;
 // Construct the read event consumed by callback_reject from the same
 // atomic operation used by IndexQueue::snapshot.
 #[verifier::spinoff_prover]
+fn callback_read(a:&PAtomicWeakU64,Tracked(p):Tracked<&AtomicPointsTo<u64>>,
+        Tracked(vs):Tracked<&mut ViewSeen>,Ghost(q):Ghost<Seq<Rmw<u64>>>,
+        Ghost(j):Ghost<int>,Ghost(init):Ghost<ThreadView>)->(out:(u64,Ghost<ClosedInbox>))
+    requires first_close(q,j,init),a.loc()==p.loc(),*p==q[j].after,
+    ensures out.1@.points==*p,out.1@.before==old(vs)@,out.1@.after==final(vs)@,
+        final(vs)@.contains(old(vs)@),
+        load_acquire(*p,old(vs)@,final(vs)@,out.0,out.1@.timestamp,out.1@.msg),
+        ({
+            let t=out.1@.timestamp;
+            let cut=q[j].op.load_timestamp+1;
+            &&& t<=cut
+            &&& (spec_u64_to_le_bytes(out.0)[7]>=8) == (t==cut)
+            &&& t==cut ==> out.0==q[j].next && final(vs)@.contains(q[j].end)
+            &&& old(vs)@.contains(q[j].end) ==> t==cut
+        }),
+{
+    assert(snapshot()==SNAPSHOT);
+    let (word,_,Ghost(ld))=queue_atomic!(observe a,
+        verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(p)));
+    let ghost r=ClosedInbox{points:*p,before:old(vs)@,after:vs@,timestamp:ld.timestamp,msg:ld.message_view};
+    proof {
+        reveal(linked);
+        let c=q[j];
+        let ts=c.op.load_timestamp+1;
+        let t=ld.timestamp;
+        assert(c.after.hist().get(t)==Some((word,ld.message_view)));
+        history_insert_contains_timestamp_cases(c.before.hist(),ts,c.next,c.op.store_message_view,t);
+        if t==ts {
+            assert(word==c.next);
+            remote_seal(q,j,init,r,word);
+        } else {
+            previous_open(q,j,init,t,word,ld.message_view);
+            if r.before.contains(c.end) {callback_seal(q,j,init,r,word);}
+        }
+    }
+    (word,Ghost(r))
+}
+
+#[verifier::spinoff_prover]
 fn callback_observe(a:&PAtomicWeakU64,Tracked(p):Tracked<&AtomicPointsTo<u64>>,
         Tracked(vs):Tracked<&mut ViewSeen>,Ghost(q):Ghost<Seq<Rmw<u64>>>,
         Ghost(j):Ghost<int>,Ghost(init):Ghost<ThreadView>)->(out:(u64,Ghost<ClosedInbox>))
@@ -213,11 +252,26 @@ fn callback_observe(a:&PAtomicWeakU64,Tracked(p):Tracked<&AtomicPointsTo<u64>>,
         load_acquire(*p,old(vs)@,final(vs)@,out.0,out.1@.timestamp,out.1@.msg),
         spec_u64_to_le_bytes(out.0)[7]>=8,
 {
-    assert(snapshot()==SNAPSHOT);
-    let (word,_,Ghost(ld))=queue_atomic!(observe a,
-        verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(p)));
-    let ghost r=ClosedInbox{points:*p,before:old(vs)@,after:vs@,timestamp:ld.timestamp,msg:ld.message_view};
-    proof {callback_seal(q,j,init,r,word);}
-    (word,Ghost(r))
+    callback_read(a,Tracked(p),Tracked(&mut *vs),Ghost(q),Ghost(j),Ghost(init))
+}
+
+// Without synchronization a read may select an older open word. An
+// accepted task therefore witnesses an earlier cut in the lane history.
+#[verifier::spinoff_prover]
+fn callback_select<T>(job:T,a:&PAtomicWeakU64,Tracked(p):Tracked<&AtomicPointsTo<u64>>,
+        Tracked(vs):Tracked<&mut ViewSeen>,Ghost(q):Ghost<Seq<Rmw<u64>>>,
+        Ghost(j):Ghost<int>,Ghost(init):Ghost<ThreadView>)
+    ->(out:(Result<Option<T>,Option<T>>,Ghost<nat>))
+    requires first_close(q,j,init),a.loc()==p.loc(),*p==q[j].after,
+    ensures final(vs)@.contains(old(vs)@),
+        out.1@<=q[j].op.load_timestamp+1,
+        out.0==if out.1@<=q[j].op.load_timestamp {Ok(Some(job))} else {Err(Some(job))},
+        out.0.is_ok() ==> !old(vs)@.contains(q[j].end),
+        out.0.is_err() ==> final(vs)@.contains(q[j].end),
+{
+    let (word,Ghost(event))=callback_read(a,Tracked(p),Tracked(&mut *vs),Ghost(q),Ghost(j),Ghost(init));
+    let bytes=vstd::bytes::u64_to_le_bytes(word);
+    let stop=bytes[7]>=8;
+    (accept_claim(Some(job),stop),Ghost(event.timestamp))
 }
 }

@@ -98,7 +98,17 @@ fn sample(name: &str, workers: usize, tasks: usize, round: usize) {
             _ => unreachable!(),
         };
         let rt = start(workers, CAPACITY).unwrap();
-        let batch = prepare(tasks, |body| rt.spawn(body).unwrap());
+        // Stealing temporarily reserves both workers' seats for one job.
+        // A single nonblocking scan can report Full during that interval.
+        // Keep all tasks movable and bound admission before measuring stop.
+        let deadline = Instant::now() + LIMIT;
+        let executor = ritsu::LocalExecutor::new();
+        let batch = prepare(tasks, |body| {
+            executor
+                .run_until(ritsu::time::timeout_at(deadline, rt.spawn_wait(body)))
+                .expect("shutdown benchmark admission timed out")
+                .expect("shutdown benchmark admission closed")
+        });
         measure(name, workers, round, batch, || {
             rt.shutdown_timeout(LIMIT).unwrap()
         });
