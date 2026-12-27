@@ -52,6 +52,13 @@ ritsu = { path = "...", features = ["test-clock"] }
 `TestClock::run_until` replaces `LocalExecutor::run_until`. When neither the
 root future nor a local task can run, the clock jumps to the next deadline.
 
+When joining remote tasks that use `clock.scope`, keep driving the clock
+until every join has completed. A worker can register a relative timer
+after the last manual advance. That deadline is relative to the new
+virtual time. Waiting on a join with the ordinary executor alone can
+then wait forever. A worker's sleep outside the scope still uses real
+time. See the [late registration test](../crates/ritsu/tests/test_clock.rs).
+
 ```rust
 use ritsu::{io::{now, sleep, TestClock}, LocalExecutor};
 use std::time::Duration;

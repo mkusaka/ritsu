@@ -2528,3 +2528,17 @@ passed 74 memory and 224 runtime tests, including the preexisting
 terminal listener. [Miri](https://github.com/mkusaka/ritsu/actions/runs/52062208508/job/160977609979)
 passed retirement reentry. These results precede the worker deadline
 changes at 9c6d86b. Weak memory runs separately.
+
+## 2026-12-27 — Late virtual registration beside worker timers
+
+The [compact suite](https://github.com/mkusaka/ritsu/actions/runs/52063212637/job/160980805801)
+timed out while waiting for worker tasks. A second worker could start
+after both manual advances, leaving its relative deadline in the future.
+The test now forces late registration and runs the clock while joining.
+The ordinary worker sleep after each scope still uses the native driver.
+[Pre-main testing](https://github.com/mkusaka/ritsu/actions/runs/52063457477/job/160981579935)
+passed 15 clock cases and 25 standalone repetitions without extending the
+120 second outer limit. This fixes the harness and makes no claim about
+timer latency. The [Linux peer test](https://github.com/mkusaka/ritsu/actions/runs/52062998741/job/160980166720)
+passed after the worker changes, with only the replacement and writer
+notified behind a faulting first reader.
