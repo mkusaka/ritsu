@@ -23,8 +23,37 @@ for mode in default all dev comparison; do
         exit 1
     fi
 done
-apple=$(cargo +stable tree --locked --target aarch64-apple-darwin -p ritsu --edges normal --prefix none)
-if grep -E '^(async-io|tokio|smol) ' <<<"$apple"; then
-    echo 'Unexpected macOS runtime dependency' >&2
-    exit 1
-fi
+# Check the core separately to rule out feature unification with tools.
+for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc; do
+    for mode in default all; do
+        args=(-p ritsu --target "$target" --edges normal --prefix none)
+        if [[ $mode == all ]]; then args+=(--all-features); fi
+        graph=$(cargo +stable tree --locked "${args[@]}" | awk 'NF { print $1 }' | sort -u)
+        echo "Core graph: $target $mode"
+        printf '%s\n' "$graph"
+        # The Windows fallback still brings its own transitive queue.
+        forbidden='async-task|async-executor|tokio|tokio-uring|smol'
+        if [[ $target != *windows* ]]; then
+            forbidden+='|async-io|async-channel|async-lock|concurrent-queue|event-listener'
+        fi
+        if grep -Ex "($forbidden)" <<<"$graph"; then
+            echo "Unexpected runtime in $target $mode" >&2
+            exit 1
+        fi
+        if [[ $mode == all && $target == *linux* ]]; then
+            grep -Fxq io-uring <<<"$graph"
+        elif grep -Fxq io-uring <<<"$graph"; then
+            echo "Ring backend leaked into $target $mode" >&2
+            exit 1
+        fi
+    done
+done
+
+for lib in verus-async verus-memory; do
+    graph=$(cargo +stable tree --locked -p "$lib" --all-features --target all \
+        --edges normal,build --prefix none | awk 'NF { print $1 }' | sort -u)
+    if [[ $graph != "$lib" ]]; then
+        echo "Review new $lib dependencies: $graph" >&2
+        exit 1
+    fi
+done

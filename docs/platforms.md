@@ -10,8 +10,12 @@ without a CI job is not claimed as supported.
 | Windows x86-64, MSVC | Fallback | [Windows](../.github/workflows/windows.yml): Clippy for `ritsu`, tests for `ritsu`, `verus-async` and `verus-memory` |
 | Other targets | Untested | Nothing. `x86_64-unknown-freebsd` passed `cargo check` once by hand on 2026-12-27 |
 
-The Windows job was added on 2026-12-27 and had not run when this page was
-written. Look at its latest result before relying on that row.
+[Windows fallback](https://github.com/mkusaka/ritsu/actions/runs/52033956814)
+and [macOS readiness](https://github.com/mkusaka/ritsu/actions/runs/52033956764)
+both passed at `62cd2c7a`. The [dependency check](../scripts/dependencies.sh)
+also resolves the core crate for these targets from Linux, with default and
+all features. This checks conditional dependencies without running target code.
+Each proof library is checked separately for normal and build dependencies.
 
 ## Features
 
