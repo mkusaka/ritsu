@@ -283,15 +283,18 @@ impl Condvar {
 
     /// Wait until the predicate returns false. It runs with the mutex held, first
     /// before any waiting and then after each notification.
-    pub async fn wait_while<'a, T>(
-        &self,
+    pub fn wait_while<'a: 'wait, 'wait, T>(
+        &'wait self,
         mut guard: MutexGuard<'a, T>,
-        mut predicate: impl FnMut(&mut T) -> bool,
-    ) -> MutexGuard<'a, T> {
-        while predicate(&mut *guard) {
-            guard = self.wait(guard).await;
+        predicate: impl FnMut(&mut T) -> bool + 'wait,
+    ) -> impl Future<Output = MutexGuard<'a, T>> + 'wait {
+        let mut predicate = crate::channel::SendInput(Some(predicate));
+        async move {
+            while predicate.0.as_mut().unwrap()(&mut *guard) {
+                guard = self.wait(guard).await;
+            }
+            guard
         }
-        guard
     }
 
     /// Wake the oldest waiter. Returns false if there was none.

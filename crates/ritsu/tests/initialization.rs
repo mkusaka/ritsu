@@ -406,3 +406,48 @@ fn cancelled_initializer_future_keeps_outer_failure() {
     }
     exercise_init(true);
 }
+
+#[test]
+fn cancelled_predicate_keeps_outer_failure_and_forwards_selection() {
+    #[cfg(not(miri))]
+    if !isolated_child("cancelled_predicate_keeps_outer_failure_and_forwards_selection") {
+        return;
+    }
+    for phase in 0..4 {
+        for unwinding in [false, true] {
+            let count = Arc::new(AtomicUsize::new(0));
+            let lock = Mutex::new(7);
+            let condition = Condvar::new();
+            let input = Bomb(count.clone());
+            let wait = condition.wait_while(lock.try_lock().unwrap(), move |value| {
+                std::hint::black_box(&input);
+                *value == 7
+            });
+            if phase < 2 {
+                cancel_init(wait, phase == 1, unwinding);
+            } else {
+                let mut first = Box::pin(wait);
+                assert!(poll(first.as_mut()).is_pending());
+                let mut second = std::pin::pin!(condition.wait(lock.try_lock().unwrap()));
+                assert!(poll(second.as_mut()).is_pending());
+                let held = lock.try_lock().unwrap();
+                assert!(condition.notify_one());
+                assert!(poll(first.as_mut()).is_pending());
+                let mut held = Some(held);
+                if phase == 3 {
+                    drop(held.take());
+                    assert!(lock.try_lock().is_none());
+                }
+                cancel_init(first, false, unwinding);
+                drop(held);
+                let Poll::Ready(guard) = poll(second.as_mut()) else {
+                    panic!("selected cancellation lost the successor");
+                };
+                assert_eq!(*guard, 7);
+            }
+            assert_eq!(count.load(Ordering::Relaxed), 1);
+            assert!(!condition.notify_one());
+            assert_eq!(*lock.try_lock().unwrap(), 7);
+        }
+    }
+}
