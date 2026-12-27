@@ -41,8 +41,10 @@ fn contenders_recheck_publication_after_acquiring_the_turn() {
                 let _turn = gate.lock().unwrap();
                 let mut slot = value.lock().unwrap();
                 if init_step(slot.is_some(), true) == Init::Run {
-                    runs.fetch_add(1, Ordering::Relaxed);
-                    *slot = Some(i);
+                    *slot = start_work(|| {
+                        runs.fetch_add(1, Ordering::Relaxed);
+                        i
+                    });
                 }
                 slot.unwrap()
             })

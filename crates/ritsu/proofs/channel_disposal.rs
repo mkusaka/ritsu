@@ -301,3 +301,24 @@ fn settle_set<T,W>(slot:&mut Option<T>, observers:&mut Option<W>,
     }
 }
 }
+
+verus! {
+// The decision and the transfer of the factory occur before the next
+// suspension. Only one side of that suspension owns the user's input.
+fn start_under_turn<T,W,F:FnOnce()->W>(slot:&Option<T>,
+    input:&mut wait_input::SendInput<F>,acquired:bool) -> (work:Option<W>)
+    requires old(input).0.is_some(), old(input).0.unwrap().requires(()),
+    ensures if slot.is_none() && acquired {
+        final(input).0.is_none() && work.is_some()
+            && old(input).0.unwrap().ensures((),work.unwrap())
+    } else {
+        final(input).0==old(input).0 && work.is_none()
+    },
+{
+    if let init_steps::Init::Run=init_steps::init_step(slot.is_some(),acquired) {
+        init_steps::start_work(input.take())
+    } else {
+        None
+    }
+}
+}

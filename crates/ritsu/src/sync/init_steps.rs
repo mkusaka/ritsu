@@ -3,6 +3,17 @@ use std::collections::BTreeMap;
 #[cfg(verus_only)]
 use vstd::{prelude::*, std_specs::btree::*};
 
+// Only the owner of the initialization turn calls the factory. The
+// occupied slot keeps the returned work pinned until completion or drop.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires init.requires(()),
+    ensures out.is_some(), init.ensures((), out.unwrap()),
+))]
+pub(super) fn start_work<W, F: FnOnce() -> W>(init: F) -> Option<W> {
+    Some(init())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) enum Init {

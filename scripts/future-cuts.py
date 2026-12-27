@@ -800,3 +800,46 @@ if __name__ == "__main__":
             continue
         raise ValueError(f"unnoticed OnceCell input mutation: {cut}")
     print("OnceCell private input and publication matched, five mutations rejected")
+
+
+def check_init_input(cell):
+    for name, early, result in [
+        ("get_or_init", "value", "self.publish(Running{work}.await,permit)"),
+        ("get_or_try_init", "Ok(value)", "Ok(self.publish(Running{work}.await?,permit))"),
+    ]:
+        exact(cell, "pub fn " + name + "<", """
+            let mut init=crate::channel::SendInput(Some(init));
+            async move {
+                let permit=match self.turn().await {
+                    Ok(turn)=>turn,
+                    Err(value)=>return EARLY,
+                };
+                let work=start_work(init.take());
+                RESULT
+            }
+        """.replace("EARLY", early).replace("RESULT", result))
+    exact(cell, "impl<F> PinnedDrop for Running<F>", """
+        fn drop(this: Pin<&mut Self>) {
+            if std::mem::needs_drop::<F>() && std::thread::panicking() {
+                let _=crate::blocking::isolated(||this.project().work.set(None));
+            }
+        }
+    """)
+    exact(cell, "impl<F:Future> Future for Running<F>", """
+        type Output=F::Output;
+        fn poll(self:Pin<&mut Self>,cx:&mut Context<'_>)->Poll<Self::Output> {
+            self.project().work.as_pin_mut().unwrap().poll(cx)
+        }
+    """)
+
+
+if __name__ == "__main__":
+    check_init_input(cell)
+    for cut in ("start_work(init.take())", "returnOk(value)", "std::thread::panicking()",
+                "work.set(None)", "work.as_pin_mut()", "crate::blocking::isolated"):
+        try:
+            check_init_input(cell.replace(cut, ""))
+        except Mismatch:
+            continue
+        raise ValueError(f"unnoticed initializer mutation: {cut}")
+    print("Initializer transfer and pinned retirement matched, six mutations rejected")

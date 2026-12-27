@@ -178,7 +178,7 @@ impl<T> OnceCell<T> {
                 Ok(turn) => turn,
                 Err(value) => return value,
             };
-            let work = Some(init.take()());
+            let work = start_work(init.take());
             self.publish(Running { work }.await, permit)
         }
     }
@@ -195,7 +195,7 @@ impl<T> OnceCell<T> {
                 Ok(turn) => turn,
                 Err(value) => return Ok(value),
             };
-            let work = Some(init.take()());
+            let work = start_work(init.take());
             Ok(self.publish(Running { work }.await?, permit))
         }
     }
