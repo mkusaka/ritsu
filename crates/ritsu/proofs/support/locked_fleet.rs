@@ -4807,8 +4807,8 @@ verus! {
 // occupied position need not disclose a signal or payload identity.
 spec fn keeps<T>(before:Seq<Option<T>>,free:Seq<usize>,after:Seq<Option<T>>,rest:Seq<usize>)->bool {
     &&& before.len()<=after.len()
-    &&& forall|i:usize| #![trigger after[i as int]] i<before.len() && !free.contains(i) ==>
-        after[i as int]==before[i as int] && !rest.contains(i)
+    &&& forall|i:int| #![trigger after[i]] 0<=i<before.len() && !free.contains(i as usize) ==>
+        after[i]==before[i] && !rest.contains(i as usize)
 }
 
 proof fn follow_kept<T>(a:Seq<Option<T>>,f:Seq<usize>,b:Seq<Option<T>>,g:Seq<usize>,
@@ -4816,25 +4816,28 @@ proof fn follow_kept<T>(a:Seq<Option<T>>,f:Seq<usize>,b:Seq<Option<T>>,g:Seq<usi
     requires keeps(a,f,b,g),keeps(b,g,c,h),
     ensures keeps(a,f,c,h),
 {
-    assert forall|i:usize| #![trigger c[i as int]] i<a.len() && !f.contains(i) implies
-        c[i as int]==a[i as int] && !h.contains(i) by {
-        assert(b[i as int]==a[i as int] && !g.contains(i));
-        assert(c[i as int]==b[i as int]);
+    assert forall|i:int| #![trigger c[i]] 0<=i<a.len() && !f.contains(i as usize) implies
+        c[i]==a[i] && !h.contains(i as usize) by {
+        assert(b[i]==a[i]);
+        assert(!g.contains(i as usize));
+        assert(0<=i<b.len());
+        assert(c[i]==b[i]);
     }
 }
 
 proof fn reservation_keeps<T>(before:Seq<Option<T>>,free:Seq<usize>,
         after:Seq<Option<T>>,rest:Seq<usize>,index:usize)
-    requires before.len()<=after.len(),
+    requires before.len()<=after.len(),before.len()<=usize::MAX,
         forall|i:int| 0<=i<before.len() && i!=index ==> #[trigger] after[i]==before[i],
         if free.len()==0 {index==before.len() && rest==free}
             else {index==free.last() && rest==free.drop_last()},
     ensures keeps(before,free,after,rest),
 {
-    assert forall|i:usize| #![trigger after[i as int]] i<before.len() && !free.contains(i) implies
-        after[i as int]==before[i as int] && !rest.contains(i) by {
+    assert forall|i:int| #![trigger after[i]] 0<=i<before.len() && !free.contains(i as usize) implies
+        after[i]==before[i] && !rest.contains(i as usize) by {
         if free.len()>0 {
             assert(index==free[free.len()-1]);
+            assert(i as usize as int==i);
             assert(i!=index);
             assert forall|k:int|0<=k<rest.len() implies #[trigger] rest[k]!=i by {
                 assert(rest[k]==free[k]);
