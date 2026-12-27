@@ -59,7 +59,19 @@ that a still-shared signal stays out. The proof above assumes the
 exclusivity answer is correct at each of the three checks. The unit
 test `deferred_observer_last_cache_place_rechecks_signal_before_reuse`
 fills the cache to 255, retains or releases a real alias and acquires
-the winning signal with a different join type.
+the winning signal with a different join type. The test includes
+an oversized join and a nonexclusive return between the two eligible
+returns. The `last_place` proof allows any finite number of such
+skips and covers both outcomes of the final exclusivity check.
+
+`guarded_return` and `guarded_acquire` preserve one exclusion invariant
+over arbitrary owner operations. A signal held by an escaped waker
+may be deferred, but cannot enter the available list or reach the
+next resident. This depends on fresh allocation and on the two
+return checks rejecting a signal with an outstanding alias. The test
+`deferred_observer_remote_alias_cannot_reach_later_residents` keeps a
+waker on another thread through repeated same-index cancellation and
+reuse, checking that each pending resident stays asleep.
 
 ### Remote publication through join
 

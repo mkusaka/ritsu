@@ -769,6 +769,9 @@ mod deferred_tests {
             let owner = LocalExecutor::new();
             let fill: Vec<_> = (0..255).map(|_| owner.spawn_local(async {})).collect();
             let prior = owner.spawn_local(async { 17u32 });
+            let wide = owner.spawn_local(async { [3u8; 257] });
+            let shared = owner.spawn_local(async { 23u32 });
+            let join_alias = shared.parts.as_ref().unwrap().join.clone();
             let current = owner.spawn_local(async { 29u32 });
             let alias = prior.parts.as_ref().unwrap().signal.clone();
             let old_id = Arc::as_ptr(&alias);
@@ -781,6 +784,14 @@ mod deferred_tests {
             assert_eq!(owner.recycler.available.borrow().len(), 255);
             let escaped = retained.then(|| alias.clone());
             drop(alias);
+            // The old signal may already be exclusive. Ineligible
+            // returns cannot consume its one opportunity for a retry.
+            assert_eq!(owner.run_until(wide), Ok([3u8; 257]));
+            assert_eq!(owner.recycler.available.borrow().len(), 255);
+            assert_eq!(owner.run_until(shared), Ok(23));
+            assert_eq!(owner.recycler.available.borrow().len(), 255);
+            assert!(matches!(*join_alias.borrow(), Join::Taken));
+            drop(join_alias);
             assert_eq!(owner.run_until(current), Ok(29));
             assert_eq!(owner.recycler.available.borrow().len(), 256);
             assert!(owner.recycler.deferred.take().is_none());
@@ -796,5 +807,40 @@ mod deferred_tests {
             assert_eq!(owner.run_until(next).unwrap(), "new");
             assert!(!owner.tick());
         }
+    }
+
+    #[test]
+    fn deferred_observer_remote_alias_cannot_reach_later_residents() {
+        let owner = LocalExecutor::new();
+        let export = std::future::poll_fn(|cx| Poll::Ready(cx.waker().clone()));
+        let initial = owner.spawn_local(export);
+        let blocked = Arc::as_ptr(&initial.parts.as_ref().unwrap().signal);
+        let alias = owner.run_until(initial).unwrap();
+        let (start, next) = std::sync::mpsc::sync_channel(0);
+        let (done, finish) = std::sync::mpsc::sync_channel(0);
+        let remote = std::thread::spawn(move || {
+            while next.recv().is_ok() {
+                alias.wake_by_ref();
+                if done.send(()).is_err() {
+                    break;
+                }
+            }
+        });
+
+        for _ in 0..8 {
+            let task = owner.spawn_local(std::future::pending::<()>());
+            let signal = &task.parts.as_ref().unwrap().signal;
+            assert_eq!(signal.id, 0);
+            assert_ne!(Arc::as_ptr(signal), blocked);
+            assert!(owner.tick());
+            start.send(()).unwrap();
+            finish.recv().unwrap();
+            assert!(!owner.tick());
+            task.abort();
+            assert_eq!(owner.run_until(task), Err(Cancelled));
+        }
+        drop(start);
+        remote.join().unwrap();
+        assert!(!owner.tick());
     }
 }
