@@ -1,4 +1,4 @@
-"""Exercise both native scheduler gates without a kernel ring."""
+"""Exercise the native scheduler gates without a kernel ring."""
 import pathlib
 import runpy
 import unittest
@@ -43,6 +43,10 @@ class Summary(unittest.TestCase):
 
     def test_scheduler(self):
         self.assertIn("ticket-stealing", report(SAMPLE, 7200))
+        default = SAMPLE.replace("ticket-stealing", "work-stealing")
+        self.assertIn("work-stealing", report(default, 7200, "work-stealing"))
+        with self.assertRaises(ValueError):
+            report(default.replace("fd_after=Some(5)", "fd_after=Some(7)"), 7200, "work-stealing")
         atomic = SAMPLE.replace("ticket", "atomic")
         self.assertIn("atomic-stealing", report(atomic, 7200, "atomic-stealing"))
         with self.assertRaises(ValueError):

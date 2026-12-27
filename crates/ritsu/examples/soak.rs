@@ -210,6 +210,7 @@ fn main() -> io::Result<()> {
         #[cfg(not(target_has_atomic = "64"))]
         return Err(io::ErrorKind::Unsupported.into());
     } else {
+        println!("scheduler=work-stealing");
         Runtime::with_work_stealing(4, WIDTH)?
     };
     let backend = driver.backend();
@@ -249,6 +250,13 @@ fn main() -> io::Result<()> {
     rt.shutdown();
     driver.shutdown()?;
     assert_eq!(file.metadata()?.len(), (WIDTH * SIZE) as u64);
+    // Worker polling starts a process-wide readiness watchdog. Join it
+    // after its clients stop so both samples include the same services.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let stopped = ritsu::io::shutdown_idle_reactor()?;
+        println!("reactor_stopped={stopped}");
+    }
     let after = descriptors();
     let rss_after = rss_kib();
     if let (Some(a), Some(b)) = (before, after) {

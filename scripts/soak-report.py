@@ -67,7 +67,7 @@ def verify_samples(lines, values, trend, samples, slope):
 
 def report(log, seconds, scheduler="ticket-stealing", stall_ms=None):
     lines = log.splitlines()
-    require(scheduler in ("atomic-stealing", "ticket-stealing"), "Unsupported scheduler")
+    require(scheduler in ("atomic-stealing", "ticket-stealing", "work-stealing"), "Unsupported scheduler")
     require(fields(lines, "scheduler") == {"scheduler": scheduler}, "Wrong scheduler")
     if stall_ms is not None:
         require(int(stall_ms) > 0 and fields(lines, "stall_ms") == {"stall_ms": str(stall_ms)},
