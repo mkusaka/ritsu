@@ -354,6 +354,66 @@ mod tests {
     }
 
     #[test]
+    fn deferred_observer_races_terminal_withdrawal_and_peer_reuse() {
+        for peer_first in [false, true] {
+            for notify_first in [false, true] {
+                let source = Direction::default();
+                let failure = OnceLock::new();
+                let attempt = || Attempt {
+                    fd: &(),
+                    source: &source,
+                    failure: &failure,
+                };
+                let mut peer = None;
+                let mut slot = None;
+                let other = Arc::new(Count::default());
+                let old = Arc::new(Count::default());
+                let latest = Arc::new(Count::default());
+                let arm = |slot: &mut Option<Listener>, count: &Arc<Count>| {
+                    let waker = Waker::from(count.clone());
+                    let mut cx = Context::from_waker(&waker);
+                    let result = attempt().poll(slot, &mut cx, |_| {
+                        Err::<(), _>(io::ErrorKind::WouldBlock.into())
+                    });
+                    assert!(result.is_pending());
+                };
+                if peer_first {
+                    arm(&mut peer, &other);
+                }
+                arm(&mut slot, &old);
+                if !peer_first {
+                    arm(&mut peer, &other);
+                }
+                let waker = Waker::from(latest.clone());
+                let mut cx = Context::from_waker(&waker);
+                coop::scoped(|| {
+                    for _ in 0..coop::DEFAULT_BUDGET {
+                        assert!(coop::poll_checkpoint(&mut cx).is_ready());
+                    }
+                    let result: Poll<io::Result<()>> =
+                        attempt().poll(&mut slot, &mut cx, |_| panic!("no budget"));
+                    assert!(result.is_pending());
+                });
+                assert_eq!(latest.get(), 1);
+                if notify_first {
+                    source.notify_guarded();
+                }
+                let ready = attempt().poll(&mut slot, &mut cx, |_| Ok(17));
+                assert!(matches!(ready, Poll::Ready(Ok(17))));
+                assert!(slot.is_none());
+                let replacement = Arc::new(Count::default());
+                arm(&mut slot, &replacement);
+                source.notify_guarded();
+                source.notify_guarded();
+                assert_eq!(replacement.get(), 1);
+                assert_eq!(latest.get(), 1 + usize::from(notify_first));
+                assert_eq!(other.get(), 1);
+                assert_eq!(old.get(), 0);
+            }
+        }
+    }
+
+    #[test]
     fn deferred_repoll_replaces_the_previous_socket_waker() {
         for remaining in [0, 1] {
             let (a, _peer) = UnixStream::pair().unwrap();
