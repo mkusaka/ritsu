@@ -1,5 +1,8 @@
 //! Concurrent broadcast and withdrawal on the native poll queue.
-use loom::sync::{Arc, Mutex};
+use loom::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use loom::thread;
 use std::collections::BTreeMap;
 
@@ -14,6 +17,16 @@ wait_steps!(items);
 ticket_map!(items);
 listener_steps!(items);
 inline_event_steps!(items);
+
+#[allow(unused_macros)]
+mod readiness {
+    include!("../../../ritsu/src/io/readiness_steps.rs");
+    readiness_steps!(items);
+
+    pub(super) fn retry(slot: &mut Option<u128>, error: Option<()>) -> Result<Option<u128>, ()> {
+        retry_interest(slot, error)
+    }
+}
 
 #[derive(Default)]
 struct Queue {
@@ -93,5 +106,48 @@ fn detached_callback_cannot_be_reclaimed_by_a_stale_ticket() {
         delivered.sort_unstable();
         assert_eq!(delivered, [1, 2, 3, 4]);
         assert!(broadcast(&queue).is_empty());
+    });
+}
+
+#[test]
+fn failure_after_would_block_cannot_leave_a_parked_listener() {
+    loom::model(|| {
+        let queue = Arc::new(Mutex::new(Queue::default()));
+        let terminal = Arc::new(AtomicBool::new(false));
+        let signal = terminal.clone();
+        let source = queue.clone();
+        let failure = thread::spawn(move || {
+            signal.store(true, Ordering::Release);
+            broadcast(&source)
+        });
+
+        let mut slot = None;
+        let read_error = || terminal.load(Ordering::Acquire).then_some(());
+        let mut parked = false;
+        if let Ok(None) = readiness::retry(&mut slot, read_error()) {
+            {
+                let mut guard = queue.lock().unwrap();
+                let Queue { head, tail, next } = &mut *guard;
+                slot = Some(subscribe_event(head, tail, next, None));
+            }
+            // Second WouldBlock. A stale flag must imply selection or a future wake.
+            let retry = readiness::retry(&mut slot, read_error());
+            let mut guard = queue.lock().unwrap();
+            let Queue { head, tail, .. } = &mut *guard;
+            match retry {
+                Ok(Some(mut key)) => {
+                    parked = refresh_event(head, tail, &mut key, Some(1)).is_ok();
+                }
+                Err(()) => {
+                    let _ = cancel_event(head, tail, slot.unwrap());
+                }
+                Ok(None) => unreachable!(),
+            }
+        }
+        let notifications = failure.join().unwrap();
+        assert_eq!(notifications.len(), usize::from(parked));
+        let mut guard = queue.lock().unwrap();
+        let Queue { head, tail, .. } = &mut *guard;
+        assert!(select_event(head, tail).is_none());
     });
 }
