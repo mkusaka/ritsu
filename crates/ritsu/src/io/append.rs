@@ -12,8 +12,16 @@ thread_local! {
 /// append what it returned to the vector. Nothing is appended after an error,
 /// such as WouldBlock. The read gets at most `limit` bytes and at most 16 KiB.
 ///
-/// The memory is cleared afterwards, so the bytes of one peer are gone before
-/// another one is served.
+/// # Isolation
+/// Connections of different clients share this memory, so it is zero whenever
+/// a read begins. All of it that a read could write to is cleared afterwards,
+/// whatever count the read reported and also if it failed or panicked. Only the
+/// reported bytes are copied, and a count beyond the memory is an error. A
+/// reader that reports more than it wrote therefore gets zeros, never bytes of
+/// another connection.
+///
+/// The memory is used within this call only. No future can hold it, so a task
+/// may continue on another thread.
 pub fn append_from(
     dst: &mut Vec<u8>,
     limit: usize,
@@ -22,23 +30,39 @@ pub fn append_from(
     if limit == 0 {
         return Ok(0);
     }
-    // Taken out, so that a read which gets here again finds other memory.
-    let mut scratch = BYTES.take();
-    scratch.resize(SCRATCH, 0);
-    let space = &mut scratch[..limit.min(SCRATCH)];
-    let result = read(space).and_then(|count| {
-        let bytes = space.get(..count).ok_or(io::ErrorKind::InvalidData)?;
-        dst.extend_from_slice(bytes);
-        Ok(count)
-    });
-    match result {
-        Ok(count) => space[..count].fill(0),
-        // An attempt that found nothing wrote nothing. Others are rare.
-        Err(ref error) if error.kind() == io::ErrorKind::WouldBlock => (),
-        Err(_) => space.fill(0),
+    let mut shared = Shared::take(limit.min(SCRATCH));
+    let count = read(shared.bytes())?;
+    let bytes = shared.bytes().get(..count);
+    dst.extend_from_slice(bytes.ok_or(io::ErrorKind::InvalidData)?);
+    Ok(count)
+}
+
+/// The memory of the thread, zero at first. Taken out while it is used, so that
+/// a read which gets here again finds other memory.
+struct Shared {
+    memory: Vec<u8>,
+    offered: usize,
+}
+
+impl Shared {
+    fn take(offered: usize) -> Self {
+        let mut memory = BYTES.try_with(RefCell::take).unwrap_or_default();
+        memory.resize(SCRATCH, 0);
+        Self { memory, offered }
     }
-    BYTES.set(scratch);
-    result
+
+    fn bytes(&mut self) -> &mut [u8] {
+        &mut self.memory[..self.offered]
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        self.bytes().fill(0);
+        // Without the thread's place, at its end, the memory is freed.
+        let memory = std::mem::take(&mut self.memory);
+        let _ = BYTES.try_with(|place| place.replace(memory));
+    }
 }
 
 /// The end of a vector that a pending read may write to. Dropping it removes
@@ -78,37 +102,53 @@ impl Drop for Space<'_> {
 mod tests {
     use super::*;
 
+    /// Report everything as read without writing. Shows what was left.
+    #[track_caller]
+    fn assert_clean() {
+        let mut seen = Vec::new();
+        let lie = |space: &mut [u8]| Ok(space.len());
+        assert_eq!(append_from(&mut seen, usize::MAX, lie).unwrap(), SCRATCH);
+        assert!(seen.iter().all(|&byte| byte == 0), "bytes of another read");
+    }
+
     #[test]
-    fn only_the_returned_bytes_are_appended_and_the_memory_is_cleared() {
-        let mut dst = b"ab".to_vec();
-        let secret = |space: &mut [u8]| {
-            space[..3].copy_from_slice(b"cde");
-            Ok(3)
-        };
-        assert_eq!(append_from(&mut dst, 5, secret).unwrap(), 3);
-        assert_eq!(dst, b"abcde");
-        for limit in [1, 7, usize::MAX] {
-            let look = |space: &mut [u8]| {
-                assert_eq!(space.len(), limit.min(SCRATCH));
+    fn no_read_sees_bytes_of_an_earlier_one() {
+        let secret = |result: io::Result<usize>| {
+            move |space: &mut [u8]| {
                 assert!(space.iter().all(|&byte| byte == 0));
-                Ok(0)
-            };
-            assert_eq!(append_from(&mut dst, limit, look).unwrap(), 0);
+                space.fill(0xA5);
+                result
+            }
+        };
+        let mut dst = b"ab".to_vec();
+        assert_clean();
+        // Less than was written, the end, and exactly what was written.
+        for count in [3, 0, 100] {
+            dst.truncate(2);
+            let read = append_from(&mut dst, 100, secret(Ok(count)));
+            assert_eq!(read.unwrap(), count);
+            assert_eq!(dst[2..], vec![0xA5; count]);
+            assert_clean();
         }
-        assert_eq!(append_from(&mut dst, 0, |_| panic!()).unwrap(), 0);
-        let failed = append_from(&mut dst, 9, |space| {
-            space.fill(1);
-            Err(io::ErrorKind::ConnectionReset.into())
-        });
-        assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
-        let wrong = append_from(&mut dst, 9, |space| Ok(space.len() + 1));
+        dst.truncate(2);
+        // More than there was room for.
+        let wrong = append_from(&mut dst, 100, secret(Ok(101)));
         assert_eq!(wrong.unwrap_err().kind(), io::ErrorKind::InvalidData);
-        assert_eq!(dst, b"abcde");
-        append_from(&mut dst, 9, |space| {
-            assert!(space.iter().all(|&byte| byte == 0));
-            Ok(0)
-        })
-        .unwrap();
+        assert_clean();
+        for kind in [io::ErrorKind::ConnectionReset, io::ErrorKind::WouldBlock] {
+            let failed = append_from(&mut dst, usize::MAX, secret(Err(kind.into())));
+            assert_eq!(failed.unwrap_err().kind(), kind);
+            assert_clean();
+        }
+        let panics = |space: &mut [u8]| -> io::Result<usize> {
+            space.fill(0xA5);
+            panic!("in the middle of a read")
+        };
+        let unwound = std::panic::AssertUnwindSafe(|| append_from(&mut dst, 100, panics));
+        assert!(std::panic::catch_unwind(unwound).is_err());
+        assert_clean();
+        assert_eq!(append_from(&mut dst, 0, |_| panic!()).unwrap(), 0);
+        assert_eq!(dst, b"ab");
     }
 
     #[test]
@@ -123,6 +163,7 @@ mod tests {
         };
         assert_eq!(append_from(&mut outer, 1, nested).unwrap(), 1);
         assert_eq!((outer, inner), (vec![1], vec![2]));
+        assert_clean();
     }
 
     #[test]

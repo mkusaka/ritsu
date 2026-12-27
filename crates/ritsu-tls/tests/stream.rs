@@ -260,6 +260,11 @@ fn appended_plaintext_survives_cancelled_reads() {
             try_join(receive, send).await.unwrap();
             assert_eq!(received[0], b'x');
             assert!(received[1..] == sent);
+            // Reads of this thread share memory. No plaintext may stay in it,
+            // which a reader that writes nothing and reports all would show.
+            let mut left = Vec::new();
+            ritsu::io::append_from(&mut left, usize::MAX, |space| Ok(space.len())).unwrap();
+            assert!(left.len() >= 9000 && left.iter().all(|&byte| byte == 0));
             // The end of the plaintext.
             let end = async {
                 assert_eq!(client.read_append(&mut received, 9).await?, 0);
