@@ -106,3 +106,44 @@ fn blocked_attempts_leave_the_budget_for_a_ready_sibling() {
         assert_eq!(recv.as_mut().poll(&mut cx), Poll::Ready(Ok((1, 7))));
     });
 }
+
+#[test]
+fn top_priority_arrivals_cannot_extend_the_accepted_prefix() {
+    for count in 1..=8 {
+        let (tx, rx) = bounded(count + 1);
+        tx.try_send(0, 0).unwrap();
+        for i in 1..=count {
+            tx.try_send(255, i).unwrap();
+        }
+        for i in 1..=count {
+            assert_eq!(rx.try_recv(), Ok((255, i)));
+            tx.try_send(255, count + i).unwrap();
+        }
+    }
+}
+
+#[test]
+fn last_receiver_visits_each_priority_key_after_callback_panics() {
+    use std::sync::Mutex;
+
+    struct Item<'a>(usize, &'a Mutex<Vec<usize>>);
+    impl Drop for Item<'_> {
+        fn drop(&mut self) {
+            self.1.lock().unwrap().push(self.0);
+            if self.0 != 0 {
+                std::panic::panic_any(self.0);
+            }
+        }
+    }
+
+    let log = Mutex::new(Vec::new());
+    let (tx, rx) = bounded(4);
+    for (value, priority) in [(0, 1), (1, 2), (2, 3), (3, 2)] {
+        assert!(tx.try_send(priority, Item(value, &log)).is_ok());
+    }
+    let failure = std::panic::catch_unwind(|| drop(rx)).unwrap_err();
+    assert_eq!(failure.downcast_ref::<usize>(), Some(&2));
+    assert_eq!(*log.lock().unwrap(), [2, 1, 3, 0]);
+    assert!(tx.is_empty());
+    assert!(tx.is_closed());
+}

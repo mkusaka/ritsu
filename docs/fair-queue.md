@@ -298,10 +298,14 @@ A proof for an **accepted** message is feasible without an upper bound on
 how often a higher-priority sender may arrive. The sequence number resets
 only on an empty queue. As long as this message remains in the map,
 every successful insert consumes one of a finite number of remaining
-sequence numbers, including the last one that seals the queue. The sum of
-current occupancy and remaining sequence numbers cannot grow. Every
-successful receive decreases that sum. The last receiver can instead
-detach the entire queue, which is a different outcome.
+sequence numbers, including the last one that seals the queue.
+Only a strictly higher priority can increase the number of messages
+through the target in queue order. Each receive while the message is
+present shortens that prefix by exactly one. The proof adds remaining
+serial numbers to the rank only for priorities below the maximum.
+A message at priority 255 therefore requires exactly its initial prefix
+length in successful receives, unless the last receiver leaves first.
+Final receiver departure detaches the entire queue.
 
 The service assumption must concern successful receives or final
 disconnection, including the quota and scheduling needed to reach the
@@ -309,6 +313,13 @@ lock. An active producer alone is insufficient. The resulting bound can
 exceed practical run lengths. This does not promise a useful latency
 limit for a low priority message, admission to a sender waiting for a
 slot, or fairness between competing receivers.
+
+The [priority proof](../crates/verus-async/temporal/priority_service.rs)
+tracks the original composite priority key. `purge_and_drop` follows
+last-receiver detachment to the exact index visited by the ordered
+disposal loop. Equal-valued payloads remain distinct. The proof uses
+the disposition returned by the panic adapter and requires the adapter
+to return, including after a secondary fault.
 
 ## Detached callback service
 
