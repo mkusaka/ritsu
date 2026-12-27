@@ -18,7 +18,8 @@ untested.
 `Signal::new(kind)` starts to listen at once. `recv().await` completes after
 a delivery. `ctrl_c()` waits for SIGINT and `shutdown()` for SIGINT or
 SIGTERM. Both listen from the call, before the first poll, so create them
-before you announce that the service is ready.
+before you announce that the service is ready. A service with a drain should
+use `Termination`, which can also receive a second request while it drains.
 
 - **Coalescing.** A delivery completes at least one later `recv`. Several
   deliveries may complete only one. Do not count signals.

@@ -148,17 +148,60 @@ pub fn ctrl_c() -> impl Future<Output = io::Result<()>> + Send {
     async move { listener?.recv().await }
 }
 
+/// Both requests to exit, SIGINT and SIGTERM, for a program that drains.
+///
+/// Unlike [shutdown], it can be asked again. The first request starts an
+/// orderly shutdown, and a second one during the drain can end it at once.
+///
+/// ```no_run
+/// # async fn drain() {}
+/// # async fn serve() -> std::io::Result<()> {
+/// use ritsu::{future::{either, Either}, signal::Termination};
+///
+/// let mut requests = Termination::new()?;
+/// let first = requests.recv().await?;
+/// println!("stopping after {first:?}");
+/// if let Either::Right(_) = either(drain(), requests.recv()).await {
+///     std::process::exit(130);
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub struct Termination {
+    interrupt: Signal,
+    terminate: Signal,
+}
+
+impl Termination {
+    /// Start listening to both signals. See [Signal::new] for errors.
+    pub fn new() -> io::Result<Self> {
+        Ok(Self {
+            interrupt: Signal::new(SignalKind::INTERRUPT)?,
+            terminate: Signal::new(SignalKind::TERMINATE)?,
+        })
+    }
+
+    /// Wait for the next request and return its signal. If both arrived,
+    /// SIGINT comes first and SIGTERM completes the next call. Requests of
+    /// the same kind coalesce as in [Signal]. Pressing Ctrl-C twice quickly
+    /// can therefore count once. Cancellation loses nothing.
+    pub async fn recv(&mut self) -> io::Result<SignalKind> {
+        race(arrival(&mut self.interrupt), arrival(&mut self.terminate)).await
+    }
+}
+
 /// Wait for SIGINT or SIGTERM and return the one that arrived. If both
 /// did, SIGINT is reported. Listening starts with this call, before the
 /// future is polled. Setup errors are reported by the future. Dropping the
-/// future stops listening but leaves both signals ignored.
+/// future stops listening but leaves both signals ignored. So does its
+/// completion, and a second Ctrl-C has no effect. Use [Termination] to handle
+/// one during a drain.
 pub fn shutdown() -> impl Future<Output = io::Result<SignalKind>> + Send {
-    let interrupt = Signal::new(SignalKind::INTERRUPT);
-    let terminate = Signal::new(SignalKind::TERMINATE);
-    async move { race(arrival(interrupt?), arrival(terminate?)).await }
+    let requests = Termination::new();
+    async move { requests?.recv().await }
 }
 
-async fn arrival(mut listener: Signal) -> io::Result<SignalKind> {
+async fn arrival(listener: &mut Signal) -> io::Result<SignalKind> {
     listener.recv().await?;
     Ok(listener.kind())
 }
