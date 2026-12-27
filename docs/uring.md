@@ -1159,3 +1159,12 @@ adapter. Source guards check the lock scope, batch transfer and isolated
 invocations. The interpreter test reenters the real monitor and checks
 both terminal reads outside the panic handler. Unwinding itself and
 scheduling after notification are outside this proof.
+
+The finite batch client `deliver_batch` covers arbitrary detached FIFO maps,
+including unpolled entries. It uses the production selection step. The
+remaining domain shrinks by one on every call. The receipt map has exactly
+the original domain and associates each registered callback with an allowed
+result even after a contained fault. An unpolled ticket has an empty receipt.
+The recursive client describes a traversal, not the runtime's stack usage.
+It starts after detachment and assumes the zero report and total callback
+adapter. The two-listener client separately checks physical pointer extraction.

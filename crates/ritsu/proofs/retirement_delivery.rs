@@ -74,6 +74,9 @@ fn deliver_batch<W,F:Fn(W,usize)->bool>(mut h:Head<Option<W>>,mut t:Tail<Option<
                 None=>None,
                 Some(w)=>Some(invoke(w,0usize)),
             };
+            if cfg!(discard_tail_control) && result==Some(true) {
+                return Ghost(Map::empty().insert(id,result));
+            }
             let Ghost(rest)=deliver_batch(h,t,invoke);
             assert(!rest.contains_key(id));
             let ghost all=rest.insert(id,result);

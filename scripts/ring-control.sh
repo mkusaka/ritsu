@@ -402,3 +402,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/retirement_deliv
     exit 1
 fi
 echo 'Rejected abandoning a retirement observer after the first panic.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/retirement_delivery.rs --cfg discard_tail_control --verify-root --verify-function deliver_batch >"$tmp/batch" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/batch" ||
+   ! grep -Fq 'receipts@.dom()==members(h,t@).dom()' "$tmp/batch"; then
+    cat "$tmp/batch" >&2
+    exit 1
+fi
+echo 'Rejected losing later retirement tickets after a callback fault.'
