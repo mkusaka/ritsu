@@ -4795,3 +4795,23 @@ live rights for retry or elect the supplied key. In the latter case
 the physical Strong release must invoke its callback and return the
 original payload. The caller supplies the removed node's physical
 share. This helper does not implement the free-list unlink.
+
+### B404. Carry one node from allocation to destruction or retry
+
+The single-node client now starts at the actual weak initialization,
+attempts one acquisition and cancellation, and tries to retire the
+admission. A completed path recovers exactly the supplied payload.
+A suspended path exposes the allocation, both ledgers, the executing
+view and either one or two matching pairs of rights. Hiding the
+second pair after a failed cancellation violates this contract.
+The client uses a supplied key and assumes exclusive arena removal.
+It does not model free-list interaction or retry fairness.
+
+### B405. Route the sole debit through the removal branch
+
+The weak client now executes the production retirement flag update.
+On a winning admission debit the shared removal macro must take the
+exact elected key, and only the resulting detached entry can be
+destroyed. The projection supplies the single known entry in place of
+the arena operation. The actual generation lookup and free links are
+checked in the separate arena client.

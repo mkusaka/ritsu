@@ -321,8 +321,65 @@ fn release_admission<T>(p:*mut Allocation<Node<T>>,h:Sole<T>,key:Key)
         Ok(elected)=>elected,
     };
     assert(removed==Some(key) && g.n==0);
-    let value=release(p,pool,entry,Tracked(&mut view),
+    let detached=group_remove!(@steps removed,winner,verus_exec_expr!({
+        assert(winner==key);
+        (pool,entry)
+    }));
+    assert(detached.is_some());
+    let (owned,share)=detached.unwrap();
+    let value=release(p,owned,share,Tracked(&mut view),
         |node:Node<T>|->(x:T) ensures x==node.value, {node.value}).unwrap();
     Ok(value)
+}
+}
+
+verus! {
+type Pair<T>=(Tracked<Share<Node<T>>>,Tracked<Group>);
+type Interrupted<T>=(*mut Allocation<Node<T>>,Sole<T>,Option<Pair<T>>);
+
+spec fn suspended<T>(r:&Interrupted<T>,value:T,key:Key)->bool {
+    let p=r.0;
+    let h=r.1;
+    &&& h.0@.credit.resource().value().value.value==value
+    &&& match r.2 {
+        None=>sole(p,&h,key),
+        Some(pair)=> {
+            &&& linked(p,&h.0@) && owns(&h.0@,&h.1@) && owns(&h.0@,&pair.0@)
+            &&& live(&h.0@,&h.2@) && held(&h.2@,&h.3@) && held(&h.2@,&pair.1@)
+            &&& h.2@.key==key && h.3@.key()==0 && pair.1@.key()==1
+            &&& h.0@.n==2 && h.2@.n==2
+        },
+    }
+}
+
+#[verifier::spinoff_prover]
+fn cycle<T>(value:T,key:Key)->(out:Result<T,Interrupted<T>>)
+    requires size_of::<Allocation<Node<T>>>()>0,
+    ensures match out { Ok(v)=>v==value, Err(r)=>suspended(&r,value,key) },
+{
+    let (p,pool,entry,Tracked(mut g),ticket,Tracked(mut view),_)=initial(value,Ghost(key));
+    proof {
+        ticket.borrow().agree(&g.auth);
+        let dom=g.auth@.dom();
+        assert(dom.contains(0nat));
+        assert(dom.len()==1);
+        assert(dom.remove(0nat).len()==0);
+        assert(!dom.remove(0nat).contains(1nat));
+        assert(!dom.contains(1nat));
+    }
+    let mut retired=false;
+    let (current,pending)=cancel_group(p,retired,pool,Tracked(entry.borrow()),
+        Tracked(&mut g),Tracked(&mut view),Ghost(1nat),1,key);
+    let rights=(current,entry,Tracked(g),ticket,Tracked(view));
+    if let Some(pair)=pending {
+        return Err((p,rights,Some(pair)));
+    }
+    let won=retire_once(&mut retired);
+    assert(won && retired);
+    assert(sole(p,&rights,key));
+    match release_admission(p,rights,key) {
+        Ok(v)=>Ok(v),
+        Err(rest)=>Err((p,rest,None)),
+    }
 }
 }
