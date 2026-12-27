@@ -450,6 +450,12 @@ if __name__ == '__main__':
             (linked, 'empty.reclaim();', 'let _again=empty.clear(Ghost(value));', links, 'boxed_result', [],
              'precondition not satisfied', 'Rejected extracting a linked payload twice'),
         ]
+        handshake = RUNTIME / 'return_handshake.rs'
+        handshake_code = change(code, include(handshake), handshake.read_text())
+        cases.append((handshake_code, 'parked_full.swap(true, Ordering::AcqRel)',
+                      'parked_full.swap(false, Ordering::AcqRel)',
+                      ['--verify-only-module', 'live'], 'recheck', [],
+                      'postcondition not satisfied', 'Rejected skipping a saturated worker gate'))
         for target, old, new in [
             ('repoll', 'assert(plan.is_none());arm(worker,wake)', 'assert(plan.is_none());(true,None)'),
             ('boxed_poll_history', 'pending,Ghost(prior),signal,Ghost(a.last()),',

@@ -1041,6 +1041,9 @@ macro_rules! single_credit {
     ([$p:ident,$c:ident,$f:ident,$g:ident], parked_full.swap($v:literal,Ordering::AcqRel)) => {
         verus_exec_expr!($f.swap(Tracked(&mut $g),$v))
     };
+    ([$p:ident,$c:ident,$f:ident,$g:ident], parked_full.swap(false,Ordering::Release)) => {
+        verus_exec_expr!($f.swap(Tracked(&mut $g),false))
+    };
     ([$p:ident,$c:ident,$f:ident,$g:ident], pending.load(Ordering::Acquire)) => {
         verus_exec_expr!($p.load(Tracked(&$c)))
     };
@@ -1130,6 +1133,25 @@ impl Closing {
         Self{pending,count:Tracked(count),flag:self.flag,parked:self.parked}
     }
 }
+
+// Between adjacent serialized windows, the owner tries the real
+// scan handshake with exclusive access to both words. A non-full
+// inbox skips the drain and may retain a previously armed gate.
+pub(crate) fn recheck(cell:Closing,live:&mut usize,cap:usize,Ghost(n):Ghost<usize>)->(out:(Closing,bool))
+    requires cell.holds(n),n<=*old(live)<=cap,0<cap,
+    ensures out.1==(*old(live)<cap || n>0),out.0.armed()==(cell.armed() || !out.1),
+        if *old(live)==cap {out.0.holds(0) && *final(live)+n==*old(live)}
+        else {out.0.holds(n) && *final(live)==*old(live)},
+{
+    let pending=cell.pending;
+    let flag=cell.flag;
+    let Tracked(mut count)=cell.count;
+    let Tracked(mut parked)=cell.parked;
+    let available=scan_returns!(single_credit,[pending,count,flag,parked],live,cap,
+        drain_returns!(single_credit,[pending,count,flag,parked],live));
+    (Closing{pending,flag,count:Tracked(count),parked:Tracked(parked)},available)
+}
+
 }
 
 // Separate task, first dispatch, successful destruction. A u64 identity

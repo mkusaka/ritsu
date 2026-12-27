@@ -3386,3 +3386,93 @@ proof fn record_gate(start:Seq<bool>,steps:Seq<LaneRun>,signals:Seq<bool>,now:Se
     }
 }
 }
+
+// A scan is a stutter of the abstract fleet. It can change the physical
+// live count and pending word while preserving the charged job count.
+verus! {
+spec fn scan_count(c:(usize,usize),cap:nat)->(usize,usize) {
+    if c.0==cap {((c.0-c.1) as usize,0usize)} else {c}
+}
+
+#[verifier::spinoff_prover]
+fn check_capacity(cell:PhysicalCount,cap:usize,Ghost(p):Ghost<Fleet>,
+        Ghost(id):Ghost<nat>,Ghost(c):Ghost<(usize,usize)>)->(out:(PhysicalCount,bool))
+    requires cap>0,matches_lane(Some(cell),c),counters_fit(p,id,cap as nat,c),
+    ensures matches_lane(Some(out.0),scan_count(c,cap as nat)),
+        counters_fit(p,id,cap as nat,scan_count(c,cap as nat)),
+        out.1==(p.workers[id].live<cap),
+        out.0.pending.armed()==(cell.pending.armed() || !out.1),
+{
+    let mut live=cell.live;
+    let (pending,available)=crate::live::recheck(cell.pending,&mut live,cap,Ghost(c.1));
+    (PhysicalCount{live,pending},available)
+}
+
+spec fn restart(book:Ledger,worker:nat,cap:nat)->Ledger {
+    let states=seq![book.end()];
+    let events=Seq::<(Job,Action)>::empty();
+    Ledger{states,events,lanes:Map::new(book.lanes.dom(),|id:nat|{
+        let c=book.lanes[id].count();
+        let next=if id==worker {scan_count(c,cap)} else {c};
+        CounterTrace{states,events,counts:seq![next],drains:Seq::empty()}
+    })}
+}
+
+#[verifier::spinoff_prover]
+proof fn worker_scan(book:Ledger,worker:nat,cap:nat)
+    requires book.valid(cap),book.lanes.contains_key(worker),
+    ensures restart(book,worker,cap).valid(cap),restart(book,worker,cap).end()==book.end(),
+        restart(book,worker,cap).lanes.dom()==book.lanes.dom(),
+        restart(book,worker,cap).lanes[worker].count()==scan_count(book.lanes[worker].count(),cap),
+        forall|id:nat|book.lanes.contains_key(id) && id!=worker ==>
+            (#[trigger] restart(book,worker,cap).lanes[id]).count()==book.lanes[id].count(),
+{
+    let next=restart(book,worker,cap);
+    assert forall|id:nat| #[trigger] next.lanes.contains_key(id) implies next.synced(id,cap) by {
+        assert(book.lanes.contains_key(id));
+        balanced_at(book,id,cap);
+        assert(counters_fit(book.end(),id,cap,next.lanes[id].count()));
+        assert(next.lanes[id].legal(id,cap));
+    }
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn recheck_lane(slots:&mut Vec<Option<PhysicalCount>>,worker:usize,cap:usize,
+        Ghost(book):Ghost<Ledger>)->(out:bool)
+    requires worker<old(slots).len(),indexed(old(slots)@,book,cap as nat),
+    ensures indexed(final(slots)@,restart(book,worker as nat,cap as nat),cap as nat),
+        final(slots).len()==old(slots).len(),out==(book.end().workers[worker as nat].live<cap),
+        gates(final(slots)@)[worker as int]==(gates(old(slots)@)[worker as int] || !out),
+        forall|i:int|0<=i<old(slots).len() && i!=worker ==> #[trigger] final(slots)@[i]==old(slots)@[i],
+{
+    let ghost before=slots@;
+    let ghost w=worker as nat;
+    let ghost n=cap as nat;
+    proof {
+        assert(book.lanes.contains_key(w));
+        balanced_at(book,w,n);
+        worker_scan(book,w,n);
+    }
+    let cell=unseat(slots,worker);
+    let (new_cell,available)=check_capacity(cell,cap,Ghost(book.end()),Ghost(w),
+        Ghost(book.lanes[w].count()));
+    slots[worker]=Some(new_cell);
+    proof {
+        let next=restart(book,w,n);
+        assert forall|id:nat| #[trigger] next.lanes.contains_key(id)==(id<slots.len()) by {
+            assert(book.lanes.contains_key(id)==(id<before.len()));
+        }
+        assert forall|i:int|0<=i<slots.len() implies
+            matches_lane(#[trigger] slots@[i],next.lanes[i as nat].count()) by {
+            if i!=worker {
+                assert(book.lanes.contains_key(i as nat));
+                assert(next.lanes[i as nat].count()==book.lanes[i as nat].count());
+                assert(slots@[i]==before[i]);
+            }
+        }
+    }
+    available
+}
+}

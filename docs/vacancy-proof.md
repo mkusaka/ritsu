@@ -1491,3 +1491,11 @@ An initially armed flag requires a signal on the first release to its
 worker and none on later releases until a re-arm. Draining an earlier
 return or transferring a task preserves the untouched flags. A control
 writes the source count back to the destination to check lane identity.
+
+`recheck_lane` applies the production `scan_returns!` gate to an indexed
+worker in a serialized scan. It admits a search exactly when that worker
+has logical space. Saturation arms the gate. A non-full physical count
+preserves both pending returns and a previously set flag. The next
+history window starts with the same abstract fleet, updated physical
+counts and the same pending permissions. A control replaces the arm
+with a reset. The iRC11 and Loom cases address racing publishers.
