@@ -1660,3 +1660,40 @@ fn blocking_batch_preserves_an_overdue_ticket_and_passes_the_writer_turn() {
     assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
     assert_eq!(once(waiting.as_mut()), Poll::Ready(Ok(3)));
 }
+
+#[test]
+fn repeated_batches_preserve_two_reservations_until_head_withdrawal() {
+    let (tx, rx) = channel::bounded(3);
+    let mut first = Box::pin(rx.recv());
+    let mut second = std::pin::pin!(rx.recv());
+    assert!(once(first.as_mut()).is_pending());
+    assert!(once(second.as_mut()).is_pending());
+
+    // Both selected readers lose the first retry and become overdue.
+    tx.try_send(0).unwrap();
+    tx.try_send(1).unwrap();
+    assert_eq!(rx.try_recv(), Ok(0));
+    assert_eq!(rx.try_recv(), Ok(1));
+    assert!(once(second.as_mut()).is_pending());
+    assert!(once(first.as_mut()).is_pending());
+
+    let mut batch = std::collections::VecDeque::new();
+    for n in 1..=8 {
+        let base = 3 * n;
+        tx.try_send(base).unwrap();
+        tx.try_send(base + 1).unwrap();
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+        tx.try_send(base + 2).unwrap();
+        rx.recv_batch_blocking(&mut batch).unwrap();
+        assert_eq!(batch, [base, base + 1, base + 2]);
+        batch.clear();
+        assert!(once(second.as_mut()).is_pending());
+        assert!(once(first.as_mut()).is_pending());
+    }
+
+    tx.try_send(99).unwrap();
+    assert!(once(second.as_mut()).is_pending());
+    drop(first);
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(once(second.as_mut()), Poll::Ready(Ok(99)));
+}

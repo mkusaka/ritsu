@@ -134,6 +134,35 @@ def check_withdrawal(primitives, locks):
 
 
 def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority, mailbox, hint, locks):
+    exact(channel, "fn wait_readable(", """
+        let mut state=self.state.lock().unwrap();
+        loop{
+            let State{queue,closed,sleepers,readers,..}=&mut *state;
+            if !enroll(sleepers,readers.unreserved(queue.len()),*closed){return state;}
+            state=self.available.wait(state).unwrap();
+            resume(&mut state.sleepers);
+        }
+    """)
+    exact(body(channel, "impl<T> Consumers<T>"), "fn recv_batch_blocking(", """
+        assert!(out.is_empty());
+        let shared=&self.shared;
+        let mut state=shared.wait_readable();
+        let before=state.queue.len();
+        if !detach_batch(&mut state.queue,out){return Err(RecvError);}
+        shared.hint.publish(shared.limit,state.queue.len());
+        let writer=if start_writer(before,shared.limit){state.writers.select()}else{None};
+        drop(state);
+        if let Some(wake)=writer{wake_committed(wake);}
+        Ok(())
+    """)
+    exact(body(rendezvous, "impl<T> Drop for Offer<"), "fn drop(", """
+        let Some(id)=self.ticket else{return};
+        let mut state=self.channel.lock().unwrap();
+        let observer=withdraw(&mut state.writers,id);
+        let mut value=withdraw(&mut state.offers,id);
+        drop(state);
+        super::abandon_input(observer,None,&mut value);
+    """)
     check_admission(primitives, locks)
     check_withdrawal(primitives, locks)
     exact(hint, "fn publish(", """
@@ -465,6 +494,11 @@ if __name__ == "__main__":
     )]
     check(*inputs)
     changes = [
+        (3, "withdraw(&mutstate.offers,id)", "None"),
+        (3, "withdraw(&mutstate.writers,id)", "None"),
+        (2, "readers.unreserved(queue.len())", "queue.len()"),
+        (2, "letbefore=state.queue.len();", "letbefore=0;"),
+        (2, "if!detach_batch(&mutstate.queue,out)", "iftrue"),
         (10, "data.is_some()&&!*reserved", "data.is_some()"),
         (10, "this.ticket.is_none()&&available", "available"),
         (10, "letreserved=state.reserved;", "letreserved=false;"),

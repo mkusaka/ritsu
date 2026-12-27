@@ -703,32 +703,71 @@ proof fn crossing(s:Turn,t:Turn,persistent:bool)
     }
 }
 
-proof fn locate_exit(e:Execution<Turn>,i:nat,n:nat,persistent:bool)
-    requires always(lift_action(queue_next())).satisfied_by(e),
-        persistent ==> always(lift_action(retained())).satisfied_by(e),
-        !done()(e.suffix(i).head()),done()(e.suffix(i+n).head()),
-    ensures eventually(lift_action(terminal(persistent))).satisfied_by(e.suffix(i)),
+// Turn eventual absence into an actual terminal operation, including
+// when the history carries a finite whole-batch interference count.
+proof fn locate_exit<S>(e:Execution<S>,i:nat,n:nat,persistent:bool,
+    next:ActionPred<S>,keep:ActionPred<S>,finished:StatePred<S>,exit:ActionPred<S>)
+    requires always(lift_action(next)).satisfied_by(e),
+        persistent ==> always(lift_action(keep)).satisfied_by(e),
+        !finished(e.suffix(i).head()),finished(e.suffix(i+n).head()),
+        forall|s:S,t:S| #[trigger] next(s,t) && !finished(s) && finished(t)
+            && (persistent ==> keep(s,t)) ==> exit(s,t),
+    ensures eventually(lift_action(exit)).satisfied_by(e.suffix(i)),
     decreases n,
 {
     assert(n>0);
     let j=(n-1) as nat;
     let before=e.suffix(i+j);
-    if done()(before.head()) {
-        locate_exit(e,i,j,persistent);
+    if finished(before.head()) {
+        locate_exit(e,i,j,persistent,next,keep,finished,exit);
     } else {
-        assert(lift_action(queue_next()).satisfied_by(e.suffix(i+j)));
-        if persistent {assert(lift_action(retained()).satisfied_by(e.suffix(i+j)));}
+        assert(lift_action(next).satisfied_by(e.suffix(i+j)));
+        if persistent {assert(lift_action(keep).satisfied_by(e.suffix(i+j)));}
         assert(before.head_next()==e.suffix(i+n).head());
-        crossing(before.head(),before.head_next(),persistent);
-        assert(lift_action(terminal(persistent)).satisfied_by(e.suffix(i).suffix(j)));
+        assert(next(before.head(),before.head_next()));
+        assert(exit(before.head(),before.head_next()));
+        assert(lift_action(exit).satisfied_by(e.suffix(i).suffix(j)));
     }
 }
 
-proof fn specialize(model:TempPred<Turn>,claim:TempPred<Turn>,e:Execution<Turn>)
+proof fn specialize<S>(model:TempPred<S>,claim:TempPred<S>,e:Execution<S>)
     requires model.entails(claim),model.satisfied_by(e),
     ensures claim.satisfied_by(e),
 {
     assert(model.implies(claim).satisfied_by(e));
+}
+
+proof fn resolve_exit<S>(model:TempPred<S>,persistent:bool,
+    next:ActionPred<S>,keep:ActionPred<S>,waiting:StatePred<S>,finished:StatePred<S>,exit:ActionPred<S>)
+    requires model.entails(always(lift_action(next))),
+        persistent ==> model.entails(always(lift_action(keep))),
+        model.entails(lift_state(waiting).leads_to(always(lift_state(finished)))),
+        forall|s:S| #[trigger] waiting(s) ==> !finished(s),
+        forall|s:S,t:S| #[trigger] next(s,t) && !finished(s) && finished(t)
+            && (persistent ==> keep(s,t)) ==> exit(s,t),
+    ensures model.entails(lift_state(waiting).leads_to(lift_action(exit))),
+{
+    let live=lift_state(waiting);
+    let absent=always(lift_state(finished));
+    let edge=lift_action(exit);
+    assert forall|e:Execution<S>| #[trigger] model.satisfied_by(e) implies
+        live.leads_to(edge).satisfied_by(e) by {
+        specialize(model,live.leads_to(absent),e);
+        specialize(model,always(lift_action(next)),e);
+        if persistent {specialize(model,always(lift_action(keep)),e);}
+        assert forall|i:nat| #[trigger] live.implies(eventually(edge)).satisfied_by(e.suffix(i)) by {
+            if live.satisfied_by(e.suffix(i)) {
+                assert(waiting(e.suffix(i).head()));
+                assert(live.implies(eventually(absent)).satisfied_by(e.suffix(i)));
+                assert(eventually(absent).satisfied_by(e.suffix(i)));
+                let n=choose|n:nat| #[trigger] absent.satisfied_by(e.suffix(i).suffix(n));
+                assert(absent.satisfied_by(e.suffix(i).suffix(n)));
+                assert(lift_state(finished).satisfied_by(e.suffix(i).suffix(n).suffix(0)));
+                assert(finished(e.suffix(i+n).head()));
+                locate_exit(e,i,n,persistent,next,keep,finished,exit);
+            }
+        }
+    }
 }
 
 proof fn terminal_service(model:TempPred<Turn>,persistent:bool)
@@ -738,25 +777,183 @@ proof fn terminal_service(model:TempPred<Turn>,persistent:bool)
     ensures model.entails(lift_state(registered()).leads_to(lift_action(terminal(persistent)))),
 {
     registered_ticket_resolves(model);
-    let waiting=lift_state(registered());
-    let absent=always(lift_state(done()));
-    let edge=lift_action(terminal(persistent));
-    assert forall|e:Execution<Turn>| #[trigger] model.satisfied_by(e) implies
-        waiting.leads_to(edge).satisfied_by(e) by {
-        specialize(model,waiting.leads_to(absent),e);
-        specialize(model,always(lift_action(queue_next())),e);
-        if persistent {specialize(model,always(lift_action(retained())),e);}
-        assert forall|i:nat| #[trigger] waiting.implies(eventually(edge)).satisfied_by(e.suffix(i)) by {
-            if waiting.satisfied_by(e.suffix(i)) {
-                assert(waiting.implies(eventually(absent)).satisfied_by(e.suffix(i)));
-                assert(eventually(absent).satisfied_by(e.suffix(i)));
-                let n=choose|n:nat| #[trigger] absent.satisfied_by(e.suffix(i).suffix(n));
-                assert(absent.satisfied_by(e.suffix(i).suffix(n)));
-                assert(lift_state(done()).satisfied_by(e.suffix(i).suffix(n).suffix(0)));
-                assert(done()(e.suffix(i+n).head()));
-                locate_exit(e,i,n,persistent);
-            }
+    assert forall|s:Turn,t:Turn| #[trigger] queue_next()(s,t) && !done()(s) && done()(t)
+        && (persistent ==> retained()(s,t)) implies terminal(persistent)(s,t) by {
+        crossing(s,t,persistent);
+    }
+    resolve_exit(model,persistent,queue_next(),retained(),registered(),done(),terminal(persistent));
+}
+}
+
+// A whole-queue receive may take an item reserved for a selected
+// reader. A finite interference bound belongs only to the history.
+// The runtime has neither a swap counter nor an extra allocation.
+mod batch_transfer {
+    include!("../../ritsu/proofs/channel.rs");
+    verus! {
+    pub(super) fn swap<T>(fifo:&mut VecDeque<T>,out:&mut VecDeque<T>)
+        requires old(fifo)@.len()>0,old(out)@.len()==0,
+        ensures final(out)@==old(fifo)@,final(fifo)@.len()==0,
+    {
+        let ok=detach_batch(fifo,out);
+        assert(ok);
+    }
+    }
+}
+
+verus! {
+struct Window { turn:Turn,allowance:nat }
+
+spec fn swapped(s:Window,t:Window)->bool {
+    &&& valid(s.turn.q) && !s.turn.q.writer && !done()(s.turn)
+    &&& s.turn.q.available>s.turn.q.overdue.len()
+    &&& (t.allowance+1==s.allowance || (cfg!(repeat_swap_control) && t.allowance==s.allowance))
+    &&& t.turn.last==Event::Other
+    &&& t.turn.q==(Prefix{available:0,..s.turn.q})
+}
+
+fn physical_reader_batch<T>(fifo:&mut std::collections::VecDeque<T>,
+    out:&mut std::collections::VecDeque<T>,reserved:usize,Ghost(s):Ghost<Window>)
+    ->(result:(bool,Ghost<Window>))
+    requires valid(s.turn.q),!s.turn.q.writer,!done()(s.turn),s.allowance>0,
+        old(fifo)@.len()==s.turn.q.available,old(out)@.len()==0,
+        s.turn.q.overdue.len()<=reserved,
+    ensures result.0==(old(fifo)@.len()>reserved),
+        if result.0 {
+            &&& final(out)@==old(fifo)@ && final(fifo)@.len()==0
+            &&& swapped(s,result.1@) && valid(result.1@.turn.q)
+        } else {
+            &&& final(out)@==old(out)@ && final(fifo)@==old(fifo)@
+            &&& result.1@==s
+        },
+{
+    if unreserved(fifo.len(),reserved)==0 {return (false,Ghost(s));}
+    batch_transfer::swap(fifo,out);
+    let ghost q=Prefix{available:0,..s.turn.q};
+    let ghost t=Window{turn:Turn{q,last:Event::Other},allowance:(s.allowance-1) as nat};
+    assert(covers(q.live.difference(q.selected),q.selected,0));
+    (true,Ghost(t))
+}
+
+// Offer::drop removes two entries only while the offer is live.
+// Once a peer took the offer, dropping its sender is a stuttering step.
+spec fn revoked(s:Window,t:Window)->bool {
+    &&& valid(s.turn.q) && !s.turn.q.writer && !done()(s.turn)
+    &&& t.allowance+1==s.allowance && t.turn.last==Event::Other
+    &&& t.turn.q.available+1==s.turn.q.available
+    &&& t.turn.q==(Prefix{available:t.turn.q.available,..s.turn.q})
+}
+
+fn physical_offer_withdrawal<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,T>,
+    id:u128,Ghost(s):Ghost<Window>)->(out:(Option<W>,Option<T>,Ghost<Window>))
+    requires btree_map_wf(old(writers)),btree_map_wf(old(offers)),
+        old(writers)@.dom()==old(offers)@.dom(),old(offers)@.dom().len()==s.turn.q.available,
+        valid(s.turn.q),!s.turn.q.writer,!done()(s.turn),
+        old(offers)@.contains_key(id) ==> s.allowance>0,
+    ensures btree_map_wf(final(writers)),btree_map_wf(final(offers)),
+        final(writers)@==old(writers)@.remove(id),final(offers)@==old(offers)@.remove(id),
+        final(writers)@.dom()==final(offers)@.dom(),final(offers)@.dom().len()==out.2@.turn.q.available,
+        valid(out.2@.turn.q),
+        if old(offers)@.contains_key(id) {
+            revoked(s,out.2@) && out.0==Some(old(writers)@[id]) && out.1==Some(old(offers)@[id])
+        } else {
+            out.0.is_none() && out.1.is_none() && out.2@==s
+        },
+{
+    let observer=withdraw(writers,id);
+    let value=withdraw(offers,id);
+    let ghost remaining=offers@.dom().len() as usize;
+    let ghost q=Prefix{available:remaining,..s.turn.q};
+    let ghost t=Window{turn:Turn{q,last:Event::Other},allowance:(s.allowance-1) as nat};
+    proof {
+        assert(writers@.dom() =~= offers@.dom());
+        assert(offers@.dom() =~= old(offers)@.dom().remove(id));
+        if old(offers)@.contains_key(id) {
+            assert(offers@.dom().len()+1==old(offers)@.dom().len());
+            let waiting=q.live.difference(q.selected);
+            assert(covers(waiting,q.selected,s.turn.q.available as nat));
+            assert forall|k:u128| #[trigger] waiting.contains(k) implies
+                remaining<=ahead(q.selected,k).len() by {}
+            assert(valid(q));
         }
     }
+    if value.is_some() {(observer,value,Ghost(t))} else {(observer,value,Ghost(s))}
+}
+
+spec fn window_step()->ActionPred<Window>{
+    |s:Window,t:Window|swapped(s,t) || revoked(s,t) || (s.allowance==t.allowance && queue_next()(s.turn,t.turn))
+}
+spec fn window_rank(s:Window)->nat{
+    if done()(s.turn) {0nat} else {remaining(s.turn)+4*s.allowance}
+}
+spec fn window_duties()->progress::Duties<Window,Role>{
+    progress::Duties{next:window_step(),service:|s:Window,t:Window|service()(s.turn,t.turn),
+        role:|s:Window|role(s.turn),rank:|s:Window|window_rank(s)}
+}
+
+proof fn window_descent(s:Window,t:Window)
+    requires window_step()(s,t),
+    ensures window_rank(t)<=window_rank(s),
+        service()(s.turn,t.turn) && window_rank(s)>0 ==> window_rank(t)<window_rank(s),
+        window_rank(s)==window_rank(t) ==> role(s.turn)==role(t.turn),
+        done()(s.turn)==(window_rank(s)==0),done()(t.turn)==(window_rank(t)==0),
+{
+    if swapped(s,t) || revoked(s,t) {
+        assert(s.turn.q.live.len()>0);
+        assert(!done()(t.turn));
+        assert(phase(t.turn.q)<=3);
+        assert(window_rank(t)<window_rank(s));
+    } else {
+        descent(s.turn,t.turn);
+        assert(done()(s.turn) ==> done()(t.turn));
+    }
+}
+
+proof fn finite_batches(model:TempPred<Window>)
+    requires model.entails(always(lift_action(window_step()))),
+        forall|r:Role| #[trigger] model.entails(weak_fairness(window_duties().duty(r))),
+    ensures model.entails(lift_state(|s:Window|registered()(s.turn)).leads_to(
+        always(lift_state(|s:Window|done()(s.turn))))),
+{
+    let d=window_duties();
+    assert forall|s:Window| #[trigger] enabled(d.service)(s) by {
+        let last=match role(s.turn) {
+            Role::Owner(k)=>Event::Poll(k),
+            Role::Supply=>Event::Supply,
+            Role::Done=>Event::Other,
+        };
+        let t=Window{turn:Turn{last,..s.turn},..s};
+        assert((d.service)(s,t));
+    }
+    assert forall|s:Window,t:Window| #[trigger] window_step()(s,t) implies {
+        &&& window_rank(t)<=window_rank(s)
+        &&& service()(s.turn,t.turn) && window_rank(s)>0 ==> window_rank(t)<window_rank(s)
+        &&& window_rank(s)==window_rank(t) ==> role(s.turn)==role(t.turn)
+        &&& done()(s.turn)==(window_rank(s)==0) && done()(t.turn)==(window_rank(t)==0)
+    } by {window_descent(s,t);}
+    assert(d.valid());
+    d.settle(model,|s:Window|registered()(s.turn),|s:Window|done()(s.turn));
+}
+}
+
+verus! {
+proof fn finite_batch_terminal(model:TempPred<Window>,persistent:bool)
+    requires model.entails(always(lift_action(window_step()))),
+        forall|r:Role| #[trigger] model.entails(weak_fairness(window_duties().duty(r))),
+        persistent ==> model.entails(always(lift_action(|s:Window,t:Window|retained()(s.turn,t.turn)))),
+    ensures model.entails(lift_state(|s:Window|registered()(s.turn)).leads_to(
+        lift_action(|s:Window,t:Window|terminal(persistent)(s.turn,t.turn)))),
+{
+    finite_batches(model);
+    let live=|s:Window|registered()(s.turn);
+    let finished=|s:Window|done()(s.turn);
+    let keep=|s:Window,t:Window|retained()(s.turn,t.turn);
+    let exit=|s:Window,t:Window|terminal(persistent)(s.turn,t.turn);
+    assert forall|s:Window,t:Window| #[trigger] window_step()(s,t) && !finished(s) && finished(t)
+        && (persistent ==> keep(s,t)) implies exit(s,t) by {
+        assert(!swapped(s,t) && !revoked(s,t));
+        crossing(s.turn,t.turn,persistent);
+    }
+    resolve_exit(model,persistent,window_step(),keep,live,finished,exit);
 }
 }

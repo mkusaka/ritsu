@@ -118,8 +118,29 @@ can repeat this even after the reader regains its original position.
 The `drain` proof checks the open-queue admission guard, exact sequence
 transfer and writer retry coverage. A batch gives all capacity back at
 once, so the writer service argument still applies. Reader registrations
-survive unchanged. The reader service argument resumes on a suffix
-without further batch swaps.
+survive unchanged.
+
+The `physical_reader_batch` client also checks the production swap and
+its effect on the tracked reader prefix. The `finite_batches` theorem
+allows any finite number of such swaps anywhere in a reader history.
+Each swap leaves live registrations unchanged and can add at most three
+units to the ordinary head rank. A ghost allowance of four per permitted
+swap therefore makes the combined rank decrease. The bound is an assumption on
+the history. There is no runtime counter. Under the same supply and
+owner fairness, the ticket eventually leaves and stays absent, including
+when the reader cancels. `finite_batch_terminal` identifies the exit as
+a selected poll consuming one item when the target never cancels. A
+batch swap cannot discharge that obligation. Unbounded competing swaps
+remain excluded.
+
+`physical_offer_withdrawal` checks the same interruption accounting for
+rendezvous readers. Removing an unmatched offer takes its writer and
+payload from their respective maps. It reduces available supply by one
+without changing reader tickets. Dropping an already matched sender
+uses no interference allowance. The service result is conditional on
+finite live withdrawals, the ordinary supply and owner fairness, and
+the same reader prefix transitions. It cannot compel an offering sender
+to keep a particular offer alive.
 
 ## Cancelling a reservation
 
