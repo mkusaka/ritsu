@@ -292,6 +292,8 @@ if "$verus" "$tmp/proofs/fanout.rs" --verify-root --verify-function release_fron
 fi
 echo 'Rejected early broadcast release with a reader still waiting.'
 
+python3 scripts/http-fields.py
+
 # HTTP controls check shared protocol functions, without client or server I/O.
 mkdir -p "$tmp/http/proofs" "$tmp/http/src/proto"
 cp crates/ritsu-http/proofs/framing.rs "$tmp/http/proofs/"

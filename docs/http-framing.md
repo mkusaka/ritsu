@@ -80,3 +80,15 @@ Run the checks from the workspace root.
 cargo +ohm nextest run --locked -p ritsu-http
 cargo +stable clippy --locked -p ritsu-http --all-targets -- -D warnings
 ```
+
+### Repeated lengths and coding lists
+
+The list clients check flattened field values in encounter order. The
+length client accepts a nonempty list only when every trimmed field is
+the same bounded decimal. On error it identifies the first malformed
+or conflicting item and proves every earlier item valid and equal.
+The coding client can accept only a single case-insensitive chunked
+token. The [source check](../scripts/http-fields.py) guards the two
+parser loops and rejects changes to field iteration, comparison, version
+handling and numeric radix. The loops assume correct field splitting,
+trimming and token classification. The clients do not parse raw TCP data.

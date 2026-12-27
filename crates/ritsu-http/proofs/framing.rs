@@ -611,5 +611,56 @@ fn coding_list(tokens:&[(bool,bool)])->(result:Coding)
     }
     state
 }
+
+spec fn field_number(field:Seq<u8>)->Option<u64> {
+    if field.len()==0 {None} else {bounded(magnitude(field,10))}
+}
+
+enum LengthResult { Absent, Length(u64), Malformed(usize), Conflict(usize) }
+
+// Input order follows get_all and comma splitting. Each slice excludes
+// the surrounding optional whitespace. Preserve the first error position.
+fn length_fields(fields:&Vec<Vec<u8>>)->(out:LengthResult)
+    ensures match out {
+        LengthResult::Absent=>fields.len()==0,
+        LengthResult::Length(n)=>fields.len()>0 && forall|j:int|0<=j<fields.len() ==>
+            field_number((#[trigger] fields@[j])@)==Some(n),
+        LengthResult::Malformed(at)=>at<fields.len() &&
+            field_number(fields@[at as int]@).is_none() &&
+            forall|j:int|0<=j<at ==> field_number((#[trigger] fields@[j])@).is_some()
+                && field_number(fields@[j]@)==field_number(fields@[0]@),
+        LengthResult::Conflict(at)=>0<at<fields.len() &&
+            field_number(fields@[at as int]@).is_some() &&
+            field_number(fields@[at as int]@)!=field_number(fields@[0]@) &&
+            forall|j:int|0<=j<at ==> field_number((#[trigger] fields@[j])@).is_some()
+                && field_number(fields@[j]@)==field_number(fields@[0]@),
+    },
+{
+    let mut length=None::<u64>;
+    let mut i=0usize;
+    while i<fields.len()
+        invariant i<=fields.len(),length.is_some()==(i>0),
+            i>0 ==> length==field_number(fields@[0]@),
+            forall|j:int|0<=j<i ==> field_number((#[trigger] fields@[j])@)==length,
+        decreases fields.len()-i,
+    {
+        let bytes=fields[i].as_slice();
+        let parsed=number(bytes,10);
+        assert(parsed==field_number(fields@[i as int]@));
+        let Some(value)=parsed else {return LengthResult::Malformed(i);};
+        if !consistent(length,value) {
+            assert(i>0);
+            return LengthResult::Conflict(i);
+        }
+        assert(i==0 || length==Some(value));
+        assert forall|j:int|0<=j<i+1 implies
+            field_number((#[trigger] fields@[j])@)==Some(value) by {
+            if j>=i {assert(j==i);}
+        }
+        length=Some(value);
+        i+=1;
+    }
+    match length {Some(n)=>LengthResult::Length(n),None=>LengthResult::Absent}
+}
 }
 }
