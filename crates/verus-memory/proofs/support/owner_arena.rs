@@ -141,7 +141,8 @@ fn claim_quiet(counter:&PAtomicUsize,Tracked(g):Tracked<&mut Groups>,seen:usize)
     loop
         invariant live(counter,g),admitted(g),
             g.key==old(g).key,g.auth.id()==old(g).auth.id(),g.auth@==old(g).auth@,
-            g.count.value()==old(g).count.value(),0<candidate<usize::MAX,
+            g.count.value()==old(g).count.value(),0<g.count.value()<usize::MAX,
+            0<candidate<usize::MAX,
         decreases if candidate==old(g).count.value() {0nat} else {1nat},
     {
         let attempt=claim_group(counter,Tracked(&mut *g),candidate);
