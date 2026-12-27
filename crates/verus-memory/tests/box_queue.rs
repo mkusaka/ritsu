@@ -639,3 +639,36 @@ fn rejected_destructor_can_reenter_and_unwind_without_losing_tickets() {
         assert!(queue.is_empty());
     }
 }
+
+#[test]
+fn queue_only_final_owner_survives_every_sparse_layout() {
+    use verus_memory::Strong;
+
+    for mask in 1u8..=127 {
+        for sealed in [false, true] {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let root = Strong::new(Probe(drops.clone()));
+            let queue = BoxQueue::new();
+            for i in 0..7 {
+                let handle = Box::new(root.clone());
+                let result = if mask & (1 << i) != 0 {
+                    queue.try_push_local(handle)
+                } else {
+                    queue.try_push(handle)
+                };
+                assert!(result.is_ok());
+            }
+            while let Some(handle) = queue.try_steal() {
+                drop(handle);
+            }
+            if sealed {
+                assert!(queue.close());
+            }
+            assert_eq!(root.strong_count(), mask.count_ones() as usize + 1);
+            drop(root);
+            assert_eq!(drops.load(Ordering::Relaxed), 0);
+            drop(queue);
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+        }
+    }
+}

@@ -554,7 +554,7 @@ def projection(owner, witness):
             .replace("null_mut::<T>()", "null_mut::<Counted<T>>()")
             .replace("consume(claimed,", "super::consume(claimed,")
             .replace("occupied_value(&r,", "super::occupied_value(&r,"))
-    if client.count("PROJECTED_TAKE") != 1 or take.count("Counted<T>") != 2:
+    if client.count("PROJECTED_TAKE") != 2 or take.count("Counted<T>") != 2:
         raise ValueError("review counted array extraction")
     client = f'include!("{HERE}/src/box_extract.rs");\n' + client.replace("PROJECTED_TAKE", take)
     # Reuse the native count and anchor projections. Only the queue
@@ -593,6 +593,8 @@ def verify(directory, verifier, owner, witness):
     target.write_text(source)
     subprocess.run(command, cwd=HERE.parents[1], check=True)
     cases = [
+        ("dispose_without_anchor", "let Tracked(mut current)=root.release(Tracked(initial),|_abandoned:T| ()).unwrap_err();",
+         "let tracked mut current=initial;", "assert(current.count.value()==credits(&r,7))", 1),
         ("dispose_in_order", "let Tracked(left)=handle.release(Tracked(current),|_:T| ()).unwrap_err();",
          "let tracked left=current;", "assert(left.count.value()+1==before)", 1),
         ("drain_public", "delivered.push(ticket);", "delivered.push(0u8);",

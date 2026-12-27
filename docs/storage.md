@@ -6894,3 +6894,37 @@ violates the slot identity check. The raced branch still
 separates transfer of all pointer receipts from application
 of the inner debits. Only the exclusive branch interleaves
 the two operations at each cell.
+
+### B618 — Exercise queue-only final ownership
+
+An external survivor prevents the counted projection from
+reaching final release inside the physical scan. To exercise
+that case, populate seven cells with aliases, remove every
+movable handle, then release the root before dropping the queue.
+The remaining pinned mask ranges over every nonempty subset.
+The payload must survive release of the root and be destroyed
+exactly once by the queue, including when the last owner precedes
+an empty suffix. This test covers both open and sealed queues.
+
+### B619 — Finish on the last occupied cell
+
+The counted burst client can release its external root before
+a nonempty exclusive teardown. The count then equals exactly
+the number of unvisited occupied slots. Each successful take
+passes the reconstructed handle to the projected final-release
+body. Its terminal branch returns the original payload and
+proves that the remaining suffix has no pointer receipt. It
+may skip exchanges of null for null in that suffix. A control
+that retains the root violates the initial queue-only count.
+As elsewhere in the projection, the finalizer returns the
+payload to the caller. Arbitrary destructor effects, unwind
+and allocator behavior remain separate obligations.
+
+### B620 — Race the detached handle against the last queue cell
+
+A Loom case transfers a movable handle to a second thread while
+a pinned alias remains in the queue. Both threads write separate
+relaxed flags immediately before release. The destructor records
+the flags before the join, so the join cannot supply missing
+visibility to the destructor. After both retire, the test checks
+a single finalization with both writes visible.
