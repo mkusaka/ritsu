@@ -12,6 +12,10 @@ on:
       rounds:
         description: Runs per job, about 20 seconds each
         default: '25'
+      whole:
+        description: Run the whole workspace each time, as the macOS workflow does
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -21,10 +25,11 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 90
     env:
       TEST_FROM: ${{ inputs.test_from }}
       ROUNDS: ${{ inputs.rounds }}
+      SCOPE: ${{ inputs.whole && '--workspace' || '-p ritsu-demo --test load' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -35,11 +40,11 @@ jobs:
       - run: |
           if [ -n "$TEST_FROM" ]; then git checkout "$TEST_FROM" -- crates/ritsu-demo/tests/load.rs; fi
           git log -1 --oneline; git status --short
-          cargo +stable test --locked -p ritsu-demo --all-features --test load --no-run
+          cargo +stable test --locked --all-features $SCOPE --no-run
       - run: |
           mkdir logs; failed=0
           for round in $(seq "$ROUNDS"); do
-            if cargo +stable test --locked -p ritsu-demo --all-features --test load > "logs/$round.txt" 2>&1; then
+            if cargo +stable test --locked --all-features $SCOPE > "logs/$round.txt" 2>&1; then
               rm "logs/$round.txt"
             else
               failed=$((failed + 1)); echo "round $round failed"
