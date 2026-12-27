@@ -500,6 +500,13 @@ if "$IRC11_VERUS" --cfg missing_implicit_release_control --verify-only-module co
     exit 1
 fi
 echo "iRC11 rejected omitting the implicit weak release from the dormant task history."
+if "$IRC11_VERUS" --cfg early_upgrade_probe_control --verify-only-module counter --verify-function release_retained crates/verus-memory/irc11/worker_count.rs >"$log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$log" ||
+   ! grep -Fq 'assert(observed==0)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected substituting a pre-release count for the synchronized upgrade probe."
 if "$IRC11_VERUS" --cfg weak_credit_return_control --verify-only-module counter --verify-function release_credit crates/verus-memory/irc11/worker_count.rs >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Fq 'assert(super::returned_bit(c,id))' "$log"; then

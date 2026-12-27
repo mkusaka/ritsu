@@ -806,3 +806,10 @@ aborts the sole live job. The vacancy callback re-polls the old join
 and submits a replacement directly. It must find the old join pending,
 the new submission successful, and eventually receive the old cancellation
 and new value. This runs against every worker constructor.
+
+The weak-memory client now probes the strong count between the implicit
+and retained weak releases. On the last strong owner's own thread view,
+the Release RMW advances the timestamp to the end of the dense history.
+A Relaxed load therefore reads zero. Substitution of a read taken
+before that decrement is a negative control. This synchronized read
+does not constrain a concurrent observer lacking that timestamp.

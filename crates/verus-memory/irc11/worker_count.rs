@@ -96,6 +96,8 @@ fn drop_count(cell:&PAtomicWeakUsize,Tracked(pt):Tracked<&mut AtomicPointsTo<usi
         &&& c.before==*old(pt) && c.after==*final(pt)
         &&& c.start==old(vs)@ && c.end==final(vs)@
         &&& c.previous==value && c.next==value-1
+        &&& c.op.load_timestamp==base+q.len()
+        &&& final(pt).get_timestamp(final(vs)@)==Some(base+q.len()+1)
         &&& out.0.is_some()==(value==1)
         &&& frontier(*final(pt),base,base+q.len()+1,c.next)
         &&& match out.0 {
@@ -184,6 +186,7 @@ fn defer_weak<F>(payload:super::Payload<F>,
         recording(s,*old(a),bs,1),recording(w,*old(b),bw,refs),refs>1,
     ensures frontier(*final(a),bs,bs+s.len()+1,0usize),out.storage==payload,out.retained(),
         final(a).loc()==strong.loc(),final(b).loc()==weak.loc(),
+        final(a).get_timestamp(final(active)@)==Some(bs+s.len()+1),
         recording(w.push(out.anchor@),*final(b),bw,(refs-1) as usize),
         out.anchor@.start.contains(old(active)@),
         forall|k:int|0<=k<s.len() && super::sends(#[trigger] s[k]) ==> out.anchor@.start.contains(s[k].start),
@@ -236,8 +239,20 @@ fn release_retained<F>(empty:super::Payload<F>,strong:&PAtomicWeakUsize,weak:&PA
         done@@.contains(old(active)@),
 {
     let ghost prior=active@;
-    let dormant=defer_weak(empty,strong,weak,Tracked(a),Tracked(&mut *b),Tracked(active),Tracked(rel),
+    let early=if cfg!(early_upgrade_probe_control) {
+        let (value,_,_)=strong.load(Ordering::Relaxed,Tracked(&mut *active),Tracked(&*a));
+        Some(value)
+    } else {None};
+    let dormant=defer_weak(empty,strong,weak,Tracked(&mut *a),Tracked(&mut *b),Tracked(&mut *active),Tracked(rel),
         Ghost(s),Ghost(w),Ghost(bs),Ghost(bw),Ghost(2usize));
+    let (seen,_,Ghost(ld))=strong.load(Ordering::Relaxed,Tracked(active),Tracked(&*a));
+    proof {
+        assert(a.hist().contains_timestamp(ld.timestamp));
+        assert(ld.timestamp==bs+s.len()+1);
+        assert(seen==0);
+    }
+    let observed=match early {Some(value)=>value,None=>seen};
+    assert(observed==0);
     let ghost history=if cfg!(missing_implicit_release_control) {w} else {w.push(dormant.anchor@)};
     assert(w.len()<history.len());
     assert(history[w.len() as int]==dormant.anchor@);
