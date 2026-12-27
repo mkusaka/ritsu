@@ -2362,6 +2362,17 @@ After both endpoints and that right retire, every commit has exactly
 one take or discard and neither runtime field holds a resource.
 Removing receiver retirement from cancellation failed the invariant.
 
+A receiver can own a reply when it is dropped during an unrelated
+panic. The receiver detaches the slot before running its destructor.
+`discard_reply` follows the receiver token through that transition
+and hands the exact stored value to a single checked visit. Its callback
+receipt records whether unwinding had already started. An ordinary
+drop propagates the destructor failure. During unwind the secondary
+failure goes to the disposal callback and the original panic survives.
+The panic flag, catch boundary and actual destructor behavior are
+external. A subprocess regression covers both cases, with an in-process
+variant under Miri.
+
 Callback failure consumes the right without proving a notification.
 The liveness argument still requires service of outstanding wakes.
 The mapping of the Rust endpoint Options to ghost rights, locking,

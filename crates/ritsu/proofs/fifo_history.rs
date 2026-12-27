@@ -343,6 +343,7 @@ impl<T,W> Channel<T,W> {
             final(self).fifo@==old(self).fifo@,final(self).log@.accepted==old(self).log@.accepted,
             !final(self).log@.private.contains_key(f),final(self).log@.rl==old(self).log@.rl,
             out.1.is_some() ==> out.2.is_none(),
+            state.role.ticket.is_none() ==> out.1.is_none() && out.2.is_none(),
             forall|g:nat,t:Suspended<T,true>|g!=f && #[trigger] old(self).owns(g,t)
                 ==> final(self).owns(g,t),
     {

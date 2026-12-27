@@ -51,6 +51,7 @@ fn cancel_and_retire<T,W,F,R:Fn(Withdrawal<W,T>)->Outcome<F>,D:Fn(F)>(
         advances(old(q).log@.wl,f,state.role.ticket,None),
         watch_change(old(q).writers@,final(q).writers@,state.role.ticket,None,out.2@,out.3@),
         out.2@.is_some() ==> out.3@.is_none(),
+        state.role.ticket.is_none() ==> out.2@.is_none() && out.3@.is_none(),
         first_failure(out.1@,out.0),disposed(dispose,out.1@),
         out.1@.len()==if out.2@.is_some() || out.3@.is_some() {2int} else {1int},
         out.2@.is_some() ==> run.ensures((Withdrawal::Retire(out.2@.unwrap()),),out.1@[0]),
@@ -172,5 +173,48 @@ fn cancel_wait<W,T,F,R:Fn(Withdrawal<W,T>)->Outcome<F>,D:Fn(F)>(
         assert(run.ensures((actions@[1],),log@[1]));
     }
     (saved,log)
+}
+}
+
+verus! {
+// A fresh send may be dropped immediately, or deferred before
+// registration. Neither case can have an observer to retire or wake.
+fn ticketless_drop<T,W,F,R:Fn(Withdrawal<W,T>)->Outcome<F>,D:Fn(F)>(
+    q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>,
+    mut state:Suspended<PPtr<T>,true>,deferred:bool,Ghost(f):Ghost<nat>,run:R,dispose:D,
+)->(out:(Option<F>,Ghost<Outcome<F>>))
+    requires safe(old(q),old(r)),old(q).owns(f,state),state.role.ticket.is_none(),
+        forall|action:Withdrawal<W,T>| #[trigger] run.requires((action,)),
+        forall|failure:F| #[trigger] dispose.requires((failure,)),
+    ensures safe(final(q),final(r)),final(r).private==old(r).private.remove(f),
+        final(r).fifo==old(r).fifo,final(q).fifo@==old(q).fifo@,
+        final(q).writers@==old(q).writers@,final(q).log@.accepted==old(q).log@.accepted,
+        run.ensures((Withdrawal::Discard(Some(old(r).private[f].value())),),out.1@),
+        match out.1@ {
+            Some((failure,true))=>out.0.is_none() && dispose.ensures((failure,),()),
+            Some((failure,false))=>out.0==Some(failure),
+            None=>out.0.is_none(),
+        },
+{
+    if deferred {
+        let denied=first_attempt(&mut state,true,q.fifo.len(),q.limit,q.closed);
+        assert(denied.is_none());
+    }
+    let (saved,log,retired,forwarded)=cancel_and_retire(q,Tracked(&mut *r),state,Ghost(f),run,dispose);
+    proof {
+        assert(retired@.is_none() && forwarded@.is_none());
+        assert(log@.len()==1 && log@.last()==log@[0]);
+        if saved.is_some() {
+            let e=saved.unwrap();
+            let i=choose|i:int| #![trigger log@[i]] 0<=i<log@.len() && log@[i]==Some((e,false))
+                && forall|j:int| #![trigger log@[j]] 0<=j<i ==> !eligible(log@[j]);
+            assert(i==0);
+        } else {assert(!eligible(log@[0]));}
+        if let Some((e,true))=log@[0] {
+            assert(secondary(retained(log@.take(0)),log@[0])==Some(e));
+            assert(dispose.ensures((e,),()));
+        }
+    }
+    (saved,Ghost(log@[0]))
 }
 }

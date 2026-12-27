@@ -701,3 +701,11 @@ into the plan. The permission proofs use that plan to produce the visit
 sequence. The source check still covers iterator order and invocation
 of the actual waker or destructor. A separate control changes the
 successor from wake to retire in the production plan.
+
+A ticketless send can still own an input before the first poll or
+after cooperative budget deferral. `ticketless_drop` establishes that
+neither case changes the observer map or accepted FIFO and that the
+only visit owns the pending payload. On the runtime side, a consumed
+input skips the guard. An outstanding input with drop glue goes through
+the same guarded discard used after registration. The subprocess tests
+cover ordinary cancellation and cancellation during a separate unwind.

@@ -115,6 +115,7 @@ fn cancel_offer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>
         final(q).log@.rl==old(q).log@.rl,
         final(q).log@.private==old(q).log@.private.remove(f),
         out.1.is_some() ==> out.2.is_none(),
+        state.role.ticket.is_none() ==> out.1.is_none() && out.2.is_none(),
         final(q).fifo@==old(q).fifo@,final(q).log@.accepted==old(q).log@.accepted,
         safe(final(q),final(r)),out.0==old(r).private[f].value(),
         final(r).fifo==old(r).fifo,final(r).private==old(r).private.remove(f),
