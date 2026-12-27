@@ -130,7 +130,9 @@ impl<T: Send + 'static> JoinSet<T> {
             .map(reply::Handle::compact_abort_handle)
     }
     /// Request cancellation for every child without waiting. Each still
-    /// yields one result from join_next.
+    /// yields one result from join_next, once it has been destroyed. A child
+    /// that blocks its worker cannot be destroyed, so bound that wait with a
+    /// [timeout](crate::io::timeout) and leave it behind by dropping the set.
     pub fn abort_all(&self) {
         for task in self.tasks.values() {
             task.abort();

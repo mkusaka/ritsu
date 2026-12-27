@@ -370,6 +370,26 @@ The bound has two exceptions. Wakers of tasks parked in spawn_wait run on the
 calling thread. A worker that has left its loop is joined, and a thread-local
 destructor of user code can block there.
 
+#### Waits that a blocked task makes endless
+
+A program must also reach the bounded call. A task that blocks its worker cannot
+be destroyed, so everything that waits for its destruction needs a limit of its
+own:
+
+| Wait | Bounded by |
+| --- | --- |
+| Runtime::shutdown and dropping a runtime | Nothing, by design. Use shutdown_timeout or shutdown_graceful |
+| An aborted RemoteTask, TaskGroup::join_all, join_next after abort_all, WaitGroup::wait | The caller, with io::timeout. Dropping the wait or the group leaves the task behind |
+| Supervisor and supervise_abortable with ChildSpec::grace | Twice the grace period on shutdown. A group restart waits, so that runs do not overlap. Without a grace period nothing |
+| ritsu_http::serve | ServeConfig::grace plus cleanup, if it is not polled on the blocked worker |
+| WebSocket close | Config::close_timeout |
+| blocking::Pool::shutdown and drain | The caller for drain. Shutdown joins threads without limit |
+| The shared blocking pool | Nobody waits for it. Its threads end with the process |
+| HyperExecutor | Dropping it does not wait |
+
+User code that runs on the waiting thread itself, such as a waker or a
+destructor, is outside of every limit.
+
 Tokio differs in these points:
 
 - shutdown_timeout returns nothing. Ritsu reports the workers left behind.

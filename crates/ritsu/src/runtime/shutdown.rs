@@ -210,6 +210,12 @@ impl Runtime {
     /// run on this thread. A worker that has left its loop is joined, so a
     /// thread-local destructor that blocks can exceed the limit.
     ///
+    /// Await nothing without a limit before this call, or it is never reached. A
+    /// task that blocks its worker cannot be dropped, so its handle does not
+    /// resolve after an abort, and waiting for a task group, a
+    /// [`JoinSet`](super::JoinSet) or a [`WaitGroup`](crate::sync::WaitGroup) that
+    /// contains it does not end. Dropping a runtime also waits without limit.
+    ///
     /// Called on one of this runtime's own workers, it neither waits for nor
     /// reports that worker, which stops after the current poll.
     ///

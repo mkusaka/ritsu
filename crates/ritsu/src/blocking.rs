@@ -311,6 +311,8 @@ impl Pool {
     /// Close admission and wait for all accepted work to leave the pool.
     /// A cancelled wait leaves admission closed. Repeated waits are valid.
     /// Polling on a worker returns WouldBlock. Use shutdown for OS joins.
+    /// A job cannot be interrupted, so one that never ends blocks this wait.
+    /// Bound it with a [timeout](crate::io::timeout).
     pub async fn drain(&self) -> io::Result<()> {
         self.group
             .drain(&self.workers, || {
@@ -320,8 +322,8 @@ impl Pool {
     }
 
     /// Stop admission, finish all accepted jobs and join the threads. Blocks the
-    /// calling thread. When called from a job of this pool it returns without
-    /// waiting.
+    /// calling thread, without limit if a job never ends. Dropping the pool does
+    /// not wait. When called from a job of this pool it returns without waiting.
     pub fn shutdown(mut self) {
         drop(self.tx.take());
         if self
