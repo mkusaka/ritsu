@@ -133,8 +133,15 @@ fn initial<T>(value:T,Ghost(key):Ghost<Key>)
         out.3@.count.get_timestamp(out.5@@)==Some(out.3@.last),
         out.1@.count.get_timestamp(out.6@@)==Some(out.1@.last),
 {
-    let (count,Tracked(points),v,Ghost(base))=AtomicUsize::new(1);
-    let (p,pool,owner,w)=create(Node{count,value});
+    let initialized=group_insert!(@steps initial,created=verus_exec_expr!({
+        let (count,points,v,base)=AtomicUsize::new(initial);
+        let allocated=create(Node{count,value});
+        (allocated,points,v,base)
+    }),retired,verus_exec_expr!({
+        assert(!retired);
+        created
+    }));
+    let ((p,pool,owner,w),Tracked(points),v,Ghost(base))=initialized;
     let tracked (mut auth,_)=GhostMapAuth::<nat,Key>::new(Map::empty());
     let tracked admission=auth.insert(0nat,key);
     proof {assert(auth@.dom() =~= set![0nat]);}

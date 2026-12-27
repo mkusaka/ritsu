@@ -384,3 +384,38 @@ mod cancelled {
         });
     }
 }
+
+#[test]
+fn final_slab_release_can_reenter_after_removal() {
+    use sync::atomic::{AtomicUsize, Ordering};
+
+    struct OnDrop(Option<Box<dyn FnOnce() + Send + Sync>>);
+
+    impl Drop for OnDrop {
+        fn drop(&mut self) {
+            if let Some(run) = self.0.take() {
+                run();
+            }
+        }
+    }
+
+    loom::model(|| {
+        let table = Arc::new(ConcurrentSlab::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let inner = table.clone();
+        let count = calls.clone();
+        let key = table.insert(OnDrop(Some(Box::new(move || {
+            assert_eq!(inner.occupied(), 0);
+            let nested = inner.insert(OnDrop(None));
+            assert!(inner.retire(nested));
+            assert_eq!(count.fetch_add(1, Ordering::Relaxed), 0);
+        }))));
+        let lease = table.acquire(key).unwrap();
+        let other = thread::spawn(move || drop(lease));
+        assert!(table.retire(key));
+        other.join().unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(table.acquire(key).is_none());
+        assert_eq!(table.occupied(), 0);
+    });
+}

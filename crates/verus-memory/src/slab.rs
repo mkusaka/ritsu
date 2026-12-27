@@ -68,14 +68,7 @@ impl<T> ConcurrentSlab<T> {
     }
     /// Store a value and return its key.
     pub fn insert(&self, value: T) -> Key {
-        let node = Strong::new(Node {
-            count: AtomicUsize::new(1),
-            value,
-        });
-        self.0.lock().unwrap().insert(Entry {
-            node,
-            retired: false,
-        })
+        group_insert!(self.0, value)
     }
     /// Each independent acquisition owns one logical credit. All its
     /// clones share the credit until the last member of the group drops.

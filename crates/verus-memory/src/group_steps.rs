@@ -68,3 +68,27 @@ macro_rules! group_remove {
         }
     };
 }
+
+// Initialize the sole admission before storing a node. The keyed
+// publication receives a live owner and an open retirement flag.
+#[allow(unused_macros)]
+macro_rules! group_insert {
+    ($arena:expr, $value:expr) => {
+        group_insert!(
+            @steps initial,
+            node = Strong::new(Node {
+                count: AtomicUsize::new(initial),
+                value: $value,
+            }),
+            retired,
+            $arena.lock().unwrap().insert(Entry { node, retired }),
+        )
+    };
+    (@steps $initial:ident, $owner:ident = $create:expr,
+     $retired:ident, $publish:expr $(,)?) => {{
+        let $initial = 1usize;
+        let $owner = $create;
+        let $retired = false;
+        $publish
+    }};
+}

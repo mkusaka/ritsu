@@ -39,7 +39,12 @@ fn new_groups(Ghost(identity):Ghost<Identity>)
         out.1@.count.value()==1,
         held(&out.1@,&out.2@),out.2@.key()==0,out.1@.key==identity,
 {
-    let (counter,Tracked(count))=PAtomicUsize::new(1);
+    let initialized=group_insert!(@steps initial,created=PAtomicUsize::new(initial),
+        retired,verus_exec_expr!({
+            assert(!retired);
+            created
+        }));
+    let (counter,Tracked(count))=initialized;
     let tracked (mut auth,_)=GhostMapAuth::<nat,Identity>::new(Map::empty());
     let tracked admission=auth.insert(0nat,identity);
     proof { assert(auth@.dom() =~= set![0nat]); }

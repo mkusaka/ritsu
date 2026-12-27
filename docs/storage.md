@@ -3668,3 +3668,22 @@ and unwind behavior remain native assumptions. A regression test
 uses a destructor that reenters the same slab, inserts and retires a
 new entry, then panics. The table must still serve another insertion
 and reject the old key after both direct and lease-driven retirement.
+
+### B305. Initial admission before slab publication
+
+The shared construction sequence supplies the initial count and
+retirement flag to both native storage and the physical proof clients.
+The SC client checks one logical admission. The weak client creates
+the physical node before returning its initial views. The keyed arena
+insert is checked separately. This composition assumes mutex exclusion
+and leaves the construction of native Strong handles to the existing
+pointer boundary.
+
+### B306. Competing last releases with a reentrant destructor
+
+Loom races direct retirement against the final lease drop using the
+production slab and Strong implementations. The payload's destructor
+reenters the same table, requires the prior key to be gone and inserts
+and retires a nested value. After the join there must be exactly one
+outer destructor call and no occupied slots. This covers lock scope
+in the race that complements the native unwind test.
