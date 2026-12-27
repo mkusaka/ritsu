@@ -297,7 +297,7 @@ if __name__ == '__main__':
         for old, new, target, expected in controls:
             args = [] if old else ['--cfg', 'missing_register_fence_control']
             path.write_text(change(code, old, new) if old else code)
-            scope = ['--verify-module', 'fleet::execution'] if target == 'checked_steal' else ['--verify-root']
+            scope = ['--verify-only-module', 'fleet::execution'] if target == 'checked_steal' else ['--verify-root']
             run = subprocess.run([verus, path, *scope, '--verify-function', target, *args],
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             if not run.returncode or expected not in run.stdout:

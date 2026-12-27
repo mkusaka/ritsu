@@ -394,3 +394,31 @@ hint edits and shared live-count transfer. Only the destination drains.
 Arbitrary pending source credits survive and the installed identity is
 held at its new owner before callbacks. A control rebinds the reservation
 to the victim and must fail.
+
+During an installation callback, every represented physical FIFO
+excludes the transferred identity at every cut in an enabled fleet
+history. Other jobs can be admitted, stolen, polled or released while
+the callback runs. A destination close permits retirement only there.
+An abort can leave an unrelated replacement at the victim. The checked
+release preserves that job and its worker's entire inbox.
+
+If the recheck permits a first poll, arming the worker consumes the
+claim. A request delivered during the poll or after Pending reaches the
+same queued cancellation state upon delivery of the returned worker wake.
+A successful poll instead may finish despite the request. The concrete
+pair resolution and observations use the slot-to-rights refinement
+through publication, destruction, first join and a repeated observation.
+Induction rules out a second admission, claim or release of this retired
+identity through every later enabled fleet history.
+
+These clients assume the checked identity mapping at each physical
+sample, the current close and cancellation observations, delivery of
+extracted wakes, and successful destruction on the clean paths. They
+do not prove eventual service or construct an execution history from
+arbitrary machine instructions.
+
+Capacity can also return before the result is published. For a running
+task whose released record still owes a result, `release_interval`
+allows arbitrary enabled interference from other jobs, requests and
+closures. Resolving the old pair after a replacement acquired the credit
+preserves the replacement's record and every worker's inbox.
