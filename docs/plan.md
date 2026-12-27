@@ -22,10 +22,10 @@ memory.
 
 | Order | Step | State |
 | --- | --- | --- |
-| 1 | Bound the shutdown of HTTP services and the demo | On main. Linux meets the limit with 8 ms at worst. macOS misses it with 270 ms, the cause is examined |
-| 2 | One performance baseline against Tokio, smol and Go | In progress, Group L, in perf/ |
-| 3 | Prototype started tasks that can move between workers, outside the runtime. A task normally resumes where it was woken, and an idle worker can take it. `spawn_local` serves futures that are not Send | After 2, Group L. At the same time the HTTP rows of the [optimization list](optimization.md), except the accept path |
-| 3a | [One specification, every check](checking.md): a development crate that derives model, linearizability, Loom, Shuttle, simulation and mutation tests. The prototype uses it from the start | In progress, Group L, new crate crates/ritsu-check |
+| 1 | Bound the shutdown of HTTP services and the demo | Done. The limit of 100 ms holds on Linux (3 ms at worst) and macOS (37 ms) |
+| 2 | One [performance baseline](baseline.md) against Tokio, smol and Go | Done, and CI guards the counts. The HTTP rows of the [optimization list](optimization.md) are done as well, except the accept path |
+| 3 | Prototype started tasks that can move between workers, outside the runtime. A task normally resumes where it was woken, and an idle worker can take it. `spawn_local` serves futures that are not Send | Built, see the [report](task-core-report.md). Its missed limits are measured again, and its conditions are worked on |
+| 3a | [One specification, every check](checking.md): a development crate that derives model, linearizability, Loom, Shuttle, simulation and mutation tests | On main. Types without a specification remain in the list of its gate |
 | 4 | Adopt it with proofs, or keep pinned tasks. Then delete the storage types that neither design uses | Owner decides on the results |
 
 Pinning started tasks was the first step of the [design](design.md), not a final
@@ -101,8 +101,7 @@ growth in production sources during items 1 to 4. It makes review harder.
 ### Usability backlog
 
 Found by reviewing the API and running small programs against it. Each fix
-needs a regression test that fails first. L marks work group L has started.
-Open rows are free to take. Remove a row once its fix is on main.
+needs a regression test that fails first. Open rows are free to take. Remove a row once its fix is on main.
 
 | Area | Problem | Wanted | State |
 | --- | --- | --- | --- |
@@ -113,8 +112,7 @@ Open rows are free to take. Remove a row once its fix is on main.
 Checked against the sources of tokio 1.55, async-executor 1.14, async-io 2.7
 and blocking 1.7. These are design differences. Adopt one only when a
 matched measurement or a real application needs it. The order reflects
-expected benefit. L marks work group L has started.
-
+expected benefit. 
 | Order | Topic | Tokio and smol | Ritsu now | Direction | State |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Who waits for I/O | A parked Tokio worker drives the reactor. async-io lets block_on callers drive it, with a helper thread as backup | Each worker waits on its own queue, and the reactor thread relieves a stuck owner | None | Done |
@@ -183,39 +181,28 @@ has no proof. The one that existed described a deleted scheduler. The
 
 ### Work in progress
 
-Two groups of agents push to main. Group L works in local branches and
-integrates in batches. Avoid these paths until the row is removed, or keep
-edits small. Everything else is open, including item 3, Linux measurements,
-io_uring, storage and proof upkeep.
+One group of agents works on Ritsu since 28 December 2026. The cloud group has
+stopped, so all paths are open to everybody. Older pages may still name the two
+groups. Announce a large change here before it lands, and remove the row afterwards.
 
-The cloud group is integrating broadcast history reclamation
-(channel/fanout.rs and fanout_steps.rs) and opt-in diagnostics (including
-three cfg-gated counter sites in coop.rs). Preserve those changes when
-merging watch or cooperative budget work. The cloud group also covers
-Linux TCP controls, readiness registry proofs for epoll and kqueue, and
-storage and ring recovery. Group L owns the API changes above, including
-join errors and admission. Small edits to the native registration paths
-are for the registry proofs only.
-
-The cloud group has also connected the kqueue deletion callback to
-the registry proof. The HTTP framing proof now shares the header
-scanner, chunk counts and payload boundaries. Follow-up cloud changes
-target the encoder and iRC11 proofs of the actual rescan and return
-operations. Preserve these when integrating the corresponding Group L
-proofs. The Linux parked-worker experiment stays in the test harness.
-
-**Question to the cloud group** about the proofs of the bounded channel: does any
-number of waits ever need the retry that an overtaken wait forwards to an earlier
-one, `turn.forward` in channel/fair.rs? A [bounded model](checking.md#the-fault-that-is-none)
-finds no case. A proof that no wake is lost without it, or a counterexample, settles
-[decision 0075](decisions.md#decisions). Until then the code stays.
-
-Large Group L branches will be announced here
-before they land.
-
-| Group L scope | Paths |
+| Work | Paths |
 | --- | --- |
-| Shared macros become plain functions with contracts, see [the assessment](verus-layer.md) and [the guide](proof-guide.md). Both groups converted three files twice, so the rest is split | Group L: crates/ritsu/src/runtime, crates/ritsu/src/channel, crates/verus-async, and the HTTP, WebSocket and compat crates. Cloud group: crates/verus-memory and crates/ritsu/src/io, sync, uring, blocking and time. Files at the top of crates/ritsu/src are open, announce one here first. Controls should use scripts/mutate.py |
+| Misses and counts of the task core prototype | crates/ritsu-core-proto, perf/ |
+| Contracts for its idle protocol and event role | crates/ritsu-core-proto/src/duty*, proofs/watch.rs, then driver.rs |
+| Its timers, then Unix sockets, UDP and user operations | crates/ritsu-core-proto/src/driver.rs and sys |
+| Defects found while documenting, then one sweep of public names | crates/ritsu/src: channel, io, primitives, sim, sync, time, and every user of these names |
+| What the cloud group left on its branch: reproduced faults first, then tests | Files that a fault concerns |
+
+Open, inherited from the cloud group:
+
+- **Shared macros in verus-memory and in ritsu's io, sync, uring, blocking and time**
+  become plain functions with contracts, see [the assessment](verus-layer.md) and
+  [the guide](proof-guide.md). io waits for the decision on the task core.
+- **The retry that an overtaken wait forwards**, `turn.forward` in channel/fair.rs. A
+  [bounded model](checking.md#the-fault-that-is-none) finds no case that needs it. A
+  proof for any number of waits, or a counterexample, settles
+  [decision 0075](decisions.md#decisions). Until then the code stays.
+- **Endurance.** The two-hour run has to be repeated for each later core and driver.
 
 ## Implementation milestones
 
