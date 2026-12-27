@@ -441,6 +441,30 @@ fn frozen_charge<T,F:Fn(Entry<T>),G:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],
     let (_free,charge)=recovery_budget::settle_survivors(capacity,depth,prev,slots,exited);
     let refunded=if cfg!(drain_exit_control) {exited} else {charge.is_none()};
     assert(refunded==charge.is_none());
+    proof {
+    if refunded {
+        assert forall|i:int|0<=i<prev.len() implies
+            (#[trigger] prev@[i]).is_none() || !entered ||
+            i>=consumed_prefix_spec(prev.len(),pending) ||
+            received(prev@[i],i,early@,early.len() as int) ||
+            received(prev@[i],i,late@,late.len() as int) || (marker && pending==0) by {
+            assert(slots@[i].is_none());
+        }
+    } else if exited && (forall|i:int|0<=i<prev.len() ==>
+            (#[trigger] prev@[i]).is_none() || !entered ||
+            i>=consumed_prefix_spec(prev.len(),pending) ||
+            received(prev@[i],i,early@,early.len() as int) ||
+            received(prev@[i],i,late@,late.len() as int) || (marker && pending==0)) {
+        assert forall|i:int|0<=i<slots.len() implies (#[trigger] slots@[i]).is_none() by {
+            let original=prev@[i];
+            assert(original.is_none() || !entered ||
+                i>=consumed_prefix_spec(prev.len(),pending) ||
+                received(original,i,early@,early.len() as int) ||
+                received(original,i,late@,late.len() as int) || (marker && pending==0));
+        }
+        assert(false);
+    }
+    }
     refunded
 }
 }
