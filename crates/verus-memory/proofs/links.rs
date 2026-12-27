@@ -437,6 +437,9 @@ fn submit<T>(q:&mut AdmissionDeque<T>,value:T,flag:bool,
     requires good(old(q),s,f,m),old(q).cells.len()<usize::MAX,
     ensures good(final(q),s.push(fresh(old(q))),remaining(f),added(s,m,fresh(old(q)),flag)),
         final(q).cells[fresh(old(q)) as int].value==Some(value),
+        final(q).cells[fresh(old(q)) as int].movable==flag,
+        forall|i:int| 0<=i<s.len() ==>
+            #[trigger] final(q).cells[s[i] as int].movable==old(q).cells[s[i] as int].movable,
         forall|i:int| 0<=i<s.len() ==> #[trigger] final(q).cells[s[i] as int].value==old(q).cells[s[i] as int].value,
 {
     proof {
@@ -451,6 +454,11 @@ fn submit<T>(q:&mut AdmissionDeque<T>,value:T,flag:bool,
     proof {
         appended_links(old(q),q,s,f,value,flag);
         append_class(old(q),q,s,f,m,value,flag);
+        assert forall|i:int|0<=i<s.len() implies
+            #[trigger] q.cells[s[i] as int].movable==old(q).cells[s[i] as int].movable by {
+            assert(occupied(old(q),s,i));
+            assert(s[i]!=fresh(old(q)));
+        }
     }
 }
 spec fn selection<T>(q:&AdmissionDeque<T>,s:Seq<usize>,m:Seq<usize>,steal:bool)->int {
@@ -466,6 +474,8 @@ fn receive<T>(q:&mut AdmissionDeque<T>,steal:bool,Ghost(s):Ghost<Seq<usize>>,
             &&& good(final(q),s.remove(k),seq![s[k]]+f,remaining_mobile(old(q),s,m,k))
             &&& forall|i:int|0<=i<s.len() && i!=k ==>
                 #[trigger] final(q).cells[s[i] as int].value==old(q).cells[s[i] as int].value
+            &&& forall|i:int|0<=i<s.len() && i!=k ==>
+                #[trigger] final(q).cells[s[i] as int].movable==old(q).cells[s[i] as int].movable
             &&& steal ==> old(q).cells[s[k] as int].movable &&
                 forall|i:int|k<i<s.len() ==> !#[trigger] old(q).cells[s[i] as int].movable
         } else { *old(q)==*final(q) && v.is_none() }
@@ -501,6 +511,11 @@ fn receive<T>(q:&mut AdmissionDeque<T>,steal:bool,Ghost(s):Ghost<Seq<usize>>,
         if 0<=k<s.len() {
             removed_links(old(q),q,s,f,k,out);
             remove_class(old(q),q,s,f,m,k,out);
+            assert forall|i:int|0<=i<s.len() && i!=k implies
+                #[trigger] q.cells[s[i] as int].movable==old(q).cells[s[i] as int].movable by {
+                assert(occupied(old(q),s,i));
+                assert(s[i]!=s[k]);
+            }
         }
     }
     out

@@ -1,0 +1,253 @@
+// Project the sequence used by the worker proof from the actual
+// admission links. Each link owns its typed payload. The movement
+// bit stored in the list is required to match that payload's policy.
+use super::{LaneEdit,changed,queue_ids,identity,append_ids,remove_ids};
+use super::{Action,Fleet,consistent,allowed,evolve,ties,sound,eligible,preserve,held_for_callback,transfer_live};
+
+verus! {
+spec fn items<F>(q:&AdmissionDeque<(bool,F,u64)>,s:Seq<usize>)->Seq<(bool,F,u64)> {
+    s.map(|i:int,id:usize|q.cells[id as int].value.unwrap())
+}
+
+spec fn aligned<F>(q:&AdmissionDeque<(bool,F,u64)>,s:Seq<usize>,i:int)->bool {
+    q.cells[s[i] as int].value==Some(items(q,s)[i]) &&
+    q.cells[s[i] as int].movable==items(q,s)[i].0
+}
+
+spec fn realizes<F>(q:&AdmissionDeque<(bool,F,u64)>,s:Seq<usize>,f:Seq<usize>,m:Seq<usize>,w:nat)->bool {
+    &&& good(q,s,f,m)
+    &&& queue_ids(w,items(q,s)).no_duplicates()
+    &&& forall|i:int|0<=i<s.len() ==> #[trigger] aligned(q,s,i)
+}
+
+fn start<F>(Ghost(w):Ghost<nat>)->(out:AdmissionDeque<(bool,F,u64)>)
+    ensures realizes(&out,Seq::empty(),Seq::empty(),Seq::empty(),w),
+{
+    empty()
+}
+
+#[verifier::spinoff_prover]
+fn enqueue_link<F>(q:&mut AdmissionDeque<(bool,F,u64)>,packet:(bool,F,u64),
+        Ghost(s):Ghost<Seq<usize>>,Ghost(f):Ghost<Seq<usize>>,Ghost(m):Ghost<Seq<usize>>,Ghost(w):Ghost<nat>)
+    requires realizes(old(q),s,f,m,w),old(q).cells.len()<usize::MAX,
+        !queue_ids(w,items(old(q),s)).contains(identity(w,packet)),
+    ensures ({
+        let id=fresh(old(q));
+        let t=s.push(id);
+        let before=items(old(q),s);
+        let after=items(final(q),t);
+        &&& realizes(final(q),t,remaining(f),added(s,m,id,packet.0),w)
+        &&& after==before.push(packet)
+        &&& changed(queue_ids(w,before),queue_ids(w,after),LaneEdit::Offer(identity(w,packet)))
+    }),
+{
+    let movable=packet.0;
+    submit(q,packet,movable,Ghost(s),Ghost(f),Ghost(m));
+    proof {
+        let id=fresh(old(q));
+        let t=s.push(id);
+        let before=items(old(q),s);
+        let after=items(q,t);
+        assert forall|i:int|0<=i<t.len() implies #[trigger] aligned(q,t,i)
+            && after[i]==before.push(packet)[i] by {
+            if i<s.len() {
+                assert(t[i]==s[i]);
+                assert(aligned(old(q),s,i));
+                assert(q.cells[s[i] as int].value==old(q).cells[s[i] as int].value);
+                assert(q.cells[s[i] as int].movable==old(q).cells[s[i] as int].movable);
+            } else {
+                assert(t[i]==id);
+                assert(q.cells[id as int].value==Some(packet));
+            }
+        }
+        assert(after =~= before.push(packet)) by {
+            assert forall|i:int|0<=i<t.len() implies #[trigger] after[i]==before.push(packet)[i] by {
+                assert(aligned(q,t,i));
+            }
+        }
+        append_ids(w,before,packet);
+        assert(queue_ids(w,after).no_duplicates());
+    }
+}
+}
+
+// A successful owner pop or thief unlink. The concrete implementation
+// supplies the selected index and the mobility of every retained entry.
+verus! {
+#[verifier::spinoff_prover]
+fn take_link<F>(q:&mut AdmissionDeque<(bool,F,u64)>,steal:bool,
+        Ghost(s):Ghost<Seq<usize>>,Ghost(f):Ghost<Seq<usize>>,Ghost(m):Ghost<Seq<usize>>,Ghost(w):Ghost<nat>)
+        ->(out:(bool,F,u64))
+    requires realizes(old(q),s,f,m,w),s.len()>0,steal ==> m.len()>0,
+    ensures ({
+        let k=selection(old(q),s,m,steal);
+        let t=s.remove(k);
+        let before=items(old(q),s);
+        let after=items(final(q),t);
+        &&& 0<=k<s.len() && out==before[k]
+        &&& !steal ==> k==0
+        &&& steal ==> out.0 && forall|i:int|k<i<s.len() ==> !(#[trigger] before[i]).0
+        &&& realizes(final(q),t,seq![s[k]]+f,remaining_mobile(old(q),s,m,k),w)
+        &&& after==before.remove(k)
+        &&& changed(queue_ids(w,before),queue_ids(w,after),LaneEdit::Take(k))
+        &&& final(q).movable+(if out.0 {1int} else {0int})==old(q).movable
+        &&& !out.0 ==> old(q).movable<old(q).len
+    }),
+{
+    let ghost k=selection(old(q),s,m,steal);
+    proof {
+        if steal {
+            assert(mobile(old(q),s,m,m.len()-1));
+            assert(old(q).newest==m[m.len()-1]);
+            assert(s.contains(old(q).newest));
+            assert(0<=k<s.len() && s[k]==old(q).newest);
+        }
+        assert(aligned(old(q),s,k));
+    }
+    let value=receive(q,steal,Ghost(s),Ghost(f),Ghost(m));
+    proof {
+        let t=s.remove(k);
+        let before=items(old(q),s);
+        let after=items(q,t);
+        assert forall|i:int|0<=i<t.len() implies #[trigger] aligned(q,t,i)
+            && after[i]==before.remove(k)[i] by {
+            let j=if i<k {i} else {i+1};
+            assert(t[i]==s[j]);
+            assert(aligned(old(q),s,j));
+            assert(q.cells[s[j] as int].value==old(q).cells[s[j] as int].value);
+            assert(q.cells[s[j] as int].movable==old(q).cells[s[j] as int].movable);
+        }
+        assert(after =~= before.remove(k)) by {
+            assert forall|i:int|0<=i<t.len() implies #[trigger] after[i]==before.remove(k)[i] by {
+                assert(aligned(q,t,i));
+            }
+        }
+        if steal {
+            assert forall|i:int|k<i<s.len() implies !(#[trigger] before[i]).0 by {
+                assert(aligned(old(q),s,i));
+                assert(!old(q).cells[s[i] as int].movable);
+            }
+        }
+        if before[k].0 {
+            assert(m.contains(s[k]));
+            assert(m.len()>0);
+            assert(remaining_mobile(old(q),s,m,k).len()+1==m.len());
+        }
+        remove_ids(w,before,k);
+    }
+    value.unwrap()
+}
+}
+
+verus! {
+spec fn carries<F>(q:&AdmissionDeque<(bool,F,u64)>,s:Seq<usize>,f:Seq<usize>,m:Seq<usize>,
+        fleet:Fleet,w:nat,live:usize,pending:usize)->bool {
+    &&& realizes(q,s,f,m,w) && fleet.workers.contains_key(w)
+    &&& q.len<=fleet.workers[w].live && live==fleet.workers[w].live+pending
+    &&& queue_ids(w,items(q,s)).to_set()==fleet.workers[w].queued
+}
+
+// The thief receives the payload owned by the concrete link itself.
+// There is no second queue of cloned or reconstructed jobs.
+#[verifier::spinoff_prover]
+fn steal_link<F>(q:&mut AdmissionDeque<(bool,F,u64)>,src:&mut usize,dst:&mut usize,returned:usize,
+        Ghost(s):Ghost<Seq<usize>>,Ghost(f):Ghost<Seq<usize>>,Ghost(m):Ghost<Seq<usize>>,
+        Ghost(fleet):Ghost<Fleet>,Ghost(w):Ghost<nat>,Ghost(d):Ghost<nat>,
+        Ghost(cap):Ghost<nat>,Ghost(stale):Ghost<usize>)->(out:(bool,F,u64))
+    requires consistent(fleet,cap),w!=d,carries(old(q),s,f,m,fleet,w,*old(src),stale),
+        m.len()>0,!fleet.workers[w].closed,fleet.workers.contains_key(d),
+        !fleet.workers[d].closed,fleet.workers[d].queued.is_empty(),
+        fleet.workers[d].live<cap,*old(dst)==fleet.workers[d].live+returned,
+    ensures out.0,*final(src)+1==*old(src),*final(dst)+returned==*old(dst)+1,({
+        let k=selection(old(q),s,m,true);
+        let j=identity(w,out);
+        let after=evolve(fleet,j,Action::Install(d));
+        &&& out==items(old(q),s)[k]
+        &&& allowed(fleet,cap,j,Action::Install(d)) && consistent(after,cap)
+        &&& held_for_callback(after,j,d)
+        &&& carries(final(q),s.remove(k),seq![s[k]]+f,remaining_mobile(old(q),s,m,k),
+                    after,w,*final(src),stale)
+        &&& after.workers[d].live==*final(dst)
+    }),
+{
+    crate::live::apply_returns(dst,returned);
+    let ghost k=selection(old(q),s,m,true);
+    let entry=take_link(q,true,Ghost(s),Ghost(f),Ghost(m),Ghost(w));
+    proof {
+        let j=identity(w,entry);
+        let ids=queue_ids(w,items(old(q),s));
+        assert(ids[k]==j);
+        assert(fleet.workers[w].queued.contains(j));
+        assert(ties(fleet,w,j));
+        assert(sound(fleet.jobs[j]));
+        assert(eligible(fleet.workers[w],fleet.workers[d],j,cap));
+        preserve(fleet,cap,j,Action::Install(d));
+        remove_ids(w,items(old(q),s),k);
+    }
+    transfer_live(src,dst);
+    entry
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn issue_link<F>(q:&mut AdmissionDeque<(bool,F,u64)>,live:&mut usize,returned:usize,packet:(bool,F,u64),
+        Ghost(s):Ghost<Seq<usize>>,Ghost(f):Ghost<Seq<usize>>,Ghost(m):Ghost<Seq<usize>>,
+        Ghost(fleet):Ghost<Fleet>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>)->(out:u64)
+    requires consistent(fleet,cap),carries(old(q),s,f,m,fleet,w,*old(live),returned),
+        old(q).cells.len()<usize::MAX,!fleet.workers[w].closed,fleet.workers[w].live<cap,
+        !fleet.jobs.contains_key(identity(w,packet)),
+    ensures out==packet.2,*final(live)+returned==*old(live)+1,({
+        let id=fresh(old(q));
+        let j=identity(w,packet);
+        let after=evolve(fleet,j,Action::Admit);
+        &&& allowed(fleet,cap,j,Action::Admit) && consistent(after,cap)
+        &&& carries(final(q),s.push(id),remaining(f),added(s,m,id,packet.0),after,w,*final(live),0)
+        &&& items(final(q),s.push(id))==items(old(q),s).push(packet)
+    }),
+{
+    let serial=packet.2;
+    let ghost j=identity(w,packet);
+    proof {
+        assert(ties(fleet,w,j));
+        assert(!fleet.workers[w].queued.contains(j));
+        let ids=queue_ids(w,items(old(q),s));
+        assert(!ids.contains(j));
+        ids.lemma_push_to_set_commute(j);
+        preserve(fleet,cap,j,Action::Admit);
+    }
+    crate::live::apply_returns(live,returned);
+    crate::live::admit_live(live);
+    enqueue_link(q,packet,Ghost(s),Ghost(f),Ghost(m),Ghost(w));
+    serial
+}
+
+#[verifier::spinoff_prover]
+fn owner_link<F>(q:&mut AdmissionDeque<(bool,F,u64)>,live:usize,
+        Ghost(s):Ghost<Seq<usize>>,Ghost(f):Ghost<Seq<usize>>,Ghost(m):Ghost<Seq<usize>>,
+        Ghost(fleet):Ghost<Fleet>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>,
+        Ghost(stale):Ghost<usize>)->(out:(bool,F,u64))
+    requires consistent(fleet,cap),carries(old(q),s,f,m,fleet,w,live,stale),
+        s.len()>0,!fleet.workers[w].closed,
+    ensures out==items(old(q),s)[0],({
+        let j=identity(w,out);
+        let after=evolve(fleet,j,Action::Install(w));
+        &&& allowed(fleet,cap,j,Action::Install(w)) && consistent(after,cap)
+        &&& held_for_callback(after,j,w)
+        &&& carries(final(q),s.remove(0),seq![s[0]]+f,remaining_mobile(old(q),s,m,0),
+                    after,w,live,stale)
+    }),
+{
+    let entry=take_link(q,false,Ghost(s),Ghost(f),Ghost(m),Ghost(w));
+    proof {
+        let j=identity(w,entry);
+        assert(queue_ids(w,items(old(q),s))[0]==j);
+        assert(fleet.workers[w].queued.contains(j));
+        assert(ties(fleet,w,j));
+        assert(sound(fleet.jobs[j]));
+        preserve(fleet,cap,j,Action::Install(w));
+        remove_ids(w,items(old(q),s),0);
+    }
+    entry
+}
+}

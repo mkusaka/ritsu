@@ -453,3 +453,17 @@ The model exports retirement tokens in place of running destructors.
 This window assumes no other publisher, drain or scan interleaves with
 the batch and that the shard is still reachable. It is independent of
 the concurrent return-handshake proof.
+
+## Concrete admission links
+
+A second client in `fleet::execution::physical` imports the production
+`AdmissionDeque` proof. It reads each typed packet in linked order,
+establishes that the link's movable flag agrees with the packet policy,
+and checks that both properties survive growth, link reuse and unlink.
+The issue, owner and steal clients call that implementation directly
+and connect its selected packet and live counts to the same fleet
+actions. A successful theft carries the actual typed value, preserves
+stale source credits and drains the destination credits before transfer.
+The projected inbox control flow and the linked queue now have a common
+sequence contract. Their surrounding lock and reply-construction
+boundaries are still assumed.

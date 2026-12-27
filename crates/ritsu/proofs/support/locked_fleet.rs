@@ -120,10 +120,10 @@ proof fn remove_ids<F>(w:nat,q:Seq<(bool,F,u64)>,at:int)
 
 #[verifier::spinoff_prover]
 fn checked_dispatch<F,H>(inbox:&mut Locked<F,H>,directory:bool,waiter:H,
-        Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>,Ghost(returns):Ghost<usize>)
+        Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>,Ghost(prior_count):Ghost<usize>)
         ->(out:((bool,F,u64),bool))
     requires consistent(f,cap),f.workers.contains_key(w),
-        lane_represents(*old(inbox),f.workers[w],returns),!old(inbox).closed,old(inbox).queue.len()>0,
+        lane_represents(*old(inbox),f.workers[w],prior_count),!old(inbox).closed,old(inbox).queue.len()>0,
         if old(inbox).queue@[0].0 {directory && old(inbox).movable>0}
         else {old(inbox).movable<old(inbox).queue.len()},
     ensures out.0==old(inbox).queue@[0],out.1==(old(inbox).queue.len()>1),({
@@ -131,7 +131,7 @@ fn checked_dispatch<F,H>(inbox:&mut Locked<F,H>,directory:bool,waiter:H,
         let after=evolve(f,j,Action::Install(w));
         &&& allowed(f,cap,j,Action::Install(w))
         &&& consistent(after,cap)
-        &&& lane_represents(*final(inbox),after.workers[w],returns)
+        &&& lane_represents(*final(inbox),after.workers[w],prior_count)
         &&& held_for_callback(after,j,w)
         &&& changed(queue_ids(w,old(inbox).queue@),queue_ids(w,final(inbox).queue@),LaneEdit::Take(0))
     }),
@@ -541,7 +541,7 @@ proof fn complete_running(f:Fleet,cap:nat,j:Job,w:nat)
 }
 
 // An abort can extract the registered wake just before a successful
-// poll returns. Either resolution or the requester receives that wake,
+// poll prior_count. Either resolution or the requester receives that wake,
 // while the joiner receives the value exactly once in both orders.
 verus! {
 #[verifier::spinoff_prover]
@@ -867,15 +867,15 @@ fn admitted_service<F,H>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
 verus! {
 #[verifier::spinoff_prover]
 fn checked_stop<F,H>(inbox:&mut Locked<F,H>,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
-        Ghost(cap):Ghost<nat>,Ghost(returns):Ghost<usize>,Ghost(label):Ghost<Job>)
+        Ghost(cap):Ghost<nat>,Ghost(prior_count):Ghost<usize>,Ghost(label):Ghost<Job>)
         ->(out:Option<H>)
     requires consistent(f,cap),f.workers.contains_key(w),
-        lane_represents(*old(inbox),f.workers[w],returns),
+        lane_represents(*old(inbox),f.workers[w],prior_count),
     ensures out==old(inbox).waiter,final(inbox).waiter.is_none(),final(inbox).closed,
         final(inbox).queue@==old(inbox).queue@,final(inbox).live==old(inbox).live,({
         let after=evolve(f,label,Action::Stop(w));
         &&& consistent(after,cap) && after.jobs==f.jobs
-        &&& lane_represents(*final(inbox),after.workers[w],returns)
+        &&& lane_represents(*final(inbox),after.workers[w],prior_count)
         &&& forall|j:Job|j.home==w ==> !(#[trigger] allowed(after,cap,j,Action::Admit))
     }),
 {
@@ -893,12 +893,12 @@ spec fn retiring<F,H>(lane:Locked<F,H>,batch:Seq<(bool,F,u64)>,s:Inbox,returned:
 }
 
 fn detach_closed<F,H>(inbox:&mut Locked<F,H>,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
-        Ghost(cap):Ghost<nat>,Ghost(returns):Ghost<usize>)
+        Ghost(cap):Ghost<nat>,Ghost(prior_count):Ghost<usize>)
         ->(out:Vec<(bool,F,u64)>)
     requires consistent(f,cap),f.workers.contains_key(w),old(inbox).closed,
-        lane_represents(*old(inbox),f.workers[w],returns),
+        lane_represents(*old(inbox),f.workers[w],prior_count),
     ensures out@==old(inbox).queue@,final(inbox).live==old(inbox).live,
-        retiring(*final(inbox),out@,f.workers[w],returns),
+        retiring(*final(inbox),out@,f.workers[w],prior_count),
 {
     // DETACH_ENTRY
     discarded
@@ -911,18 +911,18 @@ verus! {
 #[verifier::spinoff_prover]
 fn discard_closed<F,H>(lane:&Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,at:usize,
         pending:crate::live::Closing,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
-        Ghost(cap):Ghost<nat>,Ghost(returns):Ghost<usize>)
+        Ghost(cap):Ghost<nat>,Ghost(prior_count):Ghost<usize>)
         ->(out:((bool,F,u64),crate::live::Closing,bool))
     requires consistent(f,cap),f.workers.contains_key(w),
-        retiring(*lane,old(batch)@,f.workers[w],returns),pending.holds(returns),
+        retiring(*lane,old(batch)@,f.workers[w],prior_count),pending.holds(prior_count),
         at<old(batch).len(),
     ensures out.0==old(batch)@[at as int],final(batch)@==old(batch)@.remove(at as int),
-        returns<usize::MAX,out.1.holds((returns+1) as usize),!out.1.armed(),out.2==pending.armed(),({
+        prior_count < usize::MAX,out.1.holds((prior_count+1) as usize),!out.1.armed(),out.2==pending.armed(),({
             let j=identity(w,out.0);
             let next=evolve(f,j,Action::Release);
             &&& allowed(f,cap,j,Action::Release) && consistent(next,cap)
             &&& next.workers.contains_key(w)
-            &&& retiring(*lane,final(batch)@,next.workers[w],(returns+1) as usize)
+            &&& retiring(*lane,final(batch)@,next.workers[w],(prior_count+1) as usize)
             &&& next.jobs[j].owner==w && next.jobs[j].released
             &&& !allowed(next,cap,j,Action::Release)
             &&& next.jobs[j].rights==owner_retire(fresh())
@@ -940,7 +940,7 @@ fn discard_closed<F,H>(lane:&Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,at:usize,
         remove_ids(w,q,at as int);
     }
     let token=batch.remove(at);
-    let (next,asked)=pending.add(Ghost(returns));
+    let (next,asked)=pending.add(Ghost(prior_count));
     (token,next,asked)
 }
 }
@@ -951,23 +951,23 @@ fn discard_closed<F,H>(lane:&Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,at:usize,
 verus! {
 #[verifier::spinoff_prover]
 fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
-        order:&Vec<usize>,returns:usize,armed:bool,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
+        order:&Vec<usize>,prior_count:usize,armed:bool,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
         Ghost(cap):Ghost<nat>)->(out:(Vec<(bool,F,u64)>,bool,Ghost<Fleet>))
     requires consistent(f,cap),f.workers.contains_key(w),
-        retiring(*old(lane),old(batch)@,f.workers[w],returns),
+        retiring(*old(lane),old(batch)@,f.workers[w],prior_count),
         order.len()==old(batch).len(),
         forall|i:int|0<=i<order.len() ==> #[trigger] order@[i]<order.len()-i,
     ensures final(batch).len()==0,out.0.len()==old(batch).len(),
         out.1==(armed && old(batch).len()>0),
-        final(lane).live+returns+old(batch).len()==old(lane).live,
+        final(lane).live+prior_count+old(batch).len()==old(lane).live,
         consistent(out.2@,cap),out.2@.workers.contains_key(w),
         retiring(*final(lane),final(batch)@,out.2@.workers[w],0),
         out.2@.workers[w].queued.is_empty(),
 {
-    let mut pending=crate::live::Closing::window(returns,armed);
+    let mut pending=crate::live::Closing::window(prior_count,armed);
     let mut tokens=Vec::new();
     let mut asked=false;
-    let ghost mut due=returns;
+    let ghost mut due=prior_count;
     let ghost mut current=f;
     while batch.len()>0
         invariant
@@ -975,7 +975,7 @@ fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
             retiring(*lane,batch@,current.workers[w],due),pending.holds(due),
             lane.live==old(lane).live,
             tokens.len()+batch.len()==old(batch).len(),order.len()==old(batch).len(),
-            due==returns+tokens.len(),asked==(armed && tokens.len()>0),
+            due==prior_count+tokens.len(),asked==(armed && tokens.len()>0),
             pending.armed()==(armed && tokens.len()==0),
             forall|i:int|0<=i<order.len() ==> #[trigger] order@[i]<order.len()-i,
         decreases batch.len(),
