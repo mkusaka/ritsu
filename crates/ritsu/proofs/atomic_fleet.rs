@@ -429,7 +429,7 @@ include!("shared/inline_exit.rs");
 use super::{Pool,Seat,Operation,Mode,Phase,return_lane,owner_operation,
     lifecycle,runnable,consistent,linked_job,phase,cut,updated};
 use vstd::atomic::{PAtomicU8, PermissionU8, PAtomicU64, PermissionU64};
-use super::{Cut,steps,transferred,touches,control_row,closed,encoded,callback_prefix,after_transfer};
+use super::{Cut,steps,held_mode,transferred,touches,control_row,closed,encoded,callback_prefix,after_transfer};
 
 verus! {
 spec fn reclaimed(p:Pool,s:Seat,bits:u8)->Pool {
@@ -516,7 +516,7 @@ fn reject_callback<F,T,B,W>(job:(Seat,Ghost<nat>,Exit<F,T,B,W>),clean:bool,
     let ghost name=job.1@;
     let ghost rejected=lifecycle(last,seat,Operation::Reject);
     proof {
-        callback_prefix(states,events,seat,name,events.len());
+        callback_prefix(states,events,seat,name,Mode::Installed,events.len());
         assert(closed(last.rows[control_row(seat)].word));
         assert(linked_job(last,seat));
         owner_operation(last,seat,name,Operation::Reject);
@@ -530,6 +530,48 @@ fn reject_callback<F,T,B,W>(job:(Seat,Ghost<nat>,Exit<F,T,B,W>),clean:bool,
     assert(done==Poll::Ready(()) && credit.is_none());
     assert(exit.rejected.is_none()==clean);
     exit
+}
+
+#[verifier::spinoff_prover]
+fn suspend_aborted<F,T,B,W>(mut exit:Exit<F,T,B,W>,seat:Seat,Ghost(name):Ghost<nat>,
+        mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,
+        Ghost(states):Ghost<Seq<Pool>>,Ghost(events):Ghost<Seq<Cut>>,Ghost(i):Ghost<int>)
+        ->(out:(Exit<F,T,B,W>,Option<Seat>,Option<B>))
+    requires exit.owns(),exit.locked,exit.perm@.value().is_some(),
+        exit.returned.is_none(),exit.sent.is_none(),exit.rejected.is_none(),
+        exit.worker.is_some(),exit.worker.unwrap().is_some(),
+        states.len()==events.len()+1,steps(states,events),
+        consistent(states[0]),held_mode(states[0],seat,name,Mode::Polling),
+        forall|k:int|0<=k<events.len() ==> !touches(#[trigger] events[k],seat),
+        0<=i<events.len(),events[i]==Cut::Worker(seat,name,Operation::Abort),
+        old(bits).id()==mask.id(),old(bits).value()==states[events.len() as int].rows[seat.row].free,
+    ensures *final(bits)==*old(bits),out.1==Some(seat),out.2==exit.worker.unwrap(),
+        out.0==(Exit{locked:false,worker:None,..exit}),
+        ({
+            let p=lifecycle(states[events.len() as int],seat,Operation::Suspend);
+            &&& consistent(p) && transferred(p,seat,name)
+            &&& !runnable(p,seat,name,Operation::Begin)
+            &&& runnable(p,seat,name,Operation::Destroy)
+        }),
+{
+    let ghost last=states[events.len() as int];
+    proof {
+        callback_prefix(states,events,seat,name,Mode::Polling,events.len());
+        assert(super::follows(states[i],states[i+1],events[i]));
+        assert(states[i+1].jobs[seat].aborted);
+        assert(last.jobs[seat].aborted);
+        assert(linked_job(last,seat));
+        owner_operation(last,seat,name,Operation::Suspend);
+    }
+    let selected=disarm(&mut exit.worker);
+    let repeated=disarm(&mut exit.worker);
+    assert(repeated.is_none());
+    let mut credit=Some(seat);
+    let poll=Some(Ok(Poll::<T>::Pending));
+    let pending=poll_exit(&mut exit,&mut credit,poll,true,mask,Tracked(bits),
+        Ghost(last),Ghost(seat),Ghost(name));
+    assert(pending==Poll::<()>::Pending);
+    (exit,credit,if cfg!(miss_abort_wake_control) {repeated} else {selected})
 }
 }
 }
@@ -966,21 +1008,22 @@ fn submit_cut<F>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,Submission<F>)>,s:Seat,
 verus! {
 spec fn control_row(s:Seat)->Row { Row{worker:s.row.worker,lane:0} }
 
-spec fn transferred(p:Pool,s:Seat,name:nat)->bool {
+spec fn held_mode(p:Pool,s:Seat,name:nat,mode:Mode)->bool {
     &&& p.rows.contains_key(control_row(s))
     &&& p.jobs.contains_key(s)
     &&& p.jobs[s].serial==name
-    &&& p.jobs[s].mode==Mode::Installed
+    &&& p.jobs[s].mode==mode
 }
+spec fn transferred(p:Pool,s:Seat,name:nat)->bool {held_mode(p,s,name,Mode::Installed)}
 
 // The destination is inaccessible to other installers while a returning
 // reservation runs callback code. Its old source is already reusable.
 #[verifier::spinoff_prover]
-proof fn callback_prefix(states:Seq<Pool>,events:Seq<Cut>,s:Seat,name:nat,n:nat)
+proof fn callback_prefix(states:Seq<Pool>,events:Seq<Cut>,s:Seat,name:nat,mode:Mode,n:nat)
     requires states.len()==events.len()+1,n<=events.len(),steps(states,events),
-        consistent(states[0]),transferred(states[0],s,name),
+        consistent(states[0]),held_mode(states[0],s,name,mode),
         forall|i:int|0<=i<n ==> !touches(#[trigger] events[i],s),
-    ensures consistent(states[n as int]),transferred(states[n as int],s,name),
+    ensures consistent(states[n as int]),held_mode(states[n as int],s,name,mode),
         (forall|i:int|0<=i<=n && (#[trigger] states[i]).jobs[s].aborted
             ==> states[n as int].jobs[s].aborted),
         (forall|i:int|0<=i<=n && closed((#[trigger] states[i]).rows[control_row(s)].word)
@@ -988,7 +1031,7 @@ proof fn callback_prefix(states:Seq<Pool>,events:Seq<Cut>,s:Seat,name:nat,n:nat)
     decreases n,
 {
     if n>0 {
-        callback_prefix(states,events,s,name,(n-1) as nat);
+        callback_prefix(states,events,s,name,mode,(n-1) as nat);
         let i=n-1;
         let a=states[i];
         let b=states[i+1];
@@ -1002,7 +1045,7 @@ proof fn callback_prefix(states:Seq<Pool>,events:Seq<Cut>,s:Seat,name:nat,n:nat)
             Cut::Stage(_,_)=>{},
             _=>{},
         }
-        assert(transferred(b,s,name));
+        assert(held_mode(b,s,name,mode));
         assert(a.jobs[s].aborted ==> b.jobs[s].aborted);
         assert(closed(a.rows[r].word) ==> closed(b.rows[r].word));
         assert forall|k:int|0<=k<=n && (#[trigger] states[k]).jobs[s].aborted
@@ -1041,7 +1084,7 @@ fn after_transfer<T>(job:(Seat,Ghost<nat>,T),control:&PAtomicU64,
         }),
 {
     proof {
-        callback_prefix(states,events,job.0,job.1@,events.len());
+        callback_prefix(states,events,job.0,job.1@,Mode::Installed,events.len());
         let last=states[events.len() as int];
         if stopped {owner_operation(last,job.0,job.1@,Operation::Reject);}
     }

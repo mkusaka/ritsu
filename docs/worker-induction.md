@@ -563,3 +563,26 @@ trace no seat supports any worker operation for that identity, even after
 reuse and migration. The control allows staging an issued serial. This
 is an identity theorem, conditional on the production generation scheme
 satisfying the staging freshness premise.
+
+## Pending across abort
+
+A running poll can overlap any number of unrelated actions and repeated
+aborts before returning Pending. The same held-seat induction can
+preserve its poll identity while worker disarming selects the registered
+wake once. The credit and body permission must survive Pending and the
+cancelled generation must not begin a new user poll. The scheduling of
+the cancellation turn is a separate progress assumption.
+
+`suspend_aborted` accepts an abort event anywhere in the finite poll
+interval. It disarms the worker twice to check observer uniqueness and
+calls the shared poll exit with Pending. The same body and seat return,
+the mask is unchanged, and the suspended generation permits
+Destroy while excluding Begin. A control returns the result of
+the redundant disarm in place of the original wake. The proof assumes
+the control record corresponds to the named running generation.
+
+The test `abort_during_a_stolen_poll_cleans_up_after_pending` blocks
+the thief's poll while filling its source again. It aborts twice and
+unblocks that same poll to return Pending without scheduling a wake.
+A second user poll panics. The destructor must run on the destination
+and the next pinned job must run there without disturbing the source.

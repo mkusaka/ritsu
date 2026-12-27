@@ -14,6 +14,7 @@ const LIMIT: Duration = Duration::from_secs(5);
 #[derive(Clone, Copy)]
 enum Finish {
     ReadyAfterAbort,
+    PendingAfterAbort,
     Panic,
     Withdraw,
 }
@@ -63,7 +64,17 @@ fn controlled_transfer(rt: Runtime, finish: Finish) {
             if matches!(finish, Finish::Panic) {
                 panic!("panic after transfer");
             }
-            Output(notify)
+            let output = Output(notify);
+            if matches!(finish, Finish::PendingAfterAbort) {
+                let mut polled = false;
+                std::future::poll_fn(|_| {
+                    assert!(!polled, "the cancelled body was polled again");
+                    polled = true;
+                    std::task::Poll::<()>::Pending
+                })
+                .await;
+            }
+            output
         })
         .unwrap();
     let destination = owners.recv_timeout(LIMIT).unwrap();
@@ -85,6 +96,16 @@ fn controlled_transfer(rt: Runtime, finish: Finish) {
                 destroyed.recv_timeout(LIMIT).unwrap(),
                 thread::current().id()
             );
+        }
+        Finish::PendingAfterAbort => {
+            task.abort();
+            task.abort();
+            release.send(()).unwrap();
+            // No user wake is possible. Abort must supply a cleanup turn
+            // while the only destination seat left is still held.
+            assert_eq!(destroyed.recv_timeout(LIMIT).unwrap(), destination);
+            let error = ex.run_until(task).err().unwrap();
+            assert!(error.is_cancelled());
         }
         Finish::Panic => {
             release.send(()).unwrap();
@@ -136,6 +157,11 @@ fn controlled_transfer(rt: Runtime, finish: Finish) {
 #[test]
 fn abort_after_cancel_check_can_lose_to_ready() {
     stolen_poll(Finish::ReadyAfterAbort);
+}
+
+#[test]
+fn abort_during_a_stolen_poll_cleans_up_after_pending() {
+    stolen_poll(Finish::PendingAfterAbort);
 }
 
 #[test]

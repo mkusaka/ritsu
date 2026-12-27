@@ -216,6 +216,14 @@ if "$verus" --cfg restage_retired_control --verify-root \
     exit 1
 fi
 echo 'Rejected reissuing the identity of a retired task on a reusable seat.'
+if "$verus" --cfg miss_abort_wake_control --verify-only-module finish \
+   --verify-function suspend_aborted crates/ritsu/proofs/atomic_fleet.rs >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out.2==exit.worker.unwrap()' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected losing the disarmed observer while the worker poll returns Pending.'
 
 VERUS="$verus" python3 scripts/process-proof.py
 VERUS="$verus" python3 scripts/drive-proof.py
