@@ -388,9 +388,13 @@ impl<T, P, const SEND: bool> Subscription<'_, T, P, SEND> {
                 self.pending.payload.is_some(),
                 "channel future polled after completion"
             );
-            std::task::ready!(crate::coop::poll_checkpoint(cx));
             let mut state = self.shared.state.lock().unwrap();
             if self.ready_first(&mut state) {
+                if crate::coop::exhausted() {
+                    drop(state);
+                    return crate::coop::defer(cx);
+                }
+                crate::coop::spend();
                 return Poll::Ready(operation(
                     self.shared,
                     &mut state,
@@ -417,8 +421,20 @@ impl<T, P, const SEND: bool> Subscription<'_, T, P, SEND> {
         let mut state = self.shared.state.lock().unwrap();
         let available = state.available(SEND, self.shared.limit);
         let closed = state.closed;
+        // Waiting observers still need a refresh on an exhausted poll.
+        // Defer only an actual grant, keeping any selected ticket live.
+        if crate::coop::exhausted()
+            && Self::queue(&mut state).grantable(self.pending.role.ticket, available, closed)
+        {
+            drop(state);
+            retire_committed(Some(wake));
+            return crate::coop::defer(cx);
+        }
         let turn =
             Self::queue(&mut state).poll(&mut self.pending.role.ticket, wake, available, closed);
+        if turn.granted {
+            crate::coop::spend();
+        }
         let (result, old) = retry_cut!(
             (turn.granted, turn.retired),
             operation(
@@ -943,5 +959,85 @@ mod batch {
         values.sort_unstable();
         assert_eq!(values, (0..64).collect::<Vec<_>>());
         assert_eq!(rx.shared().state.lock().unwrap().sleepers, 0);
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use crate::coop;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        task::Wake,
+    };
+
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn exhausted(run: impl FnOnce()) {
+        coop::scoped(|| {
+            for _ in 0..coop::DEFAULT_BUDGET {
+                coop::spend();
+            }
+            run();
+        });
+    }
+
+    #[test]
+    fn selected_receiver_and_sender_yield_before_committing() {
+        let (tx, rx) = bounded(1);
+        let mut receiving = std::pin::pin!(rx.recv());
+        let mut first = Context::from_waker(Waker::noop());
+        assert!(receiving.as_mut().poll(&mut first).is_pending());
+        tx.try_send(1).unwrap();
+        let count = Arc::new(Count::default());
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        exhausted(|| assert!(receiving.as_mut().poll(&mut cx).is_pending()));
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
+        let mut sending = std::pin::pin!(tx.send(2));
+        assert!(sending.as_mut().poll(&mut first).is_pending());
+        assert_eq!(receiving.as_mut().poll(&mut first), Poll::Ready(Ok(1)));
+        exhausted(|| assert!(sending.as_mut().poll(&mut cx).is_pending()));
+        assert_eq!(count.0.load(Ordering::Relaxed), 2);
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(sending.as_mut().poll(&mut first), Poll::Ready(Ok(())));
+        assert_eq!(rx.try_recv(), Ok(2));
+    }
+
+    #[test]
+    fn blocked_attempts_leave_room_for_a_ready_sibling() {
+        let (_tx, rx) = bounded::<u8>(1);
+        let (tx, ready) = bounded(1);
+        tx.try_send(7).unwrap();
+        coop::scoped(|| {
+            let mut cx = Context::from_waker(Waker::noop());
+            for _ in 0..=coop::DEFAULT_BUDGET {
+                assert!(std::pin::pin!(rx.recv()).poll(&mut cx).is_pending());
+            }
+            assert_eq!(std::pin::pin!(ready.recv()).poll(&mut cx), Poll::Ready(Ok(7)));
+        });
+    }
+
+    #[test]
+    fn exhausted_repoll_refreshes_a_blocked_observer_without_spinning() {
+        let (tx, rx) = bounded(1);
+        let mut receiving = std::pin::pin!(rx.recv());
+        let old = Arc::new(Count::default());
+        let new = Arc::new(Count::default());
+        for count in [&old, &new] {
+            let waker = Waker::from(count.clone());
+            let mut cx = Context::from_waker(&waker);
+            exhausted(|| assert!(receiving.as_mut().poll(&mut cx).is_pending()));
+        }
+        assert_eq!(new.0.load(Ordering::Relaxed), 0);
+        tx.try_send(5).unwrap();
+        assert_eq!(old.0.load(Ordering::Relaxed), 0);
+        assert_eq!(new.0.load(Ordering::Relaxed), 1);
     }
 }

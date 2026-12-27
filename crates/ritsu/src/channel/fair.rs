@@ -35,6 +35,15 @@ impl FairQueue {
         available > self.overdue.range(..ticket).count()
     }
 
+    // Only the exhausted path needs a non-mutating preview. A waiter
+    // still present in the map must refresh its observer before sleeping.
+    pub(super) fn grantable(&self, ticket: Option<Ticket>, available: usize, closed: bool) -> bool {
+        match ticket {
+            None => closed || self.unreserved(available) > 0,
+            Some(id) => !self.waiting.contains(id) && (closed || self.admits(id, available)),
+        }
+    }
+
     pub(super) fn poll(
         &mut self,
         ticket: &mut Option<Ticket>,
