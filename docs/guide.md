@@ -208,8 +208,8 @@ runtime.shutdown();
 - A new sender can overtake each waiting one at most once. There is no `reserve`.
 - Dropping a pending `recv` loses nothing. Dropping a pending `send` drops its value.
 - `sync::Mutex`, `RwLock` and `Semaphore` serve waiters in FIFO order. The mutex
-  boxes its value, so large values are cheap to lock. `lock_owned` returns a guard
-  that can move into a spawned task.
+  boxes its value, so large values are cheap to lock. `lock_owned`,
+  `read_owned` and `write_owned` return guards that can move into a spawned task.
 - Do not await a second `RwLock` read while holding a read guard. A writer queued in
   between deadlocks both.
 

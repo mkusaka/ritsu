@@ -810,12 +810,21 @@ Rust assumptions. The cell would keep the ticket and payload proofs
 too, with a key as the payload, but relating the key to the cell would add a
 trusted boundary.
 
-RwLock is unchanged. It stores an Arc, so readers clone and writers move only
-a pointer, and a write never copies the value.
+RwLock keeps its representation. It stores an Arc, so readers clone and writers
+move only a pointer, and a write never copies the value.
 
 `Mutex::lock_owned` and `try_lock_owned` return a guard that holds an Arc of
 the mutex. They use the same queue and return path. A guard mapped to a field
 would need unsafe code or a stored projection, so there is none.
+
+`RwLock::read_owned`, `write_owned` and their `try_` forms do the same. They
+await the borrowing form and move the access out of its guard, so admission,
+the writer turnstile, cancellation and budget charges are the same code. A
+write guard moves the gate permit together with the value and still returns
+the value first. The source checks cover the constructors, both disarms and all
+four destructors. The proofs of the turnstile and of the reader ledger concern
+those shared bodies and did not change. The stress model mixes owned and
+borrowing calls in one queue.
 
 ## Credit conservation from live keys
 

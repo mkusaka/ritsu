@@ -5,14 +5,16 @@
 use ritsu::primitives::{AutoResetEvent, Event, ManualResetEvent, Notify, Semaphore, WaitQueue};
 use ritsu::sync::{
     Barrier, CancellationToken, Condvar, CountdownLatch, Mutex, MutexGuard, OnceCell, Party,
-    Phaser, RwLock, RwLockReadGuard, RwLockWriteGuard, VersionedEvent, WaitGroup,
+    Phaser, RwLock, VersionedEvent, WaitGroup,
 };
 use ritsu_stress::{explore, model, note, Ledger, Probe, Probes, Rng, Slot, Token, World};
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
     future::Future,
+    ops::{Deref, DerefMut},
     pin::Pin,
+    sync::Arc,
 };
 
 type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
@@ -241,15 +243,18 @@ fn auto_reset_model() {
     });
 }
 
+// Borrowed and owned guards behave alike and share one queue.
+type Reader<'a> = Box<dyn Deref<Target = u64> + 'a>;
+type Writer<'a> = Box<dyn DerefMut<Target = u64> + 'a>;
 enum Guard<'a> {
-    Read(RwLockReadGuard<'a, u64>),
-    Write(RwLockWriteGuard<'a, u64>),
+    Read(Reader<'a>),
+    Write(Writer<'a>),
 }
 struct Shared<'a> {
-    lock: &'a RwLock<u64>,
+    lock: &'a Arc<RwLock<u64>>,
     value: u64,
-    readers: Vec<RwLockReadGuard<'a, u64>>,
-    writer: Option<RwLockWriteGuard<'a, u64>>,
+    readers: Vec<Reader<'a>>,
+    writer: Option<Writer<'a>>,
     /// Waiters in the order of their first pending poll. True for writers.
     queue: Vec<(usize, bool)>,
     next: usize,
@@ -259,14 +264,14 @@ impl<'a> Shared<'a> {
         assert!(self.writer.is_none(), "a guard next to a writer");
         match guard {
             Guard::Read(guard) => {
-                assert_eq!(*guard, self.value);
+                assert_eq!(**guard, self.value);
                 self.readers.push(guard);
             }
             Guard::Write(mut guard) => {
                 assert!(self.readers.is_empty(), "a writer next to readers");
-                assert_eq!(*guard, self.value);
+                assert_eq!(**guard, self.value);
                 self.value += 1;
-                *guard += 1;
+                **guard += 1;
                 self.writer = Some(guard);
             }
         }
@@ -278,10 +283,21 @@ impl<'a> World<'a> for Shared<'a> {
     fn step(&mut self, rng: &mut Rng, probes: &mut Probes<'a, Self::Tag, Guard<'a>>) {
         let lock = self.lock;
         self.next += 1;
+        let owned = rng.chance(50);
         match rng.below(10) {
-            0..=2 => probes.start((self.next, false), async { Guard::Read(lock.read().await) }),
-            3 => probes.start((self.next, true), async {
-                Guard::Write(lock.write().await)
+            0..=2 => probes.start((self.next, false), async move {
+                Guard::Read(if owned {
+                    Box::new(lock.clone().read_owned().await)
+                } else {
+                    Box::new(lock.read().await)
+                })
+            }),
+            3 => probes.start((self.next, true), async move {
+                Guard::Write(if owned {
+                    Box::new(lock.clone().write_owned().await)
+                } else {
+                    Box::new(lock.write().await)
+                })
             }),
             4..=6 => {
                 note(|| "release".into());
@@ -290,14 +306,22 @@ impl<'a> World<'a> for Shared<'a> {
                 }
             }
             7 | 8 => {
-                let guard = lock.try_read();
+                let guard: Option<Reader> = if owned {
+                    lock.clone().try_read_owned().map(|g| Box::new(g) as _)
+                } else {
+                    lock.try_read().map(|g| Box::new(g) as _)
+                };
                 note(|| format!("try_read: {}", guard.is_some()));
                 let open = self.writer.is_none() && self.queue.is_empty();
                 assert_eq!(guard.is_some(), open, "try_read");
                 guard.into_iter().for_each(|g| self.hold(Guard::Read(g)));
             }
             _ => {
-                let guard = lock.try_write();
+                let guard: Option<Writer> = if owned {
+                    lock.clone().try_write_owned().map(|g| Box::new(g) as _)
+                } else {
+                    lock.try_write().map(|g| Box::new(g) as _)
+                };
                 note(|| format!("try_write: {}", guard.is_some()));
                 let unused = self.writer.is_none() && self.readers.is_empty();
                 assert_eq!(
@@ -339,7 +363,7 @@ impl<'a> World<'a> for Shared<'a> {
 #[test]
 fn rwlock_model() {
     model("rwlock_model", 150, |rng, steps| {
-        let lock = RwLock::new(0);
+        let lock = Arc::new(RwLock::new(0));
         let mut world = Shared {
             lock: &lock,
             value: 0,
@@ -352,6 +376,7 @@ fn rwlock_model() {
         let value = world.value;
         drop(world);
         assert!(lock.try_write().is_some(), "the lock stayed closed");
+        let lock = Arc::into_inner(lock).expect("a guard kept the lock alive");
         assert_eq!(lock.into_inner(), value);
     });
 }

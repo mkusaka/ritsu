@@ -143,7 +143,7 @@ mod lock_misuse {
 }
 
 mod mutex_storage {
-    use ritsu::sync::{Mutex, MutexGuard, OwnedMutexGuard};
+    use ritsu::sync::{Mutex, MutexGuard, OwnedMutexGuard, RwLock};
     use std::{
         cell::Cell,
         future::Future,
@@ -220,6 +220,89 @@ mod mutex_storage {
         assert_eq!(*guard, 2);
         drop(guard);
         assert!(lock.try_lock().is_some());
+    }
+
+    #[test]
+    fn owned_read_and_write_guards_outlive_every_other_handle() {
+        let marker = Arc::new(());
+        let lock = Arc::new(RwLock::new(vec![marker.clone()]));
+        let readers = [
+            lock.clone().try_read_owned().unwrap(),
+            lock.clone().try_read_owned().unwrap(),
+        ];
+        assert!(lock.clone().try_write_owned().is_none());
+        drop(readers);
+        let mut guard = lock.clone().try_write_owned().unwrap();
+        assert!(lock.clone().try_read_owned().is_none());
+        assert!(lock.clone().try_write_owned().is_none());
+        drop(lock);
+        let added = marker.clone();
+        std::thread::spawn(move || guard.push(added))
+            .join()
+            .unwrap();
+        assert_eq!(Arc::strong_count(&marker), 1);
+        let lock = Arc::new(RwLock::new(marker.clone()));
+        let guard = lock.try_read_owned().unwrap();
+        assert_eq!(Arc::strong_count(&guard), 2);
+        drop(guard);
+        assert_eq!(Arc::strong_count(&marker), 1);
+    }
+
+    #[test]
+    fn owned_writers_hold_back_readers_until_they_leave() {
+        let lock = Arc::new(RwLock::new(1));
+        let held = lock.clone().try_read_owned().unwrap();
+        let mut writer = Box::pin(lock.clone().write_owned());
+        let mut borrowing = pin!(lock.write());
+        let mut reader = pin!(lock.clone().read_owned());
+        assert!(poll(writer.as_mut()).is_pending());
+        assert!(poll(borrowing.as_mut()).is_pending());
+        assert!(poll(reader.as_mut()).is_pending());
+        // Queued writers keep their turn against new readers.
+        assert!(lock.try_read().is_none());
+        assert!(lock.clone().try_read_owned().is_none());
+        // The first writer already owns the gate. Cancelling passes it on.
+        drop(writer);
+        assert!(poll(reader.as_mut()).is_pending());
+        assert!(poll(borrowing.as_mut()).is_pending());
+        drop(held);
+        let Poll::Ready(mut guard) = poll(borrowing.as_mut()) else {
+            panic!("the last reader did not admit the writer")
+        };
+        *guard += 1;
+        assert!(poll(reader.as_mut()).is_pending());
+        drop(guard);
+        let Poll::Ready(guard) = poll(reader.as_mut()) else {
+            panic!("the reader was not selected")
+        };
+        assert_eq!(*guard, 2);
+        drop(guard);
+        assert!(lock.try_write().is_some());
+    }
+
+    #[test]
+    fn owned_acquisitions_respect_the_poll_budget() {
+        use ritsu::coop;
+        let lock = Arc::new(RwLock::new(0));
+        let ex = ritsu::LocalExecutor::new();
+        ex.run_until(async {
+            // Without charges one poll would run this loop to its end.
+            let mut other = 0;
+            let count = std::cell::Cell::new(0);
+            let busy = async {
+                for _ in 0..coop::DEFAULT_BUDGET {
+                    *lock.clone().write_owned().await += 1;
+                    let _ = *lock.clone().read_owned().await;
+                    count.set(count.get() + 1);
+                }
+            };
+            let watch = async {
+                other = count.get();
+            };
+            ritsu::future::join(busy, watch).await;
+            assert!(other < coop::DEFAULT_BUDGET, "{other}");
+        });
+        assert_eq!(*lock.try_read().unwrap(), coop::DEFAULT_BUDGET);
     }
 
     #[test]

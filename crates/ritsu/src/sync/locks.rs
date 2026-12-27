@@ -454,7 +454,7 @@ impl<T> RwLock<T> {
         Some(RwLockWriteGuard {
             lock: self,
             value: Some(value),
-            _permit: permit,
+            permit: Some(permit),
         })
     }
     /// Wait for exclusive access. While waiting for existing readers to finish it
@@ -477,8 +477,78 @@ impl<T> RwLock<T> {
         RwLockWriteGuard {
             lock: self,
             value: Some(value),
-            _permit: permit,
+            permit: Some(permit),
         }
+    }
+    /// Like [`RwLock::read`], but the guard keeps the lock alive through the
+    /// `Arc` instead of borrowing it, so it can move into a spawned task.
+    ///
+    /// It waits in the same queue and follows the same rules. Dropping a
+    /// pending call leaves the queue. The warning about [recursive
+    /// reads](RwLock#deadlock-on-recursive-reads) applies as well.
+    ///
+    /// ```
+    /// use ritsu::{sync::RwLock, LocalExecutor};
+    /// use std::sync::Arc;
+    ///
+    /// let names = Arc::new(RwLock::new(vec!["a"]));
+    /// let guard = LocalExecutor::new().run_until(names.clone().read_owned());
+    /// let other = std::thread::spawn(move || guard.len());
+    /// assert_eq!(names.try_read().unwrap().len(), other.join().unwrap());
+    /// ```
+    pub async fn read_owned(self: Arc<Self>) -> OwnedRwLockReadGuard<T> {
+        let value = self.read().await.into_shared();
+        OwnedRwLockReadGuard { lock: self, value }
+    }
+    /// Take shared access as [`RwLock::read_owned`] does if [`RwLock::try_read`]
+    /// would succeed. Otherwise the `Arc` is dropped.
+    pub fn try_read_owned(self: Arc<Self>) -> Option<OwnedRwLockReadGuard<T>> {
+        let value = self.try_read()?.into_shared();
+        Some(OwnedRwLockReadGuard { lock: self, value })
+    }
+    /// Like [`RwLock::write`], but the guard keeps the lock alive through the
+    /// `Arc` instead of borrowing it, so it can move into a spawned task.
+    ///
+    /// It waits in the same queue, and holds back new readers while it waits
+    /// for existing ones. Dropping a pending call lets them continue.
+    pub async fn write_owned(self: Arc<Self>) -> OwnedRwLockWriteGuard<T> {
+        let (permit, value) = self.write().await.into_parts();
+        OwnedRwLockWriteGuard {
+            _permit: permit,
+            lock: self,
+            value,
+        }
+    }
+    /// Take exclusive access as [`RwLock::write_owned`] does if
+    /// [`RwLock::try_write`] would succeed. Otherwise the `Arc` is dropped.
+    pub fn try_write_owned(self: Arc<Self>) -> Option<OwnedRwLockWriteGuard<T>> {
+        let (permit, value) = self.try_write()?.into_parts();
+        Some(OwnedRwLockWriteGuard {
+            _permit: permit,
+            lock: self,
+            value,
+        })
+    }
+    // Give up the reference of a reader before reporting it, so that a writer
+    // finds the value unshared.
+    #[inline(always)]
+    fn leave(&self, value: &mut Option<Arc<T>>) {
+        drop(value.take());
+        let wake = {
+            let mut data = self.data.lock().unwrap();
+            let Shared {
+                references, writer, ..
+            } = &mut *data;
+            finish_reader(references, writer)
+        };
+        if let Some(wake) = wake {
+            crate::primitives::wake_selected(wake);
+        }
+    }
+    // Return the value of a writer. Its permit must be dropped afterwards.
+    #[inline(always)]
+    fn put_back(&self, value: &mut Option<Arc<T>>) {
+        restore_guard(&mut self.data.lock().unwrap().value, value);
     }
     /// Access the value without locking, using the exclusive borrow.
     ///
@@ -511,6 +581,14 @@ pub struct RwLockReadGuard<'a, T> {
     lock: &'a RwLock<T>,
     value: Option<Arc<T>>,
 }
+impl<T> RwLockReadGuard<'_, T> {
+    // The caller now owns the access. Only a borrow and None are forgotten.
+    fn into_shared(mut self) -> Option<Arc<T>> {
+        let value = self.value.take();
+        std::mem::forget(self);
+        value
+    }
+}
 impl<T> Deref for RwLockReadGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
@@ -520,17 +598,7 @@ impl<T> Deref for RwLockReadGuard<'_, T> {
 impl<T> Drop for RwLockReadGuard<'_, T> {
     #[inline(always)]
     fn drop(&mut self) {
-        drop(self.value.take());
-        let wake = {
-            let mut data = self.lock.data.lock().unwrap();
-            let Shared {
-                references, writer, ..
-            } = &mut *data;
-            finish_reader(references, writer)
-        };
-        if let Some(wake) = wake {
-            crate::primitives::wake_selected(wake);
-        }
+        self.lock.leave(&mut self.value);
     }
 }
 /// Exclusive access to the value. Dropping it releases the lock to the next
@@ -539,7 +607,15 @@ impl<T> Drop for RwLockReadGuard<'_, T> {
 pub struct RwLockWriteGuard<'a, T> {
     lock: &'a RwLock<T>,
     value: Option<Arc<T>>,
-    _permit: OwnedPermit,
+    permit: Option<OwnedPermit>,
+}
+impl<T> RwLockWriteGuard<'_, T> {
+    // The caller now owns the access. Only a borrow and None are forgotten.
+    fn into_parts(mut self) -> (Option<OwnedPermit>, Option<Arc<T>>) {
+        let parts = (self.permit.take(), self.value.take());
+        std::mem::forget(self);
+        parts
+    }
 }
 impl<T> Deref for RwLockWriteGuard<'_, T> {
     type Target = T;
@@ -555,6 +631,54 @@ impl<T> DerefMut for RwLockWriteGuard<'_, T> {
 impl<T> Drop for RwLockWriteGuard<'_, T> {
     #[inline(always)]
     fn drop(&mut self) {
-        restore_guard(&mut self.lock.data.lock().unwrap().value, &mut self.value);
+        self.lock.put_back(&mut self.value);
+    }
+}
+
+/// Shared access to the value of a lock in an `Arc`, returned by
+/// [`RwLock::read_owned`]. Dropping the last one lets a waiting writer proceed.
+#[must_use]
+pub struct OwnedRwLockReadGuard<T> {
+    lock: Arc<RwLock<T>>,
+    value: Option<Arc<T>>,
+}
+impl<T> Deref for OwnedRwLockReadGuard<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        view_slot(&self.value).as_ref()
+    }
+}
+impl<T> Drop for OwnedRwLockReadGuard<T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.lock.leave(&mut self.value);
+    }
+}
+
+/// Exclusive access to the value of a lock in an `Arc`, returned by
+/// [`RwLock::write_owned`]. Dropping it releases the lock to the next task in
+/// the queue.
+#[must_use]
+pub struct OwnedRwLockWriteGuard<T> {
+    // Dropped before the lock, whose value can have a destructor.
+    _permit: Option<OwnedPermit>,
+    lock: Arc<RwLock<T>>,
+    value: Option<Arc<T>>,
+}
+impl<T> Deref for OwnedRwLockWriteGuard<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        view_slot(&self.value).as_ref()
+    }
+}
+impl<T> DerefMut for OwnedRwLockWriteGuard<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        Arc::get_mut(edit_slot(&mut self.value)).unwrap()
+    }
+}
+impl<T> Drop for OwnedRwLockWriteGuard<T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.lock.put_back(&mut self.value);
     }
 }

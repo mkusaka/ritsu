@@ -435,9 +435,26 @@ for name, expected in (
     ("fn lock_owned(", "let value=self.lock().await.into_value();OwnedMutexGuard{lock:self,value}"),
     ("fn try_lock_owned(", "let value=self.try_lock()?.into_value();Some(OwnedMutexGuard{lock:self,value})"),
     ("fn into_value(", "let value=self.value.take();std::mem::forget(self);value"),
+    ("fn into_shared(", "let value=self.value.take();std::mem::forget(self);value"),
+    ("fn read_owned(", "let value=self.read().await.into_shared();OwnedRwLockReadGuard{lock:self,value}"),
+    ("fn try_read_owned(", "let value=self.try_read()?.into_shared();Some(OwnedRwLockReadGuard{lock:self,value})"),
+    ("fn write_owned(", "let (permit,value)=self.write().await.into_parts();OwnedRwLockWriteGuard{_permit:permit,lock:self,value,}"),
+    ("fn try_write_owned(", "let (permit,value)=self.try_write()?.into_parts();Some(OwnedRwLockWriteGuard{_permit:permit,lock:self,value,})"),
+    ("fn into_parts(", "let parts=(self.permit.take(),self.value.take());std::mem::forget(self);parts"),
+    ("fn put_back(", "restore_guard(&mut self.data.lock().unwrap().value,value);"),
 ):
     if body(locks, name) != compact(expected):
         raise SystemExit(f"review ownership transfer in {name}")
+# A reader gives up its reference before it reports, and both kinds of a
+# guard return through the same function.
+if not body(locks, "fn leave(").startswith(compact("drop(value.take());let wake={")):
+    raise SystemExit("review the order of a departing reader")
+for guard, last in (
+    ("RwLockReadGuard<'_, T>", "leave"), ("OwnedRwLockReadGuard<T>", "leave"),
+    ("RwLockWriteGuard<'_, T>", "put_back"), ("OwnedRwLockWriteGuard<T>", "put_back"),
+):
+    if body(body(locks, "impl<T> Drop for " + guard), "fn drop(") != f"self.lock.{last}(&mutself.value);":
+        raise SystemExit(f"review guard return in {guard}")
 read = """
     if !crate::coop::exhausted(){
         if let Some(reader)=self.try_read(){crate::coop::spend();return reader;}
