@@ -108,20 +108,51 @@ quartiles and maxima.
 | 100,000 | Expire all at once | 35–38 | 19–23 | |
 | 100,000 | Expire one deadline at a time | 40–43 | 42–51 | |
 
-The wheel is faster to register, reset and cancel, and the map takes most of
-the time of a whole timer. The wheel cannot replace the map as it is:
+The measured wheel was faster to register, reset and cancel, and the map
+took most of the time of a whole timer. The measurements predate the
+read-only next-deadline query. In that version:
 
-- It cannot report its next deadline. The timer thread would have to wake on
+- It could not report its next deadline. The timer thread would have to wake on
   every tick, which is what the one-at-a-time rows measure.
-- It rejects deadlines beyond one turn, here 65 seconds. Longer ones need an
-  overflow structure or more levels.
+- It rejected deadlines beyond one turn, here 65 seconds.
 - It rounds deadlines up to a tick, so timers fire up to 1 ms later.
 - It holds 4.3 MB for 1,000 timers, against 59 KB for the map. With 100,000
   timers it holds 18.9 MB against 6.2 MB.
 
-The storage therefore stays a map. A next-deadline query over the occupancy
-bits and a second level would make the comparison fair. Contention on the
-timer lock and wakeup latency were not measured.
+The storage therefore stays a map. Contention on the timer lock and
+wakeup latency were not measured.
+
+### Longer deadlines
+
+The new `insert_extended` accepts any strictly future tick. The original
+`insert` still returns values beyond the first turn. Overflow is an
+ordered map with one linked bucket per distinct far deadline. Advancing
+time expires the near range first, then removes due overflow buckets
+and moves newly near buckets into the wheel. A move changes neither
+links nor arena keys. Cancellation computes the current location from
+the stored deadline.
+
+The migration decision and absence of collisions with surviving near
+deadlines can be checked with the same Verus arithmetic as the normal
+scan. B-tree mutation, links across bucket transfers and the combined
+arena invariant remain Rust boundaries. A randomized test interleaves
+short and long insertion, cancellation and jumps against an ordered map.
+The storage benchmark now jumps between occupied ticks for both engines.
+Set `RITSU_TIMER_LONG=1` when building `timer_storage` to compare a
+sixteen-minute range against the original one-minute workload.
+Its earlier CSV used a tick-by-tick wheel. No new performance result
+or runtime switch is implied by this change.
+
+### Finding the next tick
+
+The occupancy query is amenable to direct checking. A masked word gives
+the least set bit in the requested range, and the inverse cursor offset
+recovers the scheduled deadline. The two ranges start at the cursor,
+then cover lower indices on wrap. The query neither consumes occupancy
+nor moves the cursor. Consistency between the occupancy array, the
+arena and its linked buckets remains an invariant of the Rust wrapper.
+A differential test compares the query after every insertion, cancellation
+and clock jump with an ordered map. The worst case scans all bitmap words.
 
 ## Boundary cases
 

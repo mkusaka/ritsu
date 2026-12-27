@@ -2,9 +2,8 @@
 //! whole ritsu timers for scale. Variants alternate within every round.
 //!
 //! Deadlines spread over one minute. The wheel uses 1 ms ticks and enough
-//! buckets for that minute, so it never needs an overflow list. It cannot
-//! report its next deadline, so `sweep` visits every tick. The map jumps from
-//! one deadline to the next, as the timer thread does.
+//! buckets for that minute. Both stores jump between deadlines in `sweep`.
+//! Set RITSU_TIMER_LONG to span sixteen minutes with the same wheel size.
 #![forbid(unsafe_code)]
 use ritsu::io::Timer;
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
@@ -23,7 +22,11 @@ use verus_memory::{Key, TimingWheel};
 #[global_allocator]
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
-const HORIZON_MS: u64 = 60_000;
+const HORIZON_MS: u64 = if option_env!("RITSU_TIMER_LONG").is_some() {
+    960_000
+} else {
+    60_000
+};
 const WIDTH: usize = 65_536;
 const ROUNDS: usize = 20;
 
@@ -68,7 +71,7 @@ impl Store for Tree {
         black_box(self.queue.remove(&key).unwrap());
     }
     fn expire(&mut self, sweep: bool) -> usize {
-        let end = self.now + Duration::from_millis(WIDTH as u64);
+        let end = self.now + Duration::from_millis(HORIZON_MS);
         let mut fired = 0;
         while let Some((&key, _)) = self.queue.first_key_value() {
             let now = if sweep { key.0 } else { end };
@@ -107,23 +110,26 @@ impl Store for Wheel {
         // Include the conversion that Instant deadlines would need.
         let due = self.now + Duration::from_millis(after_ms);
         let tick = (due - self.epoch).as_nanos().div_ceil(1_000_000) as u64;
-        self.queue.insert(tick, Waker::noop().clone()).ok().unwrap()
+        self.queue
+            .insert_extended(tick, Waker::noop().clone())
+            .unwrap()
     }
     fn cancel(&mut self, key: Key) {
         black_box(self.queue.cancel(key).unwrap());
     }
     fn expire(&mut self, sweep: bool) -> usize {
         let start = self.queue.now();
-        let end = start + WIDTH as u64;
+        let end = start + HORIZON_MS;
         let mut fired = 0;
         if sweep {
-            for tick in start + 1..=end {
+            while let Some(tick) = self.queue.next_deadline() {
                 fired += black_box(self.queue.advance(tick)).len();
             }
+            assert!(self.queue.advance(end).is_empty());
         } else {
             fired = black_box(self.queue.advance(end)).len();
         }
-        self.now += Duration::from_millis(WIDTH as u64);
+        self.now += Duration::from_millis(HORIZON_MS);
         fired
     }
 }

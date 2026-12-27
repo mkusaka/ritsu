@@ -12,6 +12,9 @@ spec fn admitted(n:u64, t:u64, w:usize) -> bool {
 macro_rules! checked_wheel {
     (fn bucket($c:ident:usize,$w:ident:usize,$d:ident:usize)->usize $b:block
      fn schedule($n:ident:u64,$t:ident:u64,$k:ident:usize,$l:ident:usize)->Option<usize> $s:block
+     $kind:item
+     fn migration($clock:ident:u64,$tick:ident:u64,$cur:ident:usize,$limit:ident:usize)->Migration $move:block
+     fn distance($start:ident:usize,$size:ident:usize,$index:ident:usize)->usize $offset:block
      fn ranges($x:ident:usize,$y:ident:usize,$z0:ident:usize)->(usize,usize) $f:block
      fn mask($bits:ident:u64,$lo:ident:usize,$hi:ident:usize)->u64 $g:block
      fn visits($a:ident:u64,$z:ident:u64,$m:ident:usize)->usize $v:block) => {
@@ -26,6 +29,21 @@ macro_rules! checked_wheel {
                     r.is_some() ==> r.unwrap()<$l &&
                         r.unwrap()==at($k as int,$l as int,$t-$n-1),
             $s
+            $kind
+            fn migration($clock:u64,$tick:u64,$cur:usize,$limit:usize)->(out:Migration)
+                requires $cur<$limit,
+                ensures match out {
+                    Migration::Due => $tick<=$clock,
+                    Migration::Later => $tick>$clock && $tick-$clock>$limit,
+                    Migration::Near(i) => admitted($clock,$tick,$limit) && i<$limit
+                        && i==at($cur as int,$limit as int,$tick-$clock-1),
+                },
+            $move
+            fn distance($start:usize,$size:usize,$index:usize)->(r:usize)
+                requires $start<$size,$index<$size,
+                ensures 1<=r<=$size,at($start as int,$size as int,r-1)==$index,
+                    r==if $index>=$start {$index-$start+1} else {$size-$start+$index+1},
+            $offset
             fn ranges($x:usize,$y:usize,$z0:usize)->(r:(usize,usize))
                 requires $x<$y,$z0<=$y,
                 ensures $x<=r.0<=$y,r.1<=$x,r.0-$x+r.1==$z0,
@@ -60,6 +78,8 @@ fn scan(n:u64,t:u64,target:u64,c:usize,w:usize,i:usize)
     requires c<w,admitted(n,t,w),i<w,
 {
     let old=schedule(n,t,c,w).unwrap();
+    let ticks=distance(c,w,old);
+    assert(n+ticks==t);
     let count=visits(n,target,w);
     let probe=bucket(c,w,i);
     let (end,wrap)=ranges(c,w,count);
@@ -75,3 +95,28 @@ fn scan(n:u64,t:u64,target:u64,c:usize,w:usize,i:usize)
 }
 }
 fn main() {}
+
+verus! {
+
+// Old near entries are drained first. A due overflow entry cannot
+// overtake one of them. A promoted bucket cannot overwrite a survivor.
+fn move_far(old:u64,now:u64,near:u64,far:u64,c:usize,w:usize)
+    requires c<w,old<=now,admitted(old,near,w),far>old,far-old>w,
+{
+    let slot=schedule(old,near,c,w).unwrap();
+    let cursor=bucket(c,w,visits(old,now,w));
+    match migration(now,far,cursor,w) {
+        Migration::Due=>{assert(near<far && near<=now);}
+        Migration::Later=>{assert(far-now>w);}
+        Migration::Near(i)=>{
+            let ticks=distance(cursor,w,i);
+            assert(now+ticks==far);
+            if near>now {
+                let from=distance(cursor,w,slot);
+                assert(now+from==near);
+                assert(i!=slot);
+            }
+        }
+    }
+}
+}

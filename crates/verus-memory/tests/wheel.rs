@@ -10,6 +10,7 @@ fn horizon_is_inclusive_and_never_wraps() {
     assert!(wheel.advance(1).is_empty());
     assert_eq!(wheel.advance(u64::MAX - 1), [12]);
     wheel.insert(u64::MAX, 13).unwrap();
+    assert_eq!(wheel.next_deadline(), Some(u64::MAX));
     assert_eq!(wheel.cancel(expired), None);
     assert_eq!(wheel.advance(u64::MAX), [13]);
     assert_eq!(wheel.insert(0, 15), Err(15));
@@ -56,9 +57,15 @@ fn differential_against_ordered_deadlines() {
                     assert_eq!(wheel.cancel(key), oracle.remove(&stamp));
                 }
                 _ => {
-                    let t = now + bits % (width as u64 + 2);
-                    let result = wheel.insert(t, i);
-                    if t > now && t - now <= width as u64 {
+                    let extended = bits & 128 != 0;
+                    let range = if extended { 5 * width } else { width };
+                    let t = now + bits % (range as u64 + 2);
+                    let result = if extended {
+                        wheel.insert_extended(t, i)
+                    } else {
+                        wheel.insert(t, i)
+                    };
+                    if t > now && (extended || t - now <= width as u64) {
                         handles.push((result.unwrap(), (t, i)));
                         oracle.insert((t, i), i);
                     } else {
@@ -67,10 +74,34 @@ fn differential_against_ordered_deadlines() {
                 }
             }
             assert_eq!(wheel.len(), oracle.len());
+            let expected = oracle.keys().next().map(|&(tick, _)| tick);
+            assert_eq!(wheel.next_deadline(), expected);
+            assert_eq!(wheel.next_deadline(), expected);
         }
         assert_eq!(
             wheel.advance(u64::MAX),
             oracle.into_values().collect::<Vec<_>>()
         );
     }
+}
+
+#[test]
+fn overflow_moves_whole_buckets_without_renumbering_ties() {
+    let mut wheel = TimingWheel::new(10, NonZeroUsize::new(3).unwrap());
+    assert_eq!(wheel.insert_extended(10, 0), Err(0));
+    let early = wheel.insert_extended(14, 1).unwrap();
+    let middle = wheel.insert_extended(14, 2).unwrap();
+    let late = wheel.insert_extended(14, 3).unwrap();
+    let far = wheel.insert_extended(u64::MAX, 5).unwrap();
+    assert_eq!(wheel.cancel(middle), Some(2));
+    assert_eq!(wheel.next_deadline(), Some(14));
+    assert!(wheel.advance(12).is_empty());
+    wheel.insert(14, 4).unwrap();
+    assert_eq!(wheel.cancel(early), Some(1));
+    assert_eq!(wheel.advance(14), [3, 4]);
+    assert_eq!(wheel.cancel(late), None);
+    assert_eq!(wheel.next_deadline(), Some(u64::MAX));
+    assert!(wheel.advance(u64::MAX - 2).is_empty());
+    assert_eq!(wheel.cancel(far), Some(5));
+    assert_eq!(wheel.next_deadline(), None);
 }
