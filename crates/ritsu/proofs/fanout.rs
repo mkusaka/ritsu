@@ -78,7 +78,7 @@ macro_rules! client {
                 {
                     let ghost before=$vout@;
                     assert($h@[0]==old($h)@[before.len() as int]);
-                    $step
+                    $step;
                     proof {
                         assert($h@ =~= old($h)@.skip($vout@.len() as int));
                         assert forall|i:int| #![trigger $vout@[i]] 0<=i<$vout@.len() implies
