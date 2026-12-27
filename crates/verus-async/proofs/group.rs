@@ -151,10 +151,10 @@ use std::collections::VecDeque;
 include!("remote.rs");
 
 verus! {
-type Member<B,R,O> = ((Option<Option<B>>,Slot<R,O>,Option<R>),Ghost<Job>);
-type Retired<B,R,O> = ((Option<B>,Slot<R,O>,Option<R>),Ghost<Job>);
+pub(super) type Member<B,R,O> = ((Option<Option<B>>,Slot<R,O>,Option<R>),Ghost<Job>);
+pub(super) type Retired<B,R,O> = ((Option<B>,Slot<R,O>,Option<R>),Ghost<Job>);
 
-spec fn complete<B,R,O>(entry:Member<B,R,O>)->bool {
+pub(super) open spec fn complete<B,R,O>(entry:Member<B,R,O>)->bool {
     match entry.0.1 {
         Slot::Waiting(_)=>entry.0.2.is_some(),
         Slot::Finished(_)=>entry.0.2.is_none() && entry.0.0.is_none(),
@@ -162,7 +162,7 @@ spec fn complete<B,R,O>(entry:Member<B,R,O>)->bool {
     }
 }
 
-spec fn accounts<B,R,O>(entry:Member<B,R,O>,token:Retired<B,R,O>)->bool {
+pub(super) open spec fn accounts<B,R,O>(entry:Member<B,R,O>,token:Retired<B,R,O>)->bool {
     &&& token.1@==entry.1@
     &&& token.0.0==match entry.0.0 {Some(route)=>route,None=>None}
     &&& token.0.1==entry.0.1
@@ -205,7 +205,7 @@ proof fn same_live_set<B,R,O>(source:Seq<Member<B,R,O>>,log:Seq<Retired<B,R,O>>,
 // Withdrawal never consumes a worker charge. Project the live set
 // through all moved tokens before invoking the two-worker cleanup rule.
 #[verifier::spinoff_prover]
-fn retire_members<B,R,O>(handles:&mut VecDeque<Member<B,R,O>>,
+pub(super) fn retire_members<B,R,O>(handles:&mut VecDeque<Member<B,R,O>>,
         Ghost(a):Ghost<Inbox>,Ghost(b):Ghost<Inbox>,Ghost(cap):Ghost<nat>)
         ->(out:Vec<Retired<B,R,O>>)
     requires super::valid(a,cap),super::valid(b,cap),a.held.disjoint(b.held),

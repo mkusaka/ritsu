@@ -907,3 +907,24 @@ worker charge. The final live-count relation applies after those
 workers discharge their reservations. The proof assumes mutex
 serialization, collection drop behavior and progress of workers and
 callbacks. A control drops a late result at the withdrawal boundary.
+
+### Conditional progress after group withdrawal
+
+The temporal client in `verus-async/temporal/group.rs` starts with the
+reservation set computed from the withdrawal log and the two worker inboxes.
+Each service step releases one outstanding job on its current owner. The proof
+preserves the exact final held and queued sets under arbitrary release order.
+Under weak fairness of this service action the live counts eventually fall by
+the number of distinct selected jobs still held. A negative control keeps a
+released job in the obligation set and fails the rank check.
+
+The executable client `withdraw_and_drain` carries the original deque's
+membership through `retire_members` into the temporal guarantee. The workers
+may claim or steal queued children between releases. Either action preserves
+the amount owed and the exact cleaned inboxes. Only the current owner can
+return a transferred charge.
+
+This fixed cohort assumes that unrelated work stutters on the projection.
+Readmission, changes to the close flags, OS scheduling, destructor termination
+and the mapping of physical handles to job identities remain outside this
+progress theorem.

@@ -575,6 +575,15 @@ if "$verus" "${tla_args[@]}" --cfg drive_parked_control --verify-root --verify-f
 fi
 echo 'Rejected charging dormant work to active service.'
 
+"$verus" "${tla_args[@]}" "$root/temporal/group.rs"
+if "$verus" "${tla_args[@]}" --cfg keep_group_due_control --verify-root --verify-function pay_group "$root/temporal/group.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(t.due.len()+1==s.due.len())' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected retaining a TaskGroup obligation after returning its reservation.'
+
 "$verus" "${tla_args[@]}" "$root/temporal/vacancy.rs"
 if "$verus" "${tla_args[@]}" --cfg repeat_detached_control --verify-root --verify-function pay "$root/temporal/vacancy.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
