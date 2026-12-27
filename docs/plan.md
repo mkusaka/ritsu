@@ -22,7 +22,7 @@ puts shipped behavior ahead of further abstract clients.
 
 | Order | Work | Accept when |
 | --- | --- | --- |
-| 3 | Reduce cross-worker TCP cost. The [worker_tcp controls](io.md#cross-worker-tcp-controls) put fixed Ritsu owners near 31 µs, Tokio with a dedicated I/O thread at 32 µs and freely migrating Tokio at 5 µs on a loaded guest. Placement and the separate readiness thread are the leading explanation, not the wake layout | [Low-noise controls](io.md#parked-endpoint-experiment) favor worker polling. Test external wakeups, fairness and fallback before adoption. Keep FIFO and started-task affinity for now |
+| 3 | Decide the default I/O driver. [Worker-driven readiness](driver.md) is on main behind RuntimeBuilder::io_driver. On a loaded Mac it lowered the worker_tcp median from 29.2 to 22.9 µs, level with split Tokio | Linux worker TCP runs with both modes, idle CPU, many connections per worker and a stress run on Linux. Then make it the default or record why not |
 | 4 | Choose one default worker backend. The builder hides the others behind an experimental enum. Bounded embedded wakes are the candidate, since Tokio also colocates small tasks and boxes large futures | One default, a measured size limit and item 3 resolved |
 | 5 | Prepare for publication | A license, documented public items (316 missing_docs warnings at a834982) and a small HTTP service under sustained load |
 
@@ -38,17 +38,8 @@ Open rows are free to take. Remove a row once its fix is on main.
 
 | Area | Problem | Wanted | State |
 | --- | --- | --- | --- |
-| Channels | A woken sender that loses a race rejoins at the back and can starve | Keep the queue position or bound barging | L |
-| Rendezvous | A value accepted by try_send is lost if the receive is dropped | No accepted value disappears on cancellation | L |
-| Watch | send without receivers discards the update, so later subscribers read the old value | Retain it, or provide send_replace and send_modify | L |
-| File system | Operations return WouldBlock when the pool is busy, and close may too | Wait for capacity by default, with explicit try_ variants | L |
-| Budget | Uncontended lock, permit, signal and one-shot loops never yield. A 20 ms timeout fired after 303 ms | Charge the budget before acquiring | L |
-| Blocking pool | A rejected closure is dropped | Return it, consistent with SpawnError | L |
-| Locks | into_inner panics after a forgotten guard. A finished Lock can be polled again | One documented rule | L |
-| Errors | Several error types lack std::error::Error. recv and try_recv differ by channel | Consistent types and signatures | L |
 | Mutex | Lock and unlock move the protected value | Keep the value in place. Needs a safety argument | Open |
 | Sources | 170 include! and 251 macro_rules! uses at a834982 obscure navigation | No new step files without a proof client. Merge those with one user | Open |
-| Platforms | Windows CI is new and its fallback has gaps, see [platforms](platforms.md) | Passing CI, then an independent cursor for positional I/O | L |
 | Release | No license | Owner decision | Owner |
 
 ### Comparison with Tokio and smol
@@ -60,16 +51,16 @@ expected benefit. L marks work group L has started.
 
 | Order | Topic | Tokio and smol | Ritsu now | Direction | State |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Who waits for I/O | A parked Tokio worker drives the reactor. async-io lets block_on callers drive it, with a helper thread as backup | One process-wide readiness thread, so every wait crosses threads | Let a parked worker or LocalExecutor drive readiness. Keep the thread as fallback | Open |
+| 1 | Who waits for I/O | A parked Tokio worker drives the reactor. async-io lets block_on callers drive it, with a helper thread as backup | Opt-in: each worker waits on its own queue, the reactor thread relieves a stuck owner | Settle priority 3 | Measuring |
 | 2 | Where a woken task runs | Tokio puts a task woken by a worker into that worker's LIFO slot, limited to 3 consecutive polls | The task returns to the FIFO of its owner | Try a bounded LIFO slot, with a fairness bound and tail latency | Open |
 | 3 | Moving started tasks | Both let another worker run a task after it has started | Only unstarted jobs move, so a busy owner delays its tasks | Measure skew first. Moving a started task needs a pinning and wake-route argument | Open |
 | 4 | Timers | Tokio keeps a hierarchical wheel in the runtime driver | A BTreeMap behind one mutex and a separate thread. The verus-memory wheel registers and cancels three to seven times faster but lacks a next-deadline query and long deadlines, see [time](time.md) | Join timers to the driver of item 1. Compare again once the wheel has both | Open |
-| 5 | Admission | Tokio and smol spawn never report Full | Bounded per worker, and callers must handle Full | Keep the bound as a strength. Make waiting spawn the easy path | L |
-| 6 | Blocking work | Pools grow on demand, up to 512 threads in Tokio and 500 in blocking. Tokio also has block_in_place | Fixed pools that the application creates and passes around | A default lazily grown pool with a limit and idle exit | Open |
+| 5 | Admission | Tokio and smol spawn never report Full | Bounded per worker, with spawn_wait and pinned waiting forms | Keep the bound as a strength | Done |
+| 6 | Blocking work | Pools grow on demand, up to 512 threads in Tokio and 500 in blocking. Tokio also has block_in_place | A shared pool grows to 512 threads and exits when idle. block_in_place is not feasible while started tasks stay put | Tune the limits | Done |
 | 7 | Task layout | Tokio uses one allocation and boxes futures above 16 KiB. async-task also uses one allocation | Separate by default, one allocation in the embedded backend | Bounded embedding as default, see priority 4 | Open |
-| 8 | Ecosystem | Tokio traits, futures-io, hyper and TLS integrations | Own traits only | ritsu-compat, ritsu-http and ritsu-tls | L |
+| 8 | Ecosystem | Tokio traits, futures-io, hyper and TLS integrations | ritsu-compat, ritsu-http, ritsu-tls and ritsu-ws | Real applications, then HTTP/2 | Done |
 | 9 | Testing and diagnosis | Tokio can pause and advance its clock and exposes runtime metrics | io::TestClock is scoped to an executor or future. Counters are opt-in | Auto-advance on worker runtimes | Partly done |
-| 10 | Shutdown | Tokio offers shutdown_timeout and shutdown_background | Shutdown joins every worker, so one blocking poll holds it | A bounded shutdown that reports what is still running | Open |
+| 10 | Shutdown | Tokio offers shutdown_timeout and shutdown_background | Both, plus a graceful form and a report of stuck workers | None | Done |
 
 Do not copy everything. Bounded admission, cancellation when a handle is
 dropped, owned completion buffers and checked shutdown are deliberate
@@ -143,17 +134,11 @@ target the encoder and iRC11 proofs of the actual rescan and return
 operations. Preserve these when integrating the corresponding Group L
 proofs. The Linux parked-worker experiment stays in the test harness.
 
-**Landing now, please do not edit these files until this note is gone:**
-crates/ritsu/src/channel.rs, channel/, sync/, oneshot.rs, blocking.rs, fs.rs,
-mailbox.rs, runtime.rs, runtime/. Large finished branches touch them. Record
-findings for them in [follow-ups](follow-ups.md) instead.
+No files are reserved at the moment. Large Group L branches will be
+announced here before they land.
 
 | Group L scope | Paths |
 | --- | --- |
-| Production worker-driven readiness, opt-in through RuntimeBuilder, building on the cloud group's parked-worker experiment | crates/ritsu/src/io/linux.rs, kqueue.rs, readiness.rs, executor.rs, ticket_executor.rs, runtime worker loops |
-| Worker parking after user callbacks, compact abort after detach | crates/ritsu/src/runtime/atomic_pool.rs, vacancy.rs, reply.rs |
-| Bounded shutdown, pinned waiting spawns, shared blocking pool (finished, landing after the row below) | crates/ritsu/src/runtime.rs, runtime/, blocking.rs |
-| Channel, lock, budget, blocking pool and file system fixes | behavior in channel, sync, oneshot, blocking, fs, files, mailbox, coop and primitives |
 
 ## Implementation milestones
 
