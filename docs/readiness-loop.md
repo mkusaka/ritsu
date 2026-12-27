@@ -171,3 +171,10 @@ queue and checks completion outside the guarded callback so a caught
 panic fails the test. This proof covers a particular interleaving of
 the shared event operations. The event mutex, callback execution and
 eventual thread service remain assumptions.
+
+The ownership client uses five independent PPtr permissions for the
+replaced label, leading callback, rejected offer, nested callback and
+remaining outer callback. It consumes each permission at its corresponding
+return. These stand for payload ownership. The production Waker vtable,
+initial installation of labels into empty slots and the equivalence
+between ordered selection and BTreeMap::into_values remain trusted here.

@@ -201,8 +201,8 @@ fn finish_history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut 
 // distinct Waker objects. A callback may reenter the live queue, which
 // is disjoint from the owned batch.
 verus! {
-fn visit_history(first:Head<Option<usize>>,rest:Tail<Option<usize>>,key:u128)
-    ->(found:Option<Option<usize>>)
+fn visit_history<W>(first:Head<W>,rest:Tail<W>,key:u128)
+    ->(found:Option<W>)
     requires btree_map_wf(&rest), fifo(first,rest@),
     ensures found==if members(first,rest@).contains_key(key) {
         Some(members(first,rest@)[key])
@@ -411,32 +411,49 @@ pub fn delivered(h:Hand,at:usize,origin:Option<usize>,offer:Option<usize>)->(out
 
 verus! {
 // The first callback reenters while the second is still in the detached batch.
-pub fn nested_notification(first:usize,prior:usize,updated:usize,newcomer:usize,offer:usize)
-    ->(out:(Option<Option<usize>>,Option<Option<usize>>))
-    ensures out==(Some(Some(newcomer)),Some(Some(updated))),
+pub fn nested_notification<W>(first:W,prior:W,updated:W,newcomer:W,offer:W)
+    ->(out:(W,W,W,W,W))
+    ensures out==(prior,first,offer,newcomer,updated),
 {
     let mut head=None;
     let mut tail=BTreeMap::new();
     let mut next=0u128;
+    assert(fresh(members(head,tail@),next));
     let a=subscribe_event(&mut head,&mut tail,&mut next,Some(first));
     let b=subscribe_event(&mut head,&mut tail,&mut next,Some(prior));
     let mut ticket=b;
     let old_label=refresh_event(&mut head,&mut tail,&mut ticket,Some(updated));
-    assert(old_label==Ok::<Option<usize>,Option<usize>>(Some(prior)));
+    assert(old_label==Ok::<Option<W>,Option<W>>(Some(prior)));
     let (mut batch,mut rest)=detach_event(&mut head,&mut tail);
+    assert(members(batch,rest@).contains_key(a));
     let oldest=select_event(&mut batch,&mut rest);
     assert(oldest==Some((a,Some(first))));
 
     assert(fresh(members(head,tail@),next));
     let c=subscribe_event(&mut head,&mut tail,&mut next,Some(newcomer));
     let rejected=refresh_event(&mut head,&mut tail,&mut ticket,Some(offer));
-    assert(rejected==Err::<Option<usize>,Option<usize>>(Some(offer)));
+    assert(rejected==Err::<Option<W>,Option<W>>(Some(offer)));
     assert(ticket==u128::MAX);
     let (nested,others)=detach_event(&mut head,&mut tail);
     let inner=visit_history(nested,others,c);
     let key=if cfg!(cross_batch_control) {c} else {b};
     let outer=visit_history(batch,rest,key);
     assert(outer==Some(Some(updated)));
-    (inner,outer)
+    (match old_label {Ok(x)=>x.unwrap(),Err(x)=>{assert(false);x.unwrap()}},
+     oldest.unwrap().1.unwrap(),match rejected {Err(x)=>x.unwrap(),Ok(x)=>{assert(false);x.unwrap()}},
+     inner.unwrap().unwrap(),outer.unwrap().unwrap())
+}
+
+fn nested_rights<T>(a:T,b:T,c:T,d:T,e:T)->(out:(T,T,T,T,T))
+    ensures out==(b,a,e,d,c),
+{
+    let (first,Tracked(pa))=PPtr::new(a);
+    let (prior,Tracked(pb))=PPtr::new(b);
+    let (updated,Tracked(pc))=PPtr::new(c);
+    let (newcomer,Tracked(pd))=PPtr::new(d);
+    let (offer,Tracked(pe))=PPtr::new(e);
+    let (old,lead,unused,inner,outer)=nested_notification(first,prior,updated,newcomer,offer);
+    (old.into_inner(Tracked(pb)),lead.into_inner(Tracked(pa)),unused.into_inner(Tracked(pe)),
+        inner.into_inner(Tracked(pd)),outer.into_inner(Tracked(pc)))
 }
 }
