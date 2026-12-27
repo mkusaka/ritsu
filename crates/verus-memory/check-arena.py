@@ -849,7 +849,9 @@ def verify(directory, verifier, owner, exact):
         ("settle_worker", "proof {paired=false;}", "proof {paired=true;}", "assert(!paired)"),
         ("request_worker", "let waiter = disarm(worker);", "let waiter=None::<B>;",
          "assert(worker.is_none())"),
-        ("exhaust_pending", "while i<limit", "while i<limit && limit!=1", "assert(queue@.len()==0)"),
+        ("finish_during_scan", "if position<limit {count-limit} else {position-limit}",
+         "if position<limit {0usize} else {position-limit}", "assert(offset<queue@.len() && queue@[offset as int]==target)"),
+        ("arm_prefix", "while i<limit", "while i<limit && limit!=1", "assert(i==limit)"),
         ("resume_exhausted", "if cancel_first {\n        discarded=withdraw_parent(registered,&mut waiter);",
          "if cancel_first {\n        discarded=withdraw_parent(false,&mut waiter);", "assert(waiter.is_none()==cancel_first)"),
         ("refill_after_prefix", "let compacted=tasks.get_mut(retired);",
@@ -922,5 +924,5 @@ def verify(directory, verifier, owner, exact):
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or
                 expected not in mutant.stdout or "verification results::" not in mutant.stdout):
             raise RuntimeError(f"unexpected {function} result for {before}: {mutant.stdout}")
-    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, twenty JoinSet regressions, reopened claim "
+    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, twenty-one JoinSet regressions, reopened claim "
           f"and {len(controls)} physical owner mutations rejected.")

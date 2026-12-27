@@ -381,3 +381,52 @@ fn dropping_set_reclaims_pending_and_unpolled_children_before_shutdown() {
         rt.shutdown();
     }
 }
+
+#[test]
+fn finish_during_a_budget_split_scan_keeps_the_exact_generation() {
+    for (scanned, selected) in [(0, 0), (4, 0), (4, 3), (4, 4), (4, 7), (8, 7)] {
+        let rt = backends::new(1, 8).unwrap();
+        let ex = LocalExecutor::new();
+        let mut set = rt.join_set();
+        let mut keys = Vec::new();
+        let mut senders = Vec::new();
+        for _ in 0..8 {
+            let (send, receive) = ritsu::oneshot::channel::<usize>();
+            keys.push(set.spawn(async move { receive.await.unwrap() }).unwrap());
+            senders.push(send);
+        }
+
+        let parent = Arc::new(Counter::default());
+        ex.run_until(async {
+            for _ in scanned..ritsu::coop::DEFAULT_BUDGET {
+                ritsu::coop::checkpoint().await;
+            }
+            let mut wait = std::pin::pin!(set.join_next());
+            let waker = Waker::from(parent.clone());
+            assert!(wait
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+        });
+        assert_eq!(parent.0.load(Ordering::Relaxed), 1);
+
+        // Only the selected member can release capacity. Wait for the
+        // same worker to process a later job before starting a new scan.
+        senders.remove(selected).send(selected).unwrap();
+        let barrier = ex.run_until(rt.spawn_wait(async {})).unwrap();
+        ex.run_until(barrier).unwrap();
+        let target = keys.remove(selected);
+        assert_eq!(ex.run_until(set.join_next()), Some((target, Ok(selected))));
+        assert!(set.abort_handle(target).is_none());
+        assert_eq!(parent.0.load(Ordering::Relaxed), 1);
+
+        set.abort_all();
+        rt.shutdown();
+        while let Some((key, outcome)) = ex.run_until(set.join_next()) {
+            assert_eq!(outcome, Err(Cancelled.into()));
+            let index = keys.iter().position(|k| *k == key).unwrap();
+            keys.swap_remove(index);
+        }
+        assert!(keys.is_empty());
+    }
+}

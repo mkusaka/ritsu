@@ -7299,3 +7299,25 @@ expires that generation and leaves the completion queue empty.
 Controls stop the scan early or lose the registered withdrawal.
 A completion concurrent with the scan itself remains covered only
 by the separate prefix examples, not by this quiescent-scan client.
+
+### B656. Check a completion on either side of each pending probe
+
+A worker can finish while the parent scans an initially pending
+batch. Split that scan at any prefix length, including zero and
+the full queue. The selected child has a registered observer exactly
+when the scan already passed it. Check that completion either appends
+the key or retains its current position, and that rechecking the
+ready queue then returns the completed value. This is one worker
+completion during a scan, with no other concurrent event.
+
+### B657. Check delivery at a budget boundary on the actual worker
+
+The new client derives queue membership from a prefix of any size
+and checks the number of probes remaining until a completion at
+any original position. A negative control changes the callback's
+position to the front even when unprobed peers remain. The native
+JoinSet test exhausts the cooperative budget after zero, four or
+eight probes, drops that join, then completes one member. An
+eight-slot worker must accept and run a later job before the next
+join starts. That join must return exactly the selected key and
+payload, and the remaining keys must retire exactly once.

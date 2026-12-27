@@ -1135,29 +1135,29 @@ fn refill_after_prefix<H,T,E>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<
 
 verus! {
 #[verifier::spinoff_prover]
-fn exhaust_pending<H,T>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,
+fn arm_prefix<H,T>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,limit:usize,
     Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>)
     requires consistent(old(tasks),chain,active),queue_ok(old(tasks),old(queue)@),
-        forall|j:int| #![trigger old(queue)@[j]] 0<=j<old(queue)@.len() ==>
+        limit<=old(queue)@.len(),
+        forall|j:int| #![trigger old(queue)@[j]] 0<=j<limit ==>
             old(tasks).slots@[old(queue)@[j].index as int].value.unwrap().1==Slot::<T,Key>::Waiting(None),
     ensures consistent(final(tasks),chain,active),queue_ok(final(tasks),final(queue)@),
-        final(queue)@.len()==0,
+        final(queue)@==old(queue)@.subrange(limit as int,old(queue)@.len() as int),
         forall|j:int| 0<=j<old(queue)@.len() ==>
-            prefix_member(old(tasks),final(tasks),#[trigger] old(queue)@[j],true),
+            prefix_member(old(tasks),final(tasks),#[trigger] old(queue)@[j],j<limit),
 {
     let ghost keys=old(queue)@;
     assert forall|j:int| 0<=j<keys.len() implies
         prefix_member(old(tasks),tasks,#[trigger] keys[j],false) by {
         assert(probeable(tasks,keys[j]));
     }
-    let limit=queue.len();
     let mut i=0usize;
     while i<limit
-        invariant i<=limit,limit==keys.len(),keys==old(queue)@,
+        invariant i<=limit,limit<=keys.len(),keys==old(queue)@,
             queue_ok(old(tasks),keys),consistent(tasks,chain,active),queue_ok(tasks,queue@),
             queue@==keys.subrange(i as int,keys.len() as int),
             forall|j:int| 0<=j<keys.len() ==> prefix_member(old(tasks),tasks,#[trigger] keys[j],j<i),
-            forall|j:int| #![trigger keys[j]] 0<=j<keys.len() ==>
+            forall|j:int| #![trigger keys[j]] 0<=j<limit ==>
                 old(tasks).slots@[keys[j].index as int].value.unwrap().1==Slot::<T,Key>::Waiting(None),
         decreases limit-i,
     {
@@ -1178,7 +1178,7 @@ fn exhaust_pending<H,T>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,
         }
         i+=1;
     }
-    assert(queue@.len()==0);
+    assert(i==limit);
 }
 }
 
@@ -1204,7 +1204,9 @@ fn resume_exhausted<H,T,B>(tasks:&mut Arena<Member<(H,Option<Option<B>>),T>>,
         }),
 {
     let ghost keys=queue@;
-    exhaust_pending(tasks,queue,Ghost(chain),Ghost(active));
+    let count=queue.len();
+    arm_prefix(tasks,queue,count,Ghost(chain),Ghost(active));
+    assert(queue@.len()==0);
     assert(prefix_member(old(tasks),tasks,keys[position as int],true));
     assert(probeable(old(tasks),target));
     let mut waiter=None;
@@ -1226,5 +1228,87 @@ fn resume_exhausted<H,T,B>(tasks:&mut Arena<Member<(H,Option<Option<B>>),T>>,
     let ((owner,signal),output)=result.unwrap();
     assert(signal.is_none());
     (key,owner,output,retired,discarded,wake)
+}
+}
+
+verus! {
+// Resolve membership from the scanned key sequence rather than supplying
+// a separate flag that claims the observer has or has not been installed.
+#[verifier::spinoff_prover]
+proof fn pending_position<H,T>(initial:&Arena<Member<H,T>>,armed:&Arena<Member<H,T>>,
+    keys:Seq<Key>,suffix:Seq<Key>,position:int,limit:int)
+    requires queue_ok(initial,keys),0<=position<keys.len(),0<=limit<=keys.len(),
+        suffix==keys.subrange(limit,keys.len() as int),
+        forall|j:int| 0<=j<keys.len() ==> prefix_member(initial,armed,#[trigger] keys[j],j<limit),
+        initial.slots@[keys[position].index as int].value.unwrap().1==Slot::<T,Key>::Waiting(None),
+    ensures suffix.contains(keys[position])==(limit<=position),({
+        let target=keys[position];
+        let member=armed.slots@[target.index as int].value.unwrap();
+        &&& super::valid_key(armed,target)
+        &&& member.0==initial.slots@[target.index as int].value.unwrap().0
+        &&& member.0.is_some()
+        &&& member.1==Slot::<T,Key>::Waiting(if position<limit {Some(target)} else {None})
+    }),
+{
+    assert(prefix_member(initial,armed,keys[position],position<limit));
+    assert(probeable(initial,keys[position]));
+    if position<limit {
+        if suffix.contains(keys[position]) {
+            let i=suffix.index_of(keys[position]);
+            assert(0<=i<suffix.len() && suffix[i]==keys[position]);
+            assert(keys[limit+i]==keys[position]);
+            assert(keys[position].index!=keys[limit+i].index);
+        }
+    } else {
+        assert(suffix[position-limit]==keys[position]);
+    }
+}
+
+#[verifier::spinoff_prover]
+fn finish_during_scan<H,T,B>(tasks:&mut Arena<Member<(H,Option<Option<B>>),T>>,
+    queue:&mut VecDeque<Key>,position:usize,limit:usize,target:Key,value:T,
+    Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>)
+    ->(out:(H,T,Option<B>))
+    requires consistent(old(tasks),chain,active),queue_ok(old(tasks),old(queue)@),
+        position<old(queue)@.len(),old(queue)@[position as int]==target,limit<=old(queue)@.len(),
+        forall|j:int| #![trigger old(queue)@[j]] 0<=j<old(queue)@.len() ==>
+            old(tasks).slots@[old(queue)@[j].index as int].value.unwrap().1==Slot::<T,Key>::Waiting(None),
+    ensures out.1==value,queue_ok(final(tasks),final(queue)@),
+        consistent(final(tasks),recycle(chain,target.index,target.generation),active.remove(target.index)),
+        expired(final(tasks).slots@,recycle(chain,target.index,target.generation),target.index,target.generation),
+        if position<limit {final(queue)@.len()==0} else {
+            final(queue)@==old(queue)@.subrange(position as int+1,old(queue)@.len() as int)
+        },({
+            let owner=old(tasks).slots@[target.index as int].value.unwrap().0.unwrap();
+            &&& owner.0==out.0
+            &&& out.2==match owner.1 {Some(w)=>w,None=>None}
+        }),
+{
+    let ghost keys=queue@;
+    let count=queue.len();
+    arm_prefix(tasks,queue,limit,Ghost(chain),Ghost(active));
+    let ghost armed=*tasks;
+    proof {pending_position(old(tasks),tasks,keys,queue@,position as int,limit as int);}
+    let mut parent=None;
+    let (signal,wake)=worker_complete(tasks,queue,&mut parent,target,value,Ghost(chain),Ghost(active));
+    assert(wake.is_none());
+    let offset=if position<limit {count-limit} else {position-limit};
+    assert(offset<queue@.len() && queue@[offset as int]==target);
+    assert forall|j:int| #![trigger queue@[j]] 0<=j<offset implies
+        tasks.slots@[queue@[j].index as int].value.unwrap().1==Slot::<T,Key>::Waiting(None) by {
+        let i=limit as int+j;
+        assert(i<keys.len() && i!=position);
+        assert(queue@[j]==keys[i]);
+        assert(keys[i].index!=target.index);
+        assert(probeable(old(tasks),keys[i]));
+        assert(prefix_member(old(tasks),&armed,keys[i],false));
+        assert(tasks.slots@[keys[i].index as int]==armed.slots@[keys[i].index as int]);
+    }
+    let (chosen,(owner,state),answer)=first_finished(tasks,queue,offset,false,Ghost(chain),Ghost(active));
+    assert(chosen==target && state.is_none());
+    if position>=limit {
+        assert(queue@ =~= keys.subrange(position as int+1,keys.len() as int));
+    }
+    (owner,answer,signal)
 }
 }
