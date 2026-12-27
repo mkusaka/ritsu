@@ -240,7 +240,7 @@ fn borrowed<T,R,F:FnOnce(T)->R>(v:T,finish:F,Tracked(peer):Tracked<ViewSeen>)->(
 {
     let (p,Tracked(mut s),Tracked(owner),Tracked(mut view))=create(v);
     proof {owner.agree(&s.credit);}
-    let loan=owner_value!(Owner{ptr:p},[verus_exec_expr!(Tracked(&owner))]);
+    let loan=owner_value!(wrap_owner(p),[verus_exec_expr!(Tracked(&owner))]);
     let copy=retain(p,Tracked(&mut s),Tracked(&owner),Tracked(&mut view),1);
     let ghost success=copy.is_some();
     if let Some(other)=copy {

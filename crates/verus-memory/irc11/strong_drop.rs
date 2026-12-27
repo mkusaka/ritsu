@@ -124,18 +124,24 @@ fn invoke<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,value:T,finish:F,Tracked(free
     finish(value)
 }
 
-// NonNull::as_ptr is projected as the identity on a valid typed pointer.
-// The shared borrow must be backed by this handle's actual credit.
-struct Owner<T> { ptr:*mut Allocation<T> }
+// Use the production NonNull construction and raw extraction. The
+// initialized borrow still requires this handle's tracked credit.
+struct Owner<T> { ptr:core::ptr::NonNull<Allocation<T>> }
+fn wrap_owner<T>(p:*mut Allocation<T>)->(out:Owner<T>)
+    requires p.addr()!=0,
+    ensures out.ptr.as_ptr()==p,
+{
+    Owner{ptr:owner_pointer!(new p)}
+}
 impl<T> Owner<T> {
     fn as_ptr(&self)->(out:*mut Allocation<T>)
-        ensures out==self.ptr,
-    {self.ptr}
+        ensures out==self.ptr.as_ptr(),
+    {owner_pointer!(raw self.ptr)}
     fn allocation<'a>(&self,Tracked(h):Tracked<&'a Share<T>>)->(out:&'a Allocation<T>)
-        requires h.resource().ptr()==self.ptr,h.resource().is_init(),
+        requires h.resource().ptr()==self.ptr.as_ptr(),h.resource().is_init(),
         ensures *out==h.resource().value(),
     {
-        ptr_ref(self.ptr as *const Allocation<T>,Tracked(h.borrow()))
+        ptr_ref(self.as_ptr() as *const Allocation<T>,Tracked(h.borrow()))
     }
 }
 
@@ -158,7 +164,7 @@ fn release<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,Tracked(s):Tracked<Pool<T>>,
     proof {h.agree(&s.credit);}
     let ghost before=s.count;
     let tracked rel=ReleaseViewSeen::new();
-    release_owner!(Owner{ptr:p},p,[verus_exec_expr!(Tracked(&h))],
+    release_owner!(wrap_owner(p),p,[verus_exec_expr!(Tracked(&h))],
         [verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(rel)),
             verus_exec_expr!(Tracked(&mut s.count))],
         receipt=>verus_exec_expr!({

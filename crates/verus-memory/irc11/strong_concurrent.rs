@@ -14,7 +14,7 @@ fn concurrent_count<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<&Pool<T>>,
         anchor.agree(&pool.credit);
         pool.count.get_timestamp_loc(old_count,old(vs)@);
     }
-    let (remaining,_,Ghost(ld))=owner_count!(Owner{ptr:p},[verus_exec_expr!(Tracked(anchor))],
+    let (remaining,_,Ghost(ld))=owner_count!(wrap_owner(p),[verus_exec_expr!(Tracked(anchor))],
         [verus_exec_expr!(Tracked(vs)),verus_exec_expr!(Tracked(&pool.count))]);
     assert(pool.count.hist().contains_timestamp(ld.timestamp));
     assert(prior<=ld.timestamp<=pool.last);

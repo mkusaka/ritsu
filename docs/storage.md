@@ -3937,3 +3937,15 @@ Once the first snapshot reaches a still-pending publication, either
 the first upper mask or the second lower mask must be nonempty. The
 two snapshots may differ. This addresses the split word only and
 assumes both reads are reached if the intervening scan found nothing.
+
+### B328. NonNull round trips inside weak release histories
+
+The SC client already checks the native pointer wrapping and extraction
+expressions. The same vstd specifications are available in the weak
+build. `irc11/strong_drop.rs` now uses those expressions to construct
+and read an owner before borrowing and final release, including the
+locked count observations in the detachable anchor clients. A live
+allocation supplies non-nullness, initialization and provenance. The
+mutation returns null from the shared extraction. The conversion from
+a native `NonNull::as_ref` call to a permissioned `ptr_ref` and the
+allocator and Box conversions remain trusted.

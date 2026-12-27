@@ -10,14 +10,14 @@ struct Handle<T> {
 
 impl<T> Handle<T> {
     fn allocation(&self)->(out:&Allocation<T>)
-        requires self.ownership@.resource().ptr()==self.ptr,self.ownership@.resource().is_init(),
+        requires self.ptr.addr()!=0,self.ownership@.resource().ptr()==self.ptr,self.ownership@.resource().is_init(),
         ensures *out==self.ownership@.resource().value(),
     {
-        Owner{ptr:self.ptr}.allocation(Tracked(self.ownership.borrow()))
+        wrap_owner(self.ptr).allocation(Tracked(self.ownership.borrow()))
     }
 
     fn loan(&self)->(out:&T)
-        requires self.ownership@.resource().ptr()==self.ptr,self.ownership@.resource().is_init(),
+        requires self.ptr.addr()!=0,self.ownership@.resource().ptr()==self.ptr,self.ownership@.resource().is_init(),
         ensures *out==self.ownership@.resource().value().value,
     {
         owner_value!(self,[])

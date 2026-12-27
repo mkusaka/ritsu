@@ -824,6 +824,15 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     "$IRC11_VERUS" crates/verus-memory/irc11/strong_drop.rs
+    sed -i 's/^        \$ptr.as_ptr()$/        core::ptr::null_mut()/' "$tmp/src/strong_layout.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_drop.rs" >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'out==self.ptr.as_ptr()' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp crates/verus-memory/src/strong_layout.rs "$tmp/src/"
+    echo 'Negative control passed: a weak release cannot replace the owner pointer.'
     sed -i 's/AcqRel/Release/' "$tmp/src/strong_orders.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_drop.rs" --verify-root --verify-function imported >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
