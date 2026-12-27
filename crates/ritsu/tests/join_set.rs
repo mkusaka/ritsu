@@ -435,3 +435,73 @@ fn finish_during_a_budget_split_scan_keeps_the_exact_generation() {
         assert!(keys.is_empty());
     }
 }
+
+#[test]
+fn sparse_terminal_members_keep_their_payloads_across_bulk_abort() {
+    let rt = runtimes::new(1, 8).unwrap();
+    let ex = LocalExecutor::new();
+    let mut set = rt.join_set();
+    let mut members = Vec::new();
+    let parent = Arc::new(Counter::default());
+    for batch in [8, 2] {
+        for _ in 0..batch {
+            let (send, receive) = ritsu::oneshot::channel::<Arc<usize>>();
+            let (done, finished) = ritsu::oneshot::channel();
+            let task = async move {
+                let value = receive.await.unwrap();
+                done.send(()).unwrap();
+                value
+            };
+            let key = ex.run_until(set.spawn_wait(task)).unwrap();
+            members.push((key, send, finished));
+        }
+        // Every member is blocked on its own channel. Arm all observers
+        // and abandon only the parent registration.
+        {
+            let mut wait = std::pin::pin!(set.join_next());
+            let waker = Waker::from(parent.clone());
+            assert!(wait
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+        }
+        assert_eq!(Arc::strong_count(&parent), 1);
+        if batch == 8 {
+            // Leave holes and then refill only two of them.
+            for index in [6, 4, 2, 0] {
+                let (key, send, finished) = members.remove(index);
+                send.send(Arc::new(index)).unwrap();
+                ex.run_until(finished).unwrap();
+                let joined = ex.run_until(set.join_next());
+                assert_eq!(joined, Some((key, Ok(Arc::new(index)))));
+            }
+        }
+    }
+
+    let mut expected = Vec::new();
+    for (i, (key, send, finished)) in members.into_iter().rev().enumerate() {
+        let value = Arc::new(i);
+        expected.push((key, Arc::downgrade(&value)));
+        send.send(value).unwrap();
+        ex.run_until(finished).unwrap();
+    }
+    // The sole worker can run this job only after returning the final
+    // payload from its prior poll. No task is still waiting for input.
+    let barrier = ex.run_until(rt.spawn_wait(async {})).unwrap();
+    ex.run_until(barrier).unwrap();
+    set.abort_all();
+    set.abort_all();
+    rt.shutdown();
+
+    while let Some((key, result)) = ex.run_until(set.join_next()) {
+        let index = expected.iter().position(|(k, _)| *k == key).unwrap();
+        let (_, witness) = expected.swap_remove(index);
+        let value = result.unwrap();
+        assert!(Arc::ptr_eq(&value, &witness.upgrade().unwrap()));
+        drop(value);
+        assert!(witness.upgrade().is_none());
+        assert!(set.abort_handle(key).is_none());
+    }
+    assert!(expected.is_empty());
+    assert_eq!(parent.0.load(Ordering::Relaxed), 0);
+}
