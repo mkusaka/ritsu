@@ -115,11 +115,15 @@ def project(owner, exact):
             let remaining=use_ref(body);"""),
         ("until_last(receipt,trace,|r:Lease<T>|", """
             let stored=(receipt,hold_table(slots));
-            until_last(stored,trace,|r:StoredClaim<T>|"""),
+            let (result,Ghost(visits))=until_last(stored,trace,|r:StoredClaim<T>|"""),
         ("requires r==receipt,", "requires r==stored,"),
         ("ensures returned(v,node@.credit.resource().value().value.1,r.0,",
          "ensures returned(v,node@.credit.resource().value().value.1,r.0.0,"),
-        ("final_drop(slots,free,groups,node,r,", "final_drop(r.1,free,groups,node,r.0,"),
+        ("final_drop(slots,free,groups,node,r,chain,active)\n    })", """
+            final_drop(r.1,free,groups,node,r.0,chain,active)
+        });
+        assert(visits<=2*trace.len());
+        result"""),
     ):
         if source.count(old) != 1:
             raise ValueError(f"review arena substitution: {old}")

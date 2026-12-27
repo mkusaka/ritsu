@@ -36,8 +36,8 @@ fn exchange_address(a:&PAtomicWeakUsize,next:usize,
 }
 
 fn transfer_address<T>(value:T,sender:Tracked<ViewSeen>,Tracked(worker):Tracked<ViewSeen>)
-    ->(out:(T,Tracked<ViewSeen>))
-    ensures out.0==value,out.1@@.contains(sender@@),
+    ->(out:(T,Tracked<ViewSeen>,Tracked<ViewSeen>))
+    ensures out.0==value,out.1@@.contains(sender@@),out.2@@.contains(out.1@@),
 {
     let (raw,owned)=pack(value);
     let (cell,Tracked(mut permission))=PCell::new(core::ptr::null_mut::<T>());
@@ -50,6 +50,7 @@ fn transfer_address<T>(value:T,sender:Tracked<ViewSeen>,Tracked(worker):Tracked<
     let (previous,vacant)=box_install!(box_swap!(put cell,raw,weak grant));
     assert(vacant && previous.addr()==old_word);
     assert(put.next==raw.addr());
+    assert(put.next==(*permission.value()).addr());
 
     let tracked mut reader=worker;
     let (observed,Ghost(take))=exchange_address(&address,0,
@@ -63,7 +64,25 @@ fn transfer_address<T>(value:T,sender:Tracked<ViewSeen>,Tracked(worker):Tracked<
     }
     let actual=box_swap!(take cell,T,weak verus_exec_expr!(Tracked(&mut permission)));
     assert(actual==raw && actual.addr()==observed);
+    assert(take.next==(*permission.value()).addr());
+    // A later empty take acquires the first removal. It cannot touch
+    // the old allocation even while the first receipt remains live.
+    let (again,Ghost(duplicate))=exchange_address(&address,0,
+        Tracked(&mut points),Tracked(&mut writer));
+    proof {
+        extend(duplicate,base,base+2,0usize);
+        parameters();
+        link(take,duplicate);
+        ThreadView::contains_strict_contains(duplicate.op.store_message_view,duplicate.op.load_message_view);
+        ThreadView::contains_trans(duplicate.op.store_message_view,take.op.store_message_view,take.end);
+        ThreadView::contains_trans(writer@,duplicate.op.store_message_view,take.end);
+    }
+    let empty=box_swap!(take cell,T,weak verus_exec_expr!(Tracked(&mut permission)));
+    assert(empty.addr()==again && again==0);
+    assert(duplicate.next==(*permission.value()).addr());
+    let repeated=box_extract!(empty,verus_exec_expr!({assert(false);empty}));
+    assert(repeated.is_none());
     let result=box_extract!(actual,consume(actual,owned)).unwrap();
-    (result,Tracked(reader))
+    (result,Tracked(reader),Tracked(writer))
 }
 }

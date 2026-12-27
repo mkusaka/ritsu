@@ -4344,3 +4344,22 @@ when distinct zero-sized values have equal addresses. Treating the
 address RMW and exclusive cell change as the same native AtomicPtr
 operation remains a refinement premise. This checks a single cell
 under exclusive access, without modeling concurrent queue placement.
+
+### B360. Keep the first allocation live through an empty retry
+
+The address client now compares both the returned word and the
+replacement word with the typed cell at all three swaps. A second
+take before the first receipt is consumed must import the first
+remover's view, return null and leave the cell empty. Only then
+does the client consume the original typed receipt. A control makes
+the last RMW republish the old address.
+
+### B361. Bound the work to drain a finite group history
+
+The executable lease-history client counts loop visits. Every
+client command can add at most one handle. Every cleanup visit
+removes one. For N commands, the client proves at most 2N visits
+before the last debit and the callback checks that bound. This is
+a bound on the modeled command and cleanup loop. It excludes
+time spent acquiring a lock, retries under continuing interference,
+and the callback itself.

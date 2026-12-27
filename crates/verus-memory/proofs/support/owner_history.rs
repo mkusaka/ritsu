@@ -9,9 +9,9 @@ spec fn rights<T>(handles:Seq<Counted<T>>,p:*mut Allocation<T>,pool:&Pool<T>)->b
     }
 }
 
-fn until_last<T,R,F:FnOnce(T)->R>(value:T,steps:Vec<(bool,usize,usize)>,finish:F)->(out:R)
+fn until_last<T,R,F:FnOnce(T)->R>(value:T,steps:Vec<(bool,usize,usize)>,finish:F)->(out:(R,Ghost<nat>))
     requires size_of::<Allocation<T>>()>0,finish.requires((value,)),
-    ensures finish.ensures((value,),out),
+    ensures finish.ensures((value,),out.0),steps.len()<=out.1@<=2*steps.len(),
 {
     let (p,Tracked(mut pool),credit)=first(value);
     let mut handles=Vec::<Counted<T>>::new();
@@ -19,12 +19,15 @@ fn until_last<T,R,F:FnOnce(T)->R>(value:T,steps:Vec<(bool,usize,usize)>,finish:F
     let ghost allocation=pool.credit.resource();
     let ghost receipt=pool.free;
     let mut i=0usize;
+    let ghost mut visits=0nat;
     while i<steps.len() || handles.len()>1
         invariant i<=steps.len(),rights(handles@,p,&pool),
+            i<=visits,visits+handles.len()<=2*i+1,
             pool.credit.resource()==allocation,pool.free==receipt,
             allocation.value().value==value,
         decreases steps.len()-i,handles.len(),
     {
+        proof {visits=visits+1;}
         let (clone,k,seen)=if i<steps.len() {
             let command=steps[i];
             i+=1;
@@ -74,6 +77,6 @@ fn until_last<T,R,F:FnOnce(T)->R>(value:T,steps:Vec<(bool,usize,usize)>,finish:F
     assert(handles.len()==1);
     assert(owns(&pool,&handles@[0].ownership@));
     let last=handles.pop().unwrap();
-    last.release(Tracked(pool),finish).unwrap()
+    (last.release(Tracked(pool),finish).unwrap(),Ghost(visits))
 }
 }
