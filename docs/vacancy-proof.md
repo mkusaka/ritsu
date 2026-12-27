@@ -1699,7 +1699,7 @@ an I/O callback. The local driver must repoll the root before giving
 a ready local job another turn when service observes close. The
 projection uses the actual loop guard, the worker close predicate,
 and the first locked dispatch branch. A mutation bypasses the repoll.
-`retire_after_callback` then composes the stopped decision with owner
+`detach_after_root_stop` then composes the stopped decision with owner
 queue detachment and the existing permutation proof of retirement.
 The exact typed payload log and pending return count account for
 every still-queued job. The proof takes the closed inbox at owner
@@ -1707,3 +1707,9 @@ cleanup as its input. Close remains set, intervening local cleanup
 contributes to the supplied count, and destructor calls and lock
 progress remain external. A continuing driver keeps the inbox intact
 at this cut.
+
+The worker retirement loop now partitions the original set of job
+identities between the remaining queue and the returned tokens.
+Each physical removal moves one identity between disjoint sets.
+At exit the log contains each job exactly once, even when payload
+values compare equal and external reads repeatedly drain the count.

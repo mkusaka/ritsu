@@ -1154,6 +1154,44 @@ proof fn log_step<T>(source:Seq<T>,order:Seq<usize>,log:Seq<T>,rest:Seq<T>,at:us
     assert(retirement_log(source,order,out));
 }
 
+// The destructor log is a permutation of physical identities. Neither
+// equal payloads nor interleaved count reads can hide a duplicate.
+spec fn ownership_split(original:Set<Job>,left:Seq<Job>,done:Seq<Job>)->bool {
+    &&& left.no_duplicates() && done.no_duplicates()
+    &&& forall|j:Job| #[trigger] original.contains(j)==
+        (left.to_set().contains(j) || done.to_set().contains(j))
+    &&& forall|j:Job| #[trigger] left.to_set().contains(j) ==> !done.to_set().contains(j)
+}
+
+#[verifier::spinoff_prover]
+proof fn return_identity<F>(w:nat,original:Set<Job>,batch:Seq<(bool,F,u64)>,
+        log:Seq<(bool,F,u64)>,at:int)
+    requires 0<=at<batch.len(),ownership_split(original,queue_ids(w,batch),queue_ids(w,log)),
+    ensures ownership_split(original,queue_ids(w,batch.remove(at)),queue_ids(w,log.push(batch[at]))),
+{
+    let left=queue_ids(w,batch);
+    let done=queue_ids(w,log);
+    let j=identity(w,batch[at]);
+    assert(left[at]==j);
+    assert(left.to_set().contains(j));
+    assert(!done.to_set().contains(j));
+    remove_ids(w,batch,at);
+    append_ids(w,log,batch[at]);
+    done.lemma_push_to_set_commute(j);
+    assert(!done.contains(j));
+    assert(done.push(j).no_duplicates());
+    let rest=queue_ids(w,batch.remove(at));
+    let after=queue_ids(w,log.push(batch[at]));
+    assert forall|k:Job| #[trigger] original.contains(k)==
+        (rest.to_set().contains(k) || after.to_set().contains(k)) by {
+        assert(original.contains(k)==(left.to_set().contains(k) || done.to_set().contains(k)));
+    }
+    assert forall|k:Job| #[trigger] rest.to_set().contains(k) implies !after.to_set().contains(k) by {
+        assert(k!=j);
+        assert(left.to_set().contains(k));
+    }
+}
+
 #[verifier::spinoff_prover]
 fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
         order:&Vec<usize>,drains:&Vec<bool>,prior_count:usize,armed:bool,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
@@ -1164,6 +1202,7 @@ fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
         forall|i:int|0<=i<order.len() ==> #[trigger] order@[i]<order.len()-i,
     ensures final(batch).len()==0,out.0.len()==old(batch).len(),
         retirement_log(old(batch)@,order@,out.0@),
+        queue_ids(w,out.0@).no_duplicates(),queue_ids(w,out.0@).to_set()==f.workers[w].queued,
         out.1==(armed && old(batch).len()>0),
         final(lane).live+prior_count+old(batch).len()==old(lane).live,
         consistent(out.2@,cap),out.2@.workers.contains_key(w),
@@ -1175,6 +1214,12 @@ fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
     let mut asked=false;
     let ghost mut due=prior_count;
     let ghost mut current=f;
+    proof {
+        assert(f.workers[w].worker==w);
+        assert(queue_ids(w,tokens@).len()==0);
+        assert(queue_ids(w,tokens@).to_set() =~= Set::<Job>::empty());
+        assert(ownership_split(f.workers[w].queued,queue_ids(w,batch@),queue_ids(w,tokens@)));
+    }
     while batch.len()>0
         invariant
             consistent(current,cap),current.workers.contains_key(w),
@@ -1182,6 +1227,7 @@ fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
             lane.live+prior_count+tokens.len()==old(lane).live+due,
             tokens.len()+batch.len()==old(batch).len(),order.len()==old(batch).len(),
             retirement_log(old(batch)@,order@,tokens@),
+            ownership_split(f.workers[w].queued,queue_ids(w,batch@),queue_ids(w,tokens@)),
             batch@==pending_batch(old(batch)@,order@,tokens.len() as nat),
             asked==(armed && tokens.len()>0),
             pending.armed()==(armed && tokens.len()==0),
@@ -1201,7 +1247,10 @@ fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
         }
         assert(order@[index as int]<order.len()-index);
         let at=order[index];
-        proof {log_step(old(batch)@,order@,tokens@,batch@,at);}
+        proof {
+            log_step(old(batch)@,order@,tokens@,batch@,at);
+            return_identity(w,f.workers[w].queued,batch@,tokens@,at as int);
+        }
         let (token,next,wake)=discard_closed(lane,batch,at,pending,
             Ghost(current),Ghost(w),Ghost(cap),Ghost(due));
         proof {
@@ -1219,6 +1268,7 @@ fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
     assert(current.workers[w].worker==w);
     assert(queue_ids(w,batch@).len()==0);
     assert(queue_ids(w,batch@).to_set() =~= Set::<Job>::empty());
+    assert(queue_ids(w,tokens@).to_set() =~= f.workers[w].queued);
     (tokens,asked,Ghost(current))
 }
 }
@@ -5077,7 +5127,7 @@ fn callback_stop(served:bool,closed:bool)->(exit:bool)
 }
 
 #[verifier::spinoff_prover]
-fn retire_after_callback<F,H>(inbox:&mut Locked<F,H>,served:bool,order:&Vec<usize>,
+fn detach_after_root_stop<F,H>(inbox:&mut Locked<F,H>,served:bool,order:&Vec<usize>,
         drains:&Vec<bool>,prior_count:usize,armed:bool,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
         Ghost(cap):Ghost<nat>)->(out:Option<(Vec<(bool,F,u64)>,bool,Ghost<Fleet>)>)
     requires consistent(f,cap),f.workers.contains_key(w),
@@ -5089,6 +5139,8 @@ fn retire_after_callback<F,H>(inbox:&mut Locked<F,H>,served:bool,order:&Vec<usiz
             let (tokens,asked,end)=out.unwrap();
             &&& tokens.len()==old(inbox).queue.len()
             &&& retirement_log(old(inbox).queue@,order@,tokens@)
+            &&& queue_ids(w,tokens@).no_duplicates()
+            &&& queue_ids(w,tokens@).to_set()==f.workers[w].queued
             &&& asked==(armed && tokens.len()>0)
             &&& final(inbox).closed && final(inbox).queue.len()==0
             &&& final(inbox).live+prior_count+tokens.len()==old(inbox).live

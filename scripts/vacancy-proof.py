@@ -806,6 +806,9 @@ if __name__ == '__main__':
              'pinned_turn', 'postcondition not satisfied'),
             ('(cleared,Some(inbox.live))', '(cleared,Some(0usize))',
              'read_outstanding', 'postcondition not satisfied'),
+            ('ownership_split(original,queue_ids(w,batch.remove(at)),queue_ids(w,log.push(batch[at])))',
+             'ownership_split(original,queue_ids(w,batch),queue_ids(w,log.push(batch[at])))',
+             'return_identity', 'postcondition not satisfied'),
             ('proof {due=0usize;}', '', 'finish_closed', 'assertion failed'),
             ('(job,more,false)', '(job,false,false)', 'locked_dispatch', 'postcondition not satisfied'),
             ('*pending = Some(error.into_inner());', '', 'locked_retry', 'postcondition not satisfied'),
@@ -857,7 +860,7 @@ if __name__ == '__main__':
             elif target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding',
                            'advance_poll', 'refill_cancel', 'counter_action', 'steal_then_close',
                            'replay_turn', 'run_lanes', 'dispatch_empty', 'wake_owner', 'choose_waiter',
-                           'root_publish', 'pending_step', 'take_due', 'signal_commit', 'interrupt_requeue', 'claim_cleanup', 'replace_after_release', 'nested_offers', 'install_active', 'select_arrival', 'callback_stop'}:
+                           'root_publish', 'pending_step', 'take_due', 'signal_commit', 'interrupt_requeue', 'claim_cleanup', 'replace_after_release', 'nested_offers', 'install_active', 'select_arrival', 'callback_stop', 'return_identity'}:
                 scope = ['--verify-only-module', 'fleet::execution']
             else:
                 scope = ['--verify-root']
