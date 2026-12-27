@@ -804,10 +804,13 @@ if __name__ == "__main__":
 
 def check_init_input(cell):
     exact(cell, "pub fn get_or_init<", """
-        self.initialize(crate::channel::SendInput(Some(init)))
+        let input=crate::channel::SendInput(Some(init));
+        async move {
+            if let Some(value)=self.get(){return value;}
+            self.initialize(input).await
+        }
     """)
     exact(cell, "async fn initialize<", """
-        if let Some(value)=self.get(){return value;}
         let permit=match self.turn().await {
             Ok(turn)=>turn,
             Err(value)=>return value,

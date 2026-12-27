@@ -186,18 +186,21 @@ impl<T> OnceCell<T> {
         F: FnOnce() -> Fut,
         Fut: Future<Output = T>,
     {
-        self.initialize(crate::channel::SendInput(Some(init)))
+        let input = crate::channel::SendInput(Some(init));
+        async move {
+            if let Some(value) = self.get() {
+                return value;
+            }
+            self.initialize(input).await
+        }
     }
-    // Keep the ready case in the caller even when the suspended path is large.
-    #[inline(always)]
+    // Keep the already-initialized probe separate from the suspended path.
+    #[inline(never)]
     async fn initialize<F, Fut>(&self, mut init: crate::channel::SendInput<F>) -> &T
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = T>,
     {
-        if let Some(value) = self.get() {
-            return value;
-        }
         let permit = match self.turn().await {
             Ok(turn) => turn,
             Err(value) => return value,
