@@ -2,8 +2,8 @@
 //! shutdown. No waiter may sleep while a slot is free.
 
 use ritsu::{
-    primitives::ManualResetEvent,
     runtime::{JoinSet, Spawner, TaskGroup},
+    sync::ManualResetEvent,
 };
 use ritsu_stress::adapter::{
     join, outcome, rejected_future, try_spawn, Handle, Place, Refused, CONSTRUCTORS,

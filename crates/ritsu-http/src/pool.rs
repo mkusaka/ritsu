@@ -9,8 +9,7 @@ use crate::{
 use ritsu::{
     fs::FileSystem,
     io::{AsyncRead, AsyncWrite, Stream},
-    primitives::OwnedPermit,
-    sync::Semaphore,
+    sync::{OwnedPermit, Semaphore},
     time::timeout,
 };
 use std::{

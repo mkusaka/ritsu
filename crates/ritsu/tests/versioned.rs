@@ -1,4 +1,4 @@
-use ritsu::{primitives::VersionedEvent, LocalExecutor};
+use ritsu::{sync::VersionedEvent, LocalExecutor};
 use std::{
     future::Future,
     sync::Arc,

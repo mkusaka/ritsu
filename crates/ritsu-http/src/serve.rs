@@ -7,9 +7,8 @@ use crate::{
 use ritsu::{
     future::{either, Either},
     io::{AsyncRead, AsyncWrite, Listener, Stream},
-    primitives::OwnedPermit,
     runtime::Spawner,
-    sync::{CancellationToken, Semaphore},
+    sync::{CancellationToken, OwnedPermit, Semaphore},
     time::{sleep, timeout, timeout_at},
 };
 use std::{

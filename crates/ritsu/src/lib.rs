@@ -63,7 +63,7 @@ pub mod future;
 #[cfg(target_has_atomic = "64")]
 #[cfg_attr(not(feature = "internals"), allow(dead_code))]
 mod mailbox;
-pub mod primitives;
+mod primitives;
 #[cfg(all(unix, feature = "process"))]
 pub mod process;
 #[cfg(all(unix, feature = "signal"))]

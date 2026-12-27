@@ -1,5 +1,5 @@
 use ritsu::{
-    primitives::{Event, Semaphore},
+    sync::{Event, Semaphore},
     LocalExecutor,
 };
 use std::{
@@ -149,7 +149,7 @@ fn capacity_boundaries() {
 
 #[test]
 fn notify_coalesces_unused_signals_and_redirects_grants() {
-    let signal = ritsu::primitives::Notify::new();
+    let signal = ritsu::sync::Notify::new();
     signal.notify_one();
     signal.notify_one();
     let mut selected = signal.notified();
@@ -166,7 +166,7 @@ fn notify_coalesces_unused_signals_and_redirects_grants() {
 
 #[test]
 fn notify_preserves_distinct_waiters_and_merges_unused_redelivery() {
-    let signal = ritsu::primitives::Notify::new();
+    let signal = ritsu::sync::Notify::new();
     let mut first = signal.notified();
     let mut second = signal.notified();
     assert!(poll(&mut first, Waker::noop()).is_pending());

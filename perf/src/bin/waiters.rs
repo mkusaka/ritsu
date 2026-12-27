@@ -3,7 +3,7 @@
 //! observer callbacks and terminal readiness assertions.
 use ritsu::{
     internal::{AtomicWaker, Parker, WaitQueue},
-    primitives::{Event, Notify},
+    sync::{Event, Notify},
 };
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{

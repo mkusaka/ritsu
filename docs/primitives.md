@@ -250,14 +250,14 @@ was higher in three individual runs. No stable advantage is established.
 
 ## Versioned notifications (P1)
 
-Use `ritsu::primitives::VersionedEvent` when a consumer needs to detect
+Use `ritsu::sync::VersionedEvent` when a consumer needs to detect
 changes since its last observation. Use a channel if every update matters.
 An event retains only the current revision. A new subscription starts
 caught up. Cloning a listener copies its own cursor. Producer clones share
 the event, and dropping the last producer closes it.
 
 ```rust
-let event = ritsu::primitives::VersionedEvent::new();
+let event = ritsu::sync::VersionedEvent::new();
 let mut cursor = event.subscribe();
 assert_eq!(event.notify(), Some(1));
 assert_eq!(event.notify(), Some(2));

@@ -341,7 +341,7 @@ fn churn(site: &Site, rng: &mut Rng, workers: usize, steps: usize, closing: bool
 
 /// Every worker must accept exactly its capacity again.
 fn check_capacity(spawner: &Spawner, workers: usize, capacity: usize) {
-    let gate = ritsu::primitives::ManualResetEvent::new(false);
+    let gate = ritsu::sync::ManualResetEvent::new(false);
     let mut tasks = Vec::new();
     for worker in 0..workers {
         for _ in 0..capacity {

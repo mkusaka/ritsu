@@ -13,8 +13,7 @@ use crate::{
 use ritsu::{
     future::{either, Either},
     io::{AsyncRead, AsyncWrite},
-    primitives::Notify,
-    sync::CancellationToken,
+    sync::{CancellationToken, Notify},
     time::timeout,
 };
 use ritsu_http_proto::encode_dated_response;

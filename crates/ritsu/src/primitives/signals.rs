@@ -19,7 +19,7 @@ use std::{
 /// if nobody is queued. Further signals while one is stored merge into it, so
 /// keep the actual state elsewhere and recheck it after waking. Clones share
 /// the same signal. There is no broadcast. Use
-/// [`Event`](crate::primitives::Event) or
+/// [`Event`](crate::sync::Event) or
 /// [`CancellationToken`](crate::sync::CancellationToken) for that.
 ///
 /// ```

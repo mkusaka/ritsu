@@ -6,7 +6,7 @@ use crate::{
 use ritsu::{
     coop::unconstrained,
     io::{AsyncRead, AsyncWrite},
-    primitives::Event,
+    sync::Event,
     time::timeout_at,
 };
 use std::{

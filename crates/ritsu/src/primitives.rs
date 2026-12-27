@@ -1,8 +1,7 @@
-//! Building blocks for own synchronization, and the semaphore.
+//! Events, wait queues and the semaphore. The public ones are in [`crate::sync`].
 //!
-//! Most programs find what they need in [`crate::sync`], which exports the common
-//! types from here. They work with any executor and across threads. Wakers are called
-//! after the internal lock is released, so a waker may use the same object.
+//! Wakers are called after the internal lock is released, so a waker may use the same
+//! object.
 use crate::sys::sync::Mutex;
 use std::{
     collections::BTreeMap,
@@ -250,7 +249,7 @@ impl DeferredEvent {
 /// a notification between the two is not missed. Clones share the same event.
 ///
 /// ```
-/// use ritsu::{primitives::Event, LocalExecutor};
+/// use ritsu::{sync::Event, LocalExecutor};
 /// use std::sync::atomic::{AtomicBool, Ordering};
 ///
 /// let ready = AtomicBool::new(false);

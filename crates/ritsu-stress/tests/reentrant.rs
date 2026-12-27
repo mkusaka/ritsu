@@ -5,11 +5,11 @@
 use ritsu::{
     channel::{self, broadcast, priority, rendezvous, watch},
     internal::WaitQueue,
-    primitives::{AutoResetEvent, Event, ManualResetEvent, Notify, Semaphore},
     sim,
     sync::{
-        Barrier, CancellationToken, Condvar, CountdownLatch, Mutex, OnceCell, Phaser, RwLock,
-        VersionedEvent, WaitGroup,
+        AutoResetEvent, Barrier, CancellationToken, Condvar, CountdownLatch, Event,
+        ManualResetEvent, Mutex, Notify, OnceCell, Phaser, RwLock, Semaphore, VersionedEvent,
+        WaitGroup,
     },
 };
 use ritsu_stress::harness::{inject, lock, Injected};

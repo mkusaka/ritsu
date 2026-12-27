@@ -8,7 +8,7 @@ use ritsu::sync::{
 };
 use ritsu::{
     internal::WaitQueue,
-    primitives::{AutoResetEvent, Event, ManualResetEvent, Notify, Semaphore},
+    sync::{AutoResetEvent, Event, ManualResetEvent, Notify, Semaphore},
 };
 use ritsu_stress::{explore, model, note, Ledger, Probe, Probes, Rng, Slot, Token, World};
 use std::{
@@ -872,7 +872,7 @@ struct Revisions {
     event: Option<VersionedEvent>,
     revision: u64,
     closed: bool,
-    listeners: Vec<(Slot<ritsu::primitives::VersionListener>, Slot<u64>)>,
+    listeners: Vec<(Slot<ritsu::sync::VersionListener>, Slot<u64>)>,
 }
 impl World<'static> for Revisions {
     type Tag = usize;

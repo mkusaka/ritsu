@@ -2,8 +2,8 @@
 //! are dropped at random polls and by short timeouts.
 
 use ritsu::channel::{self, broadcast, priority, rendezvous, spsc, watch};
-use ritsu::primitives::{Notify, Semaphore};
 use ritsu::sync::{Barrier, CancellationToken, Condvar, Mutex, OnceCell, Phaser, RwLock};
+use ritsu::sync::{Notify, Semaphore};
 use ritsu::Runtime;
 use ritsu_stress::adapter::{admit, join, Handle, CONSTRUCTORS};
 use ritsu_stress::chaos::{block_on, maybe, pause};

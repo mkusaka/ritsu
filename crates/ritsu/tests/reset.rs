@@ -1,4 +1,4 @@
-use ritsu::primitives::{AutoResetEvent, ManualResetEvent};
+use ritsu::sync::{AutoResetEvent, ManualResetEvent};
 use std::{
     future::Future,
     pin::Pin,

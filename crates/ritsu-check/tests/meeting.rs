@@ -689,7 +689,7 @@ impl Generate for Versions {
 }
 
 check!(versioned, Versions, lib => {
-    use lib::primitives::{VersionListener, VersionedEvent};
+    use lib::sync::{VersionListener, VersionedEvent};
     pub struct Real {
         listeners: [Mutex<Option<VersionListener>>; CLIENTS],
         event: VersionedEvent,

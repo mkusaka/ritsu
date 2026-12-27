@@ -13,7 +13,8 @@
 //! Channels are in [`crate::channel`]. Use the standard library's locks for short critical
 //! sections without an await.
 pub use crate::primitives::{
-    AutoResetEvent, Event, ManualResetEvent, Notify, OwnedPermit, Semaphore, VersionedEvent,
+    Acquire, AutoResetEvent, Event, Listener, ManualResetEvent, ManualWait, Notified, Notify,
+    OwnedPermit, Semaphore, VersionListener, VersionedEvent,
 };
 mod initialization;
 pub use initialization::{Condvar, OnceCell, OnceLock};

@@ -1,6 +1,9 @@
 //! Real two-driver notification and barrier handoffs. One outstanding
 //! exchange keeps watch revisions distinct and avoids notification merges.
-use ritsu::{primitives::VersionListener, sync::VersionedEvent, LocalExecutor};
+use ritsu::{
+    sync::{VersionListener, VersionedEvent},
+    LocalExecutor,
+};
 use std::{future::Future, sync::Arc, thread, time::Instant};
 use tokio::sync::watch;
 

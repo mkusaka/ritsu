@@ -1607,7 +1607,7 @@ fn signal_repoll_can_claim_while_refreshed_callback_runs() {
 
 #[test]
 fn cancelling_inside_a_notify_callback_targets_the_new_observer() {
-    use ritsu::primitives::{Notified, Notify};
+    use ritsu::sync::{Notified, Notify};
     use std::sync::Mutex as Cell;
 
     struct Counter(AtomicUsize);

@@ -2,8 +2,7 @@
 
 use ritsu::{
     channel,
-    primitives::{Notify, Semaphore},
-    sync::Mutex,
+    sync::{Mutex, Notify, Semaphore},
     time, LocalExecutor,
 };
 use ritsu_stress::Probe;
