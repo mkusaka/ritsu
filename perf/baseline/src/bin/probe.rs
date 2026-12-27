@@ -203,6 +203,55 @@ mod on_smol {
     }
 }
 
+#[cfg(feature = "proto")]
+mod on_proto {
+    use super::*;
+    use ritsu_core_proto::{
+        net::{TcpListener, TcpStream},
+        runtime::{Builder, Spawner},
+        source::sleep,
+    };
+
+    async fn echo(mut socket: TcpStream) {
+        let mut frame = [0; SIZE];
+        while socket.read_exact(&mut frame).await.is_ok() {
+            if socket.write_all(&frame).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn accept() {
+        let mut listener = TcpListener::bind(any_port()).unwrap();
+        println!("{}", listener.local_addr().unwrap());
+        let spawner = Spawner::current().unwrap();
+        loop {
+            let socket = listener.accept().await.unwrap();
+            spawner.spawn(echo(socket)).detach();
+        }
+    }
+
+    pub fn run(work: &str, count: usize) {
+        let runtime = Builder::new(WORKERS).build().unwrap();
+        match work {
+            "echo" | "accept" => {
+                runtime.spawn(accept()).detach();
+                until_closed();
+            }
+            "sleep" => {
+                let task = runtime.spawn(async move {
+                    for _ in 0..count {
+                        sleep(Duration::from_millis(1)).await;
+                    }
+                });
+                runtime.block_on(task).unwrap();
+            }
+            "wake" => ring(count, |job| runtime.spawn(job).detach()),
+            _ => panic!("unknown work {work}"),
+        }
+    }
+}
+
 /// Wake a task on a worker from this thread. The pause lets the worker go to
 /// sleep first, so each wake is one of an idle runtime. The pause is itself one
 /// call of clock_nanosleep, which the script leaves out.
@@ -248,6 +297,8 @@ fn main() {
         ("ritsu", "wake") => on_ritsu::wake(count),
         ("tokio", "wake") => on_tokio::wake(count),
         ("smol", "wake") => on_smol::wake(count),
+        #[cfg(feature = "proto")]
+        ("proto", work) => on_proto::run(work, count),
         ("ritsu", work) => on_ritsu::run(work, count),
         ("tokio", work) => on_tokio::run(work, count),
         ("smol", work) => on_smol::run(work, count),

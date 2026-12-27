@@ -14,6 +14,7 @@ use crate::{
     driver::{Driver, Scratch},
     idle::Idle,
     park::Parker,
+    scope::Limit,
     slab::Slab,
     sys::{
         self,
@@ -25,7 +26,7 @@ use crate::{
             Arc, Condvar, Mutex, MutexGuard,
         },
     },
-    task::{self, Handle, Reference, Runnable, Schedule},
+    task::{self, Handle, JoinError, OnThread, Reference, Runnable, Schedule},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -57,6 +58,8 @@ pub(crate) struct Header {
     /// task.
     slot: AtomicU32,
     pinned: bool,
+    /// None costs one branch wherever it matters.
+    limit: Option<std::sync::Arc<Limit>>,
 }
 
 /// The worker that lists a task. A task keeps one of these and not the runtime
@@ -130,6 +133,8 @@ struct Current {
     /// A task of this worker that has ended. Its place in the list is cleared with
     /// the next use of the lock.
     ended: Cell<Option<(u32, bool)>>,
+    /// The scope of the running task.
+    limit: RefCell<Option<std::sync::Arc<Limit>>>,
 }
 
 #[allow(
@@ -284,6 +289,9 @@ impl Schedule for Header {
     }
 
     fn finished(&self) {
+        if let Some(limit) = &self.limit {
+            limit.give_back();
+        }
         let place = (self.slot.load(Relaxed), self.pinned);
         if let Some(current) = current() {
             if Arc::ptr_eq(&current.home, &self.home) {
@@ -525,7 +533,11 @@ impl Shared {
             if spare {
                 self.call();
             }
-            again = task.run();
+            if task.header().limit.is_some() {
+                again = run_limited(current, task);
+            } else {
+                again = task.run();
+            }
         }
         drop(again);
     }
@@ -613,16 +625,47 @@ impl Spawner {
     {
         let shared = self.shared();
         let current = current().filter(|current| std::ptr::eq(&*current.home.shared, shared));
-        match current {
-            Some(current) => self.start(future, &current.home, false, true),
-            None => {
-                let next = shared.turn.fetch_add(1, Relaxed) % self.0.len();
-                self.start(future, &self.0[next], false, false)
-            }
+        let Some(current) = current else {
+            return self.start(future, self.next_home(), false, false, None);
+        };
+        let limit = current.limit.borrow().clone();
+        if limit.as_ref().is_some_and(|limit| !limit.take()) {
+            return Handle::refused(JoinError::Full);
         }
+        self.start(future, &current.home, false, true, limit)
     }
 
-    fn start<F>(&self, future: F, home: &Arc<Home>, pinned: bool, here: bool) -> Handle<F::Output>
+    fn next_home(&self) -> &Arc<Home> {
+        let next = self.shared().turn.fetch_add(1, Relaxed) % self.0.len();
+        &self.0[next]
+    }
+
+    /// Start a task whose place in its scope is already taken.
+    pub(crate) fn spawn_charged<F>(
+        &self,
+        future: F,
+        limit: std::sync::Arc<Limit>,
+    ) -> Handle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let current = current();
+        let here = current
+            .as_ref()
+            .filter(|current| std::ptr::eq(&*current.home.shared, self.shared()));
+        let home = here.map_or_else(|| self.next_home(), |current| &current.home);
+        self.start(future, home, false, here.is_some(), Some(limit))
+    }
+
+    fn start<F>(
+        &self,
+        future: F,
+        home: &Arc<Home>,
+        pinned: bool,
+        here: bool,
+        limit: Option<std::sync::Arc<Limit>>,
+    ) -> Handle<F::Output>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
@@ -632,6 +675,7 @@ impl Spawner {
             home: home.clone(),
             slot: AtomicU32::new(0),
             pinned,
+            limit,
         };
         let (task, handle) = task::new(future, header);
         let reference = task.reference();
@@ -661,11 +705,69 @@ impl Spawner {
     }
 }
 
+/// A task that stays on its worker. Its handle cannot leave the thread either.
+#[must_use = "dropping a task cancels it, use detach to let it run"]
+pub struct LocalTask<T> {
+    handle: Handle<OnThread<T>>,
+    here: std::marker::PhantomData<Rc<()>>,
+}
+
+impl<T> LocalTask<T> {
+    /// Let the task run without a handle.
+    pub fn detach(self) {
+        self.handle.detach();
+    }
+}
+
+impl<T> Future for LocalTask<T> {
+    type Output = Result<T, JoinError>;
+
+    fn poll(mut self: std::pin::Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let handle = std::pin::Pin::new(&mut self.handle);
+        handle
+            .poll(context)
+            .map(|result| result.map(OnThread::into_inner))
+    }
+}
+
+/// Start a task that never leaves the current worker. The future need not be `Send`. If
+/// the worker is blocked, nobody else can help it.
+///
+/// # Panics
+/// Panics outside of a worker.
+pub fn spawn_local<F>(future: F) -> LocalTask<F::Output>
+where
+    F: Future + 'static,
+    F::Output: 'static,
+{
+    let current = current().expect("spawn_local needs a worker");
+    let spawner = Spawner(current.homes.clone());
+    let limit = current.limit.borrow().clone();
+    let handle = if limit.as_ref().is_some_and(|limit| !limit.take()) {
+        Handle::refused(JoinError::Full)
+    } else {
+        spawner.start(OnThread::new(future), &current.home, true, true, limit)
+    };
+    LocalTask {
+        handle,
+        here: std::marker::PhantomData,
+    }
+}
+
 /// Workers that did not end in time. Each is in a poll or a destructor.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Stuck {
     /// Their numbers.
     pub workers: Vec<usize>,
+}
+
+/// The children of this task belong to its scope.
+fn run_limited(current: &Current, task: Runnable<Header>) -> Option<Runnable<Header>> {
+    *current.limit.borrow_mut() = task.header().limit.clone();
+    let again = task.run();
+    let limit = current.limit.borrow_mut().take();
+    drop(limit);
+    again
 }
 
 /// How to build a [`Runtime`].
@@ -746,6 +848,7 @@ fn run_worker(home: Arc<Home>, homes: Homes) {
         home,
         homes,
         ended: Cell::new(None),
+        limit: RefCell::new(None),
     });
     CURRENT.with(|slot| *slot.borrow_mut() = Some(current.clone()));
     let shared = current.home.shared.clone();

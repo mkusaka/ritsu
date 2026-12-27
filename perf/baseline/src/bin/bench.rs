@@ -354,6 +354,75 @@ mod on_smol {
     }
 }
 
+#[cfg(feature = "proto")]
+mod on_proto {
+    use super::*;
+    use ritsu::{
+        channel::{mpmc, mpsc},
+        coop::yield_now,
+    };
+    use ritsu_core_proto::{
+        runtime::{spawn_local, Builder, LocalTask, Spawner},
+        source::sleep,
+        task::Handle,
+    };
+
+    fn spawn<T: Send + 'static>(job: impl Future<Output = T> + Send + 'static) -> Handle<T> {
+        Spawner::current().unwrap().spawn(job)
+    }
+    async fn join<T>(task: Handle<T>) -> T {
+        task.await.unwrap()
+    }
+    tests!(spawn, join, yield_now(), mpsc::bounded, mpmc::bounded, Ok);
+
+    pub fn run(place: &str, test: &'static str, workers: usize, window: Duration) -> f64 {
+        let runtime = Builder::new(workers).build().unwrap();
+        if place == "local" {
+            let batch = super::batch(test);
+            return calibrated(window, |count| {
+                let job = runtime.spawn(async move {
+                    // The parent can move, so all local tasks belong to a local one.
+                    let (done, result) = ritsu::oneshot::channel();
+                    spawn_local(async move {
+                        let time = local_spawn_join!(
+                            count,
+                            batch,
+                            spawn_local,
+                            async |task: LocalTask<usize>| task.await.unwrap()
+                        );
+                        done.send(time).unwrap();
+                    })
+                    .detach();
+                    result.await.unwrap()
+                });
+                runtime.block_on(job).unwrap()
+            });
+        }
+        let spawner = runtime.spawner();
+        calibrated(window, |count| match place {
+            "outside" => {
+                // `spawn` needs a worker, and this thread is none.
+                let batch = if test == "spawn-1" { 1 } else { 1000 };
+                runtime.block_on(async {
+                    local_spawn_join!(count, batch, |job| spawner.spawn(job), join)
+                })
+            }
+            _ => runtime.block_on(join(runtime.spawn(work(test, count)))),
+        })
+    }
+
+    pub fn memory(timer: bool) {
+        let runtime = Builder::new(2).build().unwrap();
+        resident(|polled| {
+            if timer {
+                runtime.spawn(sleeps(polled, || sleep(HOUR))).detach();
+            } else {
+                runtime.spawn(waits(polled)).detach();
+            }
+        });
+    }
+}
+
 fn batch(test: &str) -> usize {
     match test {
         "spawn-1" => 1,
@@ -414,6 +483,8 @@ fn main() {
             "ritsu" => on_ritsu::memory(timer),
             "tokio" => on_tokio::memory(timer),
             "smol" => on_smol::memory(timer),
+            #[cfg(feature = "proto")]
+            "proto" => on_proto::memory(timer),
             _ => panic!("unknown runtime {runtime}"),
         };
     }
@@ -427,6 +498,8 @@ fn main() {
         "ritsu" => on_ritsu::run(place, test, workers, window),
         "tokio" => on_tokio::run(place, test, workers, window),
         "smol" => on_smol::run(place, test, workers, window),
+        #[cfg(feature = "proto")]
+        "proto" => on_proto::run(place, test, workers, window),
         _ => panic!("unknown runtime {runtime}"),
     };
     println!("{nanos:.3}");

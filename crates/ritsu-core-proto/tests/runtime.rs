@@ -1,6 +1,7 @@
 //! The scheduler with threads of the operating system.
 use ritsu_core_proto::{
-    runtime::{block_on, Builder, Runtime, Spawner, Stuck},
+    runtime::{block_on, spawn_local, Builder, Runtime, Spawner, Stuck},
+    scope::Scope,
     task::JoinError,
 };
 use std::{
@@ -275,4 +276,95 @@ fn _handles_are_send(runtime: &Runtime) {
         future
     }
     _is_send(future(runtime.spawn(async {})));
+}
+
+#[test]
+fn local_tasks_stay_on_their_worker() {
+    within(|| {
+        let runtime = runtime(3);
+        let tasks: Vec<_> = (0..20)
+            .map(|_| {
+                runtime.spawn(async {
+                    let here = thread::current().id();
+                    // The parent can move, so it waits for the children by a channel.
+                    let (done, results) = mpsc::channel();
+                    for _ in 0..5 {
+                        let done = done.clone();
+                        spawn_local(async move {
+                            let shared = std::rc::Rc::new(std::cell::Cell::new(0));
+                            let other = shared.clone();
+                            let child = spawn_local(async move {
+                                for _ in 0..10 {
+                                    other.set(other.get() + 1);
+                                    yield_now().await;
+                                }
+                                other
+                            });
+                            assert_eq!(child.await.unwrap().get(), 10);
+                            assert_eq!(shared.get(), 10);
+                            done.send(thread::current().id()).unwrap();
+                        })
+                        .detach();
+                    }
+                    drop(done);
+                    let mut count = 0;
+                    loop {
+                        match results.try_recv() {
+                            Ok(thread) => {
+                                assert_eq!(thread, here);
+                                count += 1;
+                            }
+                            Err(mpsc::TryRecvError::Empty) => yield_now().await,
+                            Err(mpsc::TryRecvError::Disconnected) => return count,
+                        }
+                    }
+                })
+            })
+            .collect();
+        for task in tasks {
+            assert_eq!(block_on(task).unwrap(), 5);
+        }
+        // Local futures that never end are destroyed by their worker.
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let guard = Count(dropped.clone());
+        block_on(runtime.spawn(async move {
+            spawn_local(async move {
+                let _guard = (guard, std::rc::Rc::new(()));
+                pending::<()>().await
+            })
+            .detach();
+        }))
+        .unwrap();
+        runtime.shutdown(LIMIT).unwrap();
+        assert_eq!(dropped.load(SeqCst), 1);
+    });
+}
+
+#[test]
+fn a_scope_limits_its_tasks_and_their_children() {
+    within(|| {
+        let runtime = runtime(2);
+        let scope = Scope::new(runtime.spawner(), 3);
+        let parent = scope.try_spawn(async {
+            let spawner = Spawner::current().unwrap();
+            let first = spawner.spawn(pending::<()>());
+            yield_now().await;
+            let second = spawner.spawn(pending::<()>());
+            let third = spawner.spawn(async {});
+            assert!(matches!(third.await, Err(JoinError::Full)));
+            drop((first, second));
+        });
+        block_on(parent.ok().unwrap()).unwrap();
+        while scope.live() > 0 {
+            thread::yield_now();
+        }
+        let tasks: Vec<_> = (0..3)
+            .map(|_| scope.try_spawn(pending::<()>()).ok().unwrap())
+            .collect();
+        assert!(scope.try_spawn(pending::<()>()).is_err());
+        drop(tasks);
+        while scope.live() > 0 {
+            thread::yield_now();
+        }
+    });
 }

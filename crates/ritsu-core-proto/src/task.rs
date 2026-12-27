@@ -20,6 +20,10 @@
 //! x86-64 has the same code for every ordering, and arm64 the same as for acquire
 //! and release, except for one load. See `docs/task-core-prototype.md`.
 //!
+//! [`OnThread`] lets a future that is not `Send` use the same storage. It claims to be
+//! `Send`, and each access from another thread than the first ends the process. The
+//! scheduler never does that, because it runs and destroys pinned tasks on their worker.
+//!
 //! Three more facts are not in the proof. Miri and Loom test them:
 //!
 //! - **Pinning.** The future is created inside the allocation, is only reached through
@@ -46,6 +50,8 @@ use std::{
     // A waker needs this Arc in every build.
     sync::Arc,
     task::{Context, Poll, Wake, Waker},
+    // Not those of a model, because a model runs all its threads on one.
+    thread::{self, ThreadId},
 };
 
 /// Why a task has no output.
@@ -54,6 +60,8 @@ pub enum JoinError {
     Cancelled,
     /// Its poll or its destructor panicked with this payload.
     Panicked(Box<dyn Any + Send>),
+    /// Its scope was full, so it never started.
+    Full,
 }
 
 impl fmt::Debug for JoinError {
@@ -61,6 +69,7 @@ impl fmt::Debug for JoinError {
         f.write_str(match self {
             Self::Cancelled => "Cancelled",
             Self::Panicked(_) => "Panicked",
+            Self::Full => "Full",
         })
     }
 }
@@ -145,6 +154,58 @@ struct Task<F: Future, H> {
     waker: Cell<Option<Waker>>,
     // Last, because it can be large.
     stage: Cell<Stage<F>>,
+}
+
+/// A value that only the thread that made it can touch, drop or poll.
+pub(crate) struct OnThread<T> {
+    // None after `into_inner`.
+    value: Option<T>,
+    thread: ThreadId,
+}
+
+// SAFETY: moving the wrapper to another thread moves bytes and nothing else. Every way to
+// the value checks the thread first, and so does the destructor.
+unsafe impl<T> Send for OnThread<T> {}
+
+impl<T> OnThread<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self {
+            value: Some(value),
+            thread: thread::current().id(),
+        }
+    }
+
+    fn check(&self) {
+        if thread::current().id() != self.thread {
+            broken();
+        }
+    }
+
+    pub(crate) fn into_inner(mut self) -> T {
+        self.check();
+        self.value.take().unwrap_or_else(|| broken())
+    }
+}
+
+impl<F: Future> Future for OnThread<F> {
+    type Output = OnThread<F::Output>;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        self.check();
+        // SAFETY: the value is pinned with the wrapper. It is only taken out by
+        // `into_inner`, which needs a wrapper that is not pinned.
+        let value = unsafe { self.map_unchecked_mut(|this| &mut this.value) };
+        let future = value.as_pin_mut().unwrap_or_else(|| broken());
+        future.poll(context).map(OnThread::new)
+    }
+}
+
+impl<T> Drop for OnThread<T> {
+    fn drop(&mut self) {
+        if self.value.is_some() {
+            self.check();
+        }
+    }
 }
 
 /// An invariant that protects memory does not hold. Unwinding would continue with
@@ -502,6 +563,29 @@ impl<T> Handle<T> {
     pub fn cancel(&self) {
         if let Some(task) = self.task.clone() {
             task.abort();
+        }
+    }
+
+    /// A handle of a task that never started.
+    pub(crate) fn refused(error: JoinError) -> Self
+    where
+        T: Send + 'static,
+    {
+        struct Refused(std::sync::Mutex<Option<JoinError>>);
+        impl<T> Join<T> for Refused {
+            fn join(&self, _: &Waker, _: &mut bool) -> Poll<Result<T, JoinError>> {
+                let error = self.0.lock().unwrap().take();
+                Poll::Ready(Err(error.unwrap_or(JoinError::Cancelled)))
+            }
+            fn detach(&self, _: bool) {}
+            fn abort(self: Arc<Self>) {}
+            fn is_finished(&self) -> bool {
+                true
+            }
+        }
+        Self {
+            task: Some(Arc::new(Refused(std::sync::Mutex::new(Some(error))))),
+            waiting: false,
         }
     }
 

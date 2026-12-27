@@ -139,6 +139,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "ritsu",
+ "ritsu-core-proto",
  "ritsu-http",
  "smol",
  "stats_alloc",
@@ -327,6 +328,13 @@ dependencies = [
  "rustix",
  "verus-async",
  "verus-memory",
+]
+
+[[package]]
+name = "ritsu-core-proto"
+version = "0.1.0"
+dependencies = [
+ "rustix",
 ]
 
 [[package]]

@@ -549,6 +549,79 @@ fn sizes() {
     size("echo", "smol", smol_echo(stream));
 }
 
+/// What the prototype of the task core can do.
+#[cfg(feature = "proto")]
+mod on_proto {
+    use super::*;
+    use ritsu_core_proto::{
+        net::TcpStream as Stream,
+        runtime::{spawn_local, Builder, LocalTask, Spawner},
+        source::sleep,
+        task::Handle,
+    };
+
+    async fn spawns(place: &'static str, spawner: Spawner) {
+        spawns!(
+            place,
+            "proto",
+            async |id: usize| spawner.spawn(async move { id }),
+            async |task: Handle<usize>| task.await.unwrap()
+        );
+    }
+
+    async fn echo(mut socket: Stream) {
+        let mut frame = vec![0; 1024];
+        while socket.read_exact(&mut frame).await.is_ok() {
+            if socket.write_all(&frame).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    pub fn counts() {
+        let workers = Builder::new(WORKERS).build().unwrap();
+        let spawner = workers.spawner();
+        workers.block_on(spawns("outside", spawner.clone()));
+        let task = workers.spawn(spawns("worker", spawner));
+        workers.block_on(task).unwrap();
+        let task = workers.spawn(async {
+            let (done, result) = ritsu::oneshot::channel();
+            spawn_local(async {
+                spawns!(
+                    "local",
+                    "proto",
+                    async |id: usize| spawn_local(async move { id }),
+                    async |task: LocalTask<usize>| task.await.unwrap()
+                );
+                done.send(()).unwrap();
+            })
+            .detach();
+            result.await.unwrap();
+        });
+        workers.block_on(task).unwrap();
+        let bell = Arc::<Bell>::default();
+        workers.spawn(bell.clone().listen()).detach();
+        bell.wait(0);
+        counted!("wake/other_thread", "proto", OPS, bell.ring(OPS));
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        let future = echo(Stream::from_std(socket).unwrap());
+        row("future/echo/bytes", "proto", size_of_val(&future) as f64);
+        let future = sleep(HOUR);
+        row("future/sleep/bytes", "proto", size_of_val(&future) as f64);
+    }
+
+    pub fn memory() {
+        let nap = || thread::sleep(Duration::from_millis(5));
+        let workers = Builder::new(WORKERS).build().unwrap();
+        let start = |polled| workers.spawn(waits(polled)).detach();
+        sleepers("worker/trivial", "proto", start, nap);
+        let start = |polled| workers.spawn(sleeps(polled, || sleep(HOUR))).detach();
+        sleepers("worker/timer", "proto", start, nap);
+        std::process::exit(0);
+    }
+}
+
 fn main() {
     std::env::set_var("SMOL_THREADS", WORKERS.to_string());
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -558,6 +631,10 @@ fn main() {
         ["message"] => channels(),
         ["http"] => http(),
         ["size"] => sizes(),
+        #[cfg(feature = "proto")]
+        ["proto"] => on_proto::counts(),
+        #[cfg(feature = "proto")]
+        ["memory", "proto"] => on_proto::memory(),
         ["memory", which] => memory(which),
         _ => panic!("usage: spawn|wake|message|http|size|memory RUNTIME"),
     }

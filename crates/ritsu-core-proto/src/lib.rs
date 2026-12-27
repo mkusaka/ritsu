@@ -10,6 +10,7 @@ mod idle;
 pub mod net;
 mod park;
 pub mod runtime;
+pub mod scope;
 mod slab;
 pub mod source;
 pub mod state;

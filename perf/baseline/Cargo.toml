@@ -17,6 +17,16 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "
 smol = "2"
 async-channel = "2"
 stats_alloc = "0.1"
+ritsu-core-proto = { path = "../../crates/ritsu-core-proto", optional = true }
+
+# The prototype of the task core, with one variant for each build. perf/baseline.py
+# builds them into directories of their own.
+[features]
+proto = ["dep:ritsu-core-proto"]
+proto-shared = ["proto", "ritsu-core-proto/shared-driver"]
+proto-slot = ["proto", "ritsu-core-proto/wake-slot"]
+proto-checked = ["proto", "ritsu-core-proto/checked-cells"]
+proto-boxed = ["proto", "ritsu-core-proto/boxed-futures"]
 
 # For the size of the smallest program only. Everything else uses release.
 [profile.small]

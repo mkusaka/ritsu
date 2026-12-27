@@ -220,6 +220,62 @@ mod on_smol {
     }
 }
 
+#[cfg(feature = "proto")]
+mod on_proto {
+    use super::*;
+    use ritsu::coop::yield_now;
+    use ritsu_core_proto::{
+        net::{TcpListener, TcpStream},
+        runtime::{Builder, Spawner},
+        source::sleep,
+    };
+
+    async fn echo(mut socket: TcpStream, payload: usize) {
+        let mut frame = vec![0; payload];
+        while socket.read_exact(&mut frame).await.is_ok() {
+            frame[0] = 0;
+            if socket.write_all(&frame).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn accept(payload: usize) {
+        let mut listener = TcpListener::bind(any_port()).unwrap();
+        listening(listener.local_addr().unwrap());
+        let spawner = Spawner::current().unwrap();
+        loop {
+            let socket = listener.accept().await.unwrap();
+            socket.set_nodelay(true).unwrap();
+            spawner.spawn(echo(socket, payload)).detach();
+        }
+    }
+
+    pub fn run(workers: usize, payload: usize, mode: &str) {
+        let runtime = Builder::new(workers).build().unwrap();
+        runtime.spawn(accept(payload)).detach();
+        commands(|| match mode {
+            "busy" => runtime
+                .spawn(async {
+                    loop {
+                        compute();
+                        yield_now().await;
+                    }
+                })
+                .detach(),
+            "block" => runtime
+                .spawn(async {
+                    loop {
+                        thread::sleep(BLOCK);
+                        sleep(BLOCK).await;
+                    }
+                })
+                .detach(),
+            _ => {}
+        });
+    }
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [runtime, workers, payload, mode] = &args[..] else {
@@ -231,6 +287,8 @@ fn main() {
         "ritsu" => on_ritsu::run(workers, payload, mode),
         "tokio" => on_tokio::run(workers, payload, mode),
         "smol" => on_smol::run(workers, payload, mode),
+        #[cfg(feature = "proto")]
+        "proto" => on_proto::run(workers, payload, mode),
         _ => panic!("unknown runtime {runtime}"),
     }
 }

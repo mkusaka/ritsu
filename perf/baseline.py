@@ -46,6 +46,12 @@ LIMITS = HOME / "limits.csv"
 RUST = os.environ.get("BASELINE_RUST", "1.101.0")
 RUNTIMES = ("ritsu", "tokio", "smol", "go")
 RUST_RUNTIMES = RUNTIMES[:3]
+# Variants of the prototype in crates/ritsu-core-proto and their features. Each is the
+# same source, built into a directory of its own. Name them with --runtimes.
+PROTOTYPES = {
+    "proto-a": "proto", "proto-b": "proto-shared", "proto-a-slot": "proto-slot",
+    "proto-a-checked": "proto-checked", "proto-a-boxed": "proto-boxed",
+}
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 FRAME = bytes(64)
 LINUX = sys.platform.startswith("linux")
@@ -60,6 +66,22 @@ def build():
     cargo = ("cargo", f"+{RUST}")
     run(*cargo, "build", "--locked", "--release", "--bins", cwd=HOME)
     run("go", "build", "-o", RELEASE / "baseline-go", ".", cwd=HOME / "go")
+
+
+def build_prototypes(runtimes):
+    for name in runtimes:
+        if name in PROTOTYPES:
+            run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bins", "--features", PROTOTYPES[name],
+                "--target-dir", HOME / "target" / name, cwd=HOME)
+
+
+def program(kind, runtime):
+    """The command that starts one runtime."""
+    if runtime == "go":
+        return [RELEASE / "baseline-go", kind]
+    if runtime in PROTOTYPES:
+        return [HOME / "target" / runtime / "release" / kind, "proto"]
+    return [RELEASE / kind, runtime]
 
 
 def allocations():
@@ -105,10 +127,9 @@ def knock(address, count):
 
 def traced(runtime, work, count):
     """Calls of a whole process that did the work `count` times."""
-    program = [RELEASE / "baseline-go", "probe"] if runtime == "go" else [RELEASE / "probe", runtime]
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory) / "counts"
-        command = ["strace", "-f", "-qq", "-c", "-o", output, *program, work, count]
+        command = ["strace", "-f", "-qq", "-c", "-o", output, *program("probe", runtime), work, count]
         with subprocess.Popen(list(map(str, command)), text=True, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE) as process:
             if work in ("echo", "http", "accept"):
@@ -130,11 +151,11 @@ WORK = {"http": "http_request", "echo": "echo_request", "accept": "accepted_conn
         "sleep": "sleep_1ms", "wake": "wake_from_outside"}
 
 
-def system_calls():
+def system_calls(runtimes=RUNTIMES):
     """Median of three differences between N and 2N operations."""
     rows, details = [], []
     for work, metric in WORK.items():
-        for runtime in RUNTIMES:
+        for runtime in runtimes:
             if work == "http" and runtime != "ritsu" or work == "wake" and runtime == "go":
                 continue
             n = 500
@@ -333,10 +354,9 @@ def pinned(cpus, *command):
 def micro_sample(case, runtime, cpus):
     name, place, test, workers, _ = case
     if place == "memory":
-        program = [RELEASE / "baseline-go", "bench"] if runtime == "go" else [RELEASE / "bench", runtime]
-        return {"rss_bytes": pinned(cpus[0], *program, "memory", test)[0]}
-    program = [RELEASE / "baseline-go", "bench"] if runtime == "go" else [RELEASE / "bench", runtime, place]
-    values = pinned(cpus[0], *program, test, workers, MICRO_WINDOW)
+        return {"rss_bytes": pinned(cpus[0], *program("bench", runtime), "memory", test)[0]}
+    where = [] if runtime == "go" else [place]
+    values = pinned(cpus[0], *program("bench", runtime), *where, test, workers, MICRO_WINDOW)
     return dict(zip(("ns", "busy_cpus", "sleeps_per_second"), values))
 
 
@@ -352,10 +372,9 @@ def cpu_time(pid):
 
 def socket_sample(case, runtime, cpus):
     _, conns, payload, load, mode = case
-    program = [RELEASE / "baseline-go", "server"] if runtime == "go" else [RELEASE / "server", runtime]
     children = []
     try:
-        server = defaults.Child(cpus[0], *program, WORKERS, payload, mode)
+        server = defaults.Child(cpus[0], *program("server", runtime), WORKERS, payload, mode)
         children.append(server)
         address, _ = server.expect("listening")
         client = defaults.Child(cpus[1], defaults.BIN / "defaults_client", f"tcp:{address[0]}",
@@ -389,6 +408,7 @@ def socket_sample(case, runtime, cpus):
 
 def measure(options):
     build()
+    build_prototypes(options.runtimes)
     group = options.group
     if group == "micro":
         cases = MICRO + [(f"memory-{kind}", "memory", kind, WORKERS, RUNTIMES) for kind in ("trivial", "timer")]
@@ -404,7 +424,8 @@ def measure(options):
         writer = csv.writer(file)
         writer.writerow(("scenario", "runtime", "round", "metric", "value"))
         for case in cases:
-            runtimes = case[4] if group == "micro" else RUNTIMES
+            able = case[4] if group == "micro" else RUNTIMES
+            runtimes = tuple(name for name in options.runtimes if name in able or name in PROTOTYPES)
             for number in range(options.rounds):
                 turn = (number + options.host) % len(runtimes)
                 for runtime in runtimes[turn:] + runtimes[:turn]:
@@ -437,6 +458,65 @@ def verdict(values, scene, metric, other, hosts):
         down = ratio <= 1 - CLEAR / 100 and sum(p < 1 for p in pairs) >= enough
         sides.append("wins" if (up if higher else down) else "loses" if (down if higher else up) else "")
     return sides[0] if sides[0] and len(set(sides)) == 1 else "unclear", ratios
+
+
+def prototype_counts(options):
+    """Counts of the prototype beside those of Ritsu and Tokio. They have no limits yet."""
+    build()
+    names = [name for name in options.runtimes if name in PROTOTYPES]
+    build_prototypes(names)
+    rows = [row for row in allocations() if row[1] in ("ritsu", "tokio")]
+    for name in names:
+        for work in (["proto"], ["memory", "proto"]):
+            lines = run(HOME / "target" / name / "release" / "counts", *work, timeout=600).splitlines()
+            rows += [(metric, name, float(value)) for metric, _, value in csv.reader(lines)]
+    details = []
+    if LINUX:
+        found, details = system_calls(("ritsu", "tokio", *names))
+        rows += found
+    table = {}
+    for metric, runtime, value in rows:
+        table.setdefault(metric, {})[runtime] = value
+    columns = ("ritsu", "tokio", *names)
+    print("\n| Count | " + " | ".join(columns) + " |\n| --- |" + " ---: |" * len(columns))
+    for metric, values in table.items():
+        if any(name in values for name in names):
+            print(f"| {metric} | " + " | ".join(show(values.get(name)) for name in columns) + " |")
+    print("\n| System calls per operation | Runtime | Three rounds | Medians |\n| --- | --- | --- | --- |")
+    for line in details:
+        print("| " + " | ".join(line) + " |")
+
+
+def compare(options):
+    """Each prototype against Ritsu and Tokio: the median of the ratios within a round, for each host."""
+    values, order, hosts = {}, {}, {}
+    for path in sorted(options.root.glob("baseline-*/*.csv")):
+        host = path.parent.name
+        with open(path, newline="") as file:
+            for row in csv.DictReader(file):
+                key = row["scenario"], row["metric"]
+                order.setdefault(key, None)
+                hosts.setdefault(key, {})[host] = None
+                values.setdefault((*key, row["runtime"], host), {})[int(row["round"])] = float(row["value"])
+    names = [name for name in options.runtimes if name in PROTOTYPES]
+    known = [name for name in options.runtimes if name not in PROTOTYPES]
+    print("Medians of the hosts. In brackets, the ratio to Ritsu and to Tokio, lowest to highest host.\n")
+    print("| Scenario | Metric | " + " | ".join(known + names) + " |\n| --- | --- |" + " ---: |" * len(known + names))
+    for key in order:
+        cells = []
+        for name in known + names:
+            medians = [statistics.median(rounds.values()) for host in hosts[key]
+                       if (rounds := values.get((*key, name, host)))]
+            text = show(statistics.median(medians)) if medians else ""
+            for other in ("ritsu", "tokio") if name in PROTOTYPES else ():
+                ratios = []
+                for host in hosts[key]:
+                    ours, theirs = (values.get((*key, one, host), {}) for one in (name, other))
+                    pairs = [ours[n] / theirs[n] for n in ours.keys() & theirs.keys() if theirs[n]]
+                    ratios += [statistics.median(pairs)] if pairs else []
+                text += f" ({other[0]} {min(ratios):.2f}-{max(ratios):.2f})" if ratios else ""
+            cells.append(text)
+        print(f"| {key[0]} | {(METRICS | DIAGNOSTIC).get(key[1], key[1])} | " + " | ".join(cells) + " |")
 
 
 def report(options):
@@ -496,13 +576,23 @@ def report(options):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("group", choices=["counts", "micro", *SOCKETS, "plan", "report", "tighten"])
+    parser.add_argument("group", choices=["counts", "micro", *SOCKETS, "plan", "report", "tighten",
+                                          "prototype-counts", "compare"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--host", type=int, default=0, help="number of this host, for the order")
     parser.add_argument("--csv", type=Path, help="file for the summary of a report")
+    parser.add_argument("--runtimes", type=lambda text: tuple(text.split(",")), default=RUNTIMES,
+                        help="runtimes to measure, such as ritsu,tokio,proto-a")
     options = parser.parse_args()
+    unknown = set(options.runtimes) - set(RUNTIMES) - set(PROTOTYPES)
+    if unknown:
+        parser.error(f"unknown runtimes: {', '.join(sorted(unknown))}")
+    if options.group == "prototype-counts":
+        return prototype_counts(options)
+    if options.group == "compare":
+        return compare(options)
     if options.group == "plan":
         return plan()
     if options.group == "report":
