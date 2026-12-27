@@ -491,3 +491,34 @@ fn completed_initializer_cleanup_keeps_the_first_failure() {
     let mut next = std::pin::pin!(cell.get_or_try_init(|| async { Err(7) }));
     assert!(matches!(poll(next.as_mut()), Poll::Ready(Err(7))));
 }
+
+#[test]
+fn completed_initializer_cleanup_precedes_plain_publication() {
+    use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
+
+    struct Work;
+    impl Future for Work {
+        type Output = usize;
+
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<usize> {
+            Poll::Ready(42)
+        }
+    }
+    impl Drop for Work {
+        fn drop(&mut self) {
+            panic_any(1u8);
+        }
+    }
+
+    let cell = OnceCell::new();
+    let error = catch_unwind(AssertUnwindSafe(|| {
+        let mut init = std::pin::pin!(cell.get_or_init(|| Work));
+        let _ = poll(init.as_mut());
+    }))
+    .unwrap_err();
+    assert_eq!(*error.downcast::<u8>().unwrap(), 1);
+    assert!(cell.get().is_none());
+    let mut refill = std::pin::pin!(cell.set(7));
+    assert_eq!(poll(refill.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(cell.get(), Some(&7));
+}

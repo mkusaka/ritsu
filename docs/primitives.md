@@ -928,6 +928,29 @@ publication is exactly the one returned to the publisher. A late waiter
 uses the published value after rechecking. The projection assumes the
 OnceLock read and the identity of a cloned cancellation token.
 
+### Unwinding during initialization and reacquisition
+
+An abandoned input, initializer or predicate can have its own failing
+destructor. Its private guard is created before the first suspension,
+including when the call is never polled. The ordinary drop path
+propagates its first failure. During an existing unwind, destruction
+is isolated so it cannot replace the active failure. The initializer
+future stays pinned. Once it returns, the result stays guarded until
+the future has been cleared in place. A failed cleanup leaves the cell
+empty. The [regressions](../crates/ritsu/tests/initialization.rs) use
+isolated subprocesses for aborts. The [Miri run](https://github.com/mkusaka/ritsu/actions/runs/52098201313/job/161092732241)
+checks cancellation and the completed future case directly.
+
+[Verus](../crates/ritsu/proofs/channel_disposal.rs) checks transfer
+of the private value through the publication recheck, the elected
+factory call and the returning path through retirement. The
+[dispatch checks](../scripts/future-cuts.py) cover the concrete poll,
+drop and condition notification sequences. The implementation still
+relies on Rust pin projection, unwinding drop glue, the panic catcher
+and the behavior of user callbacks. In particular, independently
+panicking fields inside a single user destructor are outside the
+catch boundary. A forgotten future performs no cleanup.
+
 `sync::Condvar` registers a ticket before releasing its Mutex guard.
 A selected wait retains its cancellation right until it has reacquired
 the same mutex. Dropping during reacquisition forwards a selected single
@@ -3431,6 +3454,10 @@ The listener model treats notification as an edge. A selected listener
 can be cancelled without forwarding a permit. The atomic waker model
 checks the number of live observer references after every replacement,
 take, wake and drop.
+The [initializer run](https://github.com/mkusaka/ritsu/actions/runs/52098809021/job/161094638170)
+tested 10,000 five-client histories of fallible initializers, including
+cancelled turns, retry after an error, publication while queued, and
+the observer count after a final set.
 
 The [channel properties](../crates/ritsu/tests/channel_properties.rs)
 compare bounded sends and receives to a deque. One outstanding call per
@@ -3444,6 +3471,15 @@ traces maintain a separate cursor for every subscription, including
 clones and late arrivals. After each poll, close or drop, the channel
 may retain only the unread suffix within capacity. The oracle compares
 both reported lag and the exact strong count of every sent value.
+
+A [50,000-case run](https://github.com/mkusaka/ritsu/actions/runs/52098134413/job/161092509222)
+also checked bounded MPMC progress with four outstanding calls of
+each role. Each poll provides a fresh observer. A checkpoint drives
+only those calls that have actually received a wake. Once no such
+call remains, a pending writer requires a full FIFO and a pending
+reader requires an empty one. Closing must leave no pending calls
+after the same loop. The oracle records committed values and their
+order without tracking reservations or ticket IDs.
 
 Run `PROPTEST_CASES=10000 cargo test --locked -p ritsu --test sync_properties --test channel_properties`
 to increase the sample count. Preserve shrunk failures as regression
