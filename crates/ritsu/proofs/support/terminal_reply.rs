@@ -610,5 +610,104 @@ fn unstarted_result<F,P,O>(tokens:&mut Vec<(bool,super::Storage<F>,u64)>,at:usiz
     let sink=Sink{returned:true,result:Some(owned),rejected:rejected,extra:panics.later};
     (serial,body,sink,removed,issued)
 }
+
+// Select any one destructor position in a nonempty detached queue.
+// The linked drain determines its packet. Keep the other retirement
+// tokens available for their own callbacks without cloning them.
+type Retired<F>=(bool,super::Storage<F>,u64);
+
+#[verifier::spinoff_prover]
+fn close_to_receipt<F,H,P,O>(lane:&mut crate::Locked<super::Storage<F>,H>,
+        q:&mut super::AdmissionDeque<Retired<F>>,order:&Vec<usize>,count:usize,armed:bool,
+        at:usize,destruction:Result<(),P>,observer:Option<O>,cancelled:bool,mode:Observation<O>,
+        Ghost(original):Ghost<F>,Ghost(run):Ghost<Fleet>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>,
+        Ghost(s):Ghost<Seq<usize>>,Ghost(f):Ghost<Seq<usize>>,Ghost(m):Ghost<Seq<usize>>)
+        ->(out:(Vec<Retired<F>>,bool,Ghost<Fleet>,(u64,F,Sink<(),P>,Option<O>,Option<O>),Ghost<Seq<Retired<F>>>))
+    requires consistent(run,cap),run.workers.contains_key(w),super::realizes(old(q),s,f,m,w),
+        super::super::retiring(*old(lane),super::items(old(q),s),run.workers[w],count),
+        order.len()==s.len(),at<order.len(),
+        forall|i:int| 0<=i<order.len() ==> #[trigger] order@[i]<order.len()-i,
+        ({
+            let before=super::super::pending_batch(super::items(old(q),s),order@,at as nat);
+            &&& order@[at as int]<before.len()
+            &&& before[order@[at as int] as int].1.owns(Some(original))
+        }),
+    ensures out.0.len()+1==s.len(),out.1==armed,
+        super::super::retirement_log(super::items(old(q),s),order@,out.4@),
+        out.4@.len()==s.len(),out.0@==out.4@.remove(at as int),
+        out.3.0==out.4@[at as int].2,out.3.1==original,selected(out.3.2,None,destruction),
+        (out.3.3,out.3.4)==expected_routes(observer,mode),
+        final(lane).live+count+s.len()==old(lane).live,
+        consistent(out.2@,cap),out.2@.workers.contains_key(w),out.2@.workers[w].queued.is_empty(),
+        final(q).len==0,
+        forall|i:int| 0<=i<final(q).cells.len() ==> (#[trigger] final(q).cells[i].value).is_none(),
+{
+    let ghost source=super::items(q,s);
+    let (mut tokens,asked,last)=super::closed_links(lane,q,order,count,armed,
+        Ghost(run),Ghost(w),Ghost(cap),Ghost(s),Ghost(f),Ghost(m));
+    let ghost all=tokens@;
+    assert(super::super::retirement_entry(source,order@,all,at as int));
+    let receipt=unstarted_result(&mut tokens,at,destruction,observer,cancelled,mode,
+        Ghost(original),Ghost(source),Ghost(order@));
+    (tokens,asked,last,receipt,Ghost(all))
+}
+
+// Construct a complete one-job witness from the empty fleet, without
+// assuming a linked representation, a retirement trace or an allocation.
+#[verifier::spinoff_prover]
+fn issue_and_close<F,H,P,O>(body:F,serial:u64,waiter:Option<H>,destruction:Result<(),P>,
+        observer:Option<O>,cancelled:bool,mode:Observation<O>,Ghost(w):Ghost<nat>)
+        ->(out:(Option<H>,u64,F,Sink<(),P>,Option<O>,Option<O>))
+    ensures out.0==waiter,out.1==serial,out.2==body,selected(out.3,None,destruction),
+        (out.4,out.5)==expected_routes(observer,mode),
+{
+    let ghost empty=Seq::<usize>::empty();
+    let ghost start=super::boot(w,w);
+    let ghost job=super::identity(w,(false,(),serial));
+    let ghost admitted=evolve(start,job,Action::Admit);
+    let ghost stopped=evolve(admitted,job,Action::Stop(w));
+    proof {
+        super::initial(Set::<nat>::empty().insert(w).insert(w),1);
+        assert(consistent(start,1));
+    }
+    let ghost original=body;
+    let storage=super::Storage::create(body);
+    let mut q=super::start(Ghost(w));
+    let mut live=0usize;
+    let handle=super::offer_unit(&mut q,&mut live,storage,serial,
+        Ghost(start),Ghost(w),Ghost(empty));
+    let ghost slots=super::unit_slot();
+    proof {
+        assert(consistent(admitted,1));
+        preserve(admitted,1,job,Action::Stop(w));
+    }
+    // The queue field is represented by q. The empty Vec is the
+    // placeholder left in the lane after the detached move.
+    let mut lane=crate::Locked::<super::Storage<F>,H>{
+        refusing:false,closed:false,live:live,movable:0,queue:Vec::new(),
+        waiter:waiter,work:true,idle:false,
+    };
+    let wake=super::super::stop_entry(&mut lane);
+    let mut detached=super::start(Ghost(w));
+    std::mem::swap(&mut q,&mut detached);
+    let mut order=Vec::new();
+    order.push(0usize);
+    proof {
+        assert(q.len==0);
+        assert(super::carries(&detached,slots,empty,empty,admitted,w,1,0));
+        let packets=super::items(&detached,slots);
+        assert(packets[0]==(false,storage,handle));
+        assert(super::super::retiring(lane,packets,stopped.workers[w],0));
+        assert(super::super::pending_batch(packets,order@,0)==packets);
+        assert forall|i:int|0<=i<order.len() implies #[trigger] order@[i]<order.len()-i by {}
+    }
+    let ghost packets=super::items(&detached,slots);
+    let (others,asked,_last,receipt,log)=close_to_receipt(&mut lane,&mut detached,&order,
+        0,false,0,destruction,observer,cancelled,mode,Ghost(original),Ghost(stopped),
+        Ghost(w),Ghost(1nat),Ghost(slots),Ghost(empty),Ghost(empty));
+    assert(others.len()==0 && !asked && lane.live==0 && detached.len==0);
+    assert(super::super::retirement_entry(packets,order@,log@,0));
+    (wake,receipt.0,receipt.1,receipt.2,receipt.3,receipt.4)
+}
 }
 }

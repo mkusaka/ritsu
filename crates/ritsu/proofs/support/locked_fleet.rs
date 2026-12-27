@@ -879,6 +879,14 @@ fn admitted_service<F,H>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
 // Closing consumes the parked owner wake but preserves all payloads.
 // Owner::drop later detaches an entire queue under the same lock.
 verus! {
+fn stop_entry<F,H>(inbox:&mut Locked<F,H>)->(out:Option<H>)
+    ensures out==old(inbox).waiter,final(inbox).waiter.is_none(),final(inbox).closed,
+        final(inbox).queue@==old(inbox).queue@,final(inbox).live==old(inbox).live,
+        final(inbox).movable==old(inbox).movable,
+{
+    // STOP_ENTRY
+}
+
 #[verifier::spinoff_prover]
 fn checked_stop<F,H>(inbox:&mut Locked<F,H>,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
         Ghost(cap):Ghost<nat>,Ghost(prior_count):Ghost<usize>,Ghost(label):Ghost<Job>)
@@ -894,7 +902,7 @@ fn checked_stop<F,H>(inbox:&mut Locked<F,H>,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost
     }),
 {
     proof {preserve(f,cap,label,Action::Stop(w));}
-    // STOP_ENTRY
+    stop_entry(inbox)
 }
 
 // The closed inbox still owns the physical credit count. The local

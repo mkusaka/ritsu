@@ -465,15 +465,19 @@ if __name__ == '__main__':
             if not run.returncode or 'postcondition not satisfied' not in run.stdout:
                 raise RuntimeError(f'unexpected terminal mutation result for {target}\n{run.stdout}')
             print(f'Rejected terminal ownership mutation in {target}')
-        exchanged = change(linked, 'poll_value.clear(Ghost(original))',
-                           'poll_value.clear(Ghost(destructor))')
-        path.write_text(exchanged)
-        run = subprocess.run([verus, path, '--verify-only-module', physical + '::terminal',
-                              '--verify-function', 'failure_owners'],
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        if not run.returncode or 'precondition not satisfied' not in run.stdout:
-            raise RuntimeError(f'unexpected failure owner mutation result\n{run.stdout}')
-        print('Rejected a swapped panic allocation receipt')
+        for target, old, new in [
+            ('failure_owners', 'poll_value.clear(Ghost(original))',
+             'poll_value.clear(Ghost(destructor))'),
+            ('close_to_receipt', 'unstarted_result(&mut tokens,at,destruction,',
+             'unstarted_result(&mut tokens,if at>0 {at-1} else {at},destruction,'),
+        ]:
+            path.write_text(change(linked, old, new))
+            run = subprocess.run([verus, path, '--verify-only-module', physical + '::terminal',
+                                  '--verify-function', target],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if not run.returncode or 'precondition not satisfied' not in run.stdout:
+                raise RuntimeError(f'unexpected owner mutation result in {target}\n{run.stdout}')
+            print(f'Rejected a swapped allocation receipt in {target}')
         controls = [
             ('if edit==LaneEdit::Take(0)', 'if edit==LaneEdit::Keep',
              'rank_step', 'assertion failed'),

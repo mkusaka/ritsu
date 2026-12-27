@@ -795,3 +795,31 @@ The retirement log already accounts for the reservation. These are
 composed ownership projections. Rust drop glue and callback
 execution order remain outside this claim. Destruction is supplied as an
 outcome, and the typed storage projection applies to movable bodies.
+
+The executable composition `close_to_receipt` begins with the linked
+inbox, the original storage permission at a chosen destruction index
+and the lane's live count. It calls the closed-fleet drain and then
+consumes that packet through `unstarted_result`. The returned serial
+is the serial proved by the drain. The live account has no queued
+charges left, all physical cells are empty and every other token
+remains in the retirement vector in its original relative order.
+The witness applies at any one position in a nonempty batch. It
+does not impose a concrete destructor order on the Rust implementation.
+
+A control substitutes the preceding token while keeping the original
+permission. The call must fail its precondition even though the
+substituted index is always in bounds.
+
+### A constructive shutdown trace
+
+The one-job case can be built from the empty fleet. `issue_and_close`
+creates a typed allocation, admits it through a production link,
+takes the parked worker's wake with the projected stop step and
+swaps the linked deque for an empty one. It calls `close_to_receipt`
+at the sole position. Both queues finish empty, the live count
+returns to zero, and the original serial, body retirement token
+and cleanup outcome reach the matching receipt or disposal route.
+The physical deque represents the lane's queued jobs. Its detached
+view uses the empty queue field of the locked accounting projection.
+The proof covers a serialized trace without intervening callbacks.
+The storage and destructor assumptions above still apply.
