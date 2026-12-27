@@ -3089,10 +3089,20 @@ another reader's obligation.
 For an acquisition that stays interested, the history eventually records
 exclusive access and a settled callback. The recorded reservation is a
 snapshot of that acquisition. Later uses of the lock are outside the
-history. A checked execution keeps the detached observer live through an
-independent repoll and a failed reader probe before reservation. Two
-negative controls reject counting unrelated operations as service and
-skipping the reservation after the final repoll.
+history. A checked execution keeps the detached observer live while the
+writer repolls. A final report before the probe permits immediate
+reservation. A report between probe and recheck leaves the unused clone
+with the polling task. Separate pointer permissions account for the
+retired clone and the selected callback while a reader tries to enter
+the held gate. Callback completion remains a scheduling assumption.
+
+The [turnstile proof](../crates/ritsu/proofs/turnstile.rs) also checks
+an unwind during observer retirement in both orders. The final reader
+releases its physical reference before reporting. The departing writer
+keeps its permit until cleanup and the selected successor receives the
+original payload. The proof models the callback outcome as an input.
+Negative controls reject skipping either reservation, omitting the
+detached callback from the work count and crediting unrelated service.
 
 ### Connecting a queued writer to physical reader service
 

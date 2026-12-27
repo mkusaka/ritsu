@@ -322,27 +322,45 @@ fn run<T>(initial:T,mut events:Vec<Event<T>>)->(out:(Vec<T>,T))
 }
 
 verus! {
-// A retiring observer owns the final reader. It reports that reader and
-// fails after the replacement has been installed. Drop cancels the drain
-// and returns the gate to a queued writer. The callback's return or
-// unwind is an input. All resource transfers on the two sides are checked.
-fn final_reader_during_refresh<T,W>(gate:&mut Gate,value:T,previous:W,next:W,wake:u128,repoll:u128)
+// Retirement fails before the refreshing writer receives the payload.
+// The final reader can depart during clone (the incoming observer is
+// unused) or during retirement (the outgoing observer releases it).
+// Return the retired observer first and the wake recipient second.
+// Callback unwind is an input. Drop must release the still-held gate
+// and leave the payload in the slot for the selected successor.
+fn final_reader_during_refresh<T,W>(gate:&mut Gate,value:T,previous:W,next:W,wake:u128,repoll:u128,
+    during_clone:bool)
     ->(out:(W,W,u128,u128,T))
     requires old(gate).ok(),old(gate).owner()==Some(Turn::Write),
         old(gate).fresh()<u128::MAX,old(gate).queue().is_empty(),old(gate).calls().is_empty(),
     ensures final(gate).ok(),final(gate).owner().is_none(),
         final(gate).queue().is_empty(),final(gate).calls().is_empty(),
-        out==(previous,next,wake,repoll,value),
+        out==if during_clone {(next,previous,wake,repoll,value)}
+             else {(previous,next,wake,repoll,value)},
 {
     let (ptr,Tracked(access))=PPtr::new(value);
     let mut slot=Some(ptr);
+    let (count,Tracked(mut physical))=PAtomicUsize::new(2);
     let mut refs=2usize;
     let mut observer=Some(previous);
     let id=gate.enqueue_turn(Turn::Write,wake);
-    let (ready,retired)=wait_writer(refs,&mut observer,next);
-    assert(!ready && retired==Some(previous));
-    let selected=finish_reader(&mut refs,&mut observer);
-    assert(selected==Some(next));
+    let probe=reserve(&mut slot,refs);
+    assert(probe.is_none());
+    let (retired,selected)=if during_clone {
+        let _=count.fetch_sub(Tracked(&mut physical),1);
+        let notice=finish_reader(&mut refs,&mut observer);
+        let (ready,unused)=wait_writer(refs,&mut observer,next);
+        assert(ready && unused==Some(next) && notice==Some(previous));
+        (unused,notice)
+    } else {
+        let (ready,old)=wait_writer(refs,&mut observer,next);
+        assert(!ready && old==Some(previous));
+        let _=count.fetch_sub(Tracked(&mut physical),1);
+        let notice=finish_reader(&mut refs,&mut observer);
+        assert(notice==Some(next));
+        (old,notice)
+    };
+    assert(physical.value()==1 && refs==1 && slot==Some(ptr));
     let stale=claim(&mut observer);
     assert(stale.is_none());
 
@@ -363,6 +381,8 @@ fn final_reader_during_refresh<T,W>(gate:&mut Gate,value:T,previous:W,next:W,wak
     assert(turn==Turn::Write && slot==Some(ptr));
     let notice=gate.release_notice();
     assert(notice.is_none());
+    let last=count.fetch_sub(Tracked(&mut physical),1);
+    assert(last==1 && physical.value()==0);
     let payload=slot.unwrap().into_inner(Tracked(access));
     (retired.unwrap(),selected.unwrap(),handoff.1,unused,payload)
 }
