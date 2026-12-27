@@ -1,0 +1,37 @@
+name: Similar functions
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/similar.yml'
+      - 'scripts/*similar*'
+      - 'crates/*/src/**'
+concurrency:
+  group: similar-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  similar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      REVISION: 8fa7879ac88e80f2c98c00e331f8ad19aa1a33bc
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: tool
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/similarity-rs
+          key: similarity-rs-${{ env.REVISION }}-${{ runner.os }}
+      - if: steps.tool.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable install --locked --git https://github.com/mizchi/similarity --rev "$REVISION" similarity-rs
+      - run: python3 scripts/test-similar.py
+      - run: python3 scripts/similar.py

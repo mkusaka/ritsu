@@ -1,0 +1,33 @@
+# Accepted pairs of similar.py. The comment above a group says why it stays apart.
+
+# To be merged. Life and errors of the shared reactor thread are the same on Linux
+# and macOS, and only the registration of a descriptor differs. The driver files
+# were being changed by others when this list was made.
+ritsu/io/kqueue.rs:connect ~ ritsu/io/linux.rs:connect
+ritsu/io/kqueue.rs:create ~ ritsu/io/linux.rs:create
+ritsu/io/kqueue.rs:dispatch ~ ritsu/io/linux.rs:dispatch
+ritsu/io/kqueue.rs:fail ~ ritsu/io/linux.rs:fail
+ritsu/io/kqueue.rs:get ~ ritsu/io/linux.rs:get
+ritsu/io/kqueue.rs:shutdown_idle_reactor ~ ritsu/io/linux.rs:shutdown_idle_reactor
+ritsu/io/kqueue.rs:wait ~ ritsu/io/linux.rs:wait
+
+# The two directions of one public operation. The bodies are short, and what
+# differs is the direction, its state and the documentation.
+ritsu/io/fallback.rs:poll_read_with ~ ritsu/io/fallback.rs:poll_write_with
+ritsu/io/fallback.rs:read_with ~ ritsu/io/fallback.rs:write_with
+ritsu/io/readiness.rs:poll_read_with ~ ritsu/io/readiness.rs:poll_write_with
+
+# Public spawn functions with different promises about the worker. They delegate,
+# and a parameter for the promise would hide it.
+ritsu/runtime.rs:spawn_on ~ ritsu/runtime.rs:spawn_preferred
+ritsu/runtime.rs:spawn_on_wait ~ ritsu/runtime.rs:spawn_preferred_wait
+
+# Buffered and BufferUnordered take turns between their source and the active
+# futures. A trait over their two sets would be as long as the copy.
+ritsu/stream.rs:poll_next ~ ritsu/stream.rs:poll_next
+
+# Constructors of different channels.
+ritsu/channel/rendezvous.rs:channel ~ ritsu/mailbox.rs:channel
+
+# One adds a date and one does not. Both only call write_head.
+ritsu-http/proto/encode.rs:encode_dated_response ~ ritsu-http/proto/encode.rs:encode_response
