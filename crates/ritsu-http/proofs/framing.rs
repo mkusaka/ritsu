@@ -28,6 +28,12 @@ macro_rules! framing {
          while $j:ident<$slice:ident.len() && $acc:ident.is_some() $fold:block
          $answer:expr
      }
+     pub(super) fn chunk_prefix($hexbytes:ident:&[u8])->(Option<u64>,usize) {
+         let mut $hexsum:ident=Some(0u64);
+         let mut $hexpos:ident=0usize;
+         while $hx:ident<$hext:ident.len() && $hexacc:ident.is_some() && $hxbuf:ident[$hxat:ident]!=$semicolon:literal $hexfold:block
+         $hexresult:expr
+     }
      fn body_window($avail:ident:usize,$left:ident:&mut u64,$cap:ident:usize)->usize $window:block
      $chunk:item
      pub(super) fn take<'a>($data:ident:&'a [u8],$rem:ident:&mut u64,$quota:ident:usize)->&'a [u8] $take:block
@@ -176,6 +182,35 @@ macro_rules! framing {
                     else {assert($digits@.take($pos as int) =~= $digits@);}
                 }
                 $answer
+            }
+
+            fn chunk_prefix($hexbytes:&[u8])->(out:(Option<u64>,usize))
+                ensures out.1<=$hexbytes.len(),
+                    forall|j:int|0<=j<out.1 ==> (#[trigger] $hexbytes@[j])!=59,
+                    out.0==if out.1==0 {None} else {bounded(magnitude($hexbytes@.take(out.1 as int),16))},
+                    out.1<$hexbytes.len() && (out.1==0 || out.0.is_some()) ==> $hexbytes@[out.1 as int]==59,
+            {
+                let mut $hexsum=Some(0u64);
+                let mut $hexpos=0usize;
+                while $hx<$hext.len() && $hexacc.is_some() && $hxbuf[$hxat]!=$semicolon
+                    invariant $hexpos<=$hexbytes.len(),
+                        forall|j:int|0<=j<$hexpos ==> (#[trigger] $hexbytes@[j])!=59,
+                        $hexpos==0 ==> $hexsum==Some(0u64),
+                        $hexsum==bounded(magnitude($hexbytes@.take($hexpos as int),16)),
+                    decreases $hexbytes.len()-$hexpos,
+                {
+                    proof {
+                        assert($hexbytes@[$hexpos as int]!=59);
+                        let longer=$hexbytes@.take($hexpos+1);
+                        assert(longer.drop_last() =~= $hexbytes@.take($hexpos as int));
+                        assert(longer.last()==$hexbytes@[$hexpos as int]);
+                        assert forall|j:int|0<=j<$hexpos+1 implies (#[trigger] $hexbytes@[j])!=59 by {
+                            if j>=$hexpos {assert(j==$hexpos);}
+                        }
+                    }
+                    $hexfold
+                }
+                $hexresult
             }
 
             fn body_window($avail:usize,$left:&mut u64,$cap:usize)->(used:usize)
@@ -728,6 +763,37 @@ fn declared(fields:&Vec<Vec<u8>>,tokens:&[(bool,bool)],legacy:bool)->(out:Declar
     }
 }
 
+proof fn no_separator(v:u64)
+    ensures forall|i:int|0<=i<render(v,16).len() ==> (#[trigger] render(v,16)[i])!=59,
+    decreases v,
+{
+    if v>=16 {no_separator(v/16);}
+    assert forall|i:int|0<=i<render(v,16).len() implies (#[trigger] render(v,16)[i])!=59 by {
+        if v<16 {assert(render(v,16)[i]==ascii(v));}
+        else if i<render(v/16,16).len() {assert(render(v,16)[i]==render(v/16,16)[i]);}
+        else {assert(render(v,16)[i]==ascii(v%16));}
+    }
+}
+
+fn encoded_size(line:&[u8],size:u64)->(out:u64)
+    requires line@==render(size,16),
+    ensures out==size,
+{
+    let (result,end)=chunk_prefix(line);
+    proof {
+        roundtrip(size,16);
+        no_separator(size);
+        if end<line.len() {
+            assert(line@[end as int]!=59);
+            assert(end>0 && result.is_none());
+            invalid_suffix(line@,end as nat,16);
+            assert(false);
+        }
+        assert(line@.take(end as int) =~= line@);
+    }
+    result.unwrap()
+}
+
 // Feed the emitted chunk to the production scanner and chunk reader.
 // The following bytes may themselves resemble a size line or delimiter.
 fn chunk_roundtrip(data:&[u8],at:usize,suffix:&[u8])->(out:(Vec<u8>,usize,usize))
@@ -753,7 +819,7 @@ fn chunk_roundtrip(data:&[u8],at:usize,suffix:&[u8])->(out:(Vec<u8>,usize,usize)
         assert(status==LineStep::Complete && line@==digits);
         assert(offset==digits.len()+2);
     }
-    let size=number(line.as_slice(),16).unwrap();
+    let size=encoded_size(line.as_slice(),data.len() as u64);
     assert(size==data.len());
     let input=&wire[offset..];
     assert(input@ =~= data@+seq![13u8,10u8]+suffix@);
@@ -786,7 +852,7 @@ fn terminal_suffix(suffix:&[u8])->(out:(Vec<u8>,usize))
         assert(digits@ =~= render(0,16));
         roundtrip(0,16);
     }
-    let size=number(digits.as_slice(),16).unwrap();
+    let size=encoded_size(digits.as_slice(),0);
     let state=chunk_start(size);
     assert(state==Chunk::Trailers);
     let mut blank=Vec::new();

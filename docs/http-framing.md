@@ -122,3 +122,14 @@ checks a second complete empty line before returning the untouched
 suffix. The decoder test splits at every byte through a pipelined
 response and checks repeated calls at End. Nonempty trailer encoding
 still follows validation and field serialization.
+
+### Chunk size and extension boundary
+
+The decoder now folds hexadecimal digits until a semicolon or an
+error. Previously it searched for the end and then folded the same
+digits. The prefix contract bounds the consumed index and checks
+the mathematical value of the scanned bytes. For an emitted size,
+encoded_size requires that the whole line is scanned. Separate tests
+exercise overflow, leading zeros, quoted semicolons and permanent
+error precedence. Quoted extension grammar remains outside the fold.
+No throughput claim follows from eliminating the preliminary scan.

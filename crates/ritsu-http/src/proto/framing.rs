@@ -108,6 +108,18 @@ framing! {
         if input.is_empty() { None } else { value }
     }
 
+    // Stop at the first extension delimiter. An invalid digit or
+    // overflow terminates the scan without visiting the remaining input.
+    pub(super) fn chunk_prefix(input: &[u8]) -> (Option<u64>, usize) {
+        let mut value = Some(0u64);
+        let mut i = 0usize;
+        while i < input.len() && value.is_some() && input[i] != b';' {
+            value = append_digit(value.unwrap(), input[i], 16);
+            i += 1;
+        }
+        (if i == 0 { None } else { value }, i)
+    }
+
     fn body_window(available: usize, left: &mut u64, max: usize) -> usize {
         let offered = if available < max { available } else { max };
         let used = if *left < offered as u64 { *left as usize } else { offered };

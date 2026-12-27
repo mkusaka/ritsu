@@ -2,7 +2,8 @@
 use super::{
     encode::is_forbidden_trailer,
     framing::{
-        chunk_data, chunk_delimiter, chunk_start, extension_total, is_text, number, take, Chunk,
+        chunk_data, chunk_delimiter, chunk_prefix, chunk_start, extension_total, is_text, take,
+        Chunk,
     },
     headers::is_token,
     parse::{push_header, Line},
@@ -140,12 +141,9 @@ impl ChunkedDecoder {
 
 /// Return the size and the length of the extension part.
 fn chunk_size(line: &[u8]) -> Result<(u64, usize), ParseError> {
-    let end = line.iter().position(|b| !b.is_ascii_hexdigit());
-    let (digits, extension) = line.split_at(end.unwrap_or(line.len()));
-    if digits.is_empty() || !matches!(extension, [] | [b';', ..]) {
-        return Err(ParseError::InvalidChunkSize);
-    }
-    let size = number(digits, 16).ok_or(ParseError::InvalidChunkSize)?;
+    let (number, end) = chunk_prefix(line);
+    let size = number.ok_or(ParseError::InvalidChunkSize)?;
+    let extension = &line[end..];
     if !valid_extensions(extension) {
         return Err(ParseError::InvalidChunkExtension);
     }
