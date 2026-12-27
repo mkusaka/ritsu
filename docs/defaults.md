@@ -1,5 +1,8 @@
 # Default I/O driver and worker backend
 
+> [Replay with time-bounded polling](defaults-replay.md) clears the busy-worker
+> limit but misses the periodic timer limit. Both defaults remain unchanged.
+
 Measured on 2026-12-27. Neither default changes.
 
 | Question | Candidate | Decision | Reason |
@@ -200,7 +203,7 @@ The results above contain none of these changes.
 
 Implemented after this run, with a clock read at every poll instead of an
 average. See [the bound](driver.md#while-the-owner-is-busy). The text below
-is the analysis from before. The comparison has not been repeated.
+is the analysis from before. See the [repeat measurement](defaults-replay.md).
 
 A worker looks at its queue after 32 polls, however long they take. With
 polls of 100 µs an event waits up to 3.2 ms, which is the measured p99. With
@@ -251,4 +254,4 @@ connections.
 - Idle cost was measured for 2 s after one second of rest. Rare wakeups
   over minutes would not show.
 - Memory of the kernel, such as one epoll instance per worker.
-- No proof covers the worker driver. See [its checks](driver.md#what-is-checked).
+- Full worker driver refinement remains open. See [its checks](driver.md#what-is-checked).

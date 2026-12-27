@@ -2213,3 +2213,17 @@ cross-platform checks are separate gates.
 - The [driver replay](https://github.com/mkusaka/ritsu/actions/runs/52043021369)
   measures the poll time bound against the original decision limits.
   Results pending. Retain both existing defaults.
+
+## 2026-12-27 — Polling replay and ownership checks
+
+- The [replay](defaults-replay.md) records 1,500 socket windows, 1,320
+  spawn samples and 88 memory records. Keep both defaults. Busy-owner
+  latency passed, periodic timer p99 missed the limit on both hosts.
+- [Randomized stress](https://github.com/mkusaka/ritsu/actions/runs/52043944517)
+  passed both jobs. The [checks](https://github.com/mkusaka/ritsu/actions/runs/52044198370)
+  passed models, stable and runtime proofs after replacing unsupported
+  Option::replace with take and assignment. The temporal proof still
+  needed an explicit driver identity postcondition. Recheck that change.
+- The weak run exposed a missing ViewSeen import in strong_retry. The
+  standalone root now imports it. The longer retry, reclamation and
+  ownership compositions still require a successful combined weak run.
