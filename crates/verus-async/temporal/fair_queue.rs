@@ -61,6 +61,366 @@ spec fn step(s:Prefix,t:Prefix,input:Event)->bool {
     }
 }
 
+// Truncation at the target preserves coverage because every observer
+// ahead of a retained key is also in the prefix. No bound on younger
+// registrations enters the claim.
+spec fn through(keys:Set<u128>,target:u128)->Set<u128> {
+    keys.filter(|id:u128|id<=target)
+}
+
+proof fn covered_prefix(waiting:Set<u128>,selected:Set<u128>,target:u128,n:nat)
+    requires covers(waiting,selected,n),
+    ensures ({
+        let live=through(waiting.union(selected),target);
+        let chosen=through(selected,target);
+        covers(live.difference(chosen),chosen,n)
+    }),
+{
+    let live=through(waiting.union(selected),target);
+    let chosen=through(selected,target);
+    assert forall|k:u128| #[trigger] live.difference(chosen).contains(k)
+        implies n<=ahead(chosen,k).len() by {
+        assert(live.contains(k));
+        assert(k<=target);
+        assert(!selected.contains(k));
+        assert(waiting.contains(k));
+        assert(ahead(chosen,k) =~= ahead(selected,k));
+        assert(n<=ahead(selected,k).len());
+    }
+}
+
+// A single committed item or released slot changes the shared coverage
+// counts. Pass through the runtime supply decision even when an existing
+// writer already owns the retry and no callback moves.
+fn physical_supply<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
+    Ghost(q):Ghost<Prefix>,Ghost(selected):Ghost<Set<u128>>)
+    ->(out:(Option<(u128,W)>,Ghost<Prefix>))
+    requires btree_map_wf(old(waiting)),valid(q),q.live.contains(q.target),
+        writer==q.writer,used<=limit,
+        if writer {used>0 && q.available==limit-used} else {used<limit && q.available==used},
+        forall|k:u128| #[trigger] old(waiting)@.dom().contains(k) ==> !selected.contains(k),
+        covers(old(waiting)@.dom(),selected,service_count(writer,used,limit)),
+        q.live==through(old(waiting)@.dom().union(selected),q.target),
+        q.selected==through(selected,q.target),
+    ensures btree_map_wf(final(waiting)),step(q,out.1@,Event::Supply),
+        out.1@.available==q.available+1,out.1@.overdue==q.overdue,
+        ({
+            let next=match out.0 {None=>selected,Some((id,_))=>selected.insert(id)};
+            &&& out.1@.selected==through(next,q.target)
+            &&& out.1@.live==through(final(waiting)@.dom().union(next),q.target)
+            &&& q.selected.subset_of(out.1@.selected)
+            &&& out.0.is_some() ==> old(waiting)@.contains_key(out.0.unwrap().0)
+                && out.0.unwrap().1==old(waiting)@[out.0.unwrap().0]
+        }),
+{
+    let wake=supply(waiting,writer,used,limit,Ghost(selected));
+    let ghost next=match wake {None=>selected,Some((id,_))=>selected.insert(id)};
+    let ghost t=Prefix{available:(q.available+1) as usize,selected:through(next,q.target),..q};
+    proof {
+        let keys=old(waiting)@.dom();
+        if let Some((id,_))=wake {
+            assert(keys.contains(id));
+            assert(waiting@.dom() =~= keys.remove(id));
+        }
+        assert(waiting@.dom().union(next) =~= keys.union(selected));
+        assert(t.available==q.available+1);
+        assert(covers(waiting@.dom(),next,demand(writer,t.available as nat)));
+        covered_prefix(waiting@.dom(),next,q.target,demand(writer,t.available as nat));
+        assert(q.selected.subset_of(t.selected));
+        assert(t.selected.subset_of(t.live));
+        assert(valid(t));
+    }
+    (wake,Ghost(t))
+}
+
+// Batch and single-item receives use the same writer selection. After
+// either operation there is space and exactly one turn is sufficient,
+// regardless of how many slots were released.
+fn physical_writer_batch<W>(waiting:&mut BTreeMap<u128,W>,used:usize,limit:usize,
+    Ghost(q):Ghost<Prefix>,Ghost(selected):Ghost<Set<u128>>)
+    ->(out:(Option<(u128,W)>,Ghost<Prefix>))
+    requires btree_map_wf(old(waiting)),valid(q),q.live.contains(q.target),q.writer,
+        0<used<=limit,q.available==limit-used,
+        forall|k:u128| #[trigger] old(waiting)@.dom().contains(k) ==> !selected.contains(k),
+        covers(old(waiting)@.dom(),selected,service_count(true,used,limit)),
+        q.live==through(old(waiting)@.dom().union(selected),q.target),
+        q.selected==through(selected,q.target),
+    ensures btree_map_wf(final(waiting)),step(q,out.1@,Event::Supply),
+        out.1@.available==limit,out.1@.overdue==q.overdue,
+        ({
+            let next=match out.0 {None=>selected,Some((id,_))=>selected.insert(id)};
+            &&& out.1@.selected==through(next,q.target)
+            &&& out.1@.live==through(final(waiting)@.dom().union(next),q.target)
+        }),
+{
+    let (wake,after)=physical_supply(waiting,true,used,limit,Ghost(q),Ghost(selected));
+    let ghost one=after@;
+    let ghost t=Prefix{available:limit,..one};
+    assert(demand(true,one.available as nat)==demand(true,limit as nat));
+    assert(valid(t));
+    (wake,Ghost(t))
+}
+
+// Recompute the rank witness after removal. This is a ghost choice
+// from the remaining ticket set, not an assumed next owner.
+spec fn least(live:Set<u128>,k:u128)->bool {
+    live.contains(k) && forall|j:u128| #[trigger] live.contains(j) ==> k<=j
+}
+
+spec fn front(live:Set<u128>)->u128 {
+    if live.len()==0 {0u128} else {choose|k:u128| #[trigger] least(live,k)}
+}
+
+proof fn find_head(live:Set<u128>)
+    requires live.len()>0,
+    ensures least(live,front(live)),
+    decreases live.len(),
+{
+    let k=live.choose();
+    assert(live.contains(k));
+    let rest=live.remove(k);
+    assert(rest.len()+1==live.len());
+    if rest.len()>0 {
+        find_head(rest);
+        let m=front(rest);
+        let h=if k<m {k} else {m};
+        assert forall|j:u128| #[trigger] live.contains(j) implies h<=j by {
+            if k!=j {assert(rest.contains(j));}
+        }
+        assert(least(live,h));
+    } else {
+        assert forall|j:u128| #[trigger] live.contains(j) implies k<=j by {
+            if k!=j {assert(rest.contains(j));assert(rest.len()>0);}
+        }
+        assert(least(live,k));
+    }
+    assert(exists|j:u128| #[trigger] least(live,j));
+}
+
+spec fn cancel_event(q:Prefix,id:u128)->Event {
+    if id<=q.target {Event::Cancel(id)} else {Event::Other}
+}
+
+fn physical_cancel<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
+    ticket:&mut Option<u128>,reserved_after:usize,sleepers:usize,
+    Ghost(q):Ghost<Prefix>,Ghost(selected):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
+    ->(out:(Option<W>,Option<(u128,W)>,bool,Ghost<Prefix>))
+    requires btree_map_wf(old(waiting)),valid(q),q.live.contains(q.target),
+        writer==q.writer,used<=limit,
+        if writer {q.available==limit-used} else {q.available==used},
+        old(ticket).is_some(),old(waiting)@.dom().union(selected).contains(old(ticket).unwrap()),
+        forall|k:u128| #[trigger] old(waiting)@.dom().contains(k) ==> !selected.contains(k),
+        covers(old(waiting)@.dom(),selected,service_count(writer,used,limit)),
+        overdue.subset_of(old(waiting)@.dom().union(selected)),
+        reserved_after==overdue.remove(old(ticket).unwrap()).len(),
+        q.live==through(old(waiting)@.dom().union(selected),q.target),
+        q.selected==through(selected,q.target),q.overdue==through(overdue,q.target),
+    ensures btree_map_wf(final(waiting)),final(ticket).is_none(),
+        step(q,out.3@,cancel_event(q,old(ticket).unwrap())),
+        out.3@.live==q.live.remove(old(ticket).unwrap()),
+        out.3@.overdue==q.overdue.remove(old(ticket).unwrap()),
+        ({
+            let id=old(ticket).unwrap();
+            let chosen=match out.1 {
+                None=>selected.remove(id),Some((k,_))=>selected.remove(id).insert(k),
+            };
+            &&& out.3@.selected==through(chosen,q.target)
+            &&& out.3@.live==through(final(waiting)@.dom().union(chosen),q.target)
+        }),
+{
+    let ghost id=ticket.unwrap();
+    let (retired,forward,notify,marked)=cancel_live(waiting,writer,used,limit,ticket,
+        reserved_after,sleepers,Ghost(selected),Ghost(overdue));
+    let ghost chosen=match forward {
+        None=>selected.remove(id),Some((k,_))=>selected.remove(id).insert(k),
+    };
+    let ghost now=q.live.remove(id);
+    let ghost t=Prefix{live:now,selected:through(chosen,q.target),head:front(now),
+        overdue:through(marked@,q.target),..q};
+    proof {
+        let live=old(waiting)@.dom().union(selected);
+        assert(through(live.remove(id),q.target) =~= now);
+        assert(t.overdue =~= q.overdue.remove(id));
+        assert(t.overdue.subset_of(now));
+        assert(t.selected.subset_of(now));
+        if now.contains(q.target) {
+            assert(now.len()>0);
+            find_head(now);
+            assert forall|k:u128| #[trigger] now.contains(k) implies t.head<=k<=q.target by {
+                assert(q.live.contains(k));
+            }
+            covered_prefix(waiting@.dom(),chosen,q.target,demand(writer,q.available as nat));
+        }
+        assert(valid(t));
+        if id<=q.target {
+            assert(q.live.contains(id));
+            assert(!now.contains(id));
+        } else {
+            assert(now =~= q.live);
+            assert(q.selected.subset_of(t.selected));
+            assert(q.overdue =~= t.overdue);
+        }
+    }
+    (retired,forward,notify,Ghost(t))
+}
+
+spec fn poll_event(q:Prefix,id:u128,granted:bool)->Event {
+    if id<=q.target {Event::Poll(id)}
+    else if granted {Event::Later} else {Event::Other}
+}
+
+spec fn projected(q:Prefix,id:u128,granted:bool,chosen:Set<u128>,marked:Set<u128>)->Prefix {
+    let now=if granted {q.live.remove(id)} else {q.live};
+    Prefix{
+        live:now,selected:through(chosen,q.target),head:front(now),
+        overdue:through(marked,q.target),
+        available:if granted {(q.available-1) as usize} else {q.available},
+        ..q
+    }
+}
+
+// A later selected owner can consume only surplus units, even when
+// there are younger reservations not represented in the prefix.
+proof fn selected_step(q:Prefix,id:u128,granted:bool,live:Set<u128>,
+    selected:Set<u128>,overdue:Set<u128>,waiting:Set<u128>,chosen:Set<u128>,marked:Set<u128>)
+    requires valid(q),q.live.contains(q.target),selected.contains(id),selected.subset_of(live),
+        overdue.subset_of(live),
+        q.live==through(live,q.target),q.selected==through(selected,q.target),
+        q.overdue==through(overdue,q.target),
+        granted==(q.available>ahead(overdue,id).len()),
+        selected.remove(id).subset_of(chosen),
+        waiting.union(chosen)==if granted {live.remove(id)} else {live},
+        marked==if granted {overdue.remove(id)} else {overdue.insert(id)},
+        covers(waiting,chosen,demand(q.writer,if granted {(q.available-1) as nat} else {q.available as nat})),
+    ensures ({
+        let t=projected(q,id,granted,chosen,marked);
+        &&& step(q,t,poll_event(q,id,granted))
+        &&& t.live==through(waiting.union(chosen),q.target)
+    }),
+{
+    let t=projected(q,id,granted,chosen,marked);
+    assert(t.live =~= through(waiting.union(chosen),q.target));
+    assert(t.overdue.subset_of(t.live));
+    assert(t.selected.subset_of(t.live));
+    if t.live.contains(q.target) {
+        assert(t.live.len()>0);
+        find_head(t.live);
+        assert forall|k:u128| #[trigger] t.live.contains(k) implies t.head<=k<=q.target by {
+            assert(q.live.contains(k));
+        }
+        covered_prefix(waiting,chosen,q.target,demand(q.writer,t.available as nat));
+    }
+    assert(valid(t));
+    if id<=q.target {
+        assert(q.selected.contains(id));
+        assert(q.live.contains(id));
+        assert(ahead(q.overdue,id) =~= ahead(overdue,id));
+        if granted {
+            assert(!t.live.contains(id));
+        } else {
+            assert(t.overdue.contains(id));
+            assert(q.overdue.subset_of(t.overdue));
+            assert(q.selected.remove(id).subset_of(t.selected));
+        }
+    } else {
+        assert(t.live =~= q.live);
+        assert(t.overdue =~= q.overdue);
+        assert(q.selected.subset_of(t.selected));
+        if granted {
+            assert(q.overdue.subset_of(ahead(overdue,id)));
+            vstd::set_lib::lemma_len_subset(q.overdue,ahead(overdue,id));
+        }
+    }
+}
+
+fn physical_selected<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
+    id:u128,wake:W,available:usize,older:usize,
+    Ghost(q):Ghost<Prefix>,Ghost(selected):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
+    ->(out:(bool,Option<W>,Option<(u128,W)>,Ghost<Prefix>))
+    requires btree_map_wf(old(waiting)),valid(q),q.live.contains(q.target),
+        writer==q.writer,used<=limit,available==q.available,
+        if writer {available==limit-used} else {available==used},
+        older==ahead(overdue,id).len(),selected.contains(id),
+        forall|k:u128| #[trigger] old(waiting)@.dom().contains(k) ==> !selected.contains(k),
+        covers(old(waiting)@.dom(),selected,service_count(writer,used,limit)),
+        overdue.subset_of(old(waiting)@.dom().union(selected)),
+        q.live==through(old(waiting)@.dom().union(selected),q.target),
+        q.selected==through(selected,q.target),q.overdue==through(overdue,q.target),
+    ensures btree_map_wf(final(waiting)),out.0==(available>older),
+        step(q,out.3@,poll_event(q,id,out.0)),
+        out.0 ==> out.1==Some(wake),
+        !out.0 ==> out.1.is_none() && final(waiting)@.contains_key(id) && final(waiting)@[id]==wake,
+        ({
+            let chosen=match out.2 {
+                None=>selected.remove(id),Some((k,_))=>selected.remove(id).insert(k),
+            };
+            &&& out.3@.selected==through(chosen,q.target)
+            &&& out.3@.live==through(final(waiting)@.dom().union(chosen),q.target)
+        }),
+{
+    let granted=admits(available,older);
+    let ghost live=old(waiting)@.dom().union(selected);
+    assert(!waiting@.contains_key(id));
+    let (retired,forward,marked)=if granted {
+        let next=finish_turn(waiting,writer,used,limit,id,Ghost(selected));
+        (Some(wake),next,Ghost(overdue.remove(id)))
+    } else {
+        let (next,marked)=covered_retry(waiting,id,wake,available,Ghost(overdue),Ghost(selected),Ghost(writer));
+        (None,next,marked)
+    };
+    let ghost chosen=match forward {
+        None=>selected.remove(id),Some((k,_))=>selected.remove(id).insert(k),
+    };
+    proof {
+        if let Some((k,_))=forward {
+            assert(old(waiting)@.dom().contains(k));
+            assert(!selected.contains(k));
+        }
+        assert(selected.subset_of(live));
+        assert(selected.remove(id).subset_of(chosen));
+        if granted {
+            assert(waiting@.dom().union(chosen) =~= live.remove(id));
+        } else {
+            assert(waiting@.dom().union(chosen) =~= live);
+        }
+        selected_step(q,id,granted,live,selected,overdue,waiting@.dom(),chosen,marked@);
+    }
+    (granted,retired,forward,Ghost(projected(q,id,granted,chosen,marked@)))
+}
+
+// An operation without an earlier selection can consume one unit only
+// on the surplus branch. A fresh ticket is above the fixed target, so
+// waiting does not enter the prefix. This does not cover a batch swap.
+fn physical_fresh(available:usize,reserved:usize,exhausted:bool,
+    Ghost(q):Ghost<Prefix>,Ghost(overdue):Ghost<Set<u128>>)
+    ->(out:(bool,Ghost<Prefix>))
+    requires valid(q),q.live.contains(q.target),available==q.available,
+        reserved==overdue.len(),q.overdue==through(overdue,q.target),
+    ensures out.0==(!exhausted && available>reserved),
+        step(q,out.1@,if out.0 {Event::Later} else {Event::Other}),
+        out.1@.live==q.live,out.1@.overdue==q.overdue,out.1@.selected==q.selected,
+        !out.0 ==> out.1@==q,
+{
+    let ready=unreserved(available,reserved)>0;
+    if ready && !exhausted {
+        let ghost t=Prefix{available:(q.available-1) as usize,..q};
+        proof {
+            assert(q.overdue.subset_of(overdue));
+            vstd::set_lib::lemma_len_subset(q.overdue,overdue);
+            assert(demand(q.writer,t.available as nat)<=demand(q.writer,q.available as nat));
+            let keys=q.live.difference(q.selected);
+            assert forall|k:u128| #[trigger] keys.contains(k) implies
+                demand(q.writer,t.available as nat)<=ahead(q.selected,k).len() by {
+                assert(demand(q.writer,q.available as nat)<=ahead(q.selected,k).len());
+            }
+            assert(valid(t));
+        }
+        (true,Ghost(t))
+    } else {
+        (false,Ghost(q))
+    }
+}
+
 // These projections retain younger map entries. The finite prefix is
 // fixed by the ticket, not by the current population of the queue.
 fn first_loss<W>(waiting:&mut BTreeMap<u128,W>,id:u128,wake:W,

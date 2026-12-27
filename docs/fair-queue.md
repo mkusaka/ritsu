@@ -41,9 +41,25 @@ unit and overdue with supply. Before the first loss the unit may be
 taken but selection persists. The first lost poll establishes the
 reservation. Later arrivals can then take only surplus units. Removing
 a ticket decreases rank even if the next oldest starts in the first
-phase. The model needs no bound on newer traffic. The `first_supply` and
-`first_loss` clients call minimum extraction and retry restoration on
-the concrete observer map, including younger registrations. Negative controls
+phase. The model needs no bound on newer traffic. The `physical_supply`
+client projects the full observer map after each supplied item or slot.
+Truncating at the target preserves every earlier selection, so younger
+keys need not be absent. This includes the case where writers already
+have an outstanding turn and no additional callback is selected.
+The `physical_cancel` client recomputes the least live key after a
+withdrawal. Cancelling a younger key outside the prefix is an internal
+step that may still forward an observer into the prefix. Cancelling the
+target makes its absence permanent in the temporal model.
+`physical_selected` checks the admission comparison, retry restoration
+and writer handoff. A successful younger poll projects to consumption
+of a surplus unit. A failed younger poll can restore itself and forward
+an older observer without consuming any supply. An exhausted poll
+that defers is an internal step. The budget and payload client below
+checks those branches separately. `physical_fresh` checks the surplus
+rule for a caller without an earlier selection, under the same prefix.
+
+The `first_supply` and `first_loss` clients call minimum extraction and
+retry restoration on the concrete observer map. Negative controls
 allow a lost selection or a missed reservation, remove protection or
 count an unrelated poll as service.
 
@@ -76,6 +92,12 @@ The argument excludes withdrawals of unconsumed rendezvous offers and
 closing the channel.
 
 ## Blocking batches
+
+A successful batch receive is a supply event for waiting writers.
+`physical_writer_batch` checks the same selection as the executable
+drain proof. Releasing one or many slots requires the same initial turn.
+Later writers pass it on while space remains. This extension concerns
+writer service only.
 
 The reader service theorem applies to single-item operations. A competing
 `recv_batch_blocking` waits for an unreserved item and then takes the
