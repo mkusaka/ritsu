@@ -1361,3 +1361,57 @@ fn release_window<H,W>(live:&mut usize,armed:bool,waiter_slot:&mut Option<H>,
     (owner,general,pinned)
 }
 }
+
+// A selected cancellation calls wake_oldest. Dropping the cancelled future
+// may immediately fill that slot. A failed retry must preserve the payload
+// and the old ticket until the replacement returns its credit.
+verus! {
+#[verifier::spinoff_prover]
+fn forwarded_refill<F,W,H>(queue:&mut Queue<W>,chosen:u64,id:u64,
+        inbox:&mut Locked<F,H>,cap:usize,directory:bool,worker:H,
+        replacement:F,other:u64,pending:&mut Option<F>,join:u64,again:W,last:W)
+        ->(out:(W,Option<H>,(bool,F,u64),W,Option<H>,W))
+    requires valid(*old(queue)),!old(queue).parked@.contains_key(chosen),
+        first(old(queue).parked@,Some(id)),chosen < id,
+        !old(inbox).closed,!old(inbox).refusing,old(inbox).live+1==cap,
+        old(inbox).queue.len()==0,old(inbox).movable==0,old(pending).is_some(),
+    ensures valid(*final(queue)),final(queue).next==old(queue).next,
+        final(queue).parked@==old(queue).parked@.remove(id),final(pending).is_none(),
+        out==(old(queue).parked@[id],old(inbox).waiter,(false,replacement,other),again,Some(worker),last),
+        final(inbox).live==cap,final(inbox).queue.len()==1,
+        final(inbox).queue@[0]==(false,old(pending).unwrap(),join),
+{
+    let ghost initial=queue.parked@;
+    let (_,due)=cancel(queue,Some(chosen));
+    assert(queue.parked@ =~= initial);
+    let key=minimum(&queue.parked);
+    assert(key==Some(id));
+    let (_,first_wake)=forward(queue,due,key).unwrap();
+    let (installed,notice)=locked_submit(inbox,cap,0,false,directory,replacement,other);
+    assert(installed==Ok(other));
+    let mut ticket=Some(id);
+    let retired=register(queue,&mut ticket,again);
+    assert(retired.is_none());
+    let (full,empty)=locked_retry(inbox,cap,0,false,directory,pending,join);
+    assert(full==Poll::Pending && empty.is_none());
+    assert(*pending==*old(pending));
+    let (claimed,more,stopped)=locked_dispatch(inbox,directory,worker,true);
+    assert(claimed==Some((false,replacement,other)));
+    assert(!more && !stopped && inbox.queue.len()==0);
+    assert(queue.parked@ =~= initial.insert(id,again));
+    assert forall|k:u64| #[trigger] queue.parked@.contains_key(k) implies id<=k by {
+        if k!=id {assert(initial.contains_key(k));}
+    }
+    let next=minimum(&queue.parked);
+    assert(next==Some(id));
+    let (_,second_wake)=forward(queue,true,next).unwrap();
+    let displaced=register(queue,&mut ticket,last);
+    assert(displaced.is_none());
+    let (accepted,ready)=locked_retry(inbox,cap,1,false,directory,pending,join);
+    assert(accepted==Poll::Ready(Ok(join)));
+    let (removed,relay)=cancel(queue,ticket.take());
+    assert(!relay);
+    assert(queue.parked@ =~= initial.remove(id));
+    (first_wake,notice,claimed.unwrap(),second_wake,ready,removed.unwrap())
+}
+}

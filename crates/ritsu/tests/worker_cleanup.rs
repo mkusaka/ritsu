@@ -1050,3 +1050,67 @@ fn abandoning_join_all_releases_only_the_busy_and_unstarted_charges() {
     assert_eq!(unexpected.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     assert!(disposed.try_recv().is_err());
 }
+
+#[test]
+fn worker_finishes_during_borrowed_group_observer_drop() {
+    use std::{
+        future::Future,
+        sync::{Arc, Mutex},
+        task::{Context, Wake, Waker},
+    };
+
+    struct Release {
+        resume: mpsc::Sender<()>,
+        published: Mutex<mpsc::Receiver<()>>,
+        report: mpsc::Sender<bool>,
+    }
+    impl Wake for Release {
+        fn wake(self: Arc<Self>) {
+            let _ = self.report.send(false);
+        }
+    }
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let released = self.resume.send(()).is_ok();
+            let proof = self.published.get_mut().unwrap().recv_timeout(LIMIT);
+            let _ = self.report.send(released && proof.is_ok());
+        }
+    }
+
+    let rt = Runtime::new(1, 2).unwrap();
+    let (resume, gate) = mpsc::channel();
+    let (started, busy) = mpsc::channel();
+    let (log, disposed) = mpsc::channel();
+    let mut group = rt.group();
+    group
+        .spawn(async move {
+            started.send(()).unwrap();
+            gate.recv_timeout(LIMIT).unwrap();
+            Output(log)
+        })
+        .unwrap();
+    busy.recv_timeout(LIMIT).unwrap();
+    let (signal, published) = mpsc::channel();
+    let witness = rt.spawn(async move { signal.send(()).unwrap() }).unwrap();
+    let (report, outcome) = mpsc::channel();
+    {
+        let mut wait = std::pin::pin!(group.join_all());
+        let wake = Waker::from(Arc::new(Release {
+            resume,
+            published: Mutex::new(published),
+            report,
+        }));
+        let mut cx = Context::from_waker(&wake);
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        drop(wake);
+        assert!(outcome.try_recv().is_err());
+    }
+    assert!(outcome.recv_timeout(LIMIT).unwrap());
+    rt.block_on(witness).unwrap();
+    assert_eq!(
+        disposed.recv_timeout(LIMIT).unwrap(),
+        thread::current().id()
+    );
+    assert_eq!(outcome.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert_eq!(disposed.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+}

@@ -947,7 +947,53 @@ destructor queries capacity and panics. The collected output observes both
 outstanding jobs, the abandoned late output observes only the unstarted job,
 and that future observes its own reservation until its destructor finishes.
 
-The proof takes the prefix, remaining deque and ghost identities at a supplied
-cut. It assumes the async state machine keeps these disjoint, invokes both
-cleanups on cancellation and isolates unwinding user code. It does not verify
-compiler-generated drop glue or impose an order on concurrent callbacks.
+The executable client `cancel_after_prefix` derives both portions from a
+single deque. It models `front_mut()?` on a nonempty deque by mutable index
+zero. For each successful wait it observes a finished slot, checks that it is
+taken and runs the production handle removal. The resulting values and the
+remaining children partition the input by position. Their filtered union
+preserves the original set of outstanding jobs.
+
+The caller supplies a snapshot with each completed slot at its observation
+cut, the number of completed waits and the remaining slots at abandonment.
+This assumes the async state machine runs both cleanups on cancellation
+and isolates unwinding user code. It does not verify compiler-generated
+drop glue or impose an order on concurrent callbacks.
+
+### Borrowed observer retirement
+
+For a newly installed parent observer, `abandon_pending` checks all three
+possible positions of worker resolution relative to unregister and final
+withdrawal. Early resolution owns the observer for notification. Otherwise
+unregister returns it to the dropping caller. A result arriving in the gap
+belongs to the finished slot, while a later result returns to the worker.
+The proof executes `observe`, `unregister`, `resolve_pair` and `withdraw_pair`.
+It assumes serialized actions, a successful observer clone and a supplied
+worker result. A control leaves the borrowed observer installed.
+
+The regression `worker_finishes_during_borrowed_group_observer_drop` blocks
+the owner until the registered waker is destroyed. The destructor waits
+for a second job on the same worker to witness publication before returning.
+The abandoned output must then be disposed of by the group caller. This also
+checks that no receipt mutex is held across observer destruction.
+
+### Reentrant cancellation of a group admission
+
+The selected-ticket argument gives the successor a retry, without reserving
+the free seat. In `cancelled_group_admission_can_refill_before_the_forwarded_retry`
+the destructor of a never-polled group submission takes the seat itself.
+The successor sees Full on its forwarded retry, keeps the same future and
+receives another notification after the replacement is cancelled. The
+existing child stays in the group until explicitly aborted and joined.
+This checks one controlled order of user destructor reentry, outside the
+scope of the serialized admission proofs.
+
+The executable projection `forwarded_refill` composes this order for one
+open lane with one spare slot. It runs ticket removal, minimum-key selection,
+a competing submission and two retry attempts with the replacement's
+dispatch between them. The failed attempt keeps the same pending future.
+The successful attempt publishes it exactly once, leaving the original
+unrelated registrations unchanged. The check assumes the competing task
+returns its single credit, the corresponding notifications run normally and
+no other claimant intervenes. A control omits the final credit drain input
+and breaks the acceptance check.

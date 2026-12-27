@@ -257,5 +257,121 @@ pub(super) fn retire_members<B,R,O>(handles:&mut VecDeque<Member<B,R,O>>,
     }
     log
 }
+
+pub(super) open spec fn ready<B,R,O>(entry:Member<B,R,O>)->bool {
+    &&& complete(entry)
+    &&& entry.0.1 is Finished
+}
+
+pub(super) open spec fn observed_job<B,R,O>(entry:Member<B,R,O>,item:(R,Ghost<Job>))->bool {
+    &&& entry.0.1==Slot::<R,O>::Finished(item.0)
+    &&& item.1@==entry.1@
+}
+
+// At each successful wait the child is still attached until observation.
+// The production front_mut()? on a nonempty deque is modeled by index zero.
+fn take_completed<B,R,O>(handles:&mut VecDeque<Member<B,R,O>>)->(item:(R,Ghost<Job>))
+    requires old(handles)@.len()>0,ready(old(handles)@[0]),
+    ensures observed_job(old(handles)@[0],item),final(handles)@==old(handles)@.drop_first(),
+{
+    let ghost prior=handles@;
+    let front=&mut handles[0];
+    let (slot,unused)=observe(&mut front.0.1,None);
+    let Slot::Finished(value)=slot else {assert(false);unreachable!()};
+    assert(unused.is_none());
+    if cfg!(skip_consumed_member_control) {return (value,front.1);}
+    assert(handles@[0].0.1==Slot::<R,O>::Taken);
+    assert(handles@[0].1==prior[0].1);
+    assert(handles@.drop_first() =~= prior.drop_first());
+    let head=take_ready(handles).unwrap();
+    (value,head.1)
+}
+
+#[verifier::spinoff_prover]
+pub(super) fn collect_prefix<B,R,O>(handles:&mut VecDeque<Member<B,R,O>>,count:usize)
+    ->(items:Vec<(R,Ghost<Job>)>)
+    requires count<=old(handles)@.len(),
+        forall|i:int|0<=i<count ==> #[trigger] ready(old(handles)@[i]),
+    ensures items.len()==count,final(handles)@.len()+count==old(handles)@.len(),
+        forall|i:int|0<=i<count ==> #[trigger] observed_job(old(handles)@[i],items@[i]),
+        forall|i:int|0<=i<final(handles)@.len() ==> #[trigger] final(handles)@[i]==old(handles)@[count+i],
+{
+    let ghost source=handles@;
+    let mut items=Vec::<(R,Ghost<Job>)>::new();
+    while items.len()<count
+        invariant source==old(handles)@,items.len()<=count<=source.len(),
+            items.len()+handles@.len()==source.len(),
+            forall|i:int|0<=i<count ==> #[trigger] ready(source[i]),
+            forall|i:int|0<=i<items.len() ==> #[trigger] observed_job(source[i],items@[i]),
+            forall|i:int|0<=i<handles@.len() ==> #[trigger] handles@[i]==source[items.len()+i],
+        decreases count-items.len(),
+    {
+        let ghost before=handles@;
+        let ghost prior=items@;
+        assert(before[0]==source[prior.len() as int]);
+        assert(ready(source[prior.len() as int]));
+        let result=take_completed(handles);
+        items.push(result);
+        proof {
+            assert forall|i:int|0<=i<items.len() implies #[trigger] observed_job(source[i],items@[i]) by {
+                if i<prior.len() {
+                    assert(observed_job(source[i],prior[i]));
+                } else {
+                    assert(i==prior.len() && items@[i]==result);
+                }
+            }
+            assert forall|i:int|0<=i<handles@.len() implies
+                #[trigger] handles@[i]==source[items.len()+i] by {
+                assert(handles@[i]==before[i+1]);
+            }
+        }
+    }
+    items
+}
+
+// A borrowed wait installed an observer, returned Pending and was then
+// dropped with its group. Resolution can precede removal, occur between
+// removal and withdrawal or follow both.
+#[verifier::spinoff_prover]
+fn abandon_pending<B,R,O>(entry:Member<B,R,O>,observer:O,early:bool,middle:bool)
+    ->(out:(Slot<R,O>,Option<B>,Option<O>,Option<O>,Retired<B,R,O>))
+    requires complete(entry),entry.0.1 is Waiting,
+    ensures out.0==entry.0.1,out.4.1@==entry.1@,
+        if early {
+            &&& out.1==match entry.0.0 {Some(w)=>w,None=>None}
+            &&& out.2==Some(observer) && out.3.is_none()
+            &&& out.4.0.0.is_none() && out.4.0.2.is_none()
+            &&& out.4.0.1==Slot::<R,O>::Finished(entry.0.2.unwrap())
+        } else if middle {
+            &&& out.1==match entry.0.0 {Some(w)=>w,None=>None}
+            &&& out.2.is_none() && out.3==Some(observer)
+            &&& out.4.0.0.is_none() && out.4.0.2.is_none()
+            &&& out.4.0.1==Slot::<R,O>::Finished(entry.0.2.unwrap())
+        } else {
+            &&& out.1.is_none() && out.2.is_none() && out.3==Some(observer)
+            &&& out.4.0.0==match entry.0.0 {Some(w)=>w,None=>None}
+            &&& out.4.0.1==Slot::<R,O>::Waiting(None) && out.4.0.2==entry.0.2
+        },
+{
+    let ((mut worker,mut slot,mut later),job)=entry;
+    let (previous,unused)=observe(&mut slot,Some(observer));
+    assert(unused.is_none());
+    let (released,signal)=if early {
+        let value=later.take().unwrap();
+        let (old,result)=resolve_pair(&mut worker,&mut slot,value);
+        let Ok(wake)=result else {assert(false);unreachable!()};
+        (old,wake)
+    } else {(None,None)};
+    let removed=if cfg!(leave_borrowed_observer_control) {None} else {unregister(&mut slot)};
+    assert(!early ==> removed==Some(observer));
+    let (released,signal)=if !early && middle {
+        let value=later.take().unwrap();
+        let (old,result)=resolve_pair(&mut worker,&mut slot,value);
+        let Ok(wake)=result else {assert(false);unreachable!()};
+        (old,wake)
+    } else {(released,signal)};
+    let token=withdraw_member(((worker,slot,later),job));
+    (previous,released,signal,removed,token)
+}
 }
 }

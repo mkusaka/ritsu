@@ -306,3 +306,77 @@ fn abandon_join_all<B,R,O,D:Fn((R,Ghost<Job>))>(items:Vec<(R,Ghost<Job>)>,
     (prefix.1,tail)
 }
 }
+
+use group_drop::{ready,observed_job,collect_prefix};
+verus! {
+proof fn split_charges<B,R,O>(source:Seq<Member<B,R,O>>,items:Seq<(R,Ghost<Job>)>,
+        tail:Seq<Member<B,R,O>>,held:Set<Job>)
+    requires items.len()+tail.len()==source.len(),
+        forall|i:int|0<=i<items.len() ==> #[trigger] observed_job(source[i],items[i]),
+        forall|i:int|0<=i<tail.len() ==> #[trigger] tail[i]==source[items.len()+i],
+    ensures charges(items,tail,held)==reservations(source,held),
+    decreases items.len(),
+{
+    if items.len()==0 {
+        assert(source =~= tail);
+        assert(charges(items,tail,held) =~= reservations(tail,held));
+    } else {
+        let rest=source.drop_first();
+        let done=items.drop_first();
+        assert(observed_job(source[0],items[0]));
+        assert forall|i:int|0<=i<done.len() implies #[trigger] observed_job(rest[i],done[i]) by {
+            assert(observed_job(source[i+1],items[i+1]));
+        }
+        assert forall|i:int|0<=i<tail.len() implies #[trigger] tail[i]==rest[done.len()+i] by {
+            assert(tail[i]==source[items.len()+i]);
+        }
+        split_charges(rest,done,tail,held);
+        assert(charges(items,tail,held) =~= reservations(source,held));
+    }
+}
+
+// A completed prefix and an abandoned suffix are derived from one deque.
+// Each input index is disposed of in the first phase or withdrawn in the second.
+#[verifier::spinoff_prover]
+fn cancel_after_prefix<B,R,O,D:Fn((R,Ghost<Job>))>(
+        handles:&mut VecDeque<Member<B,R,O>>,count:usize,dispose:D,
+        Ghost(model):Ghost<TempPred<Epoch>>,Ghost(start):Ghost<Epoch>)
+        ->(out:(Ghost<Seq<(R,Ghost<Job>)>>,Vec<Retired<B,R,O>>))
+    requires valid(start.a,start.cap),valid(start.b,start.cap),start.a.held.disjoint(start.b.held),
+        start.due==reservations(old(handles)@,start.a.held.union(start.b.held)),
+        count < old(handles)@.len(),
+        forall|i:int|0<=i<count ==> #[trigger] ready(old(handles)@[i]),
+        forall|i:int|count<=i<old(handles)@.len() ==> #[trigger] complete(old(handles)@[i]),
+        forall|v:(R,Ghost<Job>)| #[trigger] dispose.requires((v,)),
+        model.entails(always(lift_action(group_next()))),model.entails(weak_fairness(group_service())),
+    ensures final(handles)@.len()==0,out.0@.len()==count,count+out.1.len()==old(handles)@.len(),
+        forall|i:int|0<=i<count ==> #[trigger] observed_job(old(handles)@[i],out.0@[i])
+            && dispose.ensures((out.0@[i],),()),
+        forall|i:int|0<=i<out.1.len() ==> #[trigger] accounts(old(handles)@[count+i],out.1@[i]),
+        start.due==charges(out.0@,out.1@,start.a.held.union(start.b.held)),
+        model.entails(lift_state(|s:Epoch|s==start).leads_to(lift_state(returned(start)))),
+{
+    let ghost source=handles@;
+    let items=collect_prefix(handles,count);
+    let ghost tail=handles@;
+    proof {
+        split_charges(source,items@,tail,start.a.held.union(start.b.held));
+        assert forall|i:int|0<=i<tail.len() implies #[trigger] complete(tail[i]) by {
+            assert(tail[i]==source[count+i]);
+            assert(complete(source[count+i]));
+        }
+    }
+    let out=abandon_join_all(items,handles,dispose,Ghost(model),Ghost(start));
+    proof {
+        assert forall|i:int|0<=i<count implies #[trigger] observed_job(source[i],out.0@[i])
+            && dispose.ensures((out.0@[i],),()) by {
+            assert(observed_job(source[i],items@[i]));
+        }
+        assert forall|i:int|0<=i<out.1.len() implies #[trigger] accounts(source[count+i],out.1@[i]) by {
+            assert(tail[i]==source[count+i]);
+            assert(accounts(tail[i],out.1@[i]));
+        }
+    }
+    out
+}
+}

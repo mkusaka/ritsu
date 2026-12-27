@@ -173,6 +173,22 @@ if "$verus" --cfg lose_group_payload_control --verify-only-module group_drop \
     exit 1
 fi
 echo 'Rejected losing the late worker result after group withdrawal.'
+if "$verus" --cfg skip_consumed_member_control --verify-only-module group_drop \
+   --verify-function take_completed crates/verus-async/proofs/group.rs >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'final(handles)@==old(handles)@.drop_first()' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected keeping a consumed handle in the abandoned group suffix.'
+if "$verus" --cfg leave_borrowed_observer_control --verify-only-module group_drop \
+   --verify-function abandon_pending crates/verus-async/proofs/group.rs >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(!early ==> removed==Some(observer))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected leaving a borrowed group observer installed through withdrawal.'
 
 if "$verus" --cfg skip_unstarted_abort_control --verify-root \
    --verify-function unstarted_abort crates/verus-async/proofs/completion_queue.rs >"$tmp/log" 2>&1 ||

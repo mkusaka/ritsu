@@ -1753,3 +1753,65 @@ fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
         }
     });
 }
+
+#[test]
+fn cancelled_group_admission_can_refill_before_the_forwarded_retry() {
+    struct Refill {
+        pool: ritsu::runtime::Spawner,
+        replacement: mpsc::Sender<ritsu::runtime::RemoteTask<()>>,
+    }
+    impl Future for Refill {
+        type Output = ();
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+            panic!("cancelled submission was polled");
+        }
+    }
+    impl Drop for Refill {
+        fn drop(&mut self) {
+            let task = self.pool.spawn(pending()).unwrap();
+            self.replacement.send(task).unwrap();
+        }
+    }
+
+    bounded(|| {
+        let rt = Runtime::new(1, 2).unwrap();
+        let mut group = rt.group();
+        group.spawn(pending::<()>()).unwrap();
+        let held = Held::new(&rt);
+        let selected = Arc::<Parent>::default();
+        let successor = Arc::<Parent>::default();
+        let marker = Arc::new(());
+        let mut next = std::pin::pin!(rt.spawn_wait(job(&marker)));
+        let (replacement, admitted) = mpsc::channel();
+        {
+            let refill = Refill {
+                pool: rt.spawner(),
+                replacement,
+            };
+            let mut wait = std::pin::pin!(group.spawn_wait(refill));
+            assert!(selected.poll(wait.as_mut()).is_pending());
+            assert!(successor.poll(next.as_mut()).is_pending());
+            held.finish();
+            assert_eq!((selected.wakes(), successor.wakes()), (1, 0));
+        }
+        let replacement = admitted.recv_timeout(LIMIT).unwrap();
+        assert_eq!(group.len(), 1);
+        assert_eq!((selected.wakes(), successor.wakes()), (1, 1));
+        // The forwarded notification is an opportunity to scan. The
+        // cancelled future's destructor has already occupied that slot.
+        assert!(successor.poll(next.as_mut()).is_pending());
+        assert_eq!(Arc::strong_count(&marker), 2);
+        replacement.abort();
+        assert!(rt.block_on(replacement).unwrap_err().is_cancelled());
+        assert_eq!((selected.wakes(), successor.wakes()), (1, 2));
+        let Poll::Ready(Ok(handle)) = successor.poll(next.as_mut()) else {
+            panic!("successor did not reuse returned capacity");
+        };
+        drop(rt.block_on(handle).unwrap());
+        assert_eq!(Arc::strong_count(&marker), 1);
+        group.abort_all();
+        let result = rt.block_on(group.join_next()).unwrap();
+        assert!(result.unwrap_err().is_cancelled());
+        assert!(group.is_empty());
+    });
+}

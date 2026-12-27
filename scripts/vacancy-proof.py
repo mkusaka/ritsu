@@ -488,6 +488,9 @@ if __name__ == '__main__':
                 raise RuntimeError(f'unexpected owner mutation result in {target}\n{run.stdout}')
             print(f'Rejected a swapped allocation receipt in {target}')
         controls = [
+            ('locked_retry(inbox,cap,1,false,directory,pending,join)',
+             'locked_retry(inbox,cap,0,false,directory,pending,join)',
+             'forwarded_refill', 'assertion failed'),
             ('if edit==LaneEdit::Take(0)', 'if edit==LaneEdit::Keep',
              'rank_step', 'assertion failed'),
             ('let binding=id;', 'let binding=victim;', 'checked_steal', 'postcondition not satisfied'),
