@@ -426,6 +426,23 @@ which is never polled holds up one unit and no more. The documentation of the ch
 says the opposite, and for senders the present code does not keep it either. So the code
 can go, once the proof of the queue is adapted, or stay as a shortcut.
 
+**A way to settle it for any number of waits.** The same script checks an invariant without
+the forwarding. It takes all states with up to seven waits in which the invariant holds,
+reachable or not, and each step keeps it. A lost wake contradicts it. The invariant:
+
+1. Whoever was never woken stands behind everybody who was, because selection takes the
+   oldest.
+2. Receivers: an overdue wait sleeps only if at least as many overdue ones precede it as
+   there are values. While somebody sleeps, one wait is awake for each value.
+3. Senders: while a place is free, the first overdue wait is awake, and somebody is.
+
+Why each step keeps it does not depend on the number of waits. A wait goes back to sleep only
+if the overdue ones before it cover all units, and by 2 and 3 one of those is awake. When
+one is served or dropped, the next to be woken is the oldest sleeper, which by 1 is the
+one that 2 and 3 ask for. A Verus proof of these three statements over sets of tickets, as
+proofs/fair_channel.rs has them, would settle the decision. Until then this is a check
+with a bound and an argument, not a proof.
+
 ## State
 
 | Step | State |
