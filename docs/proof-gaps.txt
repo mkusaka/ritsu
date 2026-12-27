@@ -44,6 +44,7 @@ direct  crates/ritsu/src/channel_hint.rs publish
 direct  crates/ritsu/src/compact.rs tick
 direct  crates/ritsu/src/coop.rs defer
 direct  crates/ritsu/src/coop.rs with_budget
+direct  crates/ritsu/src/future/set.rs drop
 direct  crates/ritsu/src/future/set.rs pop
 direct  crates/ritsu/src/future/set.rs register
 direct  crates/ritsu/src/future/set.rs retain

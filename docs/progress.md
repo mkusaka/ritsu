@@ -2172,3 +2172,24 @@ cross-platform checks are separate gates.
   history now feeds data and marker decisions. See the
   [scope and remaining assumptions](uring.md#frozen-batch-to-capacity-refund).
   Slot accounting does not independently prove kernel DMA termination.
+
+### Proof execution and authority boundaries
+
+- [All sixteen suites](https://github.com/mkusaka/ritsu/actions/runs/52040428530)
+  passed on `87feeb89`. The independent weak-memory job rejected the
+  unrelated-wake assumption but failed later on incompatible SC imports
+  and ambiguous counter macros. These inputs were separated. Keep the
+  combined weak run open until the replacement job passes.
+- Two workers per proof job use the same root list and isolated processes.
+  The [runtime](https://github.com/mkusaka/ritsu/actions/runs/52040910882/job/160909167388)
+  checked 110 roots in 106.20 s. The [libraries](https://github.com/mkusaka/ritsu/actions/runs/52040910882/job/160909167219)
+  checked 69 in 60.15 s. Set RITSU_PROOF_JOBS=1 to serialize. Failures
+  in any position still fail the runner after the other roots finish.
+- [Native checks](https://github.com/mkusaka/ritsu/actions/runs/52039234374/job/160903823393)
+  include the slot-255 collision regression and archived recovery replay.
+  [Mixed pressure records](soak.md#same-process-mixed-recovery) cover
+  79,200 recoveries across both processes.
+- The coverage ledger tracks ParentWait::drop as a new direct lock site.
+  Its exclusive mutable borrow excludes replacement by another waiter.
+  Cancellation removes only the parent registration. The actual lock
+  order and any concurrent selection remain separate from the model.

@@ -89,9 +89,9 @@ def project(code, poll=False):
                     "let mut hand=physical::empty_hand(); let mut queue=physical::initial();")
         code = once(code, "listener==expected,",
                     "listener==expected,hand.agrees(cursor,listener),")
-        code = once(code, "queue.advance(index);", "queue.advance(index); hand.idle(index,listener);")
         code = once(code, "let attempt=trace[index];", """let attempt=trace[index];
-            hand=physical::defer_hand(hand,cursor,listener,attempt.deferred);""")
+            hand=physical::defer_hand(hand,cursor,listener,attempt.deferred);
+            proof { hand.idle(index,listener); }""")
         code = once(code, "listener = Some(index);",
                     "hand=physical::enroll(hand,index,attempt.peer); listener = Some(index);")
         code = once(code, "assert(previous == Some(wait));", """assert(previous == Some(wait));
