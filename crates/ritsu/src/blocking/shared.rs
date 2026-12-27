@@ -15,6 +15,10 @@ use std::{
     time::Duration,
 };
 
+include!("elastic_steps.rs");
+macro_rules! elastic_items { ($($item:item)*) => { $($item)* }; }
+elastic_steps!(elastic_items);
+
 const MAX_THREADS: usize = 512;
 const QUEUE: usize = 1024;
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
@@ -179,7 +183,7 @@ impl Elastic {
     fn admit(self: &Arc<Self>, job: Job, place: OwnedPermit) -> io::Result<()> {
         let mut state = self.state.lock().unwrap();
         // Every idle thread will take one of the jobs already waiting.
-        if state.queue.len() >= state.idle && state.threads < state.limit {
+        if needs_worker(state.queue.len(), state.idle, state.threads, state.limit) {
             if let Err(error) = self.start(&mut state) {
                 // Any existing thread gets to the job eventually.
                 if state.threads == 0 {
@@ -187,7 +191,7 @@ impl Elastic {
                 }
             }
         }
-        state.queue.push_back((job, place));
+        offer_job(&mut state.queue, (job, place));
         drop(state);
         self.work.notify_one();
         Ok(())
@@ -203,16 +207,15 @@ impl Elastic {
         thread::Builder::new()
             .name(format!("ritsu-shared-{}", state.started))
             .spawn(move || pool.serve())?;
-        state.started += 1;
-        state.threads += 1;
-        state.idle += 1;
+        state.started = state.started.wrapping_add(1);
+        (state.threads, state.idle) = started_counts(state.threads, state.idle);
         Ok(())
     }
 
     fn serve(&self) {
         let mut state = self.state.lock().unwrap();
         loop {
-            if let Some((job, place)) = state.queue.pop_front() {
+            if let Some((job, place)) = take_job(&mut state.queue) {
                 state.idle -= 1;
                 drop(state);
                 // This can wake a submitter, through a waker of the user.
@@ -229,12 +232,11 @@ impl Elastic {
             state = next;
             // A job can arrive just as the wait ends. Its submitter counted on
             // this thread.
-            if wait.timed_out() && state.queue.is_empty() {
+            if timeout_exit(wait.timed_out(), state.queue.is_empty()) {
                 break;
             }
         }
-        state.idle -= 1;
-        state.threads -= 1;
+        (state.threads, state.idle) = retired_counts(state.threads, state.idle);
     }
 
     fn limit(&self, limit: usize) {

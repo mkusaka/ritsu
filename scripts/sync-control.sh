@@ -500,3 +500,14 @@ if "$verus" "$tmp/handshake/proofs/registration.rs" --verify-root --verify-funct
     exit 1
 fi
 echo 'Rejected swapping the replaced observer with terminal cleanup.'
+
+mkdir -p "$tmp/src/blocking"
+cp crates/ritsu/proofs/elastic.rs "$tmp/proofs/"
+sed 's/expired \&\& empty/expired/' crates/ritsu/src/blocking/elastic_steps.rs >"$tmp/src/blocking/elastic_steps.rs"
+if "$verus" "$tmp/proofs/elastic.rs" --verify-root --verify-function timeout_exit >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'out==($x && $e)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected abandoning a queued job when the last idle worker times out.'

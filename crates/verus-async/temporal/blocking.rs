@@ -2,6 +2,7 @@
 // Selected is dispatch and Observed is terminal disposition of the reply.
 include!("service.rs");
 include!("../../ritsu/proofs/blocking.rs");
+mod elastic { include!("../../ritsu/proofs/elastic.rs"); }
 
 verus! {
 fn project_dispatch<S>(q:&mut VecDeque<S>,closed:bool,Ghost(rank):Ghost<nat>) -> (sender:S)
@@ -12,6 +13,18 @@ fn project_dispatch<S>(q:&mut VecDeque<S>,closed:bool,Ghost(rank):Ghost<nat>) ->
             else { Wait::Queued((rank-1) as nat) }),
 {
     jobs::dispatch(q,closed)
+}
+
+fn project_elastic_dispatch<J,P>(q:&mut VecDeque<(J,P)>,threads:usize,idle:usize,
+    limit:usize,Ghost(rank):Ghost<nat>)
+    ->(entry:(J,P))
+    requires rank<old(q)@.len(),0<idle<=threads,limit>0,
+    ensures entry==old(q)@[0],
+        rank>0 ==> final(q)@[rank-1]==old(q)@[rank as int],
+        handoff()(Wait::Queued(rank),if rank==0 {Wait::Selected}
+            else {Wait::Queued((rank-1) as nat)}),
+{
+    elastic::serve(q,threads,idle,limit).2.unwrap()
 }
 
 fn project_reply<T,E>(pending:bool,result:Result<T,E>)->(out:(Slot<T>,Option<T>,Option<E>))

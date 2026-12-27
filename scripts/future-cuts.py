@@ -350,3 +350,53 @@ if __name__ == "__main__":
             continue
         raise ValueError(f"retirement mutation unexpectedly succeeded: {operation}")
     print("Output retirement cuts matched, twelve source mutations rejected")
+
+
+def check_elastic(text):
+    """Guard the lock and callback boundaries around the elastic FIFO proof."""
+    if body(text, "fn admit(") != compact("""
+        let mut state=self.state.lock().unwrap();
+        if needs_worker(state.queue.len(),state.idle,state.threads,state.limit){
+            if let Err(error)=self.start(&mut state){
+                if state.threads==0{return Err(error);}
+            }
+        }
+        offer_job(&mut state.queue,(job,place));
+        drop(state);
+        self.work.notify_one();
+        Ok(())
+    """):
+        raise ValueError("review elastic admission ownership")
+    if body(text, "fn serve(") != compact("""
+        let mut state=self.state.lock().unwrap();
+        loop {
+            if let Some((job,place))=take_job(&mut state.queue){
+                state.idle-=1;
+                drop(state);
+                let _=isolated(||drop(place));
+                job();
+                state=self.state.lock().unwrap();
+                state.idle+=1;
+                continue;
+            }
+            if state.threads>state.limit{break;}
+            let(next,wait)=self.work.wait_timeout(state,self.keep_alive).unwrap();
+            state=next;
+            if timeout_exit(wait.timed_out(),state.queue.is_empty()){break;}
+        }
+        (state.threads,state.idle)=retired_counts(state.threads,state.idle);
+    """):
+        raise ValueError("review elastic dispatch, permit disposal or idle retirement")
+
+
+if __name__ == "__main__":
+    elastic = source("crates/ritsu/src/blocking/shared.rs")
+    check_elastic(elastic)
+    for cut in ("ifstate.threads==0", "self.work.notify_one();", "drop(state);",
+                "let_=isolated(||drop(place));", "state.queue.is_empty()"):
+        try:
+            check_elastic(elastic.replace(cut, ""))
+        except ValueError:
+            continue
+        raise ValueError(f"unnoticed elastic pool mutation: {cut}")
+    print("Elastic worker cuts matched, five mutations rejected")

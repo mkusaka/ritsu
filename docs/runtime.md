@@ -980,3 +980,21 @@ cancellation on the old handle. The current task's strong count must
 stay unchanged. An embedded old wake retains its cleared body through
 its last use. With a separate signal, the old task already has zero
 strong references. A retained weak handle may still reserve storage.
+
+## Shared blocking worker admission
+
+A queue and worker counts live under a single lock. This makes it
+possible to check the [admission and dispatch steps](../crates/ritsu/proofs/elastic.rs)
+with owned pairs of jobs and permits. A failed launch rejects a job only
+when no worker exists. The diagnostic thread-name sequence wraps at
+platform width so incrementing it cannot panic after the OS starts a
+worker. Live and idle counts are tracked separately. A worker rechecks the queue when an idle wait
+expires. It may not exit with pending work. The [temporal client](../crates/verus-async/temporal/blocking.rs)
+relates each FIFO removal to the number of jobs ahead of a target.
+A [Loom model](../crates/ritsu/loom/tests/elastic.rs) races the last
+worker's timeout with submission, including a refused replacement thread.
+
+The proof assumes a permit before admission, mutex serialization, and
+that the OS either starts a requested worker or returns an error. Eventual
+service also requires the process to remain alive, workers to be scheduled,
+and running closures and callback cleanup to finish.
