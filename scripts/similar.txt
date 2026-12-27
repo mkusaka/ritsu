@@ -31,3 +31,11 @@ ritsu/channel/rendezvous.rs:channel ~ ritsu/mailbox.rs:channel
 
 # One adds a date and one does not. Both only call write_head.
 ritsu-http/proto/encode.rs:encode_dated_response ~ ritsu-http/proto/encode.rs:encode_response
+
+# Each forwards to the spawner and adds its own bookkeeping. The signature is the
+# larger part, because the returned future is not an async function.
+ritsu/runtime.rs:spawn_wait ~ ritsu/runtime.rs:spawn_wait
+ritsu/runtime.rs:spawn_wait ~ ritsu/runtime/join_set.rs:spawn_wait
+
+# Trait methods of different streams, each a call to append_from in its own wait.
+ritsu-tls/stream.rs:read_append ~ ritsu/io/split.rs:read_append
