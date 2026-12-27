@@ -1093,13 +1093,15 @@ fn refill_after_prefix<H,T,E>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<
             match submission {
                 Err(error)=>out.3==Err(error) && final(queue)@==suffix &&
                     consistent(final(tasks),recycle(chain,out.0.index,out.0.generation),active.remove(out.0.index)),
-                Ok(next)=>{
-                    let fresh=out.3.unwrap();
-                    &&& out.3.is_ok() && fresh.index==out.0.index && fresh.generation>out.0.generation
-                    &&& super::valid_key(final(tasks),fresh)
-                    &&& final(tasks).slots@[fresh.index as int].value.unwrap().0==Some(next)
-                    &&& final(queue)@==suffix.push(fresh)
-                    &&& consistent(final(tasks),chain,active)
+                Ok(next)=>match out.3 {
+                    Err(_)=>false,
+                    Ok(fresh)=>{
+                        &&& fresh.index==out.0.index && fresh.generation>out.0.generation
+                        &&& super::valid_key(final(tasks),fresh)
+                        &&& final(tasks).slots@[fresh.index as int].value.unwrap().0==Some(next)
+                        &&& final(queue)@==suffix.push(fresh)
+                        &&& consistent(final(tasks),chain,active)
+                    },
                 },
             }
         }),
