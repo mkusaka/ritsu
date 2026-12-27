@@ -12,6 +12,26 @@ locked queue and safe storage first. A queue or allocation optimization must
 preserve the same observable contract. Do not make the proof depend on either
 optimization shipping.
 
+## Direction from 2026-12-27
+
+The owner set these goals: goroutine-level lightweight M:N tasks, proofs with
+the same standing as tests, little unsafe code, an easy API, a simple design and
+a small binary with few dependencies. Compare with Tokio on several cores, with
+smol for single-thread cost and size, and with Go for spawn, switch and idle
+memory.
+
+| Order | Step | State |
+| --- | --- | --- |
+| 1 | Bound the shutdown of HTTP services and the demo | In progress, Group L |
+| 2 | One performance baseline against Tokio, smol and Go | After 1, Group L |
+| 3 | Prototype started tasks that can move between workers, outside the runtime. A task normally resumes where it was woken, and an idle worker can take it. `spawn_local` serves futures that are not Send | After 2, Group L |
+| 4 | Adopt it with proofs, or keep pinned tasks. Then delete the storage types that neither design uses | Owner decides on the results |
+
+Pinning started tasks was the first step of the [design](design.md), not a final
+choice. **Until step 4, do not start new proofs that depend on tasks never
+moving, or on storage types without a user in the runtime.** Upkeep of the present
+ones continues.
+
 ## Current priorities
 
 An external review on 2026-12-27 found the evidence strong and the public
