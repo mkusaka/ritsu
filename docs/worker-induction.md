@@ -440,3 +440,34 @@ rights must persist. A closed destination cannot reopen in that interval.
 destination count, even if unrelated jobs changed it during notification.
 Exclusive access to the held entry and consistency of the initial
 installation remain premises.
+
+The settlement uses `resolve_pair` with an unpolled worker route.
+`consume_abandoned` runs the production `observe` transition, preserving
+the exact observer and cancellation value. A second internal probe sees
+only Taken. This second probe is a proof check, not a second public
+join. The negative controls in `scripts/e2e.sh` withhold the destination
+return or permit concurrent release while the entry is still held.
+
+The production callback test also holds the thief before installation,
+refills the source, and requests abort through a separate handle.
+The victim stays blocked until the stolen job resolves. A stale abort
+must preserve the replacement task, which then runs at its pinned owner.
+This checks the abort branch without stopping either worker.
+
+`callback_interval` also propagates any abort request inside the
+interval to its last state. Starting from those held rights,
+`abort_held` checks the physical ticket's enqueue and claim cuts,
+excludes user Begin, and accounts for a single destination release.
+It preserves an arbitrary different record and its worker, including
+a job admitted at the original source during the callback. The Wake
+label on enqueue and claim selects the existing queue-transition
+alternative, not another invocation of user code.
+
+The separate `unstarted_abort` client in `completion_queue.rs` follows
+the actual disarm, begin decision, paired withdrawal or publication,
+and receipt release. It tracks three independent typed allocations for
+the handle, observer and cancellation outcome. A retained joiner
+receives the value. Withdrawal takes the observer and forces publication
+to return its payload. Both branches recover all three permissions with
+no armed worker. This models resource identity at the transitions. It
+does not establish the concrete layout or allocator behavior of Arc.

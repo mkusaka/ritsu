@@ -145,6 +145,35 @@ if "$verus" --cfg forget_thief_control --verify-only-module execution \
 fi
 echo 'Rejected transfer without the new worker ownership relation.'
 
+fleet=crates/verus-async/proofs/fleet.rs
+"$verus" --verify-only-module execution "$fleet"
+if "$verus" --cfg omit_destination_return_control --verify-only-module execution \
+   --verify-function abandoned_transfer "$fleet" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq '*final(dst)==*old(dst)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected cancellation that leaks the transferred destination credit.'
+
+if "$verus" --cfg release_while_held_control --verify-only-module execution \
+   --verify-function callback_interval "$fleet" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(k!=j)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected concurrent release of an inaccessible transferred entry.'
+
+if "$verus" --cfg skip_unstarted_abort_control --verify-root \
+   --verify-function unstarted_abort crates/verus-async/proofs/completion_queue.rs >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(begin==Some(false))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected attempting the first poll after an unstarted abort.'
+
 if "$verus" --cfg duplicate_lease_control --verify-root \
    --verify-function installation crates/ritsu/proofs/atomic_fleet.rs >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||

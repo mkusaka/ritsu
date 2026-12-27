@@ -708,6 +708,15 @@ fn graceful_close_allows_synchronous_rescan_inside_the_detached_batch() {
 
 #[test]
 fn a_thief_stopped_inside_a_vacancy_callback_never_polls_its_new_job() {
+    transfer_callback(true);
+}
+
+#[test]
+fn abort_during_transfer_leaves_the_refilled_source_untouched() {
+    transfer_callback(false);
+}
+
+fn transfer_callback(abandon: bool) {
     struct Gate {
         entered: mpsc::Sender<()>,
         resume: std::sync::Mutex<mpsc::Receiver<()>>,
@@ -719,7 +728,7 @@ fn a_thief_stopped_inside_a_vacancy_callback_never_polls_its_new_job() {
         }
     }
 
-    bounded(|| {
+    bounded(move || {
         for start in &backends::ALL[1..] {
             let rt = start(2, 2).unwrap();
             let spawner = rt.spawner();
@@ -754,6 +763,27 @@ fn a_thief_stopped_inside_a_vacancy_callback_never_polls_its_new_job() {
                 .is_pending());
             thief.0.send(()).unwrap();
             inside.recv_timeout(LIMIT).unwrap();
+
+            if !abandon {
+                // The thief owns the held job, but has not installed it.
+                // Refill the original inbox before aborting through a
+                // separate handle, then repeat the request after cleanup.
+                drop(wait);
+                let replacement = spawner.spawn_on(0, async { 17 }).unwrap();
+                let abort = movable.abort_handle();
+                abort.abort();
+                release.send(()).unwrap();
+                let ex = LocalExecutor::new();
+                assert!(ex.run_until(movable).unwrap_err().is_cancelled());
+                assert_eq!(polls.load(Ordering::Relaxed), 0);
+                abort.abort();
+                victim.0.send(()).unwrap();
+                assert_eq!(ex.run_until(replacement), Ok(17));
+                ex.run_until(victim.1).unwrap();
+                ex.run_until(thief.1).unwrap();
+                rt.shutdown();
+                continue;
+            }
 
             // Both workers remain blocked until shutdown has returned.
             let timeout = rt.shutdown_timeout(Duration::ZERO).unwrap_err();

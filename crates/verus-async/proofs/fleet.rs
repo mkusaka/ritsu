@@ -272,8 +272,12 @@ fn abandoned_transfer<R,W>(Ghost(f):Ghost<Fleet>,Ghost(cap):Ghost<nat>,Ghost(j):
         retire_invalidates_tickets(fresh());
         assert(retired.jobs[j].rights==owner_retire(fresh()));
     }
-    let _=release_live(dst,None);
-    let out=finish(slot,cancelled);
+    if !cfg!(omit_destination_return_control) {
+        let _=release_live(dst,None);
+    }
+    let mut worker=Some(None::<u8>);
+    let (route,out)=resolve_pair(&mut worker,slot,cancelled);
+    assert(route.is_none() && worker.is_none());
     proof {
         let t=cleanup_refines_sender_drop(fresh(),previous,cancelled,*slot,out);
         // The queue_or_join side discharges cleanup. No wake dispatch
@@ -288,6 +292,27 @@ fn abandoned_transfer<R,W>(Ghost(f):Ghost<Fleet>,Ghost(cap):Ghost<nat>,Ghost(j):
         assert(!allowed(done,cap,j,Action::Release));
     }
     out
+}
+
+// Receipt retirement means no further public read is possible. Probing
+// the underlying slot a second time must still find no payload.
+#[verifier::spinoff_prover]
+fn consume_abandoned<R,W>(Ghost(f):Ghost<Fleet>,Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,
+        Ghost(w):Ghost<nat>,src:&mut usize,dst:&mut usize,parent:Option<W>,cancelled:R)
+        ->(out:(Option<W>,R))
+    requires consistent(f,cap),allowed(f,cap,j,Action::Install(w)),w!=f.jobs[j].owner,
+        *old(src)==f.workers[f.jobs[j].owner].live,*old(dst)==f.workers[w].live,
+    ensures *final(src)+1==*old(src),*final(dst)==*old(dst),out==(parent,cancelled),
+{
+    let mut slot=Slot::Waiting(parent);
+    let result=abandoned_transfer(Ghost(f),Ghost(cap),Ghost(j),Ghost(w),src,dst,&mut slot,cancelled);
+    let Ok(observer)=result else {assert(false);unreachable!()};
+    let (first,unused)=observe(&mut slot,None);
+    assert(unused.is_none());
+    let (stale,_)=observe(&mut slot,None);
+    assert(stale==Slot::<R,W>::Taken && slot==Slot::<R,W>::Taken);
+    let Slot::Finished(value)=first else {assert(false);unreachable!()};
+    (observer,value)
 }
 
 spec fn follows(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat)->bool {
@@ -320,6 +345,7 @@ spec fn held_for_callback(f:Fleet,j:Job,w:nat)->bool {
 
 spec fn concurrent(j:Job,step:(Job,Action))->bool {
     step.0!=j || step.1 is Stop || step.1 is Request
+        || (cfg!(release_while_held_control) && step.1 is Release)
 }
 
 // During a returning vacancy callback no other thread may poll the
@@ -332,6 +358,8 @@ proof fn callback_interval(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,
         forall|i:int|0<=i<n ==> concurrent(j,events[i]),
     ensures consistent(states[n as int],cap),held_for_callback(states[n as int],j,w),
         states[0].jobs[j].aborted ==> states[n as int].jobs[j].aborted,
+        (forall|i:int|0<=i<n && (#[trigger] events[i])==(j,Action::Request)
+            ==> states[n as int].jobs[j].aborted),
         (forall|i:int|0<=i<=n && (#[trigger] states[i]).workers[w].closed
             ==> states[n as int].workers[w].closed),
     decreases n,
@@ -350,6 +378,11 @@ proof fn callback_interval(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,
             Action::Stop(_)=>{},
             Action::Request=>{},
             _=>{assert(k!=j);}
+        }
+        assert forall|q:int|0<=q<n && (#[trigger] events[q])==(j,Action::Request)
+                implies post.jobs[j].aborted by {
+            if q<i {assert(pre.jobs[j].aborted);}
+            else {assert(k==j && a==Action::Request);}
         }
         assert(pre.workers[w].closed ==> post.workers[w].closed);
         assert forall|k:int|0<=k<=n && (#[trigger] states[k]).workers[w].closed
@@ -382,6 +415,48 @@ proof fn retire_after_callback(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:na
     assert(ties(end,w,j));
     super::release(end.workers[w],j,cap);
     preserve(end,cap,j,Action::Release);
+}
+
+spec fn queue_ticket()->Rights {
+    Rights{owed:0,queued:1,..fresh()}
+}
+spec fn take_ticket()->Rights {
+    Rights{queued:0,claimed:1,..queue_ticket()}
+}
+
+// The cancellation request is recorded while the callback still owns
+// the moved entry. A different task may already occupy the source.
+#[verifier::spinoff_prover]
+proof fn abort_held(f:Fleet,cap:nat,j:Job,w:nat,other:Job)
+    requires consistent(f,cap),held_for_callback(f,j,w),f.jobs[j].aborted,
+        other!=j,f.jobs.contains_key(other),f.jobs[other].owner!=w,
+    ensures ({
+        let a=evolve(f,j,Action::Local(Event::Wake,queue_ticket()));
+        let b=evolve(a,j,Action::Local(Event::Wake,take_ticket()));
+        let c=evolve(b,j,Action::Release);
+        let source=f.jobs[other].owner;
+        &&& consistent(c,cap)
+        &&& allowed(b,cap,j,Action::Release)
+        &&& c.workers[w].live+1==f.workers[w].live
+        &&& c.workers[source]==f.workers[source] && c.jobs[other]==f.jobs[other]
+        &&& c.jobs[j].rights==owner_retire(take_ticket()) && c.jobs[j].released
+        &&& !allowed(c,cap,j,Action::Release)
+        &&& forall|u:Rights| #![trigger dispatch(take_ticket(),Event::Begin,u)]
+            dispatch(take_ticket(),Event::Begin,u) ==> !allowed(b,cap,j,Action::Local(Event::Begin,u))
+    }),
+{
+    let publish=Action::Local(Event::Wake,queue_ticket());
+    let claim=Action::Local(Event::Wake,take_ticket());
+    let a=evolve(f,j,publish);
+    let b=evolve(a,j,claim);
+    assert(queue_or_join(fresh(),queue_ticket()));
+    preserve(f,cap,j,publish);
+    assert(queue_or_join(queue_ticket(),take_ticket()));
+    preserve(a,cap,j,claim);
+    no_reuse(a,cap,j,claim,j);
+    assert(ties(b,w,j));
+    super::release(b.workers[w],j,cap);
+    preserve(b,cap,j,Action::Release);
 }
 }
 }

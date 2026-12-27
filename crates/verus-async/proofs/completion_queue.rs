@@ -334,3 +334,50 @@ fn abandoned_local<T,W>(value:T,observer:W,early:bool)->(out:(T,W,bool))
     (output.into_inner(Tracked(saved)),callback.into_inner(Tracked(registered)),wake)
 }
 }
+
+verus! {
+// The worker route is still unarmed when a stolen submission is held in
+// a notification. Model both a retained joiner and handle withdrawal.
+fn unstarted_abort<H,W,R>(receipt:H,parent:W,cancelled:R,abandoned:bool)->(out:(H,W,R,bool))
+    ensures out==(receipt,parent,cancelled,!abandoned),
+{
+    let (handle,Tracked(owner))=PPtr::new(receipt);
+    let (waker,Tracked(callback))=PPtr::new(parent);
+    let (result,Tracked(payload))=PPtr::new(cancelled);
+    let mut worker=Some(None::<u8>);
+    let mut slot=Slot::<PPtr<R>,PPtr<W>>::Waiting(None);
+    let mut held=Some(handle);
+    let (waiting,unused)=observe(&mut slot,Some(waker));
+    let old=release_receipt(&mut held,&waiting);
+    assert(unused.is_none() && old.is_none() && held==Some(handle));
+    if !cfg!(skip_unstarted_abort_control) {
+        let prior=disarm(&mut worker);
+        assert(prior.is_none());
+    }
+    let begin=worker_plan(&worker,false);
+    assert(begin==Some(false));
+    let (retired,observer,value,delivered)=if abandoned {
+        let (route,taken)=withdraw_pair(&mut worker,&mut slot);
+        assert(route.is_none());
+        let Slot::Waiting(Some(observer))=taken else {assert(false);unreachable!()};
+        let (stale,rejected)=resolve_pair(&mut worker,&mut slot,result);
+        assert(stale.is_none());
+        let Err(value)=rejected else {assert(false);unreachable!()};
+        (held.take().unwrap(),observer,value,false)
+    } else {
+        let (route,wake)=resolve_pair(&mut worker,&mut slot,result);
+        assert(route.is_none());
+        let Ok(Some(observer))=wake else {assert(false);unreachable!()};
+        let (ready,unused)=observe(&mut slot,None);
+        assert(unused.is_none());
+        let returned=release_receipt(&mut held,&ready).unwrap();
+        let Slot::Finished(value)=ready else {assert(false);unreachable!()};
+        (returned,observer,value,true)
+    };
+    assert(held.is_none() && slot==Slot::<PPtr<R>,PPtr<W>>::Taken);
+    let stale=disarm(&mut worker);
+    assert(stale.is_none());
+    (retired.into_inner(Tracked(owner)),observer.into_inner(Tracked(callback)),
+        value.into_inner(Tracked(payload)),delivered)
+}
+}
