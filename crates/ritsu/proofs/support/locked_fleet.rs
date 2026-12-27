@@ -2795,3 +2795,88 @@ fn replay_fleet(left:&mut usize,right:&mut usize,l:crate::live::Closing,r:crate:
     (p,q,signals,Ghost(a),Ghost(b))
 }
 }
+
+// Every allowed event on the original pair has an implementation
+// independent of the caller's choice of intermediate drain points.
+verus! {
+#[verifier::spinoff_prover]
+proof fn same_worker_keys(p:Fleet,cap:nat,j:Job,a:Action)
+    requires consistent(p,cap),allowed(p,cap,j,a),
+    ensures evolve(p,j,a).workers.dom()==p.workers.dom(),
+{
+    if p.jobs.contains_key(j) {
+        assert(p.workers.contains_key(p.jobs[j].owner));
+    }
+    assert(evolve(p,j,a).workers.dom() =~= p.workers.dom());
+}
+
+#[verifier::spinoff_prover]
+proof fn domain_at(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,k:nat)
+    requires states.len()==events.len()+1,follows(states,events,cap),consistent(states[0],cap),
+        k<=events.len(),
+    ensures states[k as int].workers.dom()==states[0].workers.dom(),
+        consistent(states[k as int],cap),
+    decreases k,
+{
+    if k>0 {
+        let i=k-1;
+        domain_at(states,events,cap,i as nat);
+        existing_event(states,events,cap,i);
+        same_worker_keys(states[i],cap,events[i].0,events[i].1);
+        preserve(states[i],cap,events[i].0,events[i].1);
+    }
+}
+
+spec fn cut_op(p:Fleet,e:(Job,Action),w:nat,scan:bool)->(bool,bool,CounterOp) {
+    let owner=p.jobs[e.0].owner;
+    let active=match e.1 {
+        Action::Admit=>e.0.home,
+        Action::Install(d)=>d,
+        Action::Stop(d)=>d,
+        _=>owner,
+    };
+    let moved=match e.1 {Action::Install(d)=>d!=owner,_=>false};
+    (active==w,scan,CounterOp{offer:e.1 is Admit,receive:moved,send:false,post:e.1 is Release})
+}
+
+#[verifier::spinoff_prover]
+proof fn cut_routes(p:Fleet,cap:nat,e:(Job,Action),w:nat,v:nat,scan:bool)
+    requires w!=v,p.workers.dom()==Set::<nat>::empty().insert(w).insert(v),
+        consistent(p,cap),allowed(p,cap,e.0,e.1),
+    ensures routes(cut_op(p,e,w,scan),p,e,w,v),
+{
+    if p.jobs.contains_key(e.0) {
+        assert(p.workers.contains_key(p.jobs[e.0].owner));
+        assert(p.jobs[e.0].owner==w || p.jobs[e.0].owner==v);
+    }
+    match e.1 {
+        Action::Install(d)=>{assert(d==w || d==v);}
+        Action::Admit=>{assert(e.0.home==w || e.0.home==v);}
+        _=>{}
+    }
+}
+}
+
+verus! {
+spec fn cut_ops(states:Seq<Fleet>,events:Seq<(Job,Action)>,w:nat,scans:Seq<bool>)
+        ->Seq<(bool,bool,CounterOp)> {
+    Seq::new(events.len(),|i:int|cut_op(states[i],events[i],w,scans[i]))
+}
+
+#[verifier::spinoff_prover]
+proof fn route_pair(states:Seq<Fleet>,events:Seq<(Job,Action)>,w:nat,v:nat,cap:nat,scans:Seq<bool>)
+    requires w!=v,scans.len()==events.len(),states.len()==events.len()+1,
+        states[0].workers.dom()==Set::<nat>::empty().insert(w).insert(v),
+        consistent(states[0],cap),follows(states,events,cap),
+    ensures routed(cut_ops(states,events,w,scans),states,events,w,v,cap),
+{
+    let steps=cut_ops(states,events,w,scans);
+    assert forall|i:int|0<=i<events.len() implies
+        routes(#[trigger] steps[i],states[i],events[i],w,v) by {
+        domain_at(states,events,cap,i as nat);
+        existing_event(states,events,cap,i);
+        cut_routes(states[i],cap,events[i],w,v,scans[i]);
+        assert(steps[i]==cut_op(states[i],events[i],w,scans[i]));
+    }
+}
+}

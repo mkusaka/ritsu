@@ -1686,10 +1686,11 @@ fn flush_lane(live:&mut usize,pending:crate::live::Closing,
 #[verifier::spinoff_prover]
 fn window_from_boot(steps:Vec<(bool,bool,super::CounterOp)>,first:bool,second:bool,
         Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
-        Ghost(w):Ghost<nat>,Ghost(v):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        Ghost(w):Ghost<nat>,Ghost(v):Ghost<nat>,Ghost(cap):Ghost<nat>,Ghost(scans):Ghost<Seq<bool>>)
         ->(out:(usize,usize,crate::live::Closing,crate::live::Closing,usize))
     requires w!=v,0<cap<=usize::MAX,states[0]==boot(w,v),
-        super::routed(steps@,states,events,w,v,cap),
+        states.len()==events.len()+1,super::follows(states,events,cap),
+        scans.len()==events.len(),steps@==super::cut_ops(states,events,w,scans),
     ensures out.0==states.last().workers[w].live,out.1==states.last().workers[v].live,
         out.0<=cap,out.1<=cap,out.2.holds(0),out.3.holds(0),
         super::flags(out.2,out.3)+out.4==(if first {1nat}else{0nat})+(if second {1nat}else{0nat}),
@@ -1702,6 +1703,7 @@ fn window_from_boot(steps:Vec<(bool,bool,super::CounterOp)>,first:bool,second:bo
     proof {
         initial(Set::<nat>::empty().insert(w).insert(v),cap);
         assert(consistent(boot(w,v),cap));
+        super::route_pair(states,events,w,v,cap,scans);
         assert(t.legal(w,cap));
         assert(t.legal(v,cap));
     }

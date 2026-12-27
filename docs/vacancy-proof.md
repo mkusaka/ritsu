@@ -1458,6 +1458,9 @@ words. `replay_fleet` executes a finite sequence of routed events of any
 length. Each prefix preserves both counters and the number of outstanding
 plus consumed gate flags. A closing drain on both workers leaves exactly
 the abstract survivor counts. The control discards a right-hand notification
-and must fail the flag balance. The caller supplies legal event routing
-and scans between re-arms. Concurrent publication and scan visibility
+and must fail the flag balance. The caller supplies a legal fleet history
+and scan points between re-arms. `domain_at` proves worker membership
+never changes. `route_pair` constructs one concrete sequence of counter operations for every such
+history from boot, including steals to either worker. No additional routing
+feasibility premise remains. Concurrent publication and scan visibility
 remain separate weak-memory and Loom checks.
