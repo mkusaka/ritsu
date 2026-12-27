@@ -131,7 +131,9 @@ Use `try_spawn` to keep the future or `reserve` to wait.
 | Slot for the latest wake against plain FIFO | p99 of background tasks more than twice as high, or less than 10% gain in a server load |
 | Driver B against A | Over 10% less throughput or 15% higher p99 |
 | Spawn without a limit | Any atomic operation for limits |
-| Smallest stripped program | Larger than that of smol. Ritsu is slightly smaller now, 453 KB to 470 KB |
+
+The size of the smallest stripped program is recorded, not judged. The owner expects
+to reduce it later. Ritsu has 453 KB now, smol 470 KB and Tokio 486 KB.
 
 ## Tests that exist before the first benchmark
 
