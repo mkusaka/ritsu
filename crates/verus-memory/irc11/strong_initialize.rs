@@ -32,9 +32,10 @@ fn initialize<T>(value:T,budget:usize)->(out:Result<Initial<T>,T>)
         let x=release(p,Tracked(payload),active,Tracked(&mut view),|v:T|->(x:T) ensures x==v, {v}).unwrap();
         return Err(x);
     };
-    let (slot,permit)=PCell::new(Some((p,saved)));
+    let ((anchor,roots,root,Tracked(other)),permit)=anchor_start!(
+        (p,saved),entry,PCell::new(entry),protected,(create(protected.0),protected.1),
+    );
     assert(permit@.value().is_some());
-    let (anchor,roots,root,Tracked(other))=create(slot);
     let tracked combined=view.join(other);
     let (lock,gate,view)=gate::<T>(permit,Tracked(combined));
     proof {ThreadView::contains_refl(view@@);}

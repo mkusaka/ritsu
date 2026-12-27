@@ -27,7 +27,13 @@ impl<T> StrongWithWeak<T> {
     /// Allocate a value with one owner.
     pub fn new(value: T) -> Self {
         let owner = Strong::new(value);
-        let anchor = Strong::new(Mutex::new(Some(owner.clone())));
+        let anchor = anchor_start!(
+            owner.clone(),
+            entry,
+            Mutex::new(entry),
+            cell,
+            Strong::new(cell),
+        );
         Self {
             owner: Some(owner),
             anchor,

@@ -41,15 +41,17 @@ mod cancelled_weak {
     verus! {
     type Queued<T>=(Counted<T>,Counted<Slot<T>>);
 
-    fn rollback_owner<T>(value:T,local:bool,upgrade_first:bool)->(out:T)
+    #[verifier::spinoff_prover]
+    fn rollback_owner<T>(value:T,local:bool,upgrade_first:bool,upgrade_after:bool)->(out:T)
         requires size_of::<Allocation<T>>()>0,size_of::<Allocation<Slot<T>>>()>0,
         ensures out==value,
     {
         let (p,Tracked(mut owners),initial)=first(value);
         let active=Counted{ptr:owner_pointer!(new p),ownership:initial};
-        let saved=counted_clone(&active,Tracked(&mut owners),1).unwrap().unwrap();
-        let (slot,Tracked(mut permission))=PCell::new(Some(saved));
-        let (anchor,Tracked(mut roots),first_root)=first(slot);
+        let ((anchor,Tracked(mut roots),first_root),Tracked(mut permission))=anchor_start!(
+            verus_exec_expr!(counted_clone(&active,Tracked(&mut owners),1).unwrap().unwrap()),
+            entry,PCell::new(entry),protected,(first(protected.0),protected.1),
+        );
         let root=Counted{ptr:owner_pointer!(new anchor),ownership:first_root};
         let weak=counted_clone(&root,Tracked(&mut roots),1).unwrap().unwrap();
         proof {weak.ownership.borrow().agree(&roots.credit);}
@@ -97,6 +99,38 @@ mod cancelled_weak {
         };
         assert(owners.count.value()==2 && roots.count.value()==2);
         let held=fast(payload,Tracked(&mut owners),remaining,seen).unwrap();
+        // A successful weak upgrade can intervene between the failed
+        // fast attempt and the releasing owner's lock acquisition.
+        let (held,root_credit)=if upgrade_after {
+            let slot=observer.borrow(Tracked(&permission));
+            let ghost prior=*slot;
+            let (successor,new_owner)=upgrade_pair!(slot,stored,
+                verus_exec_expr!(counted_clone(&weak,Tracked(&mut roots),2).unwrap().unwrap()),
+                verus_exec_expr!(counted_clone(stored,Tracked(&mut owners),2).unwrap().unwrap())
+            ).unwrap();
+            assert(owners.count.value()==3);
+            let Tracked(rest)=nonfinal(payload,Tracked(owners),held);
+            proof {owners=rest;}
+            let stored=observer.borrow(Tracked(&permission)).as_ref().unwrap();
+            let observed=saved_count(stored,Tracked(&owners));
+            assert(observed==2);
+            let tracked available;
+            let removed=detach_then_unlock!(
+                observed,verus_exec_expr!(observer.borrow_mut(Tracked(&mut permission))),
+                verus_exec_expr!({proof {available=permission;}}),
+                detached=>verus_exec_expr!({
+                    let active=observer.borrow(Tracked(&available));
+                    assert(*active==prior);
+                    detached
+                })
+            );
+            assert(removed.is_none());
+            proof {permission=available;}
+            let Tracked(left)=nonfinal(header,Tracked(roots),root_credit);
+            proof {roots=left;}
+            let final_holder=fast(payload,Tracked(&mut owners),new_owner.ownership,observed).unwrap();
+            (final_holder,successor.ownership)
+        } else {(held,root_credit)};
         let Tracked(owners)=nonfinal(payload,Tracked(owners),held);
         let stored=observer.borrow(Tracked(&permission)).as_ref().unwrap();
         let count=saved_count(stored,Tracked(&owners));

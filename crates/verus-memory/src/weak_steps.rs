@@ -13,3 +13,14 @@ macro_rules! weak_steps {
         }
     };
 }
+
+// The payload's saved share must be inside the protected option
+// before any new anchor can become observable.
+#[allow(unused_macros)]
+macro_rules! anchor_start {
+    ($saved:expr, $entry:ident, $protect:expr, $cell:ident, $allocate:expr $(,)?) => {{
+        let $entry = Some($saved);
+        let $cell = $protect;
+        $allocate
+    }};
+}

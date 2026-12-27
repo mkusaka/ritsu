@@ -75,9 +75,10 @@ fn anchor_lifetime<T>(value:T)->(out:T)
 {
     let (p,Tracked(mut owners),handle)=first(value);
     let active=Counted{ptr:owner_pointer!(new p),ownership:handle};
-    let saved=counted_clone(&active,Tracked(&mut owners),1).unwrap().unwrap();
-    let (slot,Tracked(mut permission))=PCell::new(Some(saved));
-    let (anchor,Tracked(mut roots),root)=first(slot);
+    let ((anchor,Tracked(mut roots),root),Tracked(mut permission))=anchor_start!(
+        verus_exec_expr!(counted_clone(&active,Tracked(&mut owners),1).unwrap().unwrap()),
+        entry,PCell::new(entry),protected,(first(protected.0),protected.1),
+    );
     let weak=clone_share(anchor,Tracked(&mut roots),Tracked(root.borrow()),1).unwrap().unwrap();
     proof {weak.borrow().agree(&roots.credit);}
     let observer=independent(anchor,Tracked(weak.borrow()));

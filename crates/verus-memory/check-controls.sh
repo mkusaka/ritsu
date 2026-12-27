@@ -637,6 +637,17 @@ if "$verus" "$tmp/proofs/weak_raw.rs" --verify-root --verify-function anchor_lif
 fi
 echo 'Negative control passed: stale count prevents final detachment.'
 
+# A later successful upgrade makes the pending release nonfinal.
+cp -r crates/verus-memory/{src,proofs} "$tmp"
+sed -i 's/let observed=saved_count(stored,Tracked(\&owners));/let observed=1usize;/' "$tmp/proofs/index_progress.rs"
+if "$verus" "$tmp/proofs/index_progress.rs" --verify-only-module cancelled_weak --verify-function rollback_owner >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(observed==2);' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: an intervening upgrade prevents premature detachment.'
+
 # The raw group finalizer must present the exact generation to removal.
 cp -r crates/verus-memory/{src,proofs} "$tmp"
 "$verus" crates/verus-memory/proofs/slab_raw.rs
@@ -2245,7 +2256,7 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i 's/PCell::new(Some((p,saved)))/PCell::<Option<(*mut Allocation<T>,Tracked<Share<T>>)>>::new(None)/' "$tmp/irc11/strong_initialize.rs"
+    sed -i 's/PCell::new(entry)/PCell::<Option<(*mut Allocation<T>,Tracked<Share<T>>)>>::new(None)/' "$tmp/irc11/strong_initialize.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_initialize.rs" --verify-root --verify-function initialize >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(permit@.value().is_some())' "$tmp/log"; then

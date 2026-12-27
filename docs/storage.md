@@ -3687,3 +3687,23 @@ reenters the same table, requires the prior key to be gone and inserts
 and retires a nested value. After the join there must be exactly one
 outer destructor call and no occupied slots. This covers lock scope
 in the race that complements the native unwind test.
+
+### B307. Initial retained payload inside the weak anchor
+
+The native weak-capable constructor and the physical clients now
+share the initialization sequence. The saved share must be present
+when wrapped, before allocation of the anchor. The SC queued rollback
+and standalone detachment clients run the counted clone through this
+path. The weak client joins the initialization views before creating
+the guard. Its mutation clears the saved payload before protection.
+The Mutex to PCell correspondence remains a premise.
+
+### B308. Upgrade overtaking the queued owner's pending release
+
+The boxed rollback client can now insert a weak upgrade after the
+failed shared decrement, independently of an earlier upgrade. The
+releasing owner must observe the saved share and its new peer,
+preserve the protected slot, and return its own root. Only the
+successor may detach the saved share after the next decrement.
+A mutation forces the premature final count. This SC interleaving
+does not establish lock fairness or arbitrary native histories.
