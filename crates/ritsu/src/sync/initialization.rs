@@ -34,7 +34,19 @@ impl<F: Future> Future for Running<F> {
     type Output = F::Output;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        self.project().work.as_pin_mut().unwrap().poll(cx)
+        let mut work = self.project().work;
+        let result = work.as_mut().as_pin_mut().unwrap().poll(cx);
+        if !std::mem::needs_drop::<F>() || !std::mem::needs_drop::<F::Output>() {
+            return result;
+        }
+        let Poll::Ready(value) = result else {
+            return Poll::Pending;
+        };
+        // The completed future can still panic when dropped. Hold its
+        // result behind the same unwind guard until that drop succeeds.
+        let mut output = crate::channel::SendInput(Some(value));
+        work.set(None);
+        Poll::Ready(output.take())
     }
 }
 
@@ -167,23 +179,30 @@ impl<T> OnceCell<T> {
     /// Return the value, running `init` if the cell is empty and no other
     /// initializer succeeds first. Dropping the future while it runs `init` drops
     /// that work and gives the next caller a turn.
+    #[inline]
     pub fn get_or_init<F, Fut>(&self, init: F) -> impl Future<Output = &T>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = T>,
     {
-        let mut init = crate::channel::SendInput(Some(init));
-        async move {
-            if let Some(value) = self.get() {
-                return value;
-            }
-            let permit = match self.turn().await {
-                Ok(turn) => turn,
-                Err(value) => return value,
-            };
-            let work = start_work(init.take());
-            self.publish(Running { work }.await, permit)
+        self.initialize(crate::channel::SendInput(Some(init)))
+    }
+    // Keep the ready case in the caller even when the suspended path is large.
+    #[inline(always)]
+    async fn initialize<F, Fut>(&self, mut init: crate::channel::SendInput<F>) -> &T
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = T>,
+    {
+        if let Some(value) = self.get() {
+            return value;
         }
+        let permit = match self.turn().await {
+            Ok(turn) => turn,
+            Err(value) => return value,
+        };
+        let work = start_work(init.take());
+        self.publish(Running { work }.await, permit)
     }
     /// Like [`OnceCell::get_or_init`] with a fallible initializer. An error is
     /// returned only to its own caller and leaves the cell empty.

@@ -803,23 +803,29 @@ if __name__ == "__main__":
 
 
 def check_init_input(cell):
-    for name, early, result in [
-        ("get_or_init", "value", "self.publish(Running{work}.await,permit)"),
-        ("get_or_try_init", "Ok(value)", "Ok(self.publish(Running{work}.await?,permit))"),
-    ]:
-        fast = "if let Some(value)=self.get(){return value;}" if name == "get_or_init" else ""
-        exact(cell, "pub fn " + name + "<", """
-            let mut init=crate::channel::SendInput(Some(init));
-            async move {
-                FAST
-                let permit=match self.turn().await {
-                    Ok(turn)=>turn,
-                    Err(value)=>return EARLY,
-                };
-                let work=start_work(init.take());
-                RESULT
-            }
-        """.replace("FAST", fast).replace("EARLY", early).replace("RESULT", result))
+    exact(cell, "pub fn get_or_init<", """
+        self.initialize(crate::channel::SendInput(Some(init)))
+    """)
+    exact(cell, "async fn initialize<", """
+        if let Some(value)=self.get(){return value;}
+        let permit=match self.turn().await {
+            Ok(turn)=>turn,
+            Err(value)=>return value,
+        };
+        let work=start_work(init.take());
+        self.publish(Running{work}.await,permit)
+    """)
+    exact(cell, "pub fn get_or_try_init<", """
+        let mut init=crate::channel::SendInput(Some(init));
+        async move {
+            let permit=match self.turn().await {
+                Ok(turn)=>turn,
+                Err(value)=>return Ok(value),
+            };
+            let work=start_work(init.take());
+            Ok(self.publish(Running{work}.await?,permit))
+        }
+    """)
     exact(cell, "impl<F> PinnedDrop for Running<F>", """
         fn drop(this: Pin<&mut Self>) {
             if std::mem::needs_drop::<F>() && std::thread::panicking() {
@@ -830,7 +836,17 @@ def check_init_input(cell):
     exact(cell, "impl<F:Future> Future for Running<F>", """
         type Output=F::Output;
         fn poll(self:Pin<&mut Self>,cx:&mut Context<'_>)->Poll<Self::Output> {
-            self.project().work.as_pin_mut().unwrap().poll(cx)
+            let mut work = self.project().work;
+            let result = work.as_mut().as_pin_mut().unwrap().poll(cx);
+            if !std::mem::needs_drop::<F>() || !std::mem::needs_drop::<F::Output>() {
+                return result;
+            }
+            let Poll::Ready(value) = result else {
+                return Poll::Pending;
+            };
+            let mut output = crate::channel::SendInput(Some(value));
+            work.set(None);
+            Poll::Ready(output.take())
         }
     """)
 
@@ -838,13 +854,14 @@ def check_init_input(cell):
 if __name__ == "__main__":
     check_init_input(cell)
     for cut in ("start_work(init.take())", "returnOk(value)", "std::thread::panicking()",
-                "work.set(None)", "work.as_pin_mut()", "crate::blocking::isolated"):
+                "work.set(None)", "work.as_mut().as_pin_mut()", "crate::blocking::isolated",
+                "output.take()", "work.set(None);", "SendInput(Some(value))"):
         try:
             check_init_input(cell.replace(cut, ""))
         except Mismatch:
             continue
         raise ValueError(f"unnoticed initializer mutation: {cut}")
-    print("Initializer transfer and pinned retirement matched, six mutations rejected")
+    print("Initializer transfer and pinned retirement matched, nine mutations rejected")
 
 
 def check_condition(cell):
@@ -920,3 +937,60 @@ if __name__ == "__main__":
             continue
         raise ValueError(f"unnoticed condition mutation: {cut}")
     print("Predicate, reentry and notification forwarding matched, nine mutations rejected")
+
+
+def check_classes(elastic, fs):
+    """Check the concrete slots and public call sites around the verified selector."""
+    exact(elastic, "fn pool(class: Class)", """
+        static GENERAL: OnceLock<Arc<Elastic>> = OnceLock::new();
+        static FILE: OnceLock<Arc<Elastic>> = OnceLock::new();
+        static RESOLVER: OnceLock<Arc<Elastic>> = OnceLock::new();
+        let (slot, threads, places) = route(
+            class,
+            (&GENERAL, MAX_THREADS, QUEUE),
+            (&FILE, 32, 256),
+            (&RESOLVER, 8, 64),
+        );
+        slot.get_or_init(|| Elastic::new(threads, places, KEEP_ALIVE))
+    """)
+    exact(fs, "async fn job<R: Send + 'static>(", """
+        self.job_in(blocking::Class::File, work).await
+    """)
+    exact(fs, "async fn job_in<R: Send + 'static>(", """
+        let lost = io::Error::from(io::ErrorKind::BrokenPipe);
+        match &self.0 {
+            Threads::Own(pool) => match pool.submit_wait(work).await {
+                Ok(reply) => reply.await.map_err(|_| lost),
+                Err(_) => Err(lost),
+            },
+            Threads::Shared => blocking::spawn_in(class, work)
+                .await
+                .map_err(|error| match error {
+                    JobError::NoThread(error) => error,
+                    _ => lost,
+                }),
+        }
+    """)
+    exact(fs, "pub async fn resolve(", """
+        let host = host.into();
+        self.job_in(blocking::Class::Resolver, move || {
+            Ok((host.as_str(), port).to_socket_addrs()?.collect())
+        })
+        .await?
+    """)
+
+
+if __name__ == "__main__":
+    fs = source("crates/ritsu/src/fs.rs")
+    check_classes(elastic, fs)
+    for before, after in (("&FILE,", "&GENERAL,"), ("&RESOLVER,", "&FILE,"),
+                          ("Class::File,", "Class::Resolver,"),
+                          ("Class::Resolver,", "Class::General,"),
+                          ("spawn_in(class,", "spawn_in(Class::General,"),
+                          ("pool.submit_wait(work)", "blocking::spawn(work)")):
+        try:
+            check_classes(elastic.replace(before, after), fs.replace(before, after))
+        except Mismatch:
+            continue
+        raise ValueError(f"unnoticed blocking class mutation: {before}")
+    print("Shared pool slots and private dispatch matched, six mutations rejected")

@@ -451,3 +451,43 @@ fn cancelled_predicate_keeps_outer_failure_and_forwards_selection() {
         }
     }
 }
+
+#[test]
+fn completed_initializer_cleanup_keeps_the_first_failure() {
+    use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
+
+    #[cfg(not(miri))]
+    if !isolated_child("completed_initializer_cleanup_keeps_the_first_failure") {
+        return;
+    }
+
+    struct Work(Option<Bomb>);
+
+    impl Future for Work {
+        type Output = Bomb;
+
+        fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Bomb> {
+            Poll::Ready(self.0.take().unwrap())
+        }
+    }
+
+    impl Drop for Work {
+        fn drop(&mut self) {
+            assert!(self.0.is_none());
+            panic_any(1u8);
+        }
+    }
+
+    let count = Arc::new(AtomicUsize::new(0));
+    let cell = OnceCell::new();
+    let error = catch_unwind(AssertUnwindSafe(|| {
+        let mut init = std::pin::pin!(cell.get_or_init(|| Work(Some(Bomb(count.clone())))));
+        let _ = poll(init.as_mut());
+    }))
+    .unwrap_err();
+    assert_eq!(*error.downcast::<u8>().unwrap(), 1);
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    assert!(cell.get().is_none());
+    let mut next = std::pin::pin!(cell.get_or_try_init(|| async { Err(7) }));
+    assert!(matches!(poll(next.as_mut()), Poll::Ready(Err(7))));
+}
