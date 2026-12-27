@@ -354,3 +354,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs -
     exit 1
 fi
 echo 'Rejected counting data receipts again as drained slots.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs --cfg armed_is_terminal_control --verify-root --verify-function disconnected_window >"$tmp/armed" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/armed" ||
+   ! grep -Fq 'assert(!confirmed || success)' "$tmp/armed"; then
+    cat "$tmp/armed" >&2
+    exit 1
+fi
+echo 'Rejected freeing disconnected write storage just because the marker was armed.'

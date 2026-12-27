@@ -1034,3 +1034,23 @@ plus surviving entries equals the initial live count for that window.
 This check uses the production drain count and a proof-client receipt
 counter. It does not add a second counter to the hot path. A mutation
 reports data claims again as drained slots and must fail conservation.
+
+### Disconnected write allocations
+
+The disconnected_window client instantiates both dispatch_window
+and retire_prefix with a callback consuming the raw PointsTo and
+Dealloc permissions. The first callback handles a unique data claim.
+The second handles only survivors after a successful armed marker.
+Slots that survive either operation still own the original image and
+allocation. The proof checks the sum of receipts, bulk releases and
+survivors, with no disjointness assumption on the CQE sequence.
+The verifier must reject a release based on arming alone.
+
+This client handles one scan of the frozen write prefix. Its inputs
+supply the original batch size, observed SQ depths, push result and
+completion tokens. The client derives arming through can_fence and
+marker_state. Kernel observations, token provenance and the kernel's
+promise not to modify the submitted write image are assumed. It checks allocation rights in the Verus raw
+memory client, not Linux DMA, File drop, the actual Vec allocator
+or callback unwinding. The multi-window slot history still uses a
+no-op callback and records ownership separately.

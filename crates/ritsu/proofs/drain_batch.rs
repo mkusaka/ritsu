@@ -575,9 +575,11 @@ spec fn accounted<T>(entry:Option<Entry<T>>,i:int,pending:usize,
 
 // One pass in CQ order, including the suffix after a successful marker.
 // The entry claim is the ownership-changing part of complete.
-fn dispatch_window<T>(slots:&mut [Option<Entry<T>>],armed:bool,events:&[(u64,i32)])
+fn dispatch_window<T,F:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],armed:bool,events:&[(u64,i32)],dispose:F)
     ->(out:(bool,usize))
     requires forall|j:int|0<=j<old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
+        ==> dispose.requires((old(slots)@[j].unwrap(),)),
+        forall|j:int|0<=j<old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
         ==> old(slots)@[j].unwrap().token<u64::MAX,
     ensures out.1 as int+remaining(final(slots)@,final(slots)@.len())==remaining(old(slots)@,old(slots)@.len()),
         out.0==(armed && drain_seen(events@,events.len() as int)),
@@ -593,6 +595,8 @@ fn dispatch_window<T>(slots:&mut [Option<Entry<T>>],armed:bool,events:&[(u64,i32
         invariant k<=events.len(),slots.len()==old(slots).len(),
             confirmed==(armed && drain_seen(events@,k as int)),
             delivered<=k,
+            forall|j:int|0<=j<old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
+                ==> dispose.requires((old(slots)@[j].unwrap(),)),
             delivered as int+remaining(slots@,slots@.len())==remaining(old(slots)@,old(slots)@.len()),
             ids==tags(events@),
             forall|j:int|0<=j<old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
@@ -611,8 +615,13 @@ fn dispatch_window<T>(slots:&mut [Option<Entry<T>>],armed:bool,events:&[(u64,i32
             let ghost project=|x:Entry<T>| x.token;
             let get=|x:&Entry<T>| ->(y:u64) ensures y==x.token, {x.token};
             let item=claim_batch(slots,tag,get,Ghost(project));
-            if item.is_some() {
-                proof { subtract_claim(before,tag as int%256,before.len()); }
+            if let Some(entry)=item {
+                proof {
+                    let j=tag as int%256;
+                    subtract_claim(before,j,before.len());
+                    assert(old(slots)@[j]==Some(entry));
+                }
+                dispose(entry);
                 delivered+=1;
             }
         }
@@ -677,7 +686,7 @@ fn reaper_windows<T>(slots:&mut [Option<Entry<T>>],prev:&[Option<Entry<T>>],
             implies slots@[j].unwrap().token<u64::MAX by {
             assert(old(slots)@[j]==prev@[j]);
         }
-        let (success,delivered)=dispatch_window(slots,w.armed,w.events.as_slice());
+        let (success,delivered)=dispatch_window(slots,w.armed,w.events.as_slice(),|_x:Entry<T>| {});
         let retire=success && (pending==0 || cfg!(partial_reap_control));
         assert(!retire || pending==0);
         let ghost after=slots@;
@@ -745,5 +754,63 @@ fn freeze_to_exit<T,F:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],
         else {assert(survivors[j]==prev@[j]);}
     }
     refund
+}
+}
+
+// At the disconnected write cut each live slot still owns the allocation
+// and the kernel has no right to modify its initial image. A matching
+// receipt or the confirmed fence ends the borrow before deallocation.
+verus! {
+spec fn releasable<T>(x:Entry<FlightRight<T>>)->bool {
+    holds(x.payload,x.payload.bytes@.value()) && size_of::<T>()>0
+}
+
+fn reclaim_terminal<T>(x:Entry<FlightRight<T>>)
+    requires releasable(x),
+{
+    let ghost value=x.payload.bytes@.value();
+    let released=release_payload(x.payload,Ghost(value));
+    assert(released==value);
+}
+
+fn disconnected_window<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
+    total:usize,pending:usize,pushed:bool,after_enter:usize,
+    events:&[(u64,i32)],Ghost(image):Ghost<Seq<T>>)->(out:(usize,usize))
+    requires size_of::<T>()>0,image.len()==old(slots).len(),
+        forall|j:int|0<=j<old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
+            ==> old(slots)@[j].unwrap().token<u64::MAX
+                && holds(old(slots)@[j].unwrap().payload,image[j]),
+    ensures final(slots).len()==old(slots).len(),
+        out.0 as int+out.1+remaining(final(slots)@,final(slots)@.len())
+            ==remaining(old(slots)@,old(slots)@.len()),
+        forall|j:int|0<=j<old(slots).len() ==> #[trigger] final(slots)@[j]==
+            if (total==old(slots).len() && pending==0 && pushed && after_enter==0
+                && drain_seen(events@,events.len() as int))
+                || received(old(slots)@[j],j,tags(events@),events.len() as int)
+            {None} else {old(slots)@[j]},
+        forall|j:int|0<=j<final(slots).len() && (#[trigger] final(slots)@[j]).is_some()
+            ==> holds(final(slots)@[j].unwrap().payload,image[j]),
+{
+    let queued=can_fence(total,slots.len(),pending) && pushed;
+    let prior=if queued {Marker::Queued} else {Marker::Absent};
+    let armed=matches!(marker_state(prior,after_enter),Marker::Armed);
+    assert(armed==(total==slots.len() && pending==0 && pushed && after_enter==0));
+    let finish=|x:Entry<FlightRight<T>>| requires releasable(x), {reclaim_terminal(x)};
+    assert forall|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some()
+        implies finish.requires((slots@[j].unwrap(),)) by {
+        assert(releasable(slots@[j].unwrap()));
+    }
+    let (success,delivered)=dispatch_window(slots,armed,events,finish);
+    let drain=|x:Entry<FlightRight<T>>| requires releasable(x), {reclaim_terminal(x)};
+    assert forall|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some()
+        implies drain.requires((slots@[j].unwrap(),)) by {
+        assert(slots@[j]==old(slots)@[j]);
+        assert(releasable(slots@[j].unwrap()));
+    }
+    let confirmed=if cfg!(armed_is_terminal_control) {armed} else {success};
+    assert(!confirmed || success);
+    let retired=retire_prefix(slots,confirmed,drain);
+    proof { no_hidden(slots@,slots@.len()); }
+    (delivered,retired)
 }
 }
