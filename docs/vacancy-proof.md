@@ -1465,6 +1465,8 @@ operations for every such history from boot, including steals to either worker. 
 feasibility premise remains. Concurrent publication and scan visibility
 remain separate weak-memory and Loom checks.
 
+### Indexed worker counter replay
+
 The larger fleet starts with `open_book`, one synchronized counter trace
 per worker and zero initial debt. `step_ledger` executes the two locked
 lanes of an event, including any incoming transfer, and extends every
@@ -1514,3 +1516,45 @@ charge to a thief. `waiting_prefix` proves that any prefix without a
 signal to this lane is still saturated and has no packet to steal.
 Thus a later capacity opening requires a signal to the exact waiting
 worker. This does not assume callbacks are prompt or polls terminate.
+
+`parked_window` runs that empty registration and the subsequent indexed
+schedule with the same pending words. If capacity opens at any cut, even
+if a refill hides it later, there is an earlier release with a positive
+signal for the registered owner. `exact_delivery` proves uniqueness
+across the complete window and uses the releasing job's current owner,
+which can differ from its admission lane. This is a notification owed
+to the registered worker. Taking the actual waiter and running its
+callback are separate operations that can race shutdown.
+
+`parked_shutdown` finds the physical signal for the current owner and
+passes the exact selected registration to the projected reservation
+and close lock bodies. Both acquisition orders select it once and
+leave the waiter slot empty. The contender that reaches the lock second
+cannot take the waiter again. This two-contender client assumes no
+third operation takes or replaces the registration between dispatch
+and the race. It returns the callback to invoke after unlocking.
+The Loom case adds a racing admission that may drain the credit first,
+claim the waiter and leave a replacement reservation to reclaim.
+
+`parked_contention` lifts the two-contender restriction. The caller
+supplies the lock order up to the credited release. Successful admission,
+an idle-peer notification, a previous release or shutdown may take the
+slot first. `arbitrate` checks that the first effective contender gets
+the exact registered value and all later takes see an empty slot.
+An idle-peer probe stops only when it takes a waiter. The control
+continues searching after a successful peer take. The projection covers
+one registration interval and ends before the owner registers again.
+
+The production regression `repeated_returns_route_both_saturated_thieves_to_the_blocked_owner`
+alternates two saturated thieves over four paired transfers. Each abort
+frees one lane. The first poll checks the new owner's thread identity,
+including after a stale abort. The victim remains blocked throughout.
+
+`service_parked` projects the root callback assignment from
+`Queue::wake_by_ref` and the locked update from `Queue::update`. It
+uses the actual `announce`, `recheck` and `choose` helpers. Once the
+callback runs, the next owner turn selects the root even with queued
+tasks and a missed probe hint. A parked owner owes an interrupt. The
+client assumes the waker identifies the worker queue, the lock order
+matches the observed contenders, the callback runs, and the owner
+resumes. The control replaces the root publication with a reset.

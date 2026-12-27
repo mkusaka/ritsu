@@ -118,6 +118,37 @@ def steal_entry():
     return 'crate::live::apply_returns(&mut dst.live,returned);' + code + 'return Some((entry,binding));} None'
 
 
+def root_publish():
+    executor = (CRATE / 'src/executor.rs').read_text()
+    wake = body(executor, 'impl Wake for Queue {', '\n}')
+    check(wake, 'fn wake(self: Arc<Self>) { self.wake_by_ref(); }')
+    check(executor,
+          'let waker = Waker::from(self.queue.clone()); let mut cx = Context::from_waker(&waker);',
+          'if self.update(update) { self.notify(); }',
+          'if let Some(parker) = &self.parker { return parker.unpark(); } self.available.notify_one();',
+          'let (turn, next) = next_turn(ready.root, &mut ready.tasks);'
+          'match turn { Turn::Root => { ready.root = false; return Dispatch::Root; }',
+          'if recheck(misses, ready.root, !matches!(ready.tasks.len(), 0)) { continue; }')
+    check(SPAWN, 'match dispatch(&owner, id, pool.as_ref(), cx.waker(), true) {')
+    check((CRATE / 'src/dispatch_steps.rs').read_text(),
+          'let turn = self::choose(root, !matches!(tasks.len(), 0));')
+    assign = body(wake, 'self.publish(|ready| ', ');')
+    update = body(executor, 'fn update(&self, update: impl FnOnce(&mut Ready)) -> bool {', '\n    }')
+    update = body(update, 'let mut ready = self.ready.lock().unwrap();', '#[cfg(all(test, target_os')
+    update = change(update, 'update(&mut ready);', assign + ';')
+    return change(update, 'self.announced.store(true, Ordering::Relaxed);', 'ready.hint=true;') + 'parked'
+
+
+def root_modules():
+    modules = []
+    for name in ('hint_steps', 'root_probe', 'turn'):
+        path = CRATE / f'src/{name}.rs'
+        if not path.read_bytes().strip():
+            raise ValueError(f'empty executor dependency: {path}')
+        modules.append(f'#[path = "{path}"] mod {name};')
+    return '\n'.join(modules)
+
+
 def fleet_bridge():
     proofs = ROOT / 'crates/verus-async/proofs'
     fleet = (proofs / 'fleet.rs').read_text()
@@ -125,6 +156,23 @@ def fleet_bridge():
     client = (CRATE / 'proofs/support/locked_fleet.rs').read_text()
     client = change(client, '// STEAL_ENTRY', steal_entry())
     client = change(client, '// EMPTY_DISPATCH', mutex_dispatch(empty=True))
+    client = change(client, '// ROOT_PUBLISH', root_publish())
+    release = body(SPAWN, 'impl Drop for Reservation {', '\n}')
+    release = body(release, 'if let Some(shard) = self.0.upgrade() {', 'shard.vacancy.released();')
+    release = change(release, 'if shard.returns.publish() {', 'if asked {')
+    release = change(release, 'shard.lock().unwrap().waiter.take()', 'inbox.waiter.take()')
+    release = change(release, 'waker.wake();', 'return Some(waker);')
+    client = change(client, '// WAKE_OWNER', release + 'None')
+    publish = body(SPAWN, '    fn submit<F, O: Observer>(', '\n    }')
+    publish = body(publish, 'let waiter = inbox.waiter.take();', 'return Ok(join);')
+    offer, peer = split(publish, 'if movable {')
+    offer = change(offer, 'drop(inbox);', '')
+    offer = change(offer, 'waker.wake();', 'return (Some(waker),false);')
+    client = change(client, '// WAKE_OFFER', 'let waiter=inbox.waiter.take();' + offer + '(None,false)')
+    peer = body(peer, 'if dir.idle.clear(peer) {', '\n                    }')
+    peer = change(peer, 'self.shards[peer].lock().unwrap()', 'inbox')
+    peer = change(peer, 'waker.wake();\n                            break;', 'return (Some(waker),true);')
+    client = change(client, '// WAKE_PEER', 'if cleared {' + peer + '}(None,false)')
     stop = body(SPAWN, '\nfn close(shard: &Shard) {', '\n}')
     stop = body(stop, 'let mut inbox = shard.lock().unwrap();', '\n    };')
     client = change(client, '// STOP_ENTRY', stop)
@@ -422,7 +470,7 @@ def project():
                      'let outcome=match answer')
     code = change(code, '// LOCKED_RETRY', attempt + '; (outcome,wake)')
     code = change(code, '// LOCKED_DISPATCH', mutex_dispatch())
-    return change(code, '// LOCKED_SUBMIT', mutex_offer()) + fleet_bridge()
+    return change(code, '// LOCKED_SUBMIT', mutex_offer()) + root_modules() + '\n' + fleet_bridge()
 
 
 def check_mutation(temp, verus, case):
@@ -537,6 +585,10 @@ if __name__ == '__main__':
              'slots[dst]=Some(PhysicalCount{live:peer,pending:left});',
              'run_lanes', 'assertion failed'),
             ('inbox.idle=true;', 'inbox.idle=false;', 'dispatch_empty', 'postcondition not satisfied'),
+            ('return Some(waker);', 'return None;', 'wake_owner', 'postcondition not satisfied'),
+            ('return (Some(waker),true);', 'return (Some(waker),false);',
+             'choose_waiter', 'postcondition not satisfied'),
+            ('ready.root = true;', 'ready.root = false;', 'root_publish', 'postcondition not satisfied'),
             ('(notify,signal,body,removed,result,slot,cleared,ask)',
              '(notify,None,body,removed,result,slot,cleared,ask)',
              'refill_cancel', 'postcondition not satisfied'),
@@ -598,7 +650,8 @@ if __name__ == '__main__':
                 scope = ['--verify-only-module', 'vacancy_map']
             elif target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding',
                            'advance_poll', 'refill_cancel', 'counter_action', 'steal_then_close',
-                           'replay_turn', 'run_lanes', 'dispatch_empty'}:
+                           'replay_turn', 'run_lanes', 'dispatch_empty', 'wake_owner', 'choose_waiter',
+                           'root_publish'}:
                 scope = ['--verify-only-module', 'fleet::execution']
             else:
                 scope = ['--verify-root']

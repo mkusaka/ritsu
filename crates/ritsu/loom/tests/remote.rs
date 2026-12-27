@@ -406,3 +406,52 @@ fn reversing_transfers_preserve_both_parked_obligations() {
         assert_eq!((a, b), (1, 0));
     });
 }
+
+#[test]
+fn a_saturated_waiter_is_selected_once_by_return_refill_or_close() {
+    loom::model(|| {
+        let returns = Arc::new(Returns::default());
+        let mut initial = 1;
+        assert!(!returns.can_scan(&mut initial, 1));
+        let inbox = Arc::new(Mutex::new((initial, false, Some(19u8))));
+        let owner = inbox.clone();
+        let publisher = returns.clone();
+        let release = thread::spawn(move || {
+            assert!(publisher.publish());
+            owner.lock().unwrap().2.take()
+        });
+        let lane = inbox.clone();
+        let credit = returns.clone();
+        let refill = thread::spawn(move || {
+            let (live, closed, waiter) = &mut *lane.lock().unwrap();
+            if *closed {
+                return (false, None);
+            }
+            credit.drain(live);
+            if *live == 1 {
+                return (false, None);
+            }
+            admit_live(live);
+            (true, waiter.take())
+        });
+        let stop = {
+            let mut guard = inbox.lock().unwrap();
+            guard.1 = true;
+            guard.2.take()
+        };
+        let paid = release.join().unwrap();
+        let (admitted, offered) = refill.join().unwrap();
+        let mut selected = [stop, paid, offered].into_iter().flatten();
+        assert_eq!(selected.next(), Some(19));
+        assert_eq!(selected.next(), None);
+        let (live, closed, waiter) = &mut *inbox.lock().unwrap();
+        returns.drain(live);
+        assert!(*closed && waiter.is_none());
+        assert_eq!(*live, usize::from(admitted));
+        if admitted {
+            assert!(!returns.publish());
+            returns.drain(live);
+        }
+        assert_eq!(*live, 0);
+    });
+}

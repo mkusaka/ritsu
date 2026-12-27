@@ -1984,3 +1984,77 @@ fn repeated_return_bursts_refill_both_lines_without_releasing_the_survivor() {
         }
     });
 }
+
+#[test]
+fn repeated_returns_route_both_saturated_thieves_to_the_blocked_owner() {
+    bounded(|| {
+        let rt = backends::with_work_stealing(3, 3).unwrap();
+        let spawner = rt.spawner();
+        let (started, wait) = mpsc::channel();
+        let (resume, gate) = mpsc::channel();
+        let owner = spawner
+            .spawn_on(0, async move {
+                started.send(()).unwrap();
+                gate.recv_timeout(LIMIT).unwrap();
+            })
+            .unwrap();
+        wait.recv_timeout(LIMIT).unwrap();
+
+        let mut survivors = Vec::new();
+        let mut victims = Vec::new();
+        for worker in [1, 2] {
+            for _ in 0..2 {
+                survivors.push(spawner.spawn_on(worker, pending::<()>()).unwrap());
+            }
+            let (ready, id) = mpsc::channel();
+            let victim = spawner
+                .spawn_on(worker, async move {
+                    ready.send(thread::current().id()).unwrap();
+                    pending::<()>().await;
+                })
+                .unwrap();
+            victims.push((id.recv_timeout(LIMIT).unwrap(), victim));
+        }
+
+        // Neither thief can start a queued job until its own credit
+        // returns. The other thief remains full throughout that turn.
+        for round in 0..4 {
+            let (ready, claims) = mpsc::channel();
+            let mut queued = [0, 1].map(|index| {
+                let ready = ready.clone();
+                Some(
+                    spawner
+                        .spawn_preferred(0, async move {
+                            ready.send((index, thread::current().id())).unwrap();
+                            pending::<()>().await;
+                        })
+                        .unwrap(),
+                )
+            });
+            assert_eq!(spawner.outstanding_on(0), Some(3));
+            for turn in 0..2 {
+                let lane = (round + turn) % 2;
+                let (expected, victim) = &mut victims[lane];
+                let stale = victim.abort_handle();
+                stale.abort();
+                let (index, actual) = claims.recv_timeout(LIMIT).unwrap();
+                assert_eq!(actual, *expected);
+                let next = queued[index].take().unwrap();
+                let old = std::mem::replace(victim, next);
+                assert!(rt.block_on(old).unwrap_err().is_cancelled());
+                stale.abort();
+                assert_eq!(spawner.outstanding_on(0), Some(2 - turn));
+                assert_eq!(spawner.outstanding_on(lane + 1), Some(3));
+            }
+        }
+        resume.send(()).unwrap();
+        rt.block_on(owner).unwrap();
+        for task in survivors.into_iter().chain(victims.into_iter().map(|x| x.1)) {
+            task.abort();
+            assert!(rt.block_on(task).unwrap_err().is_cancelled());
+        }
+        for worker in 0..3 {
+            assert_eq!(spawner.outstanding_on(worker), Some(0));
+        }
+    });
+}

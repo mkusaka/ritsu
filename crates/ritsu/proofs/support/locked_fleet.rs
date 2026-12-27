@@ -3663,3 +3663,432 @@ fn register_empty<F,H>(inbox:&mut Locked<F,H>,waiter:H,slots:&mut Vec<Option<Phy
     scan
 }
 }
+
+verus! {
+spec fn owns_signal(states:Seq<Fleet>,events:Seq<(Job,Action)>,signals:Seq<bool>,id:nat,i:int)->bool {
+    0<=i<signals.len() && signals[i] && (events[i].1 is Release) &&
+        states[i].jobs[events[i].0].owner==id
+}
+
+#[verifier::spinoff_prover]
+proof fn exact_delivery(steps:Seq<LaneRun>,states:Seq<Fleet>,events:Seq<(Job,Action)>,
+        signals:Seq<bool>,start:Seq<bool>,now:Seq<bool>,cap:nat,id:nat,k:nat)
+    requires edits_ready(steps,states,events,start.len(),cap),consistent(states[0],cap),
+        saturated(states[0],id,cap),id<start.len(),start[id as int],
+        gate_history(start,steps,signals,now),k<=signals.len(),states[k as int].workers[id].live<cap,
+    ensures exists|i:int| i<k && #[trigger] owns_signal(states,events,signals,id,i),
+        forall|i:int,j:int| #[trigger] owns_signal(states,events,signals,id,i) &&
+            #[trigger] owns_signal(states,events,signals,id,j) ==> i==j,
+{
+    if !sent_before(steps,signals,id,k) {
+        waiting_prefix(steps,states,events,signals,start,now,cap,id,k);
+    }
+    assert forall|i:int| 0<=i<signals.len() && #[trigger] signals[i] implies
+        steps[i].op.post && (events[i].1 is Release) && states[i].jobs[events[i].0].owner==steps[i].dst by {
+        assert(must_notify(start,steps,i));
+        assert(edit_ready(steps[i],states[i],events[i],start.len()));
+    }
+    let hit=choose|i:int|0<=i<k && (#[trigger] signals[i]) && steps[i].dst==id;
+    assert(owns_signal(states,events,signals,id,hit));
+    assert forall|i:int,j:int| #[trigger] owns_signal(states,events,signals,id,i) &&
+        #[trigger] owns_signal(states,events,signals,id,j) implies i==j by {
+        assert(steps[i].dst==id && steps[j].dst==id);
+        if i<j {
+            assert(untouched_by(steps,j as nat,id as int));
+            assert(steps[i].op.post);
+        }
+        if j<i {
+            assert(untouched_by(steps,i as nat,id as int));
+            assert(steps[j].op.post);
+        }
+    }
+}
+}
+
+verus! {
+spec fn delivered_once(states:Seq<Fleet>,events:Seq<(Job,Action)>,signals:Seq<bool>,id:nat,k:int)->bool {
+    &&& exists|i:int| i<k && #[trigger] owns_signal(states,events,signals,id,i)
+    &&& forall|i:int,j:int| #[trigger] owns_signal(states,events,signals,id,i) &&
+            #[trigger] owns_signal(states,events,signals,id,j) ==> i==j
+}
+
+#[verifier::spinoff_prover]
+fn parked_window<F,H>(mut inbox:Locked<F,H>,waiter:H,
+        slots:&mut Vec<Option<PhysicalCount>>,worker:usize,cap:usize,steps:&Vec<LaneRun>,
+        Ghost(book):Ghost<Ledger>,Ghost(states):Ghost<Seq<Fleet>>,
+        Ghost(events):Ghost<Seq<(Job,Action)>>,Ghost(scans):Ghost<Seq<bool>>)
+        ->(out:(Option<H>,Vec<bool>,Ghost<Ledger>))
+    requires 2<=old(slots).len(),worker<old(slots).len(),indexed(old(slots)@,book,cap as nat),
+        lane_represents(inbox,book.end().workers[worker as nat],book.lanes[worker as nat].count().1),
+        inbox.queue.len()==0,!inbox.closed,book.end().workers[worker as nat].live==cap,
+        states.len()==events.len()+1,states[0]==book.end(),follows(states,events,cap as nat),
+        scans.len()==events.len(),steps@==schedule_lanes(states,events,scans),
+    ensures indexed(final(slots)@,out.2@,cap as nat),final(slots).len()==old(slots).len(),
+        out.0==if inbox.waiter.is_some() {inbox.waiter} else {Some(waiter)},
+        out.2@.end()==states.last(),out.1.len()==events.len(),
+        edits_ready(steps@,states,events,old(slots).len() as nat,cap as nat),
+        forall|i:int|0<=i<out.1.len() && #[trigger] out.1@[i] ==> events[i].1 is Release,
+        forall|k:int|0<=k<states.len() && (#[trigger] states[k]).workers[worker as nat].live<cap ==>
+            delivered_once(states,events,out.1@,worker as nat,k),
+{
+    let ghost n=slots.len() as nat;
+    let ghost w=worker as nat;
+    let ghost limit=cap as nat;
+    proof {
+        id_range(n);
+        assert(book.end().workers.dom() =~= lane_ids(n)) by {
+            assert forall|id:nat| #[trigger] book.end().workers.dom().contains(id)==lane_ids(n).contains(id)
+                by {assert(book.lanes.contains_key(id)==(id<n));}
+        }
+        assign_history(states,events,n,limit,scans);
+        assert(book.lanes.contains_key(w));
+        worker_scan(book,w,limit);
+    }
+    let scan=register_empty(&mut inbox,waiter,slots,worker,cap,Ghost(book));
+    assert(!scan);
+    let ghost start=gates(slots@);
+    let ghost after=restart(book,w,limit);
+    let (signals,next)=run_order(slots,steps,Ghost(after),Ghost(states),Ghost(events),Ghost(limit));
+    proof {
+        assert forall|k:int|0<=k<states.len() && (#[trigger] states[k]).workers[w].live<limit implies
+            delivered_once(states,events,signals@,w,k) by {
+            exact_delivery(steps@,states,events,signals@,start,gates(slots@),limit,w,k as nat);
+        }
+    }
+    (inbox.waiter,signals,next)
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn signal_for(steps:&Vec<LaneRun>,signals:&Vec<bool>,worker:usize,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,Ghost(k):Ghost<int>,
+        Ghost(n):Ghost<nat>,Ghost(cap):Ghost<nat>)->(at:usize)
+    requires signals.len()==steps.len(),edits_ready(steps@,states,events,n,cap),
+        delivered_once(states,events,signals@,worker as nat,k),k<=events.len(),
+        forall|i:int|0<=i<signals.len() && #[trigger] signals@[i] ==> events[i].1 is Release,
+    ensures at<k,signals@[at as int],steps@[at as int].dst==worker,
+        owns_signal(states,events,signals@,worker as nat,at as int),
+{
+    let ghost hit=choose|i:int| i<k && #[trigger] owns_signal(states,events,signals@,worker as nat,i);
+    proof {
+        assert(edit_ready(steps@[hit],states[hit],events[hit],n));
+        assert(steps@[hit].dst==worker);
+    }
+    let mut i=0usize;
+    while i<signals.len()
+        invariant
+            i<=hit<k<=signals.len(),signals@[hit],steps@[hit].dst==worker,
+            signals.len()==steps.len(),edits_ready(steps@,states,events,n,cap),
+            forall|j:int|0<=j<signals.len() && #[trigger] signals@[j] ==> events[j].1 is Release,
+        decreases signals.len()-i,
+    {
+        if signals[i] && steps[i].dst==worker {
+            assert(edit_ready(steps@[i as int],states[i as int],events[i as int],n));
+            return i;
+        }
+        i+=1;
+    }
+    assert(false);
+    0
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn wake_owner<F,H>(inbox:&mut Locked<F,H>,asked:bool)->(out:Option<H>)
+    ensures out==if asked {old(inbox).waiter} else {None},
+        final(inbox).waiter==if asked {None} else {old(inbox).waiter},
+        final(inbox).closed==old(inbox).closed,
+{
+    // WAKE_OWNER
+}
+
+// Model the two locks competing for the same registration. Once
+// either lock takes the waker, later attempts see the empty slot.
+#[verifier::spinoff_prover]
+fn shutdown_race<F,H>(inbox:&mut Locked<F,H>,asked:bool,shutdown_first:bool)
+        ->(out:(Option<H>,Option<H>))
+    ensures final(inbox).waiter.is_none(),final(inbox).closed,
+        out==if asked && !shutdown_first {(old(inbox).waiter,None)} else {(None,old(inbox).waiter)},
+{
+    if shutdown_first {
+        let stopped=stop_entry(inbox);
+        (wake_owner(inbox,asked),stopped)
+    } else {
+        let credit=wake_owner(inbox,asked);
+        (credit,stop_entry(inbox))
+    }
+}
+}
+
+verus! {
+// The pending release and close are the two contenders for this
+// registration. Other lane fields may have changed since dispatch.
+#[verifier::spinoff_prover]
+fn notify_or_stop<F,H>(inbox:&mut Locked<F,H>,shutdown_first:bool,
+        steps:&Vec<LaneRun>,signals:&Vec<bool>,worker:usize,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,Ghost(k):Ghost<int>,
+        Ghost(n):Ghost<nat>,Ghost(cap):Ghost<nat>)->(out:(usize,Option<H>,Option<H>))
+    requires signals.len()==steps.len(),edits_ready(steps@,states,events,n,cap),
+        delivered_once(states,events,signals@,worker as nat,k),k<=events.len(),
+        forall|i:int|0<=i<signals.len() && #[trigger] signals@[i] ==> events[i].1 is Release,
+    ensures out.0<k,owns_signal(states,events,signals@,worker as nat,out.0 as int),
+        final(inbox).closed,final(inbox).waiter.is_none(),
+        if shutdown_first {out.1.is_none() && out.2==old(inbox).waiter}
+        else {out.1==old(inbox).waiter && out.2.is_none()},
+{
+    let at=signal_for(steps,signals,worker,Ghost(states),Ghost(events),Ghost(k),Ghost(n),Ghost(cap));
+    let (credit,stop)=shutdown_race(inbox,signals[at],shutdown_first);
+    (at,credit,stop)
+}
+}
+
+verus! {
+// Splice the registration into the inbox at the two contenders' lock
+// boundary. The caller supplies the other fields, which may reflect
+// intervening queue edits. The registration was not taken in between.
+#[verifier::spinoff_prover]
+fn parked_shutdown<F,H>(inbox:Locked<F,H>,waiter:H,at_lock:&mut Locked<F,H>,shutdown_first:bool,
+        slots:&mut Vec<Option<PhysicalCount>>,worker:usize,cap:usize,steps:&Vec<LaneRun>,
+        Ghost(book):Ghost<Ledger>,Ghost(states):Ghost<Seq<Fleet>>,Ghost(k):Ghost<int>,
+        Ghost(events):Ghost<Seq<(Job,Action)>>,Ghost(scans):Ghost<Seq<bool>>)
+        ->(out:(usize,Option<H>,Option<H>,Vec<bool>,Ghost<Ledger>))
+    requires 2<=old(slots).len(),worker<old(slots).len(),indexed(old(slots)@,book,cap as nat),
+        lane_represents(inbox,book.end().workers[worker as nat],book.lanes[worker as nat].count().1),
+        inbox.queue.len()==0,!inbox.closed,book.end().workers[worker as nat].live==cap,
+        states.len()==events.len()+1,states[0]==book.end(),follows(states,events,cap as nat),
+        scans.len()==events.len(),steps@==schedule_lanes(states,events,scans),
+        old(at_lock).waiter.is_none(),0<=k<states.len(),states[k].workers[worker as nat].live<cap,
+    ensures indexed(final(slots)@,out.4@,cap as nat),final(slots).len()==old(slots).len(),
+        final(at_lock).closed,final(at_lock).waiter.is_none(),
+        out.0<k,owns_signal(states,events,out.3@,worker as nat,out.0 as int),
+        ({
+            let registered=if inbox.waiter.is_some() {inbox.waiter} else {Some(waiter)};
+            if shutdown_first {out.1.is_none() && out.2==registered}
+            else {out.1==registered && out.2.is_none()}
+        }),
+{
+    let ghost n=slots.len() as nat;
+    let (registration,signals,next)=parked_window(inbox,waiter,slots,worker,cap,steps,
+        Ghost(book),Ghost(states),Ghost(events),Ghost(scans));
+    at_lock.waiter=registration;
+    let (index,credit,stop)=notify_or_stop(at_lock,shutdown_first,steps,&signals,worker,
+        Ghost(states),Ghost(events),Ghost(k),Ghost(n),Ghost(cap as nat));
+    (index,credit,stop,signals,next)
+}
+}
+
+// Selection after a successful admission or a peer directory clear.
+// The lock and callback cut is represented by returning the selected
+// value and whether the peer search has to stop.
+verus! {
+enum TakeLock {
+    Released(bool),
+    Accepted,
+    Peer(bool),
+    Closed,
+}
+
+spec fn effective(action:TakeLock)->bool {
+    match action {
+        TakeLock::Released(asked)=>asked,
+        TakeLock::Peer(cleared)=>cleared,
+        _=>true,
+    }
+}
+
+#[verifier::spinoff_prover]
+fn choose_waiter<F,H>(inbox:&mut Locked<F,H>,action:&TakeLock)->(out:(Option<H>,bool))
+    ensures out.0==if effective(*action) {old(inbox).waiter} else {None},
+        final(inbox).waiter==if effective(*action) {None} else {old(inbox).waiter},
+        out.1==(*action==TakeLock::Peer(true) && old(inbox).waiter.is_some()),
+        final(inbox).closed==(old(inbox).closed || (*action is Closed)),
+{
+    match action {
+        TakeLock::Released(asked)=>(wake_owner(inbox,*asked),false),
+        TakeLock::Closed=>(stop_entry(inbox),false),
+        TakeLock::Accepted=>{
+            // WAKE_OFFER
+        },
+        TakeLock::Peer(value)=>{
+            let cleared=*value;
+            // WAKE_PEER
+        },
+    }
+}
+}
+
+verus! {
+spec fn first_lock(order:Seq<TakeLock>,i:int)->bool {
+    &&& 0<=i<order.len() && effective(order[i])
+    &&& forall|j:int|0<=j<i ==> !effective(#[trigger] order[j])
+}
+
+#[verifier::spinoff_prover]
+fn arbitrate<F,H>(inbox:&mut Locked<F,H>,order:&Vec<TakeLock>,Ghost(due):Ghost<int>)
+        ->(out:(usize,H,bool))
+    requires old(inbox).waiter.is_some(),0<=due<order.len(),order@[due]==TakeLock::Released(true),
+    ensures final(inbox).waiter.is_none(),Some(out.1)==old(inbox).waiter,out.0<=due,
+        first_lock(order@,out.0 as int),out.2==(order@[out.0 as int]==TakeLock::Peer(true)),
+{
+    let mut chosen=None::<(usize,H,bool)>;
+    let mut i=0usize;
+    while i<order.len()
+        invariant i<=order.len(),0<=due<order.len(),order@[due]==TakeLock::Released(true),
+            old(inbox).waiter.is_some(),
+            match chosen {
+                None=>inbox.waiter==old(inbox).waiter && i<=due &&
+                    forall|j:int|0<=j<i ==> !effective(#[trigger] order@[j]),
+                Some((index,listener,stop))=>inbox.waiter.is_none() && index<i && index<=due &&
+                    first_lock(order@,index as int) && Some(listener)==old(inbox).waiter &&
+                    stop==(order@[index as int]==TakeLock::Peer(true)),
+            },
+        decreases order.len()-i,
+    {
+        let (selected,stop)=choose_waiter(inbox,&order[i]);
+        if let Some(listener)=selected {
+            assert(chosen.is_none());
+            assert(first_lock(order@,i as int));
+            chosen=Some((i,listener,stop));
+        } else if chosen.is_none() {
+            assert(!effective(order@[i as int]));
+            assert(i<due);
+            assert forall|j:int|0<=j<i+1 implies !effective(#[trigger] order@[j]) by {
+                if j<i {assert(!effective(order@[j]));}
+            }
+        }
+        i+=1;
+    }
+    chosen.unwrap()
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn take_until_credit<F,H>(inbox:&mut Locked<F,H>,prior:Vec<TakeLock>,
+        steps:&Vec<LaneRun>,signals:&Vec<bool>,worker:usize,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,Ghost(k):Ghost<int>,
+        Ghost(n):Ghost<nat>,Ghost(cap):Ghost<nat>)->(out:(usize,usize,H,bool))
+    requires signals.len()==steps.len(),edits_ready(steps@,states,events,n,cap),
+        delivered_once(states,events,signals@,worker as nat,k),k<=events.len(),
+        forall|i:int|0<=i<signals.len() && #[trigger] signals@[i] ==> events[i].1 is Release,
+        prior.len() < usize::MAX,old(inbox).waiter.is_some(),
+    ensures out.0<k,owns_signal(states,events,signals@,worker as nat,out.0 as int),
+        final(inbox).waiter.is_none(),Some(out.2)==old(inbox).waiter,out.1<=prior.len(),
+        first_lock(prior@.push(TakeLock::Released(true)),out.1 as int),
+        out.3==(out.1<prior.len() && prior@[out.1 as int]==TakeLock::Peer(true)),
+{
+    let hit=signal_for(steps,signals,worker,Ghost(states),Ghost(events),Ghost(k),Ghost(n),Ghost(cap));
+    let mut attempts=prior;
+    let due=attempts.len();
+    attempts.push(TakeLock::Released(signals[hit]));
+    let (index,observer,stop)=arbitrate(inbox,&attempts,Ghost(due as int));
+    assert(index<=due);
+    if index==due {assert(!stop);}
+    (hit,index,observer,stop)
+}
+}
+verus! {
+// From the actual empty registration through every competing waiter
+// selection up to the return lock. Each projected selection preserves
+// the registration or moves it to the first successful observer.
+#[verifier::spinoff_prover]
+fn parked_contention<F,H>(inbox:Locked<F,H>,waiter:H,at_lock:&mut Locked<F,H>,prior:Vec<TakeLock>,
+        slots:&mut Vec<Option<PhysicalCount>>,worker:usize,cap:usize,steps:&Vec<LaneRun>,
+        Ghost(book):Ghost<Ledger>,Ghost(states):Ghost<Seq<Fleet>>,Ghost(k):Ghost<int>,
+        Ghost(events):Ghost<Seq<(Job,Action)>>,Ghost(scans):Ghost<Seq<bool>>)
+        ->(out:(usize,usize,H,bool,Vec<bool>,Ghost<Ledger>))
+    requires 2<=old(slots).len(),worker<old(slots).len(),indexed(old(slots)@,book,cap as nat),
+        lane_represents(inbox,book.end().workers[worker as nat],book.lanes[worker as nat].count().1),
+        inbox.queue.len()==0,!inbox.closed,book.end().workers[worker as nat].live==cap,
+        states.len()==events.len()+1,states[0]==book.end(),follows(states,events,cap as nat),
+        scans.len()==events.len(),steps@==schedule_lanes(states,events,scans),
+        old(at_lock).waiter.is_none(),prior.len() < usize::MAX,0<=k<states.len(),states[k].workers[worker as nat].live<cap,
+    ensures indexed(final(slots)@,out.5@,cap as nat),final(slots).len()==old(slots).len(),
+        final(at_lock).waiter.is_none(),
+        out.0<k,owns_signal(states,events,out.4@,worker as nat,out.0 as int),
+        Some(out.2)==if inbox.waiter.is_some() {inbox.waiter} else {Some(waiter)},
+        out.1<=prior.len(),first_lock(prior@.push(TakeLock::Released(true)),out.1 as int),
+        out.3==(out.1<prior.len() && prior@[out.1 as int]==TakeLock::Peer(true)),
+{
+    let ghost n=slots.len() as nat;
+    let (registration,signals,next)=parked_window(inbox,waiter,slots,worker,cap,steps,
+        Ghost(book),Ghost(states),Ghost(events),Ghost(scans));
+    at_lock.waiter=registration;
+    let (hit,index,observer,stop)=take_until_credit(at_lock,prior,steps,&signals,worker,
+        Ghost(states),Ghost(events),Ghost(k),Ghost(n),Ghost(cap as nat));
+    (hit,index,observer,stop,signals,next)
+}
+}
+
+// The owner listener is the root waker of this local executor. Project
+// Queue::wake_by_ref and Queue::update inside the same ready lock.
+use crate::root_probe::{OwnerWait,announce};
+use crate::turn::Turn;
+verus! {
+struct ReadyCut {
+    worker:usize,
+    root:bool,
+    hint:bool,
+    mode:OwnerWait,
+}
+
+fn root_publish(ready:&mut ReadyCut)->(interrupt:bool)
+    ensures final(ready).root,final(ready).mode==old(ready).mode,
+        final(ready).worker==old(ready).worker,
+        final(ready).hint==(old(ready).hint || old(ready).mode==OwnerWait::Probing),
+        interrupt==(old(ready).mode==OwnerWait::Parked),
+{
+    // ROOT_PUBLISH
+}
+
+// The relaxed hint may be missed. The locked recheck and the next
+// queue decision still observe the root ahead of any local task.
+fn root_turn(ready:&mut ReadyCut,nonempty:bool,misses:&mut u16)->(out:Turn)
+    requires old(ready).root,
+    ensures out==Turn::Root,!final(ready).root,final(ready).worker==old(ready).worker,
+        old(ready).mode==OwnerWait::Probing ==> *final(misses)==0,
+{
+    if let OwnerWait::Probing=ready.mode {
+        let again=crate::root_probe::recheck(misses,ready.root,nonempty);
+        assert(again);
+    }
+    let turn=crate::turn::choose(ready.root,nonempty);
+    if let Turn::Root=turn {ready.root=false;}
+    turn
+}
+}
+
+verus! {
+// Once the selected callback runs, the owner's next locked decision
+// must service the root. Eventual callback and owner service are inputs.
+#[verifier::spinoff_prover]
+fn service_parked<F>(inbox:Locked<F,usize>,at_lock:&mut Locked<F,usize>,prior:Vec<TakeLock>,
+        ready:&mut ReadyCut,nonempty:bool,misses:&mut u16,
+        slots:&mut Vec<Option<PhysicalCount>>,worker:usize,cap:usize,steps:&Vec<LaneRun>,
+        Ghost(book):Ghost<Ledger>,Ghost(states):Ghost<Seq<Fleet>>,Ghost(k):Ghost<int>,
+        Ghost(events):Ghost<Seq<(Job,Action)>>,Ghost(scans):Ghost<Seq<bool>>)
+        ->(out:(usize,usize,bool,Turn,Ghost<Ledger>))
+    requires 2<=old(slots).len(),worker<old(slots).len(),indexed(old(slots)@,book,cap as nat),
+        lane_represents(inbox,book.end().workers[worker as nat],book.lanes[worker as nat].count().1),
+        inbox.queue.len()==0,!inbox.closed,book.end().workers[worker as nat].live==cap,
+        states.len()==events.len()+1,states[0]==book.end(),follows(states,events,cap as nat),
+        scans.len()==events.len(),steps@==schedule_lanes(states,events,scans),
+        old(at_lock).waiter.is_none(),prior.len() < usize::MAX,0<=k<states.len(),states[k].workers[worker as nat].live<cap,
+        old(ready).worker==worker,inbox.waiter.is_some() ==> inbox.waiter==Some(worker),
+    ensures indexed(final(slots)@,out.4@,cap as nat),final(slots).len()==old(slots).len(),
+        final(at_lock).waiter.is_none(),out.0<k,
+        first_lock(prior@.push(TakeLock::Released(true)),out.1 as int),
+        out.2==(old(ready).mode==OwnerWait::Parked),out.3==Turn::Root,
+        !final(ready).root,final(ready).worker==worker,
+        old(ready).mode==OwnerWait::Probing ==> *final(misses)==0,
+{
+    let (hit,taken,listener,stop,signals,next)=parked_contention(inbox,worker,at_lock,prior,
+        slots,worker,cap,steps,Ghost(book),Ghost(states),Ghost(k),Ghost(events),Ghost(scans));
+    assert(listener==ready.worker);
+    let interrupt=root_publish(ready);
+    let turn=root_turn(ready,nonempty,misses);
+    (hit,taken,interrupt,turn,next)
+}
+}
