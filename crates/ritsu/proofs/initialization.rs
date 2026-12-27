@@ -232,3 +232,63 @@ fn complete_reacquisition<T,M,C>(slot:&mut Option<T>,locks:&BTreeMap<u128,M>,
     value
 }
 }
+
+#[path = "../src/primitives/subscription_steps.rs"]
+mod subscription_steps;
+
+verus! {
+// The retry owns a copy of WakeRight's ticket. Clearing the copy after
+// selection cannot disarm cancellation while the mutex is reacquired.
+fn condition_retry<W>(queue:&mut BTreeMap<u128,Option<W>>,next:&mut u128,
+    single:&BTreeMap<u128,()>,right:&Option<u128>,end:u128,waker:W)
+    ->(out:(bool,Option<Option<W>>))
+    requires btree_map_wf(old(queue)),fresh(old(queue)@,*old(next)),
+        condition_owners(old(queue)@,single@,end),right.is_some(),
+        old(queue)@.contains_key(right.unwrap()) || single@.contains_key(right.unwrap())
+            || right.unwrap()<end,
+    ensures btree_map_wf(final(queue)),fresh(final(queue)@,*final(next)),
+        *final(next)==*old(next),condition_owners(final(queue)@,single@,end),
+        if old(queue)@.contains_key(right.unwrap()) {
+            final(queue)@==old(queue)@.insert(right.unwrap(),Some(waker))
+                && out==(false,Some(old(queue)@[right.unwrap()]))
+        } else {
+            final(queue)@==old(queue)@ && out==(true,Some(Some(waker)))
+                && (single@.contains_key(right.unwrap()) || right.unwrap()<end)
+        },
+{
+    let mut registration=*right;
+    subscription_steps::poll_retry(queue,next,&mut registration,Some(waker),true)
+}
+
+// Releasing the guard can run a notifier before the waiter's first
+// waker is installed. It sees the ticket, although no observer exists.
+// A later arrival still receives that single on selected cancellation.
+fn signal_in_release_gap<W>(watermark:u128,first:W,later:W)
+    ->(out:(Option<Option<W>>,Option<(u128,Option<W>)>))
+    requires watermark<u128::MAX-1,
+    ensures out==(Some(Some(first)),Some(((watermark+1) as u128,Some(later)))),
+{
+    let mut queue=BTreeMap::<u128,Option<W>>::new();
+    let mut single=BTreeMap::<u128,()>::new();
+    let mut next=watermark;
+    let id=book(&mut queue,&mut next,None);
+    let mut right=Some(id);
+    assert(condition_owners(queue@,single@,watermark));
+    assert(queue@.contains_key(id));
+    assert(!Map::<u128,Option<W>>::empty().contains_key(id));
+    let picked=notify_condition(&mut queue,&mut single,watermark);
+    assert(picked==Some((id,None)));
+    assert(queue@ =~= Map::<u128,Option<W>>::empty());
+    assert(single@.contains_key(id));
+    let fresh_id=book(&mut queue,&mut next,Some(later));
+    assert(condition_owners(queue@,single@,watermark));
+    let (ready,unused)=condition_retry(&mut queue,&mut next,&single,&right,watermark,first);
+    assert(ready && right==Some(id));
+    assert(queue@.contains_key(fresh_id));
+    assert(!Map::<u128,Option<W>>::empty().contains_key(fresh_id));
+    let (retired,forward)=cancel_condition(&mut queue,&mut single,&mut right,watermark);
+    assert(retired.is_none() && forward.is_some());
+    assert(single@.contains_key(fresh_id) && !single@.contains_key(id));
+    (unused,forward)
+}
+}

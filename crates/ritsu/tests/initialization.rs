@@ -522,3 +522,61 @@ fn completed_initializer_cleanup_precedes_plain_publication() {
     assert_eq!(poll(refill.as_mut()), Poll::Ready(Ok(())));
     assert_eq!(cell.get(), Some(&7));
 }
+
+#[test]
+fn notification_inside_guard_release_precedes_the_first_condition_observer() {
+    use std::task::Wake;
+
+    struct NotifyOnGrant {
+        condition: Arc<Condvar>,
+        single: bool,
+        count: AtomicUsize,
+    }
+    impl Wake for NotifyOnGrant {
+        fn wake(self: Arc<Self>) {
+            let sent = if self.single {
+                usize::from(self.condition.notify_one())
+            } else {
+                self.condition.notify_all()
+            };
+            self.count.fetch_add(sent, Ordering::Relaxed);
+        }
+    }
+
+    for single in [true, false] {
+        let lock = Mutex::new(42);
+        let condition = Arc::new(Condvar::new());
+        let grant = Arc::new(NotifyOnGrant {
+            condition: condition.clone(),
+            single,
+            count: AtomicUsize::new(0),
+        });
+        let trigger = Waker::from(grant.clone());
+        let mut cx = Context::from_waker(&trigger);
+        let guard = lock.try_lock().unwrap();
+        let mut next = std::pin::pin!(lock.lock());
+        assert!(next.as_mut().poll(&mut cx).is_pending());
+        let mut first = Box::pin(condition.wait(guard));
+        assert!(poll(first.as_mut()).is_pending());
+        assert_eq!(grant.count.load(Ordering::Relaxed), 1);
+        let Poll::Ready(guard) = poll(next.as_mut()) else {
+            panic!("missing handoff");
+        };
+
+        // A later arrival releases the mutex to the first waiter. The
+        // first still owns its original selection until it polls again.
+        let mut late = std::pin::pin!(condition.wait(guard));
+        assert!(poll(late.as_mut()).is_pending());
+        assert!(lock.try_lock().is_none());
+        drop(first);
+        if !single {
+            assert!(poll(late.as_mut()).is_pending());
+            assert!(condition.notify_one());
+        }
+        let Poll::Ready(guard) = poll(late.as_mut()) else {
+            panic!("notification lost across first poll");
+        };
+        assert_eq!(*guard, 42);
+        assert!(!condition.notify_one());
+    }
+}
