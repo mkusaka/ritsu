@@ -74,43 +74,46 @@ impl Drop for Probe {
 
 #[test]
 fn racing_submit_close_and_steal_destroy_every_payload_once() {
-    for start in [backends::atomic, backends::slots, backends::embedded] {
-        let rt = start(3, 9).unwrap();
-        let drops = Arc::new(AtomicUsize::new(0));
-        let gate = Arc::new(Barrier::new(5));
-        let n = if cfg!(miri) { 4 } else { 512 };
-        thread::scope(|scope| {
-            for _ in 0..4 {
-                let gate = gate.clone();
-                let pool = rt.spawner();
-                let count = drops.clone();
-                scope.spawn(move || {
-                    let mut accepted = Vec::new();
-                    for i in 0..n {
-                        if i == n / 2 {
-                            gate.wait();
-                        }
-                        let marker = Probe(count.clone());
-                        if let Ok(job) = pool.spawn_preferred(0, async move {
-                            pending::<()>().await;
-                            drop(marker);
-                        }) {
-                            if i % 2 == 0 {
-                                job.abort();
+    // The larger capacity makes producers allocate seats while closing.
+    for capacity in [9, 200] {
+        for start in [backends::atomic, backends::slots, backends::embedded] {
+            let rt = start(3, capacity).unwrap();
+            let drops = Arc::new(AtomicUsize::new(0));
+            let gate = Arc::new(Barrier::new(5));
+            let n = if cfg!(miri) { 4 } else { 512 };
+            thread::scope(|scope| {
+                for _ in 0..4 {
+                    let gate = gate.clone();
+                    let pool = rt.spawner();
+                    let count = drops.clone();
+                    scope.spawn(move || {
+                        let mut accepted = Vec::new();
+                        for i in 0..n {
+                            if i == n / 2 {
+                                gate.wait();
                             }
-                            accepted.push(job);
+                            let marker = Probe(count.clone());
+                            if let Ok(job) = pool.spawn_preferred(0, async move {
+                                pending::<()>().await;
+                                drop(marker);
+                            }) {
+                                if i % 2 == 0 {
+                                    job.abort();
+                                }
+                                accepted.push(job);
+                            }
                         }
-                    }
-                    let ex = LocalExecutor::new();
-                    for job in accepted {
-                        assert_eq!(ex.run_until(job), Err(Cancelled.into()));
-                    }
-                });
-            }
-            gate.wait();
-            rt.shutdown();
-        });
-        assert_eq!(drops.load(Ordering::Relaxed), 4 * n);
+                        let ex = LocalExecutor::new();
+                        for job in accepted {
+                            assert_eq!(ex.run_until(job), Err(Cancelled.into()));
+                        }
+                    });
+                }
+                gate.wait();
+                rt.shutdown();
+            });
+            assert_eq!(drops.load(Ordering::Relaxed), 4 * n);
+        }
     }
 }
 

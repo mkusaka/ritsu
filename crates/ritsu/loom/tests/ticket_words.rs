@@ -18,10 +18,18 @@ use marks::Marks;
 include!("../../src/ticket_words.rs");
 include!("../../src/ticket_gate.rs");
 
+fn bank_of(count: usize) -> Words {
+    let mut bank = Words::new(count);
+    for _ in 0..count.div_ceil(8) {
+        bank.grow();
+    }
+    bank
+}
+
 #[test]
 fn adjacent_words_preserve_two_deliveries_and_independent_closure() {
     loom::model(|| {
-        let bank = Words::new(2);
+        let bank = bank_of(2);
         let (block, a) = bank.route(0);
         let (same, b) = bank.route(1);
         assert!(Arc::ptr_eq(&block, &same));
@@ -48,7 +56,7 @@ fn adjacent_words_preserve_two_deliveries_and_independent_closure() {
 #[test]
 fn retained_signal_crossing_block_boundary_cannot_publish_after_close() {
     loom::model(|| {
-        let bank = Words::new(9);
+        let bank = bank_of(9);
         let (first, offset) = bank.route(0);
         let (last, other) = bank.route(8);
         assert_eq!(offset, other);
@@ -264,7 +272,7 @@ owned_steps!(word_items);
 #[test]
 fn delayed_publisher_retains_region_until_stale_pop_then_allows_reuse() {
     loom::model(|| {
-        let mut words = Words::new(9);
+        let mut words = bank_of(9);
         let mut free = vec![56];
         let id = admit(&mut free).unwrap();
         let mut live = 1;
@@ -468,7 +476,7 @@ mod storage {
 #[test]
 fn foreign_reuse_in_the_same_word_can_pass_a_delayed_publisher() {
     loom::model(|| {
-        let mut bank = Words::new(1);
+        let mut bank = bank_of(1);
         let mut free = vec![1, 0];
         let target = admit(&mut free).unwrap();
         let mut live = 1;
@@ -587,7 +595,7 @@ fn unmarked_words_are_empty_or_leave_a_token() {
     let mut model = loom::model::Builder::new();
     model.preemption_bound = Some(3);
     model.check(|| {
-        let bank = Words::new(2);
+        let bank = bank_of(2);
         let blocks = [bank.route(0), bank.route(1)];
         let owner = thread::spawn(move || {
             let (mut seen, mut from) = (0, 0);

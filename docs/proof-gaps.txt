@@ -66,6 +66,7 @@ direct  crates/ritsu/src/runtime.rs drop
 direct  crates/ritsu/src/runtime.rs outstanding_on
 direct  crates/ritsu/src/runtime.rs set
 direct  crates/ritsu/src/runtime.rs spawn_observed
+direct  crates/ritsu/src/runtime/atomic_pool.rs grow
 direct  crates/ritsu/src/runtime/atomic_pool.rs refuse
 direct  crates/ritsu/src/runtime/atomic_pool.rs submit
 direct  crates/ritsu/src/runtime/idle.rs leave

@@ -176,7 +176,9 @@ impl Drop for PollGuard<'_> {
 /// A bounded scheduler, tied to its creating thread by its local future slots.
 /// Each shard owns up to seven slots, with FIFO order within the shard.
 pub struct TicketExecutor {
-    slots: Box<[Slot]>,
+    // Grows a block at a time. Nothing outside refers to a slot by address.
+    slots: Vec<Slot>,
+    capacity: usize,
     shards: Words,
     owner: Unparker,
     cursor: usize,
@@ -198,34 +200,55 @@ impl TicketExecutor {
         Self::default()
     }
 
-    /// Preallocate exactly this many task slots. Zero rejects every spawn.
+    /// Accept up to this many tasks at once. Zero rejects every spawn. Slots
+    /// are allocated when first needed and kept until the executor is dropped.
     pub fn with_capacity(capacity: usize) -> Self {
         Self::woken_by(capacity, Unparker::Thread(thread::current()))
     }
 
     /// A worker that sleeps in its own way. It must not call `run`.
     pub(crate) fn woken_by(capacity: usize, owner: Unparker) -> Self {
-        let shards = Words::new(capacity.div_ceil(CAPACITY));
-        Self {
+        let mut executor = Self {
             owner,
-            slots: (0..capacity).map(|_| Slot::default()).collect(),
-            shards,
+            slots: Vec::new(),
+            capacity,
+            shards: Words::new(capacity.div_ceil(CAPACITY)),
             cursor: 0,
             extent: 0,
             last: 0,
-            free: (0..capacity).rev().collect(),
+            free: Vec::new(),
             live: 0,
+        };
+        executor.grow();
+        executor
+    }
+
+    // Add the slots of one block of words, lowest id first in line.
+    fn grow(&mut self) {
+        let from = self.slots.len();
+        let to = self.capacity.min(from + 8 * CAPACITY);
+        if from < to {
+            self.shards.grow();
+            self.slots.resize_with(to, Slot::default);
+            self.free.extend((from..to).rev());
         }
+    }
+
+    fn reserve(&mut self) -> Option<usize> {
+        if self.free.is_empty() {
+            self.grow();
+        }
+        admit(&mut self.free)
     }
 
     /// Total number of task slots.
     pub fn capacity(&self) -> usize {
-        self.slots.len()
+        self.capacity
     }
 
     /// Quarantined slots remain unavailable until their stale ticket drains.
     pub fn available(&self) -> usize {
-        self.free.len()
+        self.free.len() + self.capacity - self.slots.len()
     }
 
     /// Return the original unpolled future if all slots are occupied or
@@ -234,7 +257,7 @@ impl TicketExecutor {
         &mut self,
         future: F,
     ) -> Result<AbortHandle, F> {
-        let Some(id) = admit(&mut self.free) else {
+        let Some(id) = self.reserve() else {
             return Err(future);
         };
         Ok(self.install(id, Box::pin(future)))
@@ -246,7 +269,7 @@ impl TicketExecutor {
         &mut self,
         future: F,
     ) -> Result<(AbortHandle, oneshot::Receiver<F::Output>), F> {
-        let Some(id) = admit(&mut self.free) else {
+        let Some(id) = self.reserve() else {
             return Err(future);
         };
         let (tx, rx) = oneshot::channel();
@@ -264,7 +287,7 @@ impl TicketExecutor {
     // The worker already pinned this task before admission. Only the owner
     // may install it, immediately after checking the available slot count.
     pub(crate) fn try_spawn_pinned(&mut self, future: Pin<Box<dyn Future<Output = ()>>>) -> bool {
-        let Some(id) = admit(&mut self.free) else {
+        let Some(id) = self.reserve() else {
             return false;
         };
         self.install(id, future);
@@ -276,7 +299,7 @@ impl TicketExecutor {
     }
 
     pub(crate) fn try_spawn_inline(&mut self, job: crate::runtime::Inline) -> bool {
-        let Some(id) = admit(&mut self.free) else {
+        let Some(id) = self.reserve() else {
             return false;
         };
         self.install_body(id, Job::Inline(job));
@@ -284,7 +307,7 @@ impl TicketExecutor {
     }
 
     pub(crate) fn try_spawn_embedded(&mut self, job: crate::runtime::Inline) -> bool {
-        let Some(id) = admit(&mut self.free) else {
+        let Some(id) = self.reserve() else {
             return false;
         };
         debug_assert!(!self.slots[id].draining);

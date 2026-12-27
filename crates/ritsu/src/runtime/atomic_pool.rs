@@ -25,16 +25,39 @@ include!("victim_steps.rs");
 victim_steps!(items);
 
 // Shared by the inbox and every lease on it.
+//
+// Lanes are allocated in chunks on demand and never move or go away, so a
+// reader needs no lock.
 struct Lanes {
-    lanes: Vec<Lane>,
+    chunks: Box<[OnceLock<Box<[Lane]>>]>,
+    // Lanes in use, always a whole number of chunks or all of them.
+    grown: AtomicUsize,
+    capacity: usize,
+    // Stands in for a lane without storage. It is never free nor holds a job.
+    absent: Lane,
     vacancy: Arc<Vacancy>,
     // Waiters for this inbox alone.
     pinned: Arc<Vacancy>,
 }
-impl std::ops::Deref for Lanes {
-    type Target = [Lane];
-    fn deref(&self) -> &[Lane] {
-        &self.lanes
+const CHUNK: usize = 8;
+const SEATS: usize = CHUNK * IndexQueue::CAPACITY;
+impl Lanes {
+    // Includes the lanes without storage.
+    fn len(&self) -> usize {
+        self.capacity.div_ceil(IndexQueue::CAPACITY)
+    }
+    fn grown(&self) -> usize {
+        self.grown.load(Ordering::Acquire)
+    }
+    fn iter(&self) -> impl Iterator<Item = &Lane> {
+        (0..self.grown()).map(|lane| &self[lane])
+    }
+}
+impl std::ops::Index<usize> for Lanes {
+    type Output = Lane;
+    fn index(&self, lane: usize) -> &Lane {
+        let chunk = self.chunks[lane / CHUNK].get();
+        chunk.map_or(&self.absent, |chunk| &chunk[lane % CHUNK])
     }
 }
 // Also reached by a thief returning a lease it did not use. A waiter could
@@ -46,11 +69,17 @@ fn released(lanes: &Lanes) {
 
 const _: () = assert!(IndexQueue::CAPACITY == 7);
 impl Inbox {
+    // A lease or ticket exists only for a position with storage.
+    fn slot(&self, position: usize) -> (&Slots, usize) {
+        let chunk = self.slots[position / SEATS].get().expect("leased seat");
+        (chunk, position % SEATS)
+    }
     // The writing producer owns the slot until publication. Successful
     // pop, steal or failed publication transfers it to exactly one taker.
     // The atomic cell acquires its claim before a release publication.
     fn take(&self, position: usize) -> Inline {
-        match &self.slots {
+        let (slots, position) = self.slot(position);
+        match slots {
             Slots::Atomic(cells) => take_slot(&cells[position]),
             Slots::Legacy(cells) => {
                 take_legacy(&mut cells[position].try_lock().expect("exclusive ticket"))
@@ -61,10 +90,11 @@ impl Inbox {
     fn publish(&self, position: usize, task: Inline, movable: bool) -> Result<(), Inline> {
         let (lane, id) = locate(position);
         let ready = &self.lanes[lane].ready;
-        match &self.slots {
-            Slots::Atomic(cells) => stage_slot(&cells[position], task),
+        let (slots, offset) = self.slot(position);
+        match slots {
+            Slots::Atomic(cells) => stage_slot(&cells[offset], task),
             Slots::Legacy(cells) => stage_legacy(
-                &mut cells[position].try_lock().expect("exclusive lease"),
+                &mut cells[offset].try_lock().expect("exclusive lease"),
                 task,
             ),
         }
@@ -88,13 +118,33 @@ enum Slots {
     Legacy(Box<[Mutex<Option<Inline>>]>),
     Atomic(Box<[AtomicSlot<Inline>]>),
 }
+impl Slots {
+    fn new(atomic: bool, count: usize) -> Self {
+        if atomic {
+            Self::Atomic((0..count).map(|_| AtomicSlot::new()).collect())
+        } else {
+            Self::Legacy((0..count).map(|_| Mutex::new(None)).collect())
+        }
+    }
+}
+
+// Why the inbox may not add a chunk at the moment.
+#[derive(Default)]
+struct Growth {
+    closed: bool,
+    // Someone tries to claim every seat.
+    sealed: bool,
+}
 pub(super) struct Inbox {
     lanes: Arc<Lanes>,
     // Lanes that may hold a job.
     work: Marks,
     // Otherwise every job is pinned and peers have nothing to look for.
     stealing: bool,
-    slots: Slots,
+    slots: Box<[OnceLock<Slots>]>,
+    atomic: bool,
+    // Held while adding a chunk, so closing cannot miss one.
+    growth: Mutex<Growth>,
     capacity: usize,
     wake_limit: usize,
     owner: OnceLock<Unparker>,
@@ -116,31 +166,57 @@ impl Inbox {
         stealing: bool,
         vacancy: Arc<Vacancy>,
     ) -> Self {
-        const N: usize = IndexQueue::CAPACITY;
-        Self {
+        let chunks = capacity.div_ceil(SEATS);
+        let inbox = Self {
             lanes: Arc::new(Lanes {
-                lanes: (0..capacity)
-                    .step_by(N)
-                    .map(|base| Lane::new(capacity - base))
-                    .collect(),
+                chunks: (0..chunks).map(|_| OnceLock::new()).collect(),
+                grown: AtomicUsize::new(0),
+                capacity,
+                absent: Lane::new(0),
                 vacancy,
                 pinned: Arc::default(),
             }),
-            work: Marks::new(capacity.div_ceil(N)),
+            work: Marks::new(capacity.div_ceil(IndexQueue::CAPACITY)),
             stealing,
             capacity,
             wake_limit,
-            slots: if atomic {
-                Slots::Atomic((0..capacity).map(|_| AtomicSlot::new()).collect())
-            } else {
-                Slots::Legacy((0..capacity).map(|_| Mutex::new(None)).collect())
-            },
+            slots: (0..chunks).map(|_| OnceLock::new()).collect(),
+            atomic,
+            growth: Mutex::default(),
             owner: OnceLock::new(),
             hint: AtomicUsize::new(0),
             published: AtomicBool::new(false),
             refusing: AtomicBool::new(false),
             idle: Idle::default(),
+        };
+        // The first lane also tells whether the inbox is closed.
+        inbox.grow(0);
+        inbox
+    }
+    // Add a chunk unless the inbox differs from what the caller saw. Return
+    // whether another look for a seat is worthwhile.
+    fn grow(&self, seen: usize) -> bool {
+        if seen == self.lanes.len() {
+            return false;
         }
+        let growth = self.growth.lock().unwrap();
+        if growth.closed || growth.sealed {
+            return false;
+        }
+        if self.lanes.grown() == seen {
+            let chunk = seen / CHUNK;
+            let left = self.capacity - chunk * SEATS;
+            let lanes = (0..left.min(SEATS))
+                .step_by(IndexQueue::CAPACITY)
+                .map(|base| Lane::new(left - base))
+                .collect::<Box<[_]>>();
+            let grown = seen + lanes.len();
+            let slots = Slots::new(self.atomic, left.min(SEATS));
+            assert!(self.slots[chunk].set(slots).is_ok());
+            assert!(self.lanes.chunks[chunk].set(lanes).is_ok());
+            self.lanes.grown.store(grown, Ordering::Release);
+        }
+        true
     }
     pub(super) fn bind(&self, owner: Unparker) {
         assert!(self.owner.set(owner).is_ok(), "one owner per inbox");
@@ -155,8 +231,12 @@ impl Inbox {
         false
     }
     pub(super) fn close(&self) {
-        for lane in self.lanes.iter() {
-            lane.ready.close();
+        {
+            let mut growth = self.growth.lock().unwrap();
+            growth.closed = true;
+            for lane in self.lanes.iter() {
+                lane.ready.close();
+            }
         }
         Idle::published();
         self.signal(false);
@@ -164,16 +244,21 @@ impl Inbox {
     fn claim(&self) -> Option<Lease> {
         // A hint can race with any claim or release. Always wrap the full
         // scan before reporting saturation, including the last short lane.
-        let start = self.hint.load(Ordering::Relaxed);
-        for i in (start..self.lanes.len()).chain(0..start) {
-            if let Some(lease) = Lease::claim(&self.lanes, i) {
-                if i != start {
-                    self.hint.store(i, Ordering::Relaxed);
+        loop {
+            let grown = self.lanes.grown();
+            let start = self.hint.load(Ordering::Relaxed);
+            for i in (start..grown).chain(0..start) {
+                if let Some(lease) = Lease::claim(&self.lanes, i) {
+                    if i != start {
+                        self.hint.store(i, Ordering::Relaxed);
+                    }
+                    return Some(lease);
                 }
-                return Some(lease);
+            }
+            if !self.grow(grown) {
+                return None;
             }
         }
-        None
     }
     fn closed(&self) -> bool {
         self.lanes[0].ready.is_closed()
@@ -187,10 +272,17 @@ impl Inbox {
     fn refusing(&self) -> bool {
         self.refusing.load(Ordering::Acquire) || self.closed()
     }
-    // Only a snapshot, like vacant. Free bits exist only for real seats.
+    // Seats with storage.
+    fn seats(&self) -> usize {
+        self.capacity.min(self.lanes.grown() * IndexQueue::CAPACITY)
+    }
+    // Only a snapshot, like vacant. Free bits exist only for seats with
+    // storage. Count both over the same lanes, because growth adds more.
     pub(super) fn occupied(&self) -> usize {
-        let free = |lane: &Lane| lane.free.load(Ordering::Acquire).count_ones() as usize;
-        self.capacity - self.lanes.iter().map(free).sum::<usize>()
+        let grown = self.lanes.grown();
+        let seats = self.capacity.min(grown * IndexQueue::CAPACITY);
+        let free = |lane| self.lanes[lane].free.load(Ordering::Acquire).count_ones() as usize;
+        seats - (0..grown).map(free).sum::<usize>()
     }
     // Only a snapshot. Submissions and steals can change it at once.
     fn vacant(&self) -> bool {
@@ -205,7 +297,9 @@ impl Inbox {
     fn has_room(&self) -> bool {
         let free = |lane: &Lane| lane.free.load(Ordering::Acquire) != 0;
         self.stealing
-            && (free(&self.lanes[self.hint.load(Ordering::Relaxed)]) || self.lanes.iter().any(free))
+            && (free(&self.lanes[self.hint.load(Ordering::Relaxed)])
+                || self.lanes.grown() < self.lanes.len()
+                || self.lanes.iter().any(free))
     }
     // Owner only. Call reveal after work was briefly hidden from thieves.
     fn pop(&self, next: &mut usize, reveal: impl Fn()) -> Option<Inline> {
@@ -224,10 +318,21 @@ impl Inbox {
     }
     // A producer can still be about to mark its lane, so look at them all.
     fn drain(&self) {
-        for lane in 0..self.lanes.len() {
+        for lane in 0..self.lanes.grown() {
             while let Some(id) = self.lanes[lane].ready.try_pop() {
                 drop(self.take(restore(lane, id)));
             }
+        }
+    }
+}
+
+// While sealed no inbox adds a chunk, so a seat without storage needs no
+// lease. Someone may take the seal for saturation, so offer room afterwards.
+fn seal(pool: &[Inbox], sealed: bool) {
+    for inbox in pool {
+        inbox.growth.lock().unwrap().sealed = sealed;
+        if !sealed {
+            released(&inbox.lanes);
         }
     }
 }
@@ -241,12 +346,14 @@ pub(super) fn claim_all(pool: &[Inbox]) -> Option<Vec<Lease>> {
     if !pool.iter().all(Inbox::vacant) {
         return None;
     }
+    seal(pool, true);
     let mut held = Vec::new();
     for inbox in pool {
         let before = held.len();
         held.extend(std::iter::from_fn(|| inbox.claim()));
-        if held.len() - before != inbox.capacity {
+        if held.len() - before != inbox.seats() {
             drop(held);
+            seal(pool, false);
             // A worker may have gone to sleep believing it was full.
             Idle::published();
             for inbox in pool {
@@ -692,6 +799,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn concurrent_growth_grants_each_seat_once() {
+        let threads = if cfg!(miri) { 2 } else { 4 };
+        for capacity in [1, 56, 57, 300] {
+            let inbox = Inbox::new(capacity, true, 0);
+            assert_eq!(inbox.lanes.iter().count(), capacity.min(56).div_ceil(7));
+            let leases = std::sync::Mutex::new(Vec::new());
+            thread::scope(|scope| {
+                for _ in 0..threads {
+                    scope.spawn(|| {
+                        while let Some(lease) = inbox.claim() {
+                            leases.lock().unwrap().push(lease);
+                        }
+                    });
+                }
+            });
+            let mut seats: Vec<_> = leases
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|lease| lease.position)
+                .collect();
+            seats.sort_unstable();
+            assert_eq!(seats, (0..capacity).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn closing_or_claiming_everything_stops_growth() {
+        let pool = [Inbox::new(300, true, 0), Inbox::new(300, true, 0)];
+        let held = claim_all(&pool).unwrap();
+        assert_eq!(held.len(), 2 * SEATS);
+        assert!(pool[0].claim().is_none());
+        drop(held);
+        // Still sealed. A failed attempt, or a closed inbox, decides later.
+        let one = pool[1].claim().unwrap();
+        assert!(claim_all(&pool).is_none());
+        drop(one);
+        pool[0].growth.lock().unwrap().sealed = false;
+        let seats: Vec<_> = (0..=SEATS).map(|_| pool[0].claim().unwrap()).collect();
+        assert_eq!(pool[0].lanes.grown(), 2 * CHUNK);
+        pool[0].close();
+        assert!(pool[0].lanes.iter().all(|lane| lane.ready.is_closed()));
+        assert!(!pool[0].grow(2 * CHUNK));
+        drop(seats);
     }
 
     #[test]

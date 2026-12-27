@@ -29,28 +29,30 @@ struct Region {
     occupied: usize,
 }
 struct Words {
-    blocks: Box<[Region]>,
+    // Allocated from the front by grow.
+    blocks: Vec<Region>,
     count: usize,
     posted: Arc<Marks>,
 }
 impl Words {
     fn new(count: usize) -> Self {
-        let posted = Arc::new(Marks::new(count.max(1)));
-        let blocks = (0..count.div_ceil(8))
-            .map(|block| Region {
-                words: Arc::new(Block {
-                    words: Default::default(),
-                    first: block * 8,
-                    posted: posted.clone(),
-                }),
-                occupied: 0,
-            })
-            .collect();
         Self {
-            blocks,
+            blocks: Vec::new(),
             count,
-            posted,
+            posted: Arc::new(Marks::new(count.max(1))),
         }
+    }
+    fn grow(&mut self) {
+        let first = self.blocks.len() * 8;
+        debug_assert!(first < self.count);
+        self.blocks.push(Region {
+            words: Arc::new(Block {
+                words: Default::default(),
+                first,
+                posted: self.posted.clone(),
+            }),
+            occupied: 0,
+        });
     }
     fn occupied(&mut self, id: usize) -> &mut usize {
         &mut self.blocks[slot_region(id)].occupied
@@ -81,8 +83,8 @@ impl Words {
         }
     }
     fn close(&self) {
-        for shard in 0..self.count {
-            self.get(shard).close();
+        for word in self.blocks.iter().flat_map(|block| block.words.iter()) {
+            word.close();
         }
     }
 }

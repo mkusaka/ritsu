@@ -75,7 +75,7 @@ def project():
     atomic = (CRATE / 'src/runtime/atomic_pool.rs').read_text()
     match = re.search(r'pub\(super\) fn claim_all\(pool: &\[Inbox\]\) -> Option<Vec<Lease>> \{\s*'
                       r'if !pool\.iter\(\)\.all\(Inbox::vacant\) \{\s*return None;\s*\}\s*'
-                      r'let mut held = Vec::new\(\);\s*for inbox in pool \{([\s\S]*?)\n    \}\s*'
+                      r'seal\(pool, true\);\s*let mut held = Vec::new\(\);\s*for inbox in pool \{([\s\S]*?)\n    \}\s*'
                       r'Some\(held\)\s*\}', atomic)
     if not match:
         raise ValueError("review all-seat reservation")
@@ -83,7 +83,12 @@ def project():
     claim = change(claim, 'held.extend(std::iter::from_fn(|| inbox.claim()));',
                    'let size=before+claims.len(); let held=(prefix,claims);')
     claim = change(claim, 'held.len()', 'size')
-    claim = change(claim, 'inbox.capacity', 'capacity')
+    # Sealing stops growth, so the seats with storage are all there are.
+    if re.sub(r'\s+', '', '''let growth = self.growth.lock().unwrap();
+            if growth.closed || growth.sealed { return false; }''') not in re.sub(r'\s+', '', atomic):
+        raise ValueError("review growth under the seal")
+    claim = change(claim, 'inbox.seats()', 'capacity')
+    claim = change(claim, 'seal(pool, false);', '')
     claim = change(claim, 'drop(held);', 'let returned=held; released=true;')
     claim = change(claim, 'Idle::published();', 'let published=advertise(released);')
     claim = change(claim, 'for inbox in pool {\n                inbox.signal(false);\n            }',
