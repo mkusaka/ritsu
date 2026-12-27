@@ -3076,6 +3076,8 @@ fn run_lanes(slots:&mut Vec<Option<PhysicalCount>>,dst:usize,src:usize,op:Counte
         out.1@.states==book.states.push(evolve(book.end(),e.0,e.1)),
         out.1@.events==book.events.push(e),
         out.0==(op.post && old(slots)@[dst as int].unwrap().pending.armed()),
+        forall|id:int|0<=id<old(slots).len() ==> #[trigger] gates(final(slots)@)[id]==(
+            gates(old(slots)@)[id] && !(op.post && dst==id)),
         forall|i:int| 0<=i<old(slots).len() && i!=dst && i!=src ==>
             #[trigger] final(slots)@[i]==old(slots)@[i],
 {
@@ -3101,6 +3103,10 @@ fn run_lanes(slots:&mut Vec<Option<PhysicalCount>>,dst:usize,src:usize,op:Counte
                 assert(slots@[i]==before[i]);
             }
         }
+    }
+    assert forall|id:int|0<=id<before.len() implies #[trigger] gates(slots@)[id]==(
+        gates(before)[id] && !(op.post && dst==id)) by {
+        if id!=src && id!=dst {assert(slots@[id]==before[id]);}
     }
     (signal,Ghost(next))
 }
@@ -3190,15 +3196,19 @@ fn run_order(slots:&mut Vec<Option<PhysicalCount>>,steps:&Vec<LaneRun>,
         edits_ready(steps@,states,events,old(slots).len() as nat,cap),
     ensures indexed(final(slots)@,out.1@,cap),final(slots).len()==old(slots).len(),
         out.1@.events==book.events+events,out.1@.end()==states.last(),out.0.len()==steps.len(),
+        gate_history(gates(old(slots)@),steps@,out.0@,gates(final(slots)@)),
         forall|i:int|0<=i<out.0.len() && #[trigger] out.0@[i] ==> events[i].1 is Release,
 {
     let mut signals=Vec::<bool>::new();
     let ghost n=slots.len() as nat;
     let ghost mut current=book;
+    let ghost start=gates(slots@);
+    assert(gate_history(start,steps@,signals@,gates(slots@)));
     assert(book.events+events.take(0) =~= book.events);
     while signals.len()<steps.len()
         invariant
             slots.len()==n,indexed(slots@,current,cap),edits_ready(steps@,states,events,n,cap),
+            gate_history(start,steps@,signals@,gates(slots@)),
             signals.len()<=steps.len(),current.end()==states[signals.len() as int],
             current.events==book.events+events.take(signals.len() as int),
             forall|i:int|0<=i<signals.len() && #[trigger] signals@[i] ==> events[i].1 is Release,
@@ -3213,9 +3223,11 @@ fn run_order(slots:&mut Vec<Option<PhysicalCount>>,steps:&Vec<LaneRun>,
             assert(edit_ready(*item,current.end(),e,n));
             assert(op==item.op);
         }
+        let ghost prev=gates(slots@);
         let (ask,Ghost(next))=run_lanes(slots,item.dst,item.src,op,item.scan,
             Ghost(current),Ghost(e),Ghost(cap));
         assert(ask ==> e.1 is Release);
+        proof {record_gate(start,steps@,signals@,prev,gates(slots@),ask);}
         signals.push(ask);
         proof {
             assert(events.take(k+1) =~= events.take(k as int).push(e));
@@ -3292,6 +3304,7 @@ fn replay_indexed(armed:&Vec<bool>,steps:&Vec<LaneRun>,
         follows(states,events,cap),scans.len()==events.len(),steps@==schedule_lanes(states,events,scans),
     ensures out.0.len()==armed.len(),out.1.len()==events.len(),indexed(out.0@,out.2@,cap),
         out.2@.events==events,out.2@.end()==states.last(),
+        gate_history(armed@,steps@,out.1@,gates(out.0@)),
         forall|i:int|0<=i<out.1.len() && #[trigger] out.1@[i] ==> events[i].1 is Release,
         forall|i:int|0<=i<out.0.len() ==> (
             (#[trigger] out.0@[i]).unwrap().live<=cap &&
@@ -3302,6 +3315,7 @@ fn replay_indexed(armed:&Vec<bool>,steps:&Vec<LaneRun>,
     let ghost start=first_book(lane_ids(n));
     proof {
         assert(start.end()==states[0]);
+        assert(gates(slots@) =~= armed@);
         assign_history(states,events,n,cap,scans);
     }
     let (signals,Ghost(book))=run_order(&mut slots,steps,Ghost(start),Ghost(states),Ghost(events),Ghost(cap));
@@ -3316,5 +3330,59 @@ fn replay_indexed(armed:&Vec<bool>,steps:&Vec<LaneRun>,
         }
     }
     (slots,signals,Ghost(book))
+}
+}
+
+verus! {
+spec fn gates(slots:Seq<Option<PhysicalCount>>)->Seq<bool> {
+    Seq::new(slots.len(),|i:int|slots[i].unwrap().pending.armed())
+}
+
+spec fn untouched_by(steps:Seq<LaneRun>,k:nat,id:int)->bool {
+    forall|i:int| 0<=i<k ==> !( (#[trigger] steps[i]).op.post && steps[i].dst==id )
+}
+
+spec fn must_notify(start:Seq<bool>,steps:Seq<LaneRun>,i:int)->bool {
+    let id=steps[i].dst as int;
+    steps[i].op.post && start[id] && untouched_by(steps,i as nat,id)
+}
+
+spec fn gate_history(start:Seq<bool>,steps:Seq<LaneRun>,signals:Seq<bool>,now:Seq<bool>)->bool {
+    &&& now.len()==start.len() && signals.len()<=steps.len()
+    &&& forall|id:int|0<=id<start.len() ==> #[trigger] now[id]==(
+        start[id] && untouched_by(steps,signals.len(),id))
+    &&& forall|i:int|0<=i<signals.len() ==> #[trigger] signals[i]==must_notify(start,steps,i)
+}
+
+proof fn untouched_next(steps:Seq<LaneRun>,k:nat,id:int)
+    requires k<steps.len(),
+    ensures untouched_by(steps,k+1,id)==(untouched_by(steps,k,id) &&
+        !(steps[k as int].op.post && steps[k as int].dst==id)),
+{
+    if untouched_by(steps,k+1,id) {
+        assert(!(steps[k as int].op.post && steps[k as int].dst==id));
+    }
+}
+
+#[verifier::spinoff_prover]
+proof fn record_gate(start:Seq<bool>,steps:Seq<LaneRun>,signals:Seq<bool>,now:Seq<bool>,
+        next:Seq<bool>,ask:bool)
+    requires gate_history(start,steps,signals,now),signals.len()<steps.len(),next.len()==now.len(),
+        steps[signals.len() as int].dst<now.len(),
+        ask==(steps[signals.len() as int].op.post && now[steps[signals.len() as int].dst as int]),
+        forall|id:int|0<=id<now.len() ==> #[trigger] next[id]==(now[id] &&
+            !(steps[signals.len() as int].op.post && steps[signals.len() as int].dst==id)),
+    ensures gate_history(start,steps,signals.push(ask),next),
+{
+    let k=signals.len();
+    let updated=signals.push(ask);
+    assert(ask==must_notify(start,steps,k as int));
+    assert forall|id:int|0<=id<start.len() implies #[trigger] next[id]==(
+            start[id] && untouched_by(steps,k+1,id)) by {
+        untouched_next(steps,k,id);
+    }
+    assert forall|i:int|0<=i<updated.len() implies #[trigger] updated[i]==must_notify(start,steps,i) by {
+        if i<k {assert(signals[i]==must_notify(start,steps,i));}
+    }
 }
 }

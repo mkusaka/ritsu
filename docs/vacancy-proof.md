@@ -1485,3 +1485,9 @@ permission, returns a notification bit for each event and checks the
 capacity and pending debt of every worker at the final cut. This client
 executes the serialized counter operations. Mutex linearization, matching
 a production event to the model and host scheduling remain premises.
+
+For each lane, `gate_history` characterizes the event-by-event result.
+An initially armed flag requires a signal on the first release to its
+worker and none on later releases until a re-arm. Draining an earlier
+return or transferring a task preserves the untouched flags. A control
+writes the source count back to the destination to check lane identity.
