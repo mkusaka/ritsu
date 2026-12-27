@@ -3,18 +3,17 @@
 //! independent cursor. Snapshot handles never retain the collection lock.
 mod update;
 
+use crate::primitives::version_steps::{advance, observe};
 use crate::{channel::SendError, primitives::DeferredEvent};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
 };
 
-include!("../primitives/version_steps.rs");
 include!("fanout_steps.rs");
 macro_rules! run {
     ($($i:item)*) => { $($i)* };
 }
-version_steps!(run);
 fanout_steps!(run);
 
 struct State<T> {

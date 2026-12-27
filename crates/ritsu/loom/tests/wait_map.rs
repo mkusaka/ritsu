@@ -70,8 +70,9 @@ fn broadcast_and_refresh_do_not_duplicate_or_destroy_a_waker() {
     });
 }
 
-include!("../../src/primitives/version_steps.rs");
-version_steps!(run);
+#[path = "../../src/primitives/version_steps.rs"]
+mod version_steps;
+use version_steps::{advance, observe};
 
 #[test]
 fn revision_or_close_between_check_and_registration_is_not_lost() {

@@ -12,6 +12,7 @@ use std::{
 mod registration;
 mod reset;
 mod signals;
+pub(crate) mod version_steps;
 mod versioned;
 pub(crate) mod wait_steps;
 pub use registration::{AtomicWaker, WaitQueue};

@@ -3,12 +3,13 @@ use loom::{
     thread,
 };
 use std::collections::VecDeque;
-include!("../../src/primitives/version_steps.rs");
+#[path = "../../src/primitives/version_steps.rs"]
+mod version_steps;
+use version_steps::{advance, observe};
 include!("../../src/channel/fanout_steps.rs");
 macro_rules! run {
     ($($i:item)*)=>{ $($i)* };
 }
-version_steps!(run);
 fanout_steps!(run);
 
 #[test]

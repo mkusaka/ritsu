@@ -9,14 +9,12 @@ use std::collections::VecDeque;
 #[path = "../../src/channel_steps.rs"]
 mod channel_steps;
 use channel_steps::{commit, consume, seal, TrySendError};
-include!("../../src/channel/group_drop.rs");
+#[path = "../../src/channel/group_drop.rs"]
+mod group_drop;
+use group_drop::{final_endpoint, policy, CloseKind};
 #[path = "../../src/retire_fifo.rs"]
 mod retire_fifo;
 use retire_fifo::close_fifo;
-macro_rules! run {
-    ($($i:item)*)=>{$($i)*};
-}
-close_policy!(run);
 
 #[derive(Default)]
 struct State {
@@ -56,7 +54,7 @@ impl Shared {
 struct Group<const SEND: bool>(Arc<Shared>);
 impl<const SEND: bool> Drop for Group<SEND> {
     fn drop(&mut self) {
-        final_endpoint!(self.0, SEND);
+        self.0.close(final_endpoint(SEND));
     }
 }
 

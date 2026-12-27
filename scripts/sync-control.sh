@@ -43,7 +43,7 @@ cp crates/ritsu/proofs/versioned.rs "$tmp/proofs/"
 sed 's/next == u64::MAX, true/false, true/' crates/ritsu/src/primitives/version_steps.rs >"$tmp/src/primitives/version_steps.rs"
 if "$verus" "$tmp/proofs/versioned.rs" >"$tmp/log" 2>&1 ||
    ! grep -q 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'out.1 == ($c || out.0 == u64::MAX)' "$tmp/log"; then
+   ! grep -Fq 'out.1 == (closed || out.0 == u64::MAX)' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi
@@ -667,3 +667,14 @@ if "$verus" "$tmp/http/proofs/framing.rs" --verify-only-module checked --verify-
     exit 1
 fi
 echo 'Rejected a chunk size scan crossing an extension delimiter.'
+
+# Swapping the final endpoint roles discards accepted producer payloads.
+sed 's/^    if sending {/    if !sending {/' crates/ritsu/src/channel/group_drop.rs >"$tmp/group_drop.rs"
+printf 'mod group_drop;\nfn main() {}\n' >"$tmp/close_role.rs"
+if "$verus" "$tmp/close_role.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'kind == if sending' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected discarding the FIFO on final producer release.'

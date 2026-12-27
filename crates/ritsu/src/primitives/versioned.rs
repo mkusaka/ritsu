@@ -1,10 +1,7 @@
 //! Coalescing broadcast with a private cursor per listener.
+use super::version_steps::{advance, observe};
 use super::DeferredEvent;
 use std::sync::{Arc, Mutex};
-
-include!("version_steps.rs");
-macro_rules! rust_items { ($($item:item)*) => { $($item)* }; }
-version_steps!(rust_items);
 
 #[derive(Default)]
 struct State {

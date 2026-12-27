@@ -1,22 +1,37 @@
-// Only the final consumer group discards outstanding payloads. A final
-// producer seals the same FIFO and leaves it available for draining.
-macro_rules! close_policy {
-    ($emit:ident) => {
-        $emit! {
-            enum CloseKind { Explicit, ProducersGone, ConsumersGone }
-            // (discard remaining payloads, isolate observer failures)
-            fn policy(kind:CloseKind)->(bool,bool) {
-                match kind {
-                    CloseKind::Explicit=>(false,false),
-                    CloseKind::ProducersGone=>(false,true),
-                    CloseKind::ConsumersGone=>(true,true),
-                }
-            }
-        }
-    };
+//! Last producer seals the FIFO. Last consumer also discards queued values.
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) enum CloseKind {
+    Explicit,
+    ProducersGone,
+    ConsumersGone,
 }
-macro_rules! final_endpoint {
-    ($shared:expr, $sending:expr) => {
-        $shared.close(if $sending { CloseKind::ProducersGone } else { CloseKind::ConsumersGone })
-    };
+
+/// Determine which resources are released and whether callbacks run guarded.
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures
+        out.0 == (kind == CloseKind::ConsumersGone),
+        out.1 == (kind != CloseKind::Explicit),
+        out.0 ==> out.1,
+))]
+pub(super) fn policy(kind: CloseKind) -> (bool, bool) {
+    match kind {
+        CloseKind::Explicit => (false, false),
+        CloseKind::ProducersGone => (false, true),
+        CloseKind::ConsumersGone => (true, true),
+    }
+}
+
+/// Direct endpoints and the last shared handle use the same role mapping.
+#[cfg_attr(verus_only, verus_spec(kind => ensures
+    kind == if sending { CloseKind::ProducersGone } else { CloseKind::ConsumersGone },
+))]
+pub(super) fn final_endpoint(sending: bool) -> CloseKind {
+    if sending {
+        CloseKind::ProducersGone
+    } else {
+        CloseKind::ConsumersGone
+    }
 }

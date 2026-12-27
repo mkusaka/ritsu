@@ -1,30 +1,7 @@
 use vstd::prelude::*;
-include!("../src/primitives/version_steps.rs");
-
-macro_rules! checked {
-    (fn advance($r:ident: u64, $c:ident: bool) -> (u64, bool, bool) $publish:block
-     fn observe($n:ident: u64, $closed:ident: bool, $s:ident: &mut u64) -> Option<Option<u64>> $read:block) => {
-        verus! {
-            fn advance($r:u64, $c:bool) -> (out:(u64,bool,bool))
-                ensures
-                    out.2 == (!$c && $r < u64::MAX),
-                    out.2 ==> out.0 == $r + 1,
-                    !out.2 ==> out.0 == $r,
-                    out.1 == ($c || out.0 == u64::MAX),
-            $publish
-
-            fn observe($n:u64, $closed:bool, $s:&mut u64) -> (out:Option<Option<u64>>)
-                requires *old($s) <= $n,
-                ensures
-                    *final($s) == $n,
-                    *old($s) < $n ==> out == Some(Some($n)),
-                    *old($s) == $n ==> out == (if $closed { Some(None) } else { None }),
-                    out.is_none() ==> *old($s) == *final($s),
-            $read
-        }
-    }
-}
-version_steps!(checked);
+#[path = "../src/primitives/version_steps.rs"]
+mod version_steps;
+use version_steps::{advance, observe};
 
 verus! {
 // A pending check may be abandoned. After one or two notifications,

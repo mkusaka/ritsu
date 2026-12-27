@@ -1,21 +1,11 @@
 // The final strong decrement and group destructor can be separated by
 // arbitrary mutex cuts. Each side owns one affine right to its destructor.
 include!("fifo_handles.rs");
-include!("../src/channel/group_drop.rs");
+#[path = "../src/channel/group_drop.rs"]
+mod group_drop;
+use group_drop::{final_endpoint, policy, CloseKind};
 use vstd::atomic::{PAtomicUsize,PermissionUsize};
 
-macro_rules! checked_policy {
-    ($enum:item fn policy($k:ident:CloseKind)->(bool,bool) $body:block)=>{
-        verus! {
-            $enum
-            fn policy($k:CloseKind)->(out:(bool,bool))
-                ensures out.0==($k==CloseKind::ConsumersGone),
-                    out.1==($k!=CloseKind::Explicit),out.0 ==> out.1,
-            $body
-        }
-    }
-}
-close_policy!(checked_policy);
 
 verus! {
 type Member=GhostPointsTo<nat,()>;
@@ -180,7 +170,7 @@ impl<T,W> Pair<T,W> {
                     && out.1.unwrap()@==view_values(old(self).session@.rights.fifo)
             },
     {
-        let (batch,values,guarded)=final_endpoint!(self,SEND);
+        let (batch,values,guarded)=self.close(final_endpoint(SEND));
         assert(guarded);
         proof {
             h.agree(self.groups.borrow());

@@ -48,9 +48,6 @@ include!("channel_hint.rs");
 mod channel_steps;
 use channel_steps::{admit_input, commit, consume, permit_read, seal};
 pub use channel_steps::{TryRecvError, TrySendError};
-macro_rules! rust_items {
-    ($($i:item)*) => { $($i)* };
-}
 #[path = "retire_fifo.rs"]
 mod retire_fifo;
 use retire_fifo::close_fifo;
@@ -195,8 +192,8 @@ impl<T> Shared<T> {
 // Only cloneable sides need another Arc to count their members. A
 // single endpoint owns the corresponding group directly. Both forms
 // run the same group destructor exactly once.
-include!("channel/group_drop.rs");
-close_policy!(rust_items);
+mod group_drop;
+use group_drop::{final_endpoint, policy, CloseKind};
 
 fn close_observers(observers: impl Iterator<Item = Waker>, guarded: bool) {
     // A destructor must finish notifications before dropping the remaining
@@ -214,7 +211,7 @@ type Producers<T> = EndpointGroup<T, true>;
 type Consumers<T> = EndpointGroup<T, false>;
 impl<T, const SEND: bool> Drop for EndpointGroup<T, SEND> {
     fn drop(&mut self) {
-        final_endpoint!(self.shared, SEND);
+        self.shared.close(final_endpoint(SEND));
     }
 }
 

@@ -2119,12 +2119,13 @@ is acquired. Single-sided wrappers keep a single member and require an
 exclusive borrow to start another call.
 
 The private producer and consumer groups now use one const-generic Drop
-body. Its [shared close expression](../crates/ritsu/src/channel/group_drop.rs)
+body. Its [shared policy](../crates/ritsu/src/channel/group_drop.rs)
 preserves accepted values on last producer drop. Last consumer drop
 returns the residual values in order, including any committed while the
-destructor was waiting. Reversing those roles failed the group proof.
+destructor was waiting. The role mapping and discard rule carry contracts
+on the runtime functions. A negative control reverses the role branch.
 [Loom](../crates/ritsu/loom/tests/endpoint_groups.rs) runs the actual
-close expression and FIFO mutations with both direct and shared groups.
+close policy and FIFO mutations with both direct and shared groups.
 The counter proof models the reference-count contract with SC atomic
 permissions. Rust borrow exclusivity, Arc internals and invocation of
 Drop remain trusted.
