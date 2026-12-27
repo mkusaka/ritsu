@@ -84,6 +84,20 @@ def project(code, poll=False):
     for kind in ("Failed", "Done"):
         result = f"return End::{kind}(index)"
         code = code.replace(result, "{" + terminal + result + "}")
+    if poll:
+        code = once(code, "let mut queue=physical::initial();",
+                    "let mut hand=physical::empty_hand(); let mut queue=physical::initial();")
+        code = once(code, "listener==expected,",
+                    "listener==expected,hand.agrees(cursor,listener),")
+        code = once(code, "queue.advance(index);", "queue.advance(index); hand.idle(index,listener);")
+        code = once(code, "listener = Some(index);",
+                    "hand=physical::enroll(hand,index,attempt.peer); listener = Some(index);")
+        code = once(code, "assert(previous == Some(wait));", """assert(previous == Some(wait));
+            hand=physical::resume(hand,wait,index,attempt.peer,attempt.pending,false);""")
+        if code.count("assert(ticket<index);") != 3:
+            raise ValueError("review poll retirement sites")
+        code = code.replace("assert(ticket<index);", """assert(ticket<index);
+            let _closed=physical::resume(hand,ticket,index,attempt.peer,false,true);""")
     if not poll:
         # Placement belongs to the subscribing syscall.
         for key, retiring in (("wait", "false"), ("ticket", "true")):

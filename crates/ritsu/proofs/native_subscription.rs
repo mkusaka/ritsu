@@ -224,3 +224,79 @@ fn deferred_refresh(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,
     }
 }
 }
+
+verus! {
+// A second projection follows one hand-polled ticket through every pending
+// return. Peers can subscribe before it and between successive refreshes.
+pub struct Hand {
+    queue:Registry,
+    active:Option<(usize,u128,Option<usize>)>,
+}
+
+impl Hand {
+    pub closed spec fn agrees(&self,at:usize,origin:Option<usize>)->bool {
+        let live=members(self.queue.head,self.queue.tail@);
+        &&& btree_map_wf(&self.queue.tail)
+        &&& fifo(self.queue.head,self.queue.tail@)
+        &&& fresh(live,self.queue.next)
+        &&& self.queue.next<=2*at
+        &&& match self.active {
+            None=>origin.is_none(),
+            Some((start,key,latest))=>origin==Some(start) && key<self.queue.next
+                && live.contains_key(key) && live[key]==latest,
+        }
+    }
+
+    pub proof fn idle(&self,at:usize,origin:Option<usize>)
+        requires self.agrees(at,origin),at<usize::MAX,
+        ensures self.agrees((at+1) as usize,origin),
+    {}
+}
+
+pub fn empty_hand()->(h:Hand)
+    ensures h.agrees(0,None),
+{
+    Hand{queue:initial(),active:None}
+}
+
+pub fn enroll(h:Hand,at:usize,peer:bool)->(out:Hand)
+    requires h.agrees(at,None),at<usize::MAX,
+    ensures out.agrees((at+1) as usize,Some(at)),
+{
+    let Registry{mut head,mut tail,mut next}=h.queue;
+    if peer {let _=subscribe_event(&mut head,&mut tail,&mut next,None);}
+    let key=subscribe_event(&mut head,&mut tail,&mut next,None);
+    Hand{queue:Registry{head,tail,next},active:Some((at,key,None))}
+}
+
+pub fn resume(h:Hand,origin:usize,at:usize,peer:bool,pending:bool,retire:bool)->(out:Hand)
+    requires h.agrees(at,Some(origin)),at<usize::MAX,!(pending && retire),
+    ensures out.agrees((at+1) as usize,if pending {Some(origin)} else {None}),
+{
+    let Registry{mut head,mut tail,mut next}=h.queue;
+    let (_,key,latest)=h.active.unwrap();
+    if peer {let _=subscribe_event(&mut head,&mut tail,&mut next,None);}
+    if pending {
+        let mut ticket=key;
+        let value=if cfg!(stale_pending_control) {None} else {Some(at)};
+        let replaced=refresh_event(&mut head,&mut tail,&mut ticket,value);
+        assert(replaced==Ok::<Option<usize>,Option<usize>>(latest));
+        assert(ticket==key);
+        assert(members(head,tail@)[key]==Some(at));
+        return Hand{queue:Registry{head,tail,next},active:Some((origin,key,Some(at)))};
+    }
+    if retire {
+        let removed=cancel_event(&mut head,&mut tail,key);
+        assert(removed==Some(latest));
+    } else {
+        let (batch,rest)=detach_event(&mut head,&mut tail);
+        let selected=visit_history(batch,rest,key);
+        assert(selected==Some(latest));
+        let mut ticket=key;
+        let stale=refresh_event(&mut head,&mut tail,&mut ticket,Some(at));
+        assert(stale==Err::<Option<usize>,Option<usize>>(Some(at)));
+    }
+    assert(!members(head,tail@).contains_key(key));
+    Hand{queue:Registry{head,tail,next},active:None}
+}
+}

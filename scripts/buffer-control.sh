@@ -184,6 +184,13 @@ fi
 echo 'Rejected consuming a peer descriptor permission after reversed CQ order.'
 
 model=crates/ritsu/proofs/native_subscription.rs
+if "$verus" "$model" --cfg stale_pending_control --verify-root --verify-function resume >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(members(head,tail@)[key]==Some(at))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected a missing observer after a pending hand poll.'
 if "$verus" "$model" --cfg lost_batch_control --verify-root --verify-function history >"$tmp/log" 2>&1 ||
    ! grep -Fq 'invariant not satisfied' "$tmp/log" ||
    ! grep -Fq 'captured==Some(latest)' "$tmp/log"; then

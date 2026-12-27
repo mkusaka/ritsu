@@ -92,7 +92,7 @@ after a ready result. Async frame destruction remains a Rust assumption.
 Both clients start one registry per operation. Each resolved wait or
 terminal withdrawal receives the previous inline head, overflow map and
 counter. An unresolved poll keeps its ticket label. Edits are supplied at
-resolution. Cross-operation pending histories still need a shared witness.
+resolution. The additional hand-poll projection below carries the physical key through pending returns.
 
 One peer, one listener, one key per edit and a fresh occupant for the
 stale-poll check cost at most 2^64 + 2 keys per history. Attempt zero
@@ -111,3 +111,19 @@ registration starts after the previous history and new peer edits.
 The synthetic stale probe operates on a snapshot and does not advance
 the carried generation. The two queues have separate interference
 histories. A single kernel dispatch trace is still an assumption.
+
+### Retained hand-poll registrations
+
+The same loop can also carry a concrete inline head, overflow map, ticket
+counter and last observer from registration to each pending return. The
+second projection inserts an optional peer before each enrollment or poll.
+It checks replacement of the prior observer at the original key, then
+visits that observer on broadcast or withdraws it on a terminal return.
+An interrupted attempt preserves the slot. The negative control clears
+the observer during a pending refresh.
+
+This witness covers peer enrollment and terminal broadcast or withdrawal.
+The separate history projection allows arbitrary peer edits and a racing
+terminal notification. These witnesses share operation outcomes but do
+not yet require the same ordering of all peer actions. Deferred budget
+refreshes and actual callback delivery remain separate checks.
