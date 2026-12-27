@@ -140,3 +140,35 @@ that entire prefix. An earlier stop on an invalid digit or overflow
 implies the longer prefix is invalid too. Success requires the exact
 delimiter index. Source controls check extension validation and byte
 accounting at the parser call site.
+
+### Chunk prefix measurements
+
+[Run 52057745597](https://github.com/mkusaka/ritsu/actions/runs/52057745597/job/160963379863)
+at 982c95a used x86-64 Linux, Intel Xeon Platinum 8573C and stable
+Rust 1.101.0 with -O. The two functions agreed on all 177,156 byte
+strings of length zero through five over the eleven-byte test alphabet.
+The [probe](../perf/src/bin/chunk_prefix.rs) warms both scans once per
+case, then alternates order over 12 paired rounds of 50,000 repetitions
+of each list. Each result is consumed by black_box. The job later failed
+the diagnostic location check for a deliberately broken delimiter.
+The recorded scanner comparison completed before that separate check.
+
+[Raw nanosecond totals](../perf/chunk-prefix-982c95a.csv) give medians
+per line and the median and range of paired baseline / fused times.
+
+| Input | Previous ns/line | Single pass ns/line | Ratio | Paired range |
+| --- | ---: | ---: | ---: | ---: |
+| short | 5.98 | 3.59 | 1.69 | 1.51–1.98 |
+| extension | 6.38 | 3.86 | 1.63 | 1.41–1.92 |
+| wide | 34.15 | 18.18 | 1.87 | 1.74–2.14 |
+| invalid | 9.76 | 4.92 | 1.95 | 1.77–2.21 |
+
+This isolates the size prefix on a shared CI host. It does not measure
+extension validation, the decoder loop, network latency or throughput
+against another runtime. To replay, run the following from the root.
+
+```sh
+mkdir -p .tools
+rustc +stable --edition 2021 -O perf/src/bin/chunk_prefix.rs -o .tools/chunk-prefix
+.tools/chunk-prefix
+```
