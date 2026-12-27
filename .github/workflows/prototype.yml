@@ -38,6 +38,20 @@ jobs:
           for variant in counters counters,shared-driver; do
             cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$variant" --test net -- --test-threads 1
           done
+      - name: Repeat the tests with real threads and sockets on busy CPUs
+        run: |
+          for variant in '' shared-driver; do
+            cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$variant" --test net --test runtime --no-run --message-format json |
+              jq -r 'select(.executable and .profile.test) | .executable' >programs
+            for cpu in $(seq "$(nproc)"); do (while :; do :; done) & done
+            while read -r program; do
+              for round in $(seq 300); do
+                "$program" >log 2>&1 || { echo "round $round of $program"; cat log; exit 1; }
+              done
+              echo "300 rounds of $program with '$variant'"
+            done <programs
+            kill $(jobs -p)
+          done
       - run: |
           rustup toolchain install nightly --profile minimal --component miri
           for model in '' -Zmiri-tree-borrows; do

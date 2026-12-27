@@ -517,3 +517,36 @@ simulate!(
         block_on(task).unwrap();
     }
 );
+
+// The same after a rest. With the first protocol driver A hung here at seed 3, because the
+// watcher had left. Driver B did not, because it gives its role on.
+simulate!(
+    a_socket_of_a_blocked_worker_after_a_rest,
+    (60, 15),
+    CALM,
+    |world, rng| {
+        let mut rng = rng;
+        let runtime = Builder::new(2).build().unwrap();
+        let (server, client) = world.pair(4);
+        let clock = Clock::start(&world);
+        let gate = Arc::new((Mutex::new(false), shuttle::sync::Condvar::new()));
+        let open = gate.clone();
+        let reader = runtime.spawn(async move {
+            let mut server = Io::new(server);
+            read(&mut server, &mut [0; 4], true).await.unwrap();
+            *open.0.lock().unwrap() = true;
+            open.1.notify_all();
+        });
+        for _ in 0..rng.below(4) {
+            world.advance(Duration::from_millis(6));
+            (0..20).for_each(|_| thread::yield_now());
+        }
+        let blocker = runtime.spawn(async move {
+            client.try_write(&[1]).unwrap();
+            block_until(&gate);
+        });
+        block_on(blocker).unwrap();
+        block_on(reader).unwrap();
+        clock.stop();
+    }
+);

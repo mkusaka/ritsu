@@ -176,6 +176,10 @@ could use the watcher.
 
 - **Checks:** in the simulation, workers now sleep by its clock. The first seed of the
   new test finds the old fault.
+- **Sockets as well:** in driver A the watcher also serves the events of a stuck worker, so
+  `a_blocked_worker_does_not_hold_up_the_sockets` hung once on Linux for the same reason.
+  The simulation repeats this with the old protocol at seed 3. Driver B was not affected,
+  because a worker that leaves its queue gives the role on.
 - **General property:** the random trees of tasks now contain polls that wait for a task
   which they have just queued. With one worker free, everything has to end. This finds
   the old fault at seed 15.
