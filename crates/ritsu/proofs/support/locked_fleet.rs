@@ -4121,8 +4121,8 @@ fn pending_step<T>(ready:&mut ReadyCut,tasks:&mut VecDeque<T>,new_task:Option<T>
         assert(batch.len()>0);
         assert(batch[0]==before[0]);
         assert(tasks@==batch.skip(1));
-        if let Some(item)=new_task {
-            assert(batch.skip(1) =~= before.skip(1).push(item));
+        if new_task.is_some() {
+            assert(batch.skip(1) =~= before.skip(1).push(new_task.unwrap()));
         }
     }
     next.unwrap()
@@ -4234,22 +4234,192 @@ proof fn begin_due_right(t:CounterTrace,j:Job,w:nat,cap:nat)
 #[verifier::spinoff_prover]
 fn selected_body<F,H>(ready:&mut ReadyCut,tasks:&mut VecDeque<(usize,u64)>,misses:&mut u16,
         arrivals:&mut VecDeque<Option<(usize,u64)>>,due:usize,index:usize,
-        slot:&mut Option<(u64,F)>,control:&mut Option<Option<H>>,wake:H,
+        slot:&mut Option<(u64,F)>,control:&mut Option<Option<H>>,wake:H,state:&mut State,
         Ghost(t):Ghost<CounterTrace>,Ghost(j):Ghost<Job>,Ghost(cap):Ghost<nat>)
         ->(out:((u64,F),Ghost<CounterTrace>))
     requires old(ready).root,due<old(tasks)@.len()<usize::MAX,due<old(arrivals)@.len(),
         old(tasks)@[due as int].0==index,old(tasks)@[due as int].1==j.serial,
-        old(slot).is_some(),old(slot).unwrap().0==j.serial,*old(control)==Some(None),
+        old(slot).is_some(),old(slot).unwrap().0==j.serial,*old(control)==Some(None),*old(state)==State::Queued,
         t.legal(old(ready).worker as nat,cap),queued_local(t.end(),j,old(ready).worker as nat),
-    ensures final(slot).is_none(),Some(out.0)==*old(slot),*final(control)==Some(Some(wake)),
+    ensures *final(state)==State::Running,final(slot).is_none(),Some(out.0)==*old(slot),*final(control)==Some(Some(wake)),
         out.1@==begin_due(t,j),out.1@.legal(old(ready).worker as nat,cap),
         running_owner(out.1@.end(),j,old(ready).worker as nat),out.1@.count()==t.count(),
         out.1@.end().jobs[j].rights.polling==1,
 {
     let body=take_due(ready,tasks,misses,arrivals,due,index,slot).unwrap();
+    let effect=signal_commit(state,tasks,(index,body.0),Event::Begin);
+    assert(effect==Effect::Poll);
     let (authorized,prior)=arm(control,wake);
     assert(authorized && prior.is_none());
     proof {begin_due_right(t,j,ready.worker as nat,cap);}
     (body,Ghost(begin_due(t,j)))
+}
+}
+
+// LIFECYCLE_CLIENT
+verus! {
+// Active executor: Weak<Queue>::upgrade succeeds, and the ready update
+// executes before the signal lock is released. The interrupt is separate.
+#[verifier::spinoff_prover]
+fn signal_commit(state:&mut State,tasks:&mut VecDeque<(usize,u64)>,id:(usize,u64),event:Event)
+        ->(effect:Effect)
+    ensures (*final(state),effect)==step(*old(state),event),
+        final(tasks)@==if apply(*old(state),event).2 {old(tasks)@.push(id)} else {old(tasks)@},
+{
+    // SIGNAL_COMMIT
+}
+
+#[verifier::spinoff_prover]
+fn finish_service<F>(slot:&mut Option<(u64,F)>,body:(u64,F),state:&mut State,
+        tasks:&mut VecDeque<(usize,u64)>,index:usize)
+        ->(discarded:Option<(u64,F)>)
+    requires old(slot).is_none(),running(*old(state)),
+    ensures *final(state)==step(*old(state),Event::Pending).0,
+        final(tasks)@==if *old(state)==State::Notified {old(tasks)@.push((index,body.0))}
+            else {old(tasks)@},
+        if *old(state)==State::Cancelling {
+            discarded==Some(body) && final(slot).is_none()
+        } else {
+            discarded.is_none() && *final(slot)==Some(body)
+        },
+{
+    let effect=signal_commit(state,tasks,(index,body.0),Event::Pending);
+    dispatch_steps::finish_pending(slot,body,effect)
+}
+}
+
+verus! {
+spec fn live_poll(t:CounterTrace,cap:nat,w:nat,j:Job,woken:bool)->bool {
+    let f=t.end();
+    &&& t.legal(w,cap)
+    &&& f.jobs.contains_key(j) && f.jobs[j].owner==w && f.jobs[j].local && !f.jobs[j].released
+    &&& f.jobs[j].rights==if woken {notified_right()} else {polling_right()}
+}
+
+#[verifier::spinoff_prover]
+proof fn mark_wake(t:CounterTrace,cap:nat,w:nat,j:Job,prior:bool)
+    requires live_poll(t,cap,w,j,prior),
+    ensures live_poll(t.wake(j,notified_right()),cap,w,j,true),
+        t.wake(j,notified_right()).count()==t.count(),
+        t.wake(j,notified_right()).events.len()==t.events.len()+1,
+{
+    let f=t.end();
+    assert(dispatch(f.jobs[j].rights,Event::Wake,notified_right()));
+    append_wake(t,w,cap,j,notified_right());
+}
+
+#[verifier::spinoff_prover]
+fn coalesce_poll(state:&mut State,tasks:&mut VecDeque<(usize,u64)>,id:(usize,u64),amount:usize,
+        Ghost(t):Ghost<CounterTrace>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:Ghost<CounterTrace>)
+    requires live_poll(t,cap,w,j,false),*old(state)==State::Running,id.1==j.serial,
+    ensures live_poll(out@,cap,w,j,amount>0),out@.count()==t.count(),
+        out@.events.len()==t.events.len()+amount,final(tasks)@==old(tasks)@,
+        *final(state)==if amount>0 {State::Notified} else {State::Running},
+{
+    let ghost mut cut=t;
+    let mut i=0usize;
+    while i<amount
+        invariant i<=amount,live_poll(cut,cap,w,j,i>0),cut.count()==t.count(),
+            cut.events.len()==t.events.len()+i,tasks@==old(tasks)@,
+            *state==if i>0 {State::Notified} else {State::Running},
+        decreases amount-i,
+    {
+        let effect=signal_commit(state,tasks,id,Event::Wake);
+        assert(effect==Effect::None);
+        proof {
+            mark_wake(cut,cap,w,j,i>0);
+            cut=cut.wake(j,notified_right());
+        }
+        i+=1;
+    }
+    Ghost(cut)
+}
+}
+
+verus! {
+spec fn suspend_service(t:CounterTrace,j:Job,woken:bool)->CounterTrace {
+    let right=if woken {fresh()} else {idle_right()};
+    let after=t.append(j,Action::Local(Event::Pending,right),t.count(),0);
+    if woken {after.wake(j,queue_ticket())} else {after}
+}
+
+#[verifier::spinoff_prover]
+proof fn suspend_right(t:CounterTrace,cap:nat,w:nat,j:Job,woken:bool)
+    requires live_poll(t,cap,w,j,woken),
+    ensures ({
+        let u=suspend_service(t,j,woken);
+        &&& u.legal(w,cap) && u.count()==t.count()
+        &&& u.events.len()==t.events.len()+(if woken {2nat}else{1nat})
+        &&& u.end().jobs[j].owner==w && u.end().jobs[j].local && !u.end().jobs[j].released
+        &&& u.end().jobs[j].rights==if woken {queue_ticket()} else {idle_right()}
+    }),
+{
+    let right=if woken {fresh()} else {idle_right()};
+    let a=Action::Local(Event::Pending,right);
+    assert(dispatch(t.end().jobs[j].rights,Event::Pending,right));
+    extend_counters(t.states,t.events,cap,w,t.counts,t.drains,j,a,t.count(),0);
+    let after=t.append(j,a,t.count(),0);
+    if woken {
+        assert(queue_or_join(fresh(),queue_ticket()));
+        append_wake(after,w,cap,j,queue_ticket());
+    }
+}
+
+#[verifier::spinoff_prover]
+fn suspend_live<F>(slot:&mut Option<(u64,F)>,body:(u64,F),state:&mut State,
+        tasks:&mut VecDeque<(usize,u64)>,index:usize,free:&mut Vec<usize>,
+        Ghost(t):Ghost<CounterTrace>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:Ghost<CounterTrace>)
+    requires old(slot).is_none(),body.0==j.serial,!old(free)@.contains(index),
+        *old(state)==State::Running || *old(state)==State::Notified,
+        live_poll(t,cap,w,j,*old(state)==State::Notified),
+    ensures out@==suspend_service(t,j,*old(state)==State::Notified),
+        out@.legal(w,cap),out@.count()==t.count(),final(free)@==old(free)@,*final(slot)==Some(body),
+        if *old(state)==State::Notified {
+            &&& *final(state)==State::Queued && final(tasks)@==old(tasks)@.push((index,body.0))
+            &&& out@.end().jobs[j].rights==queue_ticket()
+        } else {
+            &&& *final(state)==State::Idle && final(tasks)@==old(tasks)@
+            &&& out@.end().jobs[j].rights==idle_right()
+        },
+{
+    let ghost woken=*state==State::Notified;
+    let discarded=finish_service(slot,body,state,tasks,index);
+    assert(discarded.is_none());
+    dispatch_steps::release_index(slot,free,index);
+    proof {suspend_right(t,cap,w,j,woken);}
+    Ghost(suspend_service(t,j,woken))
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn pending_round<F,H>(ready:&mut ReadyCut,tasks:&mut VecDeque<(usize,u64)>,misses:&mut u16,
+        arrivals:&mut VecDeque<Option<(usize,u64)>>,due:usize,index:usize,
+        slot:&mut Option<(u64,F)>,control:&mut Option<Option<H>>,wake:H,state:&mut State,
+        free:&mut Vec<usize>,wakes:usize,
+        Ghost(t):Ghost<CounterTrace>,Ghost(j):Ghost<Job>,Ghost(cap):Ghost<nat>)
+        ->(out:Ghost<CounterTrace>)
+    requires old(ready).root,due<old(tasks)@.len()<usize::MAX,due<old(arrivals)@.len(),
+        old(tasks)@[due as int].0==index,old(tasks)@[due as int].1==j.serial,
+        old(slot).is_some(),old(slot).unwrap().0==j.serial,*old(control)==Some(None),*old(state)==State::Queued,!old(free)@.contains(index),
+        t.legal(old(ready).worker as nat,cap),queued_local(t.end(),j,old(ready).worker as nat),
+    ensures *final(slot)==*old(slot),*final(control)==Some(Some(wake)),final(free)@==old(free)@,
+        out@.legal(old(ready).worker as nat,cap),out@.count()==t.count(),
+        if wakes>0 {
+            &&& *final(state)==State::Queued && final(tasks)@.len()>0
+            &&& final(tasks)@.last()==(index,old(slot).unwrap().0)
+            &&& out@.end().jobs[j].rights==queue_ticket()
+        } else {
+            &&& *final(state)==State::Idle && out@.end().jobs[j].rights==idle_right()
+        },
+{
+    let ghost w=ready.worker as nat;
+    let (body,Ghost(begun))=selected_body(ready,tasks,misses,arrivals,due,index,slot,control,wake,state,
+        Ghost(t),Ghost(j),Ghost(cap));
+    assert(live_poll(begun,cap,w,j,false));
+    let Ghost(marked)=coalesce_poll(state,tasks,(index,body.0),wakes,Ghost(begun),Ghost(j),Ghost(w),Ghost(cap));
+    suspend_live(slot,body,state,tasks,index,free,Ghost(marked),Ghost(j),Ghost(w),Ghost(cap))
 }
 }

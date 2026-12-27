@@ -137,7 +137,14 @@ def root_publish():
           'let same = slot.as_ref().is_some_and(|job| Arc::ptr_eq(&job.signal, &signal));'
           'let Some(job) = take_job(slot, same) else { drop(registry); return look(); };job',
           'if signal.apply(Event::Begin) == Effect::Poll {',
-          'let result = crate::coop::scoped(|| job.future.as_mut().poll(&mut cx)); look();')
+          'let result = crate::coop::scoped(|| job.future.as_mut().poll(&mut cx)); look();',
+          'let (next, effect, enqueue) = apply(*state, event); *state = next;'
+          'if enqueue { if let Some(owner) = self.queue.upgrade() {'
+          'if owner.update(|q| enqueue_task(&mut q.tasks, self.clone())) {',
+          'let effect = job.signal.apply(Event::Pending);'
+          'let discarded = finish_pending(&mut self.jobs.borrow_mut().slots[lease.index], job, effect);'
+          'drop(discarded);',
+          'release_index(&slots[self.index], free, self.index);')
     check(SPAWN, 'match dispatch(&owner, id, pool.as_ref(), cx.waker(), true) {')
     check((CRATE / 'src/dispatch_steps.rs').read_text(),
           'let turn = self::choose(root, !matches!(tasks.len(), 0));')
@@ -158,6 +165,17 @@ def root_modules():
     return '\n'.join(modules)
 
 
+def lifecycle_client(proofs):
+    # Share the active fleet's enums and spec transition. Preserve all
+    # executable bodies and contracts from the ordinary lifecycle check.
+    code = (proofs / 'executable.rs').read_text()
+    code = change(code, 'include!("../src/machine.rs");', 'use super::{State,Effect,Event};')
+    code = change(code, '            $s\n            $e\n            $a\n', '')
+    code = change(code, '-> (State, Effect) $body\n',
+                  '-> (State, Effect) {super::step($state,$event)}\n')
+    return 'mod lifecycle {\n' + code + '\n}'
+
+
 def fleet_bridge():
     proofs = ROOT / 'crates/verus-async/proofs'
     fleet = (proofs / 'fleet.rs').read_text()
@@ -166,6 +184,15 @@ def fleet_bridge():
     client = change(client, '// STEAL_ENTRY', steal_entry())
     client = change(client, '// EMPTY_DISPATCH', mutex_dispatch(empty=True))
     client = change(client, '// ROOT_PUBLISH', root_publish())
+    client = change(client, '// LIFECYCLE_CLIENT', lifecycle_client(proofs))
+    signal = (CRATE / 'src/executor.rs').read_text()
+    transition = body(signal, 'fn transition(self: &Arc<Self>, event: Event)', '\n    }')
+    cut = body(transition, 'let mut state = self.state.lock().unwrap();', 'if let Some(owner)')
+    cut = change(cut, 'apply(*state, event)', 'lifecycle::apply(*state, event)')
+    enqueue = body(transition, 'if owner.update(|q| ', ') {')
+    enqueue = change(enqueue, 'enqueue_task(&mut q.tasks, self.clone())',
+                     'dispatch_steps::enqueue_task(tasks, id)')
+    client = change(client, '// SIGNAL_COMMIT', cut + enqueue + ';} effect')
     dispatch = CRATE / 'src/dispatch_steps.rs'
     client = change(client, '// DISPATCH_MODULE', f'#[path = "{dispatch}"] mod dispatch_steps;')
     release = body(SPAWN, 'impl Drop for Reservation {', '\n}')
@@ -603,6 +630,8 @@ if __name__ == '__main__':
             ('dispatch_steps::next_turn(false,tasks)', 'dispatch_steps::next_turn(ready.root,tasks)',
              'pending_step', 'assertion failed'),
             ('Some(job)=>job.0==tag.1', 'Some(job)=>true', 'take_due', 'postcondition not satisfied'),
+            ('dispatch_steps::enqueue_task(tasks, id);', '',
+             'signal_commit', 'postcondition not satisfied'),
             ('(notify,signal,body,removed,result,slot,cleared,ask)',
              '(notify,None,body,removed,result,slot,cleared,ask)',
              'refill_cancel', 'postcondition not satisfied'),
@@ -665,7 +694,7 @@ if __name__ == '__main__':
             elif target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding',
                            'advance_poll', 'refill_cancel', 'counter_action', 'steal_then_close',
                            'replay_turn', 'run_lanes', 'dispatch_empty', 'wake_owner', 'choose_waiter',
-                           'root_publish', 'pending_step', 'take_due'}:
+                           'root_publish', 'pending_step', 'take_due', 'signal_commit'}:
                 scope = ['--verify-only-module', 'fleet::execution']
             else:
                 scope = ['--verify-root']

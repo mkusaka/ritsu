@@ -1578,3 +1578,14 @@ checked by `Arc::ptr_eq`. The caller establishes this relation at
 dispatch and supplies the active task's queued rights at that cut.
 The controls skip identity validation and let a ready root suppress
 the scheduled peer.
+
+`pending_round` uses the executable lifecycle harness with the existing
+fleet enums. The operation bodies are unchanged. It composes a bounded
+FIFO dequeue, identity check, Begin and registration, any number of
+same-signal wakes during the poll, Pending and lease release. With an
+active owner and no cancellation during the poll, zero wakes leave
+the body idle and positive counts append one signal. The exact typed
+body returns to its slot. Neither the free list nor live counts change.
+The control suppresses publication after an enqueue decision. The
+cancelling branch of `finish_service` yields the uninstalled body for
+destruction. It does not release the index before that destructor.
