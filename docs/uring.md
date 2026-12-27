@@ -961,3 +961,29 @@ The verifier takes the snapshot relation as a premise. It does not
 derive exclusive access from the kernel or identify a slot's contents
 with a particular kernel address. This check concerns the same batch,
 including unchanged snapshots, and excludes owner unwind.
+
+### Frozen batch to capacity refund
+
+The [combined client](../crates/ritsu/proofs/drain_batch.rs) derives the
+surviving-slot relation for the rescan above. It starts from an equal
+snapshot, computes the consumed cut, applies early completions, returns
+the unentered suffix and processes late completions before bulk retirement.
+The same late CQEs supply both the data tags and the successful drain
+witness. The temporary tag vector belongs only to the proof harness.
+Production scans the CQ in place. Data tags must exclude the reserved
+marker, including at slot 255 where their low byte can coincide.
+
+For normal exit, the charge is refunded exactly when every originally
+live slot was outside the consumed prefix, had a matching receipt or was
+covered by a drain. A drain requires an empty frozen SQ, a queued marker
+observed consumed and a successful marker CQE. The client covers one
+such observation interval. It assumes the snapshot, SQ depths, callback
+contracts, tag generation and kernel ordering. It does not derive the
+history from a raw ring mapping or guarantee progress on permanent loss.
+
+[Three controls](https://github.com/mkusaka/ritsu/actions/runs/52037995627/job/160899874190)
+reject unconditional refund at exit, interpreting a failed marker as
+success and replacing a late data tag with the reserved marker. The
+[source check](../scripts/ring-prefix-cuts.py) now covers the cut, the
+submission boundary, both completion paths, suffix disposal and drain
+retirement in addition to accounting. It rejects eighteen mutations.

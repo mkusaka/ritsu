@@ -936,6 +936,57 @@ mod tests {
         assert!(data_tag(last, 256).is_none());
     }
 
+    // The reserved NOP and the last data slot have the same low byte.
+    // Keep a returned loan checked out while replaying both kinds of CQE.
+    #[test]
+    fn failed_drain_cannot_claim_slot_255_or_recycle_a_new_loan() {
+        let (handle, rx) = Handle::pair(2);
+        let pool = crate::io::BufferPool::new(2, 16).unwrap();
+        let epoch = u64::MAX / 256 - 1;
+        let mut batch: Vec<_> = (0..256).map(|_| None).collect();
+        for index in [0, 255] {
+            let mut bytes = pool.try_acquire().unwrap();
+            bytes.fill(7);
+            let op = handle
+                .read_pooled(File::open("/dev/null").unwrap(), bytes, 0)
+                .unwrap();
+            let token = data_tag(epoch, index).unwrap();
+            let mut flight = rx.try_recv().unwrap().prepare(token).unwrap();
+            drop(flight.reply.take());
+            assert_eq!(
+                LocalExecutor::new().run_until(op).err().unwrap().kind(),
+                io::ErrorKind::BrokenPipe
+            );
+            batch[index] = Some(flight);
+        }
+        assert_eq!(handle.permits.available_permits(), 2);
+        let token = data_tag(epoch, 0).unwrap();
+        complete(&mut batch, token, 0).unwrap();
+        let mut reused = pool.try_acquire().unwrap();
+        reused.fill(9);
+        for (armed, tag, rc) in [
+            (true, token, 0),
+            (true, data_tag(epoch - 1, 255).unwrap(), 0),
+            (false, u64::MAX, 0),
+            (true, u64::MAX, -5),
+        ] {
+            assert!(!witnessed(armed, tag, rc));
+            assert!(complete(&mut batch, tag, rc).is_err());
+            assert_eq!(outstanding(&batch), 1);
+            assert!(batch[255].is_some());
+            assert!(pool.try_acquire().is_none());
+        }
+        assert_eq!(retire_drained(&mut batch, witnessed(true, u64::MAX, 0)), 1);
+        assert_eq!(retire_drained(&mut batch, true), 0);
+        let late = data_tag(epoch, 255).unwrap();
+        assert!(complete(&mut batch, late, 0).is_err());
+        assert_eq!(pool.available(), 1);
+        assert_eq!(&*pool.try_acquire().unwrap(), &[0; 16]);
+        assert_eq!(&*reused, &[9; 16]);
+        drop(reused);
+        assert_eq!(pool.available(), 2);
+    }
+
     #[test]
     fn lost_reply_cannot_recycle_a_kernel_owned_lease() {
         let (handle, rx) = Handle::pair(1);
