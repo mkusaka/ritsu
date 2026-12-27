@@ -175,6 +175,29 @@ framing! {
         }
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Coding {
+        Start,
+        Other,
+        Chunked,
+        Unsupported,
+        Invalid,
+    }
+
+    // Only a single final plain chunked coding is supported. A valid
+    // inner token changes the result to unsupported, never to accepted.
+    pub(super) fn coding_step(prior: Coding, valid: bool, chunked: bool) -> Coding {
+        if !valid {
+            return Coding::Invalid;
+        }
+        match prior {
+            Coding::Start if chunked => Coding::Chunked,
+            Coding::Other if chunked => Coding::Unsupported,
+            Coding::Start | Coding::Other => Coding::Other,
+            _ => Coding::Invalid,
+        }
+    }
+
     // Visible ASCII, space, tab and opaque bytes above ASCII.
     pub(super) fn is_text(byte: u8) -> bool {
         byte == b'\t' || (byte >= b' ' && byte != 0x7f)

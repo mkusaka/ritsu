@@ -37,6 +37,8 @@ macro_rules! framing {
      pub(super) fn consistent($previous:ident:Option<u64>,$value:ident:u64)->bool $same:block
      $boundary:item
      pub(super) fn boundary($len:ident:Option<u64>,$te:ident:bool,$legacy:ident:bool)->Boundary $frame:block
+     $coding:item
+     pub(super) fn coding_step($prior:ident:Coding,$valid:ident:bool,$chunked:ident:bool)->Coding $code:block
      pub(super) fn is_text($byte:ident:u8)->bool $text:block
      $length:item
      fn digit_byte($sym:ident:u64)->u8 $show:block
@@ -52,9 +54,19 @@ macro_rules! framing {
         verus! {
             $line
             $boundary
+            $coding
             $kind
             $chunk
             $length
+
+            fn coding_step($prior:Coding,$valid:bool,$chunked:bool)->(out:Coding)
+                ensures (out==Coding::Chunked)==($valid && $chunked && $prior==Coding::Start),
+                    (out==Coding::Unsupported)==($valid && $chunked && $prior==Coding::Other),
+                    (out==Coding::Other)==($valid && !$chunked &&
+                        ($prior==Coding::Start || $prior==Coding::Other)),
+                    (out==Coding::Invalid)==(!$valid ||
+                        ($prior!=Coding::Start && $prior!=Coding::Other)),
+            $code
 
             fn line_byte($v:&mut Vec<u8>,$cr:&mut bool,$b:u8,$lim:usize)->(out:LineStep)
                 ensures (Line{bytes:final($v)@,cr:*final($cr),step:out})==
@@ -567,6 +579,31 @@ fn wire_number(out:&mut Vec<u8>,value:u64,radix:u64)->(parsed:Option<u64>)
     assert(digits@ =~= render(value,radix));
     proof {roundtrip(value,radix);}
     number(digits,radix)
+}
+
+// Flatten fields in encounter order. Each pair indicates a valid token
+// and a case-insensitive exact match for chunked.
+fn coding_list(tokens:&[(bool,bool)])->(result:Coding)
+    ensures (result==Coding::Chunked)==(tokens.len()==1 && tokens@[0]==(true,true)),
+        (result==Coding::Start)==(tokens.len()==0),
+{
+    let mut state=Coding::Start;
+    let mut i=0usize;
+    while i<tokens.len()
+        invariant i<=tokens.len(),
+            (state==Coding::Start)==(i==0),
+            (state==Coding::Chunked)==(i==1 && tokens@[0]==(true,true)),
+        decreases tokens.len()-i,
+    {
+        let (valid,chunked)=tokens[i];
+        state=coding_step(state,valid,chunked);
+        if state==Coding::Invalid {
+            assert(i>0 || tokens@[0]!=(true,true));
+            return state;
+        }
+        i+=1;
+    }
+    state
 }
 }
 }

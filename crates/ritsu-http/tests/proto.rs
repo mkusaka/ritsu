@@ -196,6 +196,14 @@ fn malformed() -> Vec<(Vec<u8>, ParseError)> {
             UnsupportedTransferEncoding,
         ),
         (
+            post("Transfer-Encoding: gzip, br\r\nTransfer-Encoding:\tChUnKeD\r\n\r\n"),
+            UnsupportedTransferEncoding,
+        ),
+        (
+            post("Transfer-Encoding: gzip,\r\nTransfer-Encoding: chunked\r\n\r\n"),
+            InvalidTransferEncoding,
+        ),
+        (
             post("Transfer-Encoding: chunked, gzip\r\n\r\n"),
             InvalidTransferEncoding,
         ),

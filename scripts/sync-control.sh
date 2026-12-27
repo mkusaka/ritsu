@@ -306,6 +306,8 @@ http_control() {
     fi
     echo "Rejected a broken HTTP $name transition."
 }
+http_control coding_step 's/Coding::Other if chunked => Coding::Unsupported/Coding::Other if chunked => Coding::Chunked/' \
+    '(out==Coding::Chunked)'
 http_control line_byte 's/return LineStep::Complete;/return LineStep::More;/' \
     'advance(Line{bytes:old($v)'
 http_control body_window 's/\*left -= used as u64;/\*left -= 0;/' \

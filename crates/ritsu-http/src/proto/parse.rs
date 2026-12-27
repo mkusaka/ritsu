@@ -1,8 +1,8 @@
 //! Incremental message heads and the framing rules of RFC 9112 section 6.
 use super::{
     framing::{
-        boundary, consistent, head_line, head_part, is_text, line_byte, number, Boundary, HeadPart,
-        LineStep,
+        boundary, coding_step, consistent, head_line, head_part, is_text, line_byte, number,
+        Boundary, Coding, HeadPart, LineStep,
     },
     headers::{is_token, trim},
     message::{split_absolute, valid_target},
@@ -464,20 +464,19 @@ fn declared_framing(version: Version, headers: &Headers) -> Result<Option<Framin
         Boundary::InvalidVersion => return Err(ParseError::InvalidTransferEncoding),
         Boundary::CheckCoding => (),
     }
-    let codings: Vec<&[u8]> = headers
-        .get_all("transfer-encoding")
-        .flat_map(|value| value.split(|&b| b == b','))
-        .map(trim)
-        .collect();
-    let chunked = |coding: &[u8]| coding.eq_ignore_ascii_case(b"chunked");
-    match codings.split_last() {
-        Some((last, [])) if chunked(last) => Ok(Some(Framing::Chunked)),
-        // A known boundary around a coding that is not implemented.
-        Some((last, inner))
-            if chunked(last) && inner.iter().all(|c| is_token(c) && !chunked(c)) =>
-        {
-            Err(ParseError::UnsupportedTransferEncoding)
+    let mut state = Coding::Start;
+    for value in headers.get_all("transfer-encoding") {
+        for token in value.split(|&b| b == b',').map(trim) {
+            let chunked = token.eq_ignore_ascii_case(b"chunked");
+            state = coding_step(state, chunked || is_token(token), chunked);
+            if state == Coding::Invalid {
+                return Err(ParseError::InvalidTransferEncoding);
+            }
         }
+    }
+    match state {
+        Coding::Chunked => Ok(Some(Framing::Chunked)),
+        Coding::Unsupported => Err(ParseError::UnsupportedTransferEncoding),
         _ => Err(ParseError::InvalidTransferEncoding),
     }
 }

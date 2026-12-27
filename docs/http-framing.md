@@ -43,7 +43,12 @@ and bounded body consumer call these functions directly.
   and limit violations, including when the configured limit is usize::MAX.
 * Once the headers have been identified, a conflicting repeated length
   is inconsistent. A transfer coding and any explicit length are ambiguous.
-  The remaining coding syntax check is still Rust code. Responses that
+  Repeated transfer fields now feed a constant-space state machine.
+  The shared transition classifies a valid inner coding followed by
+  chunked as unsupported and rejects any token following chunked.
+  The list client checks that only one valid plain chunked token can
+  be accepted. Field iteration, trimming, token validity and ASCII
+  case folding remain trusted. Responses that
   deliberately omit a body bypass these decisions.
 * The field-value byte test excludes CR and LF. It is also applied to
   the encoder's optional Connection value before writing any output.
