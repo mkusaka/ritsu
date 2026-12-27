@@ -46,14 +46,14 @@ jobs:
     env:
       RITSU_DEMO_DRIVER: ${{ matrix.driver }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # A run that was queued behind this one may have passed the same inputs since the decision.
       # Saved after the last step, and only if every step passed.
       - id: pass
         if: inputs.hash != ''
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tools/passed
           key: passed-demo-${{ matrix.driver }}-${{ inputs.hash }}
@@ -80,7 +80,7 @@ jobs:
             --nocapture "with_the_${RITSU_DEMO_DRIVER}_driver" |& tee load.log
           grep -Fq '1 passed' load.log
           { echo '```'; grep "^$RITSU_DEMO_DRIVER: " load.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() && env.RUN == 'true'
         with:
           name: demo-${{ matrix.driver }}-${{ github.sha }}

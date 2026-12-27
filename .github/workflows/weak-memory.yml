@@ -31,14 +31,14 @@ jobs:
       VERUS_REV: d2b273e8d5831a607c144597d57e885f8050d34a
       IRC11_VERUS: ${{ github.workspace }}/.tools/weak/source/target-verus/debug/verus
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # A run that was queued behind this one may have passed the same inputs since the decision.
       # Saved after the last step, and only if every step passed.
       - id: pass
         if: inputs.hash != ''
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tools/passed
           key: passed-weak-memory-${{ matrix.shard }}-${{ inputs.hash }}
@@ -50,7 +50,7 @@ jobs:
       - if: env.RUN == 'true'
         run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt,rustc-dev,llvm-tools
       - if: env.RUN == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: verifier
         with:
           path: .tools/weak/source/target-verus/debug
@@ -73,7 +73,7 @@ jobs:
           vargo build --vstd-weak-memory
       # Answers of the verifier, each under a hash of its input. An old entry is never wrong.
       - if: env.RUN == 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tools/proof-cache
           key: proofs-v2-weak-${{ matrix.shard }}-${{ github.sha }}
@@ -93,7 +93,7 @@ jobs:
           [[ ! -f "$RUNNER_TEMP/verus.log" ]] ||
             { echo '```'; cut -f1 "$RUNNER_TEMP/verus.log" | sort | uniq -c; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       - if: always() && env.RUN == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tools/proof-cache
           key: proofs-v2-weak-${{ matrix.shard }}-${{ github.sha }}
