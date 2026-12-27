@@ -20,3 +20,23 @@ macro_rules! release_transport {
         value
     }};
 }
+
+// A failed publication leaves the slot private. Only that producer
+// may remove the payload and publish the free bit again.
+#[allow(unused_macros)]
+macro_rules! push_transport {
+    ($value:expr, $ticket:expr, $index:ident, $place:expr, $publish:expr,
+     $accepted:expr, $recover:expr $(,)?) => {{
+        match $ticket {
+            None => Err($value),
+            Some($index) => {
+                $place;
+                if $publish {
+                    Ok($accepted)
+                } else {
+                    Err($recover)
+                }
+            }
+        }
+    }};
+}

@@ -3467,3 +3467,24 @@ must still retrieve the replacement. Loom races the rejected item's
 destructor with another claimant, allowing a temporary BUSY rejection
 of the refill, and checks one destruction for each of the three
 owners. Both cases use public slot methods.
+
+### B286. Shared admission, publication and rollback
+
+The admission branch can be checked directly for both storage
+backends. `push_transport!` dispatches on the reservation, places
+the value once, and reports success only when publication succeeds.
+Failure before placement returns the input. Failure after placement
+must extract the unpublished payload and restore its credit. SC
+clients run this dispatch with the physical slot and ticket steps,
+returning the selected ID on success as evidence for their callers.
+The atomic retry histories and the already-sealed mask check remain
+separate cuts.
+
+### B287. Closing inside the production push call
+
+A test transfer pauses after the real boxed pointer swap, keeping
+the full production `Transport::push` on the producer's stack.
+Loom closes both words before resuming that call. The failed
+publication must return the original allocation, empty the pointer,
+leave no ticket and restore mask 255. Only the test transfer adds
+synchronization.

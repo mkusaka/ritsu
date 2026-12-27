@@ -403,6 +403,18 @@ if "$verus" "$tmp/proofs/inline_queue.rs" --verify-root --verify-function insert
 fi
 echo 'Negative control passed: inline rollback must restore its mask credit.'
 
+# Once placed, the original value has moved. A failed publication
+# cannot return the caller's variable again instead of recovering it.
+cp -r crates/verus-memory/{src,proofs} "$tmp"
+sed -i 's/Err(\$recover)/Err($value)/' "$tmp/src/transport_close.rs"
+if "$verus" "$tmp/proofs/inline_queue.rs" --verify-root --verify-function insert >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'error[E0382]' "$tmp/log" ||
+   ! grep -Fq 'value' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a private reservation must recover its moved payload.'
+
 # An admission error is a return of ownership, even if the owner
 # immediately closes and drains all previously accepted work.
 cp -r crates/verus-memory/{src,proofs} "$tmp"

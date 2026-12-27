@@ -230,16 +230,15 @@ impl<C: Transfer> Transport<C> {
         None
     }
     pub(super) fn push(&self, value: C::Value, local: bool) -> Result<(), C::Value> {
-        let Some(index) = self.reserve() else {
-            return Err(value);
-        };
-        self.cells[index].place(value);
-        if self.fifo.push(index as u8, local).is_err() {
-            // A close can beat publication. No ticket escaped. This
-            // reservation still exclusively owns the unpublished value.
-            return Err(self.release(index));
-        }
-        Ok(())
+        push_transport!(
+            value,
+            self.reserve(),
+            index,
+            self.cells[index].place(value),
+            self.fifo.push(index as u8, local).is_ok(),
+            (),
+            self.release(index),
+        )
     }
     pub(super) fn release(&self, index: usize) -> C::Value {
         release_transport!(

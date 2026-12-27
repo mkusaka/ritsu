@@ -99,62 +99,66 @@ fn insert<T>(
     proof { injective(b,r.bytes); }
     let bits=q.mask.load(Tracked(&r.bits));
     let reserved=reserve_attempt(&q.mask,Tracked(&mut r.bits),bits,Ghost(b),Ghost(r.slots)).unwrap();
-    let id=match reserved {
-        None => {
+    proof {
+        if reserved.is_none() {
+            assert forall|i:u8| i<7 implies #[trigger] correct_cell(q,r,i) by {
+                assert(correct_cell(q,old(r),i));
+            }
+        }
+    }
+    let tracked mut cell;
+    push_transport!(verus_exec_expr!(Tracked(payload)),reserved,id,
+        verus_exec_expr!({
+            let ghost before=r.slots;
+            proof { assert(correct_cell(q,old(r),id)); }
+            proof {cell=r.cells.tracked_remove(id);}
+            let (previous,vacant)=box_install!(box_swap!(put q.cells[id as usize],p,sc verus_exec_expr!(Tracked(&mut cell))));
+            assert(vacant);
+            assert(previous==core::ptr::null_mut::<T>());
             proof {
+                pointer_cut(r.bits.value(),plain(b),before.insert(id,Phase::Reserved),id,Phase::Initialized);
+                r.slots=before.insert(id,Phase::Reserved).insert(id,Phase::Initialized);
+            }
+        }),
+        verus_exec_expr!({
+            let ghost current=(r.bits.value(),r.slots);
+            publish_attempt(&q.fifo,Tracked(&mut r.word),b,id,local,
+                Ghost(current),Ghost(b),Ghost(r.bits.value()),Ghost(r.slots)).unwrap()
+        }),
+        verus_exec_expr!({
+            let actual=snapshot(q.fifo.load(Tracked(&r.word)));
+            proof {
+                let published=r.slots.insert(id,Phase::Published);
+                let x=choose|x:[u8;8]| #[trigger] encoded(x)==r.word.value()
+                    && live_word(r.bits.value(),x,published)
+                    && contents(x)==contents(b).push(if local {(id+128) as u8} else {id})
+                    && !closed(x) && (local || !blocked(x)) && len(x)==len(b)+1;
+                injective(x,actual);
+                r.bytes=actual;
+                r.slots=published;
+                r.cells.tracked_insert(id,cell);
+                r.owned.tracked_insert(id,payload);
                 assert forall|i:u8| i<7 implies #[trigger] correct_cell(q,r,i) by {
                     assert(correct_cell(q,old(r),i));
                 }
             }
-            return Err(Tracked(payload));
-        }
-        Some(v)=>v,
-    };
-    let ghost before=r.slots;
-    proof { assert(correct_cell(q,old(r),id)); }
-    let tracked mut cell=r.cells.tracked_remove(id);
-    let (previous,vacant)=box_install!(box_swap!(put q.cells[id as usize],p,sc verus_exec_expr!(Tracked(&mut cell))));
-    assert(vacant);
-    assert(previous==core::ptr::null_mut::<T>());
-    proof {
-        pointer_cut(r.bits.value(),plain(b),before.insert(id,Phase::Reserved),id,Phase::Initialized);
-        r.slots=before.insert(id,Phase::Reserved).insert(id,Phase::Initialized);
-    }
-    let ghost current=(r.bits.value(),r.slots);
-    let committed=publish_attempt(&q.fifo,Tracked(&mut r.word),b,id,local,
-        Ghost(current),Ghost(b),Ghost(r.bits.value()),Ghost(r.slots)).unwrap();
-    if committed {
-        let actual=snapshot(q.fifo.load(Tracked(&r.word)));
-        proof {
-            let published=r.slots.insert(id,Phase::Published);
-            let x=choose|x:[u8;8]| #[trigger] encoded(x)==r.word.value()
-                && live_word(r.bits.value(),x,published)
-                && contents(x)==contents(b).push(if local {(id+128) as u8} else {id})
-                && !closed(x) && (local || !blocked(x)) && len(x)==len(b)+1;
-            injective(x,actual);
-            r.bytes=actual;
-            r.slots=published;
-            r.cells.tracked_insert(id,cell);
-            r.owned.tracked_insert(id,payload);
-            assert forall|i:u8| i<7 implies #[trigger] correct_cell(q,r,i) by {
-                assert(correct_cell(q,old(r),i));
+            id
+        }),
+        verus_exec_expr!({
+            let reclaimed=box_swap!(take q.cells[id as usize],T,sc verus_exec_expr!(Tracked(&mut cell)));
+            assert(reclaimed==p);
+            proof { r.slots=r.slots.insert(id,Phase::Returned); }
+            release_slot(&q.mask,Tracked(&mut r.bits),id,Ghost(b),Ghost(r.slots));
+            proof {
+                r.slots=r.slots.insert(id,Phase::Free);
+                r.cells.tracked_insert(id,cell);
+                assert forall|i:u8| i<7 implies #[trigger] correct_cell(q,r,i) by {
+                    assert(correct_cell(q,old(r),i));
+                }
             }
-        }
-        Ok(id)
-    } else {
-        let reclaimed=box_swap!(take q.cells[id as usize],T,sc verus_exec_expr!(Tracked(&mut cell)));
-        assert(reclaimed==p);
-        proof { r.slots=r.slots.insert(id,Phase::Returned); }
-        release_slot(&q.mask,Tracked(&mut r.bits),id,Ghost(b),Ghost(r.slots));
-        proof {
-            r.slots=r.slots.insert(id,Phase::Free);
-            r.cells.tracked_insert(id,cell);
-            assert forall|i:u8| i<7 implies #[trigger] correct_cell(q,r,i) by {
-                assert(correct_cell(q,old(r),i));
-            }
-        }
-        Err(Tracked(payload))
-    }
+            Tracked(payload)
+        }),
+    )
 }
 }
 

@@ -90,54 +90,59 @@ fn insert<T>(q:&mut Inline<T>,value:T,local:bool)->(out:Result<u8,T>)
     let b=snapshot(q.fifo.load(Tracked(q.word.borrow())));
     proof {injective(b,q.bytes@);}
     let ticket=reserve_attempt(&q.mask,Tracked(q.bits.borrow_mut()),bits,Ghost(b),Ghost(q.phases@)).unwrap();
-    let id=match ticket {
-        Some(k)=>k,
-        None=>{
+    proof {
+        if ticket.is_none() {
+            assert forall|i:u8|i<7 implies #[trigger] matches_slot(q,i) by {
+                assert(matches_slot(old(q),i));
+            }
+        }
+    }
+    push_transport!(value,ticket,id,
+        verus_exec_expr!({
+            proof {assert(matches_slot(old(q),id));}
+            let placed=q.cells[id as usize].exchange_held(Some(value));
+            assert(placed==Ok::<Option<T>,Option<T>>(None));
+        }),
+        verus_exec_expr!({
+            let ghost reserved=q.phases@.insert(id,Phase::Reserved);
+            let ghost staged=reserved.insert(id,Phase::Initialized);
+            proof {pointer_cut(q.bits@.value(),plain(b),reserved,id,Phase::Initialized);}
+            let ghost context=(q.bits@.value(),staged);
+            publish_attempt(&q.fifo,Tracked(q.word.borrow_mut()),b,id,local,Ghost(context),Ghost(b),
+                Ghost(q.bits@.value()),Ghost(staged)).unwrap()
+        }),
+        verus_exec_expr!({
+            let ghost staged=q.phases@.insert(id,Phase::Reserved).insert(id,Phase::Initialized);
+            let actual=snapshot(q.fifo.load(Tracked(q.word.borrow())));
             proof {
+                let published=staged.insert(id,Phase::Published);
+                let x=choose|x:[u8;8]| #[trigger] encoded(x)==q.word@.value()
+                    && live_word(q.bits@.value(),x,published)
+                    && contents(x)==contents(b).push(if local {(id+128) as u8} else {id})
+                    && !closed(x) && (local || !blocked(x)) && len(x)==len(b)+1;
+                injective(x,actual);
+                q.bytes=Ghost(actual);
+                q.phases=Ghost(published);
                 assert forall|i:u8|i<7 implies #[trigger] matches_slot(q,i) by {
                     assert(matches_slot(old(q),i));
                 }
             }
-            return Err(value);
-        }
-    };
-    proof {assert(matches_slot(old(q),id));}
-    let placed=q.cells[id as usize].exchange_held(Some(value));
-    assert(placed==Ok::<Option<T>,Option<T>>(None));
-    let ghost reserved=q.phases@.insert(id,Phase::Reserved);
-    let ghost staged=reserved.insert(id,Phase::Initialized);
-    proof {pointer_cut(q.bits@.value(),plain(b),reserved,id,Phase::Initialized);}
-    let ghost context=(q.bits@.value(),staged);
-    let sent=publish_attempt(&q.fifo,Tracked(q.word.borrow_mut()),b,id,local,Ghost(context),Ghost(b),
-        Ghost(q.bits@.value()),Ghost(staged)).unwrap();
-    if sent {
-        let actual=snapshot(q.fifo.load(Tracked(q.word.borrow())));
-        proof {
-            let published=staged.insert(id,Phase::Published);
-            let x=choose|x:[u8;8]| #[trigger] encoded(x)==q.word@.value()
-                && live_word(q.bits@.value(),x,published)
-                && contents(x)==contents(b).push(if local {(id+128) as u8} else {id})
-                && !closed(x) && (local || !blocked(x)) && len(x)==len(b)+1;
-            injective(x,actual);
-            q.bytes=Ghost(actual);
-            q.phases=Ghost(published);
-            assert forall|i:u8|i<7 implies #[trigger] matches_slot(q,i) by {
-                assert(matches_slot(old(q),i));
+            id
+        }),
+        verus_exec_expr!({
+            let ghost staged=q.phases@.insert(id,Phase::Reserved).insert(id,Phase::Initialized);
+            let Ok(Some(original))=q.cells[id as usize].exchange_held(None) else {assert(false);unreachable!()};
+            let ghost returned=staged.insert(id,Phase::Returned);
+            release_slot(&q.mask,Tracked(q.bits.borrow_mut()),id,Ghost(b),Ghost(returned));
+            proof {
+                assert(returned.insert(id,Phase::Free) =~= q.phases@);
+                assert forall|i:u8|i<7 implies #[trigger] matches_slot(q,i) by {
+                    assert(matches_slot(old(q),i));
+                }
             }
-        }
-        Ok(id)
-    } else {
-        let Ok(Some(original))=q.cells[id as usize].exchange_held(None) else {assert(false);unreachable!()};
-        let ghost returned=staged.insert(id,Phase::Returned);
-        release_slot(&q.mask,Tracked(q.bits.borrow_mut()),id,Ghost(b),Ghost(returned));
-        proof {
-            assert(returned.insert(id,Phase::Free) =~= q.phases@);
-            assert forall|i:u8|i<7 implies #[trigger] matches_slot(q,i) by {
-                assert(matches_slot(old(q),i));
-            }
-        }
-        Err(original)
-    }
+            original
+        }),
+    )
 }
 }
 
