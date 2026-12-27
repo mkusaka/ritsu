@@ -181,15 +181,32 @@ def check_sleeper(helpers, runtime):
         }
     """)
     exact(sleeper, 'fn pass(', """
-        if let Some(poller) = &mut self.poller {
-            poller.turn();
-        }
+        self.poller.as_mut().is_some_and(Poller::turn)
     """)
     split(sleeper, 'structSleeper{poller:Option<Poller>,_attending:Attending,}')
     # The only consumers of a private token.
     worker = compact((ROOT / 'crates/ritsu/src/io/worker.rs').read_text())
+    exact(worker, 'fn turn(', """
+        self.left -= 1;
+        if self.left == 0 {
+            self.serve(Some(Duration::ZERO));
+            return true;
+        }
+        false
+    """)
     split(worker, 'token.prepare()')
     split(worker, 'token.resume()')
+    split(worker, 'events:Events::with_capacity(256),left:TURNS,')
+    split(worker, 'if!token.prepare(){self.turn();return;}')
+    split(worker, 'self.serve(None);')
+    limit = re.search(r'constTURNS:u8=(\d+);', worker)
+    if not limit or not helpers['body'](worker, 'fn serve(').startswith('self.left=TURNS;'):
+        raise ValueError('unexpected reactor service reset')
+    countdown = helpers['body'](worker, 'fn turn(')
+    countdown = substitute(countdown, 'ifself.left', 'if self.left')
+    countdown = substitute(countdown, 'self.serve(Some(Duration::ZERO));', '*left=SERVICE_LIMIT;')
+    countdown = substitute(countdown, 'returntrue;', 'return true;')
+    return limit[1], countdown.replace('self.left', '*left')
 
 
 def project_ticket_park(helpers, runtime, template):
@@ -226,9 +243,14 @@ def project_ticket_park(helpers, runtime, template):
                 }
             }
         }
-        sleeper.pass();
+    """))
+    callback, ending = split(ending, compact("""
         let saturated = executor.available() == 0;
     """))
+    callback = substitute(callback, 'ifsleeper.pass()', 'if served')
+    callback = substitute(callback, 'owner.0.lock().unwrap().closed', 'closed')
+    callback = substitute(callback, 'break;', 'return false;')
+    template = substitute(template, '// LOCKED_CALLBACK', callback)
     if not ending.endswith('}'):
         raise ValueError('unexpected end of ticket drive loop')
     steps = substitute(ending[:-1], 'ifexecutor.try_tick()', 'if tick')
@@ -243,7 +265,7 @@ def project_park():
     helpers = runpy.run_path(str(ROOT / 'scripts/observer-cuts.py'))
     compact, body, exact = (helpers[k] for k in ('compact', 'body', 'exact'))
     runtime = ROOT / 'crates/ritsu/src/runtime'
-    check_sleeper(helpers, runtime)
+    limit, countdown = check_sleeper(helpers, runtime)
     idle = compact((runtime / 'idle.rs').read_text())
     seat = compact((runtime / 'seat.rs').read_text())
     source = compact(SOURCE)
@@ -277,6 +299,11 @@ def project_park():
             continue;
         }
     """))
+    _, gate = split(body(source, 'fn drive('), 'warm=false;continue;}')
+    callback, _ = split(gate, 'ifexecutor.try_tick()')
+    callback = substitute(callback, 'ifsleeper.pass()', 'if served')
+    callback = substitute(callback, 'owner.0.closed()', 'closed')
+    callback = substitute(callback, 'break;', 'return false;')
     _, tail = split(body(source, 'fn steal('), compact("""
         if let Some(ticket) = claim {
             let mut task = source.take(restore(i, ticket));
@@ -292,6 +319,9 @@ def project_park():
     steps = substitute(steps, 'drop(lease);', 'callback(&mut token,left);')
     steps = substitute(steps, 'Idle::restore_token();', 'restore(&mut token);')
     template = (SUPPORT / 'park_token.rs').read_text()
+    template = substitute(template, '// ATOMIC_CALLBACK', callback)
+    template = substitute(template, '/*LIMIT*/', limit)
+    template = substitute(template, '// COUNTDOWN', countdown)
     template = substitute(template, '// FAILED_LEASE', steps)
     return project_ticket_park(helpers, runtime, template)
 
@@ -334,6 +364,10 @@ if __name__ == '__main__':
         verus = os.getenv('VERUS', '.tools/verus-x86-linux/verus')
         subprocess.run([verus, path], check=True)
         controls = [
+            ('*left=SERVICE_LIMIT;return true;', '*left=SERVICE_LIMIT;return false;',
+             'served==(*old(left)==1)'),
+            ('if served&&closed{return false;} // atomic cut', 'if false{return false;} // atomic cut',
+             'tick_allowed==!(served && closed)'),
             ('if scan&&job.is_some()&&closed', 'if false', 'out==if scan && job.is_some() && closed'),
             ('more||pool.is_some()', 'more', 'admitted ==> out.1'),
             ('if tick{rescan|=', 'if false{rescan|=', 'tick ==> !out.0'),

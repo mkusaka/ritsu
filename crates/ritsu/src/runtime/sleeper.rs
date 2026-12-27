@@ -57,10 +57,9 @@ impl Sleeper {
     }
 
     /// Call once per scheduler iteration, so that a busy worker sees events.
+    /// Returns true if this turn could have called user code.
     #[inline]
-    pub(super) fn pass(&mut self) {
-        if let Some(poller) = &mut self.poller {
-            poller.turn();
-        }
+    pub(super) fn pass(&mut self) -> bool {
+        self.poller.as_mut().is_some_and(Poller::turn)
     }
 }

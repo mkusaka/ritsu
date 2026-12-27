@@ -29,7 +29,7 @@ impl Poller {
     pub(crate) fn park(&mut self) {
         match *self {}
     }
-    pub(crate) fn turn(&mut self) {
+    pub(crate) fn turn(&mut self) -> bool {
         match *self {}
     }
 }

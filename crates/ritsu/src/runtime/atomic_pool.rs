@@ -392,7 +392,10 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize, driver: Option<D
             warm = false;
             continue;
         }
-        sleeper.pass();
+        // A readiness callback may have blocked across shutdown.
+        if sleeper.pass() && owner.0.closed() {
+            break;
+        }
         if executor.try_tick() {
             turns = next_turn(turns);
             warm |= turns == 0;

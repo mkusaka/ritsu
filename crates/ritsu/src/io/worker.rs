@@ -244,7 +244,8 @@ impl Poller {
         let token = &self.driver.parker.token;
         if !token.prepare() {
             // Endless notifications must not hide the events either.
-            return self.turn();
+            self.turn();
+            return;
         }
         if self.driver.queue.failed() {
             // Interrupts may be lost too. Look at the token instead.
@@ -256,11 +257,14 @@ impl Poller {
     }
 
     /// Count one turn of a task. Looks at the queue once in a while.
-    pub(crate) fn turn(&mut self) {
+    /// Returns true if this turn entered the reactor and could run wakers.
+    pub(crate) fn turn(&mut self) -> bool {
         self.left -= 1;
         if self.left == 0 {
             self.serve(Some(Duration::ZERO));
+            return true;
         }
+        false
     }
 
     fn serve(&mut self, limit: Option<Duration>) {

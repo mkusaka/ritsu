@@ -60,4 +60,60 @@ fn ticket_park(more:bool,admitted:bool,tick:bool,saturated:bool,open_after:bool)
     // TICKET_PARK
     (false,rescan)
 }
+
+// A driver callback that observed shutdown on return cannot reach tick.
+// Turns without a driver batch continue to use the ordinary loop gate.
+fn atomic_after_pass(served:bool,closed:bool)->(tick_allowed:bool)
+    ensures tick_allowed==!(served && closed),
+{
+    // ATOMIC_CALLBACK // atomic cut
+    true
+}
+
+fn locked_after_pass(served:bool,closed:bool)->(tick_allowed:bool)
+    ensures tick_allowed==!(served && closed),
+{
+    // LOCKED_CALLBACK
+    true
+}
+
+const SERVICE_LIMIT:u8=/*LIMIT*/;
+
+fn service_turn(left:&mut u8)->(served:bool)
+    requires 1<=*old(left)<=SERVICE_LIMIT,
+    ensures served==(*old(left)==1),
+        1<=*final(left)<=SERVICE_LIMIT,
+        served ==> *final(left)==SERVICE_LIMIT,
+        !served ==> *final(left)+1==*old(left),
+{
+    // COUNTDOWN
+}
+
+// A returning park either served the reactor directly or took the same
+// countdown as a busy turn. Bound the suffix since the last service at
+// each prefix, allowing an arbitrary initial phase.
+fn service_trace(mut phase:u8,immediate:&[bool])->(serviced:bool)
+    requires 1<=phase<=SERVICE_LIMIT,
+    ensures immediate.len()>=SERVICE_LIMIT ==> serviced,
+{
+    let mut any=false;
+    let mut age=0u8;
+    let mut i=0usize;
+    while i<immediate.len()
+        invariant i<=immediate.len(),1<=phase<=SERVICE_LIMIT,
+            phase+age<=SERVICE_LIMIT,!any ==> age==i,
+        decreases immediate.len()-i,
+    {
+        if immediate[i] {
+            any=true;
+            phase=SERVICE_LIMIT;
+            age=0;
+        } else {
+            let served=service_turn(&mut phase);
+            if served {any=true;age=0;} else {age+=1;}
+        }
+        i+=1;
+    }
+    any
+}
 }

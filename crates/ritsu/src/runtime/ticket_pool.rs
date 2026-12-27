@@ -51,7 +51,10 @@ pub(super) fn drive(owner: Owner, id: usize, pool: Spawner, driver: Option<Drive
                 }
             }
         }
-        sleeper.pass();
+        // A readiness callback may have blocked across shutdown.
+        if sleeper.pass() && owner.0.lock().unwrap().closed {
+            break;
+        }
         let saturated = executor.available() == 0;
         if executor.try_tick() {
             // A reservation can be released while the physical slot is

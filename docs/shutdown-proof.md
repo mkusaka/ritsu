@@ -113,3 +113,51 @@ whose shutdown call has no timeout result. Counts are process-wide
 allocator deltas. The comparison excludes blocking tasks, callbacks
 that never return and application I/O. It measures ordinary cleanup,
 not behavior when the deadline expires.
+
+The [Linux comparison run](https://github.com/mkusaka/ritsu/actions/runs/52032108005/job/160880807873)
+completed 128 samples with all drop counts satisfied. Median elapsed
+time in microseconds over eight samples per cell:
+
+| Workers | Tasks entered | Tokio | Fixed | Embedded | Atomic |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 0 | 40.11 | 35.31 | 38.59 | 35.95 |
+| 1 | 32 | 37.02 | 36.48 | 29.87 | 31.26 |
+| 4 | 0 | 84.46 | 90.47 | 86.95 | 72.06 |
+| 4 | 128 | 85.50 | 69.86 | 70.76 | 62.65 |
+
+In both loaded cases median stop-time allocations were one (32 bytes)
+for Tokio and zero for each Ritsu backend. Empty cases include startup
+work on the worker threads. These exploratory shared-host results do not
+establish latency guarantees or rank backends for steady traffic.
+
+## Shutdown during an I/O callback
+
+A worker polling its own reactor can synchronously run user code during
+a busy turn. If the callback waits until a bounded shutdown has already
+reported that worker, no subsequent executor tick should start. A
+post-service check of the local close bit is verifiable before the tick.
+The check must preserve the existing turn count and the park protocol.
+A timeout racing a later operation can still overlap a poll. The test
+must distinguish a callback delivered on the owner from fallback service.
+
+A worker now checks its closed bit after a nonblocking reactor service
+before ticking an executor. A turn without service takes no extra lock.
+The countdown, poll cadence and peer scan order are unchanged. An armed
+park still resumes at the top of the loop. The worker driver owns a
+private wake token, so consuming a thread park token in a callback does
+not consume this notification.
+
+`scripts/drive-proof.py` checks the actual service flag branch and
+projects the two post-service guards with a fresh close observation.
+`io_driver.rs` uses a busy owner and a loopback event. A helper delivery
+retries the setup. An owner delivery holds the callback until the worker
+is reported abandoned and then checks that the self-waking task was
+cancelled before its next poll.
+
+The countdown client extracts `TURNS` and `Poller::turn`, replacing
+the checked service entry with its counter reset. Starting from any
+legal phase, each window of 32 returning turns enters service at least
+once. A park that actually serves may reset the countdown earlier.
+Returning early on a pending token takes the same decrement as a busy
+turn. A control hides a due service from its caller. The bound counts
+turns, not elapsed time, delivered events or individual task polls.

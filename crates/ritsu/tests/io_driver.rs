@@ -538,3 +538,69 @@ fn the_default_driver_does_not_poll_on_workers() {
     assert!(!LocalExecutor::new().polls_io());
     assert_eq!(IoDriver::default(), IoDriver::ReactorThread);
 }
+
+#[test]
+fn no_more_ticks_after_shutdown_abandons_a_busy_io_callback() {
+    struct Pause {
+        owner: thread::ThreadId,
+        entered: mpsc::Sender<()>,
+        resume: Mutex<mpsc::Receiver<()>>,
+        fallback: AtomicBool,
+    }
+    impl Wake for Pause {
+        fn wake(self: Arc<Self>) {
+            if thread::current().id() != self.owner {
+                self.fallback.store(true, Ordering::Release);
+                return;
+            }
+            self.entered.send(()).unwrap();
+            self.resume.lock().unwrap().recv_timeout(LIMIT).unwrap();
+        }
+    }
+
+    for &backend in BACKENDS {
+        let rt = runtime(backend, 1, false);
+        let (entered, inside) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let resumed = Arc::new(AtomicBool::new(false));
+        let check = resumed.clone();
+        let task = rt
+            .spawn(async move {
+                let pause = Arc::new(Pause {
+                    owner: thread::current().id(),
+                    entered,
+                    resume: Mutex::new(resume),
+                    fallback: AtomicBool::new(false),
+                });
+                let wake = Waker::from(pause.clone());
+                loop {
+                    let (server, address) = listener();
+                    let mut accept = pin!(server.accept());
+                    assert!(accept
+                        .as_mut()
+                        .poll(&mut Context::from_waker(&wake))
+                        .is_pending());
+                    let _peer = std::net::TcpStream::connect(address).unwrap();
+                    // Keep the owner busy. If the helper won this event,
+                    // retry with a fresh socket instead of testing its thread.
+                    loop {
+                        yield_now().await;
+                        if check.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if pause.fallback.swap(false, Ordering::AcqRel) {
+                            break;
+                        }
+                    }
+                }
+            })
+            .unwrap();
+        inside.recv_timeout(LIMIT).unwrap();
+        let error = rt.shutdown_timeout(Duration::ZERO).unwrap_err();
+        assert_eq!(error.workers().len(), 1);
+        resumed.store(true, Ordering::Release);
+        release.send(()).unwrap();
+        let result = LocalExecutor::new().run_until(within(task));
+        assert!(result.unwrap_err().is_cancelled());
+    }
+}
