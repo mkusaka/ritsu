@@ -92,3 +92,19 @@ the charge under the lock before delivering callbacks, so an operation
 cannot refund work performed by a reentrant observer. The proof takes
 the thread-local quota at the lock boundary as input and assumes a
 fresh quota on a later executor poll.
+
+## Rendezvous ownership
+
+A sender spends one unit to publish an offer. A later acknowledgement
+or rejection spends a separate unit. A poll that refreshes the observer
+of an unmatched offer is free. The receiving side charges a grant before
+accepting the offer. Cancelling a selected receiver during deferral
+leaves the offer with its sender and passes the retry to the next waiter.
+
+The [offer proof](../crates/ritsu/proofs/rendezvous.rs) tracks one linear
+allocation through acceptance or closure, a deferred acknowledgement
+and a later poll. If acceptance won, closing before acknowledgement
+cannot give the payload back to the sender. Otherwise, closure returns
+the original payload with the send error. Source checks cover the
+budget tests and charge sites. These are ownership claims. Progress
+also requires the matching peer to keep its offer active.

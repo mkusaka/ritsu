@@ -266,8 +266,7 @@ impl<T> Receiver<T> {
                 offers,
                 ..
             } = &mut *state;
-            if crate::coop::exhausted()
-                && readers.grantable(request.ticket, offers.len(), *closed)
+            if crate::coop::exhausted() && readers.grantable(request.ticket, offers.len(), *closed)
             {
                 drop(state);
                 retire_committed(Some(wake));

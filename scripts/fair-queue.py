@@ -94,6 +94,9 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop):
         (channel, ".writers.unreserved(state.available(true,shared.limit))"),
         (channel, "state.readers.unreserved(state.queue.len())==0"),
         (channel, "enroll(sleepers,readers.unreserved(queue.len()),*closed)"),
+        (rendezvous, "let accepted=!offers.contains_key(&id);if accepted||*closed{if crate::coop::exhausted(){drop(state);retire_committed(Some(wake));return crate::coop::defer(cx);}crate::coop::spend();}if accepted{"),
+        (rendezvous, "if crate::coop::exhausted()&&readers.grantable(request.ticket,offers.len(),*closed){drop(state);retire_committed(Some(wake));return crate::coop::defer(cx);}let turn=readers.poll("),
+        (rendezvous, "if turn.granted{crate::coop::spend();}let result=if !turn.granted"),
         (rendezvous, "readers.poll(&mut request.ticket,wake,offers.len(),*closed)"),
         (rendezvous, "state.readers.unreserved(state.offers.len())==0"),
     ]:
@@ -129,6 +132,9 @@ if __name__ == "__main__":
         (2, "drop(state);returncrate::coop::defer(cx);", "returncrate::coop::defer(cx);"),
         (5, "!waiting.contains_key(&id)", "true"),
         (6, "LEFT.get()==Some(0)", "false"),
+        (3, "ifaccepted||*closed", "if*closed"),
+        (3, "ifturn.granted", "if!turn.granted"),
+        (3, "readers.grantable(request.ticket,", "readers.grantable(None,"),
     ]
     for index, old, new in changes:
         changed = inputs.copy()
