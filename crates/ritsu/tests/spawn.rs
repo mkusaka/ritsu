@@ -852,3 +852,63 @@ fn replacing_an_observer_can_close_admission_before_the_retry() {
         }
     });
 }
+
+#[test]
+fn a_release_during_registration_forwards_the_selected_retry() {
+    use std::sync::Mutex;
+
+    struct Release {
+        held: Mutex<Option<Held>>,
+        selected: Mutex<mpsc::Receiver<()>>,
+    }
+    impl Wake for Release {
+        fn wake(self: Arc<Self>) {
+            panic!("the earlier registration must be displaced");
+        }
+    }
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.held.get_mut().unwrap().take().unwrap().finish();
+            self.selected.get_mut().unwrap().recv_timeout(LIMIT).unwrap();
+        }
+    }
+    struct Selected(mpsc::Sender<()>);
+    impl Wake for Selected {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).unwrap();
+        }
+    }
+
+    bounded(|| {
+        for start in backends::ALL {
+            let rt = start(1, 1).unwrap();
+            let (selected, wait) = mpsc::channel();
+            let old = Waker::from(Arc::new(Release {
+                held: Mutex::new(Some(Held::new(&rt))),
+                selected: Mutex::new(wait),
+            }));
+            let mut first = std::pin::pin!(rt.spawn_wait(pending::<()>()));
+            let mut later = std::pin::pin!(rt.spawn_wait(pending::<()>()));
+            let younger = Arc::<Parent>::default();
+            assert!(first
+                .as_mut()
+                .poll(&mut Context::from_waker(&old))
+                .is_pending());
+            assert!(younger.poll(later.as_mut()).is_pending());
+            drop(old);
+            // Dropping the displaced observer frees the occupied seat.
+            // The new observer is selected before submit can claim it.
+            let next = Waker::from(Arc::new(Selected(selected)));
+            let result = first.as_mut().poll(&mut Context::from_waker(&next));
+            let Poll::Ready(Ok(job)) = result else {
+                panic!("the replacement must acquire the free seat");
+            };
+            // Its registration is already gone, so ticket drop must
+            // forward to the younger observer despite successful submit.
+            assert_eq!(younger.wakes(), 1);
+            assert!(younger.poll(later.as_mut()).is_pending());
+            job.abort();
+            assert!(rt.block_on(job).unwrap_err().is_cancelled());
+        }
+    });
+}

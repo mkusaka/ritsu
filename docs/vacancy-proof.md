@@ -249,3 +249,30 @@ on cancellation then creates a forwarding obligation, discharged on an
 empty queue in this cut. Other detached entries remain intact. The
 destructor calling close and the notification delivery are supplied by
 the environment. A control swaps the old and replacement callback.
+
+## Admission after competing transfers
+
+A release can follow any finite sequence of Full scans. The map,
+observer history and fence clients can show that a still-available
+credit selects the oldest registration, given no intervening delivery,
+and that an accepting retry consumes the original future exactly once.
+The proof should preserve younger observers and distinguish the selected
+observer from the one retired when the successful retry drops its
+ticket. It cannot force a later admission scan to win a competing CAS.
+
+`settle_oldest` uses the actual minimum selection, register, retry
+and cancel projections. At the final registration the caller supplies
+the joint map and mask histories, including the order of both fences.
+No earlier selection of that registration and no later zero mask
+allow the release proof to choose the current oldest observer.
+An accepting scan then retires the replacement and preserves every
+other map entry. A control swaps the released and retired observers.
+
+A second selection can occur during registration itself. The production
+regression `a_release_during_registration_forwards_the_selected_retry`
+drops the displaced observer to unblock the occupied worker, then waits
+for the new observer to be called. Even if the retry takes the returned
+seat, dropping its absent ticket has to signal the next waiter. The new
+task stays pending until this check so its own release cannot satisfy it.
+This interleaving is checkable with the existing register, selection,
+submission and cancellation clients, assuming callback return.

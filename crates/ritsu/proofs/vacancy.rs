@@ -399,7 +399,13 @@ fn release_check<W>(queue:&mut Queue<W>,observed:usize,id:u64,
         0<=p.returned<masks.len(),0<=p.seen_mask<masks.len(),
         forall|i:int|0<=i<masks.len() ==> #[trigger] masks[i]<128,
         masks[p.returned]!=0,masks[p.seen_mask]==0,
-    ensures depleted(masks,p.returned)
+    ensures valid(*final(queue)),final(queue).next==old(queue).next,
+        match out {
+            Some((key,w))=>old(queue).parked@.contains_pair(key,w)
+                && final(queue).parked@==old(queue).parked@.remove(key),
+            None=>final(queue).parked@==old(queue).parked@,
+        },
+        depleted(masks,p.returned)
         || (exists|k:int|p.registered<k<=tip && #[trigger] issued(updates,edits,id,k))
         || (out.is_some() && out.unwrap().0<=id && updates[tip].contains_key(out.unwrap().0)
             && out.unwrap().1==updates[tip][out.unwrap().0]),
@@ -703,5 +709,90 @@ fn close_during_register<W,F>(queue:&mut Queue<W>,id:u64,wake:W,future:F,closed:
     let next=forward(queue,due,None);
     assert(next.is_none());
     (displaced,delivered,batch,outcome)
+}
+}
+
+verus! {
+// The final register/fence pair belongs to the last retry. Earlier
+// callbacks may have been retired through either selection or replacement.
+#[verifier::spinoff_prover]
+fn settle_oldest<W,F>(queue:&mut Queue<W>,id:u64,future:F,steps:Vec<Refresh<W>>,
+        observed:usize,replacement:W,offers:&Vec<Offer>,Ghost(masks):Ghost<Seq<u8>>,
+        Ghost(h):Ghost<Line<W>>)->(out:(Vec<(W,bool)>,W,W,Poll<Result<F,SpawnError<F>>>))
+    requires valid(*old(queue)),first(old(queue).parked@,Some(id)),
+        forall|i:int|0<=i<steps.len() ==> verdict(steps@[i].offers@)==Some(SpawnErrorKind::Full),
+        offers@.contains(Offer::Accepted),
+        fenced(h.pair),0<=h.pair.registered<h.updates.len(),0<=h.pair.seen_count<=h.tip<h.updates.len(),
+        observed==h.updates[h.pair.seen_count].len(),h.updates[h.pair.registered].contains_key(id),
+        h.updates[h.tip]==old(queue).parked@.insert(id,current(old(queue).parked@[id],steps@,0)),
+        h.pair.registered<=h.tip ==> active(h.updates,h.edits,id,h.pair.registered,h.tip),
+        !(exists|k:int|h.pair.registered<k<=h.tip && #[trigger] issued(h.updates,h.edits,id,k)),
+        0<=h.pair.returned<masks.len(),0<=h.pair.seen_mask<masks.len(),
+        masks[h.pair.returned]!=0,masks[h.pair.seen_mask]==0,!depleted(masks,h.pair.returned),
+        forall|k:int|0<=k<masks.len() ==> #[trigger] masks[k]<128,
+    ensures valid(*final(queue)),final(queue).next==old(queue).next,
+        final(queue).parked@==old(queue).parked@.remove(id),
+        out.0.len()==steps.len(),paid(old(queue).parked@[id],steps@,out.0@),
+        out.1==current(old(queue).parked@[id],steps@,0),out.2==replacement,
+        out.3==Poll::Ready(Ok(future)),
+{
+    let ghost original=queue.parked@;
+    let mut pending=Some(future);
+    let events=retry_history(queue,id,&mut pending,steps);
+    let ghost waiting=queue.parked@;
+    assert(waiting==h.updates[h.tip]);
+    let choice=release_check(queue,observed,id,Ghost(h.updates),Ghost(h.edits),
+        Ghost(masks),Ghost(h.pair),Ghost(h.tip));
+    assert(choice.is_some());
+    let (key,selected)=choice.unwrap();
+    assert(waiting.contains_key(key));
+    assert(key==id);
+    let mut ticket=Some(id);
+    let displaced=register(queue,&mut ticket,replacement);
+    assert(displaced.is_none());
+    let outcome=retry(&mut pending,offers);
+    assert(pending.is_none());
+    let (retired,due)=cancel(queue,ticket);
+    assert(!due);
+    assert(queue.parked@ =~= original.remove(id));
+    (events,selected,retired.unwrap(),outcome)
+}
+}
+
+verus! {
+// Drop of the displaced observer releases capacity and waits for the
+// replacement to be called. Ticket drop must relay even on success.
+#[verifier::spinoff_prover]
+fn selected_during_register<W,F>(queue:&mut Queue<W>,id:u64,replacement:W,
+        future:F,offers:&Vec<Offer>,Ghost(next):Ghost<Option<u64>>)
+        ->(out:(W,W,Poll<Result<F,SpawnError<F>>>,Option<(u64,W)>))
+    requires valid(*old(queue)),first(old(queue).parked@,Some(id)),
+        first(old(queue).parked@.remove(id),next),offers@.contains(Offer::Accepted),
+    ensures valid(*final(queue)),final(queue).next==old(queue).next,
+        out.0==old(queue).parked@[id],out.1==replacement,
+        out.2==Poll::Ready(Ok(future)),out.3.is_some()==next.is_some(),
+        match next {
+            Some(k)=>out.3==Some((k,old(queue).parked@[k]))
+                && final(queue).parked@==old(queue).parked@.remove(id).remove(k),
+            None=>final(queue).parked@==old(queue).parked@.remove(id),
+        },
+{
+    let ghost old_map=queue.parked@;
+    let mut ticket=Some(id);
+    let displaced=register(queue,&mut ticket,replacement).unwrap();
+    let key=minimum(&queue.parked);
+    assert(key==Some(id));
+    let (_,selected)=forward(queue,true,key).unwrap();
+    assert(queue.parked@ =~= old_map.remove(id));
+    let mut pending=Some(future);
+    let done=retry(&mut pending,offers);
+    assert(pending.is_none());
+    let (removed,due)=cancel(queue,ticket);
+    assert(removed.is_none() && due);
+    assert(queue.parked@ =~= old_map.remove(id));
+    let head=minimum(&queue.parked);
+    assert(head==next);
+    let relay=forward(queue,due,head);
+    (displaced,selected,done,relay)
 }
 }

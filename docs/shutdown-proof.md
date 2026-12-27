@@ -161,3 +161,31 @@ once. A park that actually serves may reset the countdown earlier.
 Returning early on a pending token takes the same decrement as a busy
 turn. A control hides a due service from its caller. The bound counts
 turns, not elapsed time, delivered events or individual task polls.
+
+## Saturated admission before shutdown
+
+A nonblocking submission can observe Full while a steal uses two seats.
+The thief reserves its destination before releasing the source. At
+127 pending tasks on four workers with 32 seats each, one such transfer
+can cover every free seat. The [original setup failed](https://github.com/mkusaka/ritsu/actions/runs/52037487148/job/160898230056)
+in this configuration. The test
+`a_transfer_can_fill_two_seats_before_returning_the_origin` checks
+the corresponding two-seat interleaving and reuse of the same rejected
+future. The benchmark now uses `spawn_wait` before measurement with a
+single 30-second admission deadline. All 128 tasks remain movable on
+the stealing backends. Shutdown timing still starts after all first polls.
+
+The [corrected shared Linux run](https://github.com/mkusaka/ritsu/actions/runs/52038347701/job/160901004033)
+completed all 128 distinct samples. Median shutdown time in microseconds
+across eight samples per cell was as follows.
+
+| Workers | Tasks entered | Tokio | Fixed | Embedded | Atomic |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 0 | 50.51 | 44.80 | 42.39 | 48.56 |
+| 1 | 32 | 35.77 | 37.69 | 36.65 | 36.97 |
+| 4 | 0 | 115.23 | 97.11 | 98.04 | 90.10 |
+| 4 | 128 | 95.25 | 90.04 | 77.63 | 85.96 |
+
+For both loaded configurations, median stop-time allocations were
+zero for Ritsu and one for Tokio (32 bytes). Variability between these
+runs prevents a performance ranking.
