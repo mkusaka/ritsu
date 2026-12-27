@@ -1,25 +1,8 @@
 // Elapsed samples share a monotonic origin until a valid CQE arrives.
 include!("drain_batch.rs");
-include!("../src/stall_steps.rs");
-macro_rules! timed {
-    (fn stall_remaining($n:ident:u64,$e:ident:u64)->Option<u64> $body:block) => {
-        verus! {
-            fn stall_remaining($n:u64,$e:u64)->(out:Option<u64>)
-                ensures out.is_none() <==> $e>=$n,
-                    out.is_some() ==> 0<out.unwrap() && out.unwrap()+$e==$n,
-            $body
-        }
-    };
-    (fn reset_after_progress($b:ident:usize,$a:ident:usize)->bool $body:block) => {
-        verus! {
-            fn reset_after_progress($b:usize,$a:usize)->(out:bool)
-                ensures out <==> 0<$a<$b,
-            $body
-        }
-    };
-}
-stall_steps!(timed);
-stall_reset!(timed);
+#[path = "../src/stall_steps.rs"]
+mod stall_steps;
+pub(crate) use stall_steps::{reset_after_progress, stall_remaining};
 verus! {
 // An interrupt may already have submitted a prefix. Expiration does
 // not grant a right to remove a consumed flight, even after repeated

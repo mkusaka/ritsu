@@ -279,9 +279,9 @@ fn unchecked_registration_can_miss_terminal_report() {
     retirement_monitor(false)
 }
 
-include!("../../src/stall_steps.rs");
-stall_steps!(items);
-stall_reset!(items);
+#[path = "../../src/stall_steps.rs"]
+mod stall_steps;
+use stall_steps::{reset_after_progress, stall_remaining};
 
 #[test]
 fn stalled_wait_does_not_retire_consumed_storage() {

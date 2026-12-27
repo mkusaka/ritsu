@@ -138,9 +138,9 @@ fn finish_slot(item: Option<Flight>, rc: i32) -> io::Result<()> {
     flight.finish(result);
     Ok(())
 }
-include!("../stall_steps.rs");
-stall_steps!(rust_items);
-stall_reset!(rust_items);
+#[path = "../stall_steps.rs"]
+mod stall_steps;
+use stall_steps::{reset_after_progress, stall_remaining};
 
 struct Watch {
     limit: u64,
