@@ -1292,12 +1292,39 @@ that every zero is stale even after a removal and must fail.
 ### Crossing the pending count and waiter count
 
 The iRC11 return client exposes the load timestamp from the same
-Acquire read used by the drain path. A one-credit witness starts at
-zero and runs the worker's pending increment and gate exchange before
-sampling with a separate reader view. No other operation updates the
-credit in this witness. `scan_after_registration` combines those
-timestamps with a Relaxed zero observation while a waiter stays
-registered. If both read histories satisfy the ordering constraints
-of the enclosing fences, the credit read returns one. The control
+Acquire read used by the drain path. Starting from zero, an arbitrary
+finite burst of producers runs the worker's pending increment and gate
+exchange. A separate reader samples the count. Every timestamp records
+the exact cumulative number posted. There is no intervening drain in this
+witness. `scan_after_registration` combines the timestamp of any chosen
+publication with a Relaxed zero observation while a waiter stays
+registered. If both histories satisfy the ordering constraints of the
+enclosing fences, the credit read includes at least that publication
+and its predecessors. Later credits may also be visible. The control
 removes one constraint and must fail. The two histories are separate
 projections. The common fence relation remains an explicit assumption.
+
+The admission witness records the timestamp from the production drain's
+own acquire load. A positive sample causes the exchange to collect every
+return in the burst. An initially full inbox then executes `admit_live`
+exactly once and retains all unrelated credits. A second variant checks
+that even with a preliminary positive read, coherence excludes an older
+zero on recheck. Neither path allows another drain between publication
+and the exchange. The proof ends before constructing the new submission
+or notifying the worker.
+
+The Loom regression `a_return_burst_cannot_miss_both_registration_and_drain`
+compiles the actual return counter and both vacancy queues together. It
+races two successive publications from one worker with one registration
+and a drain, once per queue. The drain must collect a credit or the waiter
+must receive its wake. After the publisher joins, a final drain collects
+every outstanding credit and close resolves any retained registration once.
+
+The return counter may already have been reused. Before the final burst,
+each earlier full inbox takes one return through the production scan,
+including the delayed arm and recheck path. A successful drain records
+its exchange timestamp in the serial inbox holder's view. Later
+publications preserve that lower bound, so neither an old positive count
+nor a stale zero from before the last exchange can satisfy a load. This
+uses one holder view. Transfer between different holders still depends
+on synchronization through the inbox mutex.

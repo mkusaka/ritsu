@@ -180,26 +180,28 @@ spec fn ordered(waiter:nat,publisher:nat,seen_waiters:nat,registered:nat,
 }
 
 #[verifier::spinoff_prover]
-fn scan_after_registration<W>(next:&mut u64,ticket:&mut Option<u64>,Ghost(wake):Ghost<W>,
+fn scan_after_registration<W>(next:&mut u64,ticket:&mut Option<u64>,total:usize,selected:usize,
+        prior_rounds:usize,cap:usize,
+        Ghost(wake):Ghost<W>,
         Ghost(q):Ghost<Seq<Edit<W>>>,Ghost(i):Ghost<int>,Ghost(n):Ghost<int>,
         Ghost(reader):Ghost<ThreadView>,Ghost(seen):Ghost<ThreadView>,Ghost(acquire):Ghost<ThreadView>,
         Ghost(load):Ghost<nat>,Ghost(message):Ghost<ThreadView>,
         Ghost(waiter):Ghost<nat>,Ghost(publisher):Ghost<nat>)
-        ->(out:(usize,Ghost<nat>,Ghost<nat>))
-    requires old(ticket).is_none() ==> *old(next) < u64::MAX,
+        ->(out:(usize,Ghost<nat>,Ghost<nat>,usize,bool))
+    requires 0<selected<=total<=cap,old(ticket).is_none() ==> *old(next) < u64::MAX,
         chain(q),0<i<=n<q.len(),
         q[i].parked==q[i-1].parked.insert(assigned(*old(ticket),*old(next)),wake),
         load_relaxed(q[n].count,reader,seen,acquire,0usize,load,message),
         forall|k:int|i<k<=n ==> #[trigger] q[k].parked.contains_key(assigned(*old(ticket),*old(next))),
     ensures final(ticket).is_some(),load<q[i].at,
-        ordered(waiter,publisher,load,q[i].at,out.1@,out.2@) ==> out.0==1,
+        ordered(waiter,publisher,load,q[i].at,out.1@,out.2@) ==> selected<=out.0<=total && out.4 && out.3+total==cap+1,
 {
     let ghost key=assigned(*ticket,*next);
     let id=register_cut(next,ticket,Ghost(wake),Ghost(q),Ghost(i),Ghost(n),
         Ghost(reader),Ghost(seen),Ghost(acquire),Ghost(load),Ghost(message));
     assert(id==key);
     assert(load<q[i].at);
-    let sample=returns::publication_sample();
+    let sample=returns::publication_sample(total,selected,prior_rounds,cap,false);
     sample
 }
 }

@@ -1938,3 +1938,49 @@ fn failed_release_observes_each_rearmed_ticket_once_in_order() {
         }
     });
 }
+
+#[test]
+fn repeated_return_bursts_refill_both_lines_without_releasing_the_survivor() {
+    bounded(|| {
+        for start in [backends::new, backends::with_work_stealing] {
+            let rt = start(1, 3).unwrap();
+            let spawner = rt.spawner();
+            let survivor = spawner.spawn_on(0, pending::<()>()).unwrap();
+            for _ in 0..3 {
+                let held = Held::new(&rt);
+                let victim = spawner.spawn_on(0, pending::<()>()).unwrap();
+                let stale = victim.abort_handle();
+                let any = Arc::<Parent>::default();
+                let fixed = Arc::<Parent>::default();
+                let mut general = std::pin::pin!(spawner.spawn_wait(pending::<()>()));
+                let mut pinned = std::pin::pin!(spawner.spawn_on_wait(0, pending::<()>()));
+                assert!(any.poll(general.as_mut()).is_pending());
+                assert!(fixed.poll(pinned.as_mut()).is_pending());
+
+                // Let both reservations return before either waiter scans.
+                victim.abort();
+                held.finish();
+                assert!(rt.block_on(victim).unwrap_err().is_cancelled());
+                assert_eq!((any.wakes(), fixed.wakes()), (1, 1));
+                let Poll::Ready(Ok(first)) = any.poll(general.as_mut()) else {
+                    panic!("missing returned slot");
+                };
+                let Poll::Ready(Ok(second)) = fixed.poll(pinned.as_mut()) else {
+                    panic!("missing second returned slot");
+                };
+                stale.abort();
+                assert_eq!(spawner.outstanding_on(0), Some(3));
+                let rejected = spawner.spawn_on(0, pending::<()>()).unwrap_err();
+                assert!(rejected.is_full());
+                first.abort();
+                second.abort();
+                assert!(rt.block_on(first).unwrap_err().is_cancelled());
+                assert!(rt.block_on(second).unwrap_err().is_cancelled());
+                assert_eq!(spawner.outstanding_on(0), Some(1));
+            }
+            survivor.abort();
+            assert!(rt.block_on(survivor).unwrap_err().is_cancelled());
+            assert_eq!(spawner.outstanding_on(0), Some(0));
+        }
+    });
+}

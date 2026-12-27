@@ -59,7 +59,7 @@ fn completion_and_withdrawal_destroy_exactly_one_result() {
     })
 }
 
-use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use loom::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
 include!("../../src/runtime/return_steps.rs");
 return_steps!(items);
 include!("../../src/runtime/returns.rs");
@@ -317,4 +317,56 @@ fn returning_before_resolution_preserves_the_refilled_credit_and_worker() {
         returns.drain(&mut live);
         assert_eq!(live, 1);
     });
+}
+
+#[path = "../../src/runtime/vacancy.rs"]
+mod vacancy;
+
+// Callbacks in this model always return normally. Propagate Loom failures.
+fn isolated<T>(f: impl FnOnce() -> T) -> Result<T, ()> {
+    Ok(f())
+}
+
+#[test]
+fn a_return_burst_cannot_miss_both_registration_and_drain() {
+    #[derive(Default)]
+    struct Observer(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for Observer {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    for pinned in [false, true] {
+        loom::model(move || {
+            let global = Arc::new(vacancy::Vacancy::default());
+            let local = Arc::new(vacancy::Vacancy::default());
+            let line = (if pinned { &local } else { &global }).clone();
+            let mut ticket = vacancy::Ticket::new(line.clone());
+            let returns = Arc::new(Returns::default());
+            let publisher = returns.clone();
+            let writer = thread::spawn(move || {
+                for _ in 0..2 {
+                    assert!(!publisher.publish());
+                    global.released();
+                    local.offered();
+                }
+            });
+            let parent = std::sync::Arc::<Observer>::default();
+            ticket.register(std::task::Waker::from(parent.clone()));
+            let mut live = 2;
+            returns.drain(&mut live);
+            writer.join().unwrap();
+            let delivered = parent.0.load(Ordering::Relaxed);
+            assert!(live < 2 || delivered == 1);
+            assert!(delivered <= 1);
+            returns.drain(&mut live);
+            assert_eq!(live, 0);
+            line.closed();
+            drop(ticket);
+            assert_eq!(parent.0.load(Ordering::Relaxed), 1);
+            assert_eq!(std::sync::Arc::strong_count(&parent), 1);
+        });
+    }
 }
