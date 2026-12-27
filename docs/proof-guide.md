@@ -82,6 +82,21 @@ changed, update the proof that the script feeds first.
 If the coverage check reports a new gap, either connect the function or run
 `python3 scripts/proof-coverage.py --update` and explain the gap in the commit.
 
+## When the resource limit runs out
+
+A clause that relates neighbours, such as `forall|k| step(q[k], q[k + 1])`, leads
+the solver from each entry to the next one. The proof may still end quickly. A
+negative control cannot, because it fails only after the whole search. So a
+harmless edit elsewhere can turn an expected failure into an exceeded limit.
+
+- Keep the chain opaque with `hide`, and take out one step with a small lemma.
+  See `closing_step` in
+  [box_progress.rs](../crates/verus-memory/irc11/box_progress.rs).
+- Measure it. `--output-json --time-expanded` prints the use of every function.
+  The default limit is 30 million. Stay well under half.
+- Try other seeds with `--smt-option smt.random_seed=N`. A proof that fails with
+  one of them will fail in CI some day.
+
 ## What counts as evidence
 
 | Evidence | Shows | Does not show |
