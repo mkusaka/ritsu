@@ -7,9 +7,6 @@ use loom::thread;
 #[path = "../../src/turn.rs"]
 mod turn;
 use turn::{choose, Turn};
-macro_rules! items {
-    ($($i:item)*) => { $($i)* };
-}
 
 #[derive(Default)]
 struct Ready {
@@ -117,8 +114,9 @@ fn both_publishers_race_park() {
     check(&[Event::WakeRoot, Event::Enqueue]);
 }
 
-include!("../../src/notify_steps.rs");
-notify_steps!(items);
+#[path = "../../src/notify_steps.rs"]
+mod notify_steps;
+use notify_steps::after_release;
 
 #[test]
 fn delayed_notifier_cannot_lose_work_when_owner_reparks() {

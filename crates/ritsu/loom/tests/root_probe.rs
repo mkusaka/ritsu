@@ -7,13 +7,15 @@ use loom::{
     },
     thread,
 };
-include!("../../src/hint_steps.rs");
-include!("../../src/root_probe.rs");
-macro_rules! run {
-    ($($i:item)*) => { $($i)* };
-}
-hint_steps!(run);
-root_probe!(run);
+#[path = "../../src/hint_steps.rs"]
+mod hint_steps;
+#[path = "../../src/notify_steps.rs"]
+mod notify_steps;
+#[path = "../../src/root_probe.rs"]
+mod root_probe;
+use hint_steps::probe_again;
+use notify_steps::after_release;
+use root_probe::{announce, recheck, spin_allowance, OwnerWait};
 
 fn race(root: bool, misses: u16) {
     loom::model(move || {
@@ -31,12 +33,13 @@ fn race(root: bool, misses: u16) {
             if hint {
                 remote.2.store(true, Ordering::Relaxed);
             }
-            drop(state);
-            if notify {
-                remote.1.notify_one();
+            let due = after_release(state, notify.then(|| remote.clone()));
+            if let Some(owner) = after_release(remote, due) {
+                owner.1.notify_one();
             }
         });
         let mut state = queue.0.lock().unwrap();
+        let initial = misses;
         let mut misses = misses;
         if !state.1 && !state.2 {
             let mut left = spin_allowance(2, misses);
@@ -50,7 +53,13 @@ fn race(root: bool, misses: u16) {
                 state = queue.0.lock().unwrap();
                 state.0 = OwnerWait::Running;
             }
-            if !recheck(&mut misses, state.1, state.2) {
+            let ready = recheck(&mut misses, state.1, state.2);
+            if ready || initial >= 16383 {
+                assert_eq!(misses, 0);
+            } else {
+                assert_eq!(misses, initial + 1);
+            }
+            if !ready {
                 state.0 = OwnerWait::Parked;
                 while !state.1 && !state.2 {
                     state = queue.1.wait(state).unwrap();
@@ -74,4 +83,5 @@ fn task_announcement_and_park() {
 #[test]
 fn backed_off_waiter_still_receives_the_signal() {
     race(true, 32);
+    race(false, 16383);
 }

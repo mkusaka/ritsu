@@ -1,8 +1,7 @@
-include!("hint_steps.rs");
+use crate::hint_steps::{miss_count, probe_again, probe_limit};
 macro_rules! hint_items {
     ($($i:item)*) => { $($i)* };
 }
-hint_steps!(hint_items);
 include!("occupancy_steps.rs");
 occupancy_steps!(hint_items);
 

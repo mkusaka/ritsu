@@ -1,6 +1,7 @@
 //! A local FIFO executor. Only scheduling metadata crosses threads.
 
 use crate::blocking::isolated;
+use crate::hint_steps::probe_again;
 use crate::io::{
     worker::{attend, Driver, Parker, Poller},
     IoDriver,
@@ -25,23 +26,15 @@ pub(crate) use output::returning;
 #[path = "turn.rs"]
 mod turn;
 use turn::{choose, Turn};
-macro_rules! turn_items {
-    ($($i:item)*) => { $($i)* };
-}
 #[path = "dispatch_steps.rs"]
 mod dispatch_steps;
 use dispatch_steps::{enqueue_task, finish_pending, next_turn, release_index, take_job};
-include!("notify_steps.rs");
-notify_steps!(turn_items);
-include!("hint_steps.rs");
-hint_steps!(turn_items);
-include!("root_probe.rs");
-root_probe!(turn_items);
-impl Default for OwnerWait {
-    fn default() -> Self {
-        Self::Running
-    }
-}
+#[path = "notify_steps.rs"]
+mod notify_steps;
+pub(crate) use notify_steps::after_release;
+#[path = "root_probe.rs"]
+mod root_probe;
+use root_probe::{announce, recheck, spin_allowance, OwnerWait};
 
 enum Dispatch {
     Root,

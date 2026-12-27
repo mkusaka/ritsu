@@ -566,7 +566,8 @@ avoid park and wake cycles when a remote peer is active.
 
 [Verus](../crates/ritsu/proofs/channel_hint.rs) checks the shared
 bounded countdown and exact subscription outcome with arbitrary stale
-samples. A nondecreasing countdown fails the
+samples. A backed-off poll reads exactly once. Otherwise early exit
+requires a final sample that suggests progress. A nondecreasing countdown fails the
 postcondition. [Loom](../crates/ritsu/loom/tests/channel_hint.rs) runs
 the atomic probe and a publication race in the one-sample mode. The
 latter checks the receiver and sender on both stale observations.
@@ -1730,12 +1731,17 @@ the ready task queue are rechecked under the mutex before sleeping.
 Thirty-two consecutive misses disable probing until the 16,384-step
 counter wraps. The backoff applies within one driver invocation.
 
-The [executable client](../crates/ritsu/proofs/root_probe.rs) verifies 39
-items with imports. Even arbitrary stale hint observations terminate
+The [executable client](../crates/ritsu/proofs/root_probe.rs) checks that
+a backed-off episode needs no samples. Even arbitrary stale observations terminate
 within budget and cannot change root priority or remove a task ahead of
 a ready root. Ignoring task readiness fails the recheck postcondition.
 [Loom](../crates/ritsu/loom/tests/root_probe.rs) covers root and child
-publications and backed-off sleep. [Miri](../crates/ritsu/tests/root_probe.rs)
+publications and backed-off sleep through the miss counter rollover.
+The [release helper](../crates/ritsu/src/notify_steps.rs) consumes the
+publisher guard and then the owned wake handle before the parked
+owner is notified. Verus checks transfer to a one-shot callback and
+Loom exercises the delayed notification. Rust destruction of the
+guard and OS wake delivery remain trusted. [Miri](../crates/ritsu/tests/root_probe.rs)
 executes repeated remote wakes with zero, one and 128 probes. The OS wait
 protocol, mutex exclusion and eventual scheduling remain assumptions.
 

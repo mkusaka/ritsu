@@ -8,6 +8,8 @@ use loom::{
     thread,
 };
 use std::collections::BTreeMap;
+#[path = "../../src/hint_steps.rs"]
+mod hint_steps;
 include!("../../src/channel_hint.rs");
 #[allow(dead_code)]
 #[path = "../../src/primitives/wait_steps.rs"]
