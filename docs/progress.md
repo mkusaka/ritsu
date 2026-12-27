@@ -2086,3 +2086,18 @@ cross-platform checks are separate gates.
   The storage proof suite passed the physical length and claim repairs.
   Neither check covers weak-memory progress. A separate native test now
   holds upgraded interests across repeated reuse and delivers in reverse.
+
+### Worker readiness and deferred observers
+
+- [All 15 suites passed](https://github.com/mkusaka/ritsu/actions/runs/52029637208)
+  at `99562680`. The hand-poll witness checks the same physical key
+  across pending returns. The projections passed 71 obligations each
+  and rejected clearing the pending observer.
+- [Worker measurements](driver.md#128-live-sockets-on-linux) cover yielding
+  competitors, 128 sockets and one-second idle windows. Worker polling
+  remains experimental. Linux stress uses a separate release job with
+  RITSU_STRESS_IO=worker, two test processes and the run ID as base seed.
+- Guarded observer replacement and the one-shot budget race passed
+  [stable tests](https://github.com/mkusaka/ritsu/actions/runs/52030321588/job/160874952850).
+  The discarded-observer regression passed on
+  [16e819ec](https://github.com/mkusaka/ritsu/actions/runs/52030633735/job/160875995332).

@@ -1,0 +1,36 @@
+name: Linux worker stress
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/worker-stress.yml'
+      - 'crates/ritsu-stress/**'
+      - 'crates/ritsu/src/io/**'
+      - 'crates/ritsu/src/io.rs'
+      - 'crates/ritsu/src/*executor.rs'
+      - 'crates/ritsu/src/runtime/**'
+      - 'crates/ritsu/src/runtime.rs'
+      - 'crates/ritsu/src/coop.rs'
+      - 'Cargo.lock'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: worker-stress-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  stress:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RITSU_STRESS_IO: worker
+      RITSU_STRESS_SECS: 3
+      RITSU_STRESS_BASE: ${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: WITH_OHM=0 bash scripts/bootstrap.sh
+      - run: cargo +stable nextest run --locked --release -p ritsu-stress --test-threads 2
+      - run: cargo +stable nextest run --locked --release -p ritsu --test io_driver --test io_driver_shutdown
