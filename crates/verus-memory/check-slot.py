@@ -176,7 +176,8 @@ def inline():
                       f"""let $prior=ptr_mut_read({field}.data,Tracked({field}.access.borrow_mut()));
                     assert({field}.access@.is_uninit());
                     ptr_mut_write({field}.data,Tracked({field}.access.borrow_mut()),$value);
-                    assert({field}.access@.is_init());""")
+                    let ghost initialized={field}.access@.is_init();
+                    assert(initialized);""")
     slot = mutate(slot, "fn main(){}", RAW_RETIRE)
     source = (proof / "inline_queue.rs").read_text()
     for name in ("transport_close.rs", "support/inline_transfer.rs"):
@@ -274,7 +275,7 @@ def verify_inline(directory, verifier, _owner):
         target.write_text(mutate(source, remove, ""))
         run = subprocess.run(command, text=True, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, cwd=HERE.parents[1])
-        marker = f"assert({field}.access@.is_init())"
+        marker = "assert(initialized)"
         if not run.returncode or "assertion failed" not in run.stdout or marker not in run.stdout:
             raise RuntimeError(f"unexpected InlineQueue control: {run.stdout}")
     target.write_text(mutate(source, "remaining.remove(0)", "remaining.remove(if out.len()==0 {1usize} else {0usize})"))
