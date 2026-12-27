@@ -9,10 +9,10 @@ fn won(mut bits:u8,Ghost(c):Ghost<Rmw<u8>>)->(id:u8)
     ensures id<7,removed(c,bit(id)),c.previous==c.next | (1u8<<id),
 {
     proof {selection(bits);}
-    let (index,next)=reserve_mask(bits).unwrap();
-    let attempt:Result<u8,u8>=Ok(bits);
-    let answer=refresh_word!(bits,attempt);
-    assert(answer.is_some());
+    let ghost next=choose_slot(bits).1;
+    let observed:Result<u8,u8>=Ok(bits);
+    let attempt=index_attempt!(reserve reserve_mask(bits),candidate,_remaining,observed);
+    let index=refresh_word!(bits,attempt).unwrap().unwrap();
     assert(bits & (1u8<<index)!=0u8) by(bit_vector)
         requires bits==next | (1u8<<index),index<7;
     index
@@ -22,8 +22,8 @@ fn missed(mut bits:u8,winner:u8,Ghost(a):Ghost<retry::Attempt<u8>>)->(out:u8)
     requires retry::missed(a),a.order==inspect(),bits==a.expected,winner==a.actual,0<bits<128,
     ensures out==a.actual,a.post==a.points,out!=a.expected,
 {
-    let _candidate=reserve_mask(bits).unwrap();
-    let attempt:Result<u8,u8>=Err(winner);
+    let observed:Result<u8,u8>=Err(winner);
+    let attempt=index_attempt!(reserve reserve_mask(bits),candidate,_remaining,observed);
     let answer=refresh_word!(bits,attempt);
     assert(answer.is_none());
     bits

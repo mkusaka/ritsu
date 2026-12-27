@@ -221,13 +221,17 @@ impl<C: Transfer> Transport<C> {
     }
     fn reserve(&self) -> Option<usize> {
         let mut bits = queue_atomic!(available self.free);
-        while let Some((index, remaining)) = IndexQueue::reserve_mask(bits) {
-            let attempt = queue_atomic!(reserve self.free, bits, remaining);
-            if refresh_word!(bits, attempt).is_some() {
-                return Some(index as usize);
+        loop {
+            let attempt = index_attempt!(
+                reserve IndexQueue::reserve_mask(bits),
+                index,
+                remaining,
+                queue_atomic!(reserve self.free, bits, remaining),
+            );
+            if let Some(index) = refresh_word!(bits, attempt) {
+                return index.map(usize::from);
             }
         }
-        None
     }
     pub(super) fn push(&self, value: C::Value, local: bool) -> Result<(), C::Value> {
         push_transport!(

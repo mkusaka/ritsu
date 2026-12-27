@@ -48,11 +48,8 @@ fn rejected_reservation(mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>
     ensures final(bits).id()==mask.id(),final(bits).value()==old(bits).value(),
         out==if seen==0 || seen>=128 {Ok(None)} else {Err(old(bits).value())},
 {
-    if let Some((id,next))=reserve_mask(seen) {
-        match mask.compare_exchange(Tracked(bits),seen,next) {
-            Ok(_)=>Ok(Some(id)),Err(actual)=>Err(actual),
-        }
-    } else {Ok(None)}
+    let permission=Tracked(bits);
+    index_attempt!(reserve reserve_mask(seen),id,next,mask.compare_exchange(permission,seen,next))
 }
 
 fn return_after_close(mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,id:u8,

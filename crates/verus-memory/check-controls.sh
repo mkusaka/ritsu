@@ -86,6 +86,17 @@ if "$verus" "$tmp/proofs/index_atomic.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Negative control passed: a failed CAS cannot expose its candidate.'
 
+# A candidate selected before close cannot authorize a write after the seal.
+cp crates/verus-memory/src/commit.rs "$tmp/src/"
+sed -i 's/Err(winner) => Err(winner)/Err(_winner) => Ok(Some($id))/' "$tmp/src/commit.rs"
+if "$verus" "$tmp/proofs/transport_close.rs" --verify-root --verify-function rejected_reservation >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'Err(old(bits).value())' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a stale reservation cannot grant a sealed credit.'
+
 # Omitting the final release strands a credit even after a successful drain.
 cp crates/verus-memory/src/commit.rs "$tmp/src/"
 sed -i '/^    release_slot(/d' "$tmp/proofs/index_lifetime.rs"

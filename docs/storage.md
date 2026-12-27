@@ -3544,3 +3544,25 @@ Every value compares equal. Allocation identity distinguishes the
 rejected item and all survivors. The removed head remains live
 until the new occupant and all six survivors have been taken.
 The Miri configuration samples five affinity patterns.
+
+### B294. Shared free-mask reservation dispatch
+
+The SC clients can check the actual grant decision by sharing the
+candidate selection and CAS result match with the production loop.
+This is independent of the compiler lowering of compare-exchange.
+A zero or sealed observation returns no ticket. A winning exchange
+returns the selected index. A loss returns the observed word to
+the existing retry handler. The stale-open client tests the same
+dispatch against a sealed mask, with a negative control that grants
+the stale candidate. Native orderings and matching memory histories
+remain separate weak-memory obligations.
+
+### B295. Weak histories and grant dispatch
+
+Both mask-history clients feed the shared CAS decision directly
+into the retry handler. The success client must return the index
+whose bit disappeared in the RMW. The miss client must discard
+the candidate and preserve the competing value, including a seal
+observed after an open snapshot. These clients receive their CAS
+results from the success and failure histories. Native execution
+producing the supplied history is still assumed.

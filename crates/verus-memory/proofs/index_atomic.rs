@@ -198,17 +198,13 @@ fn reserve_attempt(
                 && live_word(final(perm).value(),now,slots.insert(id,Phase::Reserved)),
         },
 {
-    if let Some((id,remaining))=reserve_mask(seen) {
-        match cell.compare_exchange(Tracked(perm),seen,remaining) {
-            Ok(_) => {
-                let _ = reserve_cut(seen,Ghost(plain(now)),Ghost(slots));
-                Ok(Some(id))
-            }
-            Err(actual) => Err(actual),
-        }
-    } else {
-        Ok(None)
+    let permission=Tracked(perm);
+    let result=index_attempt!(reserve reserve_mask(seen),id,remaining,
+        cell.compare_exchange(permission,seen,remaining));
+    if let Ok(Some(_))=result {
+        let _=reserve_cut(seen,Ghost(plain(now)),Ghost(slots));
     }
+    result
 }
 
 // Returned means the exclusive owner has already cleared the cell. The
