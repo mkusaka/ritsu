@@ -22,8 +22,8 @@ puts shipped behavior ahead of further abstract clients.
 
 | Order | Work | Accept when |
 | --- | --- | --- |
-| 3 | Measured five times, see [defaults](defaults.md). Only one limit still breaks: with 1,000 timers and 5,000 idle connections, timer p99 is 54 to 97 µs later | Let a worker sleep until its next deadline instead of being woken by the timer thread, then rerun. The owner may also accept the trade and flip the default now |
-| 4 | Decided: the mutex inbox is the default. Atomic slots broke six limits on both hosts, see [defaults](defaults.md#atomic-slots-against-the-mutex-inbox). The other experimental backends are earlier steps towards it | Owner decision: delete Ticket, Inline, Atomic, AtomicSlots and Embedded with their proofs, or keep them frozen. Until then add no features, proofs or tuning for them |
+| 3 | Measured five times, see [defaults](defaults.md). Only one limit still breaks: with 1,000 timers and 5,000 idle connections, timer p99 is 54 to 97 µs later | Owner decision: no hurry. Let a worker sleep until its next deadline, then rerun two complete evaluations and flip the default if every limit holds. The change is ready on a local branch |
+| 4 | Decided: the mutex inbox is the only backend. The owner approved deleting Ticket, Inline, Atomic, AtomicSlots and Embedded with their proofs | Group L removes them now. Do not add work to them |
 | 5 | Prepare for publication | A license, documented public items (316 missing_docs warnings at a834982) and a small HTTP service under sustained load |
 
 The macOS driver now uses [kqueue](io.md#macos-readiness), which removes the
@@ -137,6 +137,8 @@ announced here before they land.
 
 | Group L scope | Paths |
 | --- | --- |
+| Removal of the five experimental backends | crates/ritsu/src/runtime, ticket_*.rs, their proofs, Loom clients and scripts |
+| Structure and tooling of the Verus side | crates/verus-async, crates/verus-memory layout, scripts/*-proof.py, scripts/check.sh |
 | Timers owned by the worker driver | crates/ritsu/src/io/time.rs, clock_owner.rs, worker.rs, runtime/sleeper.rs |
 
 ## Implementation milestones
