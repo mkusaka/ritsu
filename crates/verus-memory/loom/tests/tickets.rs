@@ -167,3 +167,23 @@ fn inline_consumers_race_at_close() {
         assert_eq!(lane.try_send(0), Err(SendError::Closed(0)));
     });
 }
+
+#[test]
+#[should_panic(expected = "stale occupancy")]
+fn weakened_occupancy_can_lose_publication() {
+    use sync::atomic::{AtomicUsize, Ordering};
+    loom::model(|| {
+        let lane = sync::Arc::new(weakened::tickets::Word::new());
+        let data = sync::Arc::new(AtomicUsize::new(0));
+        let peer = lane.clone();
+        let payload = data.clone();
+        let reader = thread::spawn(move || {
+            if !peer.is_empty() {
+                assert_eq!(payload.load(Ordering::Relaxed), 42, "stale occupancy");
+            }
+        });
+        data.store(42, Ordering::Relaxed);
+        lane.try_send(0).unwrap();
+        reader.join().unwrap();
+    });
+}
