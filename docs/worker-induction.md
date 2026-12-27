@@ -586,3 +586,25 @@ the thief's poll while filling its source again. It aborts twice and
 unblocks that same poll to return Pending without scheduling a wake.
 A second user poll panics. The destructor must run on the destination
 and the next pinned job must run there without disturbing the source.
+
+## Delivering the cancellation turn
+
+After a disarmed poll returns Pending, one delivered cleanup turn should
+settle a waiting joiner even if other workers changed the mask in the
+meantime. This is a finite safety claim. The receipt client supplies
+the actual decision to skip polling, and the exit client can check the
+body, mask and observer operations. Delivery and reacquisition of the
+exclusive body guard remain premises.
+
+`suspend_then_cancel` composes the disarm and Pending return with
+a second finite interval before `cancel_turn`. It threads the same
+physical mask permission across both calls, requiring the same mask
+value at their boundary observations. Other rows can change freely.
+The production `worker_plan` denies another poll and the exit path
+releases the seat, clears the body and publishes the cancelled outcome
+to the waiting parent. Observation consumes the handle and the retired
+serial cannot be staged again. A control reopens the worker registration.
+This claim assumes the held body and waiting joiner are not withdrawn
+between the two turns and identifies cancellation at the unit-error
+projection. It does not establish arbitrary mask interference, callback
+delivery or deallocation of outstanding external handles.

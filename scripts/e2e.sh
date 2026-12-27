@@ -224,6 +224,14 @@ if "$verus" --cfg miss_abort_wake_control --verify-only-module finish \
     exit 1
 fi
 echo 'Rejected losing the disarmed observer while the worker poll returns Pending.'
+if "$verus" --cfg rearm_cancelled_control --verify-only-module finish \
+   --verify-function cancel_turn crates/ritsu/proofs/atomic_fleet.rs >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(plan==Some(false))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected reopening the poll route of an aborted worker.'
 
 VERUS="$verus" python3 scripts/process-proof.py
 VERUS="$verus" python3 scripts/drive-proof.py

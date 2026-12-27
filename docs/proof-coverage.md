@@ -341,7 +341,7 @@ proof without counting as a gap.
 | verus-async/completion_queue `completion_steps!` | verus-async/lib | ritsu/proofs/panic_payload, verus-async/proofs/completion_queue, verus-async/temporal/join_set | ritsu/join_set |
 | verus-async/join `join_transitions!` | verus-async/lib | ritsu/proofs/atomic_fleet, ritsu/proofs/atomic_pool, ritsu/proofs/e2e, ritsu/proofs/inline and 40 more | ritsu/join_set, ritsu/remote, ritsu/steal, ritsu/ticket_words |
 | verus-async/machine `define_machine!` | verus-async/lib | ritsu/proofs/atomic_fleet, ritsu/proofs/atomic_pool, ritsu/proofs/e2e, ritsu/proofs/inline and 42 more | none |
-| verus-async/receipt `receipt_steps!` | verus-async/lib | ritsu/proofs/atomic_pool, ritsu/proofs/inline, ritsu/proofs/inline_exit, ritsu/proofs/panic_payload and 29 more | ritsu/join_set, ritsu/ticket_words |
+| verus-async/receipt `receipt_steps!` | verus-async/lib | ritsu/proofs/atomic_fleet, ritsu/proofs/atomic_pool, ritsu/proofs/inline, ritsu/proofs/inline_exit and 30 more | ritsu/join_set, ritsu/ticket_words |
 | verus-async/remote `remote_steps!` | verus-async/lib | ritsu/proofs/atomic_fleet, ritsu/proofs/atomic_pool, ritsu/proofs/control, ritsu/proofs/e2e and 40 more | ritsu/remote, ritsu/steal, ritsu/ticket_words |
 | verus-async/waiter `waiter_transitions!` | verus-async/lib | ritsu/proofs/drain, ritsu/proofs/e2e, ritsu/proofs/turnstile, verus-async/temporal/drain and 1 more | ritsu/credit, ritsu/drain, ritsu/native_sync, ritsu/registration |
 | verus-memory/admission_links `admission_links!` | verus-memory/deque | ritsu/proofs/steal_dispatch, verus-memory/proofs/admission_progress, verus-memory/proofs/links | none |
