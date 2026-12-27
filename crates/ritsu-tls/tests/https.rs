@@ -2,7 +2,7 @@
 mod common;
 use common::*;
 use ritsu::{
-    io::{Listener, Stream},
+    io::{TcpListener, TcpStream},
     sync::CancellationToken,
     Runtime,
 };
@@ -27,7 +27,7 @@ use std::{
 };
 
 /// Report the negotiated names, or return the body.
-async fn answer(mut exchange: Exchange<TlsStream<Stream>>) -> Result<(), Error> {
+async fn answer(mut exchange: Exchange<TlsStream<TcpStream>>) -> Result<(), Error> {
     if exchange.request().method == Method::Post {
         let body = exchange.read_to_end(8 << 20).await?;
         return exchange.respond(Response::new(Status::OK).body(body)).await;
@@ -60,7 +60,7 @@ impl Server {
                 Ok(stream)
             }
         };
-        let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
         let port = listener.local_addr().unwrap().port();
         let stop = CancellationToken::new();
         let serving = serve_with(
@@ -154,14 +154,14 @@ fn http_and_https_origins_have_separate_pools() {
     let runtime = Runtime::new(2, 64).unwrap();
     let ca = Authority::new();
     let server = Server::start(&runtime, &ca, patient_server());
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let plain = format!(
         "http://localhost:{}/",
         listener.local_addr().unwrap().port()
     );
     let stop = CancellationToken::new();
     let handler =
-        |exchange: Exchange<Stream>| async move { exchange_text(exchange, "plain").await };
+        |exchange: Exchange<TcpStream>| async move { exchange_text(exchange, "plain").await };
     let serving = ritsu_http::serve(
         listener,
         runtime.spawner(),
@@ -191,7 +191,7 @@ fn http_and_https_origins_have_separate_pools() {
     });
 }
 
-async fn exchange_text(mut exchange: Exchange<Stream>, text: &str) -> Result<(), Error> {
+async fn exchange_text(mut exchange: Exchange<TcpStream>, text: &str) -> Result<(), Error> {
     exchange.respond(Response::text(Status::OK, text)).await
 }
 
@@ -246,12 +246,12 @@ fn many_clients_are_served_beside_stalled_and_vanished_handshakes() {
         let address = ([127, 0, 0, 1], server.port).into();
         let mut stalled = Vec::new();
         for index in 0..STALLED {
-            let mut stream = Stream::connect(address).await.unwrap();
+            let mut stream = TcpStream::connect(address).await.unwrap();
             // Silent, cut inside a record, and waiting after a whole hello.
             let length = [0, hello.len() / 2, hello.len()][index % 3];
             stream.write_all(&hello[..length]).await.unwrap();
             stalled.push(stream);
-            let mut vanishing = Stream::connect(address).await.unwrap();
+            let mut vanishing = TcpStream::connect(address).await.unwrap();
             vanishing.write_all(&hello[..length]).await.unwrap();
         }
         let mut tasks = Vec::new();
@@ -292,7 +292,7 @@ fn the_server_ends_a_connection_with_close_notify() {
     let connector = Connector::new(Arc::new(config));
     on(&runtime, async move {
         let address = ([127, 0, 0, 1], server.port).into();
-        let stream = Stream::connect(address).await.unwrap();
+        let stream = TcpStream::connect(address).await.unwrap();
         let mut stream = connector.connect(name("localhost"), stream).await.unwrap();
         let request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
         stream.write_all(request).await.unwrap();
@@ -324,7 +324,7 @@ fn a_silent_client_loses_its_connection_after_the_handshake_timeout() {
     let server = Server::start(&runtime, &ca, config);
     on(&runtime, async move {
         let address = ([127, 0, 0, 1], server.port).into();
-        let mut stream = Stream::connect(address).await.unwrap();
+        let mut stream = TcpStream::connect(address).await.unwrap();
         assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
         assert_eq!(server.stop().await.failed, 1);
     });
@@ -333,7 +333,7 @@ fn a_silent_client_loses_its_connection_after_the_handshake_timeout() {
 #[test]
 fn a_silent_server_fails_the_connect_timeout() {
     run(async {
-        let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
         let port = listener.local_addr().unwrap().port();
         let config = ClientConfig {
             connect_timeout: Duration::from_millis(20),
@@ -349,7 +349,7 @@ fn a_silent_server_fails_the_connect_timeout() {
 #[test]
 fn connections_name_their_kind() {
     fn is_send<T: Send>() {}
-    is_send::<HttpsStream<Stream>>();
+    is_send::<HttpsStream<TcpStream>>();
     is_send::<Client<HttpsConnector>>();
 }
 

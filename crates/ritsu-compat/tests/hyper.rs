@@ -9,7 +9,7 @@ use hyper::{
     Request, Response,
 };
 use ritsu::{
-    io::{Listener, Stream},
+    io::{TcpListener, TcpStream},
     time::timeout,
     LocalExecutor, Runtime,
 };
@@ -27,8 +27,8 @@ fn within<T>(future: impl std::future::Future<Output = T>) -> T {
         .run_until(timeout(LIMIT, future))
         .expect("test timed out")
 }
-fn bind() -> (Listener, SocketAddr) {
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+fn bind() -> (TcpListener, SocketAddr) {
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let addr = listener.local_addr().unwrap();
     (listener, addr)
 }
@@ -68,7 +68,7 @@ fn http1_client_and_server_over_loopback() {
         for id in 0..CLIENTS {
             let executor = executor.clone();
             let client = async move {
-                let stream = Compat::new(Stream::connect(addr).await.unwrap());
+                let stream = Compat::new(TcpStream::connect(addr).await.unwrap());
                 let (mut sender, connection) =
                     client::conn::http1::handshake(stream).await.unwrap();
                 executor.execute(async move { connection.await.unwrap() });
@@ -103,7 +103,7 @@ fn http1_client_and_server_over_loopback() {
 fn header_timeout_closes_an_idle_connection() {
     within(async {
         let (listener, addr) = bind();
-        let mut client = Stream::connect(addr).await.unwrap();
+        let mut client = TcpStream::connect(addr).await.unwrap();
         let (stream, _) = listener.accept().await.unwrap();
         client.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
         let error = server::conn::http1::Builder::new()

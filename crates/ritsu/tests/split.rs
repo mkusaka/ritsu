@@ -1,8 +1,8 @@
 #![cfg(unix)]
 use ritsu::{
     io::{
-        AsyncRead, AsyncWrite, BufReader, BufferPool, CopyState, Listener, PollRead, PollState,
-        PollWrite, Stream, UnixStream,
+        AsyncRead, AsyncWrite, BufReader, BufferPool, CopyState, PollRead, PollState, PollWrite,
+        TcpListener, TcpStream, UnixStream,
     },
     time::timeout,
     LocalExecutor, Runtime,
@@ -19,9 +19,9 @@ fn within<T>(future: impl Future<Output = T>) -> T {
         .run_until(timeout(LIMIT, future))
         .expect("test timed out")
 }
-async fn tcp_pair() -> (Stream, Stream) {
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
-    let client = Stream::connect(listener.local_addr().unwrap())
+async fn tcp_pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap())
         .await
         .unwrap();
     (client, listener.accept().await.unwrap().0)

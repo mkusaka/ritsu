@@ -4,7 +4,7 @@ use common::*;
 use ritsu::{
     coop::yield_now,
     future::{join, race, try_join},
-    io::{AsyncRead, AsyncWrite, Stream, Transfer},
+    io::{AsyncRead, AsyncWrite, TcpStream, Transfer},
     time::timeout,
     Runtime,
 };
@@ -128,7 +128,7 @@ async fn alternate_over_tls<S: Transport>(a: S, b: S, ports: [u16; 2]) {
     alternate_with_echo(client, server, ports, |stream| format!("{stream:?}")).await;
 }
 
-fn ports(a: &Stream, b: &Stream) -> [u16; 2] {
+fn ports(a: &TcpStream, b: &TcpStream) -> [u16; 2] {
     [a, b].map(|stream| stream.local_addr().unwrap().port())
 }
 

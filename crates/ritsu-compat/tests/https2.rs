@@ -15,7 +15,7 @@ use hyper::{
 };
 use ritsu::{
     future::{either, join, Either},
-    io::Stream,
+    io::TcpStream,
     time::sleep,
     Runtime,
 };
@@ -95,7 +95,7 @@ fn alpn_selects_the_version() {
                 serve(stream, &executor).await.unwrap();
             };
             let client = async {
-                let stream = Stream::connect(addr).await.unwrap();
+                let stream = TcpStream::connect(addr).await.unwrap();
                 let connector = connector(&ca, offered);
                 let stream = connector.connect(name("localhost"), stream).await.unwrap();
                 ask(stream, &executor).await
@@ -108,7 +108,7 @@ fn alpn_selects_the_version() {
             acceptor(&ca, &["http/1.1"]).accept(stream).await
         };
         let client = async {
-            let stream = Stream::connect(addr).await.unwrap();
+            let stream = TcpStream::connect(addr).await.unwrap();
             let connector = connector(&ca, &["h2"]);
             connector.connect(name("localhost"), stream).await
         };

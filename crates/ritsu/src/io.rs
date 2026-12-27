@@ -2,8 +2,8 @@
 //!
 //! | Use | For |
 //! | --- | --- |
-//! | [`Listener`], [`Stream`] | TCP |
-//! | [`Datagram`] | UDP |
+//! | [`TcpListener`], [`TcpStream`] | TCP |
+//! | [`UdpSocket`] | UDP |
 //! | `UnixListener`, `UnixStream`, `UnixDatagram` | Local sockets on Unix |
 //! | `SocketBuilder` | Options that must be set before binding, on Linux and macOS |
 //! | [`AsyncRead`], [`AsyncWrite`], [`BufReader`] | Code that works with any stream |
@@ -48,7 +48,7 @@ use crate::time::{now, timeout_at};
 use std::{
     future::Future,
     io::{self, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::SocketAddr,
     time::Duration,
 };
 
@@ -106,11 +106,11 @@ fn attempt_deadline(duration: Duration) -> io::Result<std::time::Instant> {
 /// Connections that were not accepted yet are then reset.
 ///
 /// ```
-/// use ritsu::{future::try_join, io::{Listener, Stream}, LocalExecutor};
+/// use ritsu::{future::try_join, io::{TcpListener, TcpStream}, LocalExecutor};
 ///
 /// LocalExecutor::new().run_until(async {
 ///     // Port 0 lets the system choose.
-///     let listener = Listener::bind(([127, 0, 0, 1], 0).into())?;
+///     let listener = TcpListener::bind(([127, 0, 0, 1], 0).into())?;
 ///     let address = listener.local_addr()?;
 ///     let server = async {
 ///         let (mut stream, _peer) = listener.accept().await?;
@@ -120,7 +120,7 @@ fn attempt_deadline(duration: Duration) -> io::Result<std::time::Instant> {
 ///         stream.write_all(b"pong").await
 ///     };
 ///     let client = async {
-///         let mut stream = Stream::connect(address).await?;
+///         let mut stream = TcpStream::connect(address).await?;
 ///         stream.write_all(b"ping").await?;
 ///         let mut answer = [0; 4];
 ///         stream.read_exact(&mut answer).await?;
@@ -133,7 +133,7 @@ fn attempt_deadline(duration: Duration) -> io::Result<std::time::Instant> {
 /// # std::io::Result::Ok(())
 /// ```
 #[derive(Debug)]
-pub struct Listener(Async<TcpListener>);
+pub struct TcpListener(Async<std::net::TcpListener>);
 /// A TCP connection. Dropping it closes the socket in the background. If received
 /// bytes are still unread, the peer can lose data that was sent before. Use
 /// [`close_gracefully`](Self::close_gracefully) to avoid that.
@@ -144,15 +144,15 @@ pub struct Listener(Async<TcpListener>);
 /// This is not the trait for asynchronous sequences,
 /// [`stream::Stream`](crate::stream::Stream).
 #[derive(Debug)]
-pub struct Stream(Async<TcpStream>);
-impl Listener {
+pub struct TcpStream(Async<std::net::TcpStream>);
+impl TcpListener {
     /// Bind to an address and start to listen. Does not wait. Port 0 lets the
     /// system choose, see [`local_addr`](Self::local_addr).
     ///
     /// This uses the settings of [`std::net::TcpListener::bind`]. `SocketBuilder`
     /// offers others, such as a longer queue of waiting connections.
     pub fn bind(addr: SocketAddr) -> io::Result<Self> {
-        Async::<TcpListener>::bind(addr).map(Self)
+        Async::<std::net::TcpListener>::bind(addr).map(Self)
     }
     /// The address that the socket is bound to, with its real port.
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -164,9 +164,9 @@ impl Listener {
     /// An error usually concerns one connection or a lack of descriptors, not the
     /// listener. A server should continue, after a short pause if descriptors ran
     /// out, since the waiting connection makes the next call fail at once.
-    pub async fn accept(&self) -> io::Result<(Stream, SocketAddr)> {
+    pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
         let (stream, addr) = self.0.accept().await?;
-        Ok((Stream(stream), addr))
+        Ok((TcpStream(stream), addr))
     }
 }
 async fn connect_ordered<T, F: Future<Output = io::Result<T>>>(
@@ -191,7 +191,7 @@ async fn connect_ordered<T, F: Future<Output = io::Result<T>>>(
     }
 }
 
-impl Stream {
+impl TcpStream {
     /// Try addresses in order with a fresh timeout for each connection.
     /// Return the first success or the final error. The list must not be
     /// empty. Dropping this future closes the current socket and prevents
@@ -206,13 +206,13 @@ impl Stream {
     /// the whole call in [timeout](crate::time::timeout) to also bound the wait for DNS.
     ///
     /// ```no_run
-    /// use ritsu::{fs::FileSystem, io::Stream, LocalExecutor};
+    /// use ritsu::{fs::FileSystem, io::TcpStream, LocalExecutor};
     /// use std::time::Duration;
     ///
     /// let fs = FileSystem::shared();
     /// let each = Duration::from_secs(5);
     /// let stream = LocalExecutor::new()
-    ///     .run_until(Stream::connect_host(fs, "example.com", 80, each))?;
+    ///     .run_until(TcpStream::connect_host(fs, "example.com", 80, each))?;
     /// println!("connected to {}", stream.peer_addr()?);
     /// # std::io::Result::Ok(())
     /// ```
@@ -233,7 +233,7 @@ impl Stream {
     /// a minute, so wrap this in [`timeout`](crate::time::timeout). Dropping the future closes the socket,
     /// but the peer may already have seen the connection.
     pub async fn connect(addr: SocketAddr) -> io::Result<Self> {
-        Async::<TcpStream>::connect(addr).await.map(Self)
+        Async::<std::net::TcpStream>::connect(addr).await.map(Self)
     }
     /// Wait for bytes and read as many as are there and fit. Zero means that the
     /// peer has ended its side, unless `buf` is empty. Dropping the future loses no
@@ -250,11 +250,11 @@ impl Stream {
 /// of the tasks that receive.
 ///
 /// ```
-/// use ritsu::{io::Datagram, LocalExecutor};
+/// use ritsu::{io::UdpSocket, LocalExecutor};
 ///
 /// LocalExecutor::new().run_until(async {
-///     let server = Datagram::bind(([127, 0, 0, 1], 0).into())?;
-///     let client = Datagram::bind(([127, 0, 0, 1], 0).into())?;
+///     let server = UdpSocket::bind(([127, 0, 0, 1], 0).into())?;
+///     let client = UdpSocket::bind(([127, 0, 0, 1], 0).into())?;
 ///     client.send_to(b"hello", server.local_addr()?).await?;
 ///
 ///     let mut buffer = [0; 1500];
@@ -266,8 +266,8 @@ impl Stream {
 /// # std::io::Result::Ok(())
 /// ```
 #[derive(Debug)]
-pub struct Datagram(Async<std::net::UdpSocket>);
-impl Datagram {
+pub struct UdpSocket(Async<std::net::UdpSocket>);
+impl UdpSocket {
     /// Bind to an address. Does not wait. Port 0 lets the system choose.
     pub fn bind(addr: SocketAddr) -> io::Result<Self> {
         Async::new(std::net::UdpSocket::bind(addr)?).map(Self)
@@ -291,7 +291,7 @@ impl Datagram {
 }
 
 /// A local stream connection, by path or as a [`pair`](Self::pair). It behaves like
-/// [`Stream`].
+/// [`TcpStream`].
 #[cfg(unix)]
 #[derive(Debug)]
 pub struct UnixStream(Async<std::os::unix::net::UnixStream>);
@@ -313,11 +313,11 @@ impl UnixStream {
             .await
             .map(Self)
     }
-    /// Like [`Stream::read`].
+    /// Like [`TcpStream::read`].
     pub async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.0.read_with(|mut socket| socket.read(buf)).await
     }
-    /// Like [`Stream::write`].
+    /// Like [`TcpStream::write`].
     pub async fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.0.write_with(|mut socket| socket.write(buf)).await
     }
@@ -336,7 +336,7 @@ impl UnixListener {
         Async::new(std::os::unix::net::UnixListener::bind(path)?).map(Self)
     }
     /// Wait for a connection. Dropping the future loses no connection. For errors
-    /// see [`Listener::accept`].
+    /// see [`TcpListener::accept`].
     pub async fn accept(&self) -> io::Result<UnixStream> {
         self.0.accept().await.map(|(stream, _)| UnixStream(stream))
     }
@@ -572,11 +572,11 @@ macro_rules! byte_stream {
             /// within one task. Dropping them does not shut down the stream.
             ///
             /// ```
-            /// use ritsu::{future::try_join, io::{Listener, Stream}, LocalExecutor};
+            /// use ritsu::{future::try_join, io::{TcpListener, TcpStream}, LocalExecutor};
             ///
             /// LocalExecutor::new().run_until(async {
-            ///     let listener = Listener::bind(([127, 0, 0, 1], 0).into())?;
-            ///     let mut near = Stream::connect(listener.local_addr()?).await?;
+            ///     let listener = TcpListener::bind(([127, 0, 0, 1], 0).into())?;
+            ///     let mut near = TcpStream::connect(listener.local_addr()?).await?;
             ///     let (mut far, _) = listener.accept().await?;
             ///     let (mut from, mut to) = near.split();
             ///     let mut byte = [0];
@@ -654,10 +654,10 @@ macro_rules! byte_stream {
         }
     };
 }
-byte_stream!(Stream);
+byte_stream!(TcpStream);
 #[cfg(unix)]
 byte_stream!(UnixStream);
-impl Stream {
+impl TcpStream {
     /// Send small writes at once instead of collecting them (`true` disables Nagle's
     /// algorithm). The default is false. Set it for protocols with small requests.
     pub fn set_nodelay(&self, value: bool) -> io::Result<()> {
@@ -677,7 +677,7 @@ impl Stream {
         self.0.write_with(|mut socket| socket.write(buf)).await
     }
 }
-impl Datagram {
+impl UdpSocket {
     /// Choose one peer for [`send`](Self::send) and [`recv`](Self::recv). Packets from
     /// others are then ignored. Nothing is sent and the peer need not exist.
     pub fn connect(&self, remote: SocketAddr) -> io::Result<()> {

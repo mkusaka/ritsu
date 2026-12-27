@@ -6,7 +6,7 @@
 
 mod wire;
 
-use ritsu::io::{AsyncRead, AsyncWrite, Stream, UnixStream};
+use ritsu::io::{AsyncRead, AsyncWrite, TcpStream, UnixStream};
 use ritsu::Runtime;
 use ritsu_stress::adapter::{admit, join, Handle, CONSTRUCTORS};
 use ritsu_stress::chaos::{block_on, maybe};
@@ -196,7 +196,7 @@ fn chat_over_tcp() {
         if !allow_tcp(1) {
             return enough();
         }
-        chat(rng, block_on(tcp_pair()), Stream::into_split);
+        chat(rng, block_on(tcp_pair()), TcpStream::into_split);
     });
 }
 

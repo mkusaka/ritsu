@@ -1,7 +1,7 @@
 //! How a stream provides its two directions.
 use ritsu::{
     future::race,
-    io::{AsyncRead, AsyncWrite, OwnedReadHalf, OwnedWriteHalf, Stream},
+    io::{AsyncRead, AsyncWrite, OwnedReadHalf, OwnedWriteHalf, TcpStream},
     time::{now, sleep, Timer},
 };
 use std::{
@@ -31,7 +31,7 @@ pub trait Transport: Send + 'static {
     fn into_halves(self) -> (Self::Reader, Self::Writer);
 }
 
-impl Transport for Stream {
+impl Transport for TcpStream {
     type Reader = OwnedReadHalf<Self>;
     type Writer = OwnedWriteHalf<Self>;
 

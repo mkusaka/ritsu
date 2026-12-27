@@ -2,7 +2,7 @@
 //! receives the committed total. The queue bounds accepted work in transit.
 use ritsu::{
     channel::bounded,
-    io::{Listener, Stream},
+    io::{TcpListener, TcpStream},
     sync::CancellationToken,
     time::timeout,
     LocalExecutor, Runtime,
@@ -11,7 +11,7 @@ use std::{io, time::Duration};
 
 const REQUESTS: u64 = 128;
 
-async fn receive(stream: &mut Stream) -> io::Result<u64> {
+async fn receive(stream: &mut TcpStream) -> io::Result<u64> {
     let mut bytes = [0; 8];
     let mut offset = 0;
     while offset < bytes.len() {
@@ -25,9 +25,9 @@ async fn receive(stream: &mut Stream) -> io::Result<u64> {
 }
 
 async fn exercise(rt: &Runtime) -> io::Result<()> {
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into())?;
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into())?;
     let addr = listener.local_addr()?;
-    let (tx, rx) = bounded::<Stream>(4);
+    let (tx, rx) = bounded::<TcpStream>(4);
     let stop = CancellationToken::new();
     let shutdown = stop.clone();
     let server = rt
@@ -62,7 +62,7 @@ async fn exercise(rt: &Runtime) -> io::Result<()> {
         for _ in 0..16 {
             clients
                 .spawn(async move {
-                    let mut socket = Stream::connect(addr).await?;
+                    let mut socket = TcpStream::connect(addr).await?;
                     socket.write_all(&1u64.to_be_bytes()).await?;
                     receive(&mut socket).await
                 })

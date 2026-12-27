@@ -91,7 +91,7 @@ Not tested:
 
 | Statement | Why |
 | --- | --- |
-| `Stream::connect` can try for more than a minute | It would take that long and needs an address that never answers |
+| `TcpStream::connect` can try for more than a minute | It would take that long and needs an address that never answers |
 | After `accept` fails for lack of descriptors, the next call fails at once | The limit belongs to the whole test process. A test needs a process of its own |
 | `shutdown` and `peer_addr` can fail on macOS once the connection has ended | It depends on timing. `close_write` hides it, which is tested |
 | `sync_all` may not cover the directory entry of a new file | Needs a power failure |

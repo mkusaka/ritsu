@@ -105,7 +105,7 @@ fn main() {
         }};
     }
     let native = |addr: SocketAddr| async move {
-        let socket = ritsu::io::Datagram::bind(local).unwrap();
+        let socket = ritsu::io::UdpSocket::bind(local).unwrap();
         socket.connect(addr).unwrap();
         socket
     };
@@ -117,11 +117,11 @@ fn main() {
     println!("protocol,client,round,trips,p50_ns,p99_ns,p999_ns,allocations,bytes");
     for round in 0..8 {
         if round % 2 == 0 {
-            run!(round, "ritsu", ritsu::io::Stream, native);
+            run!(round, "ritsu", ritsu::io::TcpStream, native);
             run!(round, "smol", smol::net::TcpStream, other);
         } else {
             run!(round, "smol", smol::net::TcpStream, other);
-            run!(round, "ritsu", ritsu::io::Stream, native);
+            run!(round, "ritsu", ritsu::io::TcpStream, native);
         }
     }
 }

@@ -7,7 +7,7 @@ use hyper::{
     Request, Response, Version,
 };
 use ritsu::{
-    io::{Listener, PollRead, PollWrite, Stream},
+    io::{PollRead, PollWrite, TcpListener, TcpStream},
     time::{sleep, timeout},
     LocalExecutor,
 };
@@ -22,8 +22,8 @@ pub fn within<T>(future: impl Future<Output = T>) -> T {
         .run_until(timeout(LIMIT, future))
         .expect("test timed out")
 }
-pub fn bind() -> (Listener, SocketAddr) {
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+pub fn bind() -> (TcpListener, SocketAddr) {
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let addr = listener.local_addr().unwrap();
     (listener, addr)
 }
@@ -38,7 +38,7 @@ pub fn builder(executor: &HyperExecutor) -> server::Builder<HyperExecutor> {
     builder
 }
 pub async fn connect(addr: SocketAddr, executor: &HyperExecutor) -> Sender {
-    open(Stream::connect(addr).await.unwrap(), executor).await
+    open(TcpStream::connect(addr).await.unwrap(), executor).await
 }
 /// Speak HTTP/2 on the stream and drive it as a task of the executor.
 pub async fn open<T>(stream: T, executor: &HyperExecutor) -> Sender

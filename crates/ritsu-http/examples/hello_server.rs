@@ -3,7 +3,7 @@
 //! Serves a greeting at / and returns request bodies at /echo. Runs until
 //! killed, or shuts down gracefully after the given number of seconds.
 use ritsu::{
-    io::{Listener, Stream},
+    io::{TcpListener, TcpStream},
     sync::CancellationToken,
     time::sleep,
     LocalExecutor, Runtime,
@@ -14,7 +14,7 @@ use ritsu_http::{
 };
 use std::{net::SocketAddr, time::Duration};
 
-async fn handle(mut exchange: Exchange<Stream>) -> Result<(), Error> {
+async fn handle(mut exchange: Exchange<TcpStream>) -> Result<(), Error> {
     let request = exchange.request();
     let response = match (&request.method, request.path()) {
         (Method::Get | Method::Head, "/") => Response::text(Status::OK, "Hello from Ritsu\n"),
@@ -27,7 +27,7 @@ async fn handle(mut exchange: Exchange<Stream>) -> Result<(), Error> {
 }
 
 /// Return each piece as it arrives, in constant memory.
-async fn echo(mut exchange: Exchange<Stream>) -> Result<(), Error> {
+async fn echo(mut exchange: Exchange<TcpStream>) -> Result<(), Error> {
     let mut piece = [0; 4096];
     // Read before responding, which also permits a waiting client to send.
     let mut count = exchange.read(&mut piece).await?;
@@ -45,7 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let seconds: Option<u64> = args.next().map(|text| text.parse()).transpose()?;
 
     let runtime = Runtime::new(4, 1024)?;
-    let listener = Listener::bind(address)?;
+    let listener = TcpListener::bind(address)?;
     println!("Listening on http://{}", listener.local_addr()?);
     let shutdown = CancellationToken::new();
     let executor = LocalExecutor::new();

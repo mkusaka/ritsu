@@ -438,7 +438,7 @@ one_start!(Group, WorkOp);
 
 check!(group, Group, lib => {
     pub struct Real {
-        held: Held<lib::sync::Worker>,
+        held: Held<lib::sync::WaitGuard>,
         group: lib::sync::WaitGroup,
     }
     impl Subject<Group> for Real {

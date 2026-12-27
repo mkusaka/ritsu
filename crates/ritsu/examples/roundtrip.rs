@@ -1,6 +1,6 @@
 //! A bounded TCP exchange spanning two workers with a local coordinator.
 use ritsu::{
-    io::{Listener, Stream},
+    io::{TcpListener, TcpStream},
     time::timeout,
     LocalExecutor, Runtime,
 };
@@ -8,7 +8,7 @@ use std::{io, time::Duration};
 
 fn main() -> io::Result<()> {
     let rt = Runtime::new(2, 16)?;
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into())?;
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into())?;
     let addr = listener.local_addr()?;
     let mut children = rt.group();
     children
@@ -19,7 +19,7 @@ fn main() -> io::Result<()> {
         .unwrap();
     children
         .spawn(async move {
-            let mut stream = Stream::connect(addr).await?;
+            let mut stream = TcpStream::connect(addr).await?;
             let mut byte = [0];
             if stream.read(&mut byte).await? != 1 || byte != *b"R" {
                 return Err(io::ErrorKind::InvalidData.into());

@@ -13,7 +13,7 @@ use hyper::{
     rt::Executor,
     Request, Response, Uri,
 };
-use ritsu::{fs::FileSystem, io::Stream, time::timeout, Runtime};
+use ritsu::{fs::FileSystem, io::TcpStream, time::timeout, Runtime};
 use ritsu_compat::{Compat, HyperExecutor, HyperTimer};
 use ritsu_tls::Connector;
 use std::{error::Error, io::Write, sync::Arc, time::Duration};
@@ -42,7 +42,7 @@ async fn connect(tls: &Connector, uri: &Uri, executor: &HyperExecutor) -> Result
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let port = uri.port_u16().unwrap_or(443);
     let each = Duration::from_secs(5);
-    let stream = Stream::connect_host(FileSystem::shared(), host, port, each).await?;
+    let stream = TcpStream::connect_host(FileSystem::shared(), host, port, each).await?;
     stream.set_nodelay(true)?;
     let stream = tls.connect(host.to_owned().try_into()?, stream).await?;
     let h2 = stream.alpn_protocol() == Some(b"h2");

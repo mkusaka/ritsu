@@ -167,7 +167,7 @@ consume the connection and return it if the server refuses.
 
 ## Listening
 
-`serve` accepts from a `ritsu::io::Listener` and runs each connection as a
+`serve` accepts from a `ritsu::io::TcpListener` and runs each connection as a
 task on a `ritsu::runtime::Spawner`. `serve_with` first converts each stream
 inside its own task, which suits a TLS handshake.
 

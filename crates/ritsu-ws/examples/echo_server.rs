@@ -5,7 +5,7 @@
 //! cargo run -p ritsu-ws --example client -- 127.0.0.1:9001 hello
 //! ```
 use ritsu::{
-    io::{Listener, Stream},
+    io::{TcpListener, TcpStream},
     LocalExecutor,
 };
 use ritsu_ws::{
@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-async fn serve(stream: Stream) -> Result<(), Error> {
+async fn serve(stream: TcpStream) -> Result<(), Error> {
     stream.set_nodelay(true)?;
     let options = ServerOptions {
         // An echo has nothing to protect. Keep the default for real services.
@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(text) => text.parse()?,
         None => ([127, 0, 0, 1], 9001).into(),
     };
-    let listener = Listener::bind(address)?;
+    let listener = TcpListener::bind(address)?;
     println!("Listening on ws://{}", listener.local_addr()?);
     let executor = LocalExecutor::new();
     executor.run_until(async {

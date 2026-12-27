@@ -9,7 +9,7 @@ use ritsu::io::PollState;
 /// shutdown forward to the stream. On sockets flush does nothing, and close and
 /// shutdown send EOF without waiting for the peer. One task can read while another writes
 /// through the split helpers of either ecosystem, or through a wrapper for
-/// each half of [Stream::into_split](ritsu::io::Stream::into_split).
+/// each half of [Stream::into_split](ritsu::io::TcpStream::into_split).
 #[derive(Debug)]
 pub struct Compat<T> {
     pub(crate) inner: T,

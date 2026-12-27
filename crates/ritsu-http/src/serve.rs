@@ -6,7 +6,7 @@ use crate::{
 };
 use ritsu::{
     future::{either, Either},
-    io::{AsyncRead, AsyncWrite, Listener, Stream},
+    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream},
     runtime::Spawner,
     sync::{CancellationToken, OwnedPermit, Semaphore},
     time::{sleep, timeout, timeout_at},
@@ -141,14 +141,14 @@ pub struct ServeReport {
 /// To serve several listeners, give all calls the same token and join them.
 /// Cancel the token when any of them returns, so that one failure stops all.
 pub async fn serve<H, F>(
-    listener: Listener,
+    listener: TcpListener,
     spawner: Spawner,
     config: ServeConfig,
     shutdown: CancellationToken,
     handler: H,
 ) -> io::Result<ServeReport>
 where
-    H: Fn(Exchange<Stream>) -> F + Send + Sync + 'static,
+    H: Fn(Exchange<TcpStream>) -> F + Send + Sync + 'static,
     F: Future<Output = Result<(), Error>> + Send + 'static,
 {
     let setup = |stream| async move { Ok(stream) };
@@ -157,10 +157,10 @@ where
 
 /// As [serve], converting each accepted stream first. Use this for a TLS
 /// handshake. The conversion runs in the task of its connection, so a slow
-/// client does not delay others. [Stream::peer_addr] tells the function who
+/// client does not delay others. [TcpStream::peer_addr] tells the function who
 /// connects, for example to refuse an address before the handshake.
 pub async fn serve_with<W, G, S, H, F>(
-    listener: Listener,
+    listener: TcpListener,
     spawner: Spawner,
     config: ServeConfig,
     shutdown: CancellationToken,
@@ -168,7 +168,7 @@ pub async fn serve_with<W, G, S, H, F>(
     handler: H,
 ) -> io::Result<ServeReport>
 where
-    W: Fn(Stream) -> G + Send + Sync + 'static,
+    W: Fn(TcpStream) -> G + Send + Sync + 'static,
     G: Future<Output = io::Result<S>> + Send + 'static,
     S: AsyncRead + AsyncWrite + 'static,
     H: Fn(Exchange<S>) -> F + Send + Sync + 'static,
@@ -176,7 +176,7 @@ where
 {
     let limits = Arc::new(config.connection.clone());
     let shared = Arc::new((setup, handler, config.clone()));
-    let connect = move |stream: Stream, peer, closing: CancellationToken| {
+    let connect = move |stream: TcpStream, peer, closing: CancellationToken| {
         let (shared, limits) = (shared.clone(), limits.clone());
         async move {
             let (setup, handler, config) = &*shared;
@@ -207,10 +207,10 @@ trait Accept {
     type Stream: Send + 'static;
     fn accept(&self) -> impl Future<Output = io::Result<(Self::Stream, SocketAddr)>> + Send;
 }
-impl Accept for Listener {
-    type Stream = Stream;
-    async fn accept(&self) -> io::Result<(Stream, SocketAddr)> {
-        Listener::accept(self).await
+impl Accept for TcpListener {
+    type Stream = TcpStream;
+    async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
+        TcpListener::accept(self).await
     }
 }
 

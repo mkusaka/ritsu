@@ -49,7 +49,7 @@ supervisor.rs  RestartLimit, ChildSpec, Report, ChildId, SupervisorClosed, Resta
 sync.rs  CancellationToken  check signals::token
 sync/groups.rs  Barrier, BarrierWaitResult  check meeting::barrier
 sync/groups.rs  CountdownLatch  check meeting::latch
-sync/groups.rs  WaitGroup, Worker  check meeting::group
+sync/groups.rs  WaitGroup, WaitGuard  check meeting::group
 sync/initialization.rs  Condvar  check cells::condvar
 sync/initialization.rs  OnceCell  check cells::once
 sync/locks.rs  Mutex, Lock, MutexGuard, OwnedMutexGuard  check locks::mutex

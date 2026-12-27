@@ -1,7 +1,7 @@
 //! Reads that append to a vector and writes from several buffers, through every
 //! kind of stream half.
 use ritsu::{
-    io::{AsyncRead, AsyncWrite, Listener, Stream},
+    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream},
     time::timeout,
     LocalExecutor,
 };
@@ -52,14 +52,14 @@ async fn check(mut reader: impl AsyncRead, mut writer: impl AsyncWrite) {
 #[test]
 fn sockets_append_what_arrived_and_wait_without_memory() {
     run(async {
-        let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
-        let near = Stream::connect(listener.local_addr().unwrap())
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let near = TcpStream::connect(listener.local_addr().unwrap())
             .await
             .unwrap();
         let (far, _) = listener.accept().await.unwrap();
         check(near, far).await;
 
-        let near = Stream::connect(listener.local_addr().unwrap())
+        let near = TcpStream::connect(listener.local_addr().unwrap())
             .await
             .unwrap();
         let (far, _) = listener.accept().await.unwrap();

@@ -1,5 +1,5 @@
 //! Options that must be set before a socket is bound or connected.
-use super::{driver, Async, Datagram, Listener, Stream};
+use super::{driver, Async, TcpListener, TcpStream, UdpSocket};
 use rustix::{
     io::Errno,
     net::{self, sockopt, AddressFamily, SocketType},
@@ -77,17 +77,17 @@ impl SocketBuilder {
     }
 
     /// Bind a TCP listener.
-    pub fn listen(&self, addr: SocketAddr) -> io::Result<Listener> {
+    pub fn listen(&self, addr: SocketAddr) -> io::Result<TcpListener> {
         let fd = self.socket(addr, SocketType::STREAM, true)?;
         net::bind(&fd, &addr)?;
         let backlog = self.backlog.unwrap_or(DEFAULT_BACKLOG);
         net::listen(&fd, i32::try_from(backlog).unwrap_or(i32::MAX))?;
-        Async::new(fd.into()).map(Listener)
+        Async::new(fd.into()).map(TcpListener)
     }
 
     /// Open a TCP connection. Backlog does not apply. Dropping the future
     /// closes the socket, but the peer may already have seen a connection.
-    pub async fn connect(&self, addr: SocketAddr) -> io::Result<Stream> {
+    pub async fn connect(&self, addr: SocketAddr) -> io::Result<TcpStream> {
         let fd = self.socket(addr, SocketType::STREAM, false)?;
         match net::connect(&fd, &addr) {
             Ok(()) | Err(Errno::INPROGRESS) => (),
@@ -95,14 +95,14 @@ impl SocketBuilder {
         }
         Async::<std::net::TcpStream>::established(fd)
             .await
-            .map(Stream)
+            .map(TcpStream)
     }
 
     /// Bind a UDP socket. Backlog does not apply.
-    pub fn datagram(&self, addr: SocketAddr) -> io::Result<Datagram> {
+    pub fn datagram(&self, addr: SocketAddr) -> io::Result<UdpSocket> {
         let fd = self.socket(addr, SocketType::DGRAM, false)?;
         net::bind(&fd, &addr)?;
-        Async::new(fd.into()).map(Datagram)
+        Async::new(fd.into()).map(UdpSocket)
     }
 
     fn socket(&self, addr: SocketAddr, kind: SocketType, reuse: bool) -> io::Result<OwnedFd> {

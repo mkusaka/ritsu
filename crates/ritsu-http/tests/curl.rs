@@ -2,7 +2,7 @@
 mod common;
 use common::within;
 use ritsu::{
-    io::{Listener, Stream},
+    io::{TcpListener, TcpStream},
     sync::CancellationToken,
     Runtime,
 };
@@ -16,7 +16,7 @@ use std::{
 };
 
 /// Report the request in a header and return its body as a stream.
-async fn echo(mut exchange: Exchange<Stream>) -> Result<(), Error> {
+async fn echo(mut exchange: Exchange<TcpStream>) -> Result<(), Error> {
     if exchange.request().path() == "/fixed" {
         return exchange.respond(Response::text(Status::OK, "fixed")).await;
     }
@@ -51,7 +51,7 @@ fn curl_understands_every_response_form() {
         return;
     }
     let runtime = Runtime::new(2, 32).unwrap();
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (fixed, stream) = (format!("{base}/fixed"), format!("{base}/stream"));
     let stop = CancellationToken::new();

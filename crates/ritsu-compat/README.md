@@ -9,7 +9,7 @@ depend on any of them. Each integration is a feature, and none is on by default.
 | `tokio-io` | `Compat<T>` implements `tokio::io::AsyncRead` and `AsyncWrite` | `FromTokio<T>` | |
 | `hyper` | `Compat<T>` implements `hyper::rt::Read` and `Write` | | `HyperTimer`, `HyperExecutor` |
 
-`Compat` accepts `ritsu::io::Stream`, `UnixStream`, their split halves,
+`Compat` accepts `ritsu::io::TcpStream`, `UnixStream`, their split halves,
 `ritsu_tls::TlsStream` and any type that implements `ritsu::io::PollRead` or
 `PollWrite`.
 

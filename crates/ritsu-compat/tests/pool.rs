@@ -17,7 +17,7 @@ use hyper_util::client::legacy::{
     connect::{Connected, Connection},
     Client,
 };
-use ritsu::{io::Stream, Runtime};
+use ritsu::{io::TcpStream, Runtime};
 use ritsu_compat::{Compat, HyperExecutor, HyperTimer};
 use ritsu_tls::Connector;
 use std::{
@@ -52,7 +52,7 @@ impl tower_service::Service<Uri> for Connect {
         let Self { addr, tls } = self.clone();
         Box::pin(async move {
             let host = name(uri.host().expect("an absolute URI"));
-            let stream = tls.connect(host, Stream::connect(addr).await?).await?;
+            let stream = tls.connect(host, TcpStream::connect(addr).await?).await?;
             Ok(Pooled(Compat::new(stream)))
         })
     }

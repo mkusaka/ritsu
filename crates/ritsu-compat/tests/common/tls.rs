@@ -5,7 +5,7 @@ mod certificates;
 pub use certificates::{name, Authority};
 use ritsu::{
     future::try_join,
-    io::{PollRead, PollState, PollWrite, Stream},
+    io::{PollRead, PollState, PollWrite, TcpStream},
 };
 use ritsu_tls::{Acceptor, Connector, TlsStream};
 use std::{
@@ -15,7 +15,7 @@ use std::{
     task::{ready, Context, Poll},
 };
 
-pub type Secure = TlsStream<Stream>;
+pub type Secure = TlsStream<TcpStream>;
 
 fn offers(names: &[&str]) -> Vec<Vec<u8>> {
     names.iter().map(|name| name.as_bytes().to_vec()).collect()
@@ -40,7 +40,7 @@ pub async fn secure() -> (Watched, Watched) {
         acceptor(&ca, &["h2"]).accept(stream).await
     };
     let connect = async {
-        let stream = Stream::connect(addr).await?;
+        let stream = TcpStream::connect(addr).await?;
         connector(&ca, &["h2"])
             .connect(name("localhost"), stream)
             .await

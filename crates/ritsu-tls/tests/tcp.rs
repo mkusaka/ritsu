@@ -3,23 +3,26 @@ mod common;
 use common::*;
 use ritsu::{
     future::{join, try_join},
-    io::{Listener, Stream, Transfer},
+    io::{TcpListener, TcpStream, Transfer},
     time::timeout,
 };
 use ritsu_tls::{rustls, Acceptor, Connector, TlsStream};
 use rustls::{pki_types::ServerName, CertificateError, ClientConfig, Error, ServerConfig};
 use std::{io, net::Shutdown, sync::Arc, time::Duration};
 
-type Results = (io::Result<TlsStream<Stream>>, io::Result<TlsStream<Stream>>);
+type Results = (
+    io::Result<TlsStream<TcpStream>>,
+    io::Result<TlsStream<TcpStream>>,
+);
 
 async fn handshake(
     client: ClientConfig,
     server: ServerConfig,
     host: ServerName<'static>,
 ) -> Results {
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
-    let (stream, accepted) = try_join(Stream::connect(address), listener.accept())
+    let (stream, accepted) = try_join(TcpStream::connect(address), listener.accept())
         .await
         .unwrap();
     let connector = Connector::new(Arc::new(client));
@@ -27,13 +30,13 @@ async fn handshake(
     join(connector.connect(host, stream), acceptor.accept(accepted.0)).await
 }
 
-async fn pair() -> (TlsStream<Stream>, TlsStream<Stream>) {
+async fn pair() -> (TlsStream<TcpStream>, TlsStream<TcpStream>) {
     let ca = Authority::new();
     let (client, server) = handshake(ca.client(), ca.server("localhost"), name("localhost")).await;
     (client.unwrap(), server.unwrap())
 }
 
-fn certificate_error(result: io::Result<TlsStream<Stream>>) -> CertificateError {
+fn certificate_error(result: io::Result<TlsStream<TcpStream>>) -> CertificateError {
     let error = result.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     match error.into_inner().unwrap().downcast::<Error>().map(|e| *e) {
@@ -107,7 +110,7 @@ fn half_close_keeps_the_other_direction_open() {
         client.write_all(b"question").await.unwrap();
         client.shutdown().await.unwrap();
         // The TCP direction may end as well once close_notify is sent.
-        let inner: &Stream = client.get_ref().as_ref();
+        let inner: &TcpStream = client.get_ref().as_ref();
         inner.shutdown(Shutdown::Write).unwrap();
         let mut question = [0; 8];
         server.read_exact(&mut question).await.unwrap();
@@ -127,7 +130,7 @@ fn a_truncated_connection_is_not_a_clean_end() {
         let (mut client, mut server) = pair().await;
         server.write_all(b"part").await.unwrap();
         server.flush().await.unwrap();
-        let inner: &Stream = server.get_ref().as_ref();
+        let inner: &TcpStream = server.get_ref().as_ref();
         inner.shutdown(Shutdown::Write).unwrap();
         let mut part = [0; 4];
         client.read_exact(&mut part).await.unwrap();

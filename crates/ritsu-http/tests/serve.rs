@@ -3,7 +3,7 @@ mod common;
 use common::within;
 use ritsu::{
     future::join,
-    io::{Listener, Stream},
+    io::{TcpListener, TcpStream},
     sync::{CancellationToken, Notify},
     Runtime,
 };
@@ -18,13 +18,13 @@ use std::{
     time::Duration,
 };
 
-fn listen() -> (Listener, SocketAddr) {
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+fn listen() -> (TcpListener, SocketAddr) {
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
     (listener, address)
 }
 
-async fn path(mut exchange: Exchange<Stream>) -> Result<(), Error> {
+async fn path(mut exchange: Exchange<TcpStream>) -> Result<(), Error> {
     assert!(exchange.peer().is_some());
     if exchange.request().path() == "/panic" {
         panic!("requested");
@@ -35,7 +35,7 @@ async fn path(mut exchange: Exchange<Stream>) -> Result<(), Error> {
 
 /// Send one request that closes the connection and return the response.
 async fn fetch(address: SocketAddr, path: &str) -> io::Result<String> {
-    let mut stream = Stream::connect(address).await?;
+    let mut stream = TcpStream::connect(address).await?;
     let request = format!("GET {path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).await?;
     let mut text = Vec::new();
@@ -95,7 +95,7 @@ fn shutdown_waits_for_a_running_handler_and_closes_idle_peers() {
     let stop = CancellationToken::new();
     let (entered, release) = (Notify::new(), Notify::new());
     let (signal, gate) = (entered.clone(), release.clone());
-    let handler = move |mut exchange: Exchange<Stream>| {
+    let handler = move |mut exchange: Exchange<TcpStream>| {
         let (signal, gate) = (signal.clone(), gate.clone());
         async move {
             signal.notify_one();
@@ -113,7 +113,7 @@ fn shutdown_waits_for_a_running_handler_and_closes_idle_peers() {
     clients.spawn(fetch(address, "/")).ok().unwrap();
     within(async {
         entered.notified().await;
-        let mut idle = Stream::connect(address).await.unwrap();
+        let mut idle = TcpStream::connect(address).await.unwrap();
         stop.cancel();
         // Closed by the server, or refused with the listener.
         assert!(matches!(idle.read(&mut [0]).await, Ok(0) | Err(_)));
@@ -132,7 +132,7 @@ fn setup_failure_or_delay_affects_one_connection() {
     let (listener, address) = listen();
     let stop = CancellationToken::new();
     // Stands in for a handshake that needs one byte from the client.
-    let setup = |mut stream: Stream| async move {
+    let setup = |mut stream: TcpStream| async move {
         let mut byte = [0];
         stream.read_exact(&mut byte).await?;
         match &byte {
@@ -155,10 +155,10 @@ fn setup_failure_or_delay_affects_one_connection() {
     );
     server.spawn(serving).ok().unwrap();
     within(async {
-        let _silent = Stream::connect(address).await.unwrap();
+        let _silent = TcpStream::connect(address).await.unwrap();
         let refused = fetch(address, "/").await;
         assert!(refused.map_or(true, |text| text.is_empty()));
-        let mut stream = Stream::connect(address).await.unwrap();
+        let mut stream = TcpStream::connect(address).await.unwrap();
         stream
             .write_all(b"+GET /x HTTP/1.1\r\nHost: a\r\n\r\n")
             .await
@@ -186,7 +186,7 @@ fn dropping_the_server_cancels_its_connections() {
     );
     within(async {
         let mut serving = Box::pin(serving);
-        let mut stream = Stream::connect(address).await.unwrap();
+        let mut stream = TcpStream::connect(address).await.unwrap();
         let mut start = [0; 12];
         let exchange = async {
             stream
@@ -255,7 +255,7 @@ fn a_blocked_thread_does_not_hold_the_server_after_its_deadline() {
         let live = Arc::new(AtomicUsize::new(0));
         let entered = Notify::new();
         let (count, signal) = (live.clone(), entered.clone());
-        let handler = move |exchange: Exchange<Stream>| {
+        let handler = move |exchange: Exchange<TcpStream>| {
             let (gate, live, entered) = (gate.clone(), count.clone(), signal.clone());
             async move {
                 match exchange.request().path() {
@@ -290,11 +290,11 @@ fn a_blocked_thread_does_not_hold_the_server_after_its_deadline() {
         // Not on a worker, which a handler could block.
         let serving = serve(listener, runtime.spawner(), config, stop.clone(), handler);
         let client = async {
-            let mut stuck = Stream::connect(address).await.unwrap();
+            let mut stuck = TcpStream::connect(address).await.unwrap();
             let request = format!("GET {what} HTTP/1.1\r\nHost: a\r\n\r\n");
             stuck.write_all(request.as_bytes()).await.unwrap();
             entered.notified().await;
-            let mut waits = Stream::connect(address).await.unwrap();
+            let mut waits = TcpStream::connect(address).await.unwrap();
             let request = b"GET /wait HTTP/1.1\r\nHost: a\r\n\r\n";
             waits.write_all(request).await.unwrap();
             entered.notified().await;
@@ -324,7 +324,7 @@ fn an_early_abort_brings_the_deadline_forward() {
     let _opener = Opener(gate.clone());
     let entered = Notify::new();
     let signal = entered.clone();
-    let handler = move |_exchange: Exchange<Stream>| {
+    let handler = move |_exchange: Exchange<TcpStream>| {
         let (gate, entered) = (gate.clone(), signal.clone());
         async move {
             entered.notify_one();
@@ -340,7 +340,7 @@ fn an_early_abort_brings_the_deadline_forward() {
     };
     let serving = serve(listener, runtime.spawner(), config, stop, handler);
     let client = async {
-        let mut stream = Stream::connect(address).await.unwrap();
+        let mut stream = TcpStream::connect(address).await.unwrap();
         let request = b"GET / HTTP/1.1\r\nHost: a\r\n\r\n";
         stream.write_all(request).await.unwrap();
         entered.notified().await;

@@ -5,8 +5,8 @@
 use ritsu::channel::pipe;
 use ritsu::{
     io::{
-        self, AsyncRead, AsyncWrite, BufReader, BufferPool, CopyState, Listener, Stream, Transfer,
-        UnixStream,
+        self, AsyncRead, AsyncWrite, BufReader, BufferPool, CopyState, TcpListener, TcpStream,
+        Transfer, UnixStream,
     },
     time,
     time::Timer,
@@ -185,7 +185,7 @@ async fn receive(rng: &mut Rng, source: &mut impl AsyncRead, len: usize) -> Vec<
 trait Duplex: AsyncRead + AsyncWrite + Send + 'static {
     fn end(&self);
 }
-impl Duplex for Stream {
+impl Duplex for TcpStream {
     fn end(&self) {
         self.shutdown(Shutdown::Write).unwrap();
     }
@@ -258,10 +258,10 @@ fn tcp_conversations() {
         if !allow_tcp(5) {
             return enough();
         }
-        let listener = local_ports(Listener::bind(loopback())).unwrap();
+        let listener = local_ports(TcpListener::bind(loopback())).unwrap();
         let address = listener.local_addr().unwrap();
         pairs(rng, |rng| {
-            let client = local_ports(block_on(Stream::connect(address))).unwrap();
+            let client = local_ports(block_on(TcpStream::connect(address))).unwrap();
             // A dropped accept must leave the connection in the queue.
             let server = loop {
                 if let Some(result) = block_on(maybe(rng, listener.accept())) {

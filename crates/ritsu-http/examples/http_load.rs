@@ -5,7 +5,7 @@
 //! the hello_server example. Exits with an error on any mismatch. The rate is
 //! an observation of this machine, not a benchmark.
 use ritsu::{
-    io::{Listener, Stream},
+    io::{TcpListener, TcpStream},
     sync::CancellationToken,
     time::timeout,
     LocalExecutor, Runtime,
@@ -21,7 +21,7 @@ use std::{
 
 const LIMIT: Duration = Duration::from_secs(300);
 
-async fn handle(mut exchange: Exchange<Stream>) -> Result<(), Error> {
+async fn handle(mut exchange: Exchange<TcpStream>) -> Result<(), Error> {
     let response = match exchange.request().path() {
         "/echo" => Response::new(Status::OK).body(exchange.read_to_end(1 << 20).await?),
         _ => Response::text(Status::OK, "Hello from Ritsu\n"),
@@ -67,7 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let address = match external {
         Some(address) => address,
         None => {
-            let listener = Listener::bind(([127, 0, 0, 1], 0).into())?;
+            let listener = TcpListener::bind(([127, 0, 0, 1], 0).into())?;
             let address = listener.local_addr()?;
             let config = ServeConfig::default();
             let serving = serve(

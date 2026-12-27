@@ -2,7 +2,7 @@
 use ritsu::{
     files::{Backend, Driver, Policy},
     fs::FileSystem,
-    io::{AsyncRead, AsyncWrite, BufferPool, CopyState, Listener, Stream},
+    io::{AsyncRead, AsyncWrite, BufferPool, CopyState, TcpListener, TcpStream},
     time::timeout,
     LocalExecutor,
 };
@@ -48,7 +48,7 @@ fn positioned_input_streams_over_loopback_then_round_trips() -> io::Result<()> {
             assert_eq!(completion.result?, completion.buffer.len());
             assert_eq!(completion.buffer.as_ptr(), address);
 
-            let listener = Listener::bind(([127, 0, 0, 1], 0).into())?;
+            let listener = TcpListener::bind(([127, 0, 0, 1], 0).into())?;
             let addr = listener.local_addr()?;
             let pool = BufferPool::new(2, 4096)?;
             let service = pool.clone();
@@ -62,7 +62,7 @@ fn positioned_input_streams_over_loopback_then_round_trips() -> io::Result<()> {
                 fs.shutdown();
                 Ok::<u64, io::Error>(total)
             });
-            let mut client = Stream::connect(addr).await?;
+            let mut client = TcpStream::connect(addr).await?;
             let sent = copy(&mut source, &mut client, &pool).await?;
             client.shutdown(Shutdown::Write)?;
             assert_eq!(server.await.unwrap()?, sent);
@@ -89,10 +89,10 @@ fn bounded_frames_leave_the_next_byte_on_the_live_socket() -> io::Result<()> {
 
     let ex = LocalExecutor::new();
     ex.run_until(timeout(Duration::from_secs(5), async {
-        let listener = Listener::bind(([127, 0, 0, 1], 0).into())?;
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into())?;
         let addr = listener.local_addr()?;
         let client = ex.spawn_local(async move {
-            let mut stream = Stream::connect(addr).await?;
+            let mut stream = TcpStream::connect(addr).await?;
             Transfer::new(&b"first:second"[..])
                 .write_all(&mut stream)
                 .await?;

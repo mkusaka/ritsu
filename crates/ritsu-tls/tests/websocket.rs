@@ -3,7 +3,7 @@ mod common;
 use common::{name, run, Authority};
 use ritsu::{
     future::{join, try_join},
-    io::{AsyncRead, AsyncWrite, Listener, Stream},
+    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream},
 };
 use ritsu_tls::{Acceptor, Connector, TlsStream};
 use ritsu_ws::{
@@ -14,15 +14,15 @@ use ritsu_ws::{
 };
 use std::{sync::Arc, time::Duration};
 
-type Secure = WebSocket<TlsStream<Stream>>;
+type Secure = WebSocket<TlsStream<TcpStream>>;
 
-async fn tls() -> (TlsStream<Stream>, TlsStream<Stream>) {
+async fn tls() -> (TlsStream<TcpStream>, TlsStream<TcpStream>) {
     let authority = Authority::new();
     let connector = Connector::new(Arc::new(authority.client()));
     let acceptor = Acceptor::new(Arc::new(authority.server("localhost")));
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
-    let (client, (server, _)) = try_join(Stream::connect(address), listener.accept())
+    let (client, (server, _)) = try_join(TcpStream::connect(address), listener.accept())
         .await
         .unwrap();
     try_join(
@@ -179,7 +179,7 @@ enum End {
 
 /// Read until the peer ends the TLS stream. An end without `close_notify` is an
 /// error, because an attacker could have cut the connection.
-async fn rest(stream: &mut TlsStream<Stream>) -> std::io::Result<Vec<u8>> {
+async fn rest(stream: &mut TlsStream<TcpStream>) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut piece = [0; 256];
     loop {

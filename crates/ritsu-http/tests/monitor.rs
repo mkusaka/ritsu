@@ -2,7 +2,7 @@
 mod common;
 use common::within;
 use ritsu::{
-    io::{AsyncRead, AsyncWrite, Listener, Stream},
+    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream},
     sync::{CancellationToken, Notify},
     Runtime,
 };
@@ -23,7 +23,7 @@ struct Server {
     task: ritsu::runtime::RemoteTask<io::Result<ServeReport>>,
 }
 
-async fn answer(mut exchange: Exchange<Stream>, release: Notify) -> Result<(), Error> {
+async fn answer(mut exchange: Exchange<TcpStream>, release: Notify) -> Result<(), Error> {
     match exchange.request().path() {
         "/panic" => panic!("requested"),
         "/fail" => return Err(Error::other("requested")),
@@ -48,11 +48,11 @@ fn start(capacity: usize, change: impl FnOnce(&mut ServeConfig)) -> Server {
         ..ServeConfig::default()
     };
     change(&mut config);
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, release) = (CancellationToken::new(), Notify::new());
     // The first byte stands for a handshake.
-    let setup = |mut stream: Stream| async move {
+    let setup = |mut stream: TcpStream| async move {
         let mut byte = [0];
         stream.read_exact(&mut byte).await?;
         match byte[0] {
@@ -83,14 +83,14 @@ fn start(capacity: usize, change: impl FnOnce(&mut ServeConfig)) -> Server {
 }
 
 impl Server {
-    async fn send(&self, text: &str) -> Stream {
-        let mut stream = Stream::connect(self.address).await.unwrap();
+    async fn send(&self, text: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(self.address).await.unwrap();
         AsyncWrite::flush(&mut stream).await.unwrap();
         stream.write_all(text.as_bytes()).await.unwrap();
         stream
     }
     /// The next failure must come from this client.
-    async fn failure(&mut self, stream: &Stream) -> (Stage, Error) {
+    async fn failure(&mut self, stream: &TcpStream) -> (Stage, Error) {
         match self.events.recv().await.unwrap() {
             Event::Failed { peer, stage, error } => {
                 assert_eq!(peer, stream.local_addr().unwrap());
@@ -203,7 +203,7 @@ fn live_counts_follow_connections_and_requests() {
     });
     within(async {
         // One in the setup function, one idle and one in its handler.
-        let _setup = Stream::connect(server.address).await.unwrap();
+        let _setup = TcpStream::connect(server.address).await.unwrap();
         let mut idle = server.send(&get("/")).await;
         idle.read_exact(&mut [0; 12]).await.unwrap();
         let mut busy = server.send(&get("/wait")).await;

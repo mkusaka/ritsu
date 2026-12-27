@@ -193,18 +193,18 @@ impl<T: fmt::Debug> fmt::Debug for Async<T> {
 }
 
 impl Async<TcpListener> {
-    /// See [`Listener::bind`](super::Listener::bind).
+    /// See [`TcpListener::bind`](super::TcpListener::bind).
     pub fn bind(addr: SocketAddr) -> io::Result<Self> {
         async_io::Async::<TcpListener>::bind(addr).map(Self::wrap)
     }
-    /// See [`Listener::accept`](super::Listener::accept).
+    /// See [`TcpListener::accept`](super::TcpListener::accept).
     pub async fn accept(&self) -> io::Result<(Async<TcpStream>, SocketAddr)> {
         let (stream, addr) = self.read_with(|listener| listener.accept()).await?;
         Ok((Async::new(stream)?, addr))
     }
 }
 impl Async<TcpStream> {
-    /// See [`Stream::connect`](super::Stream::connect).
+    /// See [`TcpStream::connect`](super::TcpStream::connect).
     pub async fn connect(addr: SocketAddr) -> io::Result<Self> {
         async_io::Async::<TcpStream>::connect(addr)
             .await

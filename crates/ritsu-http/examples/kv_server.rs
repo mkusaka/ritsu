@@ -10,7 +10,7 @@
 //! Values live in memory. Their size and number are bounded, slow clients are
 //! disconnected, and Ctrl-C or SIGTERM lets active requests finish.
 use ritsu::{
-    io::{AsyncRead, AsyncWrite, Listener},
+    io::{AsyncRead, AsyncWrite, TcpListener},
     sync::CancellationToken,
     LocalExecutor, Runtime,
 };
@@ -150,7 +150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let address = std::env::args().nth(1);
     let address: SocketAddr = address.as_deref().unwrap_or("127.0.0.1:8080").parse()?;
     let runtime = Runtime::new(4, 256)?;
-    let listener = Listener::bind(address)?;
+    let listener = TcpListener::bind(address)?;
     println!("Listening on http://{}", listener.local_addr()?);
 
     let store = Arc::new(Store::default());

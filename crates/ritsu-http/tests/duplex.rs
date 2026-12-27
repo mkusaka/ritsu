@@ -3,7 +3,7 @@ mod common;
 use common::{pipe, within, End, Script, Step};
 use ritsu::{
     channel,
-    io::{AsyncRead, Listener, Stream},
+    io::{AsyncRead, TcpListener, TcpStream},
     stream,
     sync::CancellationToken,
     LocalExecutor, Runtime,
@@ -214,12 +214,12 @@ fn blocked_writes_time_out_but_a_slow_source_does_not() {
 
 #[test]
 fn streamed_requests_reuse_a_pooled_connection() {
-    async fn collect(mut exchange: Exchange<Stream>) -> Result<(), Error> {
+    async fn collect(mut exchange: Exchange<TcpStream>) -> Result<(), Error> {
         exchange.read_to_end(1 << 20).await?;
         exchange.respond(Response::new(Status::OK).body("ok")).await
     }
     let runtime = Runtime::new(2, 16).unwrap();
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let stop = CancellationToken::new();
     let config = ServeConfig::default();

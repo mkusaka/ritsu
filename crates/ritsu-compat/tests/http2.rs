@@ -5,7 +5,7 @@ use common::*;
 use http_body_util::{BodyExt, Full};
 use hyper::{body::Incoming, rt::Executor, service::service_fn, Request, Version};
 use ritsu::{
-    io::Stream,
+    io::TcpStream,
     time::{sleep, timeout},
     Runtime,
 };
@@ -117,7 +117,7 @@ fn a_silent_peer_is_disconnected_by_pings() {
     let executor = HyperExecutor::new(runtime.spawner());
     within(async {
         let (listener, addr) = bind();
-        let mut peer = Stream::connect(addr).await.unwrap();
+        let mut peer = TcpStream::connect(addr).await.unwrap();
         // The connection preface and an empty SETTINGS frame, then silence.
         peer.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0")
             .await

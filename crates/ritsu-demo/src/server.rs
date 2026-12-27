@@ -13,7 +13,7 @@ use crate::{
 use ritsu::{
     channel,
     future::{self, either, Either},
-    io::{AsyncRead, AsyncWrite, Listener, Stream},
+    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream},
     runtime::Spawner,
     signal::{SignalKind, Termination},
     supervisor::{ChildSpec, Failure, Restart, Supervisor},
@@ -145,7 +145,7 @@ async fn serve(
         count: config.max_pastes,
     };
     let store = Arc::new(Store::open(&config.data, quota).await?);
-    let bind = |addr: Option<_>| addr.map(Listener::bind).transpose();
+    let bind = |addr: Option<_>| addr.map(TcpListener::bind).transpose();
     let (http, https) = (bind(config.http)?, bind(config.https)?);
 
     let mut hosts: Vec<_> = ["localhost", "127.0.0.1", "[::1]"]
@@ -307,8 +307,8 @@ fn observe(app: &App, event: &Event) {
 async fn listen<S, G>(
     app: &Arc<App>,
     spawner: &Spawner,
-    listener: Option<Listener>,
-    secure: impl Fn(Stream) -> G + Send + Sync + 'static,
+    listener: Option<TcpListener>,
+    secure: impl Fn(TcpStream) -> G + Send + Sync + 'static,
 ) -> io::Result<ServeReport>
 where
     S: Transport + AsyncRead + AsyncWrite,
@@ -387,7 +387,7 @@ fn describe(result: &Result<(), Failure<io::Error>>) -> String {
 }
 
 /// Tell the user, or a program that asked for port zero, where to connect.
-fn announce(http: Option<&Listener>, https: Option<&Listener>) -> io::Result<()> {
+fn announce(http: Option<&TcpListener>, https: Option<&TcpListener>) -> io::Result<()> {
     let mut line = "listening".to_owned();
     for (scheme, listener) in [("http", http), ("https", https)] {
         if let Some(listener) = listener {

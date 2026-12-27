@@ -159,7 +159,7 @@ impl Connect {
                 }
             }
             Self::Ritsu(executor, variant) => {
-                let stream = ritsu::io::Stream::connect(target.addr).await?;
+                let stream = ritsu::io::TcpStream::connect(target.addr).await?;
                 stream.set_nodelay(true)?;
                 if protocol.tls {
                     let connector = ritsu_tls::Connector::new(config.clone());

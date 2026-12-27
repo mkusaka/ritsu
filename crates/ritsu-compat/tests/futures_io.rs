@@ -2,7 +2,7 @@ use futures_util::io::{
     copy, AllowStdIo, AsyncReadExt as _, AsyncWriteExt as _, BufWriter, Cursor,
 };
 use ritsu::{
-    io::{AsyncRead, AsyncWrite, BufReader, Listener, Stream, Transfer},
+    io::{AsyncRead, AsyncWrite, BufReader, TcpListener, TcpStream, Transfer},
     time::timeout,
     LocalExecutor,
 };
@@ -18,9 +18,9 @@ fn within<T>(future: impl Future<Output = T>) -> T {
         .run_until(timeout(Duration::from_secs(20), future))
         .expect("test timed out")
 }
-async fn pair() -> (Stream, Stream) {
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
-    let client = Stream::connect(listener.local_addr().unwrap())
+async fn pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap())
         .await
         .unwrap();
     (client, listener.accept().await.unwrap().0)

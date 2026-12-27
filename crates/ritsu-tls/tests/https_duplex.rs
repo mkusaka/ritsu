@@ -3,7 +3,7 @@
 mod common;
 use common::*;
 use ritsu::{
-    io::{Listener, Stream},
+    io::{TcpListener, TcpStream},
     stream,
     sync::CancellationToken,
     Runtime,
@@ -20,7 +20,7 @@ const SIZE: usize = 8 << 20;
 const PIECE: usize = 50_000;
 
 /// Refuse at once, or return each piece before reading the next one.
-async fn answer(mut exchange: Exchange<TlsStream<Stream>>) -> Result<(), Error> {
+async fn answer(mut exchange: Exchange<TlsStream<TcpStream>>) -> Result<(), Error> {
     if exchange.request().path() == "/refuse" {
         let refusal = Response::new(Status::CONTENT_TOO_LARGE).body("too large");
         return exchange.respond(refusal).await;
@@ -48,7 +48,7 @@ fn upload(client: usize) -> Body {
 }
 
 async fn exchange(connector: Connector, port: u16, client: usize) {
-    let stream = Stream::connect(([127, 0, 0, 1], port).into())
+    let stream = TcpStream::connect(([127, 0, 0, 1], port).into())
         .await
         .unwrap();
     let stream = connector.connect(name("localhost"), stream).await.unwrap();
@@ -97,7 +97,7 @@ fn large_uploads_echoes_and_early_refusals_do_not_stall() {
     let ca = Authority::new();
     let acceptor = Acceptor::new(Arc::new(ca.server("localhost")));
     let connector = Connector::new(Arc::new(ca.client()));
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let port = listener.local_addr().unwrap().port();
     let stop = CancellationToken::new();
     let setup = move |stream| {

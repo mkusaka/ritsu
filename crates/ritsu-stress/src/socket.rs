@@ -5,7 +5,7 @@
 
 use crate::harness::{environment_problem, lock};
 use ritsu::io::{
-    AsyncRead, AsyncWrite, Listener, OwnedReadHalf, OwnedWriteHalf, Stream, UnixListener,
+    AsyncRead, AsyncWrite, OwnedReadHalf, OwnedWriteHalf, TcpListener, TcpStream, UnixListener,
     UnixStream,
 };
 use std::{
@@ -67,10 +67,10 @@ pub fn loopback() -> SocketAddr {
 }
 
 /// A connected TCP pair. The caller has reserved one connection.
-pub async fn tcp_pair() -> (Stream, Stream) {
-    let listener = local_ports(Listener::bind(loopback())).unwrap();
+pub async fn tcp_pair() -> (TcpStream, TcpStream) {
+    let listener = local_ports(TcpListener::bind(loopback())).unwrap();
     let address = listener.local_addr().unwrap();
-    let client = local_ports(Stream::connect(address).await).unwrap();
+    let client = local_ports(TcpStream::connect(address).await).unwrap();
     (client, listener.accept().await.unwrap().0)
 }
 
@@ -95,7 +95,7 @@ impl Drop for Temp {
 /// A stream of either kind.
 #[derive(Debug)]
 pub enum Socket {
-    Tcp(Stream),
+    Tcp(TcpStream),
     Unix(UnixStream),
 }
 impl AsyncRead for Socket {
@@ -138,7 +138,7 @@ impl Socket {
 }
 
 pub enum SocketReader {
-    Tcp(OwnedReadHalf<Stream>),
+    Tcp(OwnedReadHalf<TcpStream>),
     Unix(OwnedReadHalf<UnixStream>),
 }
 impl AsyncRead for SocketReader {
@@ -150,7 +150,7 @@ impl AsyncRead for SocketReader {
     }
 }
 pub enum SocketWriter {
-    Tcp(OwnedWriteHalf<Stream>),
+    Tcp(OwnedWriteHalf<TcpStream>),
     Unix(OwnedWriteHalf<UnixStream>),
 }
 impl AsyncWrite for SocketWriter {
@@ -170,14 +170,14 @@ impl AsyncWrite for SocketWriter {
 
 /// A listener of either kind.
 pub enum Door {
-    Tcp(Listener),
+    Tcp(TcpListener),
     Unix(UnixListener, Arc<Temp>),
 }
 impl Door {
     /// The caller has reserved all connections if `tcp` is true.
     pub fn open(tcp: bool) -> Self {
         if tcp {
-            Self::Tcp(local_ports(Listener::bind(loopback())).unwrap())
+            Self::Tcp(local_ports(TcpListener::bind(loopback())).unwrap())
         } else {
             let temp = Arc::new(Temp::new());
             Self::Unix(UnixListener::bind(temp.0.join("s")).unwrap(), temp)
@@ -206,7 +206,7 @@ pub enum Dialer {
 impl Dialer {
     pub async fn connect(&self) -> io::Result<Socket> {
         match self {
-            Self::Tcp(address) => local_ports(Stream::connect(*address).await).map(Socket::Tcp),
+            Self::Tcp(address) => local_ports(TcpStream::connect(*address).await).map(Socket::Tcp),
             Self::Unix(temp) => UnixStream::connect(temp.0.join("s"))
                 .await
                 .map(Socket::Unix),

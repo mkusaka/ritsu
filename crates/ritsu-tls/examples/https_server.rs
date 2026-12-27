@@ -3,7 +3,7 @@
 //! Serves a greeting with a new certificate for localhost and writes the
 //! authority that signed it to ritsu-ca.pem in the temporary directory.
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
-use ritsu::{io::Listener, sync::CancellationToken, LocalExecutor, Runtime};
+use ritsu::{io::TcpListener, sync::CancellationToken, LocalExecutor, Runtime};
 use ritsu_http::{proto::Status, serve_with, Exchange, Response, ServeConfig};
 use ritsu_tls::{rustls::pki_types::PrivatePkcs8KeyDer, Acceptor};
 use std::{net::SocketAddr, sync::Arc};
@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let acceptor = Acceptor::new(Arc::new(config));
 
     let runtime = Runtime::new(4, 1024)?;
-    let listener = Listener::bind(address)?;
+    let listener = TcpListener::bind(address)?;
     let roots = std::env::temp_dir().join("ritsu-ca.pem");
     std::fs::write(&roots, ca.pem())?;
     let port = listener.local_addr()?.port();

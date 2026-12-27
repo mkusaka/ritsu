@@ -8,7 +8,7 @@ use crate::{
 };
 use ritsu::{
     fs::FileSystem,
-    io::{AsyncRead, AsyncWrite, Stream},
+    io::{AsyncRead, AsyncWrite, TcpStream},
     sync::{OwnedPermit, Semaphore},
     time::timeout,
 };
@@ -99,9 +99,9 @@ impl TcpConnector {
     }
 }
 impl Connect for TcpConnector {
-    type Stream = Stream;
+    type Stream = TcpStream;
 
-    async fn connect(&self, origin: &Origin) -> io::Result<Stream> {
+    async fn connect(&self, origin: &Origin) -> io::Result<TcpStream> {
         // One unreachable address must not use up the whole timeout.
         const ATTEMPT: Duration = Duration::from_secs(5);
         if origin.scheme() != Scheme::Http {
@@ -130,7 +130,7 @@ impl Connect for TcpConnector {
         if addresses.is_empty() {
             return Err(io::ErrorKind::AddrNotAvailable.into());
         }
-        let stream = Stream::connect_any(&addresses, ATTEMPT).await?;
+        let stream = TcpStream::connect_any(&addresses, ATTEMPT).await?;
         let _ = stream.set_nodelay(true);
         Ok(stream)
     }

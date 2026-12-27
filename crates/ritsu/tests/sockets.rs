@@ -1,6 +1,8 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 use ritsu::{
-    io::{Datagram, Listener, SocketBuilder, Stream, UnixDatagram, UnixListener, UnixStream},
+    io::{
+        SocketBuilder, TcpListener, TcpStream, UdpSocket, UnixDatagram, UnixListener, UnixStream,
+    },
     time::timeout,
     LocalExecutor,
 };
@@ -22,7 +24,7 @@ fn within<T>(future: impl Future<Output = T>) -> T {
 fn loopback() -> SocketAddr {
     ([127, 0, 0, 1], 0).into()
 }
-async fn accept_one(listener: &Listener, client: Stream) -> (Stream, Stream) {
+async fn accept_one(listener: &TcpListener, client: TcpStream) -> (TcpStream, TcpStream) {
     (client, listener.accept().await.unwrap().0)
 }
 /// A private directory for socket paths, removed on drop.
@@ -43,8 +45,8 @@ impl Drop for Directory {
 #[test]
 fn stream_options_round_trip_and_zero_linger_resets() {
     within(async {
-        let listener = Listener::bind(loopback()).unwrap();
-        let client = Stream::connect(listener.local_addr().unwrap()).await;
+        let listener = TcpListener::bind(loopback()).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).await;
         let (client, mut server) = accept_one(&listener, client.unwrap()).await;
         client.set_ttl(42).unwrap();
         assert_eq!(client.ttl().unwrap(), 42);
@@ -73,8 +75,8 @@ fn stream_options_round_trip_and_zero_linger_resets() {
 #[test]
 fn peek_leaves_data_for_the_next_read() {
     within(async {
-        let listener = Listener::bind(loopback()).unwrap();
-        let client = Stream::connect(listener.local_addr().unwrap()).await;
+        let listener = TcpListener::bind(loopback()).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).await;
         let (client, mut server) = accept_one(&listener, client.unwrap()).await;
         let mut bytes = [0; 4];
         let waiting = timeout(Duration::from_millis(1), client.peek(&mut bytes));
@@ -88,8 +90,8 @@ fn peek_leaves_data_for_the_next_read() {
         drop(server);
         assert_eq!(client.peek(&mut bytes).await.unwrap(), 0);
 
-        let a = Datagram::bind(loopback()).unwrap();
-        let b = Datagram::bind(loopback()).unwrap();
+        let a = UdpSocket::bind(loopback()).unwrap();
+        let b = UdpSocket::bind(loopback()).unwrap();
         a.connect(b.local_addr().unwrap()).unwrap();
         assert_eq!(a.peer_addr().unwrap(), b.local_addr().unwrap());
         a.send(b"packet").await.unwrap();
@@ -157,7 +159,7 @@ fn broadcast_and_multicast_options() {
     #[cfg(target_os = "macos")]
     within(async {
         let port = socket.local_addr().unwrap().port();
-        let sender = Datagram::bind(loopback()).unwrap();
+        let sender = UdpSocket::bind(loopback()).unwrap();
         sender
             .set_multicast_interface_v4(Ipv4Addr::LOCALHOST)
             .unwrap();
@@ -182,10 +184,10 @@ fn broadcast_and_multicast_options() {
 fn std_sockets_convert_both_ways() {
     within(async {
         let listener = std::net::TcpListener::bind(loopback()).unwrap();
-        let listener = Listener::from_std(listener).unwrap();
+        let listener = TcpListener::from_std(listener).unwrap();
         let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let number = client.as_raw_fd();
-        let client = Stream::from_std(client).unwrap();
+        let client = TcpStream::from_std(client).unwrap();
         assert_eq!(client.as_raw_fd(), number);
         assert_eq!(client.as_fd().as_raw_fd(), number);
         let (client, mut server) = accept_one(&listener, client).await;

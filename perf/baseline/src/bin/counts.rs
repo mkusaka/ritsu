@@ -423,10 +423,10 @@ fn http() {
     const CONNECTIONS: usize = 200;
     const REQUESTS: usize = 2000;
     let workers = runtime(1024);
-    let listener = ritsu::io::Listener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+    let listener = ritsu::io::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
     let address = listener.local_addr().unwrap();
     let token = ritsu::sync::CancellationToken::new();
-    let handler = |mut exchange: Exchange<ritsu::io::Stream>| async move {
+    let handler = |mut exchange: Exchange<ritsu::io::TcpStream>| async move {
         exchange.respond(Response::text(Status::OK, BODY)).await
     };
     let config = ServeConfig::default();
@@ -492,7 +492,7 @@ fn websocket() {
         Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
     let workers = runtime(1024);
-    let listener = ritsu::io::Listener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+    let listener = ritsu::io::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
     let address = listener.local_addr().unwrap();
     let spawner = workers.spawner();
     let serve = async move {
@@ -563,7 +563,7 @@ fn sizes() {
             size_of_val(&future) as f64,
         );
     }
-    async fn ritsu_echo(mut socket: ritsu::io::Stream) {
+    async fn ritsu_echo(mut socket: ritsu::io::TcpStream) {
         let mut frame = vec![0; 1024];
         while socket.read_exact(&mut frame).await.is_ok() {
             if socket.write_all(&frame).await.is_err() {
@@ -571,7 +571,7 @@ fn sizes() {
             }
         }
     }
-    async fn ritsu_guarded(mut socket: ritsu::io::Stream) {
+    async fn ritsu_guarded(mut socket: ritsu::io::TcpStream) {
         let mut frame = vec![0; 1024];
         while let Ok(Ok(n)) = ritsu::time::timeout(HOUR, socket.read(&mut frame)).await {
             if n == 0 || socket.write_all(&frame[..n]).await.is_err() {
@@ -628,12 +628,12 @@ fn sizes() {
     size(
         "echo",
         "ritsu",
-        ritsu_echo(ritsu::io::Stream::from_std(socket()).unwrap()),
+        ritsu_echo(ritsu::io::TcpStream::from_std(socket()).unwrap()),
     );
     size(
         "echo_timeout",
         "ritsu",
-        ritsu_guarded(ritsu::io::Stream::from_std(socket()).unwrap()),
+        ritsu_guarded(ritsu::io::TcpStream::from_std(socket()).unwrap()),
     );
     // Wrappers around futures of 1 KiB. Each should add only a few bytes.
     async fn large() -> u8 {
@@ -656,7 +656,7 @@ fn sizes() {
         workers.spawner().spawn_wait(large()),
     );
     size("shield_1k", "ritsu", workers.spawner().shield(large()));
-    let mut stream = ritsu::io::Stream::from_std(socket()).unwrap();
+    let mut stream = ritsu::io::TcpStream::from_std(socket()).unwrap();
     let token = ritsu::sync::CancellationToken::new();
     let mut frame = [0; 8];
     let limited = ritsu::time::timeout(HOUR, stream.read(&mut frame));

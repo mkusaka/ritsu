@@ -3,7 +3,7 @@ mod common;
 use common::{run, Rng};
 use ritsu::{
     future::try_join,
-    io::{AsyncRead, AsyncWrite, Listener, Stream},
+    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream},
     Runtime,
 };
 use ritsu_ws::{
@@ -20,7 +20,7 @@ const CONNECTIONS: usize = 48;
 const MESSAGES: usize = 30;
 
 /// Return the number of echoed messages and how the connection ended.
-async fn echo(stream: Stream) -> (usize, Result<(), Error>) {
+async fn echo(stream: TcpStream) -> (usize, Result<(), Error>) {
     let mut count = 0;
     let result = async {
         let mut socket = accept(stream, &ServerOptions::default(), Config::default()).await?;
@@ -34,8 +34,8 @@ async fn echo(stream: Stream) -> (usize, Result<(), Error>) {
     (count, result)
 }
 
-async fn open(address: SocketAddr, config: Config) -> WebSocket<Stream> {
-    let stream = Stream::connect(address).await.unwrap();
+async fn open(address: SocketAddr, config: Config) -> WebSocket<TcpStream> {
+    let stream = TcpStream::connect(address).await.unwrap();
     let request = ClientRequest::new(address.to_string(), "/echo");
     connect(stream, &request, config).await.unwrap()
 }
@@ -56,7 +56,7 @@ fn message(rng: &mut Rng) -> Message {
 #[test]
 fn many_concurrent_connections() {
     let rt = Runtime::new(3, 4 * CONNECTIONS).unwrap();
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
     let mut servers = rt.group();
     let mut clients = rt.group();
@@ -149,10 +149,11 @@ where
 
 #[test]
 fn divided_sockets_exchange_in_both_directions() {
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
-    let (client, (server, _)) = run(try_join(Stream::connect(address), listener.accept())).unwrap();
-    exchange(client, server, Stream::into_split);
+    let (client, (server, _)) =
+        run(try_join(TcpStream::connect(address), listener.accept())).unwrap();
+    exchange(client, server, TcpStream::into_split);
     #[cfg(unix)]
     {
         use ritsu::io::UnixStream;
@@ -163,10 +164,10 @@ fn divided_sockets_exchange_in_both_directions() {
 
 #[test]
 fn a_violation_reaches_the_peer_before_the_socket_is_discarded() {
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
     run(async {
-        let (mut peer, (stream, _)) = try_join(Stream::connect(address), listener.accept())
+        let (mut peer, (stream, _)) = try_join(TcpStream::connect(address), listener.accept())
             .await
             .unwrap();
         let mut server = WebSocket::new(stream, Role::Server, Config::default(), vec![]).unwrap();
@@ -195,7 +196,7 @@ fn a_violation_reaches_the_peer_before_the_socket_is_discarded() {
 #[test]
 fn stopping_the_server_ends_waiting_clients() {
     let rt = Runtime::new(2, 32).unwrap();
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
     let mut servers = rt.group();
     run(async {

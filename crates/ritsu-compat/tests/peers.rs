@@ -10,7 +10,7 @@ use common::*;
 use http_body_util::{BodyExt, Full};
 use hyper::{service::service_fn, Request, StatusCode};
 use ritsu::{
-    io::Stream,
+    io::TcpStream,
     time::{sleep, timeout},
     Runtime,
 };
@@ -168,7 +168,7 @@ async fn nginx(program: &Path, temp: &Temp, ca: &Authority) -> (Process, SocketA
             .spawn();
         let mut server = Process(child.unwrap());
         while server.0.try_wait().unwrap().is_none() {
-            if Stream::connect(addr).await.is_ok() {
+            if TcpStream::connect(addr).await.is_ok() {
                 return (server, addr);
             }
             sleep(Duration::from_millis(5)).await;
@@ -190,7 +190,7 @@ fn nginx_stores_and_returns_files() {
     within(async {
         let (_server, addr) = nginx(&program, &temp, &ca).await;
         let connector = connector(&ca, &["h2", "http/1.1"]);
-        let stream = Stream::connect(addr).await.unwrap();
+        let stream = TcpStream::connect(addr).await.unwrap();
         let stream = connector.connect(name("localhost"), stream).await.unwrap();
         assert_eq!(stream.alpn_protocol(), Some(&b"h2"[..]));
         let sender = open(stream, &executor).await;

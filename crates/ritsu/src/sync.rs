@@ -17,12 +17,12 @@ pub use crate::primitives::{
     OwnedPermit, Semaphore, VersionListener, VersionedEvent,
 };
 mod initialization;
-pub use initialization::{Condvar, OnceCell, OnceLock};
+pub use initialization::{Condvar, OnceCell};
 mod phaser;
 pub use phaser::{Party, Phaser};
 mod groups;
 pub(crate) use groups::InlineLatch;
-pub use groups::{Barrier, BarrierWaitResult, CountdownLatch, WaitGroup, Worker};
+pub use groups::{Barrier, BarrierWaitResult, CountdownLatch, WaitGroup, WaitGuard};
 mod locks;
 pub use locks::{
     Lock, Mutex, MutexGuard, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock,

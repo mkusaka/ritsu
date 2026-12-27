@@ -2,13 +2,10 @@
 #![forbid(unsafe_code)]
 #[path = "../../../crates/ritsu/tests/support/runtimes.rs"]
 mod runtimes;
-use ritsu::io::{IoDriver, Listener, Stream};
+use ritsu::io::{IoDriver, TcpListener, TcpStream};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{alloc::System, io, net::SocketAddr, thread, time::Instant};
-use tokio::{
-    net::{TcpListener, TcpStream},
-    runtime::Builder,
-};
+use tokio::{net, runtime::Builder};
 
 #[global_allocator]
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
@@ -16,8 +13,8 @@ const N: usize = 4096;
 const WARM: usize = 256;
 
 enum Socket {
-    Native(Stream),
-    Tokio(TcpStream),
+    Native(TcpStream),
+    Tokio(net::TcpStream),
 }
 
 impl Socket {
@@ -59,8 +56,8 @@ impl Socket {
     }
 }
 enum Server {
-    Native(Listener),
-    Tokio(TcpListener),
+    Native(TcpListener),
+    Tokio(net::TcpListener),
 }
 async fn echo(listener: Server) {
     let socket = match listener {
@@ -89,11 +86,11 @@ async fn serve(mut socket: Socket) {
 
 async fn client(addr: SocketAddr, native: bool, round: usize, label: &str) {
     let socket = if native {
-        let s = Stream::connect(addr).await.unwrap();
+        let s = TcpStream::connect(addr).await.unwrap();
         s.set_nodelay(true).unwrap();
         Socket::Native(s)
     } else {
-        let s = TcpStream::connect(addr).await.unwrap();
+        let s = net::TcpStream::connect(addr).await.unwrap();
         s.set_nodelay(true).unwrap();
         Socket::Tokio(s)
     };
@@ -150,7 +147,7 @@ fn sample(round: usize, label: &'static str) {
             let _guard = driver.enter();
             socket.set_nonblocking(true).unwrap();
             socket.set_nodelay(true).unwrap();
-            Socket::Tokio(TcpStream::from_std(socket).unwrap())
+            Socket::Tokio(net::TcpStream::from_std(socket).unwrap())
         };
         let peer = register(peer);
         let client = register(client);
@@ -162,7 +159,7 @@ fn sample(round: usize, label: &'static str) {
         return;
     }
     let (server, addr) = if native {
-        let l = Listener::bind(addr).unwrap();
+        let l = TcpListener::bind(addr).unwrap();
         let addr = l.local_addr().unwrap();
         (Server::Native(l), addr)
     } else {
@@ -172,7 +169,7 @@ fn sample(round: usize, label: &'static str) {
         // Register inside the server's runtime below.
         return tokio_sample(
             label,
-            async move { echo(Server::Tokio(TcpListener::from_std(l).unwrap())).await },
+            async move { echo(Server::Tokio(net::TcpListener::from_std(l).unwrap())).await },
             client(addr, false, round, label),
         );
     };
@@ -306,7 +303,7 @@ fn loaded_samples() {
             let label = format!("{name}-{tx}-{rx}");
             let addr = SocketAddr::from(([127, 0, 0, 1], 0));
             let (addr, peer) = if native {
-                let l = Listener::bind(addr).unwrap();
+                let l = TcpListener::bind(addr).unwrap();
                 let addr = l.local_addr().unwrap();
                 let peer = thread::spawn(move || loaded_local(name, rx, echo(Server::Native(l))));
                 (addr, peer)
@@ -316,7 +313,7 @@ fn loaded_samples() {
                 let addr = l.local_addr().unwrap();
                 let peer = thread::spawn(move || {
                     loaded_local(name, rx, async move {
-                        echo(Server::Tokio(TcpListener::from_std(l).unwrap())).await;
+                        echo(Server::Tokio(net::TcpListener::from_std(l).unwrap())).await;
                     })
                 });
                 (addr, peer)
@@ -336,9 +333,9 @@ fn many(name: &'static str) {
     loaded_local(name, 0, async move {
         let addr = SocketAddr::from(([127, 0, 0, 1], 0));
         let listener = if name == "tokio" {
-            Server::Tokio(TcpListener::bind(addr).await.unwrap())
+            Server::Tokio(net::TcpListener::bind(addr).await.unwrap())
         } else {
-            Server::Native(Listener::bind(addr).unwrap())
+            Server::Native(TcpListener::bind(addr).unwrap())
         };
         let bound = match &listener {
             Server::Native(s) => s.local_addr().unwrap(),

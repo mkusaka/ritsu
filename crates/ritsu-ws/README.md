@@ -51,10 +51,10 @@ Three small dependencies serve the handshake and masking: `sha1`, `base64` and
 ## Connection
 
 ```rust
-use ritsu::io::Listener;
+use ritsu::io::TcpListener;
 use ritsu_ws::{accept, handshake::ServerOptions, Config};
 
-async fn serve_one(listener: &Listener) -> Result<(), Box<dyn std::error::Error>> {
+async fn serve_one(listener: &TcpListener) -> Result<(), Box<dyn std::error::Error>> {
     let (stream, _) = listener.accept().await?;
     let options = ServerOptions::default();
     let mut socket = accept(stream, &options, Config::default()).await?;
@@ -103,11 +103,11 @@ receive at the same time, divide the connection. Any function that turns the
 stream into a reader and a writer will do:
 
 ```rust
-use ritsu::{future::try_join, io::Stream};
+use ritsu::{future::try_join, io::TcpStream};
 use ritsu_ws::{Error, WebSocket};
 
-async fn exchange(socket: WebSocket<Stream>) -> Result<(), Error> {
-    let (mut receiver, mut sender) = socket.into_split(Stream::into_split);
+async fn exchange(socket: WebSocket<TcpStream>) -> Result<(), Error> {
+    let (mut receiver, mut sender) = socket.into_split(TcpStream::into_split);
     let send = async { sender.send("one way").await };
     let receive = async {
         while let Some(message) = receiver.recv().await? {

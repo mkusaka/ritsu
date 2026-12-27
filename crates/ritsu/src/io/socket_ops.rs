@@ -14,11 +14,11 @@ pub(super) fn check(fd: &impl AsFd, mask: PollFlags) -> io::Result<()> {
 }
 
 impl Async<TcpListener> {
-    /// See [`Listener::bind`](super::Listener::bind).
+    /// See [`TcpListener::bind`](super::TcpListener::bind).
     pub fn bind(addr: SocketAddr) -> io::Result<Self> {
         Self::new(TcpListener::bind(addr)?)
     }
-    /// See [`Listener::accept`](super::Listener::accept).
+    /// See [`TcpListener::accept`](super::TcpListener::accept).
     pub async fn accept(&self) -> io::Result<(Async<TcpStream>, SocketAddr)> {
         let (s, a) = self.read_with(TcpListener::accept).await?;
         Ok((Async::new(s)?, a))
@@ -26,7 +26,7 @@ impl Async<TcpListener> {
 }
 
 impl Async<TcpStream> {
-    /// See [`Stream::connect`](super::Stream::connect).
+    /// See [`TcpStream::connect`](super::TcpStream::connect).
     pub async fn connect(addr: SocketAddr) -> io::Result<Self> {
         let domain = if addr.is_ipv4() {
             AddressFamily::INET

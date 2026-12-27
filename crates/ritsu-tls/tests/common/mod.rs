@@ -3,7 +3,7 @@
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
 use ritsu::{
     future::try_join,
-    io::{AsyncRead, AsyncWrite, Listener, PollRead, PollState, Stream},
+    io::{AsyncRead, AsyncWrite, PollRead, PollState, TcpListener, TcpStream},
     LocalExecutor,
 };
 use ritsu_tls::{rustls, Transport};
@@ -324,10 +324,10 @@ impl AsyncWrite for PipeWriter {
 }
 
 /// Both ends of a connection over loopback.
-pub async fn sockets() -> (Stream, Stream) {
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+pub async fn sockets() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
-    let (a, b) = try_join(Stream::connect(address), listener.accept())
+    let (a, b) = try_join(TcpStream::connect(address), listener.accept())
         .await
         .unwrap();
     (a, b.0)

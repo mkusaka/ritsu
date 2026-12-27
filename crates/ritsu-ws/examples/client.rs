@@ -1,15 +1,15 @@
 //! Send each argument as a text message and print the answers. See the
 //! `echo_server` example.
-use ritsu::{future::try_join, io::Stream, time::timeout, LocalExecutor};
+use ritsu::{future::try_join, io::TcpStream, time::timeout, LocalExecutor};
 use ritsu_ws::{connect, handshake::ClientRequest, CloseCode, Config, Message};
 use std::{error::Error, net::SocketAddr, time::Duration};
 
 async fn talk(address: SocketAddr, messages: Vec<String>) -> Result<(), Box<dyn Error>> {
-    let stream = Stream::connect(address).await?;
+    let stream = TcpStream::connect(address).await?;
     let request = ClientRequest::new(address.to_string(), "/");
     let socket = connect(stream, &request, Config::default()).await?;
     // Send without waiting for the answers.
-    let (mut receiver, mut sender) = socket.into_split(Stream::into_split);
+    let (mut receiver, mut sender) = socket.into_split(TcpStream::into_split);
     let send = async {
         for text in &messages {
             sender.send(text.as_str()).await?;

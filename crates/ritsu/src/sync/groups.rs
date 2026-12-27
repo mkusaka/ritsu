@@ -189,7 +189,7 @@ impl CountdownLatch {
 
 /// Tracks a changing number of work units. Clones share the count.
 ///
-/// Create a [`Worker`] for each unit before starting the work and before
+/// Create a [`WaitGuard`] for each unit before starting the work and before
 /// waiting. A wait on an empty group completes immediately.
 ///
 /// ```
@@ -221,10 +221,10 @@ impl WaitGroup {
     ///
     /// # Panics
     /// Panics if the count would overflow.
-    pub fn worker(&self) -> Worker {
+    pub fn worker(&self) -> WaitGuard {
         let registered = add_work(&mut self.0.lock().unwrap().remaining);
         assert!(registered, "worker count exhausted");
-        Worker(self.0.clone())
+        WaitGuard(self.0.clone())
     }
     /// Wait until no unit is left. Units that are added after that moment do not matter,
     /// even if this has not been polled since. Dropping the future changes nothing.
@@ -240,14 +240,14 @@ impl WaitGroup {
 /// One unit of work of a [`WaitGroup`]. Dropping it finishes the unit, also after a
 /// panic.
 #[must_use]
-pub struct Worker(Shared);
-impl Worker {
+pub struct WaitGuard(Shared);
+impl WaitGuard {
     /// Finish this unit. The same as dropping the worker.
     pub fn done(self) {
         drop(self);
     }
 }
-impl Drop for Worker {
+impl Drop for WaitGuard {
     fn drop(&mut self) {
         finish(&self.0);
     }

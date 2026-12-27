@@ -60,7 +60,7 @@ macro_rules! ritsu_socket {
         }
     )*};
 }
-ritsu_socket!(ritsu::io::UnixStream, ritsu::io::Stream);
+ritsu_socket!(ritsu::io::UnixStream, ritsu::io::TcpStream);
 
 struct TokioSocket<S>(S);
 impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Socket for TokioSocket<S> {
@@ -97,7 +97,7 @@ impl Host for Ritsu {
     type Sender = ritsu::channel::Sender<u64>;
     type Receiver = ritsu::channel::Receiver<u64>;
     type Unix = ritsu::io::UnixStream;
-    type Tcp = ritsu::io::Stream;
+    type Tcp = ritsu::io::TcpStream;
     fn spawn_on(&self, worker: usize, job: impl Future<Output = ()> + Send + 'static) {
         let task = if self.movable {
             self.spawner.spawn_preferred(worker, job)
@@ -132,7 +132,7 @@ impl Host for Ritsu {
         }
     }
     async fn tcp(mut accepted: impl FnMut(Self::Tcp) + Send) {
-        let listener = ritsu::io::Listener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let listener = ritsu::io::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
         println!("listening {}", listener.local_addr().unwrap());
         loop {
             let socket = listener.accept().await.unwrap().0;

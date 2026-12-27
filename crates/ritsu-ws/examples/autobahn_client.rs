@@ -1,13 +1,13 @@
 //! Echo client for the fuzzing server of the Autobahn test suite. It runs every
 //! case the server offers. See `scripts/autobahn.sh`.
-use ritsu::{io::Stream, time::timeout, LocalExecutor};
+use ritsu::{io::TcpStream, time::timeout, LocalExecutor};
 use ritsu_ws::{connect, handshake::ClientRequest, Config, Error, Message, WebSocket};
 use std::{net::SocketAddr, time::Duration};
 
 const AGENT: &str = "ritsu-ws";
 
-async fn open(address: SocketAddr, target: String) -> Result<WebSocket<Stream>, Error> {
-    let stream = Stream::connect(address).await?;
+async fn open(address: SocketAddr, target: String) -> Result<WebSocket<TcpStream>, Error> {
+    let stream = TcpStream::connect(address).await?;
     stream.set_nodelay(true)?;
     let request = ClientRequest::new(address.to_string(), target);
     connect(stream, &request, Config::default()).await

@@ -3,7 +3,7 @@
 use ritsu::{
     channel::{self, oneshot},
     coop::yield_now,
-    io::{IoDriver, Listener, Stream, UnixStream},
+    io::{IoDriver, TcpListener, TcpStream, UnixStream},
     time::{sleep, timeout},
     LocalExecutor, Runtime,
 };
@@ -49,12 +49,12 @@ fn local() -> LocalExecutor {
 async fn within<T>(future: impl Future<Output = T>) -> T {
     timeout(LIMIT, future).await.expect("lost a wake")
 }
-fn listener() -> (Listener, SocketAddr) {
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+fn listener() -> (TcpListener, SocketAddr) {
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
     (listener, address)
 }
-async fn echo(mut stream: Stream) {
+async fn echo(mut stream: TcpStream) {
     let mut bytes = [0; 64];
     loop {
         let n = stream.read(&mut bytes).await.unwrap();
@@ -64,7 +64,7 @@ async fn echo(mut stream: Stream) {
         stream.write_all(&bytes[..n]).await.unwrap();
     }
 }
-async fn trips(stream: &mut Stream, count: u32) {
+async fn trips(stream: &mut TcpStream, count: u32) {
     for i in 0..count {
         let mut bytes = [0; 4];
         stream.write_all(&i.to_le_bytes()).await.unwrap();
@@ -72,9 +72,9 @@ async fn trips(stream: &mut Stream, count: u32) {
         assert_eq!(bytes, i.to_le_bytes());
     }
 }
-async fn connected() -> (Stream, Stream) {
+async fn connected() -> (TcpStream, TcpStream) {
     let (listener, address) = listener();
-    let client = Stream::connect(address).await.unwrap();
+    let client = TcpStream::connect(address).await.unwrap();
     (client, listener.accept().await.unwrap().0)
 }
 /// Blocks the thread without knowing anything about Ritsu.
@@ -115,7 +115,7 @@ fn accepted_sockets_follow_their_tasks() {
         let clients: Vec<_> = (0..12)
             .map(|i| {
                 let task = async move {
-                    let mut stream = Stream::connect(address).await.unwrap();
+                    let mut stream = TcpStream::connect(address).await.unwrap();
                     trips(&mut stream, 50).await;
                 };
                 runtime.spawner().spawn_on(i % 3, task).unwrap()
@@ -263,7 +263,7 @@ fn a_blocked_worker_does_not_stop_the_others() {
         // Accept on worker zero, so that its queue knows the sockets first.
         let accepted = spawner
             .spawn_on(0, async move {
-                let client = Stream::connect(address).await.unwrap();
+                let client = TcpStream::connect(address).await.unwrap();
                 (client, listener.accept().await.unwrap().0)
             })
             .unwrap();
@@ -551,7 +551,7 @@ fn events_and_remote_wakes_arrive_together() {
         let client = runtime
             .spawner()
             .spawn_on(0, async move {
-                let mut stream = Stream::connect(address).await.unwrap();
+                let mut stream = TcpStream::connect(address).await.unwrap();
                 let mut sum = 0;
                 while let Ok(value) = receive.recv().await {
                     stream.write_all(&value.to_le_bytes()).await.unwrap();

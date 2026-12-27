@@ -3,7 +3,7 @@ mod common;
 use common::*;
 use ritsu::{
     future::{join, try_join},
-    io::{AsyncWrite, Listener, OwnedReadHalf, Stream},
+    io::{AsyncWrite, OwnedReadHalf, TcpListener, TcpStream},
 };
 use ritsu_tls::{rustls, Accepting, Acceptor, Connector};
 use std::{io, sync::Arc};
@@ -181,9 +181,9 @@ fn a_socket_survives_the_end_of_tls() {
         let ca = Authority::new();
         let connector = Connector::new(Arc::new(ca.client()));
         let acceptor = Acceptor::new(Arc::new(ca.server("localhost")));
-        let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
         let address = listener.local_addr().unwrap();
-        let (a, b) = try_join(Stream::connect(address), listener.accept())
+        let (a, b) = try_join(TcpStream::connect(address), listener.accept())
             .await
             .unwrap();
         let (mut client, mut server) = try_join(

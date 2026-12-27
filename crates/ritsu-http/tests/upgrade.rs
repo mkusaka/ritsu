@@ -2,7 +2,7 @@
 mod common;
 use common::{within, Script, Step};
 use ritsu::{
-    io::{AsyncRead, AsyncWrite, Listener, Stream, Transfer},
+    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream, Transfer},
     sync::CancellationToken,
     Runtime,
 };
@@ -170,7 +170,7 @@ fn connect_opens_a_tunnel_or_returns_the_refusal() {
 #[test]
 fn both_sides_switch_over_tcp_and_shutdown_waits_for_the_handler() {
     let runtime = Runtime::new(2, 16).unwrap();
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
     let stop = CancellationToken::new();
     let mut server = runtime.join_set();
@@ -178,7 +178,7 @@ fn both_sides_switch_over_tcp_and_shutdown_waits_for_the_handler() {
     let serving = serve(listener, runtime.spawner(), config, stop.clone(), echo);
     server.spawn(serving).ok().unwrap();
     within(async {
-        let stream = Stream::connect(address).await.unwrap();
+        let stream = TcpStream::connect(address).await.unwrap();
         let c = ClientConnection::new(stream, ConnectionConfig::default());
         let Upgrade::Accepted(_, mut stream) = c.upgrade("/chat", &offer()).await.unwrap() else {
             panic!("refused");

@@ -51,9 +51,9 @@ task runs on. In Ritsu, call `detach` for that. See
 
 | Task | Tokio | Ritsu |
 | --- | --- | --- |
-| Listen | `TcpListener::bind(a).await?` | `io::Listener::bind(a)?`, takes a `SocketAddr` |
-| Connect | `TcpStream::connect("host:80")` | `io::Stream::connect(address)`, or `Stream::connect_host` for a name |
-| UDP | `UdpSocket` | `io::Datagram` |
+| Listen | `TcpListener::bind(a).await?` | `io::TcpListener::bind(a)?`, takes a `SocketAddr` |
+| Connect | `TcpStream::connect("host:80")` | `io::TcpStream::connect(address)`, or `TcpStream::connect_host` for a name |
+| UDP | `UdpSocket` | `io::UdpSocket` |
 | Read and write at once | `split`, `into_split` | `split`, `into_split` |
 | Read lines | `BufReader::lines` | `io::BufReader::read_until`, with a limit |
 | Any stream | `AsyncRead`, polls | `io::AsyncRead`, async methods. [ritsu-compat](../crates/ritsu-compat/README.md) converts |
@@ -313,7 +313,7 @@ fn main() -> std::io::Result<()> {
 
 ## Networking
 
-`io::Listener` and `io::Stream` cover TCP. The
+`io::TcpListener` and `io::TcpStream` cover TCP. The
 [roundtrip example](../crates/ritsu/examples/roundtrip.rs) combines a task group
 and a timeout. The [counter example](../crates/ritsu/examples/counter.rs) is a
 small server with a bounded queue. [I/O and cancellation](io.md) describes

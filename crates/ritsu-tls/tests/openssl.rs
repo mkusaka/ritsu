@@ -1,7 +1,7 @@
 //! Interoperability with an independent TLS implementation, if installed.
 mod common;
 use common::*;
-use ritsu::io::Listener;
+use ritsu::io::TcpListener;
 use ritsu_tls::Acceptor;
 use std::{
     io::{self, Read, Write},
@@ -47,7 +47,7 @@ fn openssl_client_verifies_and_talks_to_the_server() {
     let acceptor = Acceptor::new(Arc::new(config));
 
     let output = run(async {
-        let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let child = Command::new("openssl")
             .args(["s_client", "-connect", &address])

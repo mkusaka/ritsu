@@ -1,5 +1,5 @@
 use ritsu::{
-    sync::{Condvar, Mutex, OnceCell, OnceLock},
+    sync::{Condvar, Mutex, OnceCell},
     LocalExecutor,
 };
 use std::{
@@ -41,7 +41,7 @@ fn cancelled_initializer_returns_the_turn_and_publication_survives_refill() {
 
 #[test]
 fn failure_and_panic_do_not_initialize() {
-    let cell = OnceLock::<usize>::new();
+    let cell = OnceCell::<usize>::new();
     let ex = LocalExecutor::new();
     assert_eq!(
         ex.run_until(cell.get_or_try_init(|| async { Err("retry") })),

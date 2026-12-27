@@ -4,11 +4,11 @@ TLS clients and servers over Ritsu byte streams. [rustls](https://docs.rs/rustls
 does all protocol and cryptographic work. This crate contains no unsafe code.
 
 ```rust,no_run
-use ritsu::io::{Listener, Stream};
+use ritsu::io::{TcpListener, TcpStream};
 use ritsu_tls::{rustls, Acceptor, Connector};
 use std::{io, sync::Arc};
 
-async fn ask(tcp: Stream, config: Arc<rustls::ClientConfig>) -> io::Result<Vec<u8>> {
+async fn ask(tcp: TcpStream, config: Arc<rustls::ClientConfig>) -> io::Result<Vec<u8>> {
     let name = "example.com".try_into().unwrap();
     let mut tls = Connector::new(config).connect(name, tcp).await?;
     tls.write_all(b"question").await?;
@@ -19,7 +19,7 @@ async fn ask(tcp: Stream, config: Arc<rustls::ClientConfig>) -> io::Result<Vec<u
     Ok(answer)
 }
 
-async fn answer(listener: Listener, config: Arc<rustls::ServerConfig>) -> io::Result<()> {
+async fn answer(listener: TcpListener, config: Arc<rustls::ServerConfig>) -> io::Result<()> {
     let (tcp, _) = listener.accept().await?;
     let mut tls = Acceptor::new(config).accept(tcp).await?;
     let mut question = [0; 8];

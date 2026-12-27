@@ -1,6 +1,6 @@
 //! Private drivers and controlled loopback comparisons for Linux.
 use super::*;
-use crate::{io::Stream, LocalExecutor};
+use crate::{io::TcpStream, LocalExecutor};
 use std::{cell::Cell, rc::Rc, thread, time::Instant};
 
 #[derive(Clone, Copy, Debug)]
@@ -12,7 +12,7 @@ enum Mode {
     Local,
 }
 
-async fn exchange(mut stream: Stream, client: bool, count: usize) -> Vec<u64> {
+async fn exchange(mut stream: TcpStream, client: bool, count: usize) -> Vec<u64> {
     let mut times = Vec::with_capacity(count);
     for i in 0..count + 256 {
         let sent = (i as u64).to_le_bytes();
@@ -33,7 +33,7 @@ async fn exchange(mut stream: Stream, client: bool, count: usize) -> Vec<u64> {
     times
 }
 
-fn endpoint(fd: TcpStream, client: bool, mode: Mode, count: usize) -> Vec<u64> {
+fn endpoint(fd: std::net::TcpStream, client: bool, mode: Mode, count: usize) -> Vec<u64> {
     fd.set_nonblocking(true).unwrap();
     fd.set_nodelay(true).unwrap();
     if matches!(mode, Mode::Interruptible | Mode::Local) {
@@ -41,7 +41,7 @@ fn endpoint(fd: TcpStream, client: bool, mode: Mode, count: usize) -> Vec<u64> {
         // Never label a fallback sample as the private driver.
         assert!(prepared.is_ok());
         return run_endpoint(prepared, |driver| {
-            let socket = Stream(Async::register(fd, driver).unwrap());
+            let socket = TcpStream(Async::register(fd, driver).unwrap());
             async move {
                 let work = exchange(socket, client, count);
                 if matches!(mode, Mode::Local) {
@@ -58,7 +58,7 @@ fn endpoint(fd: TcpStream, client: bool, mode: Mode, count: usize) -> Vec<u64> {
         _ => Reactor::create(),
     }
     .unwrap();
-    let socket = Stream(Async::register(fd, driver.clone()).unwrap());
+    let socket = TcpStream(Async::register(fd, driver.clone()).unwrap());
     let ex = LocalExecutor::new();
     let done = Rc::new(Cell::new(false));
     let signal = done.clone();
@@ -115,8 +115,8 @@ fn worker_epoll_placement() {
     ];
     for round in 0..if measure { 10 } else { 1 } {
         for mode in variants {
-            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             let server = listener.accept().unwrap().0;
             let peer = thread::spawn(move || endpoint(server, false, mode, count));
             let mut times = endpoint(client, true, mode, count);
@@ -269,11 +269,11 @@ fn drive_attached<F: Future>(driver: &Reactor, fd: Arc<OwnedFd>, future: F) -> F
 fn parked_root_handles_timer_socket_and_external_wakes() {
     use std::io::Write;
     let driver = Reactor::create().unwrap();
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut sender = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let reader = listener.accept().unwrap().0;
     reader.set_nonblocking(true).unwrap();
-    let mut stream = Stream(Async::register(reader, driver.clone()).unwrap());
+    let mut stream = TcpStream(Async::register(reader, driver.clone()).unwrap());
     let (tx, rx) = std::sync::mpsc::channel::<Waker>();
     let peer = thread::spawn(move || {
         let wake = rx.recv().unwrap();
@@ -446,7 +446,7 @@ fn local_fifo_services_busy_timer_external_and_socket_peers() {
 
 fn loaded_exchange(
     ex: &LocalExecutor,
-    socket: Stream,
+    socket: TcpStream,
     client: bool,
     count: usize,
     peers: usize,
@@ -473,7 +473,7 @@ fn loaded_exchange(
 }
 
 fn loaded_endpoint(
-    fd: TcpStream,
+    fd: std::net::TcpStream,
     client: bool,
     private: bool,
     count: usize,
@@ -485,12 +485,12 @@ fn loaded_endpoint(
         let prepared = prepare(interrupt_fd);
         assert!(prepared.is_ok());
         run_endpoint(prepared, |driver| {
-            let socket = Stream(Async::register(fd, driver).unwrap());
+            let socket = TcpStream(Async::register(fd, driver).unwrap());
             local_tasks(move |ex| loaded_exchange(ex, socket, client, count, peers))
         })
         .unwrap()
     } else {
-        let socket = Stream(Async::register(fd, Reactor::get().unwrap()).unwrap());
+        let socket = TcpStream(Async::register(fd, Reactor::get().unwrap()).unwrap());
         let ex = LocalExecutor::new();
         ex.run_until(loaded_exchange(&ex, socket, client, count, peers))
     }
@@ -510,8 +510,8 @@ fn loaded_epoll_placement() {
     ];
     for round in 0..if measure { cases.len() } else { 1 } {
         for (private, tx, rx) in cases {
-            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             let server = listener.accept().unwrap().0;
             let peer = thread::spawn(move || loaded_endpoint(server, false, private, count, rx));
             let mut times = loaded_endpoint(client, true, private, count, tx);

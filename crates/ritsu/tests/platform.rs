@@ -2,7 +2,7 @@
 //! kernel more than Ritsu, so they run on every platform in CI.
 use ritsu::{
     future::join,
-    io::{Datagram, Listener, Stream},
+    io::{TcpListener, TcpStream, UdpSocket},
     time::timeout,
     LocalExecutor,
 };
@@ -16,9 +16,9 @@ fn within<T>(future: impl Future<Output = T>) -> T {
 fn loopback() -> SocketAddr {
     ([127, 0, 0, 1], 0).into()
 }
-async fn connected() -> (Stream, Stream) {
-    let listener = Listener::bind(loopback()).unwrap();
-    let client = Stream::connect(listener.local_addr().unwrap()).await;
+async fn connected() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind(loopback()).unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).await;
     (client.unwrap(), listener.accept().await.unwrap().0)
 }
 fn lost(kind: ErrorKind) -> bool {
@@ -31,9 +31,9 @@ fn lost(kind: ErrorKind) -> bool {
 #[test]
 fn a_dropped_listener_resets_connections_it_did_not_accept() {
     within(async {
-        let listener = Listener::bind(loopback()).unwrap();
+        let listener = TcpListener::bind(loopback()).unwrap();
         let address = listener.local_addr().unwrap();
-        let mut client = Stream::connect(address).await.unwrap();
+        let mut client = TcpStream::connect(address).await.unwrap();
         drop(listener);
         let error = client.read(&mut [0]).await.unwrap_err();
         assert!(lost(error.kind()), "{error:?}");
@@ -41,7 +41,7 @@ fn a_dropped_listener_resets_connections_it_did_not_accept() {
 }
 
 /// Read to the end, or to the error that ends the connection.
-async fn rest(mut stream: Stream) -> (Vec<u8>, Result<(), ErrorKind>) {
+async fn rest(mut stream: TcpStream) -> (Vec<u8>, Result<(), ErrorKind>) {
     let mut received = Vec::new();
     let mut buffer = [0; 64];
     loop {
@@ -54,7 +54,7 @@ async fn rest(mut stream: Stream) -> (Vec<u8>, Result<(), ErrorKind>) {
 }
 
 /// A connection with input that the near side has not read, and output on its way.
-async fn unread() -> (Stream, Stream) {
+async fn unread() -> (TcpStream, TcpStream) {
     let (mut near, mut far) = connected().await;
     far.write_all(b"unread").await.unwrap();
     // Wait until the bytes are here.
@@ -93,8 +93,8 @@ fn small_writes_are_collected_by_default() {
 #[test]
 fn a_small_buffer_cuts_a_packet() {
     within(async {
-        let server = Datagram::bind(loopback()).unwrap();
-        let client = Datagram::bind(loopback()).unwrap();
+        let server = UdpSocket::bind(loopback()).unwrap();
+        let client = UdpSocket::bind(loopback()).unwrap();
         let address = server.local_addr().unwrap();
         for packet in [&b"long packet"[..], b"", b"next"] {
             client.send_to(packet, address).await.unwrap();
@@ -116,7 +116,7 @@ fn a_small_buffer_cuts_a_packet() {
 #[test]
 fn a_connected_datagram_hears_only_its_peer() {
     within(async {
-        let [near, peer, stranger] = [(); 3].map(|()| Datagram::bind(loopback()).unwrap());
+        let [near, peer, stranger] = [(); 3].map(|()| UdpSocket::bind(loopback()).unwrap());
         let address = near.local_addr().unwrap();
         near.connect(peer.local_addr().unwrap()).unwrap();
         stranger.send_to(b"stranger", address).await.unwrap();

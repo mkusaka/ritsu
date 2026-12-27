@@ -4,7 +4,7 @@ mod common;
 
 use common::{metric, read, Server, Site, Web};
 use ritsu::{
-    io::{IoDriver, SocketBuilder, Stream},
+    io::{IoDriver, SocketBuilder, TcpStream},
     stream::unfold,
     time::{sleep, timeout},
     LocalExecutor,
@@ -55,7 +55,7 @@ async fn send_with(
 
 /// Send bytes as they are and return everything until the end.
 async fn raw(server: &Server, text: &str) -> String {
-    let mut stream = Stream::connect(server.http).await.unwrap();
+    let mut stream = TcpStream::connect(server.http).await.unwrap();
     stream.write_all(text.as_bytes()).await.unwrap();
     let (mut all, mut piece) = (Vec::new(), [0; 4096]);
     while let Ok(n @ 1..) = stream.read(&mut piece).await {
@@ -75,7 +75,7 @@ async fn reaches(web: &Web, server: &Server, name: &str, value: u64) {
     }
 }
 
-async fn join(server: &Server, name: &str) -> WebSocket<Stream> {
+async fn join(server: &Server, name: &str) -> WebSocket<TcpStream> {
     // A small window, so that a client that does not read is noticed early.
     let socket = SocketBuilder::new().recv_buffer_size(4096);
     let stream = socket.connect(server.http).await.unwrap();
@@ -85,7 +85,7 @@ async fn join(server: &Server, name: &str) -> WebSocket<Stream> {
         .unwrap()
 }
 
-async fn text(socket: &mut WebSocket<Stream>) -> Option<String> {
+async fn text(socket: &mut WebSocket<TcpStream>) -> Option<String> {
     match socket.recv().await.unwrap() {
         Some(Message::Text(text)) => Some(text),
         None => None,
@@ -231,7 +231,7 @@ fn hostile_requests_are_refused() {
             let answer = send_with(&web, Method::Post, &url, origin, "").await;
             assert_eq!(answer.status, status);
         }
-        let stream = Stream::connect(host).await.unwrap();
+        let stream = TcpStream::connect(host).await.unwrap();
         let request = ClientRequest::new(host.to_string(), "/chat?name=a");
         let request = request.origin("http://evil.example");
         let refused = ritsu_ws::connect(stream, &request, Config::default()).await;
@@ -572,7 +572,7 @@ fn stop_beside_a_blocked_thread(what: &str, drain: Duration) -> Shutdown {
     ]);
     let web = site.web();
     let start = run(async {
-        let mut stuck = Stream::connect(server.http).await.unwrap();
+        let mut stuck = TcpStream::connect(server.http).await.unwrap();
         let request = format!("GET /chaos/{what} HTTP/1.1\r\nHost: localhost\r\n\r\n");
         stuck.write_all(request.as_bytes()).await.unwrap();
         // The probe has a connection of its own, which can land on the blocked
@@ -715,7 +715,7 @@ fn failures_before_a_request_are_logged_and_counted() {
             .await
             .starts_with("HTTP/1.1 400"));
         // Plain HTTP on the TLS port.
-        let mut stream = Stream::connect(server.https).await.unwrap();
+        let mut stream = TcpStream::connect(server.https).await.unwrap();
         let peer = stream.local_addr().unwrap();
         stream.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
         reaches(&web, &server, "demo_bad_heads_total", 1).await;

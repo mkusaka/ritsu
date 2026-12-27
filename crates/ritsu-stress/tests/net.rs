@@ -4,8 +4,8 @@
 use ritsu::Runtime;
 use ritsu::{
     io::{
-        Async, AsyncRead, AsyncWrite, Datagram, Listener, OwnedReadHalf, OwnedWriteHalf, PollRead,
-        PollState, PollWrite, Stream, Transfer, UnixDatagram, UnixStream,
+        Async, AsyncRead, AsyncWrite, OwnedReadHalf, OwnedWriteHalf, PollRead, PollState,
+        PollWrite, TcpListener, TcpStream, Transfer, UdpSocket, UnixDatagram, UnixStream,
     },
     time,
 };
@@ -195,7 +195,7 @@ macro_rules! split_streams {
     };
 }
 split_streams!(split_unix, UnixStream, false, UnixStream::pair().unwrap());
-split_streams!(split_tcp, Stream, true, block_on(tcp_pair()));
+split_streams!(split_tcp, TcpStream, true, block_on(tcp_pair()));
 
 /// Tasks share a descriptor. Each polls with a state of its own.
 #[test]
@@ -435,7 +435,7 @@ fn unix_datagrams() {
 #[test]
 fn udp_requests() {
     stress("udp_requests", |rng| {
-        let server = Datagram::bind(loopback()).unwrap();
+        let server = UdpSocket::bind(loopback()).unwrap();
         let address = server.local_addr().unwrap();
         let stop = ritsu::sync::CancellationToken::new();
         let token = stop.clone();
@@ -458,7 +458,7 @@ fn udp_requests() {
             };
             block_on(ritsu::future::race(work, token.cancelled()));
         });
-        let client = Datagram::bind(loopback()).unwrap();
+        let client = UdpSocket::bind(loopback()).unwrap();
         let connected = rng.chance(50);
         if connected {
             client.connect(address).unwrap();
@@ -505,14 +505,14 @@ fn connect_any_takes_the_first_that_answers() {
             return enough();
         }
         let listeners: Vec<_> = (0..rng.below(4))
-            .map(|_| Listener::bind(loopback()).unwrap())
+            .map(|_| TcpListener::bind(loopback()).unwrap())
             .collect();
         let mut addresses = Vec::new();
         let mut expected = None;
         for listener in &listeners {
             for _ in 0..rng.below(3) {
                 // Nobody listens on the address of a closed listener.
-                let gone = Listener::bind(loopback()).unwrap().local_addr().unwrap();
+                let gone = TcpListener::bind(loopback()).unwrap().local_addr().unwrap();
                 if listeners.iter().all(|l| l.local_addr().unwrap() != gone) {
                     addresses.push(gone);
                 }
@@ -524,9 +524,12 @@ fn connect_any_takes_the_first_that_answers() {
         let limit = Duration::from_secs(30);
         if rng.chance(30) {
             // A dropped attempt must not disturb the next one.
-            drop(block_on(maybe(rng, Stream::connect_any(&addresses, limit))));
+            drop(block_on(maybe(
+                rng,
+                TcpStream::connect_any(&addresses, limit),
+            )));
         }
-        let connected = local_ports(block_on(Stream::connect_any(&addresses, limit)));
+        let connected = local_ports(block_on(TcpStream::connect_any(&addresses, limit)));
         match (connected, expected) {
             (Ok(stream), Some(address)) => {
                 assert_eq!(stream.peer_addr().unwrap(), address, "not the first");
@@ -536,9 +539,9 @@ fn connect_any_takes_the_first_that_answers() {
             (Ok(_), None) => panic!("connected to nobody"),
         }
         let dead: Vec<_> = (0..rng.range(1, 3))
-            .map(|_| Listener::bind(loopback()).unwrap().local_addr().unwrap())
+            .map(|_| TcpListener::bind(loopback()).unwrap().local_addr().unwrap())
             .collect();
-        assert!(block_on(Stream::connect_any(&dead, limit)).is_err());
+        assert!(block_on(TcpStream::connect_any(&dead, limit)).is_err());
     });
 }
 

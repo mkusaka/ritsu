@@ -3,7 +3,7 @@ use crate::{log, metrics::Guard, server::App};
 use ritsu::{
     channel,
     process::{Command, Overflow},
-    sync::{CancellationToken, Worker},
+    sync::{CancellationToken, WaitGuard},
     time::timeout,
 };
 use std::{io, path::PathBuf, process::Stdio, sync::Arc};
@@ -19,7 +19,7 @@ pub struct Job {
     /// The request that stored the paste.
     pub request: String,
     /// Lets the shutdown wait for accepted jobs.
-    pub pending: Worker,
+    pub pending: WaitGuard,
 }
 
 /// Run queued jobs one after the other until the queue is closed and empty,

@@ -190,7 +190,6 @@ groups. Announce a large change here before it lands, and remove the row afterwa
 | Misses and counts of the task core prototype | crates/ritsu-core-proto, perf/ |
 | Contracts for its idle protocol and event role | crates/ritsu-core-proto/src/duty*, proofs/watch.rs, then driver.rs |
 | Its timers, then Unix sockets, UDP and user operations | crates/ritsu-core-proto/src/driver.rs and sys |
-| Defects found while documenting, then one sweep of public names | crates/ritsu/src: channel, io, primitives, sim, sync, time, and every user of these names |
 | What the cloud group left on its branch: reproduced faults first, then tests | Files that a fault concerns |
 
 Open, inherited from the cloud group:
@@ -361,7 +360,7 @@ allocations per 8,192 tasks. Fresh includes one new executor per batch of
 | Domain | P0 | P1 | P2 |
 | --- | --- | --- | --- |
 | Notification | AtomicWaker semantics, Event/Listener, Notify, WaitQueue, Parker/Unparker | Manual, auto-reset and versioned events | Profile contention before specializing |
-| Synchronization | Mutex, Semaphore, OwnedPermit, RwLock | OnceCell/OnceLock, Barrier, Condvar, CountdownLatch, WaitGroup | Phaser |
+| Synchronization | Mutex, Semaphore, OwnedPermit, RwLock | OnceCell, Barrier, Condvar, CountdownLatch, WaitGroup | Phaser |
 | Communication | One-shot, SPSC, MPSC, MPMC, bounded and unbounded channels | Rendezvous, broadcast, watch, async pipe | Priority channel, actor mailbox |
 | Task ownership | Task, Runnable, JoinHandle, AbortHandle, CancellationToken, TaskGroup and JoinSet | Scope, nursery, task-local storage | Supervisor |
 | Scheduling | Sleep, deadline, timeout, yield and cooperative budget | Interval, virtual clock, rate limiter | Workload-specific tuning |

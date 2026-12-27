@@ -9,7 +9,7 @@ mod common;
 use common::{metric, read, Server, Site, Web};
 use ritsu::{
     future::{either, join, Either},
-    io::{AsyncRead, AsyncWrite, IoDriver, SocketBuilder, Stream},
+    io::{AsyncRead, AsyncWrite, IoDriver, SocketBuilder, TcpStream},
     runtime::JoinSet,
     stream::unfold,
     sync::CancellationToken,
@@ -336,7 +336,7 @@ async fn rude(ctl: Arc<Ctl>, round: usize) -> Model {
     let host = ctl.http;
     while ctl.pause(150).await {
         let result = async {
-            let mut stream = Stream::connect(host).await?;
+            let mut stream = TcpStream::connect(host).await?;
             let head = match random.next_u64() % 4 {
                 0 => format!(
                     "PUT /pastes/never HTTP/1.1\r\nHost: {host}\r\nContent-Length: 900000\r\n\r\n"
@@ -418,7 +418,7 @@ impl Listener {
 async fn chat(ctl: Arc<Ctl>, id: usize, round: usize) -> Model {
     let name = format!("chat-{id}-{round}");
     if id % 2 == 0 {
-        let stream = Stream::connect(ctl.http).await;
+        let stream = TcpStream::connect(ctl.http).await;
         let Some(stream) = ctl.accept(stream, "chat connect") else {
             return Model::new();
         };
@@ -426,7 +426,7 @@ async fn chat(ctl: Arc<Ctl>, id: usize, round: usize) -> Model {
         converse(ctl, stream, host, name).await;
     } else {
         let secure = async {
-            let stream = Stream::connect(ctl.https).await?;
+            let stream = TcpStream::connect(ctl.https).await?;
             let server = ServerName::try_from("localhost").unwrap();
             ctl.connector.connect(server, stream).await
         };

@@ -62,13 +62,13 @@ mod on_ritsu {
     use super::*;
     use ritsu::{
         coop::yield_now,
-        io::{Listener, Stream},
+        io::{TcpListener, TcpStream},
         runtime::Spawner,
         time::sleep,
         Runtime,
     };
 
-    async fn echo(mut socket: Stream, owner: usize, payload: usize) {
+    async fn echo(mut socket: TcpStream, owner: usize, payload: usize) {
         let mut frame = vec![0; payload];
         while socket.read_exact(&mut frame).await.is_ok() {
             frame[0] = owner as u8;
@@ -81,7 +81,7 @@ mod on_ritsu {
     /// Connections go to the workers in turn, as with a plain spawn. Naming
     /// the worker only lets the reply report it.
     async fn accept(spawner: Spawner, workers: usize, payload: usize) {
-        let listener = Listener::bind(any_port()).unwrap();
+        let listener = TcpListener::bind(any_port()).unwrap();
         listening(listener.local_addr().unwrap());
         for owner in (0..workers).cycle() {
             let (socket, _) = listener.accept().await.unwrap();

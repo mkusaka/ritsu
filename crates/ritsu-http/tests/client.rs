@@ -1,7 +1,7 @@
 //! Client connections and the pool, over scripted streams and real sockets.
 mod common;
 use common::{within, Output, Script, Step};
-use ritsu::{io::Listener, sync::CancellationToken, Runtime};
+use ritsu::{io::TcpListener, sync::CancellationToken, Runtime};
 use ritsu_http::{
     proto::{Headers, Method, ParseError, Status},
     serve, Body, Client, ClientConfig, ClientConnection, Connect, ConnectionConfig, Error,
@@ -479,7 +479,7 @@ fn urls_and_hosts_are_checked_before_connecting() {
 
 #[test]
 fn client_and_server_agree_over_tcp() {
-    async fn echo(mut exchange: Exchange<ritsu::io::Stream>) -> Result<(), Error> {
+    async fn echo(mut exchange: Exchange<ritsu::io::TcpStream>) -> Result<(), Error> {
         if exchange.request().path() == "/early" {
             // Refuse without reading a body too large to drain.
             return exchange
@@ -494,7 +494,7 @@ fn client_and_server_agree_over_tcp() {
         Ok(())
     }
     let runtime = Runtime::new(2, 32).unwrap();
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let port = listener.local_addr().unwrap().port();
     let stop = CancellationToken::new();
     // Long enough that a busy machine never closes before the client reads.
@@ -733,12 +733,12 @@ fn waiting_for_a_place_times_out_and_failures_return_places() {
 
 #[test]
 fn limits_hold_under_concurrent_and_cancelled_requests() {
-    async fn slow(mut exchange: Exchange<ritsu::io::Stream>) -> Result<(), Error> {
+    async fn slow(mut exchange: Exchange<ritsu::io::TcpStream>) -> Result<(), Error> {
         ritsu::coop::yield_now().await;
         exchange.respond(Response::new(Status::OK).body("ok")).await
     }
     let runtime = Runtime::new(2, 64).unwrap();
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let stop = CancellationToken::new();
     let config = ServeConfig::default();

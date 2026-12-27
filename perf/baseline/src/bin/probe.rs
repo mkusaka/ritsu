@@ -35,14 +35,14 @@ fn until_closed() {
 mod on_ritsu {
     use super::*;
     use ritsu::{
-        io::{Listener, Stream},
+        io::{TcpListener, TcpStream},
         runtime::Spawner,
         time::sleep,
         Runtime,
     };
     use ritsu_http::{proto::Status, serve, Exchange, Response, ServeConfig};
 
-    async fn echo(mut socket: Stream) {
+    async fn echo(mut socket: TcpStream) {
         let mut frame = [0; SIZE];
         while socket.read_exact(&mut frame).await.is_ok() {
             if socket.write_all(&frame).await.is_err() {
@@ -51,7 +51,7 @@ mod on_ritsu {
         }
     }
 
-    async fn accept(listener: Listener) {
+    async fn accept(listener: TcpListener) {
         let spawner = Spawner::current().unwrap();
         loop {
             let (socket, _) = listener.accept().await.unwrap();
@@ -63,15 +63,15 @@ mod on_ritsu {
         let runtime = Runtime::new(WORKERS, 1024).unwrap();
         match work {
             "echo" | "accept" => {
-                let listener = Listener::bind(any_port()).unwrap();
+                let listener = TcpListener::bind(any_port()).unwrap();
                 println!("{}", listener.local_addr().unwrap());
                 runtime.spawn(accept(listener)).ok().unwrap().detach();
                 until_closed();
             }
             "http" => {
-                let listener = Listener::bind(any_port()).unwrap();
+                let listener = TcpListener::bind(any_port()).unwrap();
                 println!("{}", listener.local_addr().unwrap());
-                let handler = |mut exchange: Exchange<Stream>| async move {
+                let handler = |mut exchange: Exchange<TcpStream>| async move {
                     exchange.respond(Response::text(Status::OK, "hello")).await
                 };
                 let config = ServeConfig::default();

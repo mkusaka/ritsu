@@ -917,7 +917,7 @@ performance workspace enables Tokio synchronization.
 
 ## Once initialization and condition variables
 
-`sync::OnceCell` and its `sync::OnceLock` alias offer shared asynchronous
+`sync::OnceCell` offers shared asynchronous
 initialization. Construction is constant and notification state is lazy.
 One FIFO Mutex guard serializes initializers. Callers recheck after acquiring
 it. Failure, unwinding or cancellation releases the turn without publishing.

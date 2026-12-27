@@ -689,7 +689,7 @@ struct Broadcasts {
     latch: CountdownLatch,
     count: usize,
     group: WaitGroup,
-    workers: Vec<ritsu::sync::Worker>,
+    workers: Vec<ritsu::sync::WaitGuard>,
     /// Pending waits, by kind, and whether each was released.
     waits: BTreeMap<usize, (Kind, bool)>,
     next: usize,

@@ -115,11 +115,11 @@ fn files_and_names_need_no_private_pool() {
     });
     assert_eq!(rt.block_on(task.unwrap()).unwrap().unwrap(), b"shared!");
 
-    let listener = io::Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = io::TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let port = listener.local_addr().unwrap().port();
     rt.block_on(async {
         let fs = FileSystem::shared();
-        let peer = io::Stream::connect_host(fs, "127.0.0.1", port, LONG).await;
+        let peer = io::TcpStream::connect_host(fs, "127.0.0.1", port, LONG).await;
         assert_eq!(peer.unwrap().peer_addr().unwrap().port(), port);
         listener.accept().await.unwrap();
     });

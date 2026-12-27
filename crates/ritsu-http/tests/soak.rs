@@ -7,7 +7,7 @@
 mod kv_server;
 use kv_server::{config, handle, Store};
 use ritsu::{
-    io::{Listener, Stream},
+    io::{TcpListener, TcpStream},
     stream,
     sync::CancellationToken,
     time::timeout,
@@ -66,7 +66,7 @@ async fn misbehave(client: &Client<TcpConnector>, address: SocketAddr, step: u64
         "POST / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n",
         "",
     ];
-    let mut stream = Stream::connect(address).await.unwrap();
+    let mut stream = TcpStream::connect(address).await.unwrap();
     let text = raw[step as usize % raw.len()];
     stream.write_all(text.as_bytes()).await.unwrap();
     drop(stream);
@@ -80,7 +80,7 @@ async fn misbehave(client: &Client<TcpConnector>, address: SocketAddr, step: u64
 
 /// Serve many clients on this runtime and stop again.
 async fn round(runtime: &Runtime, steps: u64) -> ServeReport {
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
     let base = format!("http://{address}");
     let stop = CancellationToken::new();

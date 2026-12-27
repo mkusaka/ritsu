@@ -1,14 +1,14 @@
 # I/O and cancellation
 
-Use `ritsu::io::Listener` and `Stream` for nonblocking TCP. Ritsu drives Linux readiness through epoll and owns its monotonic timers. macOS uses kqueue. Remaining targets use async-io for descriptor readiness. A readiness event permits another syscall attempt. It does not transfer buffer ownership to a background driver. A cancelled write may have sent a prefix. Timeout checks the operation first and drops it on expiration.
+Use `ritsu::io::TcpListener` and `TcpStream` for nonblocking TCP. Ritsu drives Linux readiness through epoll and owns its monotonic timers. macOS uses kqueue. Remaining targets use async-io for descriptor readiness. A readiness event permits another syscall attempt. It does not transfer buffer ownership to a background driver. A cancelled write may have sent a prefix. Timeout checks the operation first and drops it on expiration.
 
 For regular files, submit owned work to `blocking::Pool`. A full queue rejects immediately. Dropping a result discards the output, including a late file read. Running synchronous operations continue. Explicit shutdown drains and joins workers from outside the pool. Dropping the pool closes admission and lets the threads exit after draining. Avoid waiting synchronously on the same pool from its workers.
 
 The simulator is independent of the OS. `sim::Clock` wakes timers in deadline and registration order when advanced. `internal::Driver` gives every prepared request a process-unique ID. Cancel before submission returns the buffer immediately. Cancel after submission records intent and retains the buffer until completion. Completion wins against a later cancel. Duplicate and stale IDs have no effect. Destroying a simulated driver represents quiescence. A real completion backend must obtain that guarantee from the kernel.
 
-## Datagram and local IPC
+## UDP and local sockets
 
-Use `Datagram::bind` with a socket address and pass one buffer per packet to
+Use `UdpSocket::bind` with a socket address and pass one buffer per packet to
 `recv_from` or `send_to`. Zero bytes are a valid UDP message. A short receive
 buffer can truncate a datagram. On Unix, `UnixStream::pair` provides an
 unnamed connected pair. Use `UnixListener::bind` and `UnixStream::connect`
@@ -51,7 +51,7 @@ The Async wrapper supports new, get_ref, into_inner, read_with, write_with,
 readable, writable and [poll forms](#hand-written-polling). It implements the operations used by Ritsu, not
 the entire async-io API. Do not use it with regular files or modify the
 shared descriptor's nonblocking flag. Stream supports TCP peer and local
-addresses, NODELAY, half-close and vectored writes. Datagram supports
+addresses, NODELAY, half-close and vectored writes. UdpSocket supports
 connected send and receive. Unix streams support half-close and vectored writes.
 
 Threads with the [worker driver](driver.md#timers) fire their own timers. For
@@ -827,7 +827,7 @@ other ecosystems' traits on them.
 
 ## Split streams
 
-`Stream::split` and `UnixStream::split` borrow a stream as a read half and a
+`TcpStream::split` and `UnixStream::split` borrow a stream as a read half and a
 write half for concurrent use within one task. `into_split` moves the halves to
 separate tasks through one shared allocation. All halves implement AsyncRead or
 AsyncWrite, so Transfer, CopyState and BufReader accept them. Use `as_ref` for
@@ -849,8 +849,8 @@ on drop.
 | Buffer sizes on an open socket | `set_recv_buffer_size`, `set_send_buffer_size` | Linux and macOS. The kernel can clamp them. Linux reports double |
 | TTL, NODELAY | `set_ttl`, `set_nodelay` | TTL covers IPv4 only |
 | Keepalive, linger | `set_keepalive`, `set_linger` | Linux and macOS |
-| Look at data without consuming it | `Stream::peek`, `Datagram::peek_from` | The next read returns the same data |
-| Broadcast and multicast | `Datagram::set_broadcast`, `join_multicast_v4` and related calls | Bind with address reuse for several receivers per host |
+| Look at data without consuming it | `TcpStream::peek`, `UdpSocket::peek_from` | The next read returns the same data |
+| Broadcast and multicast | `UdpSocket::set_broadcast`, `join_multicast_v4` and related calls | Bind with address reuse for several receivers per host |
 | Interoperate with std and other crates | `from_std`, `into_std`, AsFd, AsRawFd | The descriptor stays nonblocking |
 
 Zero linger resets the connection on close. A positive linger blocks the

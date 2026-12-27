@@ -2,7 +2,7 @@
 mod common;
 use common::within;
 use ritsu::{
-    io::{AsyncRead, AsyncWrite, Listener, Stream},
+    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream},
     sync::{CancellationToken, Notify},
     time::sleep,
     Runtime,
@@ -23,7 +23,7 @@ const SIZE: usize = 200_000;
 const PAUSE: Duration = Duration::from_millis(100);
 
 /// Read slowly until the end of the stream.
-async fn read_all(stream: &mut Stream) -> io::Result<Vec<u8>> {
+async fn read_all(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
     let mut all = Vec::new();
     let mut piece = [0; 4096];
     loop {
@@ -43,14 +43,14 @@ fn body(all: &[u8]) -> &[u8] {
 }
 
 /// Serve one test and require that shutdown stays clean.
-fn with_server<H, F, C>(handler: H, client: impl FnOnce(Stream, CancellationToken) -> C)
+fn with_server<H, F, C>(handler: H, client: impl FnOnce(TcpStream, CancellationToken) -> C)
 where
-    H: Fn(Exchange<Stream>) -> F + Send + Sync + 'static,
+    H: Fn(Exchange<TcpStream>) -> F + Send + Sync + 'static,
     F: std::future::Future<Output = Result<(), Error>> + Send + 'static,
     C: std::future::Future<Output = ()>,
 {
     let runtime = Runtime::new(2, 16).unwrap();
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
     let stop = CancellationToken::new();
     let mut config = ServeConfig::default();
@@ -59,7 +59,7 @@ where
     let serving = serve(listener, runtime.spawner(), config, stop.clone(), handler);
     server.spawn(serving).ok().unwrap();
     within(async {
-        client(Stream::connect(address).await.unwrap(), stop.clone()).await;
+        client(TcpStream::connect(address).await.unwrap(), stop.clone()).await;
         stop.cancel();
         let report = server.join_next().await.unwrap().1.unwrap().unwrap();
         assert_eq!((report.failed, report.aborted), (0, 0));
@@ -70,7 +70,7 @@ where
 fn a_late_pipelined_request_does_not_cut_off_the_last_response() {
     let (entered, release) = (Notify::new(), Notify::new());
     let (signal, gate) = (entered.clone(), release.clone());
-    let handler = move |mut exchange: Exchange<Stream>| {
+    let handler = move |mut exchange: Exchange<TcpStream>| {
         let (signal, gate) = (signal.clone(), gate.clone());
         async move {
             signal.notify_one();
@@ -94,7 +94,7 @@ fn a_late_pipelined_request_does_not_cut_off_the_last_response() {
 
 #[test]
 fn an_unread_body_does_not_cut_off_a_close_delimited_response() {
-    let handler = |mut exchange: Exchange<Stream>| async move {
+    let handler = |mut exchange: Exchange<TcpStream>| async move {
         exchange.start(Status::OK, Headers::new(), None).await?;
         exchange.write(&[b'x'; SIZE]).await
     };
@@ -110,7 +110,7 @@ fn an_unread_body_does_not_cut_off_a_close_delimited_response() {
 
 #[test]
 fn shutdown_of_an_idle_connection_keeps_its_last_response() {
-    let handler = |mut exchange: Exchange<Stream>| async move {
+    let handler = |mut exchange: Exchange<TcpStream>| async move {
         let response = Response::new(Status::OK).body(vec![b'x'; 50_000]);
         exchange.respond(response).await
     };
@@ -206,11 +206,11 @@ fn complete_output_is_flushed_and_closed_but_a_truncated_one_is_not() {
 
 #[test]
 fn a_long_idle_client_does_not_delay_shutdown() {
-    let handler = |mut exchange: Exchange<Stream>| async move {
+    let handler = |mut exchange: Exchange<TcpStream>| async move {
         exchange.respond(Response::new(Status::OK).body("ok")).await
     };
     let runtime = Runtime::new(2, 16).unwrap();
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
     let stop = CancellationToken::new();
     let mut config = ServeConfig::default();
@@ -221,8 +221,8 @@ fn a_long_idle_client_does_not_delay_shutdown() {
     let server = runtime.spawn(serving).unwrap();
     within(async {
         // One that never asked for anything and one that got an answer.
-        let mut silent = Stream::connect(address).await.unwrap();
-        let mut served = Stream::connect(address).await.unwrap();
+        let mut silent = TcpStream::connect(address).await.unwrap();
+        let mut served = TcpStream::connect(address).await.unwrap();
         let request = b"GET / HTTP/1.1\r\nHost: a\r\n\r\n";
         served.write_all(request).await.unwrap();
         served.read_exact(&mut [0; 12]).await.unwrap();
@@ -239,14 +239,14 @@ fn a_long_idle_client_does_not_delay_shutdown() {
 
 #[test]
 fn a_request_that_arrived_before_shutdown_is_answered() {
-    let handler = |mut exchange: Exchange<Stream>| async move {
+    let handler = |mut exchange: Exchange<TcpStream>| async move {
         exchange.respond(Response::new(Status::OK).body("ok")).await
     };
     // Never polled between the arrival and the shutdown.
     for spent in [0, 63, 64] {
         within(async {
-            let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
-            let mut client = Stream::connect(listener.local_addr().unwrap())
+            let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap())
                 .await
                 .unwrap();
             let (stream, _) = listener.accept().await.unwrap();

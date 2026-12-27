@@ -1,7 +1,7 @@
 use ritsu::{
     blocking::Pool,
     internal::Driver,
-    io::{Listener, Stream},
+    io::{TcpListener, TcpStream},
     sim::Clock,
     time, LocalExecutor,
 };
@@ -63,14 +63,14 @@ fn completion_wins_before_cancel() {
 #[test]
 fn loopback_and_deadlines() {
     let ex = LocalExecutor::new();
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let addr = listener.local_addr().unwrap();
     let server = ex.spawn_local(async move {
         let (mut s, _) = listener.accept().await.unwrap();
         s.write_all(b"R").await.unwrap();
     });
     ex.run_until(time::timeout(Duration::from_secs(5), async {
-        let mut s = Stream::connect(addr).await.unwrap();
+        let mut s = TcpStream::connect(addr).await.unwrap();
         let mut b = [0];
         assert_eq!(s.read(&mut b).await.unwrap(), 1);
         assert_eq!(b, *b"R");
@@ -113,9 +113,9 @@ fn blocking_admission_and_shutdown() {
 
 #[test]
 fn datagrams_preserve_packet_boundaries_and_peer() {
-    use ritsu::io::Datagram;
-    let a = Datagram::bind(([127, 0, 0, 1], 0).into()).unwrap();
-    let b = Datagram::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    use ritsu::io::UdpSocket;
+    let a = UdpSocket::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let b = UdpSocket::bind(([127, 0, 0, 1], 0).into()).unwrap();
     LocalExecutor::new()
         .run_until(time::timeout(Duration::from_secs(3), async {
             let mut buffer = [0; 8];
@@ -193,9 +193,9 @@ fn ready_socket_yields_within_the_poll_budget() {
     let ex = LocalExecutor::new();
     let (mut client, mut server) = ex
         .run_until(time::timeout(Duration::from_secs(20), async {
-            let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+            let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
             let addr = listener.local_addr().unwrap();
-            let mut client = Stream::connect(addr).await.unwrap();
+            let mut client = TcpStream::connect(addr).await.unwrap();
             let (server, _) = listener.accept().await.unwrap();
             client.write_all(&[1; BYTES]).await.unwrap();
             // Wait until every byte is ready.

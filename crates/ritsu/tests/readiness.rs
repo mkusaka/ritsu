@@ -107,16 +107,16 @@ fn connected_udp_and_partial_stream_shutdown() {
     use std::net::Shutdown;
     let ex = LocalExecutor::new();
     ex.run_until(time::timeout(LIMIT, async {
-        let a = io::Datagram::bind(([127, 0, 0, 1], 0).into()).unwrap();
-        let b = io::Datagram::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let a = io::UdpSocket::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let b = io::UdpSocket::bind(([127, 0, 0, 1], 0).into()).unwrap();
         a.connect(b.local_addr().unwrap()).unwrap();
         b.connect(a.local_addr().unwrap()).unwrap();
         let mut bytes = [0; 4];
         a.send(b"one").await.unwrap();
         assert_eq!(b.recv(&mut bytes).await.unwrap(), 3);
-        let server = io::Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let server = io::TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
         let addr = server.local_addr().unwrap();
-        let mut client = io::Stream::connect(addr).await.unwrap();
+        let mut client = io::TcpStream::connect(addr).await.unwrap();
         client.set_nodelay(true).unwrap();
         let (mut peer, source) = server.accept().await.unwrap();
         assert_eq!(client.peer_addr().unwrap(), addr);
@@ -255,8 +255,8 @@ fn wrappers_store_their_future_once_and_drop_it_on_completion() {
 #[test]
 fn candidate_order_and_absolute_timeout() -> std::io::Result<()> {
     let local = LocalExecutor::new();
-    let first = io::Listener::bind(([127, 0, 0, 1], 0).into())?;
-    let second = io::Listener::bind(([127, 0, 0, 1], 0).into())?;
+    let first = io::TcpListener::bind(([127, 0, 0, 1], 0).into())?;
+    let second = io::TcpListener::bind(([127, 0, 0, 1], 0).into())?;
     let a = first.local_addr()?;
     let b = second.local_addr()?;
     let pool = ritsu::fs::FileSystem::new(1, 4)?;
@@ -272,7 +272,7 @@ fn candidate_order_and_absolute_timeout() -> std::io::Result<()> {
             (&[][..], LIMIT),
         ] {
             assert_eq!(
-                io::Stream::connect_any(list, limit)
+                io::TcpStream::connect_any(list, limit)
                     .await
                     .err()
                     .unwrap()
@@ -281,10 +281,10 @@ fn candidate_order_and_absolute_timeout() -> std::io::Result<()> {
             );
         }
         let unavailable = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-        let peer = io::Stream::connect_any(&[unavailable, a, b], LIMIT).await?;
+        let peer = io::TcpStream::connect_any(&[unavailable, a, b], LIMIT).await?;
         assert_eq!(peer.peer_addr()?, a);
         let _ = first.accept().await?;
-        let peer = io::Stream::connect_host(&pool, "127.0.0.1", b.port(), LIMIT).await?;
+        let peer = io::TcpStream::connect_host(&pool, "127.0.0.1", b.port(), LIMIT).await?;
         assert_eq!(peer.peer_addr()?, b);
         let _ = second.accept().await?;
         Ok::<_, std::io::Error>(())
@@ -297,14 +297,14 @@ fn candidate_order_and_absolute_timeout() -> std::io::Result<()> {
 fn graceful_close_sends_fin_before_draining_the_final_reply() {
     let ex = LocalExecutor::new();
     ex.run_until(time::timeout(LIMIT, async {
-        let listener = io::Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let listener = io::TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
         let addr = listener.local_addr().unwrap();
         let peer = ex.spawn_local(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
             stream.write_all(&[1; 2049]).await.unwrap();
         });
-        let client = io::Stream::connect(addr).await.unwrap();
+        let client = io::TcpStream::connect(addr).await.unwrap();
         assert_eq!(
             client
                 .close_gracefully(2049, Instant::now() + LIMIT)

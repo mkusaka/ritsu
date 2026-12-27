@@ -2,7 +2,7 @@
 //! browser. Usage: http_server [port]
 use ritsu::{
     future::race,
-    io::{Listener, Stream},
+    io::{TcpListener, TcpStream},
     sync::CancellationToken,
     LocalExecutor, Runtime,
 };
@@ -28,7 +28,7 @@ document.querySelector("form").onsubmit = event => {
 </script>
 "#;
 
-async fn handle(mut exchange: Exchange<Stream>) -> Result<(), Error> {
+async fn handle(mut exchange: Exchange<TcpStream>) -> Result<(), Error> {
     let request = exchange.request();
     let response = match (&request.method, request.path()) {
         (_, "/echo") => return echo(exchange).await,
@@ -40,7 +40,7 @@ async fn handle(mut exchange: Exchange<Stream>) -> Result<(), Error> {
     exchange.respond(response).await
 }
 
-async fn echo(exchange: Exchange<Stream>) -> Result<(), Error> {
+async fn echo(exchange: Exchange<TcpStream>) -> Result<(), Error> {
     let options = ServerOptions {
         // The names of this server. Without them a hostile page could connect
         // through a name of its own that resolves to this address.
@@ -76,7 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or("8080")
         .parse()?;
     let runtime = Runtime::new(4, 1024)?;
-    let listener = Listener::bind(([127, 0, 0, 1], port).into())?;
+    let listener = TcpListener::bind(([127, 0, 0, 1], port).into())?;
     println!("Listening on http://{}", listener.local_addr()?);
     let serving = serve(
         listener,

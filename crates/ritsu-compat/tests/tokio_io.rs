@@ -1,5 +1,5 @@
 use ritsu::{
-    io::{AsyncRead, AsyncWrite, Listener, Stream},
+    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream},
     time::timeout,
     LocalExecutor,
 };
@@ -12,8 +12,8 @@ fn both_directions_work_without_a_tokio_runtime() {
     const TOTAL: usize = 1 << 20;
     let ex = LocalExecutor::new();
     ex.run_until(timeout(Duration::from_secs(20), async {
-        let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
-        let client = Stream::connect(listener.local_addr().unwrap())
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap())
             .await
             .unwrap();
         let (server, _) = listener.accept().await.unwrap();

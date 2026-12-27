@@ -1,5 +1,5 @@
 //! Socket options, peeking and conversion from and to std sockets.
-use super::{Async, Datagram, Listener, Stream};
+use super::{Async, TcpListener, TcpStream, UdpSocket};
 #[cfg(unix)]
 use super::{UnixDatagram, UnixListener, UnixStream};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -79,9 +79,9 @@ macro_rules! std_socket {
         }
     };
 }
-std_socket!(Listener, std::net::TcpListener);
-std_socket!(Stream, std::net::TcpStream);
-std_socket!(Datagram, std::net::UdpSocket);
+std_socket!(TcpListener, std::net::TcpListener);
+std_socket!(TcpStream, std::net::TcpStream);
+std_socket!(UdpSocket, std::net::UdpSocket);
 #[cfg(unix)]
 std_socket!(UnixListener, std::os::unix::net::UnixListener);
 #[cfg(unix)]
@@ -105,11 +105,11 @@ macro_rules! ttl {
         }
     };
 }
-ttl!(Listener);
-ttl!(Stream);
-ttl!(Datagram);
+ttl!(TcpListener);
+ttl!(TcpStream);
+ttl!(UdpSocket);
 
-impl Stream {
+impl TcpStream {
     /// Whether Nagle's algorithm is disabled.
     pub fn nodelay(&self) -> io::Result<bool> {
         self.0.get_ref().nodelay()
@@ -123,7 +123,7 @@ impl Stream {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-impl Stream {
+impl TcpStream {
     /// Whether TCP keepalive probes are enabled.
     pub fn keepalive(&self) -> io::Result<bool> {
         Ok(sockopt::socket_keepalive(self)?)
@@ -175,7 +175,7 @@ fn linger_from_os(linger: Duration) -> Duration {
     linger
 }
 
-impl Datagram {
+impl UdpSocket {
     /// The address set by [connect](Self::connect).
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
         self.0.get_ref().peer_addr()

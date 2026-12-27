@@ -3,7 +3,7 @@ mod common;
 use common::run;
 use ritsu::{
     future::{join, race},
-    io::{Listener, Stream, Transfer},
+    io::{TcpListener, TcpStream, Transfer},
     sync::CancellationToken,
     Runtime,
 };
@@ -19,7 +19,7 @@ use ritsu_ws::{
 };
 use std::{net::SocketAddr, time::Duration};
 
-async fn handle(mut exchange: Exchange<Stream>) -> Result<(), HttpError> {
+async fn handle(mut exchange: Exchange<TcpStream>) -> Result<(), HttpError> {
     if exchange.request().path() != "/echo" {
         return exchange.respond(Response::text(Status::OK, "page")).await;
     }
@@ -34,7 +34,7 @@ async fn handle(mut exchange: Exchange<Stream>) -> Result<(), HttpError> {
     Ok(echo(socket, shutdown).await?)
 }
 
-async fn echo(mut socket: WebSocket<Stream>, shutdown: CancellationToken) -> Result<(), Error> {
+async fn echo(mut socket: WebSocket<TcpStream>, shutdown: CancellationToken) -> Result<(), Error> {
     loop {
         let stop = async {
             shutdown.cancelled().await;
@@ -54,7 +54,7 @@ fn with_server<F: std::future::Future<Output = ()>>(
     client: impl FnOnce(SocketAddr, CancellationToken) -> F,
 ) -> usize {
     let runtime = Runtime::new(2, 16).unwrap();
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
     let stop = CancellationToken::new();
     let mut server = runtime.join_set();
@@ -71,7 +71,7 @@ fn with_server<F: std::future::Future<Output = ()>>(
     failed
 }
 
-async fn read_until(stream: &mut Stream, end: &str) -> String {
+async fn read_until(stream: &mut TcpStream, end: &str) -> String {
     let mut text = Vec::new();
     while !text.ends_with(end.as_bytes()) {
         let mut byte = [0];
@@ -87,7 +87,7 @@ async fn read_until(stream: &mut Stream, end: &str) -> String {
 #[test]
 fn an_endpoint_echoes_and_says_goodbye_on_shutdown() {
     let failed = with_server(|address, stop| async move {
-        let stream = Stream::connect(address).await.unwrap();
+        let stream = TcpStream::connect(address).await.unwrap();
         let request = ClientRequest::new(address.to_string(), "/echo")
             .origin(format!("http://{address}"))
             .protocol("echo");
@@ -108,7 +108,7 @@ fn an_endpoint_echoes_and_says_goodbye_on_shutdown() {
 #[test]
 fn a_refusal_is_an_ordinary_response_and_frames_may_come_early() {
     let failed = with_server(|address, _| async move {
-        let mut stream = Stream::connect(address).await.unwrap();
+        let mut stream = TcpStream::connect(address).await.unwrap();
         let head = |version: &str| {
             format!(
                 "GET /echo HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\n\
@@ -141,7 +141,7 @@ fn a_refusal_is_an_ordinary_response_and_frames_may_come_early() {
     assert_eq!(failed, 0);
 
     with_server(|address, _| async move {
-        let stream = Stream::connect(address).await.unwrap();
+        let stream = TcpStream::connect(address).await.unwrap();
         let request = ClientRequest::new(address.to_string(), "/echo").origin("http://evil");
         let result = connect(stream, &request, Config::default()).await;
         assert!(matches!(
@@ -154,7 +154,7 @@ fn a_refusal_is_an_ordinary_response_and_frames_may_come_early() {
 #[test]
 fn a_pooled_client_connection_upgrades_after_a_refusal() {
     let failed = with_server(|address, _| async move {
-        let stream = Stream::connect(address).await.unwrap();
+        let stream = TcpStream::connect(address).await.unwrap();
         let connection = ClientConnection::new(stream, ConnectionConfig::default());
         let request = ClientRequest::new(address.to_string(), "/echo").protocol("echo");
         // The page answers 200 instead of switching.
@@ -188,11 +188,11 @@ fn a_pooled_client_connection_upgrades_after_a_refusal() {
 #[test]
 fn a_client_checks_the_answer_and_limits_the_wait() {
     run(async {
-        let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
         let address = listener.local_addr().unwrap();
         let request = ClientRequest::new("a", "/");
         for silent in [false, true] {
-            let stream = Stream::connect(address).await.unwrap();
+            let stream = TcpStream::connect(address).await.unwrap();
             let (mut server, _) = listener.accept().await.unwrap();
             let connection = ClientConnection::new(stream, ConnectionConfig::default());
             let config = Config {

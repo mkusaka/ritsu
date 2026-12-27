@@ -1,5 +1,5 @@
 //! Independent read and write halves of a socket stream.
-use super::{AsyncRead, AsyncWrite, PollRead, PollState, PollWrite, Stream, Transfer};
+use super::{AsyncRead, AsyncWrite, PollRead, PollState, PollWrite, TcpStream, Transfer};
 use socket::{Share, Socket};
 use std::{
     fmt,
@@ -71,7 +71,7 @@ mod socket {
             }
         };
     }
-    socket!(super::Stream, std::net::TcpStream);
+    socket!(super::TcpStream, std::net::TcpStream);
     #[cfg(unix)]
     socket!(super::super::UnixStream, std::os::unix::net::UnixStream);
 
@@ -90,13 +90,13 @@ mod socket {
     }
 }
 
-/// Read half of a stream. [Stream::split] borrows the stream and returns
-/// `ReadHalf<&Stream>`. See [OwnedReadHalf] for the owned form.
+/// Read half of a stream. [TcpStream::split] borrows the stream and returns
+/// `ReadHalf<&TcpStream>`. See [OwnedReadHalf] for the owned form.
 #[derive(Debug)]
 pub struct ReadHalf<P>(P);
 
-/// Write half of a stream. [Stream::split] borrows the stream and returns
-/// `WriteHalf<&Stream>`, which does not shut down on drop. See
+/// Write half of a stream. [TcpStream::split] borrows the stream and returns
+/// `WriteHalf<&TcpStream>`, which does not shut down on drop. See
 /// [OwnedWriteHalf] for the owned form, which does.
 #[derive(Debug)]
 pub struct WriteHalf<P: Share> {
@@ -104,15 +104,15 @@ pub struct WriteHalf<P: Share> {
     shutdown_on_drop: bool,
 }
 
-/// Read half returned by [Stream::into_split]. The socket closes after both
+/// Read half returned by [TcpStream::into_split]. The socket closes after both
 /// halves are dropped. Dropping only this half leaves writes open.
-pub type OwnedReadHalf<S = Stream> = ReadHalf<Arc<S>>;
+pub type OwnedReadHalf<S = TcpStream> = ReadHalf<Arc<S>>;
 
-/// Write half returned by [Stream::into_split]. Dropping it shuts down the
+/// Write half returned by [TcpStream::into_split]. Dropping it shuts down the
 /// write direction, so the peer observes EOF while the read half continues.
 /// Cancelling a task that owns this half therefore also sends EOF. Use
 /// [forget](WriteHalf::forget) to keep the direction open.
-pub type OwnedWriteHalf<S = Stream> = WriteHalf<Arc<S>>;
+pub type OwnedWriteHalf<S = TcpStream> = WriteHalf<Arc<S>>;
 
 impl<P: Share> Drop for WriteHalf<P> {
     fn drop(&mut self) {
@@ -148,7 +148,7 @@ impl<S: Socket> std::error::Error for ReuniteError<S> {}
 
 impl<S: Socket> OwnedReadHalf<S> {
     /// Rebuild the stream without shutting down either direction, for
-    /// example to call [Stream::close_gracefully]. Fails if the halves came
+    /// example to call [TcpStream::close_gracefully]. Fails if the halves came
     /// from different streams.
     pub fn reunite(self, write: OwnedWriteHalf<S>) -> Result<S, ReuniteError<S>> {
         if !Arc::ptr_eq(&self.0, &write.stream) {
