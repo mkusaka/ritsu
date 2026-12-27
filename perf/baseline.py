@@ -24,6 +24,7 @@ prints the scenarios and the rules, which were fixed before the first run.
 Report joins the raw samples of all hosts, DIR/baseline-GROUP-HOST/GROUP.csv.
 """
 import argparse
+from collections import Counter
 import csv
 import math
 import os
@@ -628,6 +629,35 @@ def prototype_scaling(options):
     WORKERS = before
 
 
+def instructions(options):
+    """Instructions of one operation by function, from callgrind. Calls of the kernel are not seen."""
+    names = [case for case in MICRO if re.fullmatch(options.only, case[0])]
+    flags = {"CARGO_PROFILE_RELEASE_DEBUG": "line-tables-only"}
+    os.environ.update(flags)
+    build()
+    build_prototypes(options.runtimes)
+    for name, place, test, workers, able in names:
+        for runtime in options.runtimes:
+            if runtime == "go" or runtime not in able and not is_prototype(runtime):
+                continue
+            found = []
+            for count in (2000, 4000):
+                with tempfile.TemporaryDirectory() as directory:
+                    out = Path(directory) / "out"
+                    run("valgrind", "--tool=callgrind", f"--callgrind-out-file={out}", *program("bench", runtime),
+                        place, test, workers, 1, env=os.environ | {"BENCH_COUNT": str(count)}, stderr=subprocess.DEVNULL)
+                    text = run("callgrind_annotate", "--threshold=100", "--show-percs=no", out)
+                rows = re.findall(r"^\s*([\d,]+)\s+\S*?:(.+?)(?: \[[^\]]*\])?$", text, re.M)
+                found.append(Counter())
+                for value, function in rows:
+                    found[-1][function] += int(value.replace(",", ""))
+            each = {function: (found[1][function] - found[0][function]) / 2000 for function in found[1]}
+            print(f"\n**{name}, {runtime}: {sum(each.values()):.0f} instructions**\n\n| Instructions | Function |\n| ---: | --- |")
+            for function, value in sorted(each.items(), key=lambda part: -part[1])[:30]:
+                if value >= 2:
+                    print(f"| {value:.1f} | `{function[:150]}` |")
+
+
 # What each thread of a server did, the same for every runtime. The tracing costs time, so
 # the CPU times of such a run are only good to compare the threads.
 THREADS = """
@@ -838,7 +868,7 @@ def main():
     global WORKERS
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("group", choices=["counts", "micro", *SOCKETS, "plan", "report", "tighten",
-                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "dissect", "compare"])
+                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "dissect", "compare"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
     parser.add_argument("--rounds", type=int, default=5)
@@ -857,6 +887,8 @@ def main():
         return prototype_scaling(options)
     if options.group == "prototype-counts":
         return prototype_counts(options)
+    if options.group == "instructions":
+        return instructions(options)
     if options.group == "threads":
         return threads(options)
     if options.group == "dissect":

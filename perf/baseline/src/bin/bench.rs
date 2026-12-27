@@ -25,6 +25,11 @@ const PEERS: usize = 8;
 
 /// Repeat with more operations until one run takes the whole window.
 fn calibrated(window: Duration, mut run: impl FnMut(usize) -> Duration) -> f64 {
+    // A fixed number of operations, for a tool that counts instructions.
+    if let Ok(count) = std::env::var("BENCH_COUNT") {
+        run(count.parse().unwrap());
+        return 0.0;
+    }
     let mut count = 1000;
     loop {
         let time = run(count);
