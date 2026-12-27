@@ -732,8 +732,10 @@ fn competing_thieves<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
     let other=claim_step(q,Tracked(&mut *r),Tracked(&mut *l),!oldest,seen,true);
     assert(other.is_err());
     let Err(actual)=other else {assert(false);unreachable!()};
-    let (p,receipt)=take_step(q,Tracked(&mut *r),Tracked(&mut *l),id,Tracked(&mut lease));
-    release_step(q,Tracked(&mut *r),Tracked(&mut *l),id,Tracked(lease));
+    let (p,receipt)=release_transport!(
+        verus_exec_expr!(take_step(q,Tracked(&mut *r),Tracked(&mut *l),id,Tracked(&mut lease))),
+        verus_exec_expr!(release_step(q,Tracked(&mut *r),Tracked(&mut *l),id,Tracked(lease)))
+    );
     assert(r.slots =~= old(r).slots.insert(id,Phase::Free));
     let value=box_extract!(p,consume(p,receipt)).unwrap();
     (id,value,actual)
