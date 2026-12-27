@@ -2566,3 +2566,15 @@ Idle p50 ranges overlap (15.54–19.58, 16.19–19.19 and 16.08–21.06 µs).
 A shared runner and one outstanding task do not establish equivalence
 or explain the earlier batch regression. Keep the default unchanged.
 Reproduce with `cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin first_poll`.
+
+## External submission by batch size
+
+[Raw measurements](../perf/batch-scale-65b4662.csv) from [job 160989934198](https://github.com/mkusaka/ritsu/actions/runs/52066098751/job/160989934198) at 65b4662, shared AMD EPYC 7763 runner, Rust 1.101.0 release. Two workers, Ritsu stealing disabled. Each cell warms up with 8192 ready tasks then measures 8192 more. Batch sizes and variants rotate across nine rounds. Median nanoseconds per task, submission / through last join:
+
+| Batch | Dedicated reactor | Worker driver | Tokio |
+| --- | --- | --- | --- |
+| 1 | 3320 / 18545 | 4040 / 19728 | 3231 / 21726 |
+| 16 | 504 / 1437 | 748 / 1602 | 481 / 1703 |
+| 256 | 325 / 387 | 385 / 440 | 198 / 268 |
+
+The largest batch shows a gap during submission. Timing alone cannot distinguish wake overhead from interference by consumers. Run `python3 scripts/spawn-probe.py` on Linux to count submitter-side unpark attempts and parked driver claims in a disposable copy of HEAD. Instrumentation perturbs scheduling, so use uninstrumented builds for timing. The default remains unchanged.
