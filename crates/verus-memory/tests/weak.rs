@@ -31,6 +31,9 @@ fn reentrant_drop_sees_closed_anchor_and_releases_cycle() {
     drop(acquired);
     assert_eq!(drops.load(Ordering::Relaxed), 1);
     assert!(handle.upgrade().is_none());
+    let last = handle.clone();
+    drop(handle);
+    assert!(last.upgrade().is_none());
 }
 
 #[test]
@@ -70,6 +73,21 @@ fn unwinding_payload_does_not_poison_surviving_weak_handle() {
     let weak = a.downgrade();
     assert!(std::panic::catch_unwind(|| drop(a)).is_err());
     assert!(weak.upgrade().is_none());
+
+    // Mix head, tail and interior releases on the closed anchor.
+    let mut copies = vec![weak];
+    for step in 0..if cfg!(miri) { 16 } else { 256 } {
+        let index = (step * 17 + 2) % copies.len();
+        assert!(copies[index].upgrade().is_none());
+        if copies.len() == 1 || step % 3 != 2 {
+            copies.push(copies[index].clone());
+        } else {
+            drop(copies.swap_remove(index));
+        }
+    }
+    while let Some(last) = copies.pop() {
+        assert!(last.upgrade().is_none());
+    }
 }
 
 #[test]

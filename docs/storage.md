@@ -4679,3 +4679,25 @@ by three per input command plus the initial credit. The slab group
 and closed anchor callbacks can therefore use the same 3n + 1 bound
 through the final release. The unit excludes user callbacks and
 allocator work. An overcharging mutation tests the bound.
+
+### B393. Preserve a slab group's logical release right during retry
+
+The quiet suffix of Node::release can consume an arbitrary positive
+initial observation. A lost comparison returns both the current
+count and the same group ticket. Replay the native refresh_word
+branch, then use that ticket on the next attempt. Only the successful
+debit can remove the logical right. Both admission retirement and
+scoped cancellation call this wrapper. The control retries the stale
+word. Fair scheduling and eventual absence of interfering writers
+remain premises.
+
+### B394. Admit one logical group after a stale retain observation
+
+With admission open, a positive unsaturated observation and a
+positive unsaturated count, a losing retain must leave the ledger
+untouched. The native refresh branch uses the winner on the next
+attempt. The executable helper returns one non-admission group
+and preserves the key and the original admission. The scoped
+client uses it for both attempted claims. A control substitutes
+the old candidate for the winning count. Overflow remains outside
+this successful-retain theorem.

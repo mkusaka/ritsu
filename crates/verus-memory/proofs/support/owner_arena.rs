@@ -52,7 +52,7 @@ fn scoped_retire<T>(entry:&Counted<Node<T>>,key:Identity,closed:&mut bool,
         copy=verus_exec_expr!(entry.clone_once(Tracked(&mut current)).unwrap()),
         group=verus_exec_expr!({
             let n=loan.0.load(Tracked(&g.count));
-            claim_group(&loan.0,Tracked(&mut *g),n).unwrap().unwrap()
+            claim_quiet(&loan.0,Tracked(&mut *g),n)
         }),
         (copy,group),
     ).unwrap();
@@ -62,7 +62,7 @@ fn scoped_retire<T>(entry:&Counted<Node<T>>,key:Identity,closed:&mut bool,
     let changed=retire_once(closed);
     assert(changed);
     let n=body.0.load(Tracked(&g.count));
-    let removal=release_group(&body.0,Tracked(&mut *g),n,admission,key).unwrap();
+    let removal=release_quiet(&body.0,Tracked(&mut *g),n,admission,key);
     assert(removal.is_none() && !admitted(g));
     // The callback can try to reacquire the key before reading again.
     let ghost original=current;
@@ -76,7 +76,7 @@ fn scoped_retire<T>(entry:&Counted<Node<T>>,key:Identity,closed:&mut bool,
         clone=verus_exec_expr!(entry.clone_once(Tracked(&mut current)).unwrap()),
         extra=verus_exec_expr!({
             let n=other.0.load(Tracked(&g.count));
-            claim_group(&other.0,Tracked(&mut *g),n).unwrap().unwrap()
+            claim_quiet(&other.0,Tracked(&mut *g),n)
         }),
         (clone,extra),
     );
@@ -84,10 +84,73 @@ fn scoped_retire<T>(entry:&Counted<Node<T>>,key:Identity,closed:&mut bool,
     let observed=use_ref(callback);
     assert(*observed==pool.credit.resource().value().value.1);
     let after=body.0.load(Tracked(&g.count));
-    let last=release_group(&body.0,Tracked(&mut *g),after,ticket,key).unwrap();
+    let last=release_quiet(&body.0,Tracked(&mut *g),after,ticket,key);
     assert(last.is_none());
     let result=active.release(Tracked(current),|_:Node<T>| ()).unwrap_err();
     assert(result@.count.value()==2);
     result
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn release_quiet(counter:&PAtomicUsize,Tracked(g):Tracked<&mut Groups>,seen:usize,
+    ticket:Tracked<Group>,key:Identity)->(out:Option<Identity>)
+    requires live(counter,old(g)),held(old(g),&ticket@),key==old(g).key,seen>0,
+    ensures live(counter,final(g)),final(g).key==key,
+        final(g).auth.id()==old(g).auth.id(),
+        final(g).auth@==old(g).auth@.remove(ticket@.key()),
+        final(g).count.value()+1==old(g).count.value(),
+        admitted(final(g))==(admitted(old(g)) && ticket@.key()!=0),
+        out==if final(g).count.value()==0 {Some(key)} else {None},
+{
+    let mut candidate=seen;
+    let mut retained=ticket;
+    loop
+        invariant live(counter,g),held(g,&retained@),retained@==ticket@,
+            g.key==key,g.auth.id()==old(g).auth.id(),g.auth@==old(g).auth@,
+            g.count.value()==old(g).count.value(),candidate>0,
+        decreases if candidate==old(g).count.value() {0nat} else {1nat},
+    {
+        match release_group(counter,Tracked(&mut *g),candidate,retained,key) {
+            Ok(result)=>return result,
+            Err((actual,right))=>{
+                retained=right;
+                let loss:Result<usize,usize>=Err(actual);
+                let answer=refresh_word!(candidate,loss);
+                assert(answer.is_none() && candidate==actual);
+            },
+        }
+    }
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn claim_quiet(counter:&PAtomicUsize,Tracked(g):Tracked<&mut Groups>,seen:usize)
+    ->(out:Tracked<Group>)
+    requires live(counter,old(g)),admitted(old(g)),0<seen<usize::MAX,
+        0<old(g).count.value()<usize::MAX,
+    ensures live(counter,final(g)),admitted(final(g)),
+        final(g).auth.id()==old(g).auth.id(),final(g).key==old(g).key,
+        final(g).count.value()==old(g).count.value()+1,
+        held(final(g),&out@),out@.key()!=0,
+        final(g).auth@==old(g).auth@.insert(out@.key(),old(g).key),
+{
+    let mut candidate=seen;
+    loop
+        invariant live(counter,g),admitted(g),
+            g.key==old(g).key,g.auth.id()==old(g).auth.id(),g.auth@==old(g).auth@,
+            g.count.value()==old(g).count.value(),0<candidate<usize::MAX,
+        decreases if candidate==old(g).count.value() {0nat} else {1nat},
+    {
+        let attempt=claim_group(counter,Tracked(&mut *g),candidate);
+        let ghost before=candidate;
+        let next=refresh_word!(candidate,attempt);
+        if let Some(grant)=next {
+            return grant.unwrap();
+        }
+        assert(candidate!=before && candidate==g.count.value());
+    }
 }
 }

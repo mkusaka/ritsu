@@ -432,6 +432,9 @@ mod cancelled {
             assert_eq!(drops.load(Ordering::Relaxed), expected);
             drop(retained);
             assert!(observer.upgrade().is_none());
+            let last = observer.clone();
+            drop(observer);
+            assert!(last.upgrade().is_none());
             assert_eq!(drops.load(Ordering::Relaxed), 1);
         });
     }
@@ -486,4 +489,20 @@ mod handoff {
     fn last_group_releases_the_arena_before_its_retired_node() {
         loom::model(drain_last_group);
     }
+}
+
+#[test]
+fn copied_observer_survives_a_racing_closed_anchor_debit() {
+    loom::model(|| {
+        let owner = weak::StrongWithWeak::new(1);
+        let observer = owner.downgrade();
+        drop(owner);
+        let other = observer.clone();
+        let release = thread::spawn(move || drop(other));
+        let last = observer.clone();
+        drop(observer);
+        assert!(last.upgrade().is_none());
+        release.join().unwrap();
+        assert!(last.upgrade().is_none());
+    });
 }

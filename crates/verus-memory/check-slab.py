@@ -177,6 +177,11 @@ def verify(directory, verifier, owner, exact):
          "let result:Tracked<Pool<Node<T>>> = Tracked(current)", "assert(result@.count.value()==2)"),
         ("scoped_retire", "let rejected=group_claim!(\n        @steps *closed,",
          "let rejected=group_claim!(\n        @steps false,", "assert(!*closed)"),
+        ("release_quiet", "let loss:Result<usize,usize>=Err(actual);",
+         "let loss:Result<usize,usize>=Err(candidate);", "assert(answer.is_none() && candidate==actual)"),
+        ("claim_quiet", "let next=refresh_word!(candidate,attempt);",
+         "let mut stale=candidate; let next=refresh_word!(stale,attempt);",
+         "assert(candidate!=before && candidate==g.count.value())"),
         ("hold_table", "let rest=root.release(Tracked(roots),|_:Table<T>| ()).unwrap_err()",
          "let rest:Tracked<Pool<Table<T>>> = Tracked(roots)", "assert(rest@.count.value()==1)"),
         ("drain_existing", "spent=spent+attempts;", "spent=spent+attempts+1;", "assert(spent+handles.len()<=3*i+1)"),
@@ -190,4 +195,4 @@ def verify(directory, verifier, owner, exact):
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or assertion not in mutant.stdout):
             raise RuntimeError(f"unexpected ownership mutation for {function}: {mutant.stdout}")
-    print("Slab projection matched. Four missing debits, reopened claim and incorrect cost rejected.")
+    print("Slab projection matched. Four missing debits, reopened claim, two stale retries and incorrect cost rejected.")
