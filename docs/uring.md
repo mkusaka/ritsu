@@ -1272,3 +1272,28 @@ A mutation bypassing the debit must fail the occupied-slot equation.
 status to the claimed value. A missing value cannot produce a status.
 [Descriptor retirement](../crates/ritsu/proofs/flight_descriptor.rs)
 carries that status past the consumption of the descriptor permission.
+
+### Cached reads after the active claim change
+
+[Paired builds](https://github.com/mkusaka/ritsu/actions/runs/52093222927)
+compare 201b076b (A) with cdd1a8e6 (B) using Rust 1.100.1, release
+builds in separate target directories and the same lockfile and depth
+harness. Both runners used logical CPUs 0 and 1 and required native
+io_uring. Each process rotated engines, discarded warmup and ran seven
+rounds of 4,096 cached 4 KiB reads at each depth. Tokio and smol use
+blocking tasks for these files.
+
+| CPU and build order | Depth | Native A | Native B | Blocking B | Tokio B | smol B | Native B wave p99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Xeon 8573C ABBA | 8 | 3231 | 3173 | 3165 | 6192 | 3028 | 34.05 µs |
+| Xeon 8573C ABBA | 32 | 1889 | 1786 | 1900 | 6135 | 3763 | 70.41 µs |
+| EPYC 9V45 BAAB | 8 | 3673 | 3628 | 3872 | 8376 | 3368 | 41.34 µs |
+| EPYC 9V45 BAAB | 32 | 2255 | 2214 | 2440 | 10029 | 4987 | 86.57 µs |
+
+Times are median elapsed nanoseconds per read except the last column,
+which gives the median of the round-level wave p99s. Each cell covers
+14 rounds in two processes. Native elapsed time decreased by 1.2% to
+5.4%. Control engines varied as well. These shared hosts cannot isolate
+the effect of the claim change or establish cold storage latency.
+Replay the [448 samples](../perf/depth-cdd1a8e6.csv) with
+`python3 perf/depth_report.py`.
