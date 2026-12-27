@@ -483,7 +483,7 @@ fn nested_rights<T>(a:T,b:T,c:T,d:T,e:T)->(out:(T,T,T,T,T))
 verus! {
 // Hold the detached tail across live queue reuse and an arbitrary
 // serialized history, then resume the suspended notification.
-pub fn delayed_peer(first:usize,peer:usize,newcomer:usize,edits:&Vec<Edit>,retire:bool)
+fn delayed_peer(first:usize,peer:usize,newcomer:usize,edits:&Vec<Edit>,retire:bool)
     ->(out:(usize,usize,Registry))
     ensures out.0==newcomer,out.1==peer,
         btree_map_wf(&out.2.tail),fifo(out.2.head,out.2.tail@),
