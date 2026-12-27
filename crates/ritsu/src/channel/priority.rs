@@ -1,7 +1,8 @@
 //! Bounded priority MPMC. Higher priority bytes are served first and
-//! equal priorities preserve commit order. A continuous higher priority
-//! stream can starve lower priorities. Pending sends have no reserved
-//! capacity or priority until they commit.
+//! equal priorities preserve commit order. Higher priorities can delay
+//! accepted messages until the arrival counter is exhausted. Exhaustion
+//! closes admission and leaves queued messages readable. There is no
+//! latency guarantee. Pending sends have no reserved capacity or priority.
 use super::{RecvError, SendError, TryRecvError, TrySendError};
 use crate::primitives::DeferredEvent;
 use std::{
@@ -250,5 +251,28 @@ impl<T> Receiver<T> {
                 Err(TryRecvError::Empty) => super::wait_for_retry(listener).await,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overtaking_stops_at_the_last_serial_and_retains_the_original_value() {
+        let (tx, rx) = bounded(2);
+        tx.shared().state.lock().unwrap().next = u64::MAX - 2;
+        tx.try_send(0, "old").unwrap();
+        for value in ["a", "b"] {
+            tx.try_send(1, value).unwrap();
+            assert_eq!(rx.try_recv(), Ok((1, value)));
+        }
+        assert!(tx.is_closed());
+        let rejected = tx.try_send(1, "c");
+        assert_eq!(rejected, Err(TrySendError::Closed("c")));
+        assert_eq!(rx.try_recv(), Ok((0, "old")));
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+        assert_eq!(tx.shared().state.lock().unwrap().next, 0);
+        assert!(tx.is_closed());
     }
 }

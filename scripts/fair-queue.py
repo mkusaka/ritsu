@@ -469,6 +469,50 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
     exact(channel, "fn ready(&self,state:", """
         retry_ready(SEND,state.closed,state.queue.len(),self.shared.limit)
     """)
+    exact(priority, "fn send_now(", """
+        let shared=self.shared();
+        let mut state=shared.state.lock().unwrap();
+        if state.closed{
+            if metered{crate::coop::spend();}
+            return Err(TrySendError::Closed(value));
+        }
+        if state.queue.len()>=shared.limit{return Err(TrySendError::Full(value));}
+        let State{queue,next,closed,}=&mut *state;
+        let first=queue.is_empty();
+        let exhausted=enqueue(queue,next,priority,value);
+        *closed=exhausted;
+        drop(state);
+        if metered{crate::coop::spend();}
+        if exhausted{shared.notify_closed();}
+        else if first{shared.readable.notify_guarded();}
+        Ok(())
+    """)
+    exact(priority, "fn recv_now(", """
+        let shared=self.shared();
+        let mut state=shared.state.lock().unwrap();
+        let full=state.queue.len()==shared.limit;
+        let Some((_,payload))=extract(&mut state.queue) else{
+            return Err(if state.closed{
+                if metered{crate::coop::spend();}
+                TryRecvError::Closed
+            }else{TryRecvError::Empty});
+        };
+        if state.queue.is_empty(){state.next=0;}
+        drop(state);
+        if metered{crate::coop::spend();}
+        if full{shared.writable.notify_guarded();}
+        Ok(payload)
+    """)
+    exact(priority, "fn close(&self,discard:bool)", """
+        let mut state=self.state.lock().unwrap();
+        let changed=!state.closed;
+        state.closed=true;
+        let retired=discard.then(||detach(&mut state.queue));
+        drop(state);
+        if changed{self.notify_closed();}
+        if let Some(values)=retired{crate::primitives::run_batch(values.into_values(),drop);}
+        changed
+    """)
     exact(priority, "fn try_send(", "self.send_now(priority,value,false)")
     exact(priority, "fn try_recv(", "self.recv_now(false)")
     # Only the closed branches are sound after receiver retirement. A
@@ -528,10 +572,6 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         (priority, "loop{std::future::poll_fn(crate::coop::poll_available).await;match self.recv_now(true){"),
         (priority, "let listener=self.shared().writable.listen();match self.send_now(priority,value,true){"),
         (priority, "let listener=self.shared().readable.listen();match self.recv_now(true){"),
-        (priority, "if state.closed{if metered{crate::coop::spend();}return Err(TrySendError::Closed(value));}"),
-        (priority, "return Err(if state.closed{if metered{crate::coop::spend();}TryRecvError::Closed"),
-        (priority, "*closed=exhausted;drop(state);if metered{crate::coop::spend();}if exhausted{shared.notify_closed();}"),
-        (priority, "drop(state);if metered{crate::coop::spend();}if full{shared.writable.notify_guarded();}"),
         (mailbox, "loop{std::future::poll_fn(crate::coop::poll_available).await;value=match resolve_send(self.send_now(value,true)){"),
         (mailbox, "loop{std::future::poll_fn(crate::coop::poll_available).await;if let Some(done)=resolve_receive(self.inner.recv_now(true)){"),
         (mailbox, "if done.is_err(){crate::coop::spend();}return done.map_err(SendError);"),
@@ -584,6 +624,9 @@ if __name__ == "__main__":
     )]
     check(*inputs)
     changes = [
+        (7, "ifstate.queue.is_empty(){state.next=0;}", "state.next=0;"),
+        (7, "*closed=exhausted;", "*closed=false;"),
+        (7, "discard.then(||detach(&mutstate.queue))", "Some(detach(&mutstate.queue))"),
         (11, "super::wait_for_retry(wait).await", "wait.await"),
         (11, "crate::coop::spend();", ""),
         (2, "immediate&&result.is_ready()", "result.is_ready()"),

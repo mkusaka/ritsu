@@ -981,10 +981,17 @@ proof fn terminal_service(model:TempPred<Turn>,persistent:bool)
 verus! {
 struct Window { turn:Turn,allowance:nat }
 
+// With the head and selections fixed, removing supply increases the
+// rank only if an overdue head loses its final available item.
+spec fn setback(q:Prefix,after:usize)->nat {
+    if q.overdue.contains(q.head) && q.available>0 && after==0 {1nat} else {0nat}
+}
+
 spec fn swapped(s:Window,t:Window)->bool {
     &&& valid(s.turn.q) && !s.turn.q.writer && !done()(s.turn)
     &&& s.turn.q.available>s.turn.q.overdue.len()
-    &&& (t.allowance+1==s.allowance || (cfg!(repeat_swap_control) && t.allowance==s.allowance))
+    &&& (t.allowance+setback(s.turn.q,0)==s.allowance
+        || (cfg!(repeat_swap_control) && t.allowance==s.allowance))
     &&& t.turn.last==Event::Other
     &&& t.turn.q==(Prefix{available:0,..s.turn.q})
 }
@@ -992,7 +999,8 @@ spec fn swapped(s:Window,t:Window)->bool {
 fn physical_reader_batch<T>(fifo:&mut std::collections::VecDeque<T>,
     out:&mut std::collections::VecDeque<T>,reserved:usize,Ghost(s):Ghost<Window>)
     ->(result:(bool,Ghost<Window>))
-    requires valid(s.turn.q),!s.turn.q.writer,!done()(s.turn),s.allowance>0,
+    requires valid(s.turn.q),!s.turn.q.writer,!done()(s.turn),
+        old(fifo)@.len()>reserved ==> setback(s.turn.q,0)<=s.allowance,
         old(fifo)@.len()==s.turn.q.available,old(out)@.len()==0,
         s.turn.q.overdue.len()<=reserved,
     ensures result.0==(old(fifo)@.len()>reserved),
@@ -1007,7 +1015,7 @@ fn physical_reader_batch<T>(fifo:&mut std::collections::VecDeque<T>,
     if unreserved(fifo.len(),reserved)==0 {return (false,Ghost(s));}
     batch_transfer::swap(fifo,out);
     let ghost q=Prefix{available:0,..s.turn.q};
-    let ghost t=Window{turn:Turn{q,last:Event::Other},allowance:(s.allowance-1) as nat};
+    let ghost t=Window{turn:Turn{q,last:Event::Other},allowance:(s.allowance-setback(s.turn.q,q.available)) as nat};
     assert(covers(q.live.difference(q.selected),q.selected,0));
     (true,Ghost(t))
 }
@@ -1016,7 +1024,8 @@ fn physical_reader_batch<T>(fifo:&mut std::collections::VecDeque<T>,
 // Once a peer took the offer, dropping its sender is a stuttering step.
 spec fn revoked(s:Window,t:Window)->bool {
     &&& valid(s.turn.q) && !s.turn.q.writer && !done()(s.turn)
-    &&& t.allowance+1==s.allowance && t.turn.last==Event::Other
+    &&& t.allowance+setback(s.turn.q,t.turn.q.available)==s.allowance
+    &&& t.turn.last==Event::Other
     &&& t.turn.q.available+1==s.turn.q.available
     &&& t.turn.q==(Prefix{available:t.turn.q.available,..s.turn.q})
 }
@@ -1026,7 +1035,8 @@ fn physical_offer_withdrawal<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTre
     requires btree_map_wf(old(writers)),btree_map_wf(old(offers)),
         old(writers)@.dom()==old(offers)@.dom(),old(offers)@.dom().len()==s.turn.q.available,
         valid(s.turn.q),!s.turn.q.writer,!done()(s.turn),
-        old(offers)@.contains_key(id) ==> s.allowance>0,
+        old(offers)@.contains_key(id) && s.turn.q.available==1 && s.turn.q.overdue.contains(s.turn.q.head)
+            ==> s.allowance>0,
     ensures btree_map_wf(final(writers)),btree_map_wf(final(offers)),
         final(writers)@==old(writers)@.remove(id),final(offers)@==old(offers)@.remove(id),
         final(writers)@.dom()==final(offers)@.dom(),final(offers)@.dom().len()==out.2@.turn.q.available,
@@ -1041,7 +1051,7 @@ fn physical_offer_withdrawal<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTre
     let value=withdraw(offers,id);
     let ghost remaining=offers@.dom().len() as usize;
     let ghost q=Prefix{available:remaining,..s.turn.q};
-    let ghost t=Window{turn:Turn{q,last:Event::Other},allowance:(s.allowance-1) as nat};
+    let ghost t=Window{turn:Turn{q,last:Event::Other},allowance:(s.allowance-setback(s.turn.q,q.available)) as nat};
     proof {
         assert(writers@.dom() =~= offers@.dom());
         assert(offers@.dom() =~= old(offers)@.dom().remove(id));
@@ -1061,7 +1071,7 @@ spec fn window_step()->ActionPred<Window>{
     |s:Window,t:Window|swapped(s,t) || revoked(s,t) || (s.allowance==t.allowance && queue_next()(s.turn,t.turn))
 }
 spec fn window_rank(s:Window)->nat{
-    if done()(s.turn) {0nat} else {remaining(s.turn)+4*s.allowance}
+    if done()(s.turn) {0nat} else {remaining(s.turn)+2*s.allowance}
 }
 spec fn window_duties()->progress::Duties<Window,Role>{
     progress::Duties{next:window_step(),service:|s:Window,t:Window|service()(s.turn,t.turn),
@@ -1078,8 +1088,14 @@ proof fn window_descent(s:Window,t:Window)
     if swapped(s,t) || revoked(s,t) {
         assert(s.turn.q.live.len()>0);
         assert(!done()(t.turn));
-        assert(phase(t.turn.q)<=3);
-        assert(window_rank(t)<window_rank(s));
+        let cost=setback(s.turn.q,t.turn.q.available);
+        assert(phase(t.turn.q)==phase(s.turn.q)+cost);
+        if cost>0 {
+            assert(window_rank(t)<window_rank(s));
+        } else {
+            assert(role(s.turn)==role(t.turn));
+            assert(!service()(s.turn,t.turn));
+        }
     } else {
         descent(s.turn,t.turn);
         assert(done()(s.turn) ==> done()(t.turn));
@@ -1321,7 +1337,8 @@ fn reclaim_offer<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,Of
     requires claim_table(old(offers)@,*old(r)),btree_map_wf(old(writers)),btree_map_wf(old(offers)),
         old(writers)@.dom()==old(offers)@.dom(),old(offers)@.dom().len()==s.turn.q.available,
         valid(s.turn.q),!s.turn.q.writer,!done()(s.turn),
-        old(r).contains_key(id) ==> s.allowance>0,
+        old(r).contains_key(id) && s.turn.q.available==1 && s.turn.q.overdue.contains(s.turn.q.head)
+            ==> s.allowance>0,
     ensures claim_table(final(offers)@,*final(r)),btree_map_wf(final(writers)),btree_map_wf(final(offers)),
         final(writers)@==old(writers)@.remove(id),final(offers)@==old(offers)@.remove(id),
         final(writers)@.dom()==final(offers)@.dom(),final(offers)@.dom().len()==out.2@.turn.q.available,

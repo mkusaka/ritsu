@@ -613,6 +613,15 @@ if "$verus" "${tla_args[@]}" --cfg repeat_swap_control --verify-root --verify-fu
     exit 1
 fi
 echo "Rejected whole-queue swaps that do not consume interference allowance"
+priority_service="$root/temporal/priority_service.rs"
+"$verus" "${tla_args[@]}" "$priority_service"
+if "$verus" "${tla_args[@]}" --cfg reset_nonempty_control --verify-root --verify-function descent "$priority_service" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(rank(t)<=rank(s))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo "Rejected priority overtaking without spending an arrival serial"
 
 # Restore loans.rs after the negative allocation-transfer control. Both
 # clients must permit a selected waiter's repoll, even at zero budget.
