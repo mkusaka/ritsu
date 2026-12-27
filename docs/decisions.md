@@ -13,7 +13,7 @@ repeat it.
 
 **Rules.** A change of a default, an algorithm, a data structure or an API design adds
 or updates a row in the same commit. So does an idea that was tried and dropped. New
-rows go to the end with the next number. Numbers never change. If a decision is
+rows go to the end with the next number. Numbers on main never change. If a decision is
 reversed, keep its row, set the status to its successor and add a new row. Update the
 row itself only when new evidence confirms or refines it.
 
@@ -24,6 +24,9 @@ row itself only when new evidence confirms or refines it.
 - Add a page from the [template](decisions/template.md) only if a row is not enough.
   Name it `decisions/NNNN-short-name.md`.
 - `python3 scripts/decisions.py` checks numbers, dates, status, successors and links.
+- On a branch any number will do. Branches in parallel take the same one, so after the rebase
+  `python3 scripts/decisions.py --number origin/main` gives the new rows the next free ones. It also
+  renames their pages and corrects what the branch says about them.
 
 ## Decisions
 

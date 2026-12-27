@@ -1,4 +1,6 @@
 # Keep both sides. scripts/proof-coverage.py --check finds a line that is stale.
 docs/proof-gaps.txt merge=union
+# Rows of two branches. scripts/decisions.py --number gives them different numbers.
+docs/decisions.md merge=union
 # Inputs of the fuzz targets are bytes, also where they look like text.
 fuzz/corpus/** -text

@@ -6,10 +6,19 @@ Every row of docs/decisions.md needs the next number, a date, a topic, a known
 status, a reason and a link. A replaced decision names its successor. Every
 detail page is linked by the row with its number. Links to files and headings have to resolve.
 Links to the web are not opened.
+
+    python3 scripts/decisions.py --number origin/main
+
+Gives each row that this branch has added the next number that is free there, after a
+rebase on it. Branches in parallel take the same number, and the table is merged by
+union, so then both rows are there with one number. This also renames the pages of these
+rows and corrects what the branch says about them. It stages the result, commits nothing
+and prints a line only if something has changed.
 """
 from datetime import date
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 INDEX = Path("docs/decisions.md")
@@ -113,9 +122,116 @@ def check(root):
             yield f"{page.name}: longer than {MAX_LINES} lines"
 
 
-if __name__ == "__main__":
-    problems = list(check(Path(__file__).resolve().parent.parent))
+ROW = re.compile(r"\| *(\d{4}) *\|")
+
+
+def topic(row):
+    return row.split("|")[3].strip()
+
+
+def added(rows, old, was_there, never_changed):
+    """Return the rows of the log, and by number those that the branch adds.
+
+    The merge by union keeps both versions if two branches change rows next to each other.
+    """
+    kept, new = {}, {}
+    for row in rows:
+        number = ROW.match(row)[1]
+        if number in old and (old[number] not in rows or topic(old[number]) == topic(row)):
+            if row == old[number]:
+                kept.setdefault(number, row)
+            elif old[number] in rows and was_there(row):
+                pass  # The version before a change on main.
+            elif old[number] in rows and not never_changed(number):
+                raise SystemExit(f"{number}: main and this branch changed this row, keep one version")
+            else:
+                kept[number] = row
+        elif number in new and topic(new[number]) != topic(row):
+            raise SystemExit(f"{number}: this branch adds two rows with this number")
+        else:
+            # A later commit of the branch can have changed the row. The merge keeps both.
+            new[number] = row
+    return [kept[number] for number in sorted(kept)], new
+
+
+def renumber(root, base):
+    """Give the rows that `base` lacks the next numbers. Returns a line for each change."""
+
+    def git(*arguments, check=True):
+        command = ["git", "-C", str(root), *arguments]
+        return subprocess.run(command, check=check, capture_output=True, text=True).stdout
+
+    lines = (root / INDEX).read_text().splitlines()
+    at = [place for place, line in enumerate(lines) if ROW.match(line)]
+    rows = [lines[place] for place in at]
+    old = {ROW.match(line)[1]: line for line in git("show", f"{base}:{INDEX}").splitlines() if ROW.match(line)}
+
+    def history(*search):
+        return git("log", "--format=%h", *search, base, "--", str(INDEX)).split()
+
+    kept, new = added(rows, old, lambda row: history("-S", row),
+                      lambda number: len(history("-G", rf"^\| {number} \|")) == 1)
+    numbers = {number: f"{len(old) + place:04}" for place, number in enumerate(new, 1)}
+    in_place = rows == kept + list(new.values()) and at[-1] - at[0] == len(at) - 1
+    if in_place and all(number == free for number, free in numbers.items()):
+        return []
+    # Only rows move, whatever the merge has put between them.
+    others = [line for line in lines[at[0]:] if not ROW.match(line)]
+    (root / INDEX).write_text("\n".join(lines[:at[0]] + kept + list(new.values()) + others) + "\n")
+
+    pages = {}
+    for number, row in new.items():
+        for name in re.findall(rf"decisions/({number}-[a-z0-9-]+\.md)", row):
+            pages[name] = numbers[number] + name[4:]
+    # All at once, because one new name can be the old name of another page.
+    texts = {name: (root / PAGES / name).read_text() for name in pages if (root / PAGES / name).exists()}
+    for name in texts:
+        git("rm", "-q", "--cached", f"{PAGES}/{name}", check=False)
+        (root / PAGES / name).unlink()
+    for name, text in texts.items():
+        (root / PAGES / pages[name]).write_text(text)
+
+    # Other pages have numbers of other kinds.
+    mention = r"(?:(?<=[Dd]ecision )|(?<=[Rr]ow )|(?<=replaced by ))"
+
+    def corrected(line, in_log):
+        for name in pages:
+            line = line.replace(name, f"\0{pages[name]}")
+        numeral = ("" if in_log else mention) + r"(?<![\w\0])(\d{4})\b"
+        return re.sub(numeral, lambda match: numbers.get(match[1], match[1]), line).replace("\0", "")
+
+    changed = set(git("diff", "--name-only", "--diff-filter=d", base).split("\n")) - {""}
+    changed |= {f"{PAGES}/{pages[name]}" for name in texts}
+    for name in sorted(changed):
+        path = root / name
+        try:
+            text = path.read_text()
+        except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
+            continue
+        # Only what the branch says can mean its own rows by these numbers.
+        there = set(git("show", f"{base}:{name}", check=False).splitlines())
+        in_log = name == str(INDEX) or name.startswith(f"{PAGES}/")
+        result = "".join(line if line.rstrip("\n") in there else corrected(line, in_log)
+                         for line in text.splitlines(keepends=True))
+        if result != text:
+            path.write_text(result)
+        git("add", "--", name)
+    return [f"Decision {number} is {free}" for number, free in numbers.items() if number != free] or ["Moved rows only"]
+
+
+def main(arguments):
+    root = Path(__file__).resolve().parent.parent
+    if arguments[:1] == ["--number"] and len(arguments) == 2:
+        for change in renumber(root, arguments[1]):
+            print(change)
+    elif arguments:
+        raise SystemExit(__doc__)
+    problems = list(check(root))
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:
         raise SystemExit("See docs/decisions.md for the rules of the log")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
