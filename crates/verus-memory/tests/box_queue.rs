@@ -317,15 +317,20 @@ fn returned_box_can_drop_after_the_same_cell_is_reused() {
         }
     }
     fn cycle<const N: usize>() {
-        let queue = BoxQueue::new();
+        let queue = Arc::new(BoxQueue::new());
         for id in 0..7 {
             assert!(queue.try_push(Box::new(Item([id; N]))).is_ok());
         }
-        let old = queue.try_pop().unwrap();
         let new = Box::new(Item([7; N]));
         let identity = std::ptr::from_ref(&*new);
+        let peer = queue.clone();
+        let race = thread::spawn(move || peer.try_push(new));
+        let old = queue.try_pop().unwrap();
         assert_eq!(identity == std::ptr::from_ref(&*old), N == 0);
-        assert!(queue.try_push(new).is_ok());
+        if let Err(retry) = race.join().unwrap() {
+            assert_eq!(identity, std::ptr::from_ref(&*retry));
+            assert!(queue.try_push(retry).is_ok());
+        }
         thread::spawn(move || drop(old)).join().unwrap();
         assert_eq!(DROPS.load(Ordering::Relaxed), 1);
         let successor = queue.try_steal().unwrap();

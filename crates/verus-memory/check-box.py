@@ -14,14 +14,15 @@ def check(compact, exact, ordered):
     files = ("src/box_queue.rs", "src/box_extract.rs", "src/queue_orders.rs",
              "proofs/index_history.rs", "irc11/box_physical.rs", "proofs/index_retry.rs",
              "irc11/transport.rs", "src/transport_api.rs", "irc11/box_address.rs",
-             "proofs/support/mask_atomic.rs", "src/transport_close.rs")
+             "proofs/support/mask_atomic.rs", "src/transport_close.rs",
+             "proofs/support/fifo_atomic.rs")
     sources = [(HERE / path).read_text() for path in files]
 
     def require(text, fragment):
         if compact(text).count(compact(fragment)) != 1:
             raise ValueError(f"review BoxQueue projection: {fragment}")
 
-    def project(native, swaps, orders, root, weak, retry, parameters, api, address, mask_ops, transfer):
+    def project(native, swaps, orders, root, weak, retry, parameters, api, address, mask_ops, transfer, fifo_ops):
         cell = native.split("impl<T> Cell<T>", 1)[1].split("pub struct IndexQueue", 1)[0]
         adapter = native.split("impl<T> Transfer for Cell<T>", 1)[1]
         transport = native.split("impl<C: Transfer> Transport<C>", 1)[1]
@@ -153,6 +154,30 @@ def check(compact, exact, ordered):
         # parts of the weak projection. Provenance stays in the PCell.
         # Check the selected reservation and reclamation sites against
         # the native macro arguments, including masked return order.
+        require(fifo_ops, """
+            macro_rules! fifo_orders {
+                ($load:ident,$win:ident,$loss:ident) => {
+                    verus! {
+                        const SNAPSHOT:Ordering=Ordering::$load;
+                        const COMMIT:Ordering=Ordering::$win;
+                        const REFRESH:Ordering=Ordering::$loss;
+                    }
+                }
+            }
+            ticket_orderings!(fifo_orders);
+        """)
+        require(fifo_ops, """
+            queue_atomic!(commit a,current,next,verus_exec_expr!(Tracked(&mut *vs)),
+                verus_exec_expr!(Tracked(rel)),verus_exec_expr!(Tracked(&mut *p)))
+        """)
+        require(address, """
+            queue_atomic!(observe a,verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(&*p)))
+        """)
+        require(address, """
+            let (next,accepted)=push_word(word,id,local);
+            let answer:Result<bool,u64>=index_attempt!(word,next,accepted,verus_exec_expr!(
+                attempt(a,word,next,Tracked(&mut *p),Tracked(&mut *vs),Ghost(head),Ghost(last),Ghost(actual))));
+        """)
         require(mask_ops, """
             macro_rules! mask_orders {
                 ($swap:ident,$load:ident,$claim:ident,$retire:ident) => {
@@ -287,6 +312,11 @@ def check(compact, exact, ordered):
         (9, "release a,bits", "release a,0"),
         (10, "let _ = $release;", ""),
         (10, "Err($recover)", "Ok($accepted)"),
+        (8, "observe a,", "observe other,"),
+        (8, "push_word(word,id,local)", "push_word(word,0,local)"),
+        (8, "attempt(a,word,next,", "attempt(a,next,word,"),
+        (11, "Ordering::$loss", "Ordering::$load"),
+        (11, "commit a,current,next", "commit a,next,current"),
     ):
         changed = sources.copy()
         changed[index] = changed[index].replace(before, after, 1)
@@ -295,7 +325,7 @@ def check(compact, exact, ordered):
         except ValueError:
             continue
         raise ValueError(f"BoxQueue mutation survived: {before}")
-    return "BoxQueue source sites matched. Thirty-two mutations rejected."
+    return "BoxQueue source sites matched. Thirty-seven mutations rejected."
 
 
 def projection(owner):

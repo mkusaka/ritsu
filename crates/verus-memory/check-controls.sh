@@ -3067,4 +3067,22 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: a rejected publication cannot consume the private value.'
+    cp crates/verus-memory/irc11/box_address.rs "$tmp/irc11/"
+    sed -i 's/AcqRel, Relaxed, Acquire, Release/AcqRel, Relaxed, Acquire, Relaxed/' "$tmp/src/queue_orders.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_address.rs" --verify-root --verify-function retire_at >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(give.op.store_message_view.contains(give.end))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the returned bit must carry the removal view.'
+    cp crates/verus-memory/src/queue_orders.rs "$tmp/src/"
+    sed -i 's/AcqRel, Relaxed, Acquire, Release/AcqRel, Relaxed, Relaxed, Release/' "$tmp/src/queue_orders.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_address.rs" --verify-root --verify-function reserve_address >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(view@.contains(op.store_message_view))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: reservation must acquire the mask message.'
 fi

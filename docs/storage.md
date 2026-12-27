@@ -4551,3 +4551,49 @@ both affinity policies without issuing a CAS. The mask may still be
 open during the interval before a closer sets the mask seal. This
 uses a single-entry FIFO history at that cut. The concurrent prefix
 that established the seal remains a premise.
+
+### B380. Admit prior open FIFO words and newer closed images
+
+The snapshot decision can handle an arbitrary dense word history
+with a closed suffix. A reader whose view reaches that suffix
+cannot publish, even if it reads a closed image preceding the latest
+drain. The proof requires the suffix predicate and an observed
+lower bound or an entirely closed history. It cannot conclude
+rejection for an arbitrary reader that may still observe open words.
+
+### B381. Cross the release sequence from removal to the next mask CAS
+
+The typed take view can be recovered from the executable mask OR
+and imported by a subsequent successful reservation. Strengthen
+the two steps independently. The release stores a message covering
+the end of the pointer removal. A successful Acquire CAS imports the
+previous mask message, even if its candidate was stale and matched
+again. A lost attempt still carries no acquired ticket.
+
+### B382. Reuse a returned bit before destroying the old payload
+
+The two mask steps can be combined with the same selected address
+state. Start from an occupied slot and the mask obtained by clearing
+the chosen bit. Return the slot, then let a different thread attempt
+to reserve the restored mask. A winner must acquire the old removal
+and can install a fresh payload before consuming the old receipt.
+A loser keeps the replacement and obtains no cell permission. This
+is an adjacent release and reservation suffix. The caller supplies
+the initial occupancy, mask coherence and exclusive removal grant.
+
+### B383. Race the only available slot under saturation
+
+The native aligned test now starts a producer before detaching the
+old box. If it observes full, it must return the exact replacement
+box for retry. Its only successful placement can be in the detached
+slot. The corresponding Loom test checks the free mask at the retry,
+the full queue after replacement, the six unaffected values and the
+final mask. The detached box stays alive across the replacement.
+
+### B384. Match the packed decision and FIFO CAS to native arguments
+
+The guard now compares the weak FIFO emitter positions, Acquire
+snapshot, selected identifier, affinity flag and expected and next
+words in both the decision and atomic adapter. It checks positions
+even when two orderings currently have the same value. All 37
+BoxQueue source mutations fail their intended token checks locally.

@@ -331,3 +331,29 @@ fn equal_addresses_do_not_merge_racing_claims() {
         assert_eq!(DROPS.load(Ordering::Relaxed), 2);
     });
 }
+
+#[test]
+fn a_full_queue_reuses_only_the_slot_of_the_detached_box() {
+    loom::model(|| {
+        let q = Arc::new(BoxQueue::new());
+        for id in 0..7 {
+            q.try_push(Box::new(id)).unwrap();
+        }
+        assert_eq!(queue::mask(&q), 0);
+        let peer = q.clone();
+        let race = thread::spawn(move || peer.try_push(Box::new(7)));
+        let prior = q.try_pop().unwrap();
+        if let Err(retry) = race.join().unwrap() {
+            assert_eq!(queue::mask(&q), 1);
+            q.try_push(retry).unwrap();
+        }
+        assert_eq!(queue::mask(&q), 0);
+        assert_eq!(*prior, 0);
+        drop(prior);
+        assert_eq!(*q.try_steal().unwrap(), 7);
+        for id in 1..7 {
+            assert_eq!(*q.try_pop().unwrap(), id);
+        }
+        assert_eq!(queue::mask(&q), 127);
+    });
+}
