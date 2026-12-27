@@ -23,6 +23,7 @@ wake-slot = []
 shared-driver = []
 patient-call = []
 tell-always = []
+lazy-role = []
 counters = []
 
 [lints.rust]

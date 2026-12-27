@@ -55,6 +55,9 @@ PROTOTYPES = {
     "proto-a-checked": "proto-checked", "proto-a-boxed": "proto-boxed", "proto-a-patient": "proto-patient",
     "proto-b-slot": "proto-shared-slot", "proto-b-checked": "proto-shared-checked",
     "proto-b-boxed": "proto-shared-boxed", "proto-b-patient": "proto-shared-patient",
+    "proto-lazy": "proto-lazy", "proto-lazy-patient": "proto-lazy-patient",
+    "proto-lazy-checked": "proto-lazy-checked", "proto-lazy-boxed": "proto-lazy-boxed",
+    "proto-lazy-slot": "proto-lazy-slot",
     "proto-a-tell": "proto-tell", "proto-b-tell": "proto-shared-tell",
 }
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"

@@ -52,6 +52,10 @@ const LOOK_AFTER: Duration = Duration::from_micros(50);
 const PATIENT: bool = cfg!(feature = "patient-call");
 /// Every worker looks at the others once in this time, also from its sleep.
 const WATCH: Duration = Duration::from_millis(1);
+/// Driver B: a worker that leaves the event queue does not wake another one for it. It is
+/// usually back soon. If not, the next sleeper whose limit ends takes the role, within
+/// about a millisecond.
+const LAZY_ROLE: bool = cfg!(feature = "lazy-role");
 /// Tell a sleeper about every task that is queued during a turn. For comparison only.
 const TELL: bool = cfg!(feature = "tell-always");
 /// How often in a row the slot for the latest wake is served first.
@@ -533,7 +537,9 @@ impl Shared {
         self.driver.park(me, deadline, &mut own.scratch, || {
             // The wakes of the events must not call this worker.
             self.idle.leave(me);
-            self.attend();
+            if !LAZY_ROLE || self.watch.is_none() {
+                self.attend();
+            }
         })
     }
 

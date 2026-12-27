@@ -31,8 +31,10 @@ jobs:
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
       - name: Histories, Loom, simulation and sockets of every variant
         run: |
-          for variant in '' checked-cells boxed-futures wake-slot patient-call tell-always shared-driver; do
+          for variant in '' checked-cells boxed-futures wake-slot patient-call tell-always shared-driver lazy-role; do
             features=${variant:+$variant,ritsu-core-loom/$variant,ritsu-core-shuttle/$variant}
+            # This one belongs to driver B.
+            [ "$variant" != lazy-role ] || features+=,shared-driver,ritsu-core-loom/shared-driver,ritsu-core-shuttle/shared-driver
             cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$features"
           done
           for variant in counters counters,shared-driver; do
@@ -40,7 +42,7 @@ jobs:
           done
       - name: Repeat the tests with real threads and sockets on busy CPUs
         run: |
-          for variant in '' shared-driver; do
+          for variant in '' shared-driver shared-driver,lazy-role; do
             cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$variant" --test net --test runtime --no-run --message-format json |
               jq -r 'select(.executable and .profile.test) | .executable' >programs
             for cpu in $(seq "$(nproc)"); do (while :; do :; done) & done

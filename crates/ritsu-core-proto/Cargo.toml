@@ -20,6 +20,8 @@ shared-driver = []
 patient-call = []
 # Every task that is queued during a turn wakes a sleeper. For comparison only.
 tell-always = []
+# Driver B without a wake when the worker in the event queue leaves it.
+lazy-role = []
 # Count moves, wakes and sleeps.
 counters = []
 
