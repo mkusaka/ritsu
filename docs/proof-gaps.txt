@@ -87,7 +87,6 @@ no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
 no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
 no-production  crates/ritsu/src/io/poll_steps.rs poll_steps!
 no-proof  crates/ritsu/src/io/parker.rs
-no-proof  crates/ritsu/src/io/socket_ops.rs
 no-proof  crates/ritsu/src/marks.rs
 no-proof  crates/ritsu/src/runtime/rescan.rs
 no-proof  crates/ritsu/src/runtime/returns.rs
