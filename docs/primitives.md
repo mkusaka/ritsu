@@ -3371,3 +3371,32 @@ with the checked visit loop, given the array iterator's fixed position
 order. This assumes a consuming array iterator visits all seven slots,
 including empty slots. The projection needs no ordering assumption
 among the user destructors beyond that slot order.
+
+### Final owned lock reference
+
+An owned mutex or read/write lock call can hold the final reference
+before its first poll, while selected, or in the returned guard. The
+constructors capture that reference before constructing the async block.
+Queue admission is still lazy. Dropping a pending call first withdraws
+its registration. Guard destruction returns the payload or reports the
+reader before releasing the owner. An owned writer also returns its
+gate permit before releasing the lock.
+
+The [shared guard proof](../crates/ritsu/proofs/shared/guard_restore.rs)
+checks the final payload transfer through the production owner slot.
+During an unwind the guarded adapter receives the lock reference.
+Ordinary field drop keeps it otherwise, so a lone payload panic remains
+observable. Both routes consume the same final allocation permission.
+The [mutex](../crates/ritsu/proofs/mutex.rs) and
+[writer](../crates/ritsu/proofs/turnstile.rs) clients enter this step
+after restoring the payload. This is a projection of the final release.
+It assumes standard Arc destruction, Rust drop order, the current
+thread's panic flag and the unwind adapter. A forgotten future does
+not run this cleanup.
+
+The [regressions](../crates/ritsu/tests/native_sync.rs) use isolated
+processes for a destructor that panics while another failure is active.
+They check the original failure and exactly one destructor call for each
+owned guard and for cancellation before and after polling. Miri runs the
+same cases directly. No additional reference count increment or heap
+allocation is required.

@@ -318,8 +318,7 @@ impl<L> Deref for GuardOwner<L> {
 
 impl<L> Drop for GuardOwner<L> {
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            let owner = lock_steps::withdraw(&mut self.0);
+        if let Some(owner) = guard_steps::take_on_panic(&mut self.0, std::thread::panicking()) {
             let _ = crate::blocking::isolated(|| drop(owner));
         }
     }

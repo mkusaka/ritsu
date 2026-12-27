@@ -329,7 +329,7 @@ verus! {
 // Callback unwind is an input. Drop must release the still-held gate
 // and leave the payload in the slot for the selected successor.
 fn final_reader_during_refresh<T,W>(gate:&mut Gate,value:T,previous:W,next:W,wake:u128,repoll:u128,
-    during_clone:bool)
+    during_clone:bool,unwinding:bool)
     ->(out:(W,W,u128,u128,T))
     requires old(gate).ok(),old(gate).owner()==Some(Turn::Write),
         old(gate).fresh()<u128::MAX,old(gate).queue().is_empty(),old(gate).calls().is_empty(),
@@ -381,9 +381,12 @@ fn final_reader_during_refresh<T,W>(gate:&mut Gate,value:T,previous:W,next:W,wak
     assert(turn==Turn::Write && slot==Some(ptr));
     let notice=gate.release_notice();
     assert(notice.is_none());
+    assert(gate.owner().is_none());
+    let (stored,guarded)=dispose_last_owner(slot,unwinding);
+    assert(guarded==unwinding);
     let last=count.fetch_sub(Tracked(&mut physical),1);
     assert(last==1 && physical.value()==0);
-    let payload=slot.unwrap().into_inner(Tracked(access));
+    let payload=stored.into_inner(Tracked(access));
     (retired.unwrap(),selected.unwrap(),handoff.1,unused,payload)
 }
 }

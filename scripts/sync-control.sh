@@ -122,6 +122,8 @@ operation_control groups group_steps '*remaining -= 1;' '*remaining -= 0;' 'out 
 operation_control mutex guard_steps 'restore(slot, guard.take().unwrap());' 'let _ = guard.take().unwrap();' '*final(slot) == *old(guard)' sync
 operation_control mutex guard_steps '(permit.take(), value.take())' '(None, value.take())' 'final(permit).is_none()' sync
 
+operation_control mutex guard_steps 'if unwinding {' 'if false {' 'if unwinding { final(owner).is_none()' sync
+
 # Point the copied drain client at the original observer operations.
 sed "s|../../verus-async/src/waiter.rs|$PWD/crates/verus-async/src/waiter.rs|" crates/ritsu/proofs/drain.rs >"$tmp/proofs/drain.rs"
 operation_control drain drain_steps 'if exclusive(*references)' 'if false' 'if *final(references) == 1' sync
