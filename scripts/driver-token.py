@@ -207,6 +207,32 @@ def timer_edges(time, store, worker):
     if (time.count("lethere=worker::deadlines();") != 1 or time.count("store.enroll(") != 1 or
             "matchhere{Some(store)=>store.enroll(key,due,waker)," not in time.replace("&", "")):
         raise ValueError("review who adds timers to an owner")
+    # Both stores have independent key spaces. A moved timer must
+    # allocate in the new store before cancelling in the old one.
+    if body(time, "fn enroll(slot:") != compact("""
+    let here = worker::deadlines();
+    let stays = slot
+        .as_ref()
+        .is_some_and(|old| old.owner.as_ref().map(Arc::as_ptr) == here.as_ref().map(Arc::as_ptr));
+    let key = slot.as_ref().filter(|_| stays).map(|old| old.key);
+    let key = match &here {
+        Some(store) => store.enroll(key, due, waker),
+        None => clock().enroll(key, due, waker),
+    };
+    let next = key.map(|key| Registration { owner: here, key });
+    let old = std::mem::replace(slot, next);
+    if let Some(old) = old.filter(|_| !stays) {
+        crate::primitives::retire_observer(withdraw(old));
+    }
+    """):
+        raise ValueError("review deadline migration and replacement order")
+    if body(time, "fn withdraw(old:") != compact("""
+        match old.owner {
+            Some(store) => store.withdraw(old.key),
+            None => clock().withdraw(old.key),
+        }
+    """):
+        raise ValueError("review deadline withdrawal route")
     count = "self.count.set(pending.queue.len());"
     enroll = body(store, "fn enroll(")
     if "pending.place(key,next);" + count + "drop(pending);" not in enroll:
@@ -243,6 +269,11 @@ def check_timers(worker):
     count = "self.count.set(pending.queue.len());"
     broken = [
         (time.replace("lethere=worker::deadlines();", "lethere=slot.as_ref().and_then(|s|s.owner.clone());"),
+         store, worker),
+        (time.replace("filter(|_|stays)", "filter(|_|true)"), store, worker),
+        (time.replace("old.filter(|_|!stays)", "old"), store, worker),
+        (time.replace("std::mem::replace(slot,next)", "slot.take()"), store, worker),
+        (time.replace("Some(store)=>store.withdraw(old.key)", "Some(_)=>clock().withdraw(old.key)"),
          store, worker),
         (time, store.replace("next);" + count, "next);"), worker),
         (time, store.replace("isolated(||wake.wake())", "wake.wake()"), worker),

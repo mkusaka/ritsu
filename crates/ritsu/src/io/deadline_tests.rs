@@ -373,3 +373,33 @@ fn hostile_wakers_stop_neither_the_owner_nor_other_timers() {
         assert_eq!(count(&store), others + 1);
     });
 }
+
+#[test]
+fn a_migrating_timer_cannot_replace_a_peer_with_an_equal_local_key() {
+    let (send, woken) = mpsc::channel();
+    let note = |id| Waker::from(Arc::new(Note(send.clone(), id)));
+    let due = Instant::now() + HOUR;
+    owner().run_until(async {
+        let mut moving = Timer::at(due);
+        assert!(!poll(&mut moving, &note(0)));
+        let origin = deadlines().unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut peer = Timer::at(due);
+                owner().run_until(async {
+                    let target = deadlines().unwrap();
+                    // Each owner's first stamp names a different timer.
+                    assert!(!poll(&mut peer, &note(1)));
+                    assert!(!poll(&mut moving, &note(2)));
+                    assert_eq!((count(&origin), count(&target)), (0, 2));
+                    drop(moving);
+                    assert_eq!(count(&target), 1);
+                });
+            });
+        });
+        assert_eq!(count(&origin), 0);
+    });
+    // Leaving must wake the original peer and nobody else.
+    assert_eq!(woken.recv_timeout(LIMIT), Ok(1));
+    assert!(woken.try_recv().is_err());
+}
