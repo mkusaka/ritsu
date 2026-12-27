@@ -291,3 +291,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/ring_prefix.rs -
     exit 1
 fi
 echo 'Rejected dropping the last live report on normal ring exit.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/ring_settlement.rs --cfg old_scan_control --verify-root --verify-function rescan >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(charge.is_none()==(exited && after==0))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected replaying an older scan after the final live slot was retired.'

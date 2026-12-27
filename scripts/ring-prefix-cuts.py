@@ -12,7 +12,48 @@ def exact(text, signature, statements):
         raise ValueError(f"review ring prefix projection in {signature}")
 
 
-def check(driver, budget):
+def check(driver, budget, owner):
+    exact(owner, "fn record(", """
+        let unresolved = outstanding(batch);
+        self.report(RecoveryStatus {
+            batch: batch.len(),
+            consumed,
+            unresolved,
+            deferred,
+            drain_armed,
+            retired_by_drain,
+        });
+        unresolved
+    """)
+    exact(owner, "while unresolved != 0", """
+        thread::sleep(std::time::Duration::from_millis(20));
+        if matches!(marker, Marker::Queued) {
+            marker = submit_marker(&mut ring, marker, |r| r.submit());
+        }
+        let retired = reap_visible(
+            &mut ring,
+            &mut batch,
+            consumed,
+            matches!(marker, Marker::Armed),
+            #[cfg(test)]
+            &recovery,
+        );
+        unresolved = outstanding(&batch);
+        if unresolved != 0 {
+            backup.advance(&mut ring, batch.len(), consumed, marker);
+        }
+        recovery.observe(
+            RecoveryStatus {
+                batch: batch.len(),
+                consumed,
+                unresolved,
+                deferred: true,
+                drain_armed: matches!(marker, Marker::Armed),
+                retired_by_drain: retired,
+            },
+            Some(backup.marker != Marker::Absent),
+        );
+    """)
     exact(driver, "fn report(", """
         self.observe(status, None);
     """)
@@ -82,7 +123,7 @@ def check(driver, budget):
 
 def verify():
     src = ROOT / "crates/ritsu/src"
-    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs")]
+    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs", "uring/owner.rs")]
     check(*files)
     for index, old, new in [
         (0, "entry.status=status;slot.settle();", "slot.settle();entry.status=status;"),
@@ -91,6 +132,9 @@ def verify():
         (1, "self.details.map(|d|d.status.unresolved)", "None"),
         (1, "charge.refund()", "drop(charge)"),
         (1, "self.slots);", "0);"),
+        (2, "letunresolved=outstanding(batch);", "letunresolved=0;"),
+        (2, "unresolved=outstanding(&batch);", "unresolved=0;"),
+        (2, "consumed,unresolved,deferred:true,", "consumed,unresolved:0,deferred:true,"),
     ]:
         changed = files.copy()
         if old not in changed[index]:
@@ -103,7 +147,7 @@ def verify():
                 raise
         else:
             raise ValueError(f"accepted ring mutation: {old}")
-    print("Checked ring settlement order and rejected six source mutations.")
+    print("Checked ring settlement order and rejected nine source mutations.")
 
 
 if __name__ == "__main__":

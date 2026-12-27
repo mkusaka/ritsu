@@ -946,3 +946,18 @@ pending-count field and refund callback. It rejects six mutations.
 exit at seven positions among repeated live and terminal observations.
 It reuses the credit and delivers a late terminal report while a second
 reservation is still held. These checks do not establish report fidelity.
+
+### Report fidelity across a retirement interval
+
+For two snapshots of the same failed batch, the settlement client checks
+that every surviving slot retaining its original value implies a
+nonincreasing count. The production scan runs on both slices. The charge
+must be absent exactly when normal exit was observed and the second
+snapshot is empty. A negative control republishes the old count. Three
+owner source controls guard the initial report, the scan after draining
+visible completions and the deferred publication.
+
+The verifier takes the snapshot relation as a premise. It does not
+derive exclusive access from the kernel or identify a slot's contents
+with a particular kernel address. This check concerns the same batch,
+including unchanged snapshots, and excludes owner unwind.
