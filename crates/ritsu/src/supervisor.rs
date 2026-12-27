@@ -12,6 +12,7 @@
 //! A shutdown then takes at most twice the longest grace period, unless a child
 //! blocks the thread of the supervisor itself.
 use crate::{
+    blocking::caught,
     channel::mpsc,
     future::{either, Either, FutureSet, Member},
     runtime::{JoinError, Spawner},
@@ -22,7 +23,7 @@ use std::{
     any::Any,
     collections::{BTreeMap, VecDeque},
     future::{poll_fn, Future},
-    panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
+    panic::resume_unwind,
     pin::Pin,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -197,16 +198,14 @@ where
     F: Future<Output = Result<(), E>> + ?Sized,
 {
     let mut child = Member(Some(child));
-    let result = poll_fn(|cx| {
-        match catch_unwind(AssertUnwindSafe(|| {
-            child.0.as_mut().unwrap().as_mut().poll(cx)
-        })) {
+    let result = poll_fn(
+        |cx| match caught(|| child.0.as_mut().unwrap().as_mut().poll(cx)) {
             Ok(polled) => polled.map_err(Failure::Error),
             Err(payload) => Poll::Ready(Err(Failure::Panic(payload))),
-        }
-    })
+        },
+    )
     .await;
-    match catch_unwind(AssertUnwindSafe(|| drop(child.release()))) {
+    match caught(|| drop(child.release())) {
         Ok(()) => result,
         Err(payload) => {
             // The destructor failure wins. Retire the displaced result separately.
@@ -258,7 +257,7 @@ where
         return finished(result);
     }
     let hook = abort.0.take();
-    let hook = hook.map(|abort| catch_unwind(AssertUnwindSafe(abort)));
+    let hook = hook.map(caught);
     let result = match hook {
         Some(Ok(())) => match either(run.as_mut(), expired(closing.clone())).await {
             Either::Left(result) => result,
@@ -396,10 +395,10 @@ where
     while !shutdown.is_cancelled() {
         progress.restart();
         let began = clock.now();
-        let started = catch_unwind(AssertUnwindSafe(|| {
+        let started = caught(|| {
             let (child, abort) = start(shutdown.clone());
             (Box::pin(child), abort)
-        }));
+        });
         let end = run_once(&clock, &shutdown, &shutdown, spec.grace, started).await;
         let failed = end.result.is_err();
         progress.record(end);
@@ -889,7 +888,7 @@ where
                 since: now,
             };
             let start = child.start.0.as_mut().unwrap();
-            let started = catch_unwind(AssertUnwindSafe(|| start(stop.clone())));
+            let started = caught(|| start(stop.clone()));
             let (id, clock, grace) = (*id, self.clock.clone(), child.spec.grace);
             let ending = self.ending.clone();
             self.runs.push(Box::pin(async move {
