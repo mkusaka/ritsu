@@ -93,6 +93,13 @@ def project(owner, exact):
     # Move the physical arena handle into the group, then release it
     # between removal of the retired entry and Drop of Claim.node.
     for old, new in (
+        ("""let once=retire_once(&mut closed);
+    assert(once);
+    let n=body.0.load(Tracked(&groups.count));
+    let result=release_group(&body.0,Tracked(&mut groups),n,Tracked(admission),key).unwrap();
+    assert(result.is_none());""", """
+            let Tracked(node)=scoped_retire(entry,key,&mut closed,Tracked(node),
+                Tracked(&mut groups),Tracked(admission));"""),
         ("fn final_drop<T>(slots:Arena<T>,", "fn final_drop<T>(keep:HeldTable<T>,"),
         ("requires valid(&slots,free,groups,node,r,",
          "requires holds_table(&keep),valid(keep.2@.value(),free,groups,node,r,"),
@@ -145,6 +152,8 @@ def verify(directory, verifier, owner, exact):
     for function, binding, annotated, assertion in (
         ("final_drop", "let Tracked(rest)=slot.release(Tracked(s),|_:Node<T>| ()).unwrap_err()",
          "let Tracked(rest):Tracked<Pool<Node<T>>> = Tracked(s)", "assert(rest.count.value()==1)"),
+        ("scoped_retire", "let result=active.release(Tracked(current),|_:Node<T>| ()).unwrap_err()",
+         "let result:Tracked<Pool<Node<T>>> = Tracked(current)", "assert(result@.count.value()==2)"),
         ("hold_table", "let rest=root.release(Tracked(roots),|_:Table<T>| ()).unwrap_err()",
          "let rest:Tracked<Pool<Table<T>>> = Tracked(roots)", "assert(rest@.count.value()==1)"),
         ("until_last", "let Tracked(rest)=removed.release(Tracked(pool),|_:T| ()).unwrap_err()",
@@ -157,4 +166,4 @@ def verify(directory, verifier, owner, exact):
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or assertion not in mutant.stdout):
             raise RuntimeError(f"unexpected debit mutation for {function}: {mutant.stdout}")
-    print("Slab projection matched. All three missing ownership debits rejected.")
+    print("Slab projection matched. All four missing ownership debits rejected.")

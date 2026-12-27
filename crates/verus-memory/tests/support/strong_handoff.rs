@@ -76,7 +76,14 @@ fn drain_last_group() {
     });
     let lease = table.acquire(key).unwrap();
     let peer = lease.clone();
-    assert!(table.retire(key));
+    let retired = table.with(key, |item| {
+        assert!(table.retire(key));
+        assert!(table.acquire(key).is_none());
+        assert_eq!(table.occupied(), 2);
+        item.id
+    });
+    assert_eq!(retired, Some(1));
+    assert_eq!(table.occupied(), 2);
     drop(table);
     let worker = thread::spawn(move || drop(peer));
     assert_eq!(lease.id, 1);

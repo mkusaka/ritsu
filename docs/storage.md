@@ -4363,3 +4363,15 @@ before the last debit and the callback checks that bound. This is
 a bound on the modeled command and cleanup loop. It excludes
 time spent acquiring a lock, retries under continuing interference,
 and the callback itself.
+
+### B362. Retire inside a borrowed callback while an owned lease survives
+
+The generated slab replay now acquires a scoped group while the
+original owned group is live. The callback retires admission and
+then reads through its node loan. The scoped group's final logical
+release cannot remove the key because the owned lease remains.
+Its physical node release must leave exactly the arena and owned
+group credits. A control skips that debit. The shared native and
+Loom field-order test now invokes retirement within `with`, checks
+that reacquisition fails and observes both occupied slots until
+the last owned lease disappears.
