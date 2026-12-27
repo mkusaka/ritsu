@@ -268,6 +268,17 @@ impl<B: std::fmt::Debug> std::error::Error for PositionError<B> {
     }
 }
 
+/// Return the buffers with a count that fits into them.
+fn checked_cursor<B>(
+    owner: B,
+    requested: usize,
+    result: io::Result<usize>,
+) -> (B, io::Result<usize>) {
+    let (owner, count) = finish_cursor(owner, requested, result);
+    let count = count.and_then(|n| n.ok_or_else(|| io::ErrorKind::InvalidData.into()));
+    (owner, count)
+}
+
 impl File<'_> {
     async fn run<R: Send + 'static>(
         &self,
@@ -337,28 +348,15 @@ impl File<'_> {
         write: bool,
     ) -> io::Result<(Vec<u8>, io::Result<usize>)> {
         let requested = bytes.len();
-        let lease = CursorLease {
-            file: self.file.clone(),
-            permit: self.serial.acquire().await,
-        };
-        let (bytes, n) = self
-            .owner
-            .job(move || {
-                lease.execute(|file| {
-                    let mut f = file.as_ref();
-                    let result = if write {
-                        f.write(&bytes)
-                    } else {
-                        f.read(&mut bytes)
-                    };
-                    finish_cursor(bytes, requested, result)
-                })
-            })
-            .await?;
-        Ok((
-            bytes,
-            n.and_then(|v| v.ok_or_else(|| io::ErrorKind::InvalidData.into())),
-        ))
+        self.run(move |mut f| {
+            let result = if write {
+                f.write(&bytes)
+            } else {
+                f.read(&mut bytes)
+            };
+            Ok(checked_cursor(bytes, requested, result))
+        })
+        .await
     }
     /// Write all bytes at the cursor. On error an unknown prefix may have been
     /// written.
@@ -414,9 +412,7 @@ impl File<'_> {
                 let mut views: Vec<_> = parts.iter_mut().map(|p| IoSliceMut::new(p)).collect();
                 f.read_vectored(&mut views)
             };
-            let (parts, count) = finish_cursor(parts, requested, result);
-            let checked = count.and_then(|v| v.ok_or_else(|| io::ErrorKind::InvalidData.into()));
-            Ok((parts, checked))
+            Ok(checked_cursor(parts, requested, result))
         })
         .await
     }
