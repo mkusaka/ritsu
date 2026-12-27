@@ -2667,6 +2667,72 @@ An earlier set of 28 batches measured the blocked path at 20.46 and
 These are immediate calls on a shared build host. The measurements
 do not establish queued throughput or the cost of reader handoff.
 
+### Writer handoff after two readers
+
+The [writer mode](../perf/src/bin/mutex_handoff.rs) times two reader
+acquisitions, a pending writer, the first reader's release, a second poll
+with a different waker, the final release, and exclusive increment and
+release. The cancellation case first drops a pending writer with both
+readers still active. Direct polling excludes scheduler and parking
+latency. Each batch checks the final payload and notification count.
+
+[Raw batches](../perf/writer-handoff.csv) from [the pinned run](https://github.com/mkusaka/ritsu/actions/runs/52089714471/job/161065372940)
+used logical CPU 0 of a four-vCPU AMD EPYC 9V74 Linux runner, x86_64,
+stable Rust 1.100.1. Run `cargo build --release --locked --manifest-path perf/Cargo.toml --bin mutex_handoff`
+then `taskset -c 0 perf/target/release/mutex_handoff --writer`.
+Each column is the median of eight rotating rounds after warmup, with
+100,000 handoffs per round. Mean includes the sampling loop. Percentiles
+time individual operations. Allocation and wake counts are per handoff.
+
+| Case | Engine | Mean ns | p50 ns | p99 ns | Allocations | Bytes | Current wakes | Prior wakes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Refresh | ritsu | 155.8 | 120.0 | 150.0 | 0.000 | 0.000 | 1.000 | 0.000 |
+| Refresh | tokio | 138.8 | 100.0 | 151.0 | 0.000 | 0.000 | 1.000 | 0.000 |
+| Refresh | async-lock | 170.7 | 140.0 | 160.0 | 1.000 | 56.002 | 1.000 | 0.000 |
+| Cancel then refresh | ritsu | 186.5 | 150.0 | 190.0 | 0.000 | 0.000 | 1.000 | 0.000 |
+| Cancel then refresh | tokio | 174.1 | 140.0 | 190.0 | 0.000 | 0.000 | 1.000 | 0.000 |
+| Cancel then refresh | async-lock | 237.0 | 201.0 | 221.0 | 2.000 | 112.002 | 1.000 | 0.000 |
+
+The native path allocated nothing in either case. The single-host mean
+was about 12% above Tokio for refresh and 7% above it with cancellation.
+The median round p99 differed by at most 1 ns between the two, below
+the useful resolution for drawing a tail-latency conclusion.
+One candidate for a paired comparison is the extra data lock on final
+writer admission. Do not trade away the ownership order around observer
+retirement to remove it.
+
+### Combined drain reservation experiment
+
+Keep the current writer path. Candidate B removed the final data mutex
+reacquisition. It reserved the value and permit together at the end of
+a drain poll and installed the guard before retiring the unused observer.
+The added transfer changed the mean by less than one percent in opposite
+directions. A faster refresh did not justify the repeatable slowdown with
+cancellation or the extra cleanup path.
+
+[Raw paired batches](../perf/writer-paired.csv) compare baseline A
+`130e6d98` with candidate B `a9f4dd66`. [ABBA](https://github.com/mkusaka/ritsu/actions/runs/52090182896/job/161066890083)
+ran on AMD EPYC 9V45 and [BAAB](https://github.com/mkusaka/ritsu/actions/runs/52090182896/job/161066890288)
+on Intel Xeon Platinum 8370C. Both Linux jobs used Rust 1.100.1, release
+builds and logical CPU 0. The two hosts differ substantially in absolute
+time. Each used the rotating writer driver above. Drop round zero of each
+process and pair adjacent A and B processes on the same host by round and
+cancellation mode. There are 16 pairs per row. Time columns are medians
+of per-round means or p99 values in ns per handoff. Changes are median
+matched percentages, so they can differ from ratios of column medians.
+
+| Mode | Order | Mean A | Mean B | Change | p99 A | p99 B | B faster |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Refresh | ABBA | 284.43 | 283.63 | -0.39% | 265.50 | 261.00 | 12/16 |
+| Refresh | BAAB | 359.86 | 357.70 | -0.63% | 350.00 | 345.00 | 12/16 |
+| Cancel then refresh | ABBA | 361.81 | 366.58 | 0.89% | 341.00 | 341.00 | 3/16 |
+| Cancel then refresh | BAAB | 467.00 | 469.88 | 0.63% | 457.00 | 456.00 | 2/16 |
+
+Neither native version allocated in the measured loops. Every engine
+delivered one wake to the latest observer and none to the old one.
+These timings cover direct polling of a reader handoff, with no waiting
+for another thread or scheduling by an executor.
+
 ### Reader prefixes and detached grants
 
 The semaphore balance invariant now orders all live grants, including
