@@ -151,6 +151,35 @@ impl<T,W> Session<T,W> {
         (result,prior,cleanup,Tracked(retained))
     }
 
+    // No result means the owner must arrange a new poll after releasing
+    // the mutex. Some(Err(Empty)) instead means the observer is installed.
+    fn budget_poll(&mut self,Tracked(rx):Tracked<Endpoint>,wake:W,metered:bool,exhausted:bool)
+        ->(out:(Option<Result<T,TryTakeError>>,Option<W>,Option<W>,Tracked<Option<Endpoint>>))
+        requires old(self).inv(),old(self).owns(rx,false),
+        ensures final(self).inv(),final(self).keeps(old(self)),final(self).calls==old(self).calls,
+            advance()(old(self).cut(),final(self).cut()),
+            out.0.is_none()==(metered && !old(self).live(true) && exhausted),
+            match out.0 {
+                None=>*final(self)==*old(self) && out.3@==Some(rx)
+                    && out.1.is_none() && out.2==Some(wake),
+                Some(result)=>taken(old(self).slot,final(self).slot,result)
+                    && out.1==old(self).waiting
+                    && (if old(self).live(true) {
+                        out.3@==Some(rx) && out.2.is_none() && final(self).waiting==Some(wake)
+                    } else {
+                        out.3@.is_none() && out.2==Some(wake) && !final(self).live(false)
+                    }),
+            },
+    {
+        proof {rx.agree(self.ends.borrow());}
+        if metered && !matches!(&self.slot,Slot::Empty) && exhausted {
+            (None,None,Some(wake),Tracked(Some(rx)))
+        } else {
+            let (result,prior,cleanup,endpoint)=self.poll(Tracked(rx),wake);
+            (Some(result),prior,cleanup,endpoint)
+        }
+    }
+
     fn cancel(&mut self,Tracked(rx):Tracked<Endpoint>)->(out:(Slot<T>,Option<W>))
         requires old(self).inv(),old(self).owns(rx,false),
         ensures final(self).inv(),final(self).keeps(old(self)),final(self).calls==old(self).calls,

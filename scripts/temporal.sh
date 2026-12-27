@@ -117,6 +117,33 @@ session_control cancel 's/rx.agree(self.ends.borrow());self.ends.borrow_mut().de
 session_control interpretation 's/else if self.failed@ {Cut::Suppressed}/else if self.failed@ {Cut::Ready}/' \
     'self.cut()==Cut::Ready ==>'
 
+session_control budget_poll 's/if metered .*Slot::Empty.*exhausted {/if false {/' \
+    'out.0.is_none()=='
+
+# Keep the budget decision and take inside the same critical section.
+python3 - <<'PY'
+from pathlib import Path
+
+def compact(path):
+    source = Path(path).read_text()
+    return "".join("".join(line.split("//")[0].split()) for line in source.splitlines())
+
+runtime = compact("crates/ritsu/src/oneshot.rs")
+proof = compact("crates/verus-async/temporal/oneshot_session.rs")
+guard = "metered&&!matches!(slot,Slot::Empty)&&crate::coop::exhausted()"
+critical = (
+    "letnext=prepare(cx.waker());letmutstate=shared.lock().unwrap();"
+    "let(slot,waiting)=&mut*state;if" + guard + "{drop(state);"
+    "retire_committed(Some(next));returncrate::coop::defer(cx);}"
+    "let(result,prior,cleanup)=poll_once(slot,waiting,next);drop(state);"
+)
+assert runtime.count(critical) == 1
+assert runtime.count("self.poll_with(cx,true,Waker::clone)") == 1
+assert runtime.count("self.poll_with(cx,false,Waker::clone)") == 1
+guard = guard.replace("(slot,", "(&self.slot,").replace("crate::coop::exhausted()", "exhausted")
+assert proof.count("if" + guard + "{") == 1
+PY
+
 "$verus" crates/ritsu/proofs/visits.rs
 mkdir -p "$tmp/visits/proofs/shared" "$tmp/visits/proofs/support" "$tmp/visits/src/primitives"
 cp crates/ritsu/proofs/visits.rs "$tmp/visits/proofs/"

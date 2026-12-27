@@ -94,3 +94,48 @@ fn close_racing_publication_retires_one_payload_and_observer() {
         }
     });
 }
+
+#[test]
+fn exhausted_registration_racing_send_or_close_preserves_terminal_state() {
+    for abandon in [false, true] {
+        loom::model(move || {
+            let shared = Arc::new(Mutex::new((Slot::Empty, Some(0))));
+            let sender = shared.clone();
+            let worker = thread::spawn(move || {
+                let mut guard = sender.lock().unwrap();
+                let (slot, waiting) = &mut *guard;
+                if abandon {
+                    retire(slot, waiting).1
+                } else {
+                    complete(slot, waiting, 42).1
+                }
+            });
+            let (discarded, deferred) = {
+                let mut guard = shared.lock().unwrap();
+                let (slot, waiting) = &mut *guard;
+                if !matches!(slot, Slot::Empty) {
+                    (Some(1), true)
+                } else {
+                    let (result, old, cleanup) = poll_once(slot, waiting, 1);
+                    assert_eq!(result, Err(TryTakeError::Empty));
+                    assert_eq!(cleanup, None);
+                    (old, false)
+                }
+            };
+            let delivered = worker.join().unwrap();
+            if deferred {
+                assert_eq!((delivered, discarded), (Some(0), Some(1)));
+            } else {
+                assert_eq!((delivered, discarded), (Some(1), Some(0)));
+            }
+            let mut guard = shared.lock().unwrap();
+            let (slot, waiting) = &mut *guard;
+            let result = if abandon {
+                Err(TryTakeError::Closed)
+            } else {
+                Ok(42)
+            };
+            assert_eq!(poll_once(slot, waiting, 2), (result, None, Some(2)));
+        });
+    }
+}

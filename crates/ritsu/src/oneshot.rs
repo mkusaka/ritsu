@@ -142,6 +142,7 @@ impl<T> Receiver<T> {
         // slot still needs registration, even with no budget left.
         if metered && !matches!(slot, Slot::Empty) && crate::coop::exhausted() {
             drop(state);
+            retire_committed(Some(next));
             return crate::coop::defer(cx);
         }
         let (result, prior, cleanup) = poll_once(slot, waiting, next);
@@ -218,6 +219,40 @@ mod budget_tests {
             let expected = if publish { Ok(7) } else { Err(Closed) };
             assert_eq!(Pin::new(&mut rx).poll(&mut cx), Poll::Ready(expected));
         }
+    }
+
+    #[test]
+    fn discarded_preparation_cannot_interrupt_the_self_wake() {
+        struct FailDrop(Arc<AtomicUsize>);
+        impl Wake for FailDrop {
+            fn wake(self: Arc<Self>) {
+                drop(self);
+            }
+        }
+        impl Drop for FailDrop {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                panic!("prepared observer");
+            }
+        }
+
+        let (tx, mut rx) = channel();
+        tx.send(11).unwrap();
+        let signal = Arc::new(Signal(rx.0.as_ref().unwrap().clone(), AtomicUsize::new(0)));
+        let waker = Waker::from(signal.clone());
+        let mut cx = Context::from_waker(&waker);
+        let drops = Arc::new(AtomicUsize::new(0));
+        coop::scoped(|| {
+            for _ in 0..coop::DEFAULT_BUDGET {
+                coop::spend();
+            }
+            let next = Waker::from(Arc::new(FailDrop(drops.clone())));
+            let result = rx.poll_with(&mut cx, true, |_| next);
+            assert!(result.is_pending());
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+            assert_eq!(signal.1.load(Ordering::Relaxed), 1);
+        });
+        assert_eq!(Pin::new(&mut rx).poll(&mut cx), Poll::Ready(Ok(11)));
     }
 
     #[test]

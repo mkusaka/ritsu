@@ -1117,7 +1117,17 @@ sender abandonment. A throwing callback can still prevent progress.
 
 The temporal registration client checks all three
 [combined transitions](../crates/ritsu/src/oneshot_steps.rs).
-Each actual poll refines registration followed by a pending check or a
+The receiver prepares a waker before locking. With no budget, a terminal
+slot stays untouched. The receiver retains its endpoint, releases the
+mutex, retires the unused waker under panic isolation and wakes itself.
+An empty slot still takes the new registration and does not self-wake.
+The simulator can explicitly bypass the quota. The session's `budget_poll`
+proves these ownership cases, treating this deferral as a stutter. Eventual
+progress assumes a new poll with budget. The thread-local budget, waker
+implementation and mutex remain trusted. A Loom race checks both sender
+outcomes and the two possible owners of the old registration.
+
+An admitted poll refines registration followed by a pending check or a
 terminal check with cleanup. Each send or abandonment resolves the slot
 and claims its observer. The two abstract cuts cannot be interleaved
 inside the critical section. A failed late send returns the payload.
