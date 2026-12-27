@@ -264,7 +264,7 @@ python3 scripts/mutate.py crates/verus-memory/src/admission_links.rs "$tmp/src/a
     'self.len == 0' 'self.movable == 0'
 if "$verus" "$tmp/proofs/links.rs" >"$tmp/log" 2>&1 ||
     ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'ensures out == (self.len == 0)' "$tmp/log"; then
+    ! grep -Fq 'ensures out == (self.stored() == 0)' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi

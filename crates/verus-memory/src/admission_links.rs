@@ -118,12 +118,12 @@ impl<T> AdmissionDeque<T> {
         reserved_links(capacity)
     }
     /// Number of stored items, movable or not.
-    #[cfg_attr(verus_only, verus_spec(out => ensures out == self.len))]
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == self.stored()))]
     pub fn len(&self) -> usize {
         self.len
     }
     /// Whether the deque stores nothing.
-    #[cfg_attr(verus_only, verus_spec(out => ensures out == (self.len == 0)))]
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == (self.stored() == 0)))]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }

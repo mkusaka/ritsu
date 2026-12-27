@@ -24,8 +24,9 @@ macro_rules! check_links {
      }) => {
         verus! {
             struct Link<T> $fields
-            struct AdmissionDeque<T> $queue
+            pub struct AdmissionDeque<T> $queue
             impl<T> AdmissionDeque<T> {
+                pub closed spec fn stored(&self)->usize { self.len }
                 fn push_back(&mut $s,$v:T,$m:bool)
                     requires can_push(old($s)),
                     ensures appended(old($s),final($s),$v,$m),
