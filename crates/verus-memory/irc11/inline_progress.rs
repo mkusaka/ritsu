@@ -37,12 +37,19 @@ proof fn stable_table<T>(q:&Inline<T>,s:spec_fn(nat)->State<T>,i:nat)->(end:nat)
         stable_table(q,s,j)
     } else {i}
 }
+proof fn suffix_at<T>(q:&Inline<T>,s:spec_fn(nat)->State<T>,i:nat)
+    requires suffix(q,s),
+    ensures fully_sealed(&s(0)),coherent(q,&s(i)),
+{}
 proof fn recover<T>(q:&Inline<T>,s:spec_fn(nat)->State<T>)->(end:nat)
     requires suffix(q,s),forall|i:nat| #[trigger] serves_private(s,i),
     ensures owned(&s(end)),forall|j:nat|j>=end ==> #[trigger] s(j).table==s(end).table,
 {
+    // The progress clause of suffix mentions the next state. Keep it opaque.
+    hide(suffix);
+    suffix_at(q,s,0);
     let end=stable_table(q,s,0);
-    assert(coherent(q,&s(end)));
+    suffix_at(q,s,end);
     assert(serves_private(s,end));
     assert forall|k:u8|k<7 implies #[trigger] s(end).table.ledger.central@.dom().contains(k) by {
         if !pooled(s(end).table.ledger.auth@[k]) {
