@@ -123,7 +123,8 @@ impl Yard {
             return;
         };
         let Waiter { ticket, probe } = self.waiters.swap_remove(index);
-        assert_eq!(probe.retire(), 0, "an admitted waiter stays in line");
+        // It must not stay in line.
+        probe.retire_settled();
         note(|| format!("job {} admitted: {}", ticket.id, result.is_ok()));
         match result {
             Ok(joined) => self.running.push((ticket, joined)),
@@ -197,7 +198,8 @@ fn waiting_spawns_are_never_stranded() {
                         let index = rng.below(yard.waiters.len());
                         let Waiter { ticket, probe } = yard.waiters.swap_remove(index);
                         note(|| format!("drop the wait for {}, {}", ticket.id, probe.woken()));
-                        assert_eq!(probe.retire(), 0, "a dropped waiter stays in line");
+                        // It must not stay in line.
+                        probe.retire_settled();
                         assert!(!ticket.begun.load(Ordering::SeqCst), "it was submitted");
                         assert!(yard.ledger.dropped(ticket.id));
                     }

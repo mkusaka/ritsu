@@ -97,6 +97,14 @@ impl<'a, T> Probe<'a, T> {
         let counts = self.replaced.iter().map(|b| b.0.load(Ordering::SeqCst));
         counts.sum()
     }
+    /// Like [`retire`](Self::retire), but wait until no clone is left. Another
+    /// thread may have taken a waker and be about to call it. The watchdog
+    /// ends a wait for a clone that stays.
+    pub fn retire_settled(mut self) {
+        self.future = None;
+        let wakers = || self.replaced.iter().chain(&self.latest);
+        crate::chaos::until(|| wakers().all(|beat| Arc::strong_count(beat) == 1));
+    }
     /// Drop the future and return how many clones of its wakers survive. They
     /// belong to registrations that were not withdrawn.
     pub fn retire(mut self) -> usize {
