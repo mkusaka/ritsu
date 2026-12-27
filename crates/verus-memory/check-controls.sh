@@ -3086,3 +3086,16 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: reservation must acquire the mask message.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/slab_observe.rs
+    sed -i 's/let rejected:Result<usize,usize>=Err(actual)/let rejected:Result<usize,usize>=Err(expected)/' "$tmp/irc11/slab_observe.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-module observation >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(result.is_none() && expected==actual)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the logical retry must refresh the node count.'
+fi

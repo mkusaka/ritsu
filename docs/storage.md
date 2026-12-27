@@ -11,8 +11,8 @@ admission deque or the bounded ticket queue. No normal library dependency was ad
 | StealDeque | Growable ring. The owner pops oldest first. A thief takes the newest matching job while retaining all other relative order. No mutation until the predicate succeeds. | [Verified shift loop](../crates/verus-memory/proofs/erase.rs) removes any selected position while preserving relative order, including across wrap. Removal shifts the shorter side. [Probe histories](../crates/verus-memory/proofs/support/scan_history.rs) connect the wrapped scan to the first accepting callback ordinal. [Verified growth](../crates/verus-memory/proofs/grow.rs) empties the wrapped source and preserves payload order before appending. Predicate evaluation, vector allocation and external locking remain separate obligations. |
 | AdmissionDeque | A single vector contains doubly linked FIFO indices, reusable slots and a backward chain of movable jobs. The runtime owner pops the oldest job. A thief takes the newest movable job in constant time. | [The shared push and unlink proof](../crates/verus-memory/proofs/links.rs) checks the live and reusable chains, movable subsequence and all unaffected payloads. External locking remains trusted. Tests compare 100,000 operations with VecDeque under reuse. |
 | [Arena](../crates/verus-memory/src/storage.rs) | Arena ID, index and generation name a value. An exhausted generation retires its index permanently. Process-local arena identifiers never wrap. | [Free-list proof](../crates/verus-memory/proofs/arena.rs) checks shared allocation and retirement bodies. Active counts, retained successor links and permanent stale key rejection hold through arbitrary reuse. [Key dispatch](../crates/verus-memory/proofs/arena_key.rs) checks the arena tag, bounds, generation and occupancy. The ID CAS step uses the SC contract. Loom runs the Relaxed allocation loop near exhaustion. [The Relaxed ID proof](../crates/verus-memory/irc11/arena.rs) checks uniqueness and exhaustion. Vec allocation and the atomic wrapper remain trusted. |
-| [ConcurrentSlab](../crates/verus-memory/src/slab.rs) | A mutex serializes insertion, acquisition and retirement. Retirement revokes admission. Existing leases may be cloned. Reclamation needs retirement and the last release. | The logical reference count controls index recycling. Strong owns the slab, nodes and observer groups. Weak references are unsupported. Loom runs real clone and retirement paths. Full physical memory refinement remains open. |
-| [BoxQueue](../crates/verus-memory/src/box_queue.rs) | Seven-cell MPMC handoff for arbitrary owned boxes. No allocation in push or pop. Contended return semantics below. | The [weak machine](../crates/verus-memory/irc11/box_machine.rs) checks both atomic words, historical loads, seven pointer histories and conditional shutdown. [Placement](../crates/verus-memory/irc11/box_push.rs) and [rollback](../crates/verus-memory/irc11/box_rollback.rs) preserve typed ownership. Pointer RMWs, failed CAS observations and fair scheduling still need external witnesses. Miri and Loom test the production paths. |
+| [ConcurrentSlab](../crates/verus-memory/src/slab.rs) | A mutex serializes insertion, acquisition and retirement. Retirement revokes admission. Existing leases may be cloned. Reclamation needs retirement and the last release. | The logical group count controls index recycling. Strong owns the slab, nodes and lease groups. Slab leases do not expose weak references. The [SC projection](../crates/verus-memory/check-slab.py) checks selected physical releases and callbacks. Mutex implementation, unwinding and destruction of unrelated entries remain outside the projection. |
+| [BoxQueue](../crates/verus-memory/src/box_queue.rs) | Seven-cell MPMC handoff for arbitrary owned boxes. No allocation in push or pop. Contended return semantics below. | The [weak machine](../crates/verus-memory/irc11/box_machine.rs) checks both atomic words, historical loads, seven pointer histories and conditional shutdown. [Placement](../crates/verus-memory/irc11/box_push.rs) and [rollback](../crates/verus-memory/irc11/box_rollback.rs) preserve typed ownership. The [address client](../crates/verus-memory/irc11/box_address.rs) executes address RMWs and preserves typed receipts separately. Native AtomicPtr lowering, failed CAS observations and fair scheduling still need external witnesses. Miri and Loom test the production paths. |
 
 ### Reference counts
 
@@ -148,9 +148,9 @@ at each call boundary.
 
 | Caller | Executable checks | Remaining assumptions |
 | --- | --- | --- |
-| Strong and StrongWithWeak | Count observation, successful and failed retain, direct and guarded clone, last debit, empty anchor on reentry, and physical reclamation on normal return | Box conversions, lowering of the shared borrow and panic unwinding |
+| Strong and StrongWithWeak | Count observation, retain retry, guarded upgrade during a pending debit, closed observer copies, and final payload and anchor reclamation on normal return | Box conversions, lowering of the shared borrow and panic unwinding |
 | [Slab](../crates/verus-memory/check-slab.py) | [Lease history](../crates/verus-memory/proofs/support/owner_history.rs), callback on the last group member, stale-key rejection and [arena retirement](../crates/verus-memory/proofs/support/owner_arena.rs) between node debits | Mutex behavior, destruction of unrelated entries and scheduling |
-| [BoxQueue](../crates/verus-memory/check-box.py) | [Counted loan](../crates/verus-memory/proofs/support/owner_queue.rs) across reuse, rejected publication, disposal and predecessor release | AtomicPtr event correspondence, fairness and the actual weak CAS failure value |
+| [BoxQueue](../crates/verus-memory/check-box.py) | [Counted loan](../crates/verus-memory/proofs/support/owner_queue.rs) across reuse, guarded upgrade cancellation with both owner fields queued, rejected publication and disposal | AtomicPtr event correspondence, fairness and the actual weak CAS failure value |
 
 The checker first compares source fragments and ordering operands.
 These textual guards detect drift. Verus checks the generated SC
@@ -172,7 +172,8 @@ bash crates/verus-memory/check-controls.sh
 cargo +stable nextest run --locked -p verus-memory
 cargo +ohm nextest run --locked -p verus-memory
 bash scripts/memory.sh
-cargo +nightly miri test --locked -p verus-memory --test box_queue --test storage
+cargo +nightly miri test --locked -p verus-memory --test box_queue --test storage --test weak
+cargo +stable test --locked --manifest-path crates/verus-memory/loom/Cargo.toml --test box_queue --test storage
 cargo +stable run --locked --release --manifest-path perf/Cargo.toml --bin queue
 cargo +stable run --locked --release --manifest-path perf/Cargo.toml --bin storage
 ```
@@ -4701,3 +4702,26 @@ and preserves the key and the original admission. The scoped
 client uses it for both attempted claims. A control substitutes
 the old candidate for the winning count. Overflow remains outside
 this successful-retain theorem.
+
+### B395. Interpret the weak address result
+
+The [weak address client](../crates/verus-memory/irc11/box_address.rs)
+keeps a PCell for pointer provenance and an integer RMW for visibility.
+Its release and reservation controls rejected both weaker mask orderings
+in [job 160965834603](https://github.com/mkusaka/ritsu/actions/runs/52058362211/job/160965834603).
+The pair is updated under an exclusive grant. A native pointer swap
+implements both parts at once. Equivalence of that implementation to
+the pair and the routing of all actual thread grants remain obligations.
+The executable model never converts a numerical address back to a
+pointer to justify reclamation.
+
+### B396. Read a slab count through the retained physical node
+
+The failure projection can execute a Relaxed load through the real
+physical node share and the logical count permission. A mismatch
+keeps the group ticket and supplies the observed count to the
+native retry macro. A matching image can still be stale, so the
+client attempts the actual group debit and checks both outcomes.
+A lost CAS keeps the ticket. The pinned wrapper does not establish
+the actual failure value. This client uses a separate read for the
+mismatch cut and does not add that read to production.
