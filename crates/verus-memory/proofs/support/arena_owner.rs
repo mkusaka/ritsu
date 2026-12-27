@@ -1,7 +1,7 @@
 // Private to the generated owner projection. The counted methods are
 // the same checked constructor, clone, dereference and release used there.
 use super::{Arena,Resident,Key,consistent,expired,new_groups,
-    claim_group,release_group,lease_group,close_resident,reclaim_resident,
+    claim_group,release_group,drop_claim,close_resident,reclaim_resident,
     tail,recycle,tombstones,Group,Groups,held,live,admitted,Identity};
 
 use vstd::cell::pcell::PCell as TableCell;
@@ -209,8 +209,8 @@ fn retire_node<T>(arena:&mut Entries<T>,value:T,early:bool,trace:NodeTrace,
         let slots=cell.borrow_mut(Tracked(&mut guard));
         assert(held==key);
         let loan=lease.deref();
-        let last=lease_group(&loan.0,Tracked(&mut groups),ticket,(held.arena,held.index,held.generation),None);
-        let detached=reclaim_resident(&mut *slots,Ghost(loan.0),Tracked(groups),last,Ghost(free),Ghost(occupied));
+        let detached=drop_claim(&mut *slots,&loan.0,held,Tracked(&mut groups),ticket,
+            Ghost(free),Ghost(occupied)).unwrap();
         assert(detached.ptr.as_ptr()==p);
         let Tracked(rest)=detached.release(Tracked(pool),|_:ResidentNode<T>| ()).unwrap_err();
         assert(rest.count.value()==1);
@@ -230,7 +230,8 @@ fn retire_node<T>(arena:&mut Entries<T>,value:T,early:bool,trace:NodeTrace,
         let (held,lease,ticket)=last_claim((key,lease,ticket),trace);
         assert(held==key);
         let loan=lease.deref();
-        let pending=lease_group(&loan.0,Tracked(&mut groups),ticket,(held.arena,held.index,held.generation),None);
+        let pending=drop_claim(&mut *arena,&loan.0,held,Tracked(&mut groups),ticket,
+            Ghost(free),Ghost(occupied));
         assert(pending.is_none());
         let Tracked(slot_only)=lease.release(Tracked(pool),|_:ResidentNode<T>| ()).unwrap_err();
         assert(slot_only.count.value()==1);

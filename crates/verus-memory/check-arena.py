@@ -410,6 +410,103 @@ fn paired_arenas<T>(counter:&PAtomicUsize,Tracked(p):Tracked<&mut PermissionUsiz
 """
 
 
+
+def project_retire(exact):
+    native = (HERE / "src/slab.rs").read_text()
+    body = exact(native, "retire", """
+        let mut arena=self.0.lock().unwrap();
+        let Some(entry)=arena.get_mut(key) else {return false;};
+        if !retire_once(&mut entry.retired) {return false;}
+        if let Some(removed)=group_remove!(entry.node.release(key),arena) {
+            drop(arena);
+            drop(removed);
+        }
+        true
+    """)
+
+    def bind(site, projected):
+        nonlocal body
+        if body.count(site) != 1:
+            raise ValueError(f"review ConcurrentSlab::retire binding {site}")
+        body = body.replace(site, projected)
+
+    bind("let mut arena = self.0.lock().unwrap();", """
+        let arena=&mut *table;
+        let ghost mut unlocked=false;
+    """)
+    bind("if !retire_once(&mut entry.retired) {", """
+        if !retire_once(&mut entry.retired) {
+            proof {assert(arena.slots@ =~= old(table).slots@);}
+    """)
+    bind("group_remove!(entry.node.release(key), arena)", """
+        group_remove!(@steps verus_exec_expr!({
+            let counter=&entry.node;
+            let right=admission.take().unwrap();
+            let seen=counter.load(Tracked(&g.count));
+            assert(seen>0);
+            let answer=release_group(counter,Tracked(&mut *g),seen,right,
+                (key.arena,key.index,key.generation)).unwrap();
+            proof {
+                assert(active.contains(key.index));
+                value_frame(old(table).slots@,arena.slots@,arena.free,chain,active,key.index);
+            }
+            answer
+        }),winner,verus_exec_expr!({
+            assert(winner==(key.arena,key.index,key.generation));
+            arena.remove(Key{arena:winner.0,index:winner.1,generation:winner.2},
+                Ghost(chain),Ghost(active))
+        }))
+    """)
+    bind("drop(arena);", "proof {unlocked=true;}")
+    bind("drop(removed);", "proof {assert(unlocked);} *sink=removed;")
+    spec = (HERE / "proofs/support/retire_method.rs").read_text()
+    if spec.count("NATIVE_RETIRE_BODY") != 1:
+        raise ValueError("review ConcurrentSlab::retire projection")
+    return spec.replace("NATIVE_RETIRE_BODY", body)
+
+
+
+def project_claim_drop(exact):
+    native = (HERE / "src/slab.rs").read_text()
+    body = exact(native, "drop", """
+        let right=self.node.release(self.key);
+        let retired=group_remove!(right,self.arena.borrow().lock().unwrap());
+        if let Some(removed)=retired {
+            debug_assert!(removed.is_some());
+            drop(removed);
+        }
+    """)
+    for site, implementation in (
+        ("self.node.release(self.key)", """
+            lease_group(counter,Tracked(&mut *g),ticket,(key.arena,key.index,key.generation),None)
+        """),
+        ("group_remove!(right, self.arena.borrow().lock().unwrap())", """
+            group_remove!(@steps right,winner,verus_exec_expr!({
+                assert(winner==(key.arena,key.index,key.generation));
+                proof {locked=true;}
+                let entry=arena.remove(Key{arena:winner.0,index:winner.1,generation:winner.2},
+                    Ghost(chain),Ghost(active));
+                proof {locked=false;}
+                entry
+            }))
+        """),
+        ("debug_assert!(removed.is_some());", "assert(removed.is_some());"),
+        ("drop(removed);", """
+            assert(!locked);
+            let detached=removed.unwrap();
+            assert(detached.retired);
+            return Some(detached.node);
+        """),
+    ):
+        if body.count(site) != 1:
+            raise ValueError(f"review Claim::drop binding {site}")
+        body = body.replace(site, implementation)
+    spec = (HERE / "proofs/support/claim_drop.rs").read_text()
+    if spec.count("NATIVE_CLAIM_DROP") != 1:
+        raise ValueError("review Claim::drop projection")
+    return spec.replace("NATIVE_CLAIM_DROP", body)
+
+
 def projection(owner, exact):
     text = (HERE / "src/storage.rs").read_text()
     frame = HERE / "proofs/support/slot_frame.rs"
@@ -418,7 +515,7 @@ def projection(owner, exact):
     slab = HERE / "proofs/slab.rs"
     slab.read_text()
     resident = (HERE / "proofs/support/arena_retire.rs").read_text()
-    combined = source.replace("arena_key.rs", "slab.rs", 1) + resident
+    combined = source.replace("arena_key.rs", "slab.rs", 1) + resident + project_retire(exact) + project_claim_drop(exact)
     # Keep the actual counted method projection in its own lexical scope.
     cut = "fn release_locked<T>"
     if owner.count(cut) != 1:
@@ -465,6 +562,26 @@ def verify(directory, verifier, owner, exact):
     if (not mutant.returncode or "assertion failed" not in mutant.stdout or
             "assert(denied.is_none())" not in mutant.stdout):
         raise RuntimeError(f"unexpected retired resident claim: {mutant.stdout}")
+    unlock = "proof {unlocked=true;}"
+    if combined.count(unlock) != 1:
+        raise ValueError("review public retirement unlock")
+    target.write_text(combined.replace(unlock, "proof {unlocked=false;}"))
+    mutant = subprocess.run([*command, "--verify-root", "--verify-function", "retire_method"],
+                            cwd=HERE.parents[1], text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT)
+    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
+            "assert(unlocked)" not in mutant.stdout):
+        raise RuntimeError(f"unexpected retirement under lock: {mutant.stdout}")
+    release_guard = "proof {locked=false;}"
+    if combined.count(release_guard) != 1:
+        raise ValueError("review last-claim guard release")
+    target.write_text(combined.replace(release_guard, "proof {locked=true;}"))
+    mutant = subprocess.run([*command, "--verify-root", "--verify-function", "drop_claim"],
+                            cwd=HERE.parents[1], text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT)
+    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
+            "assert(!locked)" not in mutant.stdout):
+        raise RuntimeError(f"unexpected claim guard result: {mutant.stdout}")
     controls = (
         ("retire_node",
          "let Tracked(rest)=detached.release(Tracked(pool),|_:ResidentNode<T>| ()).unwrap_err();",
@@ -496,5 +613,5 @@ def verify(directory, verifier, owner, exact):
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or
                 expected not in mutant.stdout or "verification results::" not in mutant.stdout):
             raise RuntimeError(f"unexpected {function} result for {before}: {mutant.stdout}")
-    print(f"Arena projection matched. {len(cases)} wrapper mutations, reopened claim "
+    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, reopened claim "
           f"and {len(controls)} physical owner mutations rejected.")

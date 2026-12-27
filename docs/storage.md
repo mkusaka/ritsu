@@ -5844,3 +5844,27 @@ The generated owner and Arena proof entry points explicitly read
 `weak_raw.rs`, `index_overlap.rs`, `owner_history.rs` and `slot_frame.rs`
 so the script cache also tracks their dependencies. The checked lookup
 itself is discovered through the ordinary `arena_key.rs` include tree.
+
+### B515. Project the production retirement method
+
+The owner gate now extracts the public `ConcurrentSlab::retire` branches
+from `src/slab.rs`. The projection checks invalid keys, repeated retirement,
+a still-live group and immediate final removal. The resident stores the
+actual SC counter. Only the first valid retirement consumes the admission
+ticket. If that is the last ticket, the elected identity drives public
+Arena removal and the detached owner reaches the sink after the source's
+explicit unlock. A negative control omits that unlock.
+
+The projection models lock access by exclusive borrow and transfer to
+the sink by a move. It checks an uncontended admission CAS. Interference,
+physical owner release and destructor behavior have separate clients.
+
+### B516. Feed native Claim destruction into both counted histories
+
+The public owner projection now extracts the `Claim::drop` branch,
+including its conditional table access and debug assertion. On a
+nonfinal debit it must leave the entire table intact. On final removal
+the elected key and generation must match, and the projected temporary
+guard ends before handing the node to its destructor. Both physical
+release orders now use this client and feed the returned owner into the
+counted teardown. The control retains the guard through that handoff.
