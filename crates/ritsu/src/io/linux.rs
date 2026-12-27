@@ -22,10 +22,7 @@ use std::{
         unix::net::{SocketAddr as LocalAddr, UnixListener, UnixStream},
     },
     path::Path,
-    sync::{
-        atomic::AtomicBool,
-        Arc, Mutex, OnceLock, Weak,
-    },
+    sync::{atomic::AtomicBool, Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 

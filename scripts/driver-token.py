@@ -13,6 +13,60 @@ compact, body = helpers["compact"], helpers["body"]
 verus = os.getenv("VERUS", ".tools/verus-x86-linux/verus")
 
 
+def stop_edges(driver, backend):
+    if driver.count("stopping:AtomicBool::new(false)") != 1:
+        raise ValueError("review initial stop flag")
+    if body(driver, "fn stop(") != compact("""
+        self.enable_interrupt()?;
+        super::readiness::publish_stop(&self.stopping);
+        self.interrupt();
+        Ok(())
+    """):
+        raise ValueError("review stop publication")
+    if body(driver, "fn stopping(") != "super::readiness::stop_requested(&self.stopping)":
+        raise ValueError("review stop observation")
+    if body(driver, "fn shutdown_idle_reactor(") != compact("""
+        let running = {
+            let mut shared = REACTOR.lock().unwrap();
+            let Some(current) = shared.as_ref() else {return Ok(false);};
+            let reactor = &current.reactor;
+            if !may_stop(Arc::strong_count(reactor),
+                current.worker.thread().id() == std::thread::current().id(),
+                reactor.failure.get().is_some(),) {
+                return Ok(false);
+            }
+            reactor.stop()?;
+            shared.take().unwrap()
+        };
+        running.worker.join().map_err(|_| io::Error::other("BACKEND worker panicked"))?;
+        Ok(true)
+    """.replace("BACKEND", backend)):
+        raise ValueError("review shutdown admission or join")
+
+
+def check_stop_edges():
+    for name, backend in (("linux", "epoll"), ("kqueue", "kqueue")):
+        driver = compact((IO / (name + ".rs")).read_text())
+        stop_edges(driver, backend)
+        for before, after in (
+            ("stopping:AtomicBool::new(false)", "stopping:AtomicBool::new(true)"),
+            ("self.enable_interrupt()?;", ""),
+            ("super::readiness::publish_stop(&self.stopping);self.interrupt();",
+             "self.interrupt();super::readiness::publish_stop(&self.stopping);"),
+            ("super::readiness::stop_requested(&self.stopping)", "true"),
+            ("reactor.stop()?;", "let_=reactor.stop();"),
+            ("Arc::strong_count(reactor)", "2"),
+        ):
+            if before not in driver:
+                raise ValueError(f"missing {name} mutation {before}")
+            try:
+                stop_edges(driver.replace(before, after), backend)
+            except ValueError:
+                continue
+            raise ValueError(f"accepted broken {name} shutdown {before}")
+    print("Rejected twelve native shutdown mutations")
+
+
 def owner_edges(worker):
     attend = body(worker, "fn attend(")
     serve = body(worker, "fn serve(")
@@ -102,6 +156,7 @@ def rest_projection(text, worker, template):
 
 
 def verify():
+    check_stop_edges()
     code = project()
     with tempfile.TemporaryDirectory(dir=ROOT / ".tools") as tmp:
         path = Path(tmp) / "driver_token.rs"
