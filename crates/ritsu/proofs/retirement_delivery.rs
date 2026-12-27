@@ -25,7 +25,8 @@ fn deliver_pair<T,W,F:Fn(W,usize)->bool>(slots:&[Option<T>],a:W,b:W,invoke:F)
         .insert(x,Some(first)).insert(y,Some(second)));
     let status=outstanding(slots);
     assert(status==0);
-    assert(!empty_event(&head,&q));
+    let skip=empty_event(&head,&q);
+    assert(!skip);
     let (mut h,mut t)=detach_event(&mut head,&mut q);
     let (id,p)=select_event(&mut h,&mut t).unwrap();
     assert(id==x);
@@ -33,7 +34,8 @@ fn deliver_pair<T,W,F:Fn(W,usize)->bool>(slots:&[Option<T>],a:W,b:W,invoke:F)
     // A listener dropped after detach cannot withdraw the second call.
     let stale=cancel_event(&mut head,&mut q,y);
     assert(stale.is_none());
-    assert(pending_report(status,y).is_none());
+    let retry=pending_report(status,y);
+    assert(retry.is_none());
     if cfg!(stop_on_fault_control) && failed {
         return (failed,false);
     }
@@ -41,7 +43,8 @@ fn deliver_pair<T,W,F:Fn(W,usize)->bool>(slots:&[Option<T>],a:W,b:W,invoke:F)
     assert(key==y);
     let fault=invoke(r.unwrap().into_inner(Tracked(pb)),status);
     assert(members(h,t@) =~= Map::<u128,Option<PPtr<W>>>::empty());
-    assert(empty_event(&h,&t));
+    let exhausted=empty_event(&h,&t);
+    assert(exhausted);
     (failed,fault)
 }
 }
