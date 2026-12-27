@@ -346,3 +346,26 @@ is emitted, the next owner wake is installed and the refreshed vacancy
 observer is withdrawn without relaying. This schedule witnesses a
 successful path. Intervening callbacks require the separate relay and
 retry history proofs.
+
+`cancelled_turn` carries the claimed separate task through an abort or
+join withdrawal before its first poll. The checked worker plan denies
+the poll. The projected clean pinned-destructor path retires the payload,
+takes the reservation and resolves the live result pair. A withdrawn
+observer is retired once, while an attached observer receives the
+cancellation wake. The final inbox cut drains the single returned credit.
+The reservation and cancellation share a ghost task identity. This
+client assumes successful user destruction, a live shard and no intervening
+credit drain or owner waiter consumption. The shared publish and drain macros
+execute on SC pending and gate permissions initialized to an empty
+return window. The publish clears the prior gate and the first drain
+consumes exactly one credit. A second drain cannot consume it again.
+The cancellation mutation suppresses this final handoff. The concurrent
+multi-publisher and weak-ordering clients remain separate.
+
+`release_window` makes the publication token explicit between the
+successful shard upgrade and the next consumer drain. The projected
+reservation destructor first tests the exchanged gate, moves the owner
+waiter only if armed and offers the oldest general and pinned tickets.
+Here the observed counts are current and callbacks return normally.
+The earlier handshake and callback clients cover stale counts and
+reentrant failure independently.

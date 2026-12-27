@@ -907,7 +907,99 @@ fn reentrant_failure<W>(queue:&mut Queue<W>,failed:u64,replacement:W,newcomer:W,
 }
 }
 
+mod live {
 // LIVE_PATH
+use vstd::atomic::{PAtomicBool,PAtomicUsize,PermissionUsize};
+
+// Isolated return window. No other producer or drain intervenes.
+// Require the production orderings at the macro boundary.
+macro_rules! single_credit {
+    ([$p:ident,$c:ident,$f:ident,$g:ident], pending.fetch_add($n:literal,Ordering::Release)) => {
+        verus_exec_expr!($p.fetch_add_wrapping(Tracked(&mut $c),$n))
+    };
+    ([$p:ident,$c:ident,$f:ident,$g:ident], parked_full.swap($v:literal,Ordering::AcqRel)) => {
+        verus_exec_expr!($f.swap(Tracked(&mut $g),$v))
+    };
+    ([$p:ident,$c:ident,$f:ident,$g:ident], pending.load(Ordering::Acquire)) => {
+        verus_exec_expr!($p.load(Tracked(&$c)))
+    };
+    ([$p:ident,$c:ident,$f:ident,$g:ident], pending.swap($n:literal,Ordering::Acquire)) => {
+        verus_exec_expr!($p.swap(Tracked(&mut $c),$n))
+    };
+}
+
+verus! {
+pub(crate) struct Posted {
+    pending:PAtomicUsize,
+    count:Tracked<PermissionUsize>,
+}
+
+impl Posted {
+    pub(crate) closed spec fn ready(&self)->bool {
+        self.pending.id()==self.count@.id() && self.count@.value()==1
+    }
+
+    pub(crate) fn drain(self,live:&mut usize)
+        requires self.ready(),*old(live)>0,
+        ensures *final(live)+1==*old(live),
+    {
+        let pending=self.pending;
+        let Tracked(mut count)=self.count;
+        drain_returns!(single_credit,[pending,count,flag,parked],live);
+        assert(count.value()==0);
+        drain_returns!(single_credit,[pending,count,flag,parked],live);
+    }
+}
+
+pub(crate) fn post(armed:bool)->(out:(Posted,bool))
+    ensures out.0.ready(),out.1==armed,
+{
+    let (pending,Tracked(mut count))=PAtomicUsize::new(0);
+    let (flag,Tracked(mut parked))=PAtomicBool::new(armed);
+    let wake=publish_return!(single_credit,[pending,count,flag,parked]);
+    assert(count.value()==1 && !parked.value());
+    (Posted{pending,count:Tracked(count)},wake)
+}
+}
+
+// Separate task, first dispatch, successful destruction. A u64 identity
+// tags both the released reservation and the cancelled result. Returning
+// the retirement token exposes its identity without modeling arbitrary Drop.
+verus! {
+pub(crate) fn aborted<F,O>(job:(bool,F,u64),observer:O,withdrawn:bool)
+        ->(out:(F,u64,Option<O>,Option<O>))
+    ensures out.0==job.1,out.1==job.2,
+        if withdrawn {out.2==Some(observer) && out.3.is_none()}
+        else {out.2.is_none() && out.3==Some(observer)},
+{
+    let mut worker=Some(None::<u64>);
+    let mut slot=Slot::<Result<(),u64>,O>::Waiting(Some(observer));
+    let mut payload=Some(job.1);
+    let mut reservation=Some(job.2);
+    let removed=if withdrawn {
+        let (prior,old_slot)=withdraw_pair(&mut worker,&mut slot);
+        assert(prior.is_none());
+        match old_slot {
+            Slot::Waiting(w)=>w,
+            _=>{assert(false); None}
+        }
+    } else {
+        let prior=disarm(&mut worker);
+        assert(prior.is_none());
+        None
+    };
+    let plan=worker_plan(&worker,false);
+    assert(plan==Some(false));
+    // SETTLE_CANCELLED
+    assert(stale.is_none() && payload.is_none() && reservation.is_none());
+    let callback=match signal {
+        Ok(w)=>{assert(!withdrawn && slot==Slot::Finished(Err(job.2))); w},
+        Err(value)=>{assert(withdrawn && value==Err(job.2)); None},
+    };
+    (retired,credit,removed,callback)
+}
+}
+}
 verus! {
 struct Locked<F,W> {
     refusing:bool,closed:bool,live:usize,movable:usize,queue:Vec<(bool,F,u64)>,
@@ -1022,6 +1114,7 @@ fn pinned_turn<F,W,H>(queue:&mut Queue<W>,ticket:&mut Option<u64>,observer:W,
             None=>old(queue).next<u64::MAX,Some(k)=>0<k<=old(queue).next,
         },
     ensures valid(*final(queue)),final(ticket).is_none(),final(pending).is_none(),
+        old(ticket).is_none() ==> final(queue).next==old(queue).next+1,
         out.1==old(inbox).waiter,out.2==Poll::Ready(Ok(join)),
         out.3==(false,old(pending).unwrap(),join),out.4==Some(observer),!out.5,
         final(inbox).live==1,final(inbox).queue.len()==0,final(inbox).movable==0,
@@ -1040,5 +1133,62 @@ fn pinned_turn<F,W,H>(queue:&mut Queue<W>,ticket:&mut Option<u64>,observer:W,
     let (displaced,relay)=cancel(queue,ticket.take());
     assert(queue.parked@ =~= old(queue).parked@.remove(id));
     (retired,wake,result,received.unwrap(),displaced,relay)
+}
+}
+
+// A pinned admission, followed by cancellation before the first begin.
+// The final lock holder drains the sole credit returned by destruction.
+// The result observer and vacancy observer are distinct capabilities.
+verus! {
+fn cancelled_turn<F,W,H,O>(queue:&mut Queue<W>,observer:W,inbox:&mut Locked<F,H>,
+        future:F,join:u64,worker:H,directory:bool,parent:O,withdrawn:bool)
+        ->(out:(F,u64,Option<H>,W,Option<O>,Option<O>))
+    requires valid(*old(queue)),old(queue).next<u64::MAX,!old(inbox).closed,!old(inbox).refusing,
+        old(inbox).queue.len()==0,old(inbox).movable==0,old(inbox).live==1,
+    ensures valid(*final(queue)),final(queue).parked@==old(queue).parked@,
+        final(inbox).live==0,final(inbox).queue.len()==0,final(inbox).movable==0,
+        final(inbox).waiter==Some(worker),out.0==future,out.1==join,
+        out.2==old(inbox).waiter,out.3==observer,
+        if withdrawn {out.4==Some(parent) && out.5.is_none()}
+        else {out.4.is_none() && out.5==Some(parent)},
+{
+    let mut ticket=None;
+    let mut pending=Some(future);
+    let (_,wake,_,job,removed,_)=pinned_turn(queue,&mut ticket,observer,
+        inbox,&mut pending,join,worker,directory);
+    assert(!old(queue).parked@.contains_key(queue.next));
+    assert(queue.parked@ =~= old(queue).parked@);
+    let (retired,credit,discarded,signal)=live::aborted(job,parent,withdrawn);
+    let (posted,asked)=live::post(false);
+    assert(!asked);
+    posted.drain(&mut inbox.live);
+    (retired,credit,wake,removed.unwrap(),discarded,signal)
+}
+}
+
+// Exact waiting snapshots and returning callbacks. The posted credit
+// remains live until the following lock holder drains it.
+verus! {
+spec fn served<W>(before:Map<u64,W>,after:Map<u64,W>,head:Option<u64>,out:Option<(u64,W)>)->bool {
+    match head {
+        Some(id)=>out==Some((id,before[id])) && after==before.remove(id),
+        None=>out.is_none() && after==before,
+    }
+}
+
+fn release_window<H,W>(live:&mut usize,armed:bool,waiter_slot:&mut Option<H>,
+        any:&mut Queue<W>,local:&mut Queue<W>,any_head:Option<u64>,local_head:Option<u64>)
+        ->(out:(Option<H>,Option<(u64,W)>,Option<(u64,W)>))
+    requires *old(live)>0,valid(*old(any)),valid(*old(local)),
+        first(old(any).parked@,any_head),first(old(local).parked@,local_head),
+    ensures *final(live)+1==*old(live),valid(*final(any)),valid(*final(local)),
+        if armed {out.0==*old(waiter_slot) && final(waiter_slot).is_none()}
+        else {out.0.is_none() && *final(waiter_slot)==*old(waiter_slot)},
+        served(old(any).parked@,final(any).parked@,any_head,out.1),
+        served(old(local).parked@,final(local).parked@,local_head,out.2),
+{
+    // CREDIT_RELEASE
+    credit.drain(live);
+    (owner,general,pinned)
 }
 }

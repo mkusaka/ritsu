@@ -181,7 +181,43 @@ def project():
                       ('FULL', body(ERROR, 'pub fn is_full(&self) -> bool {', '\n    }')),
                       ('INNER', body(ERROR, 'pub fn into_inner(self) -> F {', '\n    }'))]:
         code = change(code, '// ' + key, text)
-    code = change(code, '// LIVE_PATH', f'mod live {{include!("{CRATE}/proofs/returns.rs");}}')
+    code = change(code, '// LIVE_PATH', f'include!("{CRATE}/proofs/returns.rs");\n'
+                  f'include!("{RUNTIME}/return_handshake.rs");\n'
+                  f'include!("{ROOT}/crates/verus-async/proofs/shared/receipt.rs");')
+    reply = (RUNTIME / 'reply.rs').read_text()
+    check(reply, 'let waiter=disarm(&mut self.lock().unwrap().worker);',
+          'Some(withdraw_pair(worker,result))',
+          'if let Some(run)=worker_plan(&pair.worker,same){return run;}',
+          'let (old,outcome)=resolve_pair(worker,result,value);drop(pair);drop(old);')
+    check(SPAWN, 'if !this.result.begin(cx) {return Poll::Ready(());}'
+          'let future=this.payload.as_mut().as_pin_mut().unwrap();',
+          'if this.as_mut().project().payload.is_some(){this.settle(Panics::default(),None);}')
+    settle = body(SPAWN, 'fn settle(self: Pin<&mut Self>, mut panics: Panics, value: Option<F::Output>) {',
+                  '\n    }')
+    settle = change(settle, 'let this = self.project();', '')
+    settle = change(settle, 'let outcome = panics.outcome(value);', 'let outcome=Err::<(),u64>(job.2);')
+    settle = change(settle, 'let clean = panics.keeps_result(destroy(this.payload));',
+                    'let retired=payload.take().unwrap();')
+    settle = change(settle, 'drop(this.reservation.take());', 'let credit=reservation.take().unwrap();')
+    settle = change(settle, 'let (result, rejected) = after_cleanup(outcome, Err(panics.reason()), clean);',
+                    'let result=outcome;')
+    settle = change(settle, 'this.result.resolve(result);',
+                    'let (stale,signal)=resolve_pair(&mut worker,&mut slot,result);')
+    settle = change(settle, 'discard(rejected);', '')
+    settle = change(settle, 'discard(panics);', '')
+    code = change(code, '// SETTLE_CANCELLED', settle)
+    release = body(SPAWN, 'impl Drop for Reservation {', '\n}')
+    release = body(release, 'if let Some(shard) = self.0.upgrade() {', '\n        }')
+    release = change(release, 'if shard.returns.publish() {',
+                     'let (credit,asked)=live::post(armed); let mut owner=None; if asked {')
+    release = change(release, 'let waiter = shard.lock().unwrap().waiter.take();',
+                     'let waiter=waiter_slot.take();')
+    release = change(release, 'waker.wake();', 'owner=Some(waker);')
+    release = change(release, 'shard.vacancy.released();',
+                     'let general=forward(any,any_head.is_some(),any_head);')
+    release = change(release, 'shard.pinned.offered();',
+                     'let pinned=forward(local,local_head.is_some(),local_head);')
+    code = change(code, '// CREDIT_RELEASE', release)
     attempt = retry.replace('future', 'pending')
     attempt = change(attempt, 'match submit(next,offers)',
                      'let (answer,wake)=locked_submit(inbox,capacity,returned,movable,directory,next,join);'
@@ -199,6 +235,9 @@ if __name__ == '__main__':
         verus = os.getenv('VERUS', '.tools/verus-x86-linux/verus')
         subprocess.run([verus, path], check=True)
         controls = [
+            ('owner=Some(waker);', 'owner=None;', 'release_window', 'postcondition not satisfied'),
+            ('posted.drain(&mut inbox.live);', '',
+             'cancelled_turn', 'postcondition not satisfied'),
             ('(retired,wake,result,received.unwrap(),displaced,relay)',
              '(displaced,wake,result,received.unwrap(),retired,relay)',
              'pinned_turn', 'postcondition not satisfied'),
