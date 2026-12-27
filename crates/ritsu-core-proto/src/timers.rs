@@ -1,6 +1,7 @@
-//! The timers of a runtime, in one store for all threads. With the feature `timer-stores` each
-//! worker keeps those that it added, and threads outside share one more. Workers then meet at
-//! a lock only if a task moved, or if one of them fires the timers of another.
+//! The timers of a runtime. Each worker keeps those that it added, and threads outside share
+//! one store. So workers meet at a lock only if a task moved, or if one of them fires the timers
+//! of another. One lock for all would be busy all the time with 24 workers, see the
+//! measurement in `docs/task-core-prototype.md`.
 //!
 //! **Whoever waits for events reads the first deadline of each store without a
 //! lock.** That deadline is written under the lock and before the driver looks for the waiter, so
@@ -17,8 +18,6 @@ use std::{
     task::Waker,
     time::{Duration, Instant},
 };
-
-const PER_WORKER: bool = cfg!(feature = "timer-stores");
 
 /// No timer. Later than any other deadline.
 const NEVER: u64 = u64::MAX;
@@ -67,9 +66,7 @@ impl<U> Timers<U> {
         };
         Self {
             begin: sys::time::now(),
-            stores: (0..if PER_WORKER { workers + 1 } else { 1 })
-                .map(store)
-                .collect(),
+            stores: (0..=workers).map(store).collect(),
         }
     }
 
@@ -101,8 +98,8 @@ impl<U> Timers<U> {
         take: impl FnOnce() -> U,
     ) -> (Alarm, bool) {
         let index = match current {
-            Some(worker) if PER_WORKER => worker,
-            _ => self.stores.len() - 1,
+            Some(worker) => worker,
+            None => self.stores.len() - 1,
         };
         let store = &self.stores[index];
         let mut waiting = store.waiting.lock().unwrap();

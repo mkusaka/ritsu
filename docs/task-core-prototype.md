@@ -347,13 +347,32 @@ on ubuntu-24.04 with four processors.
 
 One lock would be busy half of the time with 12 workers and all the time with 24, before the event
 queue is. So part 3 decides. Its first condition holds: a lock for each worker is busy for T / C, 4% of the
-time. The cost with two workers is not measured on Linux yet.
+time. The cost follows below.
 
 | Threads that do nothing else | A request with one lock | With a lock for each |
 | ---: | ---: | ---: |
 | 1 | 387 ns | 389 ns |
 | 2 | 2,095 ns | 753 ns |
 | 4 | 5,836 ns | 944 ns |
+
+**Result of part 3:** [run 52178489127](https://github.com/mkusaka/ritsu/actions/runs/52178489127),
+two workers with `lazy-role`, 15 rounds in turn. **It passes, so each worker has its own store.**
+
+| | One store | One for each worker |
+| --- | ---: | ---: |
+| Processor time for a request with a timeout | 53.7 µs | 53.5 µs, ratio 0.998, from 0.969 to 1.043 |
+| Processor time for a sleep among 100 tasks | 9.6 µs | 9.6 µs, ratio 0.992, from 0.979 to 1.024 |
+| System calls for a request with a timeout | 5.98 | 6.04, none of them for the timer |
+| System calls for a sleep of 1 ms in a task | 4.17 | 4.31 |
+| System calls for a sleep on a thread outside | 7.07 | 8.04 |
+
+- A request without any timer went from 5.63 to 5.67 calls as well, and the default variant had 5.21 and 6.34 in
+  two runs. So 0.06 calls are within the spread. The sleep outside is not part of the rule. One
+  measurement does not show whether its additional call is real.
+- The processor time is that of the whole program with its client.
+- The driver counts what needs the event queue. A store takes one place in that count, not one
+  for each timer. Raising and lowering a shared counter for each request took 29 ns with 4 threads, so it would be
+  busy for a quarter of the time with 64 workers.
 
 
 ### Sockets and operations of a user

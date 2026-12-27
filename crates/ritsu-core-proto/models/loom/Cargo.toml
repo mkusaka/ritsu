@@ -20,7 +20,6 @@ pin-project-lite = "0.2"
 [features]
 wake-slot = []
 lazy-role = []
-timer-stores = []
 counters = []
 
 [lints.rust]
