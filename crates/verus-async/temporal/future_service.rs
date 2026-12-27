@@ -583,7 +583,7 @@ verus! {
 // Active (non-terminal) map cuts. The selected clone's entry has
 // already left the map. The unique active driver may not withdraw.
 spec fn aligned<W>(q:Map<u64,W>,driver:Option<u64>,chosen:Option<u64>,s:Relay)->bool {
-    &&& relay_ok(s) && !s.done && q.dom().finite() && s.waiting==q.dom().len()
+    &&& relay_ok(s) && !s.done && s.waiting==q.dom().len()
     &&& s.selected==chosen.is_some()
     &&& chosen.is_some() ==> !q.contains_key(chosen.unwrap())
     &&& s.polling ==> driver.is_some() && if s.notified {
@@ -731,6 +731,75 @@ fn relay_leave<W>(q:&mut BTreeMap<u64,W>,driver:Option<u64>,chosen:&mut Option<u
             }
         }
         (prior,None)
+    }
+}
+}
+
+verus! {
+// At Ready or unwind the driver still holds its unique poll. If the
+// final poll self-woke, only that driver's key can already be detached.
+// All other registered keys owe a callback or an explicit withdrawal.
+proof fn publish_relay<W>(q:Map<u64,W>,driver:u64,chosen:Option<u64>,s:Relay)
+    requires aligned(q,Some(driver),chosen,s),s.polling,
+    ensures advance(s,Turn::Finish).done,relay_ok(advance(s,Turn::Finish)),
+        chosen.is_some() ==> chosen==Some(driver) && !q.contains_key(driver),
+        q.contains_key(driver)==!s.notified,
+        q.remove(driver).dom()==q.dom().remove(driver),
+{
+    relay_step(s,Turn::Finish);
+    assert(q.remove(driver).dom() =~= q.dom().remove(driver));
+}
+
+// No new observer is inserted after publishing Done or Panicked. Before
+// wake_all takes the map, a late wake can still remove the driver's key.
+// A peer can also leave, subtracting only its own callback obligation.
+fn terminal_remove<W>(q:&mut BTreeMap<u64,W>,driver:u64,id:u64,Ghost(owed):Ghost<Map<u64,W>>)
+    ->(old_waker:Option<W>)
+    requires btree_map_wf(old(q)),owed==old(q)@.remove(driver),
+    ensures btree_map_wf(final(q)),final(q)@==old(q)@.remove(id),
+        final(q)@.remove(driver)==owed.remove(id),
+        id==driver ==> final(q)@.remove(driver)==owed,
+        id!=driver ==> old_waker==if owed.contains_key(id){Some(owed[id])}else{None},
+{
+    let old_waker=q.remove(&id);
+    assert(q@.remove(driver) =~= owed.remove(id));
+    if id==driver { assert(owed.remove(id) =~= owed); }
+    old_waker
+}
+
+fn terminal_batch<W>(q:&mut BTreeMap<u64,W>,driver:u64,Ghost(owed):Ghost<Map<u64,W>>)
+    ->(batch:BTreeMap<u64,W>)
+    requires btree_map_wf(old(q)),owed==old(q)@.remove(driver),
+    ensures btree_map_wf(final(q)),btree_map_wf(&batch),final(q)@==Map::<u64,W>::empty(),
+        batch@==old(q)@,batch@.remove(driver)==owed,
+{
+    let mut batch=BTreeMap::new();
+    std::mem::swap(q,&mut batch);
+    batch
+}
+
+// Project one visit of the consuming iterator. The driver registration
+// is retired, every other returned registration is dispatched.
+fn terminal_visit<W>(batch:&mut BTreeMap<u64,W>,driver:u64,Ghost(owed):Ghost<Map<u64,W>>)
+    ->(item:Option<(u64,W,bool)>)
+    requires btree_map_wf(old(batch)),owed==old(batch)@.remove(driver),
+    ensures btree_map_wf(final(batch)),match item {
+        None=>owed==Map::<u64,W>::empty() && final(batch)@==Map::<u64,W>::empty(),
+        Some((id,wake,dispatch))=>old(batch)@.contains_key(id) && old(batch)@[id]==wake
+            && final(batch)@==old(batch)@.remove(id)
+            && final(batch)@.dom().len()+1==old(batch)@.dom().len()
+            && dispatch==owed.contains_key(id)
+            && final(batch)@.remove(driver)==owed.remove(id),
+    },
+{
+    match relay_first(batch) {
+        None=>{assert(owed =~= Map::<u64,W>::empty());None},
+        Some(id)=>{
+            let wake=batch.remove(&id).unwrap();
+            assert(batch@.dom() =~= old(batch)@.dom().remove(id));
+            assert(batch@.remove(driver) =~= owed.remove(id));
+            Some((id,wake,id!=driver))
+        }
     }
 }
 }

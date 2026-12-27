@@ -77,11 +77,27 @@ ordering of key registration and polling statements. This checks source
 drift. Map and queue operations, Arc lifetime, mutex linearization and
 waker callbacks are still assumptions.
 
-Three negative controls reject polling a removed child, skipping the
-relay recheck and weakening the flag acquisition. The source check covers
-FutureSet only and rejects mutations of the first and the last. The [Loom
-tests](../crates/ritsu/loom/tests/future_service.rs) explore coalescing
-against dequeue and busy observer registration against the relay drain.
+Negative controls reject polling a removed child, skipping selection on
+withdrawal and weakening the flag acquisition. The
+[Loom race projections](../crates/ritsu/loom/tests/future_service.rs) explore coalescing against
+dequeue and busy registration against driver withdrawal.
+
+## Terminal observer ownership
+
+When the owner publishes Done or Panicked, a final self-wake may already
+have removed its registration. No other clone can own that selection.
+The terminal client projects all remaining callbacks onto the map without
+the driver key. Removing the driver leaves this obligation unchanged.
+Withdrawing another clone removes exactly its own obligation. Swapping
+out the map preserves all outstanding observers and leaves an empty
+registry. Each visit removes one entry and dispatches only for non-driver
+keys. The projection models `mem::take` with a swap and a consuming
+iterator with successive key removals. It assumes normal iteration,
+callback isolation and no new registration after state publication.
+
+The production Loom case races terminal publication with another wake
+and the withdrawal of a peer. The surviving peer receives exactly one
+callback. The peer leaving before the batch detaches can receive none.
 
 ```sh
 python3 scripts/future-cuts.py
@@ -148,3 +164,13 @@ The production test `a_panicked_child_cannot_take_the_next_parent_registration`
 checks separate old and live wake deliveries. Two source controls remove
 retirement or disarming. These constrain the projection. Rust unwinding
 and the timing of destructors remain assumptions.
+
+When a completion, explicit removal or unwinding poll removes the final
+child, the reusable set clears stale entries and takes the registered
+parent under the queue mutex. Parent disposal occurs after unlocking
+and preserves the current outcome or panic. Previously an empty set
+could keep a task alive until its next registration or destruction.
+An already publishing child may still append a stale key. Registry
+membership checks continue to exclude it from polling. A regression
+checks the parent's reference count on all three paths, and two source
+mutations remove detachment or disposal isolation.

@@ -400,3 +400,30 @@ fn a_shared_panic_reaches_every_clone() {
         notifier.join().unwrap();
     });
 }
+
+#[test]
+fn terminal_wake_racing_withdrawal_notifies_every_surviving_peer_once() {
+    model(2, || {
+        let (seen, slot) = (Arc::new(AtomicUsize::new(0)), WakerSlot::default());
+        let mut driver = shared(bits(1, seen.clone(), slot.clone()));
+        let mut survivor = driver.clone();
+        let mut departing = driver.clone();
+        let kept = Arc::new(Count(AtomicUsize::new(0)));
+        let removed = Arc::new(Count(AtomicUsize::new(0)));
+        assert!(poll_once(&mut driver, Waker::noop()).is_pending());
+        assert!(poll_once(&mut survivor, &Waker::from(kept.clone())).is_pending());
+        assert!(poll_once(&mut departing, &Waker::from(removed.clone())).is_pending());
+
+        let waker = taken(&slot);
+        seen.store(1, Ordering::Relaxed);
+        waker.wake_by_ref();
+        let late = thread::spawn(move || waker.wake());
+        let leave = thread::spawn(move || drop(departing));
+        assert!(poll_once(&mut driver, Waker::noop()).is_ready());
+        late.join().unwrap();
+        leave.join().unwrap();
+        assert_eq!(kept.0.load(Ordering::SeqCst), 1);
+        assert!(removed.0.load(Ordering::SeqCst) <= 1);
+        assert!(poll_once(&mut survivor, Waker::noop()).is_ready());
+    });
+}

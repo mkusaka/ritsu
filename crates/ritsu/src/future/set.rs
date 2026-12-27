@@ -218,7 +218,18 @@ impl<F> FutureSet<F> {
     /// Stop wakes of a child that left the set. Stale queue entries are
     /// pruned once they outnumber the children, at constant amortized cost.
     fn retire(&mut self, child: &Child) {
-        if child.queued.swap(true, Ordering::AcqRel) {
+        let queued = child.queued.swap(true, Ordering::AcqRel);
+        if self.children.is_empty() {
+            // A reusable empty set must not keep its previous task alive.
+            // Detach before running the waker destructor, including on unwind.
+            let old = {
+                let mut woken = self.queue.0.lock().unwrap();
+                woken.children.clear();
+                woken.parent.take()
+            };
+            self.stale = 0;
+            crate::primitives::retire_committed(old);
+        } else if queued {
             self.stale += 1;
             if self.stale > self.children.len() {
                 self.queue

@@ -1078,3 +1078,26 @@ fn a_cached_shared_value_cannot_replace_the_owners_panic() {
     assert_eq!(error.downcast_ref::<&str>(), Some(&"owner"));
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn an_empty_reusable_set_releases_the_previous_parent() {
+    let (parent, waker) = counted();
+    let mut cx = Context::from_waker(&waker);
+    let mut complete = FutureSet::new();
+    complete.push(ready(7));
+    assert_eq!(complete.poll_next(&mut cx), Poll::Ready(Some(7)));
+    assert_eq!(Arc::strong_count(&parent), 2);
+
+    let mut cancelled = FutureSet::new();
+    let key = cancelled.push(pending::<()>());
+    assert!(cancelled.poll_next(&mut cx).is_pending());
+    assert_eq!(Arc::strong_count(&parent), 3);
+    drop(cancelled.remove(key).unwrap());
+    assert_eq!(Arc::strong_count(&parent), 2);
+
+    let mut failed = FutureSet::new();
+    failed.push(async { panic!("child failed") });
+    assert!(catch_unwind(AssertUnwindSafe(|| failed.poll_next(&mut cx))).is_err());
+    assert_eq!(Arc::strong_count(&parent), 2);
+    assert!(complete.is_empty() && cancelled.is_empty() && failed.is_empty());
+}

@@ -92,7 +92,11 @@ def check(child, shared, weak):
     ordered(body(child, "fn remove("),
             "let Entry{future,child,..}=registry_pull(&mut self.children,key.0)?;self.retire(&child);Some(future.release())")
     ordered(body(child, "fn retire("),
-            "if child.queued.swap(true,Ordering::AcqRel){self.stale+=1;",
+            "let queued=child.queued.swap(true,Ordering::AcqRel);",
+            "if self.children.is_empty(){let old={let mut woken=self.queue.0.lock().unwrap();",
+            "woken.children.clear();woken.parent.take()};",
+            "self.stale=0;crate::primitives::retire_committed(old);",
+            "}else if queued{self.stale+=1;",
             "self.queue.retain(|key|registry_live(&self.children,key.0));")
     ordered(body(child, "impl<T> Drop for Member<T>"),
             "if let Some(value)=self.0.take(){let _=crate::blocking::isolated(||drop(value));}")
@@ -137,6 +141,10 @@ def check_relay(shared):
             retire_observer(old);
             if let Some(next)=next{wake_selected(next);}
         """,
+        "fn wake_all(": """
+            let batch=std::mem::take(&mut self.0.lock().unwrap().waiting);
+            run_batch(batch,|(id,waker)|{if id!=driver{waker.wake();}});
+        """,
         "fn wake_by_ref(": """
             let next={
                 let mut observers=self.0.lock().unwrap();
@@ -164,7 +172,7 @@ if __name__ == "__main__":
     weak = source("crates/verus-memory/irc11/future_gate.rs")
     shared = source("crates/ritsu/src/future/shared.rs")
     check_relay(shared)
-    for mutation in ("self.0.lock().unwrap().waiting.insert(id,waker)",
+    for mutation in ("ifid!=driver", "self.0.lock().unwrap().waiting.insert(id,waker)",
                      "observers.selected=None;observers.select()", "self.waiting.remove(&id)",
                      "std::mem::take(&mutobservers.notified)", "core.relay.register(self.id,waker)"):
         try:
@@ -172,9 +180,12 @@ if __name__ == "__main__":
         except ValueError:
             continue
         raise ValueError(f"accepted relay mutation: {mutation}")
+    print("Selected relay cuts matched, six source mutations rejected")
     shared = body(shared, "fn poll(")
     check(child, shared, weak)
     controls = [
+        (child.replace("woken.children.clear();woken.parent.take()", "None"), shared),
+        (child.replace("crate::primitives::retire_committed(old);", "drop(old);"), shared),
         (child.replace("self.owner.retire(child);", ""), shared),
         (child.replace("guard.child=None;", ""), shared),
         (child.replace("Ordering::AcqRel", "Ordering::Relaxed"), shared),
