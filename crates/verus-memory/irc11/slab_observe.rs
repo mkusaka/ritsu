@@ -244,7 +244,7 @@ fn unwind_pending<T>(p:*mut Allocation<Node<T>>,retired:bool,Tracked(s):Tracked<
     let Some((fresh,logical))=result else {return (Tracked(current),None);};
     if let Some(ticket)=logical {return (Tracked(current),Some((fresh,ticket)));}
     let ghost retained=view@;
-    let Tracked(rest)=release(p,Tracked(current),fresh,Tracked(&mut *view),|_:Node<T>| ()).unwrap_err();
+    let Tracked(rest)=release(p,Tracked(current),fresh,Tracked(&mut *view),|_unused:Node<T>| ()).unwrap_err();
     assert(rest.n==s.n);
     proof {ThreadView::contains_trans(view@,retained,old(view)@);}
     (Tracked(rest),None)
@@ -287,7 +287,7 @@ fn cancel_group<T>(p:*mut Allocation<Node<T>>,retired:bool,Tracked(s):Tracked<Po
     assert(old(g).auth@.dom().len()>0);
     assert(removed.is_none());
     let ghost before=view@;
-    let Tracked(done)=release(p,Tracked(current),fresh,Tracked(&mut *view),|_:Node<T>| ()).unwrap_err();
+    let Tracked(done)=release(p,Tracked(current),fresh,Tracked(&mut *view),|_unused:Node<T>| ()).unwrap_err();
     assert(done.n==s.n);
     proof {ThreadView::contains_trans(view@,before,old(view)@);}
     (Tracked(done),None)
