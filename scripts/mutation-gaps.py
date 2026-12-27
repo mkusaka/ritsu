@@ -1,0 +1,89 @@
+"""Compare the mutations that no test noticed with docs/mutation-gaps.txt.
+
+    python3 scripts/mutation-gaps.py                 check the form of the list
+    python3 scripts/mutation-gaps.py mutants.out...  judge results of cargo-mutants
+
+A line of the list holds, separated by two spaces, a verdict, a file, the mutation, the
+source line and a reason. The line stands in for its number, which changes too often.
+
+    same             The behavior that anyone can observe is the same.
+    accepted         A difference that is not worth a test. The reason says why.
+    open YYYY-MM-DD  Nobody has looked at it yet, since this day.
+
+A survivor that is not in the list fails. A mutation that makes the tests hang counts as
+noticed. See docs/checking.md.
+"""
+from pathlib import Path
+import os
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+LIST = ROOT / "docs/mutation-gaps.txt"
+VERDICT = re.compile(r"same|accepted|open \d{4}-\d\d-\d\d")
+
+
+def listed(text):
+    """Return {(file, mutation, source line): verdict} and the malformed lines."""
+    known, wrong = {}, []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = line.split("  ")
+        if len(parts) != 5 or not VERDICT.fullmatch(parts[0]) or not all(parts):
+            wrong.append(f"line {number} has another form: {line}")
+        elif tuple(parts[1:4]) in known:
+            wrong.append(f"line {number} is there twice")
+        else:
+            known[tuple(parts[1:4])] = parts[0]
+    return known, wrong
+
+
+def survivor(line, root=ROOT):
+    """Identify a line of missed.txt without its position."""
+    path, number, _, mutation = re.fullmatch(r"(.+?):(\d+):(\d+): (.+)", line).groups()
+    source = (root / path).read_text().splitlines()[int(number) - 1]
+    return path, mutation, re.sub(r"\s+", " ", source.strip())
+
+
+def judge(outputs, known, root=ROOT):
+    """Return the report and the survivors that are not in the list."""
+    count, missed = {}, []
+    for kind in ("caught", "timeout", "missed"):
+        lines = [line for out in outputs for line in (Path(out) / f"{kind}.txt").read_text().splitlines()]
+        count[kind] = len(lines)
+        if kind == "missed":
+            missed = [(line, survivor(line, root)) for line in lines]
+    noticed = count["caught"] + count["timeout"]
+    total = noticed + count["missed"]
+    new = [(line, key) for line, key in missed if key not in known]
+    share = f"{100 * noticed / total:.0f}%" if total else "none"
+    report = [
+        f"{noticed} of {total} mutations noticed, {share}, {count['timeout']} of them by a hang",
+        f"{len(missed) - len(new)} known survivors, {len(new)} new",
+    ]
+    return report, new
+
+
+def main(outputs):
+    known, wrong = listed(LIST.read_text())
+    if wrong:
+        raise SystemExit("\n".join(wrong))
+    waiting = sum(verdict.startswith("open") for verdict in known.values())
+    report = [f"{len(known)} accepted survivors in the list, {waiting} not looked at yet"]
+    new = []
+    if outputs:
+        results, new = judge(outputs, known)
+        report += results
+    # For the list, once each is understood.
+    report += [f"NEW: {line}\n    {'  '.join(('open DATE', *key, 'REASON'))}" for line, key in new]
+    print("\n".join(report))
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a") as page:
+            page.write("\n".join(f"- {line}" for line in report) + "\n")
+    if new:
+        raise SystemExit("Write a test for each new survivor, or add it to docs/mutation-gaps.txt")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -19,6 +19,7 @@ fn accepted_replies_can_be_reordered_and_drain_after_closing() {
         let first = addr.request(1).await.unwrap();
         let second = addr.request(2).await.unwrap();
         assert_eq!(addr.try_tell(3), Err(TrySendError::Full(3)));
+        assert!(!addr.is_closed());
         assert!(inbox.close());
         assert!(addr.is_closed());
         assert_eq!(addr.ask(4).await, Err(AskError::Closed(4)));

@@ -126,6 +126,7 @@ row itself only when new evidence confirms or refines it.
 | 0095 | 2026-12-28 | Wake a sleeper for every task that is queued during a turn | rejected | A waiting task is served after 28 µs in place of 1.06 ms at p99, but a spawn takes 640 ns in place of 247. | [options](task-core-prototype.md#who-helps-a-long-poll) |
 | 0096 | 2026-12-28 | Call a sleeper only for work that is left after one more turn | rejected | It changed nothing with one event queue for the runtime. | [options](task-core-prototype.md#who-helps-a-long-poll) |
 | 0097 | 2026-12-28 | The worker that leaves the event queue wakes nobody to wait there | open | A handover for 0.7 of all replies at 5,000 requests/s costs CPU, and a sleeper takes the role within about a millisecond. | [driver](task-core-prototype.md#driver) |
+| 0098 | 2026-12-28 | A surviving mutation fails the night job unless a list gives a reason for it | adopted | A job that is always red says nothing, and a reason shows whether a test is missing. | [mutations](checking.md#mutations-on-a-push) |
 
 ## Sources that disagree
 

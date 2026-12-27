@@ -42,6 +42,7 @@ fn manual_callback_can_reset_and_register_again() {
         }
     }
     let gate = ManualResetEvent::new(true);
+    assert!(gate.is_set());
     assert!(ready(&mut gate.wait()));
     assert!(gate.reset());
     let waker = Waker::from(Arc::new(Reset(gate.clone())));
