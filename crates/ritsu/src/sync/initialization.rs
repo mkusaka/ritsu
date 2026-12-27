@@ -125,13 +125,17 @@ impl<T> OnceCell<T> {
     /// If an initializer is running, this waits for it and stores the value only
     /// if that initializer does not succeed. Dropping a pending call discards the
     /// value.
-    pub async fn set(&self, value: T) -> Result<(), T> {
-        match self.turn().await {
-            Ok(turn) => {
-                self.publish(value, turn);
-                Ok(())
+    pub fn set(&self, value: T) -> impl Future<Output = Result<(), T>> + '_ {
+        // Protect the input even if the call is cancelled before its first poll.
+        let mut input = crate::channel::SendInput(Some(value));
+        async move {
+            match self.turn().await {
+                Ok(turn) => {
+                    self.publish(input.take(), turn);
+                    Ok(())
+                }
+                Err(_) => Err(input.take()),
             }
-            Err(_) => Err(value),
         }
     }
     /// Return the value, running `init` if the cell is empty and no other

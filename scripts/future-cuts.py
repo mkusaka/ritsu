@@ -763,3 +763,40 @@ if __name__ == "__main__":
             continue
         raise ValueError(f"unnoticed actor message mutation: {cut}")
     print("Actor message guards and admission matched, four mutations rejected")
+
+
+def check_set_input(cell):
+    exact(cell, "pub fn set(&self, value: T)", """
+        let mut input=crate::channel::SendInput(Some(value));
+        async move {
+            match self.turn().await {
+                Ok(turn) => {
+                    self.publish(input.take(),turn);
+                    Ok(())
+                }
+                Err(_) => Err(input.take()),
+            }
+        }
+    """)
+    exact(cell, "fn publish(&self,", """
+        assert!(self.value.set(value).is_ok(),"duplicate initialization");
+        let observer=publish_observers(&mut self.signals().published.lock().unwrap());
+        if let Some(observer)=observer {
+            observer.cancel();
+        }
+        drop(turn);
+        self.get().unwrap()
+    """)
+
+
+if __name__ == "__main__":
+    cell = source("crates/ritsu/src/sync/initialization.rs")
+    check_set_input(cell)
+    for cut in ("crate::channel::SendInput(Some(value))", "self.turn().await",
+                "self.publish(input.take(),turn);", "Err(input.take())", "observer.cancel();"):
+        try:
+            check_set_input(cell.replace(cut, ""))
+        except Mismatch:
+            continue
+        raise ValueError(f"unnoticed OnceCell input mutation: {cut}")
+    print("OnceCell private input and publication matched, five mutations rejected")

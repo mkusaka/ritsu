@@ -264,3 +264,40 @@ fn cancel_private<T,W,F,R:Fn(Withdrawal<W,T>)->Outcome<F>,D:Fn(F)>(
     (failure,log)
 }
 }
+
+#[path = "../src/sync/init_steps.rs"]
+mod init_steps;
+
+verus! {
+// OnceCell::set starts with the same private guard as cancel_private.
+// While waiting, the mutex queue owns the observer, never the value.
+// Once the permit arrives, recheck publication with that permit held.
+// An occupied slot belongs to the winner and remains untouched. The
+// empty case commits before detaching observers for notification.
+fn settle_set<T,W>(slot:&mut Option<T>, observers:&mut Option<W>,
+    candidate:wait_input::SendInput<PPtr<T>>, Tracked(own):Tracked<PointsTo<T>>,
+    acquired:bool)
+    ->(out:(Option<T>,Option<W>))
+    requires own.is_init(), candidate.0==Some(own.pptr()),
+        acquired || old(slot).is_some(),
+    ensures if old(slot).is_some() {
+        *final(slot)==*old(slot) && *final(observers)==*old(observers)
+            && out==(Some(own.value()),None)
+    } else {
+        *final(slot)==Some(own.value()) && final(observers).is_none()
+            && out==(None,*old(observers))
+    },
+{
+    let mut input=candidate;
+    let action=init_steps::init_step(slot.is_some(),acquired);
+    let value=input.take().into_inner(Tracked(own));
+    assert(input.0.is_none());
+    if let init_steps::Init::Read=action {
+        (Some(value),None)
+    } else {
+        assert(action==init_steps::Init::Run && acquired && slot.is_none());
+        *slot=Some(value);
+        (None,init_steps::publish_observers(observers))
+    }
+}
+}

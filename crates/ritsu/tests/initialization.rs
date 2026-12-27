@@ -262,3 +262,66 @@ fn reserved_reacquisition_consumes_only_its_original_notification() {
         assert!(!changed.notify_one());
     }
 }
+
+#[test]
+fn cancelled_set_preserves_the_original_panic() {
+    use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
+
+    #[cfg(not(miri))]
+    if std::env::var_os("RITSU_SET_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "cancelled_set_preserves_the_original_panic"])
+            .env("RITSU_SET_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+
+    struct Bomb(Arc<AtomicUsize>);
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            panic_any(2u8);
+        }
+    }
+
+    fn check_send(_: &impl Send) {}
+    let cell = OnceCell::new();
+    for phase in 0..3 {
+        for unwinding in [false, true] {
+            let count = Arc::new(AtomicUsize::new(0));
+            let mut first = Box::pin(cell.get_or_init(std::future::pending));
+            assert!(poll(first.as_mut()).is_pending());
+            let mut set = Box::pin(cell.set(Bomb(count.clone())));
+            check_send(&set);
+            if phase != 0 {
+                assert!(poll(set.as_mut()).is_pending());
+            }
+            let mut next = std::pin::pin!(cell.get_or_init(|| async { panic_any(3u8) }));
+            assert!(poll(next.as_mut()).is_pending());
+            let mut owner = Some(first);
+            if phase == 2 {
+                drop(owner.take());
+            }
+            let error = catch_unwind(AssertUnwindSafe(move || {
+                let _cancelled = set;
+                if unwinding {
+                    panic_any(1u8);
+                }
+            }))
+            .unwrap_err();
+            let code = *error.downcast::<u8>().unwrap();
+            assert_eq!(code, if unwinding { 1 } else { 2 });
+            assert_eq!(count.load(Ordering::Relaxed), 1);
+            drop(owner);
+            assert!(cell.get().is_none());
+            let chosen = catch_unwind(AssertUnwindSafe(|| {
+                let _ = poll(next.as_mut());
+            }))
+            .unwrap_err();
+            assert_eq!(*chosen.downcast::<u8>().unwrap(), 3);
+        }
+    }
+}

@@ -3439,7 +3439,11 @@ unit. The oracle counts references to each input, including unpolled
 sends, and checks cancellation, close and the accepted suffix. Exclusive
 endpoint traces cancel every pending poll and drain after dropping all
 producers. Rendezvous traces keep separate records for private, offered
-and accepted messages through withdrawal and acknowledgement.
+and accepted messages through withdrawal and acknowledgement. Broadcast
+traces maintain a separate cursor for every subscription, including
+clones and late arrivals. After each poll, close or drop, the channel
+may retain only the unread suffix within capacity. The oracle compares
+both reported lag and the exact strong count of every sent value.
 
 Run `PROPTEST_CASES=10000 cargo test --locked -p ritsu --test sync_properties --test channel_properties`
 to increase the sample count. Preserve shrunk failures as regression
@@ -3496,3 +3500,31 @@ matched mean time increased 1.22% for mutex, 0.15% for read and 0.60%
 for write. Mutex p99 rose from 58 to 59 ns and write p99 from 98 to
 99 ns. Frame sizes and allocation counts did not change. Keep the
 simpler version. This run does not resolve the AMD tail measurement.
+
+### Clock and child cancellation histories
+
+The [timer properties](../crates/ritsu/tests/timer_properties.rs) run
+under two stopped clocks. The model keeps absolute deadlines, the first
+registration order and the latest observer. A reset or cancellation must
+release the old observer, including when another clock is current.
+A second trace drives an interval through timeouts and dropped calls.
+It checks the operation-first tie rule, the exact number of wakeups and
+the next scheduled instant under all three missed-tick policies. The
+skip oracle walks the original sequence of deadlines one period at a
+time. These traces do not model a running clock or kernel delivery.
+
+The [JoinSet properties](../crates/ritsu/tests/join_set_properties.rs)
+use two workers. Each child waits for a private trigger. An abort keeps
+that trigger open until collection so only cancellation can finish that
+child. A join must match one eligible key and its expected outcome,
+regardless of the order in which workers publish. A dropped wait
+releases the parent observer. Old handles cannot cancel a new occupant.
+After shutdown every captured value has been dropped once. The model
+allows the runtime to choose the order among concurrent completions.
+
+Run both with
+`PROPTEST_CASES=10000 cargo test --locked -p ritsu --features test-clock --test timer_properties --test join_set_properties`.
+The [clock run](https://github.com/mkusaka/ritsu/actions/runs/52096539402/job/161087377269)
+and [join run](https://github.com/mkusaka/ritsu/actions/runs/52096736204/job/161088021177)
+exercised 10,000 cases per property, with the clock feature enabled
+only for the clock run.
