@@ -73,4 +73,70 @@ proof fn owner_read(flag:AtomicPointsTo<usize>,owner:ThreadView,reader:ThreadVie
     };
 }
 occupancy_access!(check_count_access);
+
+verus! {
+
+// Publication records are ordered by the store mutex. A key is the
+// (deadline, local stamp) pair with an opaque integer for Instant.
+type TimerKey = (int,u64);
+struct CountWrite {
+    before:AtomicPointsTo<usize>,
+    after:AtomicPointsTo<usize>,
+    writer:ThreadView,
+    published:ThreadView,
+    release:ThreadView,
+    message:ThreadView,
+    stamp:nat,
+    keys:Set<TimerKey>,
+    count:usize,
+}
+
+spec fn publication(s:CountWrite)->bool {
+    &&& s.keys.len()==s.count
+    &&& store_relaxed(s.before,s.after,s.writer,s.published,s.release,s.count,s.stamp,s.message)
+}
+
+spec fn removals(q:Seq<CountWrite>,end:int)->bool {
+    &&& 0<=end<q.len()
+    &&& forall|i:int| 0<=i<=end ==> publication(#[trigger] q[i])
+    &&& forall|i:int| 0<i<=end ==> {
+        &&& (#[trigger] q[i]).before==q[i-1].after
+        &&& q[i].keys.subset_of(q[i-1].keys)
+    }
+    &&& forall|t:nat| #[trigger] q[0].before.hist().contains_timestamp(t) ==> t<q[0].stamp
+}
+
+proof fn lower_after_removals(q:Seq<CountWrite>,end:int)
+    requires removals(q,end),
+    ensures lower_bound(q[end].after,q[0].stamp,q[end].count),
+    decreases end,
+{
+    let s=q[end];
+    if end==0 {
+        owner_publish(s.before,s.after,s.writer,s.published,s.release,s.message,s.count,s.stamp);
+    } else {
+        lower_after_removals(q,end-1);
+        assert(s.keys.subset_of(q[end-1].keys));
+        vstd::set_lib::lemma_len_subset(s.keys,q[end-1].keys);
+        assert(s.keys.len()<=q[end-1].keys.len());
+        foreign_removal(s.before,s.after,s.writer,s.published,s.release,s.message,
+            q[0].stamp,q[end-1].count,s.count,s.stamp);
+    }
+}
+
+proof fn retained_deadline(q:Seq<CountWrite>,end:int,key:TimerKey,
+    reader:ThreadView,observed:ThreadView,acquire:ThreadView,sample:usize,load:nat,seen:ThreadView)
+    requires removals(q,end),q[end].keys.contains(key),
+        q[end].after.get_timestamp(q[0].published)==Some(q[0].stamp),
+        reader.contains(q[0].published),
+        load_relaxed(q[end].after,reader,observed,acquire,sample,load,seen),
+    ensures sample>0,
+{
+    lower_after_removals(q,end);
+    owner_read(q[end].after,q[0].published,reader,observed,acquire,sample,load,seen,q[0].stamp,q[end].count);
+    assert(Set::<TimerKey>::empty().insert(key).subset_of(q[end].keys));
+    vstd::set_lib::lemma_len_subset(Set::<TimerKey>::empty().insert(key),q[end].keys);
+}
+}
+
 fn main() {}

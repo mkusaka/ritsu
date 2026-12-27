@@ -301,3 +301,16 @@ trait requires. A dormant sleep stores no receiver and reserves no key.
 Cancelling before selection retires its receiver before releasing the
 sender, so the receiver's old waker is not invoked by cancellation. A
 notification selected by a concurrent advance can still arrive.
+
+### Timer occupancy after cancellation
+
+The [weak occupancy client](../crates/verus-memory/irc11/driver_occupancy.rs)
+composes the owner's last count publication with later withdrawals
+and expiry under the store mutex. The count tracks a finite set of
+deadline and stamp pairs. A retained key implies that the owner cannot
+read zero and skip the store. The model takes the lock order, exact
+key set at each write, publication timestamp and reader visibility as
+premises. The source checks cover count placement, fresh destination
+keys and withdrawal through the previous owner. The equal-key test uses
+two stores with independent stamps. A watchdog without the owner's
+view still relies on a later scan.
