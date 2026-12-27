@@ -282,3 +282,43 @@ fn watch_modification_runs_unlocked_and_retries_after_a_conflict() {
     });
     assert_eq!(*tx.latest(), 4 * count);
 }
+
+#[test]
+fn broadcast_retirement_keeps_the_first_failure_and_visits_the_whole_batch() {
+    struct Entry(u8, Arc<std::sync::Mutex<Vec<u8>>>);
+    impl Drop for Entry {
+        fn drop(&mut self) {
+            self.1.lock().unwrap().push(self.0);
+            if self.0 == 0 || self.0 == 2 {
+                std::panic::panic_any(self.0);
+            }
+        }
+    }
+
+    for final_reader in [true, false] {
+        let (tx, slow) = broadcast::channel(5);
+        let mut fast = (!final_reader).then(|| slow.clone());
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        for n in 0..5 {
+            assert!(tx.send(Entry(n, log.clone())).is_ok());
+        }
+        let mut held = None;
+        if let Some(cursor) = fast.as_mut() {
+            drop(cursor.try_recv().unwrap());
+            held = Some(cursor.try_recv().unwrap());
+            drop(cursor.try_recv().unwrap());
+            drop(cursor.try_recv().unwrap());
+        }
+        assert!(log.lock().unwrap().is_empty());
+        let error = std::panic::catch_unwind(|| drop(slow)).unwrap_err();
+        assert_eq!(error.downcast_ref::<u8>(), Some(&0));
+        if let Some(mut cursor) = fast {
+            assert_eq!(*log.lock().unwrap(), [0, 2, 3]);
+            assert_eq!(cursor.try_recv().unwrap().0, 4);
+            drop(held);
+            assert_eq!(*log.lock().unwrap(), [0, 2, 3, 4, 1]);
+        } else {
+            assert_eq!(*log.lock().unwrap(), [0, 1, 2, 3, 4]);
+        }
+    }
+}

@@ -218,6 +218,67 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
             result
         }).await;
     """)
+    state = body(fanout, "impl<T> State<T>")
+    exact(state, "fn boundary(", """
+        if index==0{&mut self.first}else{&mut self.history[index-1].1}
+    """)
+    exact(state, "fn retire(", """
+        release_front(&mut self.history,&mut self.first)
+    """)
+    exact(fanout, "fn check(shared:", """
+        let mut state=shared.state.lock().unwrap();
+        if shared.watch{
+            return observe(state.revision,state.closed,seen).map(|revision|match revision{
+                Some(_)=>Ok(state.history.back().unwrap().0.clone()),
+                None=>Err(broadcast::RecvError::Closed),
+            });
+        }
+        match locate(state.revision,state.history.len(),state.closed,seen){
+            Position::Wait=>None,
+            Position::Closed=>Some(Err(broadcast::RecvError::Closed)),
+            Position::Lagged(n)=>Some(Err(broadcast::RecvError::Lagged(n))),
+            Position::Index(index)=>{
+                leave(state.boundary(index));
+                add_readers(state.boundary(index+1),1);
+                Some(Ok(state.retire().unwrap_or_else(||state.history[index].0.clone())))
+            }
+        }
+    """)
+    exact(body(fanout, "impl<T> Publisher<T>"), "fn send(&self,value:T)", """
+        let mut state=self.0.state.lock().unwrap();
+        let (next,closed,ok)=advance(state.revision,state.closed);
+        if !ok||state.receivers==0{return Err(SendError(value));}
+        let count=state.receivers;
+        if self.0.limit==1&&state.history.capacity()==0{state.history.reserve_exact(1);}
+        let evicted=append(&mut state.history,self.0.limit,(Arc::new(value),0));
+        if let Some((_,waiting))=&evicted{
+            add_readers(&mut state.first,*waiting);
+        }
+        state.revision=next;
+        state.closed=closed;
+        drop(state);
+        self.0.changed.notify_guarded();
+        drop(evicted);
+        Ok(count)
+    """)
+    exact(body(fanout, "impl<T> Drop for Cursor<T>"), "fn drop(", """
+        let mut state=self.shared.state.lock().unwrap();
+        state.receivers-=1;
+        if self.shared.watch{return;}
+        if state.receivers==0{
+            state.first=0;
+            let old=std::mem::take(&mut state.history);
+            drop(state);
+            crate::primitives::run_batch(old,drop);
+            return;
+        }
+        let index=frontier(state.revision,state.history.len(),self.seen);
+        leave(state.boundary(index));
+        let State{history,first,..}=&mut *state;
+        let retired=release_prefix(history,first);
+        drop(state);
+        crate::primitives::run_batch(retired,drop);
+    """)
     exact(fanout, "async fn recv(&mut self)->Result<Arc<T>,broadcast::RecvError>", """
         loop{
             std::future::poll_fn(crate::coop::poll_available).await;
@@ -643,6 +704,14 @@ if __name__ == "__main__":
         (7, "*closed=exhausted;", "*closed=false;"),
         (7, "discard.then(||detach(&mutstate.queue))", "Some(detach(&mutstate.queue))"),
         (11, "super::wait_for_retry(wait).await", "wait.await"),
+        (11, "drop(state);crate::primitives::run_batch(old,drop);", "drop(old);drop(state);"),
+        (11, "run_batch(retired,drop);", "run_batch(retired.into_iter().rev(),drop);"),
+        (11, "release_prefix(history,first)", "Vec::new()"),
+        (11, "add_readers(&mutstate.first,*waiting);", ""),
+        (11, "history[index-1].1", "history[index].1"),
+        (11, "add_readers(state.boundary(index+1),1);", ""),
+        (11, "state.retire().unwrap_or_else", "None.unwrap_or_else"),
+        (11, "self.0.changed.notify_guarded();drop(evicted);", "drop(evicted);self.0.changed.notify_guarded();"),
         (11, "crate::coop::spend();", ""),
         (2, "immediate&&result.is_ready()", "result.is_ready()"),
         (2, "immediate=false;", ""),
@@ -757,10 +826,10 @@ if __name__ == "__main__":
         (3, "ifaccepted||*closed", "if*closed"),
         (3, "ifturn.granted", "if!turn.granted"),
         (3, "readers.grantable(request.ticket,", "readers.grantable(None,"),
+        (3, "retire_committed(turn.retired);Poll::Ready", "Poll::Ready"),
         (3, "drop(state);wake_committed(observer);Ok(value)", "wake_committed(observer);drop(state);Ok(value)"),
         (3, "wake_committed(observer);Ok(value)", "drop(observer);Ok(value)"),
         (3, "ifstate.closed{returnErr(TryRecvError::Closed);}", ""),
-        (3, "retire_committed(turn.retired);Poll::Ready", "Poll::Ready"),
         (3, "drop(state);crate::primitives::retire_observer(Some(old));", "drop(old);drop(state);"),
     ]
     for index, old, new in changes:

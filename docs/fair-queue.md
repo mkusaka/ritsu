@@ -401,3 +401,42 @@ offer during retirement of the old observer. Only the replacement can
 receive the committed wake. The proof models the two lock acquisitions
 and assumes the guarded callback adapter returns. A regression accepts
 the value from the old waker's destructor and then panics.
+
+## Broadcast disposal
+
+The cursor destructor is amenable to direct verification at two cuts.
+For a departing slower reader, `release_prefix` already proves which
+slots leave the actual deque. Its vector can feed the same visit proof
+as FIFO cancellation. For a final reader the detached deque contains
+the entire old history. Its consuming iterator can be projected by
+repeated front removal. This assumes standard iterator order and
+mutex exclusion. The owned value at each slot is the channel's Arc,
+so a visit retires that reference. It need not run the inner destructor
+if an application retains another reference. Callback termination
+and unwind isolation remain external.
+
+The [disposal proof](../crates/ritsu/proofs/fanout_disposal.rs) checks
+both paths. `retire_slowest` records one outcome per released slot
+and keeps the precise suffix and boundary count. `retire_final`
+starts with the full history and resets the boundary count. Both use
+the same checked visit body. A regression covers two panicking entries
+in each mode and a held reference that outlives the slower cursor.
+
+`depart_front` also checks the complete cursor inventory. Starting
+with the withdrawing reader in the first bucket, it proves the counts
+at every surviving boundary after any number of consecutive releases.
+When a nonempty prefix is retired, every surviving cursor already lies
+at or beyond the new oldest revision. Removing the slower receiver
+alone cannot create a lag report for a peer.
+
+`publish_history` establishes the same inventory after appending
+an entry. On eviction the two earliest boundary counts merge, all
+later counts follow their retained entries and the new final boundary
+is empty. Capacity, revision exhaustion and rejection without readers
+are checked at this publication cut.
+
+`transfer_oldest` takes the channel's reference when the final
+reader at the front consumes that entry. The proof models mutation of
+the next count as pop, update and push under the same lock. It checks
+the returned value, unchanged suffix and every surviving reader count.
+Source checks pin the boundary index and the choice of move or clone.
