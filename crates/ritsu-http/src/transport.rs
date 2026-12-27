@@ -1,7 +1,7 @@
 //! A buffered stream shared by both roles, and small future helpers.
 use crate::{
     proto::{BodyDecoder, BodyEvent},
-    Error,
+    BodyRate, Error,
 };
 use ritsu::{
     coop::{checkpoint, unconstrained},
@@ -13,7 +13,7 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     pin::pin,
     task::Poll,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const BUFFER: usize = 8 * 1024;
@@ -32,6 +32,47 @@ pub(crate) struct Transport<S> {
     broken: bool,
     /// Something was written after the last completed flush.
     unflushed: bool,
+    pub pace: Pace,
+}
+
+/// How fast the peer takes the current message. Only for the server.
+#[derive(Default)]
+pub(crate) struct Pace {
+    pub rate: Option<BodyRate>,
+    sent: u64,
+    blocked: Duration,
+}
+impl Pace {
+    /// Start a new message.
+    pub fn restart(&mut self) {
+        self.sent = 0;
+        self.blocked = Duration::ZERO;
+    }
+
+    /// Longest wait for the next progress.
+    fn limit(&self, limit: Duration) -> Duration {
+        match self.rate {
+            Some(rate) => limit.min(rate.allowance(self.sent).saturating_sub(self.blocked)),
+            None => limit,
+        }
+    }
+}
+
+/// Adds the time until it is dropped, also when an operation is cancelled.
+pub(crate) struct Stopwatch<'a> {
+    total: &'a mut Duration,
+    start: Instant,
+}
+impl<'a> Stopwatch<'a> {
+    pub fn start(total: &'a mut Duration) -> Self {
+        let start = Instant::now();
+        Self { total, start }
+    }
+}
+impl Drop for Stopwatch<'_> {
+    fn drop(&mut self) {
+        *self.total = self.total.saturating_add(self.start.elapsed());
+    }
 }
 
 impl<S: AsyncRead + AsyncWrite> Transport<S> {
@@ -45,6 +86,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
             sent: 0,
             broken: false,
             unflushed: false,
+            pace: Pace::default(),
         }
     }
 
@@ -110,12 +152,14 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         let mut sent = 0;
         while sent < rest.len() {
             self.unflushed = true;
-            sent += write_once(&mut self.stream, &rest[sent..], limit).await?;
+            sent += write_once(&mut self.stream, &mut self.pace, &rest[sent..], limit).await?;
         }
         if self.unflushed {
-            timeout(limit, self.flush_stream())
-                .await
-                .map_err(|_| Error::Timeout("write"))??;
+            let limit = self.pace.limit(limit);
+            let start = Instant::now();
+            let flushed = timeout(limit, self.flush_stream()).await;
+            self.pace.blocked = self.pace.blocked.saturating_add(start.elapsed());
+            flushed.map_err(|_| Error::Timeout("write"))??;
         }
         self.broken = false;
         Ok(())
@@ -127,7 +171,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         while self.sent < self.out.len() {
             self.unflushed = true;
             let unsent = &self.out[self.sent..];
-            match write_once(&mut self.stream, unsent, limit).await {
+            match write_once(&mut self.stream, &mut self.pace, unsent, limit).await {
                 Ok(count) => self.sent += count,
                 Err(error) => {
                     self.broken = true;
@@ -244,12 +288,18 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
 
 async fn write_once<S: AsyncWrite>(
     stream: &mut S,
+    pace: &mut Pace,
     data: &[u8],
     limit: Duration,
 ) -> Result<usize, Error> {
     loop {
         checkpoint().await;
-        return match timeout(limit, stream.write(data)).await {
+        let limit = pace.limit(limit);
+        let written = {
+            let _clock = Stopwatch::start(&mut pace.blocked);
+            timeout(limit, stream.write(data)).await
+        };
+        return match written {
             Err(_) => Err(Error::Timeout("write")),
             Ok(Err(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
             Ok(Err(e)) => Err(e.into()),
@@ -257,7 +307,10 @@ async fn write_once<S: AsyncWrite>(
             Ok(Ok(count)) if count > data.len() => {
                 Err(io::Error::from(io::ErrorKind::InvalidData).into())
             }
-            Ok(Ok(count)) => Ok(count),
+            Ok(Ok(count)) => {
+                pace.sent += count as u64;
+                Ok(count)
+            }
         };
     }
 }

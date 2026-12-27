@@ -653,3 +653,93 @@ fn the_default_configuration_rejects_a_trickled_body() {
     assert!(text.starts_with("HTTP/1.1 408 "), "{text}");
     assert!(matches!(result, Err(Error::Timeout(_))));
 }
+
+#[test]
+fn a_reader_that_trickles_loses_its_response() {
+    use ritsu::io::{sleep, AsyncRead, AsyncWrite};
+    let limited = |rate| ServerConfig {
+        min_response_rate: rate,
+        ..config()
+    };
+    // Every write makes progress, far below the required rate.
+    let rate = BodyRate {
+        bytes_per_second: 100_000,
+        grace: Duration::from_millis(100),
+    };
+    for (rate, complete) in [(Some(rate), false), (None, true)] {
+        let (mut near, far) = common::pipe(50);
+        let executor = ritsu::LocalExecutor::new();
+        let handler = |mut exchange: Exchange<common::End>| async move {
+            let response = Response::new(Status::OK).body(vec![b'x'; 10_000]);
+            exchange.respond(response).await
+        };
+        let server = ServerConnection::new(far, limited(rate));
+        let serving = executor.spawn_local(async move { server.run(&handler).await });
+        let client = async {
+            let request = b"GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
+            let mut sent = 0;
+            while sent < request.len() {
+                sent += near.write(&request[sent..]).await.unwrap();
+            }
+            let mut total = 0;
+            loop {
+                sleep(Duration::from_millis(2)).await;
+                match near.read(&mut [0; 50]).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => total += n,
+                }
+            }
+            drop(near);
+            assert_eq!(total > 10_000, complete);
+            let result = serving.await.unwrap();
+            match complete {
+                true => result.unwrap(),
+                false => assert!(matches!(result, Err(Error::Timeout("write")))),
+            }
+        };
+        executor
+            .run_until(ritsu::io::timeout(Duration::from_secs(30), client))
+            .expect("test timed out");
+    }
+}
+
+#[test]
+fn a_body_limit_applies_to_reads_in_pieces() {
+    let handler = |mut exchange: Exchange<Script>| async move {
+        exchange.limit_body(4);
+        let mut total = 0;
+        loop {
+            match exchange.read(&mut [0; 3]).await? {
+                0 => break,
+                n => total += n,
+            }
+        }
+        let text = total.to_string();
+        exchange.respond(Response::new(Status::OK).body(text)).await
+    };
+    let head = "POST / HTTP/1.1\r\nHost: a\r\n";
+    for (body, fits) in [
+        ("Content-Length: 4\r\n\r\nabcd", true),
+        ("Content-Length: 5\r\nExpect: 100-continue\r\n\r\n", false),
+        (
+            "Transfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n",
+            true,
+        ),
+        (
+            "Transfer-Encoding: chunked\r\n\r\n5\r\nabcde\r\n0\r\n\r\n",
+            false,
+        ),
+    ] {
+        // The limit ends with its request.
+        let next = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\nx";
+        let input = format!("{head}{body}{next}");
+        let (text, result) = run(Script::text(&input), config(), handler);
+        if fits {
+            result.unwrap();
+            assert_eq!(text, ok("4") + &ok("1"));
+        } else {
+            assert!(text.starts_with("HTTP/1.1 413 "), "{text}");
+            assert!(matches!(result, Err(Error::BodyTooLarge)));
+        }
+    }
+}

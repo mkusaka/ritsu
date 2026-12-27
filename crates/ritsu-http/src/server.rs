@@ -6,7 +6,7 @@ use crate::{
         BodyEvent, BodyLength, Framing, Headers, InvalidHeader, Limits, Method, ParseError,
         RequestHead, RequestParser, Status, Version,
     },
-    transport::{guarded, now, race, Either, Transport},
+    transport::{guarded, now, race, Either, Stopwatch, Transport},
     upgrade::Upgraded,
     Error,
 };
@@ -51,6 +51,13 @@ pub struct ServerConfig {
     pub min_body_rate: Option<BodyRate>,
     /// Longest wait for each partial write to make progress.
     pub write_timeout: Duration,
+    /// Slowest acceptable reader of a response, against clients that take a
+    /// few bytes now and then to hold a connection. The default is
+    /// [BodyRate::default]. Only time spent in blocked writes counts, so a
+    /// response that is produced slowly is not affected. Bytes count once the
+    /// system has buffered them. A client that is too slow loses the rest of
+    /// its response.
+    pub min_response_rate: Option<BodyRate>,
     /// Unread request body bytes discarded to keep a connection usable.
     /// A connection with more unread data is closed instead.
     pub max_drain_bytes: u64,
@@ -65,10 +72,10 @@ pub struct ServerConfig {
     /// before the next request.
     pub drain_timeout: Duration,
 }
-/// A lower bound on the speed of a request body.
+/// A lower bound on the speed of a body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BodyRate {
-    /// Average body bytes required for each second of waiting. Zero requires
+    /// Average bytes required for each second of waiting. Zero requires
     /// nothing.
     pub bytes_per_second: u64,
     /// Waiting time allowed in addition, for round trips and slow starts.
@@ -85,7 +92,7 @@ impl Default for BodyRate {
     }
 }
 impl BodyRate {
-    fn allowance(self, received: u64) -> Duration {
+    pub(crate) fn allowance(self, received: u64) -> Duration {
         let seconds = received as f64 / self.bytes_per_second as f64;
         Duration::try_from_secs_f64(seconds)
             .unwrap_or(Duration::MAX)
@@ -103,6 +110,7 @@ impl Default for ServerConfig {
             body_total_timeout: Duration::MAX,
             min_body_rate: Some(BodyRate::default()),
             write_timeout: Duration::from_secs(30),
+            min_response_rate: Some(BodyRate::default()),
             max_drain_bytes: 64 * 1024,
             drain_timeout: Duration::from_secs(1),
         }
@@ -145,6 +153,17 @@ impl Response {
         Ok(self)
     }
 
+    /// Add header fields, such as those of a rejected handshake.
+    pub fn headers<N: AsRef<str>, V: AsRef<[u8]>>(
+        mut self,
+        pairs: impl IntoIterator<Item = (N, V)>,
+    ) -> Result<Self, InvalidHeader> {
+        for (name, value) in pairs {
+            self.headers.append(name.as_ref(), value)?;
+        }
+        Ok(self)
+    }
+
     /// Replace the body.
     pub fn body(mut self, body: impl Into<Vec<u8>>) -> Self {
         self.body = body.into();
@@ -172,6 +191,8 @@ struct Core<S> {
     /// Body bytes delivered, and time spent waiting for them.
     received: u64,
     waited: Duration,
+    /// Longest body the handler accepts.
+    limit: Option<u64>,
     version: Version,
     head_only: bool,
     keep_alive: bool,
@@ -192,13 +213,16 @@ struct Core<S> {
 
 impl<S: AsyncRead + AsyncWrite> Core<S> {
     fn new(stream: S, config: ServerConfig, shutdown: CancellationToken) -> Self {
+        let mut io = Transport::new(stream);
+        io.pace.rate = config.min_response_rate;
         Self {
-            io: Transport::new(stream),
+            io,
             body: BodyDecoder::new(Framing::Length(0), config.limits),
             config,
             shutdown,
             received: 0,
             waited: Duration::ZERO,
+            limit: None,
             version: Version::Http11,
             head_only: false,
             keep_alive: false,
@@ -255,6 +279,8 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     /// Reset per-request state for this head.
     fn prepare(&mut self, head: &RequestHead) {
         self.body = BodyDecoder::new(head.framing, self.config.limits);
+        self.io.pace.restart();
+        self.limit = None;
         self.received = 0;
         self.waited = Duration::ZERO;
         self.version = head.version;
@@ -271,6 +297,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         if dst.is_empty() {
             return Ok(0);
         }
+        self.check_limit()?;
         if self.expect {
             if self.sending != Sending::NotStarted {
                 return Err(Error::InvalidState(
@@ -301,7 +328,20 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             }
             self.keep_alive = false;
         }
+        self.check_limit()?;
         result
+    }
+
+    /// Fail if more than the accepted length has arrived or is announced.
+    fn check_limit(&mut self) -> Result<(), Error> {
+        let length = self
+            .received
+            .saturating_add(self.body.remaining().unwrap_or(0));
+        if self.limit.is_some_and(|limit| length > limit) {
+            self.reject(Status::CONTENT_TOO_LARGE);
+            return Err(Error::BodyTooLarge);
+        }
+        Ok(())
     }
 
     /// Longest wait for the next piece under every configured limit.
@@ -565,23 +605,6 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     }
 }
 
-/// Adds the time until it is dropped, also when a read is cancelled.
-struct Stopwatch<'a> {
-    total: &'a mut Duration,
-    start: Instant,
-}
-impl<'a> Stopwatch<'a> {
-    fn start(total: &'a mut Duration) -> Self {
-        let start = Instant::now();
-        Self { total, start }
-    }
-}
-impl Drop for Stopwatch<'_> {
-    fn drop(&mut self) {
-        *self.total = self.total.saturating_add(self.start.elapsed());
-    }
-}
-
 enum Slot<S> {
     Lent,
     Returned(Box<Core<S>>),
@@ -669,6 +692,14 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
     /// called before the response starts.
     pub fn close(&mut self) {
         self.core().keep_alive = false;
+    }
+
+    /// Accept at most this many body bytes in total. A read that finds a
+    /// longer body fails with [Error::BodyTooLarge], before any byte if the
+    /// length is announced. If the handler then gives up, the client gets
+    /// 413. Applies to this request only.
+    pub fn limit_body(&mut self, bytes: u64) {
+        self.core().limit = Some(bytes);
     }
 
     /// Read a piece of the request body. Zero means the end, or an empty

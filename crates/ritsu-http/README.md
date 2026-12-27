@@ -73,7 +73,8 @@ an idempotent one. `Client` does so.
 
 Timeouts cover the wait for a request, the whole head, each body read and
 each write. In addition, a request body must average 240 bytes per second after
-30 seconds of waiting. Only time spent waiting for the client counts.
+30 seconds of waiting, and a client must take a response at the same rate. Only
+time spent waiting for the client counts.
 
 When a handler fails before responding, the last failed read of the body
 decides the status: 413 after `Error::BodyTooLarge`, 408 after a timeout, 400
@@ -83,17 +84,16 @@ returns.
 ### Facing untrusted clients
 
 The defaults are meant for this case, so there is no separate preset. Set
-`min_body_rate` to `None` for interactive request bodies that pause, and
+`min_body_rate` to `None` for interactive request bodies that pause,
+`min_response_rate` to `None` for clients that pause while receiving, and
 `body_total_timeout` if all legitimate bodies are small. The following remain
 the responsibility of the application:
 
-- Pass a limit that fits the route to `read_to_end`, or count streamed bytes
+- Pass a limit that fits the route to `read_to_end`, or set `limit_body` before reading in pieces
 - Bound the time of a handler. The timeouts here only cover waiting for the
   client
 - Limit connections and requests per client address. `max_connections` is shared
   by all clients, so one address can use it up
-- Expect slow readers. `write_timeout` restarts with every accepted byte, so a
-  client that reads very slowly can hold a connection
 
 ## Upgrades
 
