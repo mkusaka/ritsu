@@ -329,6 +329,10 @@ fn connect(domain: AddressFamily, addr: &impl net::addr::SocketAddrArg) -> io::R
 include!("socket_ops.rs");
 
 #[cfg(test)]
+#[path = "delayed.rs"]
+mod delayed;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::{
