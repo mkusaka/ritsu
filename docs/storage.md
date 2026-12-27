@@ -6467,3 +6467,40 @@ lease table and resident now use that projection. Source controls
 reject changing into_raw or losing the Box ownership marker. This
 checks the native initializer after allocation. It does not verify
 Box layout, auto-traits or allocator behavior.
+
+### B578. Reuse the checked first owner at each storage boundary
+
+Slab insertion and its held table now mint Counted handles through
+the same Strong initializer. Both boxed queue clients, including
+the burst and close path, start there too. This removes four hand
+built permission and pointer pairs. The independent lower-level
+slab client still exercises raw shares directly. The projection
+checks its source bindings before replacing them.
+
+### B579. Feasibility of interrupted pair retains
+
+The physical weak client currently calls the single-observation
+Strong clone for each half of an upgrade. Its two separate
+clone_until_quiet clients already prove the retry on a stale
+candidate. Supply each retain with either its actual fresh load
+or one saved positive word. This lets the same upgrade and
+cancellation client check a successful anchor retry followed by
+a failed payload retain. At exhaustion the production panic is
+represented by a failure result and explicit rollback. Prove
+resource restoration for any such input. Reachability of the
+saved counts in a particular concurrent history and Rust's
+unwinder remain separate obligations.
+
+### B580. Carry each interrupted retain into upgrade rollback
+
+Each half of the projected pair now selects a fresh load or
+resumes with a supplied positive native word. Once interference
+stops a stale nonterminal candidate gets at most two attempts.
+The checked cycle resumes a stale anchor and encounters an
+exhausted payload, then retries both halves of the next pair.
+The first path returns both budgets without publishing a pair.
+The second withdraws and cancels a real credited pair. A mutation
+replacing every saved candidate by one must fail the resumed
+retain contract. This conditional SC theorem neither proves that
+those input counts occur together nor sets a bound on competing
+writers.

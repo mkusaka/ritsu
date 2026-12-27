@@ -136,7 +136,9 @@ def project(owner, exact):
         ("let result=release_share(p,Tracked(rest),share,", """
             assert(rest.count.value()==1);
             let result=lease.release(Tracked(rest),"""),
-        ("(p,slot),Ghost(chain)", "Counted{ptr:owner_pointer!(new p),ownership:slot},Ghost(chain)"),
+        ("let (p,Tracked(mut node),slot)=first((counter,v));",
+         "let (slot,Tracked(mut node))=Counted::start((counter,v));"),
+        ("(p,slot),Ghost(chain)", "slot,Ghost(chain)"),
         ("entry.1.borrow().agree", "entry.ownership.borrow().agree"),
         ("independent(p,Tracked(entry.1.borrow()))", "entry.deref()"),
         ("clone_share(p,Tracked(&mut node),Tracked(entry.1.borrow()),1).unwrap().unwrap()",

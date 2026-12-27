@@ -17,8 +17,7 @@ fn hold_table<T>(slots:Arena<T>)->(out:HeldTable<T>)
     ensures holds_table(&out),*out.2@.value()==slots,
 {
     let (table,permit)=PCell::new(slots);
-    let (p,Tracked(mut roots),credit)=first(table);
-    let root=Counted{ptr:owner_pointer!(new p),ownership:credit};
+    let (root,Tracked(mut roots))=Counted::start(table);
     let owner=root.clone_once(Tracked(&mut roots)).unwrap();
     // The external slab handle can disappear before the group drains.
     let rest=root.release(Tracked(roots),|_:Table<T>| ()).unwrap_err();

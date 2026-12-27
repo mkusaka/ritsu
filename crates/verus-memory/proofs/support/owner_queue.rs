@@ -7,8 +7,7 @@ fn queued_owner<T>(value:T,thief:bool,pinned:bool,abort:bool)->(out:(T,bool))
     requires size_of::<Allocation<T>>()>0,
     ensures out==(value,!pinned),
 {
-    let (p,Tracked(mut pool),credit)=first(value);
-    let original=Counted{ptr:owner_pointer!(new p),ownership:credit};
+    let (original,Tracked(mut pool))=Counted::start(value);
     let peer=original.clone_once(Tracked(&mut pool)).unwrap();
     let (first,second,immediate)=super::same_word(original,peer,thief,pinned);
     let survivor=if abort {
@@ -235,8 +234,8 @@ fn burst<T>(value:T,policies:Vec<(u8,bool)>,flush:bool,race:Option<bool>)->(out:
     requires size_of::<Allocation<T>>()>0,
     ensures out.0==value,out.1<=policies.len(),out.1<=7,
 {
-    let (p,Tracked(mut current),credit)=first(value);
-    let owner=Counted{ptr:owner_pointer!(new p),ownership:credit};
+    let (owner,Tracked(mut current))=Counted::start(value);
+    let p=owner.as_ptr();
     let (q,Tracked(mut r))=super::pool::<Counted<T>>();
     proof {
         scan_bound(&r,7);
