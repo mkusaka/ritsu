@@ -248,3 +248,24 @@ then that the fresh event wakes only the two current callbacks. Run it
 with default features and with `inline-readiness`. This exercises one
 ordering of the replacement and callback refresh. The OS, Arc upgrades
 and other interleavings remain outside that test.
+
+### Sparse detached batches
+
+The executable FIFO selector exposes the minimum ticket. A lower bound
+on the remaining tickets therefore suffices to prove that a detached
+batch reaches any chosen member, even if prior cancellations left holes.
+The proof can record an ordered dispatch log and preserve the suffix.
+It assumes progress between selections, returning callbacks and successful
+allocation. It cannot establish an OS delivery guarantee.
+
+The [Verus check](https://github.com/mkusaka/ritsu/actions/runs/52078780548)
+uses the production minimum selector as an executable specification of
+batch order. It proves exact payloads, strictly increasing keys, coverage
+through the target and an unchanged suffix. Skipping a dispatch fails
+the coverage assertion. The guarded production broadcast uses an optional
+head and BTreeMap::into_values in key order. The standard iterator and
+callback isolation remain trusted. The sparse epoll regression checks
+this iterator on 129 refreshed readers, including head withdrawal, every
+third cancellation and a panicking callback. The optional inline edge
+has a separate direct slot. This test cancels it before dispatch and
+does not claim FIFO across the direct and overflow paths.

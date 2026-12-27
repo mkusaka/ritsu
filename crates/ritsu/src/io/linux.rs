@@ -497,6 +497,52 @@ mod tests {
     }
 
     #[test]
+    fn sparse_epoll_batch_delivers_every_live_callback_once() {
+        use std::io::Write;
+
+        struct Record(usize, Arc<Mutex<Vec<usize>>>);
+        impl Wake for Record {
+            fn wake(self: Arc<Self>) {
+                self.1.lock().unwrap().push(self.0);
+                if self.0 == 31 {
+                    panic!("detached callback failed");
+                }
+            }
+        }
+
+        let reactor = Reactor::create().unwrap();
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let fd = Async::register(stream, reactor.clone()).unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut readers = Vec::new();
+        for i in 0..129 {
+            let mut op = Box::pin(fd.read_with(blocked));
+            for label in [i + 1000, i] {
+                let waker = Waker::from(Arc::new(Record(label, log.clone())));
+                let mut cx = Context::from_waker(&waker);
+                assert!(op.as_mut().poll(&mut cx).is_pending());
+            }
+            readers.push(Some(op));
+        }
+        // Cancel after enrollment so later readers cannot refill the head.
+        for i in (0..129).step_by(3) {
+            readers[i] = None;
+        }
+        peer.write_all(&[1]).unwrap();
+        let mut events = Events::with_capacity(4);
+        reactor
+            .wait(&mut events, Some(Duration::from_secs(1)))
+            .unwrap();
+        reactor.dispatch(&mut events);
+        let expected: Vec<_> = (0..129).filter(|i| i % 3 != 0).collect();
+        assert_eq!(*log.lock().unwrap(), expected);
+        drop(readers);
+        fd.interest.readers.notify_guarded();
+        assert_eq!(*log.lock().unwrap(), expected);
+    }
+
+    #[test]
     fn stale_epoll_batch_cannot_wake_reregistered_readers() {
         use std::io::Write;
 

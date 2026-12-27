@@ -333,3 +333,10 @@ if "$verus" crates/ritsu/proofs/registry_delivery.rs --verify-only-module observ
     exit 1
 fi
 echo 'Rejected detaching a replacement queue with an earlier descriptor token.'
+if "$verus" crates/ritsu/proofs/registry_delivery.rs --verify-only-module observers --verify-function '*drain_through*' --cfg drop_dispatch_control >"$tmp/dispatch" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/dispatch" ||
+   ! grep -Fq 'assert(prev.len()<log@.len())' "$tmp/dispatch"; then
+    cat "$tmp/dispatch" >&2
+    exit 1
+fi
+echo 'Rejected skipping an earlier callback in a detached readiness batch.'
