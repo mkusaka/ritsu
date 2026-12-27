@@ -149,7 +149,7 @@ def terminal_client():
     settle = change(settle, 'drop(this.reservation.take());',
                     'let (credit,armed)=crate::live::post(false); credit.drain(live);')
     settle = change(settle, 'this.result.resolve(result);',
-                    'let (retired,parent,mut reply)=resolve_after_refill(worker,result,observer,'
+                    'let (retired,marks,destination,owned)=deliver(worker,result,observer,early,late,'
                     'Ghost(states),Ghost(events),Ghost(cap),Ghost(j),Ghost(w),Ghost(other));')
     settle = change(settle, 'discard(rejected);', 'let displaced=rejected;')
     settle = change(settle, 'discard(panics);', 'let secondary=panics.later;')
@@ -279,7 +279,11 @@ def project():
     check(reply, 'let waiter=disarm(&mut self.lock().unwrap().worker);',
           'Some(withdraw_pair(worker,result))',
           'if let Some(run)=worker_plan(&pair.worker,same){return run;}',
-          'let (old,outcome)=resolve_pair(worker,result,value);drop(pair);drop(old);')
+          'let (old,outcome)=resolve_pair(worker,result,value);drop(pair);drop(old);'
+          'match outcome {Ok(Some(waiter))=>{let _=isolated(||waiter.signal());}'
+          'Ok(None)=>{}Err(value)=>discard(value),}',
+          'let Some((waiter,previous))=self.take_withdrawal() else{return;};'
+          'if let Some(waker)=waiter {waker.wake();}discard(previous);')
     check(SPAWN, 'if !this.result.begin(cx) {return Poll::Ready(());}'
           'let future=this.payload.as_mut().as_pin_mut().unwrap();',
           'if this.as_mut().project().payload.is_some(){this.settle(Panics::default(),None);}')
@@ -353,13 +357,18 @@ if __name__ == '__main__':
             if not run.returncode or 'postcondition not satisfied' not in run.stdout:
                 raise RuntimeError(f'unexpected linked mutation result for {target}\n{run.stdout}')
             print(f'Rejected linked worker registration mutation in {target}')
-        path.write_text(change(linked, 'let secondary=panics.later;', 'let secondary=None;'))
-        run = subprocess.run([verus, path, '--verify-only-module', physical + '::terminal',
-                              '--verify-function', 'settle_refilled'],
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        if not run.returncode or 'postcondition not satisfied' not in run.stdout:
-            raise RuntimeError(f'unexpected secondary panic mutation result\n{run.stdout}')
-        print('Rejected loss of the secondary panic during worker refill')
+        for target, old, new in [
+            ('settle_refilled', 'let secondary=panics.later;', 'let secondary=None;'),
+            ('deliver', '(wake,(removed,None),Destination::Worker,value)',
+             '(wake,(removed,None),Destination::Handle,value)'),
+        ]:
+            path.write_text(change(linked, old, new))
+            run = subprocess.run([verus, path, '--verify-only-module', physical + '::terminal',
+                                  '--verify-function', target],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if not run.returncode or 'postcondition not satisfied' not in run.stdout:
+                raise RuntimeError(f'unexpected terminal mutation result for {target}\n{run.stdout}')
+            print(f'Rejected terminal ownership mutation in {target}')
         controls = [
             ('if edit==LaneEdit::Take(0)', 'if edit==LaneEdit::Keep',
              'rank_step', 'assertion failed'),

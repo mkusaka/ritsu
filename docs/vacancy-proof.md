@@ -592,11 +592,14 @@ with the user's poll and destructor outcomes supplied as inputs.
 `terminal_reply.rs` reuses the payload contracts in `panic_payload.rs`
 and the actual default-worker cleanup code. The release interval may
 admit a replacement before the original reply becomes visible. The
-observer receives the first panic exactly once, with a secondary failure
-retained for isolated disposal. A failed destructor displaces a successful
-output, which remains a separate disposal token. A control deletes the
-second failure and must be rejected.
+first panic has one destination. Withdrawal before publication returns
+it to the worker for disposal. Withdrawal after publication transfers
+it to the handle, and otherwise the joiner takes it. A secondary failure
+remains separate for isolated disposal. A failed destructor displaces a
+successful output, which remains a separate disposal token. Controls
+delete the second failure and misroute a worker-owned result.
 
 The proof assumes the wrapper was authorized to poll, the poll returned
-Ready or panicked, and an observer stayed attached. It does not model
-the internals of Rust unwinding, arbitrary Drop code or OS scheduling.
+Ready or panicked, and registration changes match the supplied
+withdrawal order. It does not model the internals of Rust unwinding,
+arbitrary Drop code or OS scheduling.

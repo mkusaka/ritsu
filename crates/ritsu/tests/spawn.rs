@@ -1249,3 +1249,83 @@ fn ready_with_abort(during_refill: bool) {
         }
     });
 }
+
+#[test]
+fn busy_abort_and_stale_wakes_during_failed_cleanup() {
+    #[derive(Debug)]
+    struct Token(usize, Arc<AtomicUsize>);
+    impl Drop for Token {
+        fn drop(&mut self) {
+            self.1.fetch_add(self.0, Ordering::SeqCst);
+        }
+    }
+
+    struct Body {
+        started: mpsc::Sender<Waker>,
+        gate: mpsc::Receiver<()>,
+        disposed: Arc<AtomicUsize>,
+        fail_poll: bool,
+    }
+    impl Future for Body {
+        type Output = Token;
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Token> {
+            self.started.send(cx.waker().clone()).unwrap();
+            self.gate.recv_timeout(LIMIT).unwrap();
+            let value = Token(1, self.disposed.clone());
+            if self.fail_poll {
+                std::panic::panic_any(value);
+            }
+            Poll::Ready(value)
+        }
+    }
+    impl Drop for Body {
+        fn drop(&mut self) {
+            std::panic::panic_any(Token(2, self.disposed.clone()));
+        }
+    }
+
+    bounded(|| {
+        for fail_poll in [false, true] {
+            let rt = Runtime::new(1, 1).unwrap();
+            let (started, running) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let disposed = Arc::new(AtomicUsize::new(0));
+            let body = Body {
+                started,
+                gate,
+                disposed: disposed.clone(),
+                fail_poll,
+            };
+            let mut old = rt.spawn(body).unwrap();
+            let stale = running.recv_timeout(LIMIT).unwrap();
+            let owner = rt.spawner();
+            let parent = Arc::<Parent>::default();
+            let mask = disposed.clone();
+            let (send, recv) = mpsc::channel();
+            let action = move || {
+                let next = owner.spawn_on(0, async { 19 }).unwrap();
+                old.abort_handle().abort();
+                stale.wake();
+                assert!(parent.poll(Pin::new(&mut old)).is_pending());
+                assert_eq!(mask.load(Ordering::SeqCst), 0);
+                send.send((old, next)).unwrap();
+            };
+            let repoll = Repoll(std::sync::Mutex::new(Some(Box::new(action))));
+            let wake = Waker::from(Arc::new(repoll));
+            let mut waiting = std::pin::pin!(rt.spawn_wait(pending::<()>()));
+            assert!(waiting
+                .as_mut()
+                .poll(&mut Context::from_waker(&wake))
+                .is_pending());
+            release.send(()).unwrap();
+            let (old, next) = recv.recv_timeout(LIMIT).unwrap();
+            let error = rt.block_on(old).unwrap_err();
+            assert_eq!(rt.block_on(next).unwrap(), 19);
+            let retained = error.into_panic().downcast::<Token>().unwrap();
+            assert_eq!(retained.0, if fail_poll { 1 } else { 2 });
+            assert_eq!(disposed.load(Ordering::SeqCst), 3 - retained.0);
+            drop(retained);
+            assert_eq!(disposed.load(Ordering::SeqCst), 3);
+        }
+    });
+}
