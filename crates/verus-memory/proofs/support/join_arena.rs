@@ -928,7 +928,7 @@ fn first_finished<H,T>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,po
         forall|j:int| #![trigger old(queue)@[j]] 0<=j<position ==> old(tasks).slots@[old(queue)@[j].index as int]
             .value.unwrap().1==Slot::<T,Key>::Waiting(None),
         old(tasks).slots@[old(queue)@[position as int].index as int].value.unwrap().1 is Finished,
-    ensures out.0==old(queue)@[position as int],
+    ensures queue_ok(final(tasks),final(queue)@),out.0==old(queue)@[position as int],
         old(tasks).slots@[out.0.index as int].value==Some((Some(out.1),Slot::<T,Key>::Finished(out.2))),
         consistent(final(tasks),recycle(chain,out.0.index,out.0.generation),active.remove(out.0.index)),
         expired(final(tasks).slots@,recycle(chain,out.0.index,out.0.generation),out.0.index,out.0.generation),
@@ -1073,5 +1073,60 @@ fn resume_after_finish<H,T,B>(tasks:&mut Arena<Member<(H,Option<Option<B>>),T>>,
         assert(queue@ =~= keys.subrange(position as int+1,keys.len() as int).push(head));
     }
     (key,owner,result,retired)
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn refill_after_prefix<H,T,E>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,
+    position:usize,submission:Result<H,E>,Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>)
+    ->(out:(Key,H,T,Result<Key,E>))
+    requires consistent(old(tasks),chain,active),queue_ok(old(tasks),old(queue)@),
+        position<old(queue)@.len(),old(queue)@[position as int].generation<u64::MAX,
+        forall|j:int| #![trigger old(queue)@[j]] 0<=j<position ==>
+            old(tasks).slots@[old(queue)@[j].index as int].value.unwrap().1==Slot::<T,Key>::Waiting(None),
+        old(tasks).slots@[old(queue)@[position as int].index as int].value.unwrap().1 is Finished,
+    ensures queue_ok(final(tasks),final(queue)@),out.0==old(queue)@[position as int],
+        old(tasks).slots@[out.0.index as int].value==Some((Some(out.1),Slot::<T,Key>::Finished(out.2))),
+        !super::valid_key(final(tasks),out.0),({
+            let suffix=old(queue)@.subrange(position as int+1,old(queue)@.len() as int);
+            match submission {
+                Err(error)=>out.3==Err(error) && final(queue)@==suffix &&
+                    consistent(final(tasks),recycle(chain,out.0.index,out.0.generation),active.remove(out.0.index)),
+                Ok(next)=>{
+                    let fresh=out.3.unwrap();
+                    &&& out.3.is_ok() && fresh.index==out.0.index && fresh.generation>out.0.generation
+                    &&& super::valid_key(final(tasks),fresh)
+                    &&& final(tasks).slots@[fresh.index as int].value.unwrap().0==Some(next)
+                    &&& final(queue)@==suffix.push(fresh)
+                    &&& consistent(final(tasks),chain,active)
+                },
+            }
+        }),
+{
+    let (retired,owner,value)=first_finished(tasks,queue,position,false,Ghost(chain),Ghost(active));
+    let ghost free=recycle(chain,retired.index,retired.generation);
+    let ghost rest=active.remove(retired.index);
+    assert(tasks.free==Some(retired.index));
+    assert(probeable(old(tasks),retired));
+    assert(active.contains(retired.index));
+    let mut waiter=None::<u8>;
+    let admitted=submit(tasks,queue,&mut waiter,submission,Ghost(free),Ghost(rest));
+    let result=match admitted {
+        Err(error)=>Err(error),
+        Ok((fresh,notification))=>{
+            assert(notification.is_none());
+            assert(tail(free) =~= chain);
+            assert(rest.insert(fresh.index) =~= active);
+            assert(expired(tasks.slots@,tail(free),retired.index,retired.generation));
+            assert(fresh.generation>retired.generation);
+            let stale=tasks.get(retired);
+            assert(stale.is_none());
+            let compacted=tasks.get_mut(retired);
+            assert(compacted.is_none());
+            Ok(fresh)
+        },
+    };
+    (retired,owner,value,result)
 }
 }

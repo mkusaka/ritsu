@@ -7142,3 +7142,22 @@ the target position by one. Composition with the prefix
 client checks the selected receipt, untouched suffix and
 newly published tail with its own payload and owner. A
 control uses the pre-publication position on resumption.
+
+### B640. Re-enroll after a nonempty ready prefix
+
+The source-backed insertion cut returns either the original
+submission failure or a fresh key. Apply it to the exact
+Arena left by prefix service before the suffix is drained.
+The retired index may be reused when its generation can still
+advance. Its old identity must fail both lookup modes, and
+the successor probe must follow the existing queue suffix.
+
+### B641. Keep the old key stale on success or rejection
+
+A successful admission consumes the recycled index, restores
+the original active set and free chain, and appends a distinct
+generation. The rejected path returns the submission error,
+retains the freed index and keeps the ready suffix unchanged.
+The negative control substitutes the successor in the mutable
+abort lookup. Terminal generations are excluded here and are
+covered by the Arena retirement client.
