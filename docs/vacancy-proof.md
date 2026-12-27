@@ -1460,7 +1460,16 @@ plus consumed gate flags. A closing drain on both workers leaves exactly
 the abstract survivor counts. The control discards a right-hand notification
 and must fail the flag balance. The caller supplies a legal fleet history
 and scan points between re-arms. `domain_at` proves worker membership
-never changes. `route_pair` constructs one concrete sequence of counter operations for every such
-history from boot, including steals to either worker. No additional routing
+never changes. `route_pair` constructs one concrete sequence of counter
+operations for every such history from boot, including steals to either worker. No additional routing
 feasibility premise remains. Concurrent publication and scan visibility
 remain separate weak-memory and Loom checks.
+
+The larger fleet starts with `open_book`, one synchronized counter trace
+per worker and zero initial debt. `step_ledger` executes the two locked
+lanes of an event, including any incoming transfer, and extends every
+other worker's history with that same event. For each untouched worker,
+`quiet_lane` preserves both physical counts. `balanced_at` recovers
+the exact live versus pending relation at any lane after each step.
+The proof accepts an arbitrary worker set. The caller still provides
+the lock pair, the two pending permissions and the event classification.

@@ -2880,3 +2880,159 @@ proof fn route_pair(states:Seq<Fleet>,events:Seq<(Job,Action)>,w:nat,v:nat,cap:n
     }
 }
 }
+
+// All workers observe the same abstract cut. Only the two worker
+// locks participating in the action need to return physical evidence.
+verus! {
+struct Ledger {
+    states:Seq<Fleet>,
+    events:Seq<(Job,Action)>,
+    lanes:Map<nat,CounterTrace>,
+}
+
+impl Ledger {
+    spec fn end(self)->Fleet { self.states.last() }
+
+    spec fn synced(self,id:nat,cap:nat)->bool {
+        &&& self.lanes[id].states==self.states
+        &&& self.lanes[id].events==self.events
+        &&& self.lanes[id].legal(id,cap)
+    }
+
+    spec fn valid(self,cap:nat)->bool {
+        &&& self.states.len()==self.events.len()+1
+        &&& consistent(self.end(),cap)
+        &&& self.lanes.dom()==self.end().workers.dom()
+        &&& forall|id:nat| #[trigger] self.lanes.contains_key(id) ==> self.synced(id,cap)
+    }
+
+    spec fn apply(self,e:(Job,Action),w:nat,v:nat,x:CounterTrace,y:CounterTrace)->Self {
+        Ledger {
+            states:self.states.push(evolve(self.end(),e.0,e.1)),
+            events:self.events.push(e),
+            lanes:Map::new(self.lanes.dom(),|id:nat|
+                if id==w {x} else if id==v {y} else {
+                    let t=self.lanes[id];
+                    t.append(e.0,e.1,t.count(),0)
+                }),
+        }
+    }
+}
+
+#[verifier::spinoff_prover]
+proof fn quiet_lane(t:CounterTrace,id:nat,cap:nat,e:(Job,Action),w:nat,v:nat)
+    requires t.legal(id,cap),id!=w,id!=v,allowed(t.end(),cap,e.0,e.1),
+        charged_here(t.end(),e.0,e.1,w,v),
+    ensures t.append(e.0,e.1,t.count(),0).legal(id,cap),
+        t.append(e.0,e.1,t.count(),0).count()==t.count(),
+{
+    assert(counter_effect(t.end(),id,e)==(0int,0int));
+    extend_counters(t.states,t.events,cap,id,t.counts,t.drains,e.0,e.1,t.count(),0);
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+proof fn apply_pair(book:Ledger,e:(Job,Action),w:nat,v:nat,x:CounterTrace,y:CounterTrace,cap:nat)
+    requires book.valid(cap),book.lanes.contains_key(w),book.lanes.contains_key(v),
+        allowed(book.end(),cap,e.0,e.1),charged_here(book.end(),e.0,e.1,w,v),
+        paired_counts(x,y,w,v,cap),
+        x.states==book.states.push(evolve(book.end(),e.0,e.1)),
+        x.events==book.events.push(e),
+    ensures book.apply(e,w,v,x,y).valid(cap),
+        book.apply(e,w,v,x,y).lanes[w]==x,book.apply(e,w,v,x,y).lanes[v]==y,
+        forall|id:nat| book.lanes.contains_key(id) && id!=w && id!=v ==>
+            (#[trigger] book.apply(e,w,v,x,y).lanes[id]).count()==book.lanes[id].count(),
+{
+    let next=book.apply(e,w,v,x,y);
+    preserve(book.end(),cap,e.0,e.1);
+    same_worker_keys(book.end(),cap,e.0,e.1);
+    assert(next.end()==evolve(book.end(),e.0,e.1));
+    assert forall|id:nat| #[trigger] next.lanes.contains_key(id) implies next.synced(id,cap) by {
+        assert(book.lanes.contains_key(id));
+        if id!=w && id!=v {
+            assert(book.synced(id,cap));
+            quiet_lane(book.lanes[id],id,cap,e,w,v);
+        }
+    }
+    assert forall|id:nat| book.lanes.contains_key(id) && id!=w && id!=v implies
+        (#[trigger] next.lanes[id]).count()==book.lanes[id].count() by {
+        assert(next.lanes.contains_key(id));
+    }
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn step_ledger(active:&mut usize,peer:&mut usize,l:crate::live::Closing,r:crate::live::Closing,
+        op:CounterOp,scan:bool,Ghost(book):Ghost<Ledger>,Ghost(e):Ghost<(Job,Action)>,
+        Ghost(w):Ghost<nat>,Ghost(v):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:(crate::live::Closing,crate::live::Closing,bool,Ghost<Ledger>))
+    requires book.valid(cap),w!=v,book.lanes.contains_key(w),book.lanes.contains_key(v),
+        allowed(book.end(),cap,e.0,e.1),charged_here(book.end(),e.0,e.1,w,v),
+        implements_effect(op,counter_effect(book.end(),w,e),e.1),
+        *old(active)==book.lanes[w].count().0,*old(peer)==book.lanes[v].count().0,
+        l.holds(book.lanes[w].count().1),r.holds(book.lanes[v].count().1),
+    ensures out.3@.valid(cap),out.3@.states==book.states.push(evolve(book.end(),e.0,e.1)),
+        out.3@.events==book.events.push(e),out.3@.lanes.dom()==book.lanes.dom(),
+        out.0.holds(out.3@.lanes[w].count().1),out.3@.lanes[w].count().0==*final(active),
+        out.1.holds(out.3@.lanes[v].count().1),out.3@.lanes[v].count().0==*final(peer),
+        out.1==r,out.2==(op.post && l.armed()),out.0.armed()==(!op.post && l.armed()),
+        forall|id:nat| book.lanes.contains_key(id) && id!=w && id!=v ==>
+            (#[trigger] out.3@.lanes[id]).count()==book.lanes[id].count(),
+{
+    assert(book.synced(w,cap) && book.synced(v,cap));
+    let (a,b,signal,Ghost(x),Ghost(y))=replay_pair(active,peer,l,r,op,scan,
+        Ghost(book.lanes[w]),Ghost(book.lanes[v]),Ghost(e.0),Ghost(e.1),Ghost(w),Ghost(v),Ghost(cap));
+    proof {apply_pair(book,e,w,v,x,y,cap);}
+    (a,b,signal,Ghost(book.apply(e,w,v,x,y)))
+}
+}
+
+verus! {
+spec fn idle_fleet(workers:Set<nat>)->Fleet {
+    Fleet{
+        workers:Map::new(workers,|k:nat|Inbox{
+            worker:k,closed:false,live:0,held:Set::empty(),queued:Set::empty()}),
+        jobs:Map::empty(),
+    }
+}
+
+spec fn first_book(workers:Set<nat>)->Ledger {
+    let start=seq![idle_fleet(workers)];
+    let events=Seq::<(Job,Action)>::empty();
+    Ledger {
+        states:start,events,
+        lanes:Map::new(workers,|id:nat|CounterTrace{
+            states:start,events,counts:seq![(0usize,0usize)],drains:Seq::empty()}),
+    }
+}
+
+#[verifier::spinoff_prover]
+proof fn open_book(workers:Set<nat>,cap:nat)
+    requires 0<cap<=usize::MAX,
+    ensures first_book(workers).valid(cap),
+        first_book(workers).lanes.dom()==workers,
+        forall|id:nat| workers.contains(id) ==>
+            (#[trigger] first_book(workers).lanes[id]).count()==(0usize,0usize),
+{
+    initial(workers,cap);
+    let book=first_book(workers);
+    assert(consistent(book.end(),cap));
+    assert forall|id:nat| #[trigger] book.lanes.contains_key(id) implies book.synced(id,cap) by {
+        assert(book.end().workers.contains_key(id));
+        assert(book.lanes[id].legal(id,cap));
+    }
+}
+
+#[verifier::spinoff_prover]
+proof fn balanced_at(book:Ledger,id:nat,cap:nat)
+    requires book.valid(cap),book.lanes.contains_key(id),
+    ensures counters_fit(book.end(),id,cap,book.lanes[id].count()),
+{
+    let t=book.lanes[id];
+    assert(book.synced(id,cap));
+    counter_prefix(t.states,t.events,cap,id,t.counts,t.drains,t.events.len());
+    assert(t.end()==t.states[t.events.len() as int] && t.count()==t.counts[t.events.len() as int]);
+}
+}
