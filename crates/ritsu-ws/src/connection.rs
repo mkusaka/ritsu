@@ -128,6 +128,7 @@ async fn open_server<S: AsyncRead + AsyncWrite>(
                 let answer: &[u8] =
                     b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                 Transfer::new(answer).write_all(&mut stream).await?;
+                stream.flush().await?;
                 return Err(Error::Request(error));
             }
         }
@@ -136,6 +137,7 @@ async fn open_server<S: AsyncRead + AsyncWrite>(
         Ok(upgrade) => {
             let answer = upgrade.to_bytes();
             Transfer::new(&answer[..]).write_all(&mut stream).await?;
+            stream.flush().await?;
             let mut socket = WebSocket::new(stream, Role::Server, config, rest)?;
             socket.protocol = upgrade.protocol;
             Ok(socket)
@@ -143,6 +145,7 @@ async fn open_server<S: AsyncRead + AsyncWrite>(
         Err(rejection) => {
             let answer = rejection.to_bytes();
             Transfer::new(&answer[..]).write_all(&mut stream).await?;
+            stream.flush().await?;
             Err(Error::Rejected(rejection))
         }
     }
@@ -173,6 +176,7 @@ async fn open_client<S: AsyncRead + AsyncWrite>(
     Transfer::new(handshake.request())
         .write_all(&mut stream)
         .await?;
+    stream.flush().await?;
     let mut buffer = [0; 4096];
     loop {
         let count = fill(&mut stream, &mut buffer).await?;

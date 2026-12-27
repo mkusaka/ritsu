@@ -978,3 +978,41 @@ fn futures_can_move_between_threads() {
         Config::default(),
     ));
 }
+
+/// Holds written bytes back until flush, like a TLS stream may.
+struct Held(End, Vec<u8>);
+impl AsyncRead for Held {
+    async fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(bytes).await
+    }
+}
+impl AsyncWrite for Held {
+    async fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.1.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    async fn flush(&mut self) -> std::io::Result<()> {
+        while !self.1.is_empty() {
+            let count = self.0.write(&self.1).await?;
+            self.1.drain(..count);
+        }
+        self.0.flush().await
+    }
+}
+
+#[test]
+fn handshakes_are_flushed_before_anyone_uses_the_connection() {
+    run(async {
+        let (a, b) = pipe(WIDE);
+        let request = ClientRequest::new("example", "/");
+        let options = ServerOptions::default();
+        // Neither side sends anything else.
+        let (client, server) = ritsu::future::join(
+            ritsu_ws::connect(Held(a, Vec::new()), &request, Config::default()),
+            ritsu_ws::accept(Held(b, Vec::new()), &options, Config::default()),
+        )
+        .await;
+        client.unwrap();
+        server.unwrap();
+    });
+}

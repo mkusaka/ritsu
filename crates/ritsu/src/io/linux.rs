@@ -319,10 +319,15 @@ pub(super) fn socket(domain: AddressFamily, kind: SocketType) -> io::Result<Owne
     let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
     Ok(net::socket_with(domain, kind, flags, None)?)
 }
-fn connect(domain: AddressFamily, addr: &impl net::addr::SocketAddrArg) -> io::Result<OwnedFd> {
+/// Start a connection. True means that it is still in progress.
+fn connect(
+    domain: AddressFamily,
+    addr: &impl net::addr::SocketAddrArg,
+) -> io::Result<(OwnedFd, bool)> {
     let fd = socket(domain, SocketType::STREAM)?;
     match net::connect(&fd, addr) {
-        Ok(()) | Err(Errno::INPROGRESS) => Ok(fd),
+        Ok(()) => Ok((fd, false)),
+        Err(Errno::INPROGRESS) => Ok((fd, true)),
         Err(e) => Err(e.into()),
     }
 }

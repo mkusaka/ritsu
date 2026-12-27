@@ -308,12 +308,17 @@ impl<T: AsFd> Async<T> {
     }
 }
 
-fn connect(domain: AddressFamily, addr: &impl net::addr::SocketAddrArg) -> io::Result<OwnedFd> {
+/// Start a connection. True means that it is still in progress.
+fn connect(
+    domain: AddressFamily,
+    addr: &impl net::addr::SocketAddrArg,
+) -> io::Result<(OwnedFd, bool)> {
     let fd = net::socket(domain, SocketType::STREAM, None)?;
     fcntl_setfd(&fd, FdFlags::CLOEXEC)?;
     nonblocking(&fd)?;
     match net::connect(&fd, addr) {
-        Ok(()) | Err(Errno::INPROGRESS) => Ok(fd),
+        Ok(()) => Ok((fd, false)),
+        Err(Errno::INPROGRESS) => Ok((fd, true)),
         Err(e) => Err(e.into()),
     }
 }

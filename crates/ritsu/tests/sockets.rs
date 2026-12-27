@@ -272,3 +272,27 @@ fn full_datagram_queue_waits_for_the_receiver() {
     }))
     .unwrap();
 }
+
+/// macOS can report a successful connection whose listener just closed. The
+/// socket then never becomes writable, so connect must not wait for that.
+#[cfg(unix)]
+#[test]
+fn unix_connect_finishes_while_its_listener_closes() {
+    let path = std::env::temp_dir().join(format!("ritsu-race-{}.sock", std::process::id()));
+    LocalExecutor::new().run_until(async {
+        for _ in 0..500 {
+            let _ = std::fs::remove_file(&path);
+            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            let closer = std::thread::spawn(move || drop(listener));
+            // Success and refusal are both fine. Only a hang is not.
+            let _ = timeout(
+                Duration::from_secs(5),
+                ritsu::io::UnixStream::connect(&path),
+            )
+            .await
+            .expect("connect never finished");
+            closer.join().unwrap();
+        }
+    });
+    let _ = std::fs::remove_file(&path);
+}

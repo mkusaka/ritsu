@@ -23,7 +23,7 @@ impl Async<TcpStream> {
         } else {
             AddressFamily::INET6
         };
-        Self::established(connect(domain, &addr)?).await
+        Self::established(connect(domain, &addr)?.0).await
     }
 
     /// Wait for a connection attempt that has already started.
@@ -40,8 +40,14 @@ impl Async<TcpStream> {
 impl Async<UnixStream> {
     pub async fn connect(path: impl AsRef<Path>) -> io::Result<Self> {
         let addr = net::SocketAddrUnix::new(path.as_ref())?;
-        let stream = Self::new(connect(AddressFamily::UNIX, &addr)?.into())?;
-        stream.writable().await?;
+        let (fd, pending) = connect(AddressFamily::UNIX, &addr)?;
+        let stream = Self::new(fd.into())?;
+        // A local connection is normally complete here. If the listener
+        // closes at the same moment, macOS can report success for a socket
+        // that never becomes writable, so wait only for a pending one.
+        if pending {
+            stream.writable().await?;
+        }
         if let Some(e) = stream.get_ref().take_error()? {
             return Err(e);
         }
