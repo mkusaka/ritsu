@@ -1093,3 +1093,15 @@ settles the reservation with the observed owner exit. No second array
 of allocation rights is required. A mutation treats scanning as exit.
 The original push decision, acquired depths and authentic events are
 inputs. The client does not derive the redundant NOP countdown.
+
+### Returning a loan to the oldest observer
+
+The cache publication contract now carries the selected key and
+observer through pooled_loss, dropped_read and descriptor retirement.
+An empty queue gains a free credit. Otherwise the minimum key leaves
+the map, its exact callback accompanies the credit and all other
+registrations survive. Without terminal evidence the original queue,
+free count and cache stay unchanged. A control discards the returned
+observer after the descriptor has been reclaimed. This checks selection
+and transfer up to the callback boundary. Invocation and repoll are
+separate progress obligations.

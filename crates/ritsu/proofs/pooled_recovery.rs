@@ -8,7 +8,9 @@ mod cache {
             free:&mut usize,Ghost(s):Ghost<nat>)->(grant:Option<(u128,W)>)
             requires old(cache).len()<usize::MAX,btree_map_wf(old(q)),
                 old(cache)@.len()==*old(free)+s,
-            ensures final(cache)@.len()==*final(free)+s+(if grant.is_some(){1int}else{0int}),
+            ensures btree_map_wf(final(q)),
+                granted_to_first(old(q)@,final(q)@,*old(free),*final(free),grant),
+                final(cache)@.len()==*final(free)+s+(if grant.is_some(){1int}else{0int}),
                 final(cache)@.len()==old(cache)@.len()+1,final(cache)@.drop_last()==old(cache)@,
                 final(cache)@.last().len()==dirty.len(),
                 forall|j:int|0<=j<dirty.len() ==> #[trigger] final(cache)@.last()@[j]==0,
@@ -32,7 +34,8 @@ fn pooled_loss<W>(owner:FlightRight<Vec<u8>>,Ghost(dirty):Ghost<Vec<u8>>,
         match out {
             Err(retained)=>holds(retained,dirty) && final(storage)@==old(storage)@
                 && *final(free)==*old(free) && final(q)@==old(q)@,
-            Ok(grant)=>final(storage)@.len()==*final(free)+s+(if grant.is_some(){1int}else{0int})
+            Ok(grant)=>cache::granted_to_first(old(q)@,final(q)@,*old(free),*final(free),grant)
+                && final(storage)@.len()==*final(free)+s+(if grant.is_some(){1int}else{0int})
                 && final(storage)@.len()==old(storage)@.len()+1
                 && final(storage)@.drop_last()==old(storage)@
                 && final(storage)@.last().len()==dirty.len()
@@ -87,6 +90,7 @@ fn dropped_read<T,W>(mut b:Loan<T>,image:&[u8],n:usize,pending:usize,id:u64,
                 &&& final(storage)@==old(storage)@ && *final(free)==*old(free) && final(q)@==old(q)@
             },
             Ok((pool,grant))=>pool==b.owner
+                && cache::granted_to_first(old(q)@,final(q)@,*old(free),*final(free),grant)
                 && final(storage)@.len()==*final(free)+s+(if grant.is_some(){1int}else{0int})
                 && final(storage)@.len()==old(storage)@.len()+1
                 && final(storage)@.drop_last()==old(storage)@

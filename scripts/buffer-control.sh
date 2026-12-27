@@ -269,3 +269,11 @@ if "$verus" "$model" --cfg discard_connection_control --verify-root --verify-fun
     exit 1
 fi
 echo 'Rejected hiding a completed socket attempt from the timeout race.'
+
+if "$verus" crates/ritsu/proofs/flight_descriptor.rs --cfg lost_pool_callback_control --verify-root --verify-function retire >"$tmp/callback" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/callback" ||
+   ! grep -Fq 'assert(notified.is_none()==old(q)@.is_empty())' "$tmp/callback"; then
+    cat "$tmp/callback" >&2
+    exit 1
+fi
+echo 'Rejected losing the oldest observer during descriptor retirement.'

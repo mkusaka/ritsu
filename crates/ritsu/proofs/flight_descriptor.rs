@@ -66,6 +66,7 @@ fn retire<F,T,W>(file:F,b:Loan<T>,n:usize,pending:usize,id:u64,
             Err(r)=>holds(r,r.bytes@.value()) && intact(r.bytes@.value(),file,b)
                 && final(storage)@==old(storage)@ && *final(free)==*old(free) && final(q)@==old(q)@,
             Ok((closed,pool,grant))=>closed==file && pool==b.owner
+                && cache::granted_to_first(old(q)@,final(q)@,*old(free),*final(free),grant)
                 && final(storage)@.len()==*final(free)+s+(if grant.is_some(){1int}else{0int})
                 && final(storage)@.len()==old(storage)@.len()+1
                 && final(storage)@.drop_last()==old(storage)@
@@ -88,7 +89,9 @@ fn retire<F,T,W>(file:F,b:Loan<T>,n:usize,pending:usize,id:u64,
     let (descriptor,buffer)=thaw_pair(back.data);
     let (closed,loan)=release_descriptor(descriptor,buffer,back.right);
     let grant=cache::return_buffer(storage,loan.data,q,free,Ghost(s));
-    Ok((closed,loan.owner,grant))
+    let notified=if cfg!(lost_pool_callback_control) {None} else {grant};
+    assert(notified.is_none()==old(q)@.is_empty());
+    Ok((closed,loan.owner,notified))
 }
 }
 

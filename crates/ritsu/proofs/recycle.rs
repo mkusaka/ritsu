@@ -17,6 +17,20 @@ fn return_and_claim(cache:&mut Vec<Vec<u8>>,mut dirty:Vec<u8>)->(clean:Vec<u8>)
 }
 }
 
+verus! {
+// A pool return adds one free credit or hands the same credit and
+// callback to the oldest live ticket, preserving every other observer.
+pub open spec fn granted_to_first<W>(before:Map<u128,W>,after:Map<u128,W>,
+    free:usize,next:usize,grant:Option<(u128,W)>)->bool {
+    match grant {
+        None=>before.is_empty() && after==before && next==free+1,
+        Some((id,w))=>next==free && before.contains_key(id) && before[id]==w
+            && after==before.remove(id)
+            && forall|k:u128| #[trigger] before.contains_key(k) ==> id<=k,
+    }
+}
+}
+
 mod permissions {
     include!("credit.rs");
     verus! {
@@ -25,6 +39,7 @@ mod permissions {
             ensures btree_map_wf(final(q)),
                 *final(free)+(if grant.is_some(){1int}else{0int})==*old(free)+1,
                 grant.is_none()==old(q)@.is_empty(),
+                super::granted_to_first(old(q)@,final(q)@,*old(free),*final(free),grant),
         {
             give(q,free,false)
         }
@@ -87,7 +102,9 @@ fn publish_return<W>(q:&mut BTreeMap<u128,W>,free:&mut usize,
     Ghost(len):Ghost<nat>,Ghost(s):Ghost<nat>,Ghost(h):Ghost<nat>,Ghost(u):Ghost<nat>)
     ->(grant:Option<(u128,W)>)
     requires btree_map_wf(old(q)),len<=usize::MAX,covered(len,*old(free),s,h,u+1),
-    ensures covered(len,*final(free),if grant.is_some(){s+1}else{s},h,u),
+    ensures btree_map_wf(final(q)),
+        granted_to_first(old(q)@,final(q)@,*old(free),*final(free),grant),
+        covered(len,*final(free),if grant.is_some(){s+1}else{s},h,u),
 {
     permissions::release(q,free)
 }
@@ -116,7 +133,9 @@ fn return_locked<W>(cache:&mut Vec<Vec<u8>>,dirty:Vec<u8>,q:&mut BTreeMap<u128,W
     free:&mut usize,Ghost(s):Ghost<nat>)->(grant:Option<(u128,W)>)
     requires old(cache).len()<usize::MAX,btree_map_wf(old(q)),
         covered(old(cache)@.len(),*old(free),s,0,0),
-    ensures covered(final(cache)@.len(),*final(free),if grant.is_some(){s+1}else{s},0,0),
+    ensures btree_map_wf(final(q)),
+        granted_to_first(old(q)@,final(q)@,*old(free),*final(free),grant),
+        covered(final(cache)@.len(),*final(free),if grant.is_some(){s+1}else{s},0,0),
         final(cache)@.len()==old(cache)@.len()+1, final(cache)@.drop_last()==old(cache)@, final(cache)@.last().len()==dirty.len(),
         forall|j:int|0<=j<dirty.len() ==> #[trigger] final(cache)@.last()@[j]==0,
 {
