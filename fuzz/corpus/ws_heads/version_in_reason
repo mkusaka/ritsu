@@ -1,4 +1,0 @@
-HTTP/1.0 101 OHTTP/1.1 *101 OK0http://a/b HTTP/1.1
-Host: a
-Upgrade:ŠŠŠŠŠŠŠŠŠConrection: Upgrade
-t-Key: d

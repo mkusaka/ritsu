@@ -7,6 +7,7 @@ on:
       - '.github/workflows/autobahn.yml'
       - 'scripts/autobahn*'
       - 'crates/ritsu-ws/**'
+      - 'crates/ritsu-http-proto/**'
 concurrency:
   group: autobahn-${{ github.ref }}
   cancel-in-progress: false

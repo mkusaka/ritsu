@@ -3,7 +3,10 @@
 #![allow(dead_code)]
 use ritsu_ws::{
     frame::{Decoder, Encoder, Event, Limits, Opcode, ProtocolError as E, Role},
-    handshake::{accept_key, ClientRequest, OriginPolicy, RequestReader, Scheme, ServerOptions},
+    handshake::{
+        accept_key, ClientRequest, OriginPolicy, RequestReader, Scheme, ServerOptions,
+        UpgradeRequest,
+    },
     CloseCode, CloseFrame, Message,
 };
 
@@ -337,6 +340,7 @@ pub fn handshake(input: &[u8], sizes: &[u8]) {
                 let accept = accept_key(std::str::from_utf8(key).unwrap());
                 let sent = upgrade.headers();
                 assert!(sent.contains(&("Sec-WebSocket-Accept", accept)));
+                upgradable(input, &request);
             }
         }
     }
@@ -366,6 +370,20 @@ pub fn handshake(input: &[u8], sizes: &[u8]) {
         Ok(None)
     };
     assert_eq!(answer(&[]), answer(&cuts));
+}
+
+/// What a proxy in front could read differently must not become a WebSocket.
+fn upgradable(input: &[u8], request: &UpgradeRequest<'_>) {
+    let mut lines = input.split(|&byte| byte == b'\n');
+    let line = lines.find(|line| line != b"\r").unwrap();
+    assert!(line.starts_with(b"GET ") && !line.ends_with(b" HTTP/1.0\r"));
+    let host = request.header("Host").next().unwrap();
+    let host = std::str::from_utf8(host).unwrap().to_ascii_lowercase();
+    let target = request.target().to_ascii_lowercase();
+    let own = ["http://", "https://"].map(|scheme| [scheme, &host].concat());
+    assert!(target.starts_with('/') || own.iter().any(|own| target.starts_with(own)));
+    assert_eq!(request.header("Transfer-Encoding").count(), 0);
+    assert!(request.header("Content-Length").all(|size| size == b"0"));
 }
 
 /// A name and what to do with raw input.

@@ -171,7 +171,7 @@ proptest! {
 
     #[test]
     fn handshakes_have_one_meaning(
-        start in "(GET /[a-z?]{0,3} HTTP/1\\.1|HTTP/1\\.1 101( [a-z]{0,3})?|[ -~]{0,20})\r\n",
+        start in "(\r\n)?(GET /[a-z?]{0,3} HTTP/1\\.1|GET (\\*|a|a:1|http://a/b|ws://a|//a/b|/a#b)[a-z/?:]{0,3} HTTP/1\\.[0-2]|HTTP/1\\.1 101( [a-z]{0,3})?|[ -~]{0,20})\r\n",
         fields in vec(prop_oneof![
             Just("Host: a\r\n".to_owned()),
             Just("Upgrade: websocket\r\n".to_owned()),
@@ -180,6 +180,11 @@ proptest! {
             Just("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n".to_owned()),
             Just("Sec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n".to_owned()),
             "Sec-WebSocket-Protocol: (chat|b|x)(, ?(chat|b|x))?\r\n",
+            "Host: (a|b|a:80:80|\\[::1\\]|\\[x\\])?\r\n",
+            "Content-Length ?:( ?[+]?[05]{0,2}|0, 0)\r\n",
+            "Transfer-Encoding: ?(chunked|identity)?\r\n",
+            "[ \t]folded\r\n",
+            "A: b(\r|\n|\r\r\n)",
             "[!-~]{0,5}:[ -~\t]{0,9}\r\n",
         ], 0..9),
         end in "(\r\n)?[ -~]{0,3}",

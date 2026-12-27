@@ -61,7 +61,7 @@ jobs:
             tests: ritsu,ritsu-check
           - area: http
             sources: crates/ritsu-http-proto/src
-            tests: ritsu-http-proto
+            tests: ritsu-http-proto,ritsu-http,ritsu-ws
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:

@@ -1103,6 +1103,7 @@ dependencies = [
  "proptest",
  "ritsu",
  "ritsu-http",
+ "ritsu-http-proto",
  "ritsu-ws",
  "sha1",
 ]

@@ -20,6 +20,7 @@ request that another component has parsed. It returns the response headers or a
 `Rejection` with its status and headers. It checks:
 
 - the method, `Host`, `Upgrade`, `Connection`, version 13 and the key
+- that the target is a path or a URI of the host in `Host`
 - that the request has no body
 - the origin. By default its host and port must equal the `Host` header, or it
   must be absent. `SameOrigin(Scheme::Https)` also requires the scheme.
@@ -29,8 +30,11 @@ request that another component has parsed. It returns the response headers or a
   origin check alone passes. This matters most on loopback and private networks
 - subprotocols, chosen in the order of the server
 
+**Changed:** `*`, `admin/x` and other targets without a leading slash used to be
+upgraded, and so were URIs of another host. They now get 400.
+
 `ClientRequest` builds the request with a fresh random key. The response goes
-through a strict parser limited to 16 KiB and 100 headers. Redirects and
+through the parser of `ritsu-http`, limited to 16 KiB and 100 headers. Redirects and
 authentication are up to the caller, who sees the status code.
 
 Debug output of requests and handshakes hides the query and the values of
@@ -159,9 +163,8 @@ cargo run -p ritsu-ws --example http_server -- 8080
 - Frames: every split point of the corpus, malformed input and generated
   streams compared with a separate one-shot decoder. `PROPTEST_CASES` sets their
   number. `scripts/fuzz.sh` runs the same properties under libFuzzer.
-- Heads: the parsers of this crate and of `ritsu-http` get the same bytes. They
-  must agree on the end, the fields and the acceptance of a head, except for the
-  differences that `tests/common/heads.rs` lists with their reasons.
+- Heads: `ritsu-http-proto` reads and tests them. Here, generated requests check
+  that none with a body, another version or a foreign target is upgraded.
 - Connections: futures dropped after each small number of polls over one-byte
   streams, seeded random cancellation of divided connections, blocked peers,
   timeouts, 48 concurrent TCP connections and divided TCP and Unix sockets.

@@ -4,40 +4,40 @@
 
 | Option | Result |
 | --- | --- |
-| Two parsers, compared on the same bytes | In use |
-| A small crate for `proto` of ritsu-http, used by both | Open. A prototype was measured |
+| A small crate without I/O, `ritsu-http-proto`, used by both | In use |
+| Two parsers, compared on the same bytes | Replaced. It found the difference below |
 | ritsu-ws depends on ritsu-http | Rejected. It would bring a server and a client (considered) |
 
-**What was tried.** First a property test and a fuzz target that give the same bytes to
-both, see [heads.rs](../../crates/ritsu-ws/tests/common/heads.rs). They found three
-differences, all fixed in ritsu-ws:
+**What was tried.** First a test and a fuzz target gave the same bytes to both. Only
+ritsu-ws accepted a target without a leading slash and hosts such as `a:b:c`, and it
+refused a reason phrase that is not UTF-8. Before the size was known, the rule was: share
+the parser if a program with only ritsu-ws grows by less than 3%. It opens a WebSocket to
+itself and is built for size with Rust 1.101.0. The Linux programs were linked on macOS and
+not run, and the glibc one without the system libraries.
 
-- The handshake accepted a target without a leading slash, such as `*`, and hosts such
-  as `a:b:c`. This was the dangerous direction, because ritsu-http refuses them.
-- A client refused a reason phrase that is not UTF-8, which RFC 9112 permits.
-- Status codes such as 000 were read, and refused later.
-
-After that, 300,000 generated heads and 247,000 fuzz inputs gave no difference beyond
-the listed ones.
-
-Then a prototype with a shared crate. Programs are built for size with Rust 1.101.0 on
-macOS arm64. Each opens a WebSocket to itself and exchanges one message.
-
-| | Two parsers | Shared crate |
+| Bytes in sections | Two parsers | Shared crate |
 | --- | ---: | ---: |
-| Only ritsu-ws, bytes in sections | 385,827 | 394,085 (+2.1%) |
-| Only ritsu-ws, file, in steps of 16 KiB | 421,088 | 437,696 (+3.9%) |
-| Both crates, bytes in sections | 478,387 | 478,011 (-0.1%) |
-| CPU time to compile ritsu-ws, dev | 1.3 s | 1.7 s |
-| CPU time to compile ritsu-ws, release | 4.7 s | 5.8 s |
-| Lines of ritsu-ws without tests, head and handshake | 936 | 837 |
+| Linux x86-64, glibc | 481,631 | 493,919 (+2.6%) |
+| Linux x86-64, static musl | 594,444 | 606,700 (+2.1%) |
+| macOS arm64 | 392,218 | 400,264 (+2.1%) |
+| macOS arm64, with ritsu-http too (prototype) | 478,387 | 478,011 (-0.1%) |
 
-The prototype has not run the tests of ritsu-ws. Linux was not measured.
+Compiling ritsu-ws for release takes 5.8 in place of 4.7 seconds of CPU time (prototype).
+Its files for heads and handshake shrink from 936 to 816 lines. A fuzz target compared the
+old and the new handshake on 735,545 inputs. They differed only in these ways:
 
-**Decision.** Open. The comparison stays in any case until there is one parser.
+- One empty line before a request is skipped, and HTTP/1.2 counts as HTTP/1.1 (RFC 9110)
+- A line may have 8 KiB. Before, only the whole head was limited
+- Host, target and length are checked while the head is read. The answer stays 400
 
-**Why.** A shared crate would have prevented the dangerous difference, because its
-parser checks the target and the host. It costs a program with only WebSockets about
-8 KB.
+ritsu-ws stays stricter on purpose, in checks after the parser. A handshake has at most
+16 KiB, since it needs no large cookies. It is not HTTP/1.0, which has no upgrades. It has no
+body, since frames follow the head. `Host` has a name, since the checks of origin and known
+hosts compare it. `respond` checks Host and target again for requests from other parsers.
 
-**What would change it.** A release, after which moving public types breaks users.
+**Decision.** Adopted. The comparison went away with the old parser. Tests cover the
+stricter rules, and the fuzz target of the handshake covers those on bodies and targets.
+
+**Why.** The difference in targets was dangerous and cannot occur with one parser.
+
+**What would change it.** A need of one crate that the other must not have.

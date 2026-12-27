@@ -5,10 +5,14 @@
 //! A client sends [`ClientHandshake::request`] and feeds it the response.
 //!
 //! No extension is ever offered or accepted.
-use crate::head::{is_target, is_token, is_value, shown, without_query, Fields, HeadReader};
+use crate::head::limits;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use ritsu_http_proto::{
+    self as proto, is_token, split_absolute, valid_host, valid_target, without_query,
+    Headers, Method, RequestParser, ResponseParser, Version,
+};
 use sha1::{Digest, Sha1};
-use std::{fmt, io, net::Ipv6Addr};
+use std::{fmt, io};
 
 pub use crate::head::HeadError;
 
@@ -37,7 +41,7 @@ impl fmt::Debug for UpgradeRequest<'_> {
         f.debug_struct("UpgradeRequest")
             .field("method", &self.method)
             .field("target", &without_query(self.target))
-            .field("headers", &shown(self.headers.iter().copied(), &[]))
+            .field("headers", &Headers::from_pairs(self.headers()))
             .finish()
     }
 }
@@ -251,16 +255,21 @@ impl Upgrade {
 }
 
 fn response(status: &str, headers: &[(&str, String)]) -> Vec<u8> {
+    let headers = headers
+        .iter()
+        .map(|(name, value)| (*name, value.as_bytes()));
     head(&format!("HTTP/1.1 {status}"), headers)
 }
 
-fn head<N: AsRef<str>>(start: &str, headers: &[(N, String)]) -> Vec<u8> {
-    let mut text = format!("{start}\r\n");
+fn head<'a>(start: &str, headers: impl Iterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {
+    let mut text = [start, "\r\n"].concat().into_bytes();
     for (name, value) in headers {
-        text.extend([name.as_ref(), ": ", value, "\r\n"]);
+        for part in [name.as_bytes(), b": ", value, b"\r\n"] {
+            text.extend_from_slice(part);
+        }
     }
-    text.push_str("\r\n");
-    text.into_bytes()
+    text.extend_from_slice(b"\r\n");
+    text
 }
 
 /// Why a server refuses an upgrade request.
@@ -345,14 +354,16 @@ impl ServerOptions {
         if request.method != "GET" {
             return Err(Rejection::Method);
         }
-        if !is_target(request.target) {
+        if !valid_target(&Method::Get, request.target) {
             return Err(Rejection::Target);
         }
         let host = request
             .single("Host")?
-            .filter(|host| is_host(host))
+            .filter(|host| names_a_host(host))
             .ok_or(Rejection::Header("Host"))?;
-        if !belongs_to(request.target, host) {
+        // A whole URI names the host again.
+        let other = split_absolute(request.target);
+        if other.is_some_and(|(authority, _)| !authority.eq_ignore_ascii_case(host)) {
             return Err(Rejection::Target);
         }
         let known = |name: &String| {
@@ -385,7 +396,9 @@ impl ServerOptions {
         let mut offered = Vec::new();
         for item in list(request.header("Sec-WebSocket-Protocol")) {
             match item {
-                Ok(name) if is_token(name) && !offered.contains(&name) => offered.push(name),
+                Ok(name) if is_token(name.as_bytes()) && !offered.contains(&name) => {
+                    offered.push(name)
+                }
                 _ => return Err(Rejection::Header("Sec-WebSocket-Protocol")),
             }
         }
@@ -396,7 +409,7 @@ impl ServerOptions {
         let protocol = self
             .protocols
             .iter()
-            .find(|name| is_token(name) && offered.contains(&name.as_str()));
+            .find(|name| is_token(name.as_bytes()) && offered.contains(&name.as_str()));
         Ok(Upgrade {
             protocol: protocol.cloned(),
             accept: accept_key(key),
@@ -405,67 +418,52 @@ impl ServerOptions {
 }
 
 /// A request head read by [`RequestReader`].
-#[derive(Clone, PartialEq, Eq)]
-pub struct RequestHead {
-    method: String,
-    target: String,
-    headers: Fields,
-}
-
-impl fmt::Debug for RequestHead {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.as_request().fmt(f)
-    }
-}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestHead(proto::RequestHead);
 
 impl RequestHead {
     /// The view used by [`ServerOptions::respond`].
     pub fn as_request(&self) -> UpgradeRequest<'_> {
-        let headers = self.headers.iter();
-        UpgradeRequest::new(
-            &self.method,
-            &self.target,
-            headers.map(|(name, value)| (name.as_str(), value.as_slice())),
-        )
+        let head = &self.0;
+        UpgradeRequest::new(head.method.as_str(), &head.target, head.headers.iter())
     }
 }
 
-/// Reads one HTTP/1.1 request head for servers that only speak WebSocket.
-/// It accepts at most 16 KiB and 100 headers.
-#[derive(Debug, Default)]
-pub struct RequestReader(HeadReader);
+/// Reads one HTTP/1.1 request head for servers that only speak WebSocket, with
+/// the parser of `ritsu-http`. It accepts at most 16 KiB and 100 headers.
+#[derive(Debug)]
+pub struct RequestReader(RequestParser);
+
+impl Default for RequestReader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl RequestReader {
     /// Create an empty reader.
     pub fn new() -> Self {
-        Self::default()
+        Self(RequestParser::new(limits()))
     }
     /// Add input. When the head is complete, return it with the number of bytes
     /// used from this input. The rest are frames. Otherwise all were used.
     /// Discard the reader after a head or an error.
     pub fn feed(&mut self, input: &[u8]) -> Result<Option<(usize, RequestHead)>, HeadError> {
-        let Some(used) = self.0.feed(input)? else {
+        let (used, head) = self.0.parse(input)?;
+        let Some(head) = head else {
             return Ok(None);
         };
-        let (line, headers) = self.0.parse()?;
-        let line = std::str::from_utf8(line).map_err(|_| HeadError::StartLine)?;
-        let mut parts = line.split(' ');
-        let (method, target, version) = (parts.next(), parts.next(), parts.next());
-        match (method, target, version, parts.next()) {
-            (Some(method), Some(target), Some("HTTP/1.1"), None)
-                if is_token(method) && is_target(target) =>
-            {
-                Ok(Some((
-                    used,
-                    RequestHead {
-                        method: method.to_owned(),
-                        target: target.to_owned(),
-                        headers,
-                    },
-                )))
-            }
-            _ => Err(HeadError::StartLine),
-        }
+        only_http11(head.version)?;
+        Ok(Some((used, RequestHead(head))))
+    }
+}
+
+/// Stricter than `ritsu-http`, because HTTP/1.0 has no upgrades. The parser
+/// reports later minor versions as HTTP/1.1.
+fn only_http11(version: Version) -> Result<(), HeadError> {
+    match version {
+        Version::Http11 => Ok(()),
+        Version::Http10 => Err(HeadError::StartLine),
     }
 }
 
@@ -512,31 +510,10 @@ impl From<HeadError> for HandshakeError {
     }
 }
 
-/// A name or a bracketed IPv6 address, with an optional port.
-fn is_host(host: &str) -> bool {
-    let (named, port) = match host.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
-        Some((address, port)) => (address.parse::<Ipv6Addr>().is_ok(), port),
-        None => {
-            let (name, port) = host.split_at(host.find(':').unwrap_or(host.len()));
-            let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-._~!$&'()*+;=%".contains(&b);
-            (!name.is_empty() && name.bytes().all(allowed), port)
-        }
-    };
-    let digits = |port: &str| port.bytes().all(|b| b.is_ascii_digit());
-    named && (port.is_empty() || port.strip_prefix(':').is_some_and(digits))
-}
-
-/// A target is a path, or a whole URI that names the host again. Anything else
-/// has no meaning for GET, and checks of the path could overlook it.
-fn belongs_to(target: &str, host: &str) -> bool {
-    let Some((scheme, rest)) = target.split_once("://") else {
-        return target.starts_with('/');
-    };
-    let mut letters = scheme.bytes();
-    let is_scheme = letters.next().is_some_and(|b| b.is_ascii_alphabetic())
-        && letters.all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
-    let end = rest.find(['/', '?']).unwrap_or(rest.len());
-    target.starts_with('/') || (is_scheme && rest[..end].eq_ignore_ascii_case(host))
+/// Stricter than `ritsu-http`, which must accept an empty name. The checks of
+/// the origin and of the known hosts compare names, so there must be one.
+fn names_a_host(host: &str) -> bool {
+    !host.is_empty() && !host.starts_with(':') && valid_host(host.as_bytes())
 }
 
 /// Describes the request of a client.
@@ -546,13 +523,9 @@ pub struct ClientRequest {
     target: String,
     origin: Option<String>,
     protocols: Vec<String>,
-    headers: Vec<(String, String)>,
-    sensitive: Vec<String>,
-}
-
-fn as_bytes(headers: &[(String, String)]) -> impl Iterator<Item = (&str, &[u8])> {
-    let headers = headers.iter();
-    headers.map(|(name, value)| (name.as_str(), value.as_bytes()))
+    headers: Headers,
+    /// A header could not be added. Reported by [`Self::start`].
+    invalid: bool,
 }
 
 impl fmt::Debug for ClientRequest {
@@ -562,7 +535,7 @@ impl fmt::Debug for ClientRequest {
             .field("target", &without_query(&self.target))
             .field("origin", &self.origin)
             .field("protocols", &self.protocols)
-            .field("headers", &shown(as_bytes(&self.headers), &self.sensitive))
+            .field("headers", &self.headers)
             .finish()
     }
 }
@@ -576,8 +549,8 @@ impl ClientRequest {
             target: target.into(),
             origin: None,
             protocols: Vec::new(),
-            headers: Vec::new(),
-            sensitive: Vec::new(),
+            headers: Headers::new(),
+            invalid: false,
         }
     }
     /// Send an `Origin` header.
@@ -592,15 +565,16 @@ impl ClientRequest {
     }
     /// Add a header such as `Authorization` or `Cookie`. Headers that belong to
     /// the handshake are refused.
-    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.headers.push((name.into(), value.into()));
+    pub fn header(mut self, name: impl AsRef<str>, value: impl AsRef<str>) -> Self {
+        let (name, value) = (name.as_ref(), value.as_ref());
+        self.invalid |= is_reserved(name) || self.headers.append(name, value).is_err();
         self
     }
 
     /// Hide the values of this header in Debug output as well, also in that of
     /// the handshake. Case is ignored.
-    pub fn mark_sensitive(mut self, name: impl Into<String>) -> Self {
-        self.sensitive.push(name.into());
+    pub fn mark_sensitive(mut self, name: impl AsRef<str>) -> Self {
+        self.headers.mark_sensitive(name.as_ref());
         self
     }
 
@@ -613,87 +587,89 @@ impl ClientRequest {
 
     fn with_nonce(&self, nonce: [u8; 16]) -> Result<ClientHandshake, HandshakeError> {
         use HandshakeError::InvalidRequest;
-        if !is_host(&self.host) {
+        if !names_a_host(&self.host) {
             return Err(InvalidRequest("host"));
         }
-        if !self.target.starts_with('/') || !is_target(&self.target) {
+        if !self.target.starts_with('/') || !valid_target(&Method::Get, &self.target) {
             return Err(InvalidRequest("target"));
         }
         for (index, name) in self.protocols.iter().enumerate() {
-            if !is_token(name) || self.protocols[..index].contains(name) {
+            if !is_token(name.as_bytes()) || self.protocols[..index].contains(name) {
                 return Err(InvalidRequest("subprotocol"));
             }
         }
+        if self.invalid {
+            return Err(InvalidRequest("header"));
+        }
         let key = STANDARD.encode(nonce);
-        let accept = accept_key(&key);
-        let mut headers: Vec<(String, String)> = [
-            ("Host", self.host.clone()),
-            ("Upgrade", "websocket".to_owned()),
-            ("Connection", "Upgrade".to_owned()),
-            ("Sec-WebSocket-Key", key),
-            ("Sec-WebSocket-Version", "13".to_owned()),
-        ]
-        .map(|(name, value)| (name.to_owned(), value))
-        .into();
+        // Keeps the names whose values are hidden.
+        let mut headers = self.headers.clone();
+        headers.retain(|_| false);
+        let mut add = |name: &str, value: &[u8]| headers.append(name, value);
+        add("Host", self.host.as_bytes()).map_err(|_| InvalidRequest("host"))?;
+        for (name, value) in [
+            ("Upgrade", "websocket"),
+            ("Connection", "Upgrade"),
+            ("Sec-WebSocket-Key", &key),
+            ("Sec-WebSocket-Version", "13"),
+        ] {
+            add(name, value.as_bytes()).map_err(|_| InvalidRequest("header"))?;
+        }
         if !self.protocols.is_empty() {
             let names = self.protocols.join(", ");
-            headers.push(("Sec-WebSocket-Protocol".to_owned(), names));
+            add("Sec-WebSocket-Protocol", names.as_bytes())
+                .map_err(|_| InvalidRequest("subprotocol"))?;
         }
         if let Some(origin) = &self.origin {
-            if origin.is_empty() || !is_value(origin.as_bytes()) {
+            if origin.is_empty() || add("Origin", origin.as_bytes()).is_err() {
                 return Err(InvalidRequest("origin"));
             }
-            headers.push(("Origin".to_owned(), origin.clone()));
         }
-        for (name, value) in &self.headers {
-            const RESERVED: [&str; 7] = [
-                "host",
-                "upgrade",
-                "connection",
-                "origin",
-                "content-length",
-                "transfer-encoding",
-                "trailer",
-            ];
-            let lower = name.to_ascii_lowercase();
-            if !is_token(name)
-                || !is_value(value.as_bytes())
-                || RESERVED.contains(&lower.as_str())
-                || lower.starts_with("sec-websocket-")
-            {
-                return Err(InvalidRequest("header"));
-            }
-            headers.push((name.clone(), value.clone()));
+        for (name, value) in self.headers.iter() {
+            add(name, value).map_err(|_| InvalidRequest("header"))?;
         }
         let start = format!("GET {} HTTP/1.1", self.target);
         Ok(ClientHandshake {
-            request: head(&start, &headers),
+            request: head(&start, headers.iter()),
             target: self.target.clone(),
             headers,
-            sensitive: self.sensitive.clone(),
-            accept,
+            accept: accept_key(&key),
             protocols: self.protocols.clone(),
-            reader: HeadReader::default(),
+            reader: ResponseParser::new(limits()),
         })
     }
+}
+
+/// Headers that belong to the handshake or would announce a body.
+fn is_reserved(name: &str) -> bool {
+    const RESERVED: [&str; 7] = [
+        "host",
+        "upgrade",
+        "connection",
+        "origin",
+        "content-length",
+        "transfer-encoding",
+        "trailer",
+    ];
+    let lower = name.to_ascii_lowercase();
+    RESERVED.contains(&lower.as_str()) || lower.starts_with("sec-websocket-")
 }
 
 /// One attempt to open a connection. The key must not be used twice.
 pub struct ClientHandshake {
     request: Vec<u8>,
     target: String,
-    headers: Vec<(String, String)>,
-    sensitive: Vec<String>,
+    headers: Headers,
     accept: String,
     protocols: Vec<String>,
-    reader: HeadReader,
+    reader: ResponseParser,
 }
 
 impl fmt::Debug for ClientHandshake {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientHandshake")
             .field("target", &without_query(&self.target))
-            .field("headers", &shown(as_bytes(&self.headers), &self.sensitive))
+            .field("headers", &self.headers)
             .field("reader", &self.reader)
             .finish_non_exhaustive()
     }
@@ -710,8 +686,9 @@ impl ClientHandshake {
     }
     /// The complete list of request headers.
     pub fn headers(&self) -> impl Iterator<Item = (&str, &str)> {
+        // Every value came from a str.
         let headers = self.headers.iter();
-        headers.map(|(name, value)| (name.as_str(), value.as_str()))
+        headers.map(|(name, value)| (name, std::str::from_utf8(value).unwrap_or_default()))
     }
 
     /// Add input from the server. When the response is complete and valid,
@@ -721,14 +698,13 @@ impl ClientHandshake {
         &mut self,
         input: &[u8],
     ) -> Result<Option<(usize, Option<String>)>, HandshakeError> {
-        let Some(used) = self.reader.feed(input)? else {
+        let (used, head) = self.reader.parse(input).map_err(HeadError::from)?;
+        let Some(head) = head else {
             return Ok(None);
         };
-        let (line, fields) = self.reader.parse()?;
-        let status = parse_status(line)?;
-        let fields = fields.iter();
-        let fields = fields.map(|(name, value)| (name.as_str(), value.as_slice()));
-        Ok(Some((used, self.check(status, fields)?)))
+        only_http11(head.version)?;
+        let protocol = self.check(head.status.code(), head.headers.iter())?;
+        Ok(Some((used, protocol)))
     }
 
     /// Check a response that another component has parsed. Return the
@@ -777,21 +753,6 @@ impl ClientHandshake {
         };
         Ok(protocol.cloned())
     }
-}
-
-/// The reason has no meaning and may contain any byte above ASCII.
-fn parse_status(line: &[u8]) -> Result<u16, HeadError> {
-    let rest = line
-        .strip_prefix(b"HTTP/1.1 ")
-        .ok_or(HeadError::StartLine)?;
-    let (code, reason) = rest.split_at_checked(3).ok_or(HeadError::StartLine)?;
-    let valid = matches!(code, [b'1'..=b'5', b'0'..=b'9', b'0'..=b'9']);
-    if !valid || !matches!(reason, [] | [b' ', ..]) || !is_value(reason) {
-        return Err(HeadError::StartLine);
-    }
-    Ok(code
-        .iter()
-        .fold(0, |sum, digit| sum * 10 + u16::from(digit - b'0')))
 }
 
 #[cfg(test)]

@@ -3,7 +3,8 @@
 HTTP/1.1 over Ritsu byte streams. Experimental, like the rest of Ritsu.
 
 The `proto` module is a pure incremental parser and encoder. It is the crate
-`ritsu-http-proto`, which has no dependencies and no I/O.
+`ritsu-http-proto`, which has no dependencies and no I/O. `ritsu-ws` reads its
+handshakes with it too.
 
 ## Strictness
 

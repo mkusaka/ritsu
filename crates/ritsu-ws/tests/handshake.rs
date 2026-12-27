@@ -422,9 +422,39 @@ fn request_reader_is_strict() {
         b"GET  / HTTP/1.1\r\n\r\n",
         b"GET / HTTP/1.1 \r\n\r\n",
         b"GET /\r\n\r\n",
-        b"\r\n\r\n",
+        b"\r\n\r\n\r\n",
         b"G@T / HTTP/1.1\r\n\r\n",
     ] {
         assert_eq!(read_request(bytes), Err(HeadError::StartLine));
+    }
+}
+
+/// The parser is the one of ritsu-http. These are the only requests that it
+/// accepts and this crate refuses on purpose.
+#[test]
+fn rules_beyond_those_of_the_parser() {
+    let head = |version: &str, field: &str| {
+        let mut parser = ritsu_http_proto::RequestParser::new(Default::default());
+        let head = format!(
+            "GET / HTTP/1.{version}\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{field}\r\n"
+        );
+        assert!(parser.parse(head.as_bytes()).unwrap().1.is_some());
+        read_request(head.as_bytes()).map(|head| {
+            let (_, head) = head.unwrap();
+            let options = ServerOptions::default();
+            options.respond(&head.as_request()).map(|_| ())
+        })
+    };
+    assert_eq!(head("1", ""), Ok(Ok(())));
+    assert_eq!(head("2", ""), Ok(Ok(())));
+    // HTTP/1.0 has no upgrades.
+    assert_eq!(head("0", ""), Err(HeadError::StartLine));
+    // A handshake needs no large cookies.
+    let large = format!("A: {}\r\n", "a".repeat(8000)).repeat(3);
+    assert_eq!(head("1", &large), Err(HeadError::TooLarge));
+    // Frames follow the head, so a body would be read as frames.
+    for body in ["Content-Length: 5\r\n", "Transfer-Encoding: chunked\r\n"] {
+        assert_eq!(head("1", body), Ok(Err(Rejection::Body)));
     }
 }
