@@ -47,7 +47,11 @@ This proves eventual service or cancellation if an empty supply eventually
 receives a unit and a continuously responsible owner eventually polls.
 Younger traffic can continue throughout. The source checker compares the
 capacity calculation and the selection sites with the implementation.
-Binding the supplied counts to the live payload deque at every call and
-tracking owners across separate mutex acquisitions remain assumptions.
+For [selected sends and receives](../crates/ritsu/proofs/fair_payload.rs),
+the proof reads the occupancy from the deque itself. It checks the actual
+subscription poll, transfer of the value and both queues' retry coverage
+within the same transaction. First registration uses the same reservation
+comparison and poll. Tracking owners across separate mutex acquisitions
+and linking all direct callers to these transactions remain assumptions.
 The argument excludes withdrawals of unconsumed rendezvous offers and
 closing the channel.
