@@ -3380,3 +3380,13 @@ thread. The test checks the panic identity, nested field cleanup,
 a loan held across that cleanup and exactly one final nested drop.
 This exercises unwind behavior in native and Miri storage tests.
 The Verus finalizer contract covers normal return.
+
+### B276. Pointer identity across the weak fast path
+
+A successful payload upgrade and the saved anchor share can use the
+same counted clone as a normal Strong loan. The SC fast-release
+branch now carries the pointer and share together. Both a stale CAS
+and a refused last-owner debit return the untouched share of that
+same pointer. A successful debit spends the handle before the slower
+path can use it. The existing duplicate-use mutation targets this
+paired handle.

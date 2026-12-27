@@ -143,7 +143,7 @@ fn overlap<T,R,F:FnOnce(T)->R>(v:T,trace:Vec<usize>,finish:F)->(out:R)
     let borrowed=independent(p,Tracked(&a));
     let mut i=0usize;
     while i<trace.len()
-        invariant i<=trace.len(),linked(p,&s),s.count.value()==2,
+        invariant i<=trace.len(),cloned==p,linked(p,&s),s.count.value()==2,
             owns(&s,&a),owns(&s,&b),s.credit.resource().value().value==v,*borrowed==v,
         decreases trace.len()-i,
     {

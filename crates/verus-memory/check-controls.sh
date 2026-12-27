@@ -2704,7 +2704,7 @@ fi
 echo 'Negative control passed: a stale thief must respect pinned replacement affinity.'
 
 cp -r crates/verus-memory/{src,proofs} "$tmp/"
-sed -i '/^fn stale_publish</,$ { /release_step(q,/d; }' "$tmp/proofs/index_overlap.rs"
+sed -i '/^fn stale_publish</,/^}/ { /release_step(q,/d; }' "$tmp/proofs/index_overlap.rs"
 if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function stale_publish >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'assert(r.slots =~= old(r).slots)' "$tmp/log"; then

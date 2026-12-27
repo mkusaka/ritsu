@@ -16,16 +16,31 @@ fn fast<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
         },
 {
     proof {h.borrow().agree(&s.credit);}
-    let header=ptr_ref(p as *const Allocation<T>,Tracked(h.borrow().borrow()));
+    let handle=Counted{ptr:owner_pointer!(new p),ownership:h};
+    let owner=wrap_owner(owner_pointer!(raw handle.ptr));
+    let header=owner.allocation(Tracked(handle.ownership.borrow().borrow()));
     let permission=Tracked(&mut s.count);
-    let result=release_handle!(h,seen,next,owner_cas!(release header.owners,seen,next,[permission]),
+    let result=release_handle!(handle,seen,next,owner_cas!(release header.owners,seen,next,[permission]),
         spent=>verus_exec_expr!({
-            let Tracked(credit)=spent;
+            let Tracked(credit)=spent.ownership;
             proof {s.credit.combine(credit);}
         }));
     match result {
-        Ok(())=>None,
-        Err(original)=>Some(original),
+        Ok(())=>{
+            assert(s.count.value()+1==old(s).count.value());
+            assert(s.count.value()>=2);
+            assert(s.credit.frac()==old(s).credit.frac()+unit());
+            assert((s.count.value() as real)*unit()+unit()==(old(s).count.value() as real)*unit());
+            assert(s.credit.resource()==old(s).credit.resource());
+            assert(linked(p,s));
+            None
+        },
+        Err(original)=>{
+            assert(s.count.value()==old(s).count.value());
+            assert(linked(p,s));
+            assert(original.ptr.as_ptr()==p);
+            Some(original.ownership)
+        },
     }
 }
 
@@ -40,14 +55,16 @@ fn nonfinal<T>(p:*mut Allocation<T>,s:Tracked<Pool<T>>,h:Tracked<Share<T>>)
 }
 
 type Slot<T>=PCell<Option<(*mut Allocation<T>,Tracked<Share<T>>)>>;
+type WrappedSlot<T>=PCell<Option<Counted<T>>>;
 fn anchor_lifetime<T>(value:T)->(out:T)
     requires size_of::<Allocation<T>>()>0,
-        size_of::<Allocation<Slot<T>>>()>0,
+        size_of::<Allocation<WrappedSlot<T>>>()>0,
     ensures out==value,
 {
-    let (p,Tracked(mut owners),active)=first(value);
-    let saved=clone_share(p,Tracked(&mut owners),Tracked(active.borrow()),1).unwrap().unwrap();
-    let (slot,Tracked(mut permission))=PCell::new(Some((p,saved)));
+    let (p,Tracked(mut owners),handle)=first(value);
+    let active=Counted{ptr:owner_pointer!(new p),ownership:handle};
+    let saved=counted_clone(&active,Tracked(&mut owners),1).unwrap().unwrap();
+    let (slot,Tracked(mut permission))=PCell::new(Some(saved));
     let (anchor,Tracked(mut roots),root)=first(slot);
     let weak=clone_share(anchor,Tracked(&mut roots),Tracked(root.borrow()),1).unwrap().unwrap();
     proof {weak.borrow().agree(&roots.credit);}
@@ -56,11 +73,11 @@ fn anchor_lifetime<T>(value:T)->(out:T)
     // Upgrade takes its anchor credit before retaining the payload.
     let upgraded=clone_share(anchor,Tracked(&mut roots),Tracked(weak.borrow()),2).unwrap().unwrap();
     let stored=observer.borrow(Tracked(&permission)).as_ref().unwrap();
-    let owner=clone_share(stored.0,Tracked(&mut owners),Tracked(stored.1.borrow()),2)
-        .unwrap().unwrap();
+    let promoted=counted_clone(stored,Tracked(&mut owners),2).unwrap().unwrap();
+    let owner=promoted.ownership;
     proof {owner.borrow().agree(&owners.credit);}
     let live=independent(p,Tracked(owner.borrow()));
-    let dropped=fast(p,Tracked(&mut owners),active,3);
+    let dropped=fast(p,Tracked(&mut owners),active.ownership,3);
     assert(dropped.is_none());
     let Tracked(roots)=nonfinal(anchor,Tracked(roots),root);
     let borrowed=use_ref(live);
@@ -73,7 +90,9 @@ fn anchor_lifetime<T>(value:T)->(out:T)
     let body=ptr_ref(p as *const Allocation<T>,Tracked(owners.credit.borrow()));
     let count=body.owners.load(Tracked(&owners.count));
     let last=detach_last(observer.borrow_mut(Tracked(&mut permission)),count);
-    let (payload,credit)=last.unwrap();
+    let saved=last.unwrap();
+    let payload=owner_pointer!(raw saved.ptr);
+    let credit=saved.ownership;
     let closed=observer.borrow(Tracked(&permission));
     assert(closed.is_none());
     let result=release_share(payload,Tracked(owners),credit,|v:T| -> (x:T) ensures x==v, {
@@ -84,7 +103,7 @@ fn anchor_lifetime<T>(value:T)->(out:T)
     let Tracked(roots)=nonfinal(anchor,Tracked(roots),upgraded);
     let denied=observer.borrow(Tracked(&permission));
     assert(denied.is_none());
-    release_share(anchor,Tracked(roots),weak,|v:Slot<T>| requires v==*observer, {
+    release_share(anchor,Tracked(roots),weak,|v:WrappedSlot<T>| requires v==*observer, {
         let remaining=v.into_inner(Tracked(permission));
         assert(remaining.is_none());
     }).unwrap();
