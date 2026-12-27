@@ -21,13 +21,13 @@ def cuts(text):
             _ => *self.waiting.first_key_value()?.0,
         };
         self.selected = Some(id);
-        self.waiting.remove(&id)
+        relay_remove(&mut self.waiting, id)
     """)
-    exact("fn register(", "self.0.lock().unwrap().waiting.insert(id, waker)")
+    exact("fn register(", "relay_enroll(&mut self.0.lock().unwrap().waiting, id, waker)")
     exact("fn drive(", """
         let mut observers = self.0.lock().unwrap();
-        let old = observers.waiting.insert(id, waker);
-        let notified = std::mem::take(&mut observers.notified);
+        let old = relay_enroll(&mut observers.waiting, id, waker);
+        let notified = relay_swap(&mut observers.notified, false);
         if notified {
             observers.driver = Some(id);
             observers.selected = None;
@@ -37,7 +37,7 @@ def cuts(text):
     exact("fn leave(", """
         let (old, next) = {
             let mut observers = self.0.lock().unwrap();
-            let old = observers.waiting.remove(&id);
+            let old = relay_remove(&mut observers.waiting, id);
             let owes = observers.notified && observers.selected == Some(id);
             let next = if owes {
                 observers.selected = None;
@@ -51,13 +51,13 @@ def cuts(text):
     exact("fn wake_by_ref(", """
         let next = {
             let mut observers = self.0.lock().unwrap();
-            if std::mem::replace(&mut observers.notified, true) {return;}
+            if relay_swap(&mut observers.notified, true) {return;}
             observers.select()
         };
         if let Some(next) = next {next.wake();}
     """)
     exact("fn wake_all(", """
-        let batch = std::mem::take(&mut self.0.lock().unwrap().waiting);
+        let batch = relay_swap(&mut self.0.lock().unwrap().waiting, BTreeMap::new());
         run_batch(batch, |(id, waker)| {if id != driver {waker.wake();}});
     """)
     exact("impl<F: Future> Drop for Shared<F>", "fn drop(&mut self){self.core.relay.leave(self.id);}")
@@ -77,7 +77,7 @@ def cuts(text):
     ordered(tail,
             "(None, core.relay.register(self.id, waker)),",
             "let (notified, old) = core.relay.drive(self.id, waker);",
-            "let future = if notified {match std::mem::replace(&mut *state, State::Polling)",
+            "let future = if notified {match relay_swap(&mut *state, State::Polling)",
             "drop(state);let Some(future) = future else")
     ordered(tail.split(compact("let output = match attempt"), 1)[-1],
             "Ok(Err(future)) => {core.publish(State::Idle(future));return Poll::Pending;}",
@@ -90,8 +90,22 @@ def cuts(text):
 
 def proof_cuts(source, proof):
     """Map the same production statements to the executable Verus clients."""
+    steps = compact((ROOT / "crates/ritsu/src/future/shared_steps.rs").read_text())
+    for signature, expected in [
+        ("fn relay_enroll<W>(", "waiting.insert(id,waker)"),
+        ("fn relay_remove<W>(", "waiting.remove(&id)"),
+        ("fn relay_swap<T>(", "let mut value=next;std::mem::swap(slot,&mut value);value"),
+    ]:
+        if body(steps, signature) != compact(expected):
+            raise ValueError(f"relay step changed at {signature}")
+
     def rust(name):
-        return body(source, "fn " + name + "(")
+        code = body(source, "fn " + name + "(")
+        for receiver in ("self", "observers", "self.0.lock().unwrap()"):
+            queue = receiver + ".waiting"
+            code = code.replace(f"relay_remove(&mut{queue},id)", f"{queue}.remove(&id)")
+            code = code.replace(f"relay_enroll(&mut{queue},id,waker)", f"{queue}.insert(id,waker)")
+        return code
 
     def checked(name, expected):
         # Extract executable bodies only. Contracts contain Rust blocks too.
@@ -120,18 +134,18 @@ def proof_cuts(source, proof):
             prefix + ";", "(" + returned + ",Ghost(t))")
     checked("register", rust("register").replace("self.0.lock().unwrap().", "self."))
     drive = rust("drive").split(lock)[1].replace("observers.", "self.")
-    drive = drive.replace("old", "old_waker").replace("std::mem::take(&mutself.notified)",
+    drive = drive.replace("old", "old_waker").replace("relay_swap(&mutself.notified,false)",
                                                      "swap_bit(&mutself.notified,false)")
     checked("drive", drive)
     wake = rust("wake_by_ref").split(lock)[1].split("};ifletSome(next)")[0]
     wake = wake.replace("return;", "returnNone;").replace("observers.", "self.")
-    wake = wake.replace("std::mem::replace(&mutself.notified,true)", "swap_bit(&mutself.notified,true)")
+    wake = wake.replace("relay_swap(&mutself.notified,true)", "swap_bit(&mutself.notified,true)")
     checked("signal", wake)
     leave = rust("leave").split(lock)[1].split("};retire_observer")[0]
     leave = leave.replace("old", "removed").replace("observers.", "self.")
     checked("leave", leave)
     drain = rust("wake_all").split("run_batch(batch,")[0]
-    checked("detach", drain.replace("letbatch=std::mem::take(&mutself.0.lock().unwrap().waiting);",
+    checked("detach", drain.replace("letbatch=relay_swap(&mutself.0.lock().unwrap().waiting,BTreeMap::new());",
                                    "letmutbatch=BTreeMap::new();std::mem::swap(&mutself.waiting,&mutbatch);batch"))
 
 
