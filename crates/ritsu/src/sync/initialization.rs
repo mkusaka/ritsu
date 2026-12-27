@@ -1,4 +1,5 @@
 use super::{CancellationToken, Mutex, MutexGuard};
+use crate::channel::SendInput;
 use crate::primitives::{wake_batch, Ticket, Tickets};
 use std::{
     collections::BTreeMap,
@@ -8,6 +9,8 @@ use std::{
     task::{Context, Poll},
 };
 
+#[path = "completion_steps.rs"]
+mod completion_steps;
 #[path = "init_steps.rs"]
 mod init_steps;
 use init_steps::*;
@@ -44,9 +47,7 @@ impl<F: Future> Future for Running<F> {
         };
         // The completed future can still panic when dropped. Hold its
         // result behind the same unwind guard until that drop succeeds.
-        let mut output = crate::channel::SendInput(Some(value));
-        work.set(None);
-        Poll::Ready(output.take())
+        Poll::Ready(completion_steps::retire_ready(value, || work.set(None)))
     }
 }
 

@@ -844,9 +844,7 @@ def check_init_input(cell):
             let Poll::Ready(value) = result else {
                 return Poll::Pending;
             };
-            let mut output = crate::channel::SendInput(Some(value));
-            work.set(None);
-            Poll::Ready(output.take())
+            Poll::Ready(completion_steps::retire_ready(value, || work.set(None)))
         }
     """)
 
@@ -855,7 +853,7 @@ if __name__ == "__main__":
     check_init_input(cell)
     for cut in ("start_work(init.take())", "returnOk(value)", "std::thread::panicking()",
                 "work.set(None)", "work.as_mut().as_pin_mut()", "crate::blocking::isolated",
-                "output.take()", "work.set(None);", "SendInput(Some(value))"):
+                "completion_steps::retire_ready(", "work.set(None)))", "SendInput(Some(init))"):
         try:
             check_init_input(cell.replace(cut, ""))
         except Mismatch:
@@ -994,3 +992,22 @@ if __name__ == "__main__":
             continue
         raise ValueError(f"unnoticed blocking class mutation: {before}")
     print("Shared pool slots and private dispatch matched, six mutations rejected")
+
+
+def check_result_retirement(steps):
+    exact(steps, "fn retire_ready<", """
+        let mut output=SendInput(Some(value));
+        clear();
+        output.take()
+    """)
+
+
+if __name__ == "__main__":
+    steps = source("crates/ritsu/src/sync/completion_steps.rs")
+    check_result_retirement(steps)
+    try:
+        check_result_retirement(steps.replace("clear();", ""))
+    except Mismatch:
+        print("Completed initializer retirement matched, missing clear rejected")
+    else:
+        raise ValueError("unnoticed missing initializer retirement")

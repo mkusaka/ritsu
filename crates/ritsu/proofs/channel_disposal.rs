@@ -322,3 +322,32 @@ fn start_under_turn<T,W,F:FnOnce()->W>(slot:&Option<T>,
     }
 }
 }
+
+use wait_input::SendInput;
+#[path = "../src/sync/completion_steps.rs"]
+mod completion_steps;
+
+verus! {
+// A completed fallible initializer either publishes exactly its value
+// and detaches the observer token, or leaves both slots unchanged.
+// The exclusive turn covers the callback. This is its returning path.
+fn publish_after_retirement<T,E,W,F:FnOnce()>(slot:&mut Option<T>,
+    observers:&mut Option<W>,output:Result<T,E>,clear:F)
+    ->(out:Result<Option<W>,E>)
+    requires old(slot).is_none(), clear.requires(()),
+    ensures clear.ensures((),()),
+        match output {
+            Ok(v)=>*final(slot)==Some(v) && final(observers).is_none()
+                && out==Ok(*old(observers)),
+            Err(e)=>final(slot).is_none() && *final(observers)==*old(observers) && out==Err(e),
+        },
+{
+    match completion_steps::retire_ready(output,clear) {
+        Err(error)=>Err(error),
+        Ok(value)=>{
+            *slot=Some(value);
+            Ok(init_steps::publish_observers(observers))
+        },
+    }
+}
+}
