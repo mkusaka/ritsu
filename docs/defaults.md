@@ -69,11 +69,27 @@ The looks account for most of the difference, the clock and the watchdog for
 little. p99 agreed in direction, but it is not reliable under that load. The
 same test on Linux is missing.
 
-**Proposed fix:** skip the look between turns while no socket is registered
-with the worker's queue. Such a look can find nothing. The worker must still
-count it, or the watchdog takes the worker for stuck. This should remove most
-of the difference in the cell that failed, and change nothing with sockets.
-Then repeat the idle group. It is not implemented.
+**Fix, implemented after both runs:** a worker without registered sockets
+skips the look and the clock read. That alone would not repair this cell,
+because the server keeps a listener on worker 0. With sockets a worker
+therefore looks by time only, once every 50 µs, and no longer after every 32
+short turns. See [the driver](driver.md#while-the-owner-is-busy).
+
+These are counts of the whole process on the same loaded Mac, with quartiles.
+Timers show 15 rotating rounds of 4 s, in thousands per expired timer. Spawns
+show 9 rounds of all cells of defaults_spawn, in millions.
+
+| Load | Unit | Reactor thread | Worker, before | Worker, now |
+| --- | --- | ---: | ---: | ---: |
+| 1,000 timers, no connection | instructions | 5.81 [5.55-5.97] | 6.25 [6.23-6.37] | 5.81 [5.73-6.12] |
+| Same | cycles | 2.36 [2.27-2.57] | 2.85 [2.71-3.06] | 2.46 [2.35-2.73] |
+| 1,000 timers, 8 idle connections | instructions | 5.87 [5.63-6.04] | 6.37 [6.26-6.52] | 6.19 [6.03-6.37] |
+| Same | cycles | 2.64 [2.39-2.86] | 3.13 [3.04-3.34] | 2.93 [2.81-3.09] |
+| Spawn and join | instructions | 3,513 [3,473-3,570] | 4,304 [4,264-4,345] | 3,535 [3,392-3,628] |
+| Same | cycles | 1,439 [1,425-1,485] | 1,993 [1,952-2,042] | 1,477 [1,389-1,522] |
+
+The Linux comparison has not been repeated, so the limit still counts as
+broken.
 
 ### Limits applied in this run
 
@@ -115,8 +131,9 @@ Medians, host 1 / host 2. Times are in µs.
 
 - **Spawning.** A task spawned and joined from a worker takes longer in most
   cells: 5 to 10% on one host and 16 to 28% on the other for captures of 0 and
-  1,024 bytes, or 26 to 106 ns. In the first run this was at most 5%. The clock
-  read after every poll is the likely cause. The spawn limit was set for the
+  1,024 bytes, or 26 to 106 ns. In the first run this was at most 5%. On a
+  Mac, looks and clock reads without any socket explain it, see the counts
+  above. They are gone now. The spawn limit was set for the
   backend and not for the driver. Applied here it would be broken by one noisy
   cell, 4,096 bytes spawned from outside that yield once, at 1.15 / 1.42.
 - **Mixed load.** On the Xeon 8573C the worker driver used 12 to 13% more CPU
