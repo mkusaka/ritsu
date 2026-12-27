@@ -1,54 +1,28 @@
 //! One allocation for a task: its word, its future or output, and the waker of its
-//! handle. This is the only module with unsafe code.
+//! handle.
 //!
-//! # Contract
+//! Who may touch the future, the output and the waker is a matter of types, see
+//! [`rights`]. This file has one unsafe operation, the projection of the pin. It relies on
+//! this:
 //!
-//! The task lies in an `Arc`. Nothing in it moves before the last reference is gone.
-//! The two [`Cell`]s are the only memory that is not atomic or constant. At every
-//! moment each has at most one owner, and only the owner touches it:
+//! - The future is created inside the allocation. It is only reached through `Pin`, and
+//!   dropped in place before its memory gets another value.
+//! - Nobody makes a shared reference to it, not even to read a field beside it. That
+//!   would end the borrows that the future keeps into itself.
 //!
-//! | Cell | Owner |
-//! | --- | --- |
-//! | `stage`, before DONE | The [`Runnable`]. Nobody while none exists |
-//! | `stage`, after DONE | The handle if HANDLE was set at that moment, else the one who set DONE |
-//! | `waker`, JOINING clear | The handle |
-//! | `waker`, JOINING set before DONE | Nobody, and at DONE the one who sets it |
-//!
-//! Ownership changes only with the operations of [`state`](crate::state) on one word.
-//! `proofs/task_state.rs` proves the table for any number of threads. The proof
-//! assumes sequential consistency, so all of them are `SeqCst`. That costs nothing:
-//! x86-64 has the same code for every ordering, and arm64 the same as for acquire
-//! and release, except for one load. See `docs/task-core-prototype.md`.
-//!
-//! `OnThread` lets a future that is not `Send` use the same storage. It claims to be
-//! `Send`, and each access from another thread than the first ends the process. The
-//! scheduler never does that, because it runs and destroys pinned tasks on their worker.
-//!
-//! Three more facts are not in the proof. Miri and Loom test them:
-//!
-//! - **Pinning.** The future is created inside the allocation, is only reached through
-//!   `Pin`, and is dropped in place before its memory gets another value. Nobody makes a
-//!   shared reference to it, not even to read a field beside it: that would end the
-//!   borrows that the future keeps into itself. Miri found this mistake in `OnThread`.
-//! - **Threads.** `Cell<T>` is `Sync` for `T: Send`, like a mutex, because its owners
-//!   can be different threads, but never at once.
-//! - **Panics.** Each access ends before a caller can see its panic. A destructor that
-//!   panics counts as run. The value is not dropped again.
-//!
-//! If an operation finds that the right was duplicated, the process ends.
-#![allow(unsafe_code)]
-#![cfg_attr(feature = "checked-cells", allow(unused_unsafe))]
-#![allow(clippy::redundant_pattern_matching)]
-use crate::{
-    state::{self, Op},
-    sys::sync::atomic::{AtomicU32, Ordering::SeqCst},
-};
+//! What Verus proves is the exclusive access. Pinning, aliasing, unwinding and leaks are
+//! checked by Miri and by review.
+mod cell;
+mod rights;
+mod word;
+use cell::Owned;
+use rights::{Cells, Finished, Running, Side};
 use std::{
     any::Any,
     fmt,
     future::Future,
     mem,
-    panic::{catch_unwind, AssertUnwindSafe},
+    panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
     pin::Pin,
     // A waker needs this Arc in every build.
     sync::Arc,
@@ -83,144 +57,16 @@ pub trait Schedule: Send + Sync + Sized + 'static {
     fn finished(&self) {}
 }
 
-#[cfg(not(feature = "checked-cells"))]
-mod cell {
-    use crate::sys::cell::UnsafeCell;
-
-    /// Memory with one owner at a time. See the contract of the parent module.
-    pub(super) struct Cell<T>(UnsafeCell<T>);
-
-    // SAFETY: only the owner reaches the value, and it can be on any thread. So the
-    // value moves between threads but is never shared.
-    unsafe impl<T: Send> Sync for Cell<T> {}
-
-    impl<T> Cell<T> {
-        pub(super) fn new(value: T) -> Self {
-            Self(UnsafeCell::new(value))
-        }
-
-        /// # Safety
-        ///
-        /// The caller owns this cell until the call returns, and `access` does not
-        /// call this again.
-        #[inline(always)]
-        pub(super) unsafe fn with<R>(&self, access: impl FnOnce(&mut T) -> R) -> R {
-            // SAFETY: the pointer is valid, and the caller promises that it is the
-            // only one in use.
-            self.0.with_mut(|value| access(unsafe { &mut *value }))
-        }
-    }
-}
-
-#[cfg(feature = "checked-cells")]
-mod cell {
-    use crate::sys::sync::Mutex;
-
-    /// Memory with one owner at a time, which is checked at each access.
-    pub(super) struct Cell<T>(Mutex<T>);
-
-    impl<T> Cell<T> {
-        pub(super) fn new(value: T) -> Self {
-            Self(Mutex::new(value))
-        }
-
-        #[inline(always)]
-        pub(super) fn with<R>(&self, access: impl FnOnce(&mut T) -> R) -> R {
-            use std::sync::TryLockError;
-            match self.0.try_lock() {
-                Ok(mut value) => access(&mut value),
-                // A panic in an earlier access. The value is whole, see the contract.
-                Err(TryLockError::Poisoned(value)) => access(&mut value.into_inner()),
-                Err(TryLockError::WouldBlock) => super::broken(),
-            }
-        }
-    }
-}
-use cell::Cell;
-
-#[cfg(not(feature = "boxed-futures"))]
-type Held<F> = F;
-#[cfg(feature = "boxed-futures")]
-type Held<F> = Pin<Box<F>>;
-
 enum Stage<F: Future> {
-    Future(Held<F>),
+    Future(F),
     Output(Result<F::Output, JoinError>),
     Empty,
 }
 
 struct Task<F: Future, H> {
-    word: AtomicU32,
     header: H,
-    waker: Cell<Option<Waker>>,
-    // Last, because it can be large.
-    stage: Cell<Stage<F>>,
-}
-
-/// Storage for futures that are not `Send`. The variants with less unsafe code use a
-/// table instead, see `local`.
-#[cfg(not(feature = "checked-cells"))]
-pub(crate) mod on_thread {
-    use super::*;
-    // Not those of a model, because a model runs all its threads on one.
-    use std::thread::{self, ThreadId};
-
-    /// A value that only the thread that made it can touch, drop or poll.
-    pub(crate) struct OnThread<T> {
-        // None after `into_inner`.
-        value: Option<T>,
-        thread: ThreadId,
-    }
-
-    // SAFETY: moving the wrapper to another thread moves bytes and nothing else. Every way to
-    // the value checks the thread first, and so does the destructor.
-    unsafe impl<T> Send for OnThread<T> {}
-
-    impl<T> OnThread<T> {
-        pub(crate) fn new(value: T) -> Self {
-            Self {
-                value: Some(value),
-                thread: thread::current().id(),
-            }
-        }
-
-        pub(crate) fn into_inner(mut self) -> T {
-            check(self.thread);
-            self.value.take().unwrap_or_else(|| broken())
-        }
-    }
-
-    fn check(owner: ThreadId) {
-        if thread::current().id() != owner {
-            broken();
-        }
-    }
-
-    impl<F: Future> Future for OnThread<F> {
-        type Output = OnThread<F::Output>;
-
-        fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-            // SAFETY: nothing is moved out of the wrapper here. The value is pinned with it and
-            // only taken out by `into_inner`, which needs a wrapper that is not pinned.
-            let this = unsafe { self.get_unchecked_mut() };
-            check(this.thread);
-            let Some(future) = &mut this.value else {
-                broken()
-            };
-            // SAFETY: as above.
-            let future = unsafe { Pin::new_unchecked(future) };
-            future.poll(context).map(OnThread::new)
-        }
-    }
-
-    impl<T> Drop for OnThread<T> {
-        fn drop(&mut self) {
-            // Not `is_some`, because that would borrow the future.
-            if let Some(_) = self.value {
-                check(self.thread);
-            }
-        }
-    }
+    // Last, because the future can be large.
+    cells: Cells<Stage<F>, Option<Waker>>,
 }
 
 /// An invariant that protects memory does not hold. Unwinding would continue with
@@ -244,16 +90,6 @@ pub(crate) fn call(waker: Waker) {
     discard(catch_unwind(AssertUnwindSafe(|| waker.wake())));
 }
 
-#[inline(always)]
-fn apply(word: &AtomicU32, op: Op) -> u32 {
-    use state::Change;
-    match state::word_change(op) {
-        Change::Set(bits) => word.fetch_or(bits, SeqCst),
-        Change::Clear(bits) => word.fetch_and(!bits, SeqCst),
-        Change::Add(bits) => word.fetch_add(bits, SeqCst),
-    }
-}
-
 /// Futures above this size get an allocation of their own. A waker that somebody
 /// forgot keeps the memory of a task, but not that of such a future.
 pub const LARGE: usize = 2048;
@@ -265,9 +101,6 @@ where
     F::Output: Send + 'static,
     H: Schedule,
 {
-    #[cfg(feature = "boxed-futures")]
-    return allocate::<F, H>(Box::pin(future), header);
-    #[cfg(not(feature = "boxed-futures"))]
     if mem::size_of::<F>() > LARGE {
         allocate::<Pin<Box<F>>, H>(Box::pin(future), header)
     } else {
@@ -275,21 +108,17 @@ where
     }
 }
 
-fn allocate<F, H>(future: Held<F>, header: H) -> (Runnable<H>, Handle<F::Output>)
+fn allocate<F, H>(future: F, header: H) -> (Runnable<H>, Handle<F::Output>)
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
     H: Schedule,
 {
-    let task = Arc::new(Task::<F, H> {
-        word: AtomicU32::new(state::START),
-        header,
-        waker: Cell::new(None),
-        stage: Cell::new(Stage::Future(future)),
-    });
+    let cells = Cells::new(Stage::Future(future), None);
+    let (task, side) = rights::place(Task::<F, H> { header, cells }, |task| &task.cells);
     let handle = Handle {
         task: Some(task.clone()),
-        waiting: false,
+        side: Some(side),
     };
     (Runnable(Some(task)), handle)
 }
@@ -305,51 +134,34 @@ where
     F::Output: Send + 'static,
     H: Schedule,
 {
-    /// Take the wake. Returns the previous word.
-    fn begin(&self) -> u32 {
-        let old = apply(&self.word, Op::Begin);
-        if !state::can_begin(old) {
-            broken();
-        }
-        old
-    }
-
-    /// Destroy the future and publish the result. The caller has the right, has
-    /// begun, and gives the right up.
-    fn finish(&self, mut result: Result<F::Output, JoinError>) {
-        // SAFETY: the caller has the right. Assigning drops the future in place. The
-        // destructor cannot reach this cell, because every way to it needs the right.
-        let destroyed = catch_unwind(AssertUnwindSafe(|| unsafe {
-            self.stage.with(|stage| *stage = Stage::Empty)
+    /// Destroy the future, publish the result and deliver it.
+    fn finish(
+        &self,
+        mut running: Running<'_, Stage<F>, Option<Waker>>,
+        mut result: Result<F::Output, JoinError>,
+    ) {
+        // Assigning drops the future in place.
+        let destroyed = catch_unwind(AssertUnwindSafe(|| {
+            running.with(|stage| *stage = Stage::Empty)
         }));
         if let Err(panic) = destroyed {
             discard(mem::replace(&mut result, Err(JoinError::Panicked(panic))));
         }
-        // SAFETY: as above. The replaced stage is empty and has no destructor.
-        unsafe { self.stage.with(|stage| *stage = Stage::Output(result)) };
+        running.with(|stage| *stage = Stage::Output(result));
         self.header.finished();
-        let old = apply(&self.word, Op::Finish);
-        if state::must_notify(old) {
-            // SAFETY: JOINING was set when we set DONE, so the waker is ours.
-            let waker = unsafe { self.waker.with(Option::take) };
-            if let Some(waker) = waker {
-                call(waker);
-            }
+        let Finished { waker, stage } = running.finish();
+        if let Some(waker) = waker.and_then(|mut waker| waker.with(Option::take)) {
+            call(waker);
         }
-        if state::must_discard(old) {
-            // SAFETY: HANDLE was clear when we set DONE, so the output is ours.
-            discard(unsafe { self.take() });
+        if let Some(stage) = stage {
+            discard(take(stage));
         }
     }
+}
 
-    /// # Safety
-    ///
-    /// DONE is set and the caller owns the stage.
-    unsafe fn take(&self) -> Stage<F> {
-        // SAFETY: promised by the caller. Only an output can be here, and that may
-        // move.
-        unsafe { self.stage.with(|stage| mem::replace(stage, Stage::Empty)) }
-    }
+/// Only an output can be here, and that may move.
+fn take<F: Future>(mut stage: Owned<'_, Stage<F>>) -> Stage<F> {
+    stage.with(|stage| mem::replace(stage, Stage::Empty))
 }
 
 impl<F, H> Wake for Task<F, H>
@@ -359,12 +171,12 @@ where
     H: Schedule,
 {
     fn wake(self: Arc<Self>) {
-        if state::must_queue(apply(&self.word, Op::Wake)) {
+        if self.cells.wake() {
             H::schedule(Runnable(Some(self)));
         }
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        if state::must_queue(apply(&self.word, Op::Wake)) {
+        if self.cells.wake() {
             H::schedule(Runnable(Some(self.clone())));
         }
     }
@@ -390,47 +202,42 @@ where
     }
 
     fn abort(self: Arc<Self>) {
-        if state::must_queue(apply(&self.word, Op::Abort)) {
+        if self.cells.abort() {
             H::schedule(Runnable(Some(self)));
         }
     }
 
+    #[allow(unsafe_code)]
     fn run(self: Arc<Self>) -> Option<Runnable<H>> {
-        if state::must_cancel(self.begin()) {
-            self.finish(Err(JoinError::Cancelled));
+        let (mut running, cancel) = self.cells.begin();
+        if cancel {
+            self.finish(running, Err(JoinError::Cancelled));
             return None;
         }
         let waker = Waker::from(self.clone());
         let mut context = Context::from_waker(&waker);
         let polled = catch_unwind(AssertUnwindSafe(|| {
-            let poll = |stage: &mut Stage<F>| match stage {
-                #[cfg(not(feature = "boxed-futures"))]
-                // SAFETY: the future lies in an Arc and is dropped where it is, in
-                // `finish` or with the task.
+            running.with(|stage| match stage {
+                // SAFETY: the future lies in an Arc and is dropped where it is, in `finish` or
+                // with the task.
                 Stage::Future(future) => unsafe { Pin::new_unchecked(future) }.poll(&mut context),
-                #[cfg(feature = "boxed-futures")]
-                Stage::Future(future) => future.as_mut().poll(&mut context),
                 _ => broken(),
-            };
-            // SAFETY: we have the right and have begun. A poll cannot get to this
-            // cell a second time, because every way to it needs the right.
-            unsafe { self.stage.with(poll) }
+            })
         }));
         match polled {
             Ok(Poll::Pending) => {
-                // From here on somebody else can have the right.
-                let kept = state::must_requeue(apply(&self.word, Op::Pause));
+                let kept = running.pause();
                 return kept.then(|| Runnable(Some(self)));
             }
-            Ok(Poll::Ready(output)) => self.finish(Ok(output)),
-            Err(panic) => self.finish(Err(JoinError::Panicked(panic))),
+            Ok(Poll::Ready(output)) => self.finish(running, Ok(output)),
+            Err(panic) => self.finish(running, Err(JoinError::Panicked(panic))),
         }
         None
     }
 
     fn cancel(&self) {
-        self.begin();
-        self.finish(Err(JoinError::Cancelled));
+        let (running, _) = self.cells.begin();
+        self.finish(running, Err(JoinError::Cancelled));
     }
 }
 
@@ -490,10 +297,18 @@ impl<H: Schedule> Reference<H> {
 }
 
 trait Join<T>: Send + Sync {
-    fn join(&self, waker: &Waker, waiting: &mut bool) -> Poll<Result<T, JoinError>>;
-    fn detach(&self, waiting: bool);
+    /// The side is there before and after each call, until the output goes out.
+    fn join(&self, waker: &Waker, side: &mut Option<Side>) -> Poll<Result<T, JoinError>>;
+    fn detach(&self, side: Side);
     fn abort(self: Arc<Self>);
     fn is_finished(&self) -> bool;
+}
+
+fn output<F: Future>(stage: Owned<'_, Stage<F>>) -> Result<F::Output, JoinError> {
+    match take(stage) {
+        Stage::Output(output) => output,
+        _ => broken(),
+    }
 }
 
 impl<F, H> Join<F::Output> for Task<F, H>
@@ -502,49 +317,43 @@ where
     F::Output: Send + 'static,
     H: Schedule,
 {
-    // `waiting` is whether JOINING was set by the previous call. Only the one handle
-    // calls this, and not after it has returned the output.
-    fn join(&self, waker: &Waker, waiting: &mut bool) -> Poll<Result<F::Output, JoinError>> {
-        let output = || {
-            // SAFETY: DONE is set and HANDLE is not cleared before `detach`, so the
-            // output is ours.
-            match unsafe { self.take() } {
-                Stage::Output(output) => Poll::Ready(output),
-                _ => broken(),
-            }
+    fn join(&self, waker: &Waker, side: &mut Option<Side>) -> Poll<Result<F::Output, JoinError>> {
+        let old = side.take().unwrap_or_else(|| broken());
+        let mut own = match self.cells.reclaim(old) {
+            Ok(own) => own,
+            Err(stage) => return Poll::Ready(output(stage)),
         };
-        if self.is_finished() || (*waiting && state::is_done(apply(&self.word, Op::Leave))) {
-            // The waker is no longer ours if we were waiting.
-            return output();
-        }
-        // JOINING is clear, so the waker is ours.
-        *waiting = false;
-        // SAFETY: the waker is ours. `will_wake` is not code of a user.
+        let mut old = None;
+        // `will_wake` is no code of a user.
         let same = |old: &mut Option<Waker>| old.as_ref().is_some_and(|old| old.will_wake(waker));
-        if !unsafe { self.waker.with(same) } {
-            // Code of a user, so it runs outside the access.
-            let new = waker.clone();
-            // SAFETY: the waker is still ours.
-            let old = unsafe { self.waker.with(|slot| slot.replace(new)) };
-            drop(old);
+        if !own.with(same) {
+            // `clone` is, so it runs outside the access, and its panic keeps the handle whole.
+            match catch_unwind(AssertUnwindSafe(|| waker.clone())) {
+                Ok(new) => old = own.with(|slot| slot.replace(new)),
+                Err(panic) => {
+                    *side = Some(own.keep());
+                    resume_unwind(panic);
+                }
+            }
         }
-        if state::is_done(apply(&self.word, Op::Join)) {
-            return output();
+        let armed = own.arm();
+        discard(old);
+        match armed {
+            Ok(armed) => {
+                *side = Some(armed);
+                Poll::Pending
+            }
+            Err(stage) => Poll::Ready(output(stage)),
         }
-        *waiting = true;
-        Poll::Pending
     }
 
-    fn detach(&self, waiting: bool) {
-        let done = state::is_done(apply(&self.word, Op::Detach));
-        if done {
-            // SAFETY: DONE is set and HANDLE was too, so the output is ours.
-            discard(unsafe { self.take() });
+    fn detach(&self, side: Side) {
+        let Finished { waker, stage } = self.cells.detach(side);
+        if let Some(stage) = stage {
+            discard(take(stage));
         }
-        if !(done && waiting) {
-            // SAFETY: JOINING was clear, or we cleared it before DONE. In both cases
-            // the waker is ours.
-            discard(unsafe { self.waker.with(Option::take) });
+        if let Some(mut waker) = waker {
+            discard(waker.with(Option::take));
         }
     }
 
@@ -553,8 +362,7 @@ where
     }
 
     fn is_finished(&self) -> bool {
-        // DONE never goes away. If it is missing here, a later operation decides.
-        state::is_done(self.word.load(SeqCst))
+        self.cells.is_done()
     }
 }
 
@@ -562,22 +370,23 @@ where
 #[must_use = "dropping a task cancels it, use detach to let it run"]
 pub struct Handle<T> {
     task: Option<Arc<dyn Join<T>>>,
-    waiting: bool,
+    /// None after the output went out, and for a task that never started.
+    side: Option<Side>,
 }
 
 impl<T> Handle<T> {
     /// Let the task run without a handle. Its output is dropped.
     pub fn detach(mut self) {
-        if let Some(task) = self.task.take() {
-            task.detach(self.waiting);
+        if let (Some(task), Some(side)) = (self.task.take(), self.side.take()) {
+            task.detach(side);
         }
     }
 
     /// Ask for the end of the task without waiting. The handle then returns
     /// [`JoinError::Cancelled`], or the output if the task was faster.
     pub fn cancel(&self) {
-        if let Some(task) = self.task.clone() {
-            task.abort();
+        if let Some(task) = &self.task {
+            task.clone().abort();
         }
     }
 
@@ -588,11 +397,11 @@ impl<T> Handle<T> {
     {
         struct Refused(std::sync::Mutex<Option<JoinError>>);
         impl<T> Join<T> for Refused {
-            fn join(&self, _: &Waker, _: &mut bool) -> Poll<Result<T, JoinError>> {
+            fn join(&self, _: &Waker, _: &mut Option<Side>) -> Poll<Result<T, JoinError>> {
                 let error = self.0.lock().unwrap().take();
                 Poll::Ready(Err(error.unwrap_or(JoinError::Cancelled)))
             }
-            fn detach(&self, _: bool) {}
+            fn detach(&self, _: Side) {}
             fn abort(self: Arc<Self>) {}
             fn is_finished(&self) -> bool {
                 true
@@ -600,7 +409,7 @@ impl<T> Handle<T> {
         }
         Self {
             task: Some(Arc::new(Refused(std::sync::Mutex::new(Some(error))))),
-            waiting: false,
+            side: None,
         }
     }
 
@@ -619,7 +428,7 @@ impl<T> Future for Handle<T> {
             .task
             .as_ref()
             .expect("a handle was polled after its end");
-        let result = task.join(context.waker(), &mut this.waiting);
+        let result = task.join(context.waker(), &mut this.side);
         if result.is_ready() {
             this.task = None;
         }
@@ -629,8 +438,8 @@ impl<T> Future for Handle<T> {
 
 impl<T> Drop for Handle<T> {
     fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.detach(self.waiting);
+        if let (Some(task), Some(side)) = (self.task.take(), self.side.take()) {
+            task.detach(side);
             task.abort();
         }
     }

@@ -15,9 +15,12 @@ doctest = false
 
 [dependencies]
 loom = "0.7.3"
+pin-project-lite = "0.2"
 
 [features]
-checked-cells = []
+checked-cells = ["plain-cells"]
+plain-cells = []
+held-guards = []
 boxed-futures = ["checked-cells"]
 wake-slot = []
 lazy-role = []

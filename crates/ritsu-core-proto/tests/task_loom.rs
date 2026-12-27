@@ -131,8 +131,12 @@ fn poll(handle: &mut Handle<Output>, shared: &Arc<Shared>) -> Poll<Result<Output
 }
 
 fn model(test: impl Fn() + Send + Sync + 'static) {
+    bounded(4, test);
+}
+
+fn bounded(preemptions: usize, test: impl Fn() + Send + Sync + 'static) {
     let mut builder = loom::model::Builder::new();
-    builder.preemption_bound = Some(4);
+    builder.preemption_bound = Some(preemptions);
     builder.check(test);
 }
 
@@ -237,4 +241,49 @@ fn three_threads_wake_abort_and_join() {
         two.join().unwrap();
         assert_eq!(it.shared.drops.load(Relaxed), 1);
     });
+}
+
+// The word changes under `begin`: by an abort and the handle, and by a wake from the poll
+// itself. None of them may stop the run or be lost.
+#[test]
+fn an_abort_and_a_join_meet_the_begin() {
+    // All three at once with more than one preemption take minutes.
+    for (abort, join, preemptions) in [(true, false, 4), (false, true, 4), (true, true, 1)] {
+        bounded(preemptions, move || {
+            let shared = Arc::<Shared>::default();
+            let job = Job {
+                shared: shared.clone(),
+                waker: Arc::default(),
+                own: UnsafeCell::new(0),
+            };
+            let (task, mut handle) = task::new(job, Direct);
+            let reference = task.reference();
+            let aborting = abort.then(|| {
+                let reference = reference.clone();
+                thread::spawn(move || reference.abort())
+            });
+            let joined = shared.clone();
+            let joining = join.then(|| {
+                thread::spawn(move || {
+                    let ready = poll(&mut handle, &joined).is_ready();
+                    (handle, ready)
+                })
+            });
+            Direct::schedule(task);
+            if let Some(aborting) = aborting {
+                aborting.join().unwrap();
+            } else {
+                reference.abort();
+            }
+            // The abort ends it in every order, and the handle learns that once.
+            assert_eq!(shared.drops.load(Relaxed), 1);
+            let Some(joining) = joining else { return };
+            let (mut handle, ready) = joining.join().unwrap();
+            if !ready {
+                assert_eq!(shared.rung.load(Relaxed), 1);
+                let end = poll(&mut handle, &shared);
+                assert!(matches!(end, Poll::Ready(Err(JoinError::Cancelled))));
+            }
+        });
+    }
 }

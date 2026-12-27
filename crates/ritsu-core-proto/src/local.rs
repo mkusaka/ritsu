@@ -1,38 +1,121 @@
 //! Tasks that never leave their worker, for futures that are not `Send`.
 //!
-//! | Variant | Storage | Unsafe code | Allocations |
-//! | --- | --- | --- | --- |
-//! | Default | In the task, behind a check of the thread | `task::on_thread` | 1 |
-//! | `checked-cells` | A box in a table of the thread. The task holds its number | None | 3 |
-use crate::task::JoinError;
+//! The future lies in a box in a table of its thread, and the task holds its number. So
+//! this needs no unsafe code of ours. The box also takes the output, which makes two
+//! allocations for a task.
+use crate::{
+    runtime::start_pinned,
+    slab::Slab,
+    task::{Handle, JoinError},
+};
+use pin_project_lite::pin_project;
 use std::{
+    any::Any,
+    cell::RefCell,
     future::Future,
     marker::PhantomData,
     pin::Pin,
     rc::Rc,
-    task::{Context, Poll},
+    task::{ready, Context, Poll},
 };
+
+pin_project! {
+    /// A future, and its output once that is there.
+    struct Job<F: Future> {
+        #[pin]
+        future: Option<F>,
+        output: Option<F::Output>,
+    }
+}
+
+trait Run {
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()>;
+    /// Move the output to an `Option` of its type.
+    fn take(self: Pin<&mut Self>, place: &mut dyn Any);
+}
+
+impl<F: Future> Run for Job<F>
+where
+    F::Output: 'static,
+{
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        let mut this = self.project();
+        let future = this.future.as_mut().as_pin_mut();
+        let output = ready!(future.expect("polled after its end").poll(context));
+        // The destructor runs here, on the worker and before the handle is told.
+        this.future.set(None);
+        *this.output = Some(output);
+        Poll::Ready(())
+    }
+
+    fn take(self: Pin<&mut Self>, place: &mut dyn Any) {
+        let place = place.downcast_mut::<Option<F::Output>>();
+        *place.expect("the type of the task") = self.project().output.take();
+    }
+}
+
+struct Entry {
+    /// None while it is polled.
+    job: Option<Pin<Box<dyn Run>>>,
+    ended: bool,
+    /// The handle still wants the output.
+    wanted: bool,
+}
+
+// Not of a model, because a model needs no switch here. All of its threads share the
+// table, and each number belongs to one task.
+std::thread_local! {
+    static JOBS: RefCell<Slab<Entry>> = RefCell::default();
+}
+
+/// Stands for the future in the task. It can be sent, but its task is pinned.
+struct Number(u32);
+
+impl Future for Number {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        // The table is free during the poll, which can start local tasks.
+        let job =
+            JOBS.with_borrow_mut(|all| all.get_mut(self.0).and_then(|entry| entry.job.take()));
+        let mut job = job.expect("a local task ran on another thread");
+        let result = job.as_mut().poll(context);
+        JOBS.with_borrow_mut(|all| {
+            if let Some(entry) = all.get_mut(self.0) {
+                entry.job = Some(job);
+                entry.ended = result.is_ready();
+            }
+        });
+        result
+    }
+}
+
+impl Drop for Number {
+    fn drop(&mut self) {
+        release(self.0, |entry| !(entry.ended && entry.wanted));
+    }
+}
+
+/// Remove an entry if nobody needs it any more. Its value is dropped when the table is
+/// free again.
+fn release(number: u32, is_over: impl FnOnce(&mut Entry) -> bool) {
+    let removed = JOBS.try_with(|all| {
+        let mut all = all.borrow_mut();
+        match all.get_mut(number).map(is_over) {
+            Some(true) => all.remove(number),
+            _ => None,
+        }
+    });
+    drop(removed);
+}
 
 /// A task that stays on its worker. Its handle cannot leave the thread either.
 #[must_use = "dropping a task cancels it, use detach to let it run"]
 pub struct LocalTask<T> {
-    stored: stored::Stored<T>,
+    handle: Option<Handle<()>>,
+    number: u32,
+    output: PhantomData<fn() -> T>,
     here: PhantomData<Rc<()>>,
-}
-
-impl<T> LocalTask<T> {
-    /// Let the task run without a handle.
-    pub fn detach(self) {
-        self.stored.detach();
-    }
-}
-
-impl<T> Future for LocalTask<T> {
-    type Output = Result<T, JoinError>;
-
-    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        self.stored.poll(context)
-    }
 }
 
 /// Start a task that never leaves the current worker. The future need not be `Send`. If
@@ -45,115 +128,68 @@ where
     F: Future + 'static,
     F::Output: 'static,
 {
+    let job = Box::pin(Job {
+        future: Some(future),
+        output: None,
+    });
+    let entry = Entry {
+        job: Some(job),
+        ended: false,
+        wanted: true,
+    };
+    let number = JOBS.with_borrow_mut(|all| all.insert(entry));
     LocalTask {
-        stored: stored::start(future),
+        handle: Some(start_pinned(Number(number))),
+        number,
+        output: PhantomData,
         here: PhantomData,
     }
 }
 
-#[cfg(not(feature = "checked-cells"))]
-mod stored {
-    use super::*;
-    use crate::{
-        runtime::start_pinned,
-        task::{on_thread::OnThread, Handle},
-    };
-
-    pub(super) struct Stored<T>(Handle<OnThread<T>>);
-
-    pub(super) fn start<F>(future: F) -> Stored<F::Output>
-    where
-        F: Future + 'static,
-        F::Output: 'static,
-    {
-        Stored(start_pinned(OnThread::new(future)))
+impl<T> LocalTask<T> {
+    /// Let the task run without a handle.
+    pub fn detach(mut self) {
+        if let Some(handle) = self.handle.take() {
+            self.forget();
+            handle.detach();
+        }
     }
 
-    impl<T> Stored<T> {
-        pub(super) fn detach(self) {
-            self.0.detach();
-        }
-
-        pub(super) fn poll(&mut self, context: &mut Context<'_>) -> Poll<Result<T, JoinError>> {
-            let result = Pin::new(&mut self.0).poll(context);
-            result.map(|result| result.map(OnThread::into_inner))
-        }
+    fn forget(&self) {
+        release(self.number, |entry| {
+            entry.wanted = false;
+            entry.ended
+        });
     }
 }
 
-#[cfg(feature = "checked-cells")]
-mod stored {
-    use super::*;
-    use crate::{runtime::start_pinned, slab::Slab, task::Handle};
-    use std::cell::{Cell, RefCell};
+impl<T: 'static> Future for LocalTask<T> {
+    type Output = Result<T, JoinError>;
 
-    /// None while the future is polled or after it has ended.
-    type Slot = Option<Pin<Box<dyn Future<Output = ()>>>>;
-
-    // Not of a model, because a model needs no switch here. All of its threads share
-    // it, and each number belongs to one task.
-    std::thread_local! {
-        static FUTURES: RefCell<Slab<Slot>> = RefCell::default();
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let handle = self
+            .handle
+            .as_mut()
+            .expect("a handle was polled after its end");
+        let result = ready!(Pin::new(handle).poll(context));
+        self.handle = None;
+        Poll::Ready(result.map(|()| {
+            let mut output = None::<T>;
+            let entry = JOBS.with_borrow_mut(|all| all.remove(self.number));
+            let mut job = entry
+                .and_then(|entry| entry.job)
+                .expect("the task has ended");
+            job.as_mut().take(&mut output);
+            output.expect("the task has ended")
+        }))
     }
+}
 
-    /// Stands for the future in the task. It can be sent, but its task is pinned.
-    struct Number(u32);
-
-    impl Future for Number {
-        type Output = ();
-
-        fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
-            // The table is free during the poll, which can start local tasks.
-            let future = FUTURES.with_borrow_mut(|all| all.get_mut(self.0).and_then(Option::take));
-            let mut future = future.expect("a local task ran on another thread");
-            let result = future.as_mut().poll(context);
-            if result.is_pending() {
-                FUTURES.with_borrow_mut(|all| {
-                    if let Some(slot) = all.get_mut(self.0) {
-                        *slot = Some(future);
-                    }
-                });
-            }
-            result
-        }
-    }
-
-    impl Drop for Number {
-        fn drop(&mut self) {
-            // The future is dropped after the table is free again.
-            let removed = FUTURES.try_with(|all| all.borrow_mut().remove(self.0));
-            drop(removed);
-        }
-    }
-
-    pub(super) struct Stored<T> {
-        handle: Handle<()>,
-        output: Rc<Cell<Option<T>>>,
-    }
-
-    pub(super) fn start<F>(future: F) -> Stored<F::Output>
-    where
-        F: Future + 'static,
-        F::Output: 'static,
-    {
-        let output = Rc::new(Cell::new(None));
-        let place = output.clone();
-        let future: Slot = Some(Box::pin(async move { place.set(Some(future.await)) }));
-        let number = FUTURES.with_borrow_mut(|all| all.insert(future));
-        Stored {
-            handle: start_pinned(Number(number)),
-            output,
-        }
-    }
-
-    impl<T> Stored<T> {
-        pub(super) fn detach(self) {
-            self.handle.detach();
-        }
-
-        pub(super) fn poll(&mut self, context: &mut Context<'_>) -> Poll<Result<T, JoinError>> {
-            let result = Pin::new(&mut self.handle).poll(context);
-            result.map(|result| result.map(|()| self.output.take().expect("the task has ended")))
+impl<T> Drop for LocalTask<T> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            self.forget();
+            drop(handle);
         }
     }
 }

@@ -15,10 +15,13 @@ doctest = false
 
 [dependencies]
 shuttle = "0.9.12"
+pin-project-lite = "0.2"
 ritsu-check = { path = "../../../ritsu-check" }
 
 [features]
-checked-cells = []
+checked-cells = ["plain-cells"]
+plain-cells = []
+held-guards = []
 boxed-futures = ["checked-cells"]
 wake-slot = []
 lazy-role = []

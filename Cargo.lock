@@ -989,6 +989,7 @@ name = "ritsu-core-loom"
 version = "0.1.0"
 dependencies = [
  "loom",
+ "pin-project-lite",
 ]
 
 [[package]]
@@ -996,6 +997,7 @@ name = "ritsu-core-proto"
 version = "0.1.0"
 dependencies = [
  "loom",
+ "pin-project-lite",
  "ritsu-check",
  "ritsu-core-loom",
  "ritsu-core-shuttle",
@@ -1007,6 +1009,7 @@ dependencies = [
 name = "ritsu-core-shuttle"
 version = "0.1.0"
 dependencies = [
+ "pin-project-lite",
  "ritsu-check",
  "shuttle",
 ]
