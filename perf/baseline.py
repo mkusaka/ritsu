@@ -28,6 +28,7 @@ import csv
 import math
 import os
 from pathlib import Path
+import resource
 import socket
 import statistics
 import subprocess
@@ -292,6 +293,8 @@ SOCKETS = {
 METRICS = {"ns": "ns per operation", "rss_bytes": "resident bytes per task",
            "per_second": "replies per second", "p50_us": "p50, us", "p99_us": "p99, us",
            "p999_us": "p99.9, us", "cpu_us": "server CPU per reply, us"}
+# Added after the first run to explain its results. They get no verdict.
+DIAGNOSTIC = {"busy_cpus": "CPUs in use", "sleeps_per_second": "sleeps of a thread per second"}
 PLAN = f"""Two worker threads for every runtime on two CPUs, the client on two others. {len(HOSTS)}
 hosts for each group. Every round visits all runtimes of a scenario before the
 next round. The order rotates by one each round and starts elsewhere on each host.
@@ -318,17 +321,23 @@ def plan():
 
 
 def pinned(cpus, *command):
+    """The number that a program prints, and what the whole process used."""
     prefix = ["taskset", "-c", ",".join(map(str, cpus))] if cpus else []
-    return float(run(*prefix, *command, timeout=120))
+    before, start = resource.getrusage(resource.RUSAGE_CHILDREN), time.monotonic()
+    value = float(run(*prefix, *command, timeout=120))
+    after, wall = resource.getrusage(resource.RUSAGE_CHILDREN), time.monotonic() - start
+    used = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+    return value, used / wall, (after.ru_nvcsw - before.ru_nvcsw) / wall
 
 
 def micro_sample(case, runtime, cpus):
     name, place, test, workers, _ = case
     if place == "memory":
         program = [RELEASE / "baseline-go", "bench"] if runtime == "go" else [RELEASE / "bench", runtime]
-        return {"rss_bytes": pinned(cpus[0], *program, "memory", test)}
+        return {"rss_bytes": pinned(cpus[0], *program, "memory", test)[0]}
     program = [RELEASE / "baseline-go", "bench"] if runtime == "go" else [RELEASE / "bench", runtime, place]
-    return {"ns": pinned(cpus[0], *program, test, workers, MICRO_WINDOW)}
+    values = pinned(cpus[0], *program, test, workers, MICRO_WINDOW)
+    return dict(zip(("ns", "busy_cpus", "sleeps_per_second"), values))
 
 
 def cpu_time(pid):
@@ -466,13 +475,13 @@ def report(options):
                 cells[runtime] = show(statistics.median(medians)) + ("~" if noisy else "")
         for other in RUNTIMES[1:]:
             found = verdict(values, scene, metric, other, hosts[group])
-            if found is None:
+            if found is None or metric in DIAGNOSTIC:
                 verdicts.append("")
                 continue
             word, ratios = found
             tally.setdefault(other, {}).setdefault(word, []).append(f"{scene} {metric}")
             verdicts.append(f"{word}, {min(ratios):.2f} to {max(ratios):.2f}x")
-        print(f"| {scene} | {METRICS.get(metric, metric)} | "
+        print(f"| {scene} | {(METRICS | DIAGNOSTIC).get(metric, metric)} | "
               + " | ".join([*(cells.get(name, "") for name in RUNTIMES), *verdicts]) + " |")
     print("\nRatios are Ritsu to the other runtime, lowest to highest host.")
     for other, words in tally.items():
