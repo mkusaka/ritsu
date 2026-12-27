@@ -203,7 +203,9 @@ The Linux worker TCP workflow includes both rows.
 - Timers still wake an owner from their own thread.
 - A socket that moves between more than two threads stays on the reactor
   thread, even if it later settles on one worker.
-- The bound of 32 and the 10 ms check are not tuned.
+- The bound of 32 polls delays events by up to 3.2 ms with polls of 100 µs, and
+  by about 20 ms with polls of 1 ms. This keeps the option from becoming the
+  default. See the [comparison and a possible fix](defaults.md#worker-driver).
 
 ### First Linux run
 

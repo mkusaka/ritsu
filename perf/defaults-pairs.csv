@@ -1,0 +1,2161 @@
+group,host,scenario,conns,payload,load,decision,metric,better,worse,change,ratio,low,high
+idle,1,idle-tick,0,64,idle,"driver, mutex",server_cpu_ms,3,2,-0.584441,0.959,0.822,1.253
+idle,1,idle-tick,0,64,idle,"driver, mutex",voluntary,3,2,-24,0.937,0.722,2.887
+idle,1,idle-tick,0,64,idle,"driver, mutex",timer_p99_us,2,3,1,1.006,0.329,1.671
+idle,1,idle-tick,0,64,idle,"driver, embedded",server_cpu_ms,5,0,-0.656966,0.973,0.835,0.996
+idle,1,idle-tick,0,64,idle,"driver, embedded",voluntary,0,4,72,1.253,1.000,1.401
+idle,1,idle-tick,0,64,idle,"driver, embedded",timer_p99_us,2,3,75,1.190,0.621,2.051
+idle,1,idle-tick,0,64,idle,"backend, thread",server_cpu_ms,0,5,11.4622,1.800,1.730,2.087
+idle,1,idle-tick,0,64,idle,"backend, thread",voluntary,4,1,-96,0.764,0.535,2.036
+idle,1,idle-tick,0,64,idle,"backend, thread",timer_p99_us,3,2,-146,0.655,0.467,2.318
+idle,1,idle-tick,0,64,idle,"backend, worker",server_cpu_ms,0,5,11.6804,1.964,1.284,2.175
+idle,1,idle-tick,0,64,idle,"backend, worker",voluntary,3,2,-1,0.997,0.284,1.484
+idle,1,idle-tick,0,64,idle,"backend, worker",timer_p99_us,1,4,21,1.123,0.874,1.873
+idle,1,idle-tick,5000,64,idle,"driver, mutex",server_cpu_ms,3,2,-0.065199,0.995,0.977,1.107
+idle,1,idle-tick,5000,64,idle,"driver, mutex",voluntary,0,5,49,1.368,1.157,1.895
+idle,1,idle-tick,5000,64,idle,"driver, mutex",timer_p99_us,0,5,54,1.454,1.029,5.792
+idle,1,idle-tick,5000,64,idle,"driver, embedded",server_cpu_ms,4,1,-0.507963,0.977,0.903,1.079
+idle,1,idle-tick,5000,64,idle,"driver, embedded",voluntary,2,3,33,1.106,0.879,1.121
+idle,1,idle-tick,5000,64,idle,"driver, embedded",timer_p99_us,3,2,-20,0.895,0.384,3.142
+idle,1,idle-tick,5000,64,idle,"backend, thread",server_cpu_ms,0,5,10.3534,1.878,1.825,2.007
+idle,1,idle-tick,5000,64,idle,"backend, thread",voluntary,0,5,212,2.399,1.368,2.624
+idle,1,idle-tick,5000,64,idle,"backend, thread",timer_p99_us,0,5,139,2.022,1.180,3.368
+idle,1,idle-tick,5000,64,idle,"backend, worker",server_cpu_ms,0,5,9.34331,1.792,1.654,2.075
+idle,1,idle-tick,5000,64,idle,"backend, worker",voluntary,0,5,84,1.326,1.232,2.121
+idle,1,idle-tick,5000,64,idle,"backend, worker",timer_p99_us,4,1,-7,0.960,0.223,6.171
+idle,2,idle-tick,0,64,idle,"driver, mutex",server_cpu_ms,5,0,-2.1414,0.913,0.695,0.975
+idle,2,idle-tick,0,64,idle,"driver, mutex",voluntary,2,3,10,1.025,0.335,2.339
+idle,2,idle-tick,0,64,idle,"driver, mutex",timer_p99_us,2,3,79,1.239,0.168,3.264
+idle,2,idle-tick,0,64,idle,"driver, embedded",server_cpu_ms,2,3,1.95238,1.048,0.896,1.204
+idle,2,idle-tick,0,64,idle,"driver, embedded",voluntary,0,5,101,1.245,1.092,1.310
+idle,2,idle-tick,0,64,idle,"driver, embedded",timer_p99_us,1,4,34,1.072,0.546,1.359
+idle,2,idle-tick,0,64,idle,"backend, thread",server_cpu_ms,0,5,18.0223,1.755,1.548,1.817
+idle,2,idle-tick,0,64,idle,"backend, thread",voluntary,2,3,18,1.046,0.356,1.461
+idle,2,idle-tick,0,64,idle,"backend, thread",timer_p99_us,2,3,91,1.365,0.254,2.396
+idle,2,idle-tick,0,64,idle,"backend, worker",server_cpu_ms,0,5,21.4749,1.951,1.881,2.299
+idle,2,idle-tick,0,64,idle,"backend, worker",voluntary,1,4,104,1.271,0.818,1.628
+idle,2,idle-tick,0,64,idle,"backend, worker",timer_p99_us,1,4,75,1.149,0.483,1.623
+idle,2,idle-tick,5000,64,idle,"driver, mutex",server_cpu_ms,4,1,-4.17652,0.839,0.749,1.048
+idle,2,idle-tick,5000,64,idle,"driver, mutex",voluntary,2,3,27,1.088,0.514,2.272
+idle,2,idle-tick,5000,64,idle,"driver, mutex",timer_p99_us,2,3,56,1.179,0.185,4.575
+idle,2,idle-tick,5000,64,idle,"driver, embedded",server_cpu_ms,2,3,4.96097,1.111,0.902,1.200
+idle,2,idle-tick,5000,64,idle,"driver, embedded",voluntary,1,4,57,1.119,0.936,1.233
+idle,2,idle-tick,5000,64,idle,"driver, embedded",timer_p99_us,1,4,92,1.183,0.800,1.699
+idle,2,idle-tick,5000,64,idle,"backend, thread",server_cpu_ms,0,5,21.4563,1.838,1.738,1.975
+idle,2,idle-tick,5000,64,idle,"backend, thread",voluntary,1,4,172,1.560,0.862,1.924
+idle,2,idle-tick,5000,64,idle,"backend, thread",timer_p99_us,2,3,133,1.510,0.571,1.764
+idle,2,idle-tick,5000,64,idle,"backend, worker",server_cpu_ms,0,5,27.5032,2.247,2.099,2.599
+idle,2,idle-tick,5000,64,idle,"backend, worker",voluntary,1,4,207,1.657,0.971,2.091
+idle,2,idle-tick,5000,64,idle,"backend, worker",timer_p99_us,1,4,235,1.651,0.469,3.850
+throughput,1,closed,1,64,closed,"driver, mutex",per_second,5,0,32536,1.694,1.671,1.802
+throughput,1,closed,1,64,closed,"driver, mutex",conn_min,5,0,65072,1.694,1.671,1.802
+throughput,1,closed,1,64,closed,"driver, mutex",p50_us,5,0,-8.5,0.601,0.585,0.608
+throughput,1,closed,1,64,closed,"driver, mutex",p99_us,5,0,-12.3,0.616,0.560,0.624
+throughput,1,closed,1,64,closed,"driver, mutex",p999_us,5,0,-23.3,0.547,0.166,0.739
+throughput,1,closed,1,64,closed,"driver, mutex",owner0_p99_us,5,0,-12.3,0.616,0.560,0.624
+throughput,1,closed,1,64,closed,"driver, mutex",server_cpu_ms,5,0,-169.04,0.876,0.864,0.910
+throughput,1,closed,1,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-7.15227,0.515,0.505,0.517
+throughput,1,closed,1,64,closed,"driver, mutex",voluntary,5,0,-28532,0.848,0.836,0.901
+throughput,1,closed,1,64,closed,"driver, embedded",per_second,0,5,-11124,0.642,0.633,0.657
+throughput,1,closed,1,64,closed,"driver, embedded",conn_min,0,5,-22248,0.642,0.633,0.657
+throughput,1,closed,1,64,closed,"driver, embedded",p50_us,0,5,17.6,1.559,1.532,1.580
+throughput,1,closed,1,64,closed,"driver, embedded",p99_us,0,5,20.4,1.449,1.354,1.541
+throughput,1,closed,1,64,closed,"driver, embedded",p999_us,1,4,24.2,1.454,0.469,1.582
+throughput,1,closed,1,64,closed,"driver, embedded",owner0_p99_us,0,5,20.4,1.449,1.354,1.541
+throughput,1,closed,1,64,closed,"driver, embedded",server_cpu_ms,5,0,-221.471,0.900,0.896,0.910
+throughput,1,closed,1,64,closed,"driver, embedded",cpu_us_per_reply,0,5,14.242,1.397,1.369,1.422
+throughput,1,closed,1,64,closed,"driver, embedded",voluntary,5,0,-63115,0.003,0.003,0.003
+throughput,1,closed,1,64,closed,"backend, thread",per_second,0,5,-15456.5,0.663,0.662,0.698
+throughput,1,closed,1,64,closed,"backend, thread",conn_min,0,5,-30913,0.663,0.662,0.698
+throughput,1,closed,1,64,closed,"backend, thread",p50_us,0,5,10.1,1.476,1.472,1.526
+throughput,1,closed,1,64,closed,"backend, thread",p99_us,0,5,14,1.438,1.302,1.516
+throughput,1,closed,1,64,closed,"backend, thread",p999_us,2,3,15,1.392,0.306,4.016
+throughput,1,closed,1,64,closed,"backend, thread",owner0_p99_us,0,5,14,1.438,1.302,1.516
+throughput,1,closed,1,64,closed,"backend, thread",server_cpu_ms,0,5,862.244,1.632,1.616,1.676
+throughput,1,closed,1,64,closed,"backend, thread",cpu_us_per_reply,0,5,21.2334,2.438,2.401,2.486
+throughput,1,closed,1,64,closed,"backend, thread",voluntary,5,0,-121717,0.342,0.335,0.352
+throughput,1,closed,1,64,closed,"backend, worker",per_second,0,5,-59487,0.251,0.245,0.259
+throughput,1,closed,1,64,closed,"backend, worker",conn_min,0,5,-118974,0.251,0.245,0.259
+throughput,1,closed,1,64,closed,"backend, worker",p50_us,0,5,36.7,3.897,3.775,3.976
+throughput,1,closed,1,64,closed,"backend, worker",p99_us,0,5,47.1,3.438,3.162,3.741
+throughput,1,closed,1,64,closed,"backend, worker",p999_us,0,5,55,2.916,1.756,3.441
+throughput,1,closed,1,64,closed,"backend, worker",owner0_p99_us,0,5,47.1,3.438,3.162,3.741
+throughput,1,closed,1,64,closed,"backend, worker",server_cpu_ms,0,5,800.373,1.670,1.655,1.707
+throughput,1,closed,1,64,closed,"backend, worker",cpu_us_per_reply,0,5,42.5935,6.660,6.579,6.762
+throughput,1,closed,1,64,closed,"backend, worker",voluntary,5,0,-158746,0.001,0.001,0.001
+throughput,1,closed,64,64,closed,"driver, mutex",per_second,5,0,205187,1.581,1.498,1.621
+throughput,1,closed,64,64,closed,"driver, mutex",conn_min,5,0,6537,1.641,1.586,1.893
+throughput,1,closed,64,64,closed,"driver, mutex",p50_us,5,0,-20.9,0.843,0.836,0.873
+throughput,1,closed,64,64,closed,"driver, mutex",p99_us,5,0,-291.3,0.312,0.045,0.327
+throughput,1,closed,64,64,closed,"driver, mutex",p999_us,5,0,-2916.3,0.071,0.063,0.178
+throughput,1,closed,64,64,closed,"driver, mutex",owner0_p99_us,5,0,-310.5,0.295,0.045,0.335
+throughput,1,closed,64,64,closed,"driver, mutex",owner1_p99_us,5,0,-303.7,0.308,0.045,0.329
+throughput,1,closed,64,64,closed,"driver, mutex",server_cpu_ms,0,5,302.991,1.082,1.047,1.108
+throughput,1,closed,64,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-1.64314,0.685,0.681,0.699
+throughput,1,closed,64,64,closed,"driver, mutex",voluntary,5,0,-217538,0.004,0.002,0.013
+throughput,1,closed,64,64,closed,"driver, embedded",per_second,5,0,153977,1.514,1.480,1.527
+throughput,1,closed,64,64,closed,"driver, embedded",conn_min,5,0,5920,1.706,1.675,1.931
+throughput,1,closed,64,64,closed,"driver, embedded",p50_us,5,0,-12.1,0.917,0.870,0.947
+throughput,1,closed,64,64,closed,"driver, embedded",p99_us,5,0,-374.2,0.368,0.357,0.377
+throughput,1,closed,64,64,closed,"driver, embedded",p999_us,5,0,-791.8,0.245,0.140,0.381
+throughput,1,closed,64,64,closed,"driver, embedded",owner0_p99_us,5,0,-369.2,0.372,0.368,0.375
+throughput,1,closed,64,64,closed,"driver, embedded",owner1_p99_us,5,0,-378.8,0.365,0.345,0.384
+throughput,1,closed,64,64,closed,"driver, embedded",server_cpu_ms,0,5,65.2384,1.017,1.011,1.018
+throughput,1,closed,64,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-2.16524,0.668,0.666,0.687
+throughput,1,closed,64,64,closed,"driver, embedded",voluntary,5,0,-217204,0.001,0.001,0.001
+throughput,1,closed,64,64,closed,"backend, thread",per_second,0,5,-47034.5,0.867,0.821,0.893
+throughput,1,closed,64,64,closed,"backend, thread",conn_min,0,5,-2077,0.801,0.687,0.828
+throughput,1,closed,64,64,closed,"backend, thread",p50_us,0,5,16.1,1.121,1.068,1.146
+throughput,1,closed,64,64,closed,"backend, thread",p99_us,2,3,157.7,1.370,0.193,1.442
+throughput,1,closed,64,64,closed,"backend, thread",p999_us,5,0,-2121.7,0.331,0.219,0.676
+throughput,1,closed,64,64,closed,"backend, thread",owner0_p99_us,2,3,144.2,1.327,0.192,1.437
+throughput,1,closed,64,64,closed,"backend, thread",owner1_p99_us,2,3,150,1.342,0.194,1.539
+throughput,1,closed,64,64,closed,"backend, thread",server_cpu_ms,0,5,257.801,1.070,1.036,1.114
+throughput,1,closed,64,64,closed,"backend, thread",cpu_us_per_reply,0,5,1.28859,1.246,1.231,1.261
+throughput,1,closed,64,64,closed,"backend, thread",voluntary,3,2,-921,0.996,0.935,1.065
+throughput,1,closed,64,64,closed,"backend, worker",per_second,0,5,-96092.5,0.827,0.815,0.834
+throughput,1,closed,64,64,closed,"backend, worker",conn_min,0,5,-2964,0.828,0.813,0.845
+throughput,1,closed,64,64,closed,"backend, worker",p50_us,0,5,22.1,1.193,1.180,1.207
+throughput,1,closed,64,64,closed,"backend, worker",p99_us,0,5,81.3,1.604,1.572,1.649
+throughput,1,closed,64,64,closed,"backend, worker",p999_us,2,3,48.3,1.226,0.456,1.366
+throughput,1,closed,64,64,closed,"backend, worker",owner0_p99_us,0,5,83.1,1.622,1.557,1.684
+throughput,1,closed,64,64,closed,"backend, worker",owner1_p99_us,0,5,80.6,1.590,1.569,1.617
+throughput,1,closed,64,64,closed,"backend, worker",server_cpu_ms,0,5,18.1489,1.005,1.003,1.017
+throughput,1,closed,64,64,closed,"backend, worker",cpu_us_per_reply,0,5,0.791696,1.219,1.203,1.231
+throughput,1,closed,64,64,closed,"backend, worker",voluntary,5,0,-629,0.242,0.069,0.455
+throughput,1,closed,1000,64,closed,"driver, mutex",per_second,5,0,147577,1.371,1.331,1.401
+throughput,1,closed,1000,64,closed,"driver, mutex",conn_min,5,0,325,1.430,1.398,1.564
+throughput,1,closed,1000,64,closed,"driver, mutex",p50_us,2,3,8.9,1.005,0.971,1.009
+throughput,1,closed,1000,64,closed,"driver, mutex",p99_us,5,0,-4101.7,0.351,0.326,0.360
+throughput,1,closed,1000,64,closed,"driver, mutex",p999_us,5,0,-4028.7,0.416,0.383,0.537
+throughput,1,closed,1000,64,closed,"driver, mutex",owner0_p99_us,5,0,-4096.1,0.355,0.322,0.360
+throughput,1,closed,1000,64,closed,"driver, mutex",owner1_p99_us,5,0,-4166.4,0.342,0.334,0.362
+throughput,1,closed,1000,64,closed,"driver, mutex",server_cpu_ms,0,5,48.2483,1.012,1.011,1.030
+throughput,1,closed,1000,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-1.2747,0.742,0.735,0.760
+throughput,1,closed,1000,64,closed,"driver, mutex",voluntary,5,0,-186102,0.001,0.001,0.001
+throughput,1,closed,1000,64,closed,"driver, embedded",per_second,5,0,127194,1.369,1.341,1.408
+throughput,1,closed,1000,64,closed,"driver, embedded",conn_min,5,0,321,1.512,1.345,1.724
+throughput,1,closed,1000,64,closed,"driver, embedded",p50_us,0,5,83.2,1.041,1.008,1.055
+throughput,1,closed,1000,64,closed,"driver, embedded",p99_us,5,0,-5256.6,0.328,0.306,0.359
+throughput,1,closed,1000,64,closed,"driver, embedded",p999_us,5,0,-4501.4,0.482,0.431,0.639
+throughput,1,closed,1000,64,closed,"driver, embedded",owner0_p99_us,5,0,-5441.8,0.318,0.296,0.360
+throughput,1,closed,1000,64,closed,"driver, embedded",owner1_p99_us,5,0,-5340.5,0.321,0.304,0.357
+throughput,1,closed,1000,64,closed,"driver, embedded",server_cpu_ms,1,4,18.3449,1.005,0.999,1.007
+throughput,1,closed,1000,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-1.52816,0.735,0.713,0.745
+throughput,1,closed,1000,64,closed,"driver, embedded",voluntary,5,0,-213450,0.001,0.001,0.001
+throughput,1,closed,1000,64,closed,"backend, thread",per_second,0,5,-58603,0.852,0.837,0.895
+throughput,1,closed,1000,64,closed,"backend, thread",conn_min,0,5,-133,0.826,0.692,0.911
+throughput,1,closed,1000,64,closed,"backend, thread",p50_us,0,5,224.8,1.123,1.083,1.150
+throughput,1,closed,1000,64,closed,"backend, thread",p99_us,0,5,1450.5,1.229,1.203,1.313
+throughput,1,closed,1000,64,closed,"backend, thread",p999_us,0,5,1231.9,1.163,1.072,1.314
+throughput,1,closed,1000,64,closed,"backend, thread",owner0_p99_us,0,5,1607.5,1.257,1.174,1.332
+throughput,1,closed,1000,64,closed,"backend, thread",owner1_p99_us,0,5,1534.9,1.245,1.194,1.296
+throughput,1,closed,1000,64,closed,"backend, thread",server_cpu_ms,0,5,51.0615,1.013,1.008,1.024
+throughput,1,closed,1000,64,closed,"backend, thread",cpu_us_per_reply,0,5,0.927063,1.191,1.144,1.210
+throughput,1,closed,1000,64,closed,"backend, thread",voluntary,0,5,29018,1.156,1.102,1.256
+throughput,1,closed,1000,64,closed,"backend, worker",per_second,0,5,-76821.5,0.860,0.843,0.884
+throughput,1,closed,1000,64,closed,"backend, worker",conn_min,0,5,-165,0.849,0.829,0.881
+throughput,1,closed,1000,64,closed,"backend, worker",p50_us,0,5,311.1,1.172,1.132,1.197
+throughput,1,closed,1000,64,closed,"backend, worker",p99_us,0,5,336.1,1.151,1.097,1.326
+throughput,1,closed,1000,64,closed,"backend, worker",p999_us,1,4,1348,1.466,0.961,1.865
+throughput,1,closed,1000,64,closed,"backend, worker",owner0_p99_us,0,5,309.4,1.136,1.102,1.315
+throughput,1,closed,1000,64,closed,"backend, worker",owner1_p99_us,0,5,360.8,1.166,1.070,1.332
+throughput,1,closed,1000,64,closed,"backend, worker",server_cpu_ms,1,4,4.70601,1.001,0.999,1.004
+throughput,1,closed,1000,64,closed,"backend, worker",cpu_us_per_reply,0,5,0.595773,1.165,1.130,1.186
+throughput,1,closed,1000,64,closed,"backend, worker",voluntary,1,2,0,1.000,0.783,1.015
+throughput,1,closed,5000,64,closed,"driver, mutex",per_second,5,0,112814,1.395,1.241,1.449
+throughput,1,closed,5000,64,closed,"driver, mutex",conn_min,5,0,69,1.784,1.312,2.517
+throughput,1,closed,5000,64,closed,"driver, mutex",p50_us,0,5,405.1,1.033,1.005,1.164
+throughput,1,closed,5000,64,closed,"driver, mutex",p99_us,5,0,-22366.8,0.400,0.348,0.641
+throughput,1,closed,5000,64,closed,"driver, mutex",p999_us,5,0,-18771,0.518,0.347,0.763
+throughput,1,closed,5000,64,closed,"driver, mutex",owner0_p99_us,4,1,-20956.2,0.414,0.288,1.494
+throughput,1,closed,5000,64,closed,"driver, mutex",owner1_p99_us,5,0,-22851,0.391,0.381,0.618
+throughput,1,closed,5000,64,closed,"driver, mutex",server_cpu_ms,3,2,-0.164432,1.000,0.997,1.004
+throughput,1,closed,5000,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-1.957,0.719,0.690,0.803
+throughput,1,closed,5000,64,closed,"driver, mutex",voluntary,5,0,-204862,0.001,0.001,0.001
+throughput,1,closed,5000,64,closed,"driver, embedded",per_second,5,0,90587.5,1.354,1.309,1.373
+throughput,1,closed,5000,64,closed,"driver, embedded",conn_min,5,0,53,1.642,1.446,2.000
+throughput,1,closed,5000,64,closed,"driver, embedded",p50_us,0,5,1228.1,1.095,1.091,1.128
+throughput,1,closed,5000,64,closed,"driver, embedded",p99_us,5,0,-25328.6,0.434,0.328,0.506
+throughput,1,closed,5000,64,closed,"driver, embedded",p999_us,5,0,-22303,0.486,0.363,0.574
+throughput,1,closed,5000,64,closed,"driver, embedded",owner0_p99_us,5,0,-25195.4,0.412,0.329,0.502
+throughput,1,closed,5000,64,closed,"driver, embedded",owner1_p99_us,5,0,-23928.7,0.436,0.320,0.545
+throughput,1,closed,5000,64,closed,"driver, embedded",server_cpu_ms,1,4,9.28924,1.002,1.000,1.006
+throughput,1,closed,5000,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-1.99815,0.743,0.729,0.764
+throughput,1,closed,5000,64,closed,"driver, embedded",voluntary,5,0,-210084,0.001,0.001,0.001
+throughput,1,closed,5000,64,closed,"backend, thread",per_second,0,5,-35148.5,0.877,0.844,0.939
+throughput,1,closed,5000,64,closed,"backend, thread",conn_min,1,4,-16,0.821,0.708,1.417
+throughput,1,closed,5000,64,closed,"backend, thread",p50_us,0,5,924,1.076,1.060,1.187
+throughput,1,closed,5000,64,closed,"backend, thread",p99_us,0,5,6939.4,1.199,1.041,1.430
+throughput,1,closed,5000,64,closed,"backend, thread",p999_us,1,4,5587.6,1.148,0.758,1.602
+throughput,1,closed,5000,64,closed,"backend, thread",owner0_p99_us,1,4,6700.4,1.191,0.870,2.961
+throughput,1,closed,5000,64,closed,"backend, thread",owner1_p99_us,0,5,6112,1.160,1.051,1.473
+throughput,1,closed,5000,64,closed,"backend, thread",server_cpu_ms,4,1,-11.817,0.997,0.995,1.003
+throughput,1,closed,5000,64,closed,"backend, thread",cpu_us_per_reply,0,5,0.969071,1.138,1.060,1.179
+throughput,1,closed,5000,64,closed,"backend, thread",voluntary,0,5,6255,1.031,1.009,1.058
+throughput,1,closed,5000,64,closed,"backend, worker",per_second,0,5,-48227.5,0.878,0.848,0.912
+throughput,1,closed,5000,64,closed,"backend, worker",conn_min,0,5,-19,0.879,0.839,0.914
+throughput,1,closed,5000,64,closed,"backend, worker",p50_us,0,5,1833.9,1.148,1.112,1.179
+throughput,1,closed,5000,64,closed,"backend, worker",p99_us,2,3,2721.6,1.183,0.803,1.511
+throughput,1,closed,5000,64,closed,"backend, worker",p999_us,2,3,1892.9,1.092,0.741,1.254
+throughput,1,closed,5000,64,closed,"backend, worker",owner0_p99_us,2,3,1727.8,1.117,0.805,1.515
+throughput,1,closed,5000,64,closed,"backend, worker",owner1_p99_us,2,3,2857.1,1.190,0.792,1.504
+throughput,1,closed,5000,64,closed,"backend, worker",server_cpu_ms,3,2,-0.070011,1.000,0.999,1.002
+throughput,1,closed,5000,64,closed,"backend, worker",cpu_us_per_reply,0,5,0.696983,1.138,1.097,1.180
+throughput,1,closed,5000,64,closed,"backend, worker",voluntary,1,0,0,1.000,0.995,1.000
+throughput,1,closed,1,16384,closed,"driver, mutex",per_second,5,0,36014,1.794,1.674,1.858
+throughput,1,closed,1,16384,closed,"driver, mutex",conn_min,5,0,72028,1.794,1.674,1.858
+throughput,1,closed,1,16384,closed,"driver, mutex",p50_us,5,0,-10.2,0.534,0.516,0.544
+throughput,1,closed,1,16384,closed,"driver, mutex",p99_us,5,0,-11.9,0.627,0.532,0.740
+throughput,1,closed,1,16384,closed,"driver, mutex",p999_us,4,1,-14.4,0.808,0.183,4.635
+throughput,1,closed,1,16384,closed,"driver, mutex",owner0_p99_us,5,0,-11.9,0.627,0.532,0.740
+throughput,1,closed,1,16384,closed,"driver, mutex",server_cpu_ms,1,4,31.896,1.023,0.973,1.041
+throughput,1,closed,1,16384,closed,"driver, mutex",cpu_us_per_reply,5,0,-6.59175,0.580,0.551,0.581
+throughput,1,closed,1,16384,closed,"driver, mutex",voluntary,5,0,-18404,0.900,0.864,0.939
+throughput,1,closed,1,16384,closed,"driver, embedded",per_second,0,5,-10387.5,0.658,0.615,0.676
+throughput,1,closed,1,16384,closed,"driver, embedded",conn_min,0,5,-20775,0.658,0.615,0.676
+throughput,1,closed,1,16384,closed,"driver, embedded",p50_us,0,5,17.3,1.536,1.519,1.579
+throughput,1,closed,1,16384,closed,"driver, embedded",p99_us,0,5,17,1.376,1.346,3.737
+throughput,1,closed,1,16384,closed,"driver, embedded",p999_us,3,2,-42.9,0.744,0.527,5.248
+throughput,1,closed,1,16384,closed,"driver, embedded",owner0_p99_us,0,5,17,1.376,1.346,3.737
+throughput,1,closed,1,16384,closed,"driver, embedded",server_cpu_ms,5,0,-212.393,0.904,0.879,0.916
+throughput,1,closed,1,16384,closed,"driver, embedded",cpu_us_per_reply,0,5,13.5947,1.373,1.356,1.430
+throughput,1,closed,1,16384,closed,"driver, embedded",voluntary,5,0,-60487,0.005,0.003,0.010
+throughput,1,closed,1,16384,closed,"backend, thread",per_second,0,5,-14410.5,0.676,0.645,0.697
+throughput,1,closed,1,16384,closed,"backend, thread",conn_min,0,5,-28821,0.676,0.645,0.697
+throughput,1,closed,1,16384,closed,"backend, thread",p50_us,0,5,10.3,1.484,1.452,1.502
+throughput,1,closed,1,16384,closed,"backend, thread",p99_us,0,5,13.3,1.416,1.262,1.505
+throughput,1,closed,1,16384,closed,"backend, thread",p999_us,1,4,71,1.884,0.714,9.604
+throughput,1,closed,1,16384,closed,"backend, thread",owner0_p99_us,0,5,13.3,1.416,1.262,1.505
+throughput,1,closed,1,16384,closed,"backend, thread",server_cpu_ms,0,5,801.307,1.573,1.525,1.577
+throughput,1,closed,1,16384,closed,"backend, thread",cpu_us_per_reply,0,5,20.7198,2.321,2.264,2.366
+throughput,1,closed,1,16384,closed,"backend, thread",voluntary,5,0,-118182,0.340,0.326,0.351
+throughput,1,closed,1,16384,closed,"backend, worker",per_second,0,5,-60467.5,0.244,0.240,0.252
+throughput,1,closed,1,16384,closed,"backend, worker",conn_min,0,5,-120935,0.244,0.240,0.252
+throughput,1,closed,1,16384,closed,"backend, worker",p50_us,0,5,37.8,4.316,4.239,4.369
+throughput,1,closed,1,16384,closed,"backend, worker",p99_us,0,5,43.5,3.231,3.019,7.258
+throughput,1,closed,1,16384,closed,"backend, worker",p999_us,1,4,185.4,2.476,0.465,10.708
+throughput,1,closed,1,16384,closed,"backend, worker",owner0_p99_us,0,5,43.5,3.231,3.019,7.258
+throughput,1,closed,1,16384,closed,"backend, worker",server_cpu_ms,0,5,554.509,1.393,1.342,1.407
+throughput,1,closed,1,16384,closed,"backend, worker",cpu_us_per_reply,0,5,40.9847,5.644,5.490,5.808
+throughput,1,closed,1,16384,closed,"backend, worker",voluntary,5,0,-162392,0.002,0.001,0.004
+throughput,1,closed,64,16384,closed,"driver, mutex",per_second,5,0,104656,1.403,1.373,1.441
+throughput,1,closed,64,16384,closed,"driver, mutex",conn_min,5,0,4074,1.551,1.373,1.597
+throughput,1,closed,64,16384,closed,"driver, mutex",p50_us,5,0,-2.7,0.985,0.911,0.993
+throughput,1,closed,64,16384,closed,"driver, mutex",p99_us,5,0,-364,0.357,0.335,0.370
+throughput,1,closed,64,16384,closed,"driver, mutex",p999_us,5,0,-2926.8,0.092,0.087,0.104
+throughput,1,closed,64,16384,closed,"driver, mutex",owner0_p99_us,5,0,-374.2,0.348,0.325,0.366
+throughput,1,closed,64,16384,closed,"driver, mutex",owner1_p99_us,5,0,-355.4,0.366,0.328,0.375
+throughput,1,closed,64,16384,closed,"driver, mutex",server_cpu_ms,0,5,131.55,1.034,1.029,1.051
+throughput,1,closed,64,16384,closed,"driver, mutex",cpu_us_per_reply,5,0,-1.94621,0.737,0.720,0.751
+throughput,1,closed,64,16384,closed,"driver, mutex",voluntary,5,0,-218461,0.004,0.003,0.007
+throughput,1,closed,64,16384,closed,"driver, embedded",per_second,5,0,78922.5,1.340,1.309,1.346
+throughput,1,closed,64,16384,closed,"driver, embedded",conn_min,5,0,3222,1.503,1.482,1.854
+throughput,1,closed,64,16384,closed,"driver, embedded",p50_us,3,1,-0.2,0.999,0.879,1.011
+throughput,1,closed,64,16384,closed,"driver, embedded",p99_us,5,0,-390.8,0.419,0.366,0.429
+throughput,1,closed,64,16384,closed,"driver, embedded",p999_us,5,0,-481.5,0.415,0.122,0.476
+throughput,1,closed,64,16384,closed,"driver, embedded",owner0_p99_us,5,0,-382.5,0.426,0.375,0.435
+throughput,1,closed,64,16384,closed,"driver, embedded",owner1_p99_us,5,0,-389.1,0.414,0.357,0.426
+throughput,1,closed,64,16384,closed,"driver, embedded",server_cpu_ms,0,5,18.7503,1.005,1.002,1.009
+throughput,1,closed,64,16384,closed,"driver, embedded",cpu_us_per_reply,5,0,-2.13847,0.748,0.747,0.766
+throughput,1,closed,64,16384,closed,"driver, embedded",voluntary,5,0,-232784,0.001,0.001,0.001
+throughput,1,closed,64,16384,closed,"backend, thread",per_second,0,5,-23962,0.908,0.877,0.931
+throughput,1,closed,64,16384,closed,"backend, thread",conn_min,0,5,-949,0.872,0.735,0.907
+throughput,1,closed,64,16384,closed,"backend, thread",p50_us,0,5,27.9,1.158,1.046,1.284
+throughput,1,closed,64,16384,closed,"backend, thread",p99_us,0,5,111.8,1.199,1.056,1.373
+throughput,1,closed,64,16384,closed,"backend, thread",p999_us,5,0,-2365.5,0.264,0.239,0.838
+throughput,1,closed,64,16384,closed,"backend, thread",owner0_p99_us,0,5,105.2,1.186,1.064,1.328
+throughput,1,closed,64,16384,closed,"backend, thread",owner1_p99_us,0,5,117.8,1.211,1.043,1.415
+throughput,1,closed,64,16384,closed,"backend, thread",server_cpu_ms,0,5,131.809,1.034,1.031,1.048
+throughput,1,closed,64,16384,closed,"backend, thread",cpu_us_per_reply,0,5,1.11289,1.150,1.121,1.179
+throughput,1,closed,64,16384,closed,"backend, thread",voluntary,1,4,19541,1.089,0.982,1.118
+throughput,1,closed,64,16384,closed,"backend, worker",per_second,0,5,-51670.5,0.858,0.841,0.869
+throughput,1,closed,64,16384,closed,"backend, worker",conn_min,0,5,-1665,0.854,0.833,0.867
+throughput,1,closed,64,16384,closed,"backend, worker",p50_us,0,5,27.8,1.160,1.144,1.171
+throughput,1,closed,64,16384,closed,"backend, worker",p99_us,0,5,75,1.362,1.327,1.406
+throughput,1,closed,64,16384,closed,"backend, worker",p999_us,1,4,62.2,1.222,0.986,1.337
+throughput,1,closed,64,16384,closed,"backend, worker",owner0_p99_us,0,5,78.5,1.383,1.329,1.433
+throughput,1,closed,64,16384,closed,"backend, worker",owner1_p99_us,0,5,71.4,1.341,1.326,1.381
+throughput,1,closed,64,16384,closed,"backend, worker",server_cpu_ms,0,5,18.5967,1.005,1.003,1.006
+throughput,1,closed,64,16384,closed,"backend, worker",cpu_us_per_reply,0,5,0.9471,1.173,1.155,1.194
+throughput,1,closed,64,16384,closed,"backend, worker",voluntary,5,0,-734,0.215,0.143,0.377
+throughput,1,closed,1000,16384,closed,"driver, mutex",per_second,5,0,67491,1.338,1.274,1.351
+throughput,1,closed,1000,16384,closed,"driver, mutex",conn_min,5,0,264,2.073,1.529,2.704
+throughput,1,closed,1000,16384,closed,"driver, mutex",p50_us,0,5,397.9,1.117,1.081,1.130
+throughput,1,closed,1000,16384,closed,"driver, mutex",p99_us,5,0,-5818.2,0.430,0.402,0.856
+throughput,1,closed,1000,16384,closed,"driver, mutex",p999_us,5,0,-7004.4,0.489,0.314,0.701
+throughput,1,closed,1000,16384,closed,"driver, mutex",owner0_p99_us,4,1,-2857.7,0.663,0.414,1.160
+throughput,1,closed,1000,16384,closed,"driver, mutex",owner1_p99_us,5,0,-6352.6,0.404,0.273,0.866
+throughput,1,closed,1000,16384,closed,"driver, mutex",server_cpu_ms,5,0,-78.8335,0.980,0.951,0.987
+throughput,1,closed,1000,16384,closed,"driver, mutex",cpu_us_per_reply,5,0,-2.68218,0.731,0.709,0.774
+throughput,1,closed,1000,16384,closed,"driver, mutex",voluntary,5,0,-197011,0.060,0.029,0.146
+throughput,1,closed,1000,16384,closed,"driver, embedded",per_second,5,0,54122,1.287,1.221,1.425
+throughput,1,closed,1000,16384,closed,"driver, embedded",conn_min,5,0,181,1.618,1.420,2.356
+throughput,1,closed,1000,16384,closed,"driver, embedded",p50_us,0,5,426,1.115,1.010,1.199
+throughput,1,closed,1000,16384,closed,"driver, embedded",p99_us,5,0,-6102.1,0.421,0.406,0.497
+throughput,1,closed,1000,16384,closed,"driver, embedded",p999_us,5,0,-3829.5,0.705,0.508,0.725
+throughput,1,closed,1000,16384,closed,"driver, embedded",owner0_p99_us,5,0,-6055.4,0.423,0.407,0.490
+throughput,1,closed,1000,16384,closed,"driver, embedded",owner1_p99_us,4,1,-5919.2,0.428,0.408,1.242
+throughput,1,closed,1000,16384,closed,"driver, embedded",server_cpu_ms,1,4,3.93169,1.001,0.999,1.001
+throughput,1,closed,1000,16384,closed,"driver, embedded",cpu_us_per_reply,5,0,-2.36129,0.778,0.702,0.820
+throughput,1,closed,1000,16384,closed,"driver, embedded",voluntary,5,0,-206579,0.001,0.001,0.001
+throughput,1,closed,1000,16384,closed,"backend, thread",per_second,0,5,-12422.5,0.938,0.919,0.973
+throughput,1,closed,1000,16384,closed,"backend, thread",conn_min,4,1,75,1.280,0.557,1.797
+throughput,1,closed,1000,16384,closed,"backend, thread",p50_us,0,5,329.3,1.097,1.032,1.119
+throughput,1,closed,1000,16384,closed,"backend, thread",p99_us,0,5,195.7,1.019,1.002,1.051
+throughput,1,closed,1000,16384,closed,"backend, thread",p999_us,4,1,-1155.6,0.916,0.619,1.012
+throughput,1,closed,1000,16384,closed,"backend, thread",owner0_p99_us,0,5,747.8,1.074,1.054,2.785
+throughput,1,closed,1000,16384,closed,"backend, thread",owner1_p99_us,5,0,-308.9,0.971,0.381,0.987
+throughput,1,closed,1000,16384,closed,"backend, thread",server_cpu_ms,0,5,6.38419,1.002,1.001,1.003
+throughput,1,closed,1000,16384,closed,"backend, thread",cpu_us_per_reply,0,5,0.667166,1.067,1.029,1.090
+throughput,1,closed,1000,16384,closed,"backend, thread",voluntary,5,0,-5660,0.973,0.966,0.987
+throughput,1,closed,1000,16384,closed,"backend, worker",per_second,1,4,-20590.5,0.923,0.879,1.010
+throughput,1,closed,1000,16384,closed,"backend, worker",conn_min,0,5,-42,0.921,0.859,0.998
+throughput,1,closed,1000,16384,closed,"backend, worker",p50_us,0,5,314.3,1.082,1.004,1.145
+throughput,1,closed,1000,16384,closed,"backend, worker",p99_us,2,3,46.5,1.011,0.607,1.186
+throughput,1,closed,1000,16384,closed,"backend, worker",p999_us,2,3,351.6,1.052,0.715,1.549
+throughput,1,closed,1000,16384,closed,"backend, worker",owner0_p99_us,2,3,63.2,1.014,0.717,1.198
+throughput,1,closed,1000,16384,closed,"backend, worker",owner1_p99_us,2,3,23.3,1.005,0.583,1.164
+throughput,1,closed,1000,16384,closed,"backend, worker",server_cpu_ms,0,5,86.7764,1.022,1.016,1.052
+throughput,1,closed,1000,16384,closed,"backend, worker",cpu_us_per_reply,0,5,0.746072,1.101,1.025,1.163
+throughput,1,closed,1000,16384,closed,"backend, worker",voluntary,5,0,-12308,0.016,0.006,0.032
+throughput,1,closed,5000,16384,closed,"driver, mutex",per_second,5,0,49405.5,1.316,1.292,1.331
+throughput,1,closed,5000,16384,closed,"driver, mutex",conn_min,5,0,30,1.588,1.373,2.103
+throughput,1,closed,5000,16384,closed,"driver, mutex",p50_us,0,5,562.7,1.024,1.019,1.045
+throughput,1,closed,5000,16384,closed,"driver, mutex",p99_us,5,0,-25749.6,0.507,0.482,0.804
+throughput,1,closed,5000,16384,closed,"driver, mutex",p999_us,4,1,-25173.6,0.544,0.436,1.077
+throughput,1,closed,5000,16384,closed,"driver, mutex",owner0_p99_us,3,2,-11848.6,0.771,0.418,1.071
+throughput,1,closed,5000,16384,closed,"driver, mutex",owner1_p99_us,5,0,-26724.2,0.498,0.451,0.815
+throughput,1,closed,5000,16384,closed,"driver, mutex",server_cpu_ms,4,1,-4.38632,0.999,0.872,1.002
+throughput,1,closed,5000,16384,closed,"driver, mutex",cpu_us_per_reply,5,0,-3.14117,0.755,0.675,0.765
+throughput,1,closed,5000,16384,closed,"driver, mutex",voluntary,5,0,-197572,0.001,0.001,0.292
+throughput,1,closed,5000,16384,closed,"driver, embedded",per_second,5,0,43337.5,1.285,1.271,1.303
+throughput,1,closed,5000,16384,closed,"driver, embedded",conn_min,5,0,39,2.053,1.481,2.081
+throughput,1,closed,5000,16384,closed,"driver, embedded",p50_us,0,5,1463.9,1.061,1.047,1.069
+throughput,1,closed,5000,16384,closed,"driver, embedded",p99_us,5,0,-25034.5,0.533,0.522,0.616
+throughput,1,closed,5000,16384,closed,"driver, embedded",p999_us,5,0,-23021.2,0.606,0.581,0.616
+throughput,1,closed,5000,16384,closed,"driver, embedded",owner0_p99_us,4,1,-1693.6,0.943,0.529,1.207
+throughput,1,closed,5000,16384,closed,"driver, embedded",owner1_p99_us,5,0,-25136.4,0.532,0.507,0.592
+throughput,1,closed,5000,16384,closed,"driver, embedded",server_cpu_ms,2,3,2.99658,1.001,0.999,1.003
+throughput,1,closed,5000,16384,closed,"driver, embedded",cpu_us_per_reply,5,0,-2.9348,0.777,0.770,0.786
+throughput,1,closed,5000,16384,closed,"driver, embedded",voluntary,5,0,-192386,0.001,0.001,0.001
+throughput,1,closed,5000,16384,closed,"backend, thread",per_second,0,5,-4681.5,0.970,0.947,0.990
+throughput,1,closed,5000,16384,closed,"backend, thread",conn_min,1,4,-7,0.881,0.627,1.051
+throughput,1,closed,5000,16384,closed,"backend, thread",p50_us,0,5,1064.2,1.046,1.012,1.056
+throughput,1,closed,5000,16384,closed,"backend, thread",p99_us,2,3,200.5,1.004,0.856,1.058
+throughput,1,closed,5000,16384,closed,"backend, thread",p999_us,2,3,953.6,1.017,0.719,1.095
+throughput,1,closed,5000,16384,closed,"backend, thread",owner0_p99_us,3,2,-19875.1,0.729,0.526,2.216
+throughput,1,closed,5000,16384,closed,"backend, thread",owner1_p99_us,3,2,-579.8,0.989,0.761,1.093
+throughput,1,closed,5000,16384,closed,"backend, thread",server_cpu_ms,3,2,-0.231026,1.000,0.998,1.002
+throughput,1,closed,5000,16384,closed,"backend, thread",cpu_us_per_reply,0,5,0.372021,1.029,1.013,1.056
+throughput,1,closed,5000,16384,closed,"backend, thread",voluntary,5,0,-5019,0.975,0.948,0.985
+throughput,1,closed,5000,16384,closed,"backend, worker",per_second,0,5,-11250,0.945,0.937,0.960
+throughput,1,closed,5000,16384,closed,"backend, worker",conn_min,0,5,-4,0.951,0.938,0.951
+throughput,1,closed,5000,16384,closed,"backend, worker",p50_us,0,5,1479.6,1.061,1.043,1.101
+throughput,1,closed,5000,16384,closed,"backend, worker",p99_us,3,2,-690.5,0.976,0.690,1.159
+throughput,1,closed,5000,16384,closed,"backend, worker",p999_us,3,2,-52.3,0.998,0.591,1.198
+throughput,1,closed,5000,16384,closed,"backend, worker",owner0_p99_us,3,2,-798.1,0.972,0.716,1.158
+throughput,1,closed,5000,16384,closed,"backend, worker",owner1_p99_us,3,2,-52.4,0.998,0.681,1.160
+throughput,1,closed,5000,16384,closed,"backend, worker",server_cpu_ms,1,4,12.3959,1.003,0.999,1.148
+throughput,1,closed,5000,16384,closed,"backend, worker",cpu_us_per_reply,0,5,0.570622,1.059,1.047,1.225
+throughput,1,closed,5000,16384,closed,"backend, worker",voluntary,2,2,0,1.000,0.003,1.005
+throughput,1,paced,64,64,20000,"driver, mutex",per_second,2,2,0,1.000,1.000,1.001
+throughput,1,paced,64,64,20000,"driver, mutex",conn_min,1,0,0,1.000,1.000,1.002
+throughput,1,paced,64,64,20000,"driver, mutex",p50_us,5,0,-8.7,0.728,0.557,0.746
+throughput,1,paced,64,64,20000,"driver, mutex",p99_us,4,1,-29.8,0.625,0.175,2.275
+throughput,1,paced,64,64,20000,"driver, mutex",p999_us,2,3,137.7,2.288,0.133,3.273
+throughput,1,paced,64,64,20000,"driver, mutex",owner0_p99_us,4,1,-32,0.603,0.160,2.310
+throughput,1,paced,64,64,20000,"driver, mutex",owner1_p99_us,4,1,-31.7,0.626,0.188,2.231
+throughput,1,paced,64,64,20000,"driver, mutex",server_cpu_ms,5,0,-83.8766,0.699,0.646,0.822
+throughput,1,paced,64,64,20000,"driver, mutex",cpu_us_per_reply,5,0,-2.09343,0.700,0.646,0.822
+throughput,1,paced,64,64,20000,"driver, mutex",voluntary,5,0,-13045,0.390,0.306,0.683
+throughput,1,paced,64,64,20000,"driver, embedded",per_second,4,1,5.5,1.000,1.000,1.001
+throughput,1,paced,64,64,20000,"driver, embedded",conn_min,3,0,1,1.002,1.000,1.002
+throughput,1,paced,64,64,20000,"driver, embedded",p50_us,0,5,68.6,2.372,2.233,2.448
+throughput,1,paced,64,64,20000,"driver, embedded",p99_us,1,4,47.1,1.375,0.706,1.619
+throughput,1,paced,64,64,20000,"driver, embedded",p999_us,2,3,54.2,1.316,0.759,2.880
+throughput,1,paced,64,64,20000,"driver, embedded",owner0_p99_us,1,4,50,1.403,0.733,1.628
+throughput,1,paced,64,64,20000,"driver, embedded",owner1_p99_us,1,4,43.7,1.344,0.690,1.627
+throughput,1,paced,64,64,20000,"driver, embedded",server_cpu_ms,0,5,294.408,1.435,1.360,1.506
+throughput,1,paced,64,64,20000,"driver, embedded",cpu_us_per_reply,0,5,7.36811,1.435,1.360,1.506
+throughput,1,paced,64,64,20000,"driver, embedded",voluntary,5,0,-20793,0.148,0.139,0.157
+throughput,1,paced,64,64,20000,"backend, thread",per_second,2,2,0,1.000,0.999,1.001
+throughput,1,paced,64,64,20000,"backend, thread",conn_min,1,2,0,1.000,0.998,1.002
+throughput,1,paced,64,64,20000,"backend, thread",p50_us,0,5,17.5,1.547,1.449,1.598
+throughput,1,paced,64,64,20000,"backend, thread",p99_us,1,4,45,1.545,0.896,1.601
+throughput,1,paced,64,64,20000,"backend, thread",p999_us,2,3,43.7,1.370,0.282,3.928
+throughput,1,paced,64,64,20000,"backend, thread",owner0_p99_us,1,4,43.5,1.540,0.849,1.601
+throughput,1,paced,64,64,20000,"backend, thread",owner1_p99_us,1,4,41,1.483,0.928,1.676
+throughput,1,paced,64,64,20000,"backend, thread",server_cpu_ms,0,5,398.539,2.405,2.350,2.513
+throughput,1,paced,64,64,20000,"backend, thread",cpu_us_per_reply,0,5,9.97119,2.406,2.349,2.513
+throughput,1,paced,64,64,20000,"backend, thread",voluntary,0,5,2597,1.118,1.099,1.142
+throughput,1,paced,64,64,20000,"backend, worker",per_second,3,1,5,1.000,1.000,1.000
+throughput,1,paced,64,64,20000,"backend, worker",conn_min,2,1,0,1.000,0.998,1.002
+throughput,1,paced,64,64,20000,"backend, worker",p50_us,0,5,97.9,5.207,4.606,6.177
+throughput,1,paced,64,64,20000,"backend, worker",p99_us,1,4,139,3.618,0.872,4.199
+throughput,1,paced,64,64,20000,"backend, worker",p999_us,2,3,6,1.021,0.911,5.358
+throughput,1,paced,64,64,20000,"backend, worker",owner0_p99_us,1,4,145.1,3.890,0.873,4.245
+throughput,1,paced,64,64,20000,"backend, worker",owner1_p99_us,1,4,134,3.453,0.876,4.141
+throughput,1,paced,64,64,20000,"backend, worker",server_cpu_ms,0,5,748.293,4.982,4.188,5.477
+throughput,1,paced,64,64,20000,"backend, worker",cpu_us_per_reply,0,5,18.698,4.984,4.187,5.476
+throughput,1,paced,64,64,20000,"backend, worker",voluntary,5,0,-4715,0.434,0.227,0.538
+throughput,1,paced,1000,64,20000,"driver, mutex",per_second,1,1,0,1.000,1.000,1.000
+throughput,1,paced,1000,64,20000,"driver, mutex",conn_min,1,1,0,1.000,0.975,1.026
+throughput,1,paced,1000,64,20000,"driver, mutex",p50_us,5,0,-10.7,0.659,0.627,0.713
+throughput,1,paced,1000,64,20000,"driver, mutex",p99_us,5,0,-33.1,0.581,0.265,0.650
+throughput,1,paced,1000,64,20000,"driver, mutex",p999_us,3,2,-41.7,0.612,0.454,2.368
+throughput,1,paced,1000,64,20000,"driver, mutex",owner0_p99_us,5,0,-35.8,0.564,0.270,0.681
+throughput,1,paced,1000,64,20000,"driver, mutex",owner1_p99_us,5,0,-30,0.607,0.262,0.635
+throughput,1,paced,1000,64,20000,"driver, mutex",server_cpu_ms,5,0,-82.366,0.704,0.623,0.742
+throughput,1,paced,1000,64,20000,"driver, mutex",cpu_us_per_reply,5,0,-2.06089,0.704,0.623,0.742
+throughput,1,paced,1000,64,20000,"driver, mutex",voluntary,5,0,-11125,0.488,0.417,0.527
+throughput,1,paced,1000,64,20000,"driver, embedded",per_second,2,3,-1.5,1.000,0.999,1.000
+throughput,1,paced,1000,64,20000,"driver, embedded",conn_min,1,1,0,1.000,0.975,1.026
+throughput,1,paced,1000,64,20000,"driver, embedded",p50_us,0,5,70.2,2.427,2.309,2.616
+throughput,1,paced,1000,64,20000,"driver, embedded",p99_us,0,5,40,1.325,1.222,1.670
+throughput,1,paced,1000,64,20000,"driver, embedded",p999_us,1,4,44,1.192,0.904,3.014
+throughput,1,paced,1000,64,20000,"driver, embedded",owner0_p99_us,0,5,42.2,1.344,1.235,1.684
+throughput,1,paced,1000,64,20000,"driver, embedded",owner1_p99_us,0,5,36.6,1.296,1.202,1.644
+throughput,1,paced,1000,64,20000,"driver, embedded",server_cpu_ms,0,5,306.922,1.451,1.300,1.516
+throughput,1,paced,1000,64,20000,"driver, embedded",cpu_us_per_reply,0,5,7.66908,1.451,1.300,1.516
+throughput,1,paced,1000,64,20000,"driver, embedded",voluntary,5,0,-21145,0.146,0.139,0.147
+throughput,1,paced,1000,64,20000,"backend, thread",per_second,4,1,5,1.000,1.000,1.000
+throughput,1,paced,1000,64,20000,"backend, thread",conn_min,1,2,0,1.000,0.975,1.026
+throughput,1,paced,1000,64,20000,"backend, thread",p50_us,0,5,18.6,1.592,1.478,1.620
+throughput,1,paced,1000,64,20000,"backend, thread",p99_us,1,4,43,1.544,0.611,1.951
+throughput,1,paced,1000,64,20000,"backend, thread",p999_us,1,4,85.4,1.646,0.916,1.794
+throughput,1,paced,1000,64,20000,"backend, thread",owner0_p99_us,1,4,43.5,1.549,0.611,1.909
+throughput,1,paced,1000,64,20000,"backend, thread",owner1_p99_us,1,4,46.4,1.611,0.615,1.980
+throughput,1,paced,1000,64,20000,"backend, thread",server_cpu_ms,0,5,392.125,2.346,2.267,2.630
+throughput,1,paced,1000,64,20000,"backend, thread",cpu_us_per_reply,0,5,9.80142,2.345,2.267,2.629
+throughput,1,paced,1000,64,20000,"backend, thread",voluntary,1,4,2924,1.131,0.994,1.159
+throughput,1,paced,1000,64,20000,"backend, worker",per_second,2,2,0,1.000,1.000,1.000
+throughput,1,paced,1000,64,20000,"backend, worker",conn_min,1,2,0,1.000,0.975,1.026
+throughput,1,paced,1000,64,20000,"backend, worker",p50_us,0,5,100.9,5.768,5.156,6.147
+throughput,1,paced,1000,64,20000,"backend, worker",p99_us,0,5,128.6,3.793,3.119,3.843
+throughput,1,paced,1000,64,20000,"backend, worker",p999_us,0,5,175.4,1.825,1.289,4.081
+throughput,1,paced,1000,64,20000,"backend, worker",owner0_p99_us,0,5,129.1,3.782,3.056,3.808
+throughput,1,paced,1000,64,20000,"backend, worker",owner1_p99_us,0,5,127.8,3.779,3.111,3.854
+throughput,1,paced,1000,64,20000,"backend, worker",server_cpu_ms,0,5,775.445,4.805,4.649,4.881
+throughput,1,paced,1000,64,20000,"backend, worker",cpu_us_per_reply,0,5,19.3811,4.807,4.649,4.881
+throughput,1,paced,1000,64,20000,"backend, worker",voluntary,5,0,-7612,0.314,0.307,0.408
+throughput,1,paced,5000,64,20000,"driver, mutex",per_second,2,2,0,1.000,1.000,1.000
+throughput,1,paced,5000,64,20000,"driver, mutex",conn_min,1,1,0,1.000,0.875,1.143
+throughput,1,paced,5000,64,20000,"driver, mutex",p50_us,5,0,-6.5,0.815,0.804,0.831
+throughput,1,paced,5000,64,20000,"driver, mutex",p99_us,4,1,-20.1,0.779,0.227,2.933
+throughput,1,paced,5000,64,20000,"driver, mutex",p999_us,4,1,-42.2,0.726,0.215,3.609
+throughput,1,paced,5000,64,20000,"driver, mutex",owner0_p99_us,4,1,-20.9,0.772,0.228,3.042
+throughput,1,paced,5000,64,20000,"driver, mutex",owner1_p99_us,4,1,-24.3,0.754,0.225,2.841
+throughput,1,paced,5000,64,20000,"driver, mutex",server_cpu_ms,5,0,-74.7615,0.781,0.756,0.821
+throughput,1,paced,5000,64,20000,"driver, mutex",cpu_us_per_reply,5,0,-1.87236,0.780,0.756,0.821
+throughput,1,paced,5000,64,20000,"driver, mutex",voluntary,5,0,-9938,0.584,0.552,0.661
+throughput,1,paced,5000,64,20000,"driver, embedded",per_second,4,1,5,1.000,1.000,1.001
+throughput,1,paced,5000,64,20000,"driver, embedded",conn_min,4,1,1,1.143,0.875,1.143
+throughput,1,paced,5000,64,20000,"driver, embedded",p50_us,0,5,77.7,2.351,2.202,2.555
+throughput,1,paced,5000,64,20000,"driver, embedded",p99_us,1,4,40.8,1.264,0.969,1.518
+throughput,1,paced,5000,64,20000,"driver, embedded",p999_us,2,3,0.2,1.001,0.656,1.832
+throughput,1,paced,5000,64,20000,"driver, embedded",owner0_p99_us,1,4,42.1,1.272,0.972,1.575
+throughput,1,paced,5000,64,20000,"driver, embedded",owner1_p99_us,1,4,39.5,1.255,0.967,1.458
+throughput,1,paced,5000,64,20000,"driver, embedded",server_cpu_ms,0,5,207.185,1.260,1.194,1.411
+throughput,1,paced,5000,64,20000,"driver, embedded",cpu_us_per_reply,0,5,5.17463,1.259,1.193,1.410
+throughput,1,paced,5000,64,20000,"driver, embedded",voluntary,5,0,-21166,0.145,0.133,0.156
+throughput,1,paced,5000,64,20000,"backend, thread",per_second,1,3,-5,1.000,1.000,1.000
+throughput,1,paced,5000,64,20000,"backend, thread",conn_min,0,2,0,1.000,0.875,1.000
+throughput,1,paced,5000,64,20000,"backend, thread",p50_us,0,5,22.7,1.648,1.567,1.816
+throughput,1,paced,5000,64,20000,"backend, thread",p99_us,1,4,80.9,1.890,0.581,2.456
+throughput,1,paced,5000,64,20000,"backend, thread",p999_us,2,3,83.9,1.612,0.470,4.419
+throughput,1,paced,5000,64,20000,"backend, thread",owner0_p99_us,1,4,83.5,1.910,0.565,2.447
+throughput,1,paced,5000,64,20000,"backend, thread",owner1_p99_us,1,4,78.5,1.877,0.594,2.446
+throughput,1,paced,5000,64,20000,"backend, thread",server_cpu_ms,0,5,462.796,2.383,2.348,2.471
+throughput,1,paced,5000,64,20000,"backend, thread",cpu_us_per_reply,0,5,11.5749,2.384,2.348,2.471
+throughput,1,paced,5000,64,20000,"backend, thread",voluntary,2,3,110,1.004,0.979,1.070
+throughput,1,paced,5000,64,20000,"backend, worker",per_second,3,1,8,1.000,0.999,1.001
+throughput,1,paced,5000,64,20000,"backend, worker",conn_min,2,1,0,1.000,0.875,1.143
+throughput,1,paced,5000,64,20000,"backend, worker",p50_us,0,5,106.9,4.867,4.661,4.974
+throughput,1,paced,5000,64,20000,"backend, worker",p99_us,1,4,122.6,2.732,0.811,4.058
+throughput,1,paced,5000,64,20000,"backend, worker",p999_us,2,3,128,2.372,0.596,4.001
+throughput,1,paced,5000,64,20000,"backend, worker",owner0_p99_us,1,4,122.7,2.731,0.782,4.035
+throughput,1,paced,5000,64,20000,"backend, worker",owner1_p99_us,1,4,122.6,2.734,0.832,4.079
+throughput,1,paced,5000,64,20000,"backend, worker",server_cpu_ms,0,5,746.362,3.890,3.730,4.267
+throughput,1,paced,5000,64,20000,"backend, worker",cpu_us_per_reply,0,5,18.6558,3.888,3.733,4.267
+throughput,1,paced,5000,64,20000,"backend, worker",voluntary,5,0,-10650,0.241,0.218,0.284
+throughput,1,closed-tcp,64,64,closed,"driver, mutex",per_second,5,0,55153.5,1.281,1.270,1.290
+throughput,1,closed-tcp,64,64,closed,"driver, mutex",conn_min,5,0,2545,1.482,1.302,2.049
+throughput,1,closed-tcp,64,64,closed,"driver, mutex",p50_us,1,4,2.3,1.009,1.000,1.010
+throughput,1,closed-tcp,64,64,closed,"driver, mutex",p99_us,5,0,-303,0.486,0.484,0.494
+throughput,1,closed-tcp,64,64,closed,"driver, mutex",p999_us,5,0,-419.5,0.452,0.105,0.567
+throughput,1,closed-tcp,64,64,closed,"driver, mutex",owner0_p99_us,5,0,-292.9,0.499,0.474,0.921
+throughput,1,closed-tcp,64,64,closed,"driver, mutex",owner1_p99_us,5,0,-305.6,0.487,0.466,0.518
+throughput,1,closed-tcp,64,64,closed,"driver, mutex",server_cpu_ms,1,4,7.7734,1.002,1.000,1.010
+throughput,1,closed-tcp,64,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-2.20006,0.783,0.777,0.787
+throughput,1,closed-tcp,64,64,closed,"driver, mutex",voluntary,5,0,-198631,0.003,0.001,0.003
+throughput,1,closed-tcp,64,64,closed,"driver, embedded",per_second,5,0,33382.5,1.188,1.149,1.209
+throughput,1,closed-tcp,64,64,closed,"driver, embedded",conn_min,5,0,2465,1.617,1.293,1.726
+throughput,1,closed-tcp,64,64,closed,"driver, embedded",p50_us,5,0,-11.8,0.960,0.937,0.992
+throughput,1,closed-tcp,64,64,closed,"driver, embedded",p99_us,5,0,-277.8,0.585,0.481,0.615
+throughput,1,closed-tcp,64,64,closed,"driver, embedded",p999_us,5,0,-473.3,0.497,0.415,0.539
+throughput,1,closed-tcp,64,64,closed,"driver, embedded",owner0_p99_us,5,0,-256.1,0.606,0.489,0.617
+throughput,1,closed-tcp,64,64,closed,"driver, embedded",owner1_p99_us,5,0,-296.1,0.566,0.460,0.613
+throughput,1,closed-tcp,64,64,closed,"driver, embedded",server_cpu_ms,1,4,11.1046,1.003,1.000,1.005
+throughput,1,closed-tcp,64,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-1.74425,0.844,0.827,0.875
+throughput,1,closed-tcp,64,64,closed,"driver, embedded",voluntary,5,0,-189557,0.001,0.001,0.001
+throughput,1,closed-tcp,64,64,closed,"backend, thread",per_second,0,5,-15680,0.919,0.907,0.935
+throughput,1,closed-tcp,64,64,closed,"backend, thread",conn_min,0,5,-462,0.906,0.662,0.990
+throughput,1,closed-tcp,64,64,closed,"backend, thread",p50_us,0,5,46.1,1.184,1.140,1.203
+throughput,1,closed-tcp,64,64,closed,"backend, thread",p99_us,0,5,75.4,1.127,1.098,1.323
+throughput,1,closed-tcp,64,64,closed,"backend, thread",p999_us,2,3,135.1,1.206,0.308,1.487
+throughput,1,closed-tcp,64,64,closed,"backend, thread",owner0_p99_us,0,5,72.1,1.126,1.064,2.241
+throughput,1,closed-tcp,64,64,closed,"backend, thread",owner1_p99_us,0,5,124.8,1.224,1.074,1.282
+throughput,1,closed-tcp,64,64,closed,"backend, thread",server_cpu_ms,1,4,6.21,1.002,0.997,1.009
+throughput,1,closed-tcp,64,64,closed,"backend, thread",cpu_us_per_reply,0,5,0.996836,1.098,1.074,1.103
+throughput,1,closed-tcp,64,64,closed,"backend, thread",voluntary,5,0,-9641,0.952,0.949,0.982
+throughput,1,closed-tcp,64,64,closed,"backend, worker",per_second,0,5,-36870.5,0.854,0.834,0.865
+throughput,1,closed-tcp,64,64,closed,"backend, worker",conn_min,0,5,-1310,0.834,0.813,0.846
+throughput,1,closed-tcp,64,64,closed,"backend, worker",p50_us,0,5,33.8,1.131,1.117,1.160
+throughput,1,closed-tcp,64,64,closed,"backend, worker",p99_us,0,5,102.3,1.355,1.288,1.367
+throughput,1,closed-tcp,64,64,closed,"backend, worker",p999_us,0,5,82.5,1.215,1.147,1.366
+throughput,1,closed-tcp,64,64,closed,"backend, worker",owner0_p99_us,0,5,104.2,1.361,1.308,1.388
+throughput,1,closed-tcp,64,64,closed,"backend, worker",owner1_p99_us,0,5,98.2,1.344,1.266,1.356
+throughput,1,closed-tcp,64,64,closed,"backend, worker",server_cpu_ms,0,5,7.11497,1.002,1.001,1.002
+throughput,1,closed-tcp,64,64,closed,"backend, worker",cpu_us_per_reply,0,5,1.39169,1.173,1.157,1.202
+throughput,1,closed-tcp,64,64,closed,"backend, worker",voluntary,5,0,-370,0.351,0.317,0.693
+throughput,2,closed,1,64,closed,"driver, mutex",per_second,5,0,26918.5,1.210,1.182,1.220
+throughput,2,closed,1,64,closed,"driver, mutex",conn_min,5,0,53837,1.210,1.182,1.220
+throughput,2,closed,1,64,closed,"driver, mutex",p50_us,5,0,-1.7,0.770,0.760,0.781
+throughput,2,closed,1,64,closed,"driver, mutex",p99_us,5,0,-1.1,0.949,0.779,0.986
+throughput,2,closed,1,64,closed,"driver, mutex",p999_us,5,0,-5.3,0.846,0.814,0.909
+throughput,2,closed,1,64,closed,"driver, mutex",owner0_p99_us,5,0,-1.1,0.949,0.779,0.986
+throughput,2,closed,1,64,closed,"driver, mutex",server_cpu_ms,5,0,-186.998,0.875,0.864,0.898
+throughput,2,closed,1,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-1.58308,0.729,0.717,0.760
+throughput,2,closed,1,64,closed,"driver, mutex",voluntary,5,0,-199440,0.611,0.596,0.619
+throughput,2,closed,1,64,closed,"driver, embedded",per_second,0,5,-12541.5,0.542,0.538,0.547
+throughput,2,closed,1,64,closed,"driver, embedded",conn_min,0,5,-25083,0.542,0.538,0.547
+throughput,2,closed,1,64,closed,"driver, embedded",p50_us,0,5,30.2,1.848,1.838,1.865
+throughput,2,closed,1,64,closed,"driver, embedded",p99_us,0,5,35.3,1.753,1.707,1.770
+throughput,2,closed,1,64,closed,"driver, embedded",p999_us,0,5,31.6,1.577,1.471,1.679
+throughput,2,closed,1,64,closed,"driver, embedded",owner0_p99_us,0,5,35.3,1.753,1.707,1.770
+throughput,2,closed,1,64,closed,"driver, embedded",server_cpu_ms,5,0,-103.299,0.951,0.951,0.954
+throughput,2,closed,1,64,closed,"driver, embedded",cpu_us_per_reply,0,5,28.7304,1.755,1.744,1.767
+throughput,2,closed,1,64,closed,"driver, embedded",voluntary,5,0,-56820,0.004,0.004,0.004
+throughput,2,closed,1,64,closed,"backend, thread",per_second,0,5,-100711,0.214,0.212,0.218
+throughput,2,closed,1,64,closed,"backend, thread",conn_min,0,5,-201422,0.214,0.212,0.218
+throughput,2,closed,1,64,closed,"backend, thread",p50_us,0,5,28.4,4.863,4.747,4.904
+throughput,2,closed,1,64,closed,"backend, thread",p99_us,0,5,25.5,2.203,1.783,2.230
+throughput,2,closed,1,64,closed,"backend, thread",p999_us,0,5,22,1.671,1.640,1.811
+throughput,2,closed,1,64,closed,"backend, thread",owner0_p99_us,0,5,25.5,2.203,1.783,2.230
+throughput,2,closed,1,64,closed,"backend, thread",server_cpu_ms,0,5,604.811,1.403,1.393,1.412
+throughput,2,closed,1,64,closed,"backend, thread",cpu_us_per_reply,0,5,32.4468,6.570,6.426,6.605
+throughput,2,closed,1,64,closed,"backend, thread",voluntary,5,0,-456651,0.110,0.110,0.113
+throughput,2,closed,1,64,closed,"backend, worker",per_second,0,5,-139441,0.097,0.096,0.098
+throughput,2,closed,1,64,closed,"backend, worker",conn_min,0,5,-278882,0.097,0.096,0.098
+throughput,2,closed,1,64,closed,"backend, worker",p50_us,0,5,60.3,11.614,11.544,11.768
+throughput,2,closed,1,64,closed,"backend, worker",p99_us,0,5,61.7,4.005,3.937,4.064
+throughput,2,closed,1,64,closed,"backend, worker",p999_us,0,5,60.9,3.093,2.943,3.343
+throughput,2,closed,1,64,closed,"backend, worker",owner0_p99_us,0,5,61.7,4.005,3.937,4.064
+throughput,2,closed,1,64,closed,"backend, worker",server_cpu_ms,0,5,687.987,1.524,1.495,1.537
+throughput,2,closed,1,64,closed,"backend, worker",cpu_us_per_reply,0,5,62.7224,15.714,15.365,15.992
+throughput,2,closed,1,64,closed,"backend, worker",voluntary,5,0,-313676,0.001,0.001,0.001
+throughput,2,closed,64,64,closed,"driver, mutex",per_second,5,0,249242,1.564,1.529,1.590
+throughput,2,closed,64,64,closed,"driver, mutex",conn_min,5,0,7711,1.566,1.525,1.619
+throughput,2,closed,64,64,closed,"driver, mutex",p50_us,4,1,-1.9,0.980,0.949,1.004
+throughput,2,closed,64,64,closed,"driver, mutex",p99_us,5,0,-2708,0.040,0.038,0.045
+throughput,2,closed,64,64,closed,"driver, mutex",p999_us,5,0,-2950,0.052,0.051,0.082
+throughput,2,closed,64,64,closed,"driver, mutex",owner0_p99_us,5,0,-2574.4,0.042,0.038,0.043
+throughput,2,closed,64,64,closed,"driver, mutex",owner1_p99_us,5,0,-2765.9,0.040,0.039,0.046
+throughput,2,closed,64,64,closed,"driver, mutex",server_cpu_ms,0,5,557.995,1.163,1.159,1.170
+throughput,2,closed,64,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-0.967435,0.748,0.733,0.760
+throughput,2,closed,64,64,closed,"driver, mutex",voluntary,5,0,-296560,0.005,0.003,0.017
+throughput,2,closed,64,64,closed,"driver, embedded",per_second,5,0,118344,1.317,1.250,1.355
+throughput,2,closed,64,64,closed,"driver, embedded",conn_min,5,0,4605,1.453,1.414,1.531
+throughput,2,closed,64,64,closed,"driver, embedded",p50_us,0,5,8.7,1.079,1.069,1.105
+throughput,2,closed,64,64,closed,"driver, embedded",p99_us,5,0,-274.8,0.472,0.448,0.511
+throughput,2,closed,64,64,closed,"driver, embedded",p999_us,5,0,-2853.8,0.087,0.084,0.241
+throughput,2,closed,64,64,closed,"driver, embedded",owner0_p99_us,5,0,-273.5,0.473,0.447,0.498
+throughput,2,closed,64,64,closed,"driver, embedded",owner1_p99_us,5,0,-274.3,0.472,0.433,0.524
+throughput,2,closed,64,64,closed,"driver, embedded",server_cpu_ms,0,5,156.688,1.041,1.018,1.045
+throughput,2,closed,64,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-1.07684,0.791,0.768,0.816
+throughput,2,closed,64,64,closed,"driver, embedded",voluntary,5,0,-175344,0.001,0.001,0.001
+throughput,2,closed,64,64,closed,"backend, thread",per_second,0,5,-72149,0.837,0.815,0.856
+throughput,2,closed,64,64,closed,"backend, thread",conn_min,0,5,-3609,0.737,0.725,0.787
+throughput,2,closed,64,64,closed,"backend, thread",p50_us,0,5,20.3,1.218,1.175,1.235
+throughput,2,closed,64,64,closed,"backend, thread",p99_us,5,0,-2334.9,0.186,0.172,0.206
+throughput,2,closed,64,64,closed,"backend, thread",p999_us,3,2,-0.4,1.000,0.358,1.004
+throughput,2,closed,64,64,closed,"backend, thread",owner0_p99_us,5,0,-2140,0.189,0.173,0.204
+throughput,2,closed,64,64,closed,"backend, thread",owner1_p99_us,5,0,-2323.9,0.193,0.163,0.215
+throughput,2,closed,64,64,closed,"backend, thread",server_cpu_ms,0,5,455.07,1.134,1.111,1.145
+throughput,2,closed,64,64,closed,"backend, thread",cpu_us_per_reply,0,5,1.32191,1.341,1.337,1.385
+throughput,2,closed,64,64,closed,"backend, thread",voluntary,5,0,-121634,0.591,0.560,0.629
+throughput,2,closed,64,64,closed,"backend, worker",per_second,0,5,-201594,0.711,0.675,0.713
+throughput,2,closed,64,64,closed,"backend, worker",conn_min,0,5,-6317,0.711,0.673,0.715
+throughput,2,closed,64,64,closed,"backend, worker",p50_us,0,5,31.3,1.350,1.326,1.369
+throughput,2,closed,64,64,closed,"backend, worker",p99_us,0,5,131.4,2.161,2.100,2.206
+throughput,2,closed,64,64,closed,"backend, worker",p999_us,0,5,99.9,1.616,1.034,1.681
+throughput,2,closed,64,64,closed,"backend, worker",owner0_p99_us,0,5,132,2.157,2.091,2.219
+throughput,2,closed,64,64,closed,"backend, worker",owner1_p99_us,0,5,131.5,2.165,2.107,2.198
+throughput,2,closed,64,64,closed,"backend, worker",server_cpu_ms,0,5,10.4487,1.003,1.002,1.009
+throughput,2,closed,64,64,closed,"backend, worker",cpu_us_per_reply,0,5,1.19562,1.417,1.405,1.486
+throughput,2,closed,64,64,closed,"backend, worker",voluntary,5,0,-1278,0.138,0.036,0.233
+throughput,2,closed,1000,64,closed,"driver, mutex",per_second,5,0,97919,1.156,1.140,1.221
+throughput,2,closed,1000,64,closed,"driver, mutex",conn_min,5,0,225,1.184,1.171,1.240
+throughput,2,closed,1000,64,closed,"driver, mutex",p50_us,0,5,90.1,1.069,1.061,1.142
+throughput,2,closed,1000,64,closed,"driver, mutex",p99_us,5,0,-1934.2,0.452,0.436,0.474
+throughput,2,closed,1000,64,closed,"driver, mutex",p999_us,5,0,-1820.2,0.572,0.561,0.661
+throughput,2,closed,1000,64,closed,"driver, mutex",owner0_p99_us,5,0,-1902.7,0.459,0.425,0.462
+throughput,2,closed,1000,64,closed,"driver, mutex",owner1_p99_us,5,0,-1881.6,0.445,0.433,0.494
+throughput,2,closed,1000,64,closed,"driver, mutex",server_cpu_ms,0,5,47.6748,1.012,1.009,1.017
+throughput,2,closed,1000,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-0.398621,0.873,0.829,0.892
+throughput,2,closed,1000,64,closed,"driver, mutex",voluntary,5,0,-80991,0.003,0.002,0.003
+throughput,2,closed,1000,64,closed,"driver, embedded",per_second,5,0,86303.5,1.185,1.140,1.205
+throughput,2,closed,1000,64,closed,"driver, embedded",conn_min,5,0,189,1.209,1.159,1.373
+throughput,2,closed,1000,64,closed,"driver, embedded",p50_us,0,5,257.5,1.161,1.142,1.215
+throughput,2,closed,1000,64,closed,"driver, embedded",p99_us,5,0,-3898.9,0.333,0.331,0.348
+throughput,2,closed,1000,64,closed,"driver, embedded",p999_us,5,0,-3546,0.426,0.421,0.461
+throughput,2,closed,1000,64,closed,"driver, embedded",owner0_p99_us,5,0,-3790,0.343,0.330,0.348
+throughput,2,closed,1000,64,closed,"driver, embedded",owner1_p99_us,5,0,-3951,0.330,0.327,0.348
+throughput,2,closed,1000,64,closed,"driver, embedded",server_cpu_ms,0,5,22.9221,1.006,1.005,1.014
+throughput,2,closed,1000,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-0.646083,0.848,0.838,0.882
+throughput,2,closed,1000,64,closed,"driver, embedded",voluntary,5,0,-154689,0.001,0.001,0.001
+throughput,2,closed,1000,64,closed,"backend, thread",per_second,0,5,-162084,0.743,0.713,0.782
+throughput,2,closed,1000,64,closed,"backend, thread",conn_min,0,5,-332,0.732,0.650,0.772
+throughput,2,closed,1000,64,closed,"backend, thread",p50_us,0,5,320.1,1.258,1.224,1.276
+throughput,2,closed,1000,64,closed,"backend, thread",p99_us,0,5,2403.7,1.671,1.648,1.825
+throughput,2,closed,1000,64,closed,"backend, thread",p999_us,0,5,2034,1.464,1.392,1.548
+throughput,2,closed,1000,64,closed,"backend, thread",owner0_p99_us,0,5,2399.7,1.673,1.589,1.759
+throughput,2,closed,1000,64,closed,"backend, thread",owner1_p99_us,0,5,2412.4,1.686,1.651,1.940
+throughput,2,closed,1000,64,closed,"backend, thread",server_cpu_ms,1,4,35.6847,1.009,1.000,1.014
+throughput,2,closed,1000,64,closed,"backend, thread",cpu_us_per_reply,0,5,1.11418,1.355,1.292,1.402
+throughput,2,closed,1000,64,closed,"backend, thread",voluntary,0,5,74011,1.915,1.487,2.223
+throughput,2,closed,1000,64,closed,"backend, worker",per_second,0,5,-173700,0.761,0.712,0.783
+throughput,2,closed,1000,64,closed,"backend, worker",conn_min,0,5,-355,0.755,0.708,0.776
+throughput,2,closed,1000,64,closed,"backend, worker",p50_us,0,5,456.6,1.333,1.291,1.430
+throughput,2,closed,1000,64,closed,"backend, worker",p99_us,0,5,432.5,1.277,1.215,1.315
+throughput,2,closed,1000,64,closed,"backend, worker",p999_us,1,4,141,1.057,0.933,1.221
+throughput,2,closed,1000,64,closed,"backend, worker",owner0_p99_us,0,5,428.3,1.275,1.191,1.334
+throughput,2,closed,1000,64,closed,"backend, worker",owner1_p99_us,0,5,442.5,1.284,1.225,1.303
+throughput,2,closed,1000,64,closed,"backend, worker",server_cpu_ms,0,5,8.88451,1.002,1.002,1.004
+throughput,2,closed,1000,64,closed,"backend, worker",cpu_us_per_reply,0,5,0.866714,1.316,1.282,1.407
+throughput,2,closed,1000,64,closed,"backend, worker",voluntary,4,0,-19,0.913,0.614,1.000
+throughput,2,closed,5000,64,closed,"driver, mutex",per_second,5,0,113669,1.222,1.139,1.261
+throughput,2,closed,5000,64,closed,"driver, mutex",conn_min,5,0,57,1.295,1.240,1.378
+throughput,2,closed,5000,64,closed,"driver, mutex",p50_us,0,5,954.3,1.136,1.085,1.209
+throughput,2,closed,5000,64,closed,"driver, mutex",p99_us,5,0,-9960.1,0.479,0.462,0.501
+throughput,2,closed,5000,64,closed,"driver, mutex",p999_us,5,0,-9509.3,0.564,0.514,0.646
+throughput,2,closed,5000,64,closed,"driver, mutex",owner0_p99_us,5,0,-9359.1,0.500,0.476,0.532
+throughput,2,closed,5000,64,closed,"driver, mutex",owner1_p99_us,5,0,-10131,0.478,0.410,0.480
+throughput,2,closed,5000,64,closed,"driver, mutex",server_cpu_ms,1,4,2.78693,1.001,0.997,1.002
+throughput,2,closed,5000,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-0.71206,0.816,0.794,0.879
+throughput,2,closed,5000,64,closed,"driver, mutex",voluntary,5,0,-145626,0.001,0.001,0.001
+throughput,2,closed,5000,64,closed,"driver, embedded",per_second,5,0,97613.5,1.226,1.215,1.304
+throughput,2,closed,5000,64,closed,"driver, embedded",conn_min,5,0,50,1.345,1.280,1.465
+throughput,2,closed,5000,64,closed,"driver, embedded",p50_us,0,5,1223.9,1.141,1.074,1.165
+throughput,2,closed,5000,64,closed,"driver, embedded",p99_us,5,0,-15348,0.418,0.415,0.430
+throughput,2,closed,5000,64,closed,"driver, embedded",p999_us,5,0,-12841.4,0.540,0.508,0.563
+throughput,2,closed,5000,64,closed,"driver, embedded",owner0_p99_us,5,0,-14855.1,0.420,0.408,0.435
+throughput,2,closed,5000,64,closed,"driver, embedded",owner1_p99_us,5,0,-14941.1,0.422,0.412,0.433
+throughput,2,closed,5000,64,closed,"driver, embedded",server_cpu_ms,1,4,8.93151,1.002,1.000,1.008
+throughput,2,closed,5000,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-0.934696,0.815,0.772,0.829
+throughput,2,closed,5000,64,closed,"driver, embedded",voluntary,5,0,-181468,0.001,0.001,0.001
+throughput,2,closed,5000,64,closed,"backend, thread",per_second,0,5,-113060,0.790,0.748,0.820
+throughput,2,closed,5000,64,closed,"backend, thread",conn_min,0,5,-43,0.785,0.697,0.798
+throughput,2,closed,5000,64,closed,"backend, thread",p50_us,0,5,1721.8,1.247,1.216,1.298
+throughput,2,closed,5000,64,closed,"backend, thread",p99_us,0,5,7003.5,1.356,1.182,1.478
+throughput,2,closed,5000,64,closed,"backend, thread",p999_us,0,5,4928.7,1.213,1.148,1.341
+throughput,2,closed,5000,64,closed,"backend, thread",owner0_p99_us,0,5,7129.9,1.376,1.142,1.543
+throughput,2,closed,5000,64,closed,"backend, thread",owner1_p99_us,0,5,5878.7,1.316,1.225,1.424
+throughput,2,closed,5000,64,closed,"backend, thread",server_cpu_ms,2,3,2.50845,1.001,0.995,1.002
+throughput,2,closed,5000,64,closed,"backend, thread",cpu_us_per_reply,0,5,1.03363,1.267,1.215,1.337
+throughput,2,closed,5000,64,closed,"backend, thread",voluntary,0,5,35420,1.239,1.194,1.305
+throughput,2,closed,5000,64,closed,"backend, worker",per_second,0,5,-142396,0.782,0.758,0.875
+throughput,2,closed,5000,64,closed,"backend, worker",conn_min,0,5,-58,0.781,0.756,0.876
+throughput,2,closed,5000,64,closed,"backend, worker",p50_us,0,5,2075.1,1.281,1.149,1.312
+throughput,2,closed,5000,64,closed,"backend, worker",p99_us,1,4,2070,1.225,0.981,1.246
+throughput,2,closed,5000,64,closed,"backend, worker",p999_us,1,4,2350,1.202,0.903,1.334
+throughput,2,closed,5000,64,closed,"backend, worker",owner0_p99_us,1,4,1830.9,1.215,0.914,1.243
+throughput,2,closed,5000,64,closed,"backend, worker",owner1_p99_us,0,5,2061.9,1.225,1.052,1.333
+throughput,2,closed,5000,64,closed,"backend, worker",server_cpu_ms,0,5,6.24914,1.002,1.001,1.005
+throughput,2,closed,5000,64,closed,"backend, worker",cpu_us_per_reply,0,5,0.830818,1.282,1.149,1.321
+throughput,2,closed,5000,64,closed,"backend, worker",voluntary,0,0,0,1.000,1.000,1.000
+throughput,2,closed,1,16384,closed,"driver, mutex",per_second,5,0,65745.5,2.878,2.605,2.888
+throughput,2,closed,1,16384,closed,"driver, mutex",conn_min,5,0,131491,2.878,2.605,2.888
+throughput,2,closed,1,16384,closed,"driver, mutex",p50_us,5,0,-25.5,0.267,0.244,0.691
+throughput,2,closed,1,16384,closed,"driver, mutex",p99_us,5,0,-33.6,0.348,0.331,0.355
+throughput,2,closed,1,16384,closed,"driver, mutex",p999_us,5,0,-37,0.380,0.360,0.422
+throughput,2,closed,1,16384,closed,"driver, mutex",owner0_p99_us,5,0,-33.6,0.348,0.331,0.355
+throughput,2,closed,1,16384,closed,"driver, mutex",server_cpu_ms,4,1,-6.74224,0.995,0.988,1.002
+throughput,2,closed,1,16384,closed,"driver, mutex",cpu_us_per_reply,5,0,-12.2966,0.347,0.345,0.379
+throughput,2,closed,1,16384,closed,"driver, mutex",voluntary,0,5,65126,1.448,1.357,1.516
+throughput,2,closed,1,16384,closed,"driver, embedded",per_second,0,5,-8880.5,0.593,0.591,0.599
+throughput,2,closed,1,16384,closed,"driver, embedded",conn_min,0,5,-17761,0.593,0.591,0.599
+throughput,2,closed,1,16384,closed,"driver, embedded",p50_us,0,5,30.2,1.664,1.647,1.682
+throughput,2,closed,1,16384,closed,"driver, embedded",p99_us,0,5,34,1.608,1.578,1.673
+throughput,2,closed,1,16384,closed,"driver, embedded",p999_us,0,5,250.7,5.096,4.228,5.830
+throughput,2,closed,1,16384,closed,"driver, embedded",owner0_p99_us,0,5,34,1.608,1.578,1.673
+throughput,2,closed,1,16384,closed,"driver, embedded",server_cpu_ms,5,0,-102.882,0.951,0.945,0.954
+throughput,2,closed,1,16384,closed,"driver, embedded",cpu_us_per_reply,0,5,28.3271,1.594,1.594,1.609
+throughput,2,closed,1,16384,closed,"driver, embedded",voluntary,5,0,-45940,0.006,0.006,0.008
+throughput,2,closed,1,16384,closed,"backend, thread",per_second,0,5,-14444.5,0.604,0.558,0.629
+throughput,2,closed,1,16384,closed,"backend, thread",conn_min,0,5,-28889,0.604,0.558,0.629
+throughput,2,closed,1,16384,closed,"backend, thread",p50_us,0,5,10.3,1.296,1.155,3.346
+throughput,2,closed,1,16384,closed,"backend, thread",p99_us,0,5,3.8,1.074,1.070,1.106
+throughput,2,closed,1,16384,closed,"backend, thread",p999_us,0,5,4.2,1.071,1.007,1.170
+throughput,2,closed,1,16384,closed,"backend, thread",owner0_p99_us,0,5,3.8,1.074,1.070,1.106
+throughput,2,closed,1,16384,closed,"backend, thread",server_cpu_ms,0,5,723.862,1.532,1.519,1.534
+throughput,2,closed,1,16384,closed,"backend, thread",cpu_us_per_reply,0,5,28.503,2.515,2.423,2.751
+throughput,2,closed,1,16384,closed,"backend, thread",voluntary,5,0,-101565,0.313,0.290,0.326
+throughput,2,closed,1,16384,closed,"backend, worker",per_second,0,5,-88974,0.128,0.126,0.130
+throughput,2,closed,1,16384,closed,"backend, worker",conn_min,0,5,-177948,0.128,0.126,0.130
+throughput,2,closed,1,16384,closed,"backend, worker",p50_us,0,5,65.9,7.989,7.750,8.053
+throughput,2,closed,1,16384,closed,"backend, worker",p99_us,0,5,71.7,5.057,4.940,5.279
+throughput,2,closed,1,16384,closed,"backend, worker",p999_us,0,5,290,14.242,11.363,16.207
+throughput,2,closed,1,16384,closed,"backend, worker",owner0_p99_us,0,5,71.7,5.057,4.940,5.279
+throughput,2,closed,1,16384,closed,"backend, worker",server_cpu_ms,0,5,622.438,1.457,1.451,1.479
+throughput,2,closed,1,16384,closed,"backend, worker",cpu_us_per_reply,0,5,69.1592,11.442,11.207,11.598
+throughput,2,closed,1,16384,closed,"backend, worker",voluntary,5,0,-213715,0.001,0.001,0.002
+throughput,2,closed,64,16384,closed,"driver, mutex",per_second,5,0,57559,1.186,1.161,1.198
+throughput,2,closed,64,16384,closed,"driver, mutex",conn_min,5,0,2072,1.222,1.196,1.223
+throughput,2,closed,64,16384,closed,"driver, mutex",p50_us,5,0,-9.3,0.948,0.946,0.959
+throughput,2,closed,64,16384,closed,"driver, mutex",p99_us,5,0,-265.1,0.430,0.427,0.489
+throughput,2,closed,64,16384,closed,"driver, mutex",p999_us,5,0,-345.3,0.430,0.202,0.516
+throughput,2,closed,64,16384,closed,"driver, mutex",owner0_p99_us,5,0,-260.7,0.432,0.423,0.486
+throughput,2,closed,64,16384,closed,"driver, mutex",owner1_p99_us,5,0,-262.4,0.432,0.423,0.491
+throughput,2,closed,64,16384,closed,"driver, mutex",server_cpu_ms,0,5,102.854,1.027,1.022,1.028
+throughput,2,closed,64,16384,closed,"driver, mutex",cpu_us_per_reply,5,0,-0.839085,0.866,0.857,0.880
+throughput,2,closed,64,16384,closed,"driver, mutex",voluntary,5,0,-171429,0.004,0.002,0.010
+throughput,2,closed,64,16384,closed,"driver, embedded",per_second,4,1,3159,1.012,1.000,1.023
+throughput,2,closed,64,16384,closed,"driver, embedded",conn_min,5,0,580,1.079,1.052,1.137
+throughput,2,closed,64,16384,closed,"driver, embedded",p50_us,0,5,69.2,1.374,1.330,1.405
+throughput,2,closed,64,16384,closed,"driver, embedded",p99_us,5,0,-235.2,0.587,0.579,0.609
+throughput,2,closed,64,16384,closed,"driver, embedded",p999_us,5,0,-266.8,0.581,0.553,0.940
+throughput,2,closed,64,16384,closed,"driver, embedded",owner0_p99_us,5,0,-232,0.591,0.579,0.610
+throughput,2,closed,64,16384,closed,"driver, embedded",owner1_p99_us,5,0,-237.9,0.585,0.579,0.608
+throughput,2,closed,64,16384,closed,"driver, embedded",server_cpu_ms,0,5,37.6498,1.010,1.009,1.011
+throughput,2,closed,64,16384,closed,"driver, embedded",cpu_us_per_reply,3,2,-0.0207659,0.997,0.987,1.011
+throughput,2,closed,64,16384,closed,"driver, embedded",voluntary,5,0,-194056,0.001,0.001,0.001
+throughput,2,closed,64,16384,closed,"backend, thread",per_second,0,5,-50088,0.838,0.827,0.851
+throughput,2,closed,64,16384,closed,"backend, thread",conn_min,0,5,-2152,0.773,0.732,0.793
+throughput,2,closed,64,16384,closed,"backend, thread",p50_us,0,5,5.3,1.030,1.011,1.078
+throughput,2,closed,64,16384,closed,"backend, thread",p99_us,0,5,108.4,1.234,1.198,1.244
+throughput,2,closed,64,16384,closed,"backend, thread",p999_us,2,3,25.5,1.042,0.463,1.121
+throughput,2,closed,64,16384,closed,"backend, thread",owner0_p99_us,0,5,104.5,1.226,1.199,1.247
+throughput,2,closed,64,16384,closed,"backend, thread",owner1_p99_us,0,5,111.5,1.242,1.197,1.249
+throughput,2,closed,64,16384,closed,"backend, thread",server_cpu_ms,0,5,82.133,1.021,1.018,1.023
+throughput,2,closed,64,16384,closed,"backend, thread",cpu_us_per_reply,0,5,1.34319,1.216,1.201,1.231
+throughput,2,closed,64,16384,closed,"backend, thread",voluntary,0,5,22472,1.131,1.090,1.249
+throughput,2,closed,64,16384,closed,"backend, worker",per_second,0,5,-102900,0.720,0.710,0.723
+throughput,2,closed,64,16384,closed,"backend, worker",conn_min,0,5,-3505,0.694,0.681,0.697
+throughput,2,closed,64,16384,closed,"backend, worker",p50_us,0,5,85.1,1.498,1.482,1.514
+throughput,2,closed,64,16384,closed,"backend, worker",p99_us,0,5,134.2,1.673,1.483,1.713
+throughput,2,closed,64,16384,closed,"backend, worker",p999_us,0,5,78.8,1.270,1.215,2.032
+throughput,2,closed,64,16384,closed,"backend, worker",owner0_p99_us,0,5,133,1.668,1.489,1.711
+throughput,2,closed,64,16384,closed,"backend, worker",owner1_p99_us,0,5,135,1.676,1.478,1.716
+throughput,2,closed,64,16384,closed,"backend, worker",server_cpu_ms,0,5,20.0761,1.005,1.004,1.006
+throughput,2,closed,64,16384,closed,"backend, worker",cpu_us_per_reply,0,5,2.13792,1.395,1.390,1.417
+throughput,2,closed,64,16384,closed,"backend, worker",voluntary,5,0,-544,0.269,0.125,0.565
+throughput,2,closed,1000,16384,closed,"driver, mutex",per_second,5,0,50131.5,1.164,1.128,1.221
+throughput,2,closed,1000,16384,closed,"driver, mutex",conn_min,5,0,114,1.192,1.173,1.272
+throughput,2,closed,1000,16384,closed,"driver, mutex",p50_us,0,5,361.8,1.147,1.134,1.152
+throughput,2,closed,1000,16384,closed,"driver, mutex",p99_us,5,0,-5273.5,0.372,0.348,0.389
+throughput,2,closed,1000,16384,closed,"driver, mutex",p999_us,5,0,-5134.1,0.468,0.455,0.502
+throughput,2,closed,1000,16384,closed,"driver, mutex",owner0_p99_us,5,0,-5215.2,0.377,0.345,0.405
+throughput,2,closed,1000,16384,closed,"driver, mutex",owner1_p99_us,5,0,-5396.2,0.362,0.351,0.393
+throughput,2,closed,1000,16384,closed,"driver, mutex",server_cpu_ms,0,5,120.766,1.031,1.016,1.068
+throughput,2,closed,1000,16384,closed,"driver, mutex",cpu_us_per_reply,5,0,-0.724196,0.886,0.870,0.901
+throughput,2,closed,1000,16384,closed,"driver, mutex",voluntary,5,0,-136877,0.002,0.001,0.002
+throughput,2,closed,1000,16384,closed,"driver, embedded",per_second,5,0,41869.5,1.157,1.153,1.194
+throughput,2,closed,1000,16384,closed,"driver, embedded",conn_min,5,0,112,1.224,1.164,1.391
+throughput,2,closed,1000,16384,closed,"driver, embedded",p50_us,0,5,670.2,1.256,1.186,1.258
+throughput,2,closed,1000,16384,closed,"driver, embedded",p99_us,5,0,-5467.7,0.393,0.386,0.596
+throughput,2,closed,1000,16384,closed,"driver, embedded",p999_us,5,0,-3761.4,0.599,0.544,0.666
+throughput,2,closed,1000,16384,closed,"driver, embedded",owner0_p99_us,5,0,-5437.4,0.394,0.384,0.588
+throughput,2,closed,1000,16384,closed,"driver, embedded",owner1_p99_us,5,0,-5497.1,0.392,0.389,0.610
+throughput,2,closed,1000,16384,closed,"driver, embedded",server_cpu_ms,1,4,23.7698,1.006,0.999,1.008
+throughput,2,closed,1000,16384,closed,"driver, embedded",cpu_us_per_reply,5,0,-0.99813,0.866,0.838,0.874
+throughput,2,closed,1000,16384,closed,"driver, embedded",voluntary,5,0,-188197,0.001,0.001,0.001
+throughput,2,closed,1000,16384,closed,"backend, thread",per_second,0,5,-36486.5,0.880,0.849,0.920
+throughput,2,closed,1000,16384,closed,"backend, thread",conn_min,0,5,-107,0.823,0.741,0.958
+throughput,2,closed,1000,16384,closed,"backend, thread",p50_us,0,5,174,1.071,1.063,1.082
+throughput,2,closed,1000,16384,closed,"backend, thread",p99_us,2,3,529.9,1.063,0.913,1.105
+throughput,2,closed,1000,16384,closed,"backend, thread",p999_us,4,1,-423,0.956,0.721,1.019
+throughput,2,closed,1000,16384,closed,"backend, thread",owner0_p99_us,2,3,605.6,1.073,0.948,1.116
+throughput,2,closed,1000,16384,closed,"backend, thread",owner1_p99_us,1,4,444.7,1.053,0.897,1.093
+throughput,2,closed,1000,16384,closed,"backend, thread",server_cpu_ms,0,5,127.776,1.033,1.011,1.064
+throughput,2,closed,1000,16384,closed,"backend, thread",cpu_us_per_reply,0,5,1.09875,1.173,1.153,1.204
+throughput,2,closed,1000,16384,closed,"backend, thread",voluntary,0,5,51320,1.374,1.156,1.596
+throughput,2,closed,1000,16384,closed,"backend, worker",per_second,0,5,-45241,0.873,0.865,0.878
+throughput,2,closed,1000,16384,closed,"backend, worker",conn_min,0,5,-97,0.863,0.855,0.876
+throughput,2,closed,1000,16384,closed,"backend, worker",p50_us,0,5,473.4,1.169,1.131,1.173
+throughput,2,closed,1000,16384,closed,"backend, worker",p99_us,1,4,351.8,1.111,0.938,1.771
+throughput,2,closed,1000,16384,closed,"backend, worker",p999_us,1,4,1080.1,1.237,0.853,1.352
+throughput,2,closed,1000,16384,closed,"backend, worker",owner0_p99_us,1,4,346.3,1.108,0.923,1.819
+throughput,2,closed,1000,16384,closed,"backend, worker",owner1_p99_us,1,4,374.2,1.117,0.989,1.697
+throughput,2,closed,1000,16384,closed,"backend, worker",server_cpu_ms,1,4,5.82589,1.001,0.999,1.002
+throughput,2,closed,1000,16384,closed,"backend, worker",cpu_us_per_reply,0,5,0.824818,1.147,1.138,1.159
+throughput,2,closed,1000,16384,closed,"backend, worker",voluntary,2,0,0,1.000,0.598,1.000
+throughput,2,closed,5000,16384,closed,"driver, mutex",per_second,5,0,21487.5,1.100,1.046,1.138
+throughput,2,closed,5000,16384,closed,"driver, mutex",conn_min,5,0,18,1.254,1.215,1.307
+throughput,2,closed,5000,16384,closed,"driver, mutex",p50_us,0,5,4999.3,1.311,1.256,1.423
+throughput,2,closed,5000,16384,closed,"driver, mutex",p99_us,5,0,-24053.9,0.510,0.476,0.574
+throughput,2,closed,5000,16384,closed,"driver, mutex",p999_us,5,0,-21419.3,0.580,0.493,0.649
+throughput,2,closed,5000,16384,closed,"driver, mutex",owner0_p99_us,5,0,-21726.9,0.562,0.486,0.629
+throughput,2,closed,5000,16384,closed,"driver, mutex",owner1_p99_us,5,0,-25133.4,0.485,0.471,0.500
+throughput,2,closed,5000,16384,closed,"driver, mutex",server_cpu_ms,1,4,15.2247,1.004,1.000,1.006
+throughput,2,closed,5000,16384,closed,"driver, mutex",cpu_us_per_reply,5,0,-0.792971,0.914,0.879,0.960
+throughput,2,closed,5000,16384,closed,"driver, mutex",voluntary,5,0,-184624,0.001,0.001,0.001
+throughput,2,closed,5000,16384,closed,"driver, embedded",per_second,5,0,37341,1.196,1.137,1.237
+throughput,2,closed,5000,16384,closed,"driver, embedded",conn_min,5,0,40,1.800,1.324,2.136
+throughput,2,closed,5000,16384,closed,"driver, embedded",p50_us,0,5,3940.7,1.230,1.162,1.295
+throughput,2,closed,5000,16384,closed,"driver, embedded",p99_us,5,0,-26826.1,0.472,0.430,0.504
+throughput,2,closed,5000,16384,closed,"driver, embedded",p999_us,5,0,-24168,0.548,0.476,0.598
+throughput,2,closed,5000,16384,closed,"driver, embedded",owner0_p99_us,5,0,-26894.4,0.469,0.422,0.496
+throughput,2,closed,5000,16384,closed,"driver, embedded",owner1_p99_us,5,0,-26920.7,0.471,0.448,0.537
+throughput,2,closed,5000,16384,closed,"driver, embedded",server_cpu_ms,1,4,9.43518,1.002,1.000,1.004
+throughput,2,closed,5000,16384,closed,"driver, embedded",cpu_us_per_reply,5,0,-1.63213,0.838,0.808,0.882
+throughput,2,closed,5000,16384,closed,"driver, embedded",voluntary,5,0,-184888,0.001,0.001,0.001
+throughput,2,closed,5000,16384,closed,"backend, thread",per_second,0,5,-17982.5,0.917,0.877,0.936
+throughput,2,closed,5000,16384,closed,"backend, thread",conn_min,0,5,-22,0.694,0.587,0.892
+throughput,2,closed,5000,16384,closed,"backend, thread",p50_us,0,5,1493.5,1.095,1.079,1.166
+throughput,2,closed,5000,16384,closed,"backend, thread",p99_us,0,5,2139.1,1.043,1.022,1.105
+throughput,2,closed,5000,16384,closed,"backend, thread",p999_us,0,5,2464.2,1.050,1.011,1.117
+throughput,2,closed,5000,16384,closed,"backend, thread",owner0_p99_us,1,4,3012.2,1.060,1.000,1.155
+throughput,2,closed,5000,16384,closed,"backend, thread",owner1_p99_us,1,4,1190.2,1.024,0.976,1.042
+throughput,2,closed,5000,16384,closed,"backend, thread",server_cpu_ms,1,4,11.2313,1.003,0.997,1.006
+throughput,2,closed,5000,16384,closed,"backend, thread",cpu_us_per_reply,0,5,0.874155,1.094,1.074,1.138
+throughput,2,closed,5000,16384,closed,"backend, thread",voluntary,2,3,263,1.001,0.955,1.028
+throughput,2,closed,5000,16384,closed,"backend, worker",per_second,1,4,-8451.5,0.964,0.937,1.049
+throughput,2,closed,5000,16384,closed,"backend, worker",conn_min,1,3,-3,0.968,0.938,1.044
+throughput,2,closed,5000,16384,closed,"backend, worker",p50_us,1,4,1007.7,1.048,0.946,1.090
+throughput,2,closed,5000,16384,closed,"backend, worker",p99_us,4,1,-1044.7,0.957,0.833,1.035
+throughput,2,closed,5000,16384,closed,"backend, worker",p999_us,2,3,162.8,1.006,0.958,1.132
+throughput,2,closed,5000,16384,closed,"backend, worker",owner0_p99_us,4,1,-2155.3,0.925,0.772,1.025
+throughput,2,closed,5000,16384,closed,"backend, worker",owner1_p99_us,3,2,-485.6,0.980,0.957,1.126
+throughput,2,closed,5000,16384,closed,"backend, worker",server_cpu_ms,1,4,8.06595,1.002,0.997,1.003
+throughput,2,closed,5000,16384,closed,"backend, worker",cpu_us_per_reply,1,4,0.334012,1.039,0.954,1.069
+throughput,2,closed,5000,16384,closed,"backend, worker",voluntary,1,1,0,1.000,0.995,1.005
+throughput,2,paced,64,64,20000,"driver, mutex",per_second,1,0,0,1.000,1.000,1.001
+throughput,2,paced,64,64,20000,"driver, mutex",conn_min,1,0,0,1.000,1.000,1.002
+throughput,2,paced,64,64,20000,"driver, mutex",p50_us,5,0,-10.3,0.778,0.730,0.827
+throughput,2,paced,64,64,20000,"driver, mutex",p99_us,5,0,-61.3,0.720,0.710,0.887
+throughput,2,paced,64,64,20000,"driver, mutex",p999_us,4,1,-100.8,0.711,0.611,1.089
+throughput,2,paced,64,64,20000,"driver, mutex",owner0_p99_us,5,0,-59.5,0.735,0.713,0.920
+throughput,2,paced,64,64,20000,"driver, mutex",owner1_p99_us,5,0,-59.4,0.725,0.695,0.849
+throughput,2,paced,64,64,20000,"driver, mutex",server_cpu_ms,5,0,-18.1005,0.903,0.890,0.922
+throughput,2,paced,64,64,20000,"driver, mutex",cpu_us_per_reply,5,0,-0.454855,0.903,0.890,0.922
+throughput,2,paced,64,64,20000,"driver, mutex",voluntary,5,0,-5137,0.590,0.559,0.629
+throughput,2,paced,64,64,20000,"driver, embedded",per_second,4,1,5,1.000,1.000,1.001
+throughput,2,paced,64,64,20000,"driver, embedded",conn_min,3,1,1,1.002,0.998,1.002
+throughput,2,paced,64,64,20000,"driver, embedded",p50_us,5,0,-4.6,0.930,0.909,0.980
+throughput,2,paced,64,64,20000,"driver, embedded",p99_us,0,5,41.7,1.278,1.175,1.318
+throughput,2,paced,64,64,20000,"driver, embedded",p999_us,3,2,-23.7,0.912,0.812,1.017
+throughput,2,paced,64,64,20000,"driver, embedded",owner0_p99_us,0,5,44.7,1.294,1.201,1.357
+throughput,2,paced,64,64,20000,"driver, embedded",owner1_p99_us,0,5,39.1,1.257,1.151,1.308
+throughput,2,paced,64,64,20000,"driver, embedded",server_cpu_ms,0,5,779.095,2.435,2.319,2.596
+throughput,2,paced,64,64,20000,"driver, embedded",cpu_us_per_reply,0,5,19.4657,2.434,2.318,2.596
+throughput,2,paced,64,64,20000,"driver, embedded",voluntary,5,0,-13579,0.286,0.263,0.314
+throughput,2,paced,64,64,20000,"backend, thread",per_second,2,1,0,1.000,0.999,1.000
+throughput,2,paced,64,64,20000,"backend, thread",conn_min,0,1,0,1.000,0.998,1.000
+throughput,2,paced,64,64,20000,"backend, thread",p50_us,0,5,19.9,1.433,1.394,1.502
+throughput,2,paced,64,64,20000,"backend, thread",p99_us,5,0,-64.1,0.708,0.638,0.752
+throughput,2,paced,64,64,20000,"backend, thread",p999_us,5,0,-82.3,0.767,0.611,0.912
+throughput,2,paced,64,64,20000,"backend, thread",owner0_p99_us,5,0,-63.2,0.712,0.635,0.763
+throughput,2,paced,64,64,20000,"backend, thread",owner1_p99_us,5,0,-64,0.725,0.637,0.748
+throughput,2,paced,64,64,20000,"backend, thread",server_cpu_ms,0,5,355.59,2.899,2.865,3.117
+throughput,2,paced,64,64,20000,"backend, thread",cpu_us_per_reply,0,5,8.8908,2.898,2.867,3.115
+throughput,2,paced,64,64,20000,"backend, thread",voluntary,0,5,6005,1.479,1.366,1.585
+throughput,2,paced,64,64,20000,"backend, worker",per_second,3,2,5,1.000,1.000,1.001
+throughput,2,paced,64,64,20000,"backend, worker",conn_min,1,1,0,1.000,0.998,1.002
+throughput,2,paced,64,64,20000,"backend, worker",p50_us,0,5,26.6,1.743,1.658,1.824
+throughput,2,paced,64,64,20000,"backend, worker",p99_us,0,5,32.2,1.197,1.013,1.293
+throughput,2,paced,64,64,20000,"backend, worker",p999_us,2,3,3.5,1.015,0.680,1.051
+throughput,2,paced,64,64,20000,"backend, worker",owner0_p99_us,0,5,32.4,1.197,1.003,1.296
+throughput,2,paced,64,64,20000,"backend, worker",owner1_p99_us,0,5,32.2,1.198,1.040,1.286
+throughput,2,paced,64,64,20000,"backend, worker",server_cpu_ms,0,5,1161.2,7.975,7.559,8.334
+throughput,2,paced,64,64,20000,"backend, worker",cpu_us_per_reply,0,5,29.0286,7.971,7.561,8.332
+throughput,2,paced,64,64,20000,"backend, worker",voluntary,5,0,-2381,0.681,0.665,0.787
+throughput,2,paced,1000,64,20000,"driver, mutex",per_second,1,4,-5,1.000,0.999,1.000
+throughput,2,paced,1000,64,20000,"driver, mutex",conn_min,1,2,0,1.000,0.975,1.026
+throughput,2,paced,1000,64,20000,"driver, mutex",p50_us,5,0,-15.7,0.687,0.663,0.728
+throughput,2,paced,1000,64,20000,"driver, mutex",p99_us,5,0,-61.8,0.730,0.545,0.780
+throughput,2,paced,1000,64,20000,"driver, mutex",p999_us,4,1,-102.3,0.739,0.606,1.038
+throughput,2,paced,1000,64,20000,"driver, mutex",owner0_p99_us,5,0,-65.2,0.717,0.529,0.773
+throughput,2,paced,1000,64,20000,"driver, mutex",owner1_p99_us,5,0,-59.6,0.738,0.566,0.783
+throughput,2,paced,1000,64,20000,"driver, mutex",server_cpu_ms,4,1,-18.4097,0.914,0.867,1.022
+throughput,2,paced,1000,64,20000,"driver, mutex",cpu_us_per_reply,4,1,-0.457803,0.914,0.868,1.022
+throughput,2,paced,1000,64,20000,"driver, mutex",voluntary,5,0,-5047,0.582,0.558,0.596
+throughput,2,paced,1000,64,20000,"driver, embedded",per_second,3,2,1.5,1.000,1.000,1.001
+throughput,2,paced,1000,64,20000,"driver, embedded",conn_min,2,1,0,1.000,0.975,1.026
+throughput,2,paced,1000,64,20000,"driver, embedded",p50_us,0,5,13.9,1.210,1.056,1.869
+throughput,2,paced,1000,64,20000,"driver, embedded",p99_us,0,5,59.5,1.407,1.368,1.492
+throughput,2,paced,1000,64,20000,"driver, embedded",p999_us,2,3,47.5,1.224,0.669,1.527
+throughput,2,paced,1000,64,20000,"driver, embedded",owner0_p99_us,0,5,65.5,1.465,1.383,1.485
+throughput,2,paced,1000,64,20000,"driver, embedded",owner1_p99_us,0,5,56.1,1.362,1.354,1.503
+throughput,2,paced,1000,64,20000,"driver, embedded",server_cpu_ms,0,5,453.803,1.717,1.686,1.806
+throughput,2,paced,1000,64,20000,"driver, embedded",cpu_us_per_reply,0,5,11.3341,1.717,1.687,1.806
+throughput,2,paced,1000,64,20000,"driver, embedded",voluntary,5,0,-17096,0.163,0.159,0.166
+throughput,2,paced,1000,64,20000,"backend, thread",per_second,1,3,-9.5,1.000,0.999,1.000
+throughput,2,paced,1000,64,20000,"backend, thread",conn_min,0,2,0,1.000,0.975,1.000
+throughput,2,paced,1000,64,20000,"backend, thread",p50_us,0,5,16.4,1.329,1.311,1.383
+throughput,2,paced,1000,64,20000,"backend, thread",p99_us,5,0,-77.2,0.662,0.590,0.686
+throughput,2,paced,1000,64,20000,"backend, thread",p999_us,5,0,-114.2,0.650,0.452,0.986
+throughput,2,paced,1000,64,20000,"backend, thread",owner0_p99_us,5,0,-80.3,0.651,0.583,0.687
+throughput,2,paced,1000,64,20000,"backend, thread",owner1_p99_us,5,0,-72.6,0.663,0.600,0.696
+throughput,2,paced,1000,64,20000,"backend, thread",server_cpu_ms,0,5,424.576,2.940,2.910,3.086
+throughput,2,paced,1000,64,20000,"backend, thread",cpu_us_per_reply,0,5,10.6198,2.941,2.912,3.088
+throughput,2,paced,1000,64,20000,"backend, thread",voluntary,0,5,8071,1.652,1.532,1.770
+throughput,2,paced,1000,64,20000,"backend, worker",per_second,2,2,0,1.000,1.000,1.001
+throughput,2,paced,1000,64,20000,"backend, worker",conn_min,2,2,0,1.000,0.975,1.026
+throughput,2,paced,1000,64,20000,"backend, worker",p50_us,0,5,47.1,2.427,2.006,3.638
+throughput,2,paced,1000,64,20000,"backend, worker",p99_us,0,5,45.2,1.279,1.207,1.616
+throughput,2,paced,1000,64,20000,"backend, worker",p999_us,3,2,-17.7,0.935,0.859,1.275
+throughput,2,paced,1000,64,20000,"backend, worker",owner0_p99_us,0,5,47.8,1.301,1.207,1.665
+throughput,2,paced,1000,64,20000,"backend, worker",owner1_p99_us,0,5,44.4,1.272,1.209,1.591
+throughput,2,paced,1000,64,20000,"backend, worker",server_cpu_ms,0,5,888.897,5.558,5.197,5.964
+throughput,2,paced,1000,64,20000,"backend, worker",cpu_us_per_reply,0,5,22.22,5.555,5.197,5.964
+throughput,2,paced,1000,64,20000,"backend, worker",voluntary,5,0,-3662,0.473,0.438,0.478
+throughput,2,paced,5000,64,20000,"driver, mutex",per_second,4,0,10,1.000,1.000,1.001
+throughput,2,paced,5000,64,20000,"driver, mutex",conn_min,1,0,0,1.000,1.000,1.143
+throughput,2,paced,5000,64,20000,"driver, mutex",p50_us,5,0,-14.6,0.692,0.683,0.709
+throughput,2,paced,5000,64,20000,"driver, mutex",p99_us,5,0,-66.8,0.706,0.635,0.805
+throughput,2,paced,5000,64,20000,"driver, mutex",p999_us,5,0,-180.2,0.568,0.490,0.728
+throughput,2,paced,5000,64,20000,"driver, mutex",owner0_p99_us,5,0,-74.3,0.666,0.650,0.794
+throughput,2,paced,5000,64,20000,"driver, mutex",owner1_p99_us,5,0,-71.8,0.685,0.616,0.823
+throughput,2,paced,5000,64,20000,"driver, mutex",server_cpu_ms,5,0,-22.7323,0.903,0.894,0.920
+throughput,2,paced,5000,64,20000,"driver, mutex",cpu_us_per_reply,5,0,-0.570298,0.902,0.894,0.920
+throughput,2,paced,5000,64,20000,"driver, mutex",voluntary,5,0,-5233,0.606,0.541,0.672
+throughput,2,paced,5000,64,20000,"driver, embedded",per_second,2,1,0,1.000,1.000,1.000
+throughput,2,paced,5000,64,20000,"driver, embedded",conn_min,2,0,0,1.000,1.000,1.143
+throughput,2,paced,5000,64,20000,"driver, embedded",p50_us,0,5,73.5,2.130,1.970,2.154
+throughput,2,paced,5000,64,20000,"driver, embedded",p99_us,0,5,64.9,1.416,1.288,1.441
+throughput,2,paced,5000,64,20000,"driver, embedded",p999_us,1,4,47.8,1.197,0.773,1.964
+throughput,2,paced,5000,64,20000,"driver, embedded",owner0_p99_us,0,5,64.6,1.413,1.299,1.460
+throughput,2,paced,5000,64,20000,"driver, embedded",owner1_p99_us,0,5,64.5,1.408,1.273,1.462
+throughput,2,paced,5000,64,20000,"driver, embedded",server_cpu_ms,0,5,400.639,1.536,1.459,1.634
+throughput,2,paced,5000,64,20000,"driver, embedded",cpu_us_per_reply,0,5,10.0199,1.536,1.459,1.634
+throughput,2,paced,5000,64,20000,"driver, embedded",voluntary,5,0,-18913,0.146,0.144,0.159
+throughput,2,paced,5000,64,20000,"backend, thread",per_second,1,3,-5,1.000,1.000,1.000
+throughput,2,paced,5000,64,20000,"backend, thread",conn_min,0,3,-1,0.875,0.875,1.000
+throughput,2,paced,5000,64,20000,"backend, thread",p50_us,0,5,17.2,1.355,1.313,1.407
+throughput,2,paced,5000,64,20000,"backend, thread",p99_us,5,0,-66.4,0.700,0.686,0.787
+throughput,2,paced,5000,64,20000,"backend, thread",p999_us,5,0,-170.5,0.564,0.441,0.881
+throughput,2,paced,5000,64,20000,"backend, thread",owner0_p99_us,5,0,-69.2,0.695,0.672,0.747
+throughput,2,paced,5000,64,20000,"backend, thread",owner1_p99_us,5,0,-65.5,0.700,0.683,0.821
+throughput,2,paced,5000,64,20000,"backend, thread",server_cpu_ms,0,5,521.742,3.238,2.932,3.305
+throughput,2,paced,5000,64,20000,"backend, thread",cpu_us_per_reply,0,5,13.0453,3.237,2.933,3.306
+throughput,2,paced,5000,64,20000,"backend, thread",voluntary,0,5,9414,1.733,1.457,1.775
+throughput,2,paced,5000,64,20000,"backend, worker",per_second,0,3,-5,1.000,0.999,1.000
+throughput,2,paced,5000,64,20000,"backend, worker",conn_min,0,2,0,1.000,0.875,1.000
+throughput,2,paced,5000,64,20000,"backend, worker",p50_us,0,5,103.4,4.073,3.946,4.243
+throughput,2,paced,5000,64,20000,"backend, worker",p99_us,0,5,60.2,1.380,1.228,1.539
+throughput,2,paced,5000,64,20000,"backend, worker",p999_us,0,5,89.2,1.391,1.178,1.549
+throughput,2,paced,5000,64,20000,"backend, worker",owner0_p99_us,0,5,67.7,1.456,1.236,1.532
+throughput,2,paced,5000,64,20000,"backend, worker",owner1_p99_us,0,5,65.1,1.418,1.216,1.555
+throughput,2,paced,5000,64,20000,"backend, worker",server_cpu_ms,0,5,940.321,5.450,5.300,5.529
+throughput,2,paced,5000,64,20000,"backend, worker",cpu_us_per_reply,0,5,23.5192,5.455,5.301,5.529
+throughput,2,paced,5000,64,20000,"backend, worker",voluntary,5,0,-5073,0.389,0.378,0.464
+throughput,2,closed-tcp,64,64,closed,"driver, mutex",per_second,5,0,77519,1.279,1.263,1.281
+throughput,2,closed-tcp,64,64,closed,"driver, mutex",conn_min,5,0,3115,1.395,1.270,1.894
+throughput,2,closed-tcp,64,64,closed,"driver, mutex",p50_us,0,5,6.3,1.036,1.034,1.039
+throughput,2,closed-tcp,64,64,closed,"driver, mutex",p99_us,5,0,-246.8,0.450,0.428,0.476
+throughput,2,closed-tcp,64,64,closed,"driver, mutex",p999_us,5,0,-228,0.553,0.511,0.584
+throughput,2,closed-tcp,64,64,closed,"driver, mutex",owner0_p99_us,5,0,-256.2,0.443,0.423,0.472
+throughput,2,closed-tcp,64,64,closed,"driver, mutex",owner1_p99_us,5,0,-223.4,0.480,0.433,0.504
+throughput,2,closed-tcp,64,64,closed,"driver, mutex",server_cpu_ms,0,5,4.45334,1.001,1.000,1.003
+throughput,2,closed-tcp,64,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-1.56511,0.783,0.781,0.792
+throughput,2,closed-tcp,64,64,closed,"driver, mutex",voluntary,5,0,-240251,0.002,0.001,0.003
+throughput,2,closed-tcp,64,64,closed,"driver, embedded",per_second,5,0,21842.5,1.086,1.031,1.110
+throughput,2,closed-tcp,64,64,closed,"driver, embedded",conn_min,5,0,2142,1.329,1.194,1.453
+throughput,2,closed-tcp,64,64,closed,"driver, embedded",p50_us,0,5,1.5,1.007,1.001,1.043
+throughput,2,closed-tcp,64,64,closed,"driver, embedded",p99_us,5,0,-138.2,0.718,0.701,0.747
+throughput,2,closed-tcp,64,64,closed,"driver, embedded",p999_us,5,0,-170.9,0.691,0.597,0.980
+throughput,2,closed-tcp,64,64,closed,"driver, embedded",owner0_p99_us,5,0,-130.4,0.726,0.710,0.736
+throughput,2,closed-tcp,64,64,closed,"driver, embedded",owner1_p99_us,5,0,-132.4,0.722,0.683,0.763
+throughput,2,closed-tcp,64,64,closed,"driver, embedded",server_cpu_ms,0,5,4.80938,1.001,1.001,1.002
+throughput,2,closed-tcp,64,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-0.609015,0.922,0.903,0.971
+throughput,2,closed-tcp,64,64,closed,"driver, embedded",voluntary,5,0,-228036,0.001,0.001,0.001
+throughput,2,closed-tcp,64,64,closed,"backend, thread",per_second,0,5,-23990.5,0.914,0.905,0.925
+throughput,2,closed-tcp,64,64,closed,"backend, thread",conn_min,0,5,-1680,0.795,0.744,0.969
+throughput,2,closed-tcp,64,64,closed,"backend, thread",p50_us,0,5,36.1,1.209,1.205,1.214
+throughput,2,closed-tcp,64,64,closed,"backend, thread",p99_us,0,5,27.7,1.062,1.040,1.147
+throughput,2,closed-tcp,64,64,closed,"backend, thread",p999_us,0,5,20.6,1.039,1.005,1.244
+throughput,2,closed-tcp,64,64,closed,"backend, thread",owner0_p99_us,0,5,16.6,1.036,1.012,1.164
+throughput,2,closed-tcp,64,64,closed,"backend, thread",owner1_p99_us,0,5,54.2,1.127,1.061,1.169
+throughput,2,closed-tcp,64,64,closed,"backend, thread",server_cpu_ms,0,5,11.0502,1.003,1.001,1.004
+throughput,2,closed-tcp,64,64,closed,"backend, thread",cpu_us_per_reply,0,5,0.689286,1.096,1.082,1.108
+throughput,2,closed-tcp,64,64,closed,"backend, thread",voluntary,5,0,-14317,0.941,0.921,0.979
+throughput,2,closed-tcp,64,64,closed,"backend, worker",per_second,0,5,-76465,0.784,0.745,0.791
+throughput,2,closed-tcp,64,64,closed,"backend, worker",conn_min,0,5,-2572,0.767,0.726,0.776
+throughput,2,closed-tcp,64,64,closed,"backend, worker",p50_us,0,5,30.7,1.173,1.170,1.220
+throughput,2,closed-tcp,64,64,closed,"backend, worker",p99_us,0,5,143.2,1.713,1.679,1.763
+throughput,2,closed-tcp,64,64,closed,"backend, worker",p999_us,0,5,97.3,1.354,1.271,1.886
+throughput,2,closed-tcp,64,64,closed,"backend, worker",owner0_p99_us,0,5,143.5,1.724,1.693,1.762
+throughput,2,closed-tcp,64,64,closed,"backend, worker",owner1_p99_us,0,5,143.6,1.711,1.660,1.762
+throughput,2,closed-tcp,64,64,closed,"backend, worker",server_cpu_ms,0,5,9.05624,1.002,1.002,1.003
+throughput,2,closed-tcp,64,64,closed,"backend, worker",cpu_us_per_reply,0,5,1.5753,1.279,1.267,1.346
+throughput,2,closed-tcp,64,64,closed,"backend, worker",voluntary,5,0,-239,0.454,0.274,0.594
+skew,1,busy-100us,64,64,5000,"driver, mutex",per_second,3,1,0.5,1.000,1.000,1.000
+skew,1,busy-100us,64,64,5000,"driver, mutex",conn_min,0,0,0,1.000,1.000,1.000
+skew,1,busy-100us,64,64,5000,"driver, mutex",p50_us,0,5,144.2,1.445,1.329,2.547
+skew,1,busy-100us,64,64,5000,"driver, mutex",p99_us,0,5,2673.4,7.353,7.065,7.413
+skew,1,busy-100us,64,64,5000,"driver, mutex",p999_us,0,5,2328.7,3.228,1.831,7.534
+skew,1,busy-100us,64,64,5000,"driver, mutex",owner0_p99_us,0,5,2768.5,7.311,7.090,7.416
+skew,1,busy-100us,64,64,5000,"driver, mutex",owner1_p99_us,4,1,-4.8,0.908,0.661,1.873
+skew,1,busy-100us,64,64,5000,"driver, mutex",server_cpu_ms,5,0,-41.7394,0.980,0.979,0.981
+skew,1,busy-100us,64,64,5000,"driver, mutex",cpu_us_per_reply,5,0,-4.14103,0.980,0.979,0.980
+skew,1,busy-100us,64,64,5000,"driver, mutex",voluntary,5,0,-9299,0.287,0.277,0.293
+skew,1,busy-100us,64,64,5000,"driver, embedded",per_second,3,2,1,1.000,1.000,1.000
+skew,1,busy-100us,64,64,5000,"driver, embedded",conn_min,0,0,0,1.000,1.000,1.000
+skew,1,busy-100us,64,64,5000,"driver, embedded",p50_us,0,5,86.2,2.266,2.217,3.134
+skew,1,busy-100us,64,64,5000,"driver, embedded",p99_us,0,5,2588.9,5.052,4.666,5.358
+skew,1,busy-100us,64,64,5000,"driver, embedded",p999_us,0,5,2529.8,3.934,1.944,4.476
+skew,1,busy-100us,64,64,5000,"driver, embedded",owner0_p99_us,0,5,2593.6,4.608,4.246,5.260
+skew,1,busy-100us,64,64,5000,"driver, embedded",owner1_p99_us,1,4,39.9,1.395,0.823,2.017
+skew,1,busy-100us,64,64,5000,"driver, embedded",server_cpu_ms,0,5,174.307,1.078,1.037,1.100
+skew,1,busy-100us,64,64,5000,"driver, embedded",cpu_us_per_reply,0,5,17.3372,1.077,1.037,1.100
+skew,1,busy-100us,64,64,5000,"driver, embedded",voluntary,5,0,-11875,0.187,0.147,0.207
+skew,1,busy-100us,64,64,5000,"backend, thread",per_second,3,2,0.5,1.000,1.000,1.000
+skew,1,busy-100us,64,64,5000,"backend, thread",conn_min,0,0,0,1.000,1.000,1.000
+skew,1,busy-100us,64,64,5000,"backend, thread",p50_us,5,0,-257.7,0.207,0.200,0.379
+skew,1,busy-100us,64,64,5000,"backend, thread",p99_us,0,5,224.3,1.532,1.438,1.588
+skew,1,busy-100us,64,64,5000,"backend, thread",p999_us,3,2,-8.8,0.995,0.825,1.778
+skew,1,busy-100us,64,64,5000,"backend, thread",owner0_p99_us,0,5,278,1.616,1.405,1.725
+skew,1,busy-100us,64,64,5000,"backend, thread",owner1_p99_us,0,5,40.5,1.669,1.442,3.190
+skew,1,busy-100us,64,64,5000,"backend, thread",server_cpu_ms,0,5,150.857,1.072,1.068,1.075
+skew,1,busy-100us,64,64,5000,"backend, thread",cpu_us_per_reply,0,5,15.0648,1.072,1.067,1.075
+skew,1,busy-100us,64,64,5000,"backend, thread",voluntary,0,5,1257,1.096,1.040,1.104
+skew,1,busy-100us,64,64,5000,"backend, worker",per_second,3,2,0.5,1.000,1.000,1.000
+skew,1,busy-100us,64,64,5000,"backend, worker",conn_min,0,0,0,1.000,1.000,1.000
+skew,1,busy-100us,64,64,5000,"backend, worker",p50_us,5,0,-292.4,0.337,0.312,0.449
+skew,1,busy-100us,64,64,5000,"backend, worker",p99_us,0,5,161.8,1.052,1.007,1.064
+skew,1,busy-100us,64,64,5000,"backend, worker",p999_us,0,5,152.8,1.046,1.005,1.057
+skew,1,busy-100us,64,64,5000,"backend, worker",owner0_p99_us,0,5,63.3,1.020,1.002,1.079
+skew,1,busy-100us,64,64,5000,"backend, worker",owner1_p99_us,0,5,100.9,3.337,1.401,3.703
+skew,1,busy-100us,64,64,5000,"backend, worker",server_cpu_ms,0,5,373.494,1.182,1.135,1.203
+skew,1,busy-100us,64,64,5000,"backend, worker",cpu_us_per_reply,0,5,37.2805,1.182,1.135,1.203
+skew,1,busy-100us,64,64,5000,"backend, worker",voluntary,5,0,-1031,0.729,0.561,0.793
+skew,1,busy-1ms,64,64,5000,"driver, mutex",per_second,4,0,2.5,1.000,1.000,1.002
+skew,1,busy-1ms,64,64,5000,"driver, mutex",conn_min,0,0,0,1.000,1.000,1.000
+skew,1,busy-1ms,64,64,5000,"driver, mutex",p50_us,2,3,146.5,1.045,0.682,2.395
+skew,1,busy-1ms,64,64,5000,"driver, mutex",p99_us,0,5,15537.2,4.813,4.744,4.907
+skew,1,busy-1ms,64,64,5000,"driver, mutex",p999_us,0,5,18530.2,5.474,5.301,5.595
+skew,1,busy-1ms,64,64,5000,"driver, mutex",owner0_p99_us,0,5,16914.5,5.150,5.004,5.260
+skew,1,busy-1ms,64,64,5000,"driver, mutex",owner1_p99_us,4,1,-11.3,0.793,0.723,1.016
+skew,1,busy-1ms,64,64,5000,"driver, mutex",server_cpu_ms,5,0,-23.989,0.988,0.987,0.990
+skew,1,busy-1ms,64,64,5000,"driver, mutex",cpu_us_per_reply,5,0,-2.39866,0.988,0.985,0.989
+skew,1,busy-1ms,64,64,5000,"driver, mutex",voluntary,5,0,-4899,0.450,0.427,0.462
+skew,1,busy-1ms,64,64,5000,"driver, embedded",per_second,3,2,3.5,1.001,1.000,1.001
+skew,1,busy-1ms,64,64,5000,"driver, embedded",conn_min,0,4,-1,0.994,0.994,1.000
+skew,1,busy-1ms,64,64,5000,"driver, embedded",p50_us,0,5,402.8,3.234,1.568,5.425
+skew,1,busy-1ms,64,64,5000,"driver, embedded",p99_us,0,5,9609.2,2.055,2.021,2.321
+skew,1,busy-1ms,64,64,5000,"driver, embedded",p999_us,0,5,12063,2.317,2.145,2.393
+skew,1,busy-1ms,64,64,5000,"driver, embedded",owner0_p99_us,0,5,10522.4,2.162,2.110,2.183
+skew,1,busy-1ms,64,64,5000,"driver, embedded",owner1_p99_us,0,5,40.5,1.385,1.291,1.694
+skew,1,busy-1ms,64,64,5000,"driver, embedded",server_cpu_ms,0,5,185.47,1.085,1.081,1.089
+skew,1,busy-1ms,64,64,5000,"driver, embedded",cpu_us_per_reply,0,5,18.3824,1.084,1.080,1.089
+skew,1,busy-1ms,64,64,5000,"driver, embedded",voluntary,5,0,-6650,0.249,0.245,0.264
+skew,1,busy-1ms,64,64,5000,"backend, thread",per_second,1,4,-1,1.000,1.000,1.000
+skew,1,busy-1ms,64,64,5000,"backend, thread",conn_min,0,0,0,1.000,1.000,1.000
+skew,1,busy-1ms,64,64,5000,"backend, thread",p50_us,5,0,-3086.6,0.049,0.042,0.117
+skew,1,busy-1ms,64,64,5000,"backend, thread",p99_us,0,5,5001.1,2.228,2.004,2.237
+skew,1,busy-1ms,64,64,5000,"backend, thread",p999_us,0,5,5034.6,2.230,2.179,2.337
+skew,1,busy-1ms,64,64,5000,"backend, thread",owner0_p99_us,0,5,5053.3,2.240,2.216,2.244
+skew,1,busy-1ms,64,64,5000,"backend, thread",owner1_p99_us,0,5,56.1,2.025,1.913,2.033
+skew,1,busy-1ms,64,64,5000,"backend, thread",server_cpu_ms,0,5,120.599,1.058,1.049,1.059
+skew,1,busy-1ms,64,64,5000,"backend, thread",cpu_us_per_reply,0,5,12.105,1.058,1.049,1.060
+skew,1,busy-1ms,64,64,5000,"backend, thread",voluntary,4,1,-46,0.995,0.971,1.023
+skew,1,busy-1ms,64,64,5000,"backend, worker",per_second,1,3,-1.5,1.000,0.998,1.001
+skew,1,busy-1ms,64,64,5000,"backend, worker",conn_min,0,4,-1,0.994,0.994,1.000
+skew,1,busy-1ms,64,64,5000,"backend, worker",p50_us,5,0,-2606.1,0.171,0.077,0.394
+skew,1,busy-1ms,64,64,5000,"backend, worker",p99_us,5,0,-943.5,0.952,0.918,0.969
+skew,1,busy-1ms,64,64,5000,"backend, worker",p999_us,5,0,-1061,0.954,0.907,0.978
+skew,1,busy-1ms,64,64,5000,"backend, worker",owner0_p99_us,5,0,-1367.9,0.935,0.903,0.968
+skew,1,busy-1ms,64,64,5000,"backend, worker",owner1_p99_us,0,5,105.1,3.467,2.625,4.445
+skew,1,busy-1ms,64,64,5000,"backend, worker",server_cpu_ms,0,5,325.001,1.158,1.151,1.166
+skew,1,busy-1ms,64,64,5000,"backend, worker",cpu_us_per_reply,0,5,32.4806,1.158,1.152,1.167
+skew,1,busy-1ms,64,64,5000,"backend, worker",voluntary,5,0,-1785,0.551,0.542,0.597
+skew,1,one-worker,64,64,closed,"driver, mutex",per_second,5,0,111262,1.620,1.517,1.669
+skew,1,one-worker,64,64,closed,"driver, mutex",conn_min,5,0,3468,1.620,1.528,1.670
+skew,1,one-worker,64,64,closed,"driver, mutex",p50_us,5,0,-138.3,0.611,0.586,0.648
+skew,1,one-worker,64,64,closed,"driver, mutex",p99_us,5,0,-144.7,0.651,0.624,0.784
+skew,1,one-worker,64,64,closed,"driver, mutex",p999_us,5,0,-200.9,0.641,0.471,0.716
+skew,1,one-worker,64,64,closed,"driver, mutex",owner0_p99_us,5,0,-144.7,0.651,0.624,0.784
+skew,1,one-worker,64,64,closed,"driver, mutex",server_cpu_ms,5,0,-853.233,0.701,0.699,0.705
+skew,1,one-worker,64,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-4.54195,0.431,0.420,0.465
+skew,1,one-worker,64,64,closed,"driver, mutex",voluntary,5,0,-211996,0.001,0.001,0.001
+skew,1,one-worker,64,64,closed,"driver, embedded",per_second,5,0,71074.5,1.418,1.407,1.530
+skew,1,one-worker,64,64,closed,"driver, embedded",conn_min,5,0,2323,1.479,1.466,1.595
+skew,1,one-worker,64,64,closed,"driver, embedded",p50_us,5,0,-131.3,0.672,0.624,0.682
+skew,1,one-worker,64,64,closed,"driver, embedded",p99_us,5,0,-136.4,0.699,0.650,0.726
+skew,1,one-worker,64,64,closed,"driver, embedded",p999_us,5,0,-263.2,0.585,0.468,0.888
+skew,1,one-worker,64,64,closed,"driver, embedded",owner0_p99_us,5,0,-136.4,0.699,0.650,0.726
+skew,1,one-worker,64,64,closed,"driver, embedded",server_cpu_ms,5,0,-808.028,0.712,0.711,0.718
+skew,1,one-worker,64,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-4.10237,0.503,0.469,0.506
+skew,1,one-worker,64,64,closed,"driver, embedded",voluntary,5,0,-203529,0.001,0.001,0.001
+skew,1,one-worker,64,64,closed,"backend, thread",per_second,0,5,-8685,0.952,0.925,0.985
+skew,1,one-worker,64,64,closed,"backend, thread",conn_min,0,5,-714,0.872,0.846,0.900
+skew,1,one-worker,64,64,closed,"backend, thread",p50_us,0,5,47,1.132,1.092,1.163
+skew,1,one-worker,64,64,closed,"backend, thread",p99_us,1,4,38.9,1.094,0.998,1.164
+skew,1,one-worker,64,64,closed,"backend, thread",p999_us,2,3,2.8,1.004,0.714,1.300
+skew,1,one-worker,64,64,closed,"backend, thread",owner0_p99_us,1,4,38.9,1.094,0.998,1.164
+skew,1,one-worker,64,64,closed,"backend, thread",server_cpu_ms,5,0,-46.4768,0.984,0.979,0.989
+skew,1,one-worker,64,64,closed,"backend, thread",cpu_us_per_reply,1,4,0.273419,1.035,0.998,1.058
+skew,1,one-worker,64,64,closed,"backend, thread",voluntary,5,0,-9667,0.954,0.933,0.980
+skew,1,one-worker,64,64,closed,"backend, worker",per_second,0,5,-41098,0.857,0.832,0.880
+skew,1,one-worker,64,64,closed,"backend, worker",conn_min,0,5,-1644,0.816,0.794,0.837
+skew,1,one-worker,64,64,closed,"backend, worker",p50_us,0,5,48.9,1.223,1.192,1.258
+skew,1,one-worker,64,64,closed,"backend, worker",p99_us,0,5,41.1,1.153,1.008,1.254
+skew,1,one-worker,64,64,closed,"backend, worker",p999_us,1,4,22.2,1.064,0.709,1.242
+skew,1,one-worker,64,64,closed,"backend, worker",owner0_p99_us,0,5,41.1,1.153,1.008,1.254
+skew,1,one-worker,64,64,closed,"backend, worker",server_cpu_ms,3,2,-0.112159,1.000,1.000,1.000
+skew,1,one-worker,64,64,closed,"backend, worker",cpu_us_per_reply,0,5,0.585946,1.168,1.136,1.202
+skew,1,one-worker,64,64,closed,"backend, worker",voluntary,5,0,-19,0.912,0.818,0.985
+skew,1,one-worker,1000,64,closed,"driver, mutex",per_second,5,0,93713,1.576,1.473,1.632
+skew,1,one-worker,1000,64,closed,"driver, mutex",conn_min,5,0,187,1.575,1.472,1.636
+skew,1,one-worker,1000,64,closed,"driver, mutex",p50_us,5,0,-2188.5,0.638,0.607,0.668
+skew,1,one-worker,1000,64,closed,"driver, mutex",p99_us,5,0,-2551.1,0.628,0.615,0.832
+skew,1,one-worker,1000,64,closed,"driver, mutex",p999_us,5,0,-2558,0.670,0.586,0.872
+skew,1,one-worker,1000,64,closed,"driver, mutex",owner0_p99_us,5,0,-2551.1,0.628,0.615,0.832
+skew,1,one-worker,1000,64,closed,"driver, mutex",server_cpu_ms,5,0,-848.652,0.703,0.701,0.706
+skew,1,one-worker,1000,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-4.94401,0.447,0.430,0.476
+skew,1,one-worker,1000,64,closed,"driver, mutex",voluntary,5,0,-211028,0.001,0.001,0.002
+skew,1,one-worker,1000,64,closed,"driver, embedded",per_second,5,0,69984.5,1.482,1.401,1.499
+skew,1,one-worker,1000,64,closed,"driver, embedded",conn_min,5,0,139,1.481,1.404,1.502
+skew,1,one-worker,1000,64,closed,"driver, embedded",p50_us,5,0,-2144.8,0.675,0.664,0.711
+skew,1,one-worker,1000,64,closed,"driver, embedded",p99_us,5,0,-1452.3,0.806,0.550,0.988
+skew,1,one-worker,1000,64,closed,"driver, embedded",p999_us,4,1,-575.9,0.919,0.498,1.550
+skew,1,one-worker,1000,64,closed,"driver, embedded",owner0_p99_us,5,0,-1452.3,0.806,0.550,0.988
+skew,1,one-worker,1000,64,closed,"driver, embedded",server_cpu_ms,5,0,-812.514,0.711,0.704,0.717
+skew,1,one-worker,1000,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-4.88701,0.478,0.478,0.503
+skew,1,one-worker,1000,64,closed,"driver, embedded",voluntary,5,0,-213688,0.001,0.001,0.001
+skew,1,one-worker,1000,64,closed,"backend, thread",per_second,1,4,-13024,0.920,0.889,1.009
+skew,1,one-worker,1000,64,closed,"backend, thread",conn_min,1,4,-27,0.917,0.889,1.009
+skew,1,one-worker,1000,64,closed,"backend, thread",p50_us,1,4,425.9,1.069,0.986,1.152
+skew,1,one-worker,1000,64,closed,"backend, thread",p99_us,1,4,406.5,1.053,0.973,1.335
+skew,1,one-worker,1000,64,closed,"backend, thread",p999_us,1,4,746,1.096,0.866,1.451
+skew,1,one-worker,1000,64,closed,"backend, thread",owner0_p99_us,1,4,406.5,1.053,0.973,1.335
+skew,1,one-worker,1000,64,closed,"backend, thread",server_cpu_ms,5,0,-24.0587,0.992,0.977,0.997
+skew,1,one-worker,1000,64,closed,"backend, thread",cpu_us_per_reply,2,3,0.552132,1.063,0.987,1.118
+skew,1,one-worker,1000,64,closed,"backend, thread",voluntary,2,3,5876,1.028,0.963,1.062
+skew,1,one-worker,1000,64,closed,"backend, worker",per_second,0,5,-35118,0.866,0.836,0.949
+skew,1,one-worker,1000,64,closed,"backend, worker",conn_min,0,5,-70,0.867,0.836,0.947
+skew,1,one-worker,1000,64,closed,"backend, worker",p50_us,0,5,586,1.154,1.040,1.199
+skew,1,one-worker,1000,64,closed,"backend, worker",p99_us,1,4,1165.1,1.263,0.883,1.693
+skew,1,one-worker,1000,64,closed,"backend, worker",p999_us,1,4,1708.4,1.357,0.828,2.414
+skew,1,one-worker,1000,64,closed,"backend, worker",owner0_p99_us,1,4,1165.1,1.263,0.883,1.693
+skew,1,one-worker,1000,64,closed,"backend, worker",server_cpu_ms,4,1,-0.768413,1.000,0.998,1.001
+skew,1,one-worker,1000,64,closed,"backend, worker",cpu_us_per_reply,0,5,0.589963,1.155,1.053,1.196
+skew,1,one-worker,1000,64,closed,"backend, worker",voluntary,2,1,0,1.000,0.558,1.005
+skew,1,one-worker-paced,1000,64,20000,"driver, mutex",per_second,3,2,0.5,1.000,1.000,1.001
+skew,1,one-worker-paced,1000,64,20000,"driver, mutex",conn_min,2,0,0,1.000,1.000,1.026
+skew,1,one-worker-paced,1000,64,20000,"driver, mutex",p50_us,5,0,-9.5,0.789,0.745,0.849
+skew,1,one-worker-paced,1000,64,20000,"driver, mutex",p99_us,2,3,0.8,1.006,0.766,2.249
+skew,1,one-worker-paced,1000,64,20000,"driver, mutex",p999_us,4,1,-80.9,0.653,0.389,1.440
+skew,1,one-worker-paced,1000,64,20000,"driver, mutex",owner0_p99_us,2,3,0.8,1.006,0.766,2.249
+skew,1,one-worker-paced,1000,64,20000,"driver, mutex",server_cpu_ms,5,0,-157.619,0.578,0.562,0.617
+skew,1,one-worker-paced,1000,64,20000,"driver, mutex",cpu_us_per_reply,5,0,-3.94515,0.578,0.562,0.617
+skew,1,one-worker-paced,1000,64,20000,"driver, mutex",voluntary,5,0,-23889,0.110,0.103,0.117
+skew,1,one-worker-paced,1000,64,20000,"driver, embedded",per_second,1,2,0,1.000,1.000,1.001
+skew,1,one-worker-paced,1000,64,20000,"driver, embedded",conn_min,1,2,0,1.000,0.975,1.026
+skew,1,one-worker-paced,1000,64,20000,"driver, embedded",p50_us,0,5,43.2,1.568,1.301,1.881
+skew,1,one-worker-paced,1000,64,20000,"driver, embedded",p99_us,3,2,-3.5,0.984,0.607,1.225
+skew,1,one-worker-paced,1000,64,20000,"driver, embedded",p999_us,3,2,-288.7,0.480,0.159,1.136
+skew,1,one-worker-paced,1000,64,20000,"driver, embedded",owner0_p99_us,3,2,-3.5,0.984,0.607,1.225
+skew,1,one-worker-paced,1000,64,20000,"driver, embedded",server_cpu_ms,2,3,37.5299,1.064,0.869,1.124
+skew,1,one-worker-paced,1000,64,20000,"driver, embedded",cpu_us_per_reply,2,3,0.938247,1.064,0.869,1.125
+skew,1,one-worker-paced,1000,64,20000,"driver, embedded",voluntary,5,0,-27308,0.065,0.057,0.071
+skew,1,one-worker-paced,1000,64,20000,"backend, thread",per_second,4,1,1.5,1.000,1.000,1.000
+skew,1,one-worker-paced,1000,64,20000,"backend, thread",conn_min,2,0,0,1.000,1.000,1.026
+skew,1,one-worker-paced,1000,64,20000,"backend, thread",p50_us,0,5,31.1,1.726,1.608,2.050
+skew,1,one-worker-paced,1000,64,20000,"backend, thread",p99_us,0,5,103.8,1.855,1.672,3.044
+skew,1,one-worker-paced,1000,64,20000,"backend, thread",p999_us,2,3,321.4,2.377,0.843,5.212
+skew,1,one-worker-paced,1000,64,20000,"backend, thread",owner0_p99_us,0,5,103.8,1.855,1.672,3.044
+skew,1,one-worker-paced,1000,64,20000,"backend, thread",server_cpu_ms,0,5,193.627,1.501,1.459,1.708
+skew,1,one-worker-paced,1000,64,20000,"backend, thread",cpu_us_per_reply,0,5,4.83824,1.501,1.458,1.708
+skew,1,one-worker-paced,1000,64,20000,"backend, thread",voluntary,0,5,657,1.025,1.023,1.180
+skew,1,one-worker-paced,1000,64,20000,"backend, worker",per_second,3,2,1,1.000,1.000,1.001
+skew,1,one-worker-paced,1000,64,20000,"backend, worker",conn_min,1,2,0,1.000,0.975,1.026
+skew,1,one-worker-paced,1000,64,20000,"backend, worker",p50_us,0,5,84.2,3.557,3.228,4.057
+skew,1,one-worker-paced,1000,64,20000,"backend, worker",p99_us,1,4,109.7,1.837,0.937,2.578
+skew,1,one-worker-paced,1000,64,20000,"backend, worker",p999_us,1,4,113.6,1.684,0.665,2.578
+skew,1,one-worker-paced,1000,64,20000,"backend, worker",owner0_p99_us,1,4,109.7,1.837,0.937,2.578
+skew,1,one-worker-paced,1000,64,20000,"backend, worker",server_cpu_ms,0,5,394.035,2.823,2.503,2.921
+skew,1,one-worker-paced,1000,64,20000,"backend, worker",cpu_us_per_reply,0,5,9.84324,2.821,2.504,2.921
+skew,1,one-worker-paced,1000,64,20000,"backend, worker",voluntary,5,0,-1078,0.642,0.564,0.685
+skew,1,one-worker-steal,1000,64,closed,"driver, mutex",per_second,5,0,152256,1.469,1.423,1.485
+skew,1,one-worker-steal,1000,64,closed,"driver, mutex",conn_min,0,5,-89,0.849,0.818,0.925
+skew,1,one-worker-steal,1000,64,closed,"driver, mutex",p50_us,5,0,-3052.9,0.101,0.090,0.116
+skew,1,one-worker-steal,1000,64,closed,"driver, mutex",p99_us,3,2,-88.7,0.983,0.812,1.173
+skew,1,one-worker-steal,1000,64,closed,"driver, mutex",p999_us,3,2,-190.3,0.965,0.546,1.061
+skew,1,one-worker-steal,1000,64,closed,"driver, mutex",owner0_p99_us,3,2,-88.7,0.983,0.812,1.173
+skew,1,one-worker-steal,1000,64,closed,"driver, mutex",server_cpu_ms,4,1,-8.13456,0.998,0.995,1.003
+skew,1,one-worker-steal,1000,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-1.96307,0.679,0.670,0.703
+skew,1,one-worker-steal,1000,64,closed,"driver, mutex",voluntary,5,0,-204246,0.003,0.002,0.016
+skew,1,one-worker-steal,1000,64,closed,"driver, embedded",per_second,5,0,121214,1.443,1.417,1.477
+skew,1,one-worker-steal,1000,64,closed,"driver, embedded",conn_min,5,0,294,1.857,1.525,2.068
+skew,1,one-worker-steal,1000,64,closed,"driver, embedded",p50_us,5,0,-421.8,0.853,0.667,0.861
+skew,1,one-worker-steal,1000,64,closed,"driver, embedded",p99_us,5,0,-4504.7,0.401,0.352,0.517
+skew,1,one-worker-steal,1000,64,closed,"driver, embedded",p999_us,5,0,-5787.3,0.502,0.401,0.541
+skew,1,one-worker-steal,1000,64,closed,"driver, embedded",owner0_p99_us,5,0,-4504.7,0.401,0.352,0.517
+skew,1,one-worker-steal,1000,64,closed,"driver, embedded",server_cpu_ms,1,4,7.06222,1.002,0.999,1.005
+skew,1,one-worker-steal,1000,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-2.24721,0.694,0.681,0.708
+skew,1,one-worker-steal,1000,64,closed,"driver, embedded",voluntary,5,0,-218526,0.001,0.001,0.001
+skew,1,one-worker-steal,1000,64,closed,"backend, thread",per_second,0,5,-57258.5,0.819,0.803,0.845
+skew,1,one-worker-steal,1000,64,closed,"backend, thread",conn_min,0,5,-195,0.625,0.539,0.768
+skew,1,one-worker-steal,1000,64,closed,"backend, thread",p50_us,4,1,-323.2,0.899,0.765,1.041
+skew,1,one-worker-steal,1000,64,closed,"backend, thread",p99_us,0,5,3521.7,1.735,1.598,2.109
+skew,1,one-worker-steal,1000,64,closed,"backend, thread",p999_us,1,4,2327.2,1.266,0.995,1.769
+skew,1,one-worker-steal,1000,64,closed,"backend, thread",owner0_p99_us,0,5,3521.7,1.735,1.598,2.109
+skew,1,one-worker-steal,1000,64,closed,"backend, thread",server_cpu_ms,1,4,10.2614,1.003,0.999,1.005
+skew,1,one-worker-steal,1000,64,closed,"backend, thread",cpu_us_per_reply,0,5,1.38468,1.220,1.188,1.247
+skew,1,one-worker-steal,1000,64,closed,"backend, thread",voluntary,0,5,13401,1.065,1.053,1.096
+skew,1,one-worker-steal,1000,64,closed,"backend, worker",per_second,0,5,-86092,0.818,0.809,0.830
+skew,1,one-worker-steal,1000,64,closed,"backend, worker",conn_min,5,0,169,1.347,1.261,1.397
+skew,1,one-worker-steal,1000,64,closed,"backend, worker",p50_us,0,5,2072.8,6.642,6.136,7.320
+skew,1,one-worker-steal,1000,64,closed,"backend, worker",p99_us,5,0,-1064.1,0.762,0.692,0.913
+skew,1,one-worker-steal,1000,64,closed,"backend, worker",p999_us,5,0,-1191.4,0.823,0.479,0.854
+skew,1,one-worker-steal,1000,64,closed,"backend, worker",owner0_p99_us,5,0,-1064.1,0.762,0.692,0.913
+skew,1,one-worker-steal,1000,64,closed,"backend, worker",server_cpu_ms,0,5,27.3253,1.007,1.004,1.009
+skew,1,one-worker-steal,1000,64,closed,"backend, worker",cpu_us_per_reply,0,5,0.957353,1.228,1.213,1.242
+skew,1,one-worker-steal,1000,64,closed,"backend, worker",voluntary,5,0,-495,0.286,0.061,0.438
+skew,1,block-50ms,64,64,5000,"driver, mutex",per_second,0,1,0,1.000,1.000,1.000
+skew,1,block-50ms,64,64,5000,"driver, mutex",conn_min,0,0,0,1.000,1.000,1.000
+skew,1,block-50ms,64,64,5000,"driver, mutex",p50_us,5,0,-12.2,0.704,0.535,0.739
+skew,1,block-50ms,64,64,5000,"driver, mutex",p99_us,1,4,45.1,1.001,0.998,1.019
+skew,1,block-50ms,64,64,5000,"driver, mutex",p999_us,1,4,33.4,1.001,0.991,1.002
+skew,1,block-50ms,64,64,5000,"driver, mutex",owner0_p99_us,1,4,40.6,1.001,0.999,1.019
+skew,1,block-50ms,64,64,5000,"driver, mutex",owner1_p99_us,5,0,-38.9,0.534,0.444,0.602
+skew,1,block-50ms,64,64,5000,"driver, mutex",server_cpu_ms,5,0,-45.2116,0.664,0.548,0.676
+skew,1,block-50ms,64,64,5000,"driver, mutex",cpu_us_per_reply,5,0,-4.52116,0.664,0.548,0.676
+skew,1,block-50ms,64,64,5000,"driver, mutex",voluntary,5,0,-4796,0.581,0.482,0.607
+skew,1,block-50ms,64,64,5000,"driver, embedded",per_second,0,0,0,1.000,1.000,1.000
+skew,1,block-50ms,64,64,5000,"driver, embedded",conn_min,0,0,0,1.000,1.000,1.000
+skew,1,block-50ms,64,64,5000,"driver, embedded",p50_us,5,0,-9.5,0.849,0.797,0.911
+skew,1,block-50ms,64,64,5000,"driver, embedded",p99_us,2,3,35.7,1.001,0.997,1.006
+skew,1,block-50ms,64,64,5000,"driver, embedded",p999_us,3,2,-13.7,1.000,0.997,1.008
+skew,1,block-50ms,64,64,5000,"driver, embedded",owner0_p99_us,1,4,96.4,1.002,0.992,1.003
+skew,1,block-50ms,64,64,5000,"driver, embedded",owner1_p99_us,0,5,22.3,1.166,1.072,1.301
+skew,1,block-50ms,64,64,5000,"driver, embedded",server_cpu_ms,0,5,308.351,2.060,1.916,2.253
+skew,1,block-50ms,64,64,5000,"driver, embedded",cpu_us_per_reply,0,5,30.8351,2.060,1.916,2.253
+skew,1,block-50ms,64,64,5000,"driver, embedded",voluntary,5,0,-7225,0.334,0.314,0.356
+skew,1,block-50ms,64,64,5000,"backend, thread",per_second,1,2,0,1.000,1.000,1.001
+skew,1,block-50ms,64,64,5000,"backend, thread",conn_min,0,0,0,1.000,1.000,1.000
+skew,1,block-50ms,64,64,5000,"backend, thread",p50_us,0,5,20.5,1.498,1.323,1.563
+skew,1,block-50ms,64,64,5000,"backend, thread",p99_us,0,5,255.2,1.005,1.000,1.009
+skew,1,block-50ms,64,64,5000,"backend, thread",p999_us,2,3,42,1.001,0.989,1.002
+skew,1,block-50ms,64,64,5000,"backend, thread",owner0_p99_us,0,5,135.7,1.003,1.002,1.009
+skew,1,block-50ms,64,64,5000,"backend, thread",owner1_p99_us,1,4,46,1.556,0.647,2.009
+skew,1,block-50ms,64,64,5000,"backend, thread",server_cpu_ms,0,5,151.293,2.113,2.040,2.536
+skew,1,block-50ms,64,64,5000,"backend, thread",cpu_us_per_reply,0,5,15.1293,2.113,2.039,2.537
+skew,1,block-50ms,64,64,5000,"backend, thread",voluntary,3,2,-586,0.949,0.924,1.043
+skew,1,block-50ms,64,64,5000,"backend, worker",per_second,1,2,0,1.000,1.000,1.001
+skew,1,block-50ms,64,64,5000,"backend, worker",conn_min,0,0,0,1.000,1.000,1.000
+skew,1,block-50ms,64,64,5000,"backend, worker",p50_us,0,5,22.9,1.790,1.763,2.330
+skew,1,block-50ms,64,64,5000,"backend, worker",p99_us,1,4,260.5,1.005,0.988,1.008
+skew,1,block-50ms,64,64,5000,"backend, worker",p999_us,2,3,0.5,1.000,0.996,1.007
+skew,1,block-50ms,64,64,5000,"backend, worker",owner0_p99_us,1,4,216.4,1.004,0.987,1.005
+skew,1,block-50ms,64,64,5000,"backend, worker",owner1_p99_us,0,5,115.7,3.612,1.185,4.435
+skew,1,block-50ms,64,64,5000,"backend, worker",server_cpu_ms,0,5,519.932,6.812,6.553,8.919
+skew,1,block-50ms,64,64,5000,"backend, worker",cpu_us_per_reply,0,5,51.9932,6.809,6.553,8.922
+skew,1,block-50ms,64,64,5000,"backend, worker",voluntary,5,0,-3015,0.551,0.546,0.701
+skew,2,busy-100us,64,64,5000,"driver, mutex",per_second,2,2,0,1.000,0.999,1.000
+skew,2,busy-100us,64,64,5000,"driver, mutex",conn_min,0,0,0,1.000,1.000,1.000
+skew,2,busy-100us,64,64,5000,"driver, mutex",p50_us,0,5,142.2,1.440,1.387,6.470
+skew,2,busy-100us,64,64,5000,"driver, mutex",p99_us,0,5,2674.8,7.286,6.994,7.347
+skew,2,busy-100us,64,64,5000,"driver, mutex",p999_us,0,5,2793.4,5.170,3.826,7.540
+skew,2,busy-100us,64,64,5000,"driver, mutex",owner0_p99_us,0,5,2716.7,7.251,6.901,7.419
+skew,2,busy-100us,64,64,5000,"driver, mutex",owner1_p99_us,4,1,-2.9,0.944,0.892,2.317
+skew,2,busy-100us,64,64,5000,"driver, mutex",server_cpu_ms,5,0,-41.3531,0.980,0.978,0.982
+skew,2,busy-100us,64,64,5000,"driver, mutex",cpu_us_per_reply,5,0,-4.1763,0.980,0.978,0.981
+skew,2,busy-100us,64,64,5000,"driver, mutex",voluntary,5,0,-9403,0.282,0.273,0.327
+skew,2,busy-100us,64,64,5000,"driver, embedded",per_second,2,2,0,1.000,1.000,1.001
+skew,2,busy-100us,64,64,5000,"driver, embedded",conn_min,0,0,0,1.000,1.000,1.000
+skew,2,busy-100us,64,64,5000,"driver, embedded",p50_us,0,5,99,2.464,2.153,3.576
+skew,2,busy-100us,64,64,5000,"driver, embedded",p99_us,0,5,2542.6,4.741,4.311,5.142
+skew,2,busy-100us,64,64,5000,"driver, embedded",p999_us,0,5,2151.2,2.666,1.638,4.209
+skew,2,busy-100us,64,64,5000,"driver, embedded",owner0_p99_us,0,5,2553.6,4.372,4.093,5.035
+skew,2,busy-100us,64,64,5000,"driver, embedded",owner1_p99_us,1,4,41.3,1.401,0.876,2.329
+skew,2,busy-100us,64,64,5000,"driver, embedded",server_cpu_ms,0,5,202.703,1.091,1.080,1.095
+skew,2,busy-100us,64,64,5000,"driver, embedded",cpu_us_per_reply,0,5,20.1242,1.090,1.080,1.096
+skew,2,busy-100us,64,64,5000,"driver, embedded",voluntary,5,0,-11531,0.194,0.189,0.202
+skew,2,busy-100us,64,64,5000,"backend, thread",per_second,2,3,-0.5,1.000,1.000,1.000
+skew,2,busy-100us,64,64,5000,"backend, thread",conn_min,0,0,0,1.000,1.000,1.000
+skew,2,busy-100us,64,64,5000,"backend, thread",p50_us,5,0,-253.4,0.216,0.210,0.945
+skew,2,busy-100us,64,64,5000,"backend, thread",p99_us,0,5,261.9,1.616,1.427,1.715
+skew,2,busy-100us,64,64,5000,"backend, thread",p999_us,0,5,517.2,1.699,1.302,3.008
+skew,2,busy-100us,64,64,5000,"backend, thread",owner0_p99_us,0,5,302.5,1.671,1.451,1.840
+skew,2,busy-100us,64,64,5000,"backend, thread",owner1_p99_us,0,5,46.5,1.824,1.472,3.492
+skew,2,busy-100us,64,64,5000,"backend, thread",server_cpu_ms,0,5,146.518,1.070,1.063,1.072
+skew,2,busy-100us,64,64,5000,"backend, thread",cpu_us_per_reply,0,5,14.6742,1.070,1.063,1.072
+skew,2,busy-100us,64,64,5000,"backend, thread",voluntary,0,5,1228,1.094,1.040,1.131
+skew,2,busy-100us,64,64,5000,"backend, worker",per_second,2,3,-0.5,1.000,1.000,1.001
+skew,2,busy-100us,64,64,5000,"backend, worker",conn_min,0,0,0,1.000,1.000,1.000
+skew,2,busy-100us,64,64,5000,"backend, worker",p50_us,5,0,-296,0.360,0.320,0.543
+skew,2,busy-100us,64,64,5000,"backend, worker",p99_us,0,5,81.5,1.026,1.006,1.054
+skew,2,busy-100us,64,64,5000,"backend, worker",p999_us,1,4,49.8,1.015,0.959,1.038
+skew,2,busy-100us,64,64,5000,"backend, worker",owner0_p99_us,0,5,136,1.043,1.032,1.057
+skew,2,busy-100us,64,64,5000,"backend, worker",owner1_p99_us,0,5,106.2,3.154,1.029,4.296
+skew,2,busy-100us,64,64,5000,"backend, worker",server_cpu_ms,0,5,387.402,1.189,1.181,1.193
+skew,2,busy-100us,64,64,5000,"backend, worker",cpu_us_per_reply,0,5,38.7634,1.189,1.180,1.193
+skew,2,busy-100us,64,64,5000,"backend, worker",voluntary,5,0,-961,0.739,0.672,0.769
+skew,2,busy-1ms,64,64,5000,"driver, mutex",per_second,2,2,0,1.000,0.998,1.002
+skew,2,busy-1ms,64,64,5000,"driver, mutex",conn_min,0,2,0,1.000,0.994,1.000
+skew,2,busy-1ms,64,64,5000,"driver, mutex",p50_us,2,3,47.3,1.014,0.668,9.337
+skew,2,busy-1ms,64,64,5000,"driver, mutex",p99_us,0,5,15776.2,4.876,4.810,4.898
+skew,2,busy-1ms,64,64,5000,"driver, mutex",p999_us,0,5,18777.8,5.455,5.357,5.641
+skew,2,busy-1ms,64,64,5000,"driver, mutex",owner0_p99_us,0,5,16817.1,5.096,5.022,5.221
+skew,2,busy-1ms,64,64,5000,"driver, mutex",owner1_p99_us,4,1,-6.3,0.874,0.414,1.736
+skew,2,busy-1ms,64,64,5000,"driver, mutex",server_cpu_ms,5,0,-22.9544,0.989,0.987,0.989
+skew,2,busy-1ms,64,64,5000,"driver, mutex",cpu_us_per_reply,5,0,-2.39086,0.988,0.987,0.991
+skew,2,busy-1ms,64,64,5000,"driver, mutex",voluntary,5,0,-4844,0.457,0.397,0.467
+skew,2,busy-1ms,64,64,5000,"driver, embedded",per_second,3,1,0.5,1.000,1.000,1.001
+skew,2,busy-1ms,64,64,5000,"driver, embedded",conn_min,0,4,-1,0.994,0.994,1.000
+skew,2,busy-1ms,64,64,5000,"driver, embedded",p50_us,0,5,862.4,6.455,4.294,8.251
+skew,2,busy-1ms,64,64,5000,"driver, embedded",p99_us,0,5,10476.8,2.284,2.026,2.323
+skew,2,busy-1ms,64,64,5000,"driver, embedded",p999_us,0,5,12379.1,2.361,2.334,2.405
+skew,2,busy-1ms,64,64,5000,"driver, embedded",owner0_p99_us,0,5,10816.1,2.196,2.139,2.208
+skew,2,busy-1ms,64,64,5000,"driver, embedded",owner1_p99_us,0,5,35.7,1.330,1.232,1.624
+skew,2,busy-1ms,64,64,5000,"driver, embedded",server_cpu_ms,0,5,185.382,1.085,1.080,1.090
+skew,2,busy-1ms,64,64,5000,"driver, embedded",cpu_us_per_reply,0,5,18.4641,1.085,1.079,1.090
+skew,2,busy-1ms,64,64,5000,"driver, embedded",voluntary,5,0,-6394,0.252,0.243,0.263
+skew,2,busy-1ms,64,64,5000,"backend, thread",per_second,2,2,0,1.000,1.000,1.000
+skew,2,busy-1ms,64,64,5000,"backend, thread",conn_min,0,0,0,1.000,1.000,1.000
+skew,2,busy-1ms,64,64,5000,"backend, thread",p50_us,5,0,-2900.1,0.066,0.033,0.522
+skew,2,busy-1ms,64,64,5000,"backend, thread",p99_us,0,5,4088.2,2.006,1.998,2.227
+skew,2,busy-1ms,64,64,5000,"backend, thread",p999_us,0,5,4969,2.189,2.108,2.234
+skew,2,busy-1ms,64,64,5000,"backend, thread",owner0_p99_us,0,5,4976.4,2.223,2.173,2.233
+skew,2,busy-1ms,64,64,5000,"backend, thread",owner1_p99_us,1,4,58.1,2.160,0.810,2.225
+skew,2,busy-1ms,64,64,5000,"backend, thread",server_cpu_ms,0,5,113.372,1.055,1.051,1.057
+skew,2,busy-1ms,64,64,5000,"backend, thread",cpu_us_per_reply,0,5,11.2486,1.054,1.051,1.057
+skew,2,busy-1ms,64,64,5000,"backend, thread",voluntary,3,2,-84,0.990,0.941,1.014
+skew,2,busy-1ms,64,64,5000,"backend, worker",per_second,4,1,5.5,1.001,0.998,1.002
+skew,2,busy-1ms,64,64,5000,"backend, worker",conn_min,0,2,0,1.000,0.994,1.000
+skew,2,busy-1ms,64,64,5000,"backend, worker",p50_us,5,0,-2043.9,0.361,0.189,0.667
+skew,2,busy-1ms,64,64,5000,"backend, worker",p99_us,5,0,-1134.8,0.943,0.925,0.971
+skew,2,busy-1ms,64,64,5000,"backend, worker",p999_us,5,0,-1180.3,0.949,0.919,0.966
+skew,2,busy-1ms,64,64,5000,"backend, worker",owner0_p99_us,5,0,-1271.2,0.940,0.922,0.972
+skew,2,busy-1ms,64,64,5000,"backend, worker",owner1_p99_us,0,5,97,3.008,1.579,3.648
+skew,2,busy-1ms,64,64,5000,"backend, worker",server_cpu_ms,0,5,321.435,1.157,1.153,1.163
+skew,2,busy-1ms,64,64,5000,"backend, worker",cpu_us_per_reply,0,5,32.0737,1.156,1.151,1.161
+skew,2,busy-1ms,64,64,5000,"backend, worker",voluntary,5,0,-1807,0.550,0.515,0.620
+skew,2,one-worker,64,64,closed,"driver, mutex",per_second,5,0,112613,1.636,1.597,1.706
+skew,2,one-worker,64,64,closed,"driver, mutex",conn_min,5,0,3513,1.635,1.596,1.703
+skew,2,one-worker,64,64,closed,"driver, mutex",p50_us,5,0,-142.7,0.604,0.575,0.621
+skew,2,one-worker,64,64,closed,"driver, mutex",p99_us,5,0,-111,0.739,0.630,0.906
+skew,2,one-worker,64,64,closed,"driver, mutex",p999_us,5,0,-198.6,0.682,0.379,0.884
+skew,2,one-worker,64,64,closed,"driver, mutex",owner0_p99_us,5,0,-111,0.739,0.630,0.906
+skew,2,one-worker,64,64,closed,"driver, mutex",server_cpu_ms,5,0,-851.601,0.702,0.700,0.706
+skew,2,one-worker,64,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-4.62363,0.428,0.413,0.439
+skew,2,one-worker,64,64,closed,"driver, mutex",voluntary,5,0,-211329,0.001,0.001,0.001
+skew,2,one-worker,64,64,closed,"driver, embedded",per_second,5,0,76046,1.452,1.429,1.508
+skew,2,one-worker,64,64,closed,"driver, embedded",conn_min,5,0,2468,1.514,1.490,1.572
+skew,2,one-worker,64,64,closed,"driver, embedded",p50_us,5,0,-140.2,0.657,0.633,0.670
+skew,2,one-worker,64,64,closed,"driver, embedded",p99_us,5,0,-147.1,0.685,0.652,0.688
+skew,2,one-worker,64,64,closed,"driver, embedded",p999_us,5,0,-255.3,0.614,0.542,0.806
+skew,2,one-worker,64,64,closed,"driver, embedded",owner0_p99_us,5,0,-147.1,0.685,0.652,0.688
+skew,2,one-worker,64,64,closed,"driver, embedded",server_cpu_ms,5,0,-812.347,0.711,0.710,0.714
+skew,2,one-worker,64,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-4.22612,0.492,0.472,0.497
+skew,2,one-worker,64,64,closed,"driver, embedded",voluntary,5,0,-205066,0.001,0.001,0.001
+skew,2,one-worker,64,64,closed,"backend, thread",per_second,1,4,-5683,0.967,0.948,1.011
+skew,2,one-worker,64,64,closed,"backend, thread",conn_min,0,5,-610,0.883,0.867,0.923
+skew,2,one-worker,64,64,closed,"backend, thread",p50_us,0,5,40.7,1.113,1.065,1.132
+skew,2,one-worker,64,64,closed,"backend, thread",p99_us,0,5,51,1.120,1.077,1.159
+skew,2,one-worker,64,64,closed,"backend, thread",p999_us,2,3,7.3,1.010,0.552,1.336
+skew,2,one-worker,64,64,closed,"backend, thread",owner0_p99_us,0,5,51,1.120,1.077,1.159
+skew,2,one-worker,64,64,closed,"backend, thread",server_cpu_ms,5,0,-37.7245,0.987,0.985,0.993
+skew,2,one-worker,64,64,closed,"backend, thread",cpu_us_per_reply,1,4,0.162801,1.020,0.977,1.039
+skew,2,one-worker,64,64,closed,"backend, thread",voluntary,5,0,-5408,0.974,0.960,0.980
+skew,2,one-worker,64,64,closed,"backend, worker",per_second,0,5,-39625.5,0.861,0.845,0.887
+skew,2,one-worker,64,64,closed,"backend, worker",conn_min,0,5,-1589,0.821,0.805,0.845
+skew,2,one-worker,64,64,closed,"backend, worker",p50_us,0,5,47.9,1.216,1.172,1.234
+skew,2,one-worker,64,64,closed,"backend, worker",p99_us,3,2,-3,0.991,0.876,1.204
+skew,2,one-worker,64,64,closed,"backend, worker",p999_us,2,3,11.6,1.032,0.623,1.091
+skew,2,one-worker,64,64,closed,"backend, worker",owner0_p99_us,3,2,-3,0.991,0.876,1.204
+skew,2,one-worker,64,64,closed,"backend, worker",server_cpu_ms,1,4,0.024292,1.000,1.000,1.001
+skew,2,one-worker,64,64,closed,"backend, worker",cpu_us_per_reply,0,5,0.57343,1.163,1.127,1.183
+skew,2,one-worker,64,64,closed,"backend, worker",voluntary,4,0,-8,0.961,0.909,1.000
+skew,2,one-worker,1000,64,closed,"driver, mutex",per_second,5,0,102176,1.619,1.504,1.721
+skew,2,one-worker,1000,64,closed,"driver, mutex",conn_min,5,0,204,1.618,1.506,1.720
+skew,2,one-worker,1000,64,closed,"driver, mutex",p50_us,5,0,-2339.8,0.613,0.578,0.666
+skew,2,one-worker,1000,64,closed,"driver, mutex",p99_us,5,0,-2502.9,0.656,0.590,0.953
+skew,2,one-worker,1000,64,closed,"driver, mutex",p999_us,4,1,-1876.6,0.714,0.612,1.731
+skew,2,one-worker,1000,64,closed,"driver, mutex",owner0_p99_us,5,0,-2502.9,0.656,0.590,0.953
+skew,2,one-worker,1000,64,closed,"driver, mutex",server_cpu_ms,5,0,-852.949,0.701,0.698,0.706
+skew,2,one-worker,1000,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-4.92888,0.432,0.410,0.465
+skew,2,one-worker,1000,64,closed,"driver, mutex",voluntary,5,0,-210951,0.001,0.001,0.001
+skew,2,one-worker,1000,64,closed,"driver, embedded",per_second,5,0,64659.5,1.394,1.383,1.546
+skew,2,one-worker,1000,64,closed,"driver, embedded",conn_min,5,0,130,1.394,1.384,1.545
+skew,2,one-worker,1000,64,closed,"driver, embedded",p50_us,5,0,-1687.5,0.720,0.651,0.753
+skew,2,one-worker,1000,64,closed,"driver, embedded",p99_us,5,0,-1921.9,0.713,0.577,0.802
+skew,2,one-worker,1000,64,closed,"driver, embedded",p999_us,4,1,-1584.3,0.767,0.617,1.157
+skew,2,one-worker,1000,64,closed,"driver, embedded",owner0_p99_us,5,0,-1921.9,0.713,0.577,0.802
+skew,2,one-worker,1000,64,closed,"driver, embedded",server_cpu_ms,5,0,-833.431,0.706,0.699,0.713
+skew,2,one-worker,1000,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-4.41781,0.504,0.461,0.511
+skew,2,one-worker,1000,64,closed,"driver, embedded",voluntary,5,0,-219066,0.001,0.001,0.001
+skew,2,one-worker,1000,64,closed,"backend, thread",per_second,3,2,1550,1.009,0.864,1.063
+skew,2,one-worker,1000,64,closed,"backend, thread",conn_min,3,2,2,1.006,0.864,1.061
+skew,2,one-worker,1000,64,closed,"backend, thread",p50_us,3,2,-85,0.986,0.948,1.151
+skew,2,one-worker,1000,64,closed,"backend, thread",p99_us,3,2,-26.1,0.996,0.743,1.259
+skew,2,one-worker,1000,64,closed,"backend, thread",p999_us,3,2,-137,0.984,0.670,1.318
+skew,2,one-worker,1000,64,closed,"backend, thread",owner0_p99_us,3,2,-26.1,0.996,0.743,1.259
+skew,2,one-worker,1000,64,closed,"backend, thread",server_cpu_ms,5,0,-4.17005,0.999,0.979,0.999
+skew,2,one-worker,1000,64,closed,"backend, thread",cpu_us_per_reply,3,2,-0.0932257,0.989,0.939,1.133
+skew,2,one-worker,1000,64,closed,"backend, thread",voluntary,1,4,8115,1.038,0.967,1.069
+skew,2,one-worker,1000,64,closed,"backend, worker",per_second,0,5,-35966,0.865,0.854,0.888
+skew,2,one-worker,1000,64,closed,"backend, worker",conn_min,0,5,-72,0.865,0.853,0.887
+skew,2,one-worker,1000,64,closed,"backend, worker",p50_us,0,5,598.8,1.161,1.143,1.182
+skew,2,one-worker,1000,64,closed,"backend, worker",p99_us,2,3,641.9,1.156,0.762,1.293
+skew,2,one-worker,1000,64,closed,"backend, worker",p999_us,2,3,513.2,1.110,0.472,1.451
+skew,2,one-worker,1000,64,closed,"backend, worker",owner0_p99_us,2,3,641.9,1.156,0.762,1.293
+skew,2,one-worker,1000,64,closed,"backend, worker",server_cpu_ms,2,3,0.004604,1.000,0.999,1.001
+skew,2,one-worker,1000,64,closed,"backend, worker",cpu_us_per_reply,0,5,0.576806,1.154,1.127,1.170
+skew,2,one-worker,1000,64,closed,"backend, worker",voluntary,1,1,0,1.000,0.995,1.005
+skew,2,one-worker-paced,1000,64,20000,"driver, mutex",per_second,3,1,4,1.000,1.000,1.000
+skew,2,one-worker-paced,1000,64,20000,"driver, mutex",conn_min,0,1,0,1.000,0.975,1.000
+skew,2,one-worker-paced,1000,64,20000,"driver, mutex",p50_us,5,0,-11.8,0.738,0.727,0.780
+skew,2,one-worker-paced,1000,64,20000,"driver, mutex",p99_us,5,0,-37.4,0.727,0.487,0.976
+skew,2,one-worker-paced,1000,64,20000,"driver, mutex",p999_us,4,1,-461.5,0.515,0.124,1.403
+skew,2,one-worker-paced,1000,64,20000,"driver, mutex",owner0_p99_us,5,0,-37.4,0.727,0.487,0.976
+skew,2,one-worker-paced,1000,64,20000,"driver, mutex",server_cpu_ms,5,0,-167.978,0.550,0.531,0.569
+skew,2,one-worker-paced,1000,64,20000,"driver, mutex",cpu_us_per_reply,5,0,-4.1962,0.550,0.531,0.569
+skew,2,one-worker-paced,1000,64,20000,"driver, mutex",voluntary,5,0,-24281,0.107,0.100,0.116
+skew,2,one-worker-paced,1000,64,20000,"driver, embedded",per_second,2,3,-3.5,1.000,1.000,1.001
+skew,2,one-worker-paced,1000,64,20000,"driver, embedded",conn_min,1,0,0,1.000,1.000,1.026
+skew,2,one-worker-paced,1000,64,20000,"driver, embedded",p50_us,0,5,53.2,1.643,1.483,1.835
+skew,2,one-worker-paced,1000,64,20000,"driver, embedded",p99_us,2,3,7.2,1.035,0.791,1.149
+skew,2,one-worker-paced,1000,64,20000,"driver, embedded",p999_us,5,0,-1083.4,0.342,0.175,0.995
+skew,2,one-worker-paced,1000,64,20000,"driver, embedded",owner0_p99_us,2,3,7.2,1.035,0.791,1.149
+skew,2,one-worker-paced,1000,64,20000,"driver, embedded",server_cpu_ms,3,2,-50.6228,0.913,0.841,1.115
+skew,2,one-worker-paced,1000,64,20000,"driver, embedded",cpu_us_per_reply,3,2,-1.26309,0.913,0.841,1.115
+skew,2,one-worker-paced,1000,64,20000,"driver, embedded",voluntary,5,0,-28088,0.062,0.059,0.069
+skew,2,one-worker-paced,1000,64,20000,"backend, thread",per_second,2,3,-6.5,1.000,1.000,1.001
+skew,2,one-worker-paced,1000,64,20000,"backend, thread",conn_min,1,3,-1,0.975,0.975,1.026
+skew,2,one-worker-paced,1000,64,20000,"backend, thread",p50_us,0,5,30.4,1.699,1.583,1.834
+skew,2,one-worker-paced,1000,64,20000,"backend, thread",p99_us,1,4,87.8,1.763,0.604,2.422
+skew,2,one-worker-paced,1000,64,20000,"backend, thread",p999_us,1,4,415,1.437,0.501,5.597
+skew,2,one-worker-paced,1000,64,20000,"backend, thread",owner0_p99_us,1,4,87.8,1.763,0.604,2.422
+skew,2,one-worker-paced,1000,64,20000,"backend, thread",server_cpu_ms,0,5,224.613,1.589,1.492,1.622
+skew,2,one-worker-paced,1000,64,20000,"backend, thread",cpu_us_per_reply,0,5,5.61061,1.588,1.491,1.623
+skew,2,one-worker-paced,1000,64,20000,"backend, thread",voluntary,0,5,2532,1.093,1.048,1.119
+skew,2,one-worker-paced,1000,64,20000,"backend, worker",per_second,2,3,-5,1.000,0.999,1.000
+skew,2,one-worker-paced,1000,64,20000,"backend, worker",conn_min,2,2,0,1.000,0.975,1.026
+skew,2,one-worker-paced,1000,64,20000,"backend, worker",p50_us,0,5,97.7,3.934,3.265,4.308
+skew,2,one-worker-paced,1000,64,20000,"backend, worker",p99_us,0,5,136.2,2.062,1.406,2.591
+skew,2,one-worker-paced,1000,64,20000,"backend, worker",p999_us,2,3,121.5,1.750,0.577,3.584
+skew,2,one-worker-paced,1000,64,20000,"backend, worker",owner0_p99_us,0,5,136.2,2.062,1.406,2.591
+skew,2,one-worker-paced,1000,64,20000,"backend, worker",server_cpu_ms,0,5,337.69,2.589,2.386,3.287
+skew,2,one-worker-paced,1000,64,20000,"backend, worker",cpu_us_per_reply,0,5,8.44606,2.590,2.386,3.289
+skew,2,one-worker-paced,1000,64,20000,"backend, worker",voluntary,5,0,-944,0.650,0.556,0.747
+skew,2,one-worker-steal,1000,64,closed,"driver, mutex",per_second,5,0,156982,1.479,1.467,1.511
+skew,2,one-worker-steal,1000,64,closed,"driver, mutex",conn_min,0,5,-37,0.933,0.903,0.943
+skew,2,one-worker-steal,1000,64,closed,"driver, mutex",p50_us,5,0,-3200.8,0.106,0.076,0.120
+skew,2,one-worker-steal,1000,64,closed,"driver, mutex",p99_us,4,1,-133.3,0.969,0.864,1.056
+skew,2,one-worker-steal,1000,64,closed,"driver, mutex",p999_us,4,1,-2089.6,0.707,0.562,1.080
+skew,2,one-worker-steal,1000,64,closed,"driver, mutex",owner0_p99_us,4,1,-133.3,0.969,0.864,1.056
+skew,2,one-worker-steal,1000,64,closed,"driver, mutex",server_cpu_ms,2,3,0.928404,1.000,0.997,1.003
+skew,2,one-worker-steal,1000,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-1.9397,0.676,0.664,0.679
+skew,2,one-worker-steal,1000,64,closed,"driver, mutex",voluntary,5,0,-203705,0.005,0.002,0.006
+skew,2,one-worker-steal,1000,64,closed,"driver, embedded",per_second,5,0,121116,1.447,1.443,1.491
+skew,2,one-worker-steal,1000,64,closed,"driver, embedded",conn_min,5,0,164,1.398,1.233,2.230
+skew,2,one-worker-steal,1000,64,closed,"driver, embedded",p50_us,5,0,-750.3,0.770,0.510,0.881
+skew,2,one-worker-steal,1000,64,closed,"driver, embedded",p99_us,5,0,-5005.3,0.457,0.271,0.647
+skew,2,one-worker-steal,1000,64,closed,"driver, embedded",p999_us,5,0,-4812.9,0.494,0.426,0.763
+skew,2,one-worker-steal,1000,64,closed,"driver, embedded",owner0_p99_us,5,0,-5005.3,0.457,0.271,0.647
+skew,2,one-worker-steal,1000,64,closed,"driver, embedded",server_cpu_ms,0,5,6.25985,1.002,1.001,1.004
+skew,2,one-worker-steal,1000,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-2.29478,0.692,0.673,0.695
+skew,2,one-worker-steal,1000,64,closed,"driver, embedded",voluntary,5,0,-217758,0.001,0.001,0.001
+skew,2,one-worker-steal,1000,64,closed,"backend, thread",per_second,0,5,-59747,0.817,0.785,0.830
+skew,2,one-worker-steal,1000,64,closed,"backend, thread",conn_min,0,5,-100,0.818,0.556,0.916
+skew,2,one-worker-steal,1000,64,closed,"backend, thread",p50_us,4,1,-322.1,0.910,0.721,1.034
+skew,2,one-worker-steal,1000,64,closed,"backend, thread",p99_us,0,5,4410.5,1.972,1.405,2.973
+skew,2,one-worker-steal,1000,64,closed,"backend, thread",p999_us,0,5,3142.6,1.384,1.177,1.917
+skew,2,one-worker-steal,1000,64,closed,"backend, thread",owner0_p99_us,0,5,4410.5,1.972,1.405,2.973
+skew,2,one-worker-steal,1000,64,closed,"backend, thread",server_cpu_ms,1,4,12.5697,1.003,0.999,1.005
+skew,2,one-worker-steal,1000,64,closed,"backend, thread",cpu_us_per_reply,0,5,1.38453,1.228,1.211,1.276
+skew,2,one-worker-steal,1000,64,closed,"backend, thread",voluntary,0,5,12955,1.063,1.053,1.080
+skew,2,one-worker-steal,1000,64,closed,"backend, worker",per_second,0,5,-93656.5,0.806,0.766,0.812
+skew,2,one-worker-steal,1000,64,closed,"backend, worker",conn_min,5,0,104,1.198,1.084,1.328
+skew,2,one-worker-steal,1000,64,closed,"backend, worker",p50_us,0,5,1950.2,6.471,4.670,9.216
+skew,2,one-worker-steal,1000,64,closed,"backend, worker",p99_us,4,1,-682.4,0.832,0.722,1.063
+skew,2,one-worker-steal,1000,64,closed,"backend, worker",p999_us,2,3,56.8,1.010,0.780,1.241
+skew,2,one-worker-steal,1000,64,closed,"backend, worker",owner0_p99_us,4,1,-682.4,0.832,0.722,1.063
+skew,2,one-worker-steal,1000,64,closed,"backend, worker",server_cpu_ms,0,5,17.2873,1.004,1.003,1.006
+skew,2,one-worker-steal,1000,64,closed,"backend, worker",cpu_us_per_reply,0,5,1.01883,1.247,1.236,1.309
+skew,2,one-worker-steal,1000,64,closed,"backend, worker",voluntary,5,0,-861,0.189,0.153,0.532
+skew,2,block-50ms,64,64,5000,"driver, mutex",per_second,1,4,-2.5,1.000,0.999,1.000
+skew,2,block-50ms,64,64,5000,"driver, mutex",conn_min,0,0,0,1.000,1.000,1.000
+skew,2,block-50ms,64,64,5000,"driver, mutex",p50_us,5,0,-13.2,0.679,0.532,0.712
+skew,2,block-50ms,64,64,5000,"driver, mutex",p99_us,2,3,35.5,1.001,0.997,1.010
+skew,2,block-50ms,64,64,5000,"driver, mutex",p999_us,1,4,373.3,1.008,0.995,1.015
+skew,2,block-50ms,64,64,5000,"driver, mutex",owner0_p99_us,2,3,7.3,1.000,0.999,1.008
+skew,2,block-50ms,64,64,5000,"driver, mutex",owner1_p99_us,5,0,-37.8,0.591,0.206,0.824
+skew,2,block-50ms,64,64,5000,"driver, mutex",server_cpu_ms,5,0,-47.0264,0.653,0.542,0.676
+skew,2,block-50ms,64,64,5000,"driver, mutex",cpu_us_per_reply,5,0,-4.69822,0.653,0.542,0.676
+skew,2,block-50ms,64,64,5000,"driver, mutex",voluntary,5,0,-5032,0.563,0.472,0.608
+skew,2,block-50ms,64,64,5000,"driver, embedded",per_second,0,4,-1.5,1.000,1.000,1.000
+skew,2,block-50ms,64,64,5000,"driver, embedded",conn_min,0,0,0,1.000,1.000,1.000
+skew,2,block-50ms,64,64,5000,"driver, embedded",p50_us,5,0,-6.8,0.880,0.777,0.941
+skew,2,block-50ms,64,64,5000,"driver, embedded",p99_us,3,2,-161.2,0.997,0.996,1.004
+skew,2,block-50ms,64,64,5000,"driver, embedded",p999_us,1,4,282.9,1.006,0.999,1.008
+skew,2,block-50ms,64,64,5000,"driver, embedded",owner0_p99_us,2,3,6.5,1.000,0.994,1.003
+skew,2,block-50ms,64,64,5000,"driver, embedded",owner1_p99_us,1,4,14.5,1.102,0.973,1.312
+skew,2,block-50ms,64,64,5000,"driver, embedded",server_cpu_ms,0,5,347.907,2.283,1.514,2.407
+skew,2,block-50ms,64,64,5000,"driver, embedded",cpu_us_per_reply,0,5,34.7907,2.283,1.515,2.408
+skew,2,block-50ms,64,64,5000,"driver, embedded",voluntary,5,0,-6876,0.356,0.280,0.376
+skew,2,block-50ms,64,64,5000,"backend, thread",per_second,1,1,0,1.000,1.000,1.000
+skew,2,block-50ms,64,64,5000,"backend, thread",conn_min,0,0,0,1.000,1.000,1.000
+skew,2,block-50ms,64,64,5000,"backend, thread",p50_us,0,5,15.5,1.377,1.291,1.540
+skew,2,block-50ms,64,64,5000,"backend, thread",p99_us,0,5,332.5,1.007,1.004,1.010
+skew,2,block-50ms,64,64,5000,"backend, thread",p999_us,2,3,249.6,1.005,0.993,1.011
+skew,2,block-50ms,64,64,5000,"backend, thread",owner0_p99_us,0,5,170.9,1.003,1.003,1.014
+skew,2,block-50ms,64,64,5000,"backend, thread",owner1_p99_us,2,3,36.5,1.441,0.589,1.915
+skew,2,block-50ms,64,64,5000,"backend, thread",server_cpu_ms,0,5,138.473,2.054,1.899,2.409
+skew,2,block-50ms,64,64,5000,"backend, thread",cpu_us_per_reply,0,5,13.8365,2.053,1.899,2.410
+skew,2,block-50ms,64,64,5000,"backend, thread",voluntary,3,2,-710,0.936,0.915,1.021
+skew,2,block-50ms,64,64,5000,"backend, worker",per_second,4,1,1,1.000,1.000,1.001
+skew,2,block-50ms,64,64,5000,"backend, worker",conn_min,0,0,0,1.000,1.000,1.000
+skew,2,block-50ms,64,64,5000,"backend, worker",p50_us,0,5,23.5,1.819,1.679,2.283
+skew,2,block-50ms,64,64,5000,"backend, worker",p99_us,0,5,196.1,1.004,1.000,1.009
+skew,2,block-50ms,64,64,5000,"backend, worker",p999_us,4,1,-84.3,0.998,0.998,1.007
+skew,2,block-50ms,64,64,5000,"backend, worker",owner0_p99_us,1,4,185.1,1.004,0.996,1.006
+skew,2,block-50ms,64,64,5000,"backend, worker",owner1_p99_us,1,4,109.5,3.380,0.886,3.549
+skew,2,block-50ms,64,64,5000,"backend, worker",server_cpu_ms,0,5,530.681,7.030,5.482,8.436
+skew,2,block-50ms,64,64,5000,"backend, worker",cpu_us_per_reply,0,5,53.0636,7.029,5.481,8.438
+skew,2,block-50ms,64,64,5000,"backend, worker",voluntary,5,0,-2651,0.590,0.506,0.706
+mixed,1,mixed-closed,64,64,closed,"driver, mutex",per_second,5,0,102830,1.457,1.417,1.489
+mixed,1,mixed-closed,64,64,closed,"driver, mutex",conn_min,5,0,3302,1.477,1.423,1.505
+mixed,1,mixed-closed,64,64,closed,"driver, mutex",p50_us,5,0,-71.8,0.733,0.715,0.755
+mixed,1,mixed-closed,64,64,closed,"driver, mutex",p99_us,5,0,-289,0.460,0.426,0.724
+mixed,1,mixed-closed,64,64,closed,"driver, mutex",p999_us,4,1,-404.4,0.489,0.344,3.109
+mixed,1,mixed-closed,64,64,closed,"driver, mutex",owner0_p99_us,5,0,-287,0.462,0.424,0.721
+mixed,1,mixed-closed,64,64,closed,"driver, mutex",owner1_p99_us,5,0,-291.7,0.458,0.428,0.727
+mixed,1,mixed-closed,64,64,closed,"driver, mutex",server_cpu_ms,5,0,-57.9,0.983,0.971,0.989
+mixed,1,mixed-closed,64,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-2.5218,0.667,0.663,0.694
+mixed,1,mixed-closed,64,64,closed,"driver, mutex",voluntary,5,0,-182825,0.096,0.088,0.112
+mixed,1,mixed-closed,64,64,closed,"driver, mutex",timer_p99_us,4,1,-225,0.518,0.419,1.321
+mixed,1,mixed-closed,64,64,closed,"driver, embedded",per_second,5,0,110760,1.627,1.618,1.666
+mixed,1,mixed-closed,64,64,closed,"driver, embedded",conn_min,5,0,2273,1.477,1.458,1.647
+mixed,1,mixed-closed,64,64,closed,"driver, embedded",p50_us,5,0,-97.6,0.695,0.687,0.704
+mixed,1,mixed-closed,64,64,closed,"driver, embedded",p99_us,5,0,-283.4,0.553,0.499,0.644
+mixed,1,mixed-closed,64,64,closed,"driver, embedded",p999_us,4,1,-315.7,0.602,0.433,1.610
+mixed,1,mixed-closed,64,64,closed,"driver, embedded",owner0_p99_us,5,0,-274.4,0.558,0.490,0.653
+mixed,1,mixed-closed,64,64,closed,"driver, embedded",owner1_p99_us,5,0,-289.5,0.550,0.494,0.673
+mixed,1,mixed-closed,64,64,closed,"driver, embedded",server_cpu_ms,3,2,-0.437747,1.000,0.993,1.003
+mixed,1,mixed-closed,64,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-4.46193,0.611,0.600,0.620
+mixed,1,mixed-closed,64,64,closed,"driver, embedded",voluntary,5,0,-181187,0.012,0.011,0.014
+mixed,1,mixed-closed,64,64,closed,"driver, embedded",timer_p99_us,3,2,-78,0.675,0.520,8.984
+mixed,1,mixed-closed,64,64,closed,"backend, thread",per_second,0,5,-48893,0.781,0.774,0.786
+mixed,1,mixed-closed,64,64,closed,"backend, thread",conn_min,0,5,-2110,0.695,0.611,0.714
+mixed,1,mixed-closed,64,64,closed,"backend, thread",p50_us,0,5,54,1.201,1.185,1.227
+mixed,1,mixed-closed,64,64,closed,"backend, thread",p99_us,0,5,114.7,1.214,1.199,1.234
+mixed,1,mixed-closed,64,64,closed,"backend, thread",p999_us,3,2,-98.2,0.879,0.807,1.523
+mixed,1,mixed-closed,64,64,closed,"backend, thread",owner0_p99_us,0,5,117.8,1.220,1.208,1.242
+mixed,1,mixed-closed,64,64,closed,"backend, thread",owner1_p99_us,0,5,97.9,1.183,1.161,1.255
+mixed,1,mixed-closed,64,64,closed,"backend, thread",server_cpu_ms,0,5,588.479,1.173,1.160,1.187
+mixed,1,mixed-closed,64,64,closed,"backend, thread",cpu_us_per_reply,0,5,3.75263,1.501,1.486,1.510
+mixed,1,mixed-closed,64,64,closed,"backend, thread",voluntary,5,0,-18481,0.909,0.890,0.919
+mixed,1,mixed-closed,64,64,closed,"backend, thread",timer_p99_us,5,0,-252,0.512,0.416,0.559
+mixed,1,mixed-closed,64,64,closed,"backend, worker",per_second,0,5,-38493.5,0.882,0.852,0.893
+mixed,1,mixed-closed,64,64,closed,"backend, worker",conn_min,0,5,-3084,0.698,0.680,0.713
+mixed,1,mixed-closed,64,64,closed,"backend, worker",p50_us,0,5,27.6,1.140,1.129,1.143
+mixed,1,mixed-closed,64,64,closed,"backend, worker",p99_us,1,4,94.3,1.404,0.942,1.816
+mixed,1,mixed-closed,64,64,closed,"backend, worker",p999_us,1,4,39.8,1.102,0.194,2.301
+mixed,1,mixed-closed,64,64,closed,"backend, worker",owner0_p99_us,1,4,102.5,1.439,0.935,1.807
+mixed,1,mixed-closed,64,64,closed,"backend, worker",owner1_p99_us,1,4,83.6,1.359,0.950,1.826
+mixed,1,mixed-closed,64,64,closed,"backend, worker",server_cpu_ms,0,5,659.671,1.198,1.168,1.204
+mixed,1,mixed-closed,64,64,closed,"backend, worker",cpu_us_per_reply,0,5,1.83513,1.360,1.341,1.373
+mixed,1,mixed-closed,64,64,closed,"backend, worker",voluntary,5,0,-17263,0.113,0.098,0.128
+mixed,1,mixed-closed,64,64,closed,"backend, worker",timer_p99_us,3,2,-103,0.589,0.213,8.694
+mixed,1,mixed-closed,1000,64,closed,"driver, mutex",per_second,5,0,116710,1.425,1.415,1.455
+mixed,1,mixed-closed,1000,64,closed,"driver, mutex",conn_min,5,0,235,1.449,1.423,1.472
+mixed,1,mixed-closed,1000,64,closed,"driver, mutex",p50_us,5,0,-891.2,0.746,0.722,0.753
+mixed,1,mixed-closed,1000,64,closed,"driver, mutex",p99_us,5,0,-3951.1,0.413,0.397,0.434
+mixed,1,mixed-closed,1000,64,closed,"driver, mutex",p999_us,5,0,-3009.5,0.608,0.457,0.638
+mixed,1,mixed-closed,1000,64,closed,"driver, mutex",owner0_p99_us,5,0,-4118.4,0.420,0.383,0.432
+mixed,1,mixed-closed,1000,64,closed,"driver, mutex",owner1_p99_us,5,0,-3693.4,0.431,0.407,0.444
+mixed,1,mixed-closed,1000,64,closed,"driver, mutex",server_cpu_ms,0,5,311.125,1.085,1.077,1.093
+mixed,1,mixed-closed,1000,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-1.60449,0.759,0.749,0.767
+mixed,1,mixed-closed,1000,64,closed,"driver, mutex",voluntary,5,0,-146062,0.005,0.004,0.006
+mixed,1,mixed-closed,1000,64,closed,"driver, mutex",timer_p99_us,5,0,-2812,0.292,0.284,0.377
+mixed,1,mixed-closed,1000,64,closed,"driver, embedded",per_second,5,0,93119,1.490,1.461,1.523
+mixed,1,mixed-closed,1000,64,closed,"driver, embedded",conn_min,5,0,69,1.199,1.194,1.298
+mixed,1,mixed-closed,1000,64,closed,"driver, embedded",p50_us,5,0,-607.8,0.854,0.840,0.861
+mixed,1,mixed-closed,1000,64,closed,"driver, embedded",p99_us,5,0,-3969.3,0.547,0.494,0.564
+mixed,1,mixed-closed,1000,64,closed,"driver, embedded",p999_us,5,0,-3417.3,0.618,0.379,0.626
+mixed,1,mixed-closed,1000,64,closed,"driver, embedded",owner0_p99_us,5,0,-3905.2,0.547,0.515,0.562
+mixed,1,mixed-closed,1000,64,closed,"driver, embedded",owner1_p99_us,5,0,-3914,0.549,0.444,0.573
+mixed,1,mixed-closed,1000,64,closed,"driver, embedded",server_cpu_ms,1,4,5.88733,1.001,1.000,1.003
+mixed,1,mixed-closed,1000,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-3.40222,0.672,0.659,0.686
+mixed,1,mixed-closed,1000,64,closed,"driver, embedded",voluntary,5,0,-177756,0.018,0.017,0.018
+mixed,1,mixed-closed,1000,64,closed,"driver, embedded",timer_p99_us,5,0,-914,0.628,0.394,0.994
+mixed,1,mixed-closed,1000,64,closed,"backend, thread",per_second,0,5,-82653.5,0.691,0.667,0.708
+mixed,1,mixed-closed,1000,64,closed,"backend, thread",conn_min,0,5,-190,0.646,0.604,0.658
+mixed,1,mixed-closed,1000,64,closed,"backend, thread",p50_us,0,5,766.4,1.218,1.193,1.264
+mixed,1,mixed-closed,1000,64,closed,"backend, thread",p99_us,0,5,1985.3,1.295,1.188,1.472
+mixed,1,mixed-closed,1000,64,closed,"backend, thread",p999_us,0,5,1692.5,1.236,1.146,1.773
+mixed,1,mixed-closed,1000,64,closed,"backend, thread",owner0_p99_us,0,5,2100,1.327,1.169,1.367
+mixed,1,mixed-closed,1000,64,closed,"backend, thread",owner1_p99_us,0,5,2089.2,1.308,1.213,1.791
+mixed,1,mixed-closed,1000,64,closed,"backend, thread",server_cpu_ms,0,5,310.334,1.084,1.074,1.092
+mixed,1,mixed-closed,1000,64,closed,"backend, thread",cpu_us_per_reply,0,5,3.70531,1.557,1.533,1.616
+mixed,1,mixed-closed,1000,64,closed,"backend, thread",voluntary,0,5,32991,1.225,1.174,1.255
+mixed,1,mixed-closed,1000,64,closed,"backend, thread",timer_p99_us,5,0,-1300,0.692,0.622,0.747
+mixed,1,mixed-closed,1000,64,closed,"backend, worker",per_second,0,5,-112185,0.719,0.705,0.733
+mixed,1,mixed-closed,1000,64,closed,"backend, worker",conn_min,0,5,-356,0.544,0.524,0.547
+mixed,1,mixed-closed,1000,64,closed,"backend, worker",p50_us,0,5,1003.1,1.401,1.370,1.444
+mixed,1,mixed-closed,1000,64,closed,"backend, worker",p99_us,0,5,1940.7,1.697,1.618,1.778
+mixed,1,mixed-closed,1000,64,closed,"backend, worker",p999_us,0,5,1013.8,1.223,1.156,1.471
+mixed,1,mixed-closed,1000,64,closed,"backend, worker",owner0_p99_us,0,5,1898.7,1.687,1.616,1.777
+mixed,1,mixed-closed,1000,64,closed,"backend, worker",owner1_p99_us,0,5,1962.8,1.703,1.619,1.801
+mixed,1,mixed-closed,1000,64,closed,"backend, worker",server_cpu_ms,2,3,2.98056,1.001,0.999,1.002
+mixed,1,mixed-closed,1000,64,closed,"backend, worker",cpu_us_per_reply,0,5,1.95644,1.390,1.365,1.422
+mixed,1,mixed-closed,1000,64,closed,"backend, worker",voluntary,0,5,2512,4.772,3.633,5.258
+mixed,1,mixed-closed,1000,64,closed,"backend, worker",timer_p99_us,0,5,506,1.411,1.019,2.386
+mixed,1,mixed-paced,64,64,10000,"driver, mutex",per_second,2,2,0,1.000,0.999,1.001
+mixed,1,mixed-paced,64,64,10000,"driver, mutex",conn_min,0,0,0,1.000,1.000,1.000
+mixed,1,mixed-paced,64,64,10000,"driver, mutex",p50_us,5,0,-25.3,0.529,0.477,0.555
+mixed,1,mixed-paced,64,64,10000,"driver, mutex",p99_us,4,1,-73.7,0.431,0.189,1.996
+mixed,1,mixed-paced,64,64,10000,"driver, mutex",p999_us,3,2,-196.4,0.617,0.400,1.633
+mixed,1,mixed-paced,64,64,10000,"driver, mutex",owner0_p99_us,4,1,-77.2,0.419,0.185,2.070
+mixed,1,mixed-paced,64,64,10000,"driver, mutex",owner1_p99_us,4,1,-70.6,0.443,0.189,1.894
+mixed,1,mixed-paced,64,64,10000,"driver, mutex",server_cpu_ms,5,0,-17.614,0.926,0.866,0.951
+mixed,1,mixed-paced,64,64,10000,"driver, mutex",cpu_us_per_reply,5,0,-0.880701,0.926,0.866,0.950
+mixed,1,mixed-paced,64,64,10000,"driver, mutex",voluntary,4,1,-1402,0.924,0.892,1.015
+mixed,1,mixed-paced,64,64,10000,"driver, mutex",timer_p99_us,4,1,-33,0.774,0.484,2.078
+mixed,1,mixed-paced,64,64,10000,"driver, embedded",per_second,2,1,0,1.000,1.000,1.000
+mixed,1,mixed-paced,64,64,10000,"driver, embedded",conn_min,0,0,0,1.000,1.000,1.000
+mixed,1,mixed-paced,64,64,10000,"driver, embedded",p50_us,5,0,-12.5,0.876,0.862,0.921
+mixed,1,mixed-paced,64,64,10000,"driver, embedded",p99_us,2,3,57.6,1.248,0.528,1.336
+mixed,1,mixed-paced,64,64,10000,"driver, embedded",p999_us,5,0,-251.7,0.558,0.404,0.989
+mixed,1,mixed-paced,64,64,10000,"driver, embedded",owner0_p99_us,2,3,50.3,1.214,0.516,1.343
+mixed,1,mixed-paced,64,64,10000,"driver, embedded",owner1_p99_us,2,3,55.4,1.247,0.546,1.330
+mixed,1,mixed-paced,64,64,10000,"driver, embedded",server_cpu_ms,0,5,596.684,1.692,1.657,1.725
+mixed,1,mixed-paced,64,64,10000,"driver, embedded",cpu_us_per_reply,0,5,29.8342,1.692,1.658,1.725
+mixed,1,mixed-paced,64,64,10000,"driver, embedded",voluntary,5,0,-12827,0.363,0.349,0.375
+mixed,1,mixed-paced,64,64,10000,"driver, embedded",timer_p99_us,0,5,210,1.897,1.138,2.528
+mixed,1,mixed-paced,64,64,10000,"backend, thread",per_second,2,3,-2.5,1.000,0.999,1.001
+mixed,1,mixed-paced,64,64,10000,"backend, thread",conn_min,0,0,0,1.000,1.000,1.000
+mixed,1,mixed-paced,64,64,10000,"backend, thread",p50_us,0,5,48.4,1.893,1.640,1.992
+mixed,1,mixed-paced,64,64,10000,"backend, thread",p99_us,2,3,84.8,1.682,0.621,5.025
+mixed,1,mixed-paced,64,64,10000,"backend, thread",p999_us,2,3,135.1,1.584,0.735,2.559
+mixed,1,mixed-paced,64,64,10000,"backend, thread",owner0_p99_us,2,3,85.8,1.677,0.613,5.240
+mixed,1,mixed-paced,64,64,10000,"backend, thread",owner1_p99_us,2,3,84.3,1.695,0.620,4.788
+mixed,1,mixed-paced,64,64,10000,"backend, thread",server_cpu_ms,0,5,621.401,3.671,3.404,3.731
+mixed,1,mixed-paced,64,64,10000,"backend, thread",cpu_us_per_reply,0,5,31.0809,3.670,3.406,3.730
+mixed,1,mixed-paced,64,64,10000,"backend, thread",voluntary,1,4,1619,1.087,0.971,1.173
+mixed,1,mixed-paced,64,64,10000,"backend, thread",timer_p99_us,1,4,72,1.576,0.934,3.000
+mixed,1,mixed-paced,64,64,10000,"backend, worker",per_second,2,1,0,1.000,0.999,1.000
+mixed,1,mixed-paced,64,64,10000,"backend, worker",conn_min,0,0,0,1.000,1.000,1.000
+mixed,1,mixed-paced,64,64,10000,"backend, worker",p50_us,0,5,62.7,3.162,3.099,3.185
+mixed,1,mixed-paced,64,64,10000,"backend, worker",p99_us,0,5,224.2,4.897,1.329,5.339
+mixed,1,mixed-paced,64,64,10000,"backend, worker",p999_us,1,4,16.1,1.038,0.383,2.870
+mixed,1,mixed-paced,64,64,10000,"backend, worker",owner0_p99_us,0,5,226.9,4.899,1.306,5.362
+mixed,1,mixed-paced,64,64,10000,"backend, worker",owner1_p99_us,0,5,216.7,4.815,1.380,5.299
+mixed,1,mixed-paced,64,64,10000,"backend, worker",server_cpu_ms,0,5,1251.9,6.675,6.567,6.784
+mixed,1,mixed-paced,64,64,10000,"backend, worker",cpu_us_per_reply,0,5,62.619,6.675,6.567,6.783
+mixed,1,mixed-paced,64,64,10000,"backend, worker",voluntary,5,0,-9852,0.424,0.379,0.434
+mixed,1,mixed-paced,64,64,10000,"backend, worker",timer_p99_us,0,5,319,4.625,1.643,5.140
+mixed,1,mixed-paced,1000,64,10000,"driver, mutex",per_second,1,2,0,1.000,1.000,1.001
+mixed,1,mixed-paced,1000,64,10000,"driver, mutex",conn_min,1,2,0,1.000,0.950,1.053
+mixed,1,mixed-paced,1000,64,10000,"driver, mutex",p50_us,5,0,-29.9,0.532,0.505,0.562
+mixed,1,mixed-paced,1000,64,10000,"driver, mutex",p99_us,3,2,-68.9,0.583,0.363,1.359
+mixed,1,mixed-paced,1000,64,10000,"driver, mutex",p999_us,4,1,-556.8,0.282,0.088,2.191
+mixed,1,mixed-paced,1000,64,10000,"driver, mutex",owner0_p99_us,3,2,-71.9,0.581,0.383,1.318
+mixed,1,mixed-paced,1000,64,10000,"driver, mutex",owner1_p99_us,3,2,-63.8,0.590,0.348,1.397
+mixed,1,mixed-paced,1000,64,10000,"driver, mutex",server_cpu_ms,5,0,-48.4168,0.833,0.799,0.881
+mixed,1,mixed-paced,1000,64,10000,"driver, mutex",cpu_us_per_reply,5,0,-2.42084,0.833,0.799,0.881
+mixed,1,mixed-paced,1000,64,10000,"driver, mutex",voluntary,5,0,-6257,0.683,0.619,0.826
+mixed,1,mixed-paced,1000,64,10000,"driver, mutex",timer_p99_us,3,2,-3,0.973,0.753,2.057
+mixed,1,mixed-paced,1000,64,10000,"driver, embedded",per_second,2,3,-2.5,1.000,1.000,1.000
+mixed,1,mixed-paced,1000,64,10000,"driver, embedded",conn_min,2,1,0,1.000,0.950,1.053
+mixed,1,mixed-paced,1000,64,10000,"driver, embedded",p50_us,4,1,-6.5,0.941,0.926,1.192
+mixed,1,mixed-paced,1000,64,10000,"driver, embedded",p99_us,3,2,-122.1,0.719,0.400,1.227
+mixed,1,mixed-paced,1000,64,10000,"driver, embedded",p999_us,5,0,-491.5,0.455,0.303,0.693
+mixed,1,mixed-paced,1000,64,10000,"driver, embedded",owner0_p99_us,3,2,-102.7,0.752,0.451,1.238
+mixed,1,mixed-paced,1000,64,10000,"driver, embedded",owner1_p99_us,3,2,-143.9,0.686,0.343,1.205
+mixed,1,mixed-paced,1000,64,10000,"driver, embedded",server_cpu_ms,0,5,593.632,1.644,1.536,1.753
+mixed,1,mixed-paced,1000,64,10000,"driver, embedded",cpu_us_per_reply,0,5,29.658,1.645,1.536,1.752
+mixed,1,mixed-paced,1000,64,10000,"driver, embedded",voluntary,5,0,-12071,0.375,0.301,0.388
+mixed,1,mixed-paced,1000,64,10000,"driver, embedded",timer_p99_us,0,5,178,1.771,1.304,1.987
+mixed,1,mixed-paced,1000,64,10000,"backend, thread",per_second,3,2,2.5,1.000,1.000,1.001
+mixed,1,mixed-paced,1000,64,10000,"backend, thread",conn_min,1,2,0,1.000,0.950,1.053
+mixed,1,mixed-paced,1000,64,10000,"backend, thread",p50_us,0,5,48.2,1.756,1.661,1.882
+mixed,1,mixed-paced,1000,64,10000,"backend, thread",p99_us,1,4,263.8,2.302,0.624,5.709
+mixed,1,mixed-paced,1000,64,10000,"backend, thread",p999_us,2,3,25.4,1.039,0.460,3.703
+mixed,1,mixed-paced,1000,64,10000,"backend, thread",owner0_p99_us,1,4,240.2,2.338,0.618,5.017
+mixed,1,mixed-paced,1000,64,10000,"backend, thread",owner1_p99_us,1,4,289.1,2.245,0.635,6.814
+mixed,1,mixed-paced,1000,64,10000,"backend, thread",server_cpu_ms,0,5,604.974,3.069,2.867,3.227
+mixed,1,mixed-paced,1000,64,10000,"backend, thread",cpu_us_per_reply,0,5,30.2406,3.070,2.865,3.228
+mixed,1,mixed-paced,1000,64,10000,"backend, thread",voluntary,5,0,-1415,0.932,0.842,0.999
+mixed,1,mixed-paced,1000,64,10000,"backend, thread",timer_p99_us,1,4,113,1.919,0.878,2.965
+mixed,1,mixed-paced,1000,64,10000,"backend, worker",per_second,3,1,1,1.000,0.999,1.001
+mixed,1,mixed-paced,1000,64,10000,"backend, worker",conn_min,2,1,0,1.000,0.950,1.053
+mixed,1,mixed-paced,1000,64,10000,"backend, worker",p50_us,0,5,73.1,3.222,2.951,3.633
+mixed,1,mixed-paced,1000,64,10000,"backend, worker",p99_us,0,5,96.2,1.436,1.313,4.481
+mixed,1,mixed-paced,1000,64,10000,"backend, worker",p999_us,2,3,75.4,1.192,0.328,7.935
+mixed,1,mixed-paced,1000,64,10000,"backend, worker",owner0_p99_us,0,5,97.2,1.443,1.316,4.554
+mixed,1,mixed-paced,1000,64,10000,"backend, worker",owner1_p99_us,0,5,88.4,1.387,1.297,4.396
+mixed,1,mixed-paced,1000,64,10000,"backend, worker",server_cpu_ms,0,5,1263.79,6.055,5.463,6.581
+mixed,1,mixed-paced,1000,64,10000,"backend, worker",cpu_us_per_reply,0,5,63.1673,6.055,5.466,6.580
+mixed,1,mixed-paced,1000,64,10000,"backend, worker",voluntary,5,0,-7462,0.492,0.409,0.550
+mixed,1,mixed-paced,1000,64,10000,"backend, worker",timer_p99_us,0,5,217,2.066,1.759,3.973
+mixed,2,mixed-closed,64,64,closed,"driver, mutex",per_second,5,0,78584.5,1.315,1.263,1.362
+mixed,2,mixed-closed,64,64,closed,"driver, mutex",conn_min,5,0,2461,1.318,1.269,1.365
+mixed,2,mixed-closed,64,64,closed,"driver, mutex",p50_us,5,0,-47.6,0.806,0.789,0.824
+mixed,2,mixed-closed,64,64,closed,"driver, mutex",p99_us,5,0,-224.8,0.506,0.457,0.655
+mixed,2,mixed-closed,64,64,closed,"driver, mutex",p999_us,5,0,-243,0.544,0.147,0.905
+mixed,2,mixed-closed,64,64,closed,"driver, mutex",owner0_p99_us,5,0,-225.4,0.505,0.460,0.654
+mixed,2,mixed-closed,64,64,closed,"driver, mutex",owner1_p99_us,5,0,-224.2,0.506,0.454,0.655
+mixed,2,mixed-closed,64,64,closed,"driver, mutex",server_cpu_ms,5,0,-244.667,0.931,0.925,0.950
+mixed,2,mixed-closed,64,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-2.03214,0.715,0.695,0.733
+mixed,2,mixed-closed,64,64,closed,"driver, mutex",voluntary,5,0,-167888,0.109,0.104,0.115
+mixed,2,mixed-closed,64,64,closed,"driver, mutex",timer_p99_us,5,0,-145,0.643,0.578,0.673
+mixed,2,mixed-closed,64,64,closed,"driver, embedded",per_second,5,0,114628,1.654,1.642,1.666
+mixed,2,mixed-closed,64,64,closed,"driver, embedded",conn_min,5,0,2626,1.578,1.515,1.738
+mixed,2,mixed-closed,64,64,closed,"driver, embedded",p50_us,5,0,-98.1,0.694,0.688,0.701
+mixed,2,mixed-closed,64,64,closed,"driver, embedded",p99_us,5,0,-311.2,0.520,0.505,0.538
+mixed,2,mixed-closed,64,64,closed,"driver, embedded",p999_us,4,1,-326.5,0.533,0.472,1.144
+mixed,2,mixed-closed,64,64,closed,"driver, embedded",owner0_p99_us,5,0,-312.5,0.512,0.500,0.552
+mixed,2,mixed-closed,64,64,closed,"driver, embedded",owner1_p99_us,5,0,-291.7,0.527,0.495,0.538
+mixed,2,mixed-closed,64,64,closed,"driver, embedded",server_cpu_ms,3,2,-1.16264,1.000,0.999,1.001
+mixed,2,mixed-closed,64,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-4.44154,0.605,0.601,0.609
+mixed,2,mixed-closed,64,64,closed,"driver, embedded",voluntary,5,0,-182162,0.011,0.010,0.014
+mixed,2,mixed-closed,64,64,closed,"driver, embedded",timer_p99_us,3,2,-113,0.531,0.462,9.678
+mixed,2,mixed-closed,64,64,closed,"backend, thread",per_second,0,5,-72334.5,0.711,0.691,0.744
+mixed,2,mixed-closed,64,64,closed,"backend, thread",conn_min,0,5,-3114,0.593,0.519,0.647
+mixed,2,mixed-closed,64,64,closed,"backend, thread",p50_us,0,5,73.8,1.302,1.276,1.344
+mixed,2,mixed-closed,64,64,closed,"backend, thread",p99_us,0,5,182.4,1.392,1.290,1.421
+mixed,2,mixed-closed,64,64,closed,"backend, thread",p999_us,1,4,154.7,1.290,0.294,2.166
+mixed,2,mixed-closed,64,64,closed,"backend, thread",owner0_p99_us,0,5,187.4,1.402,1.299,1.442
+mixed,2,mixed-closed,64,64,closed,"backend, thread",owner1_p99_us,0,5,156.3,1.335,1.282,1.435
+mixed,2,mixed-closed,64,64,closed,"backend, thread",server_cpu_ms,0,5,442.013,1.124,1.114,1.146
+mixed,2,mixed-closed,64,64,closed,"backend, thread",cpu_us_per_reply,0,5,4.13704,1.578,1.540,1.628
+mixed,2,mixed-closed,64,64,closed,"backend, thread",voluntary,2,3,449,1.002,0.962,1.022
+mixed,2,mixed-closed,64,64,closed,"backend, thread",timer_p99_us,5,0,-159,0.603,0.583,0.665
+mixed,2,mixed-closed,64,64,closed,"backend, worker",per_second,0,5,-37357.5,0.885,0.875,0.932
+mixed,2,mixed-closed,64,64,closed,"backend, worker",conn_min,0,5,-3076,0.698,0.697,0.740
+mixed,2,mixed-closed,64,64,closed,"backend, worker",p50_us,0,5,26.4,1.133,1.098,1.151
+mixed,2,mixed-closed,64,64,closed,"backend, worker",p99_us,0,5,100.1,1.427,1.105,1.512
+mixed,2,mixed-closed,64,64,closed,"backend, worker",p999_us,1,4,121,1.292,0.986,1.878
+mixed,2,mixed-closed,64,64,closed,"backend, worker",owner0_p99_us,0,5,101.9,1.446,1.112,1.549
+mixed,2,mixed-closed,64,64,closed,"backend, worker",owner1_p99_us,0,5,92.8,1.398,1.096,1.440
+mixed,2,mixed-closed,64,64,closed,"backend, worker",server_cpu_ms,0,5,684.51,1.207,1.197,1.212
+mixed,2,mixed-closed,64,64,closed,"backend, worker",cpu_us_per_reply,0,5,1.82783,1.358,1.299,1.378
+mixed,2,mixed-closed,64,64,closed,"backend, worker",voluntary,5,0,-17987,0.104,0.091,0.127
+mixed,2,mixed-closed,64,64,closed,"backend, worker",timer_p99_us,3,2,-131,0.492,0.465,10.011
+mixed,2,mixed-closed,1000,64,closed,"driver, mutex",per_second,5,0,110503,1.388,1.383,1.413
+mixed,2,mixed-closed,1000,64,closed,"driver, mutex",conn_min,5,0,227,1.406,1.392,1.419
+mixed,2,mixed-closed,1000,64,closed,"driver, mutex",p50_us,5,0,-787.3,0.763,0.744,0.765
+mixed,2,mixed-closed,1000,64,closed,"driver, mutex",p99_us,5,0,-3467.2,0.436,0.434,0.525
+mixed,2,mixed-closed,1000,64,closed,"driver, mutex",p999_us,5,0,-2996.6,0.555,0.504,0.764
+mixed,2,mixed-closed,1000,64,closed,"driver, mutex",owner0_p99_us,5,0,-3402,0.443,0.431,0.529
+mixed,2,mixed-closed,1000,64,closed,"driver, mutex",owner1_p99_us,5,0,-3510.2,0.439,0.428,0.524
+mixed,2,mixed-closed,1000,64,closed,"driver, mutex",server_cpu_ms,0,5,295.497,1.080,1.076,1.081
+mixed,2,mixed-closed,1000,64,closed,"driver, mutex",cpu_us_per_reply,5,0,-1.46883,0.775,0.765,0.782
+mixed,2,mixed-closed,1000,64,closed,"driver, mutex",voluntary,5,0,-150654,0.004,0.004,0.006
+mixed,2,mixed-closed,1000,64,closed,"driver, mutex",timer_p99_us,5,0,-2469,0.321,0.256,0.825
+mixed,2,mixed-closed,1000,64,closed,"driver, embedded",per_second,5,0,95307,1.487,1.450,1.496
+mixed,2,mixed-closed,1000,64,closed,"driver, embedded",conn_min,5,0,73,1.206,1.146,1.234
+mixed,2,mixed-closed,1000,64,closed,"driver, embedded",p50_us,5,0,-615.8,0.849,0.839,0.864
+mixed,2,mixed-closed,1000,64,closed,"driver, embedded",p99_us,5,0,-3780.1,0.554,0.533,0.562
+mixed,2,mixed-closed,1000,64,closed,"driver, embedded",p999_us,5,0,-3389.8,0.612,0.580,0.670
+mixed,2,mixed-closed,1000,64,closed,"driver, embedded",owner0_p99_us,5,0,-3918,0.542,0.500,0.556
+mixed,2,mixed-closed,1000,64,closed,"driver, embedded",owner1_p99_us,5,0,-3588.9,0.570,0.563,0.574
+mixed,2,mixed-closed,1000,64,closed,"driver, embedded",server_cpu_ms,2,3,5.71987,1.001,0.999,1.002
+mixed,2,mixed-closed,1000,64,closed,"driver, embedded",cpu_us_per_reply,5,0,-3.32056,0.674,0.668,0.689
+mixed,2,mixed-closed,1000,64,closed,"driver, embedded",voluntary,5,0,-179573,0.018,0.018,0.018
+mixed,2,mixed-closed,1000,64,closed,"driver, embedded",timer_p99_us,5,0,-1255,0.570,0.417,0.690
+mixed,2,mixed-closed,1000,64,closed,"backend, thread",per_second,0,5,-87996.5,0.686,0.679,0.697
+mixed,2,mixed-closed,1000,64,closed,"backend, thread",conn_min,0,5,-199,0.649,0.625,0.676
+mixed,2,mixed-closed,1000,64,closed,"backend, thread",p50_us,0,5,800.7,1.241,1.223,1.264
+mixed,2,mixed-closed,1000,64,closed,"backend, thread",p99_us,0,5,2326.5,1.375,1.356,1.384
+mixed,2,mixed-closed,1000,64,closed,"backend, thread",p999_us,0,5,1816.8,1.255,1.187,1.272
+mixed,2,mixed-closed,1000,64,closed,"backend, thread",owner0_p99_us,0,5,2384,1.383,1.352,1.436
+mixed,2,mixed-closed,1000,64,closed,"backend, thread",owner1_p99_us,0,5,2158.1,1.346,1.274,1.365
+mixed,2,mixed-closed,1000,64,closed,"backend, thread",server_cpu_ms,0,5,289.991,1.078,1.074,1.085
+mixed,2,mixed-closed,1000,64,closed,"backend, thread",cpu_us_per_reply,0,5,3.77873,1.574,1.547,1.589
+mixed,2,mixed-closed,1000,64,closed,"backend, thread",voluntary,0,5,31241,1.206,1.187,1.290
+mixed,2,mixed-closed,1000,64,closed,"backend, thread",timer_p99_us,5,0,-798,0.787,0.702,0.802
+mixed,2,mixed-closed,1000,64,closed,"backend, worker",per_second,0,5,-102950,0.739,0.704,0.744
+mixed,2,mixed-closed,1000,64,closed,"backend, worker",conn_min,0,5,-357,0.546,0.543,0.575
+mixed,2,mixed-closed,1000,64,closed,"backend, worker",p50_us,0,5,981.5,1.390,1.374,1.423
+mixed,2,mixed-closed,1000,64,closed,"backend, worker",p99_us,0,5,1862.4,1.689,1.409,1.765
+mixed,2,mixed-closed,1000,64,closed,"backend, worker",p999_us,1,4,1671.6,1.449,0.988,1.533
+mixed,2,mixed-closed,1000,64,closed,"backend, worker",owner0_p99_us,0,5,1846.8,1.679,1.308,1.744
+mixed,2,mixed-closed,1000,64,closed,"backend, worker",owner1_p99_us,0,5,1916.4,1.698,1.453,1.787
+mixed,2,mixed-closed,1000,64,closed,"backend, worker",server_cpu_ms,1,4,3.27914,1.001,0.999,1.003
+mixed,2,mixed-closed,1000,64,closed,"backend, worker",cpu_us_per_reply,0,5,1.79471,1.356,1.345,1.418
+mixed,2,mixed-closed,1000,64,closed,"backend, worker",voluntary,0,5,2603,5.029,3.577,5.479
+mixed,2,mixed-closed,1000,64,closed,"backend, worker",timer_p99_us,2,3,67,1.059,0.566,1.891
+mixed,2,mixed-paced,64,64,10000,"driver, mutex",per_second,2,2,0,1.000,1.000,1.001
+mixed,2,mixed-paced,64,64,10000,"driver, mutex",conn_min,0,0,0,1.000,1.000,1.000
+mixed,2,mixed-paced,64,64,10000,"driver, mutex",p50_us,5,0,-21.2,0.586,0.549,0.657
+mixed,2,mixed-paced,64,64,10000,"driver, mutex",p99_us,4,1,-20.9,0.761,0.551,3.203
+mixed,2,mixed-paced,64,64,10000,"driver, mutex",p999_us,1,4,76.7,1.494,0.106,4.038
+mixed,2,mixed-paced,64,64,10000,"driver, mutex",owner0_p99_us,4,1,-20.9,0.762,0.546,3.536
+mixed,2,mixed-paced,64,64,10000,"driver, mutex",owner1_p99_us,4,1,-21,0.760,0.564,3.184
+mixed,2,mixed-paced,64,64,10000,"driver, mutex",server_cpu_ms,5,0,-17.0618,0.935,0.812,0.995
+mixed,2,mixed-paced,64,64,10000,"driver, mutex",cpu_us_per_reply,5,0,-0.849819,0.935,0.811,0.995
+mixed,2,mixed-paced,64,64,10000,"driver, mutex",voluntary,5,0,-2338,0.889,0.724,0.996
+mixed,2,mixed-paced,64,64,10000,"driver, mutex",timer_p99_us,1,4,5,1.051,0.957,2.172
+mixed,2,mixed-paced,64,64,10000,"driver, embedded",per_second,3,0,1,1.000,1.000,1.000
+mixed,2,mixed-paced,64,64,10000,"driver, embedded",conn_min,0,0,0,1.000,1.000,1.000
+mixed,2,mixed-paced,64,64,10000,"driver, embedded",p50_us,5,0,-14.4,0.859,0.829,0.869
+mixed,2,mixed-paced,64,64,10000,"driver, embedded",p99_us,0,5,68.4,1.310,1.200,1.504
+mixed,2,mixed-paced,64,64,10000,"driver, embedded",p999_us,2,3,59.5,1.243,0.466,1.781
+mixed,2,mixed-paced,64,64,10000,"driver, embedded",owner0_p99_us,0,5,66.5,1.300,1.245,1.450
+mixed,2,mixed-paced,64,64,10000,"driver, embedded",owner1_p99_us,0,5,71.1,1.326,1.162,1.533
+mixed,2,mixed-paced,64,64,10000,"driver, embedded",server_cpu_ms,0,5,611.642,1.695,1.667,1.742
+mixed,2,mixed-paced,64,64,10000,"driver, embedded",cpu_us_per_reply,0,5,30.5711,1.694,1.667,1.742
+mixed,2,mixed-paced,64,64,10000,"driver, embedded",voluntary,5,0,-12179,0.372,0.352,0.396
+mixed,2,mixed-paced,64,64,10000,"driver, embedded",timer_p99_us,0,5,164,1.702,1.607,2.212
+mixed,2,mixed-paced,64,64,10000,"backend, thread",per_second,2,2,0,1.000,1.000,1.001
+mixed,2,mixed-paced,64,64,10000,"backend, thread",conn_min,0,0,0,1.000,1.000,1.000
+mixed,2,mixed-paced,64,64,10000,"backend, thread",p50_us,0,5,54.8,2.087,1.914,2.141
+mixed,2,mixed-paced,64,64,10000,"backend, thread",p99_us,0,5,100.9,1.898,1.641,2.742
+mixed,2,mixed-paced,64,64,10000,"backend, thread",p999_us,2,3,78,1.502,0.475,7.005
+mixed,2,mixed-paced,64,64,10000,"backend, thread",owner0_p99_us,0,5,104.1,1.918,1.642,2.642
+mixed,2,mixed-paced,64,64,10000,"backend, thread",owner1_p99_us,0,5,102.3,1.929,1.653,2.808
+mixed,2,mixed-paced,64,64,10000,"backend, thread",server_cpu_ms,0,5,618.452,3.409,3.092,3.691
+mixed,2,mixed-paced,64,64,10000,"backend, thread",cpu_us_per_reply,0,5,30.9369,3.410,3.092,3.690
+mixed,2,mixed-paced,64,64,10000,"backend, thread",voluntary,4,1,-2834,0.873,0.734,1.087
+mixed,2,mixed-paced,64,64,10000,"backend, thread",timer_p99_us,0,5,129,2.316,1.547,2.747
+mixed,2,mixed-paced,64,64,10000,"backend, worker",per_second,1,2,0,1.000,1.000,1.001
+mixed,2,mixed-paced,64,64,10000,"backend, worker",conn_min,0,0,0,1.000,1.000,1.000
+mixed,2,mixed-paced,64,64,10000,"backend, worker",p50_us,0,5,58.2,2.993,2.649,3.156
+mixed,2,mixed-paced,64,64,10000,"backend, worker",p99_us,1,4,208.7,3.644,0.786,4.372
+mixed,2,mixed-paced,64,64,10000,"backend, worker",p999_us,1,4,86.3,1.372,0.210,3.021
+mixed,2,mixed-paced,64,64,10000,"backend, worker",owner0_p99_us,1,4,201.6,3.492,0.710,4.373
+mixed,2,mixed-paced,64,64,10000,"backend, worker",owner1_p99_us,1,4,208.4,3.748,0.791,4.361
+mixed,2,mixed-paced,64,64,10000,"backend, worker",server_cpu_ms,0,5,1247.16,6.338,5.970,6.640
+mixed,2,mixed-paced,64,64,10000,"backend, worker",cpu_us_per_reply,0,5,62.3578,6.333,5.970,6.642
+mixed,2,mixed-paced,64,64,10000,"backend, worker",voluntary,5,0,-11536,0.386,0.346,0.408
+mixed,2,mixed-paced,64,64,10000,"backend, worker",timer_p99_us,0,5,274,3.660,1.405,5.556
+mixed,2,mixed-paced,1000,64,10000,"driver, mutex",per_second,2,1,0,1.000,1.000,1.001
+mixed,2,mixed-paced,1000,64,10000,"driver, mutex",conn_min,1,1,0,1.000,0.950,1.053
+mixed,2,mixed-paced,1000,64,10000,"driver, mutex",p50_us,5,0,-21.8,0.581,0.548,0.628
+mixed,2,mixed-paced,1000,64,10000,"driver, mutex",p99_us,5,0,-49.2,0.605,0.547,0.682
+mixed,2,mixed-paced,1000,64,10000,"driver, mutex",p999_us,4,1,-52.4,0.651,0.219,1.609
+mixed,2,mixed-paced,1000,64,10000,"driver, mutex",owner0_p99_us,5,0,-48.5,0.596,0.551,0.671
+mixed,2,mixed-paced,1000,64,10000,"driver, mutex",owner1_p99_us,5,0,-50,0.593,0.542,0.693
+mixed,2,mixed-paced,1000,64,10000,"driver, mutex",server_cpu_ms,5,0,-38.8394,0.863,0.811,0.887
+mixed,2,mixed-paced,1000,64,10000,"driver, mutex",cpu_us_per_reply,5,0,-1.94324,0.862,0.811,0.887
+mixed,2,mixed-paced,1000,64,10000,"driver, mutex",voluntary,5,0,-5280,0.769,0.735,0.876
+mixed,2,mixed-paced,1000,64,10000,"driver, mutex",timer_p99_us,5,0,-12,0.892,0.839,0.928
+mixed,2,mixed-paced,1000,64,10000,"driver, embedded",per_second,3,1,1.5,1.000,1.000,1.000
+mixed,2,mixed-paced,1000,64,10000,"driver, embedded",conn_min,3,1,1,1.053,0.950,1.053
+mixed,2,mixed-paced,1000,64,10000,"driver, embedded",p50_us,5,0,-11.3,0.891,0.866,0.943
+mixed,2,mixed-paced,1000,64,10000,"driver, embedded",p99_us,0,5,87.4,1.422,1.216,1.463
+mixed,2,mixed-paced,1000,64,10000,"driver, embedded",p999_us,1,4,121.8,1.495,0.867,1.697
+mixed,2,mixed-paced,1000,64,10000,"driver, embedded",owner0_p99_us,0,5,82.8,1.392,1.213,1.494
+mixed,2,mixed-paced,1000,64,10000,"driver, embedded",owner1_p99_us,0,5,82.3,1.366,1.222,1.485
+mixed,2,mixed-paced,1000,64,10000,"driver, embedded",server_cpu_ms,0,5,526.248,1.608,1.541,1.676
+mixed,2,mixed-paced,1000,64,10000,"driver, embedded",cpu_us_per_reply,0,5,26.3093,1.608,1.540,1.676
+mixed,2,mixed-paced,1000,64,10000,"driver, embedded",voluntary,5,0,-11659,0.397,0.372,0.427
+mixed,2,mixed-paced,1000,64,10000,"driver, embedded",timer_p99_us,0,5,153,1.746,1.641,2.404
+mixed,2,mixed-paced,1000,64,10000,"backend, thread",per_second,1,0,0,1.000,1.000,1.000
+mixed,2,mixed-paced,1000,64,10000,"backend, thread",conn_min,0,3,-1,0.950,0.950,1.000
+mixed,2,mixed-paced,1000,64,10000,"backend, thread",p50_us,0,5,51,1.971,1.724,2.004
+mixed,2,mixed-paced,1000,64,10000,"backend, thread",p99_us,0,5,92.5,1.698,1.546,2.044
+mixed,2,mixed-paced,1000,64,10000,"backend, thread",p999_us,2,3,101.4,1.701,0.429,2.318
+mixed,2,mixed-paced,1000,64,10000,"backend, thread",owner0_p99_us,0,5,96.3,1.749,1.528,2.045
+mixed,2,mixed-paced,1000,64,10000,"backend, thread",owner1_p99_us,0,5,88.5,1.682,1.554,2.044
+mixed,2,mixed-paced,1000,64,10000,"backend, thread",server_cpu_ms,0,5,594.606,3.193,3.029,3.298
+mixed,2,mixed-paced,1000,64,10000,"backend, thread",cpu_us_per_reply,0,5,29.7195,3.192,3.029,3.298
+mixed,2,mixed-paced,1000,64,10000,"backend, thread",voluntary,5,0,-2970,0.870,0.787,0.891
+mixed,2,mixed-paced,1000,64,10000,"backend, thread",timer_p99_us,0,5,94,1.847,1.518,2.196
+mixed,2,mixed-paced,1000,64,10000,"backend, worker",per_second,3,2,2.5,1.000,1.000,1.000
+mixed,2,mixed-paced,1000,64,10000,"backend, worker",conn_min,0,1,0,1.000,0.950,1.000
+mixed,2,mixed-paced,1000,64,10000,"backend, worker",p50_us,0,5,61.7,2.967,2.798,3.031
+mixed,2,mixed-paced,1000,64,10000,"backend, worker",p99_us,0,5,217.3,4.063,3.650,4.550
+mixed,2,mixed-paced,1000,64,10000,"backend, worker",p999_us,0,5,248.8,3.088,1.230,3.320
+mixed,2,mixed-paced,1000,64,10000,"backend, worker",owner0_p99_us,0,5,208.4,4.027,3.398,4.503
+mixed,2,mixed-paced,1000,64,10000,"backend, worker",owner1_p99_us,0,5,213.4,4.004,3.771,4.611
+mixed,2,mixed-paced,1000,64,10000,"backend, worker",server_cpu_ms,0,5,1173.28,6.019,5.787,6.232
+mixed,2,mixed-paced,1000,64,10000,"backend, worker",cpu_us_per_reply,0,5,58.6291,6.017,5.784,6.235
+mixed,2,mixed-paced,1000,64,10000,"backend, worker",voluntary,5,0,-10130,0.448,0.414,0.478
+mixed,2,mixed-paced,1000,64,10000,"backend, worker",timer_p99_us,0,5,259,3.616,3.471,5.689
+tasks,1,spawn,,0,outside ready,"driver, mutex",ns_per_task,2,3,386.9,1.096,0.445,9.508
+tasks,1,spawn,,0,outside ready,"limit 0, thread",ns_per_task,5,0,-1372.7,0.226,0.103,0.920
+tasks,1,spawn,,0,outside ready,"limit 0, worker",ns_per_task,5,0,-1963.4,0.209,0.090,0.355
+tasks,1,spawn,,0,outside ready,"limit 512, thread",ns_per_task,4,1,-1327.3,0.252,0.117,1.035
+tasks,1,spawn,,0,outside ready,"limit 512, worker",ns_per_task,5,0,-1597.6,0.357,0.167,0.874
+tasks,1,spawn,,0,outside ready,"limit 2048, thread",ns_per_task,4,1,-1312.3,0.260,0.115,1.021
+tasks,1,spawn,,0,outside ready,"limit 2048, worker",ns_per_task,5,0,-1884.5,0.241,0.126,0.665
+tasks,1,spawn,,0,outside ready,"limit 16384, thread",ns_per_task,4,1,-1323.5,0.254,0.114,1.440
+tasks,1,spawn,,0,outside ready,"limit 16384, worker",ns_per_task,5,0,-2025.8,0.282,0.108,0.557
+tasks,1,spawn,,0,outside ready,"limit 512 against 2048, worker",ns_per_task,0,5,255.5,1.315,1.004,1.490
+tasks,1,spawn,,0,outside ready,"limit 16384 against 2048, worker",ns_per_task,3,2,-141.3,0.764,0.623,2.241
+tasks,1,spawn,,0,outside ready,2048 worker against Tokio,ns_per_task,0,5,384.8,2.803,2.161,3.560
+tasks,1,spawn,,0,outside yield,"driver, mutex",ns_per_task,3,2,-24.4,0.966,0.895,1.156
+tasks,1,spawn,,0,outside yield,"limit 0, thread",ns_per_task,4,1,-84.3,0.853,0.665,1.094
+tasks,1,spawn,,0,outside yield,"limit 0, worker",ns_per_task,2,3,13.1,1.024,0.700,1.175
+tasks,1,spawn,,0,outside yield,"limit 512, thread",ns_per_task,3,2,-24.7,0.957,0.710,1.045
+tasks,1,spawn,,0,outside yield,"limit 512, worker",ns_per_task,2,3,27.4,1.062,0.734,1.134
+tasks,1,spawn,,0,outside yield,"limit 2048, thread",ns_per_task,3,2,-30.1,0.947,0.690,1.147
+tasks,1,spawn,,0,outside yield,"limit 2048, worker",ns_per_task,2,3,25.8,1.048,0.793,1.155
+tasks,1,spawn,,0,outside yield,"limit 16384, thread",ns_per_task,2,3,16.3,1.027,0.709,1.173
+tasks,1,spawn,,0,outside yield,"limit 16384, worker",ns_per_task,2,3,82.1,1.187,0.763,1.616
+tasks,1,spawn,,0,outside yield,"limit 512 against 2048, worker",ns_per_task,3,2,-10.4,0.981,0.847,1.053
+tasks,1,spawn,,0,outside yield,"limit 16384 against 2048, worker",ns_per_task,2,3,13.9,1.027,0.963,1.542
+tasks,1,spawn,,0,outside yield,2048 worker against Tokio,ns_per_task,0,5,333.1,2.521,2.433,2.671
+tasks,1,spawn,,0,inside ready,"driver, mutex",ns_per_task,1,4,8.6,1.030,0.997,1.051
+tasks,1,spawn,,0,inside ready,"limit 0, thread",ns_per_task,3,2,-5.3,0.982,0.962,1.007
+tasks,1,spawn,,0,inside ready,"limit 0, worker",ns_per_task,5,0,-4.9,0.984,0.952,0.996
+tasks,1,spawn,,0,inside ready,"limit 512, thread",ns_per_task,0,5,21.7,1.075,1.033,1.103
+tasks,1,spawn,,0,inside ready,"limit 512, worker",ns_per_task,0,5,21.2,1.071,1.012,1.118
+tasks,1,spawn,,0,inside ready,"limit 2048, thread",ns_per_task,0,5,25,1.087,1.024,1.108
+tasks,1,spawn,,0,inside ready,"limit 2048, worker",ns_per_task,0,5,21.5,1.072,1.034,1.292
+tasks,1,spawn,,0,inside ready,"limit 16384, thread",ns_per_task,0,5,27.3,1.094,1.038,1.259
+tasks,1,spawn,,0,inside ready,"limit 16384, worker",ns_per_task,0,5,23.5,1.079,1.034,1.164
+tasks,1,spawn,,0,inside ready,"limit 512 against 2048, worker",ns_per_task,3,2,-0.3,0.999,0.865,1.014
+tasks,1,spawn,,0,inside ready,"limit 16384 against 2048, worker",ns_per_task,3,2,-0.2,0.999,0.901,1.073
+tasks,1,spawn,,0,inside ready,2048 worker against Tokio,ns_per_task,0,5,84.6,1.366,1.345,1.656
+tasks,1,spawn,,0,inside yield,"driver, mutex",ns_per_task,0,5,13.8,1.040,1.007,1.063
+tasks,1,spawn,,0,inside yield,"limit 0, thread",ns_per_task,0,5,21.4,1.063,1.038,1.091
+tasks,1,spawn,,0,inside yield,"limit 0, worker",ns_per_task,0,5,19.6,1.057,1.035,1.064
+tasks,1,spawn,,0,inside yield,"limit 512, thread",ns_per_task,0,5,56.1,1.166,1.102,1.171
+tasks,1,spawn,,0,inside yield,"limit 512, worker",ns_per_task,0,5,53,1.147,1.114,1.175
+tasks,1,spawn,,0,inside yield,"limit 2048, thread",ns_per_task,0,5,54.9,1.158,1.105,1.191
+tasks,1,spawn,,0,inside yield,"limit 2048, worker",ns_per_task,0,5,50,1.142,1.116,1.174
+tasks,1,spawn,,0,inside yield,"limit 16384, thread",ns_per_task,0,5,54.8,1.158,1.112,1.222
+tasks,1,spawn,,0,inside yield,"limit 16384, worker",ns_per_task,0,5,56.4,1.160,1.117,1.194
+tasks,1,spawn,,0,inside yield,"limit 512 against 2048, worker",ns_per_task,3,2,-2.3,0.994,0.970,1.038
+tasks,1,spawn,,0,inside yield,"limit 16384 against 2048, worker",ns_per_task,2,3,6.4,1.016,0.965,1.066
+tasks,1,spawn,,0,inside yield,2048 worker against Tokio,ns_per_task,0,5,172.1,1.770,1.542,1.801
+tasks,1,spawn,,1024,outside ready,"driver, mutex",ns_per_task,1,4,415.7,1.089,0.309,2.194
+tasks,1,spawn,,1024,outside ready,"limit 0, thread",ns_per_task,5,0,-2886.4,0.334,0.125,0.593
+tasks,1,spawn,,1024,outside ready,"limit 0, worker",ns_per_task,5,0,-3718.9,0.209,0.131,0.616
+tasks,1,spawn,,1024,outside ready,"limit 512, thread",ns_per_task,5,0,-3174.7,0.259,0.134,0.785
+tasks,1,spawn,,1024,outside ready,"limit 512, worker",ns_per_task,4,1,-4063.7,0.187,0.125,1.026
+tasks,1,spawn,,1024,outside ready,"limit 2048, thread",ns_per_task,5,0,-2040.1,0.502,0.131,0.896
+tasks,1,spawn,,1024,outside ready,"limit 2048, worker",ns_per_task,5,0,-2003.9,0.392,0.245,0.578
+tasks,1,spawn,,1024,outside ready,"limit 16384, thread",ns_per_task,4,1,-3219.1,0.308,0.138,1.849
+tasks,1,spawn,,1024,outside ready,"limit 16384, worker",ns_per_task,4,1,-3041.5,0.303,0.151,1.504
+tasks,1,spawn,,1024,outside ready,"limit 512 against 2048, worker",ns_per_task,4,1,-524.2,0.544,0.217,1.776
+tasks,1,spawn,,1024,outside ready,"limit 16384 against 2048, worker",ns_per_task,4,1,-443.6,0.773,0.614,2.603
+tasks,1,spawn,,1024,outside ready,2048 worker against Tokio,ns_per_task,1,4,444.1,1.629,0.882,3.685
+tasks,1,spawn,,1024,outside yield,"driver, mutex",ns_per_task,3,2,-620.1,0.858,0.177,1.211
+tasks,1,spawn,,1024,outside yield,"limit 0, thread",ns_per_task,4,1,-3074.3,0.271,0.173,1.833
+tasks,1,spawn,,1024,outside yield,"limit 0, worker",ns_per_task,3,2,-1248.5,0.417,0.388,2.396
+tasks,1,spawn,,1024,outside yield,"limit 512, thread",ns_per_task,4,1,-2864.9,0.355,0.176,2.615
+tasks,1,spawn,,1024,outside yield,"limit 512, worker",ns_per_task,3,2,-1383.6,0.516,0.292,1.467
+tasks,1,spawn,,1024,outside yield,"limit 2048, thread",ns_per_task,4,1,-2392.4,0.433,0.352,1.082
+tasks,1,spawn,,1024,outside yield,"limit 2048, worker",ns_per_task,3,2,-1331.6,0.585,0.168,2.536
+tasks,1,spawn,,1024,outside yield,"limit 16384, thread",ns_per_task,4,1,-2551.7,0.400,0.272,2.160
+tasks,1,spawn,,1024,outside yield,"limit 16384, worker",ns_per_task,3,2,-192.9,0.910,0.302,2.798
+tasks,1,spawn,,1024,outside yield,"limit 512 against 2048, worker",ns_per_task,3,2,-52,0.936,0.419,1.737
+tasks,1,spawn,,1024,outside yield,"limit 16384 against 2048, worker",ns_per_task,2,3,701.3,1.796,0.791,2.543
+tasks,1,spawn,,1024,outside yield,2048 worker against Tokio,ns_per_task,0,5,235.9,1.344,1.129,3.247
+tasks,1,spawn,,1024,inside ready,"driver, mutex",ns_per_task,1,4,10.2,1.022,0.985,1.082
+tasks,1,spawn,,1024,inside ready,"limit 0, thread",ns_per_task,1,4,125.5,1.268,0.797,1.456
+tasks,1,spawn,,1024,inside ready,"limit 0, worker",ns_per_task,1,4,131.7,1.275,0.731,1.398
+tasks,1,spawn,,1024,inside ready,"limit 512, thread",ns_per_task,1,4,158.2,1.338,0.746,1.448
+tasks,1,spawn,,1024,inside ready,"limit 512, worker",ns_per_task,1,4,164.9,1.345,0.745,1.421
+tasks,1,spawn,,1024,inside ready,"limit 2048, thread",ns_per_task,1,4,190.6,1.424,0.762,1.459
+tasks,1,spawn,,1024,inside ready,"limit 2048, worker",ns_per_task,0,5,188.4,1.392,1.216,1.618
+tasks,1,spawn,,1024,inside ready,"limit 16384, thread",ns_per_task,1,4,196.3,1.419,0.787,1.503
+tasks,1,spawn,,1024,inside ready,"limit 16384, worker",ns_per_task,0,5,186.5,1.402,1.229,1.494
+tasks,1,spawn,,1024,inside ready,"limit 512 against 2048, worker",ns_per_task,4,1,-30,0.955,0.461,1.169
+tasks,1,spawn,,1024,inside ready,"limit 16384 against 2048, worker",ns_per_task,2,3,6,1.011,0.845,1.082
+tasks,1,spawn,,1024,inside ready,2048 worker against Tokio,ns_per_task,1,4,198.6,1.538,0.900,1.775
+tasks,1,spawn,,1024,inside yield,"driver, mutex",ns_per_task,0,5,16.9,1.033,1.015,1.053
+tasks,1,spawn,,1024,inside yield,"limit 0, thread",ns_per_task,5,0,-97,0.818,0.798,0.856
+tasks,1,spawn,,1024,inside yield,"limit 0, worker",ns_per_task,5,0,-102.8,0.810,0.808,0.812
+tasks,1,spawn,,1024,inside yield,"limit 512, thread",ns_per_task,5,0,-93.2,0.822,0.810,0.835
+tasks,1,spawn,,1024,inside yield,"limit 512, worker",ns_per_task,5,0,-94.8,0.823,0.803,0.845
+tasks,1,spawn,,1024,inside yield,"limit 2048, thread",ns_per_task,0,5,168.1,1.326,1.288,1.413
+tasks,1,spawn,,1024,inside yield,"limit 2048, worker",ns_per_task,0,5,171.6,1.312,1.137,1.494
+tasks,1,spawn,,1024,inside yield,"limit 16384, thread",ns_per_task,0,5,184.5,1.351,1.192,1.364
+tasks,1,spawn,,1024,inside yield,"limit 16384, worker",ns_per_task,0,5,165.8,1.309,1.167,1.436
+tasks,1,spawn,,1024,inside yield,"limit 512 against 2048, worker",ns_per_task,5,0,-275.9,0.618,0.565,0.725
+tasks,1,spawn,,1024,inside yield,"limit 16384 against 2048, worker",ns_per_task,3,2,-2.8,0.996,0.961,1.026
+tasks,1,spawn,,1024,inside yield,2048 worker against Tokio,ns_per_task,0,5,354.8,2.061,1.087,2.448
+tasks,1,spawn,,4096,outside ready,"driver, mutex",ns_per_task,1,4,301.8,1.458,0.204,1.499
+tasks,1,spawn,,4096,outside ready,"limit 0, thread",ns_per_task,2,3,1686.4,3.415,0.530,4.209
+tasks,1,spawn,,4096,outside ready,"limit 0, worker",ns_per_task,1,4,1408.7,2.533,0.427,3.066
+tasks,1,spawn,,4096,outside ready,"limit 512, thread",ns_per_task,2,3,1663.4,3.602,0.511,3.714
+tasks,1,spawn,,4096,outside ready,"limit 512, worker",ns_per_task,1,4,1426.3,2.520,0.435,2.737
+tasks,1,spawn,,4096,outside ready,"limit 2048, thread",ns_per_task,2,3,1618.9,3.269,0.633,3.738
+tasks,1,spawn,,4096,outside ready,"limit 2048, worker",ns_per_task,1,4,1455,2.699,0.426,2.824
+tasks,1,spawn,,4096,outside ready,"limit 16384, thread",ns_per_task,2,3,1742.2,3.755,0.520,4.356
+tasks,1,spawn,,4096,outside ready,"limit 16384, worker",ns_per_task,1,4,1543.9,2.663,0.447,2.843
+tasks,1,spawn,,4096,outside ready,"limit 512 against 2048, worker",ns_per_task,3,2,-28.7,0.988,0.930,1.021
+tasks,1,spawn,,4096,outside ready,"limit 16384 against 2048, worker",ns_per_task,1,4,99.8,1.044,0.955,1.059
+tasks,1,spawn,,4096,outside ready,2048 worker against Tokio,ns_per_task,5,0,-621.9,0.794,0.763,0.864
+tasks,1,spawn,,4096,outside yield,"driver, mutex",ns_per_task,1,4,396.2,1.511,0.280,3.214
+tasks,1,spawn,,4096,outside yield,"limit 0, thread",ns_per_task,2,3,1536.6,3.018,0.466,3.204
+tasks,1,spawn,,4096,outside yield,"limit 0, worker",ns_per_task,2,3,950.4,1.692,0.483,2.008
+tasks,1,spawn,,4096,outside yield,"limit 512, thread",ns_per_task,2,3,1566.9,3.054,0.461,4.768
+tasks,1,spawn,,4096,outside yield,"limit 512, worker",ns_per_task,2,3,1021.3,1.743,0.441,2.026
+tasks,1,spawn,,4096,outside yield,"limit 2048, thread",ns_per_task,2,3,1534.8,3.015,0.474,3.178
+tasks,1,spawn,,4096,outside yield,"limit 2048, worker",ns_per_task,1,4,908.1,1.661,0.445,2.045
+tasks,1,spawn,,4096,outside yield,"limit 16384, thread",ns_per_task,2,3,1589.9,3.131,0.473,3.243
+tasks,1,spawn,,4096,outside yield,"limit 16384, worker",ns_per_task,1,4,977.8,1.712,0.451,2.070
+tasks,1,spawn,,4096,outside yield,"limit 512 against 2048, worker",ns_per_task,3,2,-21.7,0.991,0.892,1.050
+tasks,1,spawn,,4096,outside yield,"limit 16384 against 2048, worker",ns_per_task,0,5,31.7,1.014,1.011,1.050
+tasks,1,spawn,,4096,outside yield,2048 worker against Tokio,ns_per_task,5,0,-476,0.829,0.803,0.898
+tasks,1,spawn,,4096,inside ready,"driver, mutex",ns_per_task,1,4,12,1.022,0.842,1.034
+tasks,1,spawn,,4096,inside ready,"limit 0, thread",ns_per_task,0,5,1746.2,4.074,2.975,4.409
+tasks,1,spawn,,4096,inside ready,"limit 0, worker",ns_per_task,0,5,1786.6,4.165,1.044,4.306
+tasks,1,spawn,,4096,inside ready,"limit 512, thread",ns_per_task,0,5,1788.6,4.205,3.240,4.481
+tasks,1,spawn,,4096,inside ready,"limit 512, worker",ns_per_task,0,5,1878.5,4.315,3.538,4.363
+tasks,1,spawn,,4096,inside ready,"limit 2048, thread",ns_per_task,0,5,1853.4,4.322,3.518,4.463
+tasks,1,spawn,,4096,inside ready,"limit 2048, worker",ns_per_task,0,5,1903.9,4.335,4.132,6.107
+tasks,1,spawn,,4096,inside ready,"limit 16384, thread",ns_per_task,0,5,1837.9,4.250,3.686,4.959
+tasks,1,spawn,,4096,inside ready,"limit 16384, worker",ns_per_task,0,5,1906.2,4.362,4.241,4.449
+tasks,1,spawn,,4096,inside ready,"limit 512 against 2048, worker",ns_per_task,3,2,-25.4,0.990,0.711,1.056
+tasks,1,spawn,,4096,inside ready,"limit 16384 against 2048, worker",ns_per_task,2,3,15.8,1.006,0.729,1.036
+tasks,1,spawn,,4096,inside ready,2048 worker against Tokio,ns_per_task,2,3,593.9,1.342,0.717,1.998
+tasks,1,spawn,,4096,inside yield,"driver, mutex",ns_per_task,1,4,7,1.011,0.964,1.207
+tasks,1,spawn,,4096,inside yield,"limit 0, thread",ns_per_task,0,5,1545.4,3.513,1.032,3.893
+tasks,1,spawn,,4096,inside yield,"limit 0, worker",ns_per_task,1,4,1758.8,3.846,0.882,4.025
+tasks,1,spawn,,4096,inside yield,"limit 512, thread",ns_per_task,0,5,1772.4,3.882,1.062,4.007
+tasks,1,spawn,,4096,inside yield,"limit 512, worker",ns_per_task,1,4,1832,3.991,0.864,4.008
+tasks,1,spawn,,4096,inside yield,"limit 2048, thread",ns_per_task,0,5,1792.2,3.825,1.023,4.016
+tasks,1,spawn,,4096,inside yield,"limit 2048, worker",ns_per_task,0,5,1743.1,3.821,1.007,4.080
+tasks,1,spawn,,4096,inside yield,"limit 16384, thread",ns_per_task,0,5,1905.4,4.003,3.940,4.389
+tasks,1,spawn,,4096,inside yield,"limit 16384, worker",ns_per_task,0,5,1905.4,4.074,3.385,4.231
+tasks,1,spawn,,4096,inside yield,"limit 512 against 2048, worker",ns_per_task,3,2,-25.9,0.990,0.858,1.204
+tasks,1,spawn,,4096,inside yield,"limit 16384 against 2048, worker",ns_per_task,1,4,253.2,1.107,0.997,3.362
+tasks,1,spawn,,4096,inside yield,2048 worker against Tokio,ns_per_task,3,2,-777.1,0.763,0.431,1.443
+tasks,2,spawn,,0,outside ready,"driver, mutex",ns_per_task,3,2,-2761.1,0.547,0.097,9.395
+tasks,2,spawn,,0,outside ready,"limit 0, thread",ns_per_task,4,1,-4393.5,0.145,0.062,1.108
+tasks,2,spawn,,0,outside ready,"limit 0, worker",ns_per_task,4,1,-2886.9,0.288,0.134,2.280
+tasks,2,spawn,,0,outside ready,"limit 512, thread",ns_per_task,4,1,-3331.2,0.314,0.126,1.246
+tasks,2,spawn,,0,outside ready,"limit 512, worker",ns_per_task,3,2,-696,0.791,0.356,2.630
+tasks,2,spawn,,0,outside ready,"limit 2048, thread",ns_per_task,4,1,-4339.8,0.107,0.084,4.955
+tasks,2,spawn,,0,outside ready,"limit 2048, worker",ns_per_task,3,2,-911.3,0.727,0.254,1.653
+tasks,2,spawn,,0,outside ready,"limit 16384, thread",ns_per_task,3,2,-2432.2,0.499,0.107,1.512
+tasks,2,spawn,,0,outside ready,"limit 16384, worker",ns_per_task,3,2,-166.3,0.950,0.436,1.684
+tasks,2,spawn,,0,outside ready,"limit 512 against 2048, worker",ns_per_task,1,4,452.1,1.142,0.903,1.591
+tasks,2,spawn,,0,outside ready,"limit 16384 against 2048, worker",ns_per_task,1,4,433.6,1.308,0.761,2.793
+tasks,2,spawn,,0,outside ready,2048 worker against Tokio,ns_per_task,0,5,988.8,4.285,3.094,10.705
+tasks,2,spawn,,0,outside yield,"driver, mutex",ns_per_task,5,0,-1888.8,0.716,0.130,0.977
+tasks,2,spawn,,0,outside yield,"limit 0, thread",ns_per_task,5,0,-5063.1,0.106,0.089,0.168
+tasks,2,spawn,,0,outside yield,"limit 0, worker",ns_per_task,4,1,-4095.6,0.138,0.095,1.444
+tasks,2,spawn,,0,outside yield,"limit 512, thread",ns_per_task,5,0,-5104.8,0.098,0.093,0.173
+tasks,2,spawn,,0,outside yield,"limit 512, worker",ns_per_task,3,2,-4110.1,0.135,0.105,1.444
+tasks,2,spawn,,0,outside yield,"limit 2048, thread",ns_per_task,5,0,-5055.9,0.107,0.087,0.178
+tasks,2,spawn,,0,outside yield,"limit 2048, worker",ns_per_task,3,2,-4129.9,0.138,0.102,1.688
+tasks,2,spawn,,0,outside yield,"limit 16384, thread",ns_per_task,5,0,-5106.7,0.098,0.086,0.179
+tasks,2,spawn,,0,outside yield,"limit 16384, worker",ns_per_task,3,2,-4066.3,0.145,0.103,1.485
+tasks,2,spawn,,0,outside yield,"limit 512 against 2048, worker",ns_per_task,3,2,-14.5,0.977,0.856,1.032
+tasks,2,spawn,,0,outside yield,"limit 16384 against 2048, worker",ns_per_task,2,3,7.3,1.012,0.844,1.102
+tasks,2,spawn,,0,outside yield,2048 worker against Tokio,ns_per_task,0,5,363.6,2.182,1.998,2.330
+tasks,2,spawn,,0,inside ready,"driver, mutex",ns_per_task,0,5,7.8,1.028,1.018,1.042
+tasks,2,spawn,,0,inside ready,"limit 0, thread",ns_per_task,0,5,14,1.050,1.023,1.058
+tasks,2,spawn,,0,inside ready,"limit 0, worker",ns_per_task,0,5,11.1,1.038,1.035,1.057
+tasks,2,spawn,,0,inside ready,"limit 512, thread",ns_per_task,0,5,49.8,1.178,1.173,1.185
+tasks,2,spawn,,0,inside ready,"limit 512, worker",ns_per_task,0,5,53.5,1.185,1.169,1.201
+tasks,2,spawn,,0,inside ready,"limit 2048, thread",ns_per_task,0,5,49.4,1.178,1.166,1.195
+tasks,2,spawn,,0,inside ready,"limit 2048, worker",ns_per_task,0,5,50.1,1.174,1.163,1.187
+tasks,2,spawn,,0,inside ready,"limit 16384, thread",ns_per_task,0,5,53.8,1.193,1.164,1.197
+tasks,2,spawn,,0,inside ready,"limit 16384, worker",ns_per_task,0,5,48.7,1.169,1.154,1.191
+tasks,2,spawn,,0,inside ready,"limit 512 against 2048, worker",ns_per_task,0,5,3.2,1.009,1.003,1.022
+tasks,2,spawn,,0,inside ready,"limit 16384 against 2048, worker",ns_per_task,2,3,0.2,1.001,0.993,1.007
+tasks,2,spawn,,0,inside ready,2048 worker against Tokio,ns_per_task,0,5,35.3,1.117,1.006,1.136
+tasks,2,spawn,,0,inside yield,"driver, mutex",ns_per_task,0,5,16.3,1.049,1.038,1.050
+tasks,2,spawn,,0,inside yield,"limit 0, thread",ns_per_task,0,5,43.4,1.130,1.122,1.138
+tasks,2,spawn,,0,inside yield,"limit 0, worker",ns_per_task,0,5,44.4,1.128,1.110,1.134
+tasks,2,spawn,,0,inside yield,"limit 512, thread",ns_per_task,0,5,84.4,1.253,1.238,1.261
+tasks,2,spawn,,0,inside yield,"limit 512, worker",ns_per_task,0,5,84.8,1.243,1.236,1.260
+tasks,2,spawn,,0,inside yield,"limit 2048, thread",ns_per_task,0,5,84.7,1.255,1.240,1.499
+tasks,2,spawn,,0,inside yield,"limit 2048, worker",ns_per_task,0,5,85.7,1.247,1.232,1.250
+tasks,2,spawn,,0,inside yield,"limit 16384, thread",ns_per_task,0,5,84.8,1.255,1.232,1.261
+tasks,2,spawn,,0,inside yield,"limit 16384, worker",ns_per_task,0,5,88,1.253,1.233,1.256
+tasks,2,spawn,,0,inside yield,"limit 512 against 2048, worker",ns_per_task,2,3,2.5,1.006,0.991,1.009
+tasks,2,spawn,,0,inside yield,"limit 16384 against 2048, worker",ns_per_task,1,4,3.1,1.007,0.989,1.017
+tasks,2,spawn,,0,inside yield,2048 worker against Tokio,ns_per_task,0,5,143.4,1.496,1.474,1.529
+tasks,2,spawn,,1024,outside ready,"driver, mutex",ns_per_task,4,1,-4343.5,0.324,0.105,2.061
+tasks,2,spawn,,1024,outside ready,"limit 0, thread",ns_per_task,4,1,-2942,0.514,0.229,3.543
+tasks,2,spawn,,1024,outside ready,"limit 0, worker",ns_per_task,2,3,135.2,1.180,0.429,1.251
+tasks,2,spawn,,1024,outside ready,"limit 512, thread",ns_per_task,3,2,-1794.7,0.717,0.383,5.284
+tasks,2,spawn,,1024,outside ready,"limit 512, worker",ns_per_task,2,3,150,1.208,0.151,6.271
+tasks,2,spawn,,1024,outside ready,"limit 2048, thread",ns_per_task,4,1,-2730,0.603,0.152,5.635
+tasks,2,spawn,,1024,outside ready,"limit 2048, worker",ns_per_task,1,4,1648.5,2.489,0.465,9.246
+tasks,2,spawn,,1024,outside ready,"limit 16384, thread",ns_per_task,4,1,-2646.9,0.588,0.370,2.781
+tasks,2,spawn,,1024,outside ready,"limit 16384, worker",ns_per_task,1,4,188.2,1.251,0.639,3.951
+tasks,2,spawn,,1024,outside ready,"limit 512 against 2048, worker",ns_per_task,5,0,-1856.1,0.368,0.229,0.713
+tasks,2,spawn,,1024,outside ready,"limit 16384 against 2048, worker",ns_per_task,2,3,1032.6,1.329,0.135,1.587
+tasks,2,spawn,,1024,outside ready,2048 worker against Tokio,ns_per_task,0,5,1931.2,3.361,2.086,8.296
+tasks,2,spawn,,1024,outside yield,"driver, mutex",ns_per_task,2,3,52.7,1.061,0.389,1.083
+tasks,2,spawn,,1024,outside yield,"limit 0, thread",ns_per_task,1,4,1102.2,2.286,0.741,3.787
+tasks,2,spawn,,1024,outside yield,"limit 0, worker",ns_per_task,0,5,1817.2,2.894,1.179,6.484
+tasks,2,spawn,,1024,outside yield,"limit 512, thread",ns_per_task,1,4,2116.7,2.063,0.256,7.494
+tasks,2,spawn,,1024,outside yield,"limit 512, worker",ns_per_task,1,4,1637.7,2.744,0.907,3.383
+tasks,2,spawn,,1024,outside yield,"limit 2048, thread",ns_per_task,1,4,3532.6,5.123,0.263,6.786
+tasks,2,spawn,,1024,outside yield,"limit 2048, worker",ns_per_task,1,4,1375.3,2.361,0.606,5.023
+tasks,2,spawn,,1024,outside yield,"limit 16384, thread",ns_per_task,1,4,3486.9,5.037,0.530,6.584
+tasks,2,spawn,,1024,outside yield,"limit 16384, worker",ns_per_task,0,5,1416.5,2.493,1.313,7.092
+tasks,2,spawn,,1024,outside yield,"limit 512 against 2048, worker",ns_per_task,2,3,957.6,1.433,0.534,1.497
+tasks,2,spawn,,1024,outside yield,"limit 16384 against 2048, worker",ns_per_task,1,4,385.2,1.200,0.965,2.166
+tasks,2,spawn,,1024,outside yield,2048 worker against Tokio,ns_per_task,0,5,1595.5,3.019,1.749,6.037
+tasks,2,spawn,,1024,inside ready,"driver, mutex",ns_per_task,1,4,9.7,1.017,0.988,1.025
+tasks,2,spawn,,1024,inside ready,"limit 0, thread",ns_per_task,2,3,224.2,1.398,0.791,1.496
+tasks,2,spawn,,1024,inside ready,"limit 0, worker",ns_per_task,2,3,218.8,1.379,0.807,1.488
+tasks,2,spawn,,1024,inside ready,"limit 512, thread",ns_per_task,0,5,268.6,1.477,1.275,1.490
+tasks,2,spawn,,1024,inside ready,"limit 512, worker",ns_per_task,2,3,230.5,1.399,0.810,1.485
+tasks,2,spawn,,1024,inside ready,"limit 2048, thread",ns_per_task,0,5,308,1.546,1.517,1.555
+tasks,2,spawn,,1024,inside ready,"limit 2048, worker",ns_per_task,0,5,314.9,1.554,1.400,1.571
+tasks,2,spawn,,1024,inside ready,"limit 16384, thread",ns_per_task,0,5,305.9,1.539,1.519,1.565
+tasks,2,spawn,,1024,inside ready,"limit 16384, worker",ns_per_task,0,5,312.9,1.550,1.369,1.583
+tasks,2,spawn,,1024,inside ready,"limit 512 against 2048, worker",ns_per_task,4,1,-83.4,0.906,0.516,1.042
+tasks,2,spawn,,1024,inside ready,"limit 16384 against 2048, worker",ns_per_task,4,1,-8.2,0.991,0.931,1.008
+tasks,2,spawn,,1024,inside ready,2048 worker against Tokio,ns_per_task,1,4,290,1.491,0.753,1.523
+tasks,2,spawn,,1024,inside yield,"driver, mutex",ns_per_task,1,4,7.1,1.011,0.978,1.031
+tasks,2,spawn,,1024,inside yield,"limit 0, thread",ns_per_task,5,0,-110.7,0.827,0.808,0.841
+tasks,2,spawn,,1024,inside yield,"limit 0, worker",ns_per_task,5,0,-98.2,0.849,0.827,0.856
+tasks,2,spawn,,1024,inside yield,"limit 512, thread",ns_per_task,5,0,-109.5,0.829,0.804,0.843
+tasks,2,spawn,,1024,inside yield,"limit 512, worker",ns_per_task,5,0,-98.9,0.846,0.822,0.860
+tasks,2,spawn,,1024,inside yield,"limit 2048, thread",ns_per_task,0,5,269,1.421,1.400,1.457
+tasks,2,spawn,,1024,inside yield,"limit 2048, worker",ns_per_task,0,5,288.1,1.444,1.286,1.460
+tasks,2,spawn,,1024,inside yield,"limit 16384, thread",ns_per_task,0,5,268.8,1.410,1.402,1.444
+tasks,2,spawn,,1024,inside yield,"limit 16384, worker",ns_per_task,0,5,279,1.430,1.295,1.488
+tasks,2,spawn,,1024,inside yield,"limit 512 against 2048, worker",ns_per_task,5,0,-380.5,0.590,0.579,0.639
+tasks,2,spawn,,1024,inside yield,"limit 16384 against 2048, worker",ns_per_task,2,3,3.6,1.004,0.938,1.020
+tasks,2,spawn,,1024,inside yield,2048 worker against Tokio,ns_per_task,0,5,383,1.704,1.546,1.750
+tasks,2,spawn,,4096,outside ready,"driver, mutex",ns_per_task,1,4,207.5,1.077,0.921,1.133
+tasks,2,spawn,,4096,outside ready,"limit 0, thread",ns_per_task,0,5,530.2,1.191,1.040,1.244
+tasks,2,spawn,,4096,outside ready,"limit 0, worker",ns_per_task,0,5,465.9,1.163,1.076,1.175
+tasks,2,spawn,,4096,outside ready,"limit 512, thread",ns_per_task,0,5,511.4,1.185,1.058,1.222
+tasks,2,spawn,,4096,outside ready,"limit 512, worker",ns_per_task,0,5,420,1.148,1.074,1.157
+tasks,2,spawn,,4096,outside ready,"limit 2048, thread",ns_per_task,0,5,511.6,1.185,1.061,1.220
+tasks,2,spawn,,4096,outside ready,"limit 2048, worker",ns_per_task,0,5,459.5,1.159,1.082,1.165
+tasks,2,spawn,,4096,outside ready,"limit 16384, thread",ns_per_task,0,5,579.4,1.212,1.059,2.022
+tasks,2,spawn,,4096,outside ready,"limit 16384, worker",ns_per_task,0,5,474.5,1.164,1.085,2.517
+tasks,2,spawn,,4096,outside ready,"limit 512 against 2048, worker",ns_per_task,5,0,-23.9,0.993,0.988,0.995
+tasks,2,spawn,,4096,outside ready,"limit 16384 against 2048, worker",ns_per_task,1,4,15,1.004,0.998,2.291
+tasks,2,spawn,,4096,outside ready,2048 worker against Tokio,ns_per_task,5,0,-897.4,0.789,0.724,0.802
+tasks,2,spawn,,4096,outside yield,"driver, mutex",ns_per_task,4,1,-67.5,0.953,0.641,2.043
+tasks,2,spawn,,4096,outside yield,"limit 0, thread",ns_per_task,0,5,1816.4,2.217,1.629,2.337
+tasks,2,spawn,,4096,outside yield,"limit 0, worker",ns_per_task,0,5,1966.3,2.430,1.110,2.583
+tasks,2,spawn,,4096,outside yield,"limit 512, thread",ns_per_task,0,5,1767.7,2.185,1.593,2.339
+tasks,2,spawn,,4096,outside yield,"limit 512, worker",ns_per_task,0,5,1938.4,2.409,1.092,2.555
+tasks,2,spawn,,4096,outside yield,"limit 2048, thread",ns_per_task,0,5,1762.9,2.181,1.602,2.331
+tasks,2,spawn,,4096,outside yield,"limit 2048, worker",ns_per_task,0,5,1977,2.438,1.092,2.571
+tasks,2,spawn,,4096,outside yield,"limit 16384, thread",ns_per_task,0,5,1811.5,2.214,1.613,2.344
+tasks,2,spawn,,4096,outside yield,"limit 16384, worker",ns_per_task,0,5,1996.6,2.476,1.104,2.561
+tasks,2,spawn,,4096,outside yield,"limit 512 against 2048, worker",ns_per_task,4,1,-16.1,0.995,0.988,1.001
+tasks,2,spawn,,4096,outside yield,"limit 16384 against 2048, worker",ns_per_task,1,4,25.3,1.008,0.996,1.016
+tasks,2,spawn,,4096,outside yield,2048 worker against Tokio,ns_per_task,5,0,-862.8,0.793,0.738,0.817
+tasks,2,spawn,,4096,inside ready,"driver, mutex",ns_per_task,1,4,43.3,1.040,0.967,1.312
+tasks,2,spawn,,4096,inside ready,"limit 0, thread",ns_per_task,0,5,2273.9,3.090,2.489,3.149
+tasks,2,spawn,,4096,inside ready,"limit 0, worker",ns_per_task,3,2,-119.2,0.887,0.844,2.879
+tasks,2,spawn,,4096,inside ready,"limit 512, thread",ns_per_task,0,5,2281.2,3.113,3.023,3.151
+tasks,2,spawn,,4096,inside ready,"limit 512, worker",ns_per_task,2,3,1945.9,2.390,0.842,3.234
+tasks,2,spawn,,4096,inside ready,"limit 2048, thread",ns_per_task,0,5,2285.2,3.118,2.994,3.125
+tasks,2,spawn,,4096,inside ready,"limit 2048, worker",ns_per_task,3,2,-161.8,0.854,0.681,3.219
+tasks,2,spawn,,4096,inside ready,"limit 16384, thread",ns_per_task,0,5,2326.3,3.165,2.970,3.180
+tasks,2,spawn,,4096,inside ready,"limit 16384, worker",ns_per_task,0,5,2312.6,3.060,2.500,3.290
+tasks,2,spawn,,4096,inside ready,"limit 512 against 2048, worker",ns_per_task,2,3,1.4,1.001,0.986,3.509
+tasks,2,spawn,,4096,inside ready,"limit 16384 against 2048, worker",ns_per_task,0,5,2491.3,3.639,1.022,3.671
+tasks,2,spawn,,4096,inside ready,2048 worker against Tokio,ns_per_task,3,2,-1797.8,0.345,0.340,1.295
+tasks,2,spawn,,4096,inside yield,"driver, mutex",ns_per_task,0,5,20.4,1.018,1.009,1.041
+tasks,2,spawn,,4096,inside yield,"limit 0, thread",ns_per_task,3,2,-94,0.913,0.900,3.152
+tasks,2,spawn,,4096,inside yield,"limit 0, worker",ns_per_task,3,2,-87.9,0.920,0.882,3.078
+tasks,2,spawn,,4096,inside yield,"limit 512, thread",ns_per_task,4,1,-81.7,0.925,0.888,3.008
+tasks,2,spawn,,4096,inside yield,"limit 512, worker",ns_per_task,3,2,-95.8,0.913,0.881,3.043
+tasks,2,spawn,,4096,inside yield,"limit 2048, thread",ns_per_task,3,2,-88,0.919,0.885,3.133
+tasks,2,spawn,,4096,inside yield,"limit 2048, worker",ns_per_task,3,2,-88.3,0.920,0.886,3.176
+tasks,2,spawn,,4096,inside yield,"limit 16384, thread",ns_per_task,0,5,2335.1,3.142,3.026,3.232
+tasks,2,spawn,,4096,inside yield,"limit 16384, worker",ns_per_task,0,5,2353.8,3.133,3.039,3.144
+tasks,2,spawn,,4096,inside yield,"limit 512 against 2048, worker",ns_per_task,3,2,-5.8,0.994,0.958,1.009
+tasks,2,spawn,,4096,inside yield,"limit 16384 against 2048, worker",ns_per_task,1,4,2442.1,3.419,0.986,3.456
+tasks,2,spawn,,4096,inside yield,2048 worker against Tokio,ns_per_task,4,1,-1719.7,0.372,0.362,1.366

@@ -47,11 +47,13 @@ assert_eq!(answer, 42);
 | thread_name | "ritsu", followed by the worker index |
 | max_embedded_size | 2048 bytes, used only by the embedded backend. Provisional |
 | experimental_backend | Mutex, the backend of Runtime::new |
+| io_driver | One reactor thread for the process. See [worker-driven readiness](driver.md) |
 
 Runtime::new(workers, capacity) and Runtime::with_work_stealing are
 shorthands. The other worker implementations are variants of
 ExperimentalBackend. They can change or disappear, and the sections below
-describe them. The default stays until Linux measurements support a change.
+describe them. [Linux measurements](defaults.md) compared the defaults with
+the candidates and support no change yet.
 work_stealing(false) also works with them. It pins every task at admission.
 
 block_on drives its future on the calling thread with a new LocalExecutor.
