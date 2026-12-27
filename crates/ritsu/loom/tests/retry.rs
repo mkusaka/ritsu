@@ -431,8 +431,10 @@ fn sleeping_receivers_finish_after_delayed_signal_and_close() {
     });
 }
 
-include!("../../src/channel/retry_role.rs");
-retry_role!(run);
+#[allow(dead_code)]
+#[path = "../../src/channel/retry_role.rs"]
+mod retry_role;
+use retry_role::{new_role, route, RetryRole};
 
 #[test]
 fn identical_ticket_numbers_cannot_cross_retry_directions() {
@@ -474,8 +476,10 @@ fn identical_ticket_numbers_cannot_cross_retry_directions() {
     });
 }
 
-include!("../../src/channel/suspension.rs");
-suspension!(run);
+#[allow(dead_code)]
+#[path = "../../src/channel/suspension.rs"]
+mod suspension;
+use suspension::{consume_pending, suspend};
 
 #[test]
 fn concrete_future_owns_one_payload_after_selected_retry_races_a_newcomer() {

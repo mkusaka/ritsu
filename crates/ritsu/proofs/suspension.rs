@@ -1,28 +1,7 @@
 include!("roles.rs");
-include!("../src/channel/suspension.rs");
-
-macro_rules! checked_suspension {
-    (struct Suspended<P,const SEND:bool> { role:RetryRole<SEND>,payload:Option<P>, }
-     fn suspend<P,const SEND:bool>($v:ident:P)->Suspended<P,SEND> $init:block
-     fn consume_pending<P,const SEND:bool>($s:ident:&mut Suspended<P,SEND>)->P $take:block) => {
-        verus! {
-            struct Suspended<P,const SEND:bool> {
-                role: RetryRole<SEND>,
-                payload: Option<P>,
-            }
-            fn suspend<P,const SEND:bool>($v:P)->(out:Suspended<P,SEND>)
-                ensures out.role.ticket.is_none(),out.payload==Some($v),
-            $init
-            fn consume_pending<P,const SEND:bool>($s:&mut Suspended<P,SEND>)->(out:P)
-                requires old($s).payload.is_some(),old($s).role.ticket.is_none(),
-                ensures final($s).payload.is_none(),final($s).role==old($s).role,
-                    Some(out)==old($s).payload,
-            $take
-        }
-    };
-}
-suspension!(checked_suspension);
-
+#[path = "../src/channel/suspension.rs"]
+mod suspension;
+pub(crate) use suspension::{consume_pending, suspend, Suspended};
 verus! {
 // No budget is charged on a registered repoll. Initial budget denial
 // cannot move an observer or consume a payload. The first failed queue

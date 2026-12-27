@@ -66,10 +66,10 @@ include!("retry_steps.rs");
 include!("retry_cut.rs");
 include!("channel/drop_retry.rs");
 retry_steps!(rust_items);
-include!("channel/retry_role.rs");
-retry_role!(rust_items);
-include!("channel/suspension.rs");
-suspension!(rust_items);
+mod retry_role;
+use retry_role::{new_role, route, RetryRole};
+mod suspension;
+use suspension::{consume_pending, suspend, Suspended};
 
 /// The channel is closed and every accepted value has been received.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

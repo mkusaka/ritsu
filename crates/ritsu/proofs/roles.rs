@@ -1,26 +1,7 @@
 include!("delivery.rs");
-include!("../src/channel/retry_role.rs");
-macro_rules! checked_role {
-    (struct RetryRole<const SEND:bool> {ticket:Option<u128>,}
-     fn new_role<const SEND:bool>() -> RetryRole<SEND> $init:block
-     fn route<'a,Q,const SEND:bool>($r:ident:&'a mut Q,$w:ident:&'a mut Q)-> &'a mut Q $side:block) => {
-        verus! {
-            struct RetryRole<const SEND:bool> {ticket:Option<u128>}
-            fn new_role<const SEND:bool>()->(out:RetryRole<SEND>)
-                ensures out.ticket.is_none(),
-            $init
-            fn route<'a,Q,const SEND:bool>($r:&'a mut Q,$w:&'a mut Q)->(out:&'a mut Q)
-                ensures if SEND {
-                    *out==*old($w) && *final(out)==*final($w) && *final($r)==*old($r)
-                } else {
-                    *out==*old($r) && *final(out)==*final($r) && *final($w)==*old($w)
-                },
-            $side
-        }
-    };
-}
-retry_role!(checked_role);
-
+#[path = "../src/channel/retry_role.rs"]
+mod retry_role;
+pub(crate) use retry_role::{new_role, RetryRole, route};
 verus! {
 // The identity names one future lifetime, independent of its address.
 // Maps are local to a channel and direction. A detached callback retains
