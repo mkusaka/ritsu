@@ -50,7 +50,8 @@ macro_rules! framing {
          $($tail20:tt)*
      }
      pub(super) fn write_length($output:ident:&mut Vec<u8>,$length_arg:ident:BodyLength) $wire:block
-     pub(super) fn write_chunk($sink:ident:&mut Vec<u8>,$payload_arg:ident:&[u8]) $chunk_wire:block) => {
+     pub(super) fn write_chunk($sink:ident:&mut Vec<u8>,$payload_arg:ident:&[u8]) $chunk_wire:block
+     pub(super) fn write_terminator($end:ident:&mut Vec<u8>) $stop_wire:block) => {
         verus! {
             $line
             $boundary
@@ -275,6 +276,10 @@ macro_rules! framing {
                     old($sink)@+render($payload_arg.len() as u64,16)+b"\r\n"@+$payload_arg@+b"\r\n"@
                 },
             $chunk_wire
+
+            fn write_terminator($end:&mut Vec<u8>)
+                ensures final($end)@==old($end)@+b"0\r\n\r\n"@,
+            $stop_wire
         }
     }
 }
@@ -759,6 +764,44 @@ fn chunk_roundtrip(data:&[u8],at:usize,suffix:&[u8])->(out:(Vec<u8>,usize,usize)
     assert(wire@.subrange(offset as int,(offset+data.len()) as int) =~= data@);
     assert(wire@.skip(limit as int) =~= suffix@);
     (wire,offset,limit)
+}
+
+// The no-trailer path consists of the size line and one empty line.
+fn terminal_suffix(suffix:&[u8])->(out:(Vec<u8>,usize))
+    ensures out.1==5,out.0@.skip(out.1 as int)==suffix@,
+{
+    let mut wire=Vec::new();
+    write_terminator(&mut wire);
+    wire.extend_from_slice(suffix);
+    let mut cr=false;
+    let mut digits=Vec::new();
+    let (size_end,status)=scan_line(&mut digits,&mut cr,wire.as_slice(),usize::MAX);
+    proof {
+        let tail=b"\r\n"@+suffix@;
+        assert(b"0"@.push(13).push(10)+tail =~= wire@);
+        assert(clean(b"0"@));
+        line_boundary(b"0"@,tail,usize::MAX);
+        assert(size_end==3 && status==LineStep::Complete && digits@==b"0"@ && !cr);
+        assert(digits@ =~= render(0,16));
+        roundtrip(0,16);
+    }
+    let size=number(digits.as_slice(),16).unwrap();
+    let state=chunk_start(size);
+    assert(state==Chunk::Trailers);
+    let mut blank=Vec::new();
+    let rest=&wire[size_end..];
+    let (n,done)=scan_line(&mut blank,&mut cr,rest,usize::MAX);
+    proof {
+        let empty=Seq::<u8>::empty();
+        assert(empty.push(13).push(10)+suffix@ =~= rest@);
+        assert(clean(empty));
+        line_boundary(empty,suffix@,usize::MAX);
+        assert(done==LineStep::Complete && blank.len()==0 && n==2);
+    }
+    let used=if cfg!(early_chunk_end_control) {size_end} else {size_end+n};
+    assert(used==5);
+    assert(wire@.skip(used as int) =~= suffix@);
+    (wire,used)
 }
 }
 }

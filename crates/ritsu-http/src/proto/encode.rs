@@ -2,7 +2,7 @@
 //! application data cannot add a line or change the framing.
 use super::{message::valid_target, parse::valid_host, Headers, InvalidHeader, Method, Status};
 
-use super::framing::{write_chunk, write_length, BodyLength};
+use super::framing::{write_chunk, write_length, write_terminator, BodyLength};
 
 /// Fields derived from the connection state. Applications cannot set them.
 pub(crate) fn is_managed(name: &str) -> bool {
@@ -125,6 +125,10 @@ pub fn encode_chunk(out: &mut Vec<u8>, data: &[u8]) {
 /// Append the end of a chunked body. Fields unsuitable for a trailer are
 /// rejected, leaving the output unchanged.
 pub fn encode_last_chunk(out: &mut Vec<u8>, trailers: &Headers) -> Result<(), InvalidHeader> {
+    if trailers.is_empty() {
+        write_terminator(out);
+        return Ok(());
+    }
     if trailers.iter().any(|(name, _)| is_forbidden_trailer(name)) {
         return Err(InvalidHeader::Name);
     }

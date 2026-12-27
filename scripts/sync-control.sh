@@ -546,3 +546,12 @@ if "$verus" crates/ritsu-http/proofs/framing.rs --cfg overread_chunk_control \
     exit 1
 fi
 echo 'Rejected consuming the first byte after an encoded HTTP chunk.'
+
+if "$verus" crates/ritsu-http/proofs/framing.rs --cfg early_chunk_end_control \
+    --verify-only-module checked --verify-function terminal_suffix >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(used==5)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected reporting end of body before consuming the final blank line.'

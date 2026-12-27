@@ -254,4 +254,8 @@ framing! {
             out.extend_from_slice(b"\r\n");
         }
     }
+
+    pub(super) fn write_terminator(out: &mut Vec<u8>) {
+        out.extend_from_slice(b"0\r\n\r\n");
+    }
 }

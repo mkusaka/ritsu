@@ -113,3 +113,12 @@ postcondition identifies the original data range and every untouched
 byte after the closing CRLF. A mutation advances into the suffix.
 This covers an individual nonempty chunk without extensions. The zero
 chunk, trailer handling and transport remain separate obligations.
+
+### Terminal chunk without trailers
+
+The no-trailer branch writes one fixed five-byte terminator. The
+terminal_suffix proof reads its size, enters the trailer state and
+checks a second complete empty line before returning the untouched
+suffix. The decoder test splits at every byte through a pipelined
+response and checks repeated calls at End. Nonempty trailer encoding
+still follows validation and field serialization.
