@@ -3040,4 +3040,13 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: address reuse does not duplicate a typed receipt.'
+    cp crates/verus-memory/irc11/box_address.rs "$tmp/irc11/"
+    sed -i 's/move_at(\&cells,j,empty/move_at(\&cells,i,empty/' "$tmp/irc11/box_address.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_address.rs" --verify-root --verify-function reverse_claims >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(states[i].receipt.is_some())' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the first withdrawal must leave the neighboring receipt untouched.'
 fi

@@ -168,6 +168,13 @@ def check(compact, exact, ordered):
                 release:rel@,acquire:acq@,op,order:EXCHANGE};
             (previous,Ghost(c))
         """)
+        require(address, """
+            let tracked mut state=states.tracked_remove(id);
+            let cell=&cells[id as usize];
+            let result=move_address(&cell.0,&cell.1,next,Tracked(incoming),
+                Tracked(&mut state),Tracked(&mut *view));
+            proof {states.tracked_insert(id,state);
+        """)
         put_cell = installed.replace("q.cells[id as usize]", "slot").replace(
             "Box::into_raw(value)", "next,weak grant").replace("(previous,vacant)", "(p,vacant)")
         take_cell = swap.split("=", 1)[1].replace("self.value,T", "slot,T,weak grant")
@@ -233,6 +240,9 @@ def check(compact, exact, ordered):
         (8, "exchange_address(address,next.addr()", "exchange_address(address,0"),
         (8, "put slot,next,weak grant", "put slot,previous,weak grant"),
         (8, "take slot,T,weak grant", "take slot,T,weak stale"),
+        (8, "let cell=&cells[id as usize]", "let cell=&cells[0]"),
+        (8, "states.tracked_remove(id)", "states.tracked_remove(0)"),
+        (8, "states.tracked_insert(id,state)", "states.tracked_insert(0,state)"),
     ):
         changed = sources.copy()
         changed[index] = changed[index].replace(before, after, 1)
@@ -241,7 +251,7 @@ def check(compact, exact, ordered):
         except ValueError:
             continue
         raise ValueError(f"BoxQueue mutation survived: {before}")
-    return "BoxQueue source sites matched. Twenty-three mutations rejected."
+    return "BoxQueue source sites matched. Twenty-six mutations rejected."
 
 
 def projection(owner):

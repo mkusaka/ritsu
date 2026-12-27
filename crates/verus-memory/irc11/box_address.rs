@@ -206,3 +206,149 @@ fn recycle_address<T>(a:T,b:T,sender:Tracked<ViewSeen>,Tracked(worker):Tracked<V
     (left,right,Tracked(reader))
 }
 }
+
+// Project each native cell to its pointer and weak address word.
+// Only the selected ticket may spend its local permission.
+verus! {
+type AddressCell<T>=(PCell<*mut T>,PAtomicWeakUsize);
+type States<T>=Map<u8,Mirror<T>>;
+
+spec fn paired<T>(cells:Seq<AddressCell<T>>,states:States<T>,k:u8)->bool {
+    states.dom().contains(k) && aligned_address(&cells[k as int].0,&cells[k as int].1,&states[k])
+}
+
+spec fn coherent<T>(cells:Seq<AddressCell<T>>,states:States<T>)->bool {
+    cells.len()==7 && forall|k:u8| k<7 ==> #[trigger] paired(cells,states,k)
+}
+
+#[verifier::spinoff_prover]
+fn move_at<T>(cells:&Vec<AddressCell<T>>,id:u8,next:*mut T,
+    Tracked(incoming):Tracked<Option<RawBox<T>>>,Tracked(states):Tracked<&mut States<T>>,
+    Tracked(view):Tracked<&mut ViewSeen>)
+    ->(out:(*mut T,Tracked<Option<RawBox<T>>>,Ghost<Rmw<usize>>))
+    requires coherent(cells@,*old(states)),id<7,represents(next,&incoming),
+        incoming.is_none() || old(states)[id].receipt.is_none(),
+    ensures coherent(cells@,*final(states)),
+        *final(states)==old(states).insert(id,final(states)[id]),
+        final(states)[id].receipt==incoming,final(states)[id].last==old(states)[id].last+1,
+        out.0==*old(states)[id].ptr.value(),out.1@==old(states)[id].receipt,represents(out.0,&out.1@),
+        valid(out.2@),out.2@.order==exchange(),out.2@.op.load_timestamp==old(states)[id].last,
+        out.2@.previous==out.0.addr(),out.2@.next==next.addr(),
+        out.2@.before==old(states)[id].word,out.2@.after==final(states)[id].word,
+        out.2@.start==old(view)@,out.2@.end==final(view)@,
+{
+    assert(paired(cells@,*states,id));
+    let tracked mut state=states.tracked_remove(id);
+    let cell=&cells[id as usize];
+    let result=move_address(&cell.0,&cell.1,next,Tracked(incoming),Tracked(&mut state),Tracked(&mut *view));
+    proof {
+        states.tracked_insert(id,state);
+        assert(*states =~= old(states).insert(id,states[id]));
+        assert forall|k:u8| k<7 implies #[trigger] paired(cells@,*states,k) by {
+            if k!=id {assert(paired(cells@,*old(states),k));}
+        }
+    }
+    result
+}
+}
+
+verus! {
+spec fn empty_prefix<T>(cells:Seq<AddressCell<T>>,states:States<T>)->bool {
+    forall|k:u8| k<cells.len() ==> #[trigger] paired(cells,states,k)
+        && states[k].receipt.is_none() && states[k].last==states[k].base
+}
+
+proof fn grow_prefix<T>(cells:Seq<AddressCell<T>>,states:States<T>,id:u8,c:AddressCell<T>,s:Mirror<T>)
+    requires empty_prefix(cells,states),cells.len()==id,
+        aligned_address(&c.0,&c.1,&s),s.receipt.is_none(),s.last==s.base,
+    ensures empty_prefix(cells.push(c),states.insert(id,s)),
+{
+    assert forall|k:u8| k<cells.push(c).len() implies
+        #[trigger] paired(cells.push(c),states.insert(id,s),k)
+        && states.insert(id,s)[k].receipt.is_none()
+        && states.insert(id,s)[k].last==states.insert(id,s)[k].base by {
+        if k!=id {assert(paired(cells,states,k));}
+    }
+}
+
+fn create_cells<T>(sender:Tracked<ViewSeen>)
+    ->(out:(Vec<AddressCell<T>>,Tracked<States<T>>,Tracked<ViewSeen>))
+    ensures coherent(out.0@,out.1@),empty_prefix(out.0@,out.1@),out.2@@.contains(sender@@),
+{
+    let mut view=sender;
+    let mut cells=Vec::<AddressCell<T>>::new();
+    let tracked mut states=Map::<u8,Mirror<T>>::tracked_empty();
+    while cells.len()<7
+        invariant cells.len()<=7,empty_prefix(cells@,states),
+            if cells.len()==0 {view@@==sender@@} else {view@@.contains(sender@@)},
+        decreases 7-cells.len(),
+    {
+        let ghost prior=states;
+        let ghost prefix=cells@;
+        let id=cells.len() as u8;
+        let (slot,word,Tracked(state),next)=empty_address::<T>(view);
+        let pair=(slot,word);
+        cells.push(pair);
+        proof {
+            grow_prefix(prefix,prior,id,pair,state);
+            states.tracked_insert(id,state);
+            assert(states==prior.insert(id,state));
+            if id>0 {ThreadView::contains_trans(next@@,view@@,sender@@);}
+        }
+        view=next;
+    }
+    assert forall|k:u8| k<7 implies #[trigger] paired(cells@,states,k) by {}
+    (cells,Tracked(states),view)
+}
+}
+
+verus! {
+proof fn pair_visible(a:Rmw<usize>,b:Rmw<usize>)
+    requires valid(a),valid(b),a.order==exchange(),b.order==exchange(),adjacent(a,b),
+    ensures b.end.contains(a.start),
+{
+    parameters();
+    reveal(linked);
+    visible(seq![a,b],0,1);
+}
+
+#[verifier::spinoff_prover]
+fn reverse_claims<T>(i:u8,j:u8,a:T,b:T,initial:Tracked<ViewSeen>,
+    Tracked(sx):Tracked<ViewSeen>,Tracked(sy):Tracked<ViewSeen>,
+    Tracked(rx):Tracked<ViewSeen>,Tracked(ry):Tracked<ViewSeen>)
+    ->(out:(T,T,Tracked<ViewSeen>,Tracked<ViewSeen>))
+    requires i<7,j<7,i!=j,
+    ensures out.0==b,out.1==a,out.2@@.contains(sy@),out.3@@.contains(sx@),
+{
+    let (cells,Tracked(mut states),_)=create_cells::<T>(initial);
+    let tracked mut left=sx;
+    let tracked mut right=sy;
+    let tracked mut first=ry;
+    let tracked mut last=rx;
+    assert(paired(cells@,states,i));
+    assert(paired(cells@,states,j));
+    assert(states[i].receipt.is_none() && states[j].receipt.is_none());
+    let (p,Tracked(x))=pack(a);
+    let (_,_,Ghost(px))=move_at(&cells,i,p,Tracked(Some(x)),Tracked(&mut states),Tracked(&mut left));
+    assert(states[j].receipt.is_none());
+    let (q,Tracked(y))=pack(b);
+    let (_,_,Ghost(py))=move_at(&cells,j,q,Tracked(Some(y)),Tracked(&mut states),Tracked(&mut right));
+    assert(states[i].receipt==Some(x) && states[i].word==px.after);
+    let empty=core::ptr::null_mut::<T>();
+    let (v,Tracked(r),Ghost(ty))=move_at(&cells,j,empty,Tracked(None),Tracked(&mut states),Tracked(&mut first));
+    assert(states[i].receipt.is_some());
+    assert(r==Some(y) && v==q);
+    proof {pair_visible(py,ty);}
+    let box_y:Tracked<RawBox<T>>=Tracked(r.tracked_unwrap());
+    let out_y=box_extract!(v,consume(v,box_y)).unwrap();
+
+    assert(states[i].receipt==Some(x) && states[i].word==px.after);
+    let (u,Tracked(s),Ghost(tx))=move_at(&cells,i,empty,Tracked(None),Tracked(&mut states),Tracked(&mut last));
+    assert(s==Some(x) && u==p);
+    proof {pair_visible(px,tx);}
+    let box_x:Tracked<RawBox<T>>=Tracked(s.tracked_unwrap());
+    let out_x=box_extract!(u,consume(u,box_x)).unwrap();
+    assert(states[i].receipt.is_none() && states[j].receipt.is_none());
+    (out_y,out_x,Tracked(first),Tracked(last))
+}
+}

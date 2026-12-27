@@ -4461,3 +4461,32 @@ original credit and reads the same group through the loan after
 the other handle is released. The guard also checks the public
 Lease clone and dereference selectors. This is a group loan. The
 separate callback and final_drop proofs cover node loans.
+
+### B371. Address-backed selection across the seven payload cells
+
+The single-slot weak invariant can be lifted to a vector with one
+typed receipt state per cell. The executable operation removes the
+chosen permission from its map, updates the selected pair and puts
+the permission back. Its postcondition preserves every other cell
+and its history, including equal addresses in two live zero-sized
+slots. The caller must supply the correct exclusive ticket and
+may only install into an empty cell. This does not merge the weak
+integer history with the distinct AtomicPtr history of box_physical.
+
+### B372. Construct all seven address pairs
+
+The weak index invariant has a constructor. Each iteration allocates
+an empty typed cell and a zero-initialized weak word and carries its
+creation view into the next iteration. The returned map covers all
+seven indices and contains no payload receipts. This exercises the
+entire initial representation without a supplied initial history.
+
+### B373. Withdraw two selected payloads in reverse order
+
+The constructed seven-slot representation can now receive two
+publications at distinct authorized indices. Two readers reclaim
+the values in reverse order. Each reader independently acquires
+the matching publisher view. A claim must preserve the neighboring
+history even if the two pointers have equal numerical addresses.
+The selected indices and the scheduler decisions are inputs. This
+trace tests slot isolation and does not establish a FIFO policy.
