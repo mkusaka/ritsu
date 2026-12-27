@@ -22,8 +22,8 @@ puts shipped behavior ahead of further abstract clients.
 
 | Order | Work | Accept when |
 | --- | --- | --- |
-| 3 | Decide the default I/O driver. [Worker-driven readiness](driver.md) is opt-in on main. On Linux it lowered the worker_tcp median from 34.3 to 21.2 µs and p99 from 45.1 to 28.5 µs. The loaded echo workflow ran 30,705 rounds over TLS and TCP in both modes without a stall | Idle CPU, many connections per worker, skewed load and timers together with I/O. Group L is measuring. Then make it the default or record why not |
-| 4 | Choose one default worker backend. The builder hides the others behind an experimental enum. Bounded embedded wakes are the candidate, since Tokio also colocates small tasks and boxes large futures | One default, a measured size limit and item 3 resolved |
+| 3 | Measured, see [defaults](defaults.md). The reactor thread stays the default. Worker polling met every limit except p99 on a busy worker, which rose 5 to 7 times because it looks at its sockets only every 32 polls | Bound the time between looks at the queue, then rerun the skew group. Accept when p99 on a busy worker is within 25% of the reactor thread and no other limit breaks |
+| 4 | Measured, see [defaults](defaults.md). Mutex stays the default. Embedded wakes cost more CPU when idle with timers and spawn more slowly from a worker | Skip empty lanes before parking, allocate seats on demand and profile spawning, then compare again at the default capacity |
 | 5 | Prepare for publication | A license, documented public items (316 missing_docs warnings at a834982) and a small HTTP service under sustained load |
 
 The macOS driver now uses [kqueue](io.md#macos-readiness), which removes the
@@ -138,7 +138,8 @@ announced here before they land.
 
 | Group L scope | Paths |
 | --- | --- |
-| Default I/O driver and default worker backend evaluation | docs/driver.md, perf/src/bin, runtime/builder.rs defaults |
+| Time-bounded worker polling | crates/ritsu/src/io/worker.rs, runtime/sleeper.rs, worker loops |
+| Embedded backend idle, memory and spawn cost | crates/ritsu/src/runtime/atomic_pool.rs, seat.rs, ticket_executor.rs |
 | Acceptance application over HTTP, TLS, WebSocket, files and signals | crates/ritsu-demo |
 
 ## Implementation milestones
