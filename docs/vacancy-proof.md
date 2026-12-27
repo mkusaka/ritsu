@@ -1675,3 +1675,10 @@ and every offered serial in order. `finish_with_offers` then places
 a deferred self-wake after the nested arrivals. Cancellation yields
 the uninstalled body without exposing the still-held index.
 A negative control omits an admission.
+
+Each nested FIFO entry now names a different occupied slot with
+its exact future and serial. This excludes duplicate ownership of
+an index even when two submissions contain equal payloads. The
+parent's Pending or cancellation transition preserves every nested
+resident. A second control substitutes a different serial for the
+installed job while leaving its queued signal unchanged.

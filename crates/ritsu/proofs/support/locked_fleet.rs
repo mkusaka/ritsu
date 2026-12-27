@@ -4743,6 +4743,7 @@ fn install_active<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,
         final(slots)@[index as int]==Some(body),final(tasks)@==old(tasks)@.push((index,body.0)),
         old(slots)@.len()<=final(slots)@.len(),
         keeps(old(slots)@,old(free)@,final(slots)@,final(free)@),
+        index==old(slots)@.len() || old(free)@.contains(index),
         forall|i:int| 0<=i<old(slots)@.len() && i!=index ==> #[trigger] final(slots)@[i]==old(slots)@[i],
 {
     let prior_len=slots.len();
@@ -4759,7 +4760,13 @@ fn install_active<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,
             assert(reserved[i]==old(slots)@[i]);
         }
     }
-    proof {reservation_keeps(old(slots)@,old(free)@,slots@,free@,index);}
+    proof {
+        reservation_keeps(old(slots)@,old(free)@,slots@,free@,index);
+        if old(free)@.len()>0 {
+            assert(index==old(free)@[old(free)@.len()-1]);
+            assert(old(free)@.contains(index));
+        }
+    }
     dispatch_steps::enqueue_task(tasks,(index,tag));
     index
 }
@@ -4859,7 +4866,8 @@ fn nested_offers<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,
         keeps(old(slots)@,old(free)@,final(slots)@,final(free)@),
         final(tasks)@.len()==old(tasks)@.len()+offers.len(),
         final(tasks)@.take(old(tasks)@.len() as int)==old(tasks)@,
-        forall|i:int| 0<=i<offers.len() ==> (#[trigger] final(tasks)@[old(tasks)@.len()+i]).1==offers@[i].0,
+        delivered_prefix(final(slots)@,final(free)@,final(tasks)@,old(tasks)@.len() as int,
+            offers@,offers.len() as int),
 {
     let ghost n=old(tasks)@.len() as int;
     assert(tasks@.take(n) =~= old(tasks)@);
@@ -4868,7 +4876,7 @@ fn nested_offers<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,
             registry_free(slots@,free@),keeps(old(slots)@,old(free)@,slots@,free@),
             n==old(tasks)@.len(),it.seq()==offers@,
             tasks@.len()==n+it.index(),tasks@.take(n)==old(tasks)@,
-            forall|i:int| 0<=i<it.index() ==> (#[trigger] tasks@[n+i]).1==offers@[i].0,
+            delivered_prefix(slots@,free@,tasks@,n,offers@,it.index() as int),
     {
         let ghost previous=slots@;
         let ghost prior=free@;
@@ -4880,11 +4888,7 @@ fn nested_offers<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,
             follow_kept(old(slots)@,old(free)@,previous,prior,slots@,free@);
             let offset=prefix.len()-n;
             assert(offers@[offset]==item);
-            assert forall|i:int|0<=i<offset+1 implies
-                (#[trigger] tasks@[n+i]).1==offers@[i].0 by {
-                if i < offset {assert(tasks@[n+i]==prefix[n+i]);}
-                else {assert(offers@[i]==item);}
-            }
+            deliver_one(previous,prior,slots@,free@,prefix,index,n,offers@,offset);
         }
     }
 }
@@ -4910,7 +4914,8 @@ fn finish_with_offers<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,
         final(tasks)@.len()==old(tasks)@.len()+offers.len()+(if *old(state)==State::Notified {1int} else {0int}),
         *old(state)==State::Notified ==> final(tasks)@.last()==(index,body.0),
         final(tasks)@.take(old(tasks)@.len() as int)==old(tasks)@,
-        forall|i:int| 0<=i<offers.len() ==> (#[trigger] final(tasks)@[old(tasks)@.len()+i]).1==offers@[i].0,
+        delivered_prefix(final(slots)@,final(free)@,final(tasks)@,old(tasks)@.len() as int,
+            offers@,offers.len() as int),
 {
     nested_offers(slots,free,tasks,offers);
     assert(slots@[index as int]==old(slots)@[index as int]);
@@ -4922,10 +4927,89 @@ fn finish_with_offers<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,
         edit_reserved(before,slots@,free@,index);
         let n=old(tasks)@.len() as int;
         assert(tasks@.take(n) =~= arrivals.take(n));
-        assert forall|i:int| 0<=i<offers.len() implies (#[trigger] tasks@[n+i]).1==offers@[i].0 by {
-            assert(tasks@[n+i]==arrivals[n+i]);
-        }
+        assert(tasks@.take(arrivals.len() as int) =~= arrivals);
+        preserve_arrivals(before,slots@,free@,arrivals,tasks@,index,n,offers@);
     }
     discarded
+}
+}
+
+verus! {
+// Each nested admission has a distinct resident, including when the
+// payloads or model serials happen to coincide. Prior queue entries
+// can still be stale, so only the dedicated suffix carries this claim.
+spec fn delivered_prefix<F>(slots:Seq<Option<(u64,F)>>,free:Seq<usize>,
+        tasks:Seq<(usize,u64)>,start:int,offers:Seq<(u64,F)>,count:int)->bool {
+    &&& 0<=count<=offers.len() && 0<=start && start+count<=tasks.len()
+    &&& forall|i:int| #![trigger tasks[start+i]] 0<=i<count ==> {
+        let task=tasks[start+i];
+        &&& task.0 < slots.len() && !free.contains(task.0)
+        &&& slots[task.0 as int]==Some(offers[i])
+        &&& task.1==offers[i].0
+    }
+    &&& forall|i:int,j:int| #![trigger tasks[start+i],tasks[start+j]] 0<=i<j<count ==>
+        tasks[start+i].0!=tasks[start+j].0
+}
+
+#[verifier::spinoff_prover]
+proof fn deliver_one<F>(old_rows:Seq<Option<(u64,F)>>,prior:Seq<usize>,
+        rows:Seq<Option<(u64,F)>>,free:Seq<usize>,q:Seq<(usize,u64)>,index:usize,
+        start:int,offers:Seq<(u64,F)>,count:int)
+    requires delivered_prefix(old_rows,prior,q,start,offers,count),
+        q.len()==start+count,count < offers.len(),keeps(old_rows,prior,rows,free),
+        index==old_rows.len() || prior.contains(index),
+        index < rows.len(),!free.contains(index),rows[index as int]==Some(offers[count]),
+    ensures delivered_prefix(rows,free,q.push((index,offers[count].0)),start,offers,count+1),
+{
+    let after=q.push((index,offers[count].0));
+    assert(after[start+count]==(index,offers[count].0));
+    assert forall|i:int| #![trigger after[start+i]] 0<=i<count implies {
+        let task=after[start+i];
+        &&& task.0!=index && task.0<rows.len() && !free.contains(task.0)
+        &&& rows[task.0 as int]==Some(offers[i]) && task.1==offers[i].0
+    } by {
+        let task=q[start+i];
+        assert(task==after[start+i]);
+        assert(task.0<old_rows.len() && !prior.contains(task.0));
+        assert(rows[task.0 as int]==old_rows[task.0 as int]);
+    }
+    assert forall|i:int,j:int| #![trigger after[start+i],after[start+j]] 0<=i<j<count+1 implies
+        after[start+i].0!=after[start+j].0 by {
+        if j<count {
+            assert(after[start+i]==q[start+i]);
+            assert(after[start+j]==q[start+j]);
+        }
+    }
+}
+}
+
+verus! {
+// The parent resolves its lease after the nested arrivals. Existing
+// ready-prefix jobs must retain both their body and signal identity.
+#[verifier::spinoff_prover]
+proof fn preserve_arrivals<F>(before:Seq<Option<(u64,F)>>,after:Seq<Option<(u64,F)>>,
+        free:Seq<usize>,prior:Seq<(usize,u64)>,next:Seq<(usize,u64)>,index:usize,
+        start:int,offers:Seq<(u64,F)>)
+    requires index < before.len(),before[index as int].is_none(),before.len()==after.len(),
+        forall|i:int| 0<=i<before.len() && i!=index ==> #[trigger] after[i]==before[i],
+        delivered_prefix(before,free,prior,start,offers,offers.len() as int),
+        prior.len()<=next.len(),next.take(prior.len() as int)==prior,
+    ensures delivered_prefix(after,free,next,start,offers,offers.len() as int),
+{
+    assert forall|i:int| #![trigger next[start+i]] 0<=i<offers.len() implies {
+        let task=next[start+i];
+        &&& task.0 < after.len() && !free.contains(task.0)
+        &&& after[task.0 as int]==Some(offers[i]) && task.1==offers[i].0
+    } by {
+        let task=prior[start+i];
+        assert(task==next[start+i]);
+        assert(before[task.0 as int]==Some(offers[i]));
+        assert(task.0!=index);
+    }
+    assert forall|i:int,j:int| #![trigger next[start+i],next[start+j]] 0<=i<j<offers.len() implies
+        next[start+i].0!=next[start+j].0 by {
+        assert(next[start+i]==prior[start+i]);
+        assert(next[start+j]==prior[start+j]);
+    }
 }
 }
