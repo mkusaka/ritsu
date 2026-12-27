@@ -309,10 +309,10 @@ verus! {
 // The child may already own a queued probe. Only a pending member
 // with a stored observer is permitted to append another one.
 #[verifier::spinoff_prover]
-fn worker_complete<H,T>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,
+fn worker_complete<H,T,B>(tasks:&mut Arena<Member<(H,Option<Option<B>>),T>>,queue:&mut VecDeque<Key>,
     waiter:&mut Option<u8>,key:Key,value:T,
     Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>)
-    ->(out:Option<u8>)
+    ->(out:(Option<B>,Option<u8>))
     requires consistent(old(tasks),chain,active),queue_ok(old(tasks),old(queue)@),
         super::valid_key(old(tasks),key),
         old(tasks).slots@[key.index as int].value.unwrap().0.is_some(),
@@ -327,15 +327,19 @@ fn worker_complete<H,T>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,
         peers(old(tasks),final(tasks),key.index),
         final(tasks).slots@[key.index as int].value.unwrap().1==Slot::<T,Key>::Finished(value),
         final(tasks).slots@[key.index as int].value.unwrap().0==
-            old(tasks).slots@[key.index as int].value.unwrap().0,
+            Some((old(tasks).slots@[key.index as int].value.unwrap().0.unwrap().0,None)),
+        out.0==match old(tasks).slots@[key.index as int].value.unwrap().0.unwrap().1 {
+            Some(w)=>w,None=>None,
+        },
         if old(queue)@.contains(key) {
-            final(queue)@==old(queue)@ && *final(waiter)==*old(waiter) && out.is_none()
+            final(queue)@==old(queue)@ && *final(waiter)==*old(waiter) && out.1.is_none()
         } else {
-            final(queue)@==old(queue)@.push(key) && final(waiter).is_none() && out==*old(waiter)
+            final(queue)@==old(queue)@.push(key) && final(waiter).is_none() && out.1==*old(waiter)
         },
 {
     let task=tasks.get_mut(key).unwrap();
-    let notification=finish(&mut task.1,value);
+    let owner=task.0.as_mut().unwrap();
+    let (retired,notification)=settle_worker(&mut owner.1,&mut task.1,value);
     proof {
         assert(active.contains(key.index));
         value_frame(old(tasks).slots@,tasks.slots@,tasks.free,chain,active,key.index);
@@ -352,7 +356,7 @@ fn worker_complete<H,T>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,
         }
         assert(queue_ok(tasks,old(queue)@));
     }
-    match notification {
+    let wake=match notification {
         Ok(Some(callback))=>{
             assert(callback==key && !old(queue)@.contains(key));
             proof {
@@ -371,7 +375,8 @@ fn worker_complete<H,T>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,
         },
         Ok(None)=>None,
         Err(_)=>{assert(false);None},
-    }
+    };
+    (retired,wake)
 }
 }
 
@@ -421,8 +426,8 @@ verus! {
 // The worker reports cancellation for the registered child. A peer
 // succeeds while its original ready key is still in the deque.
 #[verifier::spinoff_prover]
-fn cancel_pair<H,T,E>(tasks:&mut Arena<Member<H,Result<T,E>>>,queue:&mut VecDeque<Key>,
-    first:H,second:H,cancel:E,value:T)->(out:(Key,Key))
+fn cancel_pair<H,T,E,B>(tasks:&mut Arena<Member<(H,Option<Option<B>>),Result<T,E>>>,queue:&mut VecDeque<Key>,
+    first:H,second:H,cancel:E,value:T,registered:Option<B>,other:Option<B>)->(out:(Key,Key))
     requires consistent(old(tasks),Seq::empty(),Set::empty()),
         old(tasks).slots.len()==0,old(queue)@.len()==0,
     ensures ({
@@ -432,28 +437,38 @@ fn cancel_pair<H,T,E>(tasks:&mut Arena<Member<H,Result<T,E>>>,queue:&mut VecDequ
         &&& queue_ok(final(tasks),final(queue)@) && final(queue)@==seq![right,left]
         &&& super::valid_key(final(tasks),left) && super::valid_key(final(tasks),right)
         &&& final(tasks).slots@[left.index as int].value==
-            Some((Some(first),Slot::<Result<T,E>,Key>::Finished(Err(cancel))))
+            Some((Some((first,None)),Slot::<Result<T,E>,Key>::Finished(Err(cancel))))
         &&& final(tasks).slots@[right.index as int].value==
-            Some((Some(second),Slot::<Result<T,E>,Key>::Finished(Ok(value))))
+            Some((Some((second,None)),Slot::<Result<T,E>,Key>::Finished(Ok(value))))
     }),
 {
-    let (left,right)=enroll_pair(tasks,queue,first,second);
+    let (left,right)=enroll_pair(tasks,queue,(first,Some(registered)),(second,Some(other)));
     let ghost empty=Seq::<usize>::empty();
     let ghost live=Set::<usize>::empty().insert(left.index).insert(right.index);
     let mut waiter=None::<u8>;
     let target=tasks.get(left).unwrap();
-    assert(target.0==Some(first));
+    assert(target.0==Some((first,Some(registered))));
     assert(target.1==Slot::<Result<T,E>,Key>::Waiting(Some(left)));
     assert(!queue@.contains(left));
     let ghost peer=tasks.slots@[right.index as int];
-    let wake=worker_complete(tasks,queue,&mut waiter,left,Err(cancel),Ghost(empty),Ghost(live));
-    assert(wake.is_none());
+    let ghost old_pending=tasks.slots@;
+    let child=tasks.get_mut(left).unwrap();
+    let wake=request_worker(&mut child.0.as_mut().unwrap().1);
+    assert(wake==registered);
+    proof {
+        value_frame(old_pending,tasks.slots@,tasks.free,empty,live,left.index);
+        assert(tasks.slots@[right.index as int]==peer);
+        assert(probeable(tasks,right));
+        assert(queue_ok(tasks,queue@));
+    }
+    let (old_signal,notice)=worker_complete(tasks,queue,&mut waiter,left,Err(cancel),Ghost(empty),Ghost(live));
+    assert(old_signal.is_none() && notice.is_none());
     assert(tasks.slots@[right.index as int]==peer);
     assert(queue@ =~= seq![right,left]);
     assert(queue@[0]==right && queue@.contains(right));
     let ghost cancelled=tasks.slots@[left.index as int];
-    let duplicate=worker_complete(tasks,queue,&mut waiter,right,Ok(value),Ghost(empty),Ghost(live));
-    assert(duplicate.is_none());
+    let (retired,duplicate)=worker_complete(tasks,queue,&mut waiter,right,Ok(value),Ghost(empty),Ghost(live));
+    assert(retired==other && duplicate.is_none());
     assert(tasks.slots@[left.index as int]==cancelled);
     (left,right)
 }
@@ -463,8 +478,8 @@ verus! {
 // Execute both projected join iterations. Neither key may still name
 // an abort target after both owners have been returned.
 #[verifier::spinoff_prover]
-fn drain_pair<H,T,E>(tasks:&mut Arena<Member<H,Result<T,E>>>,queue:&mut VecDeque<Key>,
-    first:H,second:H,cancel:E,value:T)
+fn drain_pair<H,T,E,B>(tasks:&mut Arena<Member<(H,Option<Option<B>>),Result<T,E>>>,queue:&mut VecDeque<Key>,
+    first:H,second:H,cancel:E,value:T,registered:Option<B>,other:Option<B>)
     ->(out:((Key,H,Result<T,E>),(Key,H,Result<T,E>),Ghost<Seq<usize>>))
     requires consistent(old(tasks),Seq::empty(),Set::empty()),
         old(tasks).slots.len()==0,old(queue)@.len()==0,
@@ -474,13 +489,14 @@ fn drain_pair<H,T,E>(tasks:&mut Arena<Member<H,Result<T,E>>>,queue:&mut VecDeque
         consistent(final(tasks),out.2@,Set::empty()),final(tasks).len==0,
         final(queue)@.len()==0,
 {
-    let (left,right)=cancel_pair(tasks,queue,first,second,cancel,value);
+    let (left,right)=cancel_pair(tasks,queue,first,second,cancel,value,registered,other);
     let ghost empty=Seq::<usize>::empty();
     let ghost live=Set::<usize>::empty().insert(left.index).insert(right.index);
     let ghost cancelled=tasks.slots@[left.index as int];
     let (a,ready)=consume_front(tasks,queue,false,Ghost(empty),Ghost(live));
     assert(a==right && ready.is_some());
-    let (peer,success)=ready.unwrap();
+    let ((peer,unused),success)=ready.unwrap();
+    assert(unused.is_none());
     assert(success==Ok(value));
     assert(tasks.slots@[left.index as int]==cancelled);
     assert(queue@ =~= seq![left]);
@@ -488,7 +504,8 @@ fn drain_pair<H,T,E>(tasks:&mut Arena<Member<H,Result<T,E>>>,queue:&mut VecDeque
     let ghost free=recycle(empty,right.index,right.generation);
     let (b,error)=consume_front(tasks,queue,false,Ghost(free),Ghost(rest));
     assert(b==left && error.is_some());
-    let (held,failure)=error.unwrap();
+    let ((held,disarmed),failure)=error.unwrap();
+    assert(disarmed.is_none());
     assert(failure==Err(cancel));
     let ghost after=recycle(free,left.index,left.generation);
     proof {
@@ -502,5 +519,26 @@ fn drain_pair<H,T,E>(tasks:&mut Arena<Member<H,Result<T,E>>>,queue:&mut VecDeque
     let retired=tasks.get(left);
     assert(retired.is_none());
     ((a,peer,success),(b,held,failure),Ghost(after))
+}
+}
+
+verus! {
+fn request_worker<B>(worker:&mut Option<Option<B>>)->(out:Option<B>)
+    ensures final(worker).is_none(),
+        out==match *old(worker) {Some(w)=>w,None=>None},
+{
+    NATIVE_REQUEST
+    None
+}
+
+fn settle_worker<B,T>(worker:&mut Option<Option<B>>,result:&mut Slot<T,Key>,value:T)
+    ->(out:(Option<B>,Result<Option<Key>,T>))
+    ensures final(worker).is_none(),
+        out.0==match *old(worker) {Some(w)=>w,None=>None},
+        finished(*old(result),value,*final(result),out.1),
+{
+    NATIVE_RESOLVE
+    assert(!paired);
+    (retired,outcome)
 }
 }

@@ -563,6 +563,22 @@ def join_client(exact):
         raise ValueError("review completion queue contracts")
     queue = completion[completion.index(start):completion.index(end) + len(end)]
     queue = queue.replace("../src/completion_queue.rs", str(base / "src/completion_queue.rs"))
+    # Reuse the checked remote macro, including its worker and receipt
+    # contracts, with the very same Slot as the JoinSet client.
+    rights = (base / "proofs/rights.rs").read_text()
+    remote = (base / "proofs/remote.rs").read_text()
+    dispatch = base / "src/remote.rs"
+    dispatch.read_text()
+    start = "spec fn finished<"
+    end = "spec fn unregistered<"
+    if rights.count(start) != 1 or rights.count(end) != 1:
+        raise ValueError("review remote publication relation")
+    finished = rights[rights.index(start):rights.index(end)]
+    start = "macro_rules! checked_remote"
+    end = "remote_steps!(checked_remote);"
+    if remote.count(start) != 1 or remote.count(end) != 1:
+        raise ValueError("review remote disarm and publication contracts")
+    remote = remote[remote.index(start):remote.index(end) + len(end)]
     runtime = HERE.parent / "ritsu/src/runtime"
     join_set = (runtime / "join_set.rs").read_text()
     reply = (runtime / "reply.rs").read_text()
@@ -713,6 +729,39 @@ def join_client(exact):
         (decomposition, "let waiter=&mut *observer;"),
         ("waiter.wake();", "return Some(waiter);"),
     ))
+    native = reply.split("impl<T, O> Cancel for Mutex<Pair<T, O>> {", 1)[1]
+    request = exact(native, "request", """
+        let waiter=disarm(&mut self.lock().unwrap().worker);
+        if let Some(waker)=waiter {
+            waker.wake();
+        }
+    """)
+    client = project_next("NATIVE_REQUEST", request, (
+        ("let waiter = disarm(&mut self.lock().unwrap().worker);",
+         "let waiter = disarm(worker); assert(worker.is_none());"),
+        ("waker.wake();", "return Some(waker);"),
+    ))
+    resolution = exact(reply, "resolve<T, O: Observer>", """
+        let mut pair=shared.lock().unwrap();
+        let Pair{worker,result}=&mut *pair;
+        let (old,outcome)=resolve_pair(worker,result,value);
+        drop(pair);
+        drop(old);
+        match outcome {
+            Ok(Some(waiter))=>{let _=isolated(||waiter.signal());}
+            Ok(None)=>{}
+            Err(value)=>discard(value),
+        }
+    """)
+    # Return the worker and callback separately for delivery by the
+    # caller. The native suffix above pins their post-unlock order.
+    prefix = resolution[:resolution.index("drop(old);")]
+    client = project_next("NATIVE_RESOLVE", prefix, (
+        ("let mut pair = shared.lock().unwrap();", "let ghost mut paired=true;"),
+        ("let Pair { worker, result } = &mut *pair;", ""),
+        ("let (old, outcome)", "let (retired, outcome)"),
+        ("drop(pair);", "proof {paired=false;}"),
+    ))
     join_next = exact(join_set, "join_next", """
         while !self.tasks.is_empty() {
             crate::coop::checkpoint().await;
@@ -781,7 +830,8 @@ def join_client(exact):
             f'#[path="{waiter}"] mod waiter;\nuse waiter::claim;\n'
             f'#[path="{slot}"] mod join;\nuse join::{{Slot,finish,observe}};\n'
             f'include!("{receipt}");\n' + queue
-            + client + '}\n')
+            + f'\nverus! {{\n{finished}\n}}\ninclude!("{dispatch}");\n'
+            + remote + client + '}\n')
 
 
 def projection(owner, exact):
@@ -872,6 +922,9 @@ def verify(directory, verifier, owner, exact):
         ("submit", "assert(*waiter==*old(waiter));",
          "*waiter=None; assert(*waiter==*old(waiter));", "assert(*waiter==*old(waiter))"),
         ("poll_member", "proof {guarded=false;}", "proof {guarded=true;}", "assert(!guarded)"),
+        ("settle_worker", "proof {paired=false;}", "proof {paired=true;}", "assert(!paired)"),
+        ("request_worker", "let waiter = disarm(worker);", "let waiter=None::<B>;",
+         "assert(worker.is_none())"),
         ("consume_front", "selected.unwrap()", "{let _=take_ready(queue); selected.unwrap()}",
          "assert(queue@==old(queue)@.subrange(1,old(queue)@.len() as int))"),
         ("worker_complete", "let notified=push_key(queue,waiter,callback);",
@@ -921,5 +974,5 @@ def verify(directory, verifier, owner, exact):
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or
                 expected not in mutant.stdout or "verification results::" not in mutant.stdout):
             raise RuntimeError(f"unexpected {function} result for {before}: {mutant.stdout}")
-    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, eight JoinSet regressions, reopened claim "
+    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, ten JoinSet regressions, reopened claim "
           f"and {len(controls)} physical owner mutations rejected.")

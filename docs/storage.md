@@ -6031,3 +6031,23 @@ The deque and live set are empty. Neither key resolves through Arena
 lookup, and the caller receives the post-removal free-chain witness.
 The client verifies this serialized interleaving, including concrete
 queue and storage operations. General worker liveness remains separate.
+
+### B534. Retire worker signals in the actual peer slots
+
+The JoinSet projection reuses the checked remote transition macro and
+its publication relation. Each accepted child owns an independent
+worker field in its receipt. The projected Mutex cancellation request
+returns the registered worker signal and disarms just the selected
+member. Publication via the native resolve prefix and resolve_pair
+returns no second signal for that child and returns the peer's own
+signal on success. Both joins see disarmed receipts. The projection
+maps guarded Pair access to exclusive borrows and represents the
+signals as returned values. Weak upgrade, mutex implementation,
+callback execution and scheduling remain separate obligations.
+
+### B535. Negative controls for worker teardown
+
+Dropping the cancellation disarm must fail the empty-worker assertion.
+Returning publication signals before the projected unlock must fail
+the separate Pair guard check. Both controls verify the corresponding
+function in isolation and require a diagnostic at the intended site.
