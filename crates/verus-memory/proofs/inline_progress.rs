@@ -208,6 +208,7 @@ fn last_offer<T>(q:&mut Inline<T>,value:T,local:bool)->(out:(Option<T>,Vec<T>))
             Some(v)
         }
     };
+    proof {if offered.is_err() {assert(rejected==Some(value));}}
     let ghost queued=*q;
     let items=drain_inline(&mut *q);
     proof {

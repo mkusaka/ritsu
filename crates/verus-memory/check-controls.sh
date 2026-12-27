@@ -403,6 +403,30 @@ if "$verus" "$tmp/proofs/inline_queue.rs" --verify-root --verify-function insert
 fi
 echo 'Negative control passed: inline rollback must restore its mask credit.'
 
+# An admission error is a return of ownership, even if the owner
+# immediately closes and drains all previously accepted work.
+cp -r crates/verus-memory/{src,proofs} "$tmp"
+sed -i '/^fn last_offer</,$ s/^            Some(v)$/            None/' "$tmp/proofs/inline_progress.rs"
+if "$verus" "$tmp/proofs/inline_progress.rs" --verify-root --verify-function last_offer >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(rejected==Some(value))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: draining the backlog cannot discard a rejected payload.'
+
+# Refreshing the loser before the competing CAS may select another
+# ticket. The proof of a failed CAS requires the original snapshot.
+cp -r crates/verus-memory/{src,proofs} "$tmp"
+sed -i '/^    let other=claim_step/i\    let (seen,_)=observe(q,Tracked(&*r),Tracked(&*l));' "$tmp/proofs/index_overlap.rs"
+if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function competing_thieves >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(other.is_err())' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: the competing CAS is stale only for the original word.'
+
 # A finalizer cannot borrow storage after the deallocation token moved.
 cp -r crates/verus-memory/{src,proofs} "$tmp"
 "$verus" crates/verus-memory/proofs/strong_raw.rs

@@ -3294,3 +3294,21 @@ The remaining ownership map is exactly the old map minus the selected
 ID. A blocked thief leaves both the FIFO and receipts unchanged.
 Allocator correspondence and overlapping calls retain their existing
 separate obligations.
+
+### B267. Competing oldest and newest boxed thieves
+
+The overlapping SC client `competing_thieves` starts with any movable
+ticket and two identical snapshots. It suspends either winning policy
+after checkout. The other thief must return the shorter FIFO word from
+its failed CAS, with the phase map and ownership unchanged. The winner
+can then exchange the pointer, restore the credit and consume its own
+receipt. There is no intervening publication here. The separate ABA
+client covers a full cycle back to an identical word.
+
+### B268. Rejection and competing-snapshot controls
+
+Two storage mutations target the ownership clients. One discards the
+rejected inline input while retaining all drained items. The other
+refreshes the second thief's observation after the first checkout.
+The controls require failures at the input-return and stale-CAS
+assertions respectively.
