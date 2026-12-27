@@ -179,3 +179,14 @@ return. These stand for payload ownership. The proof subscribes empty slots and
 installs each callback by polling, in the order used by the test.
 The production Waker vtable and the equivalence
 between ordered selection and BTreeMap::into_values remain trusted here.
+
+### A suspended notification
+
+The threaded regression blocks the leading callback after detachment.
+A different thread registers a replacement, drops the old peer, runs
+another broadcast, and confirms delivery to the new ticket before
+releasing the first thread. Joining confirms that the captured peer
+callback still runs once. The proof additionally admits a finite history
+of live registrations and edits before the suspended batch resumes.
+The control withdraws the replacement with the wrong key. Listener
+progress still depends on the leading callback returning.

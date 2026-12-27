@@ -479,3 +479,40 @@ fn nested_rights<T>(a:T,b:T,c:T,d:T,e:T)->(out:(T,T,T,T,T))
         inner.into_inner(Tracked(pd)),outer.into_inner(Tracked(pc)))
 }
 }
+
+verus! {
+// Hold the detached tail across live queue reuse and an arbitrary
+// serialized history, then resume the suspended notification.
+pub fn delayed_peer(first:usize,peer:usize,newcomer:usize,edits:&Vec<Edit>,retire:bool)
+    ->(out:(usize,usize,Registry))
+    ensures out.0==newcomer,out.1==peer,
+        btree_map_wf(&out.2.tail),fifo(out.2.head,out.2.tail@),
+        fresh(members(out.2.head,out.2.tail@),out.2.next),out.2.next>3,
+{
+    let mut head=None;
+    let mut tail=BTreeMap::new();
+    let mut next=0u128;
+    assert(fresh(members(head,tail@),next));
+    let a=subscribe_event(&mut head,&mut tail,&mut next,None::<usize>);
+    arm_empty(&mut head,&mut tail,a,first);
+    assert(fresh(members(head,tail@),next));
+    let b=subscribe_event(&mut head,&mut tail,&mut next,None::<usize>);
+    arm_empty(&mut head,&mut tail,b,peer);
+    let (mut batch,mut rest)=detach_event(&mut head,&mut tail);
+    assert(members(batch,rest@).contains_key(a));
+    let (lead,wake)=select_event(&mut batch,&mut rest).unwrap();
+    assert(lead==a && wake==Some(first));
+    assert(fresh(members(head,tail@),next));
+    let c=subscribe_event(&mut head,&mut tail,&mut next,None::<usize>);
+    arm_empty(&mut head,&mut tail,c,newcomer);
+    let target=if cfg!(cancel_newcomer_control) {c} else {b};
+    let stale=cancel_event(&mut head,&mut tail,target);
+    assert(stale.is_none());
+    let (h,t)=detach_event(&mut head,&mut tail);
+    let new_wake=visit_history(h,t,c).unwrap().unwrap();
+    assert(fresh(members(head,tail@),next));
+    let (_,_,_,live)=history(head,tail,next,edits,true,0,1,retire);
+    let old_wake=visit_history(batch,rest,b).unwrap().unwrap();
+    (new_wake,old_wake,live)
+}
+}

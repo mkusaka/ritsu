@@ -301,3 +301,11 @@ if "$verus" crates/ritsu/proofs/native_subscription.rs --cfg cross_batch_control
     exit 1
 fi
 echo 'Rejected using a nested registration to finish the detached batch.'
+
+if "$verus" crates/ritsu/proofs/native_subscription.rs --cfg cancel_newcomer_control --verify-root --verify-function delayed_peer >"$tmp/stale" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/stale" ||
+   ! grep -Fq 'assert(stale.is_none())' "$tmp/stale"; then
+    cat "$tmp/stale" >&2
+    exit 1
+fi
+echo 'Rejected withdrawing a replacement listener during a suspended broadcast.'

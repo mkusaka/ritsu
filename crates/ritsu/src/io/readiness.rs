@@ -354,6 +354,58 @@ mod tests {
     }
 
     #[test]
+    fn deferred_observer_withdraws_while_a_detached_callback_runs() {
+        struct Pause {
+            entered: mpsc::Sender<()>,
+            resume: std::sync::Mutex<mpsc::Receiver<()>>,
+            returned: AtomicBool,
+        }
+        impl Wake for Pause {
+            fn wake(self: Arc<Self>) {
+                self.entered.send(()).unwrap();
+                self.resume.lock().unwrap().recv_timeout(LIMIT).unwrap();
+                self.returned.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let source = Direction::default();
+        let (entered, wait) = mpsc::channel();
+        let (resume, gate) = mpsc::channel();
+        let pause = Arc::new(Pause {
+            entered,
+            resume: std::sync::Mutex::new(gate),
+            returned: AtomicBool::new(false),
+        });
+        let arm = |waker: Waker| {
+            let mut slot = source.polls.subscribe();
+            let mut cx = Context::from_waker(&waker);
+            assert!(Pin::new(&mut slot).poll(&mut cx).is_pending());
+            slot
+        };
+        let _first = arm(Waker::from(pause.clone()));
+        let captured = Arc::new(Count::default());
+        let peer = arm(Waker::from(captured.clone()));
+        std::thread::scope(|scope| {
+            let task = scope.spawn(|| source.notify_guarded());
+            wait.recv_timeout(LIMIT).unwrap();
+            let replacement = Arc::new(Count::default());
+            let mut fresh = arm(Waker::from(replacement.clone()));
+            drop(peer);
+            source.notify_guarded();
+            assert_eq!(replacement.get(), 1);
+            assert_eq!(captured.get(), 0);
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(Pin::new(&mut fresh).poll(&mut cx).is_ready());
+            resume.send(()).unwrap();
+            task.join().unwrap();
+            assert!(pause.returned.load(Ordering::SeqCst));
+            source.notify_guarded();
+            assert_eq!(captured.get(), 1);
+            assert_eq!(replacement.get(), 1);
+        });
+    }
+
+    #[test]
     fn deferred_observer_reenters_before_detached_peer_delivery() {
         fn poll(listener: &mut Listener, waker: &Waker) -> Poll<()> {
             Pin::new(listener).poll(&mut Context::from_waker(waker))
