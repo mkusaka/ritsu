@@ -792,3 +792,17 @@ before publication. The old worker callback is selected exactly once.
 The second callback remains armed and the seat unavailable to a third
 producer until its new owner releases it. Loom checks scheduling after
 a successful upgrade. The counter proof checks upgrade and destruction.
+
+`finish::callback_reuse` places the new submission inside the actual
+`exit_steps!` release hook, after payload disposal and unlock but before
+publishing the old cancellation. Both lane outcomes preserve the old
+parent notification and cleanup result. A negative control resolves
+early and must fail inside the callback. The synchronous callback and
+its return are inputs. This is a safety check and does not assert that
+arbitrary user callbacks terminate.
+
+The corresponding runtime test parks a full-capacity submitter and
+aborts the sole live job. The vacancy callback re-polls the old join
+and submits a replacement directly. It must find the old join pending,
+the new submission successful, and eventually receive the old cancellation
+and new value. This runs against every worker constructor.

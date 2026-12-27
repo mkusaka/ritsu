@@ -648,20 +648,20 @@ fn a_steal_wakes_a_waiter_for_the_victim() {
 // The callback polls its own admission again while the close loop still
 // owns the detached batch. It must be able to register and withdraw under
 // the original key, even if an earlier callback panicked.
+struct Repoll(std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
+impl Wake for Repoll {
+    fn wake(self: Arc<Self>) {
+        let action = self.0.lock().unwrap().take().unwrap();
+        action();
+    }
+}
+
 #[test]
 fn graceful_close_allows_synchronous_rescan_inside_the_detached_batch() {
     struct Panic;
     impl Wake for Panic {
         fn wake(self: Arc<Self>) {
             panic!("earlier admission observer");
-        }
-    }
-
-    struct Repoll(std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
-    impl Wake for Repoll {
-        fn wake(self: Arc<Self>) {
-            let action = self.0.lock().unwrap().take().unwrap();
-            action();
         }
     }
 
@@ -1012,6 +1012,47 @@ fn stale_wakes_and_abort_handles_cannot_reclaim_a_reused_seat() {
             resume.send(17).unwrap();
             assert_eq!(rt.block_on(new).unwrap().unwrap(), 17);
             Held::new(&rt).finish();
+        }
+    });
+}
+
+#[test]
+fn a_release_callback_can_refill_the_lane_before_the_old_join_settles() {
+    bounded(|| {
+        for start in backends::ALL {
+            let rt = start(1, 1).unwrap();
+            let (started, running) = mpsc::channel();
+            let mut old = rt
+                .spawn(async move {
+                    started.send(()).unwrap();
+                    pending::<()>().await;
+                })
+                .unwrap();
+            running.recv_timeout(LIMIT).unwrap();
+            let abort = old.abort_handle();
+            let parent = Arc::<Parent>::default();
+            assert!(parent.poll(Pin::new(&mut old)).is_pending());
+
+            let spawner = rt.spawner();
+            let (done, delivered) = mpsc::channel();
+            let observer = parent.clone();
+            let action = move || {
+                let pending = observer.poll(Pin::new(&mut old)).is_pending();
+                let job = spawner.spawn(async { 41 }).map_err(|error| error.kind());
+                done.send((pending, old, job)).unwrap();
+            };
+            let repoll = Repoll(std::sync::Mutex::new(Some(Box::new(action))));
+            let wake = Waker::from(Arc::new(repoll));
+            let mut waiting = std::pin::pin!(rt.spawn_wait(pending::<()>()));
+            assert!(waiting
+                .as_mut()
+                .poll(&mut Context::from_waker(&wake))
+                .is_pending());
+            abort.abort();
+            let (unsettled, old, next) = delivered.recv_timeout(LIMIT).unwrap();
+            assert!(unsettled);
+            assert!(rt.block_on(old).unwrap_err().is_cancelled());
+            assert_eq!(rt.block_on(next.unwrap()).unwrap(), 41);
         }
     });
 }
