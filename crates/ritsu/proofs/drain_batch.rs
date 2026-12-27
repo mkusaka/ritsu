@@ -411,7 +411,7 @@ mod recovery_budget {
         requires 0<depth<=capacity,prev.len()<=depth,live.len()==prev.len(),
             forall|i:int|0<=i<live.len() && (#[trigger] live@[i]).is_some()
                 ==> prev@[i]==live@[i],
-        ensures out.0+held(out.1)==capacity,
+        ensures out.0+(if out.1.is_none() {0int} else {out.1.unwrap() as int})==capacity,
             out.1.is_none() <==> exited &&
                 (forall|i:int|0<=i<live.len() ==> (#[trigger] live@[i]).is_none()),
     {

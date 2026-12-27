@@ -13,6 +13,104 @@ def exact(text, signature, statements):
 
 
 def check(driver, budget, owner):
+    exact(owner, "fn complete(", """
+        finish_slot(claim_batch(batch, token, |flight| flight.token), rc)
+    """)
+    exact(owner, "fn drain_visible(", """
+        for cqe in ring.completion() {
+            let _ = complete(&mut batch[..consumed], cqe.user_data(), cqe.result());
+        }
+    """)
+    exact(owner, "fn release_tail(", """
+        return_suffix(batch, consumed, |flight| {
+            flight.finish(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "request never submitted",
+            )));
+        });
+    """)
+    exact(owner, "fn recover_with(", """
+        use std::time::{Duration, Instant};
+        let pending = if entered { ring.submission().len() } else { 0 };
+        let consumed = frozen_cut(batch.len(), entered, pending);
+        recovery.record(&batch, consumed, false, false, 0);
+        drain_visible(&mut ring, &mut batch, consumed);
+        if pending_prefix(&batch, consumed) {
+            let _ = ring.submitter().register_sync_cancel(
+                Some(types::Timespec::new().nsec(20_000_000)),
+                types::CancelBuilder::any(),
+            );
+            let start = Instant::now();
+            loop {
+                drain_visible(&mut ring, &mut batch, consumed);
+                if !pending_prefix(&batch, consumed) || start.elapsed() >= Duration::from_millis(80) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        release_tail(&mut batch, consumed);
+        if recovery.record(&batch, consumed, false, false, 0) == 0 {
+            return;
+        }
+        let _ = defer(ring, batch, consumed, recovery, spawn);
+    """)
+    exact(owner, "fn queue_marker(", """
+        let mut sq = ring.submission();
+        if !can_fence(total, consumed, sq.len()) {
+            return Marker::Absent;
+        }
+        let marker = opcode::Nop::new()
+            .build()
+            .flags(io_uring::squeue::Flags::IO_DRAIN)
+            .user_data(u64::MAX);
+        if unsafe { sq.push(&marker) }.is_err() {
+            return Marker::Absent;
+        }
+        Marker::Queued
+    """)
+    exact(owner, "fn submit_marker(", """
+        let pending = ring.submission().len();
+        advance_marker(marker, pending, || {
+            let _ = enter(ring);
+            ring.submission().len()
+        })
+    """)
+    exact(owner, "fn reap_visible(", """
+        #[cfg(test)]
+        {
+            let held = monitor.0.delayed_data.lock().unwrap().take();
+            if let Some((token, rc)) = held {
+                complete(&mut batch[..consumed], token, rc).unwrap();
+            }
+        }
+        let mut confirmed = false;
+        for cqe in ring.completion() {
+            if witnessed(armed, cqe.user_data(), cqe.result()) {
+                #[cfg(test)]
+                if monitor
+                    .0
+                    .hide_first_drain
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
+                    continue;
+                }
+                confirmed = true;
+            } else {
+                let _ = complete(&mut batch[..consumed], cqe.user_data(), cqe.result());
+            }
+        }
+        retire_drained(&mut batch[..consumed], confirmed)
+    """)
+    exact(owner, "fn retire_drained(", """
+        retire_prefix(prefix, confirmed, |flight| {
+            isolate(|| {
+                let (file, buffer) = thaw_pair(flight.data);
+                drop(crate::fs::release_descriptor(file, buffer));
+            });
+        })
+    """)
     exact(owner, "fn record(", """
         let unresolved = outstanding(batch);
         self.report(RecoveryStatus {
@@ -135,6 +233,15 @@ def verify():
         (2, "letunresolved=outstanding(batch);", "letunresolved=0;"),
         (2, "unresolved=outstanding(&batch);", "unresolved=0;"),
         (2, "consumed,unresolved,deferred:true,", "consumed,unresolved:0,deferred:true,"),
+        (2, "frozen_cut(batch.len(),entered,pending)", "batch.len()"),
+        (2, "claim_batch(batch,token,", "claim_batch(batch,0,"),
+        (2, "complete(&mutbatch[..consumed],", "complete(batch,"),
+        (2, "return_suffix(batch,consumed,", "return_suffix(batch,0,"),
+        (2, "if!can_fence(total,consumed,sq.len())", "iffalse"),
+        (2, ".flags(io_uring::squeue::Flags::IO_DRAIN)", ""),
+        (2, "let_=enter(ring);ring.submission().len()", "let_=enter(ring);0"),
+        (2, "witnessed(armed,cqe.user_data(),cqe.result())", "armed"),
+        (2, "retire_prefix(prefix,confirmed,", "retire_prefix(prefix,true,"),
     ]:
         changed = files.copy()
         if old not in changed[index]:
@@ -147,7 +254,7 @@ def verify():
                 raise
         else:
             raise ValueError(f"accepted ring mutation: {old}")
-    print("Checked ring settlement order and rejected nine source mutations.")
+    print("Checked ring settlement order and rejected eighteen source mutations.")
 
 
 if __name__ == "__main__":
