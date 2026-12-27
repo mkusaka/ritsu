@@ -38,9 +38,7 @@ echo 'Rejected retrying EINTR after driver failure'
 # Require every initialized byte, including private alignment padding,
 # to be cleared before the cache entry is reused.
 model=crates/ritsu/proofs/recycle.rs
-mkdir -p "$tmp/crates/ritsu/proofs/support"
-cp -R crates/ritsu/proofs/specs "$tmp/crates/ritsu/proofs/"
-cp crates/ritsu/proofs/support/{cache_return,freeze_payload}.rs "$tmp/crates/ritsu/proofs/support/"
+cp -R crates/ritsu/proofs/{specs,support} "$tmp/crates/ritsu/proofs/"
 cp crates/ritsu/proofs/{credit,grant,wait_queue,recycle}.rs "$tmp/crates/ritsu/proofs/"
 sed 's|../src/io/buffer_pool_steps.rs|broken.rs|' crates/ritsu/proofs/readiness.rs >"$tmp/crates/ritsu/proofs/readiness.rs"
 sed 's/bytes\[i\] = 0;/bytes[i] = 1;/' crates/ritsu/src/io/buffer_pool_steps.rs >"$tmp/crates/ritsu/proofs/broken.rs"
@@ -54,7 +52,6 @@ echo 'Rejected returning a buffer containing stale bytes'
 
 # Simulate granting the pool credit before a terminal recovery witness.
 cp crates/ritsu/proofs/{uring,readiness,submission,padded,alignment}.rs "$tmp/crates/ritsu/proofs/"
-cp crates/ritsu/proofs/support/{completions,flight}.rs "$tmp/crates/ritsu/proofs/support/"
 model=crates/ritsu/proofs/pooled_recovery.rs
 sed 's/Err(retained)=>return Err(retained)/Err(retained)=>retained/' "$model" >"$tmp/$model"
 if "$verus" "$tmp/$model" >"$tmp/log" 2>&1 ||
