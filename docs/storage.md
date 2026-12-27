@@ -4166,3 +4166,35 @@ read with the bindings in `strong_create`, `strong_drop` and
 table, CAS failure operand and each weak client. These checks address
 source drift. They cannot establish the correctness of the compiler's
 lowering or repair the failed-CAS specification.
+
+### B347. Transport the measured peer before its physical release
+
+The existing gate witness can model publication of a counted share
+to a different view. It does not verify a platform mutex or a thread
+scheduler. `strong_resume::physical::measured_cycle` now puts the
+pointer and fresh share into one PCell. The gate publishes its permit.
+An acquiring worker must recover the same pointer and credit before
+borrowing the payload. Its release records the post-acquire view.
+The creator's final release imports that view and therefore the
+worker's initial view. The existing substitution control still sends
+the debit through the wrong view and must fail at the receipt check.
+
+### B348. Native and Loom peer handoff
+
+The shared storage test holds an empty mailbox lock and starts the
+worker before creating the counted allocation. Releasing the lock
+publishes one peer. Both owners then perform distinct relaxed writes
+after leaving the critical section and race their final debits. The
+destructor must see both writes before the join and execute once.
+The test exercises both possible final owners under Loom and uses the
+native mutex and Strong implementation in the storage Miri target.
+
+### B349. Either side may perform the final release
+
+The worker can now keep its borrowed reference across the creator's
+physical release. The creator debit must appear in the remaining
+pool. The worker reads the still-live payload before spending its
+credit and acquires the creator view at final reclamation. A control
+substitutes the worker view for the recorded creator debit. Together
+with B347 this covers both release orders following a successful
+handoff, including later measured clone attempts by the survivor.

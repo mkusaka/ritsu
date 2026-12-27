@@ -531,3 +531,15 @@ fn concurrent_retain_and_release_keep_borrowed_value_until_final_drop() {
     });
     assert_eq!(drops.load(Ordering::Relaxed), 1);
 }
+
+mod handoff {
+    use std::{sync, thread};
+    use verus_memory::Strong;
+
+    include!("support/strong_handoff.rs");
+
+    #[test]
+    fn acquired_peer_and_final_debit_publish_both_writes() {
+        transfer();
+    }
+}

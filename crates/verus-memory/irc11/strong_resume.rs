@@ -3,9 +3,7 @@
 // the pinned wrapper passes expected to update_fail.
 
 mod physical {
-include!("strong_create.rs");
-
-include!("../proofs/support/clone_prefix.rs");
+include!("strong_guard.rs");
 verus! {
 // Drop the fresh credit if present and consume the original after the
 // outstanding loan ends. Abandonment requires no synthetic cleanup.
@@ -177,9 +175,27 @@ fn retire_measured<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<Pool<T>>,
     }
     (result.unwrap(),misses)
 }
+// Model a mailbox protected by the existing acquire gate. The worker
+// cannot access the payload credit before recovering its cell permit.
+fn hand_over<T>(p:*mut Allocation<T>,copy:Tracked<Share<T>>,
+    creator:Tracked<ViewSeen>,Tracked(peer):Tracked<ViewSeen>)
+    ->(out:(Tracked<Share<T>>,Tracked<ViewSeen>,Tracked<ViewSeen>))
+    ensures out.0==copy,out.1@@.contains(creator@@),
+        out.2@@.contains(out.1@@),out.2@@.contains(peer@),
+{
+    let (slot,permit)=PCell::new(Some((p,copy)));
+    let (lock,Tracked(mut state),published_view)=gate::<T>(permit,creator);
+    let tracked mut worker=peer;
+    let entry=acquire(&lock,Tracked(&mut state),Tracked(&mut worker)).unwrap();
+    assert(worker@.contains(published_view@@));
+    let (raw,received)=slot.into_inner(entry).unwrap();
+    assert(raw==p);
+    (received,published_view,Tracked(worker))
+}
+
 // The creator starts at the current timestamp. Only a peer that first
 // acquired a share can release it and advance history between attempts.
-fn measured_cycle<T>(value:T,Tracked(peer):Tracked<ViewSeen>)->(out:(T,bool,Tracked<ViewSeen>))
+fn measured_cycle<T>(value:T,worker_last:bool,Tracked(peer):Tracked<ViewSeen>)->(out:(T,bool,Tracked<ViewSeen>))
     requires size_of::<Allocation<T>>()>0,
     ensures out.0==value,out.1 ==> out.2@@.contains(peer@),
 {
@@ -187,13 +203,39 @@ fn measured_cycle<T>(value:T,Tracked(peer):Tracked<ViewSeen>)->(out:(T,bool,Trac
     let (trial,Ghost(first))=measured_retain(p,Tracked(&mut pool),Tracked(&root),Tracked(&mut creator));
     assert(first==0);
     let granted=trial.is_some();
-    if let Some(copy)=trial {
-        let tracked mut worker=peer;
+    let ghost mut handoff=peer@;
+    if let Some(sent)=trial {
+        let (copy,Tracked(after),Tracked(mut worker))=hand_over(p,sent,Tracked(creator),Tracked(peer));
+        proof {
+            creator=after;
+            handoff=worker@;
+            copy.borrow().agree(&pool.credit);
+        }
+        let loan=owner_value!(wrap_owner(p),[verus_exec_expr!(Tracked(copy.borrow()))]);
+        assert(*loan==value);
+        if worker_last {
+            let ghost leaving=creator@;
+            let Tracked(only)=release(p,Tracked(pool),Tracked(root),Tracked(&mut creator),|_ignored:T| ()).unwrap_err();
+            assert(only.seen.contains(leaving));
+            let survivor=use_ref(loan);
+            assert(*survivor==value);
+            let (result,_)=retire_measured(p,Tracked(only),copy,
+                Tracked(&mut worker));
+            assert(worker@.contains(leaving));
+            proof {ThreadView::contains_trans(worker@,handoff,peer@);}
+            return (result,true,Tracked(worker));
+        }
         let Tracked(rest)=release(p,Tracked(pool),copy,Tracked(&mut worker),|_ignored:T| ()).unwrap_err();
         proof {pool=rest;}
     }
-    assert(granted ==> pool.seen.contains(peer@));
+    assert(granted ==> pool.seen.contains(handoff));
     let (result,_)=retire_measured(p,Tracked(pool),Tracked(root),Tracked(&mut creator));
+    proof {
+        if granted {
+            assert(creator@.contains(handoff));
+            ThreadView::contains_trans(creator@,handoff,peer@);
+        }
+    }
     assert(granted ==> creator@.contains(peer@));
     (result,granted,Tracked(creator))
 }

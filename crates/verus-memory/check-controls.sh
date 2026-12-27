@@ -2565,12 +2565,21 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     sed -i 's/copy,Tracked(\&mut worker)/copy,Tracked(\&mut creator)/' "$tmp/irc11/strong_resume.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_resume.rs" --verify-only-module physical --verify-function measured_cycle >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
-       ! grep -Fq 'assert(granted ==> pool.seen.contains(peer@))' "$tmp/log"; then
+       ! grep -Fq 'assert(granted ==> pool.seen.contains(handoff))' "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
     fi
     cp crates/verus-memory/irc11/strong_resume.rs "$tmp/irc11/"
     echo 'Negative control passed: peer retirement must contribute its own view.'
+    sed -i 's/let ghost leaving=creator@;/let ghost leaving=worker@;/' "$tmp/irc11/strong_resume.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_resume.rs" --verify-only-module physical --verify-function measured_cycle >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(only.seen.contains(leaving))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp crates/verus-memory/irc11/strong_resume.rs "$tmp/irc11/"
+    echo 'Negative control passed: the worker must record the actual creator debit.'
     sed -i 's/if let Some(extra)=fresh {/if let Some(extra)=fresh { if false {/;s/^    assert(live.n==1);/    } assert(live.n==1);/' "$tmp/irc11/strong_resume.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_resume.rs" --verify-only-module physical --verify-function finish_retry >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||

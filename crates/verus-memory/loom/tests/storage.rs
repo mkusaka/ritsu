@@ -468,3 +468,14 @@ fn final_slab_release_can_reenter_after_removal() {
         assert_eq!(table.occupied(), 0);
     });
 }
+
+mod handoff {
+    use super::{sync, thread, Strong};
+
+    include!("../../tests/support/strong_handoff.rs");
+
+    #[test]
+    fn acquired_peer_and_final_debit_publish_both_writes() {
+        loom::model(transfer);
+    }
+}

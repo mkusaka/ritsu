@@ -1,0 +1,50 @@
+use sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+};
+
+struct Record {
+    initialized: AtomicUsize,
+    creator: AtomicUsize,
+    worker: AtomicUsize,
+    drops: Arc<AtomicUsize>,
+}
+
+impl Drop for Record {
+    fn drop(&mut self) {
+        // The two writes after unlock have no mailbox synchronization
+        // with one another. The last debit must acquire the other one.
+        assert_eq!(self.creator.load(Ordering::Relaxed), 5);
+        assert_eq!(self.worker.load(Ordering::Relaxed), 7);
+        assert_eq!(self.drops.fetch_add(1, Ordering::Relaxed), 0);
+    }
+}
+
+fn transfer() {
+    let mailbox = Arc::new(Mutex::new(None::<Strong<Record>>));
+    let mut slot = mailbox.lock().unwrap();
+    let inbox = mailbox.clone();
+    let receiver = thread::spawn(move || {
+        let peer = inbox.lock().unwrap().take().unwrap();
+        let loan = &*peer;
+        assert_eq!(loan.initialized.load(Ordering::Relaxed), 3);
+        loan.worker.store(7, Ordering::Relaxed);
+        drop(peer);
+    });
+
+    // Create after spawn so only the mailbox publishes this allocation.
+    let drops = Arc::new(AtomicUsize::new(0));
+    let owner = Strong::new(Record {
+        initialized: AtomicUsize::new(0),
+        creator: AtomicUsize::new(0),
+        worker: AtomicUsize::new(0),
+        drops: drops.clone(),
+    });
+    owner.initialized.store(3, Ordering::Relaxed);
+    *slot = Some(owner.clone());
+    drop(slot);
+    owner.creator.store(5, Ordering::Relaxed);
+    drop(owner);
+    receiver.join().unwrap();
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}
