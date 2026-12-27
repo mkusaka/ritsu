@@ -651,3 +651,21 @@ abort and a panic in the future destructor after returning Ready. Both
 require dropping the output on the thief and preserving the refilled
 source. The latter checks the specific panic message outside the
 unit-error projection.
+
+## Rejected transfer with a retained weak handle
+
+The count client can execute the last strong and both final weak
+decrements after a synchronized rejection, instead of taking their
+resulting views as inputs. A tractable case holds one worker strong,
+the implicit weak and one escaped explicit weak. The withdrawn receiver
+does not retain a strong count. The earlier count histories, release
+view of the worker and thread ownership of the explicit weak remain
+premises.
+
+`counter::rejected_with_weak` threads a fresh payload through
+`cancel_after_transfer`, then executes the strong release, implicit
+weak release and explicit observer release using the original counter
+permissions. It checks both terminal count locations and values, the
+observer handed back on withdrawal and visibility of the close and
+source clearing on the final thread. A control omits the implicit weak
+release from the history given to the observer.

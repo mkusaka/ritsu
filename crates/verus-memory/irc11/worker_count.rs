@@ -182,6 +182,7 @@ fn defer_weak<F>(payload:super::Payload<F>,
         strong.loc()==old(a).loc(),weak.loc()==old(b).loc(),strong.loc()!=weak.loc(),
         recording(s,*old(a),bs,1),recording(w,*old(b),bw,refs),refs>1,
     ensures frontier(*final(a),bs,bs+s.len()+1,0usize),out.storage==payload,out.retained(),
+        final(a).loc()==strong.loc(),final(b).loc()==weak.loc(),
         recording(w.push(out.anchor@),*final(b),bw,(refs-1) as usize),
         out.anchor@.start.contains(old(active)@),
         forall|k:int|0<=k<s.len() && super::sends(#[trigger] s[k]) ==> out.anchor@.start.contains(s[k].start),
@@ -205,6 +206,7 @@ fn reclaim_weak<F>(dormant:Dormant<F>,weak:&PAtomicWeakUsize,
     requires dormant.retained(),weak.loc()==old(b).loc(),recording(q,*old(b),base,1),
         0<=i<q.len(),q[i]==dormant.anchor@,dormant.anchor@.start.contains(cleaned),
     ensures frontier(*final(b),base,base+q.len()+1,0usize),done@@.contains(cleaned),
+        final(b).loc()==weak.loc(),
         forall|k:int|0<=k<q.len() && super::sends(#[trigger] q[k]) ==> done@@.contains(q[k].start),
 {
     let (last,_)=drop_count(weak,Tracked(b),Tracked(active),Tracked(rel),Ghost(q),Ghost(base),Ghost(1usize));
@@ -215,6 +217,62 @@ fn reclaim_weak<F>(dormant:Dormant<F>,weak:&PAtomicWeakUsize,
     }
     dormant.storage.reclaim();
     done
+}
+}
+verus! {
+// The receipt was withdrawn. One weak observer survives the worker's
+// last strong and implicit weak. Only its release reclaims the storage.
+#[verifier::spinoff_prover]
+fn rejected_with_weak<F>(cell:&super::PCell<Option<super::Cargo<super::Payload<F>>>>,
+        Tracked(token):Tracked<&mut super::PointsTo<Option<super::Cargo<super::Payload<F>>>>>,
+        src:&super::LaneReceipt,dst:&super::LaneReceipt,future:F,parent:Option<usize>,clean:bool,
+        word:u64,Ghost(stage):Ghost<super::Stage>,Ghost(x):Ghost<super::Theft>,
+        Ghost(d):Ghost<super::LeaseTrace>,Ghost(q):Ghost<Seq<Rmw<u64>>>,Ghost(j):Ghost<int>,
+        Ghost(init):Ghost<vstd::thread_view::ThreadView>,Ghost(r):Ghost<super::ClosedInbox>,
+        strong:&PAtomicWeakUsize,weak:&PAtomicWeakUsize,
+        Tracked(a):Tracked<&mut AtomicPointsTo<usize>>,Tracked(b):Tracked<&mut AtomicPointsTo<usize>>,
+        Tracked(active):Tracked<&mut ViewSeen>,Tracked(rel):Tracked<ReleaseViewSeen>,
+        Tracked(other):Tracked<&mut ViewSeen>,Tracked(other_rel):Tracked<ReleaseViewSeen>,
+        Ghost(s):Ghost<Seq<Rmw<usize>>>,Ghost(w):Ghost<Seq<Rmw<usize>>>,
+        Ghost(bs):Ghost<nat>,Ghost(bw):Ghost<nat>)
+        ->(out:(Option<usize>,u8,u8,Tracked<ViewSeen>))
+    requires cell.id()==old(token).id(),old(token).value().is_none(),
+        super::shipped(x,d),super::staged(stage,x),src.worker!=dst.worker,
+        super::matches_lane(*src,x.origin),super::matches_lane(*dst,d),
+        super::first_close(q,j,init),r.points==q[j].after,r.before.contains(q[j].end),
+        load_acquire(r.points,r.before,r.after,word,r.timestamp,r.msg),
+        r.before.contains(x.origin.mask[x.origin.release].end),d.mask[d.release].start.contains(r.after),
+        old(active)@.contains(d.mask[d.release].start),
+        strong.loc()==old(a).loc(),weak.loc()==old(b).loc(),strong.loc()!=weak.loc(),
+        recording(s,*old(a),bs,1),recording(w,*old(b),bw,2),
+    ensures final(token).id()==cell.id(),final(token).value().is_none(),
+        out.0==parent,out.1==1u8<<x.origin.index,out.2==1u8<<d.index,
+        final(a).loc()==strong.loc(),final(b).loc()==weak.loc(),
+        frontier(*final(a),bs,bs+s.len()+1,0usize),frontier(*final(b),bw,bw+w.len()+2,0usize),
+        out.3@@.contains(old(active)@),out.3@@.contains(x.initialized),
+        out.3@@.contains(x.empty.end),out.3@@.contains(q[j].end),
+{
+    let payload=super::Payload::new(future);
+    let (empty,_,run,wake,removed,from,to)=super::cancel_after_transfer(cell,Tracked(&mut *token),
+        src,dst,payload,(),parent,true,true,clean,word,Ghost(stage),Ghost(x),Ghost(d),
+        Ghost(q),Ghost(j),Ghost(init),Ghost(r));
+    assert(!run && wake.is_none());
+    let ghost prior=active@;
+    let dormant=defer_weak(empty,strong,weak,Tracked(a),Tracked(&mut *b),Tracked(active),Tracked(rel),
+        Ghost(s),Ghost(w),Ghost(bs),Ghost(bw),Ghost(2usize));
+    let ghost history=if cfg!(missing_implicit_release_control) {w} else {w.push(dormant.anchor@)};
+    assert(w.len()<history.len());
+    assert(history[w.len() as int]==dormant.anchor@);
+    let done=reclaim_weak(dormant,weak,Tracked(b),Tracked(other),Tracked(other_rel),
+        Ghost(history),Ghost(bw),Ghost(w.len() as int),Ghost(prior));
+    proof {
+        let start=d.mask[d.release].start;
+        vstd::thread_view::ThreadView::contains_trans(done@@,prior,start);
+        vstd::thread_view::ThreadView::contains_trans(done@@,start,x.initialized);
+        vstd::thread_view::ThreadView::contains_trans(done@@,start,x.empty.end);
+        vstd::thread_view::ThreadView::contains_trans(done@@,start,q[j].end);
+    }
+    (removed,from,to,done)
 }
 }
 include!("worker_rights.rs");
