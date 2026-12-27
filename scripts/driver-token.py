@@ -13,6 +13,40 @@ compact, body = helpers["compact"], helpers["body"]
 verus = os.getenv("VERUS", ".tools/verus-x86-linux/verus")
 
 
+def owner_edges(worker):
+    attend = body(worker, "fn attend(")
+    serve = body(worker, "fn serve(")
+    announcement = "poller.driver.parker.attended.store(true,Ordering::SeqCst);poller.driver.awake();"
+    resumed = "iflimit.is_none(){self.driver.parker.token.resume();self.driver.awake();}"
+    if "ifletSome(poller)=poller{" + announcement + "}" not in attend:
+        raise ValueError("review owner attendance ordering")
+    wait = "queue.wait(&mutself.events,limit)};"
+    dispatch = "matchresult{Ok(())=>{queue.dispatch(&mutself.events);}"
+    if wait + resumed + "else{self.driver.look();}" + dispatch not in serve:
+        raise ValueError("review owner resume before dispatch")
+    if "return" in serve or "?" in serve:
+        raise ValueError("review owner early exit")
+
+
+def check_owner_edges(worker):
+    owner_edges(worker)
+    for before, after in (
+        ("attended.store(true,Ordering::SeqCst)", "attended.store(true,Ordering::Relaxed)"),
+        ("poller.driver.awake();", ""),
+        ("self.driver.parker.token.resume();self.driver.awake();",
+         "self.driver.awake();self.driver.parker.token.resume();"),
+        ("queue.wait(&mutself.events,limit)", "queue.wait(&mutself.events,limit)?"),
+    ):
+        if worker.count(before) != 1:
+            raise ValueError(f"missing owner edge {before}")
+        try:
+            owner_edges(worker.replace(before, after))
+        except ValueError:
+            continue
+        raise ValueError(f"accepted broken owner edge {before}")
+    print("Rejected four owner attendance and resume mutations")
+
+
 def project():
     source = (IO / "parker.rs").read_text()
     text = compact(source)
@@ -33,6 +67,7 @@ def project():
             raise ValueError(f"review atomic operation in {name}")
         template = template.replace("// " + name.upper(), code)
     worker = compact((IO / "worker.rs").read_text())
+    check_owner_edges(worker)
     expected = "ifself.token.notify(){ifletSome(queue)=self.queue.upgrade(){queue.interrupt();}}"
     if body(worker, "fn unpark(") != expected:
         raise ValueError("review notification to interrupt binding")

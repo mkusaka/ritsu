@@ -205,6 +205,34 @@ fn an_owner_leaving_park_ends_the_rest() {
     });
 }
 
+// A newly attended owner can be active without ever parking. The scan
+// must either observe that change or receive the owner's interrupt.
+#[test]
+fn attending_an_idle_queue_disturbs_a_sleeping_watchdog() {
+    loom::model(|| {
+        let rest = Arc::new(Rest::new());
+        let attended = Arc::new(AtomicBool::new(false));
+        let watchdog = Arc::new(Kernel::default());
+        let owner = {
+            let attended = attended.clone();
+            let rest = rest.clone();
+            let watchdog = watchdog.clone();
+            thread::spawn(move || {
+                attended.store(true, Ordering::SeqCst);
+                if rest.disturb() {
+                    watchdog.interrupt();
+                }
+            })
+        };
+        if rest.begin(|| !attended.load(Ordering::SeqCst)) {
+            assert!(watchdog.wait().interrupt);
+            assert!(rest.end());
+        }
+        owner.join().unwrap();
+        assert!(attended.load(Ordering::SeqCst));
+    });
+}
+
 // Both owners can pass the load in disturb before either exchanges.
 // One interrupt must cover both departures if the scan accepts the rest.
 #[test]
