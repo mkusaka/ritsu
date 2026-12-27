@@ -535,13 +535,13 @@ locks = helpers["source"]("crates/ritsu/src/sync/locks.rs")
 for name, expected in (
     ("fn lock_owned(", "let value=self.lock().await.into_value();OwnedMutexGuard{lock:self,value}"),
     ("fn try_lock_owned(", "let value=self.try_lock()?.into_value();Some(OwnedMutexGuard{lock:self,value})"),
-    ("fn into_value(", "let value=self.value.take();std::mem::forget(self);value"),
-    ("fn into_shared(", "let value=self.value.take();std::mem::forget(self);value"),
+    ("fn into_value(", "let value=lock_steps::withdraw(&mut self.value);std::mem::forget(self);value"),
+    ("fn into_shared(", "let value=lock_steps::withdraw(&mut self.value);std::mem::forget(self);value"),
     ("fn read_owned(", "let value=self.read().await.into_shared();OwnedRwLockReadGuard{lock:self,value}"),
     ("fn try_read_owned(", "let value=self.try_read()?.into_shared();Some(OwnedRwLockReadGuard{lock:self,value})"),
     ("fn write_owned(", "let (permit,value)=self.write().await.into_parts();OwnedRwLockWriteGuard{_permit:permit,lock:self,value,}"),
     ("fn try_write_owned(", "let (permit,value)=self.try_write()?.into_parts();Some(OwnedRwLockWriteGuard{_permit:permit,lock:self,value,})"),
-    ("fn into_parts(", "let parts=(self.permit.take(),self.value.take());std::mem::forget(self);parts"),
+    ("fn into_parts(", "let parts=guard_steps::transfer_writer(&mut self.permit,&mut self.value);std::mem::forget(self);parts"),
     ("fn put_back(", "restore_guard(&mut self.data.lock().unwrap().value,value);"),
 ):
     if body(locks, name) != compact(expected):

@@ -43,9 +43,13 @@ fn releasing_arc_before_reporting_cannot_admit_writer_early() {
                 assert_eq!(old, Some(7));
                 let owner = reserve(data, *refs).unwrap();
                 assert_eq!(Arc::strong_count(&owner), 1);
-                let mut guard = Some(owner);
+                let mut borrowed = Some(owner);
+                let mut gate = Some(7);
+                let (owned, mut guard) = guard_steps::transfer_writer(&mut gate, &mut borrowed);
+                assert!(borrowed.is_none() && gate.is_none());
                 restore_guard(data, &mut guard);
                 assert!(guard.is_none());
+                assert_eq!(owned, Some(7));
             } else {
                 assert!(old.is_none());
                 assert!(reserve(data, *refs).is_none());

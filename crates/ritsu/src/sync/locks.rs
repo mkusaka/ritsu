@@ -276,7 +276,7 @@ impl<'a, T> MutexGuard<'a, T> {
     }
     // The caller now owns the lock. Only a borrow and None are forgotten.
     fn into_value(mut self) -> Option<Box<T>> {
-        let value = self.value.take();
+        let value = lock_steps::withdraw(&mut self.value);
         std::mem::forget(self);
         value
     }
@@ -583,7 +583,7 @@ pub struct RwLockReadGuard<'a, T> {
 impl<T> RwLockReadGuard<'_, T> {
     // The caller now owns the access. Only a borrow and None are forgotten.
     fn into_shared(mut self) -> Option<Arc<T>> {
-        let value = self.value.take();
+        let value = lock_steps::withdraw(&mut self.value);
         std::mem::forget(self);
         value
     }
@@ -611,7 +611,7 @@ pub struct RwLockWriteGuard<'a, T> {
 impl<T> RwLockWriteGuard<'_, T> {
     // The caller now owns the access. Only a borrow and None are forgotten.
     fn into_parts(mut self) -> (Option<OwnedPermit>, Option<Arc<T>>) {
-        let parts = (self.permit.take(), self.value.take());
+        let parts = guard_steps::transfer_writer(&mut self.permit, &mut self.value);
         std::mem::forget(self);
         parts
     }

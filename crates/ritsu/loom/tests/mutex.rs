@@ -62,7 +62,9 @@ fn cancellation_and_late_registration_cannot_steal_the_value() {
                 reserved,
                 ..
             } = &mut *live;
-            let mut guard = Some(42);
+            let mut borrowed = Some(42);
+            let mut guard = lock_steps::withdraw(&mut borrowed);
+            assert!(borrowed.is_none());
             restore_guard(value, &mut guard);
             assert!(guard.is_none());
             select_lock(queue, reserved)
