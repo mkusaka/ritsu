@@ -96,6 +96,11 @@ impl Word {
         close_status(self.apply(close_word))
     }
 
+    /// Whether no ticket was queued at the time of the call.
+    pub fn is_empty(&self) -> bool {
+        self.0.load(SNAPSHOT).to_le_bytes()[7] & 7 == 0
+    }
+
     /// Atomically take the oldest ticket. Concurrent consumers race on
     /// the complete word. Close still permits draining accepted tickets.
     pub fn try_recv(&self) -> Result<u8, RecvError> {

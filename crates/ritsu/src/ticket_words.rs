@@ -3,7 +3,24 @@
 include!("word_steps.rs");
 macro_rules! word_items { ($($i:item)*) => { $($i)* }; }
 word_steps!(word_items);
-type Block = [tickets::Word; 8];
+struct Block {
+    words: [tickets::Word; 8],
+    // Position of the first word among all of them, and their shared marks.
+    first: usize,
+    posted: Arc<Marks>,
+}
+impl std::ops::Deref for Block {
+    type Target = [tickets::Word; 8];
+    fn deref(&self) -> &Self::Target {
+        &self.words
+    }
+}
+impl Block {
+    // After an accepted send and before waking the owner.
+    fn mark(&self, offset: u8) {
+        self.posted.set(self.first + offset as usize);
+    }
+}
 
 // The owner counts live and quarantined slots. Remote wakers share
 // only the word array and cannot change this count.
@@ -14,16 +31,26 @@ struct Region {
 struct Words {
     blocks: Box<[Region]>,
     count: usize,
+    posted: Arc<Marks>,
 }
 impl Words {
     fn new(count: usize) -> Self {
+        let posted = Arc::new(Marks::new(count.max(1)));
         let blocks = (0..count.div_ceil(8))
-            .map(|_| Region {
-                words: Arc::new(Block::default()),
+            .map(|block| Region {
+                words: Arc::new(Block {
+                    words: Default::default(),
+                    first: block * 8,
+                    posted: posted.clone(),
+                }),
                 occupied: 0,
             })
             .collect();
-        Self { blocks, count }
+        Self {
+            blocks,
+            count,
+            posted,
+        }
     }
     fn occupied(&mut self, id: usize) -> &mut usize {
         &mut self.blocks[slot_region(id)].occupied
@@ -40,6 +67,18 @@ impl Words {
         debug_assert!(shard < self.count);
         let (block, index) = word_location(shard);
         &self.blocks[block].words[index as usize]
+    }
+    // The first word from this one on that holds a ticket, wrapping around.
+    // Every later ticket leaves a token, so the owner may sleep on None.
+    fn posted(&self, mut from: usize) -> Option<usize> {
+        loop {
+            let shard = self.posted.next(from)?;
+            let empty = || self.get(shard).is_empty();
+            if !empty() || self.posted.retire(shard, empty) {
+                return Some(shard);
+            }
+            from = shard;
+        }
     }
     fn close(&self) {
         for shard in 0..self.count {

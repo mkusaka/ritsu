@@ -44,6 +44,7 @@ def check_tickets():
         exact(ticket, "fn publish_claim(", """
             match self.block[self.offset as usize].try_send(self.slot) {
                 Ok(()) => {
+                    self.block.mark(self.offset);
                     #[cfg(feature = "diagnostics")]
                     crate::diagnostics::TICKET_POSTS.fetch_add(1, Ordering::Relaxed);
                     self.owner.unpark();
@@ -145,8 +146,11 @@ def check_tickets():
 def check_visits(source):
     compact = re.sub(r'\s+', '', re.sub(r'//[^\n]*', '', source))
     for fragment in [
-        'for _ in 0..self.lanes.len() { let lane = *next; *next = advance(lane, self.lanes.len());'
-        'if let Some(id) = self.lanes[lane].ready.try_pop() {',
+        # Unmarked lanes hold no published job, so skipping them only
+        # shortens the visit bound.
+        'for _ in 0..self.lanes.len() { let lane = self.work.next(*next)?;'
+        '*next = advance(lane, self.lanes.len()); let ready = &self.lanes[lane].ready;'
+        'if let Some(id) = ready.try_pop() {',
         'for _ in 0..pool.len() {let (victim, first) = *next;'
         '*next = next_victim(victim, first, pool.len(), pool[id].lanes.len());'
         'if victim == id {continue;}',
@@ -354,7 +358,7 @@ def project():
     preferred = substitute(preferred, 'steal(pool, id, &mut victim)', 'attempt(&mut remote_seen,first)')
     fallback = substitute(fallback, 'owner.0.published.load(Ordering::Acquire)', 'published')
     fallback = substitute(fallback, 'owner.0.published.store(false, Ordering::Relaxed);', '')
-    fallback = substitute(fallback, 'owner.0.pop(&mut lane)', 'attempt(local_seen,local_job)')
+    fallback = substitute(fallback, 'owner.0.pop(&mut lane, reveal)', 'attempt(local_seen,local_job)')
     fallback = substitute(fallback, 'steal(pool, id, &mut victim)', 'attempt(remote_seen,remote_job)')
     fallback = re.sub(r'\bdraining\b', '*draining', fallback)
 

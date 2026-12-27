@@ -921,6 +921,7 @@ impl Runtime {
                                 capacity,
                                 backend != Backend::Atomic,
                                 limit,
+                                stealing,
                                 vacancy.clone(),
                             )
                         })

@@ -5,7 +5,7 @@ use super::{
     sleeper::{Sleeper, Unparker},
     Inline, SpawnError, SpawnErrorKind, Vacancy,
 };
-use crate::{io::worker::Driver, ticket_executor::TicketExecutor};
+use crate::{io::worker::Driver, marks::Marks, ticket_executor::TicketExecutor};
 use std::{
     future::Future,
     sync::{
@@ -79,6 +79,7 @@ impl Inbox {
             debug_assert!(ready.is_closed());
             return Err(self.take(position));
         }
+        self.work.set(lane);
         Ok(())
     }
 }
@@ -89,6 +90,10 @@ enum Slots {
 }
 pub(super) struct Inbox {
     lanes: Arc<Lanes>,
+    // Lanes that may hold a job.
+    work: Marks,
+    // Otherwise every job is pinned and peers have nothing to look for.
+    stealing: bool,
     slots: Slots,
     capacity: usize,
     wake_limit: usize,
@@ -102,12 +107,13 @@ pub(super) struct Inbox {
 impl Inbox {
     #[cfg(test)]
     fn new(capacity: usize, atomic: bool, wake_limit: usize) -> Self {
-        Self::sharing(capacity, atomic, wake_limit, Arc::default())
+        Self::sharing(capacity, atomic, wake_limit, true, Arc::default())
     }
     pub(super) fn sharing(
         capacity: usize,
         atomic: bool,
         wake_limit: usize,
+        stealing: bool,
         vacancy: Arc<Vacancy>,
     ) -> Self {
         const N: usize = IndexQueue::CAPACITY;
@@ -120,6 +126,8 @@ impl Inbox {
                 vacancy,
                 pinned: Arc::default(),
             }),
+            work: Marks::new(capacity.div_ceil(N)),
+            stealing,
             capacity,
             wake_limit,
             slots: if atomic {
@@ -188,15 +196,34 @@ impl Inbox {
             lane.free.load(Ordering::Acquire) == mask
         })
     }
-    fn pop(&self, next: &mut usize) -> Option<Inline> {
+    // Whether a stolen job would find a seat. Only thieves need to know.
+    fn has_room(&self) -> bool {
+        let free = |lane: &Lane| lane.free.load(Ordering::Acquire) != 0;
+        self.stealing
+            && (free(&self.lanes[self.hint.load(Ordering::Relaxed)]) || self.lanes.iter().any(free))
+    }
+    // Owner only. Call reveal after work was briefly hidden from thieves.
+    fn pop(&self, next: &mut usize, reveal: impl Fn()) -> Option<Inline> {
         for _ in 0..self.lanes.len() {
-            let lane = *next;
+            let lane = self.work.next(*next)?;
             *next = advance(lane, self.lanes.len());
-            if let Some(id) = self.lanes[lane].ready.try_pop() {
+            let ready = &self.lanes[lane].ready;
+            if let Some(id) = ready.try_pop() {
                 return Some(self.take(restore(lane, id)));
+            }
+            if self.work.retire(lane, || ready.is_empty()) {
+                reveal();
             }
         }
         None
+    }
+    // A producer can still be about to mark its lane, so look at them all.
+    fn drain(&self) {
+        for lane in 0..self.lanes.len() {
+            while let Some(id) = self.lanes[lane].ready.try_pop() {
+                drop(self.take(restore(lane, id)));
+            }
+        }
     }
 }
 
@@ -257,18 +284,26 @@ where
         Idle::published();
         inbox.signal(false);
         if movable {
-            for (peer, other) in pool.iter().enumerate() {
-                if peer != target && other.signal(true) {
-                    break;
-                }
-            }
+            recruit(pool, target);
         }
         return Ok(join);
     }
     Err(SpawnError::new(kind, future))
 }
 
+// Wake one idle thief after the fence that follows a publication.
+fn recruit(pool: &[Inbox], source: usize) {
+    for (peer, other) in pool.iter().enumerate() {
+        if peer != source && other.signal(true) {
+            break;
+        }
+    }
+}
+
 fn steal(pool: &[Inbox], id: usize, next: &mut (usize, usize)) -> Option<Inline> {
+    if !pool[id].stealing {
+        return None;
+    }
     for _ in 0..pool.len() {
         let (victim, first) = *next;
         *next = next_victim(victim, first, pool.len(), pool[id].lanes.len());
@@ -276,6 +311,9 @@ fn steal(pool: &[Inbox], id: usize, next: &mut (usize, usize)) -> Option<Inline>
             continue;
         }
         let source = &pool[victim];
+        if !source.work.any() {
+            continue;
+        }
         // The first probe rotates over every (source, lane) pair.
         // Afterwards scan low lanes first for sparse sources.
         for step in 0..source.lanes.len() {
@@ -315,12 +353,8 @@ impl Drop for Owner<'_> {
         self.0.close();
         self.0.lanes.vacancy.closed();
         self.0.lanes.pinned.closed();
-        // After close no lane can refill. Continuing from the last lane
-        // bounds a drain to seven nonempty sweeps and one empty sweep.
-        let mut next = 0;
-        while let Some(task) = self.0.pop(&mut next) {
-            drop(task);
-        }
+        // After close no lane can refill.
+        self.0.drain();
     }
 }
 
@@ -334,6 +368,12 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize, driver: Option<D
     let mut turns = 0u8;
     let mut warm = false;
     let mut draining = true;
+    let reveal = || {
+        Idle::published();
+        if pool[id].stealing {
+            recruit(pool, id);
+        }
+    };
     while !owner.0.closed() {
         if executor.available() > 0 {
             let full_scan = scan_peers(armed, turns);
@@ -351,7 +391,7 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize, driver: Option<D
                     if hinted {
                         owner.0.published.store(false, Ordering::Relaxed);
                     }
-                    let local = owner.0.pop(&mut lane);
+                    let local = owner.0.pop(&mut lane, reveal);
                     draining = local.is_some();
                     if draining {
                         return local;
@@ -402,14 +442,7 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize, driver: Option<D
             continue;
         }
         let physical = executor.available() > 0;
-        let can_steal = || {
-            physical
-                && owner
-                    .0
-                    .lanes
-                    .iter()
-                    .any(|lane| lane.free.load(Ordering::Acquire) != 0)
-        };
+        let can_steal = || physical && owner.0.has_room();
         let available = can_steal();
         owner.0.idle.arm(available);
         // If a thief returned the final source credit before seeing
@@ -426,6 +459,37 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize, driver: Option<D
 mod tests {
     use super::*;
     use crate::{Cancelled, LocalExecutor};
+
+    #[test]
+    fn search_visits_every_marked_queue_once_from_any_start() {
+        for queues in [1, 63, 64, 65, 200] {
+            let marks = Marks::new(queues);
+            assert_eq!(marks.next(0), None);
+            assert!(!marks.any());
+            let chosen: Vec<_> = (0..queues).filter(|q| q % 9 == 0 || q % 64 == 63).collect();
+            chosen.iter().for_each(|&q| marks.set(q));
+            for from in 0..queues {
+                let mut expected = chosen.clone();
+                let split = expected.iter().filter(|&&q| q < from).count();
+                expected.rotate_left(split);
+                let mut at = from;
+                let found: Vec<_> = (0..chosen.len())
+                    .map(|_| {
+                        let queue = marks.next(at).unwrap();
+                        at = (queue + 1) % queues;
+                        queue
+                    })
+                    .collect();
+                assert_eq!(found, expected);
+            }
+            assert!(marks.retire(chosen[0], || false));
+            assert_eq!(marks.next(0), Some(chosen[0]));
+            for &queue in &chosen {
+                assert!(!marks.retire(queue, || true));
+            }
+            assert!(!marks.any());
+        }
+    }
 
     #[test]
     fn captured_withdrawal_cannot_repoll_a_reused_seat() {
@@ -483,7 +547,7 @@ mod tests {
             .unwrap();
             let current = join.abort_handle();
             assert!(!old_storage.same_storage(&current));
-            let replacement = pool[1].pop(&mut 0).unwrap();
+            let replacement = pool[1].pop(&mut 0, || ()).unwrap();
             if replacement.embedded() {
                 assert!(ex.try_spawn_embedded(replacement));
             } else {
@@ -730,7 +794,7 @@ mod tests {
                 assert_eq!(observed.load(Ordering::Acquire), 0);
                 assert_eq!(inbox.lanes[1].free.load(Ordering::Acquire), 1);
                 assert_eq!(inbox.lanes[0].free.load(Ordering::Acquire), 0);
-                assert!(inbox.pop(&mut 0).is_none());
+                assert!(inbox.pop(&mut 0, || ()).is_none());
                 assert_eq!(LocalExecutor::new().run_until(join), Err(Cancelled.into()));
                 drop(held);
             }
@@ -856,7 +920,7 @@ mod tests {
         let second = submit::<_, Waker>(&pool, 0..2, rejected.into_inner(), true).unwrap();
         assert!(!pool[0].vacant() && !pool[1].vacant());
         drop(stolen);
-        drop(pool[0].pop(&mut 0).unwrap());
+        drop(pool[0].pop(&mut 0, || ()).unwrap());
         assert!(pool.iter().all(Inbox::vacant));
         let ex = LocalExecutor::new();
         assert_eq!(ex.run_until(first), Err(Cancelled.into()));
@@ -940,7 +1004,7 @@ mod tests {
             assert_eq!(pool[1].lanes[0].free.load(Ordering::Acquire), 0);
             assert_eq!(LocalExecutor::new().run_until(join), Err(Cancelled.into()));
             let mut executor = TicketExecutor::new();
-            let current = pool[0].pop(&mut 0).unwrap();
+            let current = pool[0].pop(&mut 0, || ()).unwrap();
             if current.embedded() {
                 assert!(executor.try_spawn_embedded(current));
             } else {

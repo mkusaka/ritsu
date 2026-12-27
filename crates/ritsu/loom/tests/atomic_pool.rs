@@ -1,6 +1,8 @@
 //! The worker lease and the full admission deque with Loom atomics.
 #![allow(dead_code)]
 use loom::sync;
+#[path = "../../src/marks.rs"]
+mod marks;
 use loom::sync::atomic;
 #[path = "../../src/io/parker.rs"]
 mod parker;
@@ -558,5 +560,104 @@ mod callback {
                 ready.close();
             });
         }
+    }
+}
+
+// Lane marks between a producer, the owner and a thief. Each sleeps only
+// after arming, a fence and a look at the marks.
+mod marked {
+    use super::{marks::Marks, queue::IndexQueue};
+    use loom::{
+        sync::{
+            atomic::{fence, AtomicU8, Ordering},
+            Arc,
+        },
+        thread,
+    };
+    include!("../../src/runtime/idle.rs");
+
+    struct Inbox {
+        ready: IndexQueue,
+        work: Marks,
+        owner: Idle,
+        thief: Idle,
+    }
+    fn inbox() -> Arc<Inbox> {
+        Arc::new(Inbox {
+            ready: IndexQueue::new(),
+            work: Marks::new(1),
+            owner: Idle::default(),
+            thief: Idle::default(),
+        })
+    }
+
+    #[test]
+    fn owner_finds_the_job_or_is_signalled() {
+        loom::model(|| {
+            let inbox = inbox();
+            // A stale mark from an earlier job makes the owner clear it.
+            inbox.work.set(0);
+            let target = inbox.clone();
+            let producer = thread::spawn(move || {
+                target.ready.try_push_local(0).unwrap();
+                target.work.set(0);
+                Idle::published();
+                target.owner.should_signal(false)
+            });
+            let look = || {
+                let lane = inbox.work.next(0)?;
+                inbox.ready.try_pop().or_else(|| {
+                    inbox.work.retire(lane, || inbox.ready.is_empty());
+                    let lane = inbox.work.next(0)?;
+                    let found = inbox.ready.try_pop();
+                    assert!(found.is_some(), "stale mark on {lane}");
+                    found
+                })
+            };
+            let early = look();
+            inbox.owner.arm(true);
+            let late = early.or_else(look);
+            let signalled = producer.join().unwrap();
+            assert!(late.is_some() || signalled);
+            assert!(late.is_some() || look().is_some());
+        });
+    }
+
+    // The owner clears a stale mark over two fresh jobs and takes only one.
+    #[test]
+    fn clearing_cannot_hide_the_second_job_from_a_sleeping_thief() {
+        let mut model = loom::model::Builder::new();
+        model.preemption_bound = Some(3);
+        model.check(|| {
+            let inbox = inbox();
+            inbox.work.set(0);
+            let target = inbox.clone();
+            let producer = thread::spawn(move || {
+                let mut signalled = false;
+                for id in 0..2 {
+                    target.ready.try_push(id).unwrap();
+                    target.work.set(0);
+                    Idle::published();
+                    signalled |= target.thief.should_signal(true);
+                }
+                signalled
+            });
+            let source = inbox.clone();
+            let owner = thread::spawn(move || {
+                let mut signalled = false;
+                if source.ready.try_pop().is_none()
+                    && source.work.retire(0, || source.ready.is_empty())
+                {
+                    Idle::published();
+                    signalled = source.thief.should_signal(true);
+                    source.ready.try_pop();
+                }
+                signalled
+            });
+            inbox.thief.arm(true);
+            let seen = inbox.work.any();
+            let signalled = producer.join().unwrap() | owner.join().unwrap();
+            assert!(seen || signalled || !inbox.ready.has_movable());
+        });
     }
 }

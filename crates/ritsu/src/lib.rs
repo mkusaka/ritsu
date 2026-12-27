@@ -34,6 +34,8 @@ pub mod fs;
 pub mod future;
 #[cfg(target_has_atomic = "64")]
 pub mod mailbox;
+#[cfg(target_has_atomic = "64")]
+mod marks;
 pub mod primitives;
 #[cfg(all(unix, feature = "process"))]
 pub mod process;

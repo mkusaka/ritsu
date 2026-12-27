@@ -60,6 +60,8 @@ direct  crates/ritsu/src/io/worker.rs drop
 direct  crates/ritsu/src/io/worker.rs look
 direct  crates/ritsu/src/io/worker.rs new
 direct  crates/ritsu/src/io/worker.rs relocate
+direct  crates/ritsu/src/marks.rs retire
+direct  crates/ritsu/src/marks.rs set
 direct  crates/ritsu/src/process.rs launch
 direct  crates/ritsu/src/process/orphan.rs adopt
 direct  crates/ritsu/src/runtime.rs clear
@@ -100,6 +102,7 @@ no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
 no-production  crates/ritsu/src/io/poll_steps.rs poll_steps!
 no-proof  crates/ritsu/src/io/parker.rs
 no-proof  crates/ritsu/src/io/socket_ops.rs
+no-proof  crates/ritsu/src/marks.rs
 no-proof  crates/ritsu/src/runtime/rescan.rs
 no-proof  crates/ritsu/src/runtime/returns.rs
 no-proof  crates/ritsu/src/runtime/vacancy.rs

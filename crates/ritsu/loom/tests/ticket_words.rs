@@ -1,7 +1,10 @@
 //! Equal local bytes in adjacent words, with closure during publication.
 //! Use the real block and gate code with Loom's Arc and atomics.
 #![allow(dead_code)]
-use loom::{sync, thread};
+use loom::{
+    sync::{self, atomic},
+    thread,
+};
 use sync::{
     atomic::{AtomicU8, Ordering},
     Arc,
@@ -9,6 +12,9 @@ use sync::{
 mod tickets {
     include!("../../../verus-memory/src/tickets.rs");
 }
+#[path = "../../src/marks.rs"]
+mod marks;
+use marks::Marks;
 include!("../../src/ticket_words.rs");
 include!("../../src/ticket_gate.rs");
 
@@ -571,5 +577,49 @@ fn sticky_abort_races_the_last_self_wake_and_drains_one_byte() {
         assert_eq!(free, [6]);
         assert_eq!(word.try_recv(), Err(tickets::RecvError::Empty));
         assert!(!gate.claim());
+    });
+}
+
+// The owner sleeps when no word is marked. It may only do so if every ticket
+// it did not see leaves a token.
+#[test]
+fn unmarked_words_are_empty_or_leave_a_token() {
+    let mut model = loom::model::Builder::new();
+    model.preemption_bound = Some(3);
+    model.check(|| {
+        let bank = Words::new(2);
+        let blocks = [bank.route(0), bank.route(1)];
+        let owner = thread::spawn(move || {
+            let (mut seen, mut from) = (0, 0);
+            while seen < 3 {
+                if let Some(shard) = bank.posted(from) {
+                    bank.get(shard).try_recv().unwrap();
+                    from = (shard + 1) % 2;
+                    seen += 1;
+                } else {
+                    thread::park();
+                }
+            }
+            assert_eq!(bank.posted(0), None);
+        });
+        let wake = owner.thread().clone();
+        let peer = wake.clone();
+        let post = |(block, offset): (Arc<Block>, u8), ticket| {
+            block[offset as usize].try_send(ticket).unwrap();
+            block.mark(offset);
+        };
+        let [first, second] = blocks;
+        let same = first.clone();
+        let other = thread::spawn(move || {
+            post(first, 1);
+            peer.unpark();
+        });
+        post(same, 2);
+        wake.unpark();
+        post(second, 1);
+        wake.unpark();
+        // Only the owner receives tokens, and it is joined here.
+        other.join().unwrap();
+        owner.join().unwrap();
     });
 }

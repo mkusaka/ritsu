@@ -12,6 +12,7 @@ use loom::{
 
 include!("../../src/runtime/rescan.rs");
 
+#[allow(dead_code)]
 mod tickets {
     include!("../../../verus-memory/src/tickets.rs");
 }

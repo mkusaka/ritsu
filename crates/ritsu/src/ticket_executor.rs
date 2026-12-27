@@ -1,6 +1,6 @@
 //! Experimental, bounded, single-owner scheduler with remote byte-ticket wakes.
 //! Local futures may be !Send. Remote embedded signals require a Send payload.
-use crate::{oneshot, runtime::sleeper::Unparker};
+use crate::{marks::Marks, oneshot, runtime::sleeper::Unparker};
 use std::{
     future::Future,
     pin::Pin,
@@ -76,6 +76,7 @@ impl Signal {
     fn publish_claim(&self) {
         match self.block[self.offset as usize].try_send(self.slot) {
             Ok(()) => {
+                self.block.mark(self.offset);
                 #[cfg(feature = "diagnostics")]
                 crate::diagnostics::TICKET_POSTS.fetch_add(1, Ordering::Relaxed);
                 self.owner.unpark();
@@ -345,6 +346,9 @@ impl TicketExecutor {
             self.cursor = 0;
             return None;
         }
+        // Go straight to the next word holding a ticket. The searches below
+        // then succeed at their first word.
+        self.cursor = self.shards.posted(self.cursor)?;
         // A drained burst may leave one active task anywhere below the
         // high-water mark. Only the owner changes occupancy. Validate
         // the hint against both live jobs and unpaid wake debt.
