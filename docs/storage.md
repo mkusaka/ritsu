@@ -4066,3 +4066,50 @@ the last active release. A control discards a returned handle instead
 of debiting under the lock. The exclusive permission spans the modeled
 CAS and fallback, so interference during lock acquisition remains a
 separate obligation.
+
+### B338. Follow the Drop pointer to physical reclamation
+
+The verifier can follow the handle pointer and its typed receipt
+through the last debit. It cannot prove the conversion of a native
+Box from its raw pointer. The source projection now takes the raw
+identifier from the actual `Box::from_raw` call and passes it to
+`finalize_raw`. Both the final payload release and the final weak
+anchor release in `checked_cycle` use this projection. The intervening
+anchor release must return a live pool with the same address, allocation
+receipt and count reduced by one. This checks a normal callback return.
+The behavior of a panicking destructor still depends on native drop glue.
+
+### B339. Project both native retain-pair callers
+
+Both source sites have the same pair expression after renaming their
+borrowed Option. The checker extracts and compares them. The direct
+call receives the active owner's Option and takes no guard. A separate
+guarded entry requires the cell permission to match the anchor's
+identity before borrowing the protected Option. The constructor client
+now cancels both a direct clone and a guarded upgrade before the final
+release. A new source mutation substitutes an absent direct owner.
+These checks cover caller identity and both retain orders under the
+same SC permissions. They leave overlapping native scheduling to the
+existing interleaving and Loom checks.
+
+### B340. Return the winning count from the native clone iteration
+
+The projection now separates the initial load from one extracted
+`clone_attempt!` iteration. The iteration accepts an arbitrary count.
+A failed CAS must return the actual distinct count to the loop and
+preserve the live allocation, source credit and debit permission.
+A rejected zero or exhausted count does not attempt the CAS. Only
+success can return a new credit. A control feeds the stale count back
+into the retry. With an exclusive permission over both load and CAS,
+the caller proves that retry is unreachable. This is an SC argument.
+The pinned iRC11 failed-CAS specification still has the mismatch
+documented above.
+
+### B341. Use the projected destructor for every nonfinal Drop
+
+The locked debit, failed payload retain and cancellation now all
+invoke the same projected destructor as final payload and anchor
+release. Each of these three nonfinal calls must recover a live pool
+through the error branch. An early callback cannot satisfy that
+branch's precondition. The rollback control now deletes the projected
+anchor destructor call.
