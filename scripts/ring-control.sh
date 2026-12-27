@@ -7,6 +7,15 @@ tmp=$(mktemp -d .tools/ring.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 # Include the complete transitive proof inputs before mutating individual files.
 cp -R crates/ritsu/{src,proofs} "$tmp/"
+sed 's/^    if blocked {/    if true {/' crates/ritsu/src/blocking/drain_poll.rs >"$tmp/src/blocking/drain_poll.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_poll.rs" --verify-module drain_poll >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ensures if blocked' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected refusing a drain after migration onto an eligible thread.'
+cp crates/ritsu/src/blocking/drain_poll.rs "$tmp/src/blocking/"
 sed 's/Ok(rc as usize)/Ok(0)/' crates/ritsu/src/flight_pair.rs >"$tmp/src/flight_pair.rs"
 if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/flight_descriptor.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
