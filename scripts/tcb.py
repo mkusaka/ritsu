@@ -15,6 +15,22 @@ def scan():
                 yield f"{source.relative_to(ROOT)}  {code}"
 
 
+def contracts(text):
+    """Yield verus_only conditions that could give the verifier different code.
+
+    A contract, an import or a proof block may depend on the verifier. Other
+    statements may not, because Verus would then check code that never runs.
+    """
+    code = re.sub(r"//[^\n]*", "", text)
+    for match in re.finditer(r"\bverus_\w*(?:only|keep_ghost)\w*", code):
+        before, after = code[:match.start()], code[match.end():]
+        contract = before.endswith("cfg_attr(") and re.match(r",\s*verus_(?:spec|verify)\b", after)
+        imported = before.endswith("#[cfg(") and re.match(r"\)\]\s*(?:pub(?:\([^)]*\))?\s+)?use\b", after)
+        ghost = before.endswith("#[cfg(") and re.match(r"\)\]\s*proof(?:_decl)?!", after)
+        if not (contract or imported or ghost):
+            yield code.count("\n", 0, match.start()) + 1
+
+
 if __name__ == "__main__":
     approved = Counter(SITES.read_text().splitlines())
     observed = Counter(scan())
@@ -24,6 +40,15 @@ if __name__ == "__main__":
                 print(f"{label}: {item}")
         raise SystemExit("Review the safety contracts and update docs/unsafe-sites.txt")
     print(f"Checked {sum(observed.values())} safety declarations and operations")
+
+    # Verus must verify the same statements that rustc compiles.
+    misused = [
+        f"{source.relative_to(ROOT)}:{line}"
+        for source in sorted(ROOT.glob("crates/*/src/**/*.rs"))
+        for line in contracts(source.read_text())
+    ]
+    if misused:
+        raise SystemExit("Use verus_only only for contracts, imports and proof blocks:\n" + "\n".join(misused))
 
     # Report review surface separately from the unsafe-site inventory.
     # These lexical counts include conditional sources and omit expansions.
