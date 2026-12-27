@@ -3,6 +3,7 @@
 #![feature(proc_macro_hygiene)]
 include!("support/drain_batch.rs");
 include!("support/descriptor_release.rs");
+include!("support/freeze_payload.rs");
 #[path = "../src/flight_pair.rs"]
 mod flight_pair;
 use std::mem::ManuallyDrop;
