@@ -89,6 +89,30 @@ once, so the writer service argument still applies. Reader registrations
 survive unchanged. The reader service argument resumes on a suffix
 without further batch swaps.
 
+## Cancelling a reservation
+
+The open-queue cancellation proof can follow both kinds of receiver
+because selection and the decision to notify a blocking reader use the
+same mutex. `cancel_live` calls the shared ticket removal, forwarding
+and sleeper test. It removes only the cancelled live ticket. A newly
+selected observer still belongs to the original live set, and every
+other reservation survives. When every item had a reservation, dropping
+one overdue receiver leaves at least one available item and requests a
+notification if a blocking reader is enrolled.
+
+The `wait_or_release` client checks both lock orders using the actual
+enrollment and resume code. An enrolled reader contributes to the
+notification test. A later arrival sees unreserved supply and does not
+sleep. If supply remains untouched through a resumed reader's recheck,
+that reader does not sleep again. The condition variable can select a
+different sleeper and competitors can still consume the item.
+
+The count after `BTreeSet::remove` is an input from the collection.
+The proof assumes the standard set operation and mutex exclusion.
+Delivery through the condition variable and the scheduling of the
+reader are separate obligations. The source check follows the lock
+release, notification and disposition of the private value.
+
 ## Cooperative quota
 
 Charge successful and terminal grants, including a ticket selected

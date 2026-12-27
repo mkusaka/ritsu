@@ -185,6 +185,34 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
             "let turn=tracked_poll(readers,next,ticket,wake,used,false,reserved,older,left,",
             "assert(turn.2);", "payload_transfer::receive(fifo,false)",
             "finish_turn(readers,false,used,limit,id,", "supply(writers,true,used,limit,")
+    drop = channel.split("DropforSubscription<", 1)
+    if len(drop) != 2:
+        raise ValueError("missing subscription cancellation")
+    exact(drop[1].split("structWakeSet", 1)[0], "fn drop(", """
+        if self.pending.role.ticket.is_none(){return;}
+        let mut state=self.shared.state.lock().unwrap();
+        let(old,forward)=cancel_retry!(
+            Self::queue(&mut state).abandon(&mut self.pending.role.ticket),
+            self.ready(&state),Self::queue(&mut state).select());
+        let sleeping=!SEND&&signal(state.sleepers)&&state.readers.unreserved(state.queue.len())>0;
+        drop(state);
+        if sleeping{self.shared.available.notify_one();}
+        if SEND&&std::mem::needs_drop::<P>(){
+            abandon_input(old,forward,&mut self.pending.payload);
+            return;
+        }
+        crate::primitives::retire_observer(old);
+        if let Some(wake)=forward{crate::primitives::wake_selected(wake)}
+    """)
+    exact(channel, "fn wait_readable(", """
+        let mut state=self.state.lock().unwrap();
+        loop{
+            let State{queue,closed,sleepers,readers,..}=&mut *state;
+            if !enroll(sleepers,readers.unreserved(queue.len()),*closed){return state;}
+            state=self.available.wait(state).unwrap();
+            resume(&mut state.sleepers);
+        }
+    """)
     exact(channel, "fn ready_first(", """
         let available=state.available(SEND,self.shared.limit);
         state.closed||Self::queue(state).unreserved(available)>0
@@ -216,11 +244,9 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         (mailbox, "reclaim(&mut slots.values,id)};if metered{crate::coop::spend();}self.writable.notify_guarded();"),
         (channel, "if self.ready_first(&mut state){if crate::coop::exhausted(){drop(state);return crate::coop::defer(cx);}crate::coop::spend();return Poll::Ready(operation("),
         (channel, "if start_writer(before,shared.limit){state.writers.select()}else{None}"),
-        (channel, "cancel_retry!(Self::queue(&mut state).abandon(&mut self.pending.role.ticket),self.ready(&state),Self::queue(&mut state).select())"),
         (channel, "let available=state.available(true,shared.limit);let free=state.writers.unreserved(available);let input=admit_input(state.closed,free,input)?;let Ok(wake)=shared.push(&mut state,build(input),false)"),
         (channel, "if !detach_batch(&mut state.queue,out){return Err(RecvError);}shared.hint.publish(shared.limit,state.queue.len());"),
         (channel, "let free=state.readers.unreserved(state.queue.len());if !permit_read(state.closed,free){return Err(TryRecvError::Empty);}let(value,writer)=shared.pop(&mut state)?;"),
-        (channel, "enroll(sleepers,readers.unreserved(queue.len()),*closed)"),
         (rendezvous, "let accepted=!offers.contains_key(&id);if accepted||*closed{if crate::coop::exhausted(){drop(state);retire_committed(Some(wake));return crate::coop::defer(cx);}crate::coop::spend();}if accepted{"),
         (rendezvous, "if crate::coop::exhausted()&&readers.grantable(request.ticket,offers.len(),*closed){drop(state);retire_committed(Some(wake));return crate::coop::defer(cx);}let turn=readers.poll("),
         (rendezvous, "if turn.granted{crate::coop::spend();}let result=if !turn.granted"),
@@ -277,6 +303,14 @@ if __name__ == "__main__":
         (2, "letwriter=ifpass_writer", "crate::coop::spend();letwriter=ifpass_writer"),
         (5, "tracked_poll(writers,", "poll_retry(writers,"),
         (5, "tracked_poll(readers,", "poll_retry(readers,"),
+        (2, "letsleeping=!SEND&&", "letsleeping=SEND&&"),
+        (2, "unreserved(state.queue.len())>0", "unreserved(state.queue.len())>1"),
+        (2, "drop(state);ifsleeping", "ifsleeping"),
+        (2, "abandon_input(old,forward,", "abandon_input(old,None,"),
+        (2, "crate::primitives::wake_selected(wake)", "drop(wake)"),
+        (2, "readers.unreserved(queue.len()),*closed", "queue.len(),*closed"),
+        (2, "resume(&mutstate.sleepers);", ""),
+        (2, "self.available.wait(state).unwrap();", "self.available.wait(state).unwrap();returnstate;"),
         (2, "ifturn.granted", "if!turn.granted"),
         (2, "drop(state);returncrate::coop::defer(cx);", "returncrate::coop::defer(cx);"),
         (5, "!waiting.contains_key(&id)", "true"),

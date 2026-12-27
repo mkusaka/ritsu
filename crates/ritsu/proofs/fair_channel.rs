@@ -3,6 +3,53 @@
 // rejected selected ticket is restored before considering forwarding.
 include!("retry.rs");
 include!("../src/channel/drop_retry.rs");
+include!("../src/primitives/grant_steps.rs");
+
+// FairQueue::abandon has already removed the reservation. Check the
+// shared ticket take and map withdrawal before using the channel-specific
+// redispatch rule. Registration is checked separately in grant.rs.
+macro_rules! fair_abandon {
+    (fn subscribe<W>($($args:tt)*) $book:block
+     fn abandon<W>($q:ident:&mut BTreeMap<u128,W>, $t:ident:&mut Option<u128>) -> (Option<W>, bool) $body:block) => {
+        verus! {
+            fn abandon_waiter<W>($q:&mut BTreeMap<u128,W>, $t:&mut Option<u128>) -> (out:(Option<W>,bool))
+                requires btree_map_wf(old($q)),old($t).is_some(),
+                ensures btree_map_wf(final($q)), final($t).is_none(),
+                    ({
+                        let id=old($t).unwrap();
+                        &&& final($q)@==old($q)@.remove(id)
+                        &&& if old($q)@.contains_key(id) {
+                            out==(Some(old($q)@[id]),false)
+                        } else {out==(None::<W>,true)}
+                    }),
+            $body
+        }
+    }
+}
+grant_steps!(fair_abandon);
+include!("../src/sleeper_steps.rs");
+
+macro_rules! fair_signal {
+    (fn enroll($c:ident:&mut usize,$u:ident:usize,$x:ident:bool) -> bool $book:block
+     fn resume($r:ident:&mut usize) $resume:block
+     fn signal($n:ident:usize) -> bool $body:block) => {
+        verus! {
+            fn enroll($c:&mut usize,$u:usize,$x:bool)->(out:bool)
+                requires $x || $u>0 || *old($c)<usize::MAX,
+                ensures out==(!$x && $u==0),
+                    *final($c)==*old($c)+(if out {1int} else {0int}),
+            $book
+            fn resume($r:&mut usize)
+                requires *old($r)>0,
+                ensures *final($r)+1==*old($r),
+            $resume
+            fn signal($n:usize)->(out:bool)
+                ensures out==($n>0),
+            $body
+        }
+    }
+}
+sleeper_steps!(fair_signal);
 
 verus! {
 spec fn ahead(overdue:Set<u128>,ticket:u128)->Set<u128> {
@@ -347,12 +394,12 @@ proof fn redirect(waiting:Set<u128>,selected:Set<u128>,id:u128,n:nat,k:u128)
 // A cancellation uses physical membership to decide on transfer. A
 // removed waiting ticket cannot also have a retry to forward.
 fn leave<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
-    id:u128,Ghost(selected):Ghost<Set<u128>>)->(out:(Option<W>,Option<(u128,W)>))
-    requires btree_map_wf(old(waiting)),used<=limit,
+    ticket:&mut Option<u128>,Ghost(id):Ghost<u128>,Ghost(selected):Ghost<Set<u128>>)->(out:(Option<W>,Option<(u128,W)>))
+    requires btree_map_wf(old(waiting)),used<=limit,*old(ticket)==Some(id),
         forall|j:u128| #[trigger] old(waiting)@.dom().contains(j) ==> !selected.contains(j),
         old(waiting)@.contains_key(id) || selected.contains(id),
         covers(old(waiting)@.dom(),selected,service_count(writer,used,limit)),
-    ensures btree_map_wf(final(waiting)),!final(waiting)@.contains_key(id),
+    ensures btree_map_wf(final(waiting)),final(ticket).is_none(),!final(waiting)@.contains_key(id),
         out.0.is_some()==old(waiting)@.contains_key(id),
         out.0.is_some() ==> out.1.is_none() && out.0.unwrap()==old(waiting)@[id],
         match out.1 {
@@ -365,7 +412,7 @@ fn leave<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
 {
     proof { if !waiting@.contains_key(id) {assert(waiting@.remove(id) =~= waiting@);} }
     let (old_waker,wake)=cancel_retry!(
-        (withdraw(waiting,id),()),
+        abandon_waiter(waiting,ticket),
         retry_ready(writer,false,used,limit),
         extract(waiting)
     );
@@ -392,6 +439,90 @@ fn leave<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
         }
     }
     (old_waker,wake)
+}
+
+// The BTreeSet removal happens first. Its resulting cardinality is
+// the argument to the real blocking-reader readiness test.
+fn cancel_live<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
+    ticket:&mut Option<u128>,reserved_after:usize,sleepers:usize,
+    Ghost(selected):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
+    ->(out:(Option<W>,Option<(u128,W)>,bool,Ghost<Set<u128>>))
+    requires btree_map_wf(old(waiting)),used<=limit,old(ticket).is_some(),
+        forall|j:u128| #[trigger] old(waiting)@.dom().contains(j) ==> !selected.contains(j),
+        old(waiting)@.dom().union(selected).contains(old(ticket).unwrap()),
+        overdue.subset_of(old(waiting)@.dom().union(selected)),
+        reserved_after==overdue.remove(old(ticket).unwrap()).len(),
+        covers(old(waiting)@.dom(),selected,service_count(writer,used,limit)),
+    ensures btree_map_wf(final(waiting)),final(ticket).is_none(),
+        ({
+            let id=old(ticket).unwrap();
+            let live=old(waiting)@.dom().union(selected);
+            let after=match out.1 {
+                Some((k,_))=>selected.remove(id).insert(k),None=>selected.remove(id),
+            };
+            &&& out.0.is_some()==old(waiting)@.contains_key(id)
+            &&& out.0.is_some() ==> out.0.unwrap()==old(waiting)@[id] && out.1.is_none()
+            &&& out.1.is_some() ==> old(waiting)@.contains_key(out.1.unwrap().0)
+                && out.1.unwrap().1==old(waiting)@[out.1.unwrap().0]
+            &&& final(waiting)@.dom().union(after)==live.remove(id)
+            &&& forall|j:u128| #[trigger] final(waiting)@.dom().contains(j) ==> !after.contains(j)
+            &&& covers(final(waiting)@.dom(),after,service_count(writer,used,limit))
+            &&& out.3@==overdue.remove(id) && out.3@.subset_of(live.remove(id))
+            &&& out.2==(!writer && sleepers>0 && used>out.3@.len())
+            &&& !writer && sleepers>0 && overdue.contains(id) && used==overdue.len() ==> out.2
+        }),
+{
+    let ghost id=ticket.unwrap();
+    let ghost rest=overdue.remove(id);
+    let (retired,forward)=leave(waiting,writer,used,limit,ticket,Ghost(id),Ghost(selected));
+    let sleeping=!writer && signal(sleepers) && unreserved(used,reserved_after)>0;
+    proof {
+        let live=old(waiting)@.dom().union(selected);
+        if let Some((k,_))=forward {
+            assert(retired.is_none());
+            assert(k!=id);
+            assert(waiting@.dom().union(selected.remove(id).insert(k)) =~= live.remove(id));
+        } else {
+            assert(waiting@.dom().union(selected.remove(id)) =~= live.remove(id));
+        }
+        assert(rest.subset_of(live.remove(id)));
+        if overdue.contains(id) {assert(rest.len()+1==overdue.len());}
+    }
+    (retired,forward,sleeping,Ghost(rest))
+}
+
+// Two serializations of an enrollment and the cancellation that
+// releases one reserved item. Other sleepers are retained. A wake
+// prompts a recheck and never assigns ownership of a particular item.
+fn wait_or_release<W>(waiting:&mut BTreeMap<u128,W>,used:usize,limit:usize,
+    ticket:&mut Option<u128>,reserved_after:usize,sleepers:&mut usize,wait_first:bool,
+    Ghost(selected):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
+    ->(out:(Option<W>,Option<(u128,W)>,bool))
+    requires btree_map_wf(old(waiting)),used<=limit,old(ticket).is_some(),
+        *old(sleepers)<usize::MAX,overdue.len()==used,overdue.contains(old(ticket).unwrap()),
+        forall|j:u128| #[trigger] old(waiting)@.dom().contains(j) ==> !selected.contains(j),
+        overdue.subset_of(old(waiting)@.dom().union(selected)),
+        reserved_after==overdue.remove(old(ticket).unwrap()).len(),
+        covers(old(waiting)@.dom(),selected,service_count(false,used,limit)),
+    ensures btree_map_wf(final(waiting)),final(ticket).is_none(),
+        *final(sleepers)==*old(sleepers),out.2==(wait_first || *old(sleepers)>0),
+        reserved_after<used,
+{
+    assert(overdue.remove(ticket.unwrap()).len()+1==overdue.len());
+    if wait_first {
+        let waiting_now=enroll(sleepers,unreserved(used,used),false);
+        assert(waiting_now);
+    }
+    let (retired,forward,notify,_)=cancel_live(waiting,false,used,limit,ticket,reserved_after,
+        *sleepers,Ghost(selected),Ghost(overdue));
+    if wait_first {
+        assert(notify);
+        // Conditional on this reader returning from the condvar wait.
+        resume(sleepers);
+    }
+    let again=enroll(sleepers,unreserved(used,reserved_after),false);
+    assert(!again);
+    (retired,forward,notify)
 }
 
 // Readers select on every increment. Writers begin one chain on becoming writable.
