@@ -384,3 +384,96 @@ fn cycle<T>(value:T,key:Key)->(out:Result<T,Interrupted<T>>)
     }
 }
 }
+
+verus! {
+#[verifier::spinoff_prover]
+fn resume_node<T>(state:Interrupted<T>,key:Key,Ghost(value):Ghost<T>)
+    ->(out:Result<T,(Interrupted<T>,bool)>)
+    requires suspended(&state,value,key),
+    ensures match out {
+        Ok(v)=>v==value && state.2.is_none(),
+        Err((next,progress))=> {
+            &&& suspended(&next,value,key) && next.0==state.0
+            &&& next.1.0@.credit.resource()==state.1.0@.credit.resource()
+            &&& next.1.0@.free==state.1.0@.free
+            &&& next.1.4@@.contains(state.1.4@@)
+            &&& if progress {state.2.is_some() && next.2.is_none()}
+                else {next.2.is_some()==state.2.is_some()}
+        },
+    },
+{
+    let (p,rights,pending)=state;
+    let Some((extra,lease))=pending else {
+        return match release_admission(p,rights,key) {
+            Ok(v)=>Ok(v),
+            Err(rest)=>Err(((p,rest,None),false)),
+        };
+    };
+    let (pool,entry,Tracked(mut g),ticket,Tracked(mut view))=rights;
+    let (result,_)=bounded_debit(p,Tracked(pool.borrow()),Tracked(extra.borrow()),
+        Tracked(&mut g),lease,Tracked(&mut view),key);
+    let removed=match result {
+        Err(back)=>{
+            let kept=(pool,entry,Tracked(g),ticket,Tracked(view));
+            return Err(((p,kept,Some((extra,back))),false));
+        },
+        Ok(removed)=>removed,
+    };
+    assert(removed.is_none() && g.n==1);
+    let ghost before=view@;
+    let rest=release(p,pool,extra,Tracked(&mut view),|_unused:Node<T>| ()).unwrap_err();
+    proof {ThreadView::contains_trans(view@,before,state.1.4@@);}
+    let mut retired=false;
+    let first=retire_once(&mut retired);
+    assert(first && retired);
+    let sole_rights=(rest,entry,Tracked(g),ticket,Tracked(view));
+    assert(sole(p,&sole_rights,key));
+    Err(((p,sole_rights,None),true))
+}
+}
+
+verus! {
+spec fn debt<T>(r:&Interrupted<T>)->nat {
+    if r.2.is_some() {2nat} else {1nat}
+}
+
+#[verifier::spinoff_prover]
+fn service_node<T>(state:Interrupted<T>,key:Key,Ghost(value):Ghost<T>,budget:usize)
+    ->(out:(Result<T,Interrupted<T>>,Ghost<nat>,Ghost<nat>))
+    requires suspended(&state,value,key),
+    ensures out.1@+out.2@<=budget,
+        match out.0 {
+            Ok(v)=>v==value && out.1@==debt(&state),
+            Err(next)=>suspended(&next,value,key) && next.0==state.0 &&
+                next.1.0@.free==state.1.0@.free && next.1.4@@.contains(state.1.4@@) &&
+                out.1@+out.2@==budget && debt(&next)+out.1@==debt(&state) && out.1@<2,
+        },
+{
+    let mut pending=state;
+    let mut used=0usize;
+    let ghost mut wins=0nat;
+    let ghost mut failures=0nat;
+    proof {ThreadView::contains_refl(pending.1.4@@);}
+    while used<budget
+        invariant used<=budget,used==wins+failures,debt(&pending)+wins==debt(&state),
+            suspended(&pending,value,key),pending.0==state.0,
+            pending.1.0@.free==state.1.0@.free,pending.1.4@@.contains(state.1.4@@),
+        decreases budget-used,
+    {
+        let ghost before=pending.1.4@@;
+        let result=resume_node(pending,key,Ghost(value));
+        let (next,progress)=match result {
+            Ok(v)=>return (Ok(v),Ghost(wins+1),Ghost(failures)),
+            Err(retained)=>retained,
+        };
+        proof {
+            ThreadView::contains_trans(next.1.4@@,before,state.1.4@@);
+            if progress {wins=wins+1;} else {failures=failures+1;}
+        }
+        assert(debt(&next)+wins==debt(&state));
+        pending=next;
+        used+=1;
+    }
+    (Err(pending),Ghost(wins),Ghost(failures))
+}
+}

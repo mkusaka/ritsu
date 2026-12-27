@@ -189,6 +189,8 @@ fn offer_owner<T>(q:&super::Pool<Counted<T>>,Tracked(r):Tracked<&mut super::Righ
     root:&Counted<T>,Tracked(s):Tracked<Pool<T>>,pinned:bool)->(out:(bool,Tracked<Pool<T>>))
     requires super::ready(q,old(r)),balanced(old(r),root,&s),
     ensures super::ready(q,final(r)),balanced(final(r),root,&out.1@),
+        super::closed(final(r).bytes)==super::closed(old(r).bytes),
+        super::len(final(r).bytes)==super::len(old(r).bytes)+(if out.0 {1int} else {0int}),
         out.0==(!super::closed(old(r).bytes) && old(r).bits.value()!=0),
         out.1@.credit.resource()==s.credit.resource(),out.1@.free==s.free,
         out.1@.count.value()==s.count.value()+(if out.0 {1nat} else {0nat}),
@@ -198,7 +200,14 @@ fn offer_owner<T>(q:&super::Pool<Counted<T>>,Tracked(r):Tracked<&mut super::Righ
     let fresh=root.clone_once(Tracked(&mut current)).unwrap();
     assert(s.credit.id()==current.credit.id());
     let id=match super::offer_box(q,Tracked(&mut *r),fresh,pinned) {
-        Ok(i)=>i,
+        Ok(i)=>{
+            assert(0<=super::len(old(r).bytes)<=7);
+            assert(0<=super::len(r.bytes)<=7);
+            assert(super::contents(old(r).bytes).len()==super::len(old(r).bytes));
+            assert(super::contents(r.bytes).len()==super::len(r.bytes));
+            assert(super::contents(r.bytes).len()==super::contents(old(r).bytes).len()+1);
+            i
+        },
         Err(back)=>{
             let Tracked(reduced)=back.release(Tracked(current),|_:T| ()).unwrap_err();
             assert(reduced.count.value()==s.count.value());
@@ -223,7 +232,7 @@ fn offer_owner<T>(q:&super::Pool<Counted<T>>,Tracked(r):Tracked<&mut super::Righ
 
 verus! {
 #[verifier::spinoff_prover]
-fn burst<T>(value:T,policies:Vec<(u8,bool)>)->(out:(T,usize))
+fn burst<T>(value:T,policies:Vec<(u8,bool)>,flush:bool)->(out:(T,usize))
     requires size_of::<Allocation<T>>()>0,
     ensures out.0==value,out.1<=policies.len(),out.1<=7,
 {
@@ -238,17 +247,26 @@ fn burst<T>(value:T,policies:Vec<(u8,bool)>)->(out:(T,usize))
     }
     let mut i=0usize;
     let mut accepted=0usize;
+    let mut sealed=false;
     while i<policies.len()
-        invariant accepted<=i<=policies.len(),accepted<=7,
-            super::ready(&q,&r),balanced(&r,&owner,&current),
+        invariant accepted<=i<=policies.len(),accepted<=7,accepted==super::len(r.bytes),
+            super::ready(&q,&r),balanced(&r,&owner,&current),sealed==super::closed(r.bytes),
             current.count.value()==accepted+1,current.credit.resource().value().value==value,
         decreases policies.len()-i,
     {
         let (action,policy)=policies[i];
         let Tracked(next)=if action==0 {
             let (won,updated)=offer_owner(&q,Tracked(&mut r),&owner,Tracked(current),policy);
-            if won {accepted+=1;}
+            if won {
+                assert(!sealed);
+                accepted+=1;
+            }
             updated
+        } else if action==3 {
+            let first=seal_owners(&q,Tracked(&mut r),&owner,Tracked(&current));
+            assert(first==!sealed);
+            sealed=true;
+            Tracked(current)
         } else {
             let steal=action!=1;
             let (won,updated)=claim_owner(&q,Tracked(&mut r),&owner,Tracked(current),steal,steal && policy);
@@ -266,6 +284,23 @@ fn burst<T>(value:T,policies:Vec<(u8,bool)>)->(out:(T,usize))
         assert(accepted<=7);
         i+=1;
     }
+    if flush {
+        seal_owners(&q,Tracked(&mut r),&owner,Tracked(&current));
+        let mut remaining=accepted;
+        while remaining>0
+            invariant remaining<=accepted<=7,accepted<=policies.len(),
+                super::ready(&q,&r),balanced(&r,&owner,&current),super::closed(r.bytes),
+                current.count.value()==remaining+1,remaining==super::len(r.bytes),
+                current.credit.resource().value().value==value,
+            decreases remaining,
+        {
+            let (won,Tracked(next))=claim_owner(&q,Tracked(&mut r),&owner,Tracked(current),false,false);
+            assert(won);
+            proof {current=next;}
+            remaining-=1;
+        }
+        assert(current.count.value()==1);
+    }
     let recovered=dispose_owners(q,Tracked(r),owner,Tracked(current));
     (recovered,accepted)
 }
@@ -280,6 +315,8 @@ fn claim_owner<T>(q:&super::Pool<Counted<T>>,Tracked(r):Tracked<&mut super::Righ
     ensures super::ready(q,final(r)),balanced(final(r),root,&out.1@),
         out.1@.credit.resource()==s.credit.resource(),out.1@.free==s.free,
         out.1@.count.value()+(if out.0 {1nat} else {0nat})==s.count.value(),
+        super::closed(final(r).bytes)==super::closed(old(r).bytes),
+        super::len(final(r).bytes)+(if out.0 {1int} else {0int})==super::len(old(r).bytes),
         !out.0 ==> if steal || oldest {super::blocked(old(r).bytes)} else {super::len(old(r).bytes)==0},
 {
     let tracked mut current=s;
@@ -310,5 +347,28 @@ fn claim_owner<T>(q:&super::Pool<Counted<T>>,Tracked(r):Tracked<&mut super::Righ
         }
     }
     (id!=7,Tracked(current))
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn seal_owners<T>(q:&super::Pool<Counted<T>>,Tracked(r):Tracked<&mut super::Rights<Counted<T>>>,
+    root:&Counted<T>,Tracked(s):Tracked<&Pool<T>>)->(out:bool)
+    requires super::ready(q,old(r)),balanced(old(r),root,s),
+    ensures super::ready(q,final(r)),balanced(final(r),root,s),
+        super::closed(final(r).bytes),out==!super::closed(old(r).bytes),
+        super::len(final(r).bytes)==super::len(old(r).bytes),
+{
+    let first=super::shutdown(q,Tracked(&mut *r));
+    proof {
+        super::projection(old(r).bytes);
+        super::projection(r.bytes);
+        scan_change(old(r),r,7,7);
+        assert forall|j:u8| j<7 implies #[trigger] account(r,j,root.ptr.as_ptr(),s) by {
+            assert(account(old(r),j,root.ptr.as_ptr(),s));
+            assert(super::occupied_value(r,j)==super::occupied_value(old(r),j));
+        }
+    }
+    first
 }
 }

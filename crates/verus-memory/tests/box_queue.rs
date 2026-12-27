@@ -441,7 +441,8 @@ fn counted_cell_bursts_recover_every_share() {
     let drops = Arc::new(AtomicUsize::new(0));
     let root = Strong::new(Probe(drops.clone()));
     let loan = &*root;
-    for mask in 0..128u8 {
+    for pattern in 0..=u8::MAX {
+        let mask = pattern & 127;
         let queue = BoxQueue::new();
         for i in 0..7 {
             let item = Box::new(root.clone());
@@ -458,7 +459,7 @@ fn counted_cell_bursts_recover_every_share() {
         drop(rejected);
         let movable = 7 - mask.count_ones();
         for i in 0..movable {
-            let handle = if i % 2 == 0 {
+            let handle = if i & 1 == 0 {
                 queue.try_steal_oldest()
             } else {
                 queue.try_steal()
@@ -478,6 +479,17 @@ fn counted_cell_bursts_recover_every_share() {
         assert!(queue.close());
         assert!(queue.try_push_local(Box::new(root.clone())).is_err());
         assert_eq!(root.strong_count(), queue.len() + 1);
+        assert!(!queue.close());
+        assert!(queue.try_steal().is_none());
+        assert!(queue.try_steal_oldest().is_none());
+        if pattern & 128 != 0 {
+            let pending = queue.len();
+            for remaining in (0..pending).rev() {
+                drop(queue.try_pop().unwrap());
+                assert_eq!(root.strong_count(), remaining + 1);
+            }
+            assert!(queue.try_pop().is_none());
+        }
         drop(queue);
         assert_eq!(root.strong_count(), 1);
         assert_eq!(loan.0.load(Ordering::Relaxed), 0);

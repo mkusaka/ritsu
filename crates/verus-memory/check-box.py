@@ -355,48 +355,26 @@ def verify(directory, verifier, owner):
     command = [verifier, str(target), "--verify-only-module", "counted"]
     target.write_text(source)
     subprocess.run(command, cwd=HERE.parents[1], check=True)
-    skipped = source.replace("let Tracked(rest)=first.release(Tracked(pool),|_:T| ()).unwrap_err()",
-                             "let Tracked(rest):Tracked<Pool<T>>=Tracked(pool)")
-    target.write_text(skipped)
-    mutant = subprocess.run([*command, "--verify-function", "queued_owner"], cwd=HERE.parents[1],
-                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
-            "assert(rest.count.value()==1)" not in mutant.stdout):
-        raise RuntimeError(f"unexpected queue debit mutation: {mutant.stdout}")
-    release = "let Tracked(roots)=anchor.release(Tracked(roots),|_:Slot<T>| ()).unwrap_err();"
-    if source.count(release) != 2:
-        raise ValueError("review queued anchor field releases")
-    target.write_text(source.replace(release, "", 1))
-    mutant = subprocess.run([*command, "--verify-function", "queued_cycle"], cwd=HERE.parents[1],
-                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
-            "assert(roots.count.value()==2 && owners.count.value()==2)" not in mutant.stdout):
-        raise RuntimeError(f"unexpected queue anchor mutation: {mutant.stdout}")
-    release_slot = "let Tracked(rest)=owner.release(Tracked(current),|_:T| ()).unwrap_err();"
-    if source.count(release_slot) != 1:
-        raise ValueError("review physical slot debit")
-    target.write_text(source.replace(release_slot, "let tracked rest=current;"))
-    mutant = subprocess.run([*command, "--verify-function", "dispose_owners"], cwd=HERE.parents[1],
-                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
-            "assert(rest.count.value()+1==before)" not in mutant.stdout):
-        raise RuntimeError(f"unexpected slot debit mutation: {mutant.stdout}")
-    rejection = "let Tracked(reduced)=back.release(Tracked(current),|_:T| ()).unwrap_err();"
-    if source.count(rejection) != 1:
-        raise ValueError("review rejected queue debit")
-    target.write_text(source.replace(rejection, "let tracked reduced=current;"))
-    mutant = subprocess.run([*command, "--verify-function", "offer_owner"], cwd=HERE.parents[1],
-                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
-            "assert(reduced.count.value()==s.count.value())" not in mutant.stdout):
-        raise RuntimeError(f"unexpected rejection debit mutation: {mutant.stdout}")
-    extracted = "let Tracked(rest)=owner.release(Tracked(current),|_item:T| ()).unwrap_err();"
-    if source.count(extracted) != 1:
-        raise ValueError("review claimed queue debit")
-    target.write_text(source.replace(extracted, "let tracked rest=current;"))
-    mutant = subprocess.run([*command, "--verify-function", "claim_owner"], cwd=HERE.parents[1],
-                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
-            "assert(rest.count.value()+1==s.count.value())" not in mutant.stdout):
-        raise RuntimeError(f"unexpected claim debit mutation: {mutant.stdout}")
-    print("Queued owner projection matched. Five omitted debits rejected.")
+    cases = [
+        ("queued_owner", "let Tracked(rest)=first.release(Tracked(pool),|_:T| ()).unwrap_err()",
+         "let Tracked(rest):Tracked<Pool<T>>=Tracked(pool)", "assert(rest.count.value()==1)", 1),
+        ("queued_cycle", "let Tracked(roots)=anchor.release(Tracked(roots),|_:Slot<T>| ()).unwrap_err();",
+         "", "assert(roots.count.value()==2 && owners.count.value()==2)", 2),
+        ("dispose_owners", "let Tracked(rest)=owner.release(Tracked(current),|_:T| ()).unwrap_err();",
+         "let tracked rest=current;", "assert(rest.count.value()+1==before)", 1),
+        ("offer_owner", "let Tracked(reduced)=back.release(Tracked(current),|_:T| ()).unwrap_err();",
+         "let tracked reduced=current;", "assert(reduced.count.value()==s.count.value())", 1),
+        ("claim_owner", "let Tracked(rest)=owner.release(Tracked(current),|_item:T| ()).unwrap_err();",
+         "let tracked rest=current;", "assert(rest.count.value()+1==s.count.value())", 1),
+        ("burst", "Tracked(current),false,false);", "Tracked(current),true,false);", "assert(won)", 1),
+    ]
+    for function, original, replacement, marker, copies in cases:
+        if source.count(original) != copies:
+            raise ValueError(f"review {function} queue transition")
+        target.write_text(source.replace(original, replacement, 1))
+        mutant = subprocess.run([*command, "--verify-function", function], cwd=HERE.parents[1],
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if (not mutant.returncode or "assertion failed" not in mutant.stdout or
+                marker not in mutant.stdout):
+            raise RuntimeError(f"unexpected {function} queue mutation: {mutant.stdout}")
+    print(f"Queued owner projection matched. {len(cases)} debit and service mutations rejected.")

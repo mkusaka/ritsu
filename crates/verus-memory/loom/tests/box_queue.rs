@@ -357,3 +357,49 @@ fn a_full_queue_reuses_only_the_slot_of_the_detached_box() {
         assert_eq!(queue::mask(&q), 127);
     });
 }
+
+#[test]
+fn counted_steal_racing_close_preserves_the_sealed_balance() {
+    use strong::Strong;
+    use sync::atomic::{AtomicUsize, Ordering};
+
+    struct Probe(Arc<AtomicUsize>);
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    for oldest in [false, true] {
+        loom::model(move || {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let root = Strong::new(Probe(drops.clone()));
+            let queue = Arc::new(BoxQueue::new());
+            assert!(queue.try_push_local(Box::new(root.clone())).is_ok());
+            for _ in 0..2 {
+                assert!(queue.try_push(Box::new(root.clone())).is_ok());
+            }
+            let peer = queue.clone();
+            let thief = thread::spawn(move || {
+                let item = if oldest {
+                    peer.try_steal_oldest()
+                } else {
+                    peer.try_steal()
+                };
+                item.is_some()
+            });
+            assert!(queue.close());
+            let pinned = queue.try_pop().unwrap();
+            let won = thief.join().unwrap();
+            assert_eq!(queue.len(), 2 - usize::from(won));
+            assert_eq!(root.strong_count(), queue.len() + 2);
+            let loan = &**pinned;
+            drop(queue);
+            assert_eq!(root.strong_count(), 2);
+            drop(root);
+            assert_eq!(loan.0.load(Ordering::Relaxed), 0);
+            drop(pinned);
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+        });
+    }
+}

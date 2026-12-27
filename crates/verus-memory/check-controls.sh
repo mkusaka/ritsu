@@ -3152,4 +3152,13 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: a winning admission must detach the entry.'
+    cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
+    sed -i 's/if progress {wins=wins+1;}/if progress {failures=failures+1;}/' "$tmp/irc11/slab_observe.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-root --verify-function service_node >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(debt(&next)+wins==debt(&state))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: successful cancellation spends one unit of debt.'
 fi

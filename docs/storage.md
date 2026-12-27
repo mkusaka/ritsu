@@ -4875,3 +4875,55 @@ recycling, closed rejection and exclusive destruction. One borrow
 spans the whole sweep and the final destructor must run exactly
 once. Run with `cargo test -p verus-memory --test box_queue` or the
 equivalent Miri command.
+
+### B412. Preserve every queued owner through repeated closure
+
+The finite counted history now includes shutdown. The first close
+wins once, later closes preserve every cell credit, and no offer
+after closure can succeed. A rejected clone still requires its
+release. All five queue debit mutations use one checker with a
+distinct verifier function and assertion for each missing debit.
+
+### B413. Bound sealed owner service by the exact remaining credits
+
+The counted burst can now close and drain before exclusive drop.
+The packed FIFO length agrees with the physical credit count after
+each history step. Every required owner pop after closure succeeds
+even with pinned entries and returns one share. The loop therefore
+takes exactly the outstanding count, at most seven service steps.
+This conditional bound requires owner service and the absence of
+in-flight reservations.
+
+### B414. Check both termination paths for every affinity mask
+
+The native sweep now exercises direct destruction and sealed FIFO
+drain at each layout. A second close must lose, both thief policies
+must be blocked, and the drain branch spends one credit per remaining
+item before an empty pop. The root continues to own the only payload.
+
+### B415. Resume cancellation from either exact set of node credits
+
+The weak verifier can check a bounded step using the actual count
+permissions and a preserved caller view. It cannot ensure the next
+CAS wins. A failed attempt must retain the same physical allocation
+and stage. A successful cancellation spends both rights of the
+extra group before the sole admission can release the node. This
+continues B404's interrupted states without a replacement owner.
+
+### B416. Account for every bounded service attempt
+
+Service now accepts a finite attempt budget. Every step is either
+a lost debit or spends exactly one of at most two remaining pairs.
+On exhaustion the client returns the exact allocation receipt,
+remaining rights and a view containing the initial view. Two wins
+suffice for destruction from either suspended stage. This bound
+counts wins and failures separately and does not assume scheduling
+fairness or identify a failed CAS value.
+
+### B417. Race a counted thief against sealed owner disposal
+
+The Loom client races both steal policies against close with a pinned
+head and two movable shares. After joining, it checks the exact number
+of physical owners, drops the closed queue with remaining entries,
+then spends the root while a loan from the detached pin remains live.
+Only dropping that pin may run the payload destructor.
