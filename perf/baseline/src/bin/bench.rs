@@ -362,7 +362,8 @@ mod on_proto {
         coop::yield_now,
     };
     use ritsu_core_proto::{
-        runtime::{spawn_local, Builder, LocalTask, Spawner},
+        local::{spawn_local, LocalTask},
+        runtime::{Builder, Spawner},
         source::sleep,
         task::Handle,
     };

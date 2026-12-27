@@ -91,9 +91,13 @@ charges and its sockets do not change.
   beside 32 others, but raised that of the others from 2.9 to 37 µs. The slot is a
   second variant. If it is used, other workers can steal it. Tokio's is private, and
   a task there waits while its worker is stuck, which breaks invariant 7.
-- An idle worker takes half of a FIFO, at most 32. A busy one looks at one other
-  worker every 32 polls. Otherwise the queue of a stuck worker waits for as long as
-  all others are busy.
+- An idle worker takes half of a FIFO, at most 32. A spawn or wake on a worker stays there,
+  and a sleeper is told only if a task waits behind another one.
+- **Changed after the first version:** that rule alone breaks invariant 7. A single task
+  that is queued during a long poll tells nobody, and a sleeper without a limit never
+  looks. So every worker looks at the others once in a millisecond, also from its sleep,
+  and while any worker is awake at least one sleeper has that limit. An idle worker then
+  takes any waiting task. See the [options](task-core-prototype.md#who-helps-a-long-poll).
 - A wake from outside goes to a worker in turn, without a global queue.
 - A sleeper registers, then looks at all queues once more. A wake publishes its work,
   then looks for sleepers, and wakes at most one.
@@ -136,6 +140,7 @@ on drop instead. See [decision 0047](decisions.md#decisions).
 | Even load, against Ritsu now | More than 5% worse |
 | All connections on one worker, throughput | Below 90% of Tokio. Ritsu is at about 52% now |
 | p99 of other workers' sockets while one is blocked | More than twice the present value |
+| Wait of a runnable task that can move, while another worker is idle | More than 2 ms at p99. Added on 2026-12-28 after a review, before the variants were measured |
 | Slot for the latest wake against plain FIFO | p99 of background tasks more than twice as high, or less than 10% gain in a server load |
 | Driver B against A | Over 10% less throughput or 15% higher p99 |
 | Spawn without a limit | Any atomic operation for limits |

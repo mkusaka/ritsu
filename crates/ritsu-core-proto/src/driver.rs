@@ -29,13 +29,7 @@ use crate::{
         Event,
     },
 };
-use std::{
-    collections::BTreeMap,
-    io,
-    sync::Arc,
-    task::Waker,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, io, sync::Arc, task::Waker, time::Instant};
 
 use crate::source::Readiness;
 
@@ -68,7 +62,8 @@ impl Bell {
         Ok(Self::default())
     }
 
-    fn wait(&self, token: &AtomicU8, limit: Option<Duration>) {
+    fn wait(&self, token: &AtomicU8, deadline: Option<Instant>) {
+        let limit = deadline.map(|due| due.saturating_duration_since(sys::time::now()));
         let mut guard = self.lock.lock().unwrap();
         while token.load(SeqCst) == PARKED {
             match limit {
@@ -98,8 +93,7 @@ impl Bell {
         Queue::new().map(Self)
     }
 
-    fn wait(&self, _: &AtomicU8, limit: Option<Duration>) {
-        let deadline = limit.map(|limit| sys::time::now() + limit);
+    fn wait(&self, _: &AtomicU8, deadline: Option<Instant>) {
         self.0
             .wait(&mut Queue::buffer(), &mut Vec::new(), false, deadline);
     }
@@ -275,11 +269,12 @@ impl Driver {
     }
 
     /// Sleep until `unpark`, an event, a deadline or the limit. Returns whether it was
-    /// `unpark`. `left` runs after the role was given up and before any waker.
+    /// `unpark`. `left` runs after the role was given up and before any waker, unless only
+    /// the limit has passed.
     pub(crate) fn park(
         &self,
         worker: usize,
-        limit: Option<Duration>,
+        limit: Option<Instant>,
         scratch: &mut Scratch,
         left: impl FnOnce(),
     ) -> bool {
@@ -301,7 +296,6 @@ impl Driver {
         }
         if in_hub {
             // A timer that is added later and is due earlier sets the token.
-            let limit = limit.map(|limit| sys::time::now() + limit);
             let deadline = [hub.next_deadline(), limit].into_iter().flatten().min();
             hub.queue
                 .wait(&mut scratch.raw, &mut scratch.events, false, deadline);
@@ -311,8 +305,15 @@ impl Driver {
         let woken = seat.token.swap(EMPTY, SeqCst) == NOTIFIED;
         if in_hub {
             self.leave_role(hub);
-            left();
-            hub.deliver(scratch);
+            // After the limit alone the worker still counts as asleep.
+            let due = || {
+                hub.next_deadline()
+                    .is_some_and(|due| due <= sys::time::now())
+            };
+            if woken || !scratch.events.is_empty() || due() {
+                left();
+                hub.deliver(scratch);
+            }
         }
         woken
     }

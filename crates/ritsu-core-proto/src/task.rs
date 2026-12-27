@@ -20,7 +20,7 @@
 //! x86-64 has the same code for every ordering, and arm64 the same as for acquire
 //! and release, except for one load. See `docs/task-core-prototype.md`.
 //!
-//! [`OnThread`] lets a future that is not `Send` use the same storage. It claims to be
+//! `OnThread` lets a future that is not `Send` use the same storage. It claims to be
 //! `Send`, and each access from another thread than the first ends the process. The
 //! scheduler never does that, because it runs and destroys pinned tasks on their worker.
 //!
@@ -53,8 +53,6 @@ use std::{
     // A waker needs this Arc in every build.
     sync::Arc,
     task::{Context, Poll, Wake, Waker},
-    // Not those of a model, because a model runs all its threads on one.
-    thread::{self, ThreadId},
 };
 
 /// Why a task has no output.
@@ -159,59 +157,68 @@ struct Task<F: Future, H> {
     stage: Cell<Stage<F>>,
 }
 
-/// A value that only the thread that made it can touch, drop or poll.
-pub(crate) struct OnThread<T> {
-    // None after `into_inner`.
-    value: Option<T>,
-    thread: ThreadId,
-}
+/// Storage for futures that are not `Send`. The variants with less unsafe code use a
+/// table instead, see `local`.
+#[cfg(not(feature = "checked-cells"))]
+pub(crate) mod on_thread {
+    use super::*;
+    // Not those of a model, because a model runs all its threads on one.
+    use std::thread::{self, ThreadId};
 
-// SAFETY: moving the wrapper to another thread moves bytes and nothing else. Every way to
-// the value checks the thread first, and so does the destructor.
-unsafe impl<T> Send for OnThread<T> {}
+    /// A value that only the thread that made it can touch, drop or poll.
+    pub(crate) struct OnThread<T> {
+        // None after `into_inner`.
+        value: Option<T>,
+        thread: ThreadId,
+    }
 
-impl<T> OnThread<T> {
-    pub(crate) fn new(value: T) -> Self {
-        Self {
-            value: Some(value),
-            thread: thread::current().id(),
+    // SAFETY: moving the wrapper to another thread moves bytes and nothing else. Every way to
+    // the value checks the thread first, and so does the destructor.
+    unsafe impl<T> Send for OnThread<T> {}
+
+    impl<T> OnThread<T> {
+        pub(crate) fn new(value: T) -> Self {
+            Self {
+                value: Some(value),
+                thread: thread::current().id(),
+            }
+        }
+
+        pub(crate) fn into_inner(mut self) -> T {
+            check(self.thread);
+            self.value.take().unwrap_or_else(|| broken())
         }
     }
 
-    pub(crate) fn into_inner(mut self) -> T {
-        check(self.thread);
-        self.value.take().unwrap_or_else(|| broken())
+    fn check(owner: ThreadId) {
+        if thread::current().id() != owner {
+            broken();
+        }
     }
-}
 
-fn check(owner: ThreadId) {
-    if thread::current().id() != owner {
-        broken();
+    impl<F: Future> Future for OnThread<F> {
+        type Output = OnThread<F::Output>;
+
+        fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+            // SAFETY: nothing is moved out of the wrapper here. The value is pinned with it and
+            // only taken out by `into_inner`, which needs a wrapper that is not pinned.
+            let this = unsafe { self.get_unchecked_mut() };
+            check(this.thread);
+            let Some(future) = &mut this.value else {
+                broken()
+            };
+            // SAFETY: as above.
+            let future = unsafe { Pin::new_unchecked(future) };
+            future.poll(context).map(OnThread::new)
+        }
     }
-}
 
-impl<F: Future> Future for OnThread<F> {
-    type Output = OnThread<F::Output>;
-
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        // SAFETY: nothing is moved out of the wrapper here. The value is pinned with it and
-        // only taken out by `into_inner`, which needs a wrapper that is not pinned.
-        let this = unsafe { self.get_unchecked_mut() };
-        check(this.thread);
-        let Some(future) = &mut this.value else {
-            broken()
-        };
-        // SAFETY: as above.
-        let future = unsafe { Pin::new_unchecked(future) };
-        future.poll(context).map(OnThread::new)
-    }
-}
-
-impl<T> Drop for OnThread<T> {
-    fn drop(&mut self) {
-        // Not `is_some`, because that would borrow the future.
-        if let Some(_) = self.value {
-            check(self.thread);
+    impl<T> Drop for OnThread<T> {
+        fn drop(&mut self) {
+            // Not `is_some`, because that would borrow the future.
+            if let Some(_) = self.value {
+                check(self.thread);
+            }
         }
     }
 }

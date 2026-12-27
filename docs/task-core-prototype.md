@@ -94,11 +94,19 @@ contract. The variants share the source and are chosen when the crate is built.
 
 | Variant | Unsafe operations | Allocations on Linux, macOS |
 | --- | --- | --- |
-| Cells without a check, the default | 13 blocks and one `Sync`: 11 accesses to a cell, one pointer, one pin | 1, 1 |
+| Cells without a check, the default | 13 blocks and one `Sync` for tasks. One `Send` and 2 blocks for futures that are not Send | 1, 1 |
 | `checked-cells`: a mutex that is only tried, a conflict ends the process | 1, the pin | 1, 3 |
 | `boxed-futures`: also a box for the future | None | 2, 4 |
 
-macOS allocates each mutex on first use. The Linux numbers of the last two variants are
+**An error that Miri found.** The wrapper for futures that are not Send made a shared
+reference to the whole pinned future to read the thread beside it. That ends the borrows
+that the future keeps into itself, which is undefined behaviour. The first builds used
+this wrapper in every variant, so all of them had the error. The two variants with
+less unsafe code now keep such futures in a safe table of the thread, with 3 allocations
+in place of 1, and cannot have it.
+
+macOS allocates each mutex on first use. The kqueue call on macOS is one more unsafe
+operation in every variant. The same call exists in ritsu. The Linux numbers of the last two variants are
 derived and will be measured with the benchmark.
 
 **Rule, fixed on 2026-12-27 before any time was measured.** The variant with one unsafe
@@ -116,8 +124,8 @@ list of the tasks that were spawned there. See the rules at the top of
 | Spawn or wake on a worker | It stays there. A sleeper is called only if a task waits behind another one |
 | Wake from outside | The workers in turn. The chosen one is woken if it sleeps |
 | Search | Half of a queue, at most 32. While one worker searches, no other is called |
-| Stuck worker | It has not ended a turn between two looks. A busy peer looks every 32 turns, and at least one sleeper every 5 ms while anyone is awake. Then even the last task is taken. The rules are at `Shared::watch` |
-| Idle process | No periodic wakes. The watching sleeper rests after 5 ms in which all slept |
+| Long poll | Every worker looks at the others once in a millisecond. An idle one takes any waiting task, a busy one helps only a worker that is still in the same turn. At least one sleeper has this limit while anyone is awake, see `Shared::watch` |
+| Idle process | No periodic wakes. The watching sleeper has no limit while all sleep |
 | End of a worker | It refuses new tasks, aborts those in its list and stays until its queue is empty and its pinned tasks are gone. Later wakes go to other workers, or destroy the task if none is left |
 | Pinned against movable | They alternate |
 
@@ -168,9 +176,21 @@ could use the watcher.
 
 - **Checks:** in the simulation, workers now sleep by its clock. The first seed of the
   new test finds the old fault.
+- **General property:** the random trees of tasks now contain polls that wait for a task
+  which they have just queued. With one worker free, everything has to end. This finds
+  the old fault at seed 15.
 - **Protocol:** every sleep starts with a limit, one sleeper keeps it, and a watcher that
-  leaves wakes another one. It has slept for 5 ms by then, so this happens at most 200
-  times a second.
+  leaves wakes another one.
+
+### Who helps a long poll
+
+| Option | Idea | State |
+| --- | --- | --- |
+| A, `tell-always` | Every task that is queued during a turn wakes a sleeper | Built for comparison |
+| B | Workers look at each other once in a millisecond | In use |
+| C | The owner tells a sleeper once its turn has lasted long | Ruled out. A stuck owner cannot tell anyone |
+
+Counts and times for A and B, and for looks every 1, 2 and 5 ms, follow with the next run.
 
 ### Checks
 

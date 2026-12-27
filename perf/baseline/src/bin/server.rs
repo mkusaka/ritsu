@@ -43,6 +43,13 @@ fn commands(mut noise: impl FnMut()) {
     for line in std::io::stdin().lock().lines() {
         match line.unwrap().as_str() {
             "noise" => noise(),
+            #[cfg(feature = "proto-counters")]
+            "counts" => {
+                for (name, value) in ritsu_core_proto::runtime::counts() {
+                    println!("count {name} {value}");
+                }
+                println!("counted");
+            }
             "quit" => break,
             other => panic!("unknown command {other}"),
         }
@@ -252,7 +259,10 @@ mod on_proto {
     }
 
     pub fn run(workers: usize, payload: usize, mode: &str) {
-        let runtime = Builder::new(workers).build().unwrap();
+        let every = std::env::var("PROTO_WATCH_US").ok();
+        let every = every.map_or(1000, |text| text.parse().unwrap());
+        let every = Some(Duration::from_micros(every));
+        let runtime = Builder::new(workers).watch(every).build().unwrap();
         runtime.spawn(accept(payload)).detach();
         commands(|| match mode {
             "busy" => runtime

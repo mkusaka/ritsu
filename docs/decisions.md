@@ -120,6 +120,7 @@ row itself only when new evidence confirms or refines it.
 | 0089 | 2026-12-27 | One vectored write for the head and a body above 512 bytes of an HTTP response | adopted | Sockets and TLS take both at once, so a large body needs one call less and a body up to 8 KiB no copy. Streams without vectored writes get a copy up to 8 KiB as before. | [tests](../crates/ritsu-http/tests/server.rs) |
 | 0090 | 2026-12-27 | WebSocket payloads are masked while they are copied, with extend over flat_map | adopted | For 16 KiB it takes 261 ns, a copy and a second pass 593, blocks of 16 bytes 471, blocks of 256 bytes 721, and zeroed memory first 387 (best of 300 rounds, macOS arm64). It needs no unsafe code, because the iterators have a known length. | [code](../crates/ritsu-ws/src/frame.rs) |
 | 0091 | 2026-12-27 | An idle WebSocket keeps at most 1 KiB of input memory | adopted | Its own buffer of 16 KiB was most of the 19.4 KB of an idle connection, which takes 3.0 KB with AsyncRead::read_append. An echo still allocates once, for the message. | [limits](../perf/baseline/limits.csv) |
+| 0092 | 2026-12-28 | Every worker looks at the others once in a millisecond | open | A task queued during a long poll told nobody, and two alternatives are compared with it: tell a sleeper about every task, which costs a wake each time, and let the owner tell later, which a stuck owner cannot do. | [options](task-core-prototype.md#who-helps-a-long-poll) |
 
 ## Sources that disagree
 

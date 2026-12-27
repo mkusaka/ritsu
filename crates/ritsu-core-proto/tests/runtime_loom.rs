@@ -24,7 +24,7 @@ fn a_task_from_outside_wakes_a_worker() {
     // Two workers and two preemptions take minutes.
     for (workers, preemptions) in [(1, 3), (2, 1)] {
         model(preemptions, move || {
-            let runtime = Builder::new(workers).watch(false).build().unwrap();
+            let runtime = Builder::new(workers).watch(None).build().unwrap();
             assert_eq!(block_on(runtime.spawn(async { 3 })).unwrap(), 3);
         });
     }
@@ -33,7 +33,7 @@ fn a_task_from_outside_wakes_a_worker() {
 #[test]
 fn a_wake_reaches_a_task_whose_worker_goes_to_sleep() {
     model(2, || {
-        let runtime = Builder::new(1).watch(false).build().unwrap();
+        let runtime = Builder::new(1).watch(None).build().unwrap();
         // The lock belongs to Loom, because it orders the flag and the waker.
         let slot: Arc<Mutex<(bool, Option<Waker>)>> = Arc::new(Mutex::new((false, None)));
         let place = slot.clone();
@@ -60,7 +60,7 @@ fn a_wake_reaches_a_task_whose_worker_goes_to_sleep() {
 #[test]
 fn the_end_races_with_a_spawn() {
     model(2, || {
-        let runtime = Builder::new(1).watch(false).build().unwrap();
+        let runtime = Builder::new(1).watch(None).build().unwrap();
         let spawner = runtime.spawner();
         let other = thread::spawn(move || spawner.spawn(std::future::pending::<()>()));
         drop(runtime);

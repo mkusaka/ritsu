@@ -231,9 +231,53 @@ mod on_proto {
         }
     }
 
+    /// How long a task waits that is queued during a turn that never ends without it. The
+    /// peer is idle and had time to fall asleep. Prints microseconds.
+    async fn rescue(count: usize) {
+        let mut waits = Vec::with_capacity(count);
+        for round in 0..count {
+            sleep(Duration::from_millis(round as u64 % 7)).await;
+            let start = std::time::Instant::now();
+            let (done, wait) = std::sync::mpsc::channel();
+            let child = async move { done.send(start.elapsed()).unwrap() };
+            Spawner::current().unwrap().spawn(child).detach();
+            waits.push(wait.recv().unwrap());
+        }
+        waits.sort_unstable();
+        let at = |share: f64| waits[(count as f64 * share) as usize].as_secs_f64() * 1e6;
+        println!("{:.0},{:.0},{:.0}", at(0.5), at(0.99), at(0.999));
+    }
+
+    fn compute(count: usize) {
+        let end = std::time::Instant::now() + Duration::from_millis(count as u64);
+        while std::time::Instant::now() < end {
+            std::hint::spin_loop();
+        }
+    }
+
     pub fn run(work: &str, count: usize) {
-        let runtime = Builder::new(WORKERS).build().unwrap();
+        let every = std::env::var("PROTO_WATCH_US").ok();
+        let every = every.map_or(1000, |text| text.parse().unwrap());
+        let every = Some(Duration::from_micros(every));
+        let runtime = Builder::new(WORKERS).watch(every).build().unwrap();
         match work {
+            "rescue" => runtime.block_on(runtime.spawn(rescue(count))).unwrap(),
+            // Calls while one worker computes and the other is idle, for each ms.
+            "beside" => {
+                let task = runtime.spawn(async move { compute(count) });
+                runtime.block_on(task).unwrap();
+            }
+            // Calls of an idle runtime for each ms.
+            "idle" => thread::sleep(Duration::from_millis(count as u64)),
+            "spawn" => {
+                let task = runtime.spawn(async move {
+                    for _ in 0..count {
+                        let spawner = Spawner::current().unwrap();
+                        spawner.spawn(async {}).await.unwrap();
+                    }
+                });
+                runtime.block_on(task).unwrap();
+            }
             "echo" | "accept" => {
                 runtime.spawn(accept()).detach();
                 until_closed();

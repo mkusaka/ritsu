@@ -650,8 +650,9 @@ fn sizes() {
 mod on_proto {
     use super::*;
     use ritsu_core_proto::{
+        local::{spawn_local, LocalTask},
         net::TcpStream as Stream,
-        runtime::{spawn_local, Builder, LocalTask, Spawner},
+        runtime::{Builder, Spawner},
         source::sleep,
         task::Handle,
     };

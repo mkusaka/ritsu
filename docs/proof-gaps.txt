@@ -22,10 +22,10 @@ direct  crates/ritsu-core-proto/src/idle.rs found
 direct  crates/ritsu-core-proto/src/idle.rs leave
 direct  crates/ritsu-core-proto/src/park.rs unpark
 direct  crates/ritsu-core-proto/src/runtime.rs close
+direct  crates/ritsu-core-proto/src/runtime.rs count
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
 direct  crates/ritsu-core-proto/src/runtime.rs drop
 direct  crates/ritsu-core-proto/src/runtime.rs end
-direct  crates/ritsu-core-proto/src/runtime.rs keep_watch
 direct  crates/ritsu-core-proto/src/runtime.rs nearest
 direct  crates/ritsu-core-proto/src/runtime.rs next_home
 direct  crates/ritsu-core-proto/src/runtime.rs offer

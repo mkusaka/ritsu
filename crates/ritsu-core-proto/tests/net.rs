@@ -197,3 +197,20 @@ fn many_timers_fire_in_time() {
         });
     });
 }
+
+#[test]
+#[cfg(feature = "counters")]
+fn an_idle_runtime_with_a_socket_rests() {
+    within(|| {
+        let runtime = Builder::new(2).build().unwrap();
+        let (send, address) = mpsc::channel();
+        runtime.spawn(serve(send)).detach();
+        let _client = connect(address.recv().unwrap());
+        let looks = || ritsu_core_proto::runtime::counts()[4].1;
+        thread::sleep(Duration::from_millis(300));
+        let before = looks();
+        thread::sleep(Duration::from_millis(300));
+        // Other tests of this process are excluded by --test-threads 1.
+        assert_eq!(looks(), before, "nobody looks while all sleep");
+    });
+}

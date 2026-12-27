@@ -1,6 +1,7 @@
 //! The scheduler with threads of the operating system.
 use ritsu_core_proto::{
-    runtime::{block_on, spawn_local, Builder, Runtime, Spawner, Stuck},
+    local::spawn_local,
+    runtime::{block_on, Builder, Runtime, Spawner, Stuck},
     scope::Scope,
     task::JoinError,
 };
@@ -238,7 +239,7 @@ fn a_panic_ends_one_task_only() {
 #[test]
 fn wakes_from_other_threads_are_not_lost() {
     within(|| {
-        let runtime = Builder::new(3).watch(false).build().unwrap();
+        let runtime = Builder::new(3).watch(None).build().unwrap();
         for _ in 0..if cfg!(miri) { 5 } else { 2000 } {
             let ready = Arc::new(AtomicBool::new(false));
             let (send, waker) = mpsc::channel();

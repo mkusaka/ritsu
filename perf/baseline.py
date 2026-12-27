@@ -48,12 +48,14 @@ RUST = os.environ.get("BASELINE_RUST", "1.101.0")
 RUNTIMES = ("ritsu", "tokio", "smol", "go")
 RUST_RUNTIMES = RUNTIMES[:3]
 # Variants of the prototype in crates/ritsu-core-proto and their features. Each is the
-# same source, built into a directory of its own. Name them with --runtimes.
+# same source, built into a directory of its own. Name them with --runtimes. A suffix as in
+# proto-a@2000 sets how often a worker looks at the others, in microseconds.
 PROTOTYPES = {
     "proto-a": "proto", "proto-b": "proto-shared", "proto-a-slot": "proto-slot",
     "proto-a-checked": "proto-checked", "proto-a-boxed": "proto-boxed", "proto-a-patient": "proto-patient",
     "proto-b-slot": "proto-shared-slot", "proto-b-checked": "proto-shared-checked",
     "proto-b-boxed": "proto-shared-boxed", "proto-b-patient": "proto-shared-patient",
+    "proto-a-tell": "proto-tell", "proto-b-tell": "proto-shared-tell",
 }
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 FRAME = bytes(64)
@@ -71,19 +73,26 @@ def build():
     run("go", "build", "-o", RELEASE / "baseline-go", ".", cwd=HOME / "go")
 
 
-def build_prototypes(runtimes):
-    for name in runtimes:
+def is_prototype(runtime):
+    return runtime.partition("@")[0] in PROTOTYPES
+
+
+def build_prototypes(runtimes, counters=False):
+    for name in dict.fromkeys(name.partition("@")[0] for name in runtimes):
         if name in PROTOTYPES:
-            run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bins", "--features", PROTOTYPES[name],
-                "--target-dir", HOME / "target" / name, cwd=HOME)
+            features = PROTOTYPES[name] + (",proto-counters" if counters else "")
+            run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bins", "--features", features,
+                "--target-dir", HOME / "target" / (name + "-counters" * counters), cwd=HOME)
 
 
-def program(kind, runtime):
+def program(kind, runtime, counters=False):
     """The command that starts one runtime."""
     if runtime == "go":
         return [RELEASE / "baseline-go", kind]
-    if runtime in PROTOTYPES:
-        return [HOME / "target" / runtime / "release" / kind, "proto"]
+    if is_prototype(runtime):
+        name, _, watch = runtime.partition("@")
+        command = [HOME / "target" / (name + "-counters" * counters) / "release" / kind, "proto"]
+        return ["env", f"PROTO_WATCH_US={watch}", *command] if watch else command
     return [RELEASE / kind, runtime]
 
 
@@ -430,7 +439,7 @@ def measure(options):
         writer.writerow(("scenario", "runtime", "round", "metric", "value"))
         for case in cases:
             able = case[4] if group == "micro" else RUNTIMES
-            runtimes = tuple(name for name in options.runtimes if name in able or name in PROTOTYPES)
+            runtimes = tuple(name for name in options.runtimes if name in able or is_prototype(name))
             for number in range(options.rounds):
                 turn = (number + options.host) % len(runtimes)
                 for runtime in runtimes[turn:] + runtimes[:turn]:
@@ -468,17 +477,27 @@ def verdict(values, scene, metric, other, hosts):
 def prototype_counts(options):
     """Counts of the prototype beside those of Ritsu and Tokio. They have no limits yet."""
     build()
-    names = [name for name in options.runtimes if name in PROTOTYPES]
+    names = [name for name in options.runtimes if is_prototype(name)]
     build_prototypes(names)
     rows = [row for row in allocations() if row[1] in ("ritsu", "tokio")]
     for name in names:
         for work in (["proto"], ["memory", "proto"]):
-            lines = run(HOME / "target" / name / "release" / "counts", *work, timeout=600).splitlines()
+            command = [*program("counts", name)[:-1], *work]
+            lines = run(*command, timeout=600).splitlines()
             rows += [(metric, name, float(value)) for metric, _, value in csv.reader(lines)]
     details = []
     if LINUX:
         found, details = system_calls(("ritsu", "tokio", *names))
         rows += found
+        for work, metric, n in (("spawn", "spawn_on_worker", 20_000), ("beside", "ms_beside_a_busy_worker", 500),
+                                ("idle", "ms_of_an_idle_runtime", 500)):
+            for name in names:
+                once, twice = traced(name, work, n), traced(name, work, 2 * n)
+                calls = sum(twice.values()) - sum(once.values())
+                rows.append((f"system_calls/{metric}", name, calls / n))
+    for name in names:
+        waits = run(*program("probe", name), "rescue", 2000, timeout=300).strip().split(",")
+        rows += [(f"rescue/{part}/us", name, float(value)) for part, value in zip(("p50", "p99", "p99.9"), waits)]
     table = {}
     for metric, runtime, value in rows:
         table.setdefault(metric, {})[runtime] = value
@@ -492,6 +511,40 @@ def prototype_counts(options):
         print("| " + " | ".join(line) + " |")
 
 
+def prototype_work(options):
+    """What a worker did for each reply: moves, calls, handovers, sleeps and looks."""
+    run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
+    names = [name for name in options.runtimes if is_prototype(name)]
+    build_prototypes(names, counters=True)
+    cpus = defaults.cpu_sets()
+    print("\n| Scenario | Runtime | Replies | Per reply |\n| --- | --- | ---: | --- |")
+    for case in [case for cases in SOCKETS.values() for case in cases if re.fullmatch(options.only, case[0])]:
+        name, conns, payload, load, mode = case
+        for runtime in names:
+            server = defaults.Child(cpus[0], *program("server", runtime, counters=True), WORKERS, payload, mode)
+            client = None
+            try:
+                address, _ = server.expect("listening")
+                client = defaults.Child(cpus[1], defaults.BIN / "defaults_client", f"tcp:{address[0]}",
+                                        conns, payload, load, WARM, WINDOW)
+                client.expect("connected")
+                server.send("noise")
+                client.send("go")
+                seen = []
+                for word in ("begin", "end"):
+                    client.expect(word)
+                    server.send("counts")
+                    seen.append({line[1]: int(line[2]) for line in server.expect("counted")[1] if line[0] == "count"})
+                _, lines = client.expect("done")
+            finally:
+                for child in (server, client):
+                    if child:
+                        child.close()
+            replies = next(int(line[1]) for line in lines if line[0] == "replies")
+            text = ", ".join(f"{what} {(seen[1][what] - seen[0][what]) / replies:.4f}" for what in seen[0])
+            print(f"| {name} | {runtime} | {replies:,} | {text} |", flush=True)
+
+
 def compare(options):
     """Each prototype against Ritsu and Tokio: the median of the ratios within a round, for each host."""
     values, order, hosts = {}, {}, {}
@@ -503,8 +556,8 @@ def compare(options):
                 order.setdefault(key, None)
                 hosts.setdefault(key, {})[host] = None
                 values.setdefault((*key, row["runtime"], host), {})[int(row["round"])] = float(row["value"])
-    names = [name for name in options.runtimes if name in PROTOTYPES]
-    known = [name for name in options.runtimes if name not in PROTOTYPES]
+    names = [name for name in options.runtimes if is_prototype(name)]
+    known = [name for name in options.runtimes if not is_prototype(name)]
     print("Medians of the hosts. In brackets, the ratio to Ritsu and to Tokio, lowest to highest host.\n")
     print("| Scenario | Metric | " + " | ".join(known + names) + " |\n| --- | --- |" + " ---: |" * len(known + names))
     for key in order:
@@ -513,7 +566,7 @@ def compare(options):
             medians = [statistics.median(rounds.values()) for host in hosts[key]
                        if (rounds := values.get((*key, name, host)))]
             text = show(statistics.median(medians)) if medians else ""
-            for other in ("ritsu", "tokio") if name in PROTOTYPES else ():
+            for other in ("ritsu", "tokio") if is_prototype(name) else ():
                 ratios = []
                 for host in hosts[key]:
                     ours, theirs = (values.get((*key, one, host), {}) for one in (name, other))
@@ -582,7 +635,7 @@ def report(options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("group", choices=["counts", "micro", *SOCKETS, "plan", "report", "tighten",
-                                          "prototype-counts", "compare"])
+                                          "prototype-counts", "prototype-work", "compare"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
     parser.add_argument("--rounds", type=int, default=5)
@@ -592,11 +645,13 @@ def main():
     parser.add_argument("--runtimes", type=lambda text: tuple(text.split(",")), default=RUNTIMES,
                         help="runtimes to measure, such as ritsu,tokio,proto-a")
     options = parser.parse_args()
-    unknown = set(options.runtimes) - set(RUNTIMES) - set(PROTOTYPES)
+    unknown = {name for name in options.runtimes if name not in RUNTIMES and not is_prototype(name)}
     if unknown:
         parser.error(f"unknown runtimes: {', '.join(sorted(unknown))}")
     if options.group == "prototype-counts":
         return prototype_counts(options)
+    if options.group == "prototype-work":
+        return prototype_work(options)
     if options.group == "compare":
         return compare(options)
     if options.group == "plan":

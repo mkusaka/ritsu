@@ -38,6 +38,14 @@ impl<T> Slab<T> {
         }
     }
 
+    #[cfg(feature = "checked-cells")]
+    pub(crate) fn get_mut(&mut self, slot: u32) -> Option<&mut T> {
+        match self.entries.get_mut(slot as usize) {
+            Some(Entry::Full(value)) => Some(value),
+            _ => None,
+        }
+    }
+
     pub(crate) fn remove(&mut self, slot: u32) -> Option<T> {
         let entry = self.entries.get_mut(slot as usize)?;
         if matches!(entry, Entry::Free(_)) {

@@ -6,6 +6,7 @@
 
 mod driver;
 mod idle;
+pub mod local;
 #[cfg(not(ritsu_model))]
 pub mod net;
 mod park;

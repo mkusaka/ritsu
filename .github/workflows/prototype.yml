@@ -23,7 +23,7 @@ jobs:
   checks:
     # No time counts for a version that fails here.
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:
@@ -31,9 +31,12 @@ jobs:
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
       - name: Histories, Loom, simulation and sockets of every variant
         run: |
-          for variant in '' checked-cells boxed-futures wake-slot patient-call shared-driver; do
+          for variant in '' checked-cells boxed-futures wake-slot patient-call tell-always shared-driver; do
             features=${variant:+$variant,ritsu-core-loom/$variant,ritsu-core-shuttle/$variant}
             cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$features"
+          done
+          for variant in counters counters,shared-driver; do
+            cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$variant" --test net -- --test-threads 1
           done
       - run: |
           rustup toolchain install nightly --profile minimal --component miri
@@ -49,6 +52,7 @@ jobs:
           set -o pipefail
           command -v strace || sudo apt-get install -y strace
           python3 perf/baseline.py prototype-counts --runtimes "$RUNTIMES" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 perf/baseline.py prototype-work --runtimes "$RUNTIMES" --only 'closed-64-64|closed-1000-64|paced-64|even-paced|busy-worker|blocked-worker' | tee -a "$GITHUB_STEP_SUMMARY"
   measure:
     runs-on: ubuntu-24.04
     timeout-minutes: 60

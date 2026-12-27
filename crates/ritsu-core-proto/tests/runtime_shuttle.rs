@@ -93,9 +93,17 @@ impl Drop for Alive {
 
 // A tree of tasks that spawn, yield, wait for each other, cancel and detach. Every one
 // has to end, and every future has to be destroyed.
-fn tree(mut rng: Rng) {
-    let workers = 1 + rng.below(3);
-    let runtime = Builder::new(workers).watch(false).build().unwrap();
+//
+// With `block`, some turns wait inside a poll for a task that they have just queued. At
+// least one worker stays free of that. So everything ends only if no task waits forever
+// while a worker is idle.
+fn tree(world: &World, mut rng: Rng, block: bool) {
+    let workers = 1 + usize::from(block) + rng.below(3);
+    let clock = block.then(|| Clock::start(world));
+    let builder = Builder::new(workers);
+    let runtime = if block { builder } else { builder.watch(None) };
+    let runtime = runtime.build().unwrap();
+    let blocked = Arc::new(AtomicUsize::new(if block { 0 } else { workers }));
     let alive = Arc::new(AtomicUsize::new(0));
     let count = 1 + rng.below(4);
     let mut roots = Vec::new();
@@ -105,16 +113,29 @@ fn tree(mut rng: Rng) {
         gates.push(gate.clone());
         let (steps, seed) = (rng.below(4), rng.below(1 << 20) as u64);
         let guard = Alive::new(&alive);
-        let alive = alive.clone();
+        let (alive, blocked) = (alive.clone(), blocked.clone());
         roots.push(runtime.spawn(async move {
             let _guard = guard;
             let mut rng = Rng::new(seed);
             let mut children: Vec<Handle<usize>> = Vec::new();
             for _ in 0..steps {
-                match rng.below(5) {
+                match rng.below(if block { 7 } else { 5 }) {
                     0 => yield_now().await,
                     1 => gate.passed().await,
                     2 => drop(children.pop()),
+                    5 | 6 => {
+                        if blocked.fetch_add(1, SeqCst) + 1 < workers {
+                            let gate = Arc::new((Mutex::new(false), shuttle::sync::Condvar::new()));
+                            let open = gate.clone();
+                            let child = Spawner::current().unwrap().spawn(async move {
+                                *open.0.lock().unwrap() = true;
+                                open.1.notify_all();
+                            });
+                            block_until(&gate);
+                            child.await.unwrap();
+                        }
+                        blocked.fetch_sub(1, SeqCst);
+                    }
                     3 => {
                         if let Some(child) = children.pop() {
                             assert_eq!(child.await.unwrap(), 7);
@@ -148,16 +169,26 @@ fn tree(mut rng: Rng) {
     });
     opener.join().unwrap();
     drop(runtime);
+    if let Some(clock) = clock {
+        clock.stop();
+    }
     assert_eq!(alive.load(SeqCst), 0);
 }
 
-simulate!(every_task_of_a_tree_ends, (150, 25), CALM, |_, rng| tree(
-    rng
-));
+simulate!(every_task_of_a_tree_ends, (150, 25), CALM, |world, rng| {
+    tree(&world, rng, false)
+});
+
+simulate!(
+    no_task_waits_forever_while_a_worker_is_idle,
+    (100, 15),
+    CALM,
+    |world, rng| tree(&world, rng, true)
+);
 
 // Wakes, spawns and cancellations from outside while the workers end.
 fn closing(mut rng: Rng) {
-    let runtime = Builder::new(1 + rng.below(3)).watch(false).build().unwrap();
+    let runtime = Builder::new(1 + rng.below(3)).watch(None).build().unwrap();
     let alive = Arc::new(AtomicUsize::new(0));
     let spawner = runtime.spawner();
     let gates: Vec<_> = (0..3).map(|_| Gate::new()).collect();
@@ -222,7 +253,7 @@ async fn write_all(socket: &mut Io<Socket>, mut bytes: &[u8], shortcut: bool) ->
 // back and close. Every byte has to come back, and every task has to see the end.
 fn echo(world: &World, mut rng: Rng, shortcut: bool) {
     let workers = 1 + rng.below(2);
-    let runtime = Builder::new(workers).watch(false).build().unwrap();
+    let runtime = Builder::new(workers).watch(None).build().unwrap();
     let mut tasks = Vec::new();
     let mut clients = Vec::new();
     for _ in 0..1 + rng.below(2) {
@@ -290,7 +321,7 @@ simulate!(
 
 // Sleeps of tasks and of a thread outside. The clock moves only when somebody waits.
 fn timers(world: &World, mut rng: Rng) {
-    let runtime = Builder::new(1 + rng.below(2)).watch(false).build().unwrap();
+    let runtime = Builder::new(1 + rng.below(2)).watch(None).build().unwrap();
     let begin = world.now();
     let mut tasks: Vec<Handle<()>> = Vec::new();
     for _ in 0..1 + rng.below(3) {
@@ -425,6 +456,8 @@ simulate!(
             });
             // Now the source belongs to this worker, or to another one that took the task.
             while !reading.load(SeqCst) {
+                // Half of the seeds prefer one thread until it yields.
+                thread::yield_now();
                 yield_now().await;
             }
             client.try_write(&[1]).unwrap();
@@ -461,7 +494,7 @@ simulate!(
     NOISY,
     |world, rng| {
         let mut rng = rng;
-        let runtime = Builder::new(1 + rng.below(2)).watch(false).build().unwrap();
+        let runtime = Builder::new(1 + rng.below(2)).watch(None).build().unwrap();
         let (server, client) = world.pair(2);
         let task = runtime.spawn(async move {
             let mut server = Io::new(server);
