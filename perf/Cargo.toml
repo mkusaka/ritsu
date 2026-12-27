@@ -23,6 +23,10 @@ event-listener = "5"
 parking = "2"
 piper = "0.2"
 
+# Only for the timer flags that rustix does not offer.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [features]
 native-files = ["ritsu/uring"]
 inline-readiness = ["ritsu/inline-readiness"]
