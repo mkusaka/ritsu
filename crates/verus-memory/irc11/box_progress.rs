@@ -30,21 +30,36 @@ proof fn terminal<T>(s:Machine<T>)
     }
 }
 
+// Account for one transition without the facts about all the others. The
+// action at i mentions the state at i+1, which would lead to the next action.
+proof fn closing_step<T>(r:Run,s:Machine<T>,i:nat)
+    requires closing(s),s.b.ledger.auth@==(r.states)(i),
+        closing_action((r.states)(i),(r.states)(i+1),(r.dispatch)(i)),
+    ensures step(r,i),
+        (r.dispatch)(i).is_some() ==> at(r,i+1)+1==at(r,i),
+{
+    let a=(r.states)(i);
+    let b=(r.states)(i+1);
+    if let Some(k)=(r.dispatch)(i) {
+        account(a,k,b[k]);
+        assert(units(a[k])==units(b[k])+1);
+    }
+}
+
 proof fn completed<T>(r:Run,s:spec_fn(nat)->Machine<T>)->(end:nat)
     requires forall|i:nat| #[trigger] closing(s(i)) && s(i).b.ledger.auth@==(r.states)(i),
         forall|i:nat| #[trigger] closing_action((r.states)(i),(r.states)(i+1),(r.dispatch)(i)),
         forall|i:nat| #[trigger] fair(r,i),
     ensures forall|i:nat|i>=end ==> #[trigger] empty(s(i)),
 {
+    hide(closing);
+    hide(closing_action);
+    hide(step);
+    hide(empty);
     assert forall|i:nat| #[trigger] step(r,i) by {
         assert(closing(s(i)));
-        let a=(r.states)(i);
-        let b=(r.states)(i+1);
-        assert(closing_action(a,b,(r.dispatch)(i)));
-        if let Some(k)=(r.dispatch)(i) {
-            account(a,k,b[k]);
-            assert(units(a[k])==units(b[k])+1);
-        }
+        assert(closing_action((r.states)(i),(r.states)(i+1),(r.dispatch)(i)));
+        closing_step(r,s(i),i);
     }
     let end=finish(r,0);
     assert forall|i:nat|i>=end implies #[trigger] empty(s(i)) by {

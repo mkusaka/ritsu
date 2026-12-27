@@ -48,13 +48,7 @@ proof fn settle<T>(q:&Queue<T>,r:Run,s:spec_fn(nat)->Machine<T>)->(end:nat)
     assert forall|i:nat| #[trigger] decreases_on_work(r,i) by {
         persistent(r,s,i);
         assert(follows(s(i),s(i+1),(r.dispatch)(i)));
-        let a=(r.states)(i);
-        let b=(r.states)(i+1);
-        assert(closing_action(a,b,(r.dispatch)(i)));
-        if let Some(k)=(r.dispatch)(i) {
-            account(a,k,b[k]);
-            assert(units(a[k])==units(b[k])+1);
-        }
+        closing_step(r,s(i),i);
     }
     let end=last_change(r,0);
     assert forall|i:nat|i>=end implies #[trigger] settled(q,s(i)) by {

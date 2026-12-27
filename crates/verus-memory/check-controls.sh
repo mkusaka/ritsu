@@ -1459,7 +1459,7 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     sed -i 's/a\[k\]!=Phase::Free \&\& b\[k\]!=Phase::Published/b[k]!=Phase::Published/' "$tmp/irc11/box_board.rs"
-    if "$IRC11_VERUS" "$tmp/irc11/box_progress.rs" --verify-root --verify-function completed >"$tmp/log" 2>&1 ||
+    if "$IRC11_VERUS" "$tmp/irc11/box_progress.rs" --verify-root --verify-function closing_step >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(units(a[k])==units(b[k])+1)' "$tmp/log"; then
         cat "$tmp/log" >&2
