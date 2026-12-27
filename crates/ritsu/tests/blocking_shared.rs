@@ -12,8 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[path = "support/backends.rs"]
-mod backends;
+#[path = "support/runtimes.rs"]
+mod runtimes;
 
 const LONG: Duration = Duration::from_secs(60);
 
@@ -46,7 +46,7 @@ fn it_serves_every_executor_and_returns_panics() {
     let inner = error.into_inner().unwrap();
     assert!(inner.downcast::<JoinError>().unwrap().is_panic());
 
-    for start in backends::ALL {
+    for start in runtimes::ALL {
         let rt = start(2, 4).unwrap();
         let (retired, dropped) = mpsc::channel();
         let task = rt.spawn(async move {
@@ -75,7 +75,7 @@ fn it_serves_every_executor_and_returns_panics() {
 
 #[test]
 fn a_runtime_does_not_wait_for_the_shared_pool() {
-    for start in backends::ALL {
+    for start in runtimes::ALL {
         let rt = start(1, 1).unwrap();
         let (started, wait) = mpsc::channel();
         let (release, gate) = mpsc::channel::<()>();

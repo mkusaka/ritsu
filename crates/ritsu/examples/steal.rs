@@ -1,6 +1,4 @@
 //! Compare identical skewed submissions with fixed and movable placement.
-#[path = "../tests/support/backends.rs"]
-mod backends;
 use ritsu::{LocalExecutor, Runtime};
 use std::hint::black_box;
 use std::time::Instant;
@@ -35,25 +33,10 @@ fn batch(rt: &Runtime, ex: &LocalExecutor) -> (u128, usize) {
 }
 
 fn main() {
-    #[cfg(target_has_atomic = "64")]
-    if std::env::args().any(|arg| arg == "--tickets") {
-        compare(
-            Runtime::with_work_stealing(2, WIDTH).unwrap(),
-            backends::ticket(2, WIDTH).unwrap(),
-            "sample,stealing_ns,tickets_ns",
-        );
-        return;
-    }
-    compare(
-        Runtime::new(2, WIDTH).unwrap(),
-        Runtime::with_work_stealing(2, WIDTH).unwrap(),
-        "sample,fixed_ns,stealing_ns",
-    );
-}
-
-fn compare(reference: Runtime, candidate: Runtime, header: &str) {
+    let reference = Runtime::new(2, WIDTH).unwrap();
+    let candidate = Runtime::with_work_stealing(2, WIDTH).unwrap();
     let ex = LocalExecutor::new();
-    println!("{header}");
+    println!("sample,fixed_ns,stealing_ns");
     for sample in 0..=10 {
         let (a, b) = if sample % 2 == 0 {
             (batch(&reference, &ex), batch(&candidate, &ex))

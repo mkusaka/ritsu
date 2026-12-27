@@ -1,8 +1,8 @@
 //! Runtime configuration, block_on and lookup of the current runtime.
-#[path = "support/backends.rs"]
-mod backends;
+#[path = "support/runtimes.rs"]
+mod runtimes;
 use ritsu::{
-    runtime::{ExperimentalBackend as Backend, NoRuntime, Spawner},
+    runtime::{NoRuntime, Spawner},
     LocalExecutor, Runtime,
 };
 use std::{
@@ -58,56 +58,37 @@ fn thread_name_and_capacity_apply_to_every_worker() {
 }
 
 #[test]
-fn stealing_can_be_disabled_on_every_backend() {
-    for backend in [
-        Backend::Mutex,
-        #[cfg(target_has_atomic = "64")]
-        Backend::Ticket,
-        #[cfg(target_has_atomic = "64")]
-        Backend::Inline,
-        #[cfg(target_has_atomic = "64")]
-        Backend::Atomic,
-        #[cfg(target_has_atomic = "64")]
-        Backend::AtomicSlots,
-        #[cfg(target_has_atomic = "64")]
-        Backend::Embedded,
-    ] {
-        let rt = Runtime::builder()
-            .workers(2)
-            .capacity(8)
-            .experimental_backend(backend)
-            .build()
-            .unwrap();
-        let spawner = rt.spawner();
-        let (started, wait) = mpsc::channel();
-        let (release, gate) = mpsc::channel();
-        let held = spawner
-            .spawn_on(0, async move {
-                started.send(()).unwrap();
-                gate.recv_timeout(LIMIT).unwrap();
-            })
-            .unwrap();
-        wait.recv_timeout(LIMIT).unwrap();
-        let owner = || async { thread::current().name().unwrap().to_owned() };
-        let stuck: Vec<_> = (0..4)
-            .map(|_| spawner.spawn_preferred(0, owner()).unwrap())
-            .collect();
-        // The idle peer runs its own work and leaves the rest alone.
-        for _ in 0..4 {
-            let task = spawner.spawn_preferred(1, owner()).unwrap();
-            assert_eq!(rt.block_on(task).unwrap(), "ritsu-1");
-        }
-        release.send(()).unwrap();
-        rt.block_on(held).unwrap();
-        for task in stuck {
-            assert_eq!(rt.block_on(task).unwrap(), "ritsu-0", "{backend:?}");
-        }
+fn workers_do_not_steal_by_default() {
+    let rt = Runtime::builder().workers(2).capacity(8).build().unwrap();
+    let spawner = rt.spawner();
+    let (started, wait) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let held = spawner
+        .spawn_on(0, async move {
+            started.send(()).unwrap();
+            gate.recv_timeout(LIMIT).unwrap();
+        })
+        .unwrap();
+    wait.recv_timeout(LIMIT).unwrap();
+    let owner = || async { thread::current().name().unwrap().to_owned() };
+    let stuck: Vec<_> = (0..4)
+        .map(|_| spawner.spawn_preferred(0, owner()).unwrap())
+        .collect();
+    // The idle peer runs its own work and leaves the rest alone.
+    for _ in 0..4 {
+        let task = spawner.spawn_preferred(1, owner()).unwrap();
+        assert_eq!(rt.block_on(task).unwrap(), "ritsu-1");
+    }
+    release.send(()).unwrap();
+    rt.block_on(held).unwrap();
+    for task in stuck {
+        assert_eq!(rt.block_on(task).unwrap(), "ritsu-0");
     }
 }
 
 #[test]
 fn block_on_runs_a_borrowing_local_root_here() {
-    for start in backends::ALL {
+    for start in runtimes::ALL {
         let rt = start(2, 4).unwrap();
         let count = Rc::new(Cell::new(0));
         let local = count.clone();
@@ -125,7 +106,7 @@ fn block_on_runs_a_borrowing_local_root_here() {
 
 #[test]
 fn block_on_refuses_its_own_worker_and_restores_context_after_a_panic() {
-    for start in backends::ALL {
+    for start in runtimes::ALL {
         let rt = std::sync::Arc::new(start(1, 4).unwrap());
         let own = rt.clone();
         let task = rt.spawn(async move { own.block_on(async {}) }).unwrap();
@@ -150,7 +131,7 @@ impl Drop for Report {
 fn tasks_and_their_destructors_find_their_own_runtime() {
     assert_eq!(Spawner::current().err(), Some(NoRuntime));
     LocalExecutor::new().run_until(async { assert!(Spawner::current().is_err()) });
-    for start in backends::ALL {
+    for start in runtimes::ALL {
         // Names tell the runtimes apart. Each sees only its own.
         let outer = start(2, 4).unwrap();
         let inner = Runtime::builder()

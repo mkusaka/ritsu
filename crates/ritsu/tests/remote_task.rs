@@ -1,7 +1,7 @@
-#![cfg(target_has_atomic = "64")]
-#[path = "support/backends.rs"]
-mod backends;
-use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor, Runtime};
+//! Pinning, cancellation and cleanup of one task on a worker.
+#[path = "support/runtimes.rs"]
+mod runtimes;
+use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor};
 use std::{
     cell::Cell,
     future::{pending, Future},
@@ -51,58 +51,56 @@ impl Drop for Pinned {
 }
 
 #[test]
-fn stolen_pinned_send_only_payload_survives_remote_wake_and_abort() {
-    for start in [backends::inline, backends::slots, backends::embedded] {
-        for abort in [false, true] {
-            let rt = start(2, 2).unwrap();
-            let pool = rt.spawner();
-            let ex = LocalExecutor::new();
-            let (unlock, gate) = mpsc::channel();
-            let (owner, home) = mpsc::channel();
-            let held = pool
-                .spawn_on(0, async move {
-                    owner.send(thread::current().id()).unwrap();
-                    gate.recv_timeout(LIMIT).unwrap();
-                })
-                .unwrap();
-            let source = home.recv_timeout(LIMIT).unwrap();
-            let (notify, started) = mpsc::channel();
-            let (report, dropped) = mpsc::channel();
-            let task = pool
-                .spawn_preferred(
-                    0,
-                    Pinned {
-                        address: Cell::new(None),
-                        owner: Cell::new(None),
-                        notify,
-                        report,
-                        _pin: PhantomPinned,
-                    },
-                )
-                .unwrap();
-            let weak = task.abort_handle();
-            let wake = started.recv_timeout(LIMIT).unwrap();
-            if abort {
-                weak.abort()
-            } else {
-                wake.wake_by_ref()
-            }
-            let result = ex.run_until(task);
-            assert_eq!(
-                result,
-                if abort {
-                    Err(Cancelled.into())
-                } else {
-                    Ok(Box::new(42))
-                }
-            );
-            assert_ne!(source, dropped.recv_timeout(LIMIT).unwrap());
-            unlock.send(()).unwrap();
-            ex.run_until(held).unwrap();
-            rt.shutdown();
-            wake.wake();
-            weak.abort();
+fn stolen_pinned_payload_survives_remote_wake_and_abort() {
+    for abort in [false, true] {
+        let rt = runtimes::with_work_stealing(2, 2).unwrap();
+        let pool = rt.spawner();
+        let ex = LocalExecutor::new();
+        let (unlock, gate) = mpsc::channel();
+        let (owner, home) = mpsc::channel();
+        let held = pool
+            .spawn_on(0, async move {
+                owner.send(thread::current().id()).unwrap();
+                gate.recv_timeout(LIMIT).unwrap();
+            })
+            .unwrap();
+        let source = home.recv_timeout(LIMIT).unwrap();
+        let (notify, started) = mpsc::channel();
+        let (report, dropped) = mpsc::channel();
+        let task = pool
+            .spawn_preferred(
+                0,
+                Pinned {
+                    address: Cell::new(None),
+                    owner: Cell::new(None),
+                    notify,
+                    report,
+                    _pin: PhantomPinned,
+                },
+            )
+            .unwrap();
+        let weak = task.abort_handle();
+        let wake = started.recv_timeout(LIMIT).unwrap();
+        if abort {
+            weak.abort()
+        } else {
+            wake.wake_by_ref()
         }
+        let result = ex.run_until(task);
+        assert_eq!(
+            result,
+            if abort {
+                Err(Cancelled.into())
+            } else {
+                Ok(Box::new(42))
+            }
+        );
+        assert_ne!(source, dropped.recv_timeout(LIMIT).unwrap());
+        unlock.send(()).unwrap();
+        ex.run_until(held).unwrap();
+        rt.shutdown();
+        wake.wake();
+        weak.abort();
     }
 }
 
@@ -115,7 +113,7 @@ impl Drop for Probe {
 
 #[test]
 fn never_started_and_withdrawn_release_once_without_polling() {
-    let rt = backends::inline(1, 2).unwrap();
+    let rt = runtimes::with_work_stealing(1, 2).unwrap();
     let ex = LocalExecutor::new();
     let (unlock, gate) = mpsc::channel();
     let (tx, rx) = mpsc::channel();
@@ -170,7 +168,7 @@ fn poll_or_payload_drop_panic_releases_capacity_once() {
             Poll::Ready(7)
         }
     }
-    let rt = backends::inline(1, 1).unwrap();
+    let rt = runtimes::with_work_stealing(1, 1).unwrap();
     let ex = LocalExecutor::new();
     let task = rt.spawn(async { panic!("poll failed") }).unwrap();
     assert!(ex.run_until(task).unwrap_err().is_panic());
@@ -181,7 +179,7 @@ fn poll_or_payload_drop_panic_releases_capacity_once() {
 
 #[test]
 fn abort_during_poll_can_lose_to_ready_and_weak_does_not_retain_result() {
-    let rt = backends::inline(1, 1).unwrap();
+    let rt = runtimes::with_work_stealing(1, 1).unwrap();
     let ex = LocalExecutor::new();
     let (unlock, gate) = mpsc::channel();
     let (tx, rx) = mpsc::channel();
@@ -208,16 +206,8 @@ fn abort_during_poll_can_lose_to_ready_and_weak_does_not_retain_result() {
 #[test]
 fn cancellation_upgrades_race_strong_release_then_stay_stale_across_reuse() {
     use std::sync::Barrier;
-    for (start, compact) in [
-        (
-            backends::inline as fn(usize, usize) -> std::io::Result<Runtime>,
-            false,
-        ),
-        (backends::atomic, false),
-        (backends::inline, true),
-        (backends::atomic, true),
-    ] {
-        let rt = start(1, 1).unwrap();
+    for compact in [false, true] {
+        let rt = runtimes::with_work_stealing(1, 1).unwrap();
         let count = Arc::new(AtomicUsize::new(0));
         let result = Probe(count.clone());
         let sync = Arc::new(Barrier::new(4));
@@ -240,11 +230,11 @@ fn cancellation_upgrades_race_strong_release_then_stay_stale_across_reuse() {
         thread::scope(|scope| {
             for _ in 0..2 {
                 let gate = sync.clone();
-                let ticket = right.clone();
+                let right = right.clone();
                 scope.spawn(move || {
                     gate.wait();
                     for _ in 0..16 {
-                        ticket.abort();
+                        right.abort();
                     }
                 });
             }

@@ -130,7 +130,6 @@ impl Metrics {
         line("demo_log_dropped_total", crate::log::DROPPED.load(Relaxed));
         line("ritsu_polls_total", runtime.polls as u64);
         line("ritsu_budget_yields_total", runtime.budget_yields as u64);
-        line("ritsu_ticket_posts_total", runtime.ticket_posts as u64);
         for (name, value) in extra {
             line(name, *value);
         }

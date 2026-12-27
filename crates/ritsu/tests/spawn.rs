@@ -1,6 +1,6 @@
-//! Rejected, waiting and detached submissions on every worker backend.
-#[path = "support/backends.rs"]
-mod backends;
+//! Rejected, waiting and detached submissions with and without stealing.
+#[path = "support/runtimes.rs"]
+mod runtimes;
 use ritsu::{
     runtime::{SpawnError, SpawnErrorKind},
     LocalExecutor, Runtime,
@@ -53,7 +53,7 @@ fn recover<F: Future<Output = Token>>(error: SpawnError<F>, kind: SpawnErrorKind
 
 #[test]
 fn every_rejection_returns_the_unstarted_future() {
-    for start in backends::both() {
+    for start in runtimes::both() {
         let rt = start(2, 1).unwrap();
         let spawner = rt.spawner();
         let marker = Arc::new(());
@@ -85,7 +85,7 @@ fn every_rejection_returns_the_unstarted_future() {
 #[test]
 fn submissions_racing_shutdown_are_accepted_or_returned() {
     let rounds = if cfg!(miri) { 2 } else { 64 };
-    for start in backends::both() {
+    for start in runtimes::both() {
         for _ in 0..rounds {
             let rt = start(2, 16).unwrap();
             let gate = Arc::new(Barrier::new(4));
@@ -164,7 +164,7 @@ impl Held {
 #[test]
 fn a_released_slot_wakes_the_oldest_waiter_and_a_dropped_one_passes_it_on() {
     bounded(|| {
-        for start in backends::both() {
+        for start in runtimes::both() {
             let rt = start(1, 1).unwrap();
             let marker = Arc::new(());
             let held = Held::new(&rt);
@@ -197,7 +197,7 @@ fn a_released_slot_wakes_the_oldest_waiter_and_a_dropped_one_passes_it_on() {
 #[test]
 fn a_failed_attempt_keeps_its_place() {
     bounded(|| {
-        for start in backends::both() {
+        for start in runtimes::both() {
             let rt = start(1, 1).unwrap();
             let held = Held::new(&rt);
             let (first, second) = (Arc::<Parent>::default(), Arc::<Parent>::default());
@@ -218,7 +218,7 @@ fn a_failed_attempt_keeps_its_place() {
 #[test]
 fn shutdown_returns_every_waiting_future() {
     bounded(|| {
-        for start in backends::both() {
+        for start in runtimes::both() {
             let rt = start(2, 1).unwrap();
             let marker = Arc::new(());
             let held: Vec<_> = (0..2).map(|_| rt.spawn(pending::<()>()).unwrap()).collect();
@@ -253,7 +253,7 @@ fn shutdown_returns_every_waiting_future() {
 fn competing_waiters_with_cancellation_all_finish() {
     let jobs = if cfg!(miri) { 6 } else { 60 };
     bounded(move || {
-        for start in backends::both() {
+        for start in runtimes::both() {
             for (workers, capacity) in [(1, 1), (2, 1), (3, 2)] {
                 let rt = start(workers, capacity).unwrap();
                 let ran = Arc::new(AtomicUsize::new(0));
@@ -315,7 +315,7 @@ fn competing_waiters_with_cancellation_all_finish() {
 #[test]
 fn collections_and_worker_tasks_wait_for_capacity() {
     bounded(|| {
-        for start in backends::both() {
+        for start in runtimes::both() {
             let rt = start(2, 2).unwrap();
             let spawner = rt.spawner();
             let mut group = rt.group();
@@ -363,7 +363,7 @@ impl Drop for Bomb {
 #[test]
 fn a_detached_task_finishes_and_its_result_is_discarded_in_isolation() {
     bounded(|| {
-        for start in backends::both() {
+        for start in runtimes::both() {
             let rt = start(1, 1).unwrap();
             let ex = LocalExecutor::new();
             for failing in [false, true] {
@@ -408,7 +408,7 @@ fn a_detached_task_finishes_and_its_result_is_discarded_in_isolation() {
 #[test]
 fn abort_handles_and_shutdown_still_cancel_a_detached_task() {
     bounded(|| {
-        for start in backends::both() {
+        for start in runtimes::both() {
             let rt = start(1, 2).unwrap();
             let marker = Arc::new(());
             let hold = || {
@@ -435,7 +435,7 @@ fn abort_handles_and_shutdown_still_cancel_a_detached_task() {
 #[test]
 fn a_compact_abort_handle_outlives_detach() {
     bounded(|| {
-        for start in backends::both() {
+        for start in runtimes::both() {
             let rt = start(1, 2).unwrap();
             let ex = LocalExecutor::new();
             let (dropped, cancelled) = mpsc::channel::<()>();
@@ -489,7 +489,7 @@ fn a_compact_abort_handle_outlives_detach() {
 #[test]
 fn a_slot_wakes_only_waiters_able_to_use_it() {
     bounded(|| {
-        for start in backends::both() {
+        for start in runtimes::both() {
             let rt = start(2, 1).unwrap();
             let spawner = rt.spawner();
             let ex = LocalExecutor::new();
@@ -557,7 +557,7 @@ fn recover_closed<F: Future<Output = Token>>(error: SpawnError<F>) {
 fn pinned_waiters_race_movable_ones_and_all_finish_in_place() {
     let jobs = if cfg!(miri) { 4 } else { 60 };
     bounded(move || {
-        for start in backends::both() {
+        for start in runtimes::both() {
             let rt = start(3, 1).unwrap();
             let owners: Vec<_> = (0..3)
                 .map(|id| {
@@ -613,8 +613,8 @@ fn pinned_waiters_race_movable_ones_and_all_finish_in_place() {
 #[test]
 fn a_steal_wakes_a_waiter_for_the_victim() {
     bounded(|| {
-        // The first backend does not steal.
-        for start in &backends::ALL[1..] {
+        // The first runtime does not steal.
+        for start in &runtimes::ALL[1..] {
             let rt = start(2, 2).unwrap();
             let spawner = rt.spawner();
             let ex = LocalExecutor::new();
@@ -666,7 +666,7 @@ fn graceful_close_allows_synchronous_rescan_inside_the_detached_batch() {
     }
 
     bounded(|| {
-        for start in backends::both() {
+        for start in runtimes::both() {
             let rt = start(1, 1).unwrap();
             let held = rt.spawn(pending::<()>()).unwrap();
             let first = rt.spawner();
@@ -754,7 +754,7 @@ fn transfer_callback(end: TransferEnd) {
     }
 
     bounded(move || {
-        for start in &backends::ALL[1..] {
+        for start in &runtimes::ALL[1..] {
             let rt = start(2, 2).unwrap();
             let spawner = rt.spawner();
             let hold = |id| {
@@ -864,7 +864,7 @@ fn replacing_an_observer_can_close_admission_before_the_retry() {
     }
 
     bounded(|| {
-        for start in backends::both() {
+        for start in runtimes::both() {
             for pinned in [false, true] {
                 let rt = start(1, 1).unwrap();
                 let held = rt.spawn(pending::<()>()).unwrap();
@@ -932,7 +932,7 @@ fn a_release_during_registration_forwards_the_selected_retry() {
     }
 
     bounded(|| {
-        for start in backends::both() {
+        for start in runtimes::both() {
             let rt = start(1, 1).unwrap();
             let (selected, wait) = mpsc::channel();
             let old = Waker::from(Arc::new(Release {
@@ -970,7 +970,7 @@ fn stale_wakes_and_abort_handles_cannot_reclaim_a_reused_seat() {
     use std::future::poll_fn;
 
     bounded(|| {
-        for start in backends::ALL {
+        for start in runtimes::ALL {
             let rt = start(1, 1).unwrap();
             let (started, wait) = mpsc::channel();
             let mut signal = Some(started);
@@ -1019,7 +1019,7 @@ fn stale_wakes_and_abort_handles_cannot_reclaim_a_reused_seat() {
 #[test]
 fn a_release_callback_can_refill_the_lane_before_the_old_join_settles() {
     bounded(|| {
-        for start in backends::ALL {
+        for start in runtimes::ALL {
             let rt = start(1, 1).unwrap();
             let (started, running) = mpsc::channel();
             let mut old = rt
@@ -1060,7 +1060,7 @@ fn a_release_callback_can_refill_the_lane_before_the_old_join_settles() {
 #[test]
 fn panicking_observers_cannot_strand_the_next_waiter() {
     bounded(|| {
-        for start in backends::ALL {
+        for start in runtimes::ALL {
             let rt = start(1, 1).unwrap();
             let held = Held::new(&rt);
             let mut first = std::pin::pin!(rt.spawn_wait(pending::<()>()));
@@ -1088,7 +1088,7 @@ fn panicking_observers_cannot_strand_the_next_waiter() {
 #[test]
 fn panic_recovery_skips_a_ticket_rearmed_inside_its_own_callback() {
     bounded(|| {
-        for start in backends::ALL {
+        for start in runtimes::ALL {
             let rt = start(1, 1).unwrap();
             let held = Held::new(&rt);
             let spawner = rt.spawner();
@@ -1127,7 +1127,7 @@ fn panic_recovery_skips_a_ticket_rearmed_inside_its_own_callback() {
 #[test]
 fn pinned_reentry_can_cancel_before_the_owner_dispatches() {
     bounded(|| {
-        for start in backends::ALL {
+        for start in runtimes::ALL {
             let rt = start(1, 1).unwrap();
             let held = Held::new(&rt);
             let spawner = rt.spawner();
@@ -1185,7 +1185,7 @@ fn busy_abort_and_stale_wakes_preserve_the_result_and_refilled_inbox() {
 
 fn ready_with_abort(during_refill: bool) {
     bounded(move || {
-        for start in [backends::new, backends::with_work_stealing] {
+        for start in [runtimes::new, runtimes::with_work_stealing] {
             let rt = start(1, 1).unwrap();
             let spawner = rt.spawner();
             let result = Arc::new(());
@@ -1305,7 +1305,7 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
 
     let exercise = |when| {
         for (fail_poll, cancel) in [(false, false), (true, false), (false, true)] {
-            let rt = backends::new(1, 1).unwrap();
+            let rt = runtimes::new(1, 1).unwrap();
             let (started, running) = mpsc::channel();
             let (release, gate) = mpsc::channel();
             let disposed = Arc::new(AtomicUsize::new(0));
@@ -1379,7 +1379,7 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
 #[test]
 fn busy_abort_and_stale_wakes_across_detached_relay_delivery() {
     bounded(|| {
-        let rt = backends::new(1, 1).unwrap();
+        let rt = runtimes::new(1, 1).unwrap();
         for (compact, before) in [(false, false), (false, true), (true, false), (true, true)] {
             let (started, running) = mpsc::channel();
             let (release, gate) = mpsc::channel();
@@ -1458,7 +1458,7 @@ fn busy_abort_and_stale_wakes_from_retiring_a_join_observer() {
     }
 
     bounded(|| {
-        let rt = backends::new(1, 1).unwrap();
+        let rt = runtimes::new(1, 1).unwrap();
         for compact in [false, true] {
             let (started, running) = mpsc::channel();
             let (release, gate) = mpsc::channel();
@@ -1502,7 +1502,7 @@ fn busy_abort_and_stale_wakes_from_retiring_a_join_observer() {
 #[test]
 fn graceful_close_attempts_every_detached_observer_despite_reentrant_withdrawal() {
     bounded(|| {
-        let rt = backends::new(2, 1).unwrap();
+        let rt = runtimes::new(2, 1).unwrap();
         let held = [0, 1].map(|id| rt.spawner().spawn_on(id, pending::<()>()).unwrap());
         let marker = Arc::new(());
         let mut batches = Vec::new();
@@ -1561,7 +1561,7 @@ fn graceful_close_attempts_every_detached_observer_despite_reentrant_withdrawal(
 fn failed_release_observes_the_latest_binding_inside_its_ticket_limit() {
     bounded(|| {
         for (pinned, keep) in [(false, false), (false, true), (true, false), (true, true)] {
-            let rt = backends::new(1, 1).unwrap();
+            let rt = runtimes::new(1, 1).unwrap();
             let held = Held::new(&rt);
             let wait = || {
                 let spawner = rt.spawner();
@@ -1635,7 +1635,7 @@ fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
     }
 
     bounded(|| {
-        let rt = backends::with_work_stealing(2, 9).unwrap();
+        let rt = runtimes::with_work_stealing(2, 9).unwrap();
         let spawner = rt.spawner();
         let hold = |id| {
             let (started, wait) = mpsc::channel();
@@ -1779,7 +1779,7 @@ fn cancelled_group_admission_can_refill_before_the_forwarded_retry() {
     }
 
     bounded(|| {
-        let rt = backends::new(1, 2).unwrap();
+        let rt = runtimes::new(1, 2).unwrap();
         let mut group = rt.group();
         group.spawn(pending::<()>()).unwrap();
         let held = Held::new(&rt);
@@ -1824,7 +1824,7 @@ fn cancelled_group_admission_can_refill_before_the_forwarded_retry() {
 #[test]
 fn busy_abort_and_stale_wakes_consume_join_inside_publication() {
     bounded(|| {
-        for start in [backends::new, backends::with_work_stealing] {
+        for start in [runtimes::new, runtimes::with_work_stealing] {
             let rt = start(1, 1).unwrap();
             let spawner = rt.spawner();
             let (started, running) = mpsc::channel();
@@ -1877,7 +1877,7 @@ fn busy_abort_and_stale_wakes_consume_join_inside_publication() {
 fn failed_release_observes_each_rearmed_ticket_once_in_order() {
     bounded(|| {
         for pinned in [false, true] {
-            let rt = backends::new(1, 1).unwrap();
+            let rt = runtimes::new(1, 1).unwrap();
             let held = Held::new(&rt);
             let wait = || {
                 let spawner = rt.spawner();
@@ -1942,7 +1942,7 @@ fn failed_release_observes_each_rearmed_ticket_once_in_order() {
 #[test]
 fn repeated_return_bursts_refill_both_lines_without_releasing_the_survivor() {
     bounded(|| {
-        for start in [backends::new, backends::with_work_stealing] {
+        for start in runtimes::both() {
             let rt = start(1, 3).unwrap();
             let spawner = rt.spawner();
             let survivor = spawner.spawn_on(0, pending::<()>()).unwrap();
@@ -1988,7 +1988,7 @@ fn repeated_return_bursts_refill_both_lines_without_releasing_the_survivor() {
 #[test]
 fn repeated_returns_route_both_saturated_thieves_to_the_blocked_owner() {
     bounded(|| {
-        let rt = backends::with_work_stealing(3, 3).unwrap();
+        let rt = runtimes::with_work_stealing(3, 3).unwrap();
         let spawner = rt.spawner();
         let (started, wait) = mpsc::channel();
         let (resume, gate) = mpsc::channel();

@@ -1,9 +1,8 @@
 //! Mixed load on the real binary, with every byte verified.
 //!
 //! RITSU_DEMO_SECONDS sets the length of the main phase, RITSU_DEMO_CLIENTS
-//! the number of paste and chat clients of each kind, RITSU_DEMO_BACKEND the
-//! worker backend of the server, RITSU_DEMO_RESTARTS how often it is stopped
-//! under load. RITSU_DEMO_STEALING turns work stealing on.
+//! the number of paste and chat clients of each kind, RITSU_DEMO_RESTARTS
+//! how often the server is stopped under load. RITSU_DEMO_STEALING turns work stealing on.
 #![cfg(unix)]
 mod common;
 
@@ -678,7 +677,6 @@ fn load(driver: IoDriver) {
     } else {
         "reactor"
     };
-    let backend = std::env::var("RITSU_DEMO_BACKEND").unwrap_or("mutex".into());
     let seconds = env("RITSU_DEMO_SECONDS", 5);
     let site = Site::new();
     let hook = site.root.join("hook.sh");
@@ -692,8 +690,6 @@ fn load(driver: IoDriver) {
     let mut args = vec![
         "--io-driver",
         name,
-        "--backend",
-        &backend,
         "--workers",
         "4",
         "--rate",
@@ -734,7 +730,7 @@ fn load(driver: IoDriver) {
         warm.stop.cancel();
         let mut model = finish(tasks).await;
         let base = settle(&probe, &server, &site, None).await;
-        println!("{name} {backend}: warm {base:?}");
+        println!("{name}: warm {base:?}");
 
         let ctl = control(&site, &server);
         let tasks = launch(&runtime, &site, &ctl, 2);
@@ -753,7 +749,7 @@ fn load(driver: IoDriver) {
         let after = settle(&probe, &server, &site, Some(&base)).await;
         let counts = &ctl.counts;
         println!(
-            "{name} {backend}: after {after:?}, {} uploads, {} downloads, {} messages, \
+            "{name}: after {after:?}, {} uploads, {} downloads, {} messages, \
              {} disconnects, {} lags",
             counts.uploads.lock().unwrap().len(),
             counts.downloads.load(SeqCst),
@@ -834,7 +830,7 @@ fn load(driver: IoDriver) {
         };
         runtime.block_on(verify);
         println!(
-            "{name} {backend}: stopped after {delay} ms in {took:?}, verified {} names",
+            "{name}: stopped after {delay} ms in {took:?}, verified {} names",
             model.len()
         );
     }

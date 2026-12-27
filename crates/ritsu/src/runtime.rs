@@ -10,11 +10,9 @@ mod join_error;
 mod reply;
 mod shield;
 mod shutdown;
-#[cfg(target_has_atomic = "64")]
-pub(crate) mod sleeper;
 mod spawn_error;
 mod vacancy;
-pub use builder::{ExperimentalBackend, RuntimeBuilder};
+pub use builder::RuntimeBuilder;
 pub use context::NoRuntime;
 pub use join_error::JoinError;
 use join_error::Payload;
@@ -47,24 +45,8 @@ trait Job: Future<Output = ()> + Send {
     fn reservation(&mut self) -> &mut Reservation;
 }
 
-#[cfg(target_has_atomic = "64")]
-pub(crate) use reply::Inline;
-enum Submission {
-    Separate(Box<dyn Job>),
-    #[cfg(target_has_atomic = "64")]
-    Inline(Inline),
-}
-impl Submission {
-    fn reservation(&mut self) -> &mut Reservation {
-        match self {
-            Self::Separate(job) => job.reservation(),
-            #[cfg(target_has_atomic = "64")]
-            Self::Inline(job) => job.reservation(),
-        }
-    }
-}
 struct Entry {
-    job: Submission,
+    job: Box<dyn Job>,
     movable: bool,
 }
 
@@ -298,24 +280,12 @@ pub struct Spawner {
     shards: Arc<[Shard]>,
     cursor: Arc<AtomicUsize>,
     stealing: bool,
-    #[cfg(target_has_atomic = "64")]
-    inline: bool,
-    #[cfg(target_has_atomic = "64")]
-    atomic: Option<Arc<[atomic_pool::Inbox]>>,
     capacity: usize,
     vacancy: Arc<Vacancy>,
     directory: Option<Arc<Directory>>,
 }
 
 impl Spawner {
-    fn worker_count(&self) -> usize {
-        #[cfg(target_has_atomic = "64")]
-        if let Some(pool) = &self.atomic {
-            return pool.len();
-        }
-        self.shards.len()
-    }
-
     /// Find the runtime that owns the current thread.
     ///
     /// Works in tasks on its workers, including their destructors, and in
@@ -353,16 +323,12 @@ impl Spawner {
     /// [`LocalExecutor`] do not count.
     pub fn outstanding_tasks(&self) -> usize {
         let count = |id| self.outstanding_on(id).unwrap_or(0);
-        (0..self.worker_count()).map(count).sum()
+        (0..self.shards.len()).map(count).sum()
     }
 
     /// Number of tasks that hold capacity of one worker, or None if the index
     /// does not exist. See [`Self::outstanding_tasks`].
     pub fn outstanding_on(&self, worker: usize) -> Option<usize> {
-        #[cfg(target_has_atomic = "64")]
-        if let Some(pool) = &self.atomic {
-            return pool.get(worker).map(atomic_pool::Inbox::occupied);
-        }
         let shard = self.shards.get(worker)?;
         let mut inbox = shard.lock().unwrap();
         shard.returns.drain(&mut inbox.live);
@@ -401,7 +367,7 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let workers = self.worker_count();
+        let workers = self.shards.len();
         let start = self.cursor.fetch_add(1, Ordering::Relaxed) % workers;
         self.submit((start..workers).chain(0..start), future, self.stealing)
     }
@@ -448,17 +414,13 @@ impl Spawner {
 
     // Waiters of worker, or None if the index does not exist.
     fn pinned(&self, worker: usize) -> Option<&Arc<Vacancy>> {
-        #[cfg(target_has_atomic = "64")]
-        if let Some(pool) = &self.atomic {
-            return pool.get(worker).map(atomic_pool::Inbox::pinned);
-        }
         self.shards.get(worker).map(|shard| &shard.pinned)
     }
 
     fn answer_waiters(&self) {
         self.vacancy.closed();
-        for id in 0..self.worker_count() {
-            self.pinned(id).expect("worker index").closed();
+        for shard in self.shards.iter() {
+            shard.pinned.closed();
         }
     }
 
@@ -475,7 +437,7 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        if worker >= self.worker_count() {
+        if worker >= self.shards.len() {
             return Err(SpawnError::new(SpawnErrorKind::InvalidWorker, future));
         }
         self.submit(std::iter::once(worker), future, false)
@@ -493,7 +455,7 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        if worker >= self.worker_count() {
+        if worker >= self.shards.len() {
             return Err(SpawnError::new(SpawnErrorKind::InvalidWorker, future));
         }
         self.submit(std::iter::once(worker), future, self.stealing)
@@ -577,10 +539,6 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        #[cfg(target_has_atomic = "64")]
-        if let Some(pool) = &self.atomic {
-            return atomic_pool::submit(pool, targets, future, movable);
-        }
         let mut kind = SpawnErrorKind::Closed;
         for id in targets {
             let shard = &self.shards[id];
@@ -594,26 +552,12 @@ impl Spawner {
                 continue;
             }
             let reservation = Reservation(Arc::downgrade(shard));
-            let separate = |future, reservation| {
-                let (result, join) = reply::pair();
-                (
-                    Submission::Separate(Box::new(Submitted {
-                        payload: Some(future),
-                        reservation: Some(reservation),
-                        result,
-                    })),
-                    join,
-                )
-            };
-            #[cfg(target_has_atomic = "64")]
-            let (job, join) = if self.inline {
-                let (job, join) = Inline::new(future, reservation);
-                (Submission::Inline(job), join)
-            } else {
-                separate(future, reservation)
-            };
-            #[cfg(not(target_has_atomic = "64"))]
-            let (job, join) = separate(future, reservation);
+            let (result, join) = reply::pair();
+            let job = Box::new(Submitted {
+                payload: Some(future),
+                reservation: Some(reservation),
+                result,
+            });
             admit_live(&mut inbox.live);
             inbox.queue.push_back(Entry { movable, job }, movable);
             if let Some(dir) = &self.directory {
@@ -676,33 +620,17 @@ async fn admit_wait<F, T>(
     .await
 }
 
-/// Proof that no task is left and no submission can still succeed.
-#[cfg(target_has_atomic = "64")]
-type Vacated = Vec<atomic_pool::Lease>;
-#[cfg(not(target_has_atomic = "64"))]
-type Vacated = ();
-
 impl Spawner {
     // Reject later submissions and answer those waiting for capacity.
     fn refuse(&self) {
-        #[cfg(target_has_atomic = "64")]
-        if let Some(pool) = &self.atomic {
-            for inbox in pool.iter() {
-                inbox.refuse();
-            }
-        }
         for shard in self.shards.iter() {
             shard.lock().unwrap().refusing = true;
         }
         self.answer_waiters();
     }
 
-    // Call after refuse, and hold the result until admission is closed.
-    fn vacated(&self) -> Option<Vacated> {
-        #[cfg(target_has_atomic = "64")]
-        if let Some(pool) = &self.atomic {
-            return atomic_pool::claim_all(pool);
-        }
+    // Whether no task is left. Call after refuse, so that this stays true.
+    fn vacated(&self) -> bool {
         // A steal moves a reservation between inboxes, so look at all of
         // them at once. Steals use the same ascending lock order.
         let mut held = Vec::with_capacity(self.shards.len());
@@ -710,11 +638,11 @@ impl Spawner {
             let mut inbox = shard.lock().unwrap();
             shard.returns.drain(&mut inbox.live);
             if inbox.live != 0 {
-                return None;
+                return false;
             }
             held.push(inbox);
         }
-        Some(Vacated::default())
+        true
     }
 }
 
@@ -786,34 +714,18 @@ impl Spawner {
     }
 }
 
-#[cfg(target_has_atomic = "64")]
-mod atomic_pool;
-#[cfg(target_has_atomic = "64")]
-mod ticket_pool;
-
 enum Dispatch {
     Stop,
     Wait,
     Admit(Entry, bool),
 }
 
-// Both backends use the same admission and reservation transfer. A ticket
-// worker may temporarily lack a physical slot while retired wakes drain.
-fn dispatch(
-    owner: &Owner,
-    id: usize,
-    pool: Option<&Spawner>,
-    waiter: &Waker,
-    available: bool,
-) -> Dispatch {
+fn dispatch(owner: &Owner, id: usize, pool: Option<&Spawner>, waiter: &Waker) -> Dispatch {
     let mut inbox = owner.0.lock().unwrap();
     if inbox.closed {
         return Dispatch::Stop;
     }
     inbox.waiter.get_or_insert_with(|| waiter.clone());
-    if !available {
-        return Dispatch::Wait;
-    }
     let job = inbox.queue.pop_front();
     let more = !inbox.queue.is_empty();
     let mut scan = false;
@@ -847,16 +759,11 @@ fn dispatch(
 fn drive(owner: Owner, id: usize, pool: Option<Spawner>, driver: Option<Driver>) {
     let executor = LocalExecutor::with_driver(driver);
     let admit = poll_fn(|cx| {
-        match dispatch(&owner, id, pool.as_ref(), cx.waker(), true) {
+        match dispatch(&owner, id, pool.as_ref(), cx.waker()) {
             Dispatch::Stop => return Poll::Ready(()),
             Dispatch::Wait => {}
             Dispatch::Admit(entry, rescan) => {
-                let future: Pin<Box<dyn Job>> = match entry.job {
-                    Submission::Separate(job) => Box::into_pin(job),
-                    #[cfg(target_has_atomic = "64")]
-                    Submission::Inline(_) => unreachable!("inline submissions use ticket workers"),
-                };
-                executor.admit(future);
+                executor.admit(Box::into_pin(entry.job));
                 // One admission per root poll leaves one tick for local jobs.
                 if rescan {
                     cx.waker().wake_by_ref();
@@ -902,32 +809,17 @@ impl Runtime {
     }
 
     fn start(config: RuntimeBuilder) -> io::Result<Self> {
-        use ExperimentalBackend as Backend;
         let RuntimeBuilder {
             workers,
             capacity,
             stealing,
-            backend,
+            name,
             io,
-            ..
         } = config;
-        // Atomic workers own their own admission table. Do not also
-        // allocate a mutex inbox and discovery bitmap per worker.
-        #[cfg(target_has_atomic = "64")]
-        let atomic = matches!(
-            backend,
-            Backend::Atomic | Backend::AtomicSlots | Backend::Embedded
-        );
-        #[cfg(not(target_has_atomic = "64"))]
-        let atomic = false;
-        let shards = if atomic { 0 } else { workers };
-        // Ticket workers always use the directory. Without stealing no job
-        // is movable, so they never find one.
-        let directory = !atomic && (stealing || backend != Backend::Mutex);
         let vacancy = Arc::<Vacancy>::default();
         let mut runtime = Self {
             spawner: Spawner {
-                shards: (0..shards)
+                shards: (0..workers)
                     .map(|_| {
                         Arc::new(SharedInbox {
                             vacancy: vacancy.clone(),
@@ -937,30 +829,9 @@ impl Runtime {
                     .collect(),
                 cursor: Arc::default(),
                 stealing,
-                #[cfg(target_has_atomic = "64")]
-                inline: backend == Backend::Inline,
-                #[cfg(target_has_atomic = "64")]
-                atomic: atomic.then(|| {
-                    let limit = if backend == Backend::Embedded {
-                        config.embedded
-                    } else {
-                        0
-                    };
-                    (0..workers)
-                        .map(|_| {
-                            atomic_pool::Inbox::sharing(
-                                capacity,
-                                backend != Backend::Atomic,
-                                limit,
-                                stealing,
-                                vacancy.clone(),
-                            )
-                        })
-                        .collect()
-                }),
                 capacity,
                 vacancy,
-                directory: directory.then(|| {
+                directory: stealing.then(|| {
                     Arc::new(Directory {
                         work: Bits::new(workers),
                         idle: Bits::new(workers),
@@ -973,12 +844,8 @@ impl Runtime {
             polling: 0,
         };
         for id in 0..workers {
-            let owner = runtime
-                .spawner
-                .shards
-                .get(id)
-                .map(|shard| Owner(shard.clone(), id, runtime.spawner.directory.clone()));
             let pool = runtime.spawner.clone();
+            let owner = Owner(pool.shards[id].clone(), id, pool.directory.clone());
             let exits = runtime.exits.clone();
             // Fall back to the reactor thread, one worker at a time.
             let driver = match io {
@@ -986,33 +853,15 @@ impl Runtime {
                 IoDriver::ReactorThread => None,
             };
             runtime.polling += usize::from(driver.is_some());
-            #[cfg(target_has_atomic = "64")]
-            let parker = driver.as_ref().map(Driver::parker).cloned();
             let worker = thread::Builder::new()
-                .name(format!("{}-{id}", config.name))
+                .name(format!("{name}-{id}"))
                 .spawn(move || {
                     // Dropped last. The thread is then done with user code.
                     let _exit = exits.enter(id);
                     // Outlives every task, so destructors can use it too.
                     let _context = context::enter(pool.clone());
-                    match backend {
-                        Backend::Mutex => {
-                            drive(owner.unwrap(), id, stealing.then_some(pool), driver)
-                        }
-                        #[cfg(target_has_atomic = "64")]
-                        Backend::Atomic | Backend::AtomicSlots | Backend::Embedded => {
-                            atomic_pool::drive(pool.atomic.as_ref().unwrap(), id, capacity, driver);
-                        }
-                        #[cfg(target_has_atomic = "64")]
-                        Backend::Ticket | Backend::Inline => {
-                            ticket_pool::drive(owner.unwrap(), id, pool, driver)
-                        }
-                    }
+                    drive(owner, id, stealing.then_some(pool), driver);
                 })?;
-            #[cfg(target_has_atomic = "64")]
-            if let Some(pool) = &runtime.spawner.atomic {
-                pool[id].bind(sleeper::Unparker::choose(parker.as_ref(), worker.thread()));
-            }
             runtime.threads.push(worker);
         }
         Ok(runtime)
@@ -1086,12 +935,6 @@ impl Runtime {
 
     // Tell every worker to exit after its current poll. Repeating is harmless.
     fn stop(&self) {
-        #[cfg(target_has_atomic = "64")]
-        if let Some(pool) = &self.spawner.atomic {
-            for inbox in pool.iter() {
-                inbox.close();
-            }
-        }
         for shard in self.spawner.shards.iter() {
             close(shard);
         }

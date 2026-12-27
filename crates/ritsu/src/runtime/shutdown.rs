@@ -296,11 +296,9 @@ impl Runtime {
             "Runtime::shutdown_graceful called on a worker of the same runtime"
         );
         let end = deadline(grace);
-        // Held seats keep out a submission that raced the closure.
-        let seats = self.drain(end);
+        self.drain(end);
         let end = deadline(limit);
         self.stop();
-        drop(seats);
         self.finish(end)
     }
 
@@ -327,18 +325,15 @@ impl Runtime {
     // Refuse new tasks and wait until none is left. Every return of capacity
     // wakes the oldest waiter. Submitters leave the line once refused, and
     // pass on a wakeup they received, so this waiter hears of the last one.
-    fn drain(&self, deadline: Option<Instant>) -> Option<super::Vacated> {
+    fn drain(&self, deadline: Option<Instant>) {
         self.spawner.refuse();
         let bell = Arc::new(Bell::default());
         let waker = Waker::from(bell.clone());
         let mut ticket = Ticket::new(self.spawner.vacancy.clone());
         loop {
             ticket.register(waker.clone());
-            if let Some(seats) = self.spawner.vacated() {
-                return Some(seats);
-            }
-            if !bell.wait(deadline) {
-                return None;
+            if self.spawner.vacated() || !bell.wait(deadline) {
+                return;
             }
         }
     }

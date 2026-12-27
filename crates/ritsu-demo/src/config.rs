@@ -1,6 +1,6 @@
 //! Command line options.
 use crate::store::MAX_UPLOADS;
-use ritsu::{io::IoDriver, runtime::ExperimentalBackend, Runtime};
+use ritsu::{io::IoDriver, Runtime};
 use std::{net::SocketAddr, num::NonZeroU32, path::PathBuf, str::FromStr, time::Duration};
 
 /// Printed for --help and after a mistake.
@@ -40,8 +40,6 @@ Runtime
   --capacity N             Tasks per worker, default 1024
   --work-stealing          Let idle workers take tasks that have not started
   --io-driver NAME         worker (default) or reactor
-  --backend NAME           mutex (default), ticket, inline, atomic, atomic-slots
-                           or embedded
   --drain-ms N             Longest shutdown, default 10000. A request that blocks
                            its thread adds up to 500 ms
 
@@ -94,8 +92,6 @@ pub struct Config {
     pub stealing: bool,
     /// Which threads wait for sockets.
     pub driver: IoDriver,
-    /// Worker implementation.
-    pub backend: ExperimentalBackend,
     /// Longest time from a signal to the exit.
     pub drain: Duration,
     /// Panic in every nth compaction.
@@ -142,7 +138,6 @@ impl Config {
             capacity: 1024,
             stealing: false,
             driver: IoDriver::default(),
-            backend: ExperimentalBackend::default(),
             drain: Duration::from_secs(10),
             chaos: None,
             chaos_routes: false,
@@ -194,17 +189,6 @@ impl Config {
                         "reactor" => IoDriver::ReactorThread,
                         "worker" => IoDriver::Worker,
                         _ => return Err(format!("unknown I/O driver {value:?}")),
-                    }
-                }
-                "--backend" => {
-                    config.backend = match &*value {
-                        "mutex" => ExperimentalBackend::Mutex,
-                        "ticket" => ExperimentalBackend::Ticket,
-                        "inline" => ExperimentalBackend::Inline,
-                        "atomic" => ExperimentalBackend::Atomic,
-                        "atomic-slots" => ExperimentalBackend::AtomicSlots,
-                        "embedded" => ExperimentalBackend::Embedded,
-                        _ => return Err(format!("unknown backend {value:?}")),
                     }
                 }
                 "--drain-ms" => config.drain = millis()?,
@@ -266,7 +250,6 @@ impl Config {
             .capacity(self.capacity)
             .work_stealing(self.stealing)
             .io_driver(self.driver)
-            .experimental_backend(self.backend)
             .thread_name("demo")
             .build()
     }
@@ -300,7 +283,6 @@ mod tests {
             "--hook-arg x",
             "--workers 0",
             "--workers 1 --capacity 300",
-            "--backend best",
             "--io-driver epoll",
             "--nonsense 1",
         ] {

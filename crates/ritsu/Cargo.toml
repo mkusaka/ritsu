@@ -21,7 +21,6 @@ required-features = ["process"]
 
 [features]
 macros = ["dep:ritsu-macros"]
-compact = []
 diagnostics = []
 inline-readiness = []
 signal = ["dep:signal-hook"]

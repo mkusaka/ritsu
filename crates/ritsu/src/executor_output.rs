@@ -1,4 +1,4 @@
-//! Local and ticket jobs that return a value to another future.
+//! Local jobs that return a value to another future.
 use crate::blocking::isolated;
 use std::{
     future::Future,
@@ -8,14 +8,14 @@ use std::{
 };
 
 include!("runtime/cleanup_steps.rs");
-include!("runtime/reply/inline_steps.rs");
+include!("output_steps.rs");
 macro_rules! decision {
     ($item:item) => {
         $item
     };
 }
 cleanup_steps!(decision);
-inline_steps!(decision);
+output_steps!(decision);
 
 pin_project_lite::pin_project! {
     struct Output<F, S> {
@@ -56,7 +56,7 @@ impl<F: Future, S: FnOnce(F::Output)> Future for Output<F, S> {
         // separately in case both user destructors panic.
         let clean = catch_unwind(AssertUnwindSafe(|| this.future.set(None)));
         let (deliver, rejected) = after_cleanup(Some(value), None, clean.is_ok());
-        let action = settle_inline(this.sender, deliver);
+        let action = settle_output(this.sender, deliver);
         if let Err(primary) = clean {
             let _ = isolated(|| drop(rejected));
             resume_unwind(primary);

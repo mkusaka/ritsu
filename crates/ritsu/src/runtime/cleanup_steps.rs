@@ -8,7 +8,7 @@ macro_rules! cleanup_steps {
     };
 }
 
-// Both worker layouts share this two-callback panic ledger. Local
+// The two-callback panic ledger of a remote task. Local
 // tasks and the Loom result selector use only after_cleanup above.
 #[allow(unused_macros)]
 macro_rules! panic_steps {

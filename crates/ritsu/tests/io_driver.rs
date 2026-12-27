@@ -4,9 +4,7 @@ use ritsu::{
     channel,
     coop::yield_now,
     io::{sleep, timeout, IoDriver, Listener, Stream, UnixStream},
-    oneshot,
-    runtime::ExperimentalBackend as Backend,
-    LocalExecutor, Runtime,
+    oneshot, LocalExecutor, Runtime,
 };
 use std::{
     future::{poll_fn, Future},
@@ -25,26 +23,11 @@ use std::{
 };
 const LIMIT: Duration = Duration::from_secs(60);
 
-const BACKENDS: &[Backend] = &[
-    Backend::Mutex,
-    #[cfg(target_has_atomic = "64")]
-    Backend::Ticket,
-    #[cfg(target_has_atomic = "64")]
-    Backend::Inline,
-    #[cfg(target_has_atomic = "64")]
-    Backend::Atomic,
-    #[cfg(target_has_atomic = "64")]
-    Backend::AtomicSlots,
-    #[cfg(target_has_atomic = "64")]
-    Backend::Embedded,
-];
-
-fn runtime(backend: Backend, workers: usize, stealing: bool) -> Runtime {
+fn runtime(workers: usize, stealing: bool) -> Runtime {
     let runtime = Runtime::builder()
         .workers(workers)
         .capacity(128)
         .work_stealing(stealing)
-        .experimental_backend(backend)
         .io_driver(IoDriver::Worker)
         .build()
         .unwrap();
@@ -52,11 +35,9 @@ fn runtime(backend: Backend, workers: usize, stealing: bool) -> Runtime {
     runtime
 }
 fn every(workers: usize, test: impl Fn(Runtime)) {
-    for &backend in BACKENDS {
-        for stealing in [false, true] {
-            println!("{backend:?} with {workers} workers, stealing {stealing}");
-            test(runtime(backend, workers, stealing));
-        }
+    for stealing in [false, true] {
+        println!("{workers} workers, stealing {stealing}");
+        test(runtime(workers, stealing));
     }
 }
 fn local() -> LocalExecutor {
@@ -366,33 +347,29 @@ fn halves_on_two_workers_stay_connected() {
 
 #[test]
 fn sockets_outlive_their_runtime_and_change_runtimes() {
-    for &first in BACKENDS {
-        for &second in BACKENDS {
-            let old = runtime(first, 2, true);
-            let (mut client, server) = old
-                .block_on(within(old.spawn(connected()).unwrap()))
-                .unwrap();
-            let new = runtime(second, 2, false);
-            let server = new.spawn(echo(server)).unwrap();
-            // The client still has its home on the old runtime.
-            drop(old);
-            let mut client = new
-                .block_on(within(
-                    new.spawn(async move {
-                        trips(&mut client, 5).await;
-                        client
-                    })
-                    .unwrap(),
-                ))
-                .unwrap();
-            // Then without any runtime, with and without an own driver.
-            LocalExecutor::new().run_until(within(trips(&mut client, 5)));
-            foreign_block_on(trips(&mut client, 5));
-            local().run_until(within(trips(&mut client, 5)));
-            drop(client);
-            new.block_on(within(server)).unwrap();
-        }
-    }
+    let old = runtime(2, true);
+    let (mut client, server) = old
+        .block_on(within(old.spawn(connected()).unwrap()))
+        .unwrap();
+    let new = runtime(2, false);
+    let server = new.spawn(echo(server)).unwrap();
+    // The client still has its home on the old runtime.
+    drop(old);
+    let mut client = new
+        .block_on(within(
+            new.spawn(async move {
+                trips(&mut client, 5).await;
+                client
+            })
+            .unwrap(),
+        ))
+        .unwrap();
+    // Then without any runtime, with and without an own driver.
+    LocalExecutor::new().run_until(within(trips(&mut client, 5)));
+    foreign_block_on(trips(&mut client, 5));
+    local().run_until(within(trips(&mut client, 5)));
+    drop(client);
+    new.block_on(within(server)).unwrap();
 }
 
 #[test]
@@ -533,31 +510,29 @@ fn spawns_and_steals_race_with_parking() {
 
 #[test]
 fn a_blocked_owner_loses_unstarted_jobs_to_parked_thieves() {
-    for &backend in BACKENDS {
-        let runtime = runtime(backend, 2, true);
-        let (release, blocked) = mpsc::channel::<()>();
-        let (entered, running) = mpsc::channel();
-        let blocker = runtime
-            .spawner()
-            .spawn_on(0, async move {
-                entered.send(()).unwrap();
-                blocked.recv_timeout(LIMIT).unwrap();
-            })
-            .unwrap();
-        running.recv_timeout(LIMIT).unwrap();
-        for i in 0..200 {
-            // Let the thief park before some of the submissions.
-            if i % 20 == 0 {
-                thread::sleep(Duration::from_millis(1));
-            }
-            let (send, done) = mpsc::channel();
-            let job = async move { send.send(()).unwrap() };
-            runtime.spawner().spawn_preferred(0, job).unwrap().detach();
-            done.recv_timeout(LIMIT).unwrap();
+    let runtime = runtime(2, true);
+    let (release, blocked) = mpsc::channel::<()>();
+    let (entered, running) = mpsc::channel();
+    let blocker = runtime
+        .spawner()
+        .spawn_on(0, async move {
+            entered.send(()).unwrap();
+            blocked.recv_timeout(LIMIT).unwrap();
+        })
+        .unwrap();
+    running.recv_timeout(LIMIT).unwrap();
+    for i in 0..200 {
+        // Let the thief park before some of the submissions.
+        if i % 20 == 0 {
+            thread::sleep(Duration::from_millis(1));
         }
-        release.send(()).unwrap();
-        runtime.block_on(within(blocker)).unwrap();
+        let (send, done) = mpsc::channel();
+        let job = async move { send.send(()).unwrap() };
+        runtime.spawner().spawn_preferred(0, job).unwrap().detach();
+        done.recv_timeout(LIMIT).unwrap();
     }
+    release.send(()).unwrap();
+    runtime.block_on(within(blocker)).unwrap();
 }
 
 #[test]
@@ -651,49 +626,47 @@ fn no_more_ticks_after_shutdown_abandons_a_busy_io_callback() {
         }
     }
 
-    for &backend in BACKENDS {
-        let rt = runtime(backend, 1, false);
-        let (entered, inside) = mpsc::channel();
-        let (release, resume) = mpsc::channel();
-        let resumed = Arc::new(AtomicBool::new(false));
-        let check = resumed.clone();
-        let task = rt
-            .spawn(async move {
-                let pause = Arc::new(Pause {
-                    owner: thread::current().id(),
-                    entered,
-                    resume: Mutex::new(resume),
-                    fallback: AtomicBool::new(false),
-                });
-                let wake = Waker::from(pause.clone());
+    let rt = runtime(1, false);
+    let (entered, inside) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let resumed = Arc::new(AtomicBool::new(false));
+    let check = resumed.clone();
+    let task = rt
+        .spawn(async move {
+            let pause = Arc::new(Pause {
+                owner: thread::current().id(),
+                entered,
+                resume: Mutex::new(resume),
+                fallback: AtomicBool::new(false),
+            });
+            let wake = Waker::from(pause.clone());
+            loop {
+                let (server, address) = listener();
+                let mut accept = pin!(server.accept());
+                assert!(accept
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&wake))
+                    .is_pending());
+                let _peer = std::net::TcpStream::connect(address).unwrap();
+                // Keep the owner busy. If the helper won this event,
+                // retry with a fresh socket instead of testing its thread.
                 loop {
-                    let (server, address) = listener();
-                    let mut accept = pin!(server.accept());
-                    assert!(accept
-                        .as_mut()
-                        .poll(&mut Context::from_waker(&wake))
-                        .is_pending());
-                    let _peer = std::net::TcpStream::connect(address).unwrap();
-                    // Keep the owner busy. If the helper won this event,
-                    // retry with a fresh socket instead of testing its thread.
-                    loop {
-                        yield_now().await;
-                        if check.load(Ordering::Acquire) {
-                            return;
-                        }
-                        if pause.fallback.swap(false, Ordering::AcqRel) {
-                            break;
-                        }
+                    yield_now().await;
+                    if check.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if pause.fallback.swap(false, Ordering::AcqRel) {
+                        break;
                     }
                 }
-            })
-            .unwrap();
-        inside.recv_timeout(LIMIT).unwrap();
-        let error = rt.shutdown_timeout(Duration::ZERO).unwrap_err();
-        assert_eq!(error.workers().len(), 1);
-        resumed.store(true, Ordering::Release);
-        release.send(()).unwrap();
-        let result = LocalExecutor::new().run_until(within(task));
-        assert!(result.unwrap_err().is_cancelled());
-    }
+            }
+        })
+        .unwrap();
+    inside.recv_timeout(LIMIT).unwrap();
+    let error = rt.shutdown_timeout(Duration::ZERO).unwrap_err();
+    assert_eq!(error.workers().len(), 1);
+    resumed.store(true, Ordering::Release);
+    release.send(()).unwrap();
+    let result = LocalExecutor::new().run_until(within(task));
+    assert!(result.unwrap_err().is_cancelled());
 }

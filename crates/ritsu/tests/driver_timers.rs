@@ -3,7 +3,6 @@
 use ritsu::{
     coop::yield_now,
     io::{sleep, timeout, Interval, IoDriver, Timer, UnixStream},
-    runtime::ExperimentalBackend as Backend,
     LocalExecutor, Runtime,
 };
 use std::{
@@ -19,25 +18,11 @@ use std::{
 };
 const LIMIT: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3600);
-const BACKENDS: &[Backend] = &[
-    Backend::Mutex,
-    #[cfg(target_has_atomic = "64")]
-    Backend::Ticket,
-    #[cfg(target_has_atomic = "64")]
-    Backend::Inline,
-    #[cfg(target_has_atomic = "64")]
-    Backend::Atomic,
-    #[cfg(target_has_atomic = "64")]
-    Backend::AtomicSlots,
-    #[cfg(target_has_atomic = "64")]
-    Backend::Embedded,
-];
-
-fn runtime(backend: Backend, workers: usize) -> Runtime {
+fn runtime(workers: usize, stealing: bool) -> Runtime {
     let runtime = Runtime::builder()
         .workers(workers)
         .capacity(256)
-        .experimental_backend(backend)
+        .work_stealing(stealing)
         .io_driver(IoDriver::Worker)
         .build()
         .unwrap();
@@ -45,9 +30,9 @@ fn runtime(backend: Backend, workers: usize) -> Runtime {
     runtime
 }
 fn every(workers: usize, test: impl Fn(Runtime)) {
-    for &backend in BACKENDS {
-        println!("{backend:?} with {workers} workers");
-        test(runtime(backend, workers));
+    for stealing in [false, true] {
+        println!("{workers} workers, stealing {stealing}");
+        test(runtime(workers, stealing));
     }
 }
 fn ms(n: u64) -> Duration {

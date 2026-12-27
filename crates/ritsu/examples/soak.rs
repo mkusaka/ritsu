@@ -1,6 +1,4 @@
 //! Bounded soak across worker admission, file completion and group cancellation.
-#[path = "../tests/support/backends.rs"]
-mod backends;
 use ritsu::{
     files::{Driver, Policy},
     io::{sleep, timeout},
@@ -191,28 +189,7 @@ fn main() -> io::Result<()> {
         Driver::new(policy, WIDTH)?
     };
     let pool = ritsu::io::BufferPool::new(WIDTH, SIZE)?;
-    let atomic = std::env::var_os("RITSU_ATOMIC_STEALING").is_some();
-    let ticket = std::env::var_os("RITSU_TICKET_STEALING").is_some();
-    if atomic && ticket {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let rt = if atomic || ticket {
-        #[cfg(target_has_atomic = "64")]
-        {
-            if atomic {
-                println!("scheduler=atomic-stealing");
-                backends::atomic(4, WIDTH)?
-            } else {
-                println!("scheduler=ticket-stealing");
-                backends::ticket(4, WIDTH)?
-            }
-        }
-        #[cfg(not(target_has_atomic = "64"))]
-        return Err(io::ErrorKind::Unsupported.into());
-    } else {
-        println!("scheduler=work-stealing");
-        Runtime::with_work_stealing(4, WIDTH)?
-    };
+    let rt = Runtime::with_work_stealing(4, WIDTH)?;
     let backend = driver.backend();
     let mut peak = 0;
     let mut rss_peak = None;

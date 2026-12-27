@@ -231,10 +231,6 @@ impl Driver {
         })
     }
 
-    pub(crate) fn parker(&self) -> &Arc<Parker> {
-        &self.parker
-    }
-
     fn look(&self) {
         self.parker.looks.fetch_add(1, Ordering::AcqRel);
     }

@@ -12,12 +12,6 @@ poll_event_steps!(diagnostic_items);
 pub(crate) static POLLS: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static BUDGET_YIELDS: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static EXPLICIT_YIELDS: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_has_atomic = "64")]
-pub(crate) static TICKET_POSTS: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_has_atomic = "64")]
-pub(crate) static SIGNAL_REUSES: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_has_atomic = "64")]
-pub(crate) static TICKET_RETIREMENTS: AtomicUsize = AtomicUsize::new(0);
 
 /// Process totals, wrapping at the platform's pointer width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,15 +22,6 @@ pub struct Snapshot {
     pub budget_yields: usize,
     /// Explicit yields requested by polling `coop::yield_now`.
     pub explicit_yields: usize,
-    /// Successfully published tickets, including initial schedules.
-    #[cfg(target_has_atomic = "64")]
-    pub ticket_posts: usize,
-    /// Previously retired wake signals reused by ticket slots.
-    #[cfg(target_has_atomic = "64")]
-    pub signal_reuses: usize,
-    /// Jobs retired by a ticket dispatch, excluding teardown of idle jobs.
-    #[cfg(target_has_atomic = "64")]
-    pub ticket_retirements: usize,
 }
 
 /// Sample the counters without resetting the totals seen by other readers.
@@ -45,12 +30,6 @@ pub fn snapshot() -> Snapshot {
         polls: POLLS.load(Relaxed),
         budget_yields: BUDGET_YIELDS.load(Relaxed),
         explicit_yields: EXPLICIT_YIELDS.load(Relaxed),
-        #[cfg(target_has_atomic = "64")]
-        ticket_posts: TICKET_POSTS.load(Relaxed),
-        #[cfg(target_has_atomic = "64")]
-        signal_reuses: SIGNAL_REUSES.load(Relaxed),
-        #[cfg(target_has_atomic = "64")]
-        ticket_retirements: TICKET_RETIREMENTS.load(Relaxed),
     }
 }
 

@@ -23,8 +23,6 @@ pub mod files;
 #[cfg(all(target_os = "linux", feature = "uring"))]
 pub mod uring;
 
-#[cfg(feature = "compact")]
-pub mod compact;
 mod uring_state;
 use std::sync::atomic;
 pub mod channel;
@@ -35,8 +33,6 @@ pub mod fs;
 pub mod future;
 #[cfg(target_has_atomic = "64")]
 pub mod mailbox;
-#[cfg(target_has_atomic = "64")]
-mod marks;
 pub mod primitives;
 #[cfg(all(unix, feature = "process"))]
 pub mod process;
@@ -46,6 +42,4 @@ pub mod stdio;
 pub mod stream;
 pub mod supervisor;
 pub mod task_local;
-#[cfg(target_has_atomic = "64")]
-pub mod ticket_executor;
 pub mod time;

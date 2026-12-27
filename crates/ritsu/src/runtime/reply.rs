@@ -86,10 +86,6 @@ fn resolve<T, O: Observer>(shared: &Mutex<Pair<T, O>>, value: Outcome<T>) {
         Err(value) => discard(value),
     }
 }
-#[cfg(target_has_atomic = "64")]
-mod inline;
-#[cfg(target_has_atomic = "64")]
-pub(crate) use inline::Inline;
 
 pub(super) fn pair<T: Send + 'static, O: Observer>() -> (Completion<T, O>, Handle<T, O>) {
     let shared = Arc::new(empty());
@@ -142,16 +138,6 @@ impl<T, O> Cancel for Mutex<Pair<T, O>> {
 #[derive(Clone)]
 pub struct AbortHandle(Option<Weak<dyn Cancel + Send + Sync>>);
 impl AbortHandle {
-    #[cfg(all(test, target_has_atomic = "64"))]
-    pub(super) fn storage_count(&self) -> usize {
-        self.0.as_ref().unwrap().strong_count()
-    }
-
-    #[cfg(all(test, target_has_atomic = "64"))]
-    pub(super) fn same_storage(&self, other: &Self) -> bool {
-        Weak::ptr_eq(self.0.as_ref().unwrap(), other.0.as_ref().unwrap())
-    }
-
     /// Request cancellation on the owner. This does nothing once the task has
     /// finished. A poll already in progress may still complete.
     pub fn abort(&self) {
@@ -343,17 +329,6 @@ impl<T> Handle<T, Waker> {
 mod tests {
     use super::*;
 
-    #[cfg(target_has_atomic = "64")]
-    fn embedded(workers: usize, capacity: usize, limit: usize) -> io::Result<Runtime> {
-        Runtime::builder()
-            .workers(workers)
-            .capacity(capacity)
-            .work_stealing(true)
-            .experimental_backend(ExperimentalBackend::Embedded)
-            .max_embedded_size(limit)
-            .build()
-    }
-
     #[test]
     fn worker_reuses_then_replaces_and_retires_its_route() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -399,174 +374,5 @@ mod tests {
             Pin::new(&mut handle).poll(&mut cx),
             Poll::Ready(Err(JoinError::cancelled()))
         );
-    }
-
-    #[cfg(target_has_atomic = "64")]
-    #[test]
-    fn embedded_wakes_release_the_last_strong_reference_after_shutdown() {
-        use std::{future::poll_fn, sync::mpsc, time::Duration};
-        for action in 0..4 {
-            let runtime = embedded(1, 1, usize::MAX).unwrap();
-            let marker = Arc::new(());
-            let guard = marker.clone();
-            let (send, wait) = mpsc::channel();
-            let mut once = Some(send);
-            let task = runtime
-                .spawn(poll_fn(move |cx| {
-                    let _ = &guard;
-                    let observer = cx.waker().clone();
-                    once.take().unwrap().send(observer.clone()).unwrap();
-                    if action == 0 {
-                        Poll::Ready(observer)
-                    } else {
-                        Poll::Pending
-                    }
-                }))
-                .unwrap();
-            let weak = task.abort_handle();
-            let wake = wait.recv_timeout(Duration::from_secs(5)).unwrap();
-            let ex = LocalExecutor::new();
-            match action {
-                0 => {
-                    let observed = ex.run_until(task).unwrap();
-                    assert!(wake.will_wake(&observed));
-                    runtime.shutdown();
-                }
-                1 => {
-                    weak.abort();
-                    assert!(ex.run_until(task).is_err());
-                    runtime.shutdown();
-                }
-                2 => {
-                    drop(task);
-                    runtime.shutdown();
-                }
-                _ => {
-                    runtime.shutdown();
-                    assert!(ex.run_until(task).is_err());
-                }
-            }
-            assert_eq!(Arc::strong_count(&marker), 1);
-            let storage = weak.0.as_ref().unwrap();
-            assert_eq!(storage.strong_count(), 1);
-            weak.abort();
-            if action == 1 {
-                // Keep the observer's successful upgrade live across the
-                // last escaped wake. It now owns the final strong credit.
-                let observer = storage.upgrade().unwrap();
-                wake.wake();
-                assert_eq!(storage.strong_count(), 1);
-                observer.request();
-                drop(observer);
-            } else {
-                wake.wake();
-            }
-            assert!(storage.upgrade().is_none());
-        }
-    }
-    #[cfg(target_has_atomic = "64")]
-    #[test]
-    fn embedded_waker_clones_after_shutdown_race_the_last_weak_upgrade() {
-        use std::future::poll_fn;
-
-        for copies in [1, 2, 31] {
-            let runtime = embedded(1, 1, usize::MAX).unwrap();
-            let marker = Arc::new(());
-            let guard = marker.clone();
-            let task = runtime
-                .spawn(poll_fn(move |cx| {
-                    let _ = &guard;
-                    Poll::Ready(cx.waker().clone())
-                }))
-                .unwrap();
-            let weak = task.abort_handle();
-            let wake = LocalExecutor::new().run_until(task).unwrap();
-            runtime.shutdown();
-            assert_eq!(Arc::strong_count(&marker), 1);
-            let storage = weak.0.as_ref().unwrap();
-            assert_eq!(storage.strong_count(), 1);
-            let mut late = vec![wake.clone(); copies];
-            assert_eq!(storage.strong_count(), copies + 1);
-            wake.wake();
-            let last = late.pop().unwrap();
-            for stale in late {
-                stale.wake();
-            }
-            assert_eq!(storage.strong_count(), 1);
-            thread::scope(|scope| {
-                scope.spawn(move || last.wake());
-                if let Some(observer) = storage.upgrade() {
-                    observer.request();
-                }
-            });
-            weak.abort();
-            assert!(storage.upgrade().is_none());
-            assert_eq!(Arc::strong_count(&marker), 1);
-        }
-    }
-
-    #[cfg(target_has_atomic = "64")]
-    #[test]
-    fn bounded_wakes_choose_per_payload_and_result_after_stealing() {
-        use std::{future::poll_fn, sync::mpsc, time::Duration};
-        for limit in [0, 512, usize::MAX] {
-            let rt = embedded(2, 4, limit).unwrap();
-            let spawner = rt.spawner();
-            let ex = LocalExecutor::new();
-            let (send, ready) = mpsc::channel();
-            let (release, gate) = mpsc::channel();
-            let held = spawner
-                .spawn_on(0, async move {
-                    send.send(thread::current().id()).unwrap();
-                    gate.recv_timeout(Duration::from_secs(5)).unwrap();
-                })
-                .unwrap();
-            let source = ready.recv_timeout(Duration::from_secs(5)).unwrap();
-            let mut stale = Vec::new();
-            let mut weak = Vec::new();
-            for _ in 0..2 {
-                let task = spawner
-                    .spawn_preferred(
-                        0,
-                        poll_fn(|cx| Poll::Ready((thread::current().id(), cx.waker().clone()))),
-                    )
-                    .unwrap();
-                weak.push(task.abort_handle());
-                let (owner, waker) = ex.run_until(task).unwrap();
-                assert_ne!(owner, source);
-                stale.push(waker);
-                let payload = [7u8; 4096];
-                let task = spawner
-                    .spawn_preferred(
-                        0,
-                        poll_fn(move |cx| {
-                            std::hint::black_box(&payload);
-                            Poll::Ready(cx.waker().clone())
-                        }),
-                    )
-                    .unwrap();
-                weak.push(task.abort_handle());
-                stale.push(ex.run_until(task).unwrap());
-                let task = spawner
-                    .spawn_preferred(
-                        0,
-                        poll_fn(|cx| Poll::Ready(([8u8; 4096], cx.waker().clone()))),
-                    )
-                    .unwrap();
-                weak.push(task.abort_handle());
-                stale.push(ex.run_until(task).unwrap().1);
-            }
-            release.send(()).unwrap();
-            ex.run_until(held).unwrap();
-            rt.shutdown();
-            for (i, (waker, abort)) in stale.into_iter().zip(weak).enumerate() {
-                let storage = abort.0.as_ref().unwrap();
-                let retained = limit == usize::MAX || (limit == 512 && i % 3 == 0);
-                assert_eq!(storage.strong_count(), usize::from(retained));
-                abort.abort();
-                waker.wake();
-                assert!(storage.upgrade().is_none());
-            }
-        }
     }
 }

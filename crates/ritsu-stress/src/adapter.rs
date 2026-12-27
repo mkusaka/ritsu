@@ -3,10 +3,7 @@
 
 use ritsu::blocking::{Pool, Rejected, RejectedKind};
 use ritsu::oneshot;
-use ritsu::runtime::{
-    ExperimentalBackend as Backend, JoinError, RemoteTask, RuntimeBuilder, SpawnError,
-    SpawnErrorKind, Spawner,
-};
+use ritsu::runtime::{JoinError, RemoteTask, RuntimeBuilder, SpawnError, SpawnErrorKind, Spawner};
 use ritsu::{io::IoDriver, LocalExecutor, Runtime};
 use std::{any::Any, future::Future, io};
 
@@ -48,45 +45,11 @@ fn start(
     Ok(runtime)
 }
 
-fn embedded(builder: RuntimeBuilder, limit: usize) -> RuntimeBuilder {
-    builder
-        .work_stealing(true)
-        .experimental_backend(Backend::Embedded)
-        .max_embedded_size(limit)
-}
-
-/// Every worker backend. The embedded one appears with a limit that embeds
-/// nothing, some and all of the tasks in these suites.
+/// Every configuration of the workers.
 pub const CONSTRUCTORS: &[Constructor] = &[
     ("new", |w, c| start(w, c, |b| b)),
     ("work_stealing", |w, c| {
         start(w, c, |b| b.work_stealing(true))
-    }),
-    ("ticket", |w, c| {
-        start(w, c, |b| {
-            b.work_stealing(true).experimental_backend(Backend::Ticket)
-        })
-    }),
-    ("inline", |w, c| {
-        start(w, c, |b| {
-            b.work_stealing(true).experimental_backend(Backend::Inline)
-        })
-    }),
-    ("atomic", |w, c| {
-        start(w, c, |b| {
-            b.work_stealing(true).experimental_backend(Backend::Atomic)
-        })
-    }),
-    ("atomic_slots", |w, c| {
-        start(w, c, |b| {
-            b.work_stealing(true)
-                .experimental_backend(Backend::AtomicSlots)
-        })
-    }),
-    ("embedded(0)", |w, c| start(w, c, |b| embedded(b, 0))),
-    ("embedded(256)", |w, c| start(w, c, |b| embedded(b, 256))),
-    ("embedded(max)", |w, c| {
-        start(w, c, |b| embedded(b, usize::MAX))
     }),
 ];
 

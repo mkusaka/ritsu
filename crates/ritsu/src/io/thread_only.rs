@@ -6,9 +6,6 @@ impl Driver {
     pub(crate) fn new() -> io::Result<Self> {
         Err(io::ErrorKind::Unsupported.into())
     }
-    pub(crate) fn parker(&self) -> &Arc<Parker> {
-        match *self {}
-    }
 }
 
 pub(crate) enum Parker {}

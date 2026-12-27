@@ -56,7 +56,7 @@ ritsu. Wait a minute and repeat the test.
 | --- | --- |
 | `channels.rs` | Every channel kind against a sequential model: order, capacity, closing, replies |
 | `sync.rs` | Locks, permits, signals, barriers, phasers and cells against sequential models |
-| `executors.rs` | `LocalExecutor` and `TicketExecutor` with aborts, late wakes and panics |
+| `executors.rs` | `LocalExecutor` with aborts, late wakes and panics |
 | `runtime.rs` | Every `Runtime` constructor: results, destruction, capacity, fairness, shutdown |
 | `admission.rs` | Waiting spawns against plain ones, drops and shutdown |
 | `futures.rs` | Future sets, shared futures, streams, supervision, rate limits |

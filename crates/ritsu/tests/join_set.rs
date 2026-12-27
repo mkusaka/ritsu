@@ -1,5 +1,5 @@
-#[path = "support/backends.rs"]
-mod backends;
+#[path = "support/runtimes.rs"]
+mod runtimes;
 use ritsu::{Cancelled, LocalExecutor, Runtime};
 use std::{
     future::{pending, Future},
@@ -20,16 +20,8 @@ impl Wake for Counter {
 
 fn pools() -> Vec<Runtime> {
     vec![
-        backends::new(2, 8).unwrap(),
-        backends::with_work_stealing(2, 8).unwrap(),
-        #[cfg(target_has_atomic = "64")]
-        backends::ticket(2, 8).unwrap(),
-        #[cfg(target_has_atomic = "64")]
-        backends::inline(2, 8).unwrap(),
-        #[cfg(target_has_atomic = "64")]
-        backends::atomic(2, 8).unwrap(),
-        #[cfg(target_has_atomic = "64")]
-        backends::embedded(2, 8).unwrap(),
+        runtimes::new(2, 8).unwrap(),
+        runtimes::with_work_stealing(2, 8).unwrap(),
     ]
 }
 
@@ -109,7 +101,7 @@ fn abort_all_and_shutdown_deliver_each_member_once() {
 
 #[test]
 fn budget_yield_does_not_remove_a_key_before_poll() {
-    let rt = backends::new(1, 256).unwrap();
+    let rt = runtimes::new(1, 256).unwrap();
     let mut set = rt.join_set();
     let mut keys: Vec<_> = (0..193)
         .map(|_| set.spawn(pending::<()>()).unwrap())
@@ -170,7 +162,7 @@ fn abandoned_ordered_wait_keeps_front_and_releases_parent() {
 fn already_completed_ordered_group_yields_before_next_child() {
     use std::{cell::Cell, rc::Rc};
     let count = ritsu::coop::DEFAULT_BUDGET as usize;
-    let rt = backends::new(1, count + 2).unwrap();
+    let rt = runtimes::new(1, count + 2).unwrap();
     let mut group = rt.group();
     for i in 0..=count {
         group.spawn(async move { i }).unwrap();
@@ -385,7 +377,7 @@ fn dropping_set_reclaims_pending_and_unpolled_children_before_shutdown() {
 #[test]
 fn finish_during_a_budget_split_scan_keeps_the_exact_generation() {
     for (scanned, selected) in [(0, 0), (4, 0), (4, 3), (4, 4), (4, 7), (8, 7)] {
-        let rt = backends::new(1, 8).unwrap();
+        let rt = runtimes::new(1, 8).unwrap();
         let ex = LocalExecutor::new();
         let mut set = rt.join_set();
         let mut keys = Vec::new();

@@ -85,24 +85,3 @@ fn sparse_teardown_uses_registry_order_and_preserves_finished_joins() {
         assert_eq!(other.run_until(job), Ok(serial));
     }
 }
-
-#[cfg(target_has_atomic = "64")]
-#[test]
-fn tickets_retire_and_drain_before_resuming_failure() {
-    let mut ex = ritsu::ticket_executor::TicketExecutor::with_capacity(2);
-    let count = Rc::new(Cell::new(0));
-    let first = ex
-        .try_spawn(waiting(Fault(count.clone(), "first")))
-        .ok()
-        .unwrap();
-    let second = ex
-        .try_spawn(waiting(Fault(count.clone(), "second")))
-        .ok()
-        .unwrap();
-    assert!(ex.try_tick());
-    let failure = catch_unwind(AssertUnwindSafe(|| drop(ex))).unwrap_err();
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"first"));
-    assert_eq!(count.get(), 2);
-    first.abort();
-    second.abort();
-}

@@ -1,6 +1,6 @@
 //! Force transfer before the first poll and control the terminal poll from the test.
-#[path = "support/backends.rs"]
-mod backends;
+#[path = "support/runtimes.rs"]
+mod runtimes;
 use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor, Runtime};
 use std::{
     future::pending,
@@ -30,17 +30,7 @@ impl Drop for Output {
 }
 
 fn stolen_poll(finish: Finish) {
-    for start in [
-        backends::with_work_stealing,
-        #[cfg(target_has_atomic = "64")]
-        backends::atomic,
-        #[cfg(target_has_atomic = "64")]
-        backends::slots,
-        #[cfg(target_has_atomic = "64")]
-        backends::embedded,
-    ] {
-        controlled_transfer(start(2, 2).unwrap(), finish);
-    }
+    controlled_transfer(runtimes::with_work_stealing(2, 2).unwrap(), finish);
 }
 
 fn controlled_transfer(rt: Runtime, finish: Finish) {
@@ -230,21 +220,8 @@ mod isolation {
         task::{Context, Poll, Wake, Waker},
     };
 
-    fn backends(capacity: usize, test: impl Fn(&Runtime)) {
-        for start in [
-            backends::new,
-            backends::with_work_stealing,
-            #[cfg(target_has_atomic = "64")]
-            backends::ticket,
-            #[cfg(target_has_atomic = "64")]
-            backends::inline,
-            #[cfg(target_has_atomic = "64")]
-            backends::atomic,
-            #[cfg(target_has_atomic = "64")]
-            backends::slots,
-            #[cfg(target_has_atomic = "64")]
-            backends::embedded,
-        ] {
+    fn each(capacity: usize, test: impl Fn(&Runtime)) {
+        for start in runtimes::ALL {
             let rt = start(1, capacity).unwrap();
             test(&rt);
             // With a single worker this can only succeed if the original
@@ -281,7 +258,7 @@ mod isolation {
 
     #[test]
     fn payload_then_displaced_output_can_unwind_separately() {
-        backends(1, |rt| {
+        each(1, |rt| {
             let (send, received) = mpsc::channel();
             let task = rt.spawn(Payload(send, PhantomPinned)).unwrap();
             assert_eq!(received.recv_timeout(LIMIT).unwrap(), "payload");
@@ -297,7 +274,7 @@ mod isolation {
 
     #[test]
     fn unpolled_cancellation_destroys_once_and_keeps_worker() {
-        backends(2, |rt| {
+        each(2, |rt| {
             let (send, received) = mpsc::channel();
             let (release, gate) = mpsc::channel();
             let hold = rt
@@ -320,7 +297,7 @@ mod isolation {
 
     #[test]
     fn withdrawn_output_can_unwind() {
-        backends(1, |rt| {
+        each(1, |rt| {
             let (send, received) = mpsc::channel();
             let (release, gate) = mpsc::channel();
             let task = rt
@@ -339,7 +316,7 @@ mod isolation {
 
     #[test]
     fn abandoning_multiple_completed_results_isolates_each_drop() {
-        backends(5, |rt| {
+        each(5, |rt| {
             let (send, received) = mpsc::channel();
             let mut group = rt.group();
             let mut set = rt.join_set();
@@ -388,7 +365,7 @@ mod isolation {
     }
     #[test]
     fn displaced_or_withdrawn_parent_can_unwind_without_losing_children() {
-        backends(3, |rt| {
+        each(3, |rt| {
             let (send, received) = mpsc::channel();
             let mut group = rt.group();
             let mut set = rt.join_set();
@@ -443,7 +420,7 @@ mod isolation {
 
     #[test]
     fn parent_wake_can_unwind_after_publication() {
-        backends(1, |rt| {
+        each(1, |rt| {
             let (send, received) = mpsc::channel();
             let (release, gate) = mpsc::channel();
             let mut task = rt
@@ -470,7 +447,7 @@ mod isolation {
 
     #[test]
     fn hostile_panic_payload_reaches_the_observer_intact() {
-        backends(1, |rt| {
+        each(1, |rt| {
             let (send, received) = mpsc::channel();
             let task = rt
                 .spawn(async move { std::panic::panic_any(Fault(send)) })
@@ -488,7 +465,7 @@ mod isolation {
     #[test]
     fn abandoned_hostile_panic_payload_is_isolated_on_either_side() {
         // Withdrawn before the panic. The worker disposes of the payload.
-        backends(1, |rt| {
+        each(1, |rt| {
             let (send, received) = mpsc::channel();
             let (started, wait) = mpsc::channel();
             let (release, gate) = mpsc::channel();
@@ -508,7 +485,7 @@ mod isolation {
             );
         });
         // Published first. Dropping the handle, group or set disposes of it.
-        backends(4, |rt| {
+        each(4, |rt| {
             let (send, received) = mpsc::channel();
             let job = || {
                 let send = send.clone();
@@ -534,7 +511,7 @@ mod isolation {
 
     #[test]
     fn cancelling_join_all_isolates_already_collected_payloads() {
-        backends(4, |rt| {
+        each(4, |rt| {
             let (send, received) = mpsc::channel();
             let (started, wait) = mpsc::channel();
             let mut group = rt.group::<()>();
@@ -587,7 +564,7 @@ mod isolation {
             }
         }
 
-        backends(1, |rt| {
+        each(1, |rt| {
             let (poll, first) = mpsc::channel();
             let (destroy, second) = mpsc::channel();
             let task = rt.spawn(Twice(poll, destroy)).unwrap();
@@ -618,7 +595,7 @@ mod isolation {
                 panic!("destructor")
             }
         }
-        backends(3, |rt| {
+        each(3, |rt| {
             let ex = LocalExecutor::new();
             let mut group = rt.group();
             let mut set = rt.join_set();
@@ -638,7 +615,7 @@ mod isolation {
     #[test]
     fn join_error_is_portable_and_describes_its_cause() {
         fn portable<T: std::error::Error + Send + Sync + 'static>(_: &T) {}
-        backends(1, |rt| {
+        each(1, |rt| {
             let ex = LocalExecutor::new();
             let task = rt.spawn(async { panic!("code {}", 7) }).unwrap();
             let error = ex.run_until(task).unwrap_err();
@@ -717,7 +694,7 @@ fn stolen_pinned_storage_keeps_its_address_until_drop() {
     }
 
     for ready in [false, true] {
-        let rt = backends::with_work_stealing(2, 2).unwrap();
+        let rt = runtimes::with_work_stealing(2, 2).unwrap();
         let spawner = rt.spawner();
         let block = |id| {
             let (entered, started) = mpsc::channel();
@@ -815,7 +792,7 @@ fn dropping_a_group_retires_both_busy_and_queued_children_on_their_workers() {
         }
     }
 
-    let rt = backends::new(2, 2).unwrap();
+    let rt = runtimes::new(2, 2).unwrap();
     let mut group = rt.group();
     let (send, retired) = mpsc::channel();
     let (notice, visits) = mpsc::channel();
@@ -920,7 +897,7 @@ fn pending_cleanup_returns_capacity_before_the_unstarted_batch() {
 
     // This worker has three charges at close. One is asleep inside
     // the executor, one is polling, and one still sits in the inbox.
-    let rt = backends::new(1, 3).unwrap();
+    let rt = runtimes::new(1, 3).unwrap();
     let spawner = rt.spawner();
     let (send, events) = mpsc::channel();
     let (signal, first) = mpsc::channel();
@@ -1000,7 +977,7 @@ fn abandoning_join_all_releases_only_the_busy_and_unstarted_charges() {
         }
     }
 
-    let rt = backends::new(1, 2).unwrap();
+    let rt = runtimes::new(1, 2).unwrap();
     let (log, disposed) = mpsc::channel();
     let probe = |name| Probe {
         name,
@@ -1077,7 +1054,7 @@ fn worker_finishes_during_borrowed_group_observer_drop() {
         }
     }
 
-    let rt = backends::new(1, 2).unwrap();
+    let rt = runtimes::new(1, 2).unwrap();
     let (resume, gate) = mpsc::channel();
     let (started, busy) = mpsc::channel();
     let (log, disposed) = mpsc::channel();
@@ -1119,7 +1096,7 @@ fn worker_finishes_during_borrowed_group_observer_drop() {
 fn repeated_group_abort_keeps_results_across_a_busy_owner() {
     use std::{future::poll_fn, task::Poll};
 
-    let rt = backends::new(1, 4).unwrap();
+    let rt = runtimes::new(1, 4).unwrap();
     let mut group = rt.group::<usize>();
     group.spawn(async { panic!("prefix") }).unwrap();
     let (published, escaped) = mpsc::channel();
@@ -1174,7 +1151,7 @@ fn closing_between_abort_and_pending_retires_the_armed_poll_once() {
     use std::{future::poll_fn, task::Poll};
 
     for withdraw in [false, true] {
-        let rt = backends::new(2, 1).unwrap();
+        let rt = runtimes::new(2, 1).unwrap();
         let pool = rt.spawner();
         let (started, seen) = mpsc::channel();
         let (resume, gate) = mpsc::channel();

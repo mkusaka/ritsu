@@ -1,4 +1,4 @@
-//! Task ownership on every worker backend: results, destruction, capacity,
+//! Task ownership with and without work stealing: results, destruction, capacity,
 //! cancellation, panics and shutdown.
 
 use ritsu::runtime::{AbortHandle, Spawner};
@@ -368,8 +368,8 @@ fn check_capacity(spawner: &Spawner, workers: usize, capacity: usize) {
     }
 }
 
-/// Run the case on every backend. The helper thread answers `Plan::Outside`.
-fn each_backend(rng: &mut Rng, case: impl Fn(&mut Rng, Runtime, &Site, usize, usize)) {
+/// Run the case on every configuration. The helper thread answers `Plan::Outside`.
+fn each_runtime(rng: &mut Rng, case: impl Fn(&mut Rng, Runtime, &Site, usize, usize)) {
     for &(name, make) in CONSTRUCTORS {
         let mut rng = rng.fork();
         let (workers, capacity) = (rng.range(1, 3), rng.range(1, 6));
@@ -409,7 +409,7 @@ fn each_backend(rng: &mut Rng, case: impl Fn(&mut Rng, Runtime, &Site, usize, us
 #[test]
 fn churn_returns_capacity() {
     stress("churn_returns_capacity", |rng| {
-        each_backend(rng, |rng, runtime, site, workers, capacity| {
+        each_runtime(rng, |rng, runtime, site, workers, capacity| {
             let threads = rng.range(1, 3);
             std::thread::scope(|scope| {
                 for _ in 0..threads {
@@ -445,7 +445,7 @@ fn churn_returns_capacity() {
 #[test]
 fn shutdown_with_live_tasks() {
     stress("shutdown_with_live_tasks", |rng| {
-        each_backend(rng, |rng, runtime, site, workers, _| {
+        each_runtime(rng, |rng, runtime, site, workers, _| {
             let mut tasks = Vec::new();
             std::thread::scope(|scope| {
                 let spawners: Vec<_> = (0..rng.range(1, 3))
@@ -490,7 +490,7 @@ fn shutdown_with_live_tasks() {
 #[test]
 fn shutdown_from_a_task() {
     stress("shutdown_from_a_task", |rng| {
-        each_backend(rng, |rng, runtime, site, workers, _| {
+        each_runtime(rng, |rng, runtime, site, workers, _| {
             let steps = rng.below(10);
             let tasks = churn(site, rng, workers, steps, true);
             let shared = Arc::new(Mutex::new(Some(runtime)));
@@ -522,7 +522,7 @@ fn shutdown_from_a_task() {
 #[test]
 fn collections_keep_every_result() {
     stress("collections_keep_every_result", |rng| {
-        each_backend(rng, |rng, runtime, site, _, _| {
+        each_runtime(rng, |rng, runtime, site, _, _| {
             let mut set = runtime.join_set();
             let mut group = runtime.group();
             let mut expected = HashMap::new();
@@ -602,7 +602,7 @@ fn collections_keep_every_result() {
 #[test]
 fn busy_workers_serve_everyone() {
     stress("busy_workers_serve_everyone", |rng| {
-        each_backend(rng, |rng, runtime, site, workers, capacity| {
+        each_runtime(rng, |rng, runtime, site, workers, capacity| {
             let mut spinners = Vec::new();
             for worker in 0..workers {
                 for _ in 1..capacity {

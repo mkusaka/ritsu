@@ -1,7 +1,7 @@
 //! A wakeup supplied by the user runs on worker threads. It may block, and
 //! blocking primitives consume the park token the worker sleeps on.
-#[path = "support/backends.rs"]
-mod backends;
+#[path = "support/runtimes.rs"]
+mod runtimes;
 use std::{
     future::{pending, Future},
     sync::{
@@ -33,7 +33,7 @@ impl Wake for Block {
     }
 }
 
-fn blocked_waker_leaves_worker_reachable(start: backends::Start, waiters: usize) {
+fn blocked_waker_leaves_worker_reachable(start: runtimes::Start, waiters: usize) {
     let rt = start(WORKERS, CAPACITY).unwrap();
     let spawner = rt.spawner();
     let (entered, blocked) = mpsc::channel();
@@ -118,10 +118,9 @@ fn blocked_waker_leaves_worker_reachable(start: backends::Start, waiters: usize)
     joined.recv_timeout(LIMIT).expect("shutdown lost a worker");
 }
 
-fn every(starts: &[backends::Start]) {
+fn every(starts: &[runtimes::Start]) {
     let waiters = if cfg!(miri) { 8 } else { 2000 };
-    // Each round loses the race only with some probability. The Loom model of
-    // the atomic worker covers the interleaving itself.
+    // Each round loses the race only with some probability.
     for start in starts.iter().chain(starts) {
         blocked_waker_leaves_worker_reachable(*start, waiters);
     }
@@ -129,12 +128,12 @@ fn every(starts: &[backends::Start]) {
 
 #[test]
 fn a_waiter_callback_cannot_consume_the_wakeup_of_its_worker() {
-    every(backends::ALL);
+    every(runtimes::ALL);
 }
 
 // These workers sleep in a kernel queue, which Miri does not support.
 #[cfg_attr(miri, ignore)]
 #[test]
 fn a_waiter_callback_cannot_consume_the_wakeup_of_a_polling_worker() {
-    every(backends::POLLING);
+    every(runtimes::POLLING);
 }
