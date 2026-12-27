@@ -497,6 +497,50 @@ mod tests {
     }
 
     #[test]
+    fn stale_epoll_batch_cannot_wake_reregistered_readers() {
+        use std::io::Write;
+
+        let reactor = Reactor::create().unwrap();
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        peer.write_all(&[1]).unwrap();
+        let original = Async::register(stream, reactor.clone()).unwrap();
+        let held = original.shared_interest().clone();
+        let mut events = Events::with_capacity(4);
+        let timeout = Some(Duration::from_secs(1));
+        reactor.wait(&mut events, timeout).unwrap();
+        assert!(events.iter().any(|e| { e.flags }.contains(Flags::IN)));
+
+        // Reuse the descriptor while the old event and upgraded route exist.
+        let current = Async::register(original.into_inner().unwrap(), reactor.clone()).unwrap();
+        let first = Arc::new(Count::default());
+        let replaced = Arc::new(Count::default());
+        let last = Arc::new(Count::default());
+        let mut a = std::pin::pin!(current.read_with(blocked));
+        let mut b = std::pin::pin!(current.read_with(blocked));
+        let waker = Waker::from(first.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(a.as_mut().poll(&mut cx).is_pending());
+        for count in [&replaced, &last] {
+            let waker = Waker::from(count.clone());
+            let mut cx = Context::from_waker(&waker);
+            assert!(b.as_mut().poll(&mut cx).is_pending());
+        }
+        held.readers.notify_guarded();
+        reactor.dispatch(&mut events);
+        for count in [&first, &replaced, &last] {
+            assert_eq!(count.0.load(Ordering::Relaxed), 0);
+        }
+
+        // The byte remains readable. Only the new token can wake the pair.
+        reactor.wait(&mut events, timeout).unwrap();
+        reactor.dispatch(&mut events);
+        assert_eq!(first.0.load(Ordering::Relaxed), 1);
+        assert_eq!(replaced.0.load(Ordering::Relaxed), 0);
+        assert_eq!(last.0.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn fatal_wait_detaches_both_directions_and_seals_registration() {
         let reactor = Reactor::create().unwrap();
         let (a, b) = UnixStream::pair().unwrap();
