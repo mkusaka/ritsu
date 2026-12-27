@@ -4845,3 +4845,33 @@ offers by seven and recovers the original payload. No free-mask,
 cell map or admission witness is supplied. Negative controls omit
 one occupied-cell debit or the rejected offer debit. This is one
 serialized producer and exclusive drop, not concurrent FIFO service.
+
+### B409. Release counted payloads after the winning physical exchange
+
+Owner pops and either thief selection can transfer the box receipt
+from the real SC cell. Consuming that receipt yields the exact handle
+previously associated with the id. A winner spends one Strong share
+and the root remains live. An empty or blocked claim preserves every
+share. The projection invokes the raw consumption helper directly
+after the non-null exchange, without a user callback.
+
+### B410. Compose reuse and disposal for a finite operation history
+
+The burst client now accepts interleaved offers, owner pops, newest
+steals and oldest steals. Its returned count is the number of
+outstanding accepted handles just before destruction. A claimed
+cell may be reused, and the proof uses its current receipt rather
+than the identity of an earlier occupant. The schedule is chosen
+by the caller and each operation runs under exclusive permissions.
+The proof therefore covers arbitrary serial orders, without claiming
+linearization of simultaneous physical exchanges.
+
+### B411. Exercise physical counts against all pin layouts
+
+The native test `counted_cell_bursts_recover_every_share` uses the
+same Strong allocation across 128 affinity masks. It checks counts
+before and after full rejection, alternating thief policies, owner
+recycling, closed rejection and exclusive destruction. One borrow
+spans the whole sweep and the final destructor must run exactly
+once. Run with `cargo test -p verus-memory --test box_queue` or the
+equivalent Miri command.

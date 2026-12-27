@@ -223,7 +223,7 @@ fn offer_owner<T>(q:&super::Pool<Counted<T>>,Tracked(r):Tracked<&mut super::Righ
 
 verus! {
 #[verifier::spinoff_prover]
-fn burst<T>(value:T,policies:Vec<bool>)->(out:(T,usize))
+fn burst<T>(value:T,policies:Vec<(u8,bool)>)->(out:(T,usize))
     requires size_of::<Allocation<T>>()>0,
     ensures out.0==value,out.1<=policies.len(),out.1<=7,
 {
@@ -244,8 +244,21 @@ fn burst<T>(value:T,policies:Vec<bool>)->(out:(T,usize))
             current.count.value()==accepted+1,current.credit.resource().value().value==value,
         decreases policies.len()-i,
     {
-        let (won,Tracked(next))=offer_owner(&q,Tracked(&mut r),&owner,Tracked(current),policies[i]);
-        if won {accepted+=1;}
+        let (action,policy)=policies[i];
+        let Tracked(next)=if action==0 {
+            let (won,updated)=offer_owner(&q,Tracked(&mut r),&owner,Tracked(current),policy);
+            if won {accepted+=1;}
+            updated
+        } else {
+            let steal=action!=1;
+            let (won,updated)=claim_owner(&q,Tracked(&mut r),&owner,Tracked(current),steal,steal && policy);
+            if won {
+                assert(updated@.count.value()>0);
+                assert(accepted>0);
+                accepted-=1;
+            }
+            updated
+        };
         proof {
             current=next;
             scan_bound(&r,7);
@@ -255,5 +268,47 @@ fn burst<T>(value:T,policies:Vec<bool>)->(out:(T,usize))
     }
     let recovered=dispose_owners(q,Tracked(r),owner,Tracked(current));
     (recovered,accepted)
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn claim_owner<T>(q:&super::Pool<Counted<T>>,Tracked(r):Tracked<&mut super::Rights<Counted<T>>>,
+    root:&Counted<T>,Tracked(s):Tracked<Pool<T>>,steal:bool,oldest:bool)
+    ->(out:(bool,Tracked<Pool<T>>))
+    requires super::ready(q,old(r)),balanced(old(r),root,&s),
+    ensures super::ready(q,final(r)),balanced(final(r),root,&out.1@),
+        out.1@.credit.resource()==s.credit.resource(),out.1@.free==s.free,
+        out.1@.count.value()+(if out.0 {1nat} else {0nat})==s.count.value(),
+        !out.0 ==> if steal || oldest {super::blocked(old(r).bytes)} else {super::len(old(r).bytes)==0},
+{
+    let tracked mut current=s;
+    let outcome=super::extract(q,Tracked(&mut *r),steal,oldest);
+    let id=match outcome {
+        None=>7u8,
+        Some((i,p,receipt))=>{
+            assert(account(old(r),i,root.ptr.as_ptr(),&s));
+            proof {scan_change(r,old(r),7,i);}
+            assert(s.count.value()>=2);
+            let owner=super::consume(p,receipt);
+            assert(super::occupied_value(old(r),i)==Some(owner));
+            let Tracked(rest)=owner.release(Tracked(current),|_item:T| ()).unwrap_err();
+            assert(rest.count.value()+1==s.count.value());
+            proof {current=rest;}
+            i
+        },
+    };
+    proof {
+        if id==7 {scan_change(r,old(r),7,7);}
+        assert forall|j:u8| j<7 implies #[trigger] account(r,j,root.ptr.as_ptr(),&current) by {
+            if j!=id {
+                assert(account(old(r),j,root.ptr.as_ptr(),&s));
+                assert(super::occupied_value(r,j)==super::occupied_value(old(r),j));
+            } else {
+                assert(!r.owned.dom().contains(j));
+            }
+        }
+    }
+    (id!=7,Tracked(current))
 }
 }

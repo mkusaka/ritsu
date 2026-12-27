@@ -390,4 +390,13 @@ def verify(directory, verifier, owner):
     if (not mutant.returncode or "assertion failed" not in mutant.stdout or
             "assert(reduced.count.value()==s.count.value())" not in mutant.stdout):
         raise RuntimeError(f"unexpected rejection debit mutation: {mutant.stdout}")
-    print("Queued owner projection matched. Missing payload, anchor, cell and rejection debits rejected.")
+    extracted = "let Tracked(rest)=owner.release(Tracked(current),|_item:T| ()).unwrap_err();"
+    if source.count(extracted) != 1:
+        raise ValueError("review claimed queue debit")
+    target.write_text(source.replace(extracted, "let tracked rest=current;"))
+    mutant = subprocess.run([*command, "--verify-function", "claim_owner"], cwd=HERE.parents[1],
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
+            "assert(rest.count.value()+1==s.count.value())" not in mutant.stdout):
+        raise RuntimeError(f"unexpected claim debit mutation: {mutant.stdout}")
+    print("Queued owner projection matched. Five omitted debits rejected.")

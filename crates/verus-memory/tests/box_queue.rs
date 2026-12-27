@@ -433,3 +433,55 @@ fn recycled_cell_transfers_distinct_credits_for_one_strong_allocation() {
         assert_eq!(drops.load(Ordering::Relaxed), 1);
     }
 }
+
+#[test]
+fn counted_cell_bursts_recover_every_share() {
+    use verus_memory::Strong;
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    let root = Strong::new(Probe(drops.clone()));
+    let loan = &*root;
+    for mask in 0..128u8 {
+        let queue = BoxQueue::new();
+        for i in 0..7 {
+            let item = Box::new(root.clone());
+            let result = if mask & (1 << i) != 0 {
+                queue.try_push_local(item)
+            } else {
+                queue.try_push(item)
+            };
+            assert!(result.is_ok());
+            assert_eq!(root.strong_count(), queue.len() + 1);
+        }
+        let rejected = queue.try_push(Box::new(root.clone())).unwrap_err();
+        assert_eq!(root.strong_count(), 9);
+        drop(rejected);
+        let movable = 7 - mask.count_ones();
+        for i in 0..movable {
+            let handle = if i % 2 == 0 {
+                queue.try_steal_oldest()
+            } else {
+                queue.try_steal()
+            };
+            let handle = handle.unwrap();
+            assert!(std::ptr::eq(loan, &**handle));
+            assert_eq!(root.strong_count(), queue.len() + 2);
+            drop(handle);
+            assert_eq!(root.strong_count(), queue.len() + 1);
+        }
+        assert!(queue.try_steal().is_none());
+        assert!(queue.try_steal_oldest().is_none());
+        if let Some(item) = queue.try_pop() {
+            drop(item);
+            assert!(queue.try_push(Box::new(root.clone())).is_ok());
+        }
+        assert!(queue.close());
+        assert!(queue.try_push_local(Box::new(root.clone())).is_err());
+        assert_eq!(root.strong_count(), queue.len() + 1);
+        drop(queue);
+        assert_eq!(root.strong_count(), 1);
+        assert_eq!(loan.0.load(Ordering::Relaxed), 0);
+    }
+    drop(root);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}
