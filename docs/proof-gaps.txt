@@ -1,4 +1,10 @@
 # Reviewed gaps. See proof-coverage.md. Update with scripts/proof-coverage.py --update
+direct  crates/ritsu-check/src/derive.rs loom
+direct  crates/ritsu-check/src/derive.rs shuttle
+direct  crates/ritsu-check/src/sequence.rs poll_slot
+direct  crates/ritsu-check/src/sequence.rs wake
+direct  crates/ritsu-check/src/subject.rs drop
+direct  crates/ritsu-check/src/subject.rs payload
 direct  crates/ritsu-demo/src/limit.rs sweep
 direct  crates/ritsu-demo/src/log.rs event
 direct  crates/ritsu-demo/src/log.rs run

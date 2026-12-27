@@ -5,3 +5,18 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Derives the concurrency tests of Ritsu from sequential specifications"
 publish = false
+
+[dependencies]
+loom = "0.7.3"
+shuttle = "0.9.12"
+
+[dev-dependencies]
+ritsu = { path = "../ritsu" }
+ritsu-loom = { path = "models/loom" }
+ritsu-shuttle = { path = "models/shuttle" }
+
+[package.metadata.cargo-shear]
+# Named by the check! macro only.
+ignored = ["ritsu", "ritsu-loom", "ritsu-shuttle"]
+# The model builds are packages of their own.
+ignored-paths = ["models/**"]

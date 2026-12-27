@@ -5,11 +5,20 @@
 #![warn(missing_docs)]
 
 mod checker;
+mod derive;
+mod engine;
 mod history;
+mod program;
 mod rng;
+mod sequence;
 mod spec;
+mod subject;
 
 pub use checker::{check, Violation, SEARCH_LIMIT};
+pub use derive::Effort;
+#[doc(hidden)]
+pub use derive::{loom, sequences, shuttle, threads, Site};
 pub use history::{End, History, Interval, OpId, Poll, Record};
 pub use rng::Rng;
 pub use spec::{Dropped, Line, Rule, Spec};
+pub use subject::{Call, Generate, Ledger, Payload, Subject};

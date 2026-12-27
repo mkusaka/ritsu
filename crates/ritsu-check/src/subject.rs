@@ -1,0 +1,83 @@
+//! What the author adds to a specification to run the real type.
+use crate::{Rng, Spec};
+use std::{
+    fmt,
+    future::Future,
+    pin::Pin,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+};
+
+/// Random starting points and operations.
+pub trait Generate: Spec {
+    /// An initial state, for example an empty queue with some capacity.
+    fn initial(rng: &mut Rng) -> Self;
+    /// A call on an object that started as `self`. `serial` is different for
+    /// each operation of a run, so use it as the payload.
+    fn op(&self, rng: &mut Rng, serial: u32) -> Self::Op;
+}
+
+/// The real type behind the operations of a specification.
+pub trait Subject<S: Spec>: Send + Sync + 'static {
+    /// Create the real object for an initial state. Wrap payloads with
+    /// [`Ledger::payload`] to have their drops counted.
+    fn new(initial: &S, ledger: &Ledger) -> Self;
+    /// Translate one call. The future is polled as the documentation of the
+    /// type allows, and can be dropped at any time.
+    fn start<'a>(&'a self, op: &'a S::Op) -> Call<'a, S::Ret>;
+}
+
+/// A call in progress.
+pub type Call<'a, R> = Pin<Box<dyn Future<Output = R> + Send + 'a>>;
+
+/// Counts the payloads that are alive, so that a leaked one is found.
+#[derive(Clone, Debug, Default)]
+pub struct Ledger(Arc<AtomicUsize>);
+
+impl Ledger {
+    /// A value that signs out when it is dropped.
+    pub fn payload(&self, value: u32) -> Payload {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Payload {
+            value,
+            ledger: self.clone(),
+        }
+    }
+
+    pub(crate) fn alive(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// See [`Ledger::payload`].
+pub struct Payload {
+    /// The value given at creation.
+    pub value: u32,
+    ledger: Ledger,
+}
+
+impl fmt::Debug for Payload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Payload({})", self.value)
+    }
+}
+
+impl Drop for Payload {
+    fn drop(&mut self) {
+        self.ledger.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn judge<S: Spec>(
+    initial: &S,
+    history: &crate::History<S::Op, S::Ret>,
+    ledger: &Ledger,
+) -> Result<(), String> {
+    crate::check(initial, history).map_err(|violation| violation.to_string())?;
+    match ledger.alive() {
+        0 => Ok(()),
+        lost => Err(format!("{lost} payloads were never dropped\n{history}")),
+    }
+}

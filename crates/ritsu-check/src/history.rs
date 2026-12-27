@@ -89,6 +89,11 @@ impl<O, R> History<O, R> {
         OpId(self.records.len() - 1)
     }
 
+    /// When an operation started.
+    pub fn start(&self, id: OpId) -> u64 {
+        self.records[id.0].start
+    }
+
     /// Record a poll that returned pending and started at `start`.
     pub fn pending(&mut self, id: OpId, start: u64, woken: bool) {
         let at = self.since(start);
@@ -130,9 +135,12 @@ impl<O: Debug, R: Debug> fmt::Display for History<O, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (id, record) in self.records.iter().enumerate() {
             write!(f, "  #{id} {:?}:", record.op)?;
-            for poll in &record.pending {
+            for poll in record.pending.iter().take(8) {
                 let woken = if poll.woken { "woken, " } else { "" };
                 write!(f, " {woken}pending {}-{};", poll.at.start, poll.at.end)?;
+            }
+            if let Some(more) = record.pending.len().checked_sub(8).filter(|&n| n > 0) {
+                write!(f, " and {more} more polls;")?;
             }
             match &record.end {
                 End::Ready(at, ret) => writeln!(f, " {ret:?} {}-{}", at.start, at.end)?,

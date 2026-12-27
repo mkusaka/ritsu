@@ -5,12 +5,12 @@ use std::{fmt::Debug, hash::Hash};
 ///
 /// The value is the abstract state. Keep it small, because the checker clones
 /// and hashes it for every order that it tries.
-pub trait Spec: Clone + Eq + Hash + Debug {
+pub trait Spec: Clone + Eq + Hash + Debug + Send + Sync + 'static {
     /// A call with its arguments. Give each payload a different value, so that
     /// a swapped or repeated one is visible.
-    type Op: Clone + Debug;
+    type Op: Clone + Debug + Send + Sync;
     /// What a call returns.
-    type Ret: Clone + PartialEq + Debug;
+    type Ret: Clone + PartialEq + Debug + Send;
 
     /// Run a call alone. None means that it would wait, and then the state must
     /// be unchanged.

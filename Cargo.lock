@@ -963,6 +963,13 @@ dependencies = [
 [[package]]
 name = "ritsu-check"
 version = "0.1.0"
+dependencies = [
+ "loom",
+ "ritsu",
+ "ritsu-loom",
+ "ritsu-shuttle",
+ "shuttle",
+]
 
 [[package]]
 name = "ritsu-compat"

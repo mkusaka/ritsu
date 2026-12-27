@@ -1,0 +1,281 @@
+//! Several threads with a few operations each.
+//!
+//! The run ends when no thread can continue. An operation that is still pending
+//! then has either to wait or its wake was lost. Counting the threads that can
+//! run needs no timeout, because wakes come from these threads only.
+//!
+//! The bookkeeping uses plain standard locks even in a model. The checker does
+//! not see them, so they add neither orders to explore nor synchronization that
+//! could hide a missing one.
+use crate::{
+    derive::message, engine::Engine, subject::judge, Generate, History, Ledger, OpId, Rng, Spec,
+    Subject,
+};
+use std::{
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::{Arc, Mutex, MutexGuard},
+    task::{Context, Poll, Wake, Waker},
+};
+
+/// Polls of one operation after which wakes count as endless.
+const POLL_LIMIT: usize = 200;
+
+/// When a caller gives up. The count is that of pending polls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Patience {
+    Endless,
+    // Drop at once, possibly while a wake is on its way.
+    Polls(usize),
+    // Wait for a wake and drop instead of using it.
+    Wakes(usize),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Task<O> {
+    worker: usize,
+    op: O,
+    patience: Patience,
+}
+
+pub(crate) fn generate<S: Generate>(
+    rng: &mut Rng,
+    initial: &S,
+    workers: usize,
+    tasks: usize,
+) -> Vec<Task<S::Op>> {
+    (0..workers * tasks)
+        .map(|serial| Task {
+            worker: serial % workers,
+            op: initial.op(rng, serial as u32),
+            patience: match rng.below(8) {
+                0 => Patience::Polls(1),
+                1 => Patience::Polls(2),
+                2 => Patience::Wakes(1),
+                3 => Patience::Wakes(2),
+                _ => Patience::Endless,
+            },
+        })
+        .collect()
+}
+
+struct Worker<T> {
+    current: Option<OpId>,
+    woken: bool,
+    parked: Option<T>,
+}
+
+struct Board<S: Spec, T> {
+    history: History<S::Op, S::Ret>,
+    workers: Vec<Worker<T>>,
+    // Workers that are neither parked nor finished.
+    running: usize,
+    over: bool,
+    // A panic of the real type.
+    failure: Option<String>,
+}
+
+struct Monitor<S: Spec, E: Engine>(Mutex<Board<S, E::Thread>>);
+
+impl<S: Spec, E: Engine> Monitor<S, E> {
+    // Never hold this over a call into the engine or the subject.
+    fn board(&self) -> MutexGuard<'_, Board<S, E::Thread>> {
+        self.0.lock().unwrap()
+    }
+
+    fn wake(&self, worker: usize, id: OpId) {
+        let mut board = self.board();
+        // A waker can outlive its operation.
+        if board.over || board.workers[worker].current != Some(id) {
+            return;
+        }
+        board.workers[worker].woken = true;
+        let Some(thread) = board.workers[worker].parked.take() else {
+            return;
+        };
+        board.running += 1;
+        drop(board);
+        E::unpark(thread);
+    }
+
+    // Returns whether a wake arrived, as opposed to the end of the run.
+    fn wait(&self, worker: usize) -> bool {
+        let thread = E::current();
+        let mut board = self.board();
+        if board.over || board.workers[worker].woken {
+            return !board.over;
+        }
+        board.workers[worker].parked = Some(thread);
+        self.rest(board);
+        loop {
+            let board = self.board();
+            if board.over || board.workers[worker].woken {
+                return board.workers[worker].woken;
+            }
+            drop(board);
+            E::park();
+        }
+    }
+
+    // One worker less can run. The last one ends the run.
+    fn rest(&self, mut board: MutexGuard<'_, Board<S, E::Thread>>) {
+        board.running -= 1;
+        if board.running == 0 {
+            self.end(board);
+        }
+    }
+
+    fn end(&self, mut board: MutexGuard<'_, Board<S, E::Thread>>) {
+        board.over = true;
+        let Board {
+            history, workers, ..
+        } = &mut *board;
+        let mut parked = Vec::new();
+        for worker in workers {
+            if let Some(thread) = worker.parked.take() {
+                history.stuck(worker.current.expect("only pending operations park"));
+                parked.push(thread);
+            }
+        }
+        drop(board);
+        parked.into_iter().for_each(E::unpark);
+    }
+
+    // Returns false when the run is over.
+    fn perform<A: Subject<S>>(self: &Arc<Self>, subject: &A, task: &Task<S::Op>) -> bool {
+        let worker = task.worker;
+        let mut call = subject.start(&task.op);
+        let (id, mut start) = {
+            let mut board = self.board();
+            if board.over {
+                // Only after a failure of another worker.
+                std::mem::forget(call);
+                return false;
+            }
+            let id = board.history.begin(task.op.clone());
+            board.workers[worker].current = Some(id);
+            board.workers[worker].woken = false;
+            (id, board.history.start(id))
+        };
+        let waker = Waker::from(Arc::new(Bell {
+            monitor: self.clone(),
+            worker,
+            id,
+        }));
+        let mut cx = Context::from_waker(&waker);
+        let mut woken = false;
+        for count in 1..=POLL_LIMIT {
+            let polled = catch_unwind(AssertUnwindSafe(|| call.as_mut().poll(&mut cx)));
+            match polled {
+                Ok(Poll::Pending) => {}
+                Ok(Poll::Ready(ret)) => {
+                    self.board().history.ready(id, start, ret);
+                    return true;
+                }
+                Err(panic) => {
+                    // A lock is probably poisoned, and then a destructor would
+                    // panic as well.
+                    std::mem::forget(call);
+                    self.fail(message(&*panic));
+                    return false;
+                }
+            }
+            self.board().history.pending(id, start, woken);
+            if task.patience != Patience::Polls(count) {
+                if !self.wait(worker) {
+                    if self.board().failure.is_some() {
+                        std::mem::forget(call);
+                    }
+                    return false;
+                }
+                if task.patience != Patience::Wakes(count) {
+                    let mut board = self.board();
+                    woken = std::mem::take(&mut board.workers[worker].woken);
+                    start = board.history.now();
+                    continue;
+                }
+            }
+            let start = self.board().history.now();
+            drop(call);
+            self.board().history.dropped(id, start);
+            return true;
+        }
+        self.fail(format!(
+            "{:?} was woken {POLL_LIMIT} times for nothing",
+            task.op
+        ));
+        false
+    }
+
+    fn fail(&self, reason: String) {
+        let mut board = self.board();
+        board.failure.get_or_insert(reason);
+        board.running -= 1;
+        self.end(board);
+    }
+}
+
+struct Bell<S: Spec, E: Engine> {
+    monitor: Arc<Monitor<S, E>>,
+    worker: usize,
+    id: OpId,
+}
+impl<S: Spec, E: Engine> Wake for Bell<S, E> {
+    fn wake(self: Arc<Self>) {
+        self.monitor.wake(self.worker, self.id);
+    }
+}
+
+pub(crate) fn run<S, A, E>(initial: &S, tasks: &[Task<S::Op>]) -> Result<(), String>
+where
+    S: Spec,
+    A: Subject<S>,
+    E: Engine,
+{
+    let ledger = Ledger::default();
+    let subject = Arc::new(A::new(initial, &ledger));
+    let count = tasks.iter().map(|task| task.worker + 1).max().unwrap_or(0);
+    let monitor = Arc::new(Monitor::<S, E>(Mutex::new(Board {
+        history: History::default(),
+        workers: (0..count)
+            .map(|_| Worker {
+                current: None,
+                woken: false,
+                parked: None,
+            })
+            .collect(),
+        running: count,
+        over: false,
+        failure: None,
+    })));
+    let mut handles = Vec::new();
+    for worker in 0..count {
+        let own: Vec<_> = tasks
+            .iter()
+            .filter(|t| t.worker == worker)
+            .cloned()
+            .collect();
+        let (monitor, subject) = (monitor.clone(), subject.clone());
+        handles.push(E::spawn(Box::new(move || {
+            let finished = own.iter().all(|task| {
+                // Starting or dropping a call can panic as well.
+                let result = catch_unwind(AssertUnwindSafe(|| monitor.perform(&*subject, task)));
+                result.unwrap_or_else(|panic| {
+                    monitor.fail(message(&*panic));
+                    false
+                })
+            });
+            if finished {
+                monitor.rest(monitor.board());
+            }
+        })));
+    }
+    handles.into_iter().for_each(E::join);
+    let failure = monitor.board().failure.take();
+    if let Some(reason) = failure {
+        std::mem::forget(subject);
+        return Err(format!("{reason}\n{}", monitor.board().history));
+    }
+    drop(subject);
+    let board = monitor.board();
+    judge(initial, &board.history, &ledger)
+}

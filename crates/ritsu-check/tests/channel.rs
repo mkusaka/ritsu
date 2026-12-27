@@ -1,0 +1,162 @@
+//! Channels of `ritsu::channel` that hold a bounded number of values.
+use ritsu_check::{
+    check, Call, Dropped, Generate, Ledger, Line, Payload, Rng, Rule, Spec, Subject,
+};
+use std::collections::VecDeque;
+
+/// A FIFO that several senders and receivers share.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Queue {
+    values: VecDeque<u32>,
+    capacity: usize,
+    closed: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Op {
+    Send(u32),
+    TrySend(u32),
+    Recv,
+    TryRecv,
+    Close,
+    Len,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ret {
+    Sent,
+    Received(u32),
+    Full,
+    Empty,
+    // The rejected value comes back.
+    Rejected(u32),
+    Closed,
+    Count(usize),
+    First(bool),
+}
+
+impl Spec for Queue {
+    type Op = Op;
+    type Ret = Ret;
+
+    fn step(&mut self, op: &Op) -> Option<Ret> {
+        Some(match *op {
+            Op::Send(value) | Op::TrySend(value) if self.closed => Ret::Rejected(value),
+            Op::Send(value) | Op::TrySend(value) if self.values.len() < self.capacity => {
+                self.values.push_back(value);
+                Ret::Sent
+            }
+            Op::Send(_) => return None,
+            Op::TrySend(_) => Ret::Full,
+            Op::Recv | Op::TryRecv => match self.values.pop_front() {
+                Some(value) => Ret::Received(value),
+                None if self.closed => Ret::Closed,
+                None if matches!(op, Op::TryRecv) => Ret::Empty,
+                None => return None,
+            },
+            Op::Close => Ret::First(!std::mem::replace(&mut self.closed, true)),
+            Op::Len => Ret::Count(self.values.len()),
+        })
+    }
+
+    // A dropped send discards its value and a dropped receive takes nothing.
+    fn dropped(&self, _: &Op) -> Dropped {
+        Dropped::NoEffect
+    }
+
+    fn line(&self, op: &Op) -> Option<Line> {
+        let (id, units) = match op {
+            Op::Send(_) | Op::TrySend(_) => (0, self.capacity - self.values.len()),
+            Op::Recv | Op::TryRecv => (1, self.values.len()),
+            Op::Close | Op::Len => return None,
+        };
+        Some(Line {
+            id,
+            units: if self.closed { usize::MAX } else { units },
+            rule: Rule::OvertakenOnce,
+        })
+    }
+
+    fn set_aside(&self, op: &Op) -> Option<Ret> {
+        match op {
+            Op::TrySend(_) => Some(Ret::Full),
+            Op::TryRecv => Some(Ret::Empty),
+            _ => None,
+        }
+    }
+}
+
+impl Generate for Queue {
+    fn initial(rng: &mut Rng) -> Self {
+        Self {
+            values: VecDeque::new(),
+            capacity: 1 + rng.below(3),
+            closed: false,
+        }
+    }
+
+    fn op(&self, rng: &mut Rng, serial: u32) -> Op {
+        match rng.below(40) {
+            0..=10 => Op::Send(serial),
+            11..=18 => Op::TrySend(serial),
+            19..=29 => Op::Recv,
+            30..=37 => Op::TryRecv,
+            38 => Op::Len,
+            _ => Op::Close,
+        }
+    }
+}
+
+check!(bounded, Queue, lib => {
+    use lib::channel::{self, Receiver, Sender, SendError, TryRecvError, TrySendError};
+
+    pub struct Channel {
+        sender: Sender<Payload>,
+        receiver: Receiver<Payload>,
+        ledger: Ledger,
+    }
+
+    impl Subject<Queue> for Channel {
+        fn new(initial: &Queue, ledger: &Ledger) -> Self {
+            let (sender, receiver) = channel::bounded(initial.capacity);
+            Self { sender, receiver, ledger: ledger.clone() }
+        }
+
+        fn start<'a>(&'a self, op: &'a Op) -> Call<'a, Ret> {
+            // The value exists from the start, even if the future is never polled.
+            if let Op::Send(value) = *op {
+                let sending = self.sender.send(self.ledger.payload(value));
+                return Box::pin(async move {
+                    match sending.await {
+                        Ok(()) => Ret::Sent,
+                        Err(SendError(back)) => Ret::Rejected(back.value),
+                    }
+                });
+            }
+            Box::pin(async move {
+                match *op {
+                    Op::Send(_) => unreachable!("handled above"),
+                    Op::TrySend(value) => match self.sender.try_send(self.ledger.payload(value)) {
+                        Ok(()) => Ret::Sent,
+                        Err(TrySendError::Full(back)) => {
+                            assert_eq!(back.value, value);
+                            Ret::Full
+                        }
+                        Err(TrySendError::Closed(back)) => Ret::Rejected(back.value),
+                    },
+                    Op::Recv => match self.receiver.recv().await {
+                        Ok(got) => Ret::Received(got.value),
+                        Err(_) => Ret::Closed,
+                    },
+                    Op::TryRecv => match self.receiver.try_recv() {
+                        Ok(got) => Ret::Received(got.value),
+                        Err(TryRecvError::Empty) => Ret::Empty,
+                        Err(TryRecvError::Closed) => Ret::Closed,
+                    },
+                    Op::Close => Ret::First(self.sender.close()),
+                    Op::Len => Ret::Count(self.receiver.len()),
+                }
+            })
+        }
+    }
+} as Channel);
