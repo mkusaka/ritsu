@@ -1,18 +1,9 @@
 // The SC queue client supplies the eligible head under the same lock.
 // Keep the wake with the queue when the flight is still live.
 include!("file_pool.rs");
-include!("../../ritsu/src/permit_steps.rs");
-macro_rules! check_credit {
-    (fn release_credit($n:ident:usize,$w:ident:bool)->(usize,bool) $body:block) => {
-        verus! {
-            fn release_credit($n:usize,$w:bool)->(out:(usize,bool))
-                requires $n<usize::MAX,
-                ensures out.1==$w,out.0==if $w {$n as int} else {$n+1},
-            $body
-        }
-    };
-}
-permit_steps!(check_credit);
+#[path = "../../ritsu/src/permit_steps.rs"]
+mod permit_steps;
+use permit_steps::release_credit;
 
 verus! {
 fn return_credit<T,W>(a:&PAtomicWeakU8,owner:FlightRight<(Vec<u8>,T)>,

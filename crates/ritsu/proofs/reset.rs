@@ -1,6 +1,8 @@
 include!("listener.rs");
 include!("../src/primitives/reset_steps.rs");
-include!("../src/permit_steps.rs");
+#[path = "../src/permit_steps.rs"]
+mod permit_steps;
+use permit_steps::release_credit;
 
 macro_rules! reset_client {
     (fn enter<W>($q:ident:&mut BTreeMap<u128,Option<W>>, $n:ident:&mut u128, $r:ident:bool)->u128 $enter:block
@@ -33,18 +35,6 @@ macro_rules! reset_client {
     }
 }
 reset_steps!(reset_client);
-
-macro_rules! credit_client {
-    (fn release_credit($f:ident:usize,$w:ident:bool)->(usize,bool) $body:block) => {
-        verus! {
-            fn release_credit($f:usize,$w:bool)->(out:(usize,bool))
-                requires $f<usize::MAX,
-                ensures out.1==$w, out.0==if $w {$f as int} else {$f+1},
-            $body
-        }
-    }
-}
-permit_steps!(credit_client);
 
 verus! {
 fn pulse<W>(old:W, new:W) -> (out:(W,W))

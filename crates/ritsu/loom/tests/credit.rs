@@ -14,7 +14,9 @@ use wait_steps::*;
 mod grant_steps;
 use grant_steps::*;
 include!("../../src/primitives/reset_steps.rs");
-include!("../../src/permit_steps.rs");
+#[path = "../../src/permit_steps.rs"]
+mod permit_steps;
+use permit_steps::release_credit;
 #[path = "../../src/primitives/credit_steps.rs"]
 mod credit_steps;
 use credit_steps::{cancel_credit, give, needs_budget, poll_credit};
@@ -22,7 +24,6 @@ macro_rules! run {
     ($($i:item)*) => { $(#[allow(dead_code)] $i)* };
 }
 reset_steps!(run);
-permit_steps!(run);
 
 #[derive(Default)]
 struct State {

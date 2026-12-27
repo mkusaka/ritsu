@@ -1,19 +1,8 @@
 // A granted but unobserved permit counts as a reservation.
 use vstd::prelude::*;
-include!("../src/permit_steps.rs");
-
-macro_rules! checked {
-    (fn release_credit($free:ident: usize, $waiting:ident: bool) -> (usize, bool) $body:block) => {
-        verus! {
-            fn release_credit($free: usize, $waiting: bool) -> (out: (usize, bool))
-                requires $free < usize::MAX,
-                ensures out.1 == $waiting,
-                    out.0 as int + (if out.1 { 1int } else { 0int }) == $free as int + 1,
-            $body
-        }
-    }
-}
-permit_steps!(checked);
+#[path = "../src/permit_steps.rs"]
+mod permit_steps;
+use permit_steps::release_credit;
 
 verus! {
     // Both cancellation of an unobserved grant and normal guard destruction

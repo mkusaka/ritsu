@@ -3,7 +3,9 @@ include!("../src/primitives/reset_steps.rs");
 #[path = "../src/primitives/credit_steps.rs"]
 mod credit_steps;
 use credit_steps::{cancel_credit, give, needs_budget, poll_credit};
-include!("../src/permit_steps.rs");
+#[path = "../src/permit_steps.rs"]
+mod permit_steps;
+use permit_steps::release_credit;
 
 macro_rules! shared {
     ($first:item $second:item $third:item
@@ -18,17 +20,8 @@ macro_rules! shared {
             $merge
         }
     };
-    (fn release_credit($f:ident:usize,$w:ident:bool)->(usize,bool) $body:block) => {
-        verus! {
-            fn release_credit($f:usize,$w:bool)->(out:(usize,bool))
-                requires $f<usize::MAX,
-                ensures out.1==$w,out.0==if $w {$f as int} else {$f+1},
-            $body
-        }
-    }
 }
 reset_steps!(shared);
-permit_steps!(shared);
 
 verus! {
 spec fn given<W>(q:Map<u128,W>, free:usize, after:Map<u128,W>, current:usize,
@@ -47,7 +40,6 @@ spec fn in_queue<W>(q:Map<u128,W>,ticket:Option<u128>) -> bool {
     ticket.is_some() && q.contains_key(ticket.unwrap())
 }
 }
-
 
 verus! {
 // Every live ticket is either queued or owns a selected credit. Subtract

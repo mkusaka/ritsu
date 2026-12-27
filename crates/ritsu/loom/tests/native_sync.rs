@@ -15,11 +15,9 @@ use lock_steps::{exclusive, restore, withdraw};
 #[path = "../../../verus-async/src/waiter.rs"]
 mod waiter;
 use waiter::{claim, register};
-include!("../../src/permit_steps.rs");
-macro_rules! run {
-    ($($i:item)*) => { $($i)* };
-}
-permit_steps!(run);
+#[path = "../../src/permit_steps.rs"]
+mod permit_steps;
+use permit_steps::release_credit;
 
 #[test]
 fn close_and_two_senders_keep_every_value() {

@@ -22,11 +22,12 @@ pub use versioned::{VersionListener, VersionedEvent};
 pub(crate) use wait_steps::forward;
 use wait_steps::*;
 
-include!("permit_steps.rs");
+#[path = "permit_steps.rs"]
+mod permit_steps;
+use permit_steps::release_credit;
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
-permit_steps!(rust_items);
 mod grant_steps;
 use grant_steps::{abandon, subscribe};
 mod listener_steps;
