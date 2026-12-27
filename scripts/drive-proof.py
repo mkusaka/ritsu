@@ -269,6 +269,11 @@ def project_park():
     idle = compact((runtime / 'idle.rs').read_text())
     seat = compact((runtime / 'seat.rs').read_text())
     source = compact(SOURCE)
+    # The SC client in atomic_fleet.rs decodes this exact header byte.
+    queue = compact((ROOT / 'crates/verus-memory/src/box_queue.rs').read_text())
+    exact(queue, 'fn snapshot(', 'queue_atomic!(observe self.0).to_le_bytes()[7]')
+    exact(queue, 'fn is_closed(', 'self.snapshot() >= 8')
+    exact(source, 'fn closed(', 'self.lanes[0].ready.is_closed()')
     exact(idle, 'fn restore_token(', 'thread::current().unpark();')
     # Both offers can call a waiter. The token is restored after them.
     exact(source, 'fn released(', 'lanes.vacancy.released();lanes.pinned.offered();')

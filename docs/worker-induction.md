@@ -471,3 +471,33 @@ receives the value. Withdrawal takes the observer and forces publication
 to return its payload. Both branches recover all three permissions with
 no armed worker. This models resource identity at the transitions. It
 does not establish the concrete layout or allocator behavior of Arc.
+
+## Atomic transfer callbacks
+
+The existing installation proof checks a consistent observation of lane
+zero, including closure before a claim finishes. A release callback can
+also close the destination after the old lease is returned. This later
+observation needs a separate cut. The transferred entry must retain its
+identity through unrelated lane traffic, including reuse of the old seat,
+and through an abort of this job. A closed lane zero must remain closed
+until the post-callback check. These finite claims are feasible with the
+existing atomic fleet trace and the production `accept_claim` decision.
+The trace must exclude other accesses to the held entry. Mapping the
+actual callback execution into the trace and the final load remains a
+caller obligation.
+
+`callback_prefix` permits arbitrary finite enabled cuts that leave the
+destination seat alone except for abort, including a lane seal on that
+worker. The old seat has no exclusion. `after_transfer` applies
+`accept_claim` with the final observation and the exact transferred
+payload. Any earlier closure forces rejection. An abort at any point
+disables a subsequent Begin even if the entry was accepted. A negative
+control hides the observed close. These are post-transfer checks. They
+do not retain the physical old mask permission across unrelated reuse.
+
+The post-callback observation uses a permitted atomic load at a
+sequentially consistent cut, decodes little-endian byte seven and checks
+the closed flag. The drive projection checks the production control lane
+index and the two queue accessors. The actual load uses Acquire. The
+proof assumes its observed word corresponds to the selected history cut.
+It does not supply that synchronization for arbitrary user callbacks.

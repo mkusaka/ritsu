@@ -911,3 +911,98 @@ fn submit_cut<F>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,Submission<F>)>,s:Seat,
     }
 }
 }
+
+verus! {
+spec fn control_row(s:Seat)->Row { Row{worker:s.row.worker,lane:0} }
+
+spec fn transferred(p:Pool,s:Seat,name:nat)->bool {
+    &&& p.rows.contains_key(control_row(s))
+    &&& p.jobs.contains_key(s)
+    &&& p.jobs[s].serial==name
+    &&& p.jobs[s].mode==Mode::Installed
+}
+
+// The destination is inaccessible to other installers while a returning
+// reservation runs callback code. Its old source is already reusable.
+#[verifier::spinoff_prover]
+proof fn callback_prefix(states:Seq<Pool>,events:Seq<Cut>,s:Seat,name:nat,n:nat)
+    requires states.len()==events.len()+1,n<=events.len(),steps(states,events),
+        consistent(states[0]),transferred(states[0],s,name),
+        forall|i:int|0<=i<n ==> !touches(#[trigger] events[i],s),
+    ensures consistent(states[n as int]),transferred(states[n as int],s,name),
+        (forall|i:int|0<=i<=n && (#[trigger] states[i]).jobs[s].aborted
+            ==> states[n as int].jobs[s].aborted),
+        (forall|i:int|0<=i<=n && closed((#[trigger] states[i]).rows[control_row(s)].word)
+            ==> closed(states[n as int].rows[control_row(s)].word)),
+    decreases n,
+{
+    if n>0 {
+        callback_prefix(states,events,s,name,(n-1) as nat);
+        let i=n-1;
+        let a=states[i];
+        let b=states[i+1];
+        let r=control_row(s);
+        let step=events[i];
+        inductive(a,b,step);
+        assert(!touches(step,s));
+        match step {
+            Cut::Worker(_,_,_)=>{},
+            Cut::Transfer(_,_,_)=>{},
+            Cut::Stage(_,_)=>{},
+            _=>{},
+        }
+        assert(transferred(b,s,name));
+        assert(a.jobs[s].aborted ==> b.jobs[s].aborted);
+        assert(closed(a.rows[r].word) ==> closed(b.rows[r].word));
+        assert forall|k:int|0<=k<=n && (#[trigger] states[k]).jobs[s].aborted
+            implies b.jobs[s].aborted by {
+            if k<=i {assert(a.jobs[s].aborted);}
+        }
+        assert forall|k:int|0<=k<=n && closed((#[trigger] states[k]).rows[r].word)
+            implies closed(b.rows[r].word) by {
+            if k<=i {assert(closed(a.rows[r].word));}
+        }
+    }
+}
+
+#[verifier::spinoff_prover]
+fn after_transfer<T>(job:(Seat,Ghost<nat>,T),control:&PAtomicU64,
+        Tracked(word):Tracked<&PermissionU64>,Ghost(stopped):Ghost<bool>,
+        Ghost(states):Ghost<Seq<Pool>>,Ghost(events):Ghost<Seq<Cut>>)
+    ->(out:Result<Option<(Seat,Ghost<nat>,T)>,Option<(Seat,Ghost<nat>,T)>>)
+    requires states.len()==events.len()+1,steps(states,events),
+        consistent(states[0]),transferred(states[0],job.0,job.1@),
+        forall|i:int|0<=i<events.len() ==> !touches(#[trigger] events[i],job.0),
+        word.id()==control.id(),
+        word.value()==encoded(states[events.len() as int].rows[control_row(job.0)].word),
+        stopped==closed(states[events.len() as int].rows[control_row(job.0)].word),
+    ensures out==if stopped {Err(Some(job))} else {Ok(Some(job))},
+        ({
+            let last=states[events.len() as int];
+            let s=job.0;
+            let q=if stopped {lifecycle(last,s,Operation::Reject)} else {last};
+            &&& consistent(q) && q.jobs.contains_key(s) && q.jobs[s].serial==job.1@
+            &&& runnable(q,s,job.1@,Operation::Begin)==(!stopped && !last.jobs[s].aborted)
+            &&& forall|i:int|0<=i<states.len() && closed((#[trigger] states[i]).rows[control_row(s)].word)
+                    ==> out.is_err()
+            &&& forall|i:int|0<=i<states.len() && (#[trigger] states[i]).jobs[s].aborted
+                    ==> !runnable(q,s,job.1@,Operation::Begin)
+        }),
+{
+    proof {
+        callback_prefix(states,events,job.0,job.1@,events.len());
+        let last=states[events.len() as int];
+        if stopped {owner_operation(last,job.0,job.1@,Operation::Reject);}
+    }
+    let read=control.load(Tracked(word));
+    let bytes=u64_to_le_bytes(read);
+    let observed=bytes[7]>=8;
+    proof {
+        let b=states[events.len() as int].rows[control_row(job.0)].word;
+        word_roundtrip(read,b);
+        assert(bytes@==b@);
+        assert(observed==stopped);
+    }
+    accept_claim(Some(job),observed && !cfg!(lose_callback_close_control))
+}
+}

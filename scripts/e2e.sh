@@ -192,6 +192,15 @@ if "$verus" --cfg ignore_destination_close_control --verify-root \
 fi
 echo 'Rejected delivering a stolen job after observing destination shutdown.'
 
+if "$verus" --cfg lose_callback_close_control --verify-root \
+   --verify-function after_transfer crates/ritsu/proofs/atomic_fleet.rs >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out==if stopped {Err(Some(job))}' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected losing a lane closure during a transferred lease callback.'
+
 VERUS="$verus" python3 scripts/process-proof.py
 VERUS="$verus" python3 scripts/drive-proof.py
 VERUS="$verus" python3 scripts/vacancy-proof.py
