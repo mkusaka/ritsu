@@ -3004,3 +3004,50 @@ fn last_owned_lock_call_survives_cancellation_before_and_after_poll() {
     }
     assert_eq!(drops.load(Ordering::Relaxed), 12);
 }
+
+#[test]
+fn last_owned_guard_finishes_handoff_before_a_failing_callback() {
+    use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
+
+    #[cfg(not(miri))]
+    if !drop_child("last_owned_guard_finishes_handoff_before_a_failing_callback") {
+        return;
+    }
+
+    struct Cancel<F>(std::sync::Mutex<Option<Pin<Box<F>>>>);
+    impl<F: Send + 'static> Wake for Cancel<F> {
+        fn wake(self: Arc<Self>) {
+            let pending = self.0.lock().unwrap().take().unwrap();
+            drop(pending);
+            panic_any(1u8);
+        }
+    }
+
+    fn handoff<G, F: Future + Send + 'static>(held: G, call: F) {
+        let callback = Arc::new(Cancel(std::sync::Mutex::new(None)));
+        let waker = Waker::from(callback.clone());
+        let mut next = Box::pin(call);
+        assert!(next
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        *callback.0.lock().unwrap() = Some(next);
+        let error = catch_unwind(AssertUnwindSafe(|| drop(held))).unwrap_err();
+        assert_eq!(error.downcast_ref::<u8>(), Some(&1));
+        assert!(callback.0.lock().unwrap().is_none());
+    }
+
+    // The callback cancels the only other owner. Releasing the field
+    // after the callback fails will now run the payload destructor.
+    let drops = Arc::new(AtomicUsize::new(0));
+    let mutex = Arc::new(Mutex::new(PanicInput(drops.clone())));
+    let guard = mutex.clone().try_lock_owned().unwrap();
+    handoff(guard, mutex.lock_owned());
+    let read = Arc::new(RwLock::new(PanicInput(drops.clone())));
+    let guard = read.clone().try_read_owned().unwrap();
+    handoff(guard, read.write_owned());
+    let write = Arc::new(RwLock::new(PanicInput(drops.clone())));
+    let guard = write.clone().try_write_owned().unwrap();
+    handoff(guard, write.read_owned());
+    assert_eq!(drops.load(Ordering::Relaxed), 3);
+}
