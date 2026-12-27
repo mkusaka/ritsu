@@ -44,7 +44,7 @@ fn main() {
         }
     });
     worker.join().unwrap();
-    let (send, answer) = ritsu::oneshot::channel();
+    let (send, answer) = ritsu::channel::oneshot::channel();
     send.send(1u8).unwrap();
     let pool = ritsu::sync::Semaphore::new(1);
     let lock = ritsu::sync::Mutex::new(0);
