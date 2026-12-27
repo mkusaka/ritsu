@@ -243,6 +243,47 @@ Mutex does not depend on capacity. Embedded does, and was still slower at
 1,024. The next comparison should use the default capacity up to 1,000
 connections.
 
+#### Follow-up on macOS
+
+The first two fixes are in. They were measured with interleaved processes on
+an Apple silicon Mac at a load average above 300. Wall times were useless
+there, so the table counts retired instructions and cycles of the whole
+server process, kernel included. Cells are medians with quartiles.
+
+| Server load | Unit | embedded, before | embedded, after | mutex |
+| --- | --- | ---: | ---: | ---: |
+| 1,000 timers of 100 ms, 3 s | million instructions | 309 [300-323] | 158 [151-167] | 156 [151-160] |
+| Same | million cycles | 139 [131-143] | 92 [86-104] | 68 [65-71] |
+| Mixed, 1,000 connections, 10,000/s | thousand instructions per reply | 221 [210-226] | 60 [60-61] | 61 [61-62] |
+| Same | thousand cycles per reply | 88 [86-89] | 43 [42-43] | 43 [42-44] |
+| Echo, 1,000 connections, 20,000/s | thousand instructions per reply | 69 [68-70] | 32 [31-32] | 32 [32-33] |
+| Same | thousand cycles per reply | 31 [31-32] | 22 [21-23] | 22 [22-22] |
+
+The timer case still takes a third more cycles for the same number of
+instructions. The profile shows no hot spot outside the kernel, so the cause
+is open. An idle runtime with two workers holds 17 KB instead of 239 KB.
+Slots now count toward the tasks that use them: a suspended task without a
+capture takes 421 bytes instead of 280.
+
+**Spawning from a worker.** Reading all lanes was part of the cost. Without
+it a spawn and join takes 500 to 800 fewer instructions, or 9 to 15%. It
+also takes fewer than with mutex in every cell. The Linux result, slower than
+mutex for 1,024 byte captures, does not reproduce here. The counts were about
+equal even before the change, so any remaining cause is unknown. Allocation
+does not explain it. Embedded allocates less often, both free one block per
+task on another thread, and the peaks differ by up to 17%.
+
+**Size limit.** Embedding saves no allocation once a worker is warm. Each slot
+already reuses its separate signal, and both layouts made the same number of
+allocations. Embedding adds 40 bytes, two shared reference counts and one
+initialization per task. With a limit of 2048 a task took 140 to 240 more
+instructions than with 0 in all eight cells, inside and outside of a worker,
+and a leaked waker keeps the whole task. The proposed limit is 0, which is
+`AtomicSlots`.
+
+None of this replaces the Linux run. The limits above have to be applied
+again before the default can change.
+
 ## What stays unproved
 
 - More than two workers, more than one core for the server, and other
