@@ -524,5 +524,91 @@ fn replacement<H,B,O,R>(handle:&mut Option<H>,worker:&mut Option<Option<B>>,
         Slot::Taken=>{assert(false);unreachable!()},
     }
 }
+
+enum Observation<O> {Live, Withdrawn, Detached(Option<O>)}
+
+spec fn expected_routes<O>(observer:Option<O>,mode:Observation<O>)->(Option<O>,Option<O>) {
+    match mode {
+        Observation::Live=>(None,observer),
+        Observation::Withdrawn=>(observer,None),
+        Observation::Detached(relay)=>(observer,relay),
+    }
+}
+
+// No worker waker is armed before the first user poll.
+#[verifier::spinoff_prover]
+fn unstarted_delivery<P,O>(result:Result<(),Option<P>>,observer:Option<O>,cancelled:bool,mode:Observation<O>)
+        ->(out:(Result<(),Option<P>>,Option<O>,Option<O>))
+    ensures out.0==result,
+        (out.1,out.2)==expected_routes(observer,mode),
+{
+    let mut worker=if cancelled {None} else {Some(None::<()>)};
+    let mut slot=Slot::<Result<(),JoinError<P>>,O>::Waiting(observer);
+    let (previous,discarded,keep)=match mode {
+        Observation::Live=>(None,false,false),
+        Observation::Withdrawn=>{
+            let (wake,prior)=withdraw_pair(&mut worker,&mut slot);
+            assert(wake.is_none());
+            let Slot::Waiting(removed)=prior else {assert(false);unreachable!()};
+            (removed,true,false)
+        },
+        Observation::Detached(relay)=>{
+            let compact=relay.is_some();
+            let (prior,unused)=detach_slot(&mut slot,relay);
+            assert(unused.is_none());
+            let Slot::Waiting(removed)=prior else {assert(false);unreachable!()};
+            (removed,true,compact)
+        },
+    };
+    let ghost expected=result;
+    let wrapped=enclose(result);
+    let (route,signal)=resolve_pair(&mut worker,&mut slot,wrapped);
+    assert(route.is_none() && worker.is_none());
+    let (issued,received)=match signal {
+        Ok(parent)=>{
+            let prior=if keep {
+                wake_detached(&mut slot)
+            } else {
+                let (ready,unused)=observe(&mut slot,None);
+                ready
+            };
+            let Slot::Finished(payload)=prior else {assert(false);unreachable!()};
+            (parent,payload)
+        },
+        Err(payload)=>(None,payload),
+    };
+    assert(slot==Slot::<Result<(),JoinError<P>>,O>::Taken);
+    let value=recover(received,discarded,Ghost(expected));
+    (value,previous,issued)
+}
+
+// Consume a typed token from the closed fleet's retirement log.
+// The fleet has already accounted for the release of its reservation.
+#[verifier::spinoff_prover]
+fn unstarted_result<F,P,O>(tokens:&mut Vec<(bool,super::Storage<F>,u64)>,at:usize,
+        destruction:Result<(),P>,observer:Option<O>,cancelled:bool,mode:Observation<O>,Ghost(original):Ghost<F>,
+        Ghost(source):Ghost<Seq<(bool,super::Storage<F>,u64)>>,Ghost(order):Ghost<Seq<usize>>)
+        ->(out:(u64,F,Sink<(),P>,Option<O>,Option<O>))
+    requires super::super::retirement_log(source,order,old(tokens)@),at<old(tokens).len(),
+        old(tokens)@[at as int].1.owns(Some(original)),
+    ensures final(tokens)@==old(tokens)@.remove(at as int),out.1==original,
+        selected(out.2,None,destruction),
+        (out.3,out.4)==expected_routes(observer,mode),
+        ({
+            let before=super::super::pending_batch(source,order,at as nat);
+            let packet=before[order[at as int] as int];
+            &&& packet.1.owns(Some(original))
+            &&& packet.2==out.0
+        }),
+{
+    assert(super::super::retirement_entry(source,order,old(tokens)@,at as int));
+    let (_policy,storage,serial)=tokens.remove(at);
+    let mut panics=Panics{caught:false,reported:None,later:None};
+    let value=None::<()>;
+    // CLOSE_SETTLE
+    let (owned,removed,issued)=unstarted_delivery(result,observer,cancelled,mode);
+    let sink=Sink{returned:true,result:Some(owned),rejected:rejected,extra:panics.later};
+    (serial,body,sink,removed,issued)
+}
 }
 }

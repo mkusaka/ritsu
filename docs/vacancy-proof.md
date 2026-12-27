@@ -758,15 +758,40 @@ Rust drop glue must visit each occupied field once, and the existing
 serial drain and callback assumptions still apply.
 
 The shutdown regression blocks both workers and places two movable
-jobs between three pinned jobs on the first worker. The second worker
+jobs among six pinned jobs on the first worker. The second worker
 steals both jobs. One freed cell is reused before closing the runtime.
 The first worker stays blocked until the second lane refuses admission,
 so none of the queued payloads begin polling. The test checks one
 destructor call per occupied cell, one clean cancellation, and three
 distinct cleanup panic payloads returned to their original handles.
+One observed job was aborted before dispatch. A fourth panic belongs
+to a withdrawn job. Two further panics exercise direct detachment
+and a compact abort after detach. In each case the old observer
+receives no notification and the payload releases its final marker
+without a join.
 
 The returned retirement log is checked entry by entry. Given the
 caller's order of removals in the shrinking vector, each entry must
 be the corresponding complete packet from the original linked FIFO.
 This preserves payload and reservation identity when two jobs have
 the same movement policy or output type.
+
+### Unpolled shutdown settlement
+
+For a selected entry of the retirement log we can check the same
+`Submitted::settle` choice used by a pinned drop before the first
+poll. The client consumes the typed storage token, reclaims its
+empty shell, and checks the receipt carries cancellation on a clean
+drop or the original payload when destruction unwinds. It pairs
+that outcome with the source packet's serial. Prior withdrawal
+returns the abandoned result to cleanup. Otherwise a registered parent is
+selected exactly once, even after a cancellation request. If the join
+has never been polled, the result remains available without issuing
+a wake. Direct detachment leaves no observer. Compact detachment selects
+the retained relay and consumes its result through the same detached
+wake projection as normal completion.
+
+The retirement log already accounts for the reservation. These are
+composed ownership projections. Rust drop glue and callback
+execution order remain outside this claim. Destruction is supplied as an
+outcome, and the typed storage projection applies to movable bodies.

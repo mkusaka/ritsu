@@ -218,6 +218,14 @@ def terminal_client():
           'drop(this.reservation.take());let(result,rejected)=after_cleanup(outcome,Err(panics.reason()),clean);'
           'this.result.resolve(result);discard(rejected);discard(panics);')
     settle = change(settle, 'destroy(this.payload)', 'destruction')
+    # The closed fleet returned the release token. Check the same
+    # cleanup and error choice with no prior user poll or worker wake.
+    closed = split(settle, 'this.result.resolve(result);')[0]
+    closed = change(closed, 'drop(this.reservation.take());', '')
+    closed = change(closed, 'let clean = panics.keeps_result(destruction);',
+                    'let (body,allocation)=storage.clear(Ghost(original));'
+                    'let clean=panics.keeps_result(destruction);allocation.reclaim();')
+    client = change(client, '// CLOSE_SETTLE', closed)
     settle = change(settle, 'drop(this.reservation.take());',
                     'let (credit,armed)=crate::live::post(false); credit.drain(live);')
     settle = change(settle, 'this.result.resolve(result);',
@@ -439,6 +447,8 @@ if __name__ == '__main__':
                 raise RuntimeError(f'unexpected linked mutation result for {target}\n{run.stdout}')
             print(f'Rejected linked worker registration mutation in {target}')
         for target, old, new in [
+            ('unstarted_result', '(serial,body,sink,removed,issued)',
+             '(serial,body,sink,removed,None)'),
             ('replacement', '(released,cancel,observer,unused,None,false)',
              '(released,cancel,None,unused,None,false)'),
             ('settle_refilled', 'let secondary=panics.later;', 'let secondary=None;'),

@@ -1612,18 +1612,18 @@ fn failed_release_observes_the_latest_binding_inside_its_ticket_limit() {
 
 #[test]
 fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
-    struct Receipt(usize, Arc<AtomicUsize>);
+    struct Receipt(usize, Arc<AtomicUsize>, Arc<()>);
     impl Drop for Receipt {
         fn drop(&mut self) {
             self.1.fetch_add(1, Ordering::SeqCst);
             if self.0 != 0 {
-                std::panic::panic_any(self.0);
+                std::panic::panic_any((self.0, self.2.clone()));
             }
         }
     }
 
     bounded(|| {
-        let rt = Runtime::with_work_stealing(2, 6).unwrap();
+        let rt = Runtime::with_work_stealing(2, 9).unwrap();
         let spawner = rt.spawner();
         let hold = |id| {
             let (started, wait) = mpsc::channel();
@@ -1641,15 +1641,37 @@ fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
         let polls = Arc::new(AtomicUsize::new(0));
         let enqueue = |id| {
             let drops = Arc::new(AtomicUsize::new(0));
-            let receipt = Receipt(id, drops.clone());
+            let marker = Arc::new(());
+            let receipt = Receipt(id, drops.clone(), marker.clone());
             let seen = polls.clone();
-            let task = spawner
+            let mut task = spawner
                 .spawn_on(0, async move {
                     seen.fetch_add(1, Ordering::SeqCst);
                     drop(receipt);
                 })
                 .unwrap();
-            (id, task, drops)
+            let parent = Arc::<Parent>::default();
+            if id != 1 {
+                assert!(parent.poll(Pin::new(&mut task)).is_pending());
+            }
+            if id == 2 {
+                task.abort();
+            }
+            let retained = match id {
+                4 => None,
+                5 => {
+                    task.detach();
+                    None
+                }
+                6 => {
+                    let abort = task.compact_abort_handle();
+                    task.detach();
+                    abort.abort();
+                    None
+                }
+                _ => Some(task),
+            };
+            (id, retained, drops, parent, marker)
         };
         let movable = || {
             spawner
@@ -1661,6 +1683,9 @@ fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
         pinned.push(enqueue(0));
         let right = movable();
         pinned.push(enqueue(2));
+        pinned.push(enqueue(4));
+        pinned.push(enqueue(5));
+        pinned.push(enqueue(6));
         release.send(()).unwrap();
         let ex = LocalExecutor::new();
         ex.run_until(thief).unwrap();
@@ -1670,10 +1695,10 @@ fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
         // Reuse one of the two interior holes. Queue order now differs
         // from the order of values in the backing vector.
         pinned.push(enqueue(3));
-        let occupied = [(); 6].map(|()| spawner.spawn_on(1, pending::<()>()).unwrap());
+        let occupied = [(); 9].map(|()| spawner.spawn_on(1, pending::<()>()).unwrap());
         thread::scope(|scope| {
             scope.spawn(move || {
-                // The second lane cannot admit a seventh job. Its
+                // The second lane cannot admit a tenth job. Its
                 // rejection confirms closure before the owner resumes.
                 let request = spawner.spawn_on_wait(1, pending::<()>());
                 let error = LocalExecutor::new().run_until(request).unwrap_err();
@@ -1685,14 +1710,23 @@ fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
         ex.run_until(owner).unwrap();
         drop(occupied);
         assert_eq!(polls.load(Ordering::SeqCst), 0);
-        for (id, task, drops) in pinned {
+        for (id, task, drops, parent, marker) in pinned {
             assert_eq!(drops.load(Ordering::SeqCst), 1);
-            let error = ex.run_until(task).unwrap_err();
-            if id == 0 {
-                assert!(error.is_cancelled());
+            assert_eq!(parent.wakes(), usize::from(id != 1 && task.is_some()));
+            assert_eq!(Arc::strong_count(&parent), 1);
+            if let Some(task) = task {
+                let error = ex.run_until(task).unwrap_err();
+                if id == 0 {
+                    assert!(error.is_cancelled());
+                } else {
+                    let panic = error.into_panic().downcast::<(usize, Arc<()>)>().unwrap();
+                    assert_eq!(panic.0, id);
+                    assert!(Arc::ptr_eq(&panic.1, &marker));
+                }
             } else {
-                assert_eq!(*error.into_panic().downcast::<usize>().unwrap(), id);
+                assert!((4..=6).contains(&id));
             }
+            assert_eq!(Arc::strong_count(&marker), 1);
         }
     });
 }
