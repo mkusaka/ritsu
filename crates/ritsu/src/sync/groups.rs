@@ -226,8 +226,8 @@ impl WaitGroup {
         assert!(registered, "worker count exhausted");
         Worker(self.0.clone())
     }
-    /// Wait for the first zero observed at or after the first poll.
-    /// New work after that zero belongs to the next generation.
+    /// Wait until no unit is left. Units that are added after that moment do not matter,
+    /// even if this has not been polled since. Dropping the future changes nothing.
     pub async fn wait(&self) {
         Completion {
             shared: &self.0,
@@ -237,7 +237,8 @@ impl WaitGroup {
     }
 }
 
-/// A single completion right. Dropping this guard is equivalent to done.
+/// One unit of work of a [`WaitGroup`]. Dropping it finishes the unit, also after a
+/// panic.
 #[must_use]
 pub struct Worker(Shared);
 impl Worker {

@@ -78,8 +78,8 @@ pub struct OnceCell<T> {
     signals: Storage<Signals>,
 }
 
-/// The synchronized OnceCell under its lock-oriented spelling.
-/// Initialization and waiting are asynchronous under either name.
+/// Another name for [`OnceCell`]. Unlike [`std::sync::OnceLock`], its methods that wait are
+/// asynchronous.
 pub type OnceLock<T> = OnceCell<T>;
 
 impl<T> Default for OnceCell<T> {

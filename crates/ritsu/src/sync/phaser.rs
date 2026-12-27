@@ -18,9 +18,11 @@ struct State {
     changed: DeferredEvent,
 }
 
-/// Dynamic, reusable barrier. Each Party participates in the current
-/// phase and all following phases until it is dropped. Registration and
-/// phase completion are serialized.
+/// A meeting point for a changing number of tasks. For a fixed number, use
+/// [`Barrier`](super::Barrier).
+///
+/// Each task holds a [`Party`]. A phase completes when every party has arrived, and
+/// the next one begins at once.
 ///
 /// Dropping a party can complete the phase for the others. When the last party
 /// leaves, the phase completes once more. After that the number stays the same
@@ -33,7 +35,7 @@ impl Phaser {
     pub fn new() -> Self {
         Self::default()
     }
-    /// Phase zero is initial. Phase u64::MAX is terminal.
+    /// The number of the current phase, from zero. `u64::MAX` is the last one.
     pub fn phase(&self) -> u64 {
         self.0.round.lock().unwrap().phase
     }
@@ -41,7 +43,8 @@ impl Phaser {
     pub fn registered(&self) -> usize {
         self.0.round.lock().unwrap().parties
     }
-    /// Enroll in the current phase. Returns None on count or phase exhaustion.
+    /// Join the current phase, which then waits for this party too. Returns None after
+    /// the last phase or with `usize::MAX` parties.
     pub fn register(&self) -> Option<Party> {
         let mut round = self.0.round.lock().unwrap();
         let phase = round.phase;
@@ -55,7 +58,8 @@ impl Phaser {
     }
 }
 
-/// A unique registration. Drop deregisters even during a pending arrival.
+/// The place of one task in a [`Phaser`]. Dropping it leaves the phaser, also while a
+/// call of [`arrive_and_wait`](Self::arrive_and_wait) is pending.
 #[must_use]
 pub struct Party {
     state: Arc<State>,
@@ -75,9 +79,10 @@ impl Party {
             self.state.changed.notify_guarded();
         }
     }
-    /// Return the newly entered phase. Cancelling a pending call retains
-    /// this party's arrival. Calling again resumes the same round. After
-    /// observing the final transition, subsequent calls return None.
+    /// Arrive, wait for the other parties and return the number of the phase that begins.
+    ///
+    /// Dropping the future does not take back the arrival. The next call continues the
+    /// same wait. Returns None after the last phase.
     pub async fn arrive_and_wait(&mut self) -> Option<u64> {
         crate::coop::checkpoint().await;
         self.step(false);

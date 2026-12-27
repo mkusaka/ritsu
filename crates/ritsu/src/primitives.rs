@@ -1,6 +1,8 @@
-//! Executor-independent broadcast events and a fixed-capacity FIFO semaphore.
-//! The queue mutex protects registration and transfer. Waker callbacks, including
-//! replacement and destruction, run after releasing the mutex.
+//! Building blocks for own synchronization, and the semaphore.
+//!
+//! Most programs find what they need in [`crate::sync`], which exports the common
+//! types from here. They work with any executor and across threads. Wakers are called
+//! after the internal lock is released, so a waker may use the same object.
 use crate::sys::sync::Mutex;
 use std::{
     collections::BTreeMap,

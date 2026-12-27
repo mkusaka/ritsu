@@ -43,9 +43,11 @@ impl Drop for AtomicWaker {
     }
 }
 
-/// Explicit FIFO subscriptions. Each selection completes a listener even
-/// if it has not yet polled. These are edge notifications, not permits.
-/// Use Notify when cancelling a selected waiter must forward a credit.
+/// Waiting listeners that are woken one by one, in the order of registration.
+///
+/// A wake completes its listener even before the first poll. It is lost if that
+/// listener is dropped afterwards. Use [`Notify`](super::Notify) if the next one must
+/// get it then.
 #[derive(Clone, Default)]
 pub struct WaitQueue(Event);
 impl WaitQueue {

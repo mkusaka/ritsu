@@ -69,7 +69,8 @@ impl ManualResetEvent {
     }
 }
 
-/// Drop unregisters this wait without disturbing other observers.
+/// The future returned by [`ManualResetEvent::wait`]. Dropping it stops waiting and has
+/// no effect on others.
 #[must_use]
 pub struct ManualWait {
     gate: ManualResetEvent,

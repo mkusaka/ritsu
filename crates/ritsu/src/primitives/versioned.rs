@@ -40,8 +40,11 @@ impl Drop for Publishers {
     }
 }
 
-/// Broadcast monotone revisions without retaining a history of intermediate
-/// notifications. Dropping the last publisher closes all listeners.
+/// A counter whose changes wake all listeners.
+///
+/// A listener that was busy sees only the newest number, so it cannot miss that
+/// something changed. Clones share the counter. Dropping the last clone closes it. To
+/// send a value along, use [`watch`](crate::channel::watch).
 #[derive(Clone, Default)]
 pub struct VersionedEvent(Arc<Publishers>);
 
@@ -58,8 +61,8 @@ impl VersionedEvent {
         VersionListener { shared, seen }
     }
 
-    /// Return the published revision, or None after closure. Revision
-    /// u64::MAX is delivered once and closes the event without wrapping.
+    /// Increase the number, wake all listeners and return the new number. Returns None
+    /// if the event is closed. Reaching `u64::MAX` closes it.
     pub fn notify(&self) -> Option<u64> {
         let shared = &self.0.shared;
         let mut state = shared.state.lock().unwrap();
@@ -81,8 +84,8 @@ impl VersionedEvent {
     }
 }
 
-/// Cloning copies the last observed revision. Both cursors then advance
-/// independently. Cloning a listener does not keep the event open.
+/// Follows a [`VersionedEvent`]. A clone starts at the same number and then advances on
+/// its own. Listeners do not keep the event open.
 #[derive(Clone)]
 pub struct VersionListener {
     shared: Arc<Shared>,
@@ -99,9 +102,9 @@ impl VersionListener {
         observe(state.revision, state.closed, seen)
     }
 
-    /// Consume the latest unseen revision, including one queued before
-    /// closure, or return None once closed and caught up. Cancelling before
-    /// Ready never advances the cursor. Intermediate revisions may coalesce.
+    /// Wait for a number that this listener has not seen, and return the newest one.
+    /// Returns None once the event is closed and the last number was seen. Dropping the
+    /// future changes nothing.
     pub async fn changed(&mut self) -> Option<u64> {
         crate::coop::checkpoint().await;
         loop {
