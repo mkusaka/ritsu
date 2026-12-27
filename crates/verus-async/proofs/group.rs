@@ -141,3 +141,121 @@ fn collect_oldest<H>(handles:&mut VecDeque<(H,Ghost<Job>)>,
     first
 }
 }
+
+// Withdrawal order is an input. No FIFO promise for the compiler's
+// destruction of a VecDeque is needed. Each member supplies its pair at
+// withdrawal and the terminal result if its worker resolves later.
+mod group_drop {
+use super::{Inbox,Job,cleaned,cleanup,only_held,reservations,take_ready};
+use std::collections::VecDeque;
+include!("remote.rs");
+
+verus! {
+type Member<B,R,O> = ((Option<Option<B>>,Slot<R,O>,Option<R>),Ghost<Job>);
+type Retired<B,R,O> = ((Option<B>,Slot<R,O>,Option<R>),Ghost<Job>);
+
+spec fn complete<B,R,O>(entry:Member<B,R,O>)->bool {
+    match entry.0.1 {
+        Slot::Waiting(_)=>entry.0.2.is_some(),
+        Slot::Finished(_)=>entry.0.2.is_none() && entry.0.0.is_none(),
+        Slot::Taken=>false,
+    }
+}
+
+spec fn accounts<B,R,O>(entry:Member<B,R,O>,token:Retired<B,R,O>)->bool {
+    &&& token.1@==entry.1@
+    &&& token.0.0==match entry.0.0 {Some(route)=>route,None=>None}
+    &&& token.0.1==entry.0.1
+    &&& token.0.2==entry.0.2
+}
+
+fn withdraw_member<B,R,O>(entry:Member<B,R,O>)->(out:Retired<B,R,O>)
+    requires complete(entry),
+    ensures accounts(entry,out),
+{
+    let ((mut worker,mut slot,later),job)=entry;
+    let (wake,prior)=withdraw_pair(&mut worker,&mut slot);
+    let rejected=if let Some(value)=later {
+        let (retired,delivery)=resolve_pair(&mut worker,&mut slot,value);
+        assert(retired.is_none());
+        let Err(result)=delivery else {assert(false);unreachable!()};
+        if cfg!(lose_group_payload_control) {None} else {Some(result)}
+    } else {None};
+    assert(worker.is_none() && slot==Slot::<R,O>::Taken);
+    ((wake,prior,rejected),job)
+}
+
+proof fn same_live_set<B,R,O>(source:Seq<Member<B,R,O>>,log:Seq<Retired<B,R,O>>,held:Set<Job>)
+    requires source.len()==log.len(),
+        forall|i:int|0<=i<source.len() ==> #[trigger] accounts(source[i],log[i]),
+    ensures reservations(source,held)==reservations(log,held),
+    decreases source.len(),
+{
+    if source.len()>0 {
+        let rest=source.drop_first();
+        let tokens=log.drop_first();
+        assert(accounts(source[0],log[0]));
+        assert forall|i:int|0<=i<rest.len() implies #[trigger] accounts(rest[i],tokens[i]) by {
+            assert(accounts(source[i+1],log[i+1]));
+        }
+        same_live_set(rest,tokens,held);
+    }
+}
+
+// Withdrawal never consumes a worker charge. Project the live set
+// through all moved tokens before invoking the two-worker cleanup rule.
+#[verifier::spinoff_prover]
+fn retire_members<B,R,O>(handles:&mut VecDeque<Member<B,R,O>>,
+        Ghost(a):Ghost<Inbox>,Ghost(b):Ghost<Inbox>,Ghost(cap):Ghost<nat>)
+        ->(out:Vec<Retired<B,R,O>>)
+    requires super::valid(a,cap),super::valid(b,cap),a.held.disjoint(b.held),
+        forall|i:int|0<=i<old(handles)@.len() ==> #[trigger] complete(old(handles)@[i]),
+    ensures final(handles)@.len()==0,out.len()==old(handles)@.len(),
+        forall|i:int|0<=i<out.len() ==> #[trigger] accounts(old(handles)@[i],out@[i]),
+        ({
+            let held=a.held.union(b.held);
+            let due=reservations(out@,held);
+            &&& due==reservations(old(handles)@,held)
+            &&& cleaned(a,due).live+cleaned(b,due).live+due.len()==a.live+b.live
+            &&& cleaned(a,due).held.disjoint(due) && cleaned(b,due).held.disjoint(due)
+        }),
+{
+    let ghost source=handles@;
+    let mut log=Vec::<Retired<B,R,O>>::new();
+    while handles.len()>0
+        invariant source==old(handles)@,log.len()+handles@.len()==source.len(),
+            forall|i:int|0<=i<source.len() ==> #[trigger] complete(source[i]),
+            forall|i:int|0<=i<log.len() ==> #[trigger] accounts(source[i],log@[i]),
+            forall|i:int|0<=i<handles@.len() ==> #[trigger] handles@[i]==source[log.len()+i],
+        decreases handles@.len(),
+    {
+        let ghost original=handles@;
+        let ghost prior=log@;
+        let member=take_ready(handles).unwrap();
+        assert(member==source[prior.len() as int]);
+        let token=withdraw_member(member);
+        log.push(token);
+        proof {
+            assert forall|i:int|0<=i<log.len() implies #[trigger] accounts(source[i],log@[i]) by {
+                if i<prior.len() {
+                    assert(accounts(source[i],prior[i]));
+                } else {
+                    assert(i==prior.len() && log@[i]==token);
+                }
+            }
+            assert forall|i:int|0<=i<handles@.len() implies
+                #[trigger] handles@[i]==source[log.len()+i] by {
+                assert(handles@[i]==original[i+1]);
+            }
+        }
+    }
+    proof {
+        let held=a.held.union(b.held);
+        same_live_set(source,log@,held);
+        only_held(log@,held);
+        cleanup(a,b,reservations(log@,held),cap);
+    }
+    log
+}
+}
+}

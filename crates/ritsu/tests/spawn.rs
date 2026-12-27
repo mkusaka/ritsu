@@ -1612,12 +1612,19 @@ fn failed_release_observes_the_latest_binding_inside_its_ticket_limit() {
 
 #[test]
 fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
-    struct Receipt(usize, Arc<AtomicUsize>, Arc<()>);
+    struct Receipt {
+        id: usize,
+        drops: Arc<AtomicUsize>,
+        marker: Arc<()>,
+        spawner: ritsu::runtime::Spawner,
+        counts: mpsc::Sender<Option<usize>>,
+    }
     impl Drop for Receipt {
         fn drop(&mut self) {
-            self.1.fetch_add(1, Ordering::SeqCst);
-            if self.0 != 0 {
-                std::panic::panic_any((self.0, self.2.clone()));
+            let _ = self.counts.send(self.spawner.outstanding_on(0));
+            self.drops.fetch_add(1, Ordering::SeqCst);
+            if self.id != 0 {
+                std::panic::panic_any((self.id, self.marker.clone()));
             }
         }
     }
@@ -1639,10 +1646,17 @@ fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
         let (resume, owner, _) = hold(0);
         let (release, thief, destination) = hold(1);
         let polls = Arc::new(AtomicUsize::new(0));
+        let (counts, during) = mpsc::channel();
         let enqueue = |id| {
             let drops = Arc::new(AtomicUsize::new(0));
             let marker = Arc::new(());
-            let receipt = Receipt(id, drops.clone(), marker.clone());
+            let receipt = Receipt {
+                id,
+                drops: drops.clone(),
+                marker: marker.clone(),
+                spawner: spawner.clone(),
+                counts: counts.clone(),
+            };
             let seen = polls.clone();
             let mut task = spawner
                 .spawn_on(0, async move {
@@ -1696,6 +1710,7 @@ fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
         // from the order of values in the backing vector.
         pinned.push(enqueue(3));
         let occupied = [(); 9].map(|()| spawner.spawn_on(1, pending::<()>()).unwrap());
+        let audit = spawner.clone();
         thread::scope(|scope| {
             scope.spawn(move || {
                 // The second lane cannot admit a tenth job. Its
@@ -1709,6 +1724,14 @@ fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
         });
         ex.run_until(owner).unwrap();
         drop(occupied);
+        drop(counts);
+        // The callback sees its own charge. The next query drains the
+        // return posted after this callback, even when it panicked.
+        for remaining in (1..=pinned.len()).rev() {
+            assert_eq!(during.try_recv(), Ok(Some(remaining)));
+        }
+        assert_eq!(during.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        assert_eq!(audit.outstanding_on(0), Some(0));
         assert_eq!(polls.load(Ordering::SeqCst), 0);
         for (id, task, drops, parent, marker) in pinned {
             assert_eq!(drops.load(Ordering::SeqCst), 1);

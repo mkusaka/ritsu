@@ -165,6 +165,15 @@ if "$verus" --cfg release_while_held_control --verify-only-module execution \
 fi
 echo 'Rejected concurrent release of an inaccessible transferred entry.'
 
+if "$verus" --cfg lose_group_payload_control --verify-only-module group_drop \
+   --verify-function withdraw_member crates/verus-async/proofs/group.rs >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'accounts(entry,out)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected losing the late worker result after group withdrawal.'
+
 if "$verus" --cfg skip_unstarted_abort_control --verify-root \
    --verify-function unstarted_abort crates/verus-async/proofs/completion_queue.rs >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||

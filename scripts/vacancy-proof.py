@@ -112,6 +112,13 @@ def fleet_bridge():
     stop = body(SPAWN, '\nfn close(shard: &Shard) {', '\n}')
     stop = body(stop, 'let mut inbox = shard.lock().unwrap();', '\n    };')
     client = change(client, '// STOP_ENTRY', stop)
+    query = body(SPAWN, 'pub fn outstanding_on(&self, worker: usize) -> Option<usize> {', '\n    }')
+    check(query, 'let shard=self.shards.get(worker)?;let mut inbox=shard.lock().unwrap();'
+          'shard.returns.drain(&mut inbox.live);Some(inbox.live)')
+    read = split(query, 'let mut inbox = shard.lock().unwrap();')[1]
+    read = change(read, 'shard.returns.drain(&mut inbox.live);',
+                  'let cleared=pending.drain(&mut inbox.live,Ghost(n));')
+    client = change(client, '// READ_ENTRY', change(read, 'Some(inbox.live)', '(cleared,Some(inbox.live))'))
     owner = body(SPAWN, 'impl Drop for Owner {', '\n}')
     check(owner, 'close(&self.0); self.0.vacancy.closed(); self.0.pinned.closed();',
           'let discarded=std::mem::take(&mut self.0.lock().unwrap().queue);drop(discarded);')
@@ -490,6 +497,9 @@ if __name__ == '__main__':
             ('(retired,wake,result,received.unwrap(),displaced,relay)',
              '(displaced,wake,result,received.unwrap(),retired,relay)',
              'pinned_turn', 'postcondition not satisfied'),
+            ('(cleared,Some(inbox.live))', '(cleared,Some(0usize))',
+             'read_outstanding', 'postcondition not satisfied'),
+            ('proof {due=0usize;}', '', 'finish_closed', 'assertion failed'),
             ('(job,more,false)', '(job,false,false)', 'locked_dispatch', 'postcondition not satisfied'),
             ('*pending = Some(error.into_inner());', '', 'locked_retry', 'postcondition not satisfied'),
             ('inbox.queue.push((movable,job,join));', 'inbox.queue.push((!movable,job,join));',
@@ -522,7 +532,7 @@ if __name__ == '__main__':
         for old, new, target, expected in controls:
             args = [] if old else ['--cfg', 'missing_register_fence_control']
             path.write_text(change(code, old, new) if old else code)
-            if target in {'checked_steal', 'rank_step'}:
+            if target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding'}:
                 scope = ['--verify-only-module', 'fleet::execution']
             else:
                 scope = ['--verify-root']

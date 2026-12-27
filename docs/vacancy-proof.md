@@ -460,13 +460,23 @@ After any intervening callbacks, detaching the closed queue transfers
 those identities to the local destruction batch. A separate client
 allows any deletion order, supplied as valid indices into a shrinking
 batch. Each selected identity takes one logical release and one SC
-pending increment. The parked gate can request a wake only once. A
-final serial drain removes the previous pending credits and the full
-batch while preserving the separate live charges for owner-local jobs.
+pending increment. The parked gate can request a wake only once.
+
+A competing count reader can drain returns between callbacks. We can
+check this at the atomic cuts by carrying the same pending and gate
+permissions through each increment and swap. Every true entry in the
+supplied drain schedule inserts a drain before that retirement. Missing
+entries skip the drain. At every boundary the physical live count plus
+initial credits and completed retirements equals the original live
+count plus undrained credits. The final drain leaves only the owner-local
+charges. A control retains the obsolete credit count after a swap.
+
 The model exports retirement tokens in place of running destructors.
-This window assumes no other publisher, drain or scan interleaves with
-the batch and that the shard is still reachable. It is independent of
-the concurrent return-handshake proof.
+It assumes a reachable shard with no other publisher or new scan
+registration during the batch. A count reader completes each drain
+between modeled increments. Racing operations within a macro and
+the translation to production memory ordering remain separate from
+this SC composition.
 
 ## Concrete admission links
 
@@ -755,7 +765,7 @@ A control suppresses the requested wake after disposal.
 This normalization is a proof of ownership at the destruction
 boundary. The production code drops the detached Vec directly.
 Rust drop glue must visit each occupied field once, and the existing
-serial drain and callback assumptions still apply.
+drain schedule and callback assumptions still apply.
 
 The shutdown regression blocks both workers and places two movable
 jobs among six pinned jobs on the first worker. The second worker
@@ -852,3 +862,48 @@ The test checks one disposal per child, no initial poll of either
 queued job and no notification of the retired listener. It then
 replays the escaped worker wakers after a refill and cancels both
 new tasks. These checks exercise callback boundaries outside Verus.
+
+### Reentrant drains during destruction
+
+The sparse shutdown regression calls `Spawner::outstanding_on` from
+every destructor, including those that panic. Each call locks the
+inbox and drains earlier returns. Before the current token releases
+its capacity, the worker must report exactly the number of remaining
+occupants including that token. After shutdown the final query must
+report zero. This checks the intervening drain schedule against the
+runtime without assuming which packet is destroyed first.
+
+The companion worker cleanup regression closes a lane with one
+already pending task, one blocked poll and one unstarted task.
+The blocked poll completes after closure. The pending task's
+destructor observes two charges and the queued task's destructor
+observes one. A retained waker and weak cancellation handle outlive
+both tasks. They cannot restore a charge after the final drain.
+This tests the executor-before-owner drop order that the isolated
+batch proof takes as its starting boundary.
+
+The valid-shard branch of `Spawner::outstanding_on` is projected into
+both the intervening reads and the final count. The source check
+requires locking the selected inbox, draining returns and then reading
+its live field. The client proves the reported value is the post-drain
+count and no other inbox field changes. A control replaces the answer
+with zero while retaining the drain. This check assumes a valid worker
+index, mutex acquisition and successful completion of the query.
+
+### Group disposal tokens
+
+The two-worker cleanup argument can be checked for an arbitrary
+sequence of child withdrawal cuts. The caller supplies the order in
+which Rust visits the children and each worker's eventual result if it
+has not finished yet. `group_drop::retire_members` runs the shared
+withdrawal and resolution operations. A finished result belongs to the
+displaced slot. A later result is returned to the worker for disposal.
+The moved tokens preserve the original cancellation route, observer,
+result and job identity at each position.
+
+The proof projects exactly the still-held jobs onto the existing
+two-worker cleanup rule. Withdrawing a handle does not return its
+worker charge. The final live-count relation applies after those
+workers discharge their reservations. The proof assumes mutex
+serialization, collection drop behavior and progress of workers and
+callbacks. A control drops a late result at the withdrawal boundary.

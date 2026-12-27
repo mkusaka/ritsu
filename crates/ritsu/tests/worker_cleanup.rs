@@ -901,3 +901,80 @@ fn dropping_a_group_retires_both_busy_and_queued_children_on_their_workers() {
     let status = visits.try_recv().err();
     assert_eq!(status, Some(mpsc::TryRecvError::Disconnected));
 }
+
+#[test]
+fn pending_cleanup_returns_capacity_before_the_unstarted_batch() {
+    use std::{future::poll_fn, task::Poll};
+
+    struct Charge {
+        spawner: ritsu::runtime::Spawner,
+        send: mpsc::Sender<(bool, Option<usize>)>,
+        started: bool,
+    }
+    impl Drop for Charge {
+        fn drop(&mut self) {
+            let remaining = self.spawner.outstanding_on(0);
+            let _ = self.send.send((self.started, remaining));
+        }
+    }
+
+    // This worker has three charges at close. One is asleep inside
+    // the executor, one is polling, and one still sits in the inbox.
+    let rt = Runtime::new(1, 3).unwrap();
+    let spawner = rt.spawner();
+    let (send, events) = mpsc::channel();
+    let (signal, first) = mpsc::channel();
+    let local = Charge {
+        spawner: spawner.clone(),
+        send: send.clone(),
+        started: true,
+    };
+    let sleeper = spawner
+        .spawn_on(0, async move {
+            let _charge = local;
+            poll_fn(move |cx| {
+                signal.send(cx.waker().clone()).unwrap();
+                Poll::<()>::Pending
+            })
+            .await
+        })
+        .unwrap();
+    let stale = first.recv_timeout(LIMIT).unwrap();
+    let abort = sleeper.abort_handle();
+    let (resume, gate) = mpsc::channel();
+    let (entered, wait) = mpsc::channel();
+    let active = spawner
+        .spawn_on(0, async move {
+            entered.send(()).unwrap();
+            gate.recv_timeout(LIMIT).unwrap();
+        })
+        .unwrap();
+    wait.recv_timeout(LIMIT).unwrap();
+    let queued = Charge {
+        spawner: spawner.clone(),
+        send,
+        started: false,
+    };
+    let unstarted = spawner.spawn_on(0, async move { drop(queued) }).unwrap();
+    assert_eq!(spawner.outstanding_on(0), Some(3));
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let request = spawner.spawn_on_wait(0, pending::<()>());
+            let error = LocalExecutor::new().run_until(request).unwrap_err();
+            assert!(error.is_closed());
+            resume.send(()).unwrap();
+        });
+        rt.shutdown();
+    });
+
+    let ex = LocalExecutor::new();
+    ex.run_until(active).unwrap();
+    assert!(ex.run_until(sleeper).unwrap_err().is_cancelled());
+    assert!(ex.run_until(unstarted).unwrap_err().is_cancelled());
+    assert_eq!(events.try_recv(), Ok((true, Some(2))));
+    assert_eq!(events.try_recv(), Ok((false, Some(1))));
+    stale.wake();
+    abort.abort();
+    assert_eq!(events.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert_eq!(spawner.outstanding_on(0), Some(0));
+}

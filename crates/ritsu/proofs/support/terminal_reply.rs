@@ -618,7 +618,7 @@ type Retired<F>=(bool,super::Storage<F>,u64);
 
 #[verifier::spinoff_prover]
 fn close_to_receipt<F,H,P,O>(lane:&mut crate::Locked<super::Storage<F>,H>,
-        q:&mut super::AdmissionDeque<Retired<F>>,order:&Vec<usize>,count:usize,armed:bool,
+        q:&mut super::AdmissionDeque<Retired<F>>,order:&Vec<usize>,drains:&Vec<bool>,count:usize,armed:bool,
         at:usize,destruction:Result<(),P>,observer:Option<O>,cancelled:bool,mode:Observation<O>,
         Ghost(original):Ghost<F>,Ghost(run):Ghost<Fleet>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>,
         Ghost(s):Ghost<Seq<usize>>,Ghost(f):Ghost<Seq<usize>>,Ghost(m):Ghost<Seq<usize>>)
@@ -643,7 +643,7 @@ fn close_to_receipt<F,H,P,O>(lane:&mut crate::Locked<super::Storage<F>,H>,
         forall|i:int| 0<=i<final(q).cells.len() ==> (#[trigger] final(q).cells[i].value).is_none(),
 {
     let ghost source=super::items(q,s);
-    let (mut tokens,asked,last)=super::closed_links(lane,q,order,count,armed,
+    let (mut tokens,asked,last)=super::closed_links(lane,q,order,drains,count,armed,
         Ghost(run),Ghost(w),Ghost(cap),Ghost(s),Ghost(f),Ghost(m));
     let ghost all=tokens@;
     assert(super::super::retirement_entry(source,order@,all,at as int));
@@ -702,7 +702,7 @@ fn issue_and_close<F,H,P,O>(body:F,serial:u64,waiter:Option<H>,destruction:Resul
         assert forall|i:int|0<=i<order.len() implies #[trigger] order@[i]<order.len()-i by {}
     }
     let ghost packets=super::items(&detached,slots);
-    let (others,asked,_last,receipt,log)=close_to_receipt(&mut lane,&mut detached,&order,
+    let (others,asked,_last,receipt,log)=close_to_receipt(&mut lane,&mut detached,&order,&Vec::new(),
         0,false,0,destruction,observer,cancelled,mode,Ghost(original),Ghost(stopped),
         Ghost(w),Ghost(1nat),Ghost(slots),Ghost(empty),Ghost(empty));
     assert(others.len()==0 && !asked && lane.live==0 && detached.len==0);
@@ -762,7 +762,7 @@ fn locate_tail<T>(order:&Vec<usize>,Ghost(before):Ghost<Seq<T>>,Ghost(packet):Gh
 // sequence of valid removals, including storage order after slot reuse.
 #[verifier::spinoff_prover]
 fn append_and_close<F,H,P,O>(q:&mut super::AdmissionDeque<Retired<F>>,live:&mut usize,returned:usize,
-        order:&Vec<usize>,waiter:Option<H>,body:F,serial:u64,movable:bool,
+        order:&Vec<usize>,drains:&Vec<bool>,waiter:Option<H>,body:F,serial:u64,movable:bool,
         destruction:Result<(),P>,observer:Option<O>,cancelled:bool,mode:Observation<O>,
         Ghost(run):Ghost<Fleet>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>,
         Ghost(s):Ghost<Seq<usize>>,Ghost(f):Ghost<Seq<usize>>,Ghost(m):Ghost<Seq<usize>>)
@@ -802,7 +802,7 @@ fn append_and_close<F,H,P,O>(q:&mut super::AdmissionDeque<Retired<F>>,live:&mut 
         assert(super::super::retiring(lane,super::items(&detached,ids),stopped.workers[w],0));
     }
     let at=locate_tail::<Retired<F>>(order,Ghost(before),Ghost(packet));
-    let (others,asked,last,receipt,log)=close_to_receipt(&mut lane,&mut detached,order,
+    let (others,asked,last,receipt,log)=close_to_receipt(&mut lane,&mut detached,order,drains,
         0,false,at,destruction,observer,cancelled,mode,Ghost(original),Ghost(stopped),
         Ghost(w),Ghost(cap),Ghost(ids),Ghost(holes),Ghost(moves));
     assert(super::super::retirement_entry(before.push(packet),order@,log@,at as int));

@@ -1203,7 +1203,7 @@ fn collect_links<F>(q:&mut AdmissionDeque<(bool,F,u64)>,Ghost(ids):Ghost<Seq<usi
 
 #[verifier::spinoff_prover]
 fn closed_links<F,H>(lane:&mut crate::Locked<F,H>,q:&mut AdmissionDeque<(bool,F,u64)>,
-        order:&Vec<usize>,count:usize,armed:bool,Ghost(run):Ghost<Fleet>,Ghost(w):Ghost<nat>,
+        order:&Vec<usize>,drains:&Vec<bool>,count:usize,armed:bool,Ghost(run):Ghost<Fleet>,Ghost(w):Ghost<nat>,
         Ghost(cap):Ghost<nat>,Ghost(s):Ghost<Seq<usize>>,Ghost(f):Ghost<Seq<usize>>,
         Ghost(m):Ghost<Seq<usize>>)->(out:(Vec<(bool,F,u64)>,bool,Ghost<Fleet>))
     requires consistent(run,cap),run.workers.contains_key(w),realizes(old(q),s,f,m,w),
@@ -1219,7 +1219,7 @@ fn closed_links<F,H>(lane:&mut crate::Locked<F,H>,q:&mut AdmissionDeque<(bool,F,
         forall|i:int| 0<=i<final(q).cells.len() ==> (#[trigger] final(q).cells[i].value).is_none(),
 {
     let mut batch=collect_links(q,Ghost(s),Ghost(f),Ghost(m),Ghost(w));
-    let disposal=super::finish_closed(lane,&mut batch,order,count,armed,Ghost(run),Ghost(w),Ghost(cap));
+    let disposal=super::finish_closed(lane,&mut batch,order,drains,count,armed,Ghost(run),Ghost(w),Ghost(cap));
     assert(batch@ =~= Seq::<(bool,F,u64)>::empty());
     disposal
 }

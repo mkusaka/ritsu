@@ -971,6 +971,21 @@ fn discard_closed<F,H>(lane:&Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,at:usize,
 // step. This client retains the tokens instead of executing arbitrary
 // user destructors. The final serial drain can leave owner-local jobs.
 verus! {
+// A concurrent count query on a valid worker reaches this cut under
+// the inbox mutex. It must report the post-drain live count.
+fn read_outstanding<F,H>(inbox:&mut Locked<F,H>,pending:crate::live::Closing,Ghost(n):Ghost<usize>)
+        ->(out:(crate::live::Closing,Option<usize>))
+    requires pending.holds(n),n<=old(inbox).live,
+    ensures out.0.holds(0),out.0.armed()==pending.armed(),
+        final(inbox).live+n==old(inbox).live,out.1==Some(final(inbox).live),
+        final(inbox).queue@==old(inbox).queue@,final(inbox).closed==old(inbox).closed,
+        final(inbox).waiter==old(inbox).waiter,final(inbox).movable==old(inbox).movable,
+        final(inbox).refusing==old(inbox).refusing,final(inbox).idle==old(inbox).idle,
+        final(inbox).work==old(inbox).work,
+{
+    // READ_ENTRY
+}
+
 // Recover the exact typed packet at each destructor cut, even when
 // the caller's destruction order differs from the FIFO traversal.
 spec fn pending_batch<T>(source:Seq<T>,order:Seq<usize>,n:nat)->Seq<T>
@@ -1017,7 +1032,7 @@ proof fn log_step<T>(source:Seq<T>,order:Seq<usize>,log:Seq<T>,rest:Seq<T>,at:us
 
 #[verifier::spinoff_prover]
 fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
-        order:&Vec<usize>,prior_count:usize,armed:bool,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
+        order:&Vec<usize>,drains:&Vec<bool>,prior_count:usize,armed:bool,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
         Ghost(cap):Ghost<nat>)->(out:(Vec<(bool,F,u64)>,bool,Ghost<Fleet>))
     requires consistent(f,cap),f.workers.contains_key(w),
         retiring(*old(lane),old(batch)@,f.workers[w],prior_count),
@@ -1040,16 +1055,26 @@ fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
         invariant
             consistent(current,cap),current.workers.contains_key(w),
             retiring(*lane,batch@,current.workers[w],due),pending.holds(due),
-            lane.live==old(lane).live,
+            lane.live+prior_count+tokens.len()==old(lane).live+due,
             tokens.len()+batch.len()==old(batch).len(),order.len()==old(batch).len(),
             retirement_log(old(batch)@,order@,tokens@),
             batch@==pending_batch(old(batch)@,order@,tokens.len() as nat),
-            due==prior_count+tokens.len(),asked==(armed && tokens.len()>0),
+            asked==(armed && tokens.len()>0),
             pending.armed()==(armed && tokens.len()==0),
             forall|i:int|0<=i<order.len() ==> #[trigger] order@[i]<order.len()-i,
         decreases batch.len(),
     {
         let index=tokens.len();
+        // A live-count reader can drain earlier publications between
+        // callbacks. The same pending and scan permissions stay live.
+        if index<drains.len() && drains[index] {
+            let (drained,count)=read_outstanding(lane,pending,Ghost(due));
+            assert(count==Some(lane.live));
+            pending=drained;
+            proof {due=0usize;}
+            assert(pending.holds(due));
+            assert(retiring(*lane,batch@,current.workers[w],due));
+        }
         assert(order@[index as int]<order.len()-index);
         let at=order[index];
         proof {log_step(old(batch)@,order@,tokens@,batch@,at);}
@@ -1064,7 +1089,8 @@ fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
         pending=next;
         tokens.push(token);
     }
-    let drained=pending.drain(&mut lane.live,Ghost(due));
+    let (drained,count)=read_outstanding(lane,pending,Ghost(due));
+    assert(count==Some(lane.live));
     assert(drained.holds(0));
     assert(current.workers[w].worker==w);
     assert(queue_ids(w,batch@).len()==0);
