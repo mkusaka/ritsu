@@ -100,6 +100,9 @@ case "${1:-all}" in
   features)
     bash scripts/dependencies.sh
     cargo +stable clippy --locked --workspace --all-features --all-targets -- -D warnings
+    # Links in the documentation of the crates for users
+    RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo +stable doc --locked --no-deps --all-features \
+        -p ritsu -p ritsu-macros -p ritsu-http-proto -p ritsu-http -p ritsu-ws -p ritsu-tls -p ritsu-compat
     cargo +stable nextest run --locked -p ritsu --features process --test signal --test process
     cargo +stable nextest run --locked -p ritsu --features process --lib process::
     cargo +stable nextest run --locked -p ritsu --features test-clock --test test_clock --test timer_properties
