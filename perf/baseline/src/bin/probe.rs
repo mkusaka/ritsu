@@ -289,8 +289,17 @@ mod on_proto {
         for burst in [1, 8] {
             let mut waits = Vec::with_capacity(count);
             for round in 0..count {
-                // The peer has a different part of its sleep behind it each time.
-                thread::sleep(Duration::from_micros(12_000 + 137 * (round as u64 % 31)));
+                // Both workers sleep, and the one without the event queue has used up a
+                // different part of its first millisecond each time. After a longer rest
+                // it is woken at once, which is the easy case.
+                let pause = 97 * (round as u64 % 13);
+                let quiet = Instant::now();
+                while quiet.elapsed() < Duration::from_micros(10_300 + pause) {
+                    if quiet.elapsed() < Duration::from_millis(10) {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    std::hint::spin_loop();
+                }
                 first.write_all(&[1]).unwrap();
                 began.recv().unwrap();
                 let start = Instant::now();
