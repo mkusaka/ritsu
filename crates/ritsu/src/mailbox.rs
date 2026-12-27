@@ -118,10 +118,21 @@ impl<T> Sender<T> {
     /// Every freed slot wakes all waiting senders and they race for it, so there
     /// is no FIFO order between them. Dropping the future before it completes
     /// discards the value.
-    pub async fn send(&self, mut value: T) -> Result<(), SendError<T>> {
+    pub fn send(
+        &self,
+        value: T,
+    ) -> impl std::future::Future<Output = Result<(), SendError<T>>> + '_ {
+        self.send_guarded(crate::channel::SendInput(Some(value)))
+    }
+
+    async fn send_guarded(
+        &self,
+        mut input: crate::channel::SendInput<T>,
+    ) -> Result<(), SendError<T>> {
         let mut listener = None;
         loop {
             std::future::poll_fn(crate::coop::poll_available).await;
+            let mut value = input.0.take().unwrap();
             value = match resolve_send(self.send_now(value, true)) {
                 Ok(done) => {
                     if done.is_err() {
@@ -136,6 +147,7 @@ impl<T> Sender<T> {
             } else {
                 listener = Some(self.0.as_ref().0.writable.listen());
             }
+            input.0 = Some(value);
         }
     }
 }

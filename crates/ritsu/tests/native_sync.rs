@@ -2497,21 +2497,20 @@ fn drop_child(test: &str) -> bool {
     false
 }
 
-fn ticketless_sender(defer: bool) {
+struct PanicInput(Arc<AtomicUsize>);
+impl Drop for PanicInput {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        std::panic::panic_any(2u8);
+    }
+}
+
+fn cancel_sender<F: Future + Send>(defer: bool, start: impl Fn(PanicInput) -> F) {
     use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
 
-    struct Input(Arc<AtomicUsize>);
-    impl Drop for Input {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            panic_any(2u8);
-        }
-    }
-
     let drops = Arc::new(AtomicUsize::new(0));
-    let (tx, rx) = channel::bounded(1);
     for unwinding in [false, true] {
-        let mut send = Box::pin(tx.send(Input(drops.clone())));
+        let mut send = Box::pin(start(PanicInput(drops.clone())));
         if defer {
             LocalExecutor::new().run_until(async {
                 for _ in 0..ritsu::coop::DEFAULT_BUDGET {
@@ -2529,9 +2528,14 @@ fn ticketless_sender(defer: bool) {
         .unwrap_err();
         let first = if unwinding { 1u8 } else { 2u8 };
         assert_eq!(error.downcast_ref::<u8>(), Some(&first));
-        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
     }
     assert_eq!(drops.load(Ordering::Relaxed), 2);
+}
+
+fn ticketless_sender(defer: bool) {
+    let (tx, rx) = channel::bounded(1);
+    cancel_sender(defer, |value| tx.send(value));
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
 }
 
 #[test]
@@ -2550,4 +2554,44 @@ fn ticketless_sender_budget_deferred() {
         return;
     }
     ticketless_sender(true);
+}
+
+#[test]
+fn private_sender_priority() {
+    #[cfg(not(miri))]
+    if !drop_child("private_sender_priority") {
+        return;
+    }
+    let (tx, rx) = channel::priority::bounded(1);
+    for defer in [false, true] {
+        cancel_sender(defer, |value| tx.send(3, value));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+}
+
+#[test]
+fn private_sender_rendezvous() {
+    #[cfg(not(miri))]
+    if !drop_child("private_sender_rendezvous") {
+        return;
+    }
+    let (tx, rx) = channel::rendezvous::channel();
+    for defer in [false, true] {
+        cancel_sender(defer, |value| tx.send(value));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+}
+
+#[cfg(target_has_atomic = "64")]
+#[test]
+fn private_sender_mailbox() {
+    #[cfg(not(miri))]
+    if !drop_child("private_sender_mailbox") {
+        return;
+    }
+    let (tx, mut rx) = ritsu::mailbox::channel();
+    for defer in [false, true] {
+        cancel_sender(defer, |value| tx.send(value));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    }
 }

@@ -149,13 +149,20 @@ impl<T> Sender<T> {
     /// withdraws the offer and drops the value, unless a receiver already took
     /// it. There is no nonblocking send, because it could not know whether the
     /// value will be taken.
-    pub async fn send(&self, value: T) -> Result<(), SendError<T>> {
+    pub fn send(
+        &self,
+        value: T,
+    ) -> impl std::future::Future<Output = Result<(), SendError<T>>> + '_ {
+        self.send_guarded(super::SendInput(Some(value)))
+    }
+
+    async fn send_guarded(&self, mut input: super::SendInput<T>) -> Result<(), SendError<T>> {
         crate::coop::checkpoint().await;
         let mut offer = Offer {
             channel: &self.0 .0,
             ticket: None,
         };
-        let mut value = Some(value);
+        let value = &mut input.0;
         poll_fn(|cx| {
             let wake = cx.waker().clone();
             let mut state = offer.channel.lock().unwrap();

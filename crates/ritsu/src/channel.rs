@@ -511,6 +511,18 @@ pub(crate) async fn wait_for_retry(mut listener: impl Future<Output = ()> + Unpi
     .await;
 }
 
+// The future may be cancelled before its first poll or while a budget
+// check is pending. The queued offer or listener replaces this owner.
+pub(crate) struct SendInput<T>(pub(crate) Option<T>);
+
+impl<T> Drop for SendInput<T> {
+    fn drop(&mut self) {
+        if std::mem::needs_drop::<T>() && self.0.is_some() {
+            abandon_input(None, None, &mut self.0);
+        }
+    }
+}
+
 // Priority and mailbox waits own both a listener and an unsent value.
 // Taking the value on success disarms the cancellation batch.
 pub(crate) async fn wait_with_input<T, F>(value: T, listener: F) -> T

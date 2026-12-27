@@ -179,9 +179,22 @@ impl<T> Sender<T> {
     ///
     /// Waiting senders race for freed capacity regardless of their priority or
     /// arrival. Dropping the future before it completes discards the value.
-    pub async fn send(&self, priority: u8, mut value: T) -> Result<(), SendError<T>> {
+    pub fn send(
+        &self,
+        priority: u8,
+        value: T,
+    ) -> impl std::future::Future<Output = Result<(), SendError<T>>> + '_ {
+        self.send_guarded(priority, super::SendInput(Some(value)))
+    }
+
+    async fn send_guarded(
+        &self,
+        priority: u8,
+        mut input: super::SendInput<T>,
+    ) -> Result<(), SendError<T>> {
         loop {
             std::future::poll_fn(crate::coop::poll_available).await;
+            let mut value = input.0.take().unwrap();
             value = match self.send_now(priority, value, true) {
                 Ok(()) => return Ok(()),
                 Err(TrySendError::Closed(value)) => return Err(SendError(value)),
@@ -194,6 +207,7 @@ impl<T> Sender<T> {
                 Err(TrySendError::Full(v)) => value = v,
             }
             value = super::wait_with_input(value, listener).await;
+            input.0 = Some(value);
         }
     }
 }
