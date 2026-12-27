@@ -2,7 +2,7 @@
 use crate::{
     limit::{attempt, bounded},
     session::{receive, Chunk, Inbound, Link, Outbound, Stop, Waited},
-    CloseFrame, Error, Message, Payload,
+    CloseFrame, Error, Message, Payload, WebSocket,
 };
 use ritsu::{
     io::{AsyncRead, AsyncWrite},
@@ -161,6 +161,7 @@ pub(crate) fn pair<R, W>(
     chunk: Chunk,
     out: Outbound,
     inbound: Inbound,
+    protocol: Option<String>,
 ) -> (Receiver<R, W>, Sender<W>) {
     let port = Some(Port { writer, chunk });
     let shared = Arc::new(Shared {
@@ -172,25 +173,38 @@ pub(crate) fn pair<R, W>(
     let receiver = Receiver {
         link: Half {
             reader,
-            shared: shared.clone(),
+            shared: Owner(Some(shared.clone())),
             seen: (None, false),
         },
         inbound,
+        protocol,
     };
     (receiver, Sender(shared))
 }
 
 struct Half<R, W> {
     reader: R,
-    shared: Arc<Shared<W>>,
+    shared: Owner<W>,
     /// The limits at the last look at the state.
     seen: Limits,
 }
 
-impl<R, W> Drop for Half<R, W> {
+/// Ends the connection when the receiver is dropped, because nobody would
+/// notice its end any more.
+struct Owner<W>(Option<Arc<Shared<W>>>);
+
+impl<W> std::ops::Deref for Owner<W> {
+    type Target = Shared<W>;
+    fn deref(&self) -> &Shared<W> {
+        self.0.as_deref().expect("present until reunited")
+    }
+}
+
+impl<W> Drop for Owner<W> {
     fn drop(&mut self) {
-        // Nobody would notice the end of the connection any more.
-        self.shared.with(|out| out.halt(Stop::Ended));
+        if let Some(shared) = &self.0 {
+            shared.with(|out| out.halt(Stop::Ended));
+        }
     }
 }
 
@@ -209,6 +223,7 @@ impl<R, W> Drop for Half<R, W> {
 pub struct Receiver<R, W> {
     link: Half<R, W>,
     inbound: Inbound,
+    protocol: Option<String>,
 }
 
 /// The sending side of a divided connection.
@@ -225,6 +240,61 @@ impl<R, W> fmt::Debug for Receiver<R, W> {
 impl<W> fmt::Debug for Sender<W> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Sender(..)")
+    }
+}
+
+/// The two sides belong to different connections. Both are returned unchanged.
+pub struct ReuniteError<R, W>(pub Receiver<R, W>, pub Sender<W>);
+
+impl<R, W> fmt::Debug for ReuniteError<R, W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ReuniteError(..)")
+    }
+}
+impl<R, W> fmt::Display for ReuniteError<R, W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the two sides belong to different connections")
+    }
+}
+impl<R, W> std::error::Error for ReuniteError<R, W> {}
+
+impl<R, W> Receiver<R, W> {
+    /// Undo [`WebSocket::into_split`](crate::WebSocket::into_split). `join` makes
+    /// a stream of the reader and the writer. State, including unsent frames, is
+    /// preserved.
+    ///
+    /// To get only the halves back, pass `|reader, writer| (reader, writer)` and
+    /// call [`into_inner`](crate::WebSocket::into_inner) on the result.
+    // The other variant is larger, and an error is a mistake in the program.
+    #[allow(clippy::result_large_err)]
+    pub fn reunite<S>(
+        mut self,
+        sender: Sender<W>,
+        join: impl FnOnce(R, W) -> S,
+    ) -> Result<WebSocket<S>, ReuniteError<R, W>> {
+        if !std::ptr::eq(&*self.link.shared, &*sender.0) {
+            return Err(ReuniteError(self, sender));
+        }
+        // Without its reference the owner does not end the connection.
+        drop(self.link.shared.0.take());
+        let shared = Arc::into_inner(sender.0).expect("one receiver and one sender");
+        let state = shared.state.into_inner();
+        let State { port, out } = state.unwrap_or_else(PoisonError::into_inner);
+        // Futures that hold the port borrow one of the two sides.
+        let Port { writer, chunk } = port.expect("no operation is running");
+        let stream = join(self.link.reader, writer);
+        Ok(WebSocket::assemble(
+            stream,
+            chunk,
+            out,
+            self.inbound,
+            self.protocol,
+        ))
+    }
+
+    /// The subprotocol negotiated during the handshake.
+    pub fn protocol(&self) -> Option<&str> {
+        self.protocol.as_deref()
     }
 }
 

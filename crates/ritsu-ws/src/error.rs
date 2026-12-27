@@ -78,3 +78,24 @@ impl From<HandshakeError> for Error {
         Self::Handshake(error)
     }
 }
+
+/// Keeps an I/O error as it is and gives other errors a fitting kind.
+impl From<Error> for io::Error {
+    fn from(error: Error) -> Self {
+        let kind = match error {
+            Error::Io(error) => return error,
+            Error::Eof => io::ErrorKind::UnexpectedEof,
+            Error::Closed => io::ErrorKind::BrokenPipe,
+            Error::Config(_) => io::ErrorKind::InvalidInput,
+            Error::Protocol(_) | Error::Handshake(_) | Error::Request(_) => {
+                io::ErrorKind::InvalidData
+            }
+            Error::Rejected(_) => io::ErrorKind::PermissionDenied,
+            Error::CloseTimeout
+            | Error::HandshakeTimeout
+            | Error::SendTimeout
+            | Error::IdleTimeout => io::ErrorKind::TimedOut,
+        };
+        Self::new(kind, error)
+    }
+}

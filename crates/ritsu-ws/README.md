@@ -99,7 +99,8 @@ async fn exchange(socket: WebSocket<Stream>) -> Result<(), Error> {
 }
 ```
 
-Dropping the `Receiver` ends the connection, since only it notices the peer.
+`receiver.reunite(sender, ..)` puts the connection together again. Dropping the
+`Receiver` cuts it off, since only it notices the peer.
 
 The same holds over TLS. A `ritsu_tls::TlsStream` also reads while its output is
 blocked, and `TlsStream::into_split` divides it. `recv` never waits for the peer to

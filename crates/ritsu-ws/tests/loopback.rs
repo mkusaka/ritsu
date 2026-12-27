@@ -135,10 +135,7 @@ where
             };
             try_join(send, receive).await.unwrap();
             // A close refuses later messages of the peer, so it comes last.
-            receiver
-                .close(CloseFrame::from(CloseCode::NORMAL))
-                .await
-                .unwrap();
+            receiver.close(CloseCode::NORMAL).await.unwrap();
         };
         assert!(sides.spawn(side).is_ok());
     }

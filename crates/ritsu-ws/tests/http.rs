@@ -15,7 +15,7 @@ use ritsu_ws::{
     connect,
     frame::Role,
     handshake::{ClientRequest, HandshakeError, ServerOptions, UpgradeRequest},
-    CloseCode, CloseFrame, Config, Error, Message, WebSocket,
+    CloseCode, Config, Error, Message, WebSocket,
 };
 use std::net::SocketAddr;
 
@@ -63,7 +63,7 @@ async fn echo(mut socket: WebSocket<Stream>, shutdown: CancellationToken) -> Res
         };
         socket.send(&message).await?;
     }
-    socket.close(CloseFrame::from(CloseCode::GOING_AWAY)).await
+    socket.close(CloseCode::GOING_AWAY).await
 }
 
 /// Run a client against the server, then shut it down. Returns the number of

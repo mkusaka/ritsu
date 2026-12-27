@@ -13,7 +13,7 @@ use ritsu_http::{
 use ritsu_ws::{
     frame::Role,
     handshake::{ServerOptions, UpgradeRequest},
-    CloseCode, CloseFrame, Config, Message, WebSocket,
+    CloseCode, Config, Message, WebSocket,
 };
 
 const PAGE: &str = r#"<!doctype html>
@@ -89,8 +89,10 @@ async fn echo(mut exchange: Exchange<Stream>) -> Result<(), Error> {
         socket.send(&message).await.map_err(Error::other)?;
     }
     // Has no effect if the client closed first.
-    let bye = CloseFrame::from(CloseCode::GOING_AWAY);
-    socket.close(bye).await.map_err(Error::other)
+    socket
+        .close(CloseCode::GOING_AWAY)
+        .await
+        .map_err(Error::other)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

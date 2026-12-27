@@ -5,7 +5,7 @@ use ritsu::{
     io::{timeout, Stream},
     LocalExecutor,
 };
-use ritsu_ws::{connect, handshake::ClientRequest, CloseCode, CloseFrame, Config, Message};
+use ritsu_ws::{connect, handshake::ClientRequest, CloseCode, Config, Message};
 use std::{error::Error, net::SocketAddr, time::Duration};
 
 async fn talk(address: SocketAddr, messages: Vec<String>) -> Result<(), Box<dyn Error>> {
@@ -31,7 +31,7 @@ async fn talk(address: SocketAddr, messages: Vec<String>) -> Result<(), Box<dyn 
         Ok::<_, Box<dyn Error>>(())
     };
     try_join(send, receive).await?;
-    receiver.close(CloseFrame::from(CloseCode::NORMAL)).await?;
+    receiver.close(CloseCode::NORMAL).await?;
     Ok(())
 }
 

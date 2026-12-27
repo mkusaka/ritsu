@@ -121,3 +121,11 @@ impl From<CloseCode> for CloseFrame {
         }
     }
 }
+
+/// Lets a code stand for a frame in calls such as
+/// [`WebSocket::close`](crate::WebSocket::close).
+impl From<CloseCode> for Option<CloseFrame> {
+    fn from(code: CloseCode) -> Self {
+        Some(code.into())
+    }
+}

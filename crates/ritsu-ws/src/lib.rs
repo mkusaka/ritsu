@@ -24,7 +24,7 @@ pub use connection::{accept, connect, WebSocket};
 pub use error::Error;
 pub use message::{CloseCode, CloseFrame, Message, Payload};
 pub use session::Config;
-pub use split::{Receiver, Sender};
+pub use split::{Receiver, ReuniteError, Sender};
 
 /// Compiles the examples of the README.
 #[cfg(doctest)]

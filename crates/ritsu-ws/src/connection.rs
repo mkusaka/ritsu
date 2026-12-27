@@ -216,17 +216,9 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
     /// Fails with [`Error::Config`] if a value of the configuration is unusable.
     pub fn new(stream: S, role: Role, config: Config, buffered: Vec<u8>) -> Result<Self, Error> {
         config.check()?;
-        Ok(Self {
-            link: Whole {
-                stream,
-                chunk: Chunk::default(),
-                out: Outbound::new(role, &config),
-                retry: None,
-                turn: None,
-            },
-            inbound: Inbound::new(role, &config, buffered),
-            protocol: None,
-        })
+        let out = Outbound::new(role, &config);
+        let inbound = Inbound::new(role, &config, buffered);
+        Ok(Self::assemble(stream, Chunk::default(), out, inbound, None))
     }
 
     /// Receive the next message. `None` means that both sides have closed. A
@@ -369,17 +361,45 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
 
     /// Divide a stream that has independent directions, for example with
     /// `socket.into_split(Stream::into_split)`. State, including unsent frames, is
-    /// preserved.
+    /// preserved. [`Receiver::reunite`] is the reverse.
     pub fn into_split<R: AsyncRead, W: AsyncWrite>(
         self,
         split: impl FnOnce(S) -> (R, W),
     ) -> (Receiver<R, W>, Sender<W>) {
         let (reader, writer) = split(self.link.stream);
-        split::pair(reader, writer, self.link.chunk, self.link.out, self.inbound)
+        split::pair(
+            reader,
+            writer,
+            self.link.chunk,
+            self.link.out,
+            self.inbound,
+            self.protocol,
+        )
     }
 }
 
 impl<S> WebSocket<S> {
+    pub(crate) fn assemble(
+        stream: S,
+        chunk: Chunk,
+        out: Outbound,
+        inbound: Inbound,
+        protocol: Option<String>,
+    ) -> Self {
+        let link = Whole {
+            stream,
+            chunk,
+            out,
+            retry: None,
+            turn: None,
+        };
+        Self {
+            link,
+            inbound,
+            protocol,
+        }
+    }
+
     /// The underlying stream.
     pub fn get_ref(&self) -> &S {
         &self.link.stream

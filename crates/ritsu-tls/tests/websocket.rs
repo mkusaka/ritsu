@@ -10,7 +10,7 @@ use ritsu_ws::{
     accept, connect,
     frame::Role,
     handshake::{ClientRequest, OriginPolicy, Scheme, ServerOptions},
-    CloseCode, CloseFrame, Config, Error, Message, WebSocket,
+    CloseCode, Config, Error, Message, WebSocket,
 };
 use std::{sync::Arc, time::Duration};
 
@@ -67,7 +67,7 @@ fn echo_and_close_over_tls() {
                 client.send(&message).await?;
                 assert!(client.recv().await? == Some(message));
             }
-            client.close(CloseFrame::from(CloseCode::NORMAL)).await
+            client.close(CloseCode::NORMAL).await
         };
         try_join(serve, talk).await.unwrap();
     });
@@ -160,7 +160,7 @@ fn divided_tls_streams_carry_both_directions() {
                 Ok::<_, Error>(())
             };
             try_join(send, receive).await?;
-            receiver.close(CloseFrame::from(CloseCode::NORMAL)).await
+            receiver.close(CloseCode::NORMAL).await
         };
         try_join(Box::pin(side(client, 1, 2)), Box::pin(side(server, 2, 1)))
             .await

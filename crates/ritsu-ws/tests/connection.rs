@@ -8,7 +8,7 @@ use ritsu_ws::{
     accept, connect,
     frame::{Decoder, Encoder, Event, Limits, Opcode, ProtocolError, Role},
     handshake::{ClientRequest, HandshakeError, HeadError, Rejection, ServerOptions},
-    CloseCode, CloseFrame, Config, Error, Message, WebSocket,
+    CloseCode, CloseFrame, Config, Error, Message, ReuniteError, WebSocket,
 };
 use std::{num::NonZeroUsize, time::Duration};
 
@@ -321,6 +321,39 @@ fn random_cancellation_with_both_forms() {
 }
 
 #[test]
+fn a_divided_connection_can_be_reunited() {
+    let (client, server) = sockets(NARROW, &Config::default());
+    let (peer, _other) = sockets(NARROW, &Config::default());
+    run(async {
+        let (receiver, mut sender) = client.into_split(End::split);
+        // A part of a frame has been written, and a message is queued.
+        let message = Message::Binary(vec![7; 200]);
+        assert!(common::poll_times(2, sender.send(&message)).await.is_none());
+        sender.queue("second").unwrap();
+        // The other connection stays usable after a mistake.
+        let (other_receiver, other_sender) = server.into_split(End::split);
+        let error = receiver.reunite(other_sender, |r, w| (r, w)).unwrap_err();
+        let ReuniteError(receiver, other_sender) = error;
+        let end = |reader, writer| End { reader, writer };
+        let mut server = other_receiver.reunite(other_sender, end).unwrap();
+        let mut client = receiver.reunite(sender, end).unwrap();
+        assert_eq!(client.accepted(), 2);
+        let receive = async {
+            assert_eq!(server.recv().await.unwrap(), Some(message.clone()));
+            assert_eq!(server.recv().await.unwrap(), Some(text("second")));
+            assert_eq!(server.recv().await.unwrap(), None);
+        };
+        let (closed, ()) = join(client.close(CloseCode::NORMAL), receive).await;
+        closed.unwrap();
+        // The halves can also be taken apart.
+        let (receiver, sender) = peer.into_split(End::split);
+        let halves = receiver.reunite(sender, |r, w| (r, w)).unwrap();
+        let (_reader, mut writer) = halves.into_inner();
+        writer.write(b"x").await.unwrap();
+    });
+}
+
+#[test]
 fn split_sides_exchange_large_messages_at_the_same_time() {
     let shape = Shape {
         capacity: 64,
@@ -334,7 +367,7 @@ fn split_sides_exchange_large_messages_at_the_same_time() {
             let (mut rx, mut tx) = socket.into_split(End::split);
             let send = async {
                 tx.send(&big).await.unwrap();
-                tx.close(CloseFrame::from(CloseCode::NORMAL)).await.unwrap();
+                tx.close(CloseCode::NORMAL).await.unwrap();
             };
             let receive = async {
                 assert_eq!(rx.recv().await.unwrap().as_ref(), Some(&big));
