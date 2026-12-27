@@ -402,3 +402,45 @@ fn no_tag_no_prepare<T,P:FnOnce(u64)->Option<T>>(
     assert(!ok);
 }
 }
+
+mod recovery_budget {
+    include!("ring_settlement.rs");
+    verus! {
+    pub(super) fn settle_survivors<T>(capacity:usize,depth:usize,prev:&[Option<T>],
+        live:&[Option<T>],exited:bool)->(out:(usize,Option<usize>))
+        requires 0<depth<=capacity,prev.len()<=depth,live.len()==prev.len(),
+            forall|i:int|0<=i<live.len() && (#[trigger] live@[i]).is_some()
+                ==> prev@[i]==live@[i],
+        ensures out.0+held(out.1)==capacity,
+            out.1.is_none() <==> exited &&
+                (forall|i:int|0<=i<live.len() ==> (#[trigger] live@[i]).is_none()),
+    {
+        rescan(capacity,depth,prev,live,false,exited)
+    }
+    }
+}
+
+verus! {
+// A prior snapshot is a verification witness. Derive its relation to
+// the final scan from the actual frozen cut, claims and drain.
+fn frozen_charge<T,F:Fn(Entry<T>),G:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],
+    entered:bool,pending:usize,early:&[u64],late:&[u64],marker:bool,tail:F,dispose:G,
+    capacity:usize,depth:usize,exited:bool,prev:&[Option<Entry<T>>])->(refunded:bool)
+    requires forall|x:Entry<T>| #[trigger] tail.requires((x,)),
+        forall|x:Entry<T>| #[trigger] dispose.requires((x,)),
+        old(slots)@==prev@,prev.len()<=depth,0<depth<=capacity,
+    ensures refunded <==> exited && (forall|i:int|0<=i<prev.len() ==>
+            (#[trigger] prev@[i]).is_none() || !entered ||
+            i>=consumed_prefix_spec(prev.len(),pending) ||
+            received(prev@[i],i,early@,early.len() as int) ||
+            received(prev@[i],i,late@,late.len() as int) || (marker && pending==0)),
+{
+    frozen_batch(slots,entered,pending,early,late,marker,tail,dispose);
+    assert forall|i:int|0<=i<slots.len() && (#[trigger] slots@[i]).is_some()
+        implies prev@[i]==slots@[i] by {}
+    let (_free,charge)=recovery_budget::settle_survivors(capacity,depth,prev,slots,exited);
+    let refunded=if cfg!(drain_exit_control) {exited} else {charge.is_none()};
+    assert(refunded==charge.is_none());
+    refunded
+}
+}
