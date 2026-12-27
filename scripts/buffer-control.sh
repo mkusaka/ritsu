@@ -108,8 +108,9 @@ fi
 echo 'Rejected retiring a descriptor and its pool loan without a witness.'
 
 model=crates/ritsu/proofs/registry.rs
-for mutation in retarget_control leave_reserved_control delayed_alias_control; do
+for mutation in retarget_control leave_reserved_control delayed_alias_control move_gap_control; do
     case "$mutation" in
+        move_gap_control) routine=transfer; expected='assert(before.is_some())' ;;
         delayed_alias_control) routine=delayed; expected='assert(wrong==(false,false))' ;;
         retarget_control) routine=replace; expected='assert(stale.is_none())' ;;
         leave_reserved_control) routine=install; expected='assert(fds@ =~= old(fds)@)' ;;

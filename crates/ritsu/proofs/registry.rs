@@ -193,3 +193,75 @@ fn delayed(live:&mut HashMap<u64,i32>,fds:&mut HashSet<i32>,high:&mut u64,
     assert(original==(upgrade && (r||end),upgrade && (w||end)));
 }
 }
+
+verus! {
+// SHARED is zero, SETTLED is one. Private addresses are above both.
+// current() has already excluded failed queues. This cut rechecks
+// placement inside Home::at, after any number of competing moves.
+fn destination(place:usize,moved:bool,here:usize)->(out:Option<usize>)
+    requires here!=1,moved ==> place!=0,
+    ensures out.is_none()==(place==1 || place==here),
+        out.is_some() ==> out.unwrap()==if here!=0 && !moved {here} else {1usize},
+        out.is_some() ==> out.unwrap()!=0 &&
+            (if out.unwrap()==1 {0usize} else {out.unwrap()})!=place,
+{
+    if place==1 || place==here {return None;}
+    if here!=0 && !moved {Some(here)} else {Some(1)}
+}
+
+// Tokens are scoped to a reactor. The new key may equal the old one.
+// A successful insertion uses the same Interest during the overlap.
+fn transfer(src:&mut HashMap<u64,usize>,dst:&mut HashMap<u64,usize>,
+    old_key:u64,fresh:u64,interest:usize,accepted:bool)
+    requires hash_map_wf(old(src)),hash_map_wf(old(dst)),
+        old(src)@.contains_key(old_key),old(src)@[old_key]==interest,
+        !old(dst)@.contains_key(fresh),
+    ensures hash_map_wf(final(src)),hash_map_wf(final(dst)),
+        if accepted {
+            final(src)@==old(src)@.remove(old_key) && final(dst)@==old(dst)@.insert(fresh,interest)
+        } else {
+            final(src)@==old(src)@ && final(dst)@==old(dst)@
+        },
+{
+    if cfg!(move_gap_control) {detach(src,old_key);}
+    if !accepted {return;}
+    publish(dst,fresh,interest);
+    let before=lookup(src,old_key);
+    assert(before.is_some());
+    let after=lookup(dst,fresh);
+    assert(after.is_some());
+    assert(*before.unwrap()==*after.unwrap());
+    detach(src,old_key);
+    let stale=lookup(src,old_key);
+    let live=lookup(dst,fresh);
+    assert(stale.is_none() && live.is_some() && *live.unwrap()==interest);
+}
+
+fn moves(start:usize,visits:&Vec<(usize,bool)>)->(out:(usize,u8))
+    requires start!=1,
+    ensures out.1<=2,out.1==2 ==> out.0==1,
+{
+    let mut place=start;
+    let mut moved=false;
+    let mut count=0u8;
+    let mut i=0usize;
+    while i<visits.len()
+        invariant i<=visits.len(),moved==(count!=0),moved ==> place!=0,
+            count<=2,count==2 ==> place==1,count==1 ==> place!=0,
+        decreases visits.len()-i,
+    {
+        let (here,success)=visits[i];
+        if here!=1 {
+            if let Some(next)=destination(place,moved,here) {
+                if success {
+                    place=next;
+                    moved=true;
+                    count+=1;
+                }
+            }
+        }
+        i+=1;
+    }
+    (place,count)
+}
+}

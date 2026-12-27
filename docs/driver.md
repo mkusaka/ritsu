@@ -267,3 +267,24 @@ ticks on all nine rows at 100 ticks per second. Smaller differences are
 unresolved. Host load checks covered the preceding competition benchmark.
 Repeat with longer idle windows and independent client scheduling before
 making a default decision. Worker polling still trails Tokio at p99 here.
+
+### Migration proof boundary
+
+Under the registration mutex, the placement decision admits at most
+one successful move to a private queue and at most one subsequent
+move to the shared thread. A private address must differ from both
+sentinels. The [registry client](../crates/ritsu/proofs/registry.rs)
+checks this bound for finite histories including failed attempts.
+It checks transfer separately on two tables using production publish,
+lookup and detach. Both routes refer to the same interest during overlap
+even if token numbers coincide. Failure leaves the old route live.
+The source check guards the locked decision and call order.
+
+The proof projects Arc identity onto a label. Address lifetime, lock
+exclusion, the fast atomic lookup, queue health and OS delivery are
+assumptions. Duplicate callbacks on a held interest are possible.
+
+[Linux worker stress](https://github.com/mkusaka/ritsu/actions/runs/52031236152/job/160877966745)
+at `b59f919a` passed 67 release stress tests with two intentional
+harness fixtures skipped and all 14 driver and shutdown tests. The
+base seed was 52031236152. Repeating a seed cannot fix thread timing.
