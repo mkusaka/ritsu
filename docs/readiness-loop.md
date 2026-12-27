@@ -199,3 +199,11 @@ must visit its own labels in order. The two batches plus all displaced
 or withdrawn labels must be a permutation of the four input labels.
 The client treats dispatch as a yield followed by label collection.
 Actual callbacks and destructor behavior require the separate Miri tests.
+
+The failure case substitutes a one-way release/acquire flag for the
+presence of an error in OnceLock. Two WouldBlock observations bracket
+subscription. A terminal writer publishes first and detaches callbacks
+under the queue lock. If the second check misses publication, either
+refresh finds a detached key or the registered observer must be called.
+This models one publisher and one listener. Error identity and OS
+delivery are outside the exploration.

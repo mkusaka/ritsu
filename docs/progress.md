@@ -2399,3 +2399,20 @@ cross-platform checks are separate gates.
   contract for failed publication. The revised proof uses advance_marker
   with both SQ observations and checks the issue contract. Keep this
   gate open until the positive proof and early countdown mutation pass.
+
+## 2026-12-27 — Deadlines on a suspended native reaper
+
+- [Strict native CI](https://github.com/mkusaka/ritsu/actions/runs/52055950764/job/160957698657)
+  passed 180 tests with no skips. A parked reaper retained three of
+  eight real loans across three elapsed waits. The pool recovered
+  five credits before resumption and eight after it. A new full-depth
+  ring opened after settlement. The sentinel write survived.
+- [Runtime proofs](https://github.com/mkusaka/ritsu/actions/runs/52055950764/job/160957698785)
+  passed all 117 roots in 152.15 seconds, including ring_settlement.
+  [Prior controls](https://github.com/mkusaka/ritsu/actions/runs/52055773512/job/160957118963)
+  rejected an early backup and a stale listener withdrawing a replacement.
+- [Miri](https://github.com/mkusaka/ritsu/actions/runs/52055773512/job/160957119040)
+  exercised suspended peer delivery with both readiness configurations.
+  [Task checks](https://github.com/mkusaka/ritsu/actions/runs/52055538884/job/160956363696)
+  covered stale seat reuse, busy abort and pinned cancellation. The
+  executor callback environment and unconditional OS progress remain open.
