@@ -536,11 +536,15 @@ def check_rate(rate):
     wait = body(rate, "fn acquire(")
     ordered(wait, "if n>self.capacity.get(){return Err(ExceedsCapacity);}",
             "crate::coop::checkpoint().await;", "let arrival=self.clock.now();",
+            "let mut place=std::pin::pin!(crate::coop::unconstrained(self.turn.lock()));",
             "let mut bucket=self.bucket.lock().unwrap();",
             "let first=uncontended(bucket.waiting);",
             "if first && self.take(&mut bucket,n,arrival,arrival).is_ok(){return Ok(());}",
-            "bucket.waiting+=1;}", "let _turn;let _waiting=Waiting(&self.bucket);",
-            "_turn=self.turn.lock().await;", "loop{let now=self.clock.now();",
+            "bucket.waiting+=1;",
+            # Under the lock of the count, or a later call can overtake.
+            "if let Poll::Ready(guard)=place.as_mut().poll(&mut cx){turn=Some(guard);}}",
+            "let _turn;let _waiting=Waiting(&self.bucket);",
+            "_turn=match turn{Some(guard)=>guard,None=>place.await,};", "loop{let now=self.clock.now();",
             "let taken=self.take(&mut self.bucket.lock().unwrap(),n,arrival,now);",
             "match taken{Ok(())=>return Ok(()),",
             "Err(Some(due))=>drop(self.clock.sleep_until(due).await),",
@@ -555,13 +559,14 @@ if __name__ == "__main__":
     rate = source("crates/ritsu/src/time/rate.rs")
     check_rate(rate)
     for cut in ("checked_mul", "checked_add", "now>=end", "first&&",
-                "bucket.waiting+=1;", "waiting-=1;", "bucket.tokens=left;"):
+                "bucket.waiting+=1;", "waiting-=1;", "bucket.tokens=left;",
+                "place.as_mut()"):
         try:
             check_rate(rate.replace(cut, ""))
         except ValueError:
             continue
         raise ValueError(f"unnoticed rate mutation: {cut}")
-    print("Rate limiter cuts matched, seven mutations rejected")
+    print("Rate limiter cuts matched, eight mutations rejected")
 
 
 def check_sim(sim, clock):

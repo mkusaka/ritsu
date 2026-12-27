@@ -135,7 +135,7 @@ fn events<S: Spec>(initial: &S, history: &History<S::Op, S::Ret>) -> Vec<Event> 
         };
         // Whether a type has lines at all does not depend on its state.
         let line = initial.line(&call.op);
-        let queues = line.is_some_and(|line| line.rule == Rule::Fifo)
+        let queues = line.is_some_and(|line| line.rule != Rule::OvertakenOnce)
             && initial.set_aside(&call.op).is_none();
         if let (true, [], End::Ready(at, _)) = (queues, &call.pending[..], &call.end) {
             // It can queue and be served within one poll, and others who come in

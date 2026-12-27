@@ -1,6 +1,12 @@
 //! A token bucket shared by many tasks.
 use super::{Clock, Monotonic};
-use std::{num::NonZeroU32, sync::Mutex, time::Duration};
+use crate::sys::sync::Mutex;
+use std::{
+    future::Future,
+    num::NonZeroU32,
+    task::{Context, Poll, Waker},
+    time::Duration,
+};
 
 include!("rate_steps.rs");
 macro_rules! rate_items { ($($item:item)*) => { $($item)* }; }
@@ -42,7 +48,7 @@ pub struct RateLimiter<C = Monotonic> {
     clock: C,
     capacity: NonZeroU32,
     period: Duration,
-    // Held only for arithmetic.
+    // Held only for arithmetic and to join the queue of `turn`.
     bucket: Mutex<Bucket>,
     // Orders the waiters. The one at the front keeps it while it sleeps.
     turn: crate::sync::Mutex<()>,
@@ -174,6 +180,10 @@ impl<C: Clock> RateLimiter<C> {
         }
         crate::coop::checkpoint().await;
         let arrival = self.clock.now();
+        // The checkpoint has charged this call. Without a budget the first poll
+        // cannot be put off, so it always takes the turn or a place in the queue.
+        let mut place = std::pin::pin!(crate::coop::unconstrained(self.turn.lock()));
+        let mut turn = None;
         {
             let mut bucket = self.bucket.lock().unwrap();
             let first = uncontended(bucket.waiting);
@@ -181,11 +191,19 @@ impl<C: Clock> RateLimiter<C> {
                 return Ok(());
             }
             bucket.waiting += 1;
+            // Nobody may see the count and still get a place before this call.
+            let mut cx = Context::from_waker(Waker::noop());
+            if let Poll::Ready(guard) = place.as_mut().poll(&mut cx) {
+                turn = Some(guard);
+            }
         }
         // Dropped in reverse order. The turn passes on after the count.
         let _turn;
         let _waiting = Waiting(&self.bucket);
-        _turn = self.turn.lock().await;
+        _turn = match turn {
+            Some(guard) => guard,
+            None => place.await,
+        };
         loop {
             let now = self.clock.now();
             let taken = self.take(&mut self.bucket.lock().unwrap(), n, arrival, now);

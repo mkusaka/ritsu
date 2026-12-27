@@ -291,9 +291,20 @@ calls can observe.
 The two marked `found` in the table of the locks ended the process before it could print the seed. The seed is
 printed since then. No client has found a fault in the code on main.
 
-**Real faults found in the code on main: none**, with 21 rows of the gate checked. The types
-had proofs, property tests and Loom tests before, so this says that those were good, and
-not that the checks are weak. The injected faults show that they can fail.
+**Real faults found in the code on main: one**, with 22 rows of the gate checked.
+`RateLimiter::acquire` counted itself as waiting under one lock and joined the queue under
+another. A later call could get a place in between, take the tokens and so overtake a
+larger request, which the documentation excludes. Loom finds it with seed 4 and Shuttle
+with seed 5, in programs of four calls. The proof of the limiter covers the arithmetic of
+each step and says nothing about the order of two calls. The queue is now joined under the
+lock of the count.
+
+The same check showed that `try_acquire` can report a delay that is too long, if the call is
+held up between reading the clock and taking the lock. Enough tokens do accrue in that
+time, so the promise holds, and the specification accepts it.
+
+The other types had proofs, property tests and Loom tests before. That nothing was found
+in them says that those were good. The injected faults show that the checks can fail.
 
 ### What these checks cannot see
 
@@ -305,7 +316,7 @@ not that the checks are weak. The injected faults show that they can fail.
 | A spent budget | No client runs in a task with a budget | Tests of `ritsu` |
 | A waker or a destructor that panics or calls back | The harness has well-behaved wakers and payloads | Tests of `ritsu`, ritsu-stress |
 | A forgotten future or guard | Every client drops what it starts | Few tests |
-| Time | No specification knows a clock. So the rate limiter has none | Tests on a virtual clock |
+| Real time | A specification can have a virtual clock, as the one of the rate limiter. The checks do not see a timer of the system that is late | Tests of the drivers |
 | Rare orders of more than a few threads | Loom is complete for tiny programs only, the others are random | More seeds at night |
 | Weak memory beyond Loom's programs | Shuttle is sequentially consistent, and real threads run on one kind of processor | Proofs in iRC11 |
 | Counts of a standard `Arc` | Loom does not see them | Miri, ThreadSanitizer |
@@ -323,8 +334,9 @@ not that the checks are weak. The injected faults show that they can fail.
 - `Event::listen` and `ManualResetEvent::wait` take effect when they are called, all other
   waits at the first poll. The clients call and poll at once, so they do not see a caller
   that relies on one or the other.
-- The rate limiter judges a call by the time at which it arrived. A specification would
-  need the time of each call and repeat most of the code.
+- The rate limiter judges a call by the time at which it arrived. That looked like a
+  specification as long as the code. One number is enough: the time at which the bucket
+  is full again. A clock that moves is a call like any other.
 
 All four checks of the channel need about 12 seconds of processor time together. Miri runs
 `sequences` and `threads` with fewer seeds.
@@ -398,12 +410,12 @@ can go, once the proof of the queue is adapted, or stay as a shortcut.
 | Module for atomics, locks and time | Done for the channel. Plan [above](#replacing-the-two-loom-crates) |
 | Simulated events, sockets and clock | Done. The first user is the prototype of the task core |
 | Semaphore, Mutex, RwLock, oneshot | Done |
-| Gate | Done, with 21 rows checked and 33 with a reason |
+| Gate | Done, with 22 rows checked and 33 with a reason |
 | Notify, AutoResetEvent, CancellationToken, broadcast, watch | Done |
 | JoinSet | Waits for the task core, because it needs an executor |
 | Nightly jobs: 20 times the seeds, ThreadSanitizer, mutations | See [deep-checks.yml](../.github/workflows/deep-checks.yml). ThreadSanitizer found nothing in its first run in CI |
 | Wrong use that must not compile | Done for tasks and guards, see [misuse.md](../crates/ritsu-check/src/misuse.md) |
 
 Of the 33 rows without a check, most wait for the task core or a simulated driver. Open among
-the rest: `actor`, `mailbox`, `FutureSet`, `Shared`, `Parker`, `AtomicWaker` with `WaitQueue`
-and the rate limiter.
+the rest: `actor`, `mailbox`, `FutureSet`, `Shared`, `Parker` and `AtomicWaker` with `WaitQueue`.
+`Retry` is not in the list, because it belongs to one caller. tests/time.rs tests it.

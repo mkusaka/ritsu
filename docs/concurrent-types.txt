@@ -52,6 +52,7 @@ sync/initialization.rs  Condvar  check cells::condvar
 sync/locks.rs  Mutex, Lock, MutexGuard, OwnedMutexGuard  check locks::mutex
 sync/locks.rs  RwLock, RwLockReadGuard, RwLockWriteGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard  check locks::rwlock
 sync/phaser.rs  Phaser, Party  check meeting::phaser
-time/rate.rs  RateLimiter, ExceedsCapacity  none 2026-12-28 Open. An acquire is judged by when it arrived and not by when it takes tokens, so a specification needs the time of each call. tests/time.rs tests it on a virtual clock
+time/rate.rs  RateLimiter  check rate::rate
+time/rate.rs  ExceedsCapacity  none 2026-12-28 An error value
 uring.rs  Completion, Rejected, Operation, Handle, Recovery  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 uring/budget.rs  RingBudget  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
