@@ -3983,3 +3983,18 @@ credit. The extractor compares tokens after removing whitespace and
 line comments. This guards against source drift, with expansion,
 unsafe borrow semantics, Box conversion and unwinding still in the
 trusted boundary.
+
+### B331. Locked release from the native weak owner
+
+The same source check now includes weak construction, cloning,
+downgrading, upgrade, dereference and drop. It projects the locked
+decrement and observation into a client of `weak_raw.rs`, representing
+the lock by exclusive access to the protected option and handing the
+detached share back only after an unlock marker. The source must debit
+the active credit first. Starting with two credits detaches the saved
+one. Starting with more leaves the option untouched. The guard adds
+three mutations for the debit, unlock and count callback.
+
+The sequential projection does not model poisoning, OS mutex delivery
+or a panic in Drop. The locked-interference and reentrant clients check
+the complementary cases with their own stated premises.

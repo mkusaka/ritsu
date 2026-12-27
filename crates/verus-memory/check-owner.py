@@ -98,8 +98,61 @@ def project(text):
             .replace("COUNT_BODY", count).replace("CLONE_LOAD", setup)
             .replace("CLONE_CAS", attempt).replace("CLONE_HANDLE", handle))
 
+def locked_projection(text):
+    text = text.split("#[cfg(test)]", 1)[0]
+    exact(text, "new", """
+        let owner = Strong::new(value);
+        let anchor = anchor_start!(owner.clone(), entry, Mutex::new(entry), cell, Strong::new(cell),);
+        Self { owner: Some(owner), anchor, }
+    """)
+    exact(text, "downgrade", "Weak { anchor: self.anchor.clone(), }")
+    exact(text, "deref", 'self.owner.as_deref().expect("active owner")')
+    active, weak = text.split("impl<T> Clone for Weak<T>", 1)
+    exact(active, "clone", "self.clone_with(Strong::clone)")
+    exact(weak, "clone", "Self { anchor: self.anchor.clone(), }")
+    exact(text, "drop", """
+        let owner = self.owner.take().expect("active owner");
+        release_or_lock!(
+            owner.release_if_shared(),
+            (),
+            active => release_locked(&self.anchor, active, Strong::strong_count),
+        )
+    """)
+    exact(text, "upgrade", "self.upgrade_with(Strong::clone)")
+    exact(text, "upgrade_with", """
+        let slot = self.anchor.lock().unwrap_or_else(|poison| poison.into_inner());
+        let (anchor, owner) = upgrade_pair!(slot, payload, self.anchor.clone(), retain(payload))?;
+        Some(StrongWithWeak { owner: Some(owner), anchor, })
+    """)
+    exact(text, "clone_with", """
+        let (anchor, owner) = upgrade_pair!(self.owner, payload, self.anchor.clone(), retain(payload))
+            .expect("active owner");
+        Self { anchor, owner: Some(owner), }
+    """)
+    # Keep the production order, replacing the lock by an exclusive slot
+    # borrow and returning the detached credit to the finalizer.
+    locked = exact(text, "release_locked<T>", """
+        let mut slot = anchor.lock().unwrap_or_else(|poison| poison.into_inner());
+        drop(owner);
+        detach_then_unlock!(
+            observe(slot.as_ref().expect("active anchor")),
+            &mut slot,
+            drop(slot),
+            last => drop(last),
+        );
+    """)
+    release = compact(locked).split(";", 1)[1]
+    return (release.replace("drop(owner);", "let Tracked(rest)=nonfinal(p,Tracked(pool),owner.ownership);")
+            .replace("detach_then_unlock!(", "let detached=detach_then_unlock!(")
+            .replace('observe(slot.as_ref().expect("activeanchor"))',
+                     "verus_exec_expr!(slot.as_ref().unwrap().strong_count(Tracked(&rest)))")
+            .replace("&mutslot,", "slot,")
+            .replace("drop(slot),", "verus_exec_expr!({proof {unlocked=true;}}),")
+            .replace("last=>drop(last)", "last=>verus_exec_expr!({assert(unlocked);last})"))
+
+
 TEMPLATE = r"""
-include!("strong_borrow.rs");
+include!("weak_raw.rs");
 verus! {
 impl<T> Counted<T> {
     fn as_ptr(&self)->(out:*mut Allocation<T>)
@@ -151,6 +204,21 @@ impl<T> Counted<T> {
         Some(CLONE_HANDLE)
     }
 }
+fn release_locked<T>(slot:&mut Option<Counted<T>>,p:*mut Allocation<T>,owner:Counted<T>,
+    Tracked(pool):Tracked<Pool<T>>)->(out:(Option<Counted<T>>,Tracked<Pool<T>>))
+    requires linked(p,&pool),pool.count.value()>1,owner.ptr.as_ptr()==p,
+        owns(&pool,&owner.ownership@),old(slot).is_some(),
+        old(slot).unwrap().ptr.as_ptr()==p,owns(&pool,&old(slot).unwrap().ownership@),
+    ensures linked(p,&out.1@),out.1@.count.value()+1==pool.count.value(),
+        out.1@.free==pool.free,out.1@.credit.resource()==pool.credit.resource(),
+        owns(&out.1@,&old(slot).unwrap().ownership@),
+        if pool.count.value()==2 {out.0==*old(slot) && final(slot).is_none()}
+        else {out.0.is_none() && *final(slot)==*old(slot)},
+{
+    let ghost mut unlocked=false;
+    LOCKED_SOURCE
+    (detached,Tracked(rest))
+}
 }
 """
 
@@ -170,15 +238,24 @@ def checked_source():
         except ValueError:
             continue
         raise ValueError(f"Strong mutation survived: {mutation}")
-    return projection
+    weak = (HERE / "src/weak.rs").read_text()
+    locked = locked_projection(weak)
+    for old, new in [("drop(owner);", ""), ("drop(slot),", "(),"),
+                     ("Strong::strong_count", "|_| 1")]:
+        try:
+            locked_projection(weak.replace(old, new))
+        except ValueError:
+            continue
+        raise ValueError(f"weak ownership mutation survived: {old}")
+    return projection.replace("LOCKED_SOURCE", locked)
 
 
 if __name__ == "__main__":
     projected = checked_source()
     with tempfile.TemporaryDirectory() as directory:
         target = Path(directory) / "owner_projection.rs"
-        source = projected.replace('"strong_borrow.rs"', f'"{HERE}/proofs/strong_borrow.rs"')
+        source = projected.replace('"weak_raw.rs"', f'"{HERE}/proofs/weak_raw.rs"')
         target.write_text(source)
         subprocess.run([os.environ.get("VERUS", ".tools/verus-x86-linux/verus"), str(target)],
                        cwd=HERE.parents[1], check=True)
-    print("Strong method projection matched and five source mutations were rejected.")
+    print("Strong method projection matched and eight source mutations were rejected.")
