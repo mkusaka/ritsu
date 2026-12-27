@@ -140,8 +140,48 @@ short and long insertion, cancellation and jumps against an ordered map.
 The storage benchmark now jumps between occupied ticks for both engines.
 Set `RITSU_TIMER_LONG=1` when building `timer_storage` to compare a
 sixteen-minute range against the original one-minute workload.
-Its earlier CSV used a tick-by-tick wheel. No new performance result
-or runtime switch is implied by this change.
+Its earlier CSV used a tick-by-tick wheel.
+
+### Jump and overflow measurement
+
+[Linux comparison](https://github.com/mkusaka/ritsu/actions/runs/52049916409/job/160938265780)
+at d9f3c1ec. [All 1,092 timing rows](../perf/timer-storage-d9f3c1ec.csv)
+include round zero. Each cell below is the median ns per timer across
+rounds 1–20 with rotating engine order. At 1,000 timers each round
+averages 50 batches. At 100,000 it measures one batch. The timer rows
+exercise the public API with locking. Only tree and wheel isolate storage.
+The latter uses 65,536 buckets at 1 ms. Burst expires all at once and
+sweep jumps to each successive deadline.
+
+| Range (s) | Count | Engine | Register | Reset | Cancel | Burst | Sweep |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 60 | 1000 | tree | 82.0 | 161.9 | 75.0 | 35.0 | 37.0 |
+| 60 | 1000 | wheel | 29.6 | 53.2 | 17.9 | 11.9 | 46.3 |
+| 60 | 1000 | timer | 117.4 | 172.7 | 63.3 | - | - |
+| 60 | 100000 | tree | 137.6 | 302.5 | 135.7 | 38.0 | 45.5 |
+| 60 | 100000 | wheel | 51.2 | 86.0 | 23.8 | 18.9 | 37.7 |
+| 60 | 100000 | timer | 186.1 | 336.0 | 133.5 | - | - |
+| 960 | 1000 | tree | 78.4 | 155.3 | 69.5 | 32.0 | 39.3 |
+| 960 | 1000 | wheel | 95.2 | 214.9 | 111.8 | 48.2 | 162.3 |
+| 960 | 1000 | timer | 115.0 | 169.1 | 62.5 | - | - |
+| 960 | 100000 | tree | 139.7 | 300.9 | 134.7 | 38.5 | 41.8 |
+| 960 | 100000 | wheel | 156.4 | 398.1 | 198.6 | 111.7 | 194.2 |
+| 960 | 100000 | timer | 184.0 | 334.0 | 136.3 | - | - |
+
+| Range (s) | Count | Tree held bytes | Wheel held bytes |
+| ---: | ---: | ---: | ---: |
+| 60 | 1000 | 59160 | 4317184 |
+| 60 | 100000 | 6208920 | 18882560 |
+| 960 | 1000 | 62736 | 4417008 |
+| 960 | 100000 | 6233160 | 28533936 |
+
+Keep the tree. At 100,000 short timers, registration is 2.7 times
+faster on the wheel, but at the long horizon all five phases lose.
+The long sweep takes 4.6 times as long and held bytes grow by a similar
+factor. Even the short sparse workload uses over 4 MiB on the wheel.
+Revisit sparse buckets and migration costs before driver integration.
+These are single-host storage measurements. They do not compare Tokio
+or establish a wake latency bound.
 
 ### Finding the next tick
 

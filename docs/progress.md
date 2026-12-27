@@ -2278,3 +2278,25 @@ cross-platform checks are separate gates.
   operations before issuing a permit. The connection decision is shared
   by both readiness platforms. Its composition with the deadline and
   the final consumer cleanup clients await the corresponding checks.
+
+## 2026-12-27 — Timer decision, ownership and reentry
+
+- The [timer comparison](time.md#jump-and-overflow-measurement) retains
+  the tree. Faster short-range insertion does not offset the long sweep
+  regression or the memory cost. The empty-word proof needs a separate
+  bit-vector case. Check it alongside the randomized wheel test.
+- The first [parallel weak check](https://github.com/mkusaka/ritsu/actions/runs/52049116945/job/160936134192)
+  completed the verification script in 439 seconds. The SC controls
+  passed. Visibility failed at worker_count.rs:93. Of 154 weak storage
+  groups, 43 failed on unsupported NonNull operations. Rerun after the
+  export correction and raw pointer cut. Keep the wrapper under SC
+  and the tracked allocation permission in the weak client.
+- The channel cancellation tests exercise independent unwinding of a
+  private payload and an observer. The [pinned admission proof](vacancy-proof.md)
+  assumes one credit without interference through dispatch. Neither
+  result establishes progress under arbitrary callback interference.
+- [I/O Miri](https://github.com/mkusaka/ritsu/actions/runs/52049589907/job/160937216671)
+  exercised the selected deferred observer under both borrow models.
+  The proof client required a registry reconstruction after moving its
+  tail. The ordered reaper projection and this repair await verification.
+  All nineteen ring source mutations were rejected locally.
