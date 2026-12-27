@@ -1475,6 +1475,8 @@ mod tests {
             assert!(std::env::var_os("RITSU_REQUIRE_URING").is_some());
         }
         let paired = std::env::var_os("RITSU_PAIRED_PRESSURE").is_some();
+        let mixed = std::env::var_os("RITSU_MIXED_PRESSURE").is_some();
+        assert!(!mixed || paired);
         if paired {
             assert!(std::env::var_os("RITSU_REQUIRE_URING").is_some());
         }
@@ -1486,13 +1488,19 @@ mod tests {
         loop {
             let round = Instant::now();
             if paired {
-                paired_pressure()?;
+                grouped_pressure(mixed)?;
             } else {
                 stalled_write(11, true, Fault::Exhausted)?;
             }
-            worst = worst.max(round.elapsed());
             count += 1;
-            let fd = resources()?.0;
+            // Retirement can precede the last reaper dropping its ring.
+            // Sample after bounded quiescence, before admitting another wave.
+            let mut fd = resources()?.0;
+            while mixed && fd > before.0 && round.elapsed() < Duration::from_secs(5) {
+                thread::sleep(Duration::from_millis(1));
+                fd = resources()?.0;
+            }
+            worst = worst.max(round.elapsed());
             peak_fd = peak_fd.max(fd);
             assert!(fd <= before.0, "descriptor survived pressure round {count}");
             if start.elapsed() >= Duration::from_secs(seconds) {
@@ -1504,10 +1512,15 @@ mod tests {
         loop {
             let after = resources()?;
             if after.0 <= before.0 && after.1 <= before.1 {
-                if paired {
+                let count = if mixed {
+                    println!("mixed waves={count} reaper_lost={count} reaper_delayed={count} local_lost={count} local_delayed={count}");
+                    count * 4
+                } else if paired {
                     println!("paired waves={count} lost={count} delayed={count}");
-                }
-                let count = if paired { count * 2 } else { count };
+                    count * 2
+                } else {
+                    count
+                };
                 println!("descriptor pressure checked requests={count} elapsed_ms={} worst_ms={} peak_idle_fd={peak_fd} before={before:?} after={after:?}",start.elapsed().as_millis(),worst.as_millis());
                 break;
             }
@@ -1535,19 +1548,26 @@ mod tests {
         Err(io::Error::other("child descriptor limit missing"))
     }
 
-    // Both real writes and their timeout probes must complete before
+    // All real writes and their timeout probes must complete before
     // lowering available descriptors to zero. Keep the fillers alive
-    // until both workers check pool identity and the no-replay sentinel.
+    // until all workers check pool identity and the no-replay sentinel.
     #[cfg(not(miri))]
-    fn paired_pressure() -> io::Result<()> {
+    fn grouped_pressure(mixed: bool) -> io::Result<()> {
         use std::sync::mpsc;
         thread::scope(|scope| {
             let (ready, arrivals) = mpsc::channel();
             let mut workers = Vec::new();
-            for (lane, fault) in [(12, Fault::DoubleLoss), (13, Fault::Delayed)] {
+            let lanes = [
+                (12, true, Fault::DoubleLoss),
+                (13, true, Fault::Delayed),
+                (14, false, Fault::DoubleLoss),
+                (15, false, Fault::Delayed),
+            ];
+            let width = if mixed { 4 } else { 2 };
+            for &(lane, denied, fault) in &lanes[..width] {
                 let ready = ready.clone();
                 workers.push(scope.spawn(move || {
-                    stalled_with(lane, true, fault, || {
+                    stalled_with(lane, denied, fault, || {
                         let (start, wait) = mpsc::channel();
                         ready.send(start).map_err(|_| io::ErrorKind::BrokenPipe)?;
                         drop(ready);
@@ -1560,7 +1580,7 @@ mod tests {
             // other caller instead of leaving a barrier short one party.
             drop(ready);
             let mut gates = Vec::new();
-            for _ in 0..2 {
+            for _ in 0..width {
                 gates.push(arrivals.recv().map_err(|_| io::ErrorKind::BrokenPipe)?);
             }
             let held = fill_descriptors()?;

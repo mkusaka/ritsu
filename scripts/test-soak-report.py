@@ -61,6 +61,11 @@ class RecoveryReport(unittest.TestCase):
         log = ("descriptor pressure checked requests=300 elapsed_ms=62000 "
                "worst_ms=241 peak_idle_fd=4 before=(4, 2) after=(4, 2)")
         self.assertIn("300 recoveries", parse(log, 60))
+        mixed = "mixed waves=75 reaper_lost=75 reaper_delayed=75 local_lost=75 local_delayed=75\n"
+        self.assertIn("75 waves", parse(mixed + log, 60, mixed=True))
+        for bad in ("", mixed * 2, mixed.replace("75", "74"), mixed.replace("local_lost=75", "local_lost=76")):
+            with self.assertRaises(ValueError):
+                parse(bad + log, 60, mixed=True)
         pair = "paired waves=150 lost=150 delayed=150\n"
         self.assertIn("150 pairs", parse(pair + log, 60, True))
         for bad in ("", pair * 2, pair.replace("150", "149"),

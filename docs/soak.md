@@ -473,3 +473,18 @@ cannot bound transient peaks or guarantee recovery without a witness.
 
 Replay the [records](../perf/uring-recovery-1bc057b5.txt) with
 `python3 scripts/fault-report.py perf/uring-recovery-1bc057b5.txt 1800 perf/uring-recovery-1bc057b5.txt --paired`.
+
+### Same-process mixed recovery
+
+The recovery workflow adds RITSU_MIXED_PRESSURE to the paired fixture.
+Four independent rings reach the same gate before the child fills its
+64-descriptor limit. Each owner type sees both a suppressed first drain
+and a delayed completion, on separate rings. All four workers check their
+owner, pool address and overwrite sentinel. The coordinator keeps fillers
+through all joins. Free descriptors can reappear as other lanes retire.
+
+A reaper can report retirement just before dropping the ring. The harness
+allows up to five seconds from wave start for the descriptor count to
+settle and includes this delay in wave timing. It does not start another
+wave above baseline. The report checker requires the four completed lane
+counts and total to agree. Previous two-lane reports still use --paired.

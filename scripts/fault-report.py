@@ -48,7 +48,7 @@ def report(log, seconds):
     )
 
 
-def pressure_report(log, seconds, paired=False):
+def pressure_report(log, seconds, paired=False, mixed=False):
     records = re.findall(
         r"descriptor pressure checked requests=(\d+) elapsed_ms=(\d+) worst_ms=(\d+) "
         r"peak_idle_fd=(\d+) before=\((\d+), (\d+)\) after=\((\d+), (\d+)\)",
@@ -60,7 +60,16 @@ def pressure_report(log, seconds, paired=False):
             "Incomplete pressure run")
     require(0 < end_fd <= peak == fd and 0 < end_threads <= threads, "Pressure leak")
     detail = ""
-    if paired:
+    if mixed:
+        require(not paired, "Choose either mixed or paired pressure")
+        groups = re.findall(
+            r"^mixed waves=(\d+) reaper_lost=(\d+) reaper_delayed=(\d+) "
+            r"local_lost=(\d+) local_delayed=(\d+)$", log, re.M)
+        require(len(groups) == 1, "Expected one mixed pressure result")
+        waves, *lanes = map(int, groups[0])
+        require(lanes == [waves] * 4 and count == 4 * waves, "Unbalanced mixed run")
+        detail = f"{waves:,} waves with both recovery owners and both loss modes. "
+    elif paired:
         pairs = re.findall(r"^paired waves=(\d+) lost=(\d+) delayed=(\d+)$", log, re.M)
         require(len(pairs) == 1, "Expected one paired pressure result")
         waves, lost, delayed = map(int, pairs[0])
@@ -77,4 +86,5 @@ if __name__ == "__main__":
     duration = int(sys.argv[2])
     print(report(pathlib.Path(sys.argv[1]).read_text(), duration))
     if len(sys.argv) > 3:
-        print(pressure_report(pathlib.Path(sys.argv[3]).read_text(), duration, "--paired" in sys.argv[4:]))
+        print(pressure_report(pathlib.Path(sys.argv[3]).read_text(), duration,
+                              "--paired" in sys.argv[4:], "--mixed" in sys.argv[4:]))
