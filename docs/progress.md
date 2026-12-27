@@ -2124,3 +2124,29 @@ cross-platform checks are separate gates.
   weak upgrade. The locked scheduler now rechecks closure after transfer
   callbacks. Ticket and atomic workers also check after serving I/O before
   ticking a task.
+
+### Cooperative budget regression and I/O recovery checks
+
+- [All sixteen checks](https://github.com/mkusaka/ritsu/actions/runs/52035749971)
+  passed at `b4d4298e`. The separate long native fault job exercises a
+  four-ring descriptor-pressure process beside the six recovery lanes.
+- [Stable](https://github.com/mkusaka/ritsu/actions/runs/52036084650/job/160893748682)
+  caught an extra yield after semaphore selection. At
+  [dc6a53b6](https://github.com/mkusaka/ritsu/actions/runs/52036890127/job/160896331894)
+  the original regression and 1,011 other workspace tests passed, three
+  skipped. Blocked observers still refresh their wakers. The separate
+  comparison suite failed Clippy on explicit destruction of a benchmark
+  mutex, corrected at `19c5afad`.
+- [Two owners](https://github.com/mkusaka/ritsu/actions/runs/52036421471/job/160894823212)
+  racing a single rest passed in Loom with three preemptions.
+  [Verus](https://github.com/mkusaka/ritsu/actions/runs/52036421471/job/160894823455)
+  rejected six token and rest mutations. The rest projection covers one
+  announcement, arbitrary claims during the scan and claims before the
+  watchdog ends its wait. Delayed owners may already have passed their
+  load. At most one exchange wins per announcement. The fence argument,
+  complete owner registration, delivery of the requested interrupt and
+  scheduling fairness remain premises.
+- The [runtime controls](https://github.com/mkusaka/ritsu/actions/runs/52036890127/job/160896332179)
+  include the atomic post-transfer check across lane reuse and callback
+  abort. This is an SC client. Weak observations need separate evidence.
+  No backend promotion or new throughput claim follows from these checks.
