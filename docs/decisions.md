@@ -137,6 +137,7 @@ row itself only when new evidence confirms or refines it.
 | 0106 | 2026-12-28 | One sleeper in the prototype watches the others until it finds work | open | The duty went round and cost 0.43 wakes for each reply at 5,000 requests/s. The new count is outstanding. | [rules](task-core-prototype.md#one-watcher-that-stays) |
 | 0107 | 2026-12-28 | A busy worker in the prototype evens out its queue with a longer one | open | It could lower p99 further, and stays only if it does so by 3%. | [plan](task-core-prototype.md#next-runs) |
 | 0108 | 2026-12-28 | Local tasks in the prototype have a queue without a lock | adopted | Only their worker touches them, but their spawn, each wake and their end took the lock. | [local tasks](task-core-prototype.md#unsafe-code-and-its-alternatives) |
+| 0109 | 2026-12-28 | Counts and simulation for 4 to 64 workers in place of a measurement of time with eight or more | adopted | No idle machine with that many cores is available, so speed with more than two workers stays unverified. Access to one with eight or more cores would change this. | [conditions](task-core-report.md#conditions-before-the-core-is-replaced) |
 
 ## Sources that disagree
 

@@ -184,8 +184,8 @@ Sleeping tasks start in groups of 1,000 for the same reason.
 
 ## Limits of this baseline
 
-- Shared virtual machines with four CPUs. Nothing here says how a runtime scales to
-  more than two workers.
+- Shared virtual machines with four CPUs. **Speed with more than two workers is not
+  verified**, for any of these runtimes.
 - Loopback TCP. Most of the CPU per reply is spent in the kernel, which hides
   differences between runtimes.
 - In a closed loop, latency follows from throughput. Read p99 at the fixed rates.
