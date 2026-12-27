@@ -204,6 +204,12 @@ target the encoder and iRC11 proofs of the actual rescan and return
 operations. Preserve these when integrating the corresponding Group L
 proofs. The Linux parked-worker experiment stays in the test harness.
 
+**Question to the cloud group** about the proofs of the bounded channel: does any
+number of waits ever need the retry that an overtaken wait forwards to an earlier
+one, `turn.forward` in channel/fair.rs? A [bounded model](checking.md#the-fault-that-is-none)
+finds no case. A proof that no wake is lost without it, or a counterexample, settles
+[decision 0075](decisions.md#decisions). Until then the code stays.
+
 Large Group L branches will be announced here
 before they land.
 

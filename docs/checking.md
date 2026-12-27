@@ -26,7 +26,9 @@ check!(bounded, Queue, lib => {
 } as Channel);
 ```
 
-`lib` stands for `ritsu`. The macro compiles the body three times, with the normal build
+`lib` stands for `ritsu`. Another crate names its own three builds:
+`check!(scope, Scope, lib = [my_core, my_core_loom, my_core_shuttle] => { ... } as Real)`.
+The macro compiles the body three times, with the normal build
 and with those for Loom and Shuttle. It makes the tests `bounded::sequences`,
 `bounded::threads`, `bounded::loom` and `bounded::shuttle`.
 [tests/channel.rs](../crates/ritsu-check/tests/channel.rs) is the example to copy.
@@ -131,6 +133,36 @@ that these find what the old file finds, then delete that file.
 A source check that rejects direct use of the standard library comes with the last of
 these moves. Before, it would be a list of exceptions.
 
+## A whole scheduler from one seed
+
+[`ritsu_check::sim`](../crates/ritsu-check/src/sim.rs) replaces what lies below a scheduler.
+Workers are threads of Shuttle, so the seed that orders them also orders the events.
+
+| Part | Behavior |
+| --- | --- |
+| `World` | Holds the clock, the sockets and the queues. `advance` and `advance_to_next` are the only ways to move time |
+| `Queue` | In place of epoll or kqueue: `add`, `remove`, `wait` with an absolute deadline, `notify`. Edges only. Any number of queues and of threads in each. An event and a notification reach one thread |
+| `Event` | `key`, `readable`, `writable`, `closed`. An end of the stream before the wait is in the same event as the data |
+| `Socket` | `World::pair` connects two in memory, with a capacity that forces partial writes |
+| `now` | The clock of the current world. The Shuttle build of a crate can map `sys::time` to it |
+
+`simulate!(name, (seeds, orders), faults, |world, rng| { ... })` makes a test. It fails if a
+thread panics or if all are blocked, and prints the command for its seed.
+
+| Fault | A driver has to |
+| --- | --- |
+| `late`, `repeated` | Bear an event without work, and one of a socket that is gone |
+| `spurious` | Bear a wait that returns for no reason |
+| `short` | Bear a read that is short although more is there, as before urgent data |
+| `lost` | Nothing. No kernel does it. It is a control that the test notices a stuck task |
+
+A driver may take a short read for the end of the data and so save a system call. The
+[tests](../crates/ritsu-check/tests/sim.rs) show the two conditions: it has to look at `closed`,
+and the socket must not have `short` reads.
+
+`ritsu::sim` and `ritsu::io::TestClock` stay. They are for users and sit above the
+scheduler, so they cannot replace its driver.
+
 ## Gate
 
 A list names every public concurrent type with its specification, or with a reason
@@ -174,6 +206,10 @@ within 3 seconds. Loom with its small programs needs up to 10, and 26 when it fi
 | Last in, first out | 0 | 0 | 1 | 0 |
 | An overtaken wait does not forward its retry | - | - | - | - |
 
+**Run all four.** The first fault is the reason: the small programs of Loom never reach it,
+and the other three do. The missing second look is the opposite case. No sequence on one
+thread can show it, and Loom finds it with its first program.
+
 The first fault passed 3,000 cases of each present property test. A wait wakes itself
 over and over and uses a processor while another one owns the unit. The harness reports
 operations that wake each other forever, here with eight steps.
@@ -205,7 +241,8 @@ can go, once the proof of the queue is adapted, or stay as a shortcut.
 | Specification, history, checker | Done |
 | Bounded channel | Done, except the gaps below |
 | Module for atomics, locks and time | Done for the channel. Plan [above](#replacing-the-two-loom-crates) |
-| Further types, gate, nightly jobs, simulation | Open |
+| Simulated events, sockets and clock | Done. The first user is the prototype of the task core |
+| Further types, gate, nightly jobs | Open |
 
 Gaps of the channel: `recv_blocking` and `recv_batch_blocking`, the close by the last
 endpoint, unbounded and single endpoints, budgets, wakers that panic. The present tests

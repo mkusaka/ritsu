@@ -103,7 +103,7 @@ row itself only when new evidence confirms or refines it.
 | 0072 | 2026-12-27 | One parser of HTTP/1.1 heads for ritsu-http and ritsu-ws | open | Both check the same grammar, but ritsu-ws should not depend on ritsu-http, so the parser would need a small crate of its own. | [HTTP](../crates/ritsu-http/src/proto/parse.rs), [WebSocket](../crates/ritsu-ws/src/head.rs) |
 | 0073 | 2026-12-27 | Own linearizability checker in place of porcupine-rs, stateright or lincheck | adopted | None of them knows a call that was dropped, a call that has to wait or an order among waiting calls. | [comparison](checking.md#the-checker) |
 | 0074 | 2026-12-27 | Compile the sources of ritsu again in one package for each model, in place of a cfg flag with Loom as a dependency of ritsu | adopted | The published manifest names no checker, and one test binary holds all builds without RUSTFLAGS. | [selection](checking.md#how-production-code-takes-part) |
-| 0075 | 2026-12-27 | Remove the retry that an overtaken wait in a channel forwards to an earlier one | open | No order of up to four waits on each side needs it, but a proof covers the present code. | [model](checking.md#the-fault-that-is-none) |
+| 0075 | 2026-12-27 | Remove the retry that an overtaken wait in a channel forwards to an earlier one | open | A bounded model with up to four waits on each side never needs it, which is not enough to delete a wake path. A proof for any number of waits would settle it, or a documented promise about a woken operation that is never polled. | [model](checking.md#the-fault-that-is-none) |
 
 ## Sources that disagree
 

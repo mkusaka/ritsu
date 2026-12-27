@@ -1,7 +1,9 @@
 //! From one seed to a verdict, a smaller program and a command that repeats it.
 use crate::{
     engine::{Loom, Shuttle, Threads},
-    program, sequence, Generate, Rng, Subject,
+    program, sequence,
+    sim::{Faults, World},
+    Generate, Rng, Subject,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -61,7 +63,8 @@ pub struct Site {
 impl Site {
     fn command(&self, seed: u64) -> String {
         // The first part of a module path is the test target.
-        let module = self.module.split_once("::").map_or("", |(_, path)| path);
+        let module = self.module.split_once("::").map(|(_, path)| path);
+        let path = module.map_or(String::new(), |path| format!("{path}::"));
         let Self {
             package,
             target,
@@ -69,7 +72,7 @@ impl Site {
             ..
         } = self;
         format!(
-            "RITSU_CHECK_SEED={seed} cargo test -p {package} --test {target} -- --exact {module}::{check}"
+            "RITSU_CHECK_SEED={seed} cargo test -p {package} --test {target} -- --exact {path}{check}"
         )
     }
 }
@@ -106,6 +109,13 @@ fn announce_panics() {
             }
         }));
     });
+}
+
+fn chosen_seeds(count: u64) -> std::ops::Range<u64> {
+    match number("RITSU_CHECK_SEED") {
+        Some(seed) => seed..seed + 1,
+        None => 0..count * number("RITSU_CHECK_SCALE").unwrap_or(1),
+    }
 }
 
 // Run every seed. A failing program is made smaller before it is reported.
@@ -286,21 +296,88 @@ pub fn shuttle<S: Generate, A: Subject<S>>(site: Site, effort: Effort) {
                     }
                 }
             };
-            let mut config = shuttle::Config::new();
-            config.failure_persistence = shuttle::FailurePersistence::None;
-            config.silence_warnings = true;
-            // Few forced switches find other faults than many random ones.
-            if seed % 2 == 0 {
-                let order = shuttle::scheduler::RandomScheduler::new_from_seed(seed, orders);
-                shuttle::Runner::new(order, config).run(test);
-            } else {
-                let order = shuttle::scheduler::PctScheduler::new_from_seed(seed, 3, orders);
-                shuttle::Runner::new(order, config).run(test);
-            }
+            random_orders(seed, orders, test);
             let failure = failure.lock().unwrap().take();
             failure.map_or(Ok(()), Err)
         },
     );
+}
+
+fn random_orders(seed: u64, orders: usize, test: impl Fn() + Send + Sync + 'static) {
+    let mut config = shuttle::Config::new();
+    config.failure_persistence = shuttle::FailurePersistence::None;
+    config.silence_warnings = true;
+    let test = move || {
+        // The second scheduler rejects a program that has only one thread.
+        shuttle::thread::spawn(|| ());
+        test();
+    };
+    // Few forced switches find other faults than many random ones.
+    if seed % 2 == 0 {
+        let order = shuttle::scheduler::RandomScheduler::new_from_seed(seed, orders);
+        shuttle::Runner::new(order, config).run(test);
+    } else {
+        let order = shuttle::scheduler::PctScheduler::new_from_seed(seed, 3, orders);
+        shuttle::Runner::new(order, config).run(test);
+    }
+}
+
+#[doc(hidden)]
+pub fn simulate(
+    site: Site,
+    (count, orders): (u64, usize),
+    faults: Faults,
+    test: impl Fn(World, Rng) + Send + Sync + 'static,
+) {
+    announce_panics();
+    let test = Arc::new(test);
+    for seed in chosen_seeds(count) {
+        let test = test.clone();
+        COMMAND.set(Some(site.command(seed)));
+        let run = move || test(World::new(!seed, faults), Rng::new(seed));
+        let result = catch_unwind(AssertUnwindSafe(|| random_orders(seed, orders, run)));
+        COMMAND.set(None);
+        if let Err(panic) = result {
+            let (check, reason) = (site.check, message(&*panic));
+            let command = site.command(seed);
+            panic!("{check} failed with seed {seed}\n{reason}\n\nrepeat with:\n{command}\n");
+        }
+    }
+}
+
+/// Run a whole program against a simulated world, once for each seed and order.
+///
+/// ```ignore
+/// simulate!(echo, (200, 20), Faults { late: 20, ..Faults::default() }, |world, mut rng| {
+///     // Start workers with sys::thread, which is shuttle::thread here.
+/// });
+/// ```
+///
+/// The pair holds the number of seeds and of random orders for each. The run fails
+/// if a thread panics or if all of them are blocked.
+#[macro_export]
+macro_rules! simulate {
+    ($name:ident, $effort:expr, $faults:expr, $test:expr) => {
+        #[test]
+        #[cfg_attr(miri, ignore = "Shuttle switches stacks")]
+        fn $name() {
+            let site = $crate::site!($name);
+            $crate::simulate(site, $effort, $faults, $test);
+        }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! site {
+    ($check:ident) => {
+        $crate::Site {
+            package: env!("CARGO_PKG_NAME"),
+            target: env!("CARGO_CRATE_NAME"),
+            module: module_path!(),
+            check: stringify!($check),
+        }
+    };
 }
 
 /// Derive the checks of one type.
@@ -312,20 +389,30 @@ pub fn shuttle<S: Generate, A: Subject<S>>(site: Site, effort: Effort) {
 /// } as Channel);
 /// ```
 ///
-/// `lib` stands for `ritsu`. The body is compiled three times, because Loom
+/// `lib` stands for `ritsu`. Another crate names its three builds, in this order:
+///
+/// ```ignore
+/// check!(scope, Scope, lib = [my_core, my_core_loom, my_core_shuttle] => { /* ... */ } as Real);
+/// ```
+///
+/// The body is compiled three times, because Loom
 /// and Shuttle need a build of the crate with their own primitives. The module
 /// `bounded` then holds the tests `sequences`, `threads`, `loom` and `shuttle`.
 #[macro_export]
 macro_rules! check {
-    ($name:ident, $spec:ty, $lib:ident => { $($body:item)* } as $subject:ident $(, $effort:expr)?) => {
+    ($name:ident, $spec:ty, $lib:ident => $($rest:tt)*) => {
+        $crate::check!($name, $spec, $lib = [ritsu, ritsu_loom, ritsu_shuttle] => $($rest)*);
+    };
+    ($name:ident, $spec:ty, $lib:ident = [$standard:ident, $loom:ident, $shuttle:ident] =>
+        { $($body:item)* } as $subject:ident $(, $effort:expr)?) => {
         mod $name {
             #[allow(unused_imports)]
             use super::*;
-            $crate::check!(@build standard, ritsu, $lib, $($body)*);
+            $crate::check!(@build standard, $standard, $lib, $($body)*);
             #[cfg(not(miri))]
-            $crate::check!(@build under_loom, ritsu_loom, $lib, $($body)*);
+            $crate::check!(@build under_loom, $loom, $lib, $($body)*);
             #[cfg(not(miri))]
-            $crate::check!(@build under_shuttle, ritsu_shuttle, $lib, $($body)*);
+            $crate::check!(@build under_shuttle, $shuttle, $lib, $($body)*);
             $crate::check!(@test sequences, $spec, standard::$subject $(, $effort)?);
             $crate::check!(@test threads, $spec, standard::$subject $(, $effort)?);
             #[cfg(not(miri))]
@@ -348,12 +435,7 @@ macro_rules! check {
     (@test $check:ident, $spec:ty, $subject:path, $effort:expr) => {
         #[test]
         fn $check() {
-            let site = $crate::Site {
-                package: env!("CARGO_PKG_NAME"),
-                target: env!("CARGO_CRATE_NAME"),
-                module: module_path!(),
-                check: stringify!($check),
-            };
+            let site = $crate::site!($check);
             $crate::$check::<$spec, $subject>(site, $effort);
         }
     };

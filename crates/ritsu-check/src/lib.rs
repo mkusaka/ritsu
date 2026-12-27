@@ -11,13 +11,14 @@ mod history;
 mod program;
 mod rng;
 mod sequence;
+pub mod sim;
 mod spec;
 mod subject;
 
 pub use checker::{check, Violation, SEARCH_LIMIT};
 pub use derive::Effort;
 #[doc(hidden)]
-pub use derive::{loom, sequences, shuttle, threads, Site};
+pub use derive::{loom, sequences, shuttle, simulate, threads, Site};
 pub use history::{End, History, Interval, OpId, Poll, Record};
 pub use rng::Rng;
 pub use spec::{Dropped, Line, Rule, Spec};
