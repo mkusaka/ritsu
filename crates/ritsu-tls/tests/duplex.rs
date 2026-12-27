@@ -415,6 +415,44 @@ fn an_unsplit_stream_is_full_duplex() {
     });
 }
 
+/// The halves pass several buffers on in one call, and say so.
+#[test]
+fn an_unsplit_stream_keeps_vectored_writes() {
+    struct Counting(Vec<usize>);
+    impl AsyncRead for Counting {
+        async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+            // Report the number of buffers of the last write.
+            dst[0] = self.0.pop().unwrap_or(0) as u8;
+            Ok(1)
+        }
+    }
+    impl AsyncWrite for Counting {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+            self.0.push(1);
+            Ok(src.len())
+        }
+        async fn write_vectored<'a>(
+            &'a mut self,
+            parts: &'a [io::IoSlice<'a>],
+        ) -> io::Result<usize> {
+            self.0.push(parts.len());
+            Ok(parts.iter().map(|part| part.len()).sum())
+        }
+        fn is_write_vectored(&self) -> bool {
+            true
+        }
+    }
+    run(async {
+        let (mut read, mut write) = Unsplit(Counting(Vec::new())).into_halves();
+        let parts = [io::IoSlice::new(b"ab"), io::IoSlice::new(b"cde")];
+        assert_eq!(write.write_vectored(&parts).await.unwrap(), 5);
+        let mut buffers = [0];
+        read.read(&mut buffers).await.unwrap();
+        assert_eq!(buffers, [2]);
+        assert!(write.is_write_vectored());
+    });
+}
+
 /// The write stays blocked throughout. Reads that give up and come back must
 /// still get the stream, whatever their rhythm. A handover after 64 ms used to
 /// fall between reads of 20 ms in every cycle of 40 ms.

@@ -108,3 +108,22 @@ fn futures_stream_gets_ritsu_traits() {
         assert_eq!(error.kind(), ErrorKind::BrokenPipe);
     });
 }
+
+#[test]
+fn vectored_writes_reach_the_futures_stream_in_one_call() {
+    within(async {
+        let (client, mut server) = pair().await;
+        let mut client = FromFutures::new(Compat::new(client));
+        let parts = [IoSlice::new(b"ab"), IoSlice::new(b"cde")];
+        // The default would write only the first buffer.
+        assert_eq!(
+            AsyncWrite::write_vectored(&mut client, &parts)
+                .await
+                .unwrap(),
+            5
+        );
+        let mut bytes = [0; 5];
+        server.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(&bytes, b"abcde");
+    });
+}

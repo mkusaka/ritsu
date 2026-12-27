@@ -79,6 +79,7 @@ impl<S: AsyncRead + AsyncWrite + 'static> Transport for Unsplit<S> {
     type Writer = UnsplitHalf<S>;
 
     fn into_halves(self) -> (Self::Reader, Self::Writer) {
+        let vectored = self.0.is_write_vectored();
         let home = Arc::new(Mutex::new(Home {
             stream: Some(self.0),
             next: None,
@@ -90,6 +91,7 @@ impl<S: AsyncRead + AsyncWrite + 'static> Transport for Unsplit<S> {
         let half = |side| UnsplitHalf {
             home: home.clone(),
             side,
+            vectored,
         };
         (half(READ), half(WRITE))
     }
@@ -102,6 +104,8 @@ const WRITE: usize = 1;
 pub struct UnsplitHalf<S> {
     home: Arc<Mutex<Home<S>>>,
     side: usize,
+    // Asked once, because the other half may be using the stream.
+    vectored: bool,
 }
 
 impl<S> fmt::Debug for UnsplitHalf<S> {
@@ -227,6 +231,7 @@ impl<S> Loan<'_, S> {
 enum Operation<'a> {
     Read(&'a mut [u8]),
     Write(&'a [u8]),
+    WriteVectored(&'a [io::IoSlice<'a>]),
     Flush,
     Close,
 }
@@ -256,6 +261,7 @@ impl<S: AsyncRead + AsyncWrite> UnsplitHalf<S> {
                 Some(match &mut operation {
                     Operation::Read(dst) => stream.read(dst).await,
                     Operation::Write(src) => stream.write(src).await,
+                    Operation::WriteVectored(parts) => stream.write_vectored(parts).await,
                     Operation::Flush => stream.flush().await.map(|()| 0),
                     Operation::Close => stream.close_write().await.map(|()| 0),
                 })
@@ -303,6 +309,12 @@ impl<S: AsyncRead + AsyncWrite> AsyncRead for UnsplitHalf<S> {
 impl<S: AsyncRead + AsyncWrite> AsyncWrite for UnsplitHalf<S> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         self.run(Operation::Write(src)).await
+    }
+    async fn write_vectored<'a>(&'a mut self, parts: &'a [io::IoSlice<'a>]) -> io::Result<usize> {
+        self.run(Operation::WriteVectored(parts)).await
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.vectored
     }
     async fn flush(&mut self) -> io::Result<()> {
         self.run(Operation::Flush).await.map(drop)
