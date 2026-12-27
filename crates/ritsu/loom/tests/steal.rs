@@ -123,3 +123,54 @@ fn claim_or_shutdown_races_steal_from_higher_index() {
 fn saturated_destination_keeps_its_own_reservation() {
     check(0, true);
 }
+
+fn vacated(pool: &Pool) -> bool {
+    let mut held = Vec::with_capacity(pool.len());
+    for shard in pool {
+        let inbox = shard.lock().unwrap();
+        if inbox.live != 0 {
+            return false;
+        }
+        held.push(inbox);
+    }
+    true
+}
+
+#[test]
+fn graceful_scan_never_loses_a_reservation_moving_to_an_earlier_inbox() {
+    loom::model(|| {
+        let mut shards = [Inbox::default(), Inbox::default()];
+        shards[1].queued = Some(Reservation { owner: 1 });
+        shards[1].live = 1;
+        let pool = Arc::new(shards.map(Mutex::new));
+        let other = pool.clone();
+        let thief = thread::spawn(move || steal(&other, 1).unwrap());
+
+        // The task remains live for the entire scan, including after
+        // the transfer and before the ticket is returned from join.
+        assert!(!vacated(&pool));
+        let ticket = thief.join().unwrap();
+        release(&pool, 0, ticket);
+        assert!(vacated(&pool));
+    });
+}
+
+#[test]
+fn separately_unlocked_observations_can_both_read_empty() {
+    loom::model(|| {
+        let pool = [
+            Mutex::new(Inbox::default()),
+            Mutex::new(Inbox {
+                queued: Some(Reservation { owner: 1 }),
+                live: 1,
+                closed: false,
+            }),
+        ];
+        let earlier = pool[0].lock().unwrap().live;
+        let ticket = steal(&pool, 1).unwrap();
+        let later = pool[1].lock().unwrap().live;
+        assert_eq!((earlier, later), (0, 0));
+        assert!(!vacated(&pool));
+        release(&pool, 0, ticket);
+    });
+}

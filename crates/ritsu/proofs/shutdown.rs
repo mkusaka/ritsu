@@ -213,4 +213,39 @@ fn settle_inbox<T>(prefix:Vec<T>,claims:Vec<usize>,capacity:usize,Ghost(valid):G
         Err(_)=>None,
     }
 }
+
+fn release_live(live:&mut usize,capacity:Option<usize>)->(rescan:bool)
+    requires *old(live)>0,
+    ensures *final(live)==*old(live)-1,
+{
+    // SINGLE
+}
+
+fn apply_returns(live:&mut usize,count:usize)
+    requires count<=*old(live),
+    ensures *final(live)==*old(live)-count,
+{
+    // APPLY
+}
+
+struct Guard { live:usize }
+
+// Each observation is a locked count and the returns removed at this cut.
+fn locked_scan(rows:&Vec<(usize,usize)>)->(vacant:bool)
+    requires forall|i:int| 0<=i<rows.len() ==> rows@[i].1<=rows@[i].0,
+    ensures vacant==(forall|i:int| 0<=i<rows.len() ==> rows@[i].0==rows@[i].1),
+{
+    let mut held=Vec::<Guard>::new();
+    let mut i=0usize;
+    while i<rows.len()
+        invariant i<=rows.len(),held.len()==i,
+            forall|j:int| 0<=j<rows.len() ==> rows@[j].1<=rows@[j].0,
+            forall|j:int| 0<=j<i ==> rows@[j].0==rows@[j].1 && held@[j].live==0,
+        decreases rows.len()-i,
+    {
+        // LOCKED
+        i+=1;
+    }
+    true
+}
 }

@@ -79,3 +79,22 @@ waiter notified by closure re-registers under its old key, then withdraws
 while the last worker returns its seat. The draining thread must acquire
 the seat before joining the worker. A condition-variable Bell stand-in
 allows the model to deadlock if delivery or forwarding loses the signal.
+
+## Locked drain feasibility
+
+The locked scan can be checked given one exclusive observation per
+inbox, with no more returns than live reservations. The projected loop
+should reach success exactly when every observed live count drains to
+zero, while retaining all earlier guards through the final observation.
+A two-inbox Loom check can exercise why the guard lifetime matters.
+An unlocked sequential scan can appear empty as a reservation moves
+from a higher index to a lower one. The mutex semantics and correspondence
+between drained credits and actual returned reservations remain premises.
+
+The script now extracts the scan body, `apply_returns` and
+`release_live`. The projection supplies each locked observation as a
+pair of counts and retains one zero-live guard per successful prefix
+element. A mutation omitting the push must break the loop invariant.
+`loom/tests/steal.rs` covers the higher-to-lower transfer with production
+credit operations and gives a deterministic counterexample to separately
+unlocking the inboxes.
