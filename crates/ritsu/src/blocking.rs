@@ -17,6 +17,7 @@ use std::{
 mod drain_poll;
 mod shared;
 pub use shared::{set_max_threads, spawn, JobError};
+pub(crate) use shared::{spawn_in, Class};
 
 #[path = "blocking_steps.rs"]
 mod blocking_steps;

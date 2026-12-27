@@ -1,4 +1,4 @@
-//! The process-wide pool behind [`spawn`]. Threads start on demand and leave
+//! Process-wide pools for closures, files and DNS. Threads start on demand and leave
 //! when idle.
 use super::{caught, isolated, Job};
 use crate::{
@@ -67,19 +67,38 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
+    spawn_in(Class::General, job)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Class {
+    General,
+    File,
+    Resolver,
+}
+
+pub(crate) fn spawn_in<T, F>(
+    class: Class,
+    job: F,
+) -> impl std::future::Future<Output = Result<T, JobError>>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
     // Guard the closure before the first poll and throughout admission.
     // Only the worker takes it. Dropping an unstarted job during unwind
     // cannot replace the caller's panic with a captured destructor panic.
     let mut input = crate::channel::SendInput(Some(job));
-    async move { pool().run(move || input.take()()).await }
+    async move { pool(class).run(move || input.take()()).await }
 }
 
-/// Change how many threads the shared pool may use. The default is 512.
+/// Change the limit for general closures submitted through [`spawn`].
+/// The default is 512. Shared files and DNS have independent limits.
 ///
 /// Can be called at any time. After lowering the limit, excess threads finish
 /// their job and exit once the queue is empty.
 pub fn set_max_threads(limit: NonZeroUsize) {
-    pool().limit(limit.get());
+    pool(Class::General).limit(limit.get());
 }
 
 /// Why a job on the shared pool returned no value.
@@ -121,9 +140,16 @@ impl From<JobError> for io::Error {
     }
 }
 
-fn pool() -> &'static Arc<Elastic> {
-    static POOL: OnceLock<Arc<Elastic>> = OnceLock::new();
-    POOL.get_or_init(|| Elastic::new(MAX_THREADS, QUEUE, KEEP_ALIVE))
+fn pool(class: Class) -> &'static Arc<Elastic> {
+    static GENERAL: OnceLock<Arc<Elastic>> = OnceLock::new();
+    static FILE: OnceLock<Arc<Elastic>> = OnceLock::new();
+    static RESOLVER: OnceLock<Arc<Elastic>> = OnceLock::new();
+    let (slot, threads, places) = match class {
+        Class::General => (&GENERAL, MAX_THREADS, QUEUE),
+        Class::File => (&FILE, 32, 256),
+        Class::Resolver => (&RESOLVER, 8, 64),
+    };
+    slot.get_or_init(|| Elastic::new(threads, places, KEEP_ALIVE))
 }
 
 struct Elastic {
@@ -247,6 +273,17 @@ impl Elastic {
         self.state.lock().unwrap().limit = limit;
         self.work.notify_all();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn independent_work_classes() {
+    let general = pool(Class::General);
+    let file = pool(Class::File);
+    let resolver = pool(Class::Resolver);
+    assert!(!Arc::ptr_eq(general, file));
+    assert!(!Arc::ptr_eq(general, resolver));
+    assert!(!Arc::ptr_eq(file, resolver));
 }
 
 #[cfg(test)]

@@ -56,7 +56,7 @@ enum Threads {
     Shared,
 }
 impl FileSystem {
-    /// The service on the threads of [`blocking::spawn`]. Needs no setup.
+    /// File and resolver operations use separate process-wide queues and threads.
     ///
     /// The reference is static, so a spawned task can open and own a
     /// [`File`]. The service cannot be drained or shut down, and the end of the
@@ -112,16 +112,25 @@ impl FileSystem {
         &self,
         work: impl FnOnce() -> R + Send + 'static,
     ) -> io::Result<R> {
+        self.job_in(blocking::Class::File, work).await
+    }
+    async fn job_in<R: Send + 'static>(
+        &self,
+        class: blocking::Class,
+        work: impl FnOnce() -> R + Send + 'static,
+    ) -> io::Result<R> {
         let lost = io::Error::from(io::ErrorKind::BrokenPipe);
         match &self.0 {
             Threads::Own(pool) => match pool.submit_wait(work).await {
                 Ok(reply) => reply.await.map_err(|_| lost),
                 Err(_) => Err(lost),
             },
-            Threads::Shared => blocking::spawn(work).await.map_err(|error| match error {
-                JobError::NoThread(error) => error,
-                _ => lost,
-            }),
+            Threads::Shared => blocking::spawn_in(class, work)
+                .await
+                .map_err(|error| match error {
+                    JobError::NoThread(error) => error,
+                    _ => lost,
+                }),
         }
     }
     /// Open an existing file for reading.
@@ -207,8 +216,10 @@ impl FileSystem {
     /// occupies a worker.
     pub async fn resolve(&self, host: impl Into<String>, port: u16) -> io::Result<Vec<SocketAddr>> {
         let host = host.into();
-        self.run(move || Ok((host.as_str(), port).to_socket_addrs()?.collect()))
-            .await
+        self.job_in(blocking::Class::Resolver, move || {
+            Ok((host.as_str(), port).to_socket_addrs()?.collect())
+        })
+        .await?
     }
 }
 

@@ -413,9 +413,11 @@ if __name__ == "__main__":
 
 def check_elastic(text):
     """Guard the lock and callback boundaries around the elastic FIFO proof."""
-    if body(text, "pub fn spawn<T, F>(") != compact("""
+    if body(text, "pub fn spawn<T, F>(") != "spawn_in(Class::General,job)":
+        raise ValueError("review general class dispatch")
+    if body(text, "pub(crate) fn spawn_in<T, F>(") != compact("""
         let mut input = crate::channel::SendInput(Some(job));
-        async move { pool().run(move || input.take()()).await }
+        async move { pool(class).run(move || input.take()()).await }
     """):
         raise ValueError("review shared blocking input lifetime")
     if body(text, "fn admit(") != compact("""
@@ -456,14 +458,14 @@ def check_elastic(text):
 if __name__ == "__main__":
     elastic = source("crates/ritsu/src/blocking/shared.rs")
     check_elastic(elastic)
-    for cut in ("input.take()", "ifstate.threads==0", "self.work.notify_one();", "drop(state);",
+    for cut in ("Class::General,job", "pool(class)", "input.take()", "ifstate.threads==0", "self.work.notify_one();", "drop(state);",
                 "let_=isolated(||drop(place));", "state.queue.is_empty()"):
         try:
             check_elastic(elastic.replace(cut, ""))
         except ValueError:
             continue
         raise ValueError(f"unnoticed elastic pool mutation: {cut}")
-    print("Elastic worker cuts matched, six mutations rejected")
+    print("Elastic worker cuts matched, eight mutations rejected")
 
 
 def check_withdrawal(token, group):
