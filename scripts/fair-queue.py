@@ -29,6 +29,28 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop):
             Some(id)=>!waiting.contains_key(&id)&&(closed||admits(available,older)),
         }
     """)
+    exact(primitives, "fn poll_grant(", """
+        let this=self.get_mut();
+        if this.ticket.is_none(){
+            let mut state=this.pool.as_ref().expect("completed acquisition").lock().unwrap();
+            if state.free>0&&crate::coop::exhausted(){drop(state);return crate::coop::defer(cx);}
+            if take_signal(&mut state.free){
+                drop(state); crate::coop::spend(); return Poll::Ready(commit_lease(&mut this.pool));
+            }
+        }
+        let next=cx.waker().clone();
+        let mut state=this.pool.as_ref().expect("completed acquisition").lock().unwrap();
+        let Pool{free,queue,..}=&mut *state;
+        if crate::coop::exhausted()&&credit_due(&queue.pending,this.ticket,*free){
+            drop(state); retire_committed(Some(next)); return crate::coop::defer(cx);
+        }
+        let (ready,old)=poll_credit(&mut queue.pending,&mut queue.next,&mut this.ticket,free,next,);
+        drop(state);
+        let mut delivery=Delivery(stage_lease(&mut this.pool,ready));
+        if ready{crate::coop::spend();}
+        retire_observer(old);
+        if ready{Poll::Ready(commit_lease(&mut delivery.0))}else{Poll::Pending}
+    """)
     exact(primitives, "fn contains(&self,ticket:Ticket)", "self.pending.contains_key(&ticket)")
     exact(coop, "fn exhausted(", "LEFT.get()==Some(0)")
     exact(coop, "fn spend(", """
@@ -117,6 +139,9 @@ if __name__ == "__main__":
         (0, "self.waiting.restore(id,waker)", "self.waiting.restore(id+1,waker)"),
         (0, "turn.forward=self.select();", ""),
         (0, "self.overdue.remove(id);", ""),
+        (1, "state.free>0&&crate::coop::exhausted()", "false"),
+        (1, "credit_due(&queue.pending,this.ticket,*free)", "false"),
+        (1, "ifready{crate::coop::spend();}", ""),
         (1, "self.pending.insert(ticket,waker)", "self.pending.insert(self.next,waker)"),
         (2, "readers.unreserved(queue.len())", "queue.len()"),
         (3, "state.readers.unreserved(state.offers.len())", "state.offers.len()"),

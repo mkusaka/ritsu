@@ -98,6 +98,18 @@ macro_rules! checked_credit {
 }
 credit_steps!(checked_credit);
 
+macro_rules! checked_budget {
+    (fn credit_due<W>($q:ident:&BTreeMap<u128,W>, $t:ident:Option<u128>, $f:ident:usize)->bool $body:block) => {
+        verus! {
+            fn credit_due<W>($q:&BTreeMap<u128,W>, $t:Option<u128>, $f:usize)->(due:bool)
+                requires btree_map_wf($q),
+                ensures due==if $t.is_some(){!in_queue($q@,$t)}else{$f>0},
+            $body
+        }
+    }
+}
+credit_budget!(checked_budget);
+
 verus! {
 // Every live ticket is either queued or owns a selected credit. Subtract
 // queue cardinality from live rights, counting grants from real keys.
@@ -190,6 +202,35 @@ fn attempt<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,fr
         }
     }
     out
+}
+
+// Match the locked decision after cloning the replacement observer.
+// Err returns the unused observer. The same live right remains usable by
+// attempt or drop_credit, including a ticket selected before this poll.
+fn budgeted_attempt<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,
+    free:&mut usize,wake:W,empty:bool,Ghost(live):Ghost<Set<u128>>,Ghost(held):Ghost<nat>,
+    cap:usize)->(out:Result<(bool,Option<W>),W>)
+    requires btree_map_wf(old(q)),*old(next)<u128::MAX || old(ticket).is_some() || *old(free)>0,
+        balanced(old(q)@,live,*old(next),*old(free),held,cap),
+        old(ticket).is_some() ==> live.contains(old(ticket).unwrap()),
+    ensures btree_map_wf(final(q)),
+        out.is_err()==(empty && if old(ticket).is_some() {
+            !in_queue(old(q)@,*old(ticket))
+        } else { *old(free)>0 }),
+        match out {
+            Err(unused) => unused==wake && final(q)@==old(q)@ && *final(ticket)==*old(ticket)
+                && *final(next)==*old(next) && *final(free)==*old(free)
+                && balanced(final(q)@,live,*final(next),*final(free),held,cap),
+            Ok((ready,old_wake)) => (!empty || !ready)
+                && balanced(final(q)@,advance(live,*old(ticket),*final(ticket)),*final(next),
+                    *final(free),if ready {held+1} else {held},cap)
+                && (ready ==> final(ticket).is_none() && old_wake==Some(wake))
+                && (!ready ==> final(ticket).is_some()
+                    && final(q)@==old(q)@.insert(final(ticket).unwrap(),wake)),
+        },
+{
+    if empty && credit_due(q,*ticket,*free) { return Err(wake); }
+    Ok(attempt(q,next,ticket,free,wake,Ghost(live),Ghost(held),cap))
 }
 
 proof fn given_count<W>(before:Map<u128,W>,free:usize,after:Map<u128,W>,

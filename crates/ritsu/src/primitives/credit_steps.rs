@@ -40,3 +40,19 @@ macro_rules! credit_steps {
         }
     };
 }
+
+// Only completions require budget. Blocked waiters still replace the
+// observer, even if a sibling future consumed the last unit.
+#[allow(unused_macros)]
+macro_rules! credit_budget {
+    ($emit:ident) => {
+        $emit! {
+            fn credit_due<W>(q:&BTreeMap<u128,W>, ticket:Option<u128>, free:usize) -> bool {
+                match ticket {
+                    Some(id) => !q.contains_key(&id),
+                    None => free>0,
+                }
+            }
+        }
+    };
+}

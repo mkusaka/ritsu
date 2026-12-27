@@ -48,6 +48,7 @@ include!("primitives/reset_steps.rs");
 reset_steps!(rust_items);
 include!("primitives/credit_steps.rs");
 credit_steps!(rust_items);
+credit_budget!(rust_items);
 include!("primitives/turn_steps.rs");
 include!("primitives/lease_steps.rs");
 lease_steps!(rust_items);
@@ -598,14 +599,16 @@ impl Acquire {
     fn poll_grant(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Shared> {
         let this = self.get_mut();
         if this.ticket.is_none() {
-            // A queued waiter may already own a permit. Never delay that one.
-            std::task::ready!(crate::coop::poll_available(cx));
             let mut state = this
                 .pool
                 .as_ref()
                 .expect("completed acquisition")
                 .lock()
                 .unwrap();
+            if state.free > 0 && crate::coop::exhausted() {
+                drop(state);
+                return crate::coop::defer(cx);
+            }
             if take_signal(&mut state.free) {
                 drop(state);
                 crate::coop::spend();
@@ -620,6 +623,13 @@ impl Acquire {
             .lock()
             .unwrap();
         let Pool { free, queue, .. } = &mut *state;
+        // Cloning the waker may have consumed the remaining budget. A
+        // selected credit stays with its ticket until retry or cancellation.
+        if crate::coop::exhausted() && credit_due(&queue.pending, this.ticket, *free) {
+            drop(state);
+            retire_committed(Some(next));
+            return crate::coop::defer(cx);
+        }
         let (ready, old) = poll_credit(
             &mut queue.pending,
             &mut queue.next,
@@ -629,9 +639,11 @@ impl Acquire {
         );
         drop(state);
         let mut delivery = Delivery(stage_lease(&mut this.pool, ready));
-        retire_observer(old);
         if ready {
             crate::coop::spend();
+        }
+        retire_observer(old);
+        if ready {
             Poll::Ready(commit_lease(&mut delivery.0))
         } else {
             Poll::Pending
@@ -766,5 +778,66 @@ mod lease_tests {
         drop(peer);
         drop(credit);
         assert_eq!(semaphore.available_permits(), 1);
+    }
+
+    fn exhausted(f: impl FnOnce()) {
+        crate::coop::scoped(|| {
+            for _ in 0..crate::coop::DEFAULT_BUDGET {
+                crate::coop::spend();
+            }
+            f();
+        });
+    }
+
+    #[test]
+    fn exhausted_selected_waiter_keeps_its_turn_until_cancelled() {
+        let semaphore = Semaphore::new(1);
+        let permit = semaphore.try_acquire().unwrap();
+        let mut first = semaphore.acquire();
+        let mut second = semaphore.acquire();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(Pin::new(&mut first).poll(&mut cx).is_pending());
+        assert!(Pin::new(&mut second).poll(&mut cx).is_pending());
+        drop(permit);
+        exhausted(|| assert!(Pin::new(&mut first).poll(&mut cx).is_pending()));
+        assert!(semaphore.try_acquire().is_none());
+        assert!(Pin::new(&mut second).poll(&mut cx).is_pending());
+        drop(first);
+        let Poll::Ready(grant) = Pin::new(&mut second).poll(&mut cx) else {
+            panic!("lost deferred credit")
+        };
+        drop(grant);
+        assert_eq!(semaphore.available_permits(), 1);
+    }
+
+    #[test]
+    fn exhausted_notify_waiters_still_register_and_refresh() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct Flag(AtomicBool);
+        impl std::task::Wake for Flag {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let event = Notify::new();
+        let mut first = event.notified();
+        let mut second = event.notified();
+        let flag = Arc::new(Flag(AtomicBool::new(false)));
+        let waker = Waker::from(flag.clone());
+        let mut cx = Context::from_waker(Waker::noop());
+        exhausted(|| {
+            assert!(Pin::new(&mut first).poll(&mut cx).is_pending());
+            assert!(Pin::new(&mut second).poll(&mut cx).is_pending());
+            let mut fresh = Context::from_waker(&waker);
+            assert!(Pin::new(&mut first).poll(&mut fresh).is_pending());
+            assert!(!flag.0.load(Ordering::Relaxed));
+            event.notify_one();
+            assert!(flag.0.load(Ordering::Relaxed));
+            assert!(Pin::new(&mut first).poll(&mut cx).is_pending());
+        });
+        assert!(Pin::new(&mut second).poll(&mut cx).is_pending());
+        assert!(Pin::new(&mut first).poll(&mut cx).is_ready());
     }
 }
