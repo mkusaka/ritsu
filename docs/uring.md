@@ -1208,3 +1208,22 @@ The old ring exits by the end of this history. The conservation claim
 frames unrelated reservations. It assumes terminal status, serialized
 budget operations and a return from each callback. Driver setup and
 native kernel termination are outside the proof.
+
+The [production step check](https://github.com/mkusaka/ritsu/actions/runs/52082539389)
+loads the reservation, release and settlement code directly as a Rust module.
+The driver, Loom and Verus share that file. The allocator and the lock
+remain external. The [composed scan](https://github.com/mkusaka/ritsu/actions/runs/52081540957)
+keeps all listeners and the old charge intact if any flight remains.
+After the last flight, a callback that runs before exit cannot spend the
+old charge. With the eventual exit assumption the final free slots and
+retained new reservations equal the initial free slots plus the old charge.
+Attempts with failed setup refund only what they took. The controls reject
+a premature release, ignoring a live report, losing a refund or charging
+a replacement twice.
+
+The [five-callback test](https://github.com/mkusaka/ritsu/actions/runs/52081144973)
+keeps a separate reservation live, observes exit in the second callback
+and panics after rolling back its replacement. Later observers split the
+available capacity. A repeated terminal report cannot return it again.
+This exercises actual status locks and guarded delivery under nextest and
+Miri with synthetic completion and setup outcomes.

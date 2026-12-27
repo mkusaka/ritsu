@@ -2662,3 +2662,12 @@ recovery workload separate from these user-space proofs.
   change. Native recovery still requires eventual kernel evidence and
   service. The proof uses ordered map semantics, leaving the standard
   iterator inside the trusted boundary. No runtime dependency was removed.
+
+## Admission, join cancellation and native settlement
+
+| Area | Production code and tests | Verification | Performance and remaining trust |
+| --- | --- | --- | --- |
+| Channel | The [unread reply regression](https://github.com/mkusaka/ritsu/actions/runs/52082930467) failed on the previous receiver and passed after the change, including Miri. | The stored value follows the guarded disposal path. A normal destructor panic still propagates. | Rust unwinding remains external. No timing claim. |
+| Memory | [Targeted peer cancellation](https://github.com/mkusaka/ritsu/actions/runs/52082022810) leaves the other child available. | [Projected join and abort paths](https://github.com/mkusaka/ritsu/actions/runs/52082361974) exercise ready queue ownership and remote disarm. | The owner checker can run two isolated mutation families concurrently. This changes proof latency only. |
+| Runtime | Repeated credit returns exercise pinned and shared admission. | [Weak return and pending scans](https://github.com/mkusaka/ritsu/actions/runs/52082361974) use an explicit ordering hypothesis. A relaxed count may come from an older edit. | Physical reclamation across all scheduler paths and unconditional progress are open. |
+| I/O | [Shared native tests](https://github.com/mkusaka/ritsu/actions/runs/52080375191) run on epoll and kqueue. | [Ring credit steps](uring.md#synchronous-replacement-attempts) carry direct contracts and a callback conservation proof. | [Inlining measurements](polling.md#cross-crate-inlining) left the production path unchanged. No OS or allocator assumption was removed. |
