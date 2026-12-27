@@ -144,3 +144,47 @@ fn scan_delivery<T,W,F:Fn(W,usize)->bool>(
     (count,calls)
 }
 }
+
+// A polled ticket carries (requested slots, setup fails, exit observed).
+// The old charge is consumed once even if exit occurs between callbacks.
+verus! {
+fn replace_from_batch(mut h:Head<Option<(usize,bool,bool)>>,
+    mut t:Tail<Option<(usize,bool,bool)>>,free:&mut usize,old_ring:&mut Option<usize>,
+    exited:bool,Ghost(other):Ghost<nat>) ->(kept:usize)
+    requires btree_map_wf(&t),fifo(h,t@),
+        *old(free)+held(*old(old_ring))+other<=usize::MAX,
+    ensures final(old_ring).is_none(),
+        *final(free)+kept==*old(free)+held(*old(old_ring)),
+    decreases members(h,t@).dom().len(),
+{
+    let ghost before=members(h,t@);
+    match select_event(&mut h,&mut t) {
+        None=>{
+            settle(free,old_ring,true,0,Ghost(other));
+            0
+        },
+        Some((id,slot))=>{
+            assert(members(h,t@).dom() =~= before.dom().remove(id));
+            let mut seen=exited;
+            let mut retained=0usize;
+            if let Some((n,failed,observed))=slot {
+                seen=seen || observed;
+                settle(free,old_ring,seen,0,Ghost(other));
+                let prior=*free;
+                if n<=256 && capacity::take_slots(free,n) {
+                    if failed {
+                        if !cfg!(omit_setup_refund_control) {
+                            capacity::refund_slots(free,n);
+                        }
+                        assert(*free==prior);
+                    } else {
+                        retained=n;
+                    }
+                }
+            }
+            let rest=replace_from_batch(h,t,free,old_ring,seen,Ghost(other+retained as nat));
+            retained+rest
+        },
+    }
+}
+}

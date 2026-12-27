@@ -434,3 +434,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/ring_budget.rs -
     exit 1
 fi
 echo 'Rejected replaying an already consumed driver reservation.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/retirement_delivery.rs --cfg omit_setup_refund_control --verify-root --verify-function replace_from_batch >"$tmp/setup" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/setup" ||
+   ! grep -Fq 'assert(*free==prior)' "$tmp/setup"; then
+    cat "$tmp/setup" >&2
+    exit 1
+fi
+echo 'Rejected losing setup credit inside a retirement callback.'

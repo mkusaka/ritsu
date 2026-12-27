@@ -7,10 +7,10 @@ macro_rules! budget {
      fn settle_charge<T,R,F:FnOnce(T)->R>($a:ident:&mut Option<T>,$x:ident:bool,
         $d:ident:Option<usize>,$r:ident:F)->Option<R> $settle:block) => {
         verus! {
-            fn take_slots($f:&mut usize,$n:usize)->(out:bool)
+            pub fn take_slots($f:&mut usize,$n:usize)->(out:bool)
                 ensures out==(0<$n<=*old($f)),*final($f)+(if out {$n as int} else {0})==*old($f),
             $take
-            fn refund_slots($p:&mut usize,$m:usize)
+            pub fn refund_slots($p:&mut usize,$m:usize)
                 requires *old($p)+$m<=usize::MAX,
                 ensures *final($p)==*old($p)+$m,
             $refund

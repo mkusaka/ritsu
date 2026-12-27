@@ -1198,3 +1198,13 @@ hold one unrelated unit, then try to reserve three units inside the
 notification itself. With no competing opener, only the exit-first case
 permits replacement there. A second terminal report cannot refund the new
 reservation. A negative proof control treats notification as exit.
+
+### Synchronous replacement attempts
+
+A finite detached batch can be checked with the existing selector,
+settlement and reservation steps. Each polled entry can observe exit,
+reserve slots, then roll back failed setup or retain the reservation.
+The old ring exits by the end of this history. The conservation claim
+frames unrelated reservations. It assumes terminal status, serialized
+budget operations and a return from each callback. Driver setup and
+native kernel termination are outside the proof.
