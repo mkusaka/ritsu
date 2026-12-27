@@ -115,3 +115,21 @@ Each runner uses two concurrent guard processes unless RITSU_STORAGE_JOBS
 is set. Each needs the same pinned build. A cache miss may build twice.
 RUST_MIN_STACK defaults to 64 MiB for the debug weak storage checks.
 The negative controls must still fail with the expected diagnostic.
+
+### Skipping a vacant private reactor
+
+[Driver occupancy](../crates/verus-memory/irc11/driver_occupancy.rs)
+uses a different argument from the advisory channel hint. Only the
+owner inserts in its private queue. The owner's latest insertion
+publishes a count after all earlier locked changes. Each subsequent
+foreign removal publishes a count no larger than its predecessor.
+Every observation at or after the owner publication therefore bounds
+the live count from above. The Relaxed load can be stale and nonzero
+after the last removal. Zero is safe at the modeled read cut.
+
+The proof assumes serialized publication order at insertion, owner
+program order, and that the table count changes as specified. The
+Linux and kqueue source controls check lock placement, current-worker
+routing and Relaxed operations. The proof does not apply to a shared
+queue with foreign registrations. Removing the owner view premise
+must admit a stale zero from before insertion.

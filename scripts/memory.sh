@@ -696,6 +696,25 @@ if "$IRC11_VERUS" --cfg timeout_ignores_signal_control --verify-root --verify-fu
 fi
 echo 'Rejected a timeout reporting failure after consuming a racing signal.'
 
+# Bind the Relaxed events below to both current registration backends.
+python3 - <<'PY'
+import runpy
+scope = runpy.run_path("scripts/driver-token.py")
+source = scope["IO"]
+compact = scope["compact"]
+scope["check_occupancy"](compact((source / "parker.rs").read_text()),
+                         compact((source / "worker.rs").read_text()))
+PY
+model=crates/verus-memory/irc11/driver_occupancy.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg forget_owner_cut --verify-root --verify-function owner_read "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'sample>=live' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo 'Rejected skipping the owner visibility cut for a private reactor.'
+
 model=crates/verus-memory/irc11/channel_hint.rs
 "$IRC11_VERUS" "$model"
 if "$IRC11_VERUS" --cfg fresh_hint_control "$model" >"$log" 2>&1 ||
