@@ -16,6 +16,8 @@ use wait_steps::*;
 #[path = "../../src/primitives/grant_steps.rs"]
 mod grant_steps;
 use grant_steps::*;
+#[path = "../../src/primitives/subscription_steps.rs"]
+mod subscription_steps;
 #[path = "../../src/sync/init_steps.rs"]
 mod init_steps;
 #[allow(dead_code)]
@@ -240,4 +242,65 @@ fn completing_reacquisition_preserves_a_concurrent_notification() {
         assert!(state.0.is_empty());
         assert_eq!(state.1, BTreeMap::from([(other, ())]));
     });
+}
+
+#[test]
+fn selection_racing_first_poll_or_refresh_keeps_cancellation_armed() {
+    for prior in [None, Some(10)] {
+        for one in [false, true] {
+            loom::model(move || {
+                let mut queue = BTreeMap::new();
+                let mut next = 0;
+                let id = book(&mut queue, &mut next, prior);
+                let mut right = Some(id);
+                let shared = Arc::new(Mutex::new((queue, next, BTreeMap::new(), 0)));
+                let peer = shared.clone();
+                let notify = thread::spawn(move || {
+                    let mut state = peer.lock().unwrap();
+                    let (queue, next, single, end) = &mut *state;
+                    if one {
+                        let picked = extract(queue);
+                        grant_single(single, &picked);
+                        picked.unwrap()
+                    } else {
+                        *end = *next;
+                        let mut detached = detach(queue);
+                        extract(&mut detached).unwrap()
+                    }
+                });
+
+                let mut copy = right;
+                let (ready, retired) = {
+                    let mut state = shared.lock().unwrap();
+                    let (queue, next, _, _) = &mut *state;
+                    subscription_steps::poll_retry(queue, next, &mut copy, Some(11), true)
+                };
+                let delivered = notify.join().unwrap();
+                if ready {
+                    assert_eq!(copy, None);
+                    assert_eq!(delivered, (id, prior));
+                    assert_eq!(retired, Some(Some(11)));
+                } else {
+                    assert_eq!(copy, Some(id));
+                    assert_eq!(delivered, (id, Some(11)));
+                    assert_eq!(retired, Some(prior));
+                }
+
+                let mut state = shared.lock().unwrap();
+                let (queue, next, single, end) = &mut *state;
+                let later = book(queue, next, Some(12));
+                let (old, selected) = abandon(queue, &mut right);
+                assert_eq!((old, right), (None, None));
+                let cutoff = finish_single(single, id, *end);
+                let send = redirect(selected, id, cutoff);
+                assert_eq!(send, one);
+                let chosen = if send { extract(queue) } else { None };
+                grant_single(single, &chosen);
+                assert_eq!(chosen, one.then_some((later, Some(12))));
+                assert_eq!(queue.contains_key(&later), !one);
+                assert_eq!(single.contains_key(&later), one);
+                assert!(!single.contains_key(&id));
+            });
+        }
+    }
 }

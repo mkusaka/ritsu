@@ -6,7 +6,59 @@ include!("shared/visits.rs");
 include!("../../verus-async/src/cancellation.rs");
 #[path = "../src/primitives/finish_steps.rs"]
 mod finish_steps;
-use vstd::atomic::PAtomicBool;
+use vstd::atomic::{PAtomicBool, PermissionBool};
+
+verus! {
+// The Vec records the order of into_values for the visitor proof. It
+// does not represent an allocation by the runtime. Fix any target key,
+// including a waiter whose waker compares equal to another's.
+#[verifier::spinoff_prover]
+fn ordered_values<W>(mut queue:BTreeMap<u128,W>,target:u128)->(items:Vec<W>)
+    requires btree_map_wf(&queue),queue@.contains_key(target),
+        queue@.dom().len()<=usize::MAX,
+    ensures items.len()==queue@.dom().len(),ahead(queue@,target).len()<items.len(),
+        items@[ahead(queue@,target).len() as int]==queue@[target],
+{
+    let ghost start=queue@;
+    let ghost rank=ahead(start,target).len();
+    let mut values=Vec::<W>::new();
+    assert(start.contains_key(target));
+    loop
+        invariant
+            btree_map_wf(&queue),
+            start.dom().len()<=usize::MAX,
+            values.len()+queue@.dom().len()==start.dom().len(),
+            if queue@.contains_key(target) {
+                values.len()+ahead(queue@,target).len()==rank && queue@[target]==start[target]
+            } else {
+                rank<values.len() && values@[rank as int]==start[target]
+            },
+        decreases queue@.dom().len(),
+    {
+        let ghost before=queue@;
+        let Some((key,observer))=extract(&mut queue) else {
+            assert(queue@ =~= Map::<u128,W>::empty());
+            assert(before==queue@);
+            assert(!before.contains_key(target));
+            return values;
+        };
+        proof {
+            assert(queue@.dom() =~= before.dom().remove(key));
+            assert(queue@.dom().len()+1==before.dom().len());
+            if before.contains_key(target) {
+                if key==target {
+                    assert(ahead(before,target) =~= Set::<u128>::empty());
+                    assert(rank==values.len());
+                } else {
+                    assert(key<target);
+                    rank_after_removal(before,key,target);
+                }
+            }
+        }
+        values.push(observer);
+    }
+}
+}
 
 verus! {
 // Exercise the real token swap and queue detachment for two observers.
@@ -56,25 +108,33 @@ fn publish_two<T,W,F,R:Fn(W)->Outcome<F>,D:Fn(F)>(
 }
 
 verus! {
-// The mutex queue at guard destruction is an independent input: a
-// reader callback can cancel or register other initializers. The guarded
-// adapter absorbs any additional panic when unwinding is already active.
+// Quantify over a physical registered token and arbitrary detached
+// observer order. Only the signal identity and eligibility are required.
+// Callbacks may change the mutex queue, so supply its release-time cut.
 #[verifier::spinoff_prover]
-fn publish_and_release<T,W,M,F,R:Fn(W)->Outcome<F>,D:Fn(F),A:FnOnce(M),B:FnOnce(M)>(
-    value:T,slot:&mut Option<T>,first:W,later:W,run:R,dispose:D,
-    locks:&mut BTreeMap<u128,M>,turn:&mut Option<()>,reserved:&mut bool,
+fn publish_ranked<T,W,M,F,R:Fn(W)->Outcome<F>,D:Fn(F),A:FnOnce(M),B:FnOnce(M)>(
+    value:T,slot:&mut Option<T>,token:&mut Option<PAtomicBool>,
+    Tracked(state):Tracked<&mut PermissionBool>,readers:&mut BTreeMap<u128,W>,target:u128,
+    run:R,dispose:D,locks:&mut BTreeMap<u128,M>,turn:&mut Option<()>,reserved:&mut bool,
     next:u128,guarded:A,ordinary:B)
     ->(out:(Option<F>,Ghost<Seq<Outcome<F>>>,Ghost<Option<(u128,M)>>))
-    requires old(slot).is_none(),
+    requires old(slot).is_none(),old(token).is_some(),
+        old(state).id()==old(token).unwrap().id(),!old(state).value(),
+        btree_map_wf(old(readers)),old(readers)@.contains_key(target),
+        old(readers)@.dom().len()<=usize::MAX,
         forall|w:W| #[trigger] run.requires((w,)),
         forall|f:F| #[trigger] dispose.requires((f,)),
         forall|m:M| #[trigger] guarded.requires((m,)),
         forall|m:M| #[trigger] ordinary.requires((m,)),
         old(turn).is_none(),!*old(reserved),btree_map_wf(old(locks)),
         valid(old(locks)@,old(locks)@.dom(),next,false,false),
-    ensures *final(slot)==Some(value),out.1@.len()==2,
+    ensures *final(slot)==Some(value),final(token).is_none(),
+        final(state).value(),final(state).id()==old(state).id(),
+        btree_map_wf(final(readers)),final(readers)@==Map::<u128,W>::empty(),
+        out.1@.len()==old(readers)@.dom().len(),
         first_failure(out.1@,out.0),disposed(dispose,out.1@),
-        run.ensures((first,),out.1@[0]),run.ensures((later,),out.1@[1]),
+        ahead(old(readers)@,target).len()<out.1@.len(),
+        run.ensures((old(readers)@[target],),out.1@[ahead(old(readers)@,target).len() as int]),
         final(turn).is_some(),btree_map_wf(final(locks)),
         valid(final(locks)@,old(locks)@.dom(),next,true,*final(reserved)),
         selected(old(locks)@,final(locks)@,out.2@),
@@ -83,7 +143,18 @@ fn publish_and_release<T,W,M,F,R:Fn(W)->Outcome<F>,D:Fn(F),A:FnOnce(M),B:FnOnce(
             else {ordinary.ensures((wake,),())}
         } else {true},
 {
-    let (saved,log)=publish_two(value,slot,first,later,run,dispose);
+    let ghost rank=ahead(readers@,target).len() as int;
+    *slot=Some(value);
+    let flag=publish_observers(token).unwrap();
+    let permission=Tracked(state);
+    let batch=sticky_broadcast!(publish flag.swap(permission,true),detach(readers)).unwrap();
+    let items=ordered_values(batch,target);
+    let ghost list=items@;
+    let (saved,log)=visit_all(items,run,dispose);
+    proof {
+        earliest(log@);
+        assert(run.ensures((list[rank],),log@[rank]));
+    }
     let ghost live=locks@.dom();
     let chosen=return_guard(turn,(),locks,reserved,next,Ghost(live));
     let ghost delivered=chosen;
