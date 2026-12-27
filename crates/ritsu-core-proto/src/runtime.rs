@@ -12,7 +12,8 @@
 //! A worker that ends hands everything over first. See `Shared::retire`.
 use crate::{
     driver::{Driver, Scratch},
-    idle::Idle,
+    duty::{Duty, Sleeper},
+    marks::Me,
     park::Parker,
     scope::Limit,
     slab::Slab,
@@ -20,7 +21,7 @@ use crate::{
         self,
         sync::{
             atomic::{
-                AtomicBool, AtomicU32, AtomicU64, AtomicUsize,
+                AtomicBool, AtomicU32, AtomicUsize,
                 Ordering::{Relaxed, SeqCst},
             },
             Arc, Condvar, Mutex, MutexGuard,
@@ -162,7 +163,7 @@ struct Worker {
 pub(crate) struct Shared {
     workers: Box<[Worker]>,
     pub(crate) driver: Driver,
-    idle: Idle,
+    duty: Duty,
     /// The next worker for a task from outside.
     turn: AtomicUsize,
     closing: AtomicBool,
@@ -171,15 +172,6 @@ pub(crate) struct Shared {
     haul: usize,
     batch: usize,
     level: bool,
-    /// The number plus one of the sleeper that keeps its limit, or zero.
-    watcher: AtomicUsize,
-    /// How many sleepers have a limit.
-    limited: AtomicUsize,
-    /// The sleepers without a limit.
-    deep: AtomicU64,
-    /// The number plus one of the watcher while it sleeps without a limit, because all
-    /// others sleep as well.
-    resting: AtomicUsize,
     ended: Mutex<Vec<usize>>,
     end: Condvar,
 }
@@ -427,6 +419,51 @@ impl Home {
     }
 }
 
+/// A worker between the steps in `duty`.
+struct Asleep<'a> {
+    shared: &'a Shared,
+    own: &'a mut Own,
+    /// The worker ends and waits for its own tasks only.
+    ending: bool,
+}
+
+impl Sleeper for Asleep<'_> {
+    fn look(&mut self, _: &mut Me) -> bool {
+        let (shared, me) = (self.shared, self.own.me);
+        if self.ending {
+            return shared.has_work(me);
+        }
+        shared.closing.load(SeqCst)
+            || shared.has_work(me)
+            || shared
+                .others(me)
+                .any(|peer| shared.workers[peer].lock().spare())
+    }
+
+    fn sleep(&mut self, _: &mut Me) {
+        self.shared.park(self.own, None);
+    }
+
+    fn sleep_and_look(&mut self, _: &mut Me) -> bool {
+        self.shared.wait_or_patrol(self.own)
+    }
+
+    // Work, a call and the end.
+    fn is_over(&mut self, _: &mut Me) -> bool {
+        let (shared, me) = (self.shared, self.own.me);
+        shared.has_work(me) || !shared.duty.is_asleep(me) || shared.closing.load(SeqCst)
+    }
+
+    fn end_rest(&mut self, _: &mut Me, resting: usize) {
+        self.shared.driver.unpark(resting);
+    }
+
+    fn relieve(&mut self, _: &mut Me, sleeper: usize) {
+        count(Count::Relieved, 1);
+        self.shared.driver.unpark(sleeper);
+    }
+}
+
 impl Shared {
     fn schedule(&self, task: Runnable<Header>) {
         let current = current().filter(|current| std::ptr::eq(&*current.home.shared, self));
@@ -482,7 +519,7 @@ impl Shared {
         let pinned = task.header().pinned;
         locked.queue.push(task);
         drop(locked);
-        if self.idle.leave(worker) {
+        if self.duty.take(worker) {
             self.driver.unpark(worker);
         } else if !pinned {
             // The worker is busy, and nobody knows for how long.
@@ -493,7 +530,7 @@ impl Shared {
 
     /// Wake one sleeper to look for spare work, unless one is looking already.
     fn call(&self) {
-        if let Some(worker) = self.idle.call() {
+        if let Some(worker) = self.duty.call() {
             count(Count::Calls, 1);
             self.driver.unpark(worker);
         }
@@ -530,7 +567,7 @@ impl Shared {
 
     /// Look at the others. An idle worker looks at all of them and takes any task that
     /// waits, so that none waits longer than the time between two looks. Only one sleeper
-    /// does this, see `watch`.
+    /// does this, see `duty`.
     ///
     /// A busy one only helps a worker that is in the same turn as before. It looks at the
     /// next one that is awake, and further only if that one is stuck. So each worker is
@@ -544,7 +581,7 @@ impl Shared {
         own.patrol = now + watch;
         count(Count::Looks, 1);
         for peer in self.others(own.me) {
-            if self.idle.is_asleep(peer) {
+            if self.duty.is_asleep(peer) {
                 continue;
             }
             count(Count::Reads, 1);
@@ -595,155 +632,18 @@ impl Shared {
         count(Count::Sleeps, 1);
         self.driver.park(me, deadline, &mut own.scratch, || {
             // The wakes of the events must not call this worker.
-            self.idle.leave(me);
+            self.duty.take(me);
             if !LAZY_ROLE || self.watch.is_none() {
                 self.attend();
             }
         })
     }
 
-    /// Sleep until there may be something to do.
-    fn sleep(&self, own: &mut Own) {
-        let me = own.me;
-        self.idle.enter(me);
-        // Everything queued before the bit was visible is seen here.
-        let found = self.closing.load(SeqCst)
-            || self.has_work(me)
-            || self.others(me).any(|peer| {
-                let locked = self.workers[peer].lock();
-                locked.spare()
-            });
-        if !found {
-            if self.watch.is_some() {
-                self.watch(own);
-            } else {
-                self.park(own, None);
-            }
-        }
-        self.idle.leave(me);
-        if self.resting.load(SeqCst) != 0 {
-            let resting = self.resting.swap(0, SeqCst);
-            if resting != 0 {
-                self.driver.unpark(resting - 1);
-            }
-        }
-        // Also after finding work at once, as in proofs/watch.rs.
-        if self.watch.is_some() && self.limited.load(SeqCst) == 0 {
-            let deep = self.deep.load(SeqCst);
-            if deep != 0 {
-                count(Count::Relieved, 1);
-                self.driver.unpark(deep.trailing_zeros() as usize);
-            }
-        }
-    }
-
-    /// Sleep so that a worker with a long turn is noticed. **While a worker is awake, at
-    /// least one sleeper has a limit, or somebody is about to give one a limit:**
-    ///
-    /// 1. One sleeper is the watcher. It looks at the others whenever its limit ends and
-    ///    keeps that duty until it finds work. All others sleep without a limit.
-    /// 2. Without a watcher a sleeper has a limit. If nothing came until then, it becomes the
-    ///    watcher, unless somebody else has.
-    /// 3. Whoever leaves its sleep and finds that nobody has a limit wakes a sleeper, which
-    ///    starts at 2. That includes a worker that was woken for this and found work.
-    /// 4. The watcher needs no limit while all sleep. The first one to leave wakes it.
-    ///
-    /// Each number or bit is written before the other side is read, so that one of two
-    /// workers in a race sees the other. `proofs/watch.rs` checks the rules for any number
-    /// of workers.
-    fn watch(&self, own: &mut Own) {
-        let me = own.me;
-        // Being woken to look is no reason to leave. Work, a call and the end are.
-        let over = |own: &Own| {
-            self.has_work(own.me) || !self.idle.is_asleep(own.me) || self.closing.load(SeqCst)
-        };
-        let mut watches = false;
-        let mut quiet = false;
-        loop {
-            // Neither counted nor the watcher here.
-            if self.watcher.load(SeqCst) != 0 {
-                self.deep.fetch_or(1 << me, SeqCst);
-                // A watcher that leaves clears its number and then looks at the bits.
-                let watched = self.watcher.load(SeqCst) != 0;
-                if watched {
-                    self.park(own, None);
-                }
-                self.deep.fetch_and(!(1 << me), SeqCst);
-                if watched && over(own) {
-                    return;
-                }
-                continue;
-            }
-            self.limited.fetch_add(1, SeqCst);
-            loop {
-                if self.wait_or_patrol(own) {
-                    if watches {
-                        self.watcher.store(0, SeqCst);
-                    }
-                    self.limited.fetch_sub(1, SeqCst);
-                    return;
-                }
-                watches = watches
-                    || self
-                        .watcher
-                        .compare_exchange(0, me + 1, SeqCst, SeqCst)
-                        .is_ok();
-                if !watches {
-                    self.deep.fetch_or(1 << me, SeqCst);
-                    let left = self.leave_unless_last();
-                    if left {
-                        self.park(own, None);
-                    }
-                    self.deep.fetch_and(!(1 << me), SeqCst);
-                    if left {
-                        if over(own) {
-                            return;
-                        }
-                        break;
-                    }
-                    continue;
-                }
-                // Two looks in a row, so that rare requests do not wake the watcher each time.
-                let before = std::mem::replace(&mut quiet, self.idle.all_asleep());
-                if before && quiet {
-                    self.resting.store(me + 1, SeqCst);
-                    // Whoever wakes up after this look sees that we rest.
-                    if self.idle.all_asleep() {
-                        self.park(own, None);
-                    }
-                    self.resting.store(0, SeqCst);
-                    quiet = false;
-                    if over(own) {
-                        self.watcher.store(0, SeqCst);
-                        self.limited.fetch_sub(1, SeqCst);
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
-    /// Give up the limit unless nobody else has one. This has to be one step: if the count
-    /// were too low for a moment, two sleepers could both take themselves for the last.
-    fn leave_unless_last(&self) -> bool {
-        let mut count = self.limited.load(SeqCst);
-        while count > 1 {
-            match self
-                .limited
-                .compare_exchange(count, count - 1, SeqCst, SeqCst)
-            {
-                Ok(_) => return true,
-                Err(now) => count = now,
-            }
-        }
-        false
-    }
-
     /// Sleep until the next look at the others is due, and take it. Returns whether the
     /// sleep is over.
     fn wait_or_patrol(&self, own: &mut Own) -> bool {
         let deadline = Some(own.patrol);
-        if self.park(own, deadline) || self.has_work(own.me) || !self.idle.is_asleep(own.me) {
+        if self.park(own, deadline) || self.has_work(own.me) || !self.duty.is_asleep(own.me) {
             return true;
         }
         count(Count::Limits, 1);
@@ -751,7 +651,7 @@ impl Shared {
     }
 
     /// One worker, until the runtime closes.
-    fn work(&self, current: &Current, own: &mut Own) {
+    fn work(&self, current: &Current, own: &mut Own, place: &mut Me) {
         let me = own.me;
         let worker = &self.workers[me];
         let mut again = None;
@@ -804,7 +704,12 @@ impl Shared {
             let spare = spare && next.is_some();
             let Some(task) = next else {
                 if !self.search(me) {
-                    self.sleep(own);
+                    let mut sleeper = Asleep {
+                        shared: self,
+                        own,
+                        ending: false,
+                    };
+                    self.duty.sleep(place, &mut sleeper);
                     // The sleep was a look as well.
                     (turns, looked) = (0, sys::time::now());
                     if looked >= own.patrol {
@@ -813,7 +718,7 @@ impl Shared {
                 }
                 continue;
             };
-            self.idle.found(me);
+            self.duty.found(place);
             if spare {
                 self.call();
             }
@@ -829,10 +734,10 @@ impl Shared {
     /// End a worker. Its tasks are destroyed, here or by whoever runs them. It stays
     /// until its queue is empty and no pinned task is left, because nobody else may
     /// destroy those. From then on others refuse to queue anything here.
-    fn retire(&self, current: &Current, own: &mut Own) {
+    fn retire(&self, current: &Current, own: &mut Own, place: &mut Me) {
         let me = own.me;
         let worker = &self.workers[me];
-        self.idle.found(me);
+        self.duty.found(place);
         let mut locked = worker.lock();
         locked.queue.closing = true;
         let live: Vec<_> = locked.queue.live.iter().cloned().collect();
@@ -856,11 +761,12 @@ impl Shared {
                 Some(task) => drop(task),
                 None if done => break,
                 None => {
-                    self.idle.enter(me);
-                    if !self.has_work(me) {
-                        self.park(own, None);
-                    }
-                    self.idle.leave(me);
+                    let mut sleeper = Asleep {
+                        shared: self,
+                        own,
+                        ending: true,
+                    };
+                    self.duty.sleep_at_end(place, &mut sleeper);
                 }
             }
         }
@@ -901,13 +807,7 @@ impl Spawner {
     #[cfg(ritsu_model)]
     pub fn state(&self) -> String {
         let shared = self.shared();
-        let mut text = format!(
-            "limited {:?} deep {:?} resting {:?} idle {}",
-            shared.limited,
-            shared.deep,
-            shared.resting,
-            shared.idle.describe()
-        );
+        let mut text = shared.duty.describe();
         for (number, worker) in shared.workers.iter().enumerate() {
             text += &format!(
                 "\n  {number}: queued {:?} turns {:?} token {}",
@@ -1002,7 +902,7 @@ impl Spawner {
             if spare {
                 shared.call();
             }
-        } else if shared.idle.leave(home.worker) {
+        } else if shared.duty.take(home.worker) {
             shared.driver.unpark(home.worker);
         } else {
             shared.call();
@@ -1095,20 +995,17 @@ impl Builder {
 
     /// Start the threads.
     pub fn build(self) -> io::Result<Runtime> {
+        let (duty, places) = Duty::new(self.workers, self.watch.is_some());
         let shared = Arc::new(Shared {
             workers: (0..self.workers).map(|_| Worker::new()).collect(),
             driver: Driver::new(self.workers)?,
-            idle: Idle::new(self.workers),
+            duty,
             turn: AtomicUsize::new(0),
             closing: AtomicBool::new(false),
             watch: self.watch,
             haul: self.haul,
             batch: self.batch,
             level: self.level,
-            watcher: AtomicUsize::new(0),
-            limited: AtomicUsize::new(0),
-            deep: AtomicU64::new(0),
-            resting: AtomicUsize::new(0),
             ended: Mutex::default(),
             end: Condvar::new(),
         });
@@ -1125,12 +1022,12 @@ impl Builder {
             spawner: Spawner(homes.clone()),
             threads: Vec::new(),
         };
-        for home in homes.iter() {
-            let current = (home.clone(), homes.clone());
+        for (home, me) in homes.iter().zip(places) {
+            let current = (home.clone(), homes.clone(), me);
             let name = format!("ritsu-proto-{}", home.worker);
             let thread = sys::thread::Builder::new()
                 .name(name)
-                .spawn(move || run_worker(current.0, current.1));
+                .spawn(move || run_worker(current.0, current.1, current.2));
             // An error drops the runtime, which ends the threads before this one.
             runtime.threads.push(Some(thread?));
         }
@@ -1138,7 +1035,7 @@ impl Builder {
     }
 }
 
-fn run_worker(home: Arc<Home>, homes: Homes) {
+fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
     /// Without its worker a pinned task could never be destroyed.
     struct Fatal;
     impl Drop for Fatal {
@@ -1162,13 +1059,13 @@ fn run_worker(home: Arc<Home>, homes: Homes) {
     CURRENT.with(|slot| *slot.borrow_mut() = Some(current.clone()));
     let shared = current.home.shared.clone();
     let mut own = Own {
-        me: current.home.worker,
+        me: me.worker(),
         seen: vec![None; shared.workers.len()],
         patrol: sys::time::now(),
         scratch: Scratch::new(shared.batch),
     };
-    shared.work(&current, &mut own);
-    shared.retire(&current, &mut own);
+    shared.work(&current, &mut own, &mut me);
+    shared.retire(&current, &mut own, &mut me);
     // From here on this thread counts as outside.
     CURRENT.with(|slot| slot.borrow_mut().take());
 }
