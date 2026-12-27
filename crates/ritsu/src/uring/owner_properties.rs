@@ -46,3 +46,77 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    // Exercise both ends of the actual slot array. Reacquire each returned
+    // loan immediately so duplicate completion would corrupt a new owner.
+    #[test]
+    fn disconnected_windows_recycle_only_witnessed_loans(
+        windows in prop::collection::vec(
+            (any::<bool>(), prop::collection::vec(0u8..10, 0..12)), 1..9),
+    ) {
+        use super::{active_window, outstanding, reap_window, Recovery};
+
+        let (pool, mut batch, epoch) = super::tests::detached_boundary_pair();
+        let first = epoch * 256;
+        let last = first + 255;
+        let mut live = BTreeSet::from([first, last]);
+        let monitor = Recovery::default();
+        let mut held = Vec::new();
+        let mut left = live.len();
+        for (round, (armed, raw)) in windows.into_iter().enumerate() {
+            let events: Vec<_> = raw.into_iter().map(|kind| match kind {
+                0 => (first, 0),
+                1 => (last, 0),
+                2 => (first, -5),
+                3 => (last, -5),
+                4 => (first - 256, 0),
+                5 => (last - 256, 0),
+                6 => (u64::MAX, 0),
+                7 => (u64::MAX, -5),
+                8 => (u64::MAX, 1),
+                _ => (first + 1, 0),
+            }).collect();
+            let mut iter = events.iter().copied();
+            let mut cut = 0;
+            if round == 0 {
+                let mut failed = false;
+                for &(tag, _) in &events {
+                    cut += 1;
+                    if !live.remove(&tag) {
+                        failed = true;
+                        break;
+                    }
+                }
+                let result = active_window(&mut batch, &mut iter, &mut left);
+                prop_assert_eq!(result.is_err(), failed);
+                prop_assert_eq!(left, live.len());
+                prop_assert_eq!(iter.len(), events.len() - cut);
+            }
+            let mut drain = false;
+            for &(tag, rc) in &events[cut..] {
+                drain |= armed && tag == u64::MAX && rc == 0;
+                live.remove(&tag);
+            }
+            let retired = if drain { live.len() } else { 0 };
+            if drain {
+                live.clear();
+            }
+            prop_assert_eq!(reap_window(&mut batch, armed, iter, &monitor), retired);
+            prop_assert_eq!(outstanding(&batch), live.len());
+            prop_assert_eq!(batch[0].is_some(), live.contains(&first));
+            prop_assert_eq!(batch[255].is_some(), live.contains(&last));
+            prop_assert_eq!(pool.available() + held.len() + live.len(), 2);
+            while let Some(mut loan) = pool.try_acquire() {
+                prop_assert!(loan.iter().all(|&byte| byte == 0));
+                loan.fill(9);
+                held.push(loan);
+            }
+            prop_assert!(held.iter().all(|loan| loan.iter().all(|&byte| byte == 9)));
+        }
+        let end = std::iter::once((u64::MAX, 0));
+        prop_assert_eq!(reap_window(&mut batch, true, end, &monitor), live.len());
+        drop(held);
+        prop_assert_eq!(pool.available(), 2);
+    }
+}

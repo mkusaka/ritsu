@@ -1033,7 +1033,7 @@ mod tests {
 
     // The reserved NOP and the last data slot have the same low byte.
     // Keep a returned loan checked out while replaying both kinds of CQE.
-    fn detached_boundary_pair() -> (crate::io::BufferPool, Vec<Option<Flight>>, u64) {
+    pub(super) fn detached_boundary_pair() -> (crate::io::BufferPool, Vec<Option<Flight>>, u64) {
         let (handle, rx) = Handle::pair(2);
         let pool = crate::io::BufferPool::new(2, 16).unwrap();
         let epoch = u64::MAX / 256 - 1;
