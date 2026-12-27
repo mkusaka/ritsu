@@ -1,14 +1,14 @@
 //! An accept loop with a connection limit and graceful shutdown.
 use crate::{
     monitor::{Event, Monitor, Stage},
-    transport::{race, Either},
+    transport::{now, race, Either},
     Error, Exchange, ServerConfig, ServerConnection,
 };
 use ritsu::{
-    io::{now, sleep, timeout, timeout_at, AsyncRead, AsyncWrite, Listener, Stream},
+    io::{sleep, timeout, timeout_at, AsyncRead, AsyncWrite, Listener, Stream},
     primitives::OwnedPermit,
     runtime::Spawner,
-    sync::{CancellationToken, Semaphore, WaitGroup, Worker},
+    sync::{CancellationToken, Semaphore},
 };
 use std::{
     collections::HashMap,
@@ -18,7 +18,7 @@ use std::{
     net::SocketAddr,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc,
     },
     time::Duration,
 };
@@ -116,8 +116,8 @@ pub struct ServeReport {
 ///
 /// Runs until the token is cancelled. It then stops accepting, lets active
 /// requests finish within the [grace period](ServeConfig::grace), drops the rest
-/// and waits until every connection task has been destroyed, for at most
-/// [ServeConfig::cleanup]. Accept errors, such as a full descriptor table, are counted
+/// and waits until every connection task has been destroyed and its place in the
+/// runtime is free, for at most [ServeConfig::cleanup]. Accept errors, such as a full descriptor table, are counted
 /// and retried after a delay. Returns an error if the runtime is closed or
 /// the listener repeatedly reports itself invalid, after stopping in the same
 /// way.
@@ -214,17 +214,13 @@ impl Accept for Listener {
 
 /// Held by a connection task until it is destroyed.
 struct Seat {
-    id: u64,
-    finished: Arc<Mutex<Vec<u64>>>,
     monitor: Monitor,
     peer: SocketAddr,
     ended: bool,
     _permit: OwnedPermit,
-    _worker: Worker,
 }
 impl Drop for Seat {
     fn drop(&mut self) {
-        self.finished.lock().unwrap().push(self.id);
         self.monitor.disconnected();
         if !self.ended {
             self.monitor.report(Event::Aborted { peer: self.peer });
@@ -247,13 +243,14 @@ where
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let seats = Semaphore::new(config.max_connections);
-    let active = WaitGroup::new();
-    let ended = Arc::new(Mutex::new(Vec::new()));
     let failed = Arc::new(AtomicU64::new(0));
     // Also stops connections when the server ends for another reason.
     let closing = CancellationToken::new();
-    // A dropped handle cancels its task, so keep one per live connection.
-    let mut tasks = HashMap::new();
+    // Dropping the set cancels its tasks. A result arrives only after the task
+    // was destroyed and gave up its place in the runtime. Nothing inside a task
+    // could tell that.
+    let mut tasks = spawner.join_set();
+    let mut peers = HashMap::new();
     let mut report = ServeReport::default();
     let mut backoff = config.min_backoff;
     let mut broken = 0;
@@ -264,9 +261,8 @@ where
     };
 
     let result = loop {
-        let gone = std::mem::take(&mut *ended.lock().unwrap());
-        for id in gone {
-            tasks.remove(&id);
+        while let Some(Some((key, _))) = now(tasks.join_next()).await {
+            peers.remove(&key);
         }
         let Either::Right(permit) = race(stop.requested(), seats.acquire()).await else {
             break Ok(());
@@ -299,16 +295,12 @@ where
         backoff = config.min_backoff;
         broken = 0;
         report.accepted += 1;
-        let id = report.accepted;
         config.monitor.connected();
         let mut seat = Seat {
-            id,
             monitor: config.monitor.clone(),
             peer,
             ended: false,
-            finished: ended.clone(),
             _permit: permit,
-            _worker: active.worker(),
         };
         let serving = connect(stream, peer, closing.clone());
         let failed = failed.clone();
@@ -322,10 +314,10 @@ where
             drop(seat);
         });
         // A full runtime delays the connection instead of losing it.
-        match race(stop.requested(), spawner.spawn_wait(connection)).await {
+        match race(stop.requested(), tasks.spawn_wait(connection)).await {
             Either::Left(()) => break Ok(()),
-            Either::Right(Ok(task)) => {
-                tasks.insert(id, (peer, task));
+            Either::Right(Ok(key)) => {
+                peers.insert(key, peer);
             }
             Either::Right(Err(_)) => break Err(io::Error::other("the runtime is closed")),
         }
@@ -333,37 +325,33 @@ where
 
     // Refuse new clients before waiting for the present ones.
     drop(listener);
-    let grace_end = now().checked_add(config.grace);
+    let grace_end = ritsu::io::now().checked_add(config.grace);
     closing.cancel();
-    let finished = timeout(config.grace, active.wait());
-    if !matches!(
-        race(finished, config.abort.cancelled()).await,
-        Either::Left(Ok(()))
-    ) {
-        report.aborted = active.remaining();
+    let finished = timeout(config.grace, async {
+        while let Some((key, _)) = tasks.join_next().await {
+            peers.remove(&key);
+        }
+    });
+    let finished = race(finished, config.abort.cancelled()).await;
+    if !matches!(finished, Either::Left(Ok(()))) {
+        report.aborted = tasks.len();
+        tasks.abort_all();
         // An abort can come before the end of the grace period. Being late
         // must not move the deadline.
-        let cut = grace_end.map_or(now(), |end| end.min(now()));
-        let mut peers: HashMap<_, _> = tasks
-            .drain()
-            .map(|(id, (peer, task))| {
-                drop(task);
-                (id, peer)
-            })
-            .collect();
-        let destroyed = match cut.checked_add(config.cleanup) {
-            Some(deadline) => timeout_at(deadline, active.wait()).await.is_ok(),
-            None => {
-                active.wait().await;
-                true
+        let cut = ritsu::io::now();
+        let cut = grace_end.map_or(cut, |end| end.min(cut));
+        let destroyed = async {
+            while let Some((key, _)) = tasks.join_next().await {
+                peers.remove(&key);
             }
         };
-        if !destroyed {
-            for id in std::mem::take(&mut *ended.lock().unwrap()) {
-                peers.remove(&id);
+        match cut.checked_add(config.cleanup) {
+            Some(deadline) => {
+                let _ = timeout_at(deadline, destroyed).await;
             }
-            report.running = peers.into_values().collect();
+            None => destroyed.await,
         }
+        report.running = peers.into_values().collect();
     }
     report.failed = failed.load(Ordering::Relaxed);
     result.map(|()| report)
@@ -428,7 +416,16 @@ fn classify(error: &io::Error) -> Failure {
 mod tests {
     use super::*;
     use ritsu::{LocalExecutor, Runtime};
-    use std::{collections::VecDeque, future::pending, sync::atomic::AtomicUsize};
+    use std::{
+        collections::VecDeque,
+        future::pending,
+        sync::{
+            atomic::{AtomicBool, AtomicUsize},
+            Condvar, Mutex,
+        },
+        task::{Context, Poll, Wake, Waker},
+        time::Instant,
+    };
 
     /// Yields the scripted results, then waits forever.
     struct Fake(Mutex<VecDeque<io::Result<u32>>>);
@@ -616,6 +613,84 @@ mod tests {
         let report = within(serving).unwrap();
         // The task was destroyed before the server returned.
         assert_eq!((report.aborted, drops.load(Ordering::SeqCst)), (1, 1));
+    }
+
+    /// Holds the thread that wakes it, once armed.
+    #[derive(Default)]
+    struct Hold {
+        armed: AtomicBool,
+        entered: AtomicBool,
+        open: Mutex<bool>,
+        changed: Condvar,
+    }
+    impl Wake for Hold {
+        fn wake(self: Arc<Self>) {
+            if self.armed.swap(false, Ordering::SeqCst) {
+                self.entered.store(true, Ordering::SeqCst);
+                let open = self.open.lock().unwrap();
+                drop(self.changed.wait_while(open, |open| !*open).unwrap());
+            }
+        }
+    }
+
+    /// Whatever tells the server that the last task is done, stop that thread
+    /// there. If this happens inside the task, its place is still taken.
+    #[test]
+    fn the_server_returns_after_the_last_task_gave_up_its_place() {
+        for cut_off in [false, true] {
+            let runtime = Runtime::new(1, 8).unwrap();
+            let (stop, end) = (CancellationToken::new(), CancellationToken::new());
+            let started = Arc::new(AtomicBool::new(false));
+            let (token, running) = (end.clone(), started.clone());
+            let connect = move |_, _, _| {
+                let (token, running) = (token.clone(), running.clone());
+                async move {
+                    running.store(true, Ordering::SeqCst);
+                    token.cancelled().await;
+                    Ok(())
+                }
+            };
+            let mut config = config();
+            config.grace = Duration::from_secs(if cut_off { 0 } else { 1000 });
+            config.cleanup = Duration::from_secs(1000);
+            let listener = Fake::new([Ok(1)]);
+            let serving = accept_loop(listener, runtime.spawner(), config, stop.clone(), connect);
+            let mut serving = std::pin::pin!(serving);
+            let hold = Arc::new(Hold::default());
+            let waker = Waker::from(hold.clone());
+            let mut cx = Context::from_waker(&waker);
+            let until = |done: &dyn Fn() -> bool| {
+                let end = Instant::now() + Duration::from_secs(30);
+                while !done() {
+                    assert!(Instant::now() < end, "test timed out");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            };
+            assert!(serving.as_mut().poll(&mut cx).is_pending());
+            until(&|| started.load(Ordering::SeqCst));
+            stop.cancel();
+            hold.armed.store(true, Ordering::SeqCst);
+            // Registers with the last guard. With no grace period this also
+            // aborts the task, which then stops in the same place.
+            assert!(serving.as_mut().poll(&mut cx).is_pending());
+            end.cancel();
+            until(&|| hold.entered.load(Ordering::SeqCst));
+            let early = serving.as_mut().poll(&mut cx);
+            let taken = runtime.outstanding_tasks();
+            *hold.open.lock().unwrap() = true;
+            hold.changed.notify_all();
+            let report = match early {
+                Poll::Ready(report) => {
+                    assert_eq!(taken, 0, "returned beside a task");
+                    report
+                }
+                Poll::Pending => within(serving),
+            }
+            .unwrap();
+            assert_eq!(runtime.outstanding_tasks(), 0);
+            assert_eq!(report.aborted, usize::from(cut_off));
+            assert!(report.running.is_empty());
+        }
     }
 
     #[test]
