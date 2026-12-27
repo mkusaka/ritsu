@@ -129,6 +129,11 @@ inside its own task, which suits a TLS handshake.
   requests. The remaining handlers are then dropped and counted as aborted.
   Cancelling `abort` ends that wait early, so several servers and other work can
   share one deadline
+- A handler that blocks its thread cannot be dropped. `serve` waits for `cleanup`
+  after the grace period, then returns with the addresses of such connections in
+  `ServeReport::running`. End the runtime with `shutdown_timeout` or
+  `shutdown_graceful`, which name the worker. Dropping it would wait forever.
+  Await `serve` in `Runtime::block_on`, not on a worker that a handler can block
 - Several listeners take one call each, with the same token and monitor. Cancel
   the token when any call returns
 

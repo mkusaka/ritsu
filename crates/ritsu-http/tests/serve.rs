@@ -2,12 +2,21 @@
 mod common;
 use common::within;
 use ritsu::{
+    future::join,
     io::{Listener, Stream},
     sync::{CancellationToken, Notify},
     Runtime,
 };
 use ritsu_http::{proto::Status, serve, serve_with, Error, Exchange, Response, ServeConfig};
-use std::{io, net::SocketAddr, time::Duration};
+use std::{
+    io,
+    net::SocketAddr,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Condvar, Mutex,
+    },
+    time::Duration,
+};
 
 fn listen() -> (Listener, SocketAddr) {
     let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
@@ -198,4 +207,147 @@ fn dropping_the_server_cancels_its_connections() {
         let mut rest = [0; 256];
         while matches!(stream.read(&mut rest).await, Ok(1..)) {}
     });
+}
+
+/// Blocks its thread until the test releases it.
+#[derive(Clone, Default)]
+struct Gate(Arc<(Mutex<bool>, Condvar)>);
+impl Gate {
+    fn block(&self) {
+        let open = self.0 .0.lock().unwrap();
+        drop(self.0 .1.wait_while(open, |open| !*open).unwrap());
+    }
+    fn open(&self) {
+        *self.0 .0.lock().unwrap() = true;
+        self.0 .1.notify_all();
+    }
+}
+/// Opens the gate also after a failure, so that the runtime can stop.
+struct Opener(Gate);
+impl Drop for Opener {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+struct BlocksOnDrop(Gate);
+impl Drop for BlocksOnDrop {
+    fn drop(&mut self) {
+        self.0.block();
+    }
+}
+struct Counted(Arc<AtomicUsize>);
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_blocked_thread_does_not_hold_the_server_after_its_deadline() {
+    for what in ["/poll", "/drop", "/pool"] {
+        // A blocked worker also holds the other tasks assigned to it, so the
+        // well-behaved handler gets one of its own.
+        let runtime = Runtime::new(4, 16).unwrap();
+        let (listener, address) = listen();
+        let stop = CancellationToken::new();
+        let gate = Gate::default();
+        let _opener = Opener(gate.clone());
+        let live = Arc::new(AtomicUsize::new(0));
+        let entered = Notify::new();
+        let (count, signal) = (live.clone(), entered.clone());
+        let handler = move |exchange: Exchange<Stream>| {
+            let (gate, live, entered) = (gate.clone(), count.clone(), signal.clone());
+            async move {
+                match exchange.request().path() {
+                    "/poll" => {
+                        entered.notify_one();
+                        gate.block();
+                    }
+                    "/drop" => {
+                        let _blocks = BlocksOnDrop(gate);
+                        entered.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    "/pool" => {
+                        entered.notify_one();
+                        let _ = ritsu::blocking::spawn(move || gate.block()).await;
+                    }
+                    _ => {
+                        live.fetch_add(1, Ordering::SeqCst);
+                        let _live = Counted(live);
+                        entered.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                }
+                Ok(())
+            }
+        };
+        let config = ServeConfig {
+            grace: Duration::from_millis(50),
+            cleanup: Duration::from_millis(300),
+            ..ServeConfig::default()
+        };
+        // Not on a worker, which a handler could block.
+        let serving = serve(listener, runtime.spawner(), config, stop.clone(), handler);
+        let client = async {
+            let mut stuck = Stream::connect(address).await.unwrap();
+            let request = format!("GET {what} HTTP/1.1\r\nHost: a\r\n\r\n");
+            stuck.write_all(request.as_bytes()).await.unwrap();
+            entered.notified().await;
+            let mut waits = Stream::connect(address).await.unwrap();
+            let request = b"GET /wait HTTP/1.1\r\nHost: a\r\n\r\n";
+            waits.write_all(request).await.unwrap();
+            entered.notified().await;
+            assert_eq!(live.load(Ordering::SeqCst), 1);
+            stop.cancel();
+            (stuck, waits)
+        };
+        let (report, (stuck, _waits)) = within(join(serving, client));
+        let report = report.unwrap();
+        assert_eq!((report.accepted, report.aborted), (2, 2), "{what}");
+        // The pool thread is not part of the connection.
+        let left = match what {
+            "/pool" => vec![],
+            _ => vec![stuck.local_addr().unwrap()],
+        };
+        assert_eq!(report.running, left, "{what}");
+        assert_eq!(live.load(Ordering::SeqCst), 0, "dropped before the return");
+    }
+}
+
+#[test]
+fn an_early_abort_brings_the_deadline_forward() {
+    let runtime = Runtime::new(1, 16).unwrap();
+    let (listener, address) = listen();
+    let (stop, abort) = (CancellationToken::new(), CancellationToken::new());
+    let gate = Gate::default();
+    let _opener = Opener(gate.clone());
+    let entered = Notify::new();
+    let signal = entered.clone();
+    let handler = move |_exchange: Exchange<Stream>| {
+        let (gate, entered) = (gate.clone(), signal.clone());
+        async move {
+            entered.notify_one();
+            gate.block();
+            Ok(())
+        }
+    };
+    let config = ServeConfig {
+        grace: Duration::MAX,
+        cleanup: Duration::from_millis(10),
+        abort: abort.clone(),
+        ..ServeConfig::default()
+    };
+    let serving = serve(listener, runtime.spawner(), config, stop, handler);
+    let client = async {
+        let mut stream = Stream::connect(address).await.unwrap();
+        let request = b"GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+        stream.write_all(request).await.unwrap();
+        entered.notified().await;
+        abort.cancel();
+        stream
+    };
+    let (report, stream) = within(join(serving, client));
+    let report = report.unwrap();
+    assert_eq!(report.running, [stream.local_addr().unwrap()]);
 }

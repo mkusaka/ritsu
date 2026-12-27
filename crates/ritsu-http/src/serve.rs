@@ -5,7 +5,7 @@ use crate::{
     Error, Exchange, ServerConfig, ServerConnection,
 };
 use ritsu::{
-    io::{sleep, timeout, AsyncRead, AsyncWrite, Listener, Stream},
+    io::{now, sleep, timeout, timeout_at, AsyncRead, AsyncWrite, Listener, Stream},
     primitives::OwnedPermit,
     runtime::Spawner,
     sync::{CancellationToken, Semaphore, WaitGroup, Worker},
@@ -40,10 +40,17 @@ pub struct ServeConfig {
     /// Longest time for the setup function of [serve_with].
     pub setup_timeout: Duration,
     /// Time for active requests to finish after shutdown begins. Handlers
-    /// still running afterwards are dropped. This does not reach an
-    /// [Exchange] that a handler moved to a task of its own.
+    /// still running afterwards are dropped, see [cleanup](Self::cleanup). This
+    /// does not reach an [Exchange] that a handler moved to a task of its own.
     pub grace: Duration,
-    /// Cancel this to end the grace period at once, at any time. It also
+    /// Time for the connections dropped at the end of the grace period to be
+    /// destroyed. A handler that blocks its thread, or whose destructor does,
+    /// cannot be dropped. Both durations together are a deadline that starts
+    /// with the shutdown. The server then returns and reports such
+    /// connections as [running](ServeReport::running).
+    pub cleanup: Duration,
+    /// Cancel this to end the grace period at once, at any time. The time for
+    /// the [cleanup](Self::cleanup) then starts at once as well. It also
     /// begins the shutdown if that has not happened. Use it to give several
     /// servers and other work one common deadline, instead of dividing it into
     /// durations in advance.
@@ -64,6 +71,7 @@ impl fmt::Debug for ServeConfig {
             .field("max_connections", &self.max_connections)
             .field("setup_timeout", &self.setup_timeout)
             .field("grace", &self.grace)
+            .field("cleanup", &self.cleanup)
             .field("aborted", &self.abort.is_cancelled())
             .field("min_backoff", &self.min_backoff)
             .field("max_backoff", &self.max_backoff)
@@ -78,6 +86,7 @@ impl Default for ServeConfig {
             max_connections: 1024,
             setup_timeout: Duration::from_secs(10),
             grace: Duration::from_secs(30),
+            cleanup: Duration::from_secs(5),
             abort: CancellationToken::new(),
             min_backoff: Duration::from_millis(5),
             max_backoff: Duration::from_secs(1),
@@ -87,7 +96,7 @@ impl Default for ServeConfig {
 }
 
 /// What a server did until it stopped.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServeReport {
     /// Accepted connections.
     pub accepted: u64,
@@ -97,20 +106,36 @@ pub struct ServeReport {
     pub failed: u64,
     /// Connections still active when the grace period ended.
     pub aborted: usize,
+    /// Clients of the aborted connections that were not destroyed in time.
+    /// Their tasks still exist. They block a worker, or wait for one that
+    /// another task blocks.
+    pub running: Vec<SocketAddr>,
 }
 
 /// Accept TCP connections and serve each one as a task on the runtime.
 ///
 /// Runs until the token is cancelled. It then stops accepting, lets active
-/// requests finish within the grace period, and waits until every
-/// connection task has been destroyed. A handler that blocks its thread
-/// delays this. Accept errors, such as a full descriptor table, are counted
+/// requests finish within the [grace period](ServeConfig::grace), drops the rest
+/// and waits until every connection task has been destroyed, for at most
+/// [ServeConfig::cleanup]. Accept errors, such as a full descriptor table, are counted
 /// and retried after a delay. Returns an error if the runtime is closed or
 /// the listener repeatedly reports itself invalid, after stopping in the same
 /// way.
 ///
 /// Dropping this future closes the listener and cancels every connection
 /// without waiting.
+///
+/// # Limits of the bound
+/// A task cannot be dropped while it blocks its thread in a poll or a
+/// destructor. Such connections are left behind and appear in
+/// [ServeReport::running], together with others that wait for the same worker.
+/// [Runtime::shutdown_timeout](ritsu::Runtime::shutdown_timeout) then names
+/// the worker. Dropping the runtime instead waits for it without limit.
+///
+/// The bound needs this future to be polled. On a worker that a handler blocks
+/// it is not, so await it in [Runtime::block_on](ritsu::Runtime::block_on) or
+/// another runtime. An [Exchange] in a task of its own, a closure on a blocking
+/// pool and anything else a handler left running is not waited for or reported.
 ///
 /// To serve several listeners, give all calls the same token and join them.
 /// Cancel the token when any of them returns, so that one failure stops all.
@@ -223,7 +248,7 @@ where
     }
     let seats = Semaphore::new(config.max_connections);
     let active = WaitGroup::new();
-    let finished = Arc::new(Mutex::new(Vec::new()));
+    let ended = Arc::new(Mutex::new(Vec::new()));
     let failed = Arc::new(AtomicU64::new(0));
     // Also stops connections when the server ends for another reason.
     let closing = CancellationToken::new();
@@ -239,8 +264,8 @@ where
     };
 
     let result = loop {
-        let ended = std::mem::take(&mut *finished.lock().unwrap());
-        for id in ended {
+        let gone = std::mem::take(&mut *ended.lock().unwrap());
+        for id in gone {
             tasks.remove(&id);
         }
         let Either::Right(permit) = race(stop.requested(), seats.acquire()).await else {
@@ -281,7 +306,7 @@ where
             monitor: config.monitor.clone(),
             peer,
             ended: false,
-            finished: finished.clone(),
+            finished: ended.clone(),
             _permit: permit,
             _worker: active.worker(),
         };
@@ -300,7 +325,7 @@ where
         match race(stop.requested(), spawner.spawn_wait(connection)).await {
             Either::Left(()) => break Ok(()),
             Either::Right(Ok(task)) => {
-                tasks.insert(id, task);
+                tasks.insert(id, (peer, task));
             }
             Either::Right(Err(_)) => break Err(io::Error::other("the runtime is closed")),
         }
@@ -308,6 +333,7 @@ where
 
     // Refuse new clients before waiting for the present ones.
     drop(listener);
+    let grace_end = now().checked_add(config.grace);
     closing.cancel();
     let finished = timeout(config.grace, active.wait());
     if !matches!(
@@ -315,8 +341,29 @@ where
         Either::Left(Ok(()))
     ) {
         report.aborted = active.remaining();
-        tasks.clear();
-        active.wait().await;
+        // An abort can come before the end of the grace period. Being late
+        // must not move the deadline.
+        let cut = grace_end.map_or(now(), |end| end.min(now()));
+        let mut peers: HashMap<_, _> = tasks
+            .drain()
+            .map(|(id, (peer, task))| {
+                drop(task);
+                (id, peer)
+            })
+            .collect();
+        let destroyed = match cut.checked_add(config.cleanup) {
+            Some(deadline) => timeout_at(deadline, active.wait()).await.is_ok(),
+            None => {
+                active.wait().await;
+                true
+            }
+        };
+        if !destroyed {
+            for id in std::mem::take(&mut *ended.lock().unwrap()) {
+                peers.remove(&id);
+            }
+            report.running = peers.into_values().collect();
+        }
     }
     report.failed = failed.load(Ordering::Relaxed);
     result.map(|()| report)
@@ -450,7 +497,7 @@ mod tests {
             accepted: 2,
             accept_errors: 4,
             failed: 2,
-            aborted: 0,
+            ..ServeReport::default()
         };
         assert_eq!(report.unwrap(), expected);
     }
