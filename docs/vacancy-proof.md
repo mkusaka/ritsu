@@ -1499,3 +1499,18 @@ preserves both pending returns and a previously set flag. The next
 history window starts with the same abstract fleet, updated physical
 counts and the same pending permissions. A control replaces the arm
 with a reset. The iRC11 and Loom cases address racing publishers.
+
+The empty-queue projection of `dispatch` takes the same production prefix
+as the nonempty claim. `dispatch_empty` distinguishes closure, no local
+slot, fixed placement, saturation and an eligible search. `empty_owner`
+connects the waiting registration and directory update to the live worker
+count. A full owner retains the correct waiter with no pending credits
+and an armed gate. An eligible owner advertises idleness before the
+search. The control suppresses this advertisement.
+
+`register_empty` carries the gate from the empty dispatch into the next
+indexed history. With no queued packet a saturated lane cannot lose a
+charge to a thief. `waiting_prefix` proves that any prefix without a
+signal to this lane is still saturated and has no packet to steal.
+Thus a later capacity opening requires a signal to the exact waiting
+worker. This does not assume callbacks are prompt or polls terminate.

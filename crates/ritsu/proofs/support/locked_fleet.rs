@@ -3476,3 +3476,190 @@ fn recheck_lane(slots:&mut Vec<Option<PhysicalCount>>,worker:usize,cap:usize,
     available
 }
 }
+
+// Empty owner queue. The same dispatch prefix is checked for a
+// closed inbox, an unavailable local slot and a stealing owner.
+verus! {
+#[verifier::spinoff_prover]
+fn dispatch_empty<F,H>(inbox:&mut Locked<F,H>,directory:bool,waiter:H,available:bool,
+        registered:crate::live::Closing,cap:usize,Ghost(n):Ghost<usize>)
+        ->(out:(crate::live::Closing,bool,bool))
+    requires old(inbox).queue.len()==0,n<=old(inbox).live<=cap,0<cap,registered.holds(n),
+    ensures out.2==old(inbox).closed,final(inbox).closed==old(inbox).closed,
+        final(inbox).queue@==old(inbox).queue@,final(inbox).movable==old(inbox).movable,
+        final(inbox).work==old(inbox).work,final(inbox).refusing==old(inbox).refusing,
+        final(inbox).waiter==if old(inbox).closed || old(inbox).waiter.is_some()
+            {old(inbox).waiter} else {Some(waiter)},
+        final(inbox).idle==(old(inbox).idle || out.1),
+        if old(inbox).closed || !available || !directory {
+            !out.1 && out.0==registered && final(inbox).live==old(inbox).live
+        } else {
+            &&& out.1==(old(inbox).live<cap || n>0)
+            &&& out.0.armed()==(registered.armed() || !out.1)
+            &&& out.0.holds(scan_count((old(inbox).live,n),cap as nat).1)
+            &&& final(inbox).live==scan_count((old(inbox).live,n),cap as nat).0
+        },
+{
+    let mut pending=registered;
+    // EMPTY_DISPATCH
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn empty_owner<F,H>(inbox:&mut Locked<F,H>,waiter:H,pending:crate::live::Closing,cap:usize,
+        Ghost(book):Ghost<Ledger>,Ghost(w):Ghost<nat>)->(out:(crate::live::Closing,bool))
+    requires book.valid(cap as nat),book.lanes.contains_key(w),
+        lane_represents(*old(inbox),book.end().workers[w],book.lanes[w].count().1),
+        old(inbox).queue.len()==0,!old(inbox).closed,pending.holds(book.lanes[w].count().1),
+    ensures ({
+        let next=restart(book,w,cap as nat);
+        &&& next.valid(cap as nat) && next.end()==book.end()
+        &&& lane_represents(*final(inbox),next.end().workers[w],next.lanes[w].count().1)
+        &&& out.0.holds(next.lanes[w].count().1)
+        &&& out.1==(book.end().workers[w].live<cap)
+        &&& out.1 ==> final(inbox).idle
+        &&& !out.1 ==> out.0.armed() && final(inbox).live==cap && next.lanes[w].count().1==0
+        &&& final(inbox).waiter==if old(inbox).waiter.is_some() {old(inbox).waiter} else {Some(waiter)}
+    }),
+{
+    let ghost c=book.lanes[w].count();
+    proof {
+        balanced_at(book,w,cap as nat);
+        worker_scan(book,w,cap as nat);
+        assert(c.0==inbox.live);
+    }
+    let (after,scan,_)=dispatch_empty(inbox,true,waiter,true,pending,cap,Ghost(c.1));
+    proof {
+        let next=restart(book,w,cap as nat);
+        balanced_at(next,w,cap as nat);
+        assert(inbox.live==next.lanes[w].count().0);
+    }
+    (after,scan)
+}
+}
+
+// An empty, saturated owner cannot lose a reservation to a thief.
+// Until the first return changes its count, no admission or incoming
+// steal can make a new source packet available there either.
+verus! {
+spec fn saturated(p:Fleet,id:nat,cap:nat)->bool {
+    &&& p.workers.contains_key(id)
+    &&& p.workers[id].live==cap && p.workers[id].queued.is_empty()
+}
+
+#[verifier::spinoff_prover]
+proof fn saturated_edit(p:Fleet,e:(Job,Action),run:LaneRun,id:nat,cap:nat,n:nat)
+    requires consistent(p,cap),saturated(p,id,cap),allowed(p,cap,e.0,e.1),edit_ready(run,p,e,n),
+    ensures ({
+        let next=evolve(p,e.0,e.1);
+        let paid=run.dst==id && run.op.post;
+        &&& paid==(next.workers[id].live<cap)
+        &&& !paid ==> saturated(next,id,cap)
+    }),
+{
+    let j=e.0;
+    let a=e.1;
+    let next=evolve(p,j,a);
+    counter_action(p,id,cap,j,a);
+    match a {
+        Action::Install(d)=>{
+            if p.jobs[j].owner==id {
+                assert(ties(p,id,j));
+                assert(p.workers[id].queued.contains(j));
+                assert(false);
+            }
+            assert(d!=id);
+        },
+        Action::Admit=>{assert(j.home!=id);}
+        Action::Release=>{assert(run.dst==p.jobs[j].owner);}
+        _=>{}
+    }
+    assert(counter_effect(p,id,e).0==0);
+    assert(counter_effect(p,id,e).1==if run.dst==id && run.op.post {1int}else{0int});
+}
+}
+
+verus! {
+spec fn sent_before(steps:Seq<LaneRun>,signals:Seq<bool>,id:nat,k:nat)->bool {
+    exists|i:int|0<=i<k && (#[trigger] signals[i]) && steps[i].dst==id
+}
+
+#[verifier::spinoff_prover]
+proof fn waiting_prefix(steps:Seq<LaneRun>,states:Seq<Fleet>,events:Seq<(Job,Action)>,
+        signals:Seq<bool>,start:Seq<bool>,now:Seq<bool>,cap:nat,id:nat,k:nat)
+    requires edits_ready(steps,states,events,start.len(),cap),consistent(states[0],cap),
+        saturated(states[0],id,cap),id<start.len(),start[id as int],
+        gate_history(start,steps,signals,now),k<=signals.len(),
+        !sent_before(steps,signals,id,k),
+    ensures saturated(states[k as int],id,cap),untouched_by(steps,k,id as int),
+    decreases k,
+{
+    if k>0 {
+        let i=k-1;
+        if sent_before(steps,signals,id,i as nat) {
+            let j=choose|j:int|0<=j<i && (#[trigger] signals[j]) && steps[j].dst==id;
+            assert(sent_before(steps,signals,id,k));
+        }
+        waiting_prefix(steps,states,events,signals,start,now,cap,id,i as nat);
+        domain_at(states,events,cap,i as nat);
+        existing_event(states,events,cap,i);
+        saturated_edit(states[i],events[i],steps[i],id,cap,start.len());
+        if steps[i].dst==id && steps[i].op.post {
+            assert(must_notify(start,steps,i));
+            assert(signals[i]);
+            assert(sent_before(steps,signals,id,k));
+        }
+        untouched_next(steps,i as nat,id as int);
+    }
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn register_empty<F,H>(inbox:&mut Locked<F,H>,waiter:H,slots:&mut Vec<Option<PhysicalCount>>,
+        worker:usize,cap:usize,Ghost(book):Ghost<Ledger>)->(scan:bool)
+    requires worker<old(slots).len(),indexed(old(slots)@,book,cap as nat),
+        lane_represents(*old(inbox),book.end().workers[worker as nat],
+            book.lanes[worker as nat].count().1),
+        old(inbox).queue.len()==0,!old(inbox).closed,
+    ensures indexed(final(slots)@,restart(book,worker as nat,cap as nat),cap as nat),
+        final(slots).len()==old(slots).len(),scan==(book.end().workers[worker as nat].live<cap),
+        final(inbox).waiter==if old(inbox).waiter.is_some() {old(inbox).waiter} else {Some(waiter)},
+        scan ==> final(inbox).idle,
+        !scan ==> gates(final(slots)@)[worker as int] && saturated(book.end(),worker as nat,cap as nat),
+{
+    let ghost before=slots@;
+    let ghost w=worker as nat;
+    let ghost n=cap as nat;
+    proof {
+        assert(book.lanes.contains_key(w));
+        balanced_at(book,w,n);
+        worker_scan(book,w,n);
+        let ids=queue_ids(book.end().workers[w].worker,inbox.queue@);
+        assert(ids =~= Seq::<Job>::empty());
+        assert(book.end().workers[w].queued.is_empty());
+        assert(inbox.live==before[worker as int].unwrap().live);
+    }
+    let cell=unseat(slots,worker);
+    let (pending,scan)=empty_owner(inbox,waiter,cell.pending,cap,Ghost(book),Ghost(w));
+    slots[worker]=Some(PhysicalCount{live:inbox.live,pending});
+    proof {
+        let next=restart(book,w,n);
+        balanced_at(next,w,n);
+        assert(next.lanes[w].count().0==inbox.live);
+        assert forall|id:nat| #[trigger] next.lanes.contains_key(id)==(id<slots.len()) by {
+            assert(book.lanes.contains_key(id)==(id<before.len()));
+        }
+        assert forall|i:int|0<=i<slots.len() implies
+            matches_lane(#[trigger] slots@[i],next.lanes[i as nat].count()) by {
+            if i!=worker {
+                assert(book.lanes.contains_key(i as nat));
+                assert(next.lanes[i as nat].count()==book.lanes[i as nat].count());
+                assert(slots@[i]==before[i]);
+            }
+        }
+    }
+    scan
+}
+}

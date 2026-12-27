@@ -69,7 +69,7 @@ def mutex_offer():
     return guards + 'let job=future; live::admit_live(&mut inbox.live);' + publish + '(Ok(join),waiter)'
 
 
-def mutex_dispatch():
+def mutex_dispatch(empty=False):
     code = body(SPAWN, '\nfn dispatch(', '\n}')
     code = body(code, 'let mut inbox = owner.0.lock().unwrap();', 'drop(inbox);')
     code = change(code, 'return Dispatch::Stop;', 'return (None,false,true);')
@@ -83,6 +83,18 @@ def mutex_dispatch():
     code = change(code, 'let dir = pool.directory.as_ref().unwrap();', '')
     code = change(code, 'job.as_ref().is_some_and(|e| e.movable)', 'job.as_ref().unwrap().0')
     code = change(code, 'dir.work.clear(id);', 'inbox.work=false;')
+    if empty:
+        code = change(code, 'return (None,false,true);', 'return (pending,false,true);')
+        code = change(code, 'return (None,false,false);', 'return (pending,false,false);')
+        code = change(code, 'let job = Some(inbox.queue.remove(0));',
+                      'let job:Option<(bool,F,u64)>=None;')
+        code = change(code, 'job.as_ref().unwrap().0', 'job.is_some() && job.as_ref().unwrap().0')
+        code = change(code, 'if job.is_none() && owner.0.returns.can_scan(&mut inbox.live, pool.capacity) {',
+                      'assert(job.is_none());'
+                      'let (after,space)=crate::live::recheck(pending,&mut inbox.live,cap,Ghost(n));'
+                      'pending=after; if space {')
+        code = change(code, 'dir.idle.set(id);', 'inbox.idle=true;')
+        return 'let mut scan=false;' + code + '(pending,scan,false)'
     # This client has a nonempty owner queue, so short circuit the scan.
     code = change(code, 'if job.is_none() && owner.0.returns.can_scan(&mut inbox.live, pool.capacity) {\n'
                   '            dir.idle.set(id);\n            scan = true;\n        }',
@@ -112,6 +124,7 @@ def fleet_bridge():
     fleet = change(fleet, 'include!("stealing.rs");', include(proofs / 'stealing.rs'))
     client = (CRATE / 'proofs/support/locked_fleet.rs').read_text()
     client = change(client, '// STEAL_ENTRY', steal_entry())
+    client = change(client, '// EMPTY_DISPATCH', mutex_dispatch(empty=True))
     stop = body(SPAWN, '\nfn close(shard: &Shard) {', '\n}')
     stop = body(stop, 'let mut inbox = shard.lock().unwrap();', '\n    };')
     client = change(client, '// STOP_ENTRY', stop)
@@ -523,6 +536,7 @@ if __name__ == '__main__':
             ('slots[dst]=Some(PhysicalCount{live,pending:left});',
              'slots[dst]=Some(PhysicalCount{live:peer,pending:left});',
              'run_lanes', 'assertion failed'),
+            ('inbox.idle=true;', 'inbox.idle=false;', 'dispatch_empty', 'postcondition not satisfied'),
             ('(notify,signal,body,removed,result,slot,cleared,ask)',
              '(notify,None,body,removed,result,slot,cleared,ask)',
              'refill_cancel', 'postcondition not satisfied'),
@@ -584,7 +598,7 @@ if __name__ == '__main__':
                 scope = ['--verify-only-module', 'vacancy_map']
             elif target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding',
                            'advance_poll', 'refill_cancel', 'counter_action', 'steal_then_close',
-                           'replay_turn', 'run_lanes'}:
+                           'replay_turn', 'run_lanes', 'dispatch_empty'}:
                 scope = ['--verify-only-module', 'fleet::execution']
             else:
                 scope = ['--verify-root']
