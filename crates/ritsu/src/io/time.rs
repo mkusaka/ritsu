@@ -263,6 +263,10 @@ impl Clock {
 /// where it is polled. With [IoDriver::Worker](super::IoDriver::Worker) that
 /// is the polling thread itself, which then fires it. A task that blocks this
 /// thread delays its timers by up to about 20 ms, see docs/time.md.
+///
+/// # Panics
+/// A timer that is polled on a thread without its own driver waits with a thread for
+/// the whole process. Polling panics if the system refuses to start that thread.
 pub struct Timer {
     source: Source,
     deadline: Option<Instant>,

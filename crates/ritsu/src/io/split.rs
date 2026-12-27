@@ -189,8 +189,8 @@ impl<P: Share> ReadHalf<P> {
             .await
     }
 
-    /// Fill the slice or report early EOF. Use Transfer for progress after
-    /// cancellation.
+    /// Read until the slice is full. Fails with UnexpectedEof if the stream ends
+    /// before. Use [Transfer] to keep the progress after a drop.
     pub async fn read_exact(&mut self, dst: &mut [u8]) -> io::Result<()> {
         Transfer::new(dst).read_exact(self).await
     }
@@ -220,7 +220,8 @@ impl<P: Share> WriteHalf<P> {
             .await
     }
 
-    /// Cancellation may leave a written prefix. Transfer retains its length.
+    /// Write the whole slice. After an error or a drop an unknown part has been
+    /// written. Use [Transfer] to know it and go on.
     pub async fn write_all(&mut self, src: &[u8]) -> io::Result<()> {
         Transfer::new(src).write_all(self).await
     }

@@ -1,4 +1,25 @@
-//! Nonblocking readiness, monotonic deadlines and owned buffers.
+//! Sockets, timers and the traits for byte streams.
+//!
+//! | Use | For |
+//! | --- | --- |
+//! | [`Listener`], [`Stream`] | TCP |
+//! | [`Datagram`] | UDP |
+//! | `UnixListener`, `UnixStream`, `UnixDatagram` | Local sockets on Unix |
+//! | `SocketBuilder` | Options that must be set before binding, on Linux and macOS |
+//! | [`sleep`], [`timeout`], [`Interval`] | Time. The same items are in [`crate::time`] |
+//! | [`AsyncRead`], [`AsyncWrite`], [`BufReader`] | Code that works with any stream |
+//! | [`Transfer`], [`CopyState`] | Transfers that continue after a cancellation |
+//! | [`Async`] | Another nonblocking descriptor |
+//!
+//! Everything here works with any executor and needs no setup. Sockets and timers
+//! may move between threads and runtimes.
+//!
+//! # Cancellation
+//!
+//! Dropping the future of one read, write, accept or receive loses nothing. Either
+//! it has not happened, or its future had already returned. Calls that take several
+//! steps, such as `read_exact` and `write_all`, can stop in the middle. Use
+//! [`Transfer`] to keep their progress.
 #[cfg(target_os = "macos")]
 #[path = "io/kqueue.rs"]
 mod driver;
@@ -74,6 +95,21 @@ pub use time::{AutoAdvanceHold, TestClock};
 
 /// Wait for a duration, measured from the first poll. A duration too large to
 /// represent never ends. Dropping the future removes the timer.
+///
+/// Use [`Interval`] for regular work, since repeated sleeps drift by the time that
+/// the work takes.
+///
+/// # Panics
+/// The future panics like [`Timer`] if no timer thread can be started.
+///
+/// ```
+/// use ritsu::{io::sleep, LocalExecutor};
+/// use std::time::{Duration, Instant};
+///
+/// let start = Instant::now();
+/// LocalExecutor::new().run_until(sleep(Duration::from_millis(5)));
+/// assert!(start.elapsed() >= Duration::from_millis(5));
+/// ```
 pub async fn sleep(duration: Duration) {
     let timer = Timer::after(duration);
     // A zero sleep never waits, so a loop of them would starve other tasks.
@@ -81,6 +117,7 @@ pub async fn sleep(duration: Duration) {
     timer.await;
 }
 
+/// The time limit passed before the operation finished. See [timeout].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Elapsed;
 
@@ -91,9 +128,30 @@ impl std::fmt::Display for Elapsed {
 }
 impl std::error::Error for Elapsed {}
 
-/// Prefer the operation if both are ready. Expiration drops the future.
-/// Dropping a future does not roll back writes or stop running blocking jobs.
-/// The time counts from the first poll.
+/// Limit the time of an operation. Fails with [`Elapsed`] when the time is up and
+/// drops the operation before it returns.
+///
+/// The time counts from the first poll. The operation is polled first, so it wins
+/// if both are ready, and it gets one poll even with a limit of zero.
+///
+/// What a drop means depends on the operation. Bytes that were written stay
+/// written, and a blocking job that has started runs on. An operation that never
+/// returns from a poll cannot be stopped.
+///
+/// # Panics
+/// The future panics if it is polled after it completed, or like [`Timer`] if no
+/// timer thread can be started.
+///
+/// ```
+/// use ritsu::{io::{timeout, Elapsed}, LocalExecutor};
+/// use std::time::Duration;
+///
+/// LocalExecutor::new().run_until(async {
+///     let limit = Duration::from_millis(5);
+///     assert_eq!(timeout(limit, async { 7 }).await, Ok(7));
+///     assert_eq!(timeout(limit, std::future::pending::<()>()).await, Err(Elapsed));
+/// });
+/// ```
 pub fn timeout<F: Future>(
     duration: Duration,
     future: F,
@@ -172,8 +230,8 @@ fn poll_race<F: Future>(
     }
 }
 
-/// Use an absolute deadline with the same operation-first tie rule as [timeout].
-/// Without a deadline, `None`, only the operation can end the wait.
+/// Like [`timeout`] with a point in time, so that several operations can share one
+/// limit. With `None` there is no limit.
 pub fn timeout_at<F: Future>(
     deadline: impl Into<Option<std::time::Instant>>,
     future: F,
@@ -196,19 +254,68 @@ fn attempt_deadline(duration: Duration) -> io::Result<std::time::Instant> {
         .ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }
 
-/// Nonblocking TCP listener. Dropping it closes the socket.
+/// A TCP socket that accepts connections. Dropping it closes the socket.
+/// Connections that were not accepted yet are then reset.
+///
+/// ```
+/// use ritsu::{future::try_join, io::{Listener, Stream}, LocalExecutor};
+///
+/// LocalExecutor::new().run_until(async {
+///     // Port 0 lets the system choose.
+///     let listener = Listener::bind(([127, 0, 0, 1], 0).into())?;
+///     let address = listener.local_addr()?;
+///     let server = async {
+///         let (mut stream, _peer) = listener.accept().await?;
+///         let mut request = [0; 4];
+///         stream.read_exact(&mut request).await?;
+///         assert_eq!(&request, b"ping");
+///         stream.write_all(b"pong").await
+///     };
+///     let client = async {
+///         let mut stream = Stream::connect(address).await?;
+///         stream.write_all(b"ping").await?;
+///         let mut answer = [0; 4];
+///         stream.read_exact(&mut answer).await?;
+///         Ok(answer)
+///     };
+///     let ((), answer) = try_join(server, client).await?;
+///     assert_eq!(&answer, b"pong");
+///     std::io::Result::Ok(())
+/// })?;
+/// # std::io::Result::Ok(())
+/// ```
 #[derive(Debug)]
 pub struct Listener(Async<TcpListener>);
-/// Nonblocking TCP connection. Dropping it closes the socket.
+/// A TCP connection. Dropping it closes the socket in the background. If received
+/// bytes are still unread, the peer can lose data that was sent before. Use
+/// [`close_gracefully`](Self::close_gracefully) to avoid that.
+///
+/// Reading and writing borrow the whole stream. To do both at once, use
+/// [`split`](Self::split) in one task or [`into_split`](Self::into_split) for two.
+///
+/// This is not the trait for asynchronous sequences,
+/// [`stream::Stream`](crate::stream::Stream).
 #[derive(Debug)]
 pub struct Stream(Async<TcpStream>);
 impl Listener {
+    /// Bind to an address and start to listen. Does not wait. Port 0 lets the
+    /// system choose, see [`local_addr`](Self::local_addr).
+    ///
+    /// This uses the settings of [`std::net::TcpListener::bind`]. `SocketBuilder`
+    /// offers others, such as a longer queue of waiting connections.
     pub fn bind(addr: SocketAddr) -> io::Result<Self> {
         Async::<TcpListener>::bind(addr).map(Self)
     }
+    /// The address that the socket is bound to, with its real port.
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.0.get_ref().local_addr()
     }
+    /// Wait for a connection and return it with the address of the peer. Dropping
+    /// the future loses no connection.
+    ///
+    /// An error usually concerns one connection or a lack of descriptors, not the
+    /// listener. A server should continue, after a short pause if descriptors ran
+    /// out, since the waiting connection makes the next call fail at once.
     pub async fn accept(&self) -> io::Result<(Stream, SocketAddr)> {
         let (stream, addr) = self.0.accept().await?;
         Ok((Stream(stream), addr))
@@ -249,6 +356,18 @@ impl Stream {
     /// [`FileSystem::shared`](crate::fs::FileSystem::shared), and try the addresses
     /// in order. The per-attempt duration excludes name resolution. Wrap
     /// the whole call in [timeout] to also bound the wait for DNS.
+    ///
+    /// ```no_run
+    /// use ritsu::{fs::FileSystem, io::Stream, LocalExecutor};
+    /// use std::time::Duration;
+    ///
+    /// let fs = FileSystem::shared();
+    /// let each = Duration::from_secs(5);
+    /// let stream = LocalExecutor::new()
+    ///     .run_until(Stream::connect_host(fs, "example.com", 80, each))?;
+    /// println!("connected to {}", stream.peer_addr()?);
+    /// # std::io::Result::Ok(())
+    /// ```
     pub async fn connect_host(
         resolver: &crate::fs::FileSystem,
         host: impl Into<String>,
@@ -262,67 +381,111 @@ impl Stream {
         }
         Self::connect_any(&addresses, per_attempt).await
     }
+    /// Connect to an address. The system decides how long it tries, often more than
+    /// a minute, so wrap this in [`timeout`]. Dropping the future closes the socket,
+    /// but the peer may already have seen the connection.
     pub async fn connect(addr: SocketAddr) -> io::Result<Self> {
         Async::<TcpStream>::connect(addr).await.map(Self)
     }
+    /// Wait for bytes and read as many as are there and fit. Zero means that the
+    /// peer has ended its side, unless `buf` is empty. Dropping the future loses no
+    /// bytes.
     pub async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.0.read_with(|mut socket| socket.read(buf)).await
     }
 }
 
-/// Nonblocking UDP socket. One successful call consumes or emits one datagram.
+/// A UDP socket. Each call sends or receives one packet. Packets can be lost,
+/// repeated and reordered on the way.
+///
+/// All methods take `&self`, so tasks can share the socket. Each packet reaches one
+/// of the tasks that receive.
+///
+/// ```
+/// use ritsu::{io::Datagram, LocalExecutor};
+///
+/// LocalExecutor::new().run_until(async {
+///     let server = Datagram::bind(([127, 0, 0, 1], 0).into())?;
+///     let client = Datagram::bind(([127, 0, 0, 1], 0).into())?;
+///     client.send_to(b"hello", server.local_addr()?).await?;
+///
+///     let mut buffer = [0; 1500];
+///     let (size, from) = server.recv_from(&mut buffer).await?;
+///     assert_eq!(&buffer[..size], b"hello");
+///     assert_eq!(from, client.local_addr()?);
+///     std::io::Result::Ok(())
+/// })?;
+/// # std::io::Result::Ok(())
+/// ```
 #[derive(Debug)]
 pub struct Datagram(Async<std::net::UdpSocket>);
 impl Datagram {
+    /// Bind to an address. Does not wait. Port 0 lets the system choose.
     pub fn bind(addr: SocketAddr) -> io::Result<Self> {
         Async::new(std::net::UdpSocket::bind(addr)?).map(Self)
     }
+    /// The address that the socket is bound to, with its real port.
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.0.get_ref().local_addr()
     }
 
-    /// An undersized buffer can truncate a packet. Empty packets are valid.
+    /// Wait for a packet and return its size and sender. A packet can be empty. If
+    /// the buffer is too small, the rest of the packet is lost, and Windows reports
+    /// an error. Dropping the future loses no packet.
     pub async fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
         self.0.read_with(|s| s.recv_from(buf)).await
     }
+    /// Send one packet, after waiting for room in the send buffer. Success does not
+    /// mean that it arrives. Dropping the future while it waits sends nothing.
     pub async fn send_to(&self, buf: &[u8], addr: SocketAddr) -> io::Result<usize> {
         self.0.write_with(|s| s.send_to(buf, addr)).await
     }
 }
 
-/// Local stream IPC. The peer is created atomically with the first endpoint.
+/// A local stream connection, by path or as a [`pair`](Self::pair). It behaves like
+/// [`Stream`].
 #[cfg(unix)]
 #[derive(Debug)]
 pub struct UnixStream(Async<std::os::unix::net::UnixStream>);
 #[cfg(unix)]
 impl UnixStream {
+    /// Create two connected streams without a path, for example to talk to a child
+    /// process.
     pub fn pair() -> io::Result<(Self, Self)> {
         let (a, b) = std::os::unix::net::UnixStream::pair()?;
         Ok((Self(Async::new(a)?), Self(Async::new(b)?)))
     }
+    /// Connect to the listener at a path. If its queue is full, Linux fails with
+    /// WouldBlock instead of waiting. Dropping the future closes the socket.
     pub async fn connect(path: impl AsRef<std::path::Path>) -> io::Result<Self> {
         Async::<std::os::unix::net::UnixStream>::connect(path)
             .await
             .map(Self)
     }
+    /// Like [`Stream::read`].
     pub async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.0.read_with(|mut socket| socket.read(buf)).await
     }
+    /// Like [`Stream::write`].
     pub async fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.0.write_with(|mut socket| socket.write(buf)).await
     }
 }
 
-/// Local stream listener. Dropping it closes the socket and keeps its path.
+/// Accepts local stream connections at a path. Dropping it closes the socket but
+/// leaves the path, and a later bind to the same path fails until it is removed.
 #[cfg(unix)]
 #[derive(Debug)]
 pub struct UnixListener(Async<std::os::unix::net::UnixListener>);
 #[cfg(unix)]
 impl UnixListener {
-    /// The caller owns socket path cleanup.
+    /// Create the path and start to listen. Does not wait. Fails with AddrInUse if
+    /// the path exists, also if no listener uses it any more. Remove it yourself.
     pub fn bind(path: impl AsRef<std::path::Path>) -> io::Result<Self> {
         Async::new(std::os::unix::net::UnixListener::bind(path)?).map(Self)
     }
+    /// Wait for a connection. Dropping the future loses no connection. For errors
+    /// see [`Listener::accept`].
     pub async fn accept(&self) -> io::Result<UnixStream> {
         self.0.accept().await.map(|(stream, _)| UnixStream(stream))
     }
@@ -348,7 +511,31 @@ pub use append::append_from;
 mod buffers;
 pub use buffers::{BufferPool, OwnedBuffer};
 
-/// Read bytes into a borrowed or owned buffer.
+/// A source of bytes. Sockets, files, pipes and wrappers around them implement it.
+///
+/// ```
+/// use ritsu::{channel::pipe, io::{AsyncRead, AsyncWrite}, LocalExecutor};
+///
+/// /// Works with TCP, TLS, a pipe or a file.
+/// async fn count(mut source: impl AsyncRead) -> std::io::Result<usize> {
+///     let (mut total, mut buffer) = (0, [0; 1024]);
+///     loop {
+///         match source.read(&mut buffer).await? {
+///             0 => return Ok(total),
+///             n => total += n,
+///         }
+///     }
+/// }
+///
+/// let (reader, mut writer) = pipe::pipe(16);
+/// let total = LocalExecutor::new().run_until(async {
+///     writer.write_all(b"hello").await?;
+///     writer.close_write().await?;
+///     count(reader).await
+/// })?;
+/// assert_eq!(total, 5);
+/// # std::io::Result::Ok(())
+/// ```
 ///
 /// # Cancellation
 ///
@@ -360,7 +547,8 @@ pub use buffers::{BufferPool, OwnedBuffer};
 /// once, such as read_exact, keep earlier progress only in [Transfer] or
 /// [CopyState].
 pub trait AsyncRead: Send {
-    /// Read a prefix. Zero on a nonempty buffer means EOF.
+    /// Wait for bytes, read some and return their number, which can be less than the
+    /// buffer holds. Zero means the end, unless the buffer is empty.
     fn read<'a>(
         &'a mut self,
         dst: &'a mut [u8],
@@ -396,7 +584,7 @@ pub trait AsyncRead: Send {
         }
     }
 }
-/// Write bytes from a borrowed or owned buffer.
+/// A destination of bytes. See [`AsyncRead`] for an example.
 ///
 /// # Cancellation
 ///
@@ -407,7 +595,8 @@ pub trait AsyncRead: Send {
 /// that call write more than once, such as write_all, can leave a written
 /// prefix. [Transfer] records its length.
 pub trait AsyncWrite: Send {
-    /// Write a possibly partial prefix and return its length.
+    /// Wait for room and write some bytes from the front. Returns their number, which
+    /// can be less than given. Use [`Transfer`] or an own `write_all` for all.
     fn write<'a>(
         &'a mut self,
         src: &'a [u8],
@@ -528,8 +717,31 @@ macro_rules! byte_stream {
             }
         }
         impl $kind {
-            /// Borrow independent halves for concurrent use within one task.
-            /// Dropping them does not shut down the stream.
+            /// Borrow a half for reading and one for writing, to use both at once
+            /// within one task. Dropping them does not shut down the stream.
+            ///
+            /// ```
+            /// use ritsu::{future::try_join, io::{Listener, Stream}, LocalExecutor};
+            ///
+            /// LocalExecutor::new().run_until(async {
+            ///     let listener = Listener::bind(([127, 0, 0, 1], 0).into())?;
+            ///     let mut near = Stream::connect(listener.local_addr()?).await?;
+            ///     let (mut far, _) = listener.accept().await?;
+            ///     let (mut from, mut to) = near.split();
+            ///     let mut byte = [0];
+            ///     // Wait for the answer while the request is still being sent.
+            ///     let both = try_join(from.read_exact(&mut byte), to.write_all(b"?"));
+            ///     let peer = async {
+            ///         let mut byte = [0];
+            ///         far.read_exact(&mut byte).await?;
+            ///         far.write_all(b"!").await
+            ///     };
+            ///     try_join(both, peer).await?;
+            ///     assert_eq!(&byte, b"!");
+            ///     std::io::Result::Ok(())
+            /// })?;
+            /// # std::io::Result::Ok(())
+            /// ```
             pub fn split(&mut self) -> (ReadHalf<&Self>, WriteHalf<&Self>) {
                 split::borrow(self)
             }
@@ -538,14 +750,18 @@ macro_rules! byte_stream {
             pub fn into_split(self) -> (OwnedReadHalf<Self>, OwnedWriteHalf<Self>) {
                 split::own(self)
             }
-            /// Fill the slice or report early EOF. Use Transfer for progress after cancellation.
+            /// Read until the slice is full. Fails with UnexpectedEof if the stream
+            /// ends before. Bytes that were read before an error or a drop are gone
+            /// from the stream. Use [`Transfer`] to know their number and go on.
             pub async fn read_exact(&mut self, bytes: &mut [u8]) -> io::Result<()> {
                 Transfer::new(bytes).read_exact(self).await
             }
-            /// Cancellation may leave a written prefix. Transfer retains its length.
+            /// Write the whole slice. After an error or a drop an unknown part has
+            /// been written. Use [`Transfer`] to know it and go on.
             pub async fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
                 Transfer::new(bytes).write_all(self).await
             }
+            /// Like `read` into several buffers, filled one after the other.
             pub async fn read_vectored(
                 &mut self,
                 parts: &mut [io::IoSliceMut<'_>],
@@ -554,11 +770,13 @@ macro_rules! byte_stream {
                     .read_with(|mut socket| socket.read_vectored(parts))
                     .await
             }
-            /// Shut down writes and discard at most max_unread bytes through
-            /// peer EOF. Return the number discarded. An extra one-byte probe
-            /// detects excess data and returns InvalidData. Expiry returns
-            /// TimedOut. The stream closes on every outcome, including drop.
-            /// Only use when no further application data is needed.
+            /// End the connection so that the peer receives everything sent before.
+            ///
+            /// Ends the writing side, then reads and discards until the peer ends its
+            /// side too. Returns the number of discarded bytes. Fails with
+            /// InvalidData after more than `max_unread` bytes and with TimedOut at
+            /// `end`. The stream is closed in every case, also if the future is
+            /// dropped.
             pub async fn close_gracefully(
                 mut self,
                 max_unread: usize,
@@ -570,9 +788,13 @@ macro_rules! byte_stream {
                     .await
                     .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
             }
+            /// End reading, writing or both at once, without waiting. Ending the
+            /// writing side lets the peer see the end of the data after what was
+            /// sent. macOS can fail with NotConnected once the connection has ended.
             pub fn shutdown(&self, how: std::net::Shutdown) -> io::Result<()> {
                 self.0.get_ref().shutdown(how)
             }
+            /// Like `write` from several buffers, one after the other.
             pub async fn write_vectored(&mut self, src: &[io::IoSlice<'_>]) -> io::Result<usize> {
                 self.0
                     .write_with(|mut socket| socket.write_vectored(src))
@@ -585,27 +807,38 @@ byte_stream!(Stream);
 #[cfg(unix)]
 byte_stream!(UnixStream);
 impl Stream {
-    /// Disable or enable Nagle's algorithm.
+    /// Send small writes at once instead of collecting them (`true` disables Nagle's
+    /// algorithm). The default is false. Set it for protocols with small requests.
     pub fn set_nodelay(&self, value: bool) -> io::Result<()> {
         self.0.get_ref().set_nodelay(value)
     }
+    /// The address of this end.
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.0.get_ref().local_addr()
     }
+    /// The address of the peer. Can fail once the connection has ended.
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
         self.0.get_ref().peer_addr()
     }
+    /// Wait for room and write some bytes from the front. Returns their number, which
+    /// can be less than given. Dropping the future while it waits writes nothing.
     pub async fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.0.write_with(|mut socket| socket.write(buf)).await
     }
 }
 impl Datagram {
+    /// Choose one peer for [`send`](Self::send) and [`recv`](Self::recv). Packets from
+    /// others are then ignored. Nothing is sent and the peer need not exist.
     pub fn connect(&self, remote: SocketAddr) -> io::Result<()> {
         self.0.get_ref().connect(remote)
     }
+    /// Like [`send_to`](Self::send_to) to the peer chosen with
+    /// [`connect`](Self::connect). It can report that an earlier packet was refused.
     pub async fn send(&self, data: &[u8]) -> io::Result<usize> {
         self.0.write_with(|s| s.send(data)).await
     }
+    /// Like [`recv_from`](Self::recv_from) from the peer chosen with
+    /// [`connect`](Self::connect), or from anyone without one.
     pub async fn recv(&self, data: &mut [u8]) -> io::Result<usize> {
         self.0.read_with(|s| s.recv(data)).await
     }

@@ -13,9 +13,26 @@ impl MissedTick {
     }
 }
 
-/// Repeating monotonic deadlines. Dropping a pending tick cancels only its
-/// registration. The next call still waits for the same scheduled instant.
+/// Ticks at a regular distance. The schedule does not drift by the time that the
+/// work between two ticks takes.
+///
 /// Like a [Timer], it keeps the clock that was current when it was created.
+///
+/// ```
+/// use ritsu::{io::Interval, LocalExecutor};
+/// use std::time::Duration;
+///
+/// LocalExecutor::new().run_until(async {
+///     let period = Duration::from_millis(2);
+///     let mut interval = Interval::new(period)?;
+///     // The first tick is due at once.
+///     let first = interval.tick().await.unwrap();
+///     let second = interval.tick().await.unwrap();
+///     assert_eq!(second - first, period);
+///     std::io::Result::Ok(())
+/// })?;
+/// # std::io::Result::Ok(())
+/// ```
 pub struct Interval {
     source: Source,
     next: Option<Instant>,
@@ -39,7 +56,8 @@ impl Interval {
             policy: MissedTick::default(),
         })
     }
-    /// Choose what happens when a tick is observed late.
+    /// Choose what happens when a tick is observed late. The default is
+    /// [`MissedTick::Burst`].
     pub fn set_policy(&mut self, policy: MissedTick) {
         self.policy = policy;
     }

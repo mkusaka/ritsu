@@ -1,14 +1,45 @@
 use ritsu::{
-    io::{AsyncBufRead, AsyncRead, BufReader},
+    io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader},
     LocalExecutor,
 };
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, IoSlice, Read};
 
 struct Slice<'a>(&'a [u8]);
 impl AsyncRead for Slice<'_> {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
         self.0.read(dst)
     }
+}
+
+/// A duplex stream that takes several buffers at once.
+struct Duplex(Vec<usize>);
+impl AsyncRead for Duplex {
+    async fn read<'a>(&'a mut self, _: &'a mut [u8]) -> io::Result<usize> {
+        Ok(0)
+    }
+}
+impl AsyncWrite for Duplex {
+    async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+        self.0.push(1);
+        Ok(src.len())
+    }
+    async fn write_vectored<'a>(&'a mut self, parts: &'a [IoSlice<'a>]) -> io::Result<usize> {
+        self.0.push(parts.len());
+        Ok(parts.iter().map(|part| part.len()).sum())
+    }
+    fn is_write_vectored(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn vectored_writes_reach_the_source_in_one_call() {
+    let mut buffered = BufReader::with_capacity(1, Duplex(Vec::new())).unwrap();
+    assert!(buffered.is_write_vectored());
+    let parts = [IoSlice::new(b"ab"), IoSlice::new(b"cde")];
+    let written = LocalExecutor::new().run_until(buffered.write_vectored(&parts));
+    assert_eq!(written.unwrap(), 5);
+    assert_eq!(buffered.into_parts().0 .0, [2]);
 }
 
 #[test]

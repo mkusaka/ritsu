@@ -14,9 +14,11 @@ pub(super) fn check(fd: &impl AsFd, mask: PollFlags) -> io::Result<()> {
 }
 
 impl Async<TcpListener> {
+    /// See [`Listener::bind`](super::Listener::bind).
     pub fn bind(addr: SocketAddr) -> io::Result<Self> {
         Self::new(TcpListener::bind(addr)?)
     }
+    /// See [`Listener::accept`](super::Listener::accept).
     pub async fn accept(&self) -> io::Result<(Async<TcpStream>, SocketAddr)> {
         let (s, a) = self.read_with(TcpListener::accept).await?;
         Ok((Async::new(s)?, a))
@@ -24,6 +26,7 @@ impl Async<TcpListener> {
 }
 
 impl Async<TcpStream> {
+    /// See [`Stream::connect`](super::Stream::connect).
     pub async fn connect(addr: SocketAddr) -> io::Result<Self> {
         let domain = if addr.is_ipv4() {
             AddressFamily::INET
@@ -42,6 +45,7 @@ impl Async<TcpStream> {
     }
 }
 impl Async<UnixStream> {
+    /// See [`UnixStream::connect`](super::UnixStream::connect).
     pub async fn connect(path: impl AsRef<Path>) -> io::Result<Self> {
         let addr = net::SocketAddrUnix::new(path.as_ref())?;
         let (fd, pending) = connect(AddressFamily::UNIX, &addr)?;
@@ -57,6 +61,7 @@ impl Async<UnixStream> {
     }
 }
 impl Async<UnixListener> {
+    /// See [`UnixListener::accept`](super::UnixListener::accept).
     pub async fn accept(&self) -> io::Result<(Async<UnixStream>, LocalAddr)> {
         let (s, a) = self.read_with(UnixListener::accept).await?;
         Ok((Async::new(s)?, a))

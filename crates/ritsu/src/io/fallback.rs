@@ -193,15 +193,18 @@ impl<T: fmt::Debug> fmt::Debug for Async<T> {
 }
 
 impl Async<TcpListener> {
+    /// See [`Listener::bind`](super::Listener::bind).
     pub fn bind(addr: SocketAddr) -> io::Result<Self> {
         async_io::Async::<TcpListener>::bind(addr).map(Self::wrap)
     }
+    /// See [`Listener::accept`](super::Listener::accept).
     pub async fn accept(&self) -> io::Result<(Async<TcpStream>, SocketAddr)> {
         let (stream, addr) = self.read_with(|listener| listener.accept()).await?;
         Ok((Async::new(stream)?, addr))
     }
 }
 impl Async<TcpStream> {
+    /// See [`Stream::connect`](super::Stream::connect).
     pub async fn connect(addr: SocketAddr) -> io::Result<Self> {
         async_io::Async::<TcpStream>::connect(addr)
             .await
@@ -210,6 +213,7 @@ impl Async<TcpStream> {
 }
 #[cfg(unix)]
 impl Async<UnixStream> {
+    /// See `UnixStream::connect`.
     pub async fn connect(path: impl AsRef<std::path::Path>) -> io::Result<Self> {
         async_io::Async::<UnixStream>::connect(path)
             .await
@@ -218,6 +222,7 @@ impl Async<UnixStream> {
 }
 #[cfg(unix)]
 impl Async<UnixListener> {
+    /// See `UnixListener::accept`.
     pub async fn accept(&self) -> io::Result<(Async<UnixStream>, LocalAddr)> {
         let (stream, addr) = self.read_with(|listener| listener.accept()).await?;
         Ok((Async::new(stream)?, addr))

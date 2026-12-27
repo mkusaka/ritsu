@@ -1,4 +1,4 @@
-//! Bounded byte-stream read-ahead. No parser or text encoding assumption.
+//! Reading ahead into a buffer.
 use super::{AsyncRead, AsyncWrite};
 use std::{future::Future, io};
 include!("cursor.rs");
@@ -7,13 +7,41 @@ cursor_steps!(rust_items);
 include!("delimiter_steps.rs");
 delimiter_steps!(rust_items);
 
+/// A source that shows its buffered bytes before they are consumed.
 pub trait AsyncBufRead: AsyncRead {
-    /// Return the unconsumed bytes of a single fill. Empty means EOF.
+    /// Return the buffered bytes, after reading once if there are none. Empty means the
+    /// end. The same bytes come back until they are [consumed](Self::consume).
+    /// Dropping the future loses no bytes if the source loses none.
     fn fill_buf(&mut self) -> impl Future<Output = io::Result<&[u8]>> + Send + '_;
-    /// Reject an over-consume without changing the cursor.
+    /// Remove this many bytes from the front of the buffer. Fails with InvalidInput and
+    /// removes nothing if fewer are buffered.
     fn consume(&mut self, length: usize) -> io::Result<()>;
 }
 
+/// Reads from a source in larger pieces and keeps the rest for later calls.
+///
+/// This saves system calls for small reads and finds the end of lines. Writes go
+/// straight to the source, so a socket stays usable in both directions.
+///
+/// ```
+/// use ritsu::{channel::pipe, io::BufReader, LocalExecutor};
+///
+/// let (reader, mut writer) = pipe::pipe(64);
+/// LocalExecutor::new().run_until(async {
+///     writer.write_all(b"first\nsecond").await?;
+///     drop(writer);
+///     let mut lines = BufReader::with_capacity(1024, reader)?;
+///     // The limit protects against an endless line.
+///     let mut line = Vec::new();
+///     lines.read_until(b'\n', &mut line, 80).await?;
+///     assert_eq!(line, b"first\n");
+///     line.clear();
+///     lines.read_until(b'\n', &mut line, 80).await?;
+///     assert_eq!(line, b"second");
+///     std::io::Result::Ok(())
+/// })?;
+/// # std::io::Result::Ok(())
+/// ```
 pub struct BufReader<R> {
     source: R,
     bytes: Vec<u8>,
@@ -21,6 +49,8 @@ pub struct BufReader<R> {
     end: usize,
 }
 impl<R: AsyncRead> BufReader<R> {
+    /// Wrap a source with a buffer of this size. Fails with InvalidInput if it is zero,
+    /// or if there is not enough memory.
     pub fn with_capacity(capacity: usize, source: R) -> io::Result<Self> {
         if capacity == 0 {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -37,22 +67,26 @@ impl<R: AsyncRead> BufReader<R> {
             end: 0,
         })
     }
+    /// The bytes that were read ahead and not consumed. Never reads.
     pub fn buffered(&self) -> &[u8] {
         &self.bytes[self.begin..self.end]
     }
-    /// Preserve unread bytes in front of the remaining source.
+    /// Return the source and the bytes that were read ahead. They come before anything
+    /// that is still in the source.
     pub fn into_parts(mut self) -> (R, Vec<u8>) {
         self.bytes.copy_within(self.begin..self.end, 0);
         self.bytes.truncate(self.end - self.begin);
         (self.source, self.bytes)
     }
-    /// Append through the delimiter, including it, or until EOF.
-    /// The limit bounds the whole destination, including prior partial
-    /// data. On cancellation or overflow, keep the collected prefix and
-    /// leave the next byte unread. Resume with the same destination.
-    /// Reaching the limit without a delimiter returns InvalidData
-    /// immediately, without probing for EOF. Cancellation during a refill
-    /// also depends on the underlying source's read semantics.
+    /// Append bytes up to and including the delimiter, or up to the end of the source.
+    /// Returns the number appended, which is zero at the end.
+    ///
+    /// `limit` bounds the length of `dst`, with what it already holds. Once it is
+    /// reached without a delimiter, this fails with InvalidData, even if the source
+    /// ends right there. It fails with InvalidInput if `dst` is longer already.
+    ///
+    /// After an error or a drop, `dst` keeps what was appended and the next byte is
+    /// still unread. Call again with the same `dst` to continue.
     pub async fn read_until(
         &mut self,
         delimiter: u8,
@@ -115,6 +149,12 @@ impl<R: AsyncRead> AsyncRead for BufReader<R> {
 impl<S: AsyncRead + AsyncWrite> AsyncWrite for BufReader<S> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         self.source.write(src).await
+    }
+    async fn write_vectored<'a>(&'a mut self, parts: &'a [io::IoSlice<'a>]) -> io::Result<usize> {
+        self.source.write_vectored(parts).await
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.source.is_write_vectored()
     }
     async fn flush(&mut self) -> io::Result<()> {
         self.source.flush().await

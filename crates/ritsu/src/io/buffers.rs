@@ -1,4 +1,4 @@
-//! Fixed-size initialized buffers. One lock covers the free list and FIFO grants.
+//! Fixed-size buffers. One lock covers the free list and FIFO grants.
 use crate::primitives::{retire_observer, wake_selected, RegisteredTickets, Ticket};
 use std::{
     future::poll_fn,
@@ -26,16 +26,26 @@ struct Storage {
     size: usize,
 }
 type Cache = Arc<Storage>;
+/// A fixed number of buffers of one size, to bound the memory of many transfers.
+///
+/// All memory is taken when the pool is created. Clones share the buffers. A buffer
+/// returns when it is dropped, also if the pool itself is gone by then.
 #[derive(Clone)]
 pub struct BufferPool {
     cache: Cache,
 }
 impl BufferPool {
+    /// Create a pool of `count` buffers with `size` bytes each, all zero.
+    ///
+    /// # Errors
+    /// Returns InvalidInput if either is zero or the total is too large for the
+    /// address space, or an error if there is not enough memory.
     pub fn new(count: usize, size: usize) -> io::Result<Self> {
         Self::new_aligned(count, size, 1)
     }
-    /// Each exposed slice has exactly size bytes and starts at a multiple
-    /// of alignment. Offset and transfer-length limits depend on the file.
+    /// Like [`new`](Self::new) with buffers that start at a multiple of `alignment`,
+    /// a power of two, as direct file access needs. The file system may have more
+    /// rules for offsets and lengths.
     pub fn new_aligned(count: usize, size: usize, alignment: usize) -> io::Result<Self> {
         let capacity = allocation_size(size, alignment).ok_or(io::ErrorKind::InvalidInput)?;
         if count == 0 || !alignment.is_power_of_two() || count.checked_mul(capacity).is_none() {
@@ -65,6 +75,7 @@ impl BufferPool {
             }),
         })
     }
+    /// Number of buffers that are free now. Those promised to a waiter do not count.
     pub fn available(&self) -> usize {
         self.cache.state.lock().unwrap().free
     }
@@ -75,10 +86,14 @@ impl BufferPool {
             cache: self.cache.clone(),
         }
     }
+    /// Take a buffer if one is free.
     pub fn try_acquire(&self) -> Option<OwnedBuffer> {
         let mut state = self.cache.state.lock().unwrap();
         RegisteredTickets::take_credit(&mut state.free).then(|| self.checkout(&mut state))
     }
+    /// Wait for a buffer. Waiters are served in the order of their first poll.
+    /// Dropping the future gives up the place, and a buffer that was already
+    /// promised to it goes to the next one.
     pub async fn acquire(&self) -> OwnedBuffer {
         crate::coop::checkpoint().await;
         if let Some(buffer) = self.try_acquire() {
@@ -125,8 +140,8 @@ impl Drop for Waiter<'_> {
         }
     }
 }
-/// Unique, initialized byte storage. The last owner returns the allocation
-/// on drop, even if the operation was abandoned before its first poll.
+/// A buffer from a [`BufferPool`]. It dereferences to a slice of the size of the pool.
+/// Dropping it fills it with zeros and returns it, so no bytes reach the next user.
 pub struct OwnedBuffer {
     bytes: Vec<u8>,
     cache: Cache,
