@@ -598,6 +598,15 @@ DNS, descriptor lifetime, connect readiness and clock progress remain
 external. The loopback test checks a refused attempt, first-success
 selection, pool resolution, invalid limits and deadline ties.
 
+The [socket client](../crates/ritsu/proofs/connection.rs) projects
+the post-writable decision used by both native TCP and Unix streams.
+A failed socket query or pending socket error prevents a peer probe.
+Only a successful probe transfers the stream. The terminal candidate
+uses those observations with the production timeout and index steps.
+The control hides the terminal observation from the timeout race.
+The OS supplies both results. Neither a writable notification by
+itself nor a successful poll count is proof of peer identity.
+
 The candidate poll client also composes the operation-first race with
 the retry body on pending, expired and ready observations. Its shared
 [relation](../crates/ritsu/proofs/shared/attempt.rs) feeds the

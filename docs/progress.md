@@ -2263,3 +2263,18 @@ cross-platform checks are separate gates.
   Local tests cover malformed input and failure in each position. Set
   RITSU_STORAGE_JOBS=1 for one worker. Use the original check-controls.sh
   directly with IRC11_VERUS for comparison. Combined weak CI pending.
+
+## 2026-12-27 — Native windows, clocks and cleanup
+
+- [Supervisor Miri](https://github.com/mkusaka/ritsu/actions/runs/52047903467/job/160931761269)
+  passed after joining the real timer in each real-clock case. Before
+  that change the binary could pass 18 tests then exit with a live thread.
+- [Native endurance](https://github.com/mkusaka/ritsu/actions/runs/52048003724)
+  is repeating the mixed pressure protocol after moving confirmation
+  into observe_marker. Require both slot 255 and same-window replay
+  checks before starting the two timed processes.
+- The simulated timer now distinguishes the last reachable nanosecond
+  from an unreachable deadline. The rate limiter checks both deadline
+  operations before issuing a permit. The connection decision is shared
+  by both readiness platforms. Its composition with the deadline and
+  the final consumer cleanup clients await the corresponding checks.
