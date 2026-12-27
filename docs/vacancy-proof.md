@@ -1049,9 +1049,17 @@ step proves a single payload destruction and write in the rights model.
 If the observer withdrew, the worker consumes the rejected result.
 Otherwise a single receipt remains available.
 
-This last segment assumes no concurrent edits between final retirement
-and accounting, no outstanding deferred credits on that lane and successful
-payload destruction. A returned payload represents the destruction token.
+The last segment retains both atomic permissions across publication and
+the following count query. It permits any prior count of deferred credits
+consistent with the lane. The exact FIFO has no duplicate identities and
+excludes the local job. Its cardinality is therefore strictly smaller than
+the held set, which proves there is space to post one more credit without
+overflow. The query drains all prior returns plus this one and reports the
+resulting live count. The wake decision matches the prior armed bit.
+
+This segment assumes no concurrent lane edits between final retirement
+and accounting, and successful payload destruction. A returned payload
+represents the destruction token.
 It does not certify the Rust destructor itself.
 
 The two-worker regression
@@ -1060,3 +1068,47 @@ a blocked poll with repeated aborts, escaped wakes and independent jobs
 on the other owner. A denied waiting submission witnesses closure before
 the poll resumes. Both attached and withdrawn runs check a single poll,
 one owner-local destructor and zero outstanding tasks after shutdown.
+
+The post-transfer close and Ready-versus-abort clients also carry the
+incoming count and wake flag through the final publication and query.
+Their count equations subtract precisely the prior credits plus one.
+The interrupted settlement additionally relates the final physical
+receipt slot to the final consumption rights. This is a serial account
+of the atomic effects, with no intervening scan or registration.
+
+The unstarted cancellation projection now posts the carried credit at
+the actual reservation drop inside `Submitted::settle`, before resolving
+the slot. Its transfer client preserves prior deferred returns and the armed
+bit through that point. The pinned-turn and linked installation clients
+supply fresh empty windows. The negative control skips its final drain and fails the check
+that the returned atomic permission describes an empty counter.
+
+### Allocation ownership through an interrupted poll
+
+`boxed_poll_history` uses the same settlement client after an actual linked
+offer and local claim or steal. It borrows the initialized cell at Begin,
+retains its cell and allocation permissions across the supplied interleaving,
+and checks the disarmed worker plan before clearing the original address.
+Only the vacant cell reaches reclamation. The output ties the same job ID,
+observer disposition, worker wake, count query and final receipt rights to
+the supplied history. A mutation discards the selected wake between the
+request and settlement.
+
+The executable witness uses a movable typed allocation. It assumes the
+mapping from the erased runtime task and Rust pinning to these permissions,
+well-formed fleet steps during the poll and successful destruction. The
+other lanes are represented by the supplied history at the final lock cut.
+
+Before the interrupted poll, `repeated_reads` accepts any finite sequence
+of ordinary repolls. Each wake may arrive before or after Pending. Each
+turn borrows the same initialized cell and either keeps the registration
+or replaces it, moving the displaced wake into the matching log entry.
+The final cancellation takes the last installed wake. These ordinary
+turns assume no competing fleet edits and continued service. Arbitrary
+other-job interleavings apply to the final interruption interval.
+
+The Ready path in `boxed_overlap` now uses the same replacement log.
+A final abort can precede release or arrive during a refill, when another
+job already holds the returned capacity. The requester or the resolver
+takes the last route, while each earlier replaced route has its own log
+entry. The initial borrow and every repeated borrow read the same value.

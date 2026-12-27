@@ -384,7 +384,9 @@ def project():
     settle = change(settle, 'let outcome = panics.outcome(value);', 'let outcome=Err::<(),u64>(job.2);')
     settle = change(settle, 'let clean = panics.keeps_result(destroy(this.payload));',
                     'let retired=payload.take().unwrap();')
-    settle = change(settle, 'drop(this.reservation.take());', 'let credit=reservation.take().unwrap();')
+    settle = change(settle, 'drop(this.reservation.take());',
+                    'let credit=reservation.take().unwrap();'
+                    'let (posted,asked)=pending.add(Ghost(prior_count));')
     settle = change(settle, 'let (result, rejected) = after_cleanup(outcome, Err(panics.reason()), clean);',
                     'let result=outcome;')
     settle = change(settle, 'this.result.resolve(result);',
@@ -439,6 +441,8 @@ if __name__ == '__main__':
         linked = with_links(code)
         for target, old, new in [
             ('repoll', 'assert(plan.is_none());arm(worker,wake)', 'assert(plan.is_none());(true,None)'),
+            ('boxed_poll_history', 'pending,Ghost(prior),signal,Ghost(a.last()),',
+             'pending,Ghost(prior),None,Ghost(a.last()),'),
             ('closed_links', '\n    disposal\n', '\n    (disposal.0,false,disposal.2)\n'),
             ('closed_links', '\n    disposal\n',
              '\n    let (mut retired,wake,last)=disposal;'
@@ -497,8 +501,8 @@ if __name__ == '__main__':
              'rank_step', 'assertion failed'),
             ('let binding=id;', 'let binding=victim;', 'checked_steal', 'postcondition not satisfied'),
             ('owner=Some(waker);', 'owner=None;', 'release_window', 'postcondition not satisfied'),
-            ('posted.drain(&mut inbox.live);', '',
-             'cancelled_turn', 'postcondition not satisfied'),
+            ('posted.drain(&mut inbox.live,Ghost(1))', 'posted',
+             'cancelled_turn', 'assertion failed'),
             ('(retired,wake,result,received.unwrap(),displaced,relay)',
              '(displaced,wake,result,received.unwrap(),retired,relay)',
              'pinned_turn', 'postcondition not satisfied'),

@@ -1135,9 +1135,12 @@ impl Closing {
 // tags both the released reservation and the cancelled result. Returning
 // the retirement token exposes its identity without modeling arbitrary Drop.
 verus! {
-pub(crate) fn aborted<F,O>(job:(bool,F,u64),observer:O,withdrawn:bool)
-        ->(out:(F,u64,Option<O>,Option<O>))
-    ensures out.0==job.1,out.1==job.2,
+pub(crate) fn aborted<F,O>(job:(bool,F,u64),observer:O,withdrawn:bool,
+        pending:Closing,Ghost(prior_count):Ghost<usize>)
+        ->(out:(F,u64,Option<O>,Option<O>,Closing,bool))
+    requires pending.holds(prior_count),prior_count < usize::MAX,
+    ensures out.0==job.1,out.1==job.2,out.4.holds((prior_count+1) as usize),
+        !out.4.armed(),out.5==pending.armed(),
         if withdrawn {out.2==Some(observer) && out.3.is_none()}
         else {out.2.is_none() && out.3==Some(observer)},
 {
@@ -1165,7 +1168,7 @@ pub(crate) fn aborted<F,O>(job:(bool,F,u64),observer:O,withdrawn:bool)
         Ok(w)=>{assert(!withdrawn && slot==Slot::Finished(Err(job.2))); w},
         Err(value)=>{assert(withdrawn && value==Err(job.2)); None},
     };
-    (retired,credit,removed,callback)
+    (retired,credit,removed,callback,posted,asked)
 }
 }
 }
@@ -1327,10 +1330,11 @@ fn cancelled_turn<F,W,H,O>(queue:&mut Queue<W>,observer:W,inbox:&mut Locked<F,H>
         inbox,&mut pending,join,worker,directory);
     assert(!old(queue).parked@.contains_key(queue.next));
     assert(queue.parked@ =~= old(queue).parked@);
-    let (retired,credit,discarded,signal)=live::aborted(job,parent,withdrawn);
-    let (posted,asked)=live::post(false);
+    let window=live::Closing::window(0,false);
+    let (retired,credit,discarded,signal,posted,asked)=live::aborted(job,parent,withdrawn,window,Ghost(0));
     assert(!asked);
-    posted.drain(&mut inbox.live);
+    let empty=posted.drain(&mut inbox.live,Ghost(1));
+    assert(empty.holds(0));
     (retired,credit,wake,removed.unwrap(),discarded,signal)
 }
 }

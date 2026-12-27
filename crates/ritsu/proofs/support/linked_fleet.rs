@@ -385,8 +385,11 @@ fn immediate_join<T,B,O>(packet:(bool,T,u64),steal:bool,wake:B,observer:O,reques
         assert(queue_ids(d,lane.queue@).to_set() =~= Set::<Job>::empty());
         assert(lane_represents(lane,run.workers[d],0));
     }
-    let (early,retired,parent,value)=ready_with_abort(&mut lane,&mut worker,entry.1,observer,requested,
+    let pending=crate::live::Closing::window(0,false);
+    let (early,retired,parent,value,drained,asked,reported)=ready_with_abort(
+        &mut lane,&mut worker,entry.1,observer,requested,pending,Ghost(0),
         Ghost(run),Ghost(cap),Ghost(j),Ghost(d));
+    assert(drained.holds(0) && !asked && reported==Some(lane.live));
     (serial,early,retired,parent,value,lane.live)
 }
 }
@@ -463,10 +466,12 @@ fn immediate_cancel<T,O>(packet:(bool,T,u64),steal:bool,observer:O,withdrawn:boo
         cancel_install(active,j,d,cap,withdrawn);
     }
     let mut live=if steal {thief} else {owner};
-    let (body,id,discarded,wake)=crate::live::aborted(entry,observer,withdrawn);
-    assert(serial==id);
-    let (posted,asked)=crate::live::post(false);
-    posted.drain(&mut live);
+    let window=crate::live::Closing::window(0,false);
+    let (body,id,discarded,wake,posted,asked)=crate::live::aborted(
+        entry,observer,withdrawn,window,Ghost(0));
+    assert(serial==id && !asked);
+    let empty=posted.drain(&mut live,Ghost(1));
+    assert(empty.holds(0));
     (body,id,discarded,wake,live)
 }
 }
@@ -559,8 +564,11 @@ fn boxed_result<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observe
     }
     let (result,empty)=entry.1.clear(Ghost(value));
     assert(empty.ptr==address);
-    let (early,retired,parent,output)=ready_with_abort(&mut lane,&mut worker,result,observer,requested,
+    let pending=crate::live::Closing::window(0,false);
+    let (early,retired,parent,output,drained,asked,reported)=ready_with_abort(
+        &mut lane,&mut worker,result,observer,requested,pending,Ghost(0),
         Ghost(run),Ghost(cap),Ghost(j),Ghost(d));
+    assert(drained.holds(0) && !asked && reported==Some(lane.live));
     empty.reclaim();
     (join,early,retired,parent,output,lane.live)
 }
@@ -747,11 +755,12 @@ verus! {
 // new job before the original result reaches its own observer.
 #[verifier::spinoff_prover]
 fn boxed_overlap<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observer:O,
-        busy:bool,requested:bool,count:usize,Ghost(w):Ghost<nat>,Ghost(d):Ghost<nat>,Ghost(cap):Ghost<nat>,
+        turns:Vec<(Option<B>,bool)>,busy:bool,requested:bool,count:usize,
+        Ghost(w):Ghost<nat>,Ghost(d):Ghost<nat>,Ghost(cap):Ghost<nat>,
         Ghost(j):Ghost<Job>,Ghost(other):Ghost<Job>,
         Ghost(a):Ghost<Seq<Fleet>>,Ghost(b):Ghost<Seq<(Job,Action)>>,
         Ghost(c):Ghost<Seq<Fleet>>,Ghost(e):Ghost<Seq<(Job,Action)>>)
-        ->(out:(u64,Option<B>,Option<B>,Option<O>,Option<T>,usize))
+        ->(out:(u64,Option<B>,Option<B>,Option<O>,Option<T>,usize,Vec<Option<B>>))
     requires 0<cap<=usize::MAX,steal==(w!=d),steal ==> movable,
         j==identity(w,(movable,(),serial)),
         a.len()==b.len()+1,a[0]==installed(w,d,(movable,(),serial)),
@@ -765,8 +774,10 @@ fn boxed_overlap<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observ
         c.last().workers[d].held.contains(other),requested==c.last().jobs[j].aborted,
     ensures requested==(busy || super::requested_during(e,e.len(),j)),
         out.0==serial,out.3==Some(observer),out.4==Some(value),out.5+1==count,
-        if requested {out.1==Some(wake) && out.2.is_none()}
-        else {out.1.is_none() && out.2==Some(wake)},({
+        out.6.len()==turns.len(),
+        forall|i:int|0<=i<turns.len() ==> #[trigger] out.6@[i]==displaced_route(wake,turns@,i),
+        if requested {out.1==Some(last_route(wake,turns@,turns@.len())) && out.2.is_none()}
+        else {out.1.is_none() && out.2==Some(last_route(wake,turns@,turns@.len()))},({
             let published=evolve(c.last(),j,Action::Local(Event::Wake,resolution(polling_right())));
             &&& consistent(published,cap) && !allowed(published,cap,j,Action::Release)
             &&& published.jobs[other]==c.last().jobs[other]
@@ -782,6 +793,10 @@ fn boxed_overlap<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observ
     let started=begin_after_callback(&mut worker,wake,Ghost(a),Ghost(b),Ghost(cap),Ghost(j),Ghost(d));
     assert(started.0);
     let ghost started_poll=began(a.last(),j);
+    let first=read_active(entry.1.ptr,Tracked(entry.1.block.borrow()),Tracked(entry.1.contents.borrow()));
+    assert(*first==value);
+    let log=repeated_reads(&entry.1,&mut worker,turns,Ghost(value),Ghost(wake),
+        Ghost(started_poll),Ghost(j),Ghost(d),Ghost(cap));
     let early=if busy {abort(Ghost(started_poll),Ghost(cap),Ghost(j),&mut worker)} else {None};
     let (output,cleared)=entry.1.clear(Ghost(value));
     assert(cleared.ptr==address);
@@ -805,7 +820,7 @@ fn boxed_overlap<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observ
     let (again,unused)=observe(&mut slot,None);
     assert(again==Slot::<T,O>::Taken && slot==Slot::<T,O>::Taken);
     let Slot::Finished(result)=taken else {assert(false);unreachable!()};
-    (join,signal,retired,parent,Some(result),live)
+    (join,signal,retired,parent,Some(result),live,log)
 }
 }
 
@@ -863,7 +878,8 @@ fn boxed_interrupted<T,H,O>(dst:&mut crate::Locked<T,H>,value:T,serial:u64,
     assert(plan==Some(false));
     let (token,cleared)=entry.1.clear(Ghost(value));
     assert(cleared.ptr==address);
-    let out=retire_requested(dst,(true,token,join),observer,withdrawn,Ghost(a),Ghost(b),
+    let window=crate::live::Closing::window(0,false);
+    let out=retire_requested(dst,(true,token,join),observer,withdrawn,window,Ghost(0),Ghost(a),Ghost(b),
         Ghost(cap),Ghost(j),Ghost(d),Ghost(at),Ghost(other));
     proof {
         let released=evolve(claimed_local(end,j),j,Action::Release);
@@ -872,7 +888,8 @@ fn boxed_interrupted<T,H,O>(dst:&mut crate::Locked<T,H>,value:T,serial:u64,
         assert(done.jobs[other]==released.jobs[other]);
     }
     cleared.reclaim();
-    out
+    assert(out.4.holds(0) && !out.5 && out.6==Some(dst.live));
+    (out.0,out.1,out.2,out.3)
 }
 }
 
@@ -1222,5 +1239,136 @@ fn closed_links<F,H>(lane:&mut crate::Locked<F,H>,q:&mut AdmissionDeque<(bool,F,
     let disposal=super::finish_closed(lane,&mut batch,order,drains,count,armed,Ghost(run),Ghost(w),Ghost(cap));
     assert(batch@ =~= Seq::<(bool,F,u64)>::empty());
     disposal
+}
+}
+
+use super::{interrupted_poll,poll_action,poll_marks,at_poll,settle_interrupted,settled_cancel};
+
+verus! {
+spec fn last_route<B>(initial:B,turns:Seq<(Option<B>,bool)>,n:nat)->B
+    decreases n,
+{
+    if n==0 {initial}
+    else {
+        match turns[n-1].0 {
+            None=>last_route(initial,turns,(n-1) as nat),
+            Some(wake)=>wake,
+        }
+    }
+}
+
+spec fn displaced_route<B>(initial:B,turns:Seq<(Option<B>,bool)>,i:int)->Option<B> {
+    if turns[i].0.is_some() {Some(last_route(initial,turns,i as nat))} else {None}
+}
+
+// Optional replacements are actual owned wakes, not labels. A None turn
+// keeps the current worker registration and displaces nothing.
+#[verifier::spinoff_prover]
+fn repeated_reads<T,B>(store:&Storage<T>,worker:&mut Option<Option<B>>,
+        turns:Vec<(Option<B>,bool)>,Ghost(value):Ghost<T>,Ghost(initial):Ghost<B>,
+        Ghost(f):Ghost<Fleet>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(log:Vec<Option<B>>)
+    requires store.owns(Some(value)),*old(worker)==Some(Some(initial)),
+        consistent(f,cap),running_owner(f,j,w),!f.jobs[j].aborted,!f.workers[w].closed,
+    ensures *final(worker)==Some(Some(last_route(initial,turns@,turns@.len()))),
+        log.len()==turns.len(),
+        forall|i:int|0<=i<log.len() ==> #[trigger] log@[i]==displaced_route(initial,turns@,i),
+{
+    let mut log=Vec::<Option<B>>::new();
+    for change in it: turns
+        invariant
+            it.seq()==turns@,log.len()==it.index(),
+            store.owns(Some(value)),
+            *worker==Some(Some(last_route(initial,turns@,log.len() as nat))),
+            consistent(f,cap),running_owner(f,j,w),!f.jobs[j].aborted,!f.workers[w].closed,
+            forall|i:int|0<=i<log.len() ==> #[trigger] log@[i]==displaced_route(initial,turns@,i),
+    {
+        let ghost before=log@;
+        assert(change==turns@[before.len() as int]);
+        let (again,prior)=repoll(worker,change.0,change.1,Ghost(f),Ghost(j),Ghost(w),Ghost(cap));
+        assert(again);
+        let current=read_active(store.ptr,Tracked(store.block.borrow()),Tracked(store.contents.borrow()));
+        assert(*current==value);
+        log.push(prior);
+        proof {
+            assert(*worker==Some(Some(last_route(initial,turns@,before.len()+1))));
+            assert forall|i:int|0<=i<log.len() implies
+                #[trigger] log@[i]==displaced_route(initial,turns@,i) by {
+                if i<before.len() {assert(log@[i]==before[i]);}
+                else {assert(i==before.len() && log@[i]==prior);}
+            }
+        }
+    }
+    log
+}
+
+// The same allocation survives ordinary repolls and then an interrupted
+// poll. Once aborted and notified, only retirement can claim the body.
+#[verifier::spinoff_prover]
+fn boxed_poll_history<T,H,B,O>(dst:&mut crate::Locked<T,H>,value:T,serial:u64,
+        movable:bool,steal:bool,wake:B,observer:O,withdrawn:bool,turns:Vec<(Option<B>,bool)>,
+        pending:crate::live::Closing,Ghost(prior):Ghost<usize>,
+        Ghost(w):Ghost<nat>,Ghost(d):Ghost<nat>,Ghost(cap):Ghost<nat>,
+        Ghost(j):Ghost<Job>,Ghost(idx):Ghost<nat>,
+        Ghost(a):Ghost<Seq<Fleet>>,Ghost(b):Ghost<Seq<(Job,Action)>>)
+        ->(out:(Option<B>,T,Option<O>,Result<Option<O>,u64>,Slot<u64,O>,
+            crate::live::Closing,bool,Option<usize>,Vec<Option<B>>))
+    requires 0<cap<=usize::MAX,steal==(w!=d),steal ==> movable,
+        j==identity(w,(movable,(),serial)),a.len()==b.len()+1,idx < b.len(),
+        a[0]==began(installed(w,d,(movable,(),serial)),j),
+        follows(a,b,cap),forall|i:int|0<=i<b.len() ==> #[trigger] poll_action(a[i],j,b[i].0,b[i].1),
+        b[idx as int]==(j,Action::Request),!poll_marks(b,j,idx).requested,
+        poll_marks(b,j,b.len()).woken,poll_marks(b,j,b.len()).suspended,
+        lane_represents(*old(dst),a.last().workers[d],prior),pending.holds(prior),
+    ensures out.0==Some(last_route(wake,turns@,turns@.len())),out.1==value,
+        out.8.len()==turns.len(),
+        forall|i:int|0<=i<turns.len() ==> #[trigger] out.8@[i]==displaced_route(wake,turns@,i),
+        final(dst).live+prior+1==old(dst).live,final(dst).queue@==old(dst).queue@,
+        out.5.holds(0),!out.5.armed(),out.6==pending.armed(),out.7==Some(final(dst).live),
+        if withdrawn {
+            out.2==Some(observer) && out.3==Err(serial) && out.4==Slot::<u64,O>::Taken
+        } else {
+            out.2.is_none() && out.3==Ok(Some(observer)) && out.4==Slot::<u64,O>::Finished(serial)
+        },({
+            let done=settled_cancel(a.last(),j,withdrawn);
+            &&& consistent(done,cap) && lane_represents(*final(dst),done.workers[d],0)
+            &&& done.jobs[j].rights.destroyed==1 && done.jobs[j].rights.written==1
+            &&& super::represents(done.jobs[j].rights,out.4)
+        }),
+{
+    let packet=(movable,Storage::create(value),serial);
+    let ghost address=packet.1.ptr;
+    let ghost active=installed(w,d,packet);
+    let (entry,join,owner,thief)=issue_and_claim(packet,steal,Ghost(w),Ghost(d),Ghost(cap));
+    let ghost cuts=seq![active];
+    let ghost events=Seq::<(Job,Action)>::empty();
+    let mut worker=Some(None::<B>);
+    proof {
+        assert(j==identity(w,packet));
+        just_installed(packet,w,d);
+        assert(follows(cuts,events,cap));
+    }
+    let started=begin_after_callback(&mut worker,wake,Ghost(cuts),Ghost(events),
+        Ghost(cap),Ghost(j),Ghost(d));
+    assert(started.0);
+    let seen=read_active(entry.1.ptr,Tracked(entry.1.block.borrow()),Tracked(entry.1.contents.borrow()));
+    assert(*seen==value);
+    proof {
+        assert(a[0]==began(active,j));
+        assert(a[0].jobs[j].rights==polling_right());
+        assert(at_poll(a[0],j,d,poll_marks(b,j,0)));
+        assert(a.last()==a[b.len() as int]);
+    }
+    let log=repeated_reads(&entry.1,&mut worker,turns,Ghost(value),Ghost(wake),
+        Ghost(a[0]),Ghost(j),Ghost(d),Ghost(cap));
+    let signal=interrupted_poll(&mut worker,Ghost(a),Ghost(b),Ghost(cap),Ghost(j),Ghost(d),Ghost(idx));
+    let plan=worker_plan(&worker,false);
+    assert(plan==Some(false));
+    let (token,cleared)=entry.1.clear(Ghost(value));
+    assert(cleared.ptr==address);
+    let out=settle_interrupted(dst,&mut worker,(movable,token,join),observer,withdrawn,
+        pending,Ghost(prior),signal,Ghost(a.last()),Ghost(cap),Ghost(j),Ghost(d));
+    cleared.reclaim();
+    (out.0,out.1,out.2,out.3,out.4,out.5,out.6,out.7,log)
 }
 }

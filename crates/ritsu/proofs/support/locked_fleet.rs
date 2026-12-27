@@ -239,16 +239,18 @@ proof fn callback_excludes_fifo<F,H>(states:Seq<Fleet>,events:Seq<(Job,Action)>,
 // recheck, a single physical release retires the installed identity.
 // The next consumer sees no other pending credits at this cut.
 #[verifier::spinoff_prover]
-fn retire_closed<F,H>(dst:&mut Locked<F,H>,Ghost(states):Ghost<Seq<Fleet>>,
+fn retire_closed<F,H>(dst:&mut Locked<F,H>,pending:crate::live::Closing,
+        Ghost(prior):Ghost<usize>,Ghost(states):Ghost<Seq<Fleet>>,
         Ghost(events):Ghost<Seq<(Job,Action)>>,Ghost(cap):Ghost<nat>,
         Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(at):Ghost<int>)
+        ->(out:(crate::live::Closing,bool,Option<usize>))
     requires states.len()==events.len()+1,consistent(states[0],cap),
         follows(states,events,cap),held_for_callback(states[0],j,w),
         forall|i:int|0<=i<events.len() ==> concurrent(j,events[i]),
         0<=at<states.len(),states[at].workers[w].closed,
-        lane_represents(*old(dst),states[events.len() as int].workers[w],0),
-        old(dst).queue.len()<old(dst).live,
-    ensures final(dst).closed,final(dst).live+1==old(dst).live,final(dst).queue@==old(dst).queue@,({
+        lane_represents(*old(dst),states[events.len() as int].workers[w],prior),pending.holds(prior),
+    ensures out.0.holds(0),!out.0.armed(),out.1==pending.armed(),out.2==Some(final(dst).live),
+        final(dst).closed,final(dst).live+prior+1==old(dst).live,final(dst).queue@==old(dst).queue@,({
         let end=states[events.len() as int];
         let next=evolve(end,j,Action::Release);
         &&& consistent(next,cap)
@@ -262,14 +264,16 @@ fn retire_closed<F,H>(dst:&mut Locked<F,H>,Ghost(states):Ghost<Seq<Fleet>>,
         let end=states[events.len() as int];
         callback_interval(states,events,cap,events.len(),j,w);
         assert(end.workers.contains_key(w));
-        callback_excludes_fifo(states,events,cap,events.len(),j,w,w,*old(dst),0);
+        callback_excludes_fifo(states,events,cap,events.len(),j,w,w,*old(dst),prior);
         retire_after_callback(states,events,cap,j,w,at);
         assert(ties(end,w,j));
         assert(end.workers[w].closed);
+        local_headroom(*old(dst),end,cap,j,w,prior);
         assert(end.workers[w].queued.remove(j) =~= end.workers[w].queued);
     }
-    let (posted,asked)=crate::live::post(false);
-    posted.drain(&mut dst.live);
+    let (posted,asked)=pending.add(Ghost(prior));
+    let (empty,reported)=read_outstanding(dst,posted,Ghost((prior+1) as usize));
+    (empty,asked,reported)
 }
 }
 
@@ -284,19 +288,21 @@ spec fn claimed_local(f:Fleet,j:Job)->Fleet {
 
 #[verifier::spinoff_prover]
 fn retire_requested<F,H,O>(dst:&mut Locked<F,H>,job:(bool,F,u64),observer:O,withdrawn:bool,
+        pending:crate::live::Closing,Ghost(prior):Ghost<usize>,
         Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
         Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(at):Ghost<int>,
         Ghost(other):Ghost<Job>)
-        ->(out:(F,u64,Option<O>,Option<O>))
+        ->(out:(F,u64,Option<O>,Option<O>,crate::live::Closing,bool,Option<usize>))
     requires states.len()==events.len()+1,consistent(states[0],cap),
         follows(states,events,cap),held_for_callback(states[0],j,w),
         forall|i:int|0<=i<events.len() ==> concurrent(j,events[i]),
         0<=at<events.len(),events[at]==(j,Action::Request),j==identity(j.home,job),
         j.home!=w,j!=other,states[events.len() as int].jobs.contains_key(other),
         states[events.len() as int].jobs[other].owner==j.home,
-        lane_represents(*old(dst),states[events.len() as int].workers[w],0),
-        old(dst).queue.len()<old(dst).live,!old(dst).closed,
-    ensures final(dst).live+1==old(dst).live,final(dst).queue@==old(dst).queue@,
+        lane_represents(*old(dst),states[events.len() as int].workers[w],prior),pending.holds(prior),
+        !old(dst).closed,
+    ensures out.4.holds(0),!out.4.armed(),out.5==pending.armed(),out.6==Some(final(dst).live),
+        final(dst).live+prior+1==old(dst).live,final(dst).queue@==old(dst).queue@,
         out.0==job.1,out.1==j.serial,
         if withdrawn {out.2==Some(observer) && out.3.is_none()}
         else {out.2.is_none() && out.3==Some(observer)},({
@@ -316,15 +322,16 @@ fn retire_requested<F,H,O>(dst:&mut Locked<F,H>,job:(bool,F,u64),observer:O,with
         let end=states[events.len() as int];
         callback_interval(states,events,cap,events.len(),j,w);
         assert(end.jobs[j].aborted);
+        local_headroom(*old(dst),end,cap,j,w,prior);
         abort_held(end,cap,j,w);
         assert(end.workers.contains_key(j.home));
         assert(ties(end,w,j));
         assert(end.workers[w].queued.remove(j) =~= end.workers[w].queued);
     }
-    let result=crate::live::aborted(job,observer,withdrawn);
-    let (posted,asked)=crate::live::post(false);
-    posted.drain(&mut dst.live);
-    result
+    let (body,serial,removed,signal,posted,asked)=crate::live::aborted(
+        job,observer,withdrawn,pending,Ghost(prior));
+    let (empty,reported)=read_outstanding(dst,posted,Ghost((prior+1) as usize));
+    (body,serial,removed,signal,empty,asked,reported)
 }
 }
 
@@ -548,15 +555,17 @@ verus! {
 #[verifier::spinoff_prover]
 fn ready_with_abort<F,H,R,O,B>(dst:&mut Locked<F,H>,worker:&mut Option<Option<B>>,
         value:R,observer:O,requested:bool,
+        pending:crate::live::Closing,Ghost(prior):Ghost<usize>,
         Ghost(f):Ghost<Fleet>,Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>)
-        ->(out:(Option<B>,Option<B>,Option<O>,Option<R>))
+        ->(out:(Option<B>,Option<B>,Option<O>,Option<R>,crate::live::Closing,bool,Option<usize>))
     requires consistent(f,cap),running_owner(f,j,w),!f.jobs[j].aborted,
         old(worker).is_some(),old(worker).unwrap().is_some(),
-        lane_represents(*old(dst),f.workers[w],0),old(dst).queue.len()<old(dst).live,
+        lane_represents(*old(dst),f.workers[w],prior),pending.holds(prior),
     ensures final(worker).is_none(),out.2==Some(observer),out.3==Some(value),
         if requested {out.0==old(worker).unwrap() && out.1.is_none()}
         else {out.0.is_none() && out.1==old(worker).unwrap()},
-        final(dst).live+1==old(dst).live,final(dst).queue@==old(dst).queue@,({
+        out.4.holds(0),!out.4.armed(),out.5==pending.armed(),out.6==Some(final(dst).live),
+        final(dst).live+prior+1==old(dst).live,final(dst).queue@==old(dst).queue@,({
             let before=if requested {evolve(f,j,Action::Request)} else {f};
             let done=joined_result(before,j);
             &&& consistent(done,cap)
@@ -569,11 +578,12 @@ fn ready_with_abort<F,H,R,O,B>(dst:&mut Locked<F,H>,worker:&mut Option<Option<B>
     let early=if requested {abort(Ghost(f),Ghost(cap),Ghost(j),worker)} else {None};
     proof {
         let before=if requested {evolve(f,j,Action::Request)} else {f};
+        local_headroom(*old(dst),f,cap,j,w,prior);
         complete_running(before,cap,j,w);
         assert(ties(f,w,j));
         assert(f.workers[w].queued.remove(j) =~= f.workers[w].queued);
     }
-    let (posted,asked)=crate::live::post(false);
+    let (posted,asked)=pending.add(Ghost(prior));
     let ghost waiting=slot;
     let (old_wake,signal)=resolve_pair(worker,&mut slot,value);
     proof {
@@ -584,7 +594,7 @@ fn ready_with_abort<F,H,R,O,B>(dst:&mut Locked<F,H>,worker:&mut Option<Option<B>
         conservation(ready_right(),cleared_right(),Event::Wake);
         assert(represents(cleared_right(),slot));
     }
-    posted.drain(&mut dst.live);
+    let (empty,reported)=read_outstanding(dst,posted,Ghost((prior+1) as usize));
     let callback=match signal {
         Ok(w)=>w,
         Err(_)=>{assert(false); None}
@@ -601,10 +611,8 @@ fn ready_with_abort<F,H,R,O,B>(dst:&mut Locked<F,H>,worker:&mut Option<Option<B>
         let repeated=observe_refines_consumption(taken_right(),spent,None,slot,(again,unused));
         assert(repeated==taken_right() && again==Slot::<R,O>::Taken);
     }
-    match taken {
-        Slot::Finished(v)=>(early,old_wake,callback,Some(v)),
-        _=>{assert(false); (early,old_wake,callback,None)}
-    }
+    let Slot::Finished(value)=taken else {assert(false);unreachable!()};
+    (early,old_wake,callback,Some(value),empty,asked,reported)
 }
 }
 
@@ -1283,22 +1291,108 @@ proof fn cancellation_receipt(f:Fleet,j:Job,w:nat,cap:nat,withdrawn:bool)
     }
 }
 
+// A local job is outside this owner's exact FIFO projection. Its physical
+// count therefore has room for a distinct release even with undrained credit.
+#[verifier::spinoff_prover]
+proof fn local_headroom<F,H>(lane:Locked<F,H>,f:Fleet,cap:nat,j:Job,w:nat,prior:usize)
+    requires consistent(f,cap),f.jobs.contains_key(j),f.jobs[j].owner==w,
+        f.jobs[j].local,!f.jobs[j].released,lane_represents(lane,f.workers[w],prior),
+    ensures lane.queue.len()+prior < lane.live,prior < usize::MAX,
+{
+    let owner=f.workers[w];
+    assert(f.workers.contains_key(w));
+    assert(ties(f,w,j));
+    assert(owner.held.contains(j) && !owner.queued.contains(j));
+    assert(owner.queued.subset_of(owner.held.remove(j)));
+    vstd::set_lib::lemma_len_subset(owner.queued,owner.held.remove(j));
+    let ids=queue_ids(owner.worker,lane.queue@);
+    ids.unique_seq_to_set();
+    assert(ids.len()==lane.queue.len());
+}
+
+#[verifier::spinoff_prover]
+fn settle_interrupted<F,H,B,O>(dst:&mut Locked<F,H>,worker:&mut Option<Option<B>>,
+        job:(bool,F,u64),observer:O,withdrawn:bool,
+        pending:crate::live::Closing,Ghost(prior):Ghost<usize>,
+        wake:Option<B>,Ghost(end):Ghost<Fleet>,Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>)
+        ->(out:(Option<B>,F,Option<O>,Result<Option<O>,u64>,Slot<u64,O>,
+            crate::live::Closing,bool,Option<usize>))
+    requires consistent(end,cap),held_for_callback(end,j,w),end.jobs[j].aborted,
+        old(worker).is_none(),j==identity(j.home,job),
+        lane_represents(*old(dst),end.workers[w],prior),pending.holds(prior),
+    ensures out.0==wake,final(worker).is_none(),out.1==job.1,
+        final(dst).live+prior+1==old(dst).live,final(dst).queue@==old(dst).queue@,
+        out.5.holds(0),!out.5.armed(),out.6==pending.armed(),out.7==Some(final(dst).live),
+        if withdrawn {
+            out.2==Some(observer) && out.3==Err(job.2) && out.4==Slot::<u64,O>::Taken
+        } else {
+            out.2.is_none() && out.3==Ok(Some(observer)) && out.4==Slot::<u64,O>::Finished(job.2)
+        },({
+            let claimed=claimed_local(end,j);
+            let next=evolve(claimed,j,Action::Release);
+            let done=settled_cancel(end,j,withdrawn);
+            &&& end.workers[w].closed ==> next==evolve(end,j,Action::Release)
+            &&& consistent(done,cap) && done.workers==next.workers
+            &&& done.jobs[j].rights==if withdrawn {taken_right()} else {cleared_right()}
+            &&& done.jobs[j].rights.destroyed==1 && done.jobs[j].rights.written==1
+            &&& represents(done.jobs[j].rights,out.4)
+            &&& consistent(next,cap)
+            &&& lane_represents(*final(dst),next.workers[w],0)
+            &&& forall|other:Job|other!=j && end.jobs.contains_key(other) ==>
+                #[trigger] next.jobs[other]==end.jobs[other]
+            &&& forall|lane:nat|lane!=w && end.workers.contains_key(lane) ==>
+                #[trigger] next.workers[lane]==end.workers[lane]
+            &&& next.jobs[j].released && !allowed(next,cap,j,Action::Release)
+            &&& forall|u:Rights| #![trigger dispatch(take_ticket(),Event::Begin,u)]
+                dispatch(take_ticket(),Event::Begin,u) ==>
+                    !allowed(claimed,cap,j,Action::Local(Event::Begin,u))
+        }),
+{
+    proof {
+        local_headroom(*old(dst),end,cap,j,w,prior);
+        abort_held(end,cap,j,w);
+        cancellation_receipt(end,j,w,cap,withdrawn);
+        assert(end.workers[w].worker==w);
+    }
+    let mut slot=Slot::<u64,O>::Waiting(Some(observer));
+    let removed=if withdrawn {
+        let (old,prior)=withdraw_pair(worker,&mut slot);
+        assert(old.is_none());
+        let Slot::Waiting(displaced)=prior else {assert(false);unreachable!()};
+        displaced
+    } else {None};
+    let (posted,asked)=pending.add(Ghost(prior));
+    let (stale,result)=resolve_pair(worker,&mut slot,job.2);
+    assert(stale.is_none());
+    let (empty,reported)=read_outstanding(dst,posted,Ghost((prior+1) as usize));
+    proof {
+        let done=settled_cancel(end,j,withdrawn);
+        assert(done.jobs.contains_key(j));
+        assert(sound(done.jobs[j]));
+        assert(represents(done.jobs[j].rights,slot));
+    }
+    (wake,job.1,removed,result,slot,empty,asked,reported)
+}
+
 #[verifier::spinoff_prover]
 fn finish_interrupted<F,H,B,O>(dst:&mut Locked<F,H>,worker:&mut Option<Option<B>>,
         job:(bool,F,u64),observer:O,withdrawn:bool,
+        pending:crate::live::Closing,Ghost(prior):Ghost<usize>,
         Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
         Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(idx):Ghost<nat>)
-        ->(out:(Option<B>,F,Option<O>,Result<Option<O>,u64>,Slot<u64,O>))
+        ->(out:(Option<B>,F,Option<O>,Result<Option<O>,u64>,Slot<u64,O>,
+            crate::live::Closing,bool,Option<usize>))
     requires states.len()==events.len()+1,idx < events.len(),consistent(states[0],cap),
         follows(states,events,cap),at_poll(states[0],j,w,poll_marks(events,j,0)),
         forall|i:int|0<=i<events.len() ==> #[trigger] poll_action(states[i],j,events[i].0,events[i].1),
         events[idx as int]==(j,Action::Request),!poll_marks(events,j,idx).requested,
         old(worker).is_some(),old(worker).unwrap().is_some(),
         poll_marks(events,j,events.len()).woken,poll_marks(events,j,events.len()).suspended,
-        j==identity(j.home,job),lane_represents(*old(dst),states[events.len() as int].workers[w],0),
-        old(dst).queue.len()<old(dst).live,
+        j==identity(j.home,job),lane_represents(*old(dst),states[events.len() as int].workers[w],prior),
+        pending.holds(prior),
     ensures out.0==old(worker).unwrap(),final(worker).is_none(),out.1==job.1,
-        final(dst).live+1==old(dst).live,final(dst).queue@==old(dst).queue@,
+        final(dst).live+prior+1==old(dst).live,final(dst).queue@==old(dst).queue@,
+        out.5.holds(0),!out.5.armed(),out.6==pending.armed(),out.7==Some(final(dst).live),
         if withdrawn {
             out.2==Some(observer) && out.3==Err(job.2) && out.4==Slot::<u64,O>::Taken
         } else {
@@ -1312,6 +1406,7 @@ fn finish_interrupted<F,H,B,O>(dst:&mut Locked<F,H>,worker:&mut Option<Option<B>
             &&& consistent(done,cap) && done.workers==next.workers
             &&& done.jobs[j].rights==if withdrawn {taken_right()} else {cleared_right()}
             &&& done.jobs[j].rights.destroyed==1 && done.jobs[j].rights.written==1
+            &&& represents(done.jobs[j].rights,out.4)
             &&& consistent(next,cap)
             &&& lane_represents(*final(dst),next.workers[w],0)
             &&& forall|other:Job|other!=j && end.jobs.contains_key(other) ==>
@@ -1325,23 +1420,7 @@ fn finish_interrupted<F,H,B,O>(dst:&mut Locked<F,H>,worker:&mut Option<Option<B>
         }),
 {
     let wake=interrupted_poll(worker,Ghost(states),Ghost(events),Ghost(cap),Ghost(j),Ghost(w),Ghost(idx));
-    proof {
-        let end=states[events.len() as int];
-        abort_held(end,cap,j,w);
-        cancellation_receipt(end,j,w,cap,withdrawn);
-        assert(end.workers[w].worker==w);
-    }
-    let mut slot=Slot::<u64,O>::Waiting(Some(observer));
-    let removed=if withdrawn {
-        let (old,prior)=withdraw_pair(worker,&mut slot);
-        assert(old.is_none());
-        let Slot::Waiting(displaced)=prior else {assert(false);unreachable!()};
-        displaced
-    } else {None};
-    let (posted,asked)=crate::live::post(false);
-    posted.drain(&mut dst.live);
-    let (stale,result)=resolve_pair(worker,&mut slot,job.2);
-    assert(stale.is_none());
-    (wake,job.1,removed,result,slot)
+    settle_interrupted(dst,worker,job,observer,withdrawn,pending,Ghost(prior),
+        wake,Ghost(states[events.len() as int]),Ghost(cap),Ghost(j),Ghost(w))
 }
 }
