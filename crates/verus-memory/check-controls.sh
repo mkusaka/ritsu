@@ -2701,21 +2701,6 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
 fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
-    "$IRC11_VERUS" crates/verus-memory/irc11/worker_rescan.rs
-    mkdir -p "$tmp/worker/crates"/{verus-memory,ritsu/src/runtime}
-    cp -r crates/verus-memory/{irc11,proofs} "$tmp/worker/crates/verus-memory"
-    cp crates/ritsu/src/runtime/rescan_steps.rs "$tmp/worker/crates/ritsu/src/runtime"
-    sed -i 's/let result = /let early = $notify; let result = /;s/(result, $notify)/(result, early)/' "$tmp/worker/crates/ritsu/src/runtime/rescan_steps.rs"
-    if "$IRC11_VERUS" "$tmp/worker/crates/verus-memory/irc11/worker_rescan.rs" --verify-root --verify-function exchange >"$tmp/log" 2>&1 ||
-       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-       ! grep -Fq 'out.2@==if publish' "$tmp/log"; then
-        cat "$tmp/log" >&2
-        exit 1
-    fi
-    echo 'Negative control passed: a rescan notification must follow the latch swap.'
-fi
-
-if [[ -n "${IRC11_VERUS:-}" ]]; then
     "$IRC11_VERUS" crates/verus-memory/irc11/worker_credits.rs
     dir="$tmp/credits/crates"
     mkdir -p "$dir"/{verus-memory,ritsu/src/runtime,ritsu/proofs,verus-async}

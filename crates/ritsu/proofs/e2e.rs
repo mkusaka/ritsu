@@ -292,26 +292,6 @@ fn withdrawal<T>(stop: Stop) -> (out:Result<Option<T>,()>)
     parent::join(Err(()))
 }
 }
-mod fifo {
-    include!("ticket_handoff.rs");
-    verus! {
-        pub fn roundtrip(id: u8) -> (out: u8)
-            ensures out == id,
-        {
-            let empty = [0u8; 8];
-            let full = append(empty, id);
-            let closed_queue = seal(full);
-            assert(contents(empty).len() == 0);
-            assert(contents(closed_queue)[0] == id);
-            assert(len(closed_queue) == 1);
-            assert(closed_queue@[0] == closed_queue[0]);
-            let drained = remove(closed_queue);
-            assert(closed(drained) && len(drained) == 0);
-            assert(contents(closed_queue)[0] == closed_queue[0]);
-            closed_queue[0]
-        }
-    }
-}
 mod credits {
     include!("permits.rs");
     verus! {
@@ -332,42 +312,12 @@ mod credits {
 }
 
 verus! {
-// TicketExecutor::try_spawn_result resolves a one-shot on success and
-// closes it on withdrawal. Retirement may race a previously claimed wake.
-fn ticket_delivery<T>(value: Option<T>, id: usize, peers: [u8; 8], schedule: u8)
-    -> (out: Option<T>)
-    requires fifo::valid_peers(peers, id), schedule <= 2,
-    ensures out == value,
-{
-    let ghost expected = value;
-    let mut response = channel::Cell::new();
-    let pending = response.register_check();
-    assert(pending);
-    let mut free = Vec::new();
-    free.push(id);
-    let dispatched = fifo::start_ticket(&mut free, peers);
-    assert(dispatched == id && free@.len() == 0);
-    let mut live = 1usize;
-    let closed = match value {
-        Some(v) => { response.resolve(Some(v)); false },
-        None => true,
-    };
-    let retired = fifo::finish_ticket(dispatched, schedule, &mut live, &mut free);
-    assert(live == 0 && free@ =~= seq![id]);
-    // On cancellation, observe channel close only after owner cleanup.
-    if closed { response.resolve(None); }
-    let replacement = fifo::reuse_ticket(&mut free, retired);
-    assert(replacement == id && free@.len() == 0);
-    response.consume(Ghost(expected))
-}
-
 fn admitted_delivery(id: u8, timing: Timing, cancel_first: bool) -> (out: Result<Option<u8>,()>)
     ensures out == Ok(Some(id)),
 {
-    let value = fifo::roundtrip(id);
     let available = credits::pass(cancel_first);
     assert(available == 1);
-    path(Some(value), timing, false)
+    path(Some(id), timing, false)
 }
 }
 fn main() {}
@@ -499,35 +449,5 @@ fn observer_race<T, W>(payload: Option<T>, old_waker: W, replacement: W,
         assert(wake.is_none());
         (value, previous, removed, false)
     }
-}
-}
-
-verus! {
-// Compose the reservation and reply witness with physical ticket capacity.
-// Peer completion is on a different slot. Ticket dispatch is represented
-// separately from the serial transfer, with the given valid-peer premise.
-fn stolen_ticket<T>(value:T, source:usize, destination:usize, cap:usize,
-                    peer_finishes:bool, early:bool, late:bool, abandoned:bool,
-                    id:usize, peers:[u8;8], schedule:u8)
-    -> (out:(Option<T>,Option<T>,usize))
-    requires 0 < source <= cap, destination < cap, peer_finishes ==> destination > 0,
-             fifo::valid_peers(peers, id), schedule <= 2,
-    ensures out.0 == (if early || abandoned {None} else {Some(value)}),
-            out.1 == (if !early && abandoned {Some(value)} else {None}),
-            out.2 == id,
-{
-    let mut free = Vec::new();
-    free.push(id);
-    let slot = fifo::start_ticket(&mut free, peers);
-    let (src, dst, observed, discarded) = parent::stolen_resolution(
-        value, source, destination, cap, peer_finishes, early, late, abandoned,
-    );
-    assert(src == source && dst <= destination);
-    let mut local = 1usize;
-    let retired = fifo::finish_ticket(slot, schedule, &mut local, &mut free);
-    assert(local == 0 && free@ =~= seq![id]);
-    let next = fifo::reuse_ticket(&mut free, retired);
-    assert(free@.len() == 0);
-    (observed, discarded, next)
 }
 }

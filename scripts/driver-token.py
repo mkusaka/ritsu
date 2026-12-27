@@ -374,88 +374,6 @@ def alarm_projection(template):
     return template.replace("// ALARM", code)
 
 
-def marks_projection(template):
-    source = compact((ROOT / "crates/ritsu/src/marks.rs").read_text())
-    if "constWIDTH:usize=u64::BITSasusize;" not in source:
-        raise ValueError("review mark width")
-    if body(source, "fn new(") != compact("""
-        let words = queues.div_ceil(WIDTH);
-        Self((0..words).map(|_| AtomicU64::new(0)).collect())
-    """):
-        raise ValueError("review mark capacity and zero initialization")
-    memory = ROOT / "crates/verus-memory/src"
-    orders = compact((memory / "queue_orders.rs").read_text())
-    tickets = compact((memory / "tickets.rs").read_text())
-    if ("$emit!(Acquire,AcqRel,Acquire);" not in body(orders, "macro_rules! ticket_orderings") or
-            "constSNAPSHOT:Ordering=Ordering::$load;" not in body(orders, "macro_rules! rust_ticket_orderings") or
-            "ticket_orderings!(rust_ticket_orderings);" not in tickets or
-            body(tickets, "fn is_empty(") != "self.0.load(SNAPSHOT).to_le_bytes()[7]&7==0"):
-        raise ValueError("review queue occupancy observation")
-    lane = "self.0[queue/WIDTH]"
-    mask = "1<<(queue%WIDTH)"
-    if body(source, "fn set(") != lane + ".fetch_or(" + mask + ",Ordering::Release);":
-        raise ValueError("review marked publication")
-    publication = body(source, "fn set(").replace(lane + ".fetch_or(", "word | ")
-    publication = publication.replace(mask + ",Ordering::Release);", "mask")
-    template = template.replace("// POST_MARK", publication)
-    offset = mask.split("<<", 1)[1].replace("WIDTH", "64")
-    template = template.replace("// QUEUE_MASK", f"let offset={offset} as u64; let mask=1u64<<offset;")
-    clear = lane + ".fetch_and(!(" + mask + "),Ordering::AcqRel);"
-    retire = body(source, "fn retire(")
-    if retire != clear + "ifempty(){returnfalse;}self.set(queue);true":
-        raise ValueError("review clear, recheck and repair")
-    step = (retire.replace(clear, "let cleared=word & !mask;")
-            .replace("ifempty()", "if empty ")
-            .replace("returnfalse;", "return (false,cleared | concurrent);")
-            .replace("self.set(queue);true", "(true,(cleared | concurrent) | mask)"))
-    if body(source, "fn any(") != "self.0.iter().any(|w|w.load(Ordering::Acquire)!=0)":
-        raise ValueError("review aggregate mark observation")
-    scan = body(source, "fn next(")
-    prefix = compact("""
-        let (first, low) = (from / WIDTH, (1 << (from % WIDTH)) - 1);
-        let words = self.0.len();
-        (0..=words).find_map(|step| {
-            let index = (first + step) % words;
-            let mut bits = self.0[index].load(Ordering::Acquire);
-    """)
-    suffix = "(bits!=0).then(||index*WIDTH+bits.trailing_zeros()asusize)})"
-    if not scan.startswith(prefix) or not scan.endswith(suffix):
-        raise ValueError("review cyclic mark lookup")
-    cut = scan[len(prefix):-len(suffix)]
-    if cut != "ifstep==0{bits&=!low;}elseifstep==words{bits&=low;}":
-        raise ValueError("review mark scan masks")
-    cut = (cut.replace("ifstep", "if step").replace("elseif", "else if")
-           .replace("bits&=", "bits=bits & "))
-    origin = scan.split("=(from", 1)[1].split(",", 1)[0].replace("WIDTH", "64")
-    start = "let first=from" + origin + "; let start=(from%64) as u64;"
-    index = scan.split("letindex=", 1)[1].split(";", 1)[0]
-    low = scan.split("from/WIDTH,", 1)[1].split(");letwords", 1)[0]
-    low = low.replace("1<<(from%WIDTH)", "1u64<<start")
-    pick = scan[-len(suffix):].split("then(||", 1)[1].removesuffix(")})")
-    pick = pick.replace("WIDTH", "64").replace("bits.trailing_zeros()asusize", "offset as usize")
-    pool = compact((ROOT / "crates/ritsu/src/runtime/atomic_pool.rs").read_text())
-    if body(pool, "fn pop(") != compact("""
-        for _ in 0..self.lanes.len() {
-            let lane = self.work.next(*next)?;
-            *next = advance(lane, self.lanes.len());
-            let ready = &self.lanes[lane].ready;
-            if let Some(id) = ready.try_pop() {
-                return Some(self.take(restore(lane, id)));
-            }
-            if self.work.retire(lane, || ready.is_empty()) { reveal(); }
-        }
-        None
-    """):
-        raise ValueError("review owner scan and cursor update")
-    route = compact((ROOT / "crates/ritsu/src/ticket_route.rs").read_text())
-    advance = body(route, "fn advance(").replace("ifshard", "if shard")
-    return (template.replace("// RETIRE_MARK", step).replace("// FILTER_MARK", cut)
-            .replace("// MARK_START", start)
-            .replace("// MARK_INDEX", f"let index={index};")
-            .replace("// LOW_MASK", f"let low={low};")
-            .replace("// SELECT_MARK", f"Some({pick})").replace("// ADVANCE_MARK", advance))
-
-
 def plain_edges(plain, worker):
     """The owner says where it sleeps before it parks, and a waker that saw it
     parked goes there. Loom runs the condition variable itself."""
@@ -553,7 +471,7 @@ def project():
     check_occupancy(text, worker)
     check_timers(worker)
     template = alarm_projection(template)
-    template = marks_projection(cadence(worker, template))
+    template = cadence(worker, template)
     check_plain(compact((IO / "plain.rs").read_text()), worker)
     expected = ("ifself.token.notify()&&!self.plain.wake(){"
                 "ifletSome(queue)=self.queue.upgrade(){queue.interrupt();}}")
@@ -602,14 +520,6 @@ def verify():
         path.write_text(code)
         subprocess.run([verus, path], check=True)
         for function, before, after in [
-            ("filter_mark", "bits=bits & low;", "bits=bits & !low;"),
-            ("first_mark", "Some(index*64+offset as usize)", "Some(index*64)"),
-            ("post_mark", "    word | mask\n", "    word\n"),
-            ("visit_mark", "else{shard+1}", "else{shard}"),
-            ("mark_size", "1+(count-1)/64", "count/64"),
-            ("mark_word", "let index=(first+step)%words;", "let index=first%words;"),
-            ("retire_mark", "(true,(cleared | concurrent) | mask)", "(true,cleared | concurrent)"),
-            ("retire_mark", "(false,cleared | concurrent)", "(false,cleared)"),
             ("alarm", "at<=due", "at>=due"),
             ("alarm", "at<=now", "false && at<=now"),
             ("turn", "if vacant {", "if !vacant {"),

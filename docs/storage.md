@@ -6057,9 +6057,8 @@ function in isolation and require a diagnostic at the intended site.
 The drain client now carries two distinct SC Control allocations
 through both admissions and both removals. Their actual returned
 receipts feed the existing retire_observer verifier, including
-direct weak references, optional compact relay and outstanding wake
-references. Successful peer finalization consumes only the peer's
-rights. The cancelled receipt still identifies the selected allocation
+direct weak references and the optional compact relay. Successful peer
+finalization consumes only the peer's rights. The cancelled receipt still identifies the selected allocation
 and is consumed with its original weak counts. This composition uses
 the runtime proof's Arc contract and atomic lifetime model. It does
 not verify std::sync::Arc internals or connect every wake event to a
@@ -6067,11 +6066,11 @@ concrete decrement.
 
 ### B537. Late successful upgrade after real Arena reuse
 
-A second client keeps one escaped wake and a direct abort handle
-after the pair drain. A third admitted child takes the exact retired
+A second client keeps an abort call that upgraded before the pair
+drain and has not returned, and a direct abort handle. A third admitted child takes the exact retired
 index with a higher generation. The stale Arena lookup fails while
 the old Control still accepts an upgrade. The SC request returns no
-worker callback, consumes the old wake and weak tail, and cannot
+worker callback, consumes the paused call and weak tail, and cannot
 take the successor's worker signal. The new child returns its own
 successful result before its control is released. Arena index reuse
 is explicit here. Reuse of the allocator address is not assumed.

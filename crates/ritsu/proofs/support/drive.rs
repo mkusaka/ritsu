@@ -1,57 +1,66 @@
-// scripts/drive-proof.py inserts the real admission and clock bodies.
+// scripts/drive-proof.py inserts the production bodies.
 #![allow(dead_code)]
 use vstd::prelude::*;
-include!("idle_selectors.rs");
-// CLOCK
-
-verus! {
-// An attempted call records a visit regardless of whether it finds a job.
-fn attempt(seen:&mut bool,hit:Option<u8>)->(out:Option<u8>)
-    ensures *final(seen),out==hit,
-{
-    *seen=true;
-    hit
-}
-
-fn fallback(full_scan:bool,draining:&mut bool,published:bool,
-            local_seen:&mut bool,remote_seen:&mut bool,
-            local_job:Option<u8>,remote_job:Option<u8>)->(out:Option<u8>)
-    requires !*old(local_seen),
-    ensures
-        *final(local_seen)==(full_scan || *old(draining) || published),
-        *final(draining)==(*final(local_seen) && local_job.is_some()),
-        *final(remote_seen)==(*old(remote_seen) || (full_scan && !*final(draining))),
-        out==if *final(draining) {local_job} else if full_scan {remote_job} else {None},
-{
-    // FALLBACK
-}
-
-fn iteration(pool_size:usize,mut turns:u8,mut warm:bool,mut draining:bool,published:bool,
-        first:Option<u8>,local_job:Option<u8>,remote_job:Option<u8>,
-        frame:BusyFrame)->(out:(bool,bool,BusyFrame))
-    requires pool_size>0,turns==frame.turn,turns<32,warm==frame.warm,draining==frame.draining,
-    ensures ({
-        let next=out.2;
-        let owner=BusyFrame{draining:false,visited:out.0,..frame};
-        let after=BusyFrame{draining:false,..next};
-        let peer=BusyFrame{visited:out.1,..frame};
-        &&& tick(owner,after) && delay(after)<delay(owner)
-        &&& pool_size>1 ==> tick(peer,next) && delay(next)<delay(peer)
-        &&& turns==0 ==> out.0
-        &&& pool_size>1 && warm && turns==1 && draining ==> out.1
-    }),
-{
-    let armed=false;
-    let mut local_seen=false;
-    let mut remote_seen=false;
-    // PREFERRED
-    if preferred.is_none() {
-        let _=fallback(full_scan,&mut draining,published,&mut local_seen,&mut remote_seen,
-            local_job,remote_job);
-    }
-    // TICK
-    let next=BusyFrame{turn:turns,warm,draining,visited:false,..frame};
-    (local_seen,remote_seen,next)
-}
-}
 fn main() {}
+verus! {
+// A successful transfer can return after shutdown. Stop owns the
+// uninstalled entry at destruction, never the next executor tick.
+fn checked_transfer<T>(scan:bool,job:Option<T>,closed:bool)->(out:Result<Option<T>,Option<T>>)
+    ensures out==if scan && job.is_some() && closed {Err(job)} else {Ok(job)},
+{
+    // TRANSFER_GUARD
+    Ok(job)
+}
+
+// A worker that admitted a job wakes itself again if more may follow.
+// With stealing it always scans once more before it sleeps.
+fn after_admission(more:bool,pool:Option<u8>)->(rescan:bool)
+    ensures rescan==(more || pool.is_some()),
+{
+    /*MORE*/
+}
+
+const SERVICE_LIMIT:u8=/*LIMIT*/;
+
+// A turn is due when the clock says so, at any time. That can only
+// shorten the count between two services.
+// Without a registration there is nothing to serve and the count stays.
+fn service_turn(left:&mut u8,due:bool,vacant:bool)->(served:bool)
+    requires 1<=*old(left)<=SERVICE_LIMIT,
+    ensures served==(!vacant && (*old(left)==1 || due)),
+        1<=*final(left)<=SERVICE_LIMIT,
+        served ==> *final(left)==SERVICE_LIMIT,
+        vacant ==> *final(left)==*old(left),
+        !vacant && !served ==> *final(left)+1==*old(left),
+{
+    // COUNTDOWN
+}
+
+// A returning park either served the reactor directly or took the same
+// countdown as a busy turn. A socket is registered throughout. Bound the
+// suffix since the last service at each prefix, from any initial phase.
+fn service_trace(mut phase:u8,immediate:&[bool],due:&[bool])->(serviced:bool)
+    requires 1<=phase<=SERVICE_LIMIT,due@.len()==immediate@.len(),
+    ensures immediate.len()>=SERVICE_LIMIT ==> serviced,
+{
+    let mut any=false;
+    let mut age=0u8;
+    let mut i=0usize;
+    while i<immediate.len()
+        invariant i<=immediate.len(),due@.len()==immediate@.len(),1<=phase<=SERVICE_LIMIT,
+            phase+age<=SERVICE_LIMIT,!any ==> age==i,
+        decreases immediate.len()-i,
+    {
+        if immediate[i] {
+            any=true;
+            phase=SERVICE_LIMIT;
+            age=0;
+        } else {
+            let served=service_turn(&mut phase,due[i],false);
+            if served {any=true;age=0;} else {age+=1;}
+        }
+        i+=1;
+    }
+    any
+}
+}

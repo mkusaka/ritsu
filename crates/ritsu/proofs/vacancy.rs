@@ -98,31 +98,23 @@ impl<F> SpawnError<F> {
     }
 }
 
-// The observed outcomes of a finite scan. A close after the claim
-// recovers the value as checked by atomic_fleet::submit_cut and
-// worker_reclaimed::refused_offer. Each new attempt owns the same F.
+// The observed outcomes of a finite scan. The future leaves the caller
+// only once an inbox has room. Each new attempt owns the same F.
 #[derive(Clone,Copy,PartialEq,Eq,Structural)]
-enum Offer { Closed,Full,Raced,Accepted }
+enum Offer { Closed,Full,Accepted }
 
 spec fn verdict(offers:Seq<Offer>)->Option<SpawnErrorKind> {
     if offers.contains(Offer::Accepted) {None}
     else if offers.contains(Offer::Full) {Some(SpawnErrorKind::Full)}
     else {Some(SpawnErrorKind::Closed)}
 }
-fn publish<F>(future:F,outcome:Offer)->(out:Result<F,F>)
-    requires outcome==Offer::Raced || outcome==Offer::Accepted,
-    ensures out==if outcome==Offer::Raced {Err(future)} else {Ok(future)},
-{
-    if outcome==Offer::Raced {Err(future)} else {Ok(future)}
-}
-
 fn submit<F>(input:F,offers:&Vec<Offer>)->(out:Result<F,SpawnError<F>>)
     ensures out==match verdict(offers@) {
         None=>Ok(input),
         Some(kind)=>Err(SpawnError{kind,future:input}),
     },
 {
-    let mut future=input;
+    let future=input;
     // INIT
     let mut i=0usize;
     while i<offers.len()
@@ -187,27 +179,27 @@ fn wait_cut<F,W>(queue:&mut Queue<W>,ticket:&mut Option<u64>,wake:W,
 // Modification-order indices are local to each atomic. Only the two
 // SeqCst fences are ordered together. If a read is coherence-before a
 // write then the preceding fence must precede the write's later fence.
-// The Vstd weak-atomic model does not provide this fence rule.
+// The Vstd weak-atomic model does not provide this fence rule. A free
+// entry counts returned credits that no scan has drained yet.
 struct Pair {
     registered:int, seen_count:int,
-    returned:int, seen_mask:int,
+    returned:int, seen_free:int,
     register_fence:nat, release_fence:nat,
 }
 spec fn fenced(p:Pair)->bool {
     &&& p.register_fence!=p.release_fence
-    &&& p.seen_mask<p.returned ==> p.register_fence<p.release_fence
+    &&& p.seen_free<p.returned ==> p.register_fence<p.release_fence
     &&& !cfg!(missing_register_fence_control) && p.seen_count<p.registered ==> p.release_fence<p.register_fence
 }
 
-proof fn no_double_miss<W>(p:Pair,updates:Seq<Map<u64,W>>,masks:Seq<u8>,id:u64)
+proof fn no_double_miss<W>(p:Pair,updates:Seq<Map<u64,W>>,free:Seq<nat>,id:u64)
     requires fenced(p),0<=p.registered<updates.len(),0<=p.seen_count<updates.len(),
-        0<=p.returned<masks.len(),0<=p.seen_mask<masks.len(),
+        0<=p.returned<free.len(),0<=p.seen_free<free.len(),
         updates[p.registered].contains_key(id),
-        forall|i:int|0<=i<masks.len() ==> #[trigger] masks[i]<128,
-        masks[p.returned]!=0,
-    ensures updates[p.seen_count].len()>0 || masks[p.seen_mask]!=0
+        free[p.returned]!=0,
+    ensures updates[p.seen_count].len()>0 || free[p.seen_free]!=0
         || (p.registered<p.seen_count && !updates[p.seen_count].contains_key(id))
-        || (p.returned<p.seen_mask && masks[p.seen_mask]==0),
+        || (p.returned<p.seen_free && free[p.seen_free]==0),
 {
     let m=updates[p.seen_count];
     if m.contains_key(id) {assert(m.len()>0);}
@@ -507,22 +499,21 @@ proof fn if_missing<W>(updates:Seq<Map<u64,W>>,edits:Seq<Edit<W>>,id:u64,start:i
     }
 }
 
-spec fn depleted(masks:Seq<u8>,release:int)->bool {
-    exists|k:int|release<k<masks.len() && #[trigger] masks[k]==0
+spec fn depleted(free:Seq<nat>,release:int)->bool {
+    exists|k:int|release<k<free.len() && #[trigger] free[k]==0
 }
 
 fn release_check<W>(queue:&mut Queue<W>,observed:usize,id:u64,
         Ghost(updates):Ghost<Seq<Map<u64,W>>>,Ghost(edits):Ghost<Seq<Edit<W>>>,
-        Ghost(masks):Ghost<Seq<u8>>,Ghost(p):Ghost<Pair>,Ghost(tip):Ghost<int>)
+        Ghost(free):Ghost<Seq<nat>>,Ghost(p):Ghost<Pair>,Ghost(tip):Ghost<int>)
     ->(out:Option<(u64,W)>)
     requires valid(*old(queue)),
         fenced(p),0<=p.registered<updates.len(),0<=p.seen_count<=tip<updates.len(),
         observed==updates[p.seen_count].len(),updates[p.registered].contains_key(id),
         old(queue).parked@==updates[tip],
         p.registered<=tip ==> active(updates,edits,id,p.registered,tip),
-        0<=p.returned<masks.len(),0<=p.seen_mask<masks.len(),
-        forall|i:int|0<=i<masks.len() ==> #[trigger] masks[i]<128,
-        masks[p.returned]!=0,masks[p.seen_mask]==0,
+        0<=p.returned<free.len(),0<=p.seen_free<free.len(),
+        free[p.returned]!=0,free[p.seen_free]==0,
     ensures valid(*final(queue)),final(queue).next==old(queue).next,
         match out {
             Some((key,w))=>old(queue).parked@.contains_pair(key,w)
@@ -533,7 +524,7 @@ fn release_check<W>(queue:&mut Queue<W>,observed:usize,id:u64,
             traced_wait(updates,edits,id,p.registered,tip),
         forall|i:int| p.registered<i<=tip && #[trigger] issued(updates,edits,id,i) ==>
             traced_wait(updates,edits,id,p.registered,i-1),
-        depleted(masks,p.returned)
+        depleted(free,p.returned)
         || (exists|k:int|p.registered<k<=tip && #[trigger] issued(updates,edits,id,k))
         || (out.is_some() && out.unwrap().0<=id && updates[tip].contains_key(out.unwrap().0)
             && out.unwrap().1==updates[tip][out.unwrap().0]),
@@ -549,10 +540,10 @@ fn release_check<W>(queue:&mut Queue<W>,observed:usize,id:u64,
             let prior=source_of_wait(updates,edits,id,p.registered,i-1);
             assert(observer_cut(updates,edits,id,p.registered,i-1,prior));
         }
-        if !depleted(masks,p.returned) {
-            assert forall|k:int|p.returned<=k<masks.len() implies #[trigger] masks[k]!=0 by {}
-            no_double_miss(p,updates,masks,id);
-            assert(p.seen_mask<p.returned);
+        if !depleted(free,p.returned) {
+            assert forall|k:int|p.returned<=k<free.len() implies #[trigger] free[k]!=0 by {}
+            no_double_miss(p,updates,free,id);
+            assert(p.seen_free<p.returned);
             assert(p.registered<=p.seen_count);
             assert(active(updates,edits,id,p.registered,tip));
             assert(active(updates,edits,id,p.registered,p.seen_count));
@@ -584,15 +575,15 @@ struct Line<W> {
     tip:int,
 }
 
-spec fn registered_line<W>(q:Queue<W>,seen:usize,id:u64,masks:Seq<u8>,h:Line<W>)->bool {
+spec fn registered_line<W>(q:Queue<W>,seen:usize,id:u64,free:Seq<nat>,h:Line<W>)->bool {
     let p=h.pair;
     &&& valid(q) && fenced(p)
     &&& 0<=p.registered<h.updates.len() && 0<=p.seen_count<=h.tip<h.updates.len()
     &&& seen==h.updates[p.seen_count].len() && h.updates[p.registered].contains_key(id)
     &&& q.parked@==h.updates[h.tip]
     &&& p.registered<=h.tip ==> active(h.updates,h.edits,id,p.registered,h.tip)
-    &&& 0<=p.returned<masks.len() && 0<=p.seen_mask<masks.len()
-    &&& masks[p.returned]!=0 && masks[p.seen_mask]==0
+    &&& 0<=p.returned<free.len() && 0<=p.seen_free<free.len()
+    &&& free[p.returned]!=0 && free[p.seen_free]==0
 }
 
 spec fn offered_line<W>(h:Line<W>,id:u64,out:Option<(u64,W)>)->bool {
@@ -601,12 +592,11 @@ spec fn offered_line<W>(h:Line<W>,id:u64,out:Option<(u64,W)>)->bool {
 }
 
 fn paired_release<W>(any:&mut Queue<W>,local:&mut Queue<W>,a:usize,b:usize,i:u64,j:u64,
-        Ghost(masks):Ghost<Seq<u8>>,Ghost(x):Ghost<Line<W>>,Ghost(y):Ghost<Line<W>>)
+        Ghost(free):Ghost<Seq<nat>>,Ghost(x):Ghost<Line<W>>,Ghost(y):Ghost<Line<W>>)
         ->(out:(Option<(u64,W)>,Option<(u64,W)>))
-    requires registered_line(*old(any),a,i,masks,x),registered_line(*old(local),b,j,masks,y),
+    requires registered_line(*old(any),a,i,free,x),registered_line(*old(local),b,j,free,y),
         x.pair.returned==y.pair.returned,x.pair.release_fence==y.pair.release_fence,
-        forall|k:int|0<=k<masks.len() ==> #[trigger] masks[k]<128,
-    ensures depleted(masks,x.pair.returned)
+    ensures depleted(free,x.pair.returned)
         || (offered_line(x,i,out.0) && offered_line(y,j,out.1)),
 {
     // RELEASE_LINES
@@ -855,7 +845,7 @@ verus! {
 // callbacks may have been retired through either selection or replacement.
 #[verifier::spinoff_prover]
 fn settle_oldest<W,F>(queue:&mut Queue<W>,id:u64,future:F,steps:Vec<Refresh<W>>,
-        observed:usize,replacement:W,offers:&Vec<Offer>,Ghost(masks):Ghost<Seq<u8>>,
+        observed:usize,replacement:W,offers:&Vec<Offer>,Ghost(free):Ghost<Seq<nat>>,
         Ghost(h):Ghost<Line<W>>)->(out:(Vec<(W,bool)>,W,W,Poll<Result<F,SpawnError<F>>>))
     requires valid(*old(queue)),first(old(queue).parked@,Some(id)),
         forall|i:int|0<=i<steps.len() ==> verdict(steps@[i].offers@)==Some(SpawnErrorKind::Full),
@@ -865,9 +855,8 @@ fn settle_oldest<W,F>(queue:&mut Queue<W>,id:u64,future:F,steps:Vec<Refresh<W>>,
         h.updates[h.tip]==old(queue).parked@.insert(id,current(old(queue).parked@[id],steps@,0)),
         h.pair.registered<=h.tip ==> active(h.updates,h.edits,id,h.pair.registered,h.tip),
         !(exists|k:int|h.pair.registered<k<=h.tip && #[trigger] issued(h.updates,h.edits,id,k)),
-        0<=h.pair.returned<masks.len(),0<=h.pair.seen_mask<masks.len(),
-        masks[h.pair.returned]!=0,masks[h.pair.seen_mask]==0,!depleted(masks,h.pair.returned),
-        forall|k:int|0<=k<masks.len() ==> #[trigger] masks[k]<128,
+        0<=h.pair.returned<free.len(),0<=h.pair.seen_free<free.len(),
+        free[h.pair.returned]!=0,free[h.pair.seen_free]==0,!depleted(free,h.pair.returned),
     ensures valid(*final(queue)),final(queue).next==old(queue).next,
         final(queue).parked@==old(queue).parked@.remove(id),
         out.0.len()==steps.len(),paid(old(queue).parked@[id],steps@,out.0@),
@@ -880,7 +869,7 @@ fn settle_oldest<W,F>(queue:&mut Queue<W>,id:u64,future:F,steps:Vec<Refresh<W>>,
     let ghost waiting=queue.parked@;
     assert(waiting==h.updates[h.tip]);
     let choice=release_check(queue,observed,id,Ghost(h.updates),Ghost(h.edits),
-        Ghost(masks),Ghost(h.pair),Ghost(h.tip));
+        Ghost(free),Ghost(h.pair),Ghost(h.tip));
     assert(choice.is_some());
     let (key,selected)=choice.unwrap();
     assert(waiting.contains_key(key));
@@ -1263,7 +1252,7 @@ fn locked_retry<F,W>(inbox:&mut Locked<F,W>,capacity:usize,returned:usize,
 // Project the nonempty owner case. The queue guard is held up to the
 // return cut. A local claim transfers the reservation without releasing it.
 verus! {
-fn locked_dispatch<F,W>(inbox:&mut Locked<F,W>,directory:bool,waiter:W,available:bool)
+fn locked_dispatch<F,W>(inbox:&mut Locked<F,W>,directory:bool,waiter:W)
         ->(out:(Option<(bool,F,u64)>,bool,bool))
     requires 0<old(inbox).queue.len()<=old(inbox).live,
         old(inbox).movable<=old(inbox).queue.len(),
@@ -1276,19 +1265,14 @@ fn locked_dispatch<F,W>(inbox:&mut Locked<F,W>,directory:bool,waiter:W,available
             out.0.is_none() && !out.1 && *final(inbox)==*old(inbox)
         } else {
             &&& final(inbox).waiter==if old(inbox).waiter.is_some() {old(inbox).waiter} else {Some(waiter)}
-            &&& if !available {
-                out.0.is_none() && !out.1 && final(inbox).queue@==old(inbox).queue@ &&
-                final(inbox).movable==old(inbox).movable && final(inbox).work==old(inbox).work
+            &&& out.0==Some(old(inbox).queue@[0])
+            &&& out.1==(old(inbox).queue.len()>1)
+            &&& final(inbox).queue@==old(inbox).queue@.remove(0)
+            &&& if old(inbox).queue@[0].0 {
+                final(inbox).movable+1==old(inbox).movable &&
+                final(inbox).work==(old(inbox).work && old(inbox).movable>1)
             } else {
-                &&& out.0==Some(old(inbox).queue@[0])
-                &&& out.1==(old(inbox).queue.len()>1)
-                &&& final(inbox).queue@==old(inbox).queue@.remove(0)
-                &&& if old(inbox).queue@[0].0 {
-                    final(inbox).movable+1==old(inbox).movable &&
-                    final(inbox).work==(old(inbox).work && old(inbox).movable>1)
-                } else {
-                    final(inbox).movable==old(inbox).movable && final(inbox).work==old(inbox).work
-                }
+                final(inbox).movable==old(inbox).movable && final(inbox).work==old(inbox).work
             }
         },
 {
@@ -1324,7 +1308,7 @@ fn pinned_turn<F,W,H>(queue:&mut Queue<W>,ticket:&mut Option<u64>,observer:W,
     let ghost id=ticket.unwrap();
     let (result,wake)=locked_retry(inbox,1,1,false,directory,pending,join);
     assert(inbox.queue.len()==1);
-    let (received,more,stop)=locked_dispatch(inbox,directory,worker,true);
+    let (received,more,stop)=locked_dispatch(inbox,directory,worker);
     let (displaced,relay)=cancel(queue,ticket.take());
     assert(queue.parked@ =~= old(queue).parked@.remove(id));
     (retired,wake,result,received.unwrap(),displaced,relay)
@@ -1422,7 +1406,7 @@ fn forwarded_refill<F,W,H>(queue:&mut Queue<W>,chosen:u64,id:u64,
     let (full,empty)=locked_retry(inbox,cap,0,false,directory,pending,join);
     assert(full==Poll::Pending && empty.is_none());
     assert(*pending==*old(pending));
-    let (claimed,more,stopped)=locked_dispatch(inbox,directory,worker,true);
+    let (claimed,more,stopped)=locked_dispatch(inbox,directory,worker);
     assert(claimed==Some((false,replacement,other)));
     assert(!more && !stopped && inbox.queue.len()==0);
     assert(queue.parked@ =~= initial.insert(id,again));
@@ -1572,8 +1556,8 @@ fn failed_cohort<W>(queue:&mut Queue<W>,start:u64,limit:u64,turns:Vec<(u64,W)>,l
 // The mutex scheduler publishes returned reservations as a count. Only
 // the distinction between zero and nonzero is needed by the fence proof.
 verus! {
-spec fn visible_returns(posted:Seq<usize>)->Seq<u8> {
-    Seq::new(posted.len(),|i:int|if posted[i]==0 {0u8} else {1u8})
+spec fn visible_returns(posted:Seq<usize>)->Seq<nat> {
+    Seq::new(posted.len(),|i:int|if posted[i]==0 {0nat} else {1nat})
 }
 
 spec fn drained_after(posted:Seq<usize>,p:Pair)->bool {
@@ -1592,8 +1576,8 @@ fn locked_scan<F,W,H>(queue:&mut Queue<W>,inbox:&mut Locked<F,H>,capacity:usize,
         observed==h.updates[h.pair.seen_count].len(),h.updates[h.pair.registered].contains_key(id),
         old(queue).parked@==h.updates[h.tip],
         h.pair.registered<=h.tip ==> active(h.updates,h.edits,id,h.pair.registered,h.tip),
-        0<=h.pair.returned<posted.len(),0<=h.pair.seen_mask<posted.len(),
-        posted[h.pair.returned]>0,returned==posted[h.pair.seen_mask],
+        0<=h.pair.returned<posted.len(),0<=h.pair.seen_free<posted.len(),
+        posted[h.pair.returned]>0,returned==posted[h.pair.seen_free],
     ensures valid(*final(queue)),final(queue).next==old(queue).next,
         match out.0 {
             Poll::Pending=>{
@@ -1618,10 +1602,7 @@ fn locked_scan<F,W,H>(queue:&mut Queue<W>,inbox:&mut Locked<F,H>,capacity:usize,
         Poll::Pending=>{
             assert(returned==0);
             let ghost bits=visible_returns(posted);
-            assert(bits[h.pair.returned]!=0 && bits[h.pair.seen_mask]==0);
-            assert forall|i:int|0<=i<bits.len() implies #[trigger] bits[i]<128 by {
-                assert(bits[i]==if posted[i]==0 {0u8} else {1u8});
-            }
+            assert(bits[h.pair.returned]!=0 && bits[h.pair.seen_free]==0);
             let picked=release_check(queue,observed,id,Ghost(h.updates),Ghost(h.edits),
                 Ghost(bits),Ghost(h.pair),Ghost(h.tip));
             proof {

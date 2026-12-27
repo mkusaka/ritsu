@@ -1,7 +1,8 @@
 // A panic is represented by Some(payload), cancellation by None.
 // Payload contents can be Send without being Sync or comparable.
 include!("../../verus-async/proofs/completion_queue.rs");
-include!("shared/inline_steps.rs");
+include!("shared/cleanup.rs");
+use std::task::Poll;
 
 verus! {
 struct Panics<P> {
@@ -60,8 +61,6 @@ macro_rules! checked_panics {
 panic_steps!(checked_panics);
 
 
-
-include!("../src/runtime/reply/exit_steps.rs");
 verus! {
 type ResultSlot<T,P>=Result<T,Option<P>>;
 struct Sink<T,P> {
@@ -69,18 +68,6 @@ struct Sink<T,P> {
     result:Option<ResultSlot<T,P>>,
     rejected:Option<ResultSlot<T,P>>,
     extra:Option<P>,
-}
-
-impl<T,P> Sink<T,P> {
-    fn publish(&mut self,value:ResultSlot<T,P>)
-        requires old(self).returned,old(self).result.is_none(),
-        ensures *final(self)==(Sink{result:Some(value),..*old(self)}),
-    {self.result=Some(value);}
-
-    fn dispose(&mut self,rejected:Option<ResultSlot<T,P>>,extra:Option<P>)
-        requires old(self).result.is_some(),old(self).rejected.is_none(),old(self).extra.is_none(),
-        ensures *final(self)==(Sink{rejected,extra,..*old(self)}),
-    {self.rejected=rejected;self.extra=extra;}
 }
 
 spec fn selected<T,P>(o:Sink<T,P>,poll:Option<Result<Poll<T>,P>>,destruction:Result<(),P>)->bool {
@@ -115,31 +102,9 @@ fn evaluate<T,P>(a:&mut Panics<P>,poll:Option<Result<Poll<T>,P>>)
     }
 }
 
-// The inline worker runs the same exit macro, including both reason
-// extractions and the early return which retains the reservation.
-fn inline<T,P>(credit:&mut Option<()>,poll:Option<Result<Poll<T>,P>>,destruction:Result<(),P>,
-    sink:&mut Sink<T,P>)->(out:Poll<()>)
-    requires old(credit).is_some(),!old(sink).returned,old(sink).result.is_none(),
-        old(sink).rejected.is_none(),old(sink).extra.is_none(),
-        poll==Some(Ok(Poll::Pending)) ==> destruction.is_ok(),
-    ensures selected(*final(sink),poll,destruction),
-        final(credit).is_none()==final(sink).returned,
-        out==if final(sink).returned {Poll::Ready(())}else{Poll::Pending},
-{
-    let mut a=Panics{caught:false,reported:None,later:None};
-    let input=evaluate(&mut a,poll);
-    exit_steps!(credit,input,a.take_reason(),
-        destroy:a.keeps_result(destruction),
-        unlock:(),
-        release:|_credit|{sink.returned=true;},
-        resolve:|value|sink.publish(value),
-        discard:|rejected|sink.dispose(rejected,a.later),
-    )
-}
-
-// A separate task has already returned Pending to its executor before
-// entering settle. Cancellation before the first poll has no outcome.
-fn separate<T,P>(poll:Option<Result<Poll<T>,P>>,destruction:Result<(),P>)->(out:Sink<T,P>)
+// A task has already returned Pending to its executor before entering
+// settle. Cancellation before the first poll has no outcome.
+fn terminal<T,P>(poll:Option<Result<Poll<T>,P>>,destruction:Result<(),P>)->(out:Sink<T,P>)
     requires poll!=Some(Ok(Poll::Pending)),
     ensures selected(out,poll,destruction),
 {
@@ -184,42 +149,28 @@ fn route<R>(v:R,early:bool,late:bool,abort:bool)->(out:(R,Destination))
     (value,who)
 }
 
-fn terminal<T,P>(embedded:bool,poll:Option<Result<Poll<T>,P>>,destruction:Result<(),P>)
-    ->(out:Sink<T,P>)
-    requires poll!=Some(Ok(Poll::Pending)),
-    ensures selected(out,poll,destruction),
-{
-    if embedded {
-        let mut sink=Sink{returned:false,result:None,rejected:None,extra:None};
-        let mut lease=Some(());
-        let _ = inline(&mut lease,poll,destruction,&mut sink);
-        assert(lease.is_none());
-        sink
-    } else {separate(poll,destruction)}
-}
-
-fn double_failure<P>(first:P,second:P,embedded:bool,early:bool,late:bool,abort:bool)
+fn double_failure<P>(first:P,second:P,early:bool,late:bool,abort:bool)
     ->(out:(P,P,Destination))
     ensures out.0==first,out.1==second,
         out.2==if early {Destination::Worker}else if late {Destination::Handle}else{Destination::Caller},
 {
     let (p,primary)=PPtr::new(first);
     let (q,secondary)=PPtr::new(second);
-    let sink=terminal::<(),_>(embedded,Some(Err(p)),Err(q));
+    let sink=terminal::<(),_>(Some(Err(p)),Err(q));
     let (reply,destination)=route(sink.result.unwrap(),early,late,abort);
     let value=reply.err().unwrap().unwrap().into_inner(primary);
     let retired=sink.extra.unwrap().into_inner(secondary);
     (value,retired,destination)
 }
 
-fn displaced_output<T,P>(v:T,panic:P,embedded:bool,early:bool,late:bool)
+fn displaced_output<T,P>(v:T,panic:P,early:bool,late:bool)
     ->(out:(P,T,Destination))
     ensures out.0==panic,out.1==v,
         out.2==if early {Destination::Worker}else if late {Destination::Handle}else{Destination::Caller},
 {
     let (p,owner)=PPtr::new(panic);
     let (q,output)=PPtr::new(v);
-    let sink=terminal(embedded,Some(Ok(Poll::Ready(q))),Err(p));
+    let sink=terminal(Some(Ok(Poll::Ready(q))),Err(p));
     let (reply,destination)=route(sink.result.unwrap(),early,late,false);
     let value=reply.err().unwrap().unwrap().into_inner(owner);
     let rejected=sink.rejected.unwrap().ok().unwrap().into_inner(output);
@@ -228,7 +179,7 @@ fn displaced_output<T,P>(v:T,panic:P,embedded:bool,early:bool,late:bool)
 }
 
 verus! {
-fn cancellation<P>(failure:Option<P>,embedded:bool,early:bool,late:bool)
+fn cancellation<P>(failure:Option<P>,early:bool,late:bool)
     ->(out:(Option<P>,Destination))
     ensures out.0==failure,
         out.1==if early {Destination::Worker}else if late {Destination::Handle}else{Destination::Caller},
@@ -236,13 +187,13 @@ fn cancellation<P>(failure:Option<P>,embedded:bool,early:bool,late:bool)
     match failure {
         Some(v)=>{
             let (p,owner)=PPtr::new(v);
-            let sink=terminal::<(),_>(embedded,None,Err(p));
+            let sink=terminal::<(),_>(None,Err(p));
             assert(sink.rejected==Some(Err(None)) && sink.extra.is_none());
             let (reply,destination)=route(sink.result.unwrap(),early,late,true);
             (Some(reply.unwrap_err().unwrap().into_inner(owner)),destination)
         },
         None=>{
-            let sink=terminal::<(),P>(embedded,None,Ok(()));
+            let sink=terminal::<(),P>(None,Ok(()));
             let (reply,destination)=route(sink.result.unwrap(),early,late,true);
             (reply.unwrap_err(),destination)
         },
@@ -256,7 +207,7 @@ include!("../proofs/support/collected.rs");
 // A depleted budget can postpone either probe. Later wake keys cannot
 // change the identity of the member which owns the panic payload.
 verus! {
-fn set_failure<P,K:Copy>(first:P,second:P,embedded:bool,early:bool,
+fn set_failure<P,K:Copy>(first:P,second:P,early:bool,
     queue:VecDeque<K>,key:K,before:Vec<Option<K>>,after:Vec<Option<K>>,quota:u32,left:u32)
     ->(out:(K,P,P))
     requires quota>0,left<=quota,
@@ -264,7 +215,7 @@ fn set_failure<P,K:Copy>(first:P,second:P,embedded:bool,early:bool,
 {
     let (p,owner)=PPtr::new(first);
     let (q,rejected)=PPtr::new(second);
-    let sink=terminal::<(),_>(embedded,Some(Err(p)),Err(q));
+    let sink=terminal::<(),_>(Some(Err(p)),Err(q));
     let (id,result)=completed_member(queue,key,sink.result.unwrap(),early,before,after,quota,left);
     (id,result.unwrap_err().unwrap().into_inner(owner),sink.extra.unwrap().into_inner(rejected))
 }
@@ -272,7 +223,6 @@ fn set_failure<P,K:Copy>(first:P,second:P,embedded:bool,early:bool,
 struct Child<T,P> {
     poll:Option<Result<Poll<T>,P>>,
     cleanup:Result<(),P>,
-    embedded:bool,
     before_cancel:bool,
 }
 spec fn child_outcome<T,P>(c:Child<T,P>)->ResultSlot<T,P> {
@@ -319,7 +269,7 @@ fn group_prefix<T,P,D:Fn(ResultSlot<T,P>)>(mut ids:VecDeque<u64>,mut jobs:VecDeq
         let ghost prior=ready@;
         let job=take_ready(&mut jobs).unwrap();
         assert(job==all[prior.len() as int]);
-        let sink=terminal(job.embedded,job.poll,job.cleanup);
+        let sink=terminal(job.poll,job.cleanup);
         assert(sink.result==Some(child_outcome(job)));
         let (id,result)=resume_front(&mut ids,sink.result.unwrap(),job.before_cancel);
         assert(id==keys[prior.len() as int]);

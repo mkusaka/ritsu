@@ -51,8 +51,8 @@ def mutex_offer():
     code = body(code, 'let mut inbox = shard.lock().unwrap();', 'drop(inbox);')
     guards, construct = split(code, 'let reservation = Reservation(Arc::downgrade(shard));')
     construct, publish = split(construct, 'admit_live(&mut inbox.live);')
-    check(construct, 'payload: Some(future), reservation: Some(reservation),',
-          'Inline::new(future,reservation);', 'let (job, join) = separate(future,reservation);')
+    check(construct, 'let (result,join)=reply::pair(); let job=Box::new(Submitted'
+          '{payload:Some(future),reservation:Some(reservation),result,});')
     guards = change(guards, 'if inbox.refusing || inbox.closed {\n                continue;',
                     'if inbox.refusing || inbox.closed {\n'
                     '                return (Err(SpawnError{kind:SpawnErrorKind::Closed,future}),None);')
@@ -75,7 +75,6 @@ def mutex_dispatch(empty=False):
     code = change(code, 'return Dispatch::Stop;', 'return (None,false,true);')
     code = change(code, 'inbox.waiter.get_or_insert_with(|| waiter.clone());',
                   'if inbox.waiter.is_none() {inbox.waiter=Some(waiter);}')
-    code = change(code, 'return Dispatch::Wait;', 'return (None,false,false);')
     code = change(code, 'inbox.queue.pop_front()', 'Some(inbox.queue.remove(0))')
     code = change(code, '!inbox.queue.is_empty()', 'inbox.queue.len()>0')
     code = change(code, 'let mut scan = false;', '')
@@ -85,7 +84,6 @@ def mutex_dispatch(empty=False):
     code = change(code, 'dir.work.clear(id);', 'inbox.work=false;')
     if empty:
         code = change(code, 'return (None,false,true);', 'return (pending,false,true);')
-        code = change(code, 'return (None,false,false);', 'return (pending,false,false);')
         code = change(code, 'let job = Some(inbox.queue.remove(0));',
                       'let job:Option<(bool,F,u64)>=None;')
         code = change(code, 'job.as_ref().unwrap().0', 'job.is_some() && job.as_ref().unwrap().0')
@@ -175,7 +173,7 @@ def root_publish():
           'queue: Arc::downgrade(&self.queue), }); let job = Job { signal: signal.clone(), future, };'
           'dispatch_steps::install_job(&mut registry.slots[id], job); drop(registry); self.queue.enqueue(signal);',
           'let mut state = self.signal.state.lock().unwrap(); *state = retire(*state);')
-    check(SPAWN, 'match dispatch(&owner, id, pool.as_ref(), cx.waker(), true) {')
+    check(SPAWN, 'match dispatch(&owner, id, pool.as_ref(), cx.waker()) {')
     check((CRATE / 'src/dispatch_steps.rs').read_text(),
           'let turn = self::choose(root, !matches!(tasks.len(), 0));',
           'match free.pop() { Some(id) => id, None => { slots.push(None); slots.len() - 1 } }')
@@ -268,12 +266,12 @@ def terminal_client():
     # Reuse the exact cleanup bodies and their existing payload contracts.
     # The linked client imports only the default worker path.
     proof = (CRATE / 'proofs/panic_payload.rs').read_text()
-    helpers = (CRATE / 'proofs/shared/inline_steps.rs').read_text()
+    helpers = (CRATE / 'proofs/shared/cleanup.rs').read_text()
     checked = 'macro_rules! checked_cleanup' + body(
         helpers, 'macro_rules! checked_cleanup', 'cleanup_steps!(checked_cleanup);')
     ledger = 'verus! {\nstruct Panics' + body(
         proof, 'verus! {\nstruct Panics', 'panic_steps!(checked_panics);')
-    sink = 'type ResultSlot' + body(proof, 'type ResultSlot', 'impl<T,P> Sink')
+    sink = 'type ResultSlot' + body(proof, 'type ResultSlot', 'spec fn selected')
     selected = 'spec fn selected' + body(proof, 'spec fn selected', 'fn evaluate')
     client = (CRATE / 'proofs/support/terminal_reply.rs').read_text()
     client = change(client, '// CLIENT_PANICS',
@@ -488,17 +486,19 @@ def project():
           'let Some(id)=self.id else{return};'
           'let(retired,forward)=self.vacancy.update(|queue|vacancy_map::remove(&mut queue.parked,id));'
           'if forward{self.vacancy.wake_oldest();}else{let _=isolated(||drop(retired));}')
-    check((RUNTIME / 'seat.rs').read_text(),
-          'self.lanes[lane].free.fetch_or(bit,LEASE_RELEASE);debug_assert_eq!(old & bit,0);'
-          'released(&self.lanes);')
-    check((RUNTIME / 'lease_steps.rs').read_text(), '$emit!(Relaxed,Acquire,Relaxed,Release);')
-    check((RUNTIME / 'atomic_pool.rs').read_text(), 'fn released(lanes:&Lanes){lanes.vacancy.released();lanes.pinned.offered();}')
+    # The credit is visible before the fence that precedes both checks, and
+    # a waiter drains it under the lock of its scan.
+    check((RUNTIME / 'return_handshake.rs').read_text(),
+          'macro_rules! publish_return {($op:ident,$state:tt)=>{{'
+          '$op!($state,pending.fetch_add(1,Ordering::Release));',
+          'if $op!($state,pending.load(Ordering::Acquire))!=0 {')
+    check(SPAWN, 'let mut inbox=shard.lock().unwrap(); if inbox.refusing || inbox.closed {continue;}'
+          'shard.returns.drain(&mut inbox.live);')
 
     check(SPAWN,
-          'for inbox in pool.iter(){inbox.close();}} for shard in self.spawner.shards.iter()'
-          '{close(shard);} self.spawner.answer_waiters();',
-          'fn answer_waiters(&self) {self.vacancy.closed(); for id in 0..self.worker_count()'
-          '{self.pinned(id).expect("worker index").closed();}}')
+          'for shard in self.spawner.shards.iter(){close(shard);} self.spawner.answer_waiters();',
+          'fn answer_waiters(&self) {self.vacancy.closed(); for shard in self.shards.iter()'
+          '{shard.pinned.closed();}}')
     admission = split(SPAWN, 'async fn admit_wait<')[1]
     initial = body(admission.split('\n}', 1)[0], 'crate::coop::checkpoint().await;', 'let mut ticket = Ticket::new(vacancy.clone());')
     initial = change(initial, 'submit(future)', 'submit(future,initial)')
@@ -510,21 +510,19 @@ def project():
     retry = change(retry, 'submit(next)', 'submit(next,offers)')
     retry = change(retry, 'future = Some(', '*future = Some(')
 
-    pool = (RUNTIME / 'atomic_pool.rs').read_text()
-    check(pool, 'return Ok(join); } Err(SpawnError::new(kind, future))')
-    check((RUNTIME / 'reply/inline.rs').read_text(),
-          'let credit = self.reservation.take(); let mut future = None::<F>;'
-          'self.runner.reclaim(&mut future); drop(credit); future.expect("unstarted future")')
-    init, step = split(body(pool, "F::Output: Send + 'static,\n{", '// Only a scheduling hint.'),
-                       'for target in targets {')
-    step = change(step, 'let inbox = &pool[target];', '')
-    step = change(step, 'inbox.refusing()', 'outcome==Offer::Closed')
-    step = change(step, 'let Some(lease) = inbox.claim() else {', 'if outcome==Offer::Full {')
-    step = change(step, 'let position = lease.position;', '')
-    step = change(step, 'let (task, join) = Inline::atomic(future, lease, inbox.wake_limit);', '')
-    step = change(step, 'if let Err(rejected) = inbox.publish(position, task, movable) {',
-                  'match publish(future,outcome) { Ok(owned)=>return Ok(owned), Err(rejected)=>{')
-    step = change(step, 'rejected.reclaim()', 'rejected') + '}'
+    # Skip what locked_submit covers. A scan ends at the first admission.
+    check(SPAWN, 'return Ok(join); } Err(SpawnError::new(kind,future))')
+    init, step = split(body(body(SPAWN, '    fn submit<F, O: Observer>(', '\n    }'), "F::Output: Send + 'static,\n    {",
+                            '\n        }\n        Err('), 'for id in targets {')
+    closed, step = split(step, 'if inbox.refusing || inbox.closed {')
+    check(closed, 'let shard=&self.shards[id]; let mut inbox=shard.lock().unwrap();')
+    step = 'if outcome==Offer::Closed {' + step
+    step = change(step, 'shard.returns.drain(&mut inbox.live);', '')
+    step = change(step, 'inbox.live == self.capacity', 'outcome==Offer::Full')
+    step, admit = split(step, 'let reservation = Reservation(Arc::downgrade(shard));')
+    if not admit.rstrip().endswith('return Ok(join);'):
+        raise ValueError('review the end of an admission')
+    step += 'return Ok(future);'
 
     protocol = (ROOT / 'crates/verus-async/proofs/shared/vacancy.rs').read_text()
     minimum = (ROOT / 'crates/verus-async/proofs/shared/first_waiter.rs').read_text()
@@ -549,13 +547,13 @@ def project():
           'admit_wait(&self.vacancy, future, |f| self.spawn_observed(f)).await',
           'Some(line) => admit_wait(line, future, |f| self.spawn_on(worker,f)).await',
           'Some(line) => admit_wait(line, future, |f| self.spawn_preferred(worker,f)).await')
-    lines = body(pool, 'fn released(lanes: &Lanes) {', '\n}')
+    lines = 'shard.vacancy.released();shard.pinned.offered();'
     for name, action, out, queue, count, key, h in [
             ('vacancy', 'released', 'general', 'any', 'a', 'i', 'x'),
             ('pinned', 'offered', 'pinned', 'local', 'b', 'j', 'y')]:
-        lines = change(lines, f'lanes.{name}.{action}();',
+        lines = change(lines, f'shard.{name}.{action}();',
                        f'let {out}=release_check({queue},{count},{key},Ghost({h}.updates),'
-                       f'Ghost({h}.edits),Ghost(masks),Ghost({h}.pair),Ghost({h}.tip));')
+                       f'Ghost({h}.edits),Ghost(free),Ghost({h}.pair),Ghost({h}.tip));')
     code = change(code, '// RELEASE_LINES', lines)
     for key, text in [('ENTRY', initial), ('INIT', init), ('STEP', step), ('RETRY', retry),
                       ('FULL', body(ERROR, 'pub fn is_full(&self) -> bool {', '\n    }')),
@@ -835,8 +833,7 @@ if __name__ == '__main__':
             ('*ticket = Some(*next);', '*ticket = None;', 'assign', 'postcondition not satisfied'),
             ('None => (None, true),', 'None => (None, false),', 'remove', 'postcondition not satisfied'),
             ('*future = Some(error.into_inner());', '', 'retry', 'postcondition not satisfied'),
-            ('future = rejected;', 'return Err(SpawnError{kind,future:rejected});',
-             'submit', 'postcondition not satisfied'),
+            ('return Ok(future);', 'continue;', 'submit', 'invariant not satisfied'),
             ('        return tip;', '        return start;', 'source_of_wait', 'postcondition not satisfied'),
             ('if observed!=0 {', 'if observed>1 {', 'release_check', 'postcondition not satisfied'),
             ('(batch,calls)', 'if calls.len()>0 {let _=calls.pop();}(batch,calls)',

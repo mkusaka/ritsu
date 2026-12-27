@@ -539,12 +539,12 @@ verus! {
 fn reclaim_pair<T,E>(
     tasks:&mut Arena<Member<(Control,Option<Option<u64>>),Result<T,E>>>,
     queue:&mut VecDeque<Key>,first:u64,second:u64,cancel:E,value:T,
-    direct:usize,compact:usize,upgraded:bool,escaped:usize,
+    direct:usize,compact:usize,upgraded:bool,
 )->(out:(u64,u64,Ghost<Seq<usize>>))
     requires consistent(old(tasks),Seq::empty(),Set::empty()),
         old(tasks).slots.len()==0,old(queue)@.len()==0,
         first!=second,direct<usize::MAX,compact<usize::MAX,
-        direct>0 || compact>0,escaped<=usize::MAX-5,
+        direct>0 || compact>0,
     ensures out.0==second,out.1==first,
         consistent(final(tasks),out.2@,Set::empty()),
         final(queue)@.len()==0 && final(tasks).len==0,
@@ -557,14 +557,14 @@ fn reclaim_pair<T,E>(
     let peer_name=completed.identity(Ghost(second),0);
     let target_name=cancelled.identity(Ghost(first),direct);
     assert(peer_name!=target_name);
-    let done=retire_observer(completed,peer_name,0,0,false,false,0);
-    let retired=retire_observer(cancelled,target_name,direct,compact,upgraded,true,escaped);
+    let done=retire_observer(completed,peer_name,0,0,false);
+    let retired=retire_observer(cancelled,target_name,direct,compact,upgraded);
     (done,retired,Ghost(free))
 }
 }
 
 verus! {
-// Keep an escaped wake and one direct weak right on the retired
+// Keep an unfinished abort call and one direct weak right on the retired
 // child while the same Arena index is assigned to a new receipt.
 #[verifier::spinoff_prover]
 fn reused_abort<T,E>(
@@ -583,7 +583,7 @@ fn reused_abort<T,E>(
     let peer=Control::allocate(second,0);
     let ((_,completed,_),(stale,cancelled,_),Ghost(free))=
         drain_pair(tasks,queue,target,peer,cancel,value,Some(first),Some(second));
-    let done=retire_observer(completed,second,0,0,false,false,0);
+    let done=retire_observer(completed,second,0,0,false);
     let retained=physical_control::Tail::drain(cancelled,Ghost(first));
     let fresh=Control::allocate(third,0);
     let mut waiter=None::<u8>;
@@ -611,7 +611,7 @@ fn reused_abort<T,E>(
     let (last,joined)=consume_front(tasks,queue,false,Ghost(rest),Ghost(live));
     assert(last==key && joined.is_some());
     let ((control,_),answer)=joined.unwrap();
-    let released=retire_observer(control,third,0,0,false,false,0);
+    let released=retire_observer(control,third,0,0,false);
     assert(released==third && done==second);
     let ghost after=recycle(rest,key.index,key.generation);
     proof {assert(live.remove(key.index) =~= empty);}

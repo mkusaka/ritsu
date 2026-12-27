@@ -1,5 +1,5 @@
 // Physical lifetime witness for the two strong rights and arbitrary weak
-// cancellation handles of an inline remote task. The counters represent
+// cancellation handles of a remote task. The counters represent
 // the Arc contract. They are not a proof of the standard library's Arc.
 include!("../../verus-memory/proofs/strong.rs");
 use vstd::atomic::PermissionUsize;
@@ -67,49 +67,17 @@ impl Control {
 
     // A split abort handle may upgrade before both releases, or pause
     // after reading the count until both releases have completed.
-    pub fn retire(self,id:u64,external:usize,upgrade:bool,embedded:bool,escaped:usize)->(out:u64)
-        requires self.live(id,external),escaped<=usize::MAX-5,!embedded ==> escaped==0,
+    pub fn retire(self,id:u64,external:usize,upgrade:bool)->(out:u64)
+        requires self.live(id,external),
         ensures out==id,
     {
         let Control{p,owned:Tracked(mut owned),strong:Tracked(mut strong),weak:Tracked(mut weak)}=self;
         let header=p.borrow_mut(Tracked(&mut owned));
-        // An embedded worker holds a self-waker until disarm. The
-        // control cell remains alive even after both task rights are
-        // consumed if application code still holds wake references.
         let mut worker=Some(None::<u64>);
-        if embedded {
-            let old=header.owners.fetch_add(Tracked(&mut strong),1);
-            assert(old==2);
-            // One context waker remains on the owner stack separately
-            // from the stored worker registration until the poll returns.
-            let context=header.owners.fetch_add(Tracked(&mut strong),1);
-            assert(context==3);
-            let installed=arm(&mut worker,id);
-            assert(installed==(true,None::<u64>));
-        }
-        let base=if embedded {4usize}else{2usize};
-        let mut n=0usize;
-        while n<escaped
-            invariant n<=escaped, escaped<=usize::MAX-5,2<=base<=4,
-                strong.value()==base+n,header.owners.id()==strong.id(),
-            decreases escaped-n,
-        {
-            let old=header.owners.fetch_add(Tracked(&mut strong),1);
-            assert(old>0);
-            n+=1;
-        }
         let payload=header.marker.take().unwrap();
-        if let Some(tag)=disarm(&mut worker) {
-            assert(embedded && tag==payload);
-            let old=header.owners.fetch_sub(Tracked(&mut strong),1);
-            assert(old>2);
-        }
+        let callback=disarm(&mut worker);
         let duplicate=disarm(&mut worker);
-        if embedded {
-            let context=header.owners.fetch_sub(Tracked(&mut strong),1);
-            assert(context==escaped+3);
-        }
-        assert(duplicate.is_none() && strong.value()==escaped+2);
+        assert(callback.is_none() && duplicate.is_none());
         let seen=header.owners.load(Tracked(&strong));
         let next=retained(seen).unwrap();
         let held=upgrade && external>0;
@@ -125,28 +93,6 @@ impl Control {
             assert(!final_owner && header.marker.is_none());
             let old=header.owners.fetch_sub(Tracked(&mut strong),1);
             final_owner=owns_allocation(old);
-        }
-        assert(final_owner==(escaped==0));
-        while n>0
-            invariant n==strong.value(),final_owner==(n==0),n<=escaped,escaped<=usize::MAX-5,
-                header.owners.id()==strong.id(),header.marker.is_none(),worker.is_none(),
-            decreases n,
-        {
-            // An upgrade while stale wakes keep storage alive cannot
-            // find a worker callback or resurrect an empty body.
-            if external>0 {
-                let now=header.owners.load(Tracked(&strong));
-                let added=retained(now).unwrap();
-                let ok=header.owners.compare_exchange(Tracked(&mut strong),now,added);
-                assert(ok.is_ok());
-                let stale=disarm(&mut worker);
-                assert(stale.is_none());
-                let prev=header.owners.fetch_sub(Tracked(&mut strong),1);
-                assert(prev>1);
-            }
-            let prev=header.owners.fetch_sub(Tracked(&mut strong),1);
-            final_owner=owns_allocation(prev);
-            n-=1;
         }
         assert(final_owner);
         assert(strong.value()==0);
@@ -186,16 +132,16 @@ verus! {
 // The optional relay is shared even by repeated compact splits. Only
 // the observer and successful upgrades own a strong relay reference.
 // All other relay holders survive destruction of the full control cell.
-pub fn retire_observer(control:Control, id:u64, direct:usize, compact:usize, upgrade:bool,embedded:bool,escaped:usize)
+pub fn retire_observer(control:Control, id:u64, direct:usize, compact:usize, upgrade:bool)
     -> (out:u64)
-    requires control.live(id,direct),compact<usize::MAX,escaped<=usize::MAX-5,!embedded ==> escaped==0,
+    requires control.live(id,direct),compact<usize::MAX,
     ensures out==id,
 {
     if compact==0 {
-        return control.retire(id,direct,upgrade,embedded,escaped);
+        return control.retire(id,direct,upgrade);
     }
     let (target,tail)=drain_relay(control,id,direct,compact,upgrade);
-    let identity=target.retire(id,direct,upgrade,embedded,escaped);
+    let identity=target.retire(id,direct,upgrade);
     finish_relay(tail,compact);
     identity
 }
@@ -284,8 +230,9 @@ pub fn finish_relay(tail:RelayTail,compact:usize)
 }
 
 verus! {
-// Split final task cleanup from the last escaped wake and direct abort
-// handle. This linear value can cross a physical seat reuse.
+// Split final task cleanup from an abort call that upgraded its handle
+// before the task ended and has not returned. The same handle is still
+// alive. This linear value can cross the reuse of an arena index.
 pub struct Tail {
     control:Control,
     worker:Option<Option<u64>>,
@@ -312,22 +259,20 @@ impl Tail {
         let tag=header.marker.unwrap();
         let mut worker=Some(None::<u64>);
         let armed=arm(&mut worker,tag);
-        let installed=header.owners.fetch_add(Tracked(&mut strong),1);
-        let escaped=header.owners.fetch_add(Tracked(&mut strong),1);
-        assert(armed.0 && installed==2 && escaped==3);
+        let paused=header.owners.fetch_add(Tracked(&mut strong),1);
+        assert(armed.0 && paused==2);
         let marker=header.marker.take().unwrap();
         let callback=disarm(&mut worker);
         assert(callback==Some(marker));
-        let registered=header.owners.fetch_sub(Tracked(&mut strong),1);
         let executor=header.owners.fetch_sub(Tracked(&mut strong),1);
         let observer=header.owners.fetch_sub(Tracked(&mut strong),1);
-        assert(registered==4 && executor==3 && observer==2);
+        assert(executor==3 && observer==2);
         Tail{control:Control{p,owned:Tracked(owned),strong:Tracked(strong),weak},worker,marker}
     }
 }
 
-// A stale abort can still acquire a strong reference until the
-// escaped wake is dropped. Neither path can obtain the old callback.
+// A second stale abort can still acquire a strong reference until the
+// paused call returns. Neither call can obtain the old callback.
 pub fn request_after_reuse(tail:Tail,Ghost(name):Ghost<u64>)->(out:(u64,Option<u64>))
     requires tail.drained(name),
     ensures out==(name,None::<u64>),
@@ -343,8 +288,8 @@ pub fn request_after_reuse(tail:Tail,Ghost(name):Ghost<u64>)->(out:(u64,Option<u
     let callback=disarm(&mut worker);
     assert(callback.is_none());
     let temporary=header.owners.fetch_sub(Tracked(&mut strong),1);
-    let escaped=header.owners.fetch_sub(Tracked(&mut strong),1);
-    assert(temporary==2 && escaped==1 && strong.value()==0);
+    let paused=header.owners.fetch_sub(Tracked(&mut strong),1);
+    assert(temporary==2 && paused==1 && strong.value()==0);
     let implicit=header.refs.fetch_sub(Tracked(&mut weak),1);
     assert(implicit==2 && weak.value()==1);
     let late=header.owners.compare_exchange(Tracked(&mut strong),seen,next);

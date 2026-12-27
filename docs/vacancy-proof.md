@@ -1503,8 +1503,8 @@ counts and the same pending permissions. A control replaces the arm
 with a reset. The iRC11 and Loom cases address racing publishers.
 
 The empty-queue projection of `dispatch` takes the same production prefix
-as the nonempty claim. `dispatch_empty` distinguishes closure, no local
-slot, fixed placement, saturation and an eligible search. `empty_owner`
+as the nonempty claim. `dispatch_empty` distinguishes closure, fixed
+placement, saturation and an eligible search. `empty_owner`
 connects the waiting registration and directory update to the live worker
 count. A full owner retains the correct waiter with no pending credits
 and an armed gate. An eligible owner advertises idleness before the

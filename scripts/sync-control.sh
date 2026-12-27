@@ -357,14 +357,14 @@ http_control write_length 's/write_number(out, n, 10)/write_number(out, n, 16)/'
 http_control write_chunk 's/out.extend_from_slice(data);/();/' \
     'render($payload_arg.len() as u64,16)'
 
-# Exercise the production panic ledger with both worker layouts.
+# Exercise the production panic ledger.
 mkdir -p "$tmp/join"
-sed -e 's|include!("shared/inline_steps.rs")|include!("join_steps.rs")|' \
+sed -e 's|include!("shared/cleanup.rs")|include!("join_steps.rs")|' \
     -e 's|include!("../|include!("'"$PWD"'/crates/ritsu/proofs/../|g' \
     crates/ritsu/proofs/panic_payload.rs >"$tmp/join/panic_payload.rs"
 sed -e 's|../../src/runtime/cleanup_steps.rs|cleanup_steps.rs|' \
     -e 's|include!("../../|include!("'"$PWD"'/crates/ritsu/|g' \
-    crates/ritsu/proofs/shared/inline_steps.rs >"$tmp/join/join_steps.rs"
+    crates/ritsu/proofs/shared/cleanup.rs >"$tmp/join/join_steps.rs"
 panic_control() {
     local change=$1 expected=$2
     sed "$change" crates/ritsu/src/runtime/cleanup_steps.rs >"$tmp/join/cleanup_steps.rs"
@@ -380,11 +380,10 @@ panic_control 's/self.later = Some(payload);/self.reported = Some(payload);/' 'f
 panic_control 's/self.reported.take()/self.later.take()/' 'out==old($u).reported'
 panic_control 's/std::mem::swap(items, \&mut ready);/let _ = items;/' 'out@==old($a)@,final($a)@.len()==0'
 
-# Rebuild both wake handshakes around a mutated production macro.
+# Rebuild the return handshake around a mutated production macro.
 mkdir -p "$tmp/wake/proofs" "$tmp/wake/src/runtime"
 sed 's|include!("returns.rs")|include!("'"$PWD"'/crates/ritsu/proofs/returns.rs")|' \
     crates/ritsu/proofs/return_handshake.rs >"$tmp/wake/proofs/return_handshake.rs"
-cp crates/ritsu/proofs/rescan_handshake.rs "$tmp/wake/proofs/"
 sed '/parked_full.swap(true/{n;s/$drain;//;}' crates/ritsu/src/runtime/return_handshake.rs \
     >"$tmp/wake/src/runtime/return_handshake.rs"
 if "$verus" "$tmp/wake/proofs/return_handshake.rs" >"$tmp/log" 2>&1 ||
@@ -394,17 +393,6 @@ if "$verus" "$tmp/wake/proofs/return_handshake.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected a full worker that parks without a drain after registration.'
-
-sed -e 's/let result = \($latch.swap(true, .*\)$/let notified = $notify; let result = \1/' \
-    -e 's/(result, $notify)/(result, notified)/' crates/ritsu/src/runtime/rescan_steps.rs \
-    >"$tmp/wake/src/runtime/rescan_steps.rs"
-if "$verus" "$tmp/wake/proofs/rescan_handshake.rs" >"$tmp/log" 2>&1 ||
-    ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'old(p).right.is_some()' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected an unpark before the rescan request.'
 
 # Both direct operations must honor existing reservations even when
 # the underlying deque has a free slot or an available payload.

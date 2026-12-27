@@ -156,7 +156,7 @@ fn checked_dispatch<F,H>(inbox:&mut Locked<F,H>,directory:bool,waiter:H,
         preserve(f,cap,j,Action::Install(w));
         remove_ids(w,q,0);
     }
-    let (job,more,stop)=locked_dispatch(inbox,directory,waiter,true);
+    let (job,more,stop)=locked_dispatch(inbox,directory,waiter);
     (job.unwrap(),more)
 }
 }
@@ -3583,10 +3583,10 @@ fn recheck_lane(slots:&mut Vec<Option<PhysicalCount>>,worker:usize,cap:usize,
 }
 
 // Empty owner queue. The same dispatch prefix is checked for a
-// closed inbox, an unavailable local slot and a stealing owner.
+// closed inbox, a fixed owner and a stealing owner.
 verus! {
 #[verifier::spinoff_prover]
-fn dispatch_empty<F,H>(inbox:&mut Locked<F,H>,directory:bool,waiter:H,available:bool,
+fn dispatch_empty<F,H>(inbox:&mut Locked<F,H>,directory:bool,waiter:H,
         registered:crate::live::Closing,cap:usize,Ghost(n):Ghost<usize>)
         ->(out:(crate::live::Closing,bool,bool))
     requires old(inbox).queue.len()==0,n<=old(inbox).live<=cap,0<cap,registered.holds(n),
@@ -3596,7 +3596,7 @@ fn dispatch_empty<F,H>(inbox:&mut Locked<F,H>,directory:bool,waiter:H,available:
         final(inbox).waiter==if old(inbox).closed || old(inbox).waiter.is_some()
             {old(inbox).waiter} else {Some(waiter)},
         final(inbox).idle==(old(inbox).idle || out.1),
-        if old(inbox).closed || !available || !directory {
+        if old(inbox).closed || !directory {
             !out.1 && out.0==registered && final(inbox).live==old(inbox).live
         } else {
             &&& out.1==(old(inbox).live<cap || n>0)
@@ -3634,7 +3634,7 @@ fn empty_owner<F,H>(inbox:&mut Locked<F,H>,waiter:H,pending:crate::live::Closing
         worker_scan(book,w,cap as nat);
         assert(c.0==inbox.live);
     }
-    let (after,scan,_)=dispatch_empty(inbox,true,waiter,true,pending,cap,Ghost(c.1));
+    let (after,scan,_)=dispatch_empty(inbox,true,waiter,pending,cap,Ghost(c.1));
     proof {
         let next=restart(book,w,cap as nat);
         balanced_at(next,w,cap as nat);

@@ -61,40 +61,14 @@ def project():
                     r'let mut ticket = Ticket::new\(self\.spawner\.vacancy\.clone\(\)\);\s*'
                     r'loop \{([\s\S]*?)\n        \}\n    \}')
     drain = change(drain, 'ticket.register(waker.clone());', 'registered=true;')
-    drain = change(drain, 'self.spawner.vacated()', 'observe(registered,seats)')
-    drain = change(drain, 'return Some(seats);', 'return Decision::Held(seats);')
+    drain = change(drain, 'self.spawner.vacated()', 'observe(registered,vacant)')
     drain = change(drain, 'bell.wait(deadline)',
                    '(match check_bell(rung,expired) {Some(b)=>b,None=>return Decision::Wait})')
-    drain = change(drain, 'return None;', 'return Decision::Timeout;') + 'Decision::Retry'
-    stop = capture(r'let seats = self\.drain\(end\);\s*let end = deadline\(limit\);'
-                   r'([\s\S]*?)self\.finish\(end\)')
-    stop = change(stop, 'self.stop();', 'stopped=true;')
-    stop = change(stop, 'drop(seats);', 'let result=release(seats,stopped);') + 'result'
-    for key, value in [('RING', ring), ('BELL', bell), ('DRAIN', drain), ('STOP', stop)]:
+    drain = change(drain, 'return;', 'return Decision::Done;') + 'Decision::Retry'
+    # Admission stays refused, so nothing has to be held until the stop.
+    capture(r'(self\.drain\(end\);\s*let end = deadline\(limit\);\s*self\.stop\(\);\s*self\.finish\(end\))')
+    for key, value in [('RING', ring), ('BELL', bell), ('DRAIN', drain)]:
         code = change(code, '// ' + key, value)
-    atomic = (CRATE / 'src/runtime/atomic_pool.rs').read_text()
-    match = re.search(r'pub\(super\) fn claim_all\(pool: &\[Inbox\]\) -> Option<Vec<Lease>> \{\s*'
-                      r'if !pool\.iter\(\)\.all\(Inbox::vacant\) \{\s*return None;\s*\}\s*'
-                      r'seal\(pool, true\);\s*let mut held = Vec::new\(\);\s*for inbox in pool \{([\s\S]*?)\n    \}\s*'
-                      r'Some\(held\)\s*\}', atomic)
-    if not match:
-        raise ValueError("review all-seat reservation")
-    claim = change(match[1], 'let before = held.len();', 'let before = prefix.len();')
-    claim = change(claim, 'held.extend(std::iter::from_fn(|| inbox.claim()));',
-                   'let size=before+claims.len(); let held=(prefix,claims);')
-    claim = change(claim, 'held.len()', 'size')
-    # Sealing stops growth, so the seats with storage are all there are.
-    if re.sub(r'\s+', '', '''let growth = self.growth.lock().unwrap();
-            if growth.closed || growth.sealed { return false; }''') not in re.sub(r'\s+', '', atomic):
-        raise ValueError("review growth under the seal")
-    claim = change(claim, 'inbox.seats()', 'capacity')
-    claim = change(claim, 'seal(pool, false);', '')
-    claim = change(claim, 'drop(held);', 'let returned=held; released=true;')
-    claim = change(claim, 'Idle::published();', 'let published=advertise(released);')
-    claim = change(claim, 'for inbox in pool {\n                inbox.signal(false);\n            }',
-                   'assert(published);')
-    claim = change(claim, 'return None;', 'return Err(returned);') + '\n    Ok(held)'
-    code = change(code, '// CLAIM', claim)
 
     def extract(source, start, end):
         if source.count(start) != 1 or end not in source.split(start)[1]:
@@ -107,10 +81,10 @@ def project():
     apply = extract(steps, 'fn apply_returns(live: &mut usize, count: usize) {', '\n            }')
     runtime = (CRATE / 'src/runtime.rs').read_text()
     locked = extract(runtime, 'let mut held = Vec::with_capacity(self.shards.len());\n'
-                     '        for shard in self.shards.iter() {', '\n        }\n        Some(Vacated::default())')
+                     '        for shard in self.shards.iter() {', '\n        }\n        true')
     locked = change(locked, 'let mut inbox = shard.lock().unwrap();', 'let mut inbox=Guard{live:rows[i].0};')
     locked = change(locked, 'shard.returns.drain(&mut inbox.live);', 'apply_returns(&mut inbox.live,rows[i].1);')
-    locked = change(locked, 'return None;', 'assert(rows@[i as int].0!=rows@[i as int].1); return false;')
+    locked = change(locked, 'return false;', 'assert(rows@[i as int].0!=rows@[i as int].1); return false;')
     code = change(code, '// SINGLE', single)
     code = change(code, '// APPLY', apply)
     return change(code, '// LOCKED', locked)
@@ -125,10 +99,7 @@ if __name__ == '__main__':
         subprocess.run([verus, path], check=True)
         for before, after, target, failure in [
             ('held.push(inbox);', '', 'locked_scan', 'invariant not satisfied'),
-            ('size - before != capacity', 'size - before > capacity', 'claim_step', 'postcondition not satisfied'),
-            ('released=true;', '', 'claim_step', 'precondition not satisfied'),
             ('registered=true;', '', 'drain_cut', 'precondition not satisfied'),
-            ('stopped=true;', '', 'finish_drain', 'precondition not satisfied'),
             ('*rung = true;', '*rung = false;', 'ring', 'postcondition not satisfied'),
             ('running[id] && Some(id) != caller', 'running[id]', 'collect', 'precondition not satisfied'),
             ('Some(id) != caller && absent(running,id)', 'absent(running,id)',

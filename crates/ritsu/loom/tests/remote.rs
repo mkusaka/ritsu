@@ -126,60 +126,6 @@ fn two_returns_racing_admission_preserve_exact_count() {
     })
 }
 
-include!("../../src/runtime/reply/inline_steps.rs");
-inline_steps!(items);
-use std::task::Poll;
-include!("../../src/runtime/reply/poll_steps.rs");
-poll_steps!(items);
-
-#[test]
-fn pending_then_terminal_consumes_body_and_credit_once() {
-    struct Probe(Arc<AtomicUsize>);
-    impl Drop for Probe {
-        fn drop(&mut self) {
-            assert_eq!(self.0.fetch_add(1, Ordering::SeqCst), 0);
-        }
-    }
-    loom::model(|| {
-        let drops = Arc::new(AtomicUsize::new(0));
-        let allocation = Arc::new((
-            Mutex::new(Some(Probe(drops.clone()))),
-            Mutex::new((Some(None::<u8>), Slot::<Option<usize>, u8>::Waiting(None))),
-        ));
-        let owner = allocation.clone();
-        let child = thread::spawn(move || {
-            let mut credit = Some(());
-            let (run, _) = arm(&mut owner.1.lock().unwrap().0, 1);
-            if run {
-                assert_eq!(
-                    settle_poll(&mut credit, Some(Ok(Poll::<usize>::Pending)), ()),
-                    None
-                );
-                assert!(credit.is_some());
-                assert!(owner.0.lock().unwrap().is_some());
-            }
-            let (poll, _) = arm(&mut owner.1.lock().unwrap().0, 2);
-            let ((), result) =
-                settle_poll(&mut credit, poll.then_some(Ok(Poll::Ready(42))), ()).unwrap();
-            let result = result.ok();
-            assert!(credit.is_none());
-            drop(owner.0.lock().unwrap().take());
-            let (worker, slot) = &mut *owner.1.lock().unwrap();
-            resolve_pair(worker, slot, result).1
-        });
-        let removed = {
-            let (worker, slot) = &mut *allocation.1.lock().unwrap();
-            withdraw_pair(worker, slot).1
-        };
-        match (removed, child.join().unwrap()) {
-            (Slot::Finished(Some(42)), Ok(None)) | (Slot::Waiting(None), Err(None | Some(42))) => {}
-            _ => panic!("missing or duplicate reply"),
-        }
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert!(allocation.0.lock().unwrap().is_none());
-    });
-}
-
 include!("../../src/runtime/cleanup_steps.rs");
 cleanup_steps!(items);
 
@@ -247,29 +193,6 @@ fn transfer_racing_both_shards_returns_the_moved_credit_only_to_destination() {
         destination.drain(&mut dst);
         assert_eq!((src, dst), (0, 0));
     });
-}
-
-reclaim_steps!(items);
-
-#[test]
-fn rejected_future_is_never_moved_after_registration() {
-    for started in [false, true] {
-        loom::model(move || {
-            let control = Arc::new(Mutex::new(Some(None)));
-            let mut body = Some(Box::new(13));
-            if started {
-                assert!(arm(&mut control.lock().unwrap(), 9u8).0);
-            }
-            let observer = control.clone();
-            let cancellation = thread::spawn(move || disarm(&mut observer.lock().unwrap()));
-            let fresh = never_started(&control.lock().unwrap());
-            let returned = reclaim_body(fresh, &mut body);
-            assert_eq!(cancellation.join().unwrap().is_some(), started);
-            assert!(!started || returned.is_none());
-            assert_ne!(returned.is_some(), body.is_some());
-            assert_eq!(*returned.or(body).unwrap(), 13);
-        });
-    }
 }
 
 // An already-running poll can return Ready despite a racing request.

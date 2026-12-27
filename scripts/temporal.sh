@@ -394,14 +394,6 @@ echo 'Rejected a coalesced release counted as resumption.'
 "$verus" "${tla_args[@]}" "$root/temporal/edge.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/cancellation.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/cursor.rs"
-"$verus" "${tla_args[@]}" "$root/temporal/repoll.rs"
-if "$verus" "${tla_args[@]}" --cfg unbounded_pending_control --verify-root --verify-function pending_reduces "$root/temporal/runnable.rs" >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'ensures task_rank(t)<task_rank(s)' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected a Pending return that preserves its entire bound'
 "$verus" "${tla_args[@]}" "$root/temporal/deadline.rs"
 
 mkdir -p "$tmp/clock/src/io" "$tmp/clock/proofs"
@@ -430,22 +422,6 @@ if "$verus" "$tmp/clock/proofs/clock_owner.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected shutdown with live timer registrations'
 
-if "$verus" "${tla_args[@]}" --cfg stuck_predecessor_control --verify-root --verify-function decrease "$root/temporal/repoll.rs" >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'driver(n)(s,t) ==> bounded' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected a stuck FIFO predecessor'
-
-if "$verus" "${tla_args[@]}" --cfg repeat_turn_control --verify-root --verify-function service_step "$root/temporal/repoll.rs" >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'round_action(n)(s,t) ==> by_turn' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected service that repeats a turn indefinitely'
-
 sed -e "s|include!(\"../../ritsu/|include!(\"$PWD/crates/ritsu/|" \
     -e 's/retire_prefix(slots,true,dispose)/retire_prefix(slots,false,dispose)/' "$recovery" >"$tmp/skipped_drain.rs"
 if "$verus" "${tla_args[@]}" "$tmp/skipped_drain.rs" >"$tmp/log" 2>&1 ||
@@ -455,22 +431,6 @@ if "$verus" "${tla_args[@]}" "$tmp/skipped_drain.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo "Rejected retaining a flight after observing its terminal drain."
-
-"$verus" "${tla_args[@]}" "$root/temporal/victim_service.rs"
-if "$verus" "${tla_args[@]}" --cfg skip_priority_control --verify-root --verify-function descent "$root/temporal/idle_scan.rs" >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'pass(peer)(s,t) ==> rank(peer,t)<rank(peer,s)' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected skipping a priority scan under available service.'
-if "$verus" "${tla_args[@]}" --cfg lost_visit_control --verify-root --verify-function advancing "$root/temporal/victim_service.rs" >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 's.visits>0 ==> effort(t)<effort(s)' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected a worker pass that loses a visit.'
 
 if "$verus" "${tla_args[@]}" --cfg count_invalid_control --verify-root --verify-function active_turn "$root/temporal/stall.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'invariant not satisfied at end of loop body' "$tmp/log" ||
@@ -516,23 +476,6 @@ if "$verus" "${tla_args[@]}" --cfg reset_due_control --verify-root --verify-func
 fi
 echo 'Rejected resetting an expired attempt without advancing.'
 
-"$verus" "${tla_args[@]}" "$root/temporal/probe.rs"
-if "$verus" "${tla_args[@]}" --cfg same_probe_control --verify-root --verify-function decreases_on_attempt "$root/temporal/probe.rs" >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'ensures rank(t)<rank(s)<=13' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected billing a repeated worker snapshot as service.'
-
-"$verus" "${tla_args[@]}" "$root/temporal/tour.rs"
-if "$verus" "${tla_args[@]}" --cfg stuck_cursor_control --verify-root --verify-function advance_tour "$root/temporal/tour.rs" >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'ensures turns(t)<turns(s)' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected a sparse worker scan that never advances.'
 shared_driver="$root/temporal/shared_driver.rs"
 "$verus" "${tla_args[@]}" "$shared_driver"
 if "$verus" "${tla_args[@]}" --cfg replenish_selected_control --verify-root --verify-function service_reduces "$shared_driver" >"$tmp/log" 2>&1 ||
@@ -563,15 +506,6 @@ for control in poll_removed_control:child_step skip_transfer_control:relay_step;
     fi
 done
 echo "Rejected repolling a removed child and dropping a selected shared notification."
-
-"$verus" "${tla_args[@]}" "$root/temporal/worker_idle.rs"
-if "$verus" "${tla_args[@]}" --cfg ignore_visit_control --verify-root --verify-function work_descent "$root/temporal/worker_service.rs" >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'ensures work_rank(t)<work_rank(s)' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected a worker transition that discards a visit.'
 
 # Single-observer cleanup must use the isolated adapter during an unwind.
 printf 'mod finish_steps;\nfn main() {}\n' >"$tmp/finish.rs"
@@ -610,27 +544,6 @@ if "$verus" "${tla_args[@]}" "$root/temporal/permit.rs" --cfg clear_withdrawal_d
     exit 1
 fi
 echo 'Rejected clearing a pending callback when a selected waiter withdraws.'
-if "$verus" "${tla_args[@]}" --cfg stale_cycle_control --verify-root --verify-function recurring_descent "$root/temporal/worker_turn.rs" >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'turn_rank(s,goal)>0 ==> turn_rank(t,goal)<turn_rank(s,goal),' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected a worker cycle that loses an epoch.'
-if "$verus" "${tla_args[@]}" --cfg resume_after_stop_control --verify-root --verify-function epoch_ceiling "$root/temporal/worker_stop.rs" >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'ensures valid_cycle(t),t.epoch<=cut,' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected resuming after terminal stop.'
-if "$verus" "${tla_args[@]}" --cfg skip_post_control --verify-root --verify-function stage "$root/temporal/worker_resolution.rs" >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'dispatch(local_rank(s,goal),s.work.tour.words)==publisher(s),' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected skipping publisher service.'
 
 # Only the selected predecessor can consume its pending reservation.
 if "$verus" "${tla_args[@]}" "$root/temporal/permit.rs" --cfg wrong_predecessor_control \
@@ -641,13 +554,6 @@ if "$verus" "${tla_args[@]}" "$root/temporal/permit.rs" --cfg wrong_predecessor_
     exit 1
 fi
 echo 'Rejected crediting a queued poll for a predecessor reservation.'
-if "$verus" "${tla_args[@]}" --cfg drive_parked_control --verify-root --verify-function idle_disabled "$root/temporal/worker_idle.rs" >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'ensures !enabled(active_role(true))(s),!enabled(active_role(false))(s),' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected charging dormant work to active service.'
 
 "$verus" "${tla_args[@]}" "$root/temporal/group.rs"
 if "$verus" "${tla_args[@]}" --cfg keep_group_due_control --verify-root --verify-function pay_group "$root/temporal/group.rs" >"$tmp/log" 2>&1 ||

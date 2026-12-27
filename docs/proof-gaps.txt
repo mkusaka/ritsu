@@ -40,7 +40,6 @@ direct  crates/ritsu-tls/src/wire.rs finish
 direct  crates/ritsu-tls/src/wire.rs poll_idle
 direct  crates/ritsu-tls/src/wire.rs register
 direct  crates/ritsu-tls/src/wire.rs wake
-direct  crates/ritsu/src/compact.rs tick
 direct  crates/ritsu/src/io/parker.rs begin
 direct  crates/ritsu/src/io/plain.rs choose
 direct  crates/ritsu/src/io/worker.rs attend
@@ -50,8 +49,6 @@ direct  crates/ritsu/src/io/worker.rs drop
 direct  crates/ritsu/src/io/worker.rs look
 direct  crates/ritsu/src/io/worker.rs new
 direct  crates/ritsu/src/io/worker.rs relocate
-direct  crates/ritsu/src/marks.rs retire
-direct  crates/ritsu/src/marks.rs set
 direct  crates/ritsu/src/process.rs launch
 direct  crates/ritsu/src/process/orphan.rs adopt
 direct  crates/ritsu/src/runtime.rs clear
@@ -61,27 +58,14 @@ direct  crates/ritsu/src/runtime.rs drop
 direct  crates/ritsu/src/runtime.rs outstanding_on
 direct  crates/ritsu/src/runtime.rs set
 direct  crates/ritsu/src/runtime.rs spawn_observed
-direct  crates/ritsu/src/runtime/atomic_pool.rs grow
-direct  crates/ritsu/src/runtime/atomic_pool.rs refuse
-direct  crates/ritsu/src/runtime/atomic_pool.rs submit
-direct  crates/ritsu/src/runtime/idle.rs leave
+direct  crates/ritsu/src/runtime.rs vacated
 direct  crates/ritsu/src/runtime/vacancy.rs update
 direct  crates/ritsu/src/supervisor.rs submit
-direct  crates/ritsu/src/ticket_executor.rs publish_claim
 model-only  crates/verus-async/temporal/connect.rs
-model-only  crates/verus-async/temporal/probe.rs
-model-only  crates/verus-async/temporal/tour.rs
-model-only  crates/verus-async/temporal/worker_idle.rs
-model-only  crates/verus-async/temporal/worker_resolution.rs
-model-only  crates/verus-async/temporal/worker_service.rs
-model-only  crates/verus-async/temporal/worker_stop.rs
-model-only  crates/verus-async/temporal/worker_turn.rs
 model-only  crates/verus-memory/irc11/queue.rs
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
 no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
 no-proof  crates/ritsu/src/io/plain.rs
-no-proof  crates/ritsu/src/marks.rs
-no-proof  crates/ritsu/src/runtime/rescan.rs
 no-proof  crates/ritsu/src/runtime/returns.rs
 no-proof  crates/ritsu/src/runtime/vacancy.rs
 no-proof  crates/verus-memory/src/shard.rs
