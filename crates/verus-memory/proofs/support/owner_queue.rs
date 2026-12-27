@@ -87,3 +87,173 @@ fn unpark_owner<T>(s:Parked<T>)->(out:T)
     removed.unwrap()
 }
 }
+
+verus! {
+spec fn credits<T>(r:&super::Rights<Counted<T>>,n:nat)->nat
+    decreases n,
+{
+    if n==0 {0nat} else {
+        credits(r,(n-1) as nat)+if super::occupied_value(r,(n-1) as u8).is_some() {1nat} else {0nat}
+    }
+}
+
+spec fn account<T>(r:&super::Rights<Counted<T>>,i:u8,p:*mut Allocation<T>,s:&Pool<T>)->bool {
+    match super::occupied_value(r,i) {
+        None=>true,
+        Some(h)=>h.ptr.as_ptr()==p && owns(s,&h.ownership@),
+    }
+}
+
+#[verifier::spinoff_prover]
+fn dispose_owners<T>(q:super::Pool<Counted<T>>,Tracked(r):Tracked<super::Rights<Counted<T>>>,
+    root:Counted<T>,Tracked(initial):Tracked<Pool<T>>)->(out:T)
+    requires super::destructible(&q,&r),linked(root.ptr.as_ptr(),&initial),
+        owns(&initial,&root.ownership@),initial.count.value()==credits(&r,7)+1,
+        forall|j:u8| j<7 ==> #[trigger] account(&r,j,root.ptr.as_ptr(),&initial),
+    ensures out==initial.credit.resource().value().value,
+{
+    let mut batch=super::dispose_pool(q,Tracked(r));
+    let tracked mut current=initial;
+    let p=root.as_ptr();
+    while batch.len()>0
+        invariant batch.len()<=7,linked(p,&current),p==root.ptr.as_ptr(),
+            current.credit.id()==initial.credit.id(),current.credit.resource()==initial.credit.resource(),
+            current.count.value()==credits(&r,batch.len() as nat)+1,
+            forall|j:int| 0<=j<batch.len() ==> #[trigger] batch@[j]==super::occupied_value(&r,j as u8),
+            forall|j:u8| j<7 ==> #[trigger] account(&r,j,p,&initial),
+            owns(&initial,&root.ownership@),
+        decreases batch.len(),
+    {
+        let ghost n=batch@.len();
+        let ghost before=current.count.value();
+        assert(credits(&r,n)==credits(&r,(n-1) as nat)+
+            (if super::occupied_value(&r,(n-1) as u8).is_some() {1nat} else {0nat})) by {
+            reveal_with_fuel(credits,2);
+        }
+        assert(batch@[n-1]==super::occupied_value(&r,(n-1) as u8));
+        assert(account(&r,(n-1) as u8,p,&initial));
+        let slot=batch.pop().unwrap();
+        if let Some(owner)=slot {
+            assert(before>=2);
+            assert(owns(&current,&owner.ownership@));
+            let Tracked(rest)=owner.release(Tracked(current),|_:T| ()).unwrap_err();
+            assert(rest.count.value()+1==before);
+            proof {current=rest;}
+        }
+    }
+    assert(current.count.value()==1);
+    root.release(Tracked(current),|v:T|->(x:T) ensures x==v, {v}).unwrap()
+}
+}
+
+verus! {
+proof fn scan_bound<T>(r:&super::Rights<Counted<T>>,n:nat)
+    ensures credits(r,n)<=n,r.owned.dom()==Set::<u8>::empty() ==> credits(r,n)==0,
+    decreases n,
+{
+    if n>0 {
+        scan_bound(r,(n-1) as nat);
+        assert(!Set::<u8>::empty().contains((n-1) as u8));
+    }
+}
+
+proof fn scan_change<T>(a:&super::Rights<Counted<T>>,b:&super::Rights<Counted<T>>,n:nat,id:u8)
+    requires n<=7,id<=7,
+        id==7 ==> b.owned==a.owned,
+        id<7 ==> b.owned.remove(id)==a.owned && b.owned.dom().contains(id),
+    ensures credits(b,n)==credits(a,n)+(if id<n {1nat} else {0nat}),
+    decreases n,
+{
+    if n>0 {
+        scan_change(a,b,(n-1) as nat,id);
+        let i=(n-1) as u8;
+        assert(i==n-1);
+        if i==id {
+            assert(!a.owned.dom().contains(id));
+            assert(super::occupied_value(a,id).is_none() && super::occupied_value(b,id).is_some());
+        } else {
+            assert(a.owned.dom().contains(i)==b.owned.dom().contains(i));
+            assert(super::occupied_value(a,i).is_some()==super::occupied_value(b,i).is_some());
+        }
+    }
+}
+
+spec fn balanced<T>(r:&super::Rights<Counted<T>>,root:&Counted<T>,s:&Pool<T>)->bool {
+    &&& linked(root.ptr.as_ptr(),s) && owns(s,&root.ownership@)
+    &&& s.count.value()==credits(r,7)+1
+    &&& forall|j:u8| j<7 ==> #[trigger] account(r,j,root.ptr.as_ptr(),s)
+}
+
+#[verifier::spinoff_prover]
+fn offer_owner<T>(q:&super::Pool<Counted<T>>,Tracked(r):Tracked<&mut super::Rights<Counted<T>>>,
+    root:&Counted<T>,Tracked(s):Tracked<Pool<T>>,pinned:bool)->(out:(bool,Tracked<Pool<T>>))
+    requires super::ready(q,old(r)),balanced(old(r),root,&s),
+    ensures super::ready(q,final(r)),balanced(final(r),root,&out.1@),
+        out.0==(!super::closed(old(r).bytes) && old(r).bits.value()!=0),
+        out.1@.credit.resource()==s.credit.resource(),out.1@.free==s.free,
+        out.1@.count.value()==s.count.value()+(if out.0 {1nat} else {0nat}),
+{
+    proof {scan_bound(old(r),7);}
+    let tracked mut current=s;
+    let fresh=root.clone_once(Tracked(&mut current)).unwrap();
+    assert(s.credit.id()==current.credit.id());
+    let id=match super::offer_box(q,Tracked(&mut *r),fresh,pinned) {
+        Ok(i)=>i,
+        Err(back)=>{
+            let Tracked(reduced)=back.release(Tracked(current),|_:T| ()).unwrap_err();
+            assert(reduced.count.value()==s.count.value());
+            proof {current=reduced;}
+            7u8
+        },
+    };
+    proof {
+        scan_change(old(r),r,7,id);
+        assert forall|j:u8| j<7 implies #[trigger] account(r,j,root.ptr.as_ptr(),&current) by {
+            if j!=id {
+                assert(account(old(r),j,root.ptr.as_ptr(),&s));
+                assert(super::occupied_value(r,j)==super::occupied_value(old(r),j));
+            } else {
+                assert(super::occupied_value(r,j)==Some(fresh));
+            }
+        }
+    }
+    (id!=7,Tracked(current))
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn burst<T>(value:T,policies:Vec<bool>)->(out:(T,usize))
+    requires size_of::<Allocation<T>>()>0,
+    ensures out.0==value,out.1<=policies.len(),out.1<=7,
+{
+    let (p,Tracked(mut current),credit)=first(value);
+    let owner=Counted{ptr:owner_pointer!(new p),ownership:credit};
+    let (q,Tracked(mut r))=super::pool::<Counted<T>>();
+    proof {
+        scan_bound(&r,7);
+        assert forall|j:u8| j<7 implies #[trigger] account(&r,j,p,&current) by {
+            assert(!r.owned.dom().contains(j));
+        }
+    }
+    let mut i=0usize;
+    let mut accepted=0usize;
+    while i<policies.len()
+        invariant accepted<=i<=policies.len(),accepted<=7,
+            super::ready(&q,&r),balanced(&r,&owner,&current),
+            current.count.value()==accepted+1,current.credit.resource().value().value==value,
+        decreases policies.len()-i,
+    {
+        let (won,Tracked(next))=offer_owner(&q,Tracked(&mut r),&owner,Tracked(current),policies[i]);
+        if won {accepted+=1;}
+        proof {
+            current=next;
+            scan_bound(&r,7);
+        }
+        assert(accepted<=7);
+        i+=1;
+    }
+    let recovered=dispose_owners(q,Tracked(r),owner,Tracked(current));
+    (recovered,accepted)
+}
+}

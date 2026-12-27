@@ -372,4 +372,22 @@ def verify(directory, verifier, owner):
     if (not mutant.returncode or "assertion failed" not in mutant.stdout or
             "assert(roots.count.value()==2 && owners.count.value()==2)" not in mutant.stdout):
         raise RuntimeError(f"unexpected queue anchor mutation: {mutant.stdout}")
-    print("Queued owner projection matched. Missing payload and anchor debits rejected.")
+    release_slot = "let Tracked(rest)=owner.release(Tracked(current),|_:T| ()).unwrap_err();"
+    if source.count(release_slot) != 1:
+        raise ValueError("review physical slot debit")
+    target.write_text(source.replace(release_slot, "let tracked rest=current;"))
+    mutant = subprocess.run([*command, "--verify-function", "dispose_owners"], cwd=HERE.parents[1],
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
+            "assert(rest.count.value()+1==before)" not in mutant.stdout):
+        raise RuntimeError(f"unexpected slot debit mutation: {mutant.stdout}")
+    rejection = "let Tracked(reduced)=back.release(Tracked(current),|_:T| ()).unwrap_err();"
+    if source.count(rejection) != 1:
+        raise ValueError("review rejected queue debit")
+    target.write_text(source.replace(rejection, "let tracked reduced=current;"))
+    mutant = subprocess.run([*command, "--verify-function", "offer_owner"], cwd=HERE.parents[1],
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
+            "assert(reduced.count.value()==s.count.value())" not in mutant.stdout):
+        raise RuntimeError(f"unexpected rejection debit mutation: {mutant.stdout}")
+    print("Queued owner projection matched. Missing payload, anchor, cell and rejection debits rejected.")

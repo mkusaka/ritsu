@@ -4815,3 +4815,33 @@ exact elected key, and only the resulting detached entry can be
 destroyed. The projection supplies the single known entry in place of
 the arena operation. The actual generation lookup and free links are
 checked in the separate arena client.
+
+### B406. Discharge all queued shares during exclusive destruction
+
+It is feasible to join the SC pointer-swap result to the projected
+Strong debit without a pointer or CAS oracle. Use the physical cell
+map, including holes, to count outstanding shares. For one allocation
+with an additional external owner the verifier can discharge every
+occupied cell and then the owner. This scope assumes the destructor
+has exclusive access and that all occupied slots refer to that
+allocation. The native allocator, compiler and destructor unwinding
+remain outside the claim.
+
+### B407. Derive the physical cell count at each offer
+
+An offer clones the external owner and passes that exact handle to
+the queue. Success adds one physical cell and one Strong share.
+Failure on a closed or full queue returns the handle and spends the
+new share. The projection maintains a per-cell pointer and fractional
+ownership invariant over all seven cells, so the disposal premise
+can be derived without a supplied count.
+
+### B408. Run an arbitrary burst through physical owner destruction
+
+The SC client now starts from an empty queue and one allocation,
+applies a finite vector of movable or pinned offers, and destroys
+the queue before the final owner. It bounds the number of accepted
+offers by seven and recovers the original payload. No free-mask,
+cell map or admission witness is supplied. Negative controls omit
+one occupied-cell debit or the rejected offer debit. This is one
+serialized producer and exclusive drop, not concurrent FIFO service.
