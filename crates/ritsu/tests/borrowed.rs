@@ -1,13 +1,17 @@
 //! A mutable reference to a stream is a stream. Every method has to reach the stream
 //! itself, because a default would hide what it can do.
 use ritsu::{
-    io::{AsyncRead, AsyncWrite, BufferPool, OwnedBuffer, PollRead, PollState, PollWrite},
+    fs::AsyncSeek,
+    io::{
+        AsyncBufRead, AsyncRead, AsyncWrite, BufferPool, OwnedBuffer, PollRead, PollState,
+        PollWrite,
+    },
     LocalExecutor,
 };
 use std::{
     cell::RefCell,
     collections::BTreeSet,
-    io::{self, IoSlice},
+    io::{self, IoSlice, SeekFrom},
     task::{Context, Poll, Waker},
 };
 
@@ -65,6 +69,25 @@ impl AsyncWrite for Noting {
     }
 }
 
+impl AsyncBufRead for Noting {
+    async fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.note("fill_buf");
+        Ok(b"seven")
+    }
+    fn consume(&mut self, length: usize) -> io::Result<()> {
+        self.note("consume");
+        assert_eq!(length, 8);
+        Ok(())
+    }
+}
+impl AsyncSeek for Noting {
+    async fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.note("seek");
+        assert_eq!(position, SeekFrom::End(9));
+        Ok(10)
+    }
+}
+
 type Cx<'a, 'b> = &'a mut Context<'b>;
 impl PollRead for Noting {
     fn poll_read(
@@ -109,7 +132,7 @@ impl PollWrite for Noting {
 /// The names of the methods in the declaration of a trait. A method that is added
 /// later therefore fails here until it is forwarded and noted.
 fn declared(source: &'static str, name: &str) -> BTreeSet<&'static str> {
-    let start = source.find(&format!("pub trait {name}: Send {{")).unwrap();
+    let start = source.find(&format!("pub trait {name}: ")).unwrap();
     let body = &source[start..];
     let body = &body[..body.find("\n}").unwrap()];
     let methods = body.split("\n    fn ").skip(1);
@@ -138,6 +161,20 @@ fn every_method_reaches_a_borrowed_stream() {
     let source = include_str!("../src/io.rs");
     let mut expected = declared(source, "AsyncRead");
     expected.extend(declared(source, "AsyncWrite"));
+    assert_eq!(*stream.0.borrow(), expected);
+}
+
+#[test]
+fn buffered_reads_and_seeks_reach_a_borrowed_stream() {
+    async fn call(mut stream: impl AsyncBufRead + AsyncSeek) {
+        assert_eq!(stream.fill_buf().await.unwrap(), b"seven");
+        stream.consume(8).unwrap();
+        assert_eq!(stream.seek(SeekFrom::End(9)).await.unwrap(), 10);
+    }
+    let mut stream = Noting::default();
+    LocalExecutor::new().run_until(call(&mut stream));
+    let mut expected = declared(include_str!("../src/io/buffered.rs"), "AsyncBufRead");
+    expected.extend(declared(include_str!("../src/fs.rs"), "AsyncSeek"));
     assert_eq!(*stream.0.borrow(), expected);
 }
 

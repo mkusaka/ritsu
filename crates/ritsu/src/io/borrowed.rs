@@ -1,9 +1,10 @@
 //! A mutable reference to a stream is a stream, so generic code can borrow one and give
 //! it back. Forward every method. A default would hide what the stream can do.
-use super::{AsyncRead, AsyncWrite, OwnedBuffer, PollRead, PollState, PollWrite};
+use super::{AsyncBufRead, AsyncRead, AsyncWrite, OwnedBuffer, PollRead, PollState, PollWrite};
+use crate::fs::AsyncSeek;
 use std::{
     future::Future,
-    io::{self, IoSlice},
+    io::{self, IoSlice, SeekFrom},
     task::{Context, Poll},
 };
 
@@ -57,6 +58,21 @@ impl<T: AsyncWrite + ?Sized> AsyncWrite for &mut T {
     }
     fn close_write(&mut self) -> impl Future<Output = io::Result<()>> + Send + '_ {
         (**self).close_write()
+    }
+}
+
+impl<T: AsyncBufRead + ?Sized> AsyncBufRead for &mut T {
+    fn fill_buf(&mut self) -> impl Future<Output = io::Result<&[u8]>> + Send + '_ {
+        (**self).fill_buf()
+    }
+    fn consume(&mut self, length: usize) -> io::Result<()> {
+        (**self).consume(length)
+    }
+}
+
+impl<T: AsyncSeek + ?Sized> AsyncSeek for &mut T {
+    fn seek(&mut self, position: SeekFrom) -> impl Future<Output = io::Result<u64>> + Send + '_ {
+        (**self).seek(position)
     }
 }
 
