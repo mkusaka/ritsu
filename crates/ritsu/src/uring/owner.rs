@@ -15,10 +15,10 @@ use ring_steps::{data_tag, replacement_due};
 macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 #[path = "../flight_pair.rs"]
 mod flight_pair;
-use flight_pair::{decode_result, hold_pair, thaw_pair};
+use flight_pair::{hold_pair, resolve_slot, thaw_pair};
 #[path = "../active_count.rs"]
 mod active_count;
-use active_count::debit;
+use active_count::claim_active;
 #[path = "../drain_steps.rs"]
 mod drain_steps;
 use drain_steps::{
@@ -128,14 +128,26 @@ fn complete_active(
     rc: i32,
     left: &mut usize,
 ) -> io::Result<()> {
-    let claimed = claim_batch(batch, token, |flight| flight.token);
-    finish_slot(debit(claimed, left), rc)
+    let claimed = claim_active(batch, token, |flight| flight.token, left);
+    finish_slot(claimed, rc)
+}
+
+// Do not read ahead. Recovery owns any CQEs after the first invalid tag.
+fn active_window(
+    batch: &mut [Option<Flight>],
+    entries: impl Iterator<Item = (u64, i32)>,
+    left: &mut usize,
+) -> io::Result<()> {
+    for (token, rc) in entries {
+        complete_active(batch, token, rc, left)?;
+    }
+    Ok(())
 }
 
 fn finish_slot(item: Option<Flight>, rc: i32) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid or duplicate CQE");
-    let flight = item.ok_or_else(invalid)?;
-    let result = decode_result(rc).map_err(io::Error::from_raw_os_error);
+    let (flight, status) = resolve_slot(item, rc).ok_or_else(invalid)?;
+    let result = status.map_err(io::Error::from_raw_os_error);
     flight.finish(result);
     Ok(())
 }
@@ -191,9 +203,11 @@ fn run_batch(
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
-        for cqe in ring.completion() {
-            complete_active(batch, cqe.user_data(), cqe.result(), &mut outstanding)?;
-        }
+        active_window(
+            batch,
+            ring.completion().map(|cqe| (cqe.user_data(), cqe.result())),
+            &mut outstanding,
+        )?;
         if reset_after_progress(before, outstanding) {
             watch = stall_ns.map(Watch::new);
         }
@@ -770,7 +784,8 @@ mod tests {
             } else {
                 Ok(rc as usize)
             };
-            assert_eq!(decode_result(rc), expected);
+            assert_eq!(resolve_slot(Some(7), rc), Some((7, expected)));
+            assert_eq!(resolve_slot::<usize>(None, rc), None);
         }
     }
 
@@ -956,6 +971,30 @@ mod tests {
         assert_eq!(left, 0);
         assert_eq!(pool.available(), 1);
         assert_eq!(&*reused, &[9; 16]);
+        drop(reused);
+        assert_eq!(pool.available(), 2);
+    }
+
+    #[test]
+    fn active_window_stops_before_a_later_valid_completion() {
+        let (pool, mut batch, epoch) = detached_boundary_pair();
+        let mut left = outstanding(&batch);
+        let first = data_tag(epoch, 255).unwrap();
+        let last = data_tag(epoch, 0).unwrap();
+        let mut entries = [(first, 8), (first, 8), (last, 8)].into_iter();
+        let error = active_window(&mut batch, &mut entries, &mut left).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(left, 1);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(pool.available(), 1);
+        let mut reused = pool.try_acquire().unwrap();
+        reused.fill(11);
+
+        let monitor = Recovery::default();
+        assert_eq!(reap_window(&mut batch, false, entries, &monitor), 0);
+        assert_eq!(outstanding(&batch), 0);
+        assert_eq!(pool.available(), 1);
+        assert_eq!(&*reused, &[11; 16]);
         drop(reused);
         assert_eq!(pool.available(), 2);
     }

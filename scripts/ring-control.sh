@@ -16,7 +16,8 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_poll.rs" --verify
 fi
 echo 'Rejected refusing a drain after migration onto an eligible thread.'
 cp crates/ritsu/src/blocking/drain_poll.rs "$tmp/src/blocking/"
-sed 's/Ok(rc as usize)/Ok(0)/' crates/ritsu/src/flight_pair.rs >"$tmp/src/flight_pair.rs"
+python3 scripts/mutate.py crates/ritsu/src/flight_pair.rs "$tmp/src/flight_pair.rs" \
+    'Ok(rc as usize)' 'Ok(0)'
 if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/flight_descriptor.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
    ! grep -Fq 'out.unwrap() == rc' "$tmp/log"; then
@@ -24,6 +25,15 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/flight_descriptor.rs" >
     exit 1
 fi
 echo 'Rejected discarding the completed byte count.'
+python3 scripts/mutate.py crates/ritsu/src/flight_pair.rs "$tmp/src/flight_pair.rs" \
+    'item?, decode_result(rc)' 'item?, decode_result(0)'
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/flight_descriptor.rs" --multiple-errors 4 >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out.unwrap().1.unwrap() == rc' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected replacing the status of a matched slot with success.'
 cp crates/ritsu/src/flight_pair.rs "$tmp/src/"
 cp crates/ritsu/proofs/uring.rs "$tmp/proofs/"
 cp crates/ritsu/src/uring_transition.rs "$tmp/src/"
@@ -234,7 +244,19 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verif
 fi
 echo 'Rejected trusting a slot index without checking its generation'
 
-sed 's/\*left -= 1;/\*left -= 0;/' crates/ritsu/src/active_count.rs >"$tmp/src/active_count.rs"
+cp crates/ritsu/src/drain_steps.rs "$tmp/src/"
+python3 scripts/mutate.py crates/ritsu/src/active_count.rs "$tmp/src/active_count.rs" \
+    'debit(item, left)' 'item'
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verify-only-module active_count --verify-function claim_active --multiple-errors 4 >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq '*final(left) == remaining(final(batch)@' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected returning a matched flight without updating outstanding credit.'
+
+python3 scripts/mutate.py crates/ritsu/src/active_count.rs "$tmp/src/active_count.rs" \
+    '*left -= 1;' '*left -= 0;'
 if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verify-module active_count >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
    ! grep -Fq 'final(left)' "$tmp/log"; then
@@ -487,3 +509,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/retirement_deliv
     exit 1
 fi
 echo 'Rejected spending the old ring charge before exit.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/active_prefix.rs --cfg lost_active_prefix_control --verify-root --verify-function active_prefix --multiple-errors 4 >"$tmp/lost_prefix" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/lost_prefix" ||
+   ! grep -Fq '*final(left)+values.len()==*old(left)' "$tmp/lost_prefix"; then
+    cat "$tmp/lost_prefix" >&2
+    exit 1
+fi
+echo 'Rejected losing a prior completion at an invalid receipt.'

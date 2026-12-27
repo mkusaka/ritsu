@@ -101,3 +101,21 @@ fn reordered_close<F,B>(one:F,two:F,a:B,b:B)->(out:((F,B),(F,B)))
     (closed,release_descriptor(fd,x,first_right))
 }
 }
+
+verus! {
+// Move the status alongside the still-frozen descriptor and loan.
+// The descriptor is consumed before the loan is returned to the caller.
+fn matched_close<F,B>(file:F,buffer:B,rc:i32)->(out:(F,B,Result<usize,i32>))
+    ensures out.0==file,out.1==buffer,
+        rc>=0 ==> out.2.is_ok() && out.2.unwrap()==rc,
+        rc<0 ==> out.2.is_err() &&
+            out.2.unwrap_err()==(if rc==i32::MIN {i32::MAX as int} else {-(rc as int)}),
+{
+    let (fd,permission)=PPtr::new(file);
+    let data=hold_pair(fd,buffer);
+    let (pair,status)=flight_pair::resolve_slot(Some(data),rc).unwrap();
+    let (descriptor,loan)=thaw_pair(pair);
+    let (closed,returned)=release_descriptor(descriptor,loan,permission);
+    (closed,returned,status)
+}
+}

@@ -192,9 +192,15 @@ def check(driver, budget, owner, io, primitives, blocking):
         unsafe { ring.submission().push(&entry) }
             .map_err(|_| io::Error::other("ring capacity invariant"))
     """)
+    exact(owner, "fn active_window(", """
+    for (token, rc) in entries {
+        complete_active(batch, token, rc, left)?;
+    }
+    Ok(())
+    """)
     exact(owner, "fn complete_active(", """
-    let claimed = claim_batch(batch, token, |flight| flight.token);
-    finish_slot(debit(claimed, left), rc)
+    let claimed = claim_active(batch, token, |flight| flight.token, left);
+    finish_slot(claimed, rc)
     """)
     exact(owner, "fn run_batch(", """
     for slot in &mut *batch {
@@ -210,9 +216,11 @@ def check(driver, budget, owner, io, primitives, blocking):
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
-        for cqe in ring.completion() {
-            complete_active(batch, cqe.user_data(), cqe.result(), &mut outstanding)?;
-        }
+        active_window(
+            batch,
+            ring.completion().map(|cqe| (cqe.user_data(), cqe.result())),
+            &mut outstanding,
+        )?;
         if reset_after_progress(before, outstanding) {
             watch = stall_ns.map(Watch::new);
         }
@@ -244,8 +252,8 @@ def check(driver, budget, owner, io, primitives, blocking):
     """)
     exact(owner, "fn finish_slot(", """
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid or duplicate CQE");
-        let flight = item.ok_or_else(invalid)?;
-        let result = decode_result(rc).map_err(io::Error::from_raw_os_error);
+        let (flight, status) = resolve_slot(item, rc).ok_or_else(invalid)?;
+        let result = status.map_err(io::Error::from_raw_os_error);
         flight.finish(result);
         Ok(())
     """)
@@ -588,11 +596,12 @@ def verify():
         (2, "hold_pair(file,buffer)", "hold_pair(file,other)"),
         (2, "bytes.as_mut_ptr(),len,", "bytes.as_mut_ptr(),0,"),
         (2, ".user_data(entry.token)", ".user_data(0)"),
-        (2, "debit(claimed,left)", "claimed"),
-        (2, "decode_result(rc)", "decode_result(0)"),
+        (2, "claim_active(batch,token,", "claim_active(batch,0,"),
+        (2, "resolve_slot(item,rc)", "resolve_slot(item,0)"),
         (2, "*entered=true;", "*entered=false;"),
         (2, "letmutoutstanding=batch.len();", "letmutoutstanding=0;"),
-        (2, "complete_active(batch,cqe.user_data(),", "complete_active(batch,0,"),
+        (2, "complete_active(batch,token,rc,left)?;", "complete_active(batch,0,rc,left)?;"),
+        (2, "complete_active(batch,token,rc,left)?;", "let_=complete_active(batch,token,rc,left);"),
         (2, "recover(ring,frozen,entered,recovery)", "recover(ring,frozen,false,recovery)"),
         (2, "epoch+=1;", "epoch+=0;"),
         (2, "flight.finish(result);", "drop(flight);"),
@@ -621,7 +630,7 @@ def verify():
                 raise
         else:
             raise ValueError(f"accepted ring mutation: {old}")
-    print("Checked ring settlement order and rejected fifty-eight source mutations.")
+    print("Checked ring settlement order and rejected fifty-nine source mutations.")
 
 
 if __name__ == "__main__":

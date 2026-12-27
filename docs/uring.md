@@ -1246,3 +1246,29 @@ changes to these call sites. They do not verify the external SQ push,
 the OS error adapter, file destruction, kernel memory access or CQE
 authenticity. The Miri replay opens /dev/null with isolation disabled
 and injects completions without submitting to the kernel.
+
+### Active window and recovery
+
+[Active prefix](../crates/ritsu/proofs/active_prefix.rs) tracks the
+sequence of payloads released before the first invalid or duplicate tag.
+Each successful receipt consumes a unique live entry and one unit of the
+outstanding count. The negative control drops a previous result at the
+first invalid tag and must fail count conservation. The composition
+passes the same partially consumed slot array to disconnected recovery.
+Survivors retain their original rights and exclude every delivered tag.
+A complete refund requires both owner exit and an empty array.
+
+The executable proof uses a vector to record delivery order. Production
+streams each result through the callback in active_window. Source checks
+and injected completions cover that adapter. Callback behavior and the
+kernel's guarantee of completed access remain assumptions.
+
+The driver imports [claim_active](../crates/ritsu/src/active_count.rs).
+Verus checks its executable body against the full generation tag, the
+exact change to the slot array, and the number of occupied slots before
+and after the operation. The active proof uses this same function.
+A mutation bypassing the debit must fail the occupied-slot equation.
+[resolve_slot](../crates/ritsu/src/flight_pair.rs) binds the signed CQE
+status to the claimed value. A missing value cannot produce a status.
+[Descriptor retirement](../crates/ritsu/proofs/flight_descriptor.rs)
+carries that status past the consumption of the descriptor permission.

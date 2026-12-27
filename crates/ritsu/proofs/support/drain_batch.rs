@@ -4,7 +4,7 @@ mod drain_steps;
 pub(crate) use drain_steps::{claim_batch,frozen_cut,observe_marker,pending_prefix,retire_prefix,return_suffix};
 #[path = "../../src/active_count.rs"]
 mod active_count;
-use active_count::debit;
+use active_count::claim_active;
 include!("../specs/slots.rs");
 
 verus! {
@@ -155,17 +155,8 @@ fn active_cqe<T>(slots:&mut [Option<Entry<T>>],token:u64,left:&mut usize)->(out:
         claimed(old(slots)@,token,|x:Entry<T>|x.token,final(slots)@,out),
         *final(left) as int + (if out.is_some() {1int} else {0int}) == *old(left),
 {
-    let ghost project=|x:Entry<T>| x.token;
     let get=|x:&Entry<T>| ->(y:u64) ensures y==x.token, {x.token};
-    let item=claim_tagged(slots,token,get,Ghost(project));
-    proof {
-        if item.is_some() {
-            let i=token as int%256;
-            subtract_claim(old(slots)@,i,old(slots)@.len());
-        }
-        no_hidden(slots@,slots@.len());
-    }
-    debit(item,left)
+    claim_active(slots,token,get,left)
 }
 }
 
