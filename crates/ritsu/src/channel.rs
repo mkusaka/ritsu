@@ -55,17 +55,20 @@ macro_rules! rust_items {
 mod retire_fifo;
 use retire_fifo::close_fifo;
 include!("close_channel.rs");
-include!("sleeper_steps.rs");
+#[path = "sleeper_steps.rs"]
+mod sleeper_steps;
+use sleeper_steps::{enroll, resume, signal};
 #[path = "batch_steps.rs"]
 mod batch_steps;
 use batch_steps::detach_batch;
-sleeper_steps!(rust_items);
-include!("writer_steps.rs");
-writer_steps!(rust_items);
-include!("retry_steps.rs");
+#[path = "writer_steps.rs"]
+mod writer_steps;
+use writer_steps::{pass_writer, start_writer};
+#[path = "retry_steps.rs"]
+mod retry_steps;
+use retry_steps::{retry_ready, transfer_retry};
 include!("retry_cut.rs");
 include!("channel/drop_retry.rs");
-retry_steps!(rust_items);
 mod retry_role;
 use retry_role::{new_role, route, RetryRole};
 mod suspension;

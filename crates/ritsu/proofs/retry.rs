@@ -1,35 +1,11 @@
 // Import the actual B-tree mutation client and its generic contracts.
 include!("wait_queue.rs");
-include!("../src/retry_steps.rs");
-include!("../src/writer_steps.rs");
-macro_rules! check_retry {
-    (fn retry_ready($w:ident: bool, $c:ident: bool, $n:ident: usize, $l:ident: usize) -> bool $ready:block
-     fn transfer_retry($r:ident: bool, $a:ident: bool) -> bool $pass:block) => {
-        verus! {
-            fn retry_ready($w:bool, $c:bool, $n:usize, $l:usize) -> (ready:bool)
-                ensures ready == ($c || if $w { $n < $l } else { $n > 0 }),
-            $ready
-            fn transfer_retry($r:bool, $a:bool) -> (send:bool)
-                ensures send == (!$r && $a),
-            $pass
-        }
-    }
-}
-retry_steps!(check_retry);
-macro_rules! check_writer {
-    (fn start_writer($n:ident: usize, $m:ident: usize) -> bool $begin:block
-     fn pass_writer($w:ident: bool, $a:ident: usize, $b:ident: usize) -> bool $pass:block) => {
-        verus! {
-            fn start_writer($n:usize, $m:usize) -> (out:bool)
-                ensures out == ($n == $m),
-            $begin
-            fn pass_writer($w:bool, $a:usize, $b:usize) -> (out:bool)
-                ensures out == ($w && $a < $b),
-            $pass
-        }
-    }
-}
-writer_steps!(check_writer);
+#[path = "../src/retry_steps.rs"]
+mod retry_steps;
+use retry_steps::{retry_ready, transfer_retry};
+#[path = "../src/writer_steps.rs"]
+mod writer_steps;
+use writer_steps::{pass_writer, start_writer};
 
 verus! {
 // An open bounded queue with free capacity and waiting senders has at

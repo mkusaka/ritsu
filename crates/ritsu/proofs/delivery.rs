@@ -3,23 +3,11 @@
 include!("composed.rs");
 include!("../src/channel/drop_retry.rs");
 include!("../src/close_channel.rs");
-include!("../src/writer_steps.rs");
+#[path = "../src/writer_steps.rs"]
+mod writer_steps;
+use writer_steps::{pass_writer, start_writer};
 use vstd::simple_pptr::PPtr;
 
-macro_rules! checked_service {
-    (fn start_writer($n:ident:usize,$m:ident:usize)->bool $start:block
-     fn pass_writer($w:ident:bool,$a:ident:usize,$b:ident:usize)->bool $pass:block) => {
-        verus! {
-            fn start_writer($n:usize,$m:usize)->(out:bool)
-                ensures out==($n==$m),
-            $start
-            fn pass_writer($w:bool,$a:usize,$b:usize)->(out:bool)
-                ensures out==($w && $a<$b),
-            $pass
-        }
-    }
-}
-writer_steps!(checked_service);
 
 verus! {
 spec fn outstanding<W>(q:Map<u128,W>,live:Set<u128>)->nat {

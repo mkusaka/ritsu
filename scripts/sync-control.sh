@@ -56,7 +56,7 @@ cp crates/ritsu/src/primitives/wait_steps.rs "$tmp/src/primitives/"
 sed 's/!removed && ready/removed \&\& ready/' crates/ritsu/src/retry_steps.rs >"$tmp/src/retry_steps.rs"
 if "$verus" "$tmp/proofs/retry.rs" >"$tmp/log" 2>&1 ||
    ! grep -q 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'send == (!$r && $a)' "$tmp/log"; then
+   ! grep -Fq 'send == (ready && !removed)' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi

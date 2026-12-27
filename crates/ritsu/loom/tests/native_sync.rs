@@ -135,8 +135,9 @@ fn cancellation_racing_selection_restores_one_credit() {
     });
 }
 
-include!("../../src/writer_steps.rs");
-writer_steps!(run);
+#[path = "../../src/writer_steps.rs"]
+mod writer_steps;
+use writer_steps::{pass_writer, start_writer};
 #[test]
 fn second_pop_or_writer_commit_preserves_retry() {
     loom::model(|| {

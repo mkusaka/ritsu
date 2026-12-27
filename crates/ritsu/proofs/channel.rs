@@ -32,21 +32,9 @@ fn bounded_history<T>(first: T, second: T, overflow: T, late: T)
 }
 fn main() {}
 
-include!("../src/writer_steps.rs");
-macro_rules! writers {
-    (fn start_writer($n:ident: usize, $m:ident: usize) -> bool $begin:block
-     fn pass_writer($w:ident: bool, $a:ident: usize, $b:ident: usize) -> bool $pass:block) => {
-        verus! {
-            fn start_writer($n:usize, $m:usize) -> (out:bool)
-                ensures out == ($n == $m),
-            $begin
-            fn pass_writer($w:bool, $a:usize, $b:usize) -> (out:bool)
-                ensures out == ($w && $a < $b),
-            $pass
-        }
-    }
-}
-writer_steps!(writers);
+#[path = "../src/writer_steps.rs"]
+mod writer_steps;
+use writer_steps::{pass_writer, start_writer};
 verus! {
 // With one full queue drained to any lower occupancy and enough waiting
 // writers, servicing one selected sender per step fills all free space.

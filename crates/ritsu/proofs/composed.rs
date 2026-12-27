@@ -2,7 +2,9 @@
 // The retained operation owns its payload until this transaction succeeds.
 include!("subscription.rs");
 include!("../src/retry_cut.rs");
-include!("../src/retry_steps.rs");
+#[path = "../src/retry_steps.rs"]
+mod retry_steps;
+use retry_steps::{retry_ready, transfer_retry};
 use std::collections::VecDeque;
 
 mod payload_transfer {
@@ -50,20 +52,6 @@ verus! {
 }
 }
 
-macro_rules! shared_retry {
-    (fn retry_ready($s:ident:bool, $c:ident:bool, $n:ident:usize, $l:ident:usize)->bool $body:block
-     fn transfer_retry($r:ident:bool,$a:ident:bool)->bool $transfer:block) => {
-        verus! {
-            fn transfer_retry($r:bool,$a:bool)->(out:bool)
-                ensures out==(!$r && $a),
-            $transfer
-            fn retry_ready($s:bool,$c:bool,$n:usize,$l:usize)->(out:bool)
-                ensures out==($c || if $s {$n<$l} else {$n>0}),
-            $body
-        }
-    }
-}
-retry_steps!(shared_retry);
 
 verus! {
 spec fn queued<W>(q:Map<u128,W>,ticket:Option<u128>)->bool {

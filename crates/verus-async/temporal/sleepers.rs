@@ -2,27 +2,9 @@
 // its notify_one even after a competing caller consumed that payload.
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
-include!("../../ritsu/src/sleeper_steps.rs");
-macro_rules! checked_sleep {
-    (fn enroll($n:ident:&mut usize,$u:ident:usize,$c:ident:bool)->bool $join:block
-     fn resume($m:ident:&mut usize) $leave:block
-     fn signal($k:ident:usize)->bool $signal:block) => {
-        verus! {
-            fn enroll($n:&mut usize,$u:usize,$c:bool)->(out:bool)
-                requires !$c && $u==0 ==> *old($n)<usize::MAX,
-                ensures out==(!$c && $u==0),*final($n)==*old($n)+if out {1int}else{0int},
-            $join
-            fn resume($m:&mut usize)
-                requires *old($m)>0,
-                ensures *final($m)+1==*old($m),
-            $leave
-            fn signal($k:usize)->(out:bool)
-                ensures out==($k>0),
-            $signal
-        }
-    }
-}
-sleeper_steps!(checked_sleep);
+#[path = "../../ritsu/src/sleeper_steps.rs"]
+mod sleeper_steps;
+use sleeper_steps::{enroll, resume, signal};
 
 verus! {
 // Count includes both blocked and notified threads until reacquisition.

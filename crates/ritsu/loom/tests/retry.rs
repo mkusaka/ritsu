@@ -12,14 +12,16 @@ use wait_steps::*;
 #[path = "../../src/channel_steps.rs"]
 mod channel_steps;
 use channel_steps::{admit_input, commit, consume, permit_read, seal, TryRecvError, TrySendError};
-include!("../../src/writer_steps.rs");
-include!("../../src/retry_steps.rs");
+#[path = "../../src/writer_steps.rs"]
+mod writer_steps;
+use writer_steps::{pass_writer, start_writer};
+#[path = "../../src/retry_steps.rs"]
+mod retry_steps;
+use retry_steps::{retry_ready, transfer_retry};
 include!("../../src/channel/drop_retry.rs");
 macro_rules! run {
     ($($i:item)*) => { $(#[allow(dead_code)] $i)* };
 }
-writer_steps!(run);
-retry_steps!(run);
 
 struct State {
     values: VecDeque<usize>,
@@ -385,8 +387,9 @@ fn first_close_alone_claims_both_maps_and_final_drop_always_retires() {
     });
 }
 
-include!("../../src/sleeper_steps.rs");
-sleeper_steps!(run);
+#[path = "../../src/sleeper_steps.rs"]
+mod sleeper_steps;
+use sleeper_steps::{enroll, resume, signal};
 
 #[test]
 fn sleeping_receivers_finish_after_delayed_signal_and_close() {

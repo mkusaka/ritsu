@@ -5,12 +5,9 @@ use loom::sync::{Arc, Condvar, Mutex};
 use loom::thread;
 use std::collections::BTreeSet;
 
-include!("../../src/sleeper_steps.rs");
-
-macro_rules! steps {
-    ($($item:item)*) => { $($item)* };
-}
-sleeper_steps!(steps);
+#[path = "../../src/sleeper_steps.rs"]
+mod sleeper_steps;
+use sleeper_steps::{enroll, resume, signal};
 
 struct Queue {
     overdue: BTreeSet<u128>,

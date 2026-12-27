@@ -27,29 +27,9 @@ macro_rules! fair_abandon {
     }
 }
 grant_steps!(fair_abandon);
-include!("../src/sleeper_steps.rs");
-
-macro_rules! fair_signal {
-    (fn enroll($c:ident:&mut usize,$u:ident:usize,$x:ident:bool) -> bool $book:block
-     fn resume($r:ident:&mut usize) $resume:block
-     fn signal($n:ident:usize) -> bool $body:block) => {
-        verus! {
-            fn enroll($c:&mut usize,$u:usize,$x:bool)->(out:bool)
-                requires $x || $u>0 || *old($c)<usize::MAX,
-                ensures out==(!$x && $u==0),
-                    *final($c)==*old($c)+(if out {1int} else {0int}),
-            $book
-            fn resume($r:&mut usize)
-                requires *old($r)>0,
-                ensures *final($r)+1==*old($r),
-            $resume
-            fn signal($n:usize)->(out:bool)
-                ensures out==($n>0),
-            $body
-        }
-    }
-}
-sleeper_steps!(fair_signal);
+#[path = "../src/sleeper_steps.rs"]
+mod sleeper_steps;
+use sleeper_steps::{enroll, resume, signal};
 
 #[path = "../src/channel/fair/reservation.rs"]
 mod reservation;
