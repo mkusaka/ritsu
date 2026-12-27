@@ -625,3 +625,23 @@ destructor panics, there is no second wake to retire and no second
 capacity return. The regression covers all three result destinations
 for each of Ready, a panicking poll and cancellation. It waits for the
 replacement to run before reading the parent's wake count.
+
+### Detached results and compact cancellation
+
+The detached caller gives up its result without requesting a stop.
+The checked projection uses the two branches of `Handle::detach` and
+the `Detached` wake body. With a compact cancellation handle, the
+registration retains one relay token. The callback takes the result and
+releases the token, or detaching after publication returns the unused
+token immediately. In the direct case the worker receives a rejected
+result if the caller detached first. An intervening abort may consume
+the active wake once. The client clears and frees the unique output
+cell in every branch. Arc allocation and eventual callback execution
+remain assumptions.
+
+The detached relay regression covers both cancellation handle layouts
+on each side of publication. It checks the observer wake count and
+destructor thread, then fires the remaining stale signals after a new
+task fills the same lane. It keeps a direct handle issued before the
+optional relay, so two requests can race the same registration. The
+released value's destructor panics in all four cases.

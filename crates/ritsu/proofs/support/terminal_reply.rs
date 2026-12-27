@@ -2,7 +2,7 @@
 // The poll and destructor outcomes represent returning user callbacks.
 mod terminal {
 use super::super::{Action,Fleet,Job,Slot,concurrent,consistent,follows,observe,
-    owes_result,resolve_after_refill,resolve_pair,withdraw_pair,Event,release_interval,
+    owes_result,resolve_after_refill,resolve_pair,withdraw_pair,withdraw,disarm,Event,release_interval,
     allowed,evolve,preserve,ties,resolution,polling_right,ready_right,cleared_right,taken_right,
     queue_or_join,dispatch,released_local,owner_retire,take_ticket};
 use super::worker_plan;
@@ -246,6 +246,82 @@ fn pending_cleanup<P,B,O>(worker:&mut Option<Option<B>>,live:&mut usize,observer
         early,late,Ghost(states),Ghost(events),Ghost(cap),Ghost(j),Ghost(w),Ghost(other));
     assert(prior.is_none());
     (signal,marks,sink,who)
+}
+
+// A detached owner leaves the worker armed. A compact cancellation
+// handle keeps its small relay alive until the terminal wake runs.
+enum Subscription<O,K> {
+    Parent(O),
+    Keep(K),
+}
+
+fn detach_slot<R,H>(slot:&mut Slot<R,H>,relay:Option<H>)->(out:(Slot<R,H>,Option<H>))
+    ensures out.0==*old(slot),
+        match *old(slot) {
+            Slot::Waiting(_)=>out.1.is_none() && *final(slot)==match relay {
+                Some(keep)=>Slot::<R,H>::Waiting(Some(keep)),
+                None=>Slot::<R,H>::Taken,
+            },
+            _=>out.1==relay && *final(slot)==Slot::<R,H>::Taken,
+        },
+{
+    // CLIENT_DETACH
+}
+
+fn wake_detached<R,H>(slot:&mut Slot<R,H>)->(out:Slot<R,H>)
+    ensures out==*old(slot),*final(slot)==Slot::<R,H>::Taken,
+{
+    // CLIENT_WAKE_DETACHED
+}
+
+#[verifier::spinoff_prover]
+fn detach_delivery<T,B,O,K>(value:T,wake:B,parent:O,relay:Option<K>,before:bool,abort:bool)
+        ->(out:(T,Option<B>,Option<B>,O,Option<K>))
+    ensures out.0==value,out.3==parent,out.4==relay,
+        if before && abort {out.1==Some(wake) && out.2.is_none()}
+        else {out.1.is_none() && out.2==Some(wake)},
+{
+    let payload=super::Storage::create(value);
+    let mut worker=Some(Some(wake));
+    let mut slot=Slot::Waiting(Some(Subscription::Parent(parent)));
+    let keep=match relay {Some(k)=>Some(Subscription::Keep(k)),None=>None};
+    let (owned,signalled,retired,original,closed)=if before {
+        let (prior,unused)=detach_slot(&mut slot,keep);
+        assert(unused.is_none());
+        let Slot::Waiting(Some(Subscription::Parent(old)))=prior else {assert(false);unreachable!()};
+        let signal=if abort {disarm(&mut worker)} else {None};
+        if abort {
+            let repeat=disarm(&mut worker);
+            assert(repeat.is_none());
+        }
+        let (stale,notice)=resolve_pair(&mut worker,&mut slot,payload);
+        match notice {
+            Err(rejected)=>{assert(relay.is_none());(rejected,signal,stale,old,None)},
+            Ok(Some(Subscription::Keep(token)))=>{
+                let prior=wake_detached(&mut slot);
+                let Slot::Finished(output)=prior else {assert(false);unreachable!()};
+                (output,signal,stale,old,Some(token))
+            },
+            _=>{assert(false);unreachable!()}
+        }
+    } else {
+        let (stale,notice)=resolve_pair(&mut worker,&mut slot,payload);
+        let Ok(Some(Subscription::Parent(old)))=notice else {assert(false);unreachable!()};
+        let (prior,unused)=detach_slot(&mut slot,keep);
+        let Slot::Finished(output)=prior else {assert(false);unreachable!()};
+        let token=match unused {
+            Some(Subscription::Keep(token))=>Some(token),
+            None=>None,
+            _=>{assert(false);unreachable!()}
+        };
+        let signal=if abort {disarm(&mut worker)} else {None};
+        (output,signal,stale,old,token)
+    };
+    let again=withdraw(&mut slot);
+    assert(again==Slot::<super::Storage<T>,Subscription<O,K>>::Taken && worker.is_none());
+    let (output,clear)=owned.clear(Ghost(value));
+    clear.reclaim();
+    (output,signalled,retired,original,closed)
 }
 }
 }

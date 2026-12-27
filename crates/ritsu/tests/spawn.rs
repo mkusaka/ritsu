@@ -1365,3 +1365,62 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
         bounded(move || exercise(when));
     }
 }
+
+#[test]
+fn busy_abort_and_stale_wakes_across_detached_relay_delivery() {
+    bounded(|| {
+        let rt = Runtime::new(1, 1).unwrap();
+        for (compact, before) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (started, running) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let (send, disposed) = mpsc::channel();
+            let mut old = rt
+                .spawn(std::future::poll_fn(move |cx| {
+                    started.send(cx.waker().clone()).unwrap();
+                    gate.recv_timeout(LIMIT).unwrap();
+                    Poll::Ready(Bomb(send.clone()))
+                }))
+                .unwrap();
+            let stale = running.recv_timeout(LIMIT).unwrap();
+            let parent = Arc::<Parent>::default();
+            assert!(parent.poll(Pin::new(&mut old)).is_pending());
+            let direct = old.abort_handle();
+            let abort = if compact {
+                old.compact_abort_handle()
+            } else {
+                old.abort_handle()
+            };
+            let retained = if before {
+                old.detach();
+                assert_eq!(Arc::strong_count(&parent), 1);
+                abort.abort();
+                direct.abort();
+                None
+            } else {
+                Some(old)
+            };
+            release.send(()).unwrap();
+            let next = rt.block_on(rt.spawn_wait(async { thread::current().id() }));
+            let owner = rt.block_on(next.unwrap()).unwrap();
+            if let Some(done) = retained {
+                assert!(disposed.try_recv().is_err());
+                done.detach();
+            }
+            let caller = thread::current().id();
+            let expected = if before { owner } else { caller };
+            assert_eq!(disposed.recv_timeout(LIMIT).unwrap(), expected);
+            assert_eq!(parent.wakes(), usize::from(!before));
+            assert_eq!(Arc::strong_count(&parent), 1);
+
+            let replacement = rt.spawn(pending::<()>()).unwrap();
+            stale.wake();
+            direct.abort();
+            abort.abort();
+            let rejected = rt.spawn(async {}).unwrap_err();
+            assert_eq!(rejected.kind(), SpawnErrorKind::Full);
+            replacement.abort();
+            assert!(rt.block_on(replacement).unwrap_err().is_cancelled());
+            assert_eq!(disposed.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        }
+    });
+}

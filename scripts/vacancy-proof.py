@@ -132,6 +132,26 @@ def terminal_client():
                     + checked + 'cleanup_steps!(checked_cleanup);\n'
                     + ledger + 'panic_steps!(checked_panics);')
     client = change(client, '// CLIENT_SINK', sink + selected)
+    reply = (RUNTIME / 'reply.rs').read_text()
+    check(reply, 'let weak=Arc::downgrade(handle);AbortHandle(Some(weak))',
+          'if self.0.as_ref().is_some_and(|handle|!handle.relayed()) {'
+          'let original=self.0.take().unwrap(); self.0=Some(Arc::new(Relay(original))); } self.abort_handle()',
+          'if let Some(shared)=self.0.as_ref().and_then(Weak::upgrade){shared.request();}',
+          'impl<T,O> Cancel for Relay<T,O>{fn request(&self){self.0.request()}}')
+    detach = body(reply, 'pub fn detach(mut self) {', '\n    }')
+    detach = split(detach, 'let Some(handle) = self.0.take() else { return };')[1]
+    detach = change(detach, 'if handle.relayed()', 'if relay.is_some()')
+    detach = change(detach, 'Waker::from(Arc::new(Detached(handle.clone())))', 'relay.unwrap()')
+    detach = change(detach, 'observe(&mut handle.state().lock().unwrap().result, Some(keep))',
+                    'observe(slot,Some(keep))')
+    detach = change(detach, 'withdraw(&mut handle.state().lock().unwrap().result)', 'withdraw(slot)')
+    detach = change(detach, 'discard(previous);\n            discard(unused);', '(previous,unused)')
+    detach = change(detach, 'discard(previous);', '(previous,None)')
+    client = change(client, '// CLIENT_DETACH', detach)
+    detached = body(reply, "impl<T: Send + 'static> std::task::Wake for Detached<T> {", '\n}')
+    wake = body(detached, 'fn wake(self: Arc<Self>) {', '\n    }')
+    wake = change(wake, 'withdraw(&mut self.0.state().lock().unwrap().result)', 'withdraw(slot)')
+    client = change(client, '// CLIENT_WAKE_DETACHED', change(wake, 'discard(result);', 'result'))
     submit = split(SPAWN, 'impl<F: Future, O: Observer> Future for Submitted<F, O> {')[1]
     poll = body(submit, 'let future = this.payload.as_mut().as_pin_mut().unwrap();',
                 'self.settle(panics, value);')
@@ -367,6 +387,7 @@ if __name__ == '__main__':
             print(f'Rejected linked worker registration mutation in {target}')
         for target, old, new in [
             ('settle_refilled', 'let secondary=panics.later;', 'let secondary=None;'),
+            ('detach_slot', 'observe(slot,Some(keep))', 'observe(slot,None)'),
             ('pending_cleanup', '(signal,marks,sink,who)', '(None,marks,sink,who)'),
             ('deliver', '(wake,(removed,None),Destination::Worker,value)',
              '(wake,(removed,None),Destination::Handle,value)'),
