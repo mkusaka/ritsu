@@ -105,6 +105,8 @@ impl Pending {
     fn holds(&self, key: Key, waker: &Waker) -> bool {
         self.queue.get(&key).is_some_and(|w| w.will_wake(waker))
     }
+    /// Only a worker that owns its timers asks for this.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn next(&self) -> Option<Instant> {
         deadline_head(&self.queue).map(|(due, _)| due)
     }
