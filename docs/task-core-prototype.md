@@ -274,6 +274,40 @@ Everything else reads until the kernel would block.
   [Loom](../crates/ritsu-core-proto/tests/alarm_loom.rs) finds the version without that. The simulation
   did not in 4,500 runs. It uses an alarm that moves in half of its runs.
 
+[Run 52163820374](https://github.com/mkusaka/ritsu/actions/runs/52163820374), one runner for each
+system, two workers. How late a sleep of a task ended, median / most, with the helper that is
+called and without (`lazy-role`). The last two columns are the calls alone, beside the default.
+
+| Sleep | macos-15 | macos-15, lazy | ubuntu-24.04 | Linux, lazy | ppoll, slack as epoll_pwait2 | epoll_wait |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 µs | 0.08 / 3.0 ms | 0.03 / 0.9 ms | 19 / 1,857 µs | 16 / 33 µs | 58 / 102 µs | 961 / 1,109 µs |
+| 1 ms | 0.5 / 3.0 ms | 0.2 / 10.7 ms | 23 / 273 µs | 20 / 383 µs | 59 / 319 µs | 62 / 152 µs |
+| 10 ms | 1.2 / 6.3 ms | 1.2 / 5.8 ms | 47 / 222 µs | 37 / 84 µs | 67 / 120 µs | 93 / 292 µs |
+| 100 ms | 1.1 / 4.3 ms | 1.2 / 4.9 ms | 100 / 141 µs | 122 / 156 µs | 150 / 184 µs | 172 / 224 µs |
+| 1 s | 1.1 / 4.6 ms | 1.1 / 4.1 ms | 90 / 169 µs | 128 / 153 µs | 1,053 / 1,086 µs | 1,065 / 1,103 µs |
+
+System calls for each operation on Linux, counted under strace, which also changes the timing.
+A lone request is preceded by a pause of 2 ms. Its client and that pause make 3 of the calls.
+
+| Work | Default | Of these timerfd_settime | Lazy | timerfd_settime |
+| --- | ---: | ---: | ---: | ---: |
+| Sleep of 1 ms in a task | 5.13 | 1.14 | 3.97 | 1.00 |
+| The same on a thread outside, beside a later timer | 11.15 | 2.02 | 7.35 | 1.22 |
+| 100 tasks that sleep up to 10 ms | 1.79 | 0.43 | 1.96 | 0.45 |
+| Request without / with a timeout that is cancelled | 5.06 / 5.21 | 0 | 5.10 / 5.23 | 0 |
+| Lone request without / with a timeout | 12.00 / 12.00 | 0 | 11.12 / 11.10 | 0 |
+
+**A task behind a long turn** waits this long while the watcher sleeps at its bell, median / p99 /
+most. The limit is 2 ms at p99. **macOS missed it in one of two variants:**
+
+| System | Default | Lazy |
+| --- | ---: | ---: |
+| macos-15 | 1.14 / 6.10 / 21.3 ms | 1.18 / 1.76 / 4.0 ms |
+| ubuntu-24.04 | 0.53 / 1.02 / 1.1 ms | 0.56 / 1.02 / 1.1 ms |
+
+There is no measurement with the condition variable on that runner. On a developer's Mac both
+bells were alike.
+
 ### A fault in the first version
 
 macOS CI showed it once: a task that was queued during a long turn waited for the end of
