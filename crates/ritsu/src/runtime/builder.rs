@@ -18,8 +18,8 @@ pub enum ExperimentalBackend {
     /// on each worker, with separate allocations for a task and its result.
     #[default]
     Mutex,
-    /// The mutex inbox in front of lock-free ticket queues. Preallocates the
-    /// task slots of each worker.
+    /// The mutex inbox in front of lock-free ticket queues. Task slots are
+    /// allocated in blocks when first needed.
     #[cfg(target_has_atomic = "64")]
     Ticket,
     /// Ticket workers with one allocation for the future, its control state
@@ -101,8 +101,8 @@ impl RuntimeBuilder {
     }
 
     /// Limit on outstanding tasks for each worker. Must be positive. A task
-    /// counts from submission until its future is destroyed. Some
-    /// experimental backends allocate this many slots up front.
+    /// counts from submission until its future is destroyed. Storage
+    /// grows with the number of tasks, not with this limit.
     pub fn capacity(mut self, per_worker: usize) -> Self {
         self.capacity = per_worker;
         self

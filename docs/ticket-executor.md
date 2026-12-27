@@ -24,7 +24,8 @@ thread's park token and must run outside other drivers using that token.
 
 ## Capacity, ordering and results
 
-`with_capacity(n)` preallocates exactly n slots and a free index stack.
+`with_capacity(n)` accepts n tasks. It allocates slots in blocks of 56 and
+keeps them until the executor is dropped.
 Zero capacity rejects all admissions. Owner-side slot selection and release
 take constant time. `available()` excludes slots awaiting a stale publication.
 Each direct admission boxes the future. A slot may reuse its signal. A typed result uses

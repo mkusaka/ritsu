@@ -20,7 +20,8 @@ pool.shutdown();
 ## Ownership and wake path
 
 1. The [existing submission layer](runtime.md) reserves one live slot
-   in a bounded inbox. Each worker preallocates that many ticket slots.
+   in a bounded inbox. Each worker allocates ticket slots in
+   blocks of 56 up to that number.
    Both worker count and capacity must be positive. The active task limit
    per pool is their product. Submission can reject a full inbox.
 2. A worker claims one local job or steals an unstarted movable job under

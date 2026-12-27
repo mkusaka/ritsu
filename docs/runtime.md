@@ -584,8 +584,10 @@ ExperimentalBackend::AtomicSlots. This opt-in replaces per-seat try_lock with
 a single checked CAS, in-place replacement and publication store.
 
 ExperimentalBackend::Atomic uses the inline layout and ticket executor.
-Each worker preallocates seven-seat lanes, truncating the final lane to
-the requested capacity. A producer claims a free bit, stores its runner
+Each worker has seven-seat lanes, the final one truncated to
+the requested capacity. Lanes are allocated eight at a time when all
+earlier seats are taken, and never move. A short lock covers growth, so
+closing the inbox cannot miss a new lane. A producer claims a free bit, stores its runner
 under an exclusive try_lock and publishes a byte in the lane word. A
 successful pop or steal owns the only right to take that runner. Closing
 the lane rejects later publications and steals. A rejected publisher
@@ -635,6 +637,19 @@ A source credit returned by a thief can arrive just before registration
 at capacity. A recheck detects that case and retries registration.
 A ticket wake arriving after the failed tick has its own park token.
 No user poll runs between the failed tick and park.
+
+A worker does not read every lane or ticket word. [Marks](../crates/ritsu/src/marks.rs)
+keep one bit for each, 64 to a word. A producer publishes, sets the bit with a
+release operation, then fences or posts the token that wakes the owner. An
+owner that saw no bit therefore gets a signal. Only the owner clears a bit,
+after finding the queue empty, and then looks at the queue again. If its
+clear erased a producer's bit, it also acquired what was published before
+that bit, so the second look finds the job and sets the bit again. A thief
+can miss the bit in between, so the owner then wakes one. Closing drains
+every allocated lane, because a producer may have published but not marked.
+With work stealing off, workers never look at peers. The Loom models of
+`atomic_pool.rs` and `ticket_words.rs` check each of these steps. They fail
+without the second look, with a relaxed clear and without the extra wake.
 
 The [SC proof](../crates/ritsu/proofs/idle.rs) checks the executable
 eligibility, refresh and scheduling decisions and gives a conditional
@@ -693,8 +708,8 @@ warmup.
 | 4 | 64 | 177 / 37,244 B | 98 / 35,132 B |
 | 4 | 1,024 | 1,821 / 550,652 B | 646 / 526,620 B |
 
-The atomic path preallocates runner storage even when most slots stay
-empty. Four inline workers using locked admission at capacity 1,024
+At the time of this sample the atomic path preallocated runner storage.
+It now allocates it on demand. Four inline workers using locked admission at capacity 1,024
 allocated 322,316 bytes in the same sample.
 
 ### Releasing consumed receipts
