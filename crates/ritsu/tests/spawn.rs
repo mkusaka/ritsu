@@ -2049,7 +2049,10 @@ fn repeated_returns_route_both_saturated_thieves_to_the_blocked_owner() {
         }
         resume.send(()).unwrap();
         rt.block_on(owner).unwrap();
-        for task in survivors.into_iter().chain(victims.into_iter().map(|x| x.1)) {
+        for task in survivors
+            .into_iter()
+            .chain(victims.into_iter().map(|x| x.1))
+        {
             task.abort();
             assert!(rt.block_on(task).unwrap_err().is_cancelled());
         }

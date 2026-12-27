@@ -232,7 +232,10 @@ fn a_selected_reader_keeps_its_payload_when_the_writer_refills_then_panics() {
 
 #[test]
 fn cancelling_an_overdue_reader_releases_one_item_and_one_writer_turn() {
-    struct Race(channel::Receiver<Arc<()>>, std::sync::Mutex<Option<Arc<()>>>);
+    struct Race(
+        channel::Receiver<Arc<()>>,
+        std::sync::Mutex<Option<Arc<()>>>,
+    );
     impl Wake for Race {
         fn wake(self: Arc<Self>) {
             let value = self.0.try_recv().unwrap();
