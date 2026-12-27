@@ -15,11 +15,8 @@ def project(text, exact):
         Self { id, slots: Vec::new(), free: None, len: 0, }
     """)
     values = exact(text, "values", "self.slots.iter().filter_map(|slot| slot.value.as_ref())")
-    length = exact(text, "len", "self.len")
-    empty = exact(text, "is_empty", "self.len == 0")
-    index = exact(text, "index", """
-        locate(&self.slots, self.id, key.arena, key.index, key.generation)
-    """)
+    if text.count('include!("arena_layout.rs");') != 1:
+        raise ValueError("review native Arena declaration and lookup")
     lookup = exact(text, "get", "self.slots[self.index(key)?].value.as_ref()")
     mutable = exact(text, "get_mut", """
         let index = self.index(key)?;
@@ -51,7 +48,6 @@ def project(text, exact):
             ensures out.is_some()==slot.value.is_some(),
                 out.is_some() ==> Some(*out.unwrap())==slot.value,
         { slot.value.as_ref() }""")
-    index = substitute(index, "&self.slots", "self.slots.as_slice()")
     lookup = substitute(lookup, "self.index(key)?", "index")
     guard = "let Some(index)=self.index(key) else { return None; };"
     mutable = substitute(mutable, "let index = self.index(key)?;", guard)
@@ -68,25 +64,14 @@ def project(text, exact):
     return (f'include!("{root}");\n' + CONTRACTS
             .replace("VALUES_BODY", values)
             .replace("NEW_BODY", new).replace("MUTABLE_BODY", mutable)
-            .replace("LENGTH_BODY", length).replace("EMPTY_BODY", empty)
-            .replace("INDEX_BODY", index).replace("GET_BODY", guard + "\n" + lookup)
+            .replace("GET_BODY", guard + "\n" + lookup)
             .replace("INSERT_BODY", add).replace("REMOVE_BODY", take))
 
 
 CONTRACTS = """
 verus! {
-#[derive(Clone,Copy)]
-struct Key { arena:usize,index:usize,generation:u64 }
-struct Arena<T> { id:usize,slots:Vec<Cell<T>>,free:Option<usize>,len:usize }
-
 spec fn consistent<T>(a:&Arena<T>,chain:Seq<usize>,live:Set<usize>)->bool {
     state(a.slots@,a.free,chain,live) && a.len==live.len()
-}
-
-spec fn valid_key<T>(a:&Arena<T>,key:Key)->bool {
-    &&& key.arena==a.id && key.index<a.slots.len()
-    &&& a.slots@[key.index as int].generation==key.generation
-    &&& a.slots@[key.index as int].value.is_some()
 }
 
 proof fn bound_count(live:Set<usize>,n:nat)
@@ -254,13 +239,6 @@ impl<T> Arena<T> {
         proof {count_live(self.slots@,self.slots.len() as int,live);}
         self.collect_values()
     }
-    fn len(&self)->(out:usize) ensures out==self.len,
-    {LENGTH_BODY}
-    fn is_empty(&self)->(out:bool) ensures out==(self.len==0),
-    {EMPTY_BODY}
-    fn index(&self,key:Key)->(out:Option<usize>)
-        ensures out==if valid_key(self,key) {Some(key.index)} else {None},
-    {INDEX_BODY}
     fn get(&self,key:Key)->(out:Option<&T>)
         ensures out.is_some()==valid_key(self,key),
             out.is_some() ==> Some(*out.unwrap())==self.slots@[key.index as int].value,
@@ -938,16 +916,15 @@ def verify(directory, verifier, owner, exact):
     cases = (
         ("free: None,", "free: Some(0usize),"),
         ("arena: self.id,", "arena: 0,"),
-        ("key.arena, key.index,", "self.id, key.index,"),
+        ("self.index(key) else { return None; };\nself.slots[index].value.as_ref()",
+         "self.index(Key{arena:self.id,..key}) else { return None; };\nself.slots[index].value.as_ref()"),
         ("self.slots[index].value.as_ref()", "self.slots[0].value.as_ref()"),
         ("vec_index_mut(&mut self.slots,index)", "vec_index_mut(&mut self.slots,0usize)"),
         ("{ slot.value.as_ref() }", "{ None }"),
         ("self.len -= 1;", "self.len -= 0;"),
     )
     for before, after in cases:
-        if source.count(before) != 1:
-            raise ValueError(f"review Arena mutation {before}")
-        target.write_text(source.replace(before, after))
+        target.write_text(mutate(source, before, after))
         result = subprocess.run(command, cwd=HERE.parents[1], text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         expected = ("unable to prove post-condition of closure" if before == "{ slot.value.as_ref() }"

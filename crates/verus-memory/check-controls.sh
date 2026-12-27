@@ -189,8 +189,20 @@ if "$verus" "$tmp/proofs/arena.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Negative control passed: reuse must preserve the free-list tail.'
 
-# A successful CAS must make the allocated ID unavailable immediately.
+# The production lookup must use the supplied arena identity.
 cp crates/verus-memory/src/arena_steps.rs "$tmp/src/"
+python3 scripts/mutate.py crates/verus-memory/src/arena_layout.rs "$tmp/src/arena_layout.rs" \
+    'key.arena,' 'self.id,'
+if "$verus" "$tmp/proofs/arena_key.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'ensures out == if valid_key(self, key)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a foreign key cannot borrow the local identity.'
+cp crates/verus-memory/src/arena_layout.rs "$tmp/src/"
+
+# A successful CAS must make the allocated ID unavailable immediately.
 sed -i 's/let \$next = \$id + 1;/let $next = $id;/' "$tmp/src/arena_id.rs"
 "$verus" crates/verus-memory/proofs/arena_key.rs
 if "$verus" "$tmp/proofs/arena_key.rs" >"$tmp/log" 2>&1 ||

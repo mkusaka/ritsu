@@ -68,3 +68,17 @@ macro_rules! project_claim {
     };
 }
 arena_claim!(project_claim);
+
+include!("../src/arena_layout.rs");
+
+verus! {
+impl<T> Arena<T> {
+    pub closed spec fn occupied_count(&self)->usize { self.len }
+}
+
+spec fn valid_key<T>(a:&Arena<T>,key:Key)->bool {
+    &&& key.arena==a.id && key.index<a.slots.len()
+    &&& a.slots@[key.index as int].generation==key.generation
+    &&& a.slots@[key.index as int].value.is_some()
+}
+}

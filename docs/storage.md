@@ -7181,3 +7181,23 @@ on push_back, unlink, pop_front and steal. No verifier-only
 copy of the method signatures remains. The controls use
 scripts/mutate.py to remove tail repair or append storage
 instead of initializing the selected hole.
+
+### B644. Use native Arena and Key declarations in the JoinSet proof
+
+The Arena projection repeats the key fields, owner-local table
+and length observations. Move those definitions and the identity
+lookup into one production source shared by a standalone root
+and the existing owner generator. Keep the iterator, identifier
+acquisition and ghost free-chain arguments in the existing
+generator. The new root can directly reject a lookup redirected
+to the resident identity without changing verifier adapters.
+
+### B645. Bind public key rejection to the actual table
+
+The Arena root now imports the production declarations and
+identity lookup. The existing owner generator uses those types
+through its shared Arena root and no longer redefines their
+fields, length, emptiness or index operation. One control
+replaces the key's arena at native lookup. Another redirects
+the generated get wrapper before dispatching to that lookup.
+Both operations must reject cross-arena access.

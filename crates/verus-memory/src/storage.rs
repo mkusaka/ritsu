@@ -6,26 +6,13 @@ macro_rules! rust_items {
 use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT_ARENA: AtomicUsize = AtomicUsize::new(0);
 
-/// Unique within this process. Keys from another arena are rejected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Key {
-    arena: usize,
-    index: usize,
-    generation: u64,
-}
-
 include!("arena_steps.rs");
 include!("arena_lookup.rs");
 include!("arena_claim.rs");
 arena_claim!(rust_items);
 
-/// Owner-local storage. Exhausted generations permanently retire their index.
-pub struct Arena<T> {
-    id: usize,
-    slots: Vec<Cell<T>>,
-    free: Option<usize>,
-    len: usize,
-}
+include!("arena_layout.rs");
+
 impl<T> Default for Arena<T> {
     fn default() -> Self {
         Self::new()
@@ -45,14 +32,6 @@ impl<T> Arena<T> {
             len: 0,
         }
     }
-    /// Number of stored values.
-    pub fn len(&self) -> usize {
-        self.len
-    }
-    /// Whether the arena stores nothing.
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
     /// Iterate over occupied cells in slot order. Scans all allocated slots.
     pub fn values(&self) -> impl Iterator<Item = &T> {
         self.slots.iter().filter_map(|slot| slot.value.as_ref())
@@ -66,9 +45,6 @@ impl<T> Arena<T> {
             index,
             generation,
         }
-    }
-    fn index(&self, key: Key) -> Option<usize> {
-        locate(&self.slots, self.id, key.arena, key.index, key.generation)
     }
     /// Look up a value. None for a removed value or a key of another arena.
     pub fn get(&self, key: Key) -> Option<&T> {
