@@ -167,6 +167,24 @@ Medians, host 1 / host 2. Times are in µs.
 `Runtime::block_on` follows its runtime already. For `#[ritsu::main]`, which runs on a
 local executor, a measurement like this one could justify a change.
 
+## Two runs with timers owned by the worker
+
+Runs [52063302043](https://github.com/mkusaka/ritsu/actions/runs/52063302043) and
+[52063319097](https://github.com/mkusaka/ritsu/actions/runs/52063319097) measured
+74fd1ed3, where a worker fires its own timers. The timer limit that broke before
+now holds with room: beside 5,000 idle connections timer p99 is 0.63 to 1.04 times
+the reactor thread, and CPU time 0.84 to 0.97 times. Every limit for sockets,
+timers, idle and busy workers held on both hosts in both runs. p50 or CPU per
+reply improved by at least 10% in 55 of 56 cells.
+
+One spawn cell broke in each run, both for tasks submitted from outside the
+runtime: a ready task with a 4 KiB capture (1.16 times on both hosts) in the first
+and a yielding task without capture (1.31 and 1.12) in the second. The spawn limit
+was written for the choice of a backend, not of a driver. The judge applies it to
+both. These cells are noisy, and no cell broke twice. Still, a submission from
+outside may have to interrupt a worker that sleeps in the kernel queue, so the cost
+can be real. **The default stays until that is understood.**
+
 ## Two runs after skipping unneeded looks
 
 Runs [52050603833](https://github.com/mkusaka/ritsu/actions/runs/52050603833) and
