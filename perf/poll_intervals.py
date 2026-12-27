@@ -28,13 +28,30 @@ def run(root):
         raise ValueError("review default polling interval")
     target = root / "poll-build"
     edges = sys.argv[1:] == ["edges"]
+    inlining = sys.argv[1:] == ["inlining"]
     checkpoints = sys.argv[1:] == ["checkpoints"]
-    if sys.argv[1:] and not (edges or checkpoints):
-        raise ValueError("expected no arguments, edges or checkpoints")
+    if sys.argv[1:] and not (edges or checkpoints or inlining):
+        raise ValueError("expected no arguments, edges, checkpoints or inlining")
     intervals = [50, "inline"] if edges else [50, 25, 100]
     if checkpoints:
         intervals = [50, "inner"]
+    if inlining:
+        intervals = [50, "inlined"]
     for micros in intervals:
+        if micros == "inlined":
+            for name, methods in [
+                ("io.rs", ("read(", "write(", "read_exact(", "write_all(")),
+                ("io/readiness.rs", ("run<R>(", "read_with<R>(", "write_with<R>(")),
+                ("io/transfer.rs", ("read_exact<", "write_all<")),
+            ]:
+                path = root / "crates/ritsu/src" / name
+                lines = path.read_text().splitlines(keepends=True)
+                output = []
+                for line in lines:
+                    if any("async fn " + method in line for method in methods):
+                        output.append("#[inline]\n")
+                    output.append(line)
+                path.write_text("".join(output))
         if micros == "inner":
             # Only the benchmark's native streams have a guaranteed inner
             # checkpoint. Generic AsyncRead/Write still need both in production.
@@ -52,7 +69,7 @@ def run(root):
         for binary in ("defaults_server", "defaults_client"):
             shutil.copy2(target / "release" / binary, directory / binary)
     variants = [*intervals, "tokio"]
-    for n in range(9 if edges or checkpoints else 8):
+    for n in range(9 if len(intervals) == 2 else 8):
         cases = [c for c in defaults.GROUPS["throughput"] if c["conns"] == 1000]
         if n % 2:
             cases.reverse()

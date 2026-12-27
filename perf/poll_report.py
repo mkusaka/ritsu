@@ -13,6 +13,8 @@ def report(path):
     probe = bool(rows and "polls" in rows[0])
     if "inline" in labels:
         variants = ("50", "inline", "tokio")
+    elif "inlined" in labels:
+        variants = ("50", "inlined", "tokio")
     elif "inner" in labels:
         variants = ("50", "inner", "tokio")
     else:

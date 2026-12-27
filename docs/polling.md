@@ -124,3 +124,24 @@ need not implement their own budget. Removing a checkpoint also changes
 how often a hot task yields. The experimental build is for this benchmark
 only. Replay both probes with
 `python3 perf/poll_report.py perf/worker-batches.csv perf/checkpoint-matrix.csv`.
+
+## Cross-crate inlining
+
+A [nine-round run](https://github.com/mkusaka/ritsu/actions/runs/52080145604/job/161034700301)
+at 478f36d4 added inline hints to the native readiness operations,
+exact stream helpers and transfer loops in a temporary build. The
+AMD EPYC 7763 used CPUs 0 and 1 for the server and 2 and 3 for the
+client. Run `python3 perf/poll_intervals.py inlining` to repeat, or
+`python3 perf/poll_report.py perf/inline-matrix.csv` to summarize
+the [rows](../perf/inline-matrix.csv). Units are replies/s and µs.
+
+| Load | Default | Inline hints | Tokio |
+| --- | ---: | ---: | ---: |
+| 64 B closed | 411082 / 2862 | 412511 / 3002 | 463114 / 2610 |
+| 16 KiB closed | 208103 / 5757 | 208815 / 5530 | 209688 / 5609 |
+| 64 B paced | 20000 / 72 | 20000 / 72 | 20000 / 93 |
+
+Hints won five paired rounds in each closed case. The throughput change
+was below 0.4%, and the smaller frame saw a worse median p99. Keep the
+production attributes unchanged. An inline hint does not prove the
+compiler actually inlined any call.
