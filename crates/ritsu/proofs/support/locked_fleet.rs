@@ -50,6 +50,7 @@ fn checked_admit<F,H>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
         &&& consistent(after,cap as nat)
         &&& lane_represents(*final(inbox),after.workers[w],0)
         &&& final(inbox).queue@==old(inbox).queue@.push((movable,future,serial))
+        &&& changed(queue_ids(w,old(inbox).queue@),queue_ids(w,final(inbox).queue@),LaneEdit::Offer(j))
     }),
 {
     let ghost j=identity(w,(movable,future,serial));
@@ -84,7 +85,8 @@ spec fn lift_index(i:int,at:int)->int {
 #[verifier::spinoff_prover]
 proof fn remove_ids<F>(w:nat,q:Seq<(bool,F,u64)>,at:int)
     requires 0<=at<q.len(),queue_ids(w,q).no_duplicates(),
-    ensures queue_ids(w,q.remove(at)).no_duplicates(),
+    ensures queue_ids(w,q.remove(at))==queue_ids(w,q).remove(at),
+        queue_ids(w,q.remove(at)).no_duplicates(),
         queue_ids(w,q.remove(at)).to_set()==queue_ids(w,q).to_set().remove(identity(w,q[at])),
 {
     let ids=queue_ids(w,q);
@@ -98,6 +100,7 @@ proof fn remove_ids<F>(w:nat,q:Seq<(bool,F,u64)>,at:int)
         assert(lift_index(i,at)!=lift_index(k,at));
         assert(ids[lift_index(i,at)]!=ids[lift_index(k,at)]);
     }
+    assert(rest =~= ids.remove(at));
     assert(rest.no_duplicates());
     assert forall|j:Job| #[trigger] rest.to_set().contains(j)==ids.to_set().remove(ids[at]).contains(j) by {
         if rest.contains(j) {
@@ -130,6 +133,7 @@ fn checked_dispatch<F,H>(inbox:&mut Locked<F,H>,directory:bool,waiter:H,
         &&& consistent(after,cap)
         &&& lane_represents(*final(inbox),after.workers[w],returns)
         &&& held_for_callback(after,j,w)
+        &&& changed(queue_ids(w,old(inbox).queue@),queue_ids(w,final(inbox).queue@),LaneEdit::Take(0))
     }),
 {
     let ghost q=old(inbox).queue@;
@@ -176,6 +180,10 @@ fn checked_steal<F,H>(src:&mut Locked<F,H>,dst:&mut Locked<F,H>,id:usize,victim:
             &&& lane_represents(*final(src),after.workers[victim as nat],stale)
             &&& lane_represents(*final(dst),after.workers[id as nat],0)
             &&& held_for_callback(after,j,id as nat)
+            &&& changed(queue_ids(victim as nat,old(src).queue@),
+                queue_ids(victim as nat,final(src).queue@),LaneEdit::Take(at as int))
+            &&& changed(queue_ids(id as nat,old(dst).queue@),
+                queue_ids(id as nat,final(dst).queue@),LaneEdit::Keep)
         }),
 {
     proof {
@@ -725,5 +733,96 @@ fn resolve_after_refill<R,O,B>(worker:&mut Option<Option<B>>,value:R,observer:O,
     }
     let signal=match result {Ok(w)=>w,Err(_)=>{assert(false);None}};
     (wake,signal,slot)
+}
+}
+
+// Rank on the physical FIFO. A head claim may be made by the owner
+// or an eligible thief. Interior steals cannot increase the rank.
+verus! {
+enum LaneEdit { Keep,Offer(Job),Take(int) }
+
+spec fn changed(q:Seq<Job>,t:Seq<Job>,edit:LaneEdit)->bool {
+    match edit {
+        LaneEdit::Keep=>t==q,
+        LaneEdit::Offer(j)=>!q.contains(j) && t==q.push(j),
+        LaneEdit::Take(i)=>0<=i<q.len() && t==q.remove(i),
+    }
+}
+
+spec fn grants(q:Seq<Job>,edit:LaneEdit,j:Job)->bool {
+    match edit {
+        LaneEdit::Take(i)=>0<=i<q.len() && q[i]==j,
+        _=>false,
+    }
+}
+
+spec fn head_cost(edit:LaneEdit)->nat {
+    if edit==LaneEdit::Take(0) {1} else {0}
+}
+
+proof fn rank_step(q:Seq<Job>,t:Seq<Job>,edit:LaneEdit,j:Job,i:int)
+    requires changed(q,t,edit),0<=i<q.len(),q[i]==j,!grants(q,edit,j),
+    ensures exists|k:int|0<=k<t.len() && #[trigger] t[k]==j && k+head_cost(edit)<=i,
+{
+    match edit {
+        LaneEdit::Take(at)=>{
+            assert(i!=at);
+            let k=if i<at {i} else {i-1};
+            assert(t[k]==j && k+head_cost(edit)<=i);
+        },
+        _=>{assert(t[i]==j && i+head_cost(edit)<=i);}
+    }
+}
+}
+
+// Charge only successful head removals, never a scan that found no
+// worker capacity. No bound on the number of intervening edits is used.
+verus! {
+spec fn head_claims(edits:Seq<LaneEdit>,n:nat)->nat
+    recommends n<=edits.len(),
+    decreases n,
+{
+    if n==0 {0} else {
+        head_claims(edits,(n-1) as nat)+head_cost(edits[n-1])
+    }
+}
+
+spec fn lane_history(cuts:Seq<Seq<Job>>,edits:Seq<LaneEdit>)->bool {
+    &&& cuts.len()==edits.len()+1
+    &&& forall|i:int|0<=i<edits.len() ==> changed(cuts[i],#[trigger] cuts[i+1],edits[i])
+}
+
+#[verifier::spinoff_prover]
+proof fn surviving_rank(cuts:Seq<Seq<Job>>,edits:Seq<LaneEdit>,n:nat,j:Job,initial:int)
+    requires lane_history(cuts,edits),n<=edits.len(),
+        0<=initial<cuts[0].len(),cuts[0][initial]==j,
+        forall|i:int|0<=i<n ==> !(#[trigger] grants(cuts[i],edits[i],j)),
+    ensures exists|k:int|0<=k<cuts[n as int].len() && #[trigger] cuts[n as int][k]==j &&
+        k+head_claims(edits,n)<=initial,
+    decreases n,
+{
+    if n==0 {
+        assert(cuts[n as int][initial]==j);
+    } else {
+        let m=(n-1) as nat;
+        let i=n-1;
+        surviving_rank(cuts,edits,m,j,initial);
+        let pos=choose|k:int|0<=k<cuts[i].len() && cuts[i][k]==j && k+head_claims(edits,m)<=initial;
+        assert(changed(cuts[i],cuts[i+1],edits[i]));
+        rank_step(cuts[i],cuts[i+1],edits[i],j,pos);
+        let next=choose|k:int|0<=k<cuts[i+1].len() && cuts[i+1][k]==j && k+head_cost(edits[i])<=pos;
+        assert(cuts[n as int][next]==j && next+head_claims(edits,n)<=initial);
+    }
+}
+
+proof fn fifo_service(cuts:Seq<Seq<Job>>,edits:Seq<LaneEdit>,j:Job,initial:int)
+    requires lane_history(cuts,edits),0<=initial<cuts[0].len(),cuts[0][initial]==j,
+        head_claims(edits,edits.len())>initial,
+    ensures exists|i:int|0<=i<edits.len() && #[trigger] grants(cuts[i],edits[i],j),
+{
+    if !(exists|i:int|0<=i<edits.len() && #[trigger] grants(cuts[i],edits[i],j)) {
+        surviving_rank(cuts,edits,edits.len(),j,initial);
+        assert(false);
+    }
 }
 }

@@ -269,3 +269,50 @@ fn rejected_future_is_never_moved_after_registration() {
         });
     }
 }
+
+// An already-running poll can return Ready despite a racing request.
+// Its released credit can be reissued before resolving the old receipt.
+#[test]
+fn returning_before_resolution_preserves_the_refilled_credit_and_worker() {
+    loom::model(|| {
+        let pair = Arc::new(Mutex::new((
+            Some(Some(1u8)),
+            Slot::<usize, u8>::Waiting(Some(2)),
+        )));
+        let returns = Arc::new(Returns::default());
+        let publisher = returns.clone();
+        let owner = pair.clone();
+        let child = thread::spawn(move || {
+            let requested = publisher.publish();
+            let (worker, slot) = &mut *owner.lock().unwrap();
+            (requested, resolve_pair(worker, slot, 42))
+        });
+
+        let mut live = 1;
+        let mut replacement = Some(None);
+        let refilled = returns.can_scan(&mut live, 1);
+        if refilled {
+            admit_live(&mut live);
+            assert_eq!(arm(&mut replacement, 3), (true, None));
+        }
+        let wake = disarm(&mut pair.lock().unwrap().0);
+        let (requested, (retired, published)) = child.join().unwrap();
+        assert!(refilled || requested);
+        assert!(matches!((wake, retired), (Some(1), None) | (None, Some(1))));
+        assert_eq!(published, Ok(Some(2)));
+        returns.drain(&mut live);
+        assert_eq!(live, usize::from(refilled));
+        if !refilled {
+            admit_live(&mut live);
+            assert_eq!(arm(&mut replacement, 3), (true, None));
+        }
+
+        let (worker, result) = &mut *pair.lock().unwrap();
+        assert!(disarm(worker).is_none());
+        assert!(matches!(observe(result, None).0, Slot::Finished(42)));
+        assert!(matches!(observe(result, None).0, Slot::Taken));
+        assert_eq!(disarm(&mut replacement), Some(3));
+        returns.drain(&mut live);
+        assert_eq!(live, 1);
+    });
+}

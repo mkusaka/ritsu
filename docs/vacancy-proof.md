@@ -422,3 +422,15 @@ task whose released record still owes a result, `release_interval`
 allows arbitrary enabled interference from other jobs, requests and
 closures. Resolving the old pair after a replacement acquired the credit
 preserves the replacement's record and every worker's inbox.
+
+## Conditional FIFO service
+
+The checked admission, dispatch and steal operations each export their
+physical queue edit. A target initially at zero-based position `p` must
+be claimed within `p + 1` successful head removals. This bound holds
+across arbitrary appends, unchanged cuts and intervening interior steals.
+An interior steal of the target already satisfies the claim. No scan
+without physical progress counts as service. This is a conditional
+bound on a still-serviced lane. It assumes the worker remains available
+or another worker continues removing heads. Shutdown and the time until
+a claimed future finishes are separate obligations.

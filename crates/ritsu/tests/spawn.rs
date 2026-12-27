@@ -1176,3 +1176,62 @@ fn pinned_reentry_can_cancel_before_the_owner_dispatches() {
         }
     });
 }
+
+#[test]
+fn busy_abort_and_stale_wakes_preserve_the_result_and_refilled_inbox() {
+    bounded(|| {
+        for start in [Runtime::new, Runtime::with_work_stealing] {
+            let rt = start(1, 1).unwrap();
+            let spawner = rt.spawner();
+            let result = Arc::new(());
+            let token = result.clone();
+            let (started, running) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let body = std::future::poll_fn(move |cx| {
+                started.send(cx.waker().clone()).unwrap();
+                gate.recv_timeout(LIMIT).unwrap();
+                Poll::Ready(token.clone())
+            });
+            let mut old = spawner.spawn_on(0, body).unwrap();
+            let stale = running.recv_timeout(LIMIT).unwrap();
+            let abort = old.abort_handle();
+            let parent = Arc::<Parent>::default();
+            assert!(parent.poll(Pin::new(&mut old)).is_pending());
+
+            let owner = spawner.clone();
+            let (entered, active) = mpsc::channel();
+            let (sent, delivered) = mpsc::channel();
+            let action = move || {
+                assert!(parent.poll(Pin::new(&mut old)).is_pending());
+                let next = owner
+                    .spawn_on(0, async move {
+                        entered.send(()).unwrap();
+                        pending::<()>().await;
+                    })
+                    .unwrap();
+                sent.send((old, next)).unwrap();
+            };
+            let repoll = Repoll(std::sync::Mutex::new(Some(Box::new(action))));
+            let wake = Waker::from(Arc::new(repoll));
+            let mut waiting = std::pin::pin!(spawner.spawn_on_wait(0, pending::<()>()));
+            assert!(waiting
+                .as_mut()
+                .poll(&mut Context::from_waker(&wake))
+                .is_pending());
+
+            abort.abort();
+            release.send(()).unwrap();
+            let (done, next) = delivered.recv_timeout(LIMIT).unwrap();
+            let output = rt.block_on(done).unwrap();
+            assert!(Arc::ptr_eq(&result, &output));
+            active.recv_timeout(LIMIT).unwrap();
+            stale.wake_by_ref();
+            abort.abort();
+            stale.wake();
+            let rejected = spawner.spawn_on(0, async {}).unwrap_err();
+            assert_eq!(rejected.kind(), SpawnErrorKind::Full);
+            next.abort();
+            assert!(rt.block_on(next).unwrap_err().is_cancelled());
+        }
+    });
+}
