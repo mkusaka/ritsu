@@ -37,10 +37,10 @@ fn active_descriptor<F,B>(slots:&mut [Option<Entry<FlightRight<Frozen<F,B>>>>],
             &&& final(slots)@==if hit {old(slots)@.update(i,None)} else {old(slots)@}
             &&& hit ==> out.unwrap().0==image[i].permission@.value()
                 && out.unwrap().1==image[i].pair@.1
-            &&& hit && rc>=0 ==> out.unwrap().2.is_ok() && out.unwrap().2.unwrap()==rc
-            &&& hit && rc<0 ==> out.unwrap().2.is_err() && out.unwrap().2.unwrap_err()==
-                (if rc==i32::MIN {i32::MAX as int} else {-(rc as int)})
         },
+        out.is_some() && rc>=0 ==> out.unwrap().2.is_ok() && out.unwrap().2.unwrap()==rc,
+        out.is_some() && rc<0 ==> out.unwrap().2.is_err() && out.unwrap().2.unwrap_err()==
+            (if rc==i32::MIN {i32::MAX as int} else {-(rc as int)}),
 {
     let ghost i=tag as int%256;
     let claimed=active_cqe(slots,tag,left);

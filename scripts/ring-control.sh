@@ -528,7 +528,7 @@ echo 'Rejected a partial refund that conserves the sum but spends a live ring cr
 
 if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/active_descriptor.rs --cfg false_success_control --verify-root --verify-function active_descriptor --multiple-errors 4 >"$tmp/status" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/status" ||
-   ! grep -Fq 'hit && rc' "$tmp/status"; then
+   ! grep -Fq 'out.is_some() && rc' "$tmp/status"; then
     cat "$tmp/status" >&2
     exit 1
 fi
