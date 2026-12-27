@@ -5,13 +5,17 @@ use crate::{
     server::App,
     store::{valid_name, Refused, Upload},
 };
-use ritsu::io::{AsyncRead, AsyncWrite};
+use ritsu::{
+    blocking,
+    diagnostics::instrument,
+    io::{AsyncRead, AsyncWrite},
+};
 use ritsu_http::{
     proto::{Headers, Method, Status},
     Error, Exchange, Response,
 };
 use ritsu_tls::Transport;
-use std::{fmt::Display, fmt::Write, sync::Arc, time::Instant};
+use std::{fmt::Display, fmt::Write, io, sync::Arc, time::Instant};
 
 const PIECE: usize = 64 * 1024;
 const HELP: &str = "\
@@ -33,6 +37,8 @@ enum Route<'a> {
     Paste(&'a str),
     BadName,
     Chat,
+    /// Only with --chaos-routes.
+    Chaos(&'a str),
     Unknown,
 }
 
@@ -43,12 +49,38 @@ fn route(path: &str) -> Route<'_> {
         "/metrics" => Route::Metrics,
         "/pastes" => Route::Pastes,
         "/chat" => Route::Chat,
-        _ => match path.strip_prefix("/pastes/") {
-            Some(name) if valid_name(name) => Route::Paste(name),
-            Some(_) => Route::BadName,
-            None => Route::Unknown,
+        _ => match (path.strip_prefix("/pastes/"), path.strip_prefix("/chaos/")) {
+            (Some(name), _) if valid_name(name) => Route::Paste(name),
+            (Some(_), _) => Route::BadName,
+            (None, Some(what)) => Route::Chaos(what),
+            (None, None) => Route::Unknown,
         },
     }
+}
+
+/// Never let go of a thread, for tests of the shutdown.
+async fn chaos(what: &str) -> io::Result<()> {
+    fn block() {
+        loop {
+            std::thread::park();
+        }
+    }
+    struct Blocks;
+    impl Drop for Blocks {
+        fn drop(&mut self) {
+            block();
+        }
+    }
+    match what {
+        "poll" => block(),
+        "pool" => blocking::spawn(block).await?,
+        "drop" => {
+            let _blocks = Blocks;
+            std::future::pending::<()>().await;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Serve one request under its own id.
@@ -58,7 +90,9 @@ where
 {
     let number = app.metrics.requests.next();
     let id = format!("{:x}-{number}", app.run);
-    log::REQUEST.scope(id, observe(app, number, exchange)).await
+    // The name appears if the handler outlives the shutdown.
+    let observed = instrument("request", observe(app, number, exchange), |_, _| ());
+    log::REQUEST.scope(id, observed).await
 }
 
 /// Log and count the outcome.
@@ -177,8 +211,12 @@ where
                 None => Response::text(Status::BAD_REQUEST, "Use /chat?name=NAME\n"),
             }
         }
+        (Route::Chaos(what), _) if app.config.chaos_routes => {
+            chaos(what).await?;
+            Response::text(Status::NOT_FOUND, "Not found\n")
+        }
         (Route::BadName, _) => Response::text(Status::BAD_REQUEST, "Invalid name\n"),
-        (Route::Unknown, _) => Response::text(Status::NOT_FOUND, "Not found\n"),
+        (Route::Unknown | Route::Chaos(_), _) => Response::text(Status::NOT_FOUND, "Not found\n"),
         (route, _) => {
             let allow = match route {
                 Route::Pastes => "GET, HEAD, POST",

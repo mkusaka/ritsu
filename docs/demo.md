@@ -33,7 +33,11 @@ in workspace builds.
 | Log | JSON lines on stderr. A task local adds the request id, also to the command it caused. A full queue drops lines and counts them |
 
 The first SIGTERM or SIGINT starts the shutdown. `--drain-ms` bounds it. Requests
-get 70 percent, commands may use up to 90 and the workers the rest. The exit code
+get 70 percent, then 10 for those that are cut off to be destroyed. Commands may
+use up to 90 and the workers the rest. A request that blocks its worker cannot be
+cut off. The process then exits up to 500 ms after the limit and names the worker
+on stderr. Log lines can be missing in that case, because the task that writes
+them may wait for the same worker. The exit code
 is 0 if everything finished, 3 if something was cut off and 130 after a second
 signal.
 
@@ -46,6 +50,9 @@ is in memory.
 ```sh
 cargo +stable test -p ritsu-demo --features service
 RITSU_DEMO_SECONDS=300 cargo +stable test --release -p ritsu-demo --features service --test load -- --nocapture
+# On an idle machine: exit within 100 ms of the limits beside a blocked thread.
+RITSU_DEMO_STUCK_RUNS=100 RITSU_DEMO_STUCK_MARGIN_MS=100 cargo +stable test --release \
+  -p ritsu-demo --features service --test service -- blocked_thread --nocapture
 ```
 
 The [service tests](../crates/ritsu-demo/tests/service.rs) start the binary for

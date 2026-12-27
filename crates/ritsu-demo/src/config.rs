@@ -42,10 +42,13 @@ Runtime
   --io-driver NAME         worker (default) or reactor
   --backend NAME           mutex (default), ticket, inline, atomic, atomic-slots
                            or embedded
-  --drain-ms N             Longest shutdown, default 10000
+  --drain-ms N             Longest shutdown, default 10000. A request that blocks
+                           its thread adds up to 500 ms
 
 Testing
   --chaos-compact N        Panic in every Nth compaction
+  --chaos-routes           Serve /chaos/poll, /chaos/pool and /chaos/drop, which
+                           block a poll, a pool thread or a destructor forever
 ";
 
 /// Everything the service can be told.
@@ -97,6 +100,8 @@ pub struct Config {
     pub drain: Duration,
     /// Panic in every nth compaction.
     pub chaos: Option<NonZeroU32>,
+    /// Serve requests that never let go of their thread.
+    pub chaos_routes: bool,
 }
 
 fn number<T: FromStr>(name: &str, text: &str) -> Result<T, String> {
@@ -140,6 +145,7 @@ impl Config {
             backend: ExperimentalBackend::default(),
             drain: Duration::from_secs(10),
             chaos: None,
+            chaos_routes: false,
         };
         let (mut cert, mut key, mut program, mut hook_args) = (None, None, None, Vec::new());
         let mut args = args.into_iter();
@@ -148,6 +154,10 @@ impl Config {
                 "--help" => return Ok(None),
                 "--work-stealing" => {
                     config.stealing = true;
+                    continue;
+                }
+                "--chaos-routes" => {
+                    config.chaos_routes = true;
                     continue;
                 }
                 _ => {}

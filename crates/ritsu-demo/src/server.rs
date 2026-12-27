@@ -13,7 +13,7 @@ use crate::{
 use ritsu::{
     channel::mpmc,
     future::{self, either, Either},
-    io::{timeout_at, AsyncRead, AsyncWrite, Listener, Stream},
+    io::{timeout_at, AsyncRead, AsyncWrite, Listener, Stream, Timer},
     runtime::Spawner,
     signal::{SignalKind, Termination},
     supervisor::{ChildSpec, Failure, Restart, Supervisor},
@@ -64,6 +64,10 @@ pub enum Outcome {
     Forced,
 }
 
+/// Time after the deadline for workers to stop. One that a task blocks is then
+/// reported and left behind.
+pub const STRAGGLERS: Duration = Duration::from_millis(500);
+
 /// Run until a signal arrives or a listener fails.
 pub fn run(mut config: Config) -> Result<Outcome, Box<dyn Error>> {
     config.data = hook::absolute(&config.data)?;
@@ -86,7 +90,7 @@ pub fn run(mut config: Config) -> Result<Outcome, Box<dyn Error>> {
     };
     log::close();
     let rest = deadline.saturating_duration_since(Instant::now());
-    if let Err(stuck) = runtime.shutdown_graceful(rest, Duration::from_millis(500)) {
+    if let Err(stuck) = runtime.shutdown_graceful(rest, STRAGGLERS) {
         eprintln!("{stuck}");
         outcome = Outcome::Forced;
     }
@@ -108,6 +112,7 @@ fn limits(app: &App) -> ServeConfig {
         max_connections: config.max_connections,
         // The rest of the time belongs to commands and to the runtime.
         grace: config.drain * 7 / 10,
+        cleanup: config.drain / 10,
         connection: ServerConfig {
             min_body_rate: Some(BodyRate {
                 bytes_per_second: 1024,
@@ -163,12 +168,17 @@ async fn serve(
         config,
     });
 
+    announce(http.as_ref(), https.as_ref())?;
+    let deadline = OnceLock::new();
     // Cancelled last, after the requests that need the background work.
     let retire = CancellationToken::new();
     let supervisor = background(&app, &spawner, jobs, retire.clone());
-
-    announce(http.as_ref(), https.as_ref())?;
-    let deadline = OnceLock::new();
+    // A child can wait for a worker that a request blocks. The runtime cancels
+    // the children left behind.
+    let supervisor = either(supervisor, async {
+        retire.cancelled().await;
+        Timer::at(*deadline.get().expect("set before the retirement")).await;
+    });
     let signals = async {
         loop {
             // Ends the process at the second signal.
@@ -222,6 +232,11 @@ async fn serve(
             if report.aborted > 0 {
                 outcome = Outcome::Forced;
             }
+            if !report.running.is_empty() {
+                // Their worker is named at the end.
+                let peers = format!("{:?}", report.running);
+                log::event("warn", "requests hold a thread", &[("peers", &peers)]);
+            }
             let report = format!("{report:?}");
             let fields: [(&str, &dyn Display); 2] = [("listener", &listener), ("report", &report)];
             log::event("info", "stopped", &fields);
@@ -243,7 +258,13 @@ async fn serve(
     let endless = future::join(signals, watch);
     let result = match either(endless, future::join(main, supervisor)).await {
         Either::Left(_) => unreachable!("the signal loop never ends"),
-        Either::Right((result, ())) => result,
+        Either::Right((mut result, background)) => {
+            if let (Either::Right(()), Ok((outcome, _))) = (&background, &mut result) {
+                *outcome = Outcome::Forced;
+                log::event("warn", "background tasks were left behind", &[]);
+            }
+            result
+        }
     };
     // Those of the last connections.
     while let Some(event) = events.try_recv() {

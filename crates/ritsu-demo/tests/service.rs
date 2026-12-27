@@ -493,6 +493,71 @@ fn the_deadline_and_a_second_signal_end_a_stuck_upload() {
     }
 }
 
+/// Stop the service while a request never lets go of a thread. Returns the
+/// time from the signal to the exit.
+fn stop_beside_a_blocked_thread(what: &str, drain: Duration) -> Duration {
+    let site = Site::new();
+    let drain = drain.as_millis().to_string();
+    let mut server = site.start(&["--workers", "2", "--chaos-routes", "--drain-ms", &drain]);
+    let web = site.web();
+    let start = run(async {
+        let mut stuck = Stream::connect(server.http).await.unwrap();
+        let request = format!("GET /chaos/{what} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        stuck.write_all(request.as_bytes()).await.unwrap();
+        // The probe has a connection of its own, which can land on the blocked
+        // worker. Try another one then.
+        loop {
+            let probe = timeout(
+                Duration::from_millis(300),
+                reaches(&web, &server, "demo_active_requests", 2),
+            );
+            if probe.await.is_ok() {
+                break;
+            }
+        }
+        let start = Instant::now();
+        server.signal("-TERM");
+        // Keep the connection until the end.
+        (start, stuck)
+    });
+    let status = server.wait(Duration::from_secs(30));
+    let took = start.0.elapsed();
+    let log = read(&server.log);
+    assert_eq!(status.code(), Some(3), "{log}");
+    // Only a worker is named. The pool threads belong to the process.
+    let named = log.contains("still running after shutdown: worker ");
+    assert_eq!(named, what != "pool", "{log}");
+    assert_eq!(log.contains(" in \"request\""), what != "pool", "{log}");
+    took
+}
+
+// RITSU_DEMO_STUCK_RUNS repeats this. RITSU_DEMO_STUCK_MARGIN_MS makes it
+// check the time as well, which needs an idle machine.
+#[test]
+fn a_blocked_thread_does_not_prevent_the_exit() {
+    let env = |name: &str| std::env::var(name).ok().map(|text| text.parse().unwrap());
+    let runs = env("RITSU_DEMO_STUCK_RUNS").unwrap_or(1);
+    let margin = env("RITSU_DEMO_STUCK_MARGIN_MS").map(Duration::from_millis);
+    let drain = Duration::from_millis(1000);
+    // What the runtime adds for workers that do not stop.
+    let limit = drain + ritsu_demo::server::STRAGGLERS;
+    for what in ["poll", "drop", "pool"] {
+        let mut over = Vec::new();
+        for _ in 0..runs {
+            over.push(stop_beside_a_blocked_thread(what, drain).saturating_sub(limit));
+        }
+        over.sort();
+        println!(
+            "{what}: {runs} runs, over the deadline by {:?} at the median and {:?} at most",
+            over[over.len() / 2],
+            over[over.len() - 1]
+        );
+        if let Some(margin) = margin {
+            assert!(over[over.len() - 1] <= margin, "{what}: {over:?}");
+        }
+    }
+}
+
 #[test]
 fn one_process_owns_the_directory() {
     let site = Site::new();
