@@ -48,6 +48,19 @@ show that the specification covers an attack, so each layer has its own check.
 | Dependencies are checked for advisories, licenses and sources | cargo-deny in CI |
 | Problems can be reported in private | SECURITY.md before the first release |
 
+These rules shape the design. The prototype of the task core must follow them.
+
+| Design rule | Reason | Now |
+| --- | --- | --- |
+| A stale wake or handle can never reach another task or socket. Identity comes from ownership or a generation that does not repeat, never from a bare index | Reuse would leak data between clients | Held for sockets, timers and tasks |
+| One place decides who may poll, and polling needs an exclusive right | Two threads polling one task corrupt memory | Held. A started task that moves needs a new argument |
+| Work belongs to a scope with limits on tasks and time, and the end of the scope ends the work. A spawn that never fails needs such a scope around untrusted input | Otherwise one client can use all memory | Open. Limits are per worker, not per client |
+| Shared pools are divided by class of work | One client with slow files can occupy every blocking thread | Open. One pool of 512 threads serves the process |
+| One stuck task does not stop its neighbours | One expensive input stops all clients of a worker | Open. The prototype has to measure it |
+| Bytes become a validated type at the boundary, and later layers accept only that type | A missed check cannot be repeated in every caller | Held in HTTP heads and fields |
+| Secrets do not reach logs, and reused buffers are cleared | Data of one client must not appear elsewhere | Buffers are cleared. Debug output of HTTP fields shows credentials |
+| A failure closes. A panic ends one task, and a broken internal invariant never continues with doubtful state | Continuing turns a bug into an exploit | Panics are contained. Internal invariants need a review |
+
 Fuzzing and property testing may use crates. Keep them as development
 dependencies, so that they add nothing to a user's build.
 
@@ -62,7 +75,8 @@ A failing case is shrunk and committed. Existing random tests with their own
 generator move to the crate when they are touched. A property test does not
 replace a proof, and a proof does not replace a property test.
 
-**Open now, after the bounded shutdown:** fuzz targets, cargo-deny, a default limit
+**Open now, after the bounded shutdown:** redacted credentials in Debug output of
+HTTP fields, fuzz targets, cargo-deny, a default limit
 for a whole HTTP request body, SECURITY.md and the first property tests.
 
 ## Current priorities
