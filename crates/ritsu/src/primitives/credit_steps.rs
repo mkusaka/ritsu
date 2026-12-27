@@ -1,5 +1,7 @@
 //! Semaphore and Notify serialize these transitions under the queue lock.
 //! A selected ticket owns one credit until a poll or drop consumes it.
+//!
+//! The contracts use definitions from proofs/specs/credits.rs.
 use super::{abandon, extract, merge_signal, refresh, release_credit, subscribe, take_signal};
 #[cfg(verus_only)]
 use super::{fresh, given, in_queue};

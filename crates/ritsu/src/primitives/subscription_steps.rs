@@ -1,5 +1,7 @@
 //! A spurious poll refreshes its observer in place. A selected operation
 //! can consume its retry or rejoin at the back after losing a race.
+//!
+//! The contracts use definitions from proofs/specs/tickets.rs.
 #[cfg(verus_only)]
 use super::fresh;
 use super::{refresh, subscribe};

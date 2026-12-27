@@ -1,5 +1,7 @@
 //! Mutex queue transitions. Only the owner of a selected ticket may
 //! take a reserved payload. Return observers to the unlocked caller.
+//!
+//! The contracts use definitions from proofs/specs/locks.rs.
 use super::{abandon, extract, refresh, subscribe};
 #[cfg(verus_only)]
 use super::{fresh, pending, selected};

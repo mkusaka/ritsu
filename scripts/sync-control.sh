@@ -8,7 +8,7 @@ tmp=$(mktemp -d .tools/sync.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/src/sync" "$tmp/src/primitives" "$tmp/proofs"
 mkdir -p "$tmp/proofs/support" "$tmp/proofs/specs"
-cp crates/ritsu/proofs/specs/slots.rs "$tmp/proofs/specs/"
+cp crates/ritsu/proofs/specs/*.rs "$tmp/proofs/specs/"
 cp crates/ritsu/proofs/{channel,locks,wait_queue}.rs "$tmp/proofs/"
 cp crates/ritsu/src/writer_steps.rs "$tmp/src/"
 cp crates/ritsu/src/batch_steps.rs "$tmp/src/"

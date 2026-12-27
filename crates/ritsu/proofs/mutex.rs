@@ -5,19 +5,7 @@ mod mutex_steps;
 use mutex_steps::{cancel_lock,claim_mutex,poll_lock,select_lock,take_unreserved};
 use vstd::simple_pptr::PPtr;
 
-verus! {
-spec fn selected<W>(before:Map<u128,W>,after:Map<u128,W>,out:Option<(u128,W)>) -> bool {
-    match out {
-        None => before==Map::<u128,W>::empty() && after==before,
-        Some((id,w)) => before.contains_key(id) && before[id]==w
-            && after==before.remove(id)
-            && forall|j:u128| #[trigger] before.contains_key(j) ==> id<=j,
-    }
-}
-spec fn pending<W>(q:Map<u128,W>,ticket:Option<u128>) -> bool {
-    ticket.is_some() && q.contains_key(ticket.unwrap())
-}
-}
+include!("specs/locks.rs");
 
 verus! {
 // Live keys are the outstanding future rights. At most one such key is

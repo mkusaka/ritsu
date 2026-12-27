@@ -3,11 +3,9 @@ use vstd::prelude::*;
 mod wait_steps;
 use wait_steps::{book,detach,extract,first,forward,next_ticket,refresh,withdraw};
 
-verus! {
-spec fn fresh<W>(queue: Map<u128,W>, next:u128) -> bool {
-    forall|i:u128| #[trigger] queue.contains_key(i) ==> i < next
-}
+include!("specs/tickets.rs");
 
+verus! {
 // The map interface must insert at a fresh key and remove by identity.
 // This proof does not cover the standard B-tree implementation.
 proof fn register_then_cancel<W>(before:Map<u128,W>,id:u128,next:u128,value:W)

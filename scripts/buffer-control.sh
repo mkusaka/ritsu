@@ -39,6 +39,7 @@ echo 'Rejected retrying EINTR after driver failure'
 # to be cleared before the cache entry is reused.
 model=crates/ritsu/proofs/recycle.rs
 mkdir -p "$tmp/crates/ritsu/proofs/support"
+cp -R crates/ritsu/proofs/specs "$tmp/crates/ritsu/proofs/"
 cp crates/ritsu/proofs/support/cache_return.rs "$tmp/crates/ritsu/proofs/support/"
 cp crates/ritsu/proofs/{credit,grant,wait_queue,recycle}.rs "$tmp/crates/ritsu/proofs/"
 sed 's|../src/io/buffer_pool_steps.rs|broken.rs|' crates/ritsu/proofs/readiness.rs >"$tmp/crates/ritsu/proofs/readiness.rs"

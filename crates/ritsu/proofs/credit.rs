@@ -9,23 +9,7 @@ use credit_steps::{cancel_credit, give, needs_budget, poll_credit};
 mod permit_steps;
 use permit_steps::release_credit;
 
-verus! {
-spec fn given<W>(q:Map<u128,W>, free:usize, after:Map<u128,W>, current:usize,
-                 wake:Option<(u128,W)>, merge:bool) -> bool {
-    if merge && free>0 {
-        after==q && current==free && wake.is_none()
-    } else {
-        match wake {
-            None => q.is_empty() && after==q && current==free+1,
-            Some((id,w)) => current==free && q.contains_key(id) && q[id]==w
-                && after==q.remove(id) && forall|k:u128| #[trigger] q.contains_key(k) ==> id<=k,
-        }
-    }
-}
-spec fn in_queue<W>(q:Map<u128,W>,ticket:Option<u128>) -> bool {
-    ticket.is_some() && q.contains_key(ticket.unwrap())
-}
-}
+include!("specs/credits.rs");
 
 verus! {
 // Every live ticket is either queued or owns a selected credit. Subtract
