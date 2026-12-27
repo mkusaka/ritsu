@@ -50,9 +50,12 @@ pub enum Dropped {
 pub struct Line {
     /// Calls with the same number wait in the same line.
     pub id: u8,
-    /// Calls of this line that could finish now, one after the other. Use
+    /// Free units. A call of this line can finish if they cover its needs. Use
     /// `usize::MAX` if waiting is over, for example after a close.
     pub units: usize,
+    /// Units that this call takes, mostly one. A writer that excludes all readers
+    /// takes as many as there are.
+    pub needs: usize,
     /// Who may pass whom.
     pub rule: Rule,
 }
@@ -65,6 +68,9 @@ pub enum Rule {
     /// No later call takes a unit while an earlier one waits for it. The unit
     /// can be handed over before the waiting call is polled again.
     Fifo,
+    /// As with [`Rule::Fifo`], and this call also takes nothing while anybody is in
+    /// the line, even if the units cover all of them. A `try_read` can promise that.
+    FifoAlone,
     /// A call that was woken and found its unit gone is overdue. It keeps its
     /// place, and no later call takes the unit it needs again.
     OvertakenOnce,

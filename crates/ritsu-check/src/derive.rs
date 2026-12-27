@@ -91,6 +91,10 @@ thread_local! {
     static SHRINKING: Cell<bool> = const { Cell::new(false) };
 }
 
+// The commands of programs that run on threads of the system. A panic there does
+// not know its test, so it prints all of them, mostly one.
+static ON_THREADS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 // A panic inside a model can end the process before anything is reported. So the
 // first one writes the seed past the output capture of the test harness.
 fn announce_panics() {
@@ -98,7 +102,9 @@ fn announce_panics() {
     ONCE.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            if let Ok(Some(command)) = COMMAND.try_with(RefCell::take) {
+            let own = COMMAND.try_with(RefCell::take).ok().flatten();
+            let others = || ON_THREADS.lock().map(|mut all| std::mem::take(&mut *all));
+            for command in own.map_or_else(|| others().unwrap_or_default(), |own| vec![own]) {
                 let _ = writeln!(
                     std::io::stderr(),
                     "a panic in progress, repeat with:\n{command}"
@@ -228,15 +234,22 @@ pub fn threads<S: Generate, A: Subject<S>>(site: Site, effort: Effort) {
             (0..repeat).try_for_each(|_| {
                 let (initial, tasks) = (initial.clone(), tasks.to_vec());
                 let (done, result) = std::sync::mpsc::channel();
+                let command = COMMAND.with_borrow(Option::clone);
+                ON_THREADS.lock().unwrap().extend(command.clone());
                 std::thread::spawn(move || {
                     let _ = done.send(program::run::<S, A, Threads>(&initial, &tasks));
                 });
                 // Only a call that blocks its thread instead of waiting in its
                 // future gets here. The limit is not part of any other verdict.
                 let blocked = |_| Err(String::from("a call blocked its thread for a minute"));
-                result
+                let result = result
                     .recv_timeout(Duration::from_secs(60))
-                    .unwrap_or_else(blocked)
+                    .unwrap_or_else(blocked);
+                ON_THREADS
+                    .lock()
+                    .unwrap()
+                    .retain(|other| Some(other) != command.as_ref());
+                result
             })
         },
     );

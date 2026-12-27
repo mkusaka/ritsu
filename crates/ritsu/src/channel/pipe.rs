@@ -4,10 +4,11 @@
 //! to drain before EOF. Dropping the reader signals a broken pipe.
 use crate::io::{AsyncRead, AsyncWrite, Transfer};
 use crate::primitives::{retire_committed, wake_committed};
+use crate::sys::sync::Mutex;
 use std::{
     future::poll_fn,
     io,
-    sync::{Arc, Mutex},
+    sync::Arc,
     task::{Poll, Waker},
 };
 use verus_async::waiter::{claim, register};

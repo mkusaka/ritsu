@@ -44,6 +44,22 @@ fn main() {
         }
     });
     worker.join().unwrap();
+    let (send, answer) = ritsu::oneshot::channel();
+    send.send(1u8).unwrap();
+    let pool = ritsu::sync::Semaphore::new(1);
+    let lock = ritsu::sync::Mutex::new(0);
+    let table = ritsu::sync::RwLock::new(0);
+    let signal = ritsu::sync::Notify::new();
+    let (all, mut one) = channel::broadcast::channel(2);
+    LocalExecutor::new().run_until(async {
+        let _permit = pool.acquire().await;
+        *lock.lock().await += answer.await.unwrap();
+        *table.write().await += *lock.lock().await;
+        signal.notify_one();
+        signal.notified().await;
+        all.send(*table.read().await).unwrap();
+        println!("{}", one.recv().await.unwrap());
+    });
 }
 EOF
 build() {

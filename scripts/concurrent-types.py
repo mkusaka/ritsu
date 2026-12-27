@@ -1,0 +1,69 @@
+"""Every public type that shares memory between tasks has a specification, or a reason.
+
+Compares docs/concurrent-types.txt with the public structs of crates/ritsu/src. A file
+counts if it uses locks or atomics, or lies in channel/ or sync/. A line of the list is
+
+    path  Type, Type  check TEST::NAME        derived by ritsu-check
+    path  Type, Type  none YYYY-MM-DD reason  no specification yet, or none needed
+
+See docs/checking.md.
+"""
+from pathlib import Path
+import datetime
+import re
+
+ROOT = Path(__file__).resolve().parents[1]
+LIST = ROOT / "docs/concurrent-types.txt"
+SHARES = re.compile(
+    r"\b(Mutex|Condvar|RwLock|OnceLock|Atomic\w+|Semaphore|Event|CancellationToken)\b"
+)
+
+
+def public_types(root):
+    source = root / "crates/ritsu/src"
+    for path in sorted(source.rglob("*.rs")):
+        name = path.relative_to(source).as_posix()
+        text = path.read_text().split("#[cfg(test)]")[0]
+        if SHARES.search(text) or name.startswith(("channel", "sync")):
+            for kind in re.findall(r"(?m)^\s*pub struct (\w+)", text):
+                yield name, kind
+
+
+def problems(root, text, today):
+    listed = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        row = re.fullmatch(r"(\S+)  (\w+(?:, \w+)*)  (?:check (\w+)::(\w+)|none (\S+) (\S.*))", line)
+        if not row:
+            yield f"line {number} has another form: {line}"
+            continue
+        path, types, test, name, date, _ = row.groups()
+        for kind in types.split(", "):
+            if (path, kind) in listed:
+                yield f"line {number} repeats {path} {kind}"
+            listed[path, kind] = number
+        if test:
+            client = root / f"crates/ritsu-check/tests/{test}.rs"
+            if not client.exists() or not re.search(rf"check!\(\s*{name},", client.read_text()):
+                yield f"line {number} names a missing check {test}::{name}"
+        else:
+            try:
+                if datetime.date.fromisoformat(date) > today:
+                    yield f"line {number} has a date in the future"
+            except ValueError:
+                yield f"line {number} has no date"
+    found = set(public_types(root))
+    for path, kind in sorted(found - listed.keys()):
+        yield f"{path} {kind} is public and not in the list. Write a check, see docs/checking.md"
+    for path, kind in sorted(listed.keys() - found):
+        yield f"{path} {kind} is in the list and not in the sources"
+
+
+if __name__ == "__main__":
+    errors = list(problems(ROOT, LIST.read_text(), datetime.date.today() + datetime.timedelta(1)))
+    if errors:
+        raise SystemExit("\n".join(errors))
+    lines = [line for line in LIST.read_text().splitlines() if line and not line.startswith("#")]
+    checked = sum("  check " in line for line in lines)
+    print(f"{checked} rows of concurrent types with a specification, {len(lines) - checked} without")

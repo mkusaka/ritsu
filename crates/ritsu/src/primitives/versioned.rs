@@ -1,7 +1,8 @@
 //! Coalescing broadcast with a private cursor per listener.
 use super::version_steps::{advance, observe};
 use super::DeferredEvent;
-use std::sync::{Arc, Mutex};
+use crate::sys::sync::Mutex;
+use std::sync::Arc;
 
 #[derive(Default)]
 struct State {

@@ -3,10 +3,11 @@
 use super::{fair::FairQueue, RecvError, SendError, TryRecvError};
 use crate::primitives::wait_steps::*;
 use crate::primitives::{retire_committed, wake_committed};
+use crate::sys::sync::Mutex;
 use std::{
     collections::BTreeMap,
     future::poll_fn,
-    sync::{Arc, Mutex},
+    sync::Arc,
     task::{Poll, Waker},
 };
 

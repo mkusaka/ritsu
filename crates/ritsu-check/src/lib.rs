@@ -7,6 +7,7 @@
 mod checker;
 mod derive;
 mod engine;
+mod held;
 mod history;
 mod program;
 mod rng;
@@ -19,6 +20,7 @@ pub use checker::{check, Violation, SEARCH_LIMIT};
 pub use derive::Effort;
 #[doc(hidden)]
 pub use derive::{loom, sequences, shuttle, simulate, threads, Site};
+pub use held::Held;
 pub use history::{End, History, Interval, OpId, Poll, Record};
 pub use rng::Rng;
 pub use spec::{Dropped, Line, Rule, Spec};

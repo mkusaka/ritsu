@@ -1,11 +1,12 @@
 //! Single-use asynchronous handoff. The payload and observer share one
 //! mutex, so publication never races a second lock for notification.
 use crate::primitives::{retire_committed, wake_committed, AtomicWaker};
+use crate::sys::sync::Mutex;
 use std::{
     fmt,
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::Arc,
     task::{Context, Poll, Waker},
 };
 use verus_async::waiter::{claim, register};

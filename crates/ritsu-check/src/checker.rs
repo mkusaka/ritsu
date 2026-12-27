@@ -7,7 +7,7 @@
 //! An asynchronous operation is not one event but a short chain of them: it joins
 //! its line, may lose a unit, takes effect or leaves. Each has a point inside
 //! its own interval.
-use crate::{Dropped, End, History, Interval, Rule, Spec};
+use crate::{Dropped, End, History, Interval, Line, Rule, Spec};
 use std::{
     collections::HashSet,
     fmt::{self, Debug},
@@ -55,10 +55,30 @@ struct World<S> {
     waiting: Vec<Waiting>,
 }
 
+impl<S> World<S> {
+    // Units that belong to operations further ahead, and whether the rest is enough.
+    fn entitled(&self, line: Option<Line>, place: Option<usize>) -> (usize, bool) {
+        let Some(line) = line else {
+            return (0, true);
+        };
+        let claimed = self.waiting[..place.unwrap_or(self.waiting.len())]
+            .iter()
+            .filter(|w| w.line == line.id && (w.overdue || line.rule != Rule::OvertakenOnce))
+            .map(|w| w.needs)
+            .sum();
+        let enough = line.units >= line.needs.saturating_add(claimed);
+        (
+            claimed,
+            enough && (claimed == 0 || line.rule != Rule::FifoAlone),
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Waiting {
     record: usize,
     line: u8,
+    needs: usize,
     overdue: bool,
 }
 
@@ -113,6 +133,13 @@ fn events<S: Spec>(initial: &S, history: &History<S::Op, S::Ret>) -> Vec<Event> 
         };
         // Whether a type has lines at all does not depend on its state.
         let line = initial.line(&call.op);
+        let queues = line.is_some_and(|line| line.rule == Rule::Fifo)
+            && initial.set_aside(&call.op).is_none();
+        if let (true, [], End::Ready(at, _)) = (queues, &call.pending[..], &call.end) {
+            // It can queue and be served within one poll, and others who come in
+            // between are behind it.
+            add(Kind::Join, *at);
+        }
         if let (Some(line), Some((first, later))) = (line, call.pending.split_first()) {
             add(Kind::Join, first.at);
             if line.rule == Rule::OvertakenOnce {
@@ -205,7 +232,10 @@ impl<S: Spec> Search<'_, S> {
 
     fn finished(&mut self, world: &World<S>) -> bool {
         for (id, record) in self.history.records.iter().enumerate() {
-            if record.end == End::Stuck {
+            let place = world.waiting.iter().position(|w| w.record == id);
+            // Waiting behind an operation that waits itself is no fault.
+            let (_, entitled) = world.entitled(world.spec.line(&record.op), place);
+            if record.end == End::Stuck && entitled {
                 if let Some(ret) = world.spec.clone().step(&record.op) {
                     self.longest.clone_from(&self.order);
                     self.reason = format!(
@@ -226,18 +256,12 @@ impl<S: Spec> Search<'_, S> {
         let mut world = world.clone();
         let line = world.spec.line(&call.op);
         let place = world.waiting.iter().position(|w| w.record == record);
-        // Units that belong to operations further ahead.
-        let claimed = line.map_or(0, |line| {
-            world.waiting[..place.unwrap_or(world.waiting.len())]
-                .iter()
-                .filter(|w| w.line == line.id && (w.overdue || line.rule == Rule::Fifo))
-                .count()
-        });
-        let entitled = line.is_none_or(|line| line.units > claimed);
+        let (claimed, entitled) = world.entitled(line, place);
         match kind {
             Kind::Join => world.waiting.push(Waiting {
                 record,
                 line: line.expect("only lines are joined").id,
+                needs: line.expect("only lines are joined").needs,
                 overdue: false,
             }),
             Kind::Lose => {

@@ -73,6 +73,7 @@ impl Spec for Queue {
         Some(Line {
             id,
             units: if self.closed { usize::MAX } else { units },
+            needs: 1,
             rule: Rule::OvertakenOnce,
         })
     }

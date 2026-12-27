@@ -55,8 +55,8 @@ A failure prints a seed and one command that repeats it.
 - A lost wake shows as an operation that the model allows to finish and that stays
   pending when nothing else can run.
 - An order among waiting operations is part of the specification. `Spec::line` names
-  the line of an operation, the free units and the rule: strict FIFO, or passed once
-  at most. The checker then also orders the polls that returned pending, because
+  the line of an operation, the free units, how many the operation needs and the rule:
+  strict FIFO, or passed once at most. A writer needs all units, a reader one. The checker then also orders the polls that returned pending, because
   joining a line and losing a unit happen in them. Without a line, a checker of whole
   operations cannot see an unfair order at all.
 - Payloads count their drops, so that a loss or a duplicate is found without a
@@ -111,8 +111,8 @@ all three builds.
 
 A normal build is unchanged: [same-code.sh](../scripts/same-code.sh) builds one release
 program before and after and compares symbols and instructions. For the channel all
-1,364 symbols and 77,213 instruction lines are identical. A change of one constant is
-found.
+1,364 symbols and 77,213 instruction lines are identical, and with the locks 1,490
+and 87,904. A change of one constant is found.
 
 ### Replacing the two Loom crates
 
@@ -124,7 +124,10 @@ that these find what the old file finds, then delete that file.
 | Part | Needs |
 | --- | --- |
 | Bounded channel | Done. `loom/tests` keeps its files until the comparison is made |
-| Other channels, primitives, sync, oneshot | An import each, and tests that build a `Waker` from the standard `Arc` |
+| Other channels, Event, Notify, Semaphore, Mutex, RwLock, oneshot | Done for their locks. Their `Arc` stays the standard one, because callers and wakers pass it |
+| AtomicWaker, WaitQueue | `AtomicWaker::new` is const, and a Loom mutex cannot be created in a constant |
+| Parker | Loom has no `wait_timeout_while` |
+| The rest of sync | An import each |
 | coop | Its budget is a standard thread-local, which all threads of a model share. Move it before an executor runs in a model |
 | Executor, runtime, blocking | `sys::thread` for all threads, and the thread-locals of the current worker |
 | verus-memory | Has no dependency on ritsu, so it needs the module first. Move `sys` there and re-export it, or keep its nine files |
@@ -165,10 +168,16 @@ scheduler, so they cannot replace its driver.
 
 ## Gate
 
-A list names every public concurrent type with its specification, or with a reason
-and a date why it has none. CI compares it with the public interface and fails for a
-missing entry. This works like the coverage of the proofs, and the same sequential
-model should later be the abstract state of the Verus contract.
+[concurrent-types.txt](concurrent-types.txt) names every public type that uses locks or
+atomics, or lies in a channel or sync module. Each has a derived check, or a date and a
+reason why not. [concurrent-types.py](../scripts/concurrent-types.py) compares the list with
+the sources in the stable suite and before each push. A new type without an entry fails,
+and so does an entry whose check or type is gone.
+
+It reads the sources and not the compiled interface. It sees structs, not type aliases or
+types that a macro makes, and it cannot tell whether a specification is complete.
+
+The same sequential model should later be the abstract state of the Verus contract.
 
 ## The checker
 
@@ -214,6 +223,20 @@ The first fault passed 3,000 cases of each present property test. A wait wakes i
 over and over and uses a processor while another one owns the unit. The harness reports
 operations that wake each other forever, here with eight steps.
 
+The locks and `oneshot` have their own clients. These faults were put into the locks:
+
+| Fault | Client | sequences | threads | Loom | Shuttle |
+| --- | --- | --- | --- | --- | --- |
+| A permit of a dropped wait becomes free, although others wait | semaphore | 1 | 1 | 96 | 0 |
+| The same in the turnstile | rwlock | 0 | 4 | - | 1 |
+| `try_lock` takes a lock that is reserved | mutex | 0 | found | 34 | 0 |
+| A reader passes a waiting writer | rwlock | 0 | found | 0 | 0 |
+| The last reader does not wake the writer | rwlock | 3 | 5 | 7 | 0 |
+| The writer does not look again before it waits | rwlock | - | 48 | 7 | 0 |
+
+The two marked `found` ended the process before it could print the seed. The seed is
+printed since then. No client has found a fault in the code on main.
+
 All four checks of the channel need about 12 seconds of processor time together. Miri runs
 `sequences` and `threads` with fewer seeds.
 
@@ -242,7 +265,10 @@ can go, once the proof of the queue is adapted, or stay as a shortcut.
 | Bounded channel | Done, except the gaps below |
 | Module for atomics, locks and time | Done for the channel. Plan [above](#replacing-the-two-loom-crates) |
 | Simulated events, sockets and clock | Done. The first user is the prototype of the task core |
-| Further types, gate, nightly jobs | Open |
+| Semaphore, Mutex, RwLock, oneshot | Done |
+| Gate | Done, with 5 rows checked and 44 with a reason |
+| Notify | Needs the number of waiting calls in a step, because a signal is stored only if nobody waits |
+| watch, broadcast, nightly jobs, compile-fail tests | Open |
 
 Gaps of the channel: `recv_blocking` and `recv_batch_blocking`, the close by the last
 endpoint, unbounded and single endpoints, budgets, wakers that panic. The present tests

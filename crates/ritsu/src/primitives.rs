@@ -1,11 +1,12 @@
 //! Executor-independent broadcast events and a fixed-capacity FIFO semaphore.
 //! The queue mutex protects registration and transfer. Waker callbacks, including
 //! replacement and destruction, run after releasing the mutex.
+use crate::sys::sync::Mutex;
 use std::{
     collections::BTreeMap,
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::Arc,
     task::{Context, Poll, Waker},
 };
 

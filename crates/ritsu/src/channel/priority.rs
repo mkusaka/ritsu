@@ -6,10 +6,8 @@
 use super::{RecvError, SendError, TryRecvError, TrySendError};
 use crate::primitives::wait_steps::*;
 use crate::primitives::DeferredEvent;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use crate::sys::sync::Mutex;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[path = "priority_steps.rs"]
 mod priority_steps;

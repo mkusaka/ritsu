@@ -21,6 +21,7 @@ case "${1:-all}" in
   stable)
     python3 scripts/test-run-proofs.py
     python3 scripts/test-mutate.py
+    python3 scripts/concurrent-types.py
     python3 scripts/tcb.py
     cargo +stable fmt --all -- --check
     cargo +stable clippy --workspace --all-targets --locked -- -D warnings

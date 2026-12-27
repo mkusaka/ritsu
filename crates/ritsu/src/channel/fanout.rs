@@ -4,11 +4,9 @@
 mod update;
 
 use crate::primitives::version_steps::{advance, observe};
+use crate::sys::sync::Mutex;
 use crate::{channel::SendError, primitives::DeferredEvent};
-use std::{
-    collections::VecDeque,
-    sync::{Arc, Mutex},
-};
+use std::{collections::VecDeque, sync::Arc};
 
 include!("fanout_steps.rs");
 macro_rules! run {

@@ -43,7 +43,7 @@ impl Default for Notify {
 
 impl Notify {
     fn with_signal(raised: bool) -> Self {
-        Self(Arc::new(Mutex::new(Pool {
+        Self(Arc::new(crate::sys::sync::Mutex::new(Pool {
             coalesce: true,
             free: usize::from(raised),
             queue: RegisteredTickets::default(),

@@ -1,9 +1,10 @@
 //! Level-triggered broadcast and single-credit auto-reset notifications.
 use super::{enter, listening, poll_listener, raise, reset_flag, wake_batch, Tickets};
+use crate::sys::sync::Mutex;
 use std::{
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::Arc,
     task::{Context, Poll},
 };
 

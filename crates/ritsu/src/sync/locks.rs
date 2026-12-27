@@ -1,9 +1,11 @@
 //! A FIFO turnstile transfers exclusive ownership without keeping a
 //! blocking lock across user code. Readers share immutable Arc snapshots.
 use super::{OwnedPermit, Semaphore};
+use crate::sys::sync::Mutex as Cell;
 use std::{
     ops::{Deref, DerefMut},
-    sync::{Arc, Mutex as Cell},
+    // Callers pass this Arc, see lock_owned.
+    sync::Arc,
 };
 
 #[path = "lock_steps.rs"]

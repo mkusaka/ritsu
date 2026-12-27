@@ -71,7 +71,12 @@ impl Spec for Queue {
             Close => return None,
         };
         let units = if self.closed { usize::MAX } else { units };
-        Some(Line { id, units, rule })
+        Some(Line {
+            id,
+            units,
+            needs: 1,
+            rule,
+        })
     }
     fn set_aside(&self, op: &Op) -> Option<Ret> {
         matches!(op, TrySend(_) | TryRecv).then_some(Nothing)
@@ -307,6 +312,10 @@ fn choices(spec: &Queue, records: &[Record<Op, Ret>]) -> Vec<Vec<Point>> {
         let mut effect = None;
         match &call.end {
             End::Ready(at, _) => {
+                let waits = matches!(call.op, Send(_) | Recv);
+                if waits && spec.rule == Some(Rule::Fifo) && call.pending.is_empty() {
+                    points.push((id, Act::Join, at.start, at.end));
+                }
                 let late = spec.rule == Some(Rule::OvertakenOnce) && lined;
                 let start = if late { at.start } else { call.start };
                 points.push((id, Act::Return, start, at.end));
@@ -409,9 +418,22 @@ fn explains(spec: &Queue, records: &[Record<Op, Ret>], order: &[Point], chosen: 
             }
         }
     }
-    records
-        .iter()
-        .all(|r| r.end != End::Stuck || spec.clone().step(&r.op).is_none())
+    records.iter().enumerate().all(|(id, call)| {
+        let sends = |op| matches!(op, Send(_) | TrySend(_));
+        let units = match (spec.closed, sends(call.op)) {
+            (true, _) => 99,
+            (_, true) => spec.limit - spec.values.len(),
+            (_, false) => spec.values.len(),
+        };
+        let ahead = line
+            .iter()
+            .take_while(|(other, _)| *other != id)
+            .filter(|(other, _)| sends(records[*other].op) == sends(call.op))
+            .filter(|(_, overdue)| *overdue || spec.rule == Some(Rule::Fifo))
+            .count();
+        let behind = spec.rule.is_some() && units <= ahead;
+        call.end != End::Stuck || behind || spec.clone().step(&call.op).is_none()
+    })
 }
 
 fn brute_force(spec: &Queue, records: &[Record<Op, Ret>]) -> Option<bool> {
