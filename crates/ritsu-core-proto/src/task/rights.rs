@@ -1,6 +1,6 @@
-//! Who may touch the cells of a task. No unsafe code is here, but **this file is trusted
-//! like unsafe code**: each function that makes an [`Owned`] promises that nobody else has
-//! one for that cell.
+//! Who may touch the cells of a task. No unsafe code is here, but the
+//! unsafe code relies on it: each function that makes an [`Owned`] promises that nobody else
+//! has one for that cell. `proofs/task_rights.rs` proves this text as it is.
 //!
 //! # Contract
 //!
@@ -21,8 +21,8 @@
 //! `finish` and `arm` take the right by value and drop the access before they touch the
 //! word. A caller can neither keep the access, because its field is private and nothing
 //! leaves the closure of `with`, nor exchange it with that of another task.
-//! `tests/rights.rs` shows that these programs do not compile. `proofs/task_state.rs` proves for any number of threads that these
-//! operations never give one cell to two owners. The one [`Side`] of a task is made
+//! `tests/rights.rs` shows that these programs do not compile. The proof covers any
+//! number of threads: these operations never give one cell to two owners. The one [`Side`] of a task is made
 //! together with its allocation, and only it can act for the handle.
 //!
 //! A [`Side`] on the wrong task can only come from a fault of this crate, since users never

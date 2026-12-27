@@ -285,7 +285,9 @@ fn _handles_are_send(runtime: &Runtime) {
 fn local_tasks_stay_on_their_worker() {
     within(|| {
         let runtime = runtime(3);
-        let tasks: Vec<_> = (0..20)
+        // Miri needs half a minute for 20.
+        let parents = if cfg!(miri) { 4 } else { 20 };
+        let tasks: Vec<_> = (0..parents)
             .map(|_| {
                 runtime.spawn(async {
                     let here = thread::current().id();
