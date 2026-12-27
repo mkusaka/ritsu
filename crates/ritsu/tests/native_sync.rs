@@ -2669,3 +2669,105 @@ fn sealed_actor_reply_can_drop_its_receiver_inside_the_wake() {
     assert_eq!(Arc::weak_count(&slot), 0);
     assert!(matches!(mailbox.try_recv(), Err(TryRecvError::Closed)));
 }
+
+#[test]
+fn final_endpoints_share_one_wake_and_one_payload_retirement() {
+    struct Fail(Arc<AtomicUsize>);
+    impl Wake for Fail {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            std::panic::panic_any(1u8);
+        }
+    }
+
+    // Forget just an inline request with no payload. Its observer stays
+    // in the channel, so either final endpoint can win the wake.
+    fn leave<F: Future + Unpin>(mut request: F, wake: &Waker) {
+        let mut cx = Context::from_waker(wake);
+        assert!(Pin::new(&mut request).poll(&mut cx).is_pending());
+        std::mem::forget(request);
+    }
+
+    fn run<T, R>(
+        (mut tx, rx): (T, R),
+        writer_first: bool,
+        register: impl FnOnce(&mut T, PanicInput, &Waker),
+    ) {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let wake = Waker::from(Arc::new(Fail(calls.clone())));
+        register(&mut tx, PanicInput(drops.clone()), &wake);
+        drop(wake);
+        let mut sender = Some(tx);
+        if writer_first {
+            drop(sender.take());
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            assert_eq!(drops.load(Ordering::Relaxed), 0);
+        }
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(rx)));
+        assert_eq!(failure.unwrap_err().downcast_ref::<u8>(), Some(&2));
+        drop(sender);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(Arc::strong_count(&calls), 1);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+    }
+
+    for first in [false, true] {
+        run(channel::spsc::bounded(1), first, |tx, value, wake| {
+            assert!(tx.try_send(Some(value)).is_ok());
+            leave(tx.send(None), wake);
+        });
+        run(channel::mpsc::bounded(1), first, |tx, value, wake| {
+            assert!(tx.try_send(Some(value)).is_ok());
+            leave(tx.send(None), wake);
+        });
+        run(channel::mpmc::bounded(1), first, |tx, value, wake| {
+            assert!(tx.try_send(Some(value)).is_ok());
+            leave(tx.send(None), wake);
+        });
+    }
+}
+
+#[test]
+fn readers_can_drain_after_both_commit_and_final_close_callbacks_fail() {
+    struct Fail(AtomicUsize);
+    impl Wake for Fail {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            panic!("wake");
+        }
+    }
+
+    let (tx, rx) = channel::bounded(1);
+    let clone = tx.clone();
+    let mut first = std::pin::pin!(rx.recv());
+    let mut second = std::pin::pin!(rx.recv());
+    let observer = Arc::new(Fail(AtomicUsize::new(0)));
+    let wake = Waker::from(observer.clone());
+    let mut cx = Context::from_waker(&wake);
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    drop(tx);
+    assert_eq!(observer.0.load(Ordering::Relaxed), 0);
+    clone.try_send(31).unwrap();
+    let mut owner = clone;
+    for replace in [false, true, true, false] {
+        let next = owner.clone();
+        if replace {
+            owner = next;
+        } else {
+            drop(next);
+        }
+        assert_eq!(observer.0.load(Ordering::Relaxed), 1);
+    }
+    drop(owner);
+    assert_eq!(observer.0.load(Ordering::Relaxed), 2);
+    drop(wake);
+    assert_eq!(Arc::strong_count(&observer), 1);
+
+    // A failed wake does not promise another poll. Supply both turns
+    // explicitly and let the close callback's owner poll first.
+    assert_eq!(once(second.as_mut()), Poll::Ready(Ok(31)));
+    assert_eq!(once(first.as_mut()), Poll::Ready(Err(channel::RecvError)));
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+}

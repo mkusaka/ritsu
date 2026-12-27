@@ -52,7 +52,7 @@ impl<const SEND:bool,const SINGLE:bool> Side<SEND,SINGLE> {
     fn duplicate(&mut self,Tracked(h):Tracked<&Member>)->(out:Tracked<Member>)
         requires old(self).valid(),!SINGLE,h.id()==old(self).rights@.members.id(),
             old(self).rights@.count.value()<usize::MAX,
-        ensures final(self).valid(),final(self).rights@.destructor==old(self).rights@.destructor,
+        ensures final(self).valid(),final(self).counter.id()==old(self).counter.id(),final(self).rights@.destructor==old(self).rights@.destructor,
             final(self).rights@.members.id()==h.id(),out@.id()==h.id(),out@.key()!=h.key(),
             final(self).rights@.count.value()==old(self).rights@.count.value()+1,
     {
@@ -79,7 +79,8 @@ impl<const SEND:bool,const SINGLE:bool> Side<SEND,SINGLE> {
         ensures out.is_ok()==(self.rights@.count.value()==1),
             match out {
                 Ok(token)=>token@==self.rights@.destructor,
-                Err(rest)=>rest.valid() && rest.rights@.members.id()==h.id()
+                Err(rest)=>rest.valid() && rest.counter.id()==self.counter.id()
+                    && rest.rights@.members.id()==h.id()
                     && rest.rights@.destructor==self.rights@.destructor
                     && rest.rights@.count.value()+1==self.rights@.count.value(),
             },
@@ -142,6 +143,7 @@ impl<T,W> Pair<T,W> {
             final(self).groups@==old(self).groups@,
             final(self).session@.reads==old(self).session@.reads,
             final(self).session@.writes==old(self).session@.writes,
+            final(self).session@.rights.private==old(self).session@.rights.private,
             out.2==(kind!=CloseKind::Explicit),
             if kind==CloseKind::ConsumersGone {
                 final(self).session@.rights.fifo.len()==0 && out.1.is_some()
@@ -252,5 +254,38 @@ fn late_commit<T,W,const SINGLE:bool>(pair:&mut Pair<T,W>,rx:Side<false,SINGLE>,
     assert(values@ =~= view_values(old(pair).session@.rights.fifo).push(
         old(pair).session@.rights.private[ticket.key()].value()));
     (wakes,values)
+}
+}
+
+verus! {
+// Arbitrarily many clone/drop exchanges can precede the final close.
+// Each step retires either member, at the caller's choice. The count
+// goes from one to two and back. The destructor authority cannot escape.
+fn exchange_members<const SEND:bool>(mut side:Side<SEND,false>,mut member:Tracked<Member>,
+    drop_original:&[bool])->(out:(Side<SEND,false>,Tracked<Member>))
+    requires side.valid(),side.rights@.count.value()==1,side.rights@.members.id()==member@.id(),
+    ensures out.0.valid(),out.0.rights@.count.value()==1,
+        out.0.counter.id()==side.counter.id(),out.0.rights@.destructor==side.rights@.destructor,
+        out.0.rights@.members.id()==member@.id(),out.1@.id()==member@.id(),
+{
+    let ghost authority=side.rights@.destructor;
+    let ghost counter=side.counter.id();
+    let ghost membership=member@.id();
+    let mut i=0usize;
+    while i<drop_original.len()
+        invariant i<=drop_original.len(),side.valid(),side.rights@.count.value()==1,
+            side.counter.id()==counter,side.rights@.destructor==authority,
+            side.rights@.members.id()==membership,member@.id()==membership,
+        decreases drop_original.len()-i,
+    {
+        let copy=side.duplicate(Tracked(member.borrow()));
+        assert(copy@.key()!=member@.key());
+        let (retired,survivor)=if drop_original[i] {(member,copy)} else {(copy,member)};
+        let released=side.release(retired);
+        side=match released {Err(rest)=>rest,Ok(_)=>unreachable!()};
+        member=survivor;
+        i+=1;
+    }
+    (side,member)
 }
 }

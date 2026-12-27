@@ -709,3 +709,41 @@ only visit owns the pending payload. On the runtime side, a consumed
 input skips the guard. An outstanding input with drop glue goes through
 the same guarded discard used after registration. The subprocess tests
 cover ordinary cancellation and cancellation during a separate unwind.
+
+## Final endpoint ownership
+
+`release_last_reader` and `release_last_writer` take the endpoint group
+through its last checked decrement, the production role decision and
+the guarded dispatch loop. A final producer leaves accepted values
+available. A final consumer drains them even if another close ran
+earlier. The outstanding poll ledgers survive both calls. `release_both`
+composes the two orders without intervening channel operations and
+with any destructor failure caught before continuing. Only the first
+close can own the old observers. The two groups retire and the FIFO is
+empty after both calls.
+
+The source check ties each endpoint wrapper to its role and checks
+the close body through the final payload visit. The regression leaves
+an observer registered with an intentionally forgotten inline send
+carrying no private value. Both destructor orders exercise SPSC, MPSC
+and MPMC with a failing wake and a failing accepted payload. This
+relies on Rust invoking the group destructor exactly once for the
+last strong reference. The checked counter abstracts the standard
+library implementation.
+
+`repoll_after_producers` and `repoll_after_consumers` continue past
+the detached batch. On a supplied terminal poll, the reader takes the
+retained head or observes end of stream. The writer gets its exact
+private input back, even after the consumer reported a FIFO destructor
+failure. Neither operation reinstalls its waker. The claims assume
+quota, no intervening queue operation, and that the task is polled
+independently if its wake failed. Tests drive these turns manually.
+
+`exchange_members` allows any finite sequence of clone and release
+pairs with either handle surviving. Each exchange preserves the group's
+counter identity and destructor authority. `repoll_after_handoffs` passes
+the surviving sender into final release and then polls a pending reader.
+The regression changes owners after a committed wake has failed and
+checks that no non-final release wakes the second reader. This argument
+covers one-to-two-to-one exchanges. It assumes the standard library's
+strong-count operations are linearizable.
