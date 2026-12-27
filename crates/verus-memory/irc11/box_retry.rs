@@ -54,3 +54,49 @@ fn refresh_submit<T>(current:u64,actual:u64,id:u8,Tracked(s):Tracked<&Machine<T>
     next
 }
 }
+
+verus! {
+// A mismatching physical observation can feed the same refresh
+// decision as Err. Until a seal is observed the producer owns the
+// original initialized slot, even if the observed image is stale.
+fn publication_loss<T>(a:&PAtomicWeakU64,expected:u64,id:u8,
+    Tracked(s):Tracked<&mut Machine<T>>,Tracked(token):Tracked<Lease>,Tracked(vs):Tracked<&mut ViewSeen>)
+    ->(out:(Option<[u8;8]>,Ghost<retry::Attempt<u64>>,Result<Tracked<Lease>,Tracked<Lease>>))
+    requires live(old(s)),capacity(old(s)),a.loc()==old(s).b.layout.fifo,
+        old(s).b.cells.dom().contains(id),held(&old(s).b.ledger,&token,id,Phase::Initialized),
+        old(vs)@.contains(old(s).b.cells[id].last.end),
+    ensures ({
+        let read=out.1@;
+        &&& read.expected==expected && read.order==refresh_order()
+        &&& read.start==old(vs)@ && read.end==final(vs)@ && read.points==old(s).fifo.p
+        &&& out.0.is_some()==(read.actual!=expected)
+        &&& out.0.is_some() ==> retry::missed(read)
+            && spec_u64_from_le_bytes(out.0.unwrap()@)==read.actual
+            && (out.0.unwrap()[7]<8 ==> packed::writable(out.0.unwrap()))
+        &&& final(vs)@.contains(final(s).b.cells[id].last.end)
+        &&& live(final(s)) && capacity(final(s)) && final(s).b.layout==old(s).b.layout
+        &&& final(s).b.cells==old(s).b.cells && final(s).mask==old(s).mask
+        &&& final(s).fifo==old(s).fifo && final(s).bits==old(s).bits && final(s).word==old(s).word
+        &&& match out.2 {
+            Ok(t)=>out.0.is_some() && out.0.unwrap()[7]>=8 && final(s).word[7]>=8
+                && held(&final(s).b.ledger,&t@,id,Phase::Claimed) && final(s).b.edges[id]==Edge::Aborting,
+            Err(t)=>(out.0.is_none() || out.0.unwrap()[7]<8) && t@==token && *final(s)==*old(s),
+        }
+    }),
+{
+    let (actual,Tracked(acq),Ghost(ld))=queue_atomic!(observe a,
+        verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(&s.fifo.p)));
+    let ghost read=read_cut(s.fifo.p,expected,actual,old(vs)@,vs@,acq@,ld,SNAPSHOT);
+    if actual==expected {
+        proof {ThreadView::contains_trans(vs@,old(vs)@,s.b.cells[id].last.end);}
+        return (None,Ghost(read),Err(Tracked(token)));
+    }
+    assert(retry::missed(read));
+    proof {excludes_expected(read);}
+    let before=refresh_submit::<T>(expected,actual,id,Tracked(&*s),Tracked(&token),Ghost(read));
+    if before[7]<8 {return (Some(before),Ghost(read),Err(Tracked(token)));}
+    let ghost word=s.word;
+    let result=abort_slot::<T>(Ghost(word),id,Tracked(s),Tracked(token));
+    (Some(before),Ghost(read),Ok(result))
+}
+}

@@ -1539,6 +1539,15 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/refresh_submit::<T>(expected,actual,/refresh_submit::<T>(expected,expected,/' "$tmp/irc11/box_retry.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_retry.rs" --verify-root --verify-function publication_loss >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'refresh_submit::<T>(expected,expected,' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp crates/verus-memory/irc11/box_retry.rs "$tmp/irc11/"
+    echo 'Negative control passed: ownership refresh needs the observed FIFO word.'
     sed -i 's/let miss:Result<(),u64>=Err(actual);/let miss:Result<(),u64>=Err(current);/' "$tmp/irc11/box_retry.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_retry.rs" --verify-root --verify-function refreshed >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -1585,6 +1594,15 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/AfterRefresh::Contended(winner,lease)/AfterRefresh::Unchanged(lease)/' "$tmp/irc11/box_push.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_push.rs" --verify-root --verify-function retry_push >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'box_push.rs' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp crates/verus-memory/irc11/box_push.rs "$tmp/irc11/"
+    echo 'Negative control passed: a second contention cannot erase the first mismatch.'
     sed -i '/let ghost placed=\*s;/i\    let _duplicate=consume(b.ptr,b.perm);' "$tmp/irc11/box_push.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_push.rs" --verify-root --verify-function enqueue >"$tmp/log" 2>&1 ||
        ! grep -Fq 'error[E0382]' "$tmp/log" ||

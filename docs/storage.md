@@ -3774,3 +3774,31 @@ preserves the entire machine on another failure. The control retries
 with the stale expected word. The first observation models a mismatch
 only. It does not equate the read and the subsequent CAS or assert a
 failure value contract for the latter.
+
+### B314. Failed publication through the physical lease decision
+
+`irc11/box_retry.rs::publication_loss` projects a FIFO acquire load
+onto the observed-word mismatch relation and runs the shared refresh
+decision using the producer's outstanding lease. The returned image
+cannot be full and open. An open image preserves the initialized cell
+and a closed one transfers its unique lease to rollback, even across
+an older sealed FIFO image. Matching reads give no CAS evidence and
+preserve ownership. The mutation passes the expected FIFO word into
+the actual-value argument. The projection has the B312 limitation.
+
+### B315. Publication retry and physical rollback continuation
+
+`irc11/box_push.rs::retry_push` connects the B314 decision to a new
+FIFO attempt. A second loss returns the same initialized lease with a
+different reply. Success publishes a ticket on the observed predecessor.
+The sealed branch carries its abort lease and the read view through an
+unchanged physical pointer projection. Its `finish_rollback` continuation
+checks a supplied exchange after that view, executes the pointer removal
+and release, and returns the original payload with a null slot and the
+credit restored. The mutation conflates repeated contention and equality.
+
+This is a pair of cuts at a caller-supplied exchange. The exclusive
+PCell projection still requires agreement with native AtomicPtr, and
+the first mismatch remains a read projection as in B312. An unchanged
+FIFO permission at the continuation is required here. The generic
+reclaimer separately supports a ledger after interference.
