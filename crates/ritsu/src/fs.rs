@@ -555,6 +555,44 @@ mod tests {
     }
 
     #[test]
+    fn vector_extent_checks_each_segment_and_includes_empty_parts() {
+        let parts = [vec![1, 2], Vec::new(), vec![3, 4, 5]];
+        assert_eq!(vector_extent(&[], 0), Some(0));
+        assert_eq!(vector_extent(&[Vec::new()], 0), Some(0));
+        assert_eq!(vector_extent(&parts, 2), None);
+        assert_eq!(vector_extent(&parts, 3), Some(5));
+    }
+
+    #[test]
+    fn selected_vectored_read_cancels_without_moving_the_cursor() {
+        let fs = FileSystem::new(1, 1).unwrap();
+        let ex = crate::LocalExecutor::new();
+        let file = ex.run_until(fs.open("Cargo.toml")).unwrap();
+        let held = ex.run_until(file.serial.acquire());
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut first = Box::pin(file.read_vectored_owned(vec![vec![0; 2]]));
+        let parts = vec![Vec::new(), vec![0; 8]];
+        let address = parts[1].as_ptr();
+        let mut second = Box::pin(file.read_vectored_owned(parts));
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        assert!(second.as_mut().poll(&mut cx).is_pending());
+        drop(held);
+        assert_eq!(file.serial.available_permits(), 0);
+        drop(first);
+        let (parts, count) = ex
+            .run_until(crate::io::timeout(Duration::from_secs(5), second))
+            .unwrap()
+            .unwrap();
+        let n = count.unwrap();
+        assert!(n > 0);
+        assert_eq!(parts[1].as_ptr(), address);
+        assert_eq!(&parts[1][..n], &std::fs::read("Cargo.toml").unwrap()[..n]);
+        assert_eq!(file.serial.available_permits(), 1);
+        ex.run_until(file.close()).unwrap();
+        fs.shutdown();
+    }
+
+    #[test]
     fn admitted_job_keeps_serial_guard_after_observer_cancellation() {
         let fs = FileSystem::new(1, 1).unwrap();
         let ex = crate::LocalExecutor::new();

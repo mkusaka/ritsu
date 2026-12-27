@@ -310,13 +310,14 @@ fn vectored_cursor_returns_allocations_on_eof_and_error() -> io::Result<()> {
         assert!(denied.is_err());
         assert_eq!(parts[1].as_ptr(), address);
         parts[1][0] = 0;
+        parts.push(vec![0x55; 5]);
         let (parts, read) = file.read_vectored_owned(parts).await?;
         assert_eq!(read?, 1);
         assert_eq!(parts[1], [42]);
         let (parts, eof) = file.read_vectored_owned(parts).await?;
         assert_eq!(eof?, 0);
         assert_eq!(parts[1].as_ptr(), address);
-        assert_eq!(parts, [vec![], vec![42], vec![]]);
+        assert_eq!(parts, [vec![], vec![42], vec![], vec![0x55; 5]]);
         file.close().await
     });
     fs.shutdown();
