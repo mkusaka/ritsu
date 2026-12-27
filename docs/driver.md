@@ -3,8 +3,10 @@
 Opt in with `RuntimeBuilder::io_driver(IoDriver::Worker)` or
 `LocalExecutor::with_io_driver(IoDriver::Worker)`. A parked thread then waits
 in its own epoll or kqueue instead of a condition variable, so an event for
-its own task needs no second thread. The default stays the process-wide
-reactor thread. Linux and macOS only. Other targets keep the thread.
+its own task needs no second thread. It also sleeps no longer than until its
+next timer, see [timers](#timers). The default stays the process-wide
+reactor thread, with a second thread for timers. Linux and macOS only. Other
+targets keep the threads.
 
 ## Decision
 
@@ -33,8 +35,8 @@ competes for a queue that is being served.
 | Queue | Polled by |
 | --- | --- |
 | Shared | The reactor thread, always |
-| Private | Its owner when it parks, and without blocking every 50 µs while it has sockets, see below |
-| Private with sockets, owner stuck in one poll | The reactor thread, once every 10 ms |
+| Private | Its owner when it parks, and without blocking every 50 µs while it has sockets or timers, see below |
+| Private with sockets or timers, owner stuck in one poll | The reactor thread, once every 10 ms |
 | Private, owner not running | Nobody. No wait may depend on it, see below |
 
 ### While the owner is busy
@@ -52,8 +54,10 @@ The count used to be 32, and very short turns such as those of timers then
 looked several times as often. Looking less often after several looks that
 found nothing would break the bound for a socket with rare events.
 
-**A queue without sockets is never looked at between turns.** The owner then
-does not read the clock either. It cannot miss anything:
+**Without sockets and timers there is no look between turns.** The owner then
+does not read the clock either. With timers alone a look compares the clock
+with the next deadline and makes no system call. The owner cannot miss
+anything:
 
 - Only the owner registers in its queue. A socket is created with the driver of
   the current thread and moves to the driver of the current thread, never to
@@ -69,8 +73,9 @@ does not read the clock either. It cannot miss anything:
 - The clock is not reset meanwhile, so the turn of a first registration ends
   with a look.
 
-The watchdog also skips such an owner. A wait on its queue needs a
-registration there.
+The same holds for timers, which have a count of their own. The watchdog also
+skips an owner that has neither. A wait on its queue needs a registration
+there.
 
 An average of past turns would need fewer clock reads. It reacts late when
 long turns follow short ones, and then this bound does not hold.
@@ -119,8 +124,8 @@ behaves like the token of `std::thread::park`.
 All updates are read-modify-write operations on one word, so either the owner
 sees the token or the waker sees parked. An interrupt is a kernel event and
 stays queued if the owner has not entered the kernel yet. Remote wakes,
-spawns, idle workers called to steal, shutdown and timers all use this path.
-Timers still run on their own thread.
+spawns, idle workers called to steal, shutdown and timers of the timer thread
+all use this path. The timers of the owner itself limit its wait instead.
 
 An early return is always allowed, because every caller checks its queues
 again. If another thread ever takes an interrupt from the queue, it must send
@@ -134,6 +139,35 @@ the atomic worker.
 
 A waker holds the token strongly and the queue weakly. Keeping a waker does
 not keep a descriptor open.
+
+## Timers
+
+A timer waits with the owner that polls it. [Time](time.md#who-fires-a-timer)
+describes which thread fires which timer. This is the owner's side.
+
+| Question | Choice | Reason |
+| --- | --- | --- |
+| Storage | One map per owner behind a mutex, held by the driver and by each registered timer | Any thread can drop or reset a timer. A kept timer keeps no descriptor open |
+| Who adds | Only the owner, when it polls the timer | The owner knows its next deadline before it sleeps. No other thread has to wake it for an earlier one |
+| Limit of a sleep on Linux | A timerfd in the epoll instance | See below |
+| Limit of a sleep on macOS | The timeout of kevent, at most a day | It takes nanoseconds. The kernel rejects very long ones |
+| Order after a wait | End the park, tell the watchdog, deliver events, then fire what was due when the wait ended | A blocking waker is covered by the watchdog |
+
+**Why a timerfd.** epoll_wait takes milliseconds. epoll_pwait2 takes
+nanoseconds but needs Linux 5.11, and according to the kernel source both may
+end late by a thousandth of the timeout and at least by the timer slack of the
+thread, 50 µs by default. That is 100 µs for a period of 100 ms, more than the
+delay to be removed. A timerfd has no slack. It costs a system call when the
+next deadline is earlier than the one it is set for, or when that has passed.
+A cancelled timer leaves it set, so the owner wakes up early at most once for
+it. A server that arms and cancels a timeout for each request thus makes about
+one such call for each length of the timeout, not for each request.
+
+A timer never fires early. The limit only ends the sleep. The owner then reads
+the clock and fires what is due.
+
+The timerfd shares the token of the interrupt. If the watchdog takes its event,
+it sends an interrupt, and it fires the due timers itself.
 
 ## Sockets that move
 
@@ -175,21 +209,23 @@ The order of a wait is subscribe, check the home, try the operation again.
 
 run_until and a worker's main loop attend their driver. On exit, also by a
 panic, the owner first stops being the current driver and then notifies every
-wait on that queue. A wait that survived, for example in a future sent to
-another thread, tries again and moves its socket.
+wait on that queue and wakes every timer. A wait that survived, for example in
+a future sent to another thread, tries again and moves its socket or timer. For
+a local executor this means one extra poll per waiting task and call of
+run_until.
 
 A nested run_until or `Runtime::block_on` hides the outer driver, so waits
 inside it move to the inner driver or the reactor thread.
 
 ## Watchdog
 
-A task can block its owner while something waits on that queue. Examples are
-a foreign block_on inside a task, or the other half of a split socket. The
-reactor thread covers this:
+A task can block its owner while something waits on that queue or for one of
+its timers. Examples are a foreign block_on inside a task, or the other half of
+a split socket. The reactor thread covers this:
 
 - While any owner is awake it checks every 10 ms. An owner that is awake and
   has not polled between two checks is stuck, and the reactor thread takes
-  one round of its events and delivers them.
+  one round of its events and delivers them. Then it fires its due timers.
 - When every owner has been parked for a full check it sleeps without a
   timeout. It announces that first and then looks at the owners again. An
   owner leaving park changes its state first and then looks for the
@@ -197,14 +233,16 @@ reactor thread covers this:
   the owner wakes the reactor thread.
 
 An idle process therefore has no periodic wakeups. A stuck owner delays
-events for others by up to about 20 ms.
+events and timers for others by up to about 20 ms. The owner can come back
+meanwhile. Then both threads fire timers, each timer once, and wakers of
+different timers can run at the same time.
 
 ## Failure and shutdown
 
 | Case | Result |
 | --- | --- |
-| The queue or interrupt cannot be created | That worker uses the reactor thread. `Runtime::polling_workers` reports how many poll |
-| Waiting on a private queue fails | Its sockets report the error, as with the reactor thread. The owner sleeps in 1 ms steps and new sockets use the reactor thread |
+| The queue, interrupt or timerfd cannot be created | That worker uses the reactor and timer threads. `Runtime::polling_workers` reports how many poll |
+| Waiting on a private queue fails | Its sockets report the error, as with the reactor thread. The owner sleeps in 1 ms steps and still fires its timers. New sockets and timers use the threads |
 | Runtime dropped, sockets kept | They move on their next wait |
 | shutdown_idle_reactor | Returns false while a driver exists, because the watchdog needs the thread |
 
@@ -215,11 +253,13 @@ events for others by up to about 20 ms.
 3. A registration is added before the old one is removed.
 4. Whoever takes an event from a queue delivers it, including an interrupt.
 5. An owner sleeps only in its own queue, and only after its token was empty.
-6. A busy owner with a registered socket looks at its queue at the end of the
+6. A busy owner with a registered socket or timer looks at the end of the
    first turn that ends 50 µs or 255 turns after its last look.
-7. Only the owner adds a registration to its queue.
+7. Only the owner adds a registration to its queue or a timer to its map.
 8. The reactor thread sleeps without a timeout only if all owners are parked
    or gone.
+9. An owner reads its next deadline after its token was empty, and nothing runs
+   on it before the wait.
 
 1 and 2 give no lost wake across owners. Suppose a wait passes the home check
 and the socket then moves to a queue whose owner leaves. The subscription
@@ -231,6 +271,10 @@ came first, so the notification of 2 reaches it.
 | --- | --- |
 | Token, watchdog handshake | Loom compiles [parker.rs](../crates/ritsu/src/io/parker.rs) in [io_driver.rs](../crates/ritsu/loom/tests/io_driver.rs). Models with three threads explore up to three preemptions |
 | Interrupt taken by the watchdog, moves, an owner that leaves | Loom, against a model of the kernel queue and of the registration. This is not the production code |
+| Sleep until a deadline against a cancellation, a remote wake and the watchdog | Loom, with the production token and [deadline steps](../crates/ritsu/src/io/deadline_steps.rs). The alarm and the clock are modeled |
+| When the timerfd is set | [driver-token.py](../scripts/driver-token.py) projects `Alarm::set` for Verus: it goes off after now and no later than the next deadline |
+| Timers that move, relief, order, hostile wakers, failure | [Unit tests](../crates/ritsu/src/io/deadline_tests.rs) |
+| Timers on every backend, changes from other threads, fallback to the timer thread | [Timer tests](../crates/ritsu/tests/driver_timers.rs) and [thread tests](../crates/ritsu/tests/driver_timer_thread.rs) |
 | Moves, eviction, relief, failure of a queue | [Unit tests](../crates/ritsu/src/io/worker_tests.rs) on private queues |
 | Races with parking on every backend, blocked workers, sockets outside a runtime | [Integration tests](../crates/ritsu/tests/io_driver.rs) |
 | Descriptor leaks and reactor shutdown | [Shutdown test](../crates/ritsu/tests/io_driver_shutdown.rs) |
@@ -268,12 +312,13 @@ The Linux worker TCP workflow includes both rows.
 
 ## Open
 
-- Timers still wake an owner from their own thread.
+- An owner that wakes up for a timer after a rest of the watchdog interrupts it
+  once, as for a socket event.
 - A socket that moves between more than two threads stays on the reactor
   thread, even if it later settles on one worker.
 - The ticket backends queue an event behind the task that just yielded.
-- With a registered socket the clock is still read after every turn, about
-  25 ns.
+- With a registered socket or timer the clock is still read after every turn,
+  about 25 ns.
 - The Linux [comparison](defaults.md) predates the skipped looks. Repeat it
   before changing the default.
 - The bounds of 50 µs and 255 turns and the 10 ms check are not tuned.
@@ -398,10 +443,10 @@ not comparative throughput measures.
 
 The driver-token check projects Poller::turn and checks the clock
 comparison, initialization and reset against the source. Verus checks
-that a step with a registered socket that does not serve consumes one of the
-255 remaining turns and has sampled an age below 50 microseconds. Without a
-socket it changes nothing. The check also covers how both native tables update
-the count of registrations and who can register. Either threshold triggers
+that a step with a registered socket or timer that does not serve consumes one
+of the 255 remaining turns and has sampled an age below 50 microseconds. Without
+either it changes nothing. The check also covers how both native tables and the
+timer map update their counts and who can register. Either threshold triggers
 service and resets the count. Removing either trigger must fail.
 The input is the elapsed time at that boundary, rounded down to whole
 microseconds. Clock accuracy, calls to turn, the end of a running poll,

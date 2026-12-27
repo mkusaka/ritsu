@@ -54,7 +54,8 @@ shared descriptor's nonblocking flag. Stream supports TCP peer and local
 addresses, NODELAY, half-close and vectored writes. Datagram supports
 connected send and receive. Unix streams support half-close and vectored writes.
 
-The [timer worker](../crates/ritsu/src/io/time.rs) orders by absolute Instant
+Threads with the [worker driver](driver.md#timers) fire their own timers. For
+all others, the [timer worker](../crates/ritsu/src/io/time.rs) orders by absolute Instant
 and then registration number. Timer::after, at and never are one-shot.
 Dropping or resetting a timer removes its pending entry. Poll again after
 a reset. A callback already claimed can wake its previous owner. Timeout

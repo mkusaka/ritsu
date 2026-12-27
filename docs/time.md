@@ -5,6 +5,41 @@ as `deadline`) and `Interval`. All deadlines are `std::time::Instant` values.
 Compute absolute deadlines from `io::now()` so that the same code works with
 the real clock and with a test clock.
 
+## Who fires a timer
+
+| Polled on | Waits with | Fired by |
+| --- | --- | --- |
+| A worker or local executor with [IoDriver::Worker](driver.md) | That thread | The thread itself. It sleeps until its next deadline |
+| Anything else, such as the default driver or a foreign executor | The process | The timer thread |
+| Any thread, with a [test clock](#testing-with-a-stopped-clock) | The clock | Whoever moves the clock. Once resumed, the timer thread |
+
+Creating a timer does not register it. Each poll does, and a timer that waited
+elsewhere moves. It is added at the new place before it leaves the old one.
+
+| Case | With IoDriver::Worker |
+| --- | --- |
+| Polled on one worker, then on another | It moves to the second, every time |
+| Dropped or reset by another thread | Removed at once. The worker is not woken and may wake up once for nothing. As before, a reset timer must be polled again |
+| Busy worker | It checks its deadlines after a turn, at most every 50 µs. A timer is late by less than that plus one turn, and then waits its turn in the run queue |
+| Worker blocked in one poll | Its own tasks cannot run anyway. For a waker of another thread, the reactor thread checks every 10 ms, so it is late by up to about 20 ms |
+| A foreign block_on inside a task | The same delay of up to 20 ms, for each timer. Use `Runtime::block_on` or a `LocalExecutor` there, which wait with their own driver or the timer thread |
+| `LocalExecutor::tick` outside of `run_until` | The timer thread, because nobody sleeps for the executor |
+| `run_until` returns, a worker stops, or its task panics | Every timer left is woken. Its next poll registers it at the new place |
+| Setup of the driver fails | The timer thread |
+
+These hold in both modes:
+
+- A timer never fires early.
+- Timers of one place fire by deadline, then in registration order. Between
+  workers there is no order. While the reactor thread helps a worker that just
+  became free, two wakers can run at the same time.
+- A timer cancelled before its turn does not wake. A wakeup that has already
+  been selected can still arrive.
+- A panic in a waker is contained.
+
+`shutdown_idle_timer` only concerns the timer thread. If all timers wait with
+workers, the thread never starts and the function returns false.
+
 ## Testing with a stopped clock
 
 Enable the `test-clock` feature for tests:
@@ -203,12 +238,12 @@ and clock jump with an ordered map. The worst case scans all bitmap words.
   thread. `sleep` spends one unit of the cooperative budget, so a loop of zero
   sleeps still lets other tasks run. Awaiting a `Timer` directly does not.
   Such a loop needs its own `coop::checkpoint`.
-- Timers with the same deadline fire in registration order. The timer thread
-  releases its lock around each wakeup, so timers can be cancelled or added
-  while others expire. A timer cancelled before its turn does not wake.
+- Timers with the same deadline and place fire in registration order. The lock
+  is free around each wakeup, so timers can be cancelled or added while others
+  expire. A timer cancelled before its turn does not wake.
 - A panic in a waker is contained and the remaining timers still fire. A waker
-  that blocks delays every other timer in the process, except those of a
-  stopped test clock.
+  that blocks delays every other timer of the timer thread. On a worker it
+  delays the timers of that worker, until the reactor thread takes over.
 - If a displaced waker panics when dropped, the panic reaches the code that
   polls the timer. It does not replace a panic that is already unwinding.
 
@@ -216,7 +251,8 @@ and clock jump with an ordered map. The worst case scans all bitmap words.
 
 `Instant` does not advance while the machine is suspended on either supported
 system. The standard library reads `CLOCK_UPTIME_RAW` on macOS and
-`CLOCK_MONOTONIC` on Linux, and its timed waits use the same time base. After a
+`CLOCK_MONOTONIC` on Linux, and its timed waits use the same time base. So does
+the timerfd of a worker on Linux. After a
 resume, a timer still waits for the rest of its duration. A one-hour timer that
 sees thirty minutes of suspension fires ninety minutes later by the wall clock.
 The standard library does not promise this choice of clocks. For deadlines in
