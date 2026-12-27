@@ -1,4 +1,32 @@
-//! Cooperative execution for thread-local futures with thread-safe notification.
+//! An asynchronous runtime. It is experimental, and names can still change.
+//!
+//! | Start with | For |
+//! | --- | --- |
+//! | [`LocalExecutor`] | One future on this thread, and tasks that need not be `Send` |
+//! | [`Runtime`] | Tasks on worker threads |
+//! | [`io`], [`fs`], [`stdio`] | Sockets, files and standard streams |
+//! | `process`, `signal` | Child processes and signals, with the features of these names |
+//! | [`time`] | Delays, limits, intervals and retries |
+//! | [`channel`], [`oneshot`], [`sync`] | Tasks that work together |
+//! | [`future`], [`stream`] | Several futures in one task, and sequences |
+//! | [`blocking`] | Calls that block |
+//!
+//! ```
+//! use ritsu::{io::sleep, LocalExecutor};
+//! use std::time::Duration;
+//!
+//! LocalExecutor::new().run_until(async {
+//!     sleep(Duration::from_millis(1)).await;
+//!     println!("hello");
+//! });
+//! ```
+//!
+//! Dropping a future stops it. The documentation of each operation says what is lost
+//! then. **Dropping the handle of a task cancels the task**, which is different in
+//! Tokio. The page
+//! [Coming from Tokio](https://github.com/mkusaka/ritsu/blob/main/docs/guide.md) compares
+//! both.
+#![warn(missing_docs)]
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -45,3 +73,8 @@ mod sys;
 pub mod task_local;
 pub mod time;
 mod timed;
+
+/// Compiles and runs the examples of the guide with the doc tests.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guide.md")]
+struct Guide;

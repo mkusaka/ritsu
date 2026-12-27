@@ -1,23 +1,65 @@
-# Guide for Tokio users
+# Coming from Tokio
 
 This page shows how to write a program with Ritsu if you know Tokio. Ritsu is
 experimental and unpublished. Read [current limits](#current-limits) before
 choosing it. The API documentation, built with `cargo doc -p ritsu --open`,
 states the cancellation behavior of each operation.
 
-| Tokio | Ritsu |
-| --- | --- |
-| `Runtime::block_on` | `Runtime::block_on`, or `LocalExecutor::new().run_until(future)` without workers |
-| `#[tokio::main]`, `#[tokio::test]` | `#[ritsu::main]`, `#[ritsu::test]` with the `macros` feature. They use a `LocalExecutor`. `#[ritsu::main(workers = N)]` starts a `Runtime` |
-| `tokio::spawn` | `Runtime::spawn`, or `Spawner::current` inside tasks |
-| `spawn_local`, `LocalSet` | `LocalExecutor::spawn_local` |
-| `JoinSet` | `Runtime::join_set`, or `Runtime::group` for submission order |
-| `spawn_blocking` | `blocking::Pool` |
-| `select!` | `future::race`, `io::timeout` |
-| `tokio::time` | `io::sleep`, `io::timeout`, `io::Interval` |
-| `tokio::net` | `io::Listener`, `io::Stream`, `io::Datagram`, `io::UnixStream` |
-| `tokio::sync` | `sync` and `channel` |
-| `tokio::fs` | `fs::FileSystem` |
+**The main difference: dropping the handle of a task cancels the task.** In Tokio the
+task runs on. In Ritsu, call `detach` for that. See
+[below](#dropping-a-handle-cancels-the-task).
+
+### Tasks
+
+| Task | Tokio | Ritsu |
+| --- | --- | --- |
+| Run one future | `Runtime::block_on(f)` | `LocalExecutor::new().run_until(f)`, or `Runtime::block_on(f)` |
+| Main function | `#[tokio::main]` | `#[ritsu::main]` or `#[ritsu::main(workers = 4)]`, with the `macros` feature |
+| Start a task | `tokio::spawn(f)` | `runtime.spawn(f)?`, or `Spawner::current()?.spawn(f)?` in a task. It fails when the worker is full |
+| Let it run without a handle | `drop(handle)` | `handle.detach()` |
+| Cancel it | `handle.abort()` | `drop(handle)` or `handle.abort()` |
+| Tasks that are not `Send` | `LocalSet`, `spawn_local` | `LocalExecutor::spawn_local` |
+| Many tasks | `JoinSet` | `runtime.join_set()`, or `runtime.group()` for results in order |
+| Blocking call | `spawn_blocking(c)`, starts at once | `blocking::spawn(c)`, starts when polled |
+
+### Waiting
+
+| Task | Tokio | Ritsu |
+| --- | --- | --- |
+| First of several | `select!`, random order | `select!`, from top to bottom. `future::race` for two |
+| All of them | `join!`, `try_join!` | `join!`, `future::try_join`, `future::try_join_all` |
+| Delay | `time::sleep(d)`, counts from the call | `io::sleep(d)`, counts from the first poll |
+| Time limit | `time::timeout(d, f)` | `io::timeout(d, f)`, counts from the first poll |
+| Regular work | `time::interval(d)` | `io::Interval::new(d)?` |
+| Ask tasks to stop | `CancellationToken` of tokio-util | `sync::CancellationToken`, without child tokens |
+
+### Channels and locks
+
+| Task | Tokio | Ritsu |
+| --- | --- | --- |
+| Queue | `mpsc::channel(n)`. `recv` gives an `Option` | `channel::mpsc::bounded(n)`. `recv` gives a `Result` |
+| Queue with several receivers | None | `channel::bounded(n)` |
+| One value | `oneshot::channel()` | `oneshot::channel()` |
+| Every receiver gets all | `broadcast`, clones the value | `channel::broadcast`, gives an `Arc` |
+| Latest value | `watch`, `changed` then `borrow` | `channel::watch`, `changed` returns an `Arc` of the value |
+| Lock across an await | `sync::Mutex`, `RwLock` | `sync::Mutex`, `RwLock` |
+| Limit concurrency | `Semaphore`, with `acquire_many` and `close` | `sync::Semaphore`, one permit per call, cannot be closed |
+| Wake one task | `Notify::notify_one` | `sync::Notify::notify_one` |
+| Wake all tasks | `Notify::notify_waiters` | `sync::Event::notify_all` |
+
+### Input and output
+
+| Task | Tokio | Ritsu |
+| --- | --- | --- |
+| Listen | `TcpListener::bind(a).await?` | `io::Listener::bind(a)?`, takes a `SocketAddr` |
+| Connect | `TcpStream::connect("host:80")` | `io::Stream::connect(address)`, or `Stream::connect_host` for a name |
+| UDP | `UdpSocket` | `io::Datagram` |
+| Read and write at once | `split`, `into_split` | `split`, `into_split` |
+| Read lines | `BufReader::lines` | `io::BufReader::read_until`, with a limit |
+| Any stream | `AsyncRead`, polls | `io::AsyncRead`, async methods. [ritsu-compat](../crates/ritsu-compat/README.md) converts |
+| Files | `tokio::fs::read(p)` | `fs::FileSystem::shared().read(p)` |
+| Child process | `process::Command` | `process::Command`, with the `process` feature |
+| Ctrl-C | `signal::ctrl_c()` | `signal::ctrl_c()`, with the `signal` feature |
 
 ## Run a future and spawn tasks
 
