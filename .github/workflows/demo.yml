@@ -1,0 +1,80 @@
+name: Demo service
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Length of the main load phase in seconds
+        type: string
+        default: '300'
+      timeout_minutes:
+        description: Job timeout, above the load phase plus 15 minutes
+        type: string
+        default: '30'
+      clients:
+        description: Paste clients and chat clients, each
+        type: string
+        default: '4'
+      restarts:
+        description: Shutdowns under load, each followed by a check of all pastes
+        type: string
+        default: '10'
+      backend:
+        description: Worker backend of the server
+        type: choice
+        options: [mutex, ticket, inline, atomic, atomic-slots, embedded]
+        default: mutex
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/demo.yml'
+      - 'crates/ritsu-demo/**'
+      - 'crates/ritsu-http/src/**'
+      - 'crates/ritsu-tls/src/**'
+      - 'crates/ritsu-ws/src/**'
+      - 'crates/ritsu/src/**'
+      - 'Cargo.lock'
+concurrency:
+  group: demo-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  load:
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ fromJSON(inputs.timeout_minutes || '30') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [reactor, worker]
+    env:
+      RITSU_DEMO_DRIVER: ${{ matrix.driver }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo +stable test --release --locked -p ritsu-demo --features service --no-run
+      - name: Check each feature
+        run: timeout 600 cargo +stable test --release --locked -p ritsu-demo --features service --lib --test service
+      - name: Verify every byte under load and across restarts
+        env:
+          RITSU_DEMO_SECONDS: ${{ inputs.seconds || '300' }}
+          RITSU_DEMO_CLIENTS: ${{ inputs.clients || '4' }}
+          RITSU_DEMO_RESTARTS: ${{ inputs.restarts || '10' }}
+          RITSU_DEMO_BACKEND: ${{ inputs.backend || 'mutex' }}
+          TMPDIR: ${{ runner.temp }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ulimit -n 1024
+          cargo +stable test --release --locked -p ritsu-demo --features service --test load -- \
+            --nocapture "with_the_${RITSU_DEMO_DRIVER}_driver" |& tee load.log
+          grep -Fq '1 passed' load.log
+          { echo '```'; grep "^$RITSU_DEMO_DRIVER " load.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: demo-${{ matrix.driver }}-${{ github.sha }}
+          path: |
+            load.log
+            ${{ runner.temp }}/ritsu-demo-*/log
+          retention-days: 14
