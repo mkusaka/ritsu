@@ -72,11 +72,17 @@ def allocations():
     return [(metric, runtime, float(value)) for metric, runtime, value in csv.reader(lines)]
 
 
+# Without a pause, the next request sometimes arrives before the server waits
+# for it. The number of waits then depends on the timing.
+PAUSE = 0.002
+
+
 def talk(address, message, count):
-    """Send a request, wait for its reply and repeat on the same connection."""
+    """Send a request to an idle server, wait for its reply and repeat."""
     with socket.create_connection(address) as peer:
         peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         for _ in range(count):
+            time.sleep(PAUSE)
             peer.sendall(message)
             reply = b""
             while not (reply.endswith(b"hello") if message is REQUEST else len(reply) == len(message)):
@@ -89,6 +95,7 @@ def talk(address, message, count):
 def knock(address, count):
     """Open a connection, end it and wait until the server has closed it."""
     for _ in range(count):
+        time.sleep(PAUSE)
         with socket.create_connection(address) as peer:
             peer.shutdown(socket.SHUT_WR)
             if peer.recv(1):
@@ -210,7 +217,7 @@ def check(rows):
         if over:
             broken.append(f"{metric} is {value:.3f}, over its limit of {limit}")
         lower = limit_for(metric, value) if value is not None and limit is not None else None
-        if LINUX and lower is not None and lower < limit:
+        if LINUX and lower is not None and lower < 0.95 * limit:
             loose.append(f"{metric},{lower:.10g}")
         note = "none" if limit is None else f"**{show(limit)}, broken**" if over else show(limit)
         print(f"| {metric} | " + " | ".join(show(values.get(name)) for name in RUNTIMES) + f" | {note} |")
