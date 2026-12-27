@@ -187,6 +187,11 @@ impl Inbox {
     fn refusing(&self) -> bool {
         self.refusing.load(Ordering::Acquire) || self.closed()
     }
+    // Only a snapshot, like vacant. Free bits exist only for real seats.
+    pub(super) fn occupied(&self) -> usize {
+        let free = |lane: &Lane| lane.free.load(Ordering::Acquire).count_ones() as usize;
+        self.capacity - self.lanes.iter().map(free).sum::<usize>()
+    }
     // Only a snapshot. Submissions and steals can change it at once.
     fn vacant(&self) -> bool {
         let mut left = self.capacity;

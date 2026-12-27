@@ -341,6 +341,34 @@ impl Spawner {
         context::current()
     }
 
+    /// Number of tasks that hold capacity: waiting for their first poll,
+    /// running, or suspended.
+    ///
+    /// A finished task no longer counts once its result is visible. Each
+    /// worker is counted at a slightly different time, so under load this is
+    /// an estimate, and a task that is being stolen can be missed or counted
+    /// twice. The result is exact while nothing is submitted, stolen or
+    /// finished. It costs nothing until called, then a short visit to every
+    /// worker. Futures driven by [`Runtime::block_on`] and tasks of a
+    /// [`LocalExecutor`] do not count.
+    pub fn outstanding_tasks(&self) -> usize {
+        let count = |id| self.outstanding_on(id).unwrap_or(0);
+        (0..self.worker_count()).map(count).sum()
+    }
+
+    /// Number of tasks that hold capacity of one worker, or None if the index
+    /// does not exist. See [`Self::outstanding_tasks`].
+    pub fn outstanding_on(&self, worker: usize) -> Option<usize> {
+        #[cfg(target_has_atomic = "64")]
+        if let Some(pool) = &self.atomic {
+            return pool.get(worker).map(atomic_pool::Inbox::occupied);
+        }
+        let shard = self.shards.get(worker)?;
+        let mut inbox = shard.lock().unwrap();
+        shard.returns.drain(&mut inbox.live);
+        Some(inbox.live)
+    }
+
     /// Create a collection of owned children, joined as they finish.
     pub fn join_set<T>(&self) -> JoinSet<T> {
         JoinSet::new(self.clone())
@@ -994,6 +1022,11 @@ impl Runtime {
     /// could not set it up, and zero for the default driver.
     pub fn polling_workers(&self) -> usize {
         self.polling
+    }
+
+    /// Number of tasks that hold capacity. See [`Spawner::outstanding_tasks`].
+    pub fn outstanding_tasks(&self) -> usize {
+        self.spawner.outstanding_tasks()
     }
 
     /// Return a clonable submission endpoint for arbitrary threads.
