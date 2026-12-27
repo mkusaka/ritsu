@@ -1713,3 +1713,10 @@ identities between the remaining queue and the returned tokens.
 Each physical removal moves one identity between disjoint sets.
 At exit the log contains each job exactly once, even when payload
 values compare equal and external reads repeatedly drain the count.
+
+The final fleet still contains all original job records. Every
+identity in the shutdown log is released, retains only its retirement
+rights, and cannot return the credit a second time. Records outside
+the batch remain unchanged by this sequence of releases. This
+argument ends at the handoff to payload destructors. It does not
+assume that untrusted destructors terminate.
