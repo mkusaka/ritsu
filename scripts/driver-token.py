@@ -414,6 +414,58 @@ def marks_projection(template):
             .replace("// SELECT_MARK", f"Some({pick})").replace("// ADVANCE_MARK", advance))
 
 
+def plain_edges(plain, worker):
+    """The owner says where it sleeps before it parks, and a waker that saw it
+    parked goes there. Loom runs the condition variable itself."""
+    for signature, code in (
+        ("fn choose(", "self.chosen.store(here,Ordering::Relaxed);"),
+        ("fn sleep(", """
+            let mut held = self.lock.lock().unwrap();
+            while token.parked() { held = self.woken.wait(held).unwrap(); }
+        """),
+        ("fn wake(", """
+            if !self.chosen.load(Ordering::Relaxed) { return false; }
+            drop(self.lock.lock().unwrap());
+            self.woken.notify_one();
+            true
+        """),
+    ):
+        if body(plain, signature) != compact(code):
+            raise ValueError(f"review the plain sleep in {signature}")
+    if not body(worker, "fn park(").startswith(compact("""
+        let parker = &self.driver.parker;
+        let token = &parker.token;
+        let plain = self.driver.queue.idle();
+        parker.plain.choose(plain);
+        if !token.prepare() { self.turn(); return; }
+        if plain {
+            parker.plain.sleep(token);
+            token.resume();
+            self.driver.awake();
+            return;
+        }
+    """)):
+        raise ValueError("review the choice of the sleep")
+
+
+def check_plain(plain, worker):
+    plain_edges(plain, worker)
+    for case in (
+        (plain, worker.replace("letplain=self.driver.queue.idle();", "letplain=self.driver.queue.vacant();")),
+        (plain, worker.replace("parker.plain.choose(plain);if!token.prepare(){self.turn();return;}",
+                               "if!token.prepare(){self.turn();return;}parker.plain.choose(plain);")),
+        (plain.replace("drop(self.lock.lock().unwrap());", ""), worker),
+    ):
+        if case == (plain, worker):
+            raise ValueError("missing plain sleep mutation")
+        try:
+            plain_edges(*case)
+        except ValueError:
+            continue
+        raise ValueError("accepted a broken plain sleep")
+    print("Rejected three plain sleep mutations")
+
+
 def token_access(text):
     for signature, operation in [
         ("macro_rules! token_park", """
@@ -459,7 +511,9 @@ def project():
     check_timers(worker)
     template = alarm_projection(template)
     template = marks_projection(cadence(worker, template))
-    expected = "ifself.token.notify(){ifletSome(queue)=self.queue.upgrade(){queue.interrupt();}}"
+    check_plain(compact((IO / "plain.rs").read_text()), worker)
+    expected = ("ifself.token.notify()&&!self.plain.wake(){"
+                "ifletSome(queue)=self.queue.upgrade(){queue.interrupt();}}")
     if body(worker, "fn unpark(") != expected:
         raise ValueError("review notification to interrupt binding")
     return rest_projection(text, worker, template)

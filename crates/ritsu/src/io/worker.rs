@@ -12,10 +12,14 @@ use std::{
     os::fd::BorrowedFd,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, Mutex, Weak,
+        Arc, Condvar, Mutex, Weak,
     },
     time::{Duration, Instant},
 };
+
+#[path = "plain.rs"]
+mod plain;
+use plain::Plain;
 
 /// Look at the end of a turn if the last look is at least this old. A look
 /// costs about a microsecond, so looks take a few percent of the time at most,
@@ -62,6 +66,7 @@ fn address(queue: &Arc<Reactor>) -> usize {
 /// Wakes an owner. Holding it does not keep the owner's queue open.
 pub(crate) struct Parker {
     token: Token,
+    plain: Plain,
     // Completed looks at the queue. An awake owner whose count stands still
     // is stuck in one poll.
     looks: AtomicUsize,
@@ -71,7 +76,7 @@ pub(crate) struct Parker {
 
 impl Parker {
     pub(crate) fn unpark(&self) {
-        if self.token.notify() {
+        if self.token.notify() && !self.plain.wake() {
             // A parked owner holds its queue.
             if let Some(queue) = self.queue.upgrade() {
                 queue.interrupt();
@@ -210,6 +215,7 @@ impl Driver {
         shared.enable_interrupt()?;
         let parker = Arc::new(Parker {
             token: Token::new(),
+            plain: Plain::new(),
             looks: AtomicUsize::new(0),
             attended: AtomicBool::new(false),
             queue: Arc::downgrade(&queue),
@@ -275,10 +281,21 @@ impl Poller {
     /// Sleep until an event, a notification or the next deadline. Can return
     /// early, so check the run queue before every call and after it.
     pub(crate) fn park(&mut self) {
-        let token = &self.driver.parker.token;
+        let parker = &self.driver.parker;
+        let token = &parker.token;
+        // Only this thread registers sockets and timers. Without any, only a
+        // notification can end the sleep.
+        let plain = self.driver.queue.idle();
+        parker.plain.choose(plain);
         if !token.prepare() {
             // Endless notifications must not hide the events either.
             self.turn();
+            return;
+        }
+        if plain {
+            parker.plain.sleep(token);
+            token.resume();
+            self.driver.awake();
             return;
         }
         if self.driver.queue.failed() {

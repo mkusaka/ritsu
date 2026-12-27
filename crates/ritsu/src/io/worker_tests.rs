@@ -561,6 +561,44 @@ fn turns_look_only_while_a_socket_is_registered() {
 }
 
 #[test]
+fn only_a_sleep_with_sockets_or_timers_takes_an_interrupt() {
+    // Wakes the owner from a sleep and tells whether that needed its queue.
+    let in_queue = |poller: &mut Poller| {
+        let parker = poller.parker().clone();
+        let queue = parker.queue.upgrade().unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                wait_until(|| parker.token.parked());
+                done.store(true, Ordering::SeqCst);
+                parker.unpark();
+            });
+            while !done.load(Ordering::SeqCst) {
+                poller.park();
+            }
+        });
+        let mut events = Events::with_capacity(4);
+        queue.wait(&mut events, Some(Duration::ZERO)).unwrap();
+        let left = queue.dispatch(&mut events);
+        assert!(!left || !parker.plain.chosen(), "a useless system call");
+        !parker.plain.chosen()
+    };
+    let mut poller = Poller::new(Driver::new().unwrap());
+    let _attending = attend(Some(&poller));
+    for _ in 0..3 {
+        assert!(!in_queue(&mut poller));
+        let (a, _b) = pair();
+        assert!(in_queue(&mut poller));
+        drop(a);
+        assert!(!in_queue(&mut poller));
+        let mut timer = std::pin::pin!(crate::io::Timer::after(LIMIT));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(timer.as_mut().poll(&mut cx).is_pending());
+        assert!(in_queue(&mut poller));
+    }
+}
+
+#[test]
 fn a_stuck_owner_without_sockets_is_left_alone() {
     let mut poller = Poller::new(Driver::new().unwrap());
     let watch = Watch::default();

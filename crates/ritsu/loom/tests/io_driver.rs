@@ -12,6 +12,10 @@ use loom::{
 #[allow(dead_code)]
 mod parker;
 use parker::{Occupancy, Rest, Token};
+#[path = "../../src/io/plain.rs"]
+#[allow(dead_code)]
+mod plain;
+use plain::Plain;
 use std::collections::BTreeMap;
 include!("../../src/io/deadline_steps.rs");
 macro_rules! items { ($($i:item)*) => { $($i)* }; }
@@ -58,6 +62,7 @@ fn bounded(test: impl Fn() + Send + Sync + 'static) {
 
 struct Owner {
     token: Token,
+    plain: Plain,
     kernel: Kernel,
     // A task published by a waker, and one made ready by a socket event.
     // Relaxed, so that only the token can make them visible.
@@ -68,6 +73,7 @@ impl Owner {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             token: Token::new(),
+            plain: Plain::new(),
             kernel: Kernel::default(),
             published: [AtomicBool::new(false), AtomicBool::new(false)],
             delivered: AtomicBool::new(false),
@@ -78,8 +84,16 @@ impl Owner {
         self.unpark();
     }
     fn unpark(&self) {
-        if self.token.notify() {
+        if self.token.notify() && !self.plain.wake() {
             self.kernel.interrupt();
+        }
+    }
+    /// Without sockets and timers the owner sleeps beside its queue.
+    fn park_plain(&self) {
+        self.plain.choose(true);
+        if self.token.prepare() {
+            self.plain.sleep(&self.token);
+            self.token.resume();
         }
     }
     fn deliver(&self, events: Pending) {
@@ -89,6 +103,7 @@ impl Owner {
         }
     }
     fn park(&self) {
+        self.plain.choose(false);
         if self.token.prepare() {
             let events = self.kernel.wait();
             self.token.resume();
@@ -134,6 +149,71 @@ fn two_wakers_race_with_two_parks() {
             })
             .collect();
         owner.until(|o| o.has(0));
+        owner.until(|o| o.has(1));
+        for waker in wakers {
+            waker.join().unwrap();
+        }
+    });
+}
+
+#[test]
+fn two_wakers_race_with_sleeps_beside_the_queue() {
+    bounded(|| {
+        let owner = Owner::new();
+        let wakers: Vec<_> = (0..2)
+            .map(|id| {
+                let owner = owner.clone();
+                thread::spawn(move || owner.wake(id))
+            })
+            .collect();
+        while !owner.has(0) || !owner.has(1) {
+            owner.park_plain();
+        }
+        for waker in wakers {
+            waker.join().unwrap();
+        }
+        assert!(!owner.kernel.poll().interrupt, "a useless system call");
+    });
+}
+
+// A waker sees the owner parked in its queue. An event ends that sleep, the
+// socket goes away and the owner sleeps beside the queue before the waker
+// reads where. Its signal may go to either sleep.
+#[test]
+fn a_late_waker_meets_the_next_sleep_beside_the_queue() {
+    bounded(|| {
+        let owner = Owner::new();
+        let waker = {
+            let owner = owner.clone();
+            thread::spawn(move || owner.wake(0))
+        };
+        let socket = {
+            let owner = owner.clone();
+            thread::spawn(move || owner.kernel.arrive())
+        };
+        owner.until(|o| o.delivered.load(Ordering::Relaxed));
+        while !owner.has(0) {
+            owner.park_plain();
+        }
+        waker.join().unwrap();
+        socket.join().unwrap();
+    });
+}
+
+// The other way round. The task of the first waker registers a socket.
+#[test]
+fn a_late_waker_meets_the_next_sleep_in_the_queue() {
+    bounded(|| {
+        let owner = Owner::new();
+        let wakers: Vec<_> = (0..2)
+            .map(|id| {
+                let owner = owner.clone();
+                thread::spawn(move || owner.wake(id))
+            })
+            .collect();
+        while !owner.has(0) {
+            owner.park_plain();
+        }
         owner.until(|o| o.has(1));
         for waker in wakers {
             waker.join().unwrap();

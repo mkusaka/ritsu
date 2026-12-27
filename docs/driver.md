@@ -3,7 +3,8 @@
 Opt in with `RuntimeBuilder::io_driver(IoDriver::Worker)` or
 `LocalExecutor::with_io_driver(IoDriver::Worker)`. A parked thread then waits
 in its own epoll or kqueue instead of a condition variable, so an event for
-its own task needs no second thread. It also sleeps no longer than until its
+its own task needs no second thread. While it has no sockets and no timers it
+keeps to the condition variable. It also sleeps no longer than until its
 next timer, see [timers](#timers). The default stays the process-wide
 reactor thread, with a second thread for timers. Linux and macOS only. Other
 targets keep the threads.
@@ -117,13 +118,30 @@ behaves like the token of `std::thread::park`.
 
 1. The owner checks its run queue, then changes empty to parked. If the token
    was notified it takes it and returns without sleeping.
-2. It waits in the kernel, resets the token, then dispatches the events.
+2. It waits, resets the token, then dispatches the events.
 3. A waker publishes its work first, then swaps in notified. Only the caller
-   that saw parked interrupts the queue, through an eventfd or a user event.
+   that saw parked ends the wait. Each sleep thus gets at most one signal,
+   however many tasks are submitted.
+
+| The owner has | It waits in | A waker signals |
+| --- | --- | --- |
+| Sockets or timers | Its queue | An eventfd or a user event, which nobody has to read |
+| Neither | A [condition variable](../crates/ritsu/src/io/plain.rs) | The condition variable |
+
+Without sockets and timers nothing but a waker can end the wait, and only the
+owner can add one. The queue would be a detour: on Linux a write to an eventfd
+goes through epoll to the sleeper, where a futex wakes it directly. The default
+driver sleeps the same way. Tokio also lets only the worker that holds the
+driver wait in epoll and parks the others on a condition variable.
+
+The owner stores its choice before the token becomes parked, so a waker that saw
+it parked reads that choice. If it reads a later one, the sleep it had to end is
+over already, and its signal is one early return at most.
 
 All updates are read-modify-write operations on one word, so either the owner
 sees the token or the waker sees parked. An interrupt is a kernel event and
-stays queued if the owner has not entered the kernel yet. Remote wakes,
+stays queued if the owner has not entered the kernel yet. The condition variable
+has a lock for that. Remote wakes,
 spawns, idle workers called to steal, shutdown and timers of the timer thread
 all use this path. The timers of the owner itself limit its wait instead.
 
@@ -252,7 +270,8 @@ different timers can run at the same time.
 2. An owner that stops attending notifies all waits after it stopped.
 3. A registration is added before the old one is removed.
 4. Whoever takes an event from a queue delivers it, including an interrupt.
-5. An owner sleeps only in its own queue, and only after its token was empty.
+5. An owner sleeps only after its token was empty: in its own queue, or beside
+   it if it has neither sockets nor timers.
 6. A busy owner with a registered socket or timer looks at the end of the
    first turn that ends 50 µs or 255 turns after its last look.
 7. Only the owner adds a registration to its queue or a timer to its map.
@@ -270,6 +289,7 @@ came first, so the notification of 2 reaches it.
 | Part | Check |
 | --- | --- |
 | Token, watchdog handshake | Loom compiles [parker.rs](../crates/ritsu/src/io/parker.rs) in [io_driver.rs](../crates/ritsu/loom/tests/io_driver.rs). Models with three threads explore up to three preemptions |
+| Where the owner sleeps, against a waker that is late | Loom, with the production [condition variable](../crates/ritsu/src/io/plain.rs) and token. driver-token.py pins the order of the choice |
 | Interrupt taken by the watchdog, moves, an owner that leaves | Loom, against a model of the kernel queue and of the registration. This is not the production code |
 | Sleep until a deadline against a cancellation, a remote wake and the watchdog | Loom, with the production token and [deadline steps](../crates/ritsu/src/io/deadline_steps.rs). The alarm and the clock are modeled |
 | When the timerfd is set | [driver-token.py](../scripts/driver-token.py) projects `Alarm::set` for Verus: it goes off after now and no later than the next deadline |

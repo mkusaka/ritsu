@@ -205,7 +205,9 @@ def check_sleeper(helpers, runtime):
     exact(worker, 'fn due(', 'self.seen.elapsed() >= PATIENCE')
     split(worker, 'queue.wait(&mutself.events,Some(Duration::ZERO))};self.seen=Instant::now();ifsleep{')
     split(worker, 'token.prepare()')
-    split(worker, 'token.resume()')
+    # After a sleep in the queue, and after one beside it.
+    if worker.count('token.resume();') != 2:
+        raise ValueError('review the consumers of a private token')
     split(worker, 'events:Events::with_capacity(256),left:TURNS,seen:Instant::now(),')
     split(worker, 'if!token.prepare(){self.turn();return;}')
     split(worker, 'self.serve(true);')
