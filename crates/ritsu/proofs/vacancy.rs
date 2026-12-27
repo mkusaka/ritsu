@@ -576,3 +576,90 @@ fn pending_until_shutdown<F,W>(queue:&mut Queue<W>,future:F,parent:W,replacement
     }
 }
 }
+
+verus! {
+struct Refresh<W> {wake:W,selected:bool,offers:Vec<Offer>}
+
+// Return the precise old observer at either delivery or displacement.
+fn refresh_oldest<W,F>(queue:&mut Queue<W>,id:u64,pending:&mut Option<F>,step:Refresh<W>)
+    ->(old_observer:(W,bool))
+    requires valid(*old(queue)),first(old(queue).parked@,Some(id)),old(pending).is_some(),
+        verdict(step.offers@)==Some(SpawnErrorKind::Full),
+    ensures valid(*final(queue)),first(final(queue).parked@,Some(id)),
+        final(queue).next==old(queue).next,*final(pending)==*old(pending),
+        old_observer==(old(queue).parked@[id],step.selected),
+        final(queue).parked@==old(queue).parked@.insert(id,step.wake),
+{
+    let ghost initial=queue.parked@;
+    let key=minimum(&queue.parked);
+    assert(key==Some(id));
+    let selected=forward(queue,step.selected,key);
+    let mut ticket=Some(id);
+    let displaced=register(queue,&mut ticket,step.wake);
+    let scan=retry(pending,&step.offers);
+    assert(scan==Poll::Pending);
+    proof {
+        assert(queue.parked@ =~= initial.insert(id,step.wake));
+        assert forall|k:u64| #[trigger] queue.parked@.contains_key(k) implies id<=k by {
+            if k!=id {assert(initial.contains_key(k));}
+        }
+    }
+    match selected {
+        Some((_,observer))=>{
+            assert(displaced.is_none());
+            (observer,true)
+        }
+        None=>(displaced.unwrap(),false),
+    }
+}
+
+// The oldest scan is at the end of the input stack.
+spec fn current<W>(initial:W,trace:Seq<Refresh<W>>,left:int)->W {
+    if left==trace.len() {initial} else {trace[left].wake}
+}
+spec fn paid<W>(initial:W,trace:Seq<Refresh<W>>,events:Seq<(W,bool)>)->bool {
+    forall|j:int| 0<=j<events.len() ==> #[trigger] events[j]==(
+        current(initial,trace,trace.len()-j),trace[trace.len()-1-j].selected)
+}
+
+#[verifier::spinoff_prover]
+fn retry_history<W,F>(queue:&mut Queue<W>,id:u64,pending:&mut Option<F>,mut steps:Vec<Refresh<W>>)
+    ->(events:Vec<(W,bool)>)
+    requires valid(*old(queue)),first(old(queue).parked@,Some(id)),old(pending).is_some(),
+        forall|i:int|0<=i<steps.len() ==> verdict(steps@[i].offers@)==Some(SpawnErrorKind::Full),
+    ensures valid(*final(queue)),first(final(queue).parked@,Some(id)),
+        final(queue).next==old(queue).next,*final(pending)==*old(pending),
+        events.len()==steps.len(),paid(old(queue).parked@[id],steps@,events@),
+        final(queue).parked@==old(queue).parked@.insert(id,current(old(queue).parked@[id],steps@,0)),
+{
+    let ghost trace=steps@;
+    let ghost m=queue.parked@;
+    let mut events=Vec::new();
+    proof {assert(m.insert(id,m[id]) =~= m);}
+    while steps.len()>0
+        invariant valid(*queue),first(queue.parked@,Some(id)),queue.next==old(queue).next,
+            *pending==*old(pending),pending.is_some(),
+            steps.len()+events.len()==trace.len(),trace.len()<=usize::MAX,
+            forall|j:int|0<=j<steps.len() ==> steps@[j]==trace[j],
+            forall|j:int|0<=j<trace.len() ==> verdict(trace[j].offers@)==Some(SpawnErrorKind::Full),
+            paid(m[id],trace,events@),queue.parked@==m.insert(id,current(m[id],trace,steps.len() as int)),
+        decreases steps.len(),
+    {
+        let step=steps.pop().unwrap();
+        assert(step==trace[steps.len() as int]);
+        let ghost prior=events@;
+        let event=refresh_oldest(queue,id,pending,step);
+        events.push(event);
+        proof {
+            assert(queue.parked@ =~= m.insert(id,step.wake));
+            assert(events@[events.len()-1]==event);
+            assert forall|j:int|0<=j<events.len() implies #[trigger] events@[j]==(
+                    current(m[id],trace,trace.len()-j),trace[trace.len()-1-j].selected) by {
+                if j<prior.len() {assert(events@[j]==prior[j]);}
+                else {assert(j==prior.len());}
+            }
+        }
+    }
+    events
+}
+}

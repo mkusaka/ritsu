@@ -134,6 +134,7 @@ if __name__ == '__main__':
              'begin_wait', 'postcondition not satisfied'),
             ('(batch,deliver,dispose.unwrap(),done)', '(batch,dispose.unwrap(),deliver,done)',
              'close_member', 'postcondition not satisfied'),
+            ('(observer,true)', '(observer,false)', 'refresh_oldest', 'postcondition not satisfied'),
             ('(general,pinned)', '(general,None)', 'paired_release', 'postcondition not satisfied'),
             ('None => (None,true)', 'None => (None,false)', 'cancel', 'postcondition not satisfied'),
             ('*future = Some(error.into_inner());', '', 'retry', 'postcondition not satisfied'),

@@ -218,3 +218,19 @@ it returns the initial parent callback, the retry callback, the unchanged
 user payload in the closed error and exactly the unrelated original
 waiters in the remaining batch. The proof quantifies over those waiters
 and scans. It does not discharge delivery fairness.
+
+## Repeated Full observations
+
+Each retry of the oldest waiter can either replace its registered
+observer or follow a prior selection that removed it. The two paths are
+checkable over an arbitrary finite list of Full scans using the existing
+map and retry clients. A useful invariant must preserve the issued key,
+unchanged younger observers and exact unstarted future, and account for
+the displaced or selected observer at every step. It cannot guarantee a
+free seat when competitors take every opportunity.
+
+`retry_history` takes a stack of arbitrary length, oldest attempt last,
+and returns observers in retirement order. `refresh_oldest` obtains the
+actual minimum key before selection. The control misclassifies a
+delivered observer as merely displaced. A fresh wake after the final
+scan or closure is a separate transition.
