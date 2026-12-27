@@ -335,7 +335,7 @@ def projection(owner):
     # Reuse the native count and anchor projections. Only the queue
     # client inserts a rollback before the owner probe.
     for original, changed in (
-        ("fn checked_cycle<T>(value:T)", "fn queued_cycle<T>(value:T,pinned:bool)"),
+        ("fn checked_cycle<T>(value:T,trace:", "fn queued_cycle<T>(value:T,pinned:bool,trace:"),
         ("let owner=direct.unwrap();", """let owner=direct.unwrap();
     let staged=park_owner((owner,anchor),pinned);"""),
         ("assert(granted);", """assert(granted);
