@@ -541,7 +541,7 @@ proof fn complete_running(f:Fleet,cap:nat,j:Job,w:nat)
 }
 
 // An abort can extract the registered wake just before a successful
-// poll prior_count. Either resolution or the requester receives that wake,
+// poll returns. Either resolution or the requester receives that wake,
 // while the joiner receives the value exactly once in both orders.
 verus! {
 #[verifier::spinoff_prover]

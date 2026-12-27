@@ -2,7 +2,10 @@
 // admission links. Each link owns its typed payload. The movement
 // bit stored in the list is required to match that payload's policy.
 use super::{LaneEdit,changed,queue_ids,identity,append_ids,remove_ids};
-use super::{Action,Fleet,consistent,allowed,evolve,ties,sound,eligible,preserve,held_for_callback,transfer_live};
+use super::{began,begin_after_callback,ready_with_abort,lane_represents,joined_result,taken_right,Job};
+use super::{claimed_local,queue_ticket,take_ticket,Event,cleared_right,owner_retire,fresh as new_rights,
+    queue_or_join,dispatch,polling_right};
+use super::{Inbox,initial,Action,Fleet,consistent,allowed,evolve,ties,sound,eligible,preserve,held_for_callback,transfer_live};
 
 verus! {
 spec fn items<F>(q:&AdmissionDeque<(bool,F,u64)>,s:Seq<usize>)->Seq<(bool,F,u64)> {
@@ -21,7 +24,7 @@ spec fn realizes<F>(q:&AdmissionDeque<(bool,F,u64)>,s:Seq<usize>,f:Seq<usize>,m:
 }
 
 fn start<F>(Ghost(w):Ghost<nat>)->(out:AdmissionDeque<(bool,F,u64)>)
-    ensures realizes(&out,Seq::empty(),Seq::empty(),Seq::empty(),w),
+    ensures realizes(&out,Seq::empty(),Seq::empty(),Seq::empty(),w),out.cells.len()==0,
 {
     empty()
 }
@@ -162,7 +165,7 @@ fn steal_link<F>(q:&mut AdmissionDeque<(bool,F,u64)>,src:&mut usize,dst:&mut usi
         let k=selection(old(q),s,m,true);
         let j=identity(w,out);
         let after=evolve(fleet,j,Action::Install(d));
-        &&& out==items(old(q),s)[k]
+        &&& 0<=k<s.len() && out==items(old(q),s)[k]
         &&& allowed(fleet,cap,j,Action::Install(d)) && consistent(after,cap)
         &&& held_for_callback(after,j,d)
         &&& carries(final(q),s.remove(k),seq![s[k]]+f,remaining_mobile(old(q),s,m,k),
@@ -249,5 +252,198 @@ fn owner_link<F>(q:&mut AdmissionDeque<(bool,F,u64)>,live:usize,
         remove_ids(w,items(old(q),s),0);
     }
     entry
+}
+}
+
+// Construct a concrete empty owner and deliver the very first packet
+// to this worker or a thief. The two choices share the same submit.
+verus! {
+spec fn boot(w:nat,d:nat)->Fleet {
+    let workers=Set::new(|v:nat| v==w || v==d);
+    Fleet{
+        workers:Map::new(workers,|k:nat|Inbox{
+            worker:k,closed:false,live:0,held:Set::empty(),queued:Set::empty()}),
+        jobs:Map::empty(),
+    }
+}
+
+spec fn installed<F>(w:nat,d:nat,packet:(bool,F,u64))->Fleet {
+    let j=identity(w,packet);
+    evolve(evolve(boot(w,d),j,Action::Admit),j,Action::Install(d))
+}
+
+#[verifier::spinoff_prover]
+fn issue_and_claim<F>(packet:(bool,F,u64),steal:bool,Ghost(w):Ghost<nat>,Ghost(d):Ghost<nat>,
+        Ghost(cap):Ghost<nat>)->(out:((bool,F,u64),u64,usize,usize))
+    requires 0<cap<=usize::MAX,steal==(w!=d),steal ==> packet.0,
+    ensures out.0==packet,out.1==packet.2,
+        out.2==(if steal {0usize} else {1usize}),out.3==(if steal {1usize} else {0usize}),
+        consistent(installed(w,d,packet),cap),
+        held_for_callback(installed(w,d,packet),identity(w,packet),d),
+{
+    let ghost before=boot(w,d);
+    let ghost empty_seq=Seq::<usize>::empty();
+    let ghost j=identity(w,packet);
+    let ghost admitted=evolve(before,j,Action::Admit);
+    let mut q=start::<F>(Ghost(w));
+    let mut owner=0usize;
+    let mut thief=0usize;
+    let ghost id=fresh(&q);
+    proof {
+        initial(Set::new(|v:nat|v==w || v==d),cap);
+        assert(consistent(before,cap));
+        assert(queue_ids(w,items(&q,empty_seq)).to_set() =~= Set::<super::Job>::empty());
+        assert(carries(&q,empty_seq,empty_seq,empty_seq,before,w,owner,0));
+    }
+    let serial=issue_link(&mut q,&mut owner,0,packet,Ghost(empty_seq),Ghost(empty_seq),
+        Ghost(empty_seq),Ghost(before),Ghost(w),Ghost(cap));
+    let ghost slots=empty_seq.push(id);
+    let ghost free=remaining(empty_seq);
+    let ghost movers=added(empty_seq,empty_seq,id,packet.0);
+    assert(items(&q,slots)[0]==packet);
+    let entry=if steal {
+        steal_link(&mut q,&mut owner,&mut thief,0,Ghost(slots),Ghost(free),Ghost(movers),
+            Ghost(admitted),Ghost(w),Ghost(d),Ghost(cap),Ghost(0usize))
+    } else {
+        owner_link(&mut q,owner,Ghost(slots),Ghost(free),Ghost(movers),
+            Ghost(admitted),Ghost(w),Ghost(cap),Ghost(0usize))
+    };
+    assert(q.len==0);
+    (entry,serial,owner,thief)
+}
+}
+
+// A task whose first poll returns its owned input. User code has no
+// effects in this client, so no actor can intervene except the real
+// abort cut selected in ready_with_abort.
+verus! {
+#[verifier::spinoff_prover]
+proof fn just_installed<T>(packet:(bool,T,u64),w:nat,d:nat)
+    ensures installed(w,d,packet).workers.contains_key(d),
+        !installed(w,d,packet).workers[d].closed,
+        installed(w,d,packet).workers[d].live==1,
+        installed(w,d,packet).workers[d].queued.is_empty(),
+        !installed(w,d,packet).jobs[identity(w,packet)].aborted,
+{
+    if d==w {
+        let j=identity(w,packet);
+        assert(Set::<Job>::empty().insert(j).remove(j) =~= Set::<Job>::empty());
+    }
+}
+
+#[verifier::spinoff_prover]
+fn immediate_join<T,B,O>(packet:(bool,T,u64),steal:bool,wake:B,observer:O,requested:bool,
+        Ghost(w):Ghost<nat>,Ghost(d):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:(u64,Option<B>,Option<B>,Option<O>,Option<T>,usize))
+    requires 0<cap<=usize::MAX,steal==(w!=d),steal ==> packet.0,
+    ensures out.0==packet.2,out.3==Some(observer),out.4==Some(packet.1),out.5==0,
+        if requested {out.1==Some(wake) && out.2.is_none()}
+        else {out.1.is_none() && out.2==Some(wake)},({
+            let j=identity(w,packet);
+            let run=began(installed(w,d,packet),j);
+            let after=if requested {evolve(run,j,Action::Request)} else {run};
+            let done=joined_result(after,j);
+            &&& consistent(done,cap) && done.jobs[j].rights==taken_right()
+            &&& !allowed(done,cap,j,Action::Release)
+        }),
+{
+    let ghost j=identity(w,packet);
+    let ghost active=installed(w,d,packet);
+    let (entry,serial,owner,thief)=issue_and_claim(packet,steal,Ghost(w),Ghost(d),Ghost(cap));
+    let mut worker=Some(None::<B>);
+    proof {
+        just_installed(packet,w,d);
+        assert(super::follows(seq![active],Seq::empty(),cap));
+    }
+    let started=begin_after_callback(&mut worker,wake,Ghost(seq![active]),Ghost(Seq::empty()),
+        Ghost(cap),Ghost(j),Ghost(d));
+    assert(started.0);
+    let ghost run=began(active,j);
+    let mut lane=crate::Locked::<(),()>{refusing:false,closed:false,
+        live:if steal {thief} else {owner},movable:0,queue:Vec::new(),
+        waiter:None,work:false,idle:false};
+    proof {
+        assert(queue_ids(d,lane.queue@).to_set() =~= Set::<Job>::empty());
+        assert(lane_represents(lane,run.workers[d],0));
+    }
+    let (early,retired,parent,value)=ready_with_abort(&mut lane,&mut worker,entry.1,observer,requested,
+        Ghost(run),Ghost(cap),Ghost(j),Ghost(d));
+    (serial,early,retired,parent,value,lane.live)
+}
+}
+
+// A pre-poll abort takes the exclusive claim through retirement and
+// clean cancellation. In this case the issued task never needs a poll.
+verus! {
+spec fn cancelled_result(f:Fleet,j:Job,withdrawn:bool)->Fleet {
+    let asked=evolve(f,j,Action::Request);
+    let released=evolve(claimed_local(asked,j),j,Action::Release);
+    let published=evolve(released,j,Action::Local(Event::Wake,cleared_right()));
+    if withdrawn {evolve(published,j,Action::Local(Event::Wake,taken_right()))} else {published}
+}
+
+#[verifier::spinoff_prover]
+proof fn cancel_install(f:Fleet,j:Job,w:nat,cap:nat,withdrawn:bool)
+    requires consistent(f,cap),held_for_callback(f,j,w),
+    ensures ({
+        let cut=claimed_local(evolve(f,j,Action::Request),j);
+        let done=cancelled_result(f,j,withdrawn);
+        &&& !allowed(cut,cap,j,Action::Local(Event::Begin,polling_right()))
+        &&& consistent(done,cap) && done.jobs[j].released
+        &&& done.jobs[j].rights==if withdrawn {taken_right()} else {cleared_right()}
+        &&& !allowed(done,cap,j,Action::Release)
+        &&& done.workers[w].live+1==f.workers[w].live
+    }),
+{
+    let asked=evolve(f,j,Action::Request);
+    let queued=evolve(asked,j,Action::Local(Event::Wake,queue_ticket()));
+    let cut=claimed_local(asked,j);
+    let released=evolve(cut,j,Action::Release);
+    let published=evolve(released,j,Action::Local(Event::Wake,cleared_right()));
+    preserve(f,cap,j,Action::Request);
+    assert(queue_or_join(new_rights(),queue_ticket()));
+    preserve(asked,cap,j,Action::Local(Event::Wake,queue_ticket()));
+    assert(queue_or_join(queue_ticket(),take_ticket()));
+    preserve(queued,cap,j,Action::Local(Event::Wake,take_ticket()));
+    assert(dispatch(take_ticket(),Event::Begin,polling_right()));
+    assert(ties(cut,w,j));
+    super::super::release(cut.workers[w],j,cap);
+    preserve(cut,cap,j,Action::Release);
+    assert(queue_or_join(owner_retire(take_ticket()),cleared_right()));
+    preserve(released,cap,j,Action::Local(Event::Wake,cleared_right()));
+    if withdrawn {
+        assert(queue_or_join(cleared_right(),taken_right()));
+        preserve(published,cap,j,Action::Local(Event::Wake,taken_right()));
+    }
+}
+
+#[verifier::spinoff_prover]
+fn immediate_cancel<T,O>(packet:(bool,T,u64),steal:bool,observer:O,withdrawn:bool,
+        Ghost(w):Ghost<nat>,Ghost(d):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:(T,u64,Option<O>,Option<O>,usize))
+    requires 0<cap<=usize::MAX,steal==(w!=d),steal ==> packet.0,
+    ensures out.0==packet.1,out.1==packet.2,out.4==0,
+        if withdrawn {out.2==Some(observer) && out.3.is_none()}
+        else {out.2.is_none() && out.3==Some(observer)},({
+            let j=identity(w,packet);
+            let done=cancelled_result(installed(w,d,packet),j,withdrawn);
+            &&& consistent(done,cap) && !allowed(done,cap,j,Action::Release)
+            &&& done.jobs[j].rights.destroyed==1 && done.jobs[j].rights.written==1
+            &&& done.workers[d].live==0
+        }),
+{
+    let ghost active=installed(w,d,packet);
+    let ghost j=identity(w,packet);
+    let (entry,serial,owner,thief)=issue_and_claim(packet,steal,Ghost(w),Ghost(d),Ghost(cap));
+    proof {
+        just_installed(packet,w,d);
+        cancel_install(active,j,d,cap,withdrawn);
+    }
+    let mut live=if steal {thief} else {owner};
+    let (body,id,discarded,wake)=crate::live::aborted(entry,observer,withdrawn);
+    assert(serial==id);
+    let (posted,asked)=crate::live::post(false);
+    posted.drain(&mut live);
+    (body,id,discarded,wake,live)
 }
 }

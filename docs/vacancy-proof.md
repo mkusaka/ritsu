@@ -467,3 +467,14 @@ stale source credits and drains the destination credits before transfer.
 The projected inbox control flow and the linked queue now have a common
 sequence contract. Their surrounding lock and reply-construction
 boundaries are still assumed.
+
+The constructive clients start with empty linked storage and a fleet
+containing the owner and optionally a thief. They carry a fresh typed
+packet through admission, local or stolen dispatch, worker arming and
+the first result. One client uses an immediate identity future and
+allows a request during the running poll. Another disarms before
+the first poll, either retaining or withdrawing the observer. Both
+preserve the issued serial and recover the sole live charge. These are
+concrete schedules complementing the general fleet and interference
+proofs. They assume successful production allocation, normally returning
+user destruction, and the lock boundaries described above.
