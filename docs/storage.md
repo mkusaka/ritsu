@@ -4375,3 +4375,24 @@ group credits. A control skips that debit. The shared native and
 Loom field-order test now invokes retirement within `with`, checks
 that reacquisition fails and observes both occupied slots until
 the last owned lease disappears.
+
+### B363. Inductive weak address and receipt invariant
+
+A reusable step now carries the address history, exclusive typed
+pointer and optional allocation receipt together. The invariant
+allows any empty take. A nonempty placement requires an empty cell.
+Every exchange advances the address frontier by one, transfers the
+old receipt out and installs exactly the incoming receipt. It never
+creates a pointer from a number. A mutation omits the receipt swap.
+The caller still supplies exclusive cell access and the assumption
+that this paired operation corresponds to a native AtomicPtr swap.
+
+### B364. Delayed retirement through two weak exchanges
+
+The recycling client executes two put/take pairs on the same cell.
+The consumer holds the first allocation until after the second put.
+It recovers the two original values in order and carries the first
+sender view through the four-event chain. The two typed receipts
+remain distinct resources even for equal zero-sized addresses.
+A mutation attempts to consume the first receipt twice. The native
+AtomicPtr lowering premise from B363 remains open.

@@ -86,3 +86,123 @@ fn transfer_address<T>(value:T,sender:Tracked<ViewSeen>,Tracked(worker):Tracked<
     (result,Tracked(reader),Tracked(writer))
 }
 }
+
+// At every boundary the word history stores the address of the typed
+// cell. Only that cell's optional linear receipt authorizes recovery.
+verus! {
+tracked struct Mirror<T> {
+    tracked ptr:vstd::cell::pcell::PointsTo<*mut T>,
+    tracked word:AtomicPointsTo<usize>,
+    tracked receipt:Option<RawBox<T>>,
+    ghost base:nat,
+    ghost last:nat,
+}
+
+spec fn represents<T>(p:*mut T,b:&Option<RawBox<T>>)->bool {
+    match *b {
+        None=>p==core::ptr::null_mut::<T>(),
+        Some(raw)=>allocated(p,&raw),
+    }
+}
+
+spec fn aligned_address<T>(slot:&PCell<*mut T>,address:&PAtomicWeakUsize,s:&Mirror<T>)->bool {
+    &&& s.ptr.id()==slot.id() && s.word.loc()==address.loc()
+    &&& represents(*s.ptr.value(),&s.receipt)
+    &&& frontier(s.word,s.base,s.last,(*s.ptr.value()).addr())
+}
+
+fn empty_address<T>(caller:Tracked<ViewSeen>)
+    ->(out:(PCell<*mut T>,PAtomicWeakUsize,Tracked<Mirror<T>>,Tracked<ViewSeen>))
+    ensures aligned_address(&out.0,&out.1,&out.2@),out.2@.receipt.is_none(),
+        out.3@@.contains(caller@@),out.2@.last==out.2@.base,
+{
+    let (cell,Tracked(ptr))=PCell::new(core::ptr::null_mut::<T>());
+    let (word,Tracked(points),view,Ghost(base))=PAtomicWeakUsize::new_incl(0,caller);
+    let tracked state=Mirror{ptr,word:points,receipt:None,base,last:base};
+    (cell,word,Tracked(state),view)
+}
+
+fn move_address<T>(slot:&PCell<*mut T>,address:&PAtomicWeakUsize,next:*mut T,
+    Tracked(incoming):Tracked<Option<RawBox<T>>>,Tracked(s):Tracked<&mut Mirror<T>>,
+    Tracked(view):Tracked<&mut ViewSeen>)
+    ->(out:(*mut T,Tracked<Option<RawBox<T>>>,Ghost<Rmw<usize>>))
+    requires aligned_address(slot,address,old(s)),represents(next,&incoming),
+        incoming.is_none() || old(s).receipt.is_none(),
+    ensures aligned_address(slot,address,final(s)),
+        final(s).base==old(s).base,final(s).last==old(s).last+1,
+        final(s).receipt==incoming,*final(s).ptr.value()==next,
+        out.0==*old(s).ptr.value(),out.1@==old(s).receipt,represents(out.0,&out.1@),
+        valid(out.2@),out.2@.order==exchange(),out.2@.op.load_timestamp==old(s).last,
+        out.2@.previous==out.0.addr(),out.2@.next==next.addr(),
+        out.2@.before==old(s).word,out.2@.after==final(s).word,
+        out.2@.start==old(view)@,out.2@.end==final(view)@,
+{
+    let (prior,Ghost(event))=exchange_address(address,next.addr(),
+        Tracked(&mut s.word),Tracked(&mut *view));
+    proof {extend(event,s.base,s.last,(*s.ptr.value()).addr());}
+    let grant=Tracked(&mut s.ptr);
+    let previous=if next.addr()==0 {
+        assert(incoming.is_none());
+        box_swap!(take slot,T,weak grant)
+    } else {
+        assert(old(s).receipt.is_none());
+        let (p,vacant)=box_install!(box_swap!(put slot,next,weak grant));
+        assert(vacant);
+        p
+    };
+    assert(previous.addr()==prior);
+    let tracked mut returned=incoming;
+    proof {
+        vstd::modes::tracked_swap(&mut returned,&mut s.receipt);
+        s.last=s.last+1;
+    }
+    assert(s.receipt==incoming);
+    (previous,Tracked(returned),Ghost(event))
+}
+}
+
+// The first receipt is deliberately kept until after its cell has
+// been reused. Address equality, possible for ZSTs, is irrelevant.
+verus! {
+#[verifier::spinoff_prover]
+fn recycle_address<T>(a:T,b:T,sender:Tracked<ViewSeen>,Tracked(worker):Tracked<ViewSeen>)
+    ->(out:(T,T,Tracked<ViewSeen>))
+    ensures out.0==a,out.1==b,out.2@@.contains(sender@@),
+{
+    let (slot,address,Tracked(mut state),Tracked(mut writer))=empty_address::<T>(sender);
+    let tracked mut reader=worker;
+    let empty=core::ptr::null_mut::<T>();
+    let (p,Tracked(first))=pack(a);
+    let (_,_,Ghost(put))=move_address(&slot,&address,p,Tracked(Some(first)),
+        Tracked(&mut state),Tracked(&mut writer));
+    let (old,Tracked(earlier),Ghost(take))=move_address(&slot,&address,empty,Tracked(None),
+        Tracked(&mut state),Tracked(&mut reader));
+    assert(earlier==Some(first) && old==p);
+
+    let (q,Tracked(second))=pack(b);
+    let (_,_,Ghost(refill))=move_address(&slot,&address,q,Tracked(Some(second)),
+        Tracked(&mut state),Tracked(&mut writer));
+    let previous:Tracked<RawBox<T>>=Tracked(earlier.tracked_unwrap());
+    let left=box_extract!(old,consume(old,previous)).unwrap();
+    assert(state.receipt==Some(second));
+    let (new_ptr,Tracked(later),Ghost(drain))=move_address(&slot,&address,empty,Tracked(None),
+        Tracked(&mut state),Tracked(&mut reader));
+    assert(later==Some(second) && new_ptr==q && state.receipt.is_none());
+    proof {
+        parameters();
+        reveal(linked);
+        let cuts=seq![put,take,refill,drain];
+        assert forall|i:int| 0<=i<=3 implies valid(#[trigger] cuts[i]) by {
+            if i==0 {} else if i==1 {} else if i==2 {} else {assert(i==3);}
+        }
+        assert forall|i:int| 0<=i<3 implies adjacent(#[trigger] cuts[i],cuts[i+1]) by {
+            if i==0 {} else if i==1 {} else {assert(i==2);}
+        }
+        visible(cuts,0,3);
+        ThreadView::contains_trans(reader@,put.start,sender@@);
+    }
+    let current:Tracked<RawBox<T>>=Tracked(later.tracked_unwrap());
+    let right=box_extract!(new_ptr,consume(new_ptr,current)).unwrap();
+    (left,right,Tracked(reader))
+}
+}
