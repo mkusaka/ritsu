@@ -516,3 +516,34 @@ fn racing_closers_return_the_first_box_once() {
         });
     }
 }
+
+#[test]
+fn duplicate_public_ids_keep_their_affinity_across_competing_claims_and_close() {
+    use queue::IndexQueue;
+
+    loom::model(|| {
+        let queue = Arc::new(IndexQueue::new());
+        queue.try_push_local(127).unwrap();
+        queue.try_push(127).unwrap();
+        queue.try_push_local(16).unwrap();
+        queue.try_push(127).unwrap();
+
+        let peer = queue.clone();
+        let oldest = thread::spawn(move || peer.try_steal_oldest());
+        assert_eq!(queue.try_steal(), Some(127));
+        assert!(queue.close());
+        let claimed = oldest.join().unwrap();
+
+        assert_eq!(queue.try_push(255), Err(255));
+        assert!(queue.try_steal().is_none());
+        assert!(!queue.has_movable());
+        assert_eq!(queue.try_pop(), Some(127));
+        if let Some(id) = claimed {
+            assert_eq!(id, 127);
+        } else {
+            assert_eq!(queue.try_pop(), Some(127));
+        }
+        assert_eq!(queue.try_pop(), Some(16));
+        assert!(queue.is_empty());
+    });
+}

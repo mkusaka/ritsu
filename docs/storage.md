@@ -6841,3 +6841,22 @@ whose sender already observes the close cannot consume positive
 service without finishing. Two controls change the recipient and
 silently skip a budget. The history is for one initial reservation,
 with interference admitted by the weak operation contracts.
+
+### B613. Reenter a queue from the destructor of a rejected value
+
+The shared Loom pause test now drops the returned payload explicitly
+and lets its destructor inspect the real transport. The free credit
+must already be restored, a second close must report no change and
+no reservation or pending ticket may remain. The callback reports
+through a flag inspected outside Drop. A separate native test fills
+the queue, verifies rejection preserves the box address and reenters
+from its destructor before unwinding. The old pinned suffix survives
+and the popped head can be resubmitted only if the queue is open.
+
+### B614. Exercise duplicate ticket affinity under Loom
+
+Race the two thief policies against closure with three public
+occurrences of 127, one pinned. If the oldest thief loses to
+closure its ticket must remain ahead of the next pin. The newest
+thief succeeds before closing, and the owner must drain the
+original pinned suffix in order in both outcomes.
