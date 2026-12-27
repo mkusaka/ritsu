@@ -300,7 +300,8 @@ A lone request is preceded by a pause of 2 ms. Its client and that pause make 3 
 | Lone request without / with a timeout | 12.00 / 12.00 | 0 | 11.12 / 11.10 | 0 |
 
 **A task behind a long turn** waits this long while the watcher sleeps at its bell, median / p99 /
-most. The limit is 2 ms at p99. **macOS missed it in one of two variants:**
+most. The limit is 2 ms at p99. **`lazy-role`, the candidate for adoption, meets it on both systems,
+on macOS with little margin.** The default variant missed it there:
 
 | System | Default | Lazy |
 | --- | ---: | ---: |
@@ -309,6 +310,29 @@ most. The limit is 2 ms at p99. **macOS missed it in one of two variants:**
 
 There is no measurement with the condition variable on that runner. On a developer's Mac both
 bells were alike.
+
+#### One lock for all timers, or one for each worker
+
+All timers are in one map under one lock. In the present core each worker has its own. **This rule
+was committed before the measurement:**
+
+Take a request with a timeout that is cancelled, while 100,000 other timers wait, on the Linux
+runner of the measurements.
+
+| Value | Meaning |
+| --- | --- |
+| T | Time that the lock of the timers is held for the request |
+| E | Time that the one worker in the event queue needs in the kernel for an event, 64 at once |
+| C | 7.3 µs, processor time of the prototype for a reply under full load: two workers and 273,000 replies/s in the [report](task-core-report.md#limits) |
+
+1. With 64 workers the lock is taken for 64 T / C of the time. Below 50% it stays.
+2. Above 50% it stays as well if T is not more than E, because the event queue then limits first.
+3. Otherwise each worker gets its own map, if that brings each lock below 50% and costs neither
+   a system call nor more than 5% of the processor time of a request with two workers. If it costs
+   more, the lock stays and the question is open.
+
+The rate is an upper bound. It assumes that nothing else gets slower with 64 workers and that each
+request has a timer of its own.
 
 ### A fault in the first version
 

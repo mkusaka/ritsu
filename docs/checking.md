@@ -337,6 +337,14 @@ time, so the promise holds, and the specification accepts it.
 The other types had proofs, property tests and Loom tests before. That nothing was found
 in them says that those were good. The injected faults show that the checks can fail.
 
+**A trap of the kernel that a random order hardly ever meets.** Setting a timerfd again forgets that
+it went off. A worker that read the first timer of the prototype, and set the alarm after another
+thread had set an earlier one that had passed, lost that timer. The simulation of the whole
+scheduler has the alarm, but passed 4,500 random orders with this fault, once with a test
+written for it. Loom finds it in 0.01 seconds in a
+[model](../crates/ritsu-core-proto/tests/alarm_loom.rs) with two threads, the alarm and a clock that
+moves once. So give a small part with its own rule a small model, even if a simulation covers it.
+
 ### What these checks cannot see
 
 | Kind of fault | Why | What sees it |
