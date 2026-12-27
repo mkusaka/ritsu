@@ -158,4 +158,59 @@ fn finish_drain<S>(seats:Option<S>)->(result:Option<S>)
     let mut stopped=false;
     // STOP
 }
+
+// A batch is scoped to one inbox. The prefix contains earlier inboxes.
+proof fn exact(ids:Seq<usize>,valid:Set<usize>)
+    requires ids.no_duplicates(),valid.finite(),ids.to_set().subset_of(valid),
+    ensures ids.len()<=valid.len(),ids.len()==valid.len() ==> ids.to_set()==valid,
+{
+    ids.unique_seq_to_set();
+    let got=ids.to_set();
+    vstd::set_lib::lemma_len_subset(got,valid);
+    if ids.len()==valid.len() {
+        assert forall|s:usize| valid.contains(s) implies got.contains(s) by {
+            if !got.contains(s) {
+                assert(got.insert(s).subset_of(valid));
+                vstd::set_lib::lemma_len_subset(got.insert(s),valid);
+                assert(got.insert(s).len()==got.len()+1);
+            }
+        }
+        assert(got =~= valid);
+    }
+}
+
+fn advertise(returned:bool)->(ready:bool)
+    requires returned,
+    ensures ready,
+{ true }
+
+type Batch<T> = (Vec<T>,Vec<usize>);
+
+fn claim_step<T>(prefix:Vec<T>,claims:Vec<usize>,capacity:usize,Ghost(valid):Ghost<Set<usize>>)
+    ->(out:Result<Batch<T>,Batch<T>>)
+    requires claims@.no_duplicates(),valid.finite(),valid.len()==capacity,
+        claims@.to_set().subset_of(valid),prefix.len()+claims.len()<=usize::MAX,
+    ensures out.is_ok()==(claims.len()==capacity),
+        match out {
+            Ok(batch)=>batch==(prefix,claims) && batch.1@.to_set()==valid,
+            Err(returned)=>returned==(prefix,claims) && claims.len()<capacity,
+        },
+{
+    proof {exact(claims@,valid);}
+    let mut released=false;
+    // CLAIM
+}
+
+fn settle_inbox<T>(prefix:Vec<T>,claims:Vec<usize>,capacity:usize,Ghost(valid):Ghost<Set<usize>>)
+    ->(out:Option<Batch<T>>)
+    requires claims@.no_duplicates(),valid.finite(),valid.len()==capacity,
+        claims@.to_set().subset_of(valid),prefix.len()+claims.len()<=usize::MAX,
+    ensures out.is_some()==(claims.len()==capacity),
+        out.is_some() ==> out.unwrap()==(prefix,claims) && out.unwrap().1@.to_set()==valid,
+{
+    match claim_step(prefix,claims,capacity,Ghost(valid)) {
+        Ok(batch)=>finish_drain(Some(batch)),
+        Err(_)=>None,
+    }
+}
 }

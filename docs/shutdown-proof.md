@@ -53,3 +53,29 @@ controls suppress registration, stop and the signal bit individually.
 `refuse`, ticket creation, the clock and destructor invocation sites
 are checked for source shape. Their effects, the seat scan and progress
 across arbitrarily many iterations are outside this projection.
+
+## Atomic drain feasibility
+
+After the optimistic empty scan, a concurrent submitter may still win a
+seat. The count check in each iteration of `claim_all` can be verified
+against a duplicate-free batch of newly acquired leases drawn from the
+current inbox. Equality to capacity must imply that the batch covers
+every valid seat. A short batch must return the whole accumulated
+reservation before advertising capacity. This finite obligation depends
+on the lease API for the uniqueness and origin of issued seats. It does
+not require a simultaneous atomic snapshot of all inboxes.
+
+The script extracts the count check, return, publication and notification
+order. It substitutes the length of a prefix and one fresh batch for the
+flattened vector length. Both success and rollback preserve the precise
+pair of batches at the ownership boundary. The successful branch also
+passes the batch through the stop-before-release check. Negative controls
+accept a short allocation or publish before the release. Destructor
+effects and the number of actual signal recipients are not modeled.
+
+The Loom vacancy test `graceful_drain_rechecks_the_last_release_after_a_refused_waiter`
+runs the production queue and ticket with modeled synchronization. A
+waiter notified by closure re-registers under its old key, then withdraws
+while the last worker returns its seat. The draining thread must acquire
+the seat before joining the worker. A condition-variable Bell stand-in
+allows the model to deadlock if delivery or forwarding loses the signal.

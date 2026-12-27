@@ -214,3 +214,60 @@ fn a_reentrant_global_claim_cannot_suppress_a_pinned_handoff() {
         assert!(!slots.claim());
     });
 }
+
+// Use a real condition variable in the model. A count inspected after
+// joining the releaser would hide a missed wake between scan and sleep.
+struct DrainBell {
+    rung: Mutex<bool>,
+    changed: loom::sync::Condvar,
+}
+
+impl Wake for DrainBell {
+    fn wake(self: std::sync::Arc<Self>) {
+        *self.rung.lock().unwrap() = true;
+        self.changed.notify_one();
+    }
+}
+
+impl DrainBell {
+    fn consume(&self) {
+        let mut rung = self.rung.lock().unwrap();
+        while !*rung {
+            rung = self.changed.wait(rung).unwrap();
+        }
+        *rung = false;
+    }
+}
+
+#[test]
+fn graceful_drain_rechecks_the_last_release_after_a_refused_waiter() {
+    loom::model(|| {
+        let vacancy = Arc::new(Vacancy::default());
+        let slots = Arc::new(Slots::default());
+        let mut refused = Waiter::new(&vacancy);
+        assert!(!refused.attempt(&slots));
+        vacancy.closed();
+        assert!(refused.parent.woken());
+
+        // A waiter awakened by refusal re-registers under its old ticket.
+        // It cannot claim, and passes on a selected wake when it leaves.
+        refused.ticket.register(Waker::from(refused.parent.clone()));
+        let (events, free) = (vacancy.clone(), slots.clone());
+        let worker = thread::spawn(move || free.release(&events));
+        let bell = std::sync::Arc::new(DrainBell {
+            rung: Mutex::new(false),
+            changed: loom::sync::Condvar::new(),
+        });
+        let mut ticket = Ticket::new(vacancy);
+        ticket.register(Waker::from(bell.clone()));
+        let held = slots.claim();
+        drop(refused);
+        if !held {
+            bell.consume();
+            ticket.register(Waker::from(bell.clone()));
+            assert!(slots.claim());
+        }
+        worker.join().unwrap();
+        assert!(!slots.claim());
+    });
+}

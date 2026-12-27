@@ -72,7 +72,24 @@ def project():
     stop = change(stop, 'drop(seats);', 'let result=release(seats,stopped);') + 'result'
     for key, value in [('RING', ring), ('BELL', bell), ('DRAIN', drain), ('STOP', stop)]:
         code = change(code, '// ' + key, value)
-    return code
+    atomic = (CRATE / 'src/runtime/atomic_pool.rs').read_text()
+    match = re.search(r'pub\(super\) fn claim_all\(pool: &\[Inbox\]\) -> Option<Vec<Lease>> \{\s*'
+                      r'if !pool\.iter\(\)\.all\(Inbox::vacant\) \{\s*return None;\s*\}\s*'
+                      r'let mut held = Vec::new\(\);\s*for inbox in pool \{([\s\S]*?)\n    \}\s*'
+                      r'Some\(held\)\s*\}', atomic)
+    if not match:
+        raise ValueError("review all-seat reservation")
+    claim = change(match[1], 'let before = held.len();', 'let before = prefix.len();')
+    claim = change(claim, 'held.extend(std::iter::from_fn(|| inbox.claim()));',
+                   'let size=before+claims.len(); let held=(prefix,claims);')
+    claim = change(claim, 'held.len()', 'size')
+    claim = change(claim, 'inbox.capacity', 'capacity')
+    claim = change(claim, 'drop(held);', 'let returned=held; released=true;')
+    claim = change(claim, 'Idle::published();', 'let published=advertise(released);')
+    claim = change(claim, 'for inbox in pool {\n                inbox.signal(false);\n            }',
+                   'assert(published);')
+    claim = change(claim, 'return None;', 'return Err(returned);') + '\n    Ok(held)'
+    return change(code, '// CLAIM', claim)
 
 
 if __name__ == '__main__':
@@ -83,6 +100,8 @@ if __name__ == '__main__':
         verus = os.getenv('VERUS', '.tools/verus-x86-linux/verus')
         subprocess.run([verus, path], check=True)
         for before, after, target, failure in [
+            ('size - before != capacity', 'size - before > capacity', 'claim_step', 'postcondition not satisfied'),
+            ('released=true;', '', 'claim_step', 'precondition not satisfied'),
             ('registered=true;', '', 'drain_cut', 'precondition not satisfied'),
             ('stopped=true;', '', 'finish_drain', 'precondition not satisfied'),
             ('*rung = true;', '*rung = false;', 'ring', 'postcondition not satisfied'),
