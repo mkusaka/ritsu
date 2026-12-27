@@ -476,6 +476,13 @@ if "$IRC11_VERUS" --cfg omit_release_fence_control --verify-root --verify-functi
     exit 1
 fi
 echo "iRC11 rejected reclaiming a worker payload without the final acquire fence."
+if "$IRC11_VERUS" --cfg poll_rejected_transfer_control --verify-root --verify-function cancel_after_transfer crates/verus-memory/irc11/worker_arc.rs >"$log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$log" ||
+   ! grep -Fq 'assert(!run)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected polling the uninstalled task after synchronized closure."
 if "$IRC11_VERUS" --cfg double_release_control --verify-only-module counter --verify-function release_unit crates/verus-memory/irc11/worker_count.rs >"$log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$log" ||
    ! grep -Fq 'frontier(*final(pt),base,last+1,(value-1) as usize)' "$log"; then

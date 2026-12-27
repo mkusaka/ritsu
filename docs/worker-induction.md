@@ -527,3 +527,14 @@ holds a real destination credit across release of the source. The
 source callback returns through a gate opened after lane closure.
 The test allows source reuse before the gate opens and checks both
 masks and the identity of the rejected lease.
+
+`worker_arc.rs::reclaim_rejected_transfer` follows an initialized body
+permission through the stolen packet, synchronized close, worker exit
+and final strong and weak release fences. `cancel_after_transfer`
+calls the same exit client as the installed path with the worker
+disarmed, and verifies that no poll or wake ticket is due. A negative
+control enables the poll. The final view contains the initialization,
+source clearing and destination close. This composition assumes that
+the caller links the observed lane, both count histories, the worker
+release and the implicit weak release to this task. It models successful
+in-place clearing and does not verify the Arc layout or user destructor.
