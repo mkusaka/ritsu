@@ -57,7 +57,8 @@ jobs:
           ROUNDS: ${{ inputs.rounds }}
         run: |
           sudo prlimit --pid $$ --nofile=65536:65536
-          sudo sysctl -w net.ipv4.ip_local_port_range='10000 65535' net.core.somaxconn=4096
+          # Closed connections of earlier samples must not use up the ports.
+          sudo sysctl -w net.ipv4.ip_local_port_range='10000 65535' net.ipv4.tcp_max_tw_buckets=2000
           python3 perf/baseline.py "$GROUP" --host "$HOST" --rounds "$ROUNDS" --out results
       - uses: actions/upload-artifact@v6
         if: always()
