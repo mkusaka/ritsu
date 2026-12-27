@@ -77,8 +77,11 @@ progress step to them. Connection attempts use the same pattern through
 openly that pointer correspondence and arbitrary interleavings are unproved.
 
 Among the unproved bodies, `arena_claim.rs` wraps the checked `issue_id!` in a
-retry loop. `socket_ops.rs`, `cursor_lease!`, `inline_queue.rs` and
-`transport_api!` are adapters around checked steps or system calls.
+retry loop. `socket_ops.rs`, `cursor_lease!` and `inline_queue.rs`
+are adapters around checked steps or system calls. The `transport_api!`
+projection checks public affinity arguments against physical inline
+operations. Its matcher also guards method forwarding and snapshot
+routing. It does not verify the compiler's forwarding of Rust calls.
 
 ### Wake handshakes
 
@@ -150,7 +153,7 @@ proof without counting as a gap.
 | Gap | Count |
 | --- | --- |
 | no-production | 3 |
-| no-proof | 9 |
+| no-proof | 8 |
 | no-source | 9 |
 | model-only | 13 |
 | not-run | 0 |
@@ -405,7 +408,7 @@ proof without counting as a gap.
 | verus-memory/tickets `rust_items!` | verus-memory/tickets | none | ritsu/mailbox, ritsu/ticket_pool, ritsu/ticket_words, verus-memory/ticket_gate, verus-memory/tickets |
 | verus-memory/transitions `slot_transitions!` | ritsu/oneshot, verus-memory/slot | ritsu/proofs/actor, ritsu/proofs/blocking, ritsu/proofs/e2e, ritsu/proofs/files and 11 more | ritsu/actor, ritsu/registration, verus-memory/protocol |
 | verus-memory/transport_api `leased_transfer!` | verus-memory/inline_queue | verus-memory/irc11/inline_budget, verus-memory/irc11/inline_ceiling, verus-memory/irc11/inline_close, verus-memory/irc11/inline_consume and 22 more | ritsu/atomic_pool, verus-memory/inline_queue |
-| verus-memory/transport_api `transport_api!` | verus-memory/box_queue, verus-memory/inline_queue | none | ritsu/atomic_pool, verus-memory/box_queue, verus-memory/inline_queue, verus-memory/lease_visibility, verus-memory/storage |
+| verus-memory/transport_api `transport_api!` | verus-memory/box_queue, verus-memory/inline_queue | verus-memory/proofs/inline_progress | ritsu/atomic_pool, verus-memory/box_queue, verus-memory/inline_queue, verus-memory/lease_visibility, verus-memory/storage |
 | verus-memory/transport_close `close_transport!` | verus-memory/box_queue | verus-memory/irc11/box_admit, verus-memory/irc11/box_balance, verus-memory/irc11/box_bijection, verus-memory/irc11/box_build and 51 more | ritsu/atomic_pool, verus-memory/box_queue, verus-memory/inline_queue, verus-memory/lease_visibility, verus-memory/storage |
 | verus-memory/transport_close `push_transport!` | verus-memory/box_queue | verus-memory/proofs/index_history, verus-memory/proofs/index_overlap, verus-memory/proofs/index_progress, verus-memory/proofs/inline_overlap and 2 more | ritsu/atomic_pool, verus-memory/box_queue, verus-memory/inline_queue, verus-memory/lease_visibility, verus-memory/storage |
 | verus-memory/transport_close `release_transport!` | verus-memory/box_queue | verus-memory/irc11/box_balance, verus-memory/irc11/box_bijection, verus-memory/irc11/box_build, verus-memory/irc11/box_deliver and 45 more | ritsu/atomic_pool, verus-memory/box_queue, verus-memory/inline_queue, verus-memory/lease_visibility, verus-memory/storage |

@@ -1,6 +1,13 @@
 // Both transports share closure, affinity and both thief policies.
 macro_rules! transport_api {
     ($queue:ident, $value:ty) => {
+        transport_api!(emit transport_api, $queue, $value);
+    };
+    (items $($item:item)*) => {
+        $($item)*
+    };
+    (emit $emit:ident, $queue:ident, $value:ty) => {
+        $emit! { items
         impl<T> Default for $queue<T> {
             fn default() -> Self {
                 Self::new()
@@ -52,6 +59,7 @@ macro_rules! transport_api {
             pub fn is_empty(&self) -> bool {
                 self.0.fifo.is_empty()
             }
+        }
         }
     };
 }

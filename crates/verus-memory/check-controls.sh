@@ -441,6 +441,17 @@ if "$verus" "$tmp/proofs/inline_queue.rs" --verify-root --verify-function insert
 fi
 echo 'Negative control passed: inline rollback must restore its mask credit.'
 
+# The public local push must actually request a pinned byte.
+cp -r crates/verus-memory/{src,proofs} "$tmp"
+sed -i 's/self.0.push(value, true)/self.0.push(value, false)/' "$tmp/src/transport_api.rs"
+if "$verus" "$tmp/proofs/inline_progress.rs" --verify-root --verify-function public_offer >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(private==local)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: public local placement must preserve affinity.'
+
 # The checked placement adapter must demand an empty prior slot.
 cp -r crates/verus-memory/{src,proofs} "$tmp"
 sed -i 's/matches!(\$exchange, Ok(None))/matches!($exchange, Ok(Some(_)))/' "$tmp/src/transport_api.rs"

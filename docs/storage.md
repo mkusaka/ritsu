@@ -3610,3 +3610,16 @@ The producer must establish vacancy before staging a ticket. The
 consumer must obtain Some before it can return a credit. Other
 callers without an exclusive lease still need the defensive
 mismatch branch.
+
+### B300. Public transport method projection
+
+The shared public definitions can feed their capacity and both push
+flags directly to an SC client. It checks original-value rejection,
+slot identity and the exact pinned or movable tail byte after
+publication. The removal projection hides the released index and
+retains a witness relating the returned payload to the prior cell,
+affinity policy and returned credit. A syntax guard pins the public
+method names, FIFO calls, index forwarding, release and snapshot
+queries. The guard catches routing changes but does not execute
+Option::map or Rust method dispatch in Verus. The physical client
+uses inline cells. Boxed raw conversion remains a separate boundary.
