@@ -317,3 +317,11 @@ if "$verus" crates/ritsu/proofs/native_subscription.rs --cfg skip_failure_detach
     exit 1
 fi
 echo 'Rejected parking after the final failure notification.'
+
+if "$verus" crates/ritsu/proofs/native_subscription.rs --cfg steal_detached_control --verify-root --verify-function terminal_peer >"$tmp/peer-detach" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/peer-detach" ||
+   ! grep -Fq 'assert(stale==None::<Option<PPtr<T>>>)' "$tmp/peer-detach"; then
+    cat "$tmp/peer-detach" >&2
+    exit 1
+fi
+echo 'Rejected cancelling a detached terminal peer through the old batch.'

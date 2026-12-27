@@ -583,3 +583,54 @@ fn terminal_observer<T>(observer:T,cut:u8,detached:bool)->(out:(T,bool))
     (returned.into_inner(Tracked(right)),parked)
 }
 }
+
+verus! {
+// Exactly one side owns the second label after the final detach.
+fn terminal_peer<T>(first:T,second:T,early:bool)->(out:(T,T,bool))
+    ensures out.0==first,out.1==second,out.2==!early,
+{
+    let mut head=None;
+    let mut tail=BTreeMap::<u128,Option<PPtr<T>>>::new();
+    let mut next=0u128;
+    assert(fresh(members(head,tail@),next));
+    let a=subscribe_event(&mut head,&mut tail,&mut next,None);
+    let (peer,Tracked(left))=PPtr::new(first);
+    arm_empty(&mut head,&mut tail,a,peer);
+    let mut slot=None;
+    let begin=failure_path::check_retry(&mut slot,false);
+    assert(begin==Ok::<Option<u128>,u8>(None));
+    assert(fresh(members(head,tail@),next));
+    let b=subscribe_event(&mut head,&mut tail,&mut next,None);
+    slot=Some(b);
+    let mut ticket=failure_path::check_retry(&mut slot,false).unwrap().unwrap();
+    let (offer,Tracked(right))=PPtr::new(second);
+    let (mut h,mut t,result)=if early {
+        let (h,t)=detach_event(&mut head,&mut tail);
+        let r=refresh_event(&mut head,&mut tail,&mut ticket,Some(offer));
+        (h,t,r)
+    } else {
+        let r=refresh_event(&mut head,&mut tail,&mut ticket,Some(offer));
+        let (h,t)=detach_event(&mut head,&mut tail);
+        (h,t,r)
+    };
+    let parked=result.is_ok();
+    assert(parked==!early);
+    let (id,cb)=select_event(&mut h,&mut t).unwrap();
+    assert(id==a);
+    let prior_peer=cb.unwrap().into_inner(Tracked(left));
+    let stale=if cfg!(steal_detached_control) {
+        cancel_event(&mut h,&mut t,b)
+    } else {
+        cancel_event(&mut head,&mut tail,b)
+    };
+    assert(stale==None::<Option<PPtr<T>>>);
+    let seen=visit_history(h,t,b).unwrap();
+    let returned=match result {
+        Err(unused)=>{assert(seen.is_none());unused.unwrap()}
+        Ok(prior)=>{assert(prior.is_none());seen.unwrap()}
+    };
+    let failed=failure_path::check_retry(&mut slot,true);
+    assert(failed.is_err());
+    (prior_peer,returned.into_inner(Tracked(right)),parked)
+}
+}

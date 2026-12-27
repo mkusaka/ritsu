@@ -216,3 +216,13 @@ have detached the empty slot. In the last two cases a callback
 permission follows the rejected offer or the selected label back to
 its unique owner. The control skips the terminal detach before refresh.
 The observation cuts assume publication precedes the final broadcast.
+
+### Terminal publication with a live peer
+
+An existing listener already owns a callback when the second listener
+subscribes and rechecks. The publisher can detach before or after the
+second listener refreshes its ticket. A subsequent cancellation in
+the live registry must not take a detached label. The two callback
+permissions can check both identities. This assumes no other publisher
+and a terminal error observed after detach. Kernel delivery and actual
+callback behavior are separate obligations.
