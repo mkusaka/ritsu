@@ -117,7 +117,7 @@ sed -e "s|include!(\"channel.rs|include!(\"$PWD/crates/ritsu/proofs/channel.rs|"
     -e "s|include!(\"../../verus-memory|include!(\"$PWD/crates/verus-memory|" \
     -e 's/let _=close(\&mut slot);/let _=\&mut slot;/' crates/ritsu/proofs/blocking.rs >"$tmp/proofs/broken.rs"
 if "$verus" "$tmp/proofs/broken.rs" >"$tmp/log" 2>&1 ||
-    ! grep -q 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -q 'unable to prove post-condition of closure' "$tmp/log" ||
     ! grep -Fq 'out.0==Slot::<T>::Closed && out.1.is_none() && out.2==Some(payload)' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
