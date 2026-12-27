@@ -278,3 +278,46 @@ fn cancelled_upgrade_preserves_the_owner_in_a_sealed_queue() {
         assert!(observer.upgrade().is_none());
     }
 }
+
+#[cfg(target_has_atomic = "64")]
+#[test]
+fn upgrades_survive_repeated_queued_predecessor_retirement() {
+    use verus_memory::BoxQueue;
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    let mut owner = StrongWithWeak::new(Enter {
+        callback: Mutex::new(None),
+        drops: drops.clone(),
+    });
+    let observer = owner.downgrade();
+    *owner.callback.lock().unwrap() = Some(observer.clone());
+    let address = std::ptr::from_ref(&*owner);
+
+    for turn in 0..8 {
+        let queue = BoxQueue::new();
+        if turn & 1 == 0 {
+            assert!(queue.try_push(Box::new(owner)).is_ok());
+        } else {
+            assert!(queue.try_push_local(Box::new(owner)).is_ok());
+        }
+        assert!(queue.close());
+        let successor = observer.upgrade().unwrap();
+        let held = &*successor;
+        assert_eq!(address, std::ptr::from_ref(held));
+        std::thread::spawn(move || {
+            if turn & 2 != 0 {
+                let detached = queue.try_pop().unwrap();
+                let rejected = queue.try_push(detached).unwrap_err();
+                drop(rejected);
+            }
+            drop(queue);
+        })
+        .join()
+        .unwrap();
+        assert_eq!(held.drops.load(Ordering::Relaxed), 0);
+        owner = successor;
+    }
+    drop(owner);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+    assert!(observer.upgrade().is_none());
+}

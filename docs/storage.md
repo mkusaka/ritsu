@@ -5395,3 +5395,30 @@ The weak control charges a further stale refresh on every offer,
 including offers made with an up-to-date view. It must violate the
 loop invariant that accounts for actual refreshes and outstanding lag
 using only the number of completed handoffs.
+
+### B469. Keep the old weak-capable pair queued while upgrading
+
+The queue projection can reuse the live handoff loop because its sealed
+owner proof preserves an arbitrary typed payload and its rights. Each
+predecessor pair now enters the physical queue before the next upgrade.
+The successor borrows across exclusive queue disposal, an optional
+publication rollback and the old pair's two physical debits. Both
+affinities are inputs. The queue and count permissions describe serial
+ownership cuts. They do not certify the native mutex implementation.
+
+### B470. Exercise repeated queued handoff through the public API
+
+The native weak-owner test holds a borrowed successor while another
+thread either destroys a sealed queue or pops and has its reoffer
+rejected. Across eight alternating-affinity transfers the payload
+address remains stable, and no predecessor may run its destructor.
+The final callback sees a closed anchor and runs exactly once.
+The public rejection here may occur before reservation. The internal
+post-placement rollback remains a separate proof and Loom case.
+
+### B471. Detect a forgotten queued payload credit
+
+The queue projection now removes the predecessor debit in a negative
+control. With only the anchor debit pending, the payload count should
+already be two. Retaining the third credit must fail that assertion.
+This complements the separate check for a forgotten anchor release.

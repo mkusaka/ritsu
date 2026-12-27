@@ -403,6 +403,21 @@ def projection(owner):
     # client inserts a rollback before the owner probe.
     for original, changed in (
         ("fn checked_cycle<T>(value:T,trace:", "fn queued_cycle<T>(value:T,pinned:bool,trace:"),
+        ("let seen=trace[i].2;", """let seen=trace[i].2;
+        let pinned=trace[i].0;
+        let staged=park_owner((owner,anchor),pinned);"""),
+        ("p,owner,seen,Tracked(owners));", """p,owner,seen,Tracked(owners));
+        assert(rest.count.value()==2);"""),
+        ("let held=new_owner.deref();", """let held=new_owner.deref();
+        let recovered=unpark_owner(staged);
+        owner=recovered.0;
+        anchor=recovered.1;
+        if trace[i].1%2==1 {
+            let returned=rollback_pair(owner,anchor,pinned);
+            owner=returned.0;
+            anchor=returned.1;
+        }
+        assert(owners.count.value()==3 && expanded.count.value()==3);"""),
         ("let owner=direct.unwrap();", """let owner=direct.unwrap();
     let staged=park_owner((owner,anchor),pinned);"""),
         ("assert(granted);", """assert(granted);
@@ -423,6 +438,9 @@ def verify(directory, verifier, owner):
     target.write_text(source)
     subprocess.run(command, cwd=HERE.parents[1], check=True)
     cases = [
+        ("live_handoffs", """let (removed,Tracked(rest))=drop_active(slot.borrow_mut(Tracked(&mut *permit)),
+            p,owner,seen,Tracked(owners));""",
+         "let tracked rest=owners; let removed:Option<Counted<T>>=None;", "assert(rest.count.value()==2)", 1),
         ("queued_owner", "let Tracked(rest)=first.release(Tracked(pool),|_:T| ()).unwrap_err()",
          "let Tracked(rest):Tracked<Pool<T>>=Tracked(pool)", "assert(rest.count.value()==1)", 1),
         ("queued_cycle", "let Tracked(roots)=anchor.release(Tracked(roots),|_:Slot<T>| ()).unwrap_err();",
