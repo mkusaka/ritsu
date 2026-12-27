@@ -459,3 +459,12 @@ or a contender between the sample and exchange may already own the
 interrupt. The client checks the union of these cases and the owner's
 own request against the watchdog end. SC fence ordering, per-location
 visibility bounds, continued attendance and no re-park are assumptions.
+
+The park CAS now exports the successful RMW record or an unchanged
+atomic permission on failure. Between a previous reset and failed-park
+cleanup, any nonempty run of publications incurs zero interrupts.
+The cleanup exchange acquires every publisher's starting view, even
+when more publications arrive after the failed CAS. This argument uses
+the modification order of both resets and the intervening swaps. It
+does not infer a latest value from a failed CAS or prove that the
+owner reaches cleanup.

@@ -41,20 +41,47 @@ fn exchange(cell:&PAtomicWeakU8,publish:bool,
 // The error byte is not treated as a receipt for another thread's view.
 fn prepare(cell:&PAtomicWeakU8,Tracked(pt):Tracked<&mut AtomicPointsTo<u8>>,
     Tracked(vs):Tracked<&mut ViewSeen>,Ghost(base):Ghost<nat>,
-    Ghost(last):Ghost<nat>,Ghost(value):Ghost<u8>)->(out:bool)
+    Ghost(last):Ghost<nat>,Ghost(value):Ghost<u8>)->(out:(bool,Ghost<Option<Rmw<u8>>>))
     requires cell.loc()==old(pt).loc(),frontier(*old(pt),base,last,value),
     ensures cell.loc()==final(pt).loc(),
-        if out {value==EMPTY && frontier(*final(pt),base,last+1,PARKED)}
-        else {*final(pt)==*old(pt)},
+        out.0==out.1@.is_some(),
+        if out.0 {
+            let c=out.1@.unwrap();
+            &&& value==EMPTY && frontier(*final(pt),base,last+1,PARKED)
+            &&& valid(c) && c.order==Ordering::AcqRel
+            &&& c.previous==EMPTY && c.next==PARKED && c.op.load_timestamp==last
+            &&& c.before==*old(pt) && c.after==*final(pt)
+            &&& c.start==old(vs)@ && c.end==final(vs)@
+        } else {*final(pt)==*old(pt) && out.1@.is_none()},
 {
     let tracked rel=ReleaseViewSeen::new();
     let (result,acquire,data)=token_park!(cell,
         verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(rel)),verus_exec_expr!(Tracked(&mut *pt)));
-    if result.is_err() {return false;}
+    if result.is_err() {return (false,Ghost(None));}
     let ghost c=Rmw{before:*old(pt),after:*pt,previous:EMPTY,next:PARKED,
         start:old(vs)@,end:vs@,release:rel@,acquire:acquire@@,op:data@,order:Ordering::AcqRel};
     proof {extend(c,base,last,value);}
-    true
+    (true,Ghost(Some(c)))
+}
+
+// Publications can win before the park CAS or race its failure cleanup.
+// Failed CAS observations do not insert a modification. The first cut
+// is the preceding owner reset and the last cut clears the notifications.
+proof fn early(q:Seq<Rmw<u8>>,a:int,b:int)
+    requires chain(q,a,b),a+1<b,q[a].next==EMPTY,q[b].next==EMPTY,
+        forall|i:int| a<i<b ==> #[trigger] q[i].next==NOTIFIED,
+        forall|i:int| a<=i<=b ==> #[trigger] q[i].order==Ordering::AcqRel,
+    ensures q[b].previous==NOTIFIED,
+        forall|i:int| a<i<b ==> #[trigger] q[i].previous!=PARKED
+            && q[b].end.contains(q[i].start),
+{
+    reveal(linked);
+    link(q[b-1],q[b]);
+    assert forall|i:int| a<i<b implies #[trigger] q[i].previous!=PARKED
+        && q[b].end.contains(q[i].start) by {
+        link(q[i-1],q[i]);
+        visible(q,i,b);
+    }
 }
 
 // Between two owner claims, every wake while the owner is asleep is
