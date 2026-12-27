@@ -1546,3 +1546,29 @@ fn cancelling_inside_a_notify_callback_targets_the_new_observer() {
     assert!(once(Pin::new(&mut *dispatch.second.lock().unwrap())).is_ready());
     assert!(once(std::pin::pin!(notify.notified())).is_pending());
 }
+
+#[test]
+fn blocking_batch_preserves_an_overdue_ticket_and_passes_the_writer_turn() {
+    let (tx, rx) = channel::bounded(2);
+    let mut waiting = std::pin::pin!(rx.recv());
+    assert!(once(waiting.as_mut()).is_pending());
+    tx.try_send(0).unwrap();
+    assert_eq!(rx.try_recv(), Ok(0));
+    assert!(once(waiting.as_mut()).is_pending());
+
+    // One item is reserved. The second enables a whole-queue swap.
+    tx.try_send(1).unwrap();
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+    tx.try_send(2).unwrap();
+    let mut sender = std::pin::pin!(tx.send(3));
+    assert!(once(sender.as_mut()).is_pending());
+    let mut batch = std::collections::VecDeque::new();
+    rx.recv_batch_blocking(&mut batch).unwrap();
+    assert_eq!(batch, [1, 2]);
+
+    // The reader lost the whole batch but keeps the next item.
+    assert!(once(waiting.as_mut()).is_pending());
+    assert_eq!(once(sender.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(once(waiting.as_mut()), Poll::Ready(Ok(3)));
+}

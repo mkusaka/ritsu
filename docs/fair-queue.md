@@ -14,7 +14,7 @@ the count comparisons, insertion at the original ticket, selection
 by the existing minimum-key operation and transfer of the displaced
 callback. A failing retry with a unit available must pass the retry
 to an older waiting observer or leave another older observer selected.
-A subsequent consumer with a younger ticket, or no ticket, leaves
+A subsequent single-item consumer with a younger ticket, or no ticket, leaves
 enough units for all earlier overdue registrations when it succeeds.
 
 The [source checks](../scripts/fair-queue.py) compare the registration,
@@ -55,3 +55,17 @@ comparison and poll. Tracking owners across separate mutex acquisitions
 and linking all direct callers to these transactions remain assumptions.
 The argument excludes withdrawals of unconsumed rendezvous offers and
 closing the channel.
+
+## Blocking batches
+
+The reader service theorem applies to single-item operations. A competing
+`recv_batch_blocking` waits for an unreserved item and then takes the
+entire deque, including reserved items. For example, one overdue reader
+and two available items permit a swap that leaves no item. A batch
+can repeat this even after the reader regains its original position.
+
+The `drain` proof checks the open-queue admission guard, exact sequence
+transfer and writer retry coverage. A batch gives all capacity back at
+once, so the writer service argument still applies. Reader registrations
+survive unchanged. The reader service argument resumes on a suffix
+without further batch swaps.

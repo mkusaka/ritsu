@@ -1,8 +1,6 @@
 // Compose the FairQueue reservation logic with the actual deque,
 // subscription poll, writer eligibility and observer movement. The
 // enclosing mutex is held throughout each transaction.
-include!("fair_channel.rs");
-
 mod transaction {
 include!("composed.rs");
 use super::{admits,ahead as reserved_before,covers,demand,finish_turn,join_waiting,service_count,supply,unreserved};
@@ -127,5 +125,38 @@ fn pop<T,W>(fifo:&mut VecDeque<T>,limit:usize,readers:&mut BTreeMap<u128,W>,
     let writer=supply(writers,true,used,limit,Ghost(w));
     (value,retired,reader,writer)
 }
+
+// A blocking batch consumes every value after passing the unreserved
+// guard. This can include items needed by overdue readers. No reader
+// ticket changes hands. Writers still have a retry while space remains.
+fn drain<T,W>(fifo:&mut VecDeque<T>,out:&mut VecDeque<T>,limit:usize,
+    writers:&mut BTreeMap<u128,W>,reserved:usize,
+    Ghost(readers):Ghost<Set<u128>>,Ghost(r):Ghost<Set<u128>>,Ghost(w):Ghost<Set<u128>>)
+    ->(result:(bool,Option<(u128,W)>))
+    requires btree_map_wf(old(writers)),old(out)@.len()==0,
+        old(fifo)@.len()<=limit,
+        state(old(writers)@,w,true,old(fifo)@.len() as usize,limit),
+        covers(readers,r,old(fifo)@.len()),
+    ensures btree_map_wf(final(writers)),result.0==(old(fifo)@.len()>reserved),
+        covers(readers,r,final(fifo)@.len()),
+        update(old(writers)@,final(writers)@,w,result.1,true,final(fifo)@.len() as usize,limit),
+        if result.0 {
+            final(fifo)@.len()==0 && final(out)@==old(fifo)@
+        } else {
+            final(fifo)@==old(fifo)@ && final(out)@==old(out)@
+                && final(writers)@==old(writers)@ && result.1.is_none()
+        },
+{
+    let before=fifo.len();
+    if unreserved(before,reserved)==0 {return (false,None);}
+    let ok=payload_transfer::batch(fifo,out);
+    assert(ok);
+    let wake=supply(writers,true,before,limit,Ghost(w));
+    assert(service_count(true,(before-1) as usize,limit)==service_count(true,0,limit));
+    (true,wake)
 }
 }
+}
+
+// Expand the second set of shared macros only after the nested client.
+include!("fair_channel.rs");
