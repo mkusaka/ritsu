@@ -440,3 +440,52 @@ reader at the front consumes that entry. The proof models mutation of
 the next count as pop, update and push under the same lock. It checks
 the returned value, unchanged suffix and every surviving reader count.
 Source checks pin the boundary index and the choice of move or clone.
+
+When peers share the oldest boundary, the same proof shows that the
+channel keeps its reference and the head count decreases by exactly
+one. The caller's clone still relies on Arc. `report_lag` proves that
+reporting the skipped revisions leaves the reader on the same boundary.
+When disposal empties the deque, all surviving subscribers occupy the
+first boundary, so the next publication still has an interested reader.
+
+`membership_slot` checks subscription at the end and cloning at
+the current cursor, including a lagged cursor at the front. Departure
+subtracts exactly one from the same count. The proof projects the
+indexed mutable borrow to one slot and a sequence update. Its result
+preserves all payloads and bounds the increment by the live population.
+
+`transfer_later` checks the two neighboring counts used by an
+interior read. It preserves every stored value, leaves the positive
+front count intact and returns the exact position to clone.
+
+## Watch replacement
+
+The watch history always contains one slot. Its optimistic update is
+amenable to a lock-boundary proof using the same checked revision and
+append bodies as broadcast. In particular a stale snapshot must preserve
+the current value. A retry can be charged to a strictly newer revision
+as long as competing writers obey the revision protocol. The check
+cannot prove user code returns or that the calling thread reacquires
+the mutex. Callback execution, Arc cloning and contention at the lock
+remain assumptions. This is a synchronous retry with no useful latency
+bound under sustained conflict.
+
+The [watch proof](../crates/ritsu/proofs/watch_replace.rs) carries
+one permission for the channel's current reference. An unconditional
+replacement returns the displaced reference. A guarded replacement
+returns the candidate on close or hands it to the discard adapter on
+conflict, leaving the same reference installed at that cut. Only the
+commit path notifies. A regression uses the stale candidate's destructor
+to publish a third value and checks that the next attempt sees it.
+
+`stale_attempt` checks a competing replacement between the snapshot
+and commit. At the maximum revision the competing publication seals
+the channel, so the pending candidate returns to its caller instead
+of becoming eligible for another retry. At every lower revision the
+conflict disposes the candidate and decreases the remaining serial
+range. It never replaces the newer value.
+
+`conflict_prefix` replays any finite sequence with one competing
+publication per attempt. Each conflict spends one serial. Its result
+retains the precise displaced-value order, the current reference and
+all unprocessed inputs if serial exhaustion stopped the replay.

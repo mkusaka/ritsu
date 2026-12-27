@@ -149,6 +149,17 @@ proof fn rebase<T>(r:u64,h:Seq<(T,usize)>,first:usize,c:Seq<u64>,cut:nat)
 }
 
 verus! {
+proof fn empty_population(r:u64,c:Seq<u64>)
+    requires valid_cursors(r,c),
+    ensures readers_at(r,0usize,c,0)==c.len(),
+    decreases c.len(),
+{
+    if c.len()>0 {
+        split_cursor(r,0usize,c);
+        empty_population(r,c.drop_last());
+    }
+}
+
 // Couple retirement outcomes to the actual subscriber counts. Peers
 // need not move their cursors, even if the entire history is released.
 fn depart_front<T,F,R:Fn(T)->Outcome<F>,D:Fn(F)>(
@@ -163,7 +174,7 @@ fn depart_front<T,F,R:Fn(T)->Outcome<F>,D:Fn(F)>(
     ensures inventory(revision,final(history)@,*final(first),peers),
         final(history)@==old(history)@.skip(out.1@.len() as int),
         final(history)@.len()+out.1@.len()==old(history)@.len(),
-        *final(first)>0 || final(history)@.len()==0,
+        *final(first)>0,
         out.1@.len()>0 ==> forall|j:int| 0<=j<peers.len() ==>
             #[trigger] peers[j]>=revision-final(history)@.len(),
         first_failure(out.1@,out.0),disposed(dispose,out.1@),
@@ -177,6 +188,11 @@ fn depart_front<T,F,R:Fn(T)->Outcome<F>,D:Fn(F)>(
     proof {
         let left=(count-1) as usize;
         rebase(revision,h,left,peers,log@.len());
+        if history@.len()==0 {
+            empty_population(revision,peers);
+            assert(inventory(revision,history@,*first,peers));
+            assert(boundary(history@,*first,0)==peers.len());
+        }
     }
     (saved,log)
 }
@@ -193,6 +209,7 @@ fn publish_history<T>(history:&mut VecDeque<(T,usize)>,first:&mut usize,limit:us
         *old(revision)==u64::MAX ==> *old(closed),
     ensures inventory(*final(revision),final(history)@,*final(first),peers),
         final(history)@.len()<=limit,*final(revision)==u64::MAX ==> *final(closed),
+        *old(first)>0 ==> *final(first)>0,
         out.is_ok()==(!*old(closed) && receivers>0),
         if out.is_err() {
             &&& out==Err::<Option<(T,usize)>,T>(value)
@@ -224,6 +241,7 @@ fn publish_history<T>(history:&mut VecDeque<(T,usize)>,first:&mut usize,limit:us
     *closed=sealed;
     proof {
         assert(valid_cursors(next,peers));
+        publish_counts(r,n,limit,peers,0);
         if n==limit {assert(history@ =~= before.skip(1).push(entry));}
         assert forall|i:int| #![trigger boundary(history@,*first,i)] 0<=i<=history@.len() implies
             boundary(history@,*first,i)==readers_at(next,history@.len() as usize,peers,i) by {
@@ -245,21 +263,31 @@ fn publish_history<T>(history:&mut VecDeque<(T,usize)>,first:&mut usize,limit:us
 }
 
 verus! {
-// The only reader at the oldest boundary takes the channel's reference.
+// Only the final reader at the oldest boundary takes the channel's reference.
 // Project the in-place update of history[0].1 as a pop/update/push
 // inside the mutex. No other reservation or slot changes in that cut.
 fn transfer_oldest<T>(history:&mut VecDeque<(T,usize)>,first:&mut usize,revision:u64,
-    seen:&mut u64,closed:bool,Ghost(peers):Ghost<Seq<u64>>)->(out:T)
+    seen:&mut u64,closed:bool,Ghost(peers):Ghost<Seq<u64>>)->(out:Option<T>)
     requires inventory(revision,old(history)@,*old(first),peers.push(*old(seen))),
-        *old(first)==1,old(history)@.len()>0,*old(seen)==revision-old(history)@.len(),
+        *old(first)>0,old(history)@.len()>0,*old(seen)==revision-old(history)@.len(),
         valid_cursors(revision,peers),peers.len()<usize::MAX,
     ensures inventory(revision,final(history)@,*final(first),peers.push(*final(seen))),
-        *final(seen)==*old(seen)+1,final(history)@==old(history)@.skip(1),
-        out==old(history)@[0].0,*final(first)==old(history)@[0].1+1,
+        *final(seen)==*old(seen)+1,*final(first)>0,
+        if *old(first)==1 {
+            &&& out==Some(old(history)@[0].0) && *final(first)==old(history)@[0].1+1
+            &&& final(history)@==old(history)@.skip(1)
+        } else {
+            &&& out.is_none() && *final(first)+1==*old(first)
+            &&& final(history)@.len()==old(history)@.len()
+            &&& final(history)@[0].0==old(history)@[0].0
+            &&& final(history)@[0].1==old(history)@[0].1+1
+            &&& final(history)@.skip(1)==old(history)@.skip(1)
+        },
 {
     let n=history.len();
     let ghost h=history@;
     let ghost pos=*seen;
+    let ghost count=*first;
     let position=locate(revision,n,closed,seen);
     assert(position==Position::Index(0usize));
     leave(first);
@@ -267,7 +295,7 @@ fn transfer_oldest<T>(history:&mut VecDeque<(T,usize)>,first:&mut usize,revision
     proof {
         add_cursor(revision,n,peers,pos,1);
         reader_bounds(revision,n,peers,1);
-        assert(boundary(h,1usize,1)==readers_at(revision,n,peers.push(pos),1));
+        assert(boundary(h,count,1)==readers_at(revision,n,peers.push(pos),1));
         assert(after==readers_at(revision,n,peers,1));
     }
     add_readers(&mut after,1);
@@ -277,18 +305,167 @@ fn transfer_oldest<T>(history:&mut VecDeque<(T,usize)>,first:&mut usize,revision
     proof {
         assert(shifted.skip(1) =~= h.skip(1));
         assert(valid_cursors(revision,cursors));
-        assert forall|i:int| #![trigger boundary(shifted,0usize,i)] 0<=i<=shifted.len() implies
-            boundary(shifted,0usize,i)==readers_at(revision,n,cursors,i) by {
+        assert forall|i:int| #![trigger boundary(shifted,*first,i)] 0<=i<=shifted.len() implies
+            boundary(shifted,*first,i)==readers_at(revision,n,cursors,i) by {
             add_cursor(revision,n,peers,pos,i);
             add_cursor(revision,n,peers,*seen,i);
-            assert(boundary(h,1usize,i)==readers_at(revision,n,peers.push(pos),i));
+            assert(boundary(h,count,i)==readers_at(revision,n,peers.push(pos),i));
             if i>1 {assert(shifted[i-1]==h[i-1]);}
         }
-        assert(inventory(revision,shifted,0usize,cursors));
-        rebase(revision,shifted,0usize,cursors,1);
+        assert(inventory(revision,shifted,*first,cursors));
+        if *first==0 {rebase(revision,shifted,0usize,cursors,1);}
     }
-    let released=release_front(history,first).unwrap();
-    assert(history@ =~= shifted.skip(1));
+    let released=release_front(history,first);
+    proof {if count==1 {assert(history@ =~= shifted.skip(1));}}
     released
+}
+}
+
+verus! {
+// An exact lag report rebases seen to the oldest retained revision.
+// It cannot cross a reader boundary or release a saved reference.
+fn report_lag<T>(history:&VecDeque<(T,usize)>,first:usize,revision:u64,seen:&mut u64,
+    closed:bool,Ghost(peers):Ghost<Seq<u64>>)->(out:u64)
+    requires inventory(revision,history@,first,peers.push(*old(seen))),
+        valid_cursors(revision,peers),*old(seen)<revision-history@.len(),
+    ensures inventory(revision,history@,first,peers.push(*final(seen))),
+        out>0,*final(seen)==*old(seen)+out,*final(seen)==revision-history@.len(),
+{
+    let n=history.len();
+    let pos=locate(revision,n,closed,seen);
+    let ghost next=peers.push(*seen);
+    proof {
+        assert forall|i:int| #![trigger next[i]] 0<=i<next.len() implies next[i]<=revision by {
+            if i<peers.len() {assert(next[i]==peers[i]);}
+        }
+        assert forall|i:int| #![trigger boundary(history@,first,i)] 0<=i<=history@.len() implies
+            boundary(history@,first,i)==readers_at(revision,n,next,i) by {
+            add_cursor(revision,n,peers,*old(seen),i);
+            add_cursor(revision,n,peers,*seen,i);
+            assert(boundary(history@,first,i)==readers_at(revision,n,peers.push(*old(seen)),i));
+        }
+    }
+    match pos {
+        Position::Lagged(lost)=>lost,
+        _=>{assert(false);0}
+    }
+}
+}
+
+verus! {
+spec fn write_boundary<T>(h:Seq<(T,usize)>,index:int,count:usize)->Seq<(T,usize)> {
+    if index==0 {h} else {h.update(index-1,(h[index-1].0,count))}
+}
+
+// Cursor clone and subscription update one borrowed count. A nonfront
+// departure has the inverse effect. The mutable indexing operation is
+// represented by the slot borrow and the corresponding sequence update.
+fn membership_slot<T>(slot:&mut usize,first:usize,revision:u64,size:usize,seen:u64,
+    joining:bool,subscribe:bool,Ghost(h):Ghost<Seq<(T,usize)>>,Ghost(peers):Ghost<Seq<u64>>)
+    ->(out:usize)
+    requires size==h.len(),size<=revision,seen<=revision,valid_cursors(revision,peers),
+        peers.len()<usize::MAX,subscribe ==> joining && seen==revision,
+        inventory(revision,h,first,if joining {peers} else {peers.push(seen)}),
+        *old(slot)==boundary(h,first,bucket(revision,size,seen)),
+    ensures out==bucket(revision,size,seen),out<=size,subscribe ==> out==size,
+        joining ==> *final(slot)==*old(slot)+1,
+        !joining ==> *final(slot)+1==*old(slot),
+        ({
+            let next=write_boundary(h,out as int,*final(slot));
+            let head=if out==0 {*final(slot)} else {first};
+            let cursors=if joining {peers.push(seen)} else {peers};
+            &&& inventory(revision,next,head,cursors)
+            &&& (joining || out>0) && first>0 ==> head>0
+            &&& joining && size==0 ==> head>0
+            &&& forall|i:int| #![trigger next[i]] 0<=i<h.len() ==> next[i].0==h[i].0
+        }),
+{
+    let index=if subscribe {size} else {frontier(revision,size,seen)};
+    assert(index==bucket(revision,size,seen));
+    proof {
+        add_cursor(revision,size,peers,seen,index as int);
+        reader_bounds(revision,size,peers,index as int);
+        let initial=if joining {peers} else {peers.push(seen)};
+        assert(boundary(h,first,index as int)==readers_at(revision,size,initial,index as int));
+    }
+    if joining {add_readers(slot,1);} else {leave(slot);}
+    proof {
+        let before=if joining {peers} else {peers.push(seen)};
+        let after=if joining {peers.push(seen)} else {peers};
+        let next=write_boundary(h,index as int,*slot);
+        let head=if index==0 {*slot} else {first};
+        assert forall|i:int| #![trigger after[i]] 0<=i<after.len() implies after[i]<=revision by {
+            if i<peers.len() {assert(after[i]==peers[i]);}
+        }
+        assert forall|i:int| #![trigger boundary(next,head,i)] 0<=i<=h.len() implies
+            boundary(next,head,i)==readers_at(revision,size,after,i) by {
+            add_cursor(revision,size,peers,seen,i);
+            assert(boundary(h,first,i)==readers_at(revision,size,before,i));
+            if i==index {assert(boundary(next,head,i)==*slot);}
+            else {assert(boundary(next,head,i)==boundary(h,first,i));}
+        }
+        assert(inventory(revision,next,head,after));
+    }
+    index
+}
+}
+
+verus! {
+// An interior cursor crosses two consecutive count slots. It cannot
+// release the front. The returned index identifies the Arc to clone.
+fn transfer_later<T>(current:&mut usize,next:&mut usize,first:usize,r:u64,size:usize,
+    seen:&mut u64,closed:bool,Ghost(h):Ghost<Seq<(T,usize)>>,Ghost(peers):Ghost<Seq<u64>>)
+    ->(index:usize)
+    requires h.len()==size,size<=r,r-size<*old(seen)<r,first>0,
+        inventory(r,h,first,peers.push(*old(seen))),valid_cursors(r,peers),
+        peers.len()<usize::MAX,
+        *old(current)==boundary(h,first,bucket(r,size,*old(seen))),
+        *old(next)==boundary(h,first,bucket(r,size,*old(seen))+1),
+    ensures 0<index<size,index==bucket(r,size,*old(seen)),
+        *final(seen)==*old(seen)+1,*final(next)==*old(next)+1,*final(current)+1==*old(current),
+        ({
+            let before=write_boundary(h,index as int,*final(current));
+            let after=write_boundary(before,index+1,*final(next));
+            &&& inventory(r,after,first,peers.push(*final(seen)))
+            &&& after[index as int].0==h[index as int].0
+            &&& forall|i:int| #![trigger after[i]] 0<=i<size ==> after[i].0==h[i].0
+        }),
+{
+    let ghost old_seen=*seen;
+    let position=locate(r,size,closed,seen);
+    let index=match position {
+        Position::Index(i)=>i,
+        _=>{assert(false);0usize},
+    };
+    proof {
+        assert(index==bucket(r,size,old_seen));
+        assert(index+1==bucket(r,size,*seen));
+        add_cursor(r,size,peers,old_seen,index as int);
+        add_cursor(r,size,peers,old_seen,index+1);
+        reader_bounds(r,size,peers,index+1);
+        assert(boundary(h,first,index as int)==readers_at(r,size,peers.push(old_seen),index as int));
+        assert(boundary(h,first,index+1)==readers_at(r,size,peers.push(old_seen),index+1));
+    }
+    leave(current);
+    add_readers(next,1);
+    proof {
+        let before=write_boundary(h,index as int,*current);
+        let after=write_boundary(before,index+1,*next);
+        let now=peers.push(*seen);
+        assert forall|i:int| #![trigger now[i]] 0<=i<now.len() implies now[i]<=r by {
+            if i<peers.len() {assert(now[i]==peers[i]);}
+        }
+        assert forall|i:int| #![trigger boundary(after,first,i)] 0<=i<=size implies
+            boundary(after,first,i)==readers_at(r,size,now,i) by {
+            add_cursor(r,size,peers,old_seen,i);
+            add_cursor(r,size,peers,*seen,i);
+            assert(boundary(h,first,i)==readers_at(r,size,peers.push(old_seen),i));
+            if i==index {assert(boundary(after,first,i)==*current);}
+            else if i==index+1 {assert(boundary(after,first,i)==*next);}
+            else {assert(boundary(after,first,i)==boundary(h,first,i));}
+        }
+        assert(inventory(r,after,first,now));
+    }
+    index
 }
 }

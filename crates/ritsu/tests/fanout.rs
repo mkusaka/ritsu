@@ -322,3 +322,58 @@ fn broadcast_retirement_keeps_the_first_failure_and_visits_the_whole_batch() {
         }
     }
 }
+
+#[test]
+fn stale_watch_input_retires_outside_the_lock_before_retry() {
+    #[derive(Clone)]
+    struct Entry {
+        value: u8,
+        publish_on_drop: Option<watch::Sender<Entry>>,
+    }
+
+    fn plain(value: u8) -> Entry {
+        Entry {
+            value,
+            publish_on_drop: None,
+        }
+    }
+
+    impl Drop for Entry {
+        fn drop(&mut self) {
+            if let Some(tx) = self.publish_on_drop.take() {
+                assert!(tx.send_replace(plain(7)).is_ok());
+            }
+        }
+    }
+
+    let (tx, rx) = watch::channel(plain(1));
+    drop(rx);
+    let mut seen = Vec::new();
+    assert!(tx.send_modify(|entry| {
+        seen.push(entry.value);
+        if seen.len() == 1 {
+            entry.publish_on_drop = Some(tx.clone());
+            assert!(tx.send_replace(plain(3)).is_ok());
+        }
+        entry.value += 1;
+    }));
+    assert_eq!(seen, [1, 7]);
+    assert_eq!(tx.latest().value, 8);
+}
+
+#[test]
+fn closing_after_a_conflicting_watch_update_preserves_the_newer_value() {
+    let (tx, mut rx) = watch::channel(1);
+    let mut calls = 0;
+    assert!(!tx.send_modify(|value| {
+        calls += 1;
+        assert_eq!(*tx.send_replace(7).unwrap(), 1);
+        assert!(tx.close());
+        *value = 11;
+    }));
+    assert_eq!(calls, 1);
+    assert_eq!(*tx.latest(), 7);
+    let ex = LocalExecutor::new();
+    assert_eq!(*ex.run_until(rx.changed()).unwrap(), 7);
+    assert!(ex.run_until(rx.changed()).is_err());
+}

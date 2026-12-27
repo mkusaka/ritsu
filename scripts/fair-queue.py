@@ -244,7 +244,66 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
             }
         }
     """)
-    exact(body(fanout, "impl<T> Publisher<T>"), "fn send(&self,value:T)", """
+    publisher = body(fanout, "impl<T> Publisher<T>")
+    exact(publisher, "fn snapshot(", """
+        let state=self.0.state.lock().unwrap();
+        let value=state.history.back().unwrap().0.clone();
+        (value,state.revision,state.closed)
+    """)
+    exact(publisher, "fn replace(", """
+        let mut state=self.0.state.lock().unwrap();
+        let (next,closed,ok)=advance(state.revision,state.closed);
+        if !ok{return Err(SendError(value));}
+        if expected.is_some_and(|seen|seen!=state.revision){
+            drop(state);
+            drop(value);
+            return Ok(None);
+        }
+        let old=append(&mut state.history,self.0.limit,(Arc::new(value),0));
+        state.revision=next;
+        state.closed=closed;
+        drop(state);
+        self.0.changed.notify_guarded();
+        Ok(old.map(|(value,_)|value))
+    """)
+    exact(fanout, "pub fn send_modify(", """
+        loop{
+            let (current,revision,closed)=self.0.snapshot();
+            if closed{return false;}
+            let mut value=T::clone(&current);
+            drop(current);
+            modify(&mut value);
+            match self.0.replace(value,Some(revision)){
+                Ok(Some(_))=>return true,
+                Ok(None)=>{}
+                Err(_)=>return false,
+            }
+        }
+    """)
+    exact(publisher, "fn subscribe(", """
+        let shared=self.0.clone();
+        let mut state=shared.state.lock().unwrap();
+        state.receivers+=1;
+        if !shared.watch{
+            let end=state.history.len();
+            add_readers(state.boundary(end),1);
+        }
+        let seen=state.revision;
+        drop(state);
+        Cursor{shared,seen}
+    """)
+    exact(body(fanout, "impl<T> Clone for Cursor<T>"), "fn clone(", """
+        let shared=self.shared.clone();
+        let mut state=shared.state.lock().unwrap();
+        state.receivers+=1;
+        if !shared.watch{
+            let index=frontier(state.revision,state.history.len(),self.seen);
+            add_readers(state.boundary(index),1);
+        }
+        drop(state);
+        Self{shared,seen:self.seen,}
+    """)
+    exact(publisher, "fn send(&self,value:T)", """
         let mut state=self.0.state.lock().unwrap();
         let (next,closed,ok)=advance(state.revision,state.closed);
         if !ok||state.receivers==0{return Err(SendError(value));}
@@ -709,6 +768,11 @@ if __name__ == "__main__":
         (11, "release_prefix(history,first)", "Vec::new()"),
         (11, "add_readers(&mutstate.first,*waiting);", ""),
         (11, "history[index-1].1", "history[index].1"),
+        (11, "seen!=state.revision", "seen==state.revision"),
+        (11, "drop(state);drop(value);returnOk(None)", "drop(value);drop(state);returnOk(None)"),
+        (11, "self.0.replace(value,Some(revision))", "self.0.replace(value,None)"),
+        (11, "add_readers(state.boundary(end),1);", "add_readers(state.boundary(0),1);"),
+        (11, "add_readers(state.boundary(index),1);", ""),
         (11, "add_readers(state.boundary(index+1),1);", ""),
         (11, "state.retire().unwrap_or_else", "None.unwrap_or_else"),
         (11, "self.0.changed.notify_guarded();drop(evicted);", "drop(evicted);self.0.changed.notify_guarded();"),
