@@ -62,6 +62,20 @@ class Landing(unittest.TestCase):
         self.assertIn("ritsu-http", found[1])
         self.assertNotIn("ritsu-http", found[0])
 
+    def test_a_hung_test_fails_without_a_pass(self):
+        run = LANDING["run"]
+        with tempfile.TemporaryDirectory() as folder:
+            store = Path(folder)
+            run.__globals__["has_room"] = lambda: True
+            self.addCleanup(run.__globals__.__setitem__, "has_room", LANDING["has_room"])
+            run.__globals__["STORE"] = store
+            self.addCleanup(run.__globals__.__setitem__, "STORE", LANDING["STORE"])
+            with contextlib.redirect_stdout(io.StringIO()) as report:
+                result = run("hung test", ["bash", "-c", "echo planted; sleep 60"], "key", os.environ, 1)
+            self.assertIs(result, False)
+            self.assertIn("planted", report.getvalue())
+            self.assertFalse((store / "key").exists())
+
     def test_a_suite_ends_with_its_time(self):
         with tempfile.TemporaryDirectory() as folder:
             mark = Path(folder) / "scratch"

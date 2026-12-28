@@ -89,7 +89,7 @@ def narrow(command, affected, libraries):
         else:
             result.append(word)
     if "nextest" in result:
-        result.append("--no-tests=pass")
+        result.extend(["--no-tests=pass", "--config-file", "scripts/landing-nextest.toml"])
     return result + [part for name in chosen for part in ("-p", name)], chosen
 
 
@@ -209,7 +209,7 @@ def run(name, command, key, environment, seconds=None):
         code = execute(command, environment, output, seconds)
     spent = time.monotonic() - start
     print(f"{ {0: 'passed', None: 'stopped'}.get(code, 'FAILED')} after {spent:.0f} s: {name}", flush=True)
-    if code:
+    if code or (code is None and name not in HEAVY):
         print("\n".join(log.read_text(errors="replace").splitlines()[-30:]) + f"\nThe whole output is in {log}", flush=True)
         return False
     log.unlink()
@@ -278,7 +278,9 @@ def main(arguments):
         passes.append(check[2])
         return result
 
-    if not all(passed(check) for check in waiting):
+    # Include compilation on a loaded host. Bound doc tests, examples and Loom
+    # too: only nextest has a separate deadline for each individual test.
+    if not all(passed(check, 45 * 60) for check in waiting):
         return 1
     until = time.monotonic() + BUDGET
     heavy = [c for c in branch.heavy(proofs.version(proofs.verus), proofs.weak and proofs.version(proofs.weak) or "none")
