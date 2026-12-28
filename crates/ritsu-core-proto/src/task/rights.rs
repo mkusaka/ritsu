@@ -13,14 +13,18 @@
 //! | --- | --- | --- |
 //! | [`Cells::begin`] | QUEUED becomes RUNNING. Refused in every other state | stage |
 //! | [`Running::finish`] | RUNNING becomes DONE | stage if HANDLE was clear, waker if JOINING was set |
-//! | [`Cells::reclaim`] | The handle sees DONE, or clears JOINING before it | stage, or waker |
-//! | [`Reclaimed::arm`] | The handle sets JOINING and finds DONE | stage |
+//! | [`Cells::reclaim`] | The handle sees DONE, or clears JOINING before it | stage after DONE, waker unless it was given to the end |
+//! | [`Reclaimed::arm`] | The handle sets JOINING and finds DONE | stage and waker |
 //! | [`Cells::detach`] | The handle clears HANDLE and JOINING | stage after DONE, waker unless it was given to the end |
 //!
 //! **A right ends before the operation that gives its cell away becomes visible.** `pause`,
 //! `finish` and `arm` take the right by value and drop the access before they touch the
 //! word. A caller can neither keep the access, because its field is private and nothing
 //! leaves the closure of `with`, nor exchange it with that of another task.
+//! **No waker stays behind.** After the end the cell of the waker is handed out once more, to the
+//! end or to the handle, and whoever gets it empties it. So the memory of a task holds no value of a
+//! user when the last reference to it goes, which can be in the hand of a worker.
+//!
 //! `tests/rights.rs` shows that these programs do not compile. The proof covers any
 //! number of threads: these operations never give one cell to two owners. The one [`Side`] of a task is made
 //! together with its allocation, and only it can act for the handle.
@@ -54,6 +58,7 @@ impl<S, W> Cells<S, W> {
 }
 impl<W> Side<W> {
     pub closed spec fn is_of<S>(&self, cells: &Cells<S, W>) -> bool { cells.word.belongs(&self.token, self.waiting) }
+    pub closed spec fn is_waiting(&self) -> bool { self.waiting }
 }
 impl<'a, S, W> Running<'a, S, W> {
     pub closed spec fn cells(&self) -> &Cells<S, W> { self.cells }
@@ -66,6 +71,14 @@ impl<'a, S, W> Reclaimed<'a, S, W> {
         self.cells.is_sound() && self.cells.word.reclaimed(&self.waker, &self.side.token) && !self.side.waiting
     }
     pub closed spec fn value(&self) -> W { self.waker.value() }
+}
+impl<'a, S, W> Missed<'a, S, W> {
+    pub closed spec fn is_whole(&self) -> bool { self.waker is Some ==> self.waker->0.is_whole() }
+    pub(super) open(super) spec fn is_from(&self, cells: &Cells<S, W>) -> bool {
+        &&& self.waker is Some ==> cells.owns_waker(&self.waker->0)
+        &&& self.is_whole()
+        &&& cells.owns_stage(&self.stage) && has_output(self.stage.value())
+    }
 }
 impl<'a, S, W> Finished<'a, S, W> {
     pub(super) open(super) spec fn is_from(&self, cells: &Cells<S, W>) -> bool {
@@ -110,6 +123,15 @@ pub(super) struct Finished<'a, S, W> {
     pub(super) waker: Option<Owned<'a, W>>,
     /// The output that nobody wants.
     pub(super) stage: Option<Owned<'a, S>>,
+}
+
+/// What the handle gets if the task has ended.
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) struct Missed<'a, S, W> {
+    /// The output.
+    pub(super) stage: Owned<'a, S>,
+    /// Its waker, unless the end has that. Nobody will call it.
+    pub(super) waker: Option<Owned<'a, W>>,
 }
 
 /// The handle has its waker back.
@@ -252,11 +274,11 @@ impl<S, W> Cells<S, W> {
         requires self.is_sound(), side.is_of(self), ended is Some ==> self.knows(ended->0),
         ensures ended is Some ==> out is Err, match out {
             Ok(own) => own.is_sound() && own.cells() == self,
-            Err(stage) => self.owns_stage(&stage) && has_output(stage.value()),
+            Err(missed) => missed.is_from(self) && (missed.waker is None ==> side.is_waiting()),
         }
     ))]
     #[inline(always)]
-    pub(super) fn reclaim(&self, side: Side<W>) -> Result<Reclaimed<'_, S, W>, Owned<'_, S>> {
+    pub(super) fn reclaim(&self, side: Side<W>) -> Result<Reclaimed<'_, S, W>, Missed<'_, S, W>> {
         self.check(&side);
         let Side {
             cells,
@@ -283,7 +305,14 @@ impl<S, W> Cells<S, W> {
             #[cfg(verus_only)]
             proof_with! { Tracked(purse.stage.tracked_take()), Tracked(None) }
             let stage = Owned::new(&self.stage);
-            return Err(stage);
+            let mut waker = None;
+            if !waiting {
+                #[cfg(verus_only)]
+                proof_with! { Tracked(purse.waker.tracked_take()), Tracked(None) }
+                let own = Owned::new(&self.waker);
+                waker = Some(own);
+            }
+            return Err(Missed { stage, waker });
         }
         #[cfg(verus_only)]
         proof_with! { Tracked(purse.waker.tracked_take()), Tracked(None) }
@@ -340,16 +369,16 @@ impl<S, W> Cells<S, W> {
 #[cfg_attr(verus_only, verus_verify)]
 impl<'a, S, W> Reclaimed<'a, S, W> {
     /// Let the end of the task call the waker, or get the output if it came first. The
-    /// waker is then dropped with the task.
+    /// waker then comes back as well.
     #[cfg_attr(verus_only, verus_spec(out =>
         requires self.is_sound(), rings(self.value()),
         ensures match out {
             Ok(side) => side.is_of(self.cells()),
-            Err(stage) => self.cells().owns_stage(&stage) && has_output(stage.value()),
+            Err(missed) => missed.is_from(self.cells()) && missed.waker is Some,
         }
     ))]
     #[inline(always)]
-    pub(super) fn arm(self) -> Result<Side<W>, Owned<'a, S>> {
+    pub(super) fn arm(self) -> Result<Side<W>, Missed<'a, S, W>> {
         let Self { cells, waker, side } = self;
         let Side {
             cells: address,
@@ -375,7 +404,11 @@ impl<'a, S, W> Reclaimed<'a, S, W> {
             #[cfg(verus_only)]
             proof_with! { Tracked(purse.stage.tracked_take()), Tracked(None) }
             let stage = Owned::new(&cells.stage);
-            return Err(stage);
+            #[cfg(verus_only)]
+            proof_with! { Tracked(purse.waker.tracked_take()), Tracked(None) }
+            let own = Owned::new(&cells.waker);
+            let waker = Some(own);
+            return Err(Missed { stage, waker });
         }
         #[cfg(verus_only)]
         proof_with! { Tracked(purse.waker), Tracked(purse.view.tracked_take()) }
@@ -492,16 +525,30 @@ impl<'a, S, W> Running<'a, S, W> {
 /// A handle that waits for nothing, and the waker that it had.
 type Kept<K> = (Side<Option<K>>, Option<K>);
 
-/// The outcome of a poll of the handle. The value that it replaced is code of a user, so the
-/// caller drops it.
+/// The outcome of a poll of the handle. The values that it replaced are code of a user, so the
+/// caller drops them.
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) enum Waited<'a, S, K, P> {
     /// The end of the task calls the new waker.
     Pending(Side<Option<K>>, Option<K>),
-    /// The output is there. Nobody calls a waker.
-    Ready(Owned<'a, S>, Option<K>),
+    /// The output is there. Nobody calls a waker. The last one was still in the cell.
+    Ready(Owned<'a, S>, Option<K>, Option<K>),
     /// The new waker could not be made. The handle is as before.
     Failed(Side<Option<K>>, P),
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl<'a, S, K> Missed<'a, S, Option<K>> {
+    /// The output and the waker, which leaves the cell empty.
+    #[cfg_attr(verus_only, verus_spec(out => requires self.is_whole(), ensures out.0 == self.stage, out.1 == (match self.waker { Some(own) => own.value(), None => None })))]
+    #[inline(always)]
+    fn open(self) -> (Owned<'a, S>, Option<K>) {
+        let Self { stage, waker } = self;
+        match waker {
+            Some(mut own) => (stage, own.replace(None)),
+            None => (stage, None),
+        }
+    }
 }
 
 #[cfg_attr(verus_only, verus_verify)]
@@ -516,7 +563,7 @@ impl<S, K> Cells<S, Option<K>> {
             forall|waker: &K| #[trigger] same.requires((waker,)),
         ensures match out {
             Waited::Pending(side, _) => side.is_of(self) && ended is None,
-            Waited::Ready(stage, _) => self.owns_stage(&stage) && has_output(stage.value()),
+            Waited::Ready(stage, _, _) => self.owns_stage(&stage) && has_output(stage.value()),
             Waited::Failed(side, _) => side.is_of(self) && ended is None,
         },
     ))]
@@ -534,7 +581,10 @@ impl<S, K> Cells<S, Option<K>> {
         let reclaimed = self.reclaim(side);
         let mut own = match reclaimed {
             Ok(own) => own,
-            Err(stage) => return Waited::Ready(stage, None),
+            Err(missed) => {
+                let (stage, left) = missed.open();
+                return Waited::Ready(stage, None, left);
+            }
         };
         let mut old = None;
         if !own.waker.holds(same) {
@@ -545,7 +595,10 @@ impl<S, K> Cells<S, Option<K>> {
         }
         match own.arm() {
             Ok(side) => Waited::Pending(side, old),
-            Err(stage) => Waited::Ready(stage, old),
+            Err(missed) => {
+                let (stage, left) = missed.open();
+                Waited::Ready(stage, old, left)
+            }
         }
     }
 
@@ -554,10 +607,13 @@ impl<S, K> Cells<S, Option<K>> {
         requires self.is_sound(), side.is_of(self),
         ensures match out {
             Ok((side, _)) => side.is_of(self),
-            Err(stage) => self.owns_stage(&stage) && has_output(stage.value()),
+            Err((stage, _)) => self.owns_stage(&stage) && has_output(stage.value()),
         },
     ))]
-    pub(super) fn forget(&self, side: Side<Option<K>>) -> Result<Kept<K>, Owned<'_, S>> {
+    pub(super) fn forget(
+        &self,
+        side: Side<Option<K>>,
+    ) -> Result<Kept<K>, (Owned<'_, S>, Option<K>)> {
         #[cfg(verus_only)]
         proof_with! { Tracked(None) }
         let reclaimed = self.reclaim(side);
@@ -566,7 +622,7 @@ impl<S, K> Cells<S, Option<K>> {
                 let waker = own.waker.replace(None);
                 Ok((own.keep(), waker))
             }
-            Err(stage) => Err(stage),
+            Err(missed) => Err(missed.open()),
         }
     }
 }

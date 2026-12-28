@@ -476,8 +476,9 @@ where
                 *side = Some(armed);
                 Poll::Pending
             }
-            Waited::Ready(stage, old) => {
+            Waited::Ready(stage, old, left) => {
                 discard(old);
+                discard(left);
                 Poll::Ready(output(stage))
             }
             Waited::Failed(kept, panic) => {
@@ -511,7 +512,10 @@ where
                 discard(waker);
                 None
             }
-            Err(stage) => Some(output(stage)),
+            Err((stage, left)) => {
+                discard(left);
+                Some(output(stage))
+            }
         }
     }
 

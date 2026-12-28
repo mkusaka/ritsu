@@ -390,11 +390,10 @@ simulate!(
     CALM,
     |world, rng| program(&world, rng, &[&LINE], false)
 );
-// Known: a worker drops the memory of the task that ended last after it has taken the next one. A
-// waker still lies in there if somebody joined the task just when it ended.
+// A worker drops the memory of the task that ended last after it has taken the next one. Until
+// 2026-12-29 a waker still lay in there if somebody joined the task just when it ended.
 simulate!(
-    #[should_panic(expected = "not kept: a task goes on beside a join")]
-    known_the_memory_of_a_task_hides_the_next_one,
+    the_memory_of_a_task_does_not_hide_the_next_one,
     (400, 20),
     CALM,
     |world, rng| {

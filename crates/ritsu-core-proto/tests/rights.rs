@@ -245,6 +245,74 @@ fn a_wrong_state_or_a_wrong_task_ends_the_process() {
     }
 }
 
+/// The memory of a task can go in the hand of a worker, so no waker may still lie in there. In each
+/// program the task ends at another step of its handle, and the cells are there until the last line.
+#[test]
+fn no_waker_stays_behind_after_the_end() {
+    for (name, program) in [
+        // The task ends after the handle took its waker back, and before it waits again.
+        (
+            "ends-before-arm",
+            "let side = wait(&t, side, Ok(mark.clone()));
+             let mut run = Some(t.begin().0);
+             let end = || { drop(run.take().unwrap().end(1, || ())); Ok::<_, ()>(mark.clone()) };
+             let Waited::Ready(..) = t.wait(side, |_| false, end) else { panic!() };",
+        ),
+        // The same, and the present waker will do.
+        (
+            "ends-with-the-same",
+            "let side = wait(&t, side, Ok(mark.clone()));
+             let mut run = Some(t.begin().0);
+             let end = |_: &Mark| { drop(run.take().unwrap().end(1, || ())); true };
+             let Waited::Ready(..) = t.wait(side, end, || Ok::<_, ()>(mark.clone())) else { panic!() };",
+        ),
+        // The new waker cannot be made. The old one stays, but the end does not know of it.
+        (
+            "ends-after-a-failure",
+            "let side = wait(&t, side, Ok(mark.clone()));
+             let side = wait(&t, side, Err(()));
+             drop(t.begin().0.end(1, || ()));
+             let Waited::Ready(..) = t.wait(side, |_| false, || Ok::<_, ()>(mark.clone())) else { panic!() };",
+        ),
+        (
+            "ends-after-a-failure-and-forget",
+            "let side = wait(&t, side, Ok(mark.clone()));
+             let side = wait(&t, side, Err(()));
+             drop(t.begin().0.end(1, || ()));
+             assert!(t.forget(side).is_err());",
+        ),
+        // The end takes it.
+        (
+            "ends-while-it-waits",
+            "let side = wait(&t, side, Ok(mark.clone()));
+             assert!(t.begin().0.end(1, || ()).0.is_some());
+             let Waited::Ready(..) = t.wait(side, |_| false, || Ok::<_, ()>(mark.clone())) else { panic!() };",
+        ),
+    ] {
+        let program = format!(
+            "type Mark = std::rc::Rc<()>;
+             type Cell = Cells<u8, Option<Mark>>;
+             fn wait(t: &Cell, side: Side<Option<Mark>>, new: Result<Mark, ()>) -> Side<Option<Mark>> {{
+                 match t.wait(side, |_| false, || new) {{
+                     Waited::Pending(side, _) | Waited::Failed(side, _) => side,
+                     Waited::Ready(..) => panic!(),
+                 }}
+             }}
+             pub fn main() {{
+                 let mark = Mark::new(());
+                 let (t, token) = Cell::new(0, None);
+                 let side = t.side(token);
+                 {program}
+                 assert_eq!(Mark::strong_count(&mark), 1, \"a waker is still in the cell\");
+             }}"
+        );
+        let directory =
+            build(name, &program, &["--crate-type=bin"]).unwrap_or_else(|text| panic!("{text}"));
+        let status = Command::new(directory.join("program")).status().unwrap();
+        assert!(status.success(), "{name}");
+    }
+}
+
 /// Any code of the crate could call `Owned::new`, because the file with the access is beside
 /// the one with the rights. Only the latter does.
 #[test]

@@ -27,6 +27,10 @@ WRONG = [
     ("the end does not store the output", "        self.stage.set(output);\n", ""),
     ("who asks whether the task is done hears so too early", "        let done = state::is_done(old);\n        #[cfg(verus_only)]\n        proof_decl! { let tracked ended", "        let done = true;\n        #[cfg(verus_only)]\n        proof_decl! { let tracked ended"),
     ("the handle that knows of the end waits", "        if state::is_done(old) {\n            #[cfg(verus_only)]\n            proof_with! { Tracked(purse.stage.tracked_take()), Tracked(None) }\n            let stage = Owned::new(&self.stage);", "        if false {\n            #[cfg(verus_only)]\n            proof_with! { Tracked(purse.stage.tracked_take()), Tracked(None) }\n            let stage = Owned::new(&self.stage);"),
+    ("a handle that comes too late leaves its waker behind", "            let own = Owned::new(&cells.waker);\n            let waker = Some(own);\n            return", "            let own = Owned::new(&cells.waker);\n            let waker = None;\n            return"),
+    ("a handle that finds the end leaves its waker behind", "            if !waiting {\n", "            if false {\n"),
+    ("a handle that finds the end takes the waker of the end", "            if !waiting {\n", "            if true {\n"),
+    ("the waker that comes back is forgotten", "Some(mut own) => (stage, own.replace(None)),", "Some(_own) => (stage, None),"),
     ("the handle that goes away takes a waker that the end has", "if !(done && waiting) {", "if true {"),
 ]
 

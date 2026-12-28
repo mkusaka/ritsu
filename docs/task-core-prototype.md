@@ -68,7 +68,13 @@ out access cannot drift away from their [proof](../crates/ritsu-core-proto/proof
 | begin, pause, finish, reclaim, arm, detach and the side of the handle | Proved on the production text |
 | Wakes, values that are handed over, one destruction | Proved on a [transcript](../crates/ritsu-core-proto/proofs/task_state.rs) |
 | run | Trusted. Verus refuses the pin into the cell of the task and has no contract for `catch_unwind`, see [pins in Verus](#pins-in-verus) |
-| A right that is lost | Accepted by the proof, because permissions may be dropped. Then a task hangs or leaks, and the histories find it |
+| A right that is lost | Accepted by the proof unless a contract says who gets it, because permissions may be dropped. Then a task hangs or leaks, and the histories find it. For the waker of the handle the contracts say it, see below |
+
+**A waker was left behind until 2026-12-29.** If a task ended while its handle was about to wait, `arm` returned the output and said nothing of the waker, which
+stayed in the cell. The same happened after a waker whose `clone` had panicked. It was dropped with the memory of the task, in a worker that had already taken the
+next one, so a destructor that blocks hid that one. A [test with hostile wakers](../crates/ritsu-core-proto/tests/hostile_shuttle.rs) found the first way, and reading
+the second. Now both contracts say that the handle gets its waker back unless the end has it, and
+[no_waker_stays_behind_after_the_end](../crates/ritsu-core-proto/tests/rights.rs) checks five orders.
 
 Eight faults in the production text were refused, such as an access after `finish` or a `begin` that
 ignores RUNNING.

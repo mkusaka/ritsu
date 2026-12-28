@@ -96,7 +96,8 @@ handle, and `JoinSet` passes its calls on.
   [children-proof.py](../scripts/children-proof.py) puts ten wrong rules into the file. All are refused.
 - **For the handle of the new task core** the steps are proved on the compiled text of
   [rights.rs](../crates/ritsu-core-proto/src/task/rights.rs): it waits only with a waker in its cell, the end of the task
-  returns what lies there exactly once, and after the end the next poll returns the output. Only
+  returns what lies there exactly once, and after the end the next poll returns the output, and the waker if the end
+  does not have it. Only
   reviewed and [tested](../crates/ritsu-core-proto/tests/group_check.rs): that task.rs calls the waker it gets, and the few
   lines of `poll_member` that make the waker.
 - **Open:** a proof that joins these steps, or those of the present handle, to the contract above.

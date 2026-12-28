@@ -278,7 +278,8 @@ impl<S, W> Shared<S, W> {
         &&& s.free is Some == !bit(w,2)
         &&& s.free is Some ==> s.free->0.id() == k.run
         &&& v.alive == bit(w,16) && v.waiting == bit(w,32)
-        &&& v.waiting ==> v.alive && !v.out
+        // A handle that came too late has set the bit and still has its waker.
+        &&& v.waiting ==> v.alive && (v.out ==> v.taken)
         &&& v.taken ==> bit(w,4) && v.alive
         &&& v.out ==> v.alive
         &&& s.stage is Some == (!bit(w,2) && (bit(w,4) ==> v.alive && !v.taken))
@@ -322,8 +323,8 @@ proof fn settle<S, W>(tracked s: &mut Shared<S, W>, tracked p: &mut Purse<S, W>,
         let ghost v = view@;
         let ghost done = bit(w, 4);
         if op is Join {
-            s.waker = Some(p.waker.tracked_take());
-            s.view.update(&mut view, View { alive: true, waiting: true, taken: done, out: false });
+            if !done { s.waker = Some(p.waker.tracked_take()); }
+            s.view.update(&mut view, View { alive: true, waiting: true, taken: done, out: done });
         }
         if op is Leave {
             if !done { p.waker = Some(s.waker.tracked_take()); }
@@ -372,7 +373,8 @@ pub open spec fn after<S, W>(k: Ids, op: Op, p: Purse<S, W>, word: u32, q: Purse
             &&& q.waker is Some == bit(word, 32) && (q.waker is Some ==> rings(*q.waker->0.value()))
             &&& q.stage is Some == !bit(word, 16) && (q.stage is Some ==> has_output(*q.stage->0.value()))
         },
-        Op::Join => if done { q.stage is Some && has_output(*q.stage->0.value()) } else { q.waker is None && q.view is Some && sees(k, q.view->0, true, false) },
+        // Who comes too late has both.
+        Op::Join => if done { q.stage is Some && has_output(*q.stage->0.value()) && q.waker == p.waker } else { q.waker is None && q.view is Some && sees(k, q.view->0, true, false) },
         Op::Leave => if done { q.stage is Some && has_output(*q.stage->0.value()) } else { q.waker is Some && q.view is Some && sees(k, q.view->0, false, true) },
         Op::Detach => (done ==> q.stage is Some && has_output(*q.stage->0.value())) && (!(done && p.view->0@.waiting) ==> q.waker is Some),
     }
@@ -468,6 +470,8 @@ impl<S, W> Word<S, W> {
         &&& !take ==> q == (Purse { ended: q.ended, ..p })
         &&& take ==> q.view is Some
         &&& take && bit(word, 4) ==> q.stage is Some && has_output(*q.stage->0.value())
+        // Only the end can have the waker then, and only if the handle waited.
+        &&& take && bit(word, 4) && !p.view->0@.waiting ==> q.waker is Some
         &&& take && !bit(word, 4) && p.view->0@.waiting ==> q == (Purse { ended: q.ended, ..p })
         &&& take && !bit(word, 4) && !p.view->0@.waiting ==> q.waker is Some && self.views(q.view->0, false, true)
     }
@@ -488,7 +492,8 @@ impl<S, W> Word<S, W> {
                     let ghost v = view@;
                     if bit(word, 4) {
                         p.stage = Some(s.stage.tracked_take());
-                        s.view.update(&mut view, View { taken: true, out: v.out, ..v });
+                        if s.waker is Some { p.waker = Some(s.waker.tracked_take()); }
+                        s.view.update(&mut view, View { taken: true, out: !v.waiting, ..v });
                     } else if !v.waiting {
                         if s.waker is Some { p.waker = Some(s.waker.tracked_take()); }
                         s.view.update(&mut view, View { out: true, ..v });
