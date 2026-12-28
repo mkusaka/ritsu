@@ -10,6 +10,7 @@ mod base;
 mod datagram;
 mod driver;
 mod duty;
+pub mod group;
 pub mod local;
 mod marks;
 #[cfg(not(ritsu_model))]

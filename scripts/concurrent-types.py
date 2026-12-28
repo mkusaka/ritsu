@@ -1,9 +1,10 @@
 """Every public type that shares memory between tasks has a specification, or a reason.
 
-Compares docs/concurrent-types.txt with the public structs of crates/ritsu/src. A file
-counts if it uses locks or atomics, or lies in channel/ or sync/. A line of the list is
+Compares docs/concurrent-types.txt with the public structs of crates/ritsu/src, and with those
+of crates/ritsu-core-proto/src under the prefix core/. A file counts if it uses locks or
+atomics, or lies in channel/ or sync/. A line of the list is
 
-    path  Type, Type  check TEST::NAME, ...   derived by ritsu-check
+    path  Type, Type  check TEST::NAME, ...   derived by ritsu-check, in the tests of its crate
     path  Type, Type  none YYYY-MM-DD reason  no specification yet, or none needed
 
 See docs/checking.md.
@@ -17,17 +18,26 @@ LIST = ROOT / "docs/concurrent-types.txt"
 SHARES = re.compile(
     r"\b(Mutex|Condvar|RwLock|OnceLock|Atomic\w+|Semaphore|Event|CancellationToken)\b"
 )
+# The prefix in the list, the sources and the tests.
+CRATES = (
+    ("", "crates/ritsu/src", "crates/ritsu-check/tests"),
+    ("core/", "crates/ritsu-core-proto/src", "crates/ritsu-core-proto/tests"),
+)
 
 
 def public_types(root):
-    source = root / "crates/ritsu/src"
-    for path in sorted(source.rglob("*.rs")):
-        name = path.relative_to(source).as_posix()
-        # Test modules come last. The attribute alone can belong to one item.
-        text = re.split(r"#\[cfg\(test\)\]\s*mod \w+ \{", path.read_text())[0]
-        if SHARES.search(text) or name.startswith(("channel", "sync")):
-            for kind in re.findall(r"(?m)^\s*pub struct (\w+)", text):
-                yield name, kind
+    for prefix, folder, _ in CRATES:
+        source = root / folder
+        for path in sorted(source.rglob("*.rs")):
+            name = path.relative_to(source).as_posix()
+            # The parts of the prototype that stand for the system are private.
+            if prefix and name.startswith("sys"):
+                continue
+            # Test modules come last. The attribute alone can belong to one item.
+            text = re.split(r"#\[cfg\(test\)\]\s*mod \w+ \{", path.read_text())[0]
+            if SHARES.search(text) or name.startswith(("channel", "sync", "group")):
+                for kind in re.findall(r"(?m)^\s*pub struct (\w+)", text):
+                    yield prefix + name, kind
 
 
 def problems(root, text, today):
@@ -47,7 +57,8 @@ def problems(root, text, today):
         if checks:
             for check in checks.split(", "):
                 test, name = check.split("::")
-                client = root / f"crates/ritsu-check/tests/{test}.rs"
+                tests = next(c[2] for c in reversed(CRATES) if path.startswith(c[0]))
+                client = root / f"{tests}/{test}.rs"
                 # A client can define its checks with a macro of its own.
                 if not client.exists() or not re.search(rf"\w+!\(\s*{name},", client.read_text()):
                     yield f"line {number} names a missing check {check}"

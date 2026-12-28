@@ -204,6 +204,38 @@ real one gave up its duty and was woken for it a millisecond later. Now one slee
 until it finds work. Others sleep without a limit at once. The [proof](../crates/ritsu-core-proto/proofs/watch.rs)
 covers these rules for any number of workers and refuses wrong versions of them.
 
+## Groups
+
+`JoinSet`, `TaskGroup`, `shield` and abort handles have the names and the meaning
+that they have in `ritsu`. Dropping a handle, a set or a group cancels its tasks.
+
+| Part | Where the code is |
+| --- | --- |
+| Set and queue of a `JoinSet` | Shared with the present core, in [children.rs](../crates/ritsu/src/runtime/children.rs) |
+| `TaskGroup`, `shield` | [group.rs](../crates/ritsu-core-proto/src/group.rs). A proof is bound to the text of the present `TaskGroup`, so that one did not move |
+| Handles, `JoinError` | Of this core |
+
+| Different from `ritsu` | Reason |
+| --- | --- |
+| A spawn into a set or a group returns no error | A spawn cannot fail here. After the end of the runtime the child is cancelled |
+| `add` puts a task into a set or a group | It may have been started in a scope |
+| No compact abort handle | A stale one keeps at most 2,150 bytes, because a future above 2,048 bytes has an allocation of its own. A [test](../crates/ritsu-core-proto/tests/task_cost.rs) holds that |
+| A loop over children that are ready does not yield | This core has no cooperative budget yet |
+
+A spawn and join needs one allocation, as before, and a pending child of a `JoinSet` one more, for its
+waker. A child that has ended before its first look needs none.
+
+The [specification](../crates/ritsu-core-proto/tests/group_check.rs) has no workers. Its clients run the
+queued tasks themselves, because a check has to know when nothing else can happen. First seed that
+finds a fault, `-` if none does:
+
+| Fault | sequences | threads | Loom | Shuttle | Other test |
+| --- | --- | --- | --- | --- | --- |
+| An abort handle does nothing | 76 | 19 | - | 19 | groups.rs |
+| A pending child gets no waker | 67 | 1 | 2 | 1 | groups.rs |
+| A wait that is given up loses the output of a task that ends now | - | - | - | - | task_loom.rs |
+| A wait that is given up keeps its waker | - | - | - | - | task_loom.rs, groups.rs |
+
 ## Driver
 
 One event queue for the runtime. One worker at a time waits in it, the others wait for
