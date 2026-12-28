@@ -5,6 +5,43 @@ GitHub's runners have two physical cores with two threads each. The
 its two workers share one core. This harness compares Ritsu, the new
 [task core](task-core.md), Tokio and Go with 1 to 16 workers.
 
+## What more workers gain
+
+[Run 52300935664](https://github.com/mkusaka/ritsu/actions/runs/52300935664) on
+2026-12-28 with 08ebfa2d, which has rule 1 and no cooperative budget. Three jobs,
+all on Neoverse-V3 (m9g.8xlarge, 32 cores), ten rounds each. Every worker is busy.
+The numbers are the speed against one worker, one for each job.
+
+| Cell | Workers | New core | Tokio | Ritsu | By the rule, against Tokio |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1,000 busy connections | 8 | 7.3, 7.3, 7.7 | 7.5, 7.5, 7.5 | 8.3, 8.2, 8.7 | as Tokio |
+| | 12 | 10.8, 10.8, 11.4 | 9.4, 9.6, 9.6 | 12.4, 12.3, 13.1 | as Tokio, by 1.12 to 1.18 |
+| | 16 | client too weak | 9.0, 9.2, 9.1 | client too weak | no verdict |
+| Spawn and join on every worker | 8 | 0.9, 0.8, 0.9 | 0.6, 0.7, 0.6 | 1.0, 0.9, 1.0 | as Tokio |
+| | 16 | 0.5, 0.5, 0.5 | 0.3, 0.3, 0.3 | 1.3, 1.4, 1.2 | as Tokio |
+| Ping-pong, a pair for each worker | 8 | 1.8, 1.7, 2.1 | 5.5, 4.9, 6.7 | 0.6, 0.6, 0.7 | no verdict, differs from itself |
+| | 16 | 1.9, 2.4, 2.5 | 1.9, 1.9, 1.9 | 1.3, 1.2, 1.3 | no verdict, differs from itself |
+| Channel, 8 to 8 | 8 | 0.1 | 0.2 | 0.1 | less, 0.51 to 0.52 |
+| | 16 | 0.1 | 0.2 | 0.1 | less, 0.44 to 0.46 |
+
+- **No lock is the limit where counters exist.** With 8 and 12 workers at most
+  0.8% of the replies found a queue held and 0.01% the table of sources, and a
+  worker waited 0.15% of its time for the event queue. The rule asks for 5%.
+- The channel is Ritsu's for the new core and for Ritsu, and async-channel for
+  Tokio. Both of ours lose the same, so the channel is the likely reason, not
+  the core. This cell has no counters, so the rule names no lock.
+- With 16 workers the client was the limit for the new core and Ritsu. The new
+  core sent 3.8 million replies a second then, Tokio 2.5 million.
+- Every core gets slower in spawn and join when all workers do it. 16 workers of the new
+  core finish half as many as one alone. The locks do not explain it.
+- Against Tokio the new core needs 5% to 7% more CPU for a reply with 8 and 12
+  workers, and its p99 is 1.7 to 1.9 times as long.
+- **The shared word of offers is written too often** by the rule: for 1.7% to 4.0% of the
+  replies with 8 and 12 workers, although no worker slept. For half of the
+  replies or more a task moved to another worker.
+- The builds with counters write shared counters themselves. That slows all
+  workers down and can hide some waiting for locks.
+
 ## What a second worker costs
 
 [Run 52279105580](https://github.com/mkusaka/ritsu/actions/runs/52279105580) on
@@ -158,3 +195,4 @@ the premium processor. The jobs on GitHub's runners are free.
 | [52260088285](https://github.com/mkusaka/ritsu/actions/runs/52260088285) | Test, one round | 20 | $0.49 |
 | [52272060247](https://github.com/mkusaka/ritsu/actions/runs/52272060247) | Probe of both machines, premium off | 4 | $0.08 |
 | [52279105580](https://github.com/mkusaka/ritsu/actions/runs/52279105580) | Second worker, five jobs and a refused Ryzen | 92 | $1.75 |
+| [52300935664](https://github.com/mkusaka/ritsu/actions/runs/52300935664) | Early set, three jobs | 51 | $0.96 |
