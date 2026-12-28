@@ -150,6 +150,16 @@ fn refill_measurement() {
             buffers.push(done.buffer);
         }
     };
+    let controlled = std::env::var_os("RITSU_REFILL_CONTROL").is_some();
+    let barrier = |stage: &str| {
+        if controlled {
+            println!("refill:{stage}");
+            io::stdout().flush().unwrap();
+            let mut line = String::new();
+            assert_ne!(io::stdin().read_line(&mut line).unwrap(), 0);
+        }
+    };
+    barrier("pin");
     for _ in 0..256 / width {
         wave();
     }
@@ -171,15 +181,26 @@ fn refill_measurement() {
         assert_eq!(finish(slow).result.unwrap(), 1);
         println!("cached_beside_slow_ns={}", latency.as_nanos());
     } else {
-        const READS: usize = 16384;
+        barrier("start");
+        let mut reads = 0;
         let start = Instant::now();
-        for _ in 0..READS / width {
-            wave();
-        }
+        let elapsed = loop {
+            for _ in 0..256 / width {
+                wave();
+            }
+            reads += 256;
+            let elapsed = start.elapsed();
+            if (controlled && elapsed >= Duration::from_millis(500))
+                || (!controlled && reads == 16384)
+            {
+                break elapsed;
+            }
+        };
         println!(
-            "depth={width} reads={READS} warmup=256 elapsed_ns={}",
-            start.elapsed().as_nanos()
+            "depth={width} reads={reads} warmup=256 elapsed_ns={}",
+            elapsed.as_nanos()
         );
+        barrier("stop");
     }
     driver.shutdown().unwrap();
 }

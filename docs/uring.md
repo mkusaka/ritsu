@@ -135,6 +135,26 @@ Every latency sample passed. B missed both throughput limits. Old/old
 medians alone ranged from 0.9534 to 1.0243, so these runs do not isolate
 an implementation cost. Noise does not waive the limit.
 
+### Second refill comparison: rule fixed before running
+
+Start with six fresh free Ubuntu hosts, one job per host, at most two
+concurrent. Add pairs up to twelve only while either depth has fewer than
+four qualifying hosts. Pin owner and caller to distinct available CPUs if
+possible. At each depth (1 and 32), run 25 triples, rotating A–N–B,
+N–B–A, B–A–N. A and B are separate runs of the same old binary. N is
+new. Each timed sample runs complete waves for at least 0.5 s after warmup.
+Use reads/s. A host counts at a depth only if median B/A is in [0.985,
+1.015]. Its score is median N/√(A×B), taking ratios within each triple.
+Pass each depth if the median score across counting hosts is ≥0.97 and
+none scores below 0.95. Do not discard other samples or round for decisions.
+
+Separately try owner-thread user instructions per read with `perf stat`
+(three samples per binary and depth, alternating order). If fewer than
+four hosts qualify after twelve, use median old/new instruction cost ratios
+across hosts with counters at that depth, requiring ≥0.97. Without those
+counters the result is inconclusive. On a miss, profile depth 1, try at
+most one ordinary-path repair and repeat this rule once on fresh hosts.
+
 ## Gate and concurrent file test
 
 The [executable proof](../crates/ritsu/proofs/uring.rs) checks the Rust
