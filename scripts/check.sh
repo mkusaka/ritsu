@@ -59,7 +59,7 @@ case "${1:-all}" in
     cargo +stable nextest run --locked -p ritsu --features diagnostics --test diagnostics --test diagnostics_hooks
     cargo +stable nextest run --locked -p ritsu-compat --all-features
     # --doc overrides doctest = false. The examples of these sources run in ritsu.
-    cargo +stable test --workspace --exclude ritsu-loom --exclude ritsu-shuttle --exclude ritsu-core-proto --exclude ritsu-core-loom --exclude ritsu-core-shuttle --doc --locked
+    cargo +stable test --workspace --exclude ritsu-loom --exclude ritsu-shuttle --exclude ritsu-core-proto --exclude ritsu-core-loom --exclude ritsu-core-shuttle --features ritsu/process --doc --locked
     cargo +stable run --locked --example hello -p ritsu
     cargo +stable run --locked --example roundtrip -p ritsu
     cargo +stable run --locked --example counter -p ritsu
