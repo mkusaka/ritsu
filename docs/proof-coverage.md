@@ -102,6 +102,36 @@ handle, and `JoinSet` passes its calls on.
   lines of `poll_member` that make the waker.
 - **Open:** a proof that joins these steps, or those of the present handle, to the contract above.
 
+### Receiving several values
+
+[The fair payload root](../crates/ritsu/proofs/fair_payload.rs) checks the
+[production loop](../crates/ritsu/src/channel/many/batch.rs) and the
+[locked transaction](../crates/ritsu/proofs/shared/fair_receive.rs).
+`fair_receive` is shared with the single-value `queued_receive` permission
+proof. It calls `tracked_poll`, the FIFO receive and `supply`. A pending or
+budget-deferred poll preserves the deque and output. The transaction either
+calls `withdraw_live` on a registered cancellation or gives its pending
+invariant back for a later cut. A call without a ticket needs no withdrawal.
+
+On completion the count is the length of the exact FIFO prefix added to
+the old vector and the increase in free places. It is at most the limit
+and zero only for zero limit or closed and empty. While open, the loop
+leaves at least the smaller of the remaining overdue count and the supply
+**after the first grant**. That grant can itself use a reservation. A
+nonempty batch selects the oldest waiting writer exactly when the queue
+started full and a writer was waiting. The remaining pops preserve writer
+coverage without selecting again.
+
+`scripts/check.sh` includes this root in `runtime-proofs`, the
+[wrapper checks](../scripts/fair-queue.py) in `library-proofs` and the
+[loop and writer mutations](../scripts/sync-control.sh) in `io-controls`.
+The async wrapper, fast path and callback order are text checks, not a
+proof of generated future code. As for `recv`, the lock, correspondence
+of set sizes to live tickets, and actual callback execution are outside
+Verus. Intervening operations must preserve the pending invariant. Tests
+exercise real cancellation, close and wake delivery. The proof concerns
+normal returns, not unwinding or allocation failure.
+
 ### Wake handshake
 
 A full worker registers in `Returns` before it parks. Two kinds of proof expand

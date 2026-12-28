@@ -213,6 +213,7 @@ row itself only when new evidence confirms or refines it.
 | 0179 | 2026-12-29 | New core: queue buffers with room from the start | rejected | Two workers spawned 1.37 to 1.63 times as much with 256 places, but neither that nor 512 bytes met the limits that were fixed before, and the small ones were 23 to 34% slower with four workers. | [trial](multicore.md#what-more-workers-gain) |
 | 0180 | 2026-12-29 | Shard optional prototype counters by worker and sample paired timings | adopted | Replace 20 shared increments with single-writer blocks aligned to 128 bytes. At 1 in 64 turns the pair costs about 3 clock reads per 64 publications instead of 3 per turn. | [metrics](task-core-metrics.md) |
 | 0181 | 2026-12-29 | Wake newly admitted readers before retiring a cancelled writer's waker | adopted | With one reader holding the lock, cancelling the queued writer left the next reader with zero wakes until the writer's destructor returned. A drop guard keeps retirement panic-safe if a wake unwinds. Mutex and permit cancellation already return at most one callback. | [blocking wakers](../crates/ritsu-check/tests/cancel_wake.rs) |
+| 0182 | 2026-12-29 | Move the `recv_many` prefix with front pops after one output reservation | adopted | Verus cannot check `extend` over `drain`. The verified loop keeps the same lock counts in all three schedules without changing `recv`. | [batch proof](proof-coverage.md#receiving-several-values) |
 
 ## Sources that disagree
 

@@ -337,18 +337,12 @@ fn queued_receive<T,W>(fifo:&mut VecDeque<PPtr<T>>,limit:usize,closed:bool,
             }
         },
 {
-    let used=fifo.len();
-    let ghost live=readers@.dom().union(r);
-    assert(live.difference(readers@.dom()) =~= r);
-    let turn=tracked_poll(readers,next,ticket,wake,used,closed,reserved,older,left,
-        Ghost(live),Ghost(overdue),Ghost(false));
-    if !turn.2 {
-        return (None,turn.3,turn.4,None,turn.0,turn.5);
-    }
-    match payload_transfer::receive(fifo,closed) {
-        None=>(Some(None),turn.3,None,None,turn.0,turn.5),
-        Some(ptr)=>{
-            let writer=supply(writers,true,used,limit,Ghost(w));
+    let (value,unused,reader,writer,budget,remaining)=fair_receive(fifo,limit,closed,
+        readers,writers,next,ticket,wake,older,reserved,left,Ghost(overdue),Ghost(r),Ghost(w));
+    match value {
+        None=>(None,unused,reader,writer,budget,remaining),
+        Some(None)=>(Some(None),unused,reader,writer,budget,remaining),
+        Some(Some(ptr))=>{
             let tracked item=rights.tracked_pop_front();
             proof {
                 assert(old(rights)[0].pptr()==ptr);
@@ -356,11 +350,8 @@ fn queued_receive<T,W>(fifo:&mut VecDeque<PPtr<T>>,limit:usize,closed:bool,
                     rights[i].pptr()==fifo@[i] && rights[i].is_init() by {
                     assert(old(rights)[i+1].pptr()==old(fifo)@[i+1]);
                 }
-                if closed && writer.is_some() {
-                    assert(old(writers)@.contains_key(writer.unwrap().0));
-                }
             }
-            (Some(Some(ptr.into_inner(Tracked(item)))),turn.3,None,writer,turn.0,turn.5)
+            (Some(Some(ptr.into_inner(Tracked(item)))),unused,reader,writer,budget,remaining)
         }
     }
 }

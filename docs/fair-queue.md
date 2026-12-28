@@ -132,12 +132,14 @@ return, including a cooperative yield. One completed nonzero-limit call
 costs one budget unit. Choose a modest limit to bound work under the lock.
 
 Only the first pop can leave a full queue. It starts the [writer chain](#one-waiting-sender-after-another)
-after unlock, not a broadcast. The existing retry and drop paths and their
-proofs are unchanged. The extra drain, its reservation arithmetic and its
-composition with the writer chain are tested, not proved. The generated
-checks allow shorter nonempty prefixes while open because the FIFO model
+after unlock, not a broadcast. The [batch proof](proof-coverage.md#receiving-several-values)
+uses the first receive's retry, withdrawal and writer selection. The
+[production loop](../crates/ritsu/src/channel/many/batch.rs) reserves output
+space once, then moves values from the front without another lock. Verus
+can check those steps but not `extend` over a deque drain. The generated
+checks allow shorter nonempty prefixes while open because their FIFO model
 does not track overdue tickets. `overdue_readers_keep_their_share` checks
-the exact boundary.
+the reservation count against real tickets.
 
 `cargo +stable test -p ritsu --test recv_many counts -- --nocapture` sends
 1,000 messages through 128 places. Each round polls each runnable endpoint

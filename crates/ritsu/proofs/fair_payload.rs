@@ -1,6 +1,9 @@
 // Compose the FairQueue reservation logic with the actual deque,
 // subscription poll, writer eligibility and observer movement. The
 // enclosing mutex is held throughout each transaction.
+#![feature(proc_macro_hygiene)]
+#[path = "../src/channel/many/batch.rs"]
+mod batch;
 mod quota { include!("../../verus-async/proofs/budget.rs"); }
 #[path = "../src/channel/wake_pair.rs"]
 mod wake_pair;
@@ -14,6 +17,7 @@ include!("shared/withdraw_input.rs");
 include!("../src/close_channel.rs");
 include!("../src/channel/drop_retry.rs");
 include!("shared/fair_slots.rs");
+include!("shared/fair_receive.rs");
 include!("../../verus-async/temporal/registered_observers.rs");
 include!("shared/observer_handoff.rs");
 include!("shared/fair_observers.rs");
@@ -638,6 +642,7 @@ fn tracked_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Opti
         old(ticket).is_some() && !out.2 ==> *final(ticket)==*old(ticket),
         out.1 ==> *final(ticket)==*old(ticket),
         !out.1 && !out.2 ==> final(ticket).is_some(),
+        remove_ticket(out.5@,*final(ticket))==remove_ticket(overdue,*old(ticket)),
         out.2 ==> final(ticket).is_none() && final(waiting)@==old(waiting)@
             && *final(next)==*old(next) && out.3==Some(wake) && out.4.is_none()
             && out.5@==remove_ticket(overdue,*old(ticket)),
@@ -674,6 +679,10 @@ fn tracked_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Opti
         } else {
             assert(!live.contains(*old(next)));
         }
+        if old(ticket).is_none() && !out.1 && !out.2 {
+            assert(!overdue.contains(*old(next)));
+        }
+        assert(remove_ticket(out.5@,*ticket) =~= remove_ticket(overdue,*old(ticket)));
         assert(waiting@.dom().subset_of(now));
         assert(out.5@.subset_of(now));
         match out.4 {

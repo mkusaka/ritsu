@@ -1,3 +1,5 @@
+mod batch;
+
 use super::{wake_committed, Consumers, Receiver, SingleReceiver};
 
 impl<T> Receiver<T> {
@@ -42,14 +44,11 @@ impl<T> Consumers<T> {
                 } else {
                     state.readers.unreserved(left)
                 };
-                let extra = free.min(limit - 1);
-                out.reserve(1 + extra);
-                out.push(first);
-                if extra != 0 {
-                    out.extend(state.queue.drain(..extra));
-                    shared.hint.publish(shared.limit, left - extra);
+                let count = batch::append(&mut state.queue, out, first, free, limit);
+                if count > 1 {
+                    shared.hint.publish(shared.limit, state.queue.len());
                 }
-                (1 + extra, writer)
+                (count, writer)
             })
         })
         .await;
