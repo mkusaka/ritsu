@@ -117,13 +117,14 @@ impl<U> Timers<U> {
 
     /// Replace the waker. Returns false if the timer has fired.
     pub(crate) fn renew(&self, alarm: Alarm, waker: &Waker) -> bool {
+        let owned = waker.clone();
         let mut old = None;
         let mut waiting = self.stores[alarm.store].waiting.lock().unwrap();
         let Some(slot) = waiting.timers.get_mut(&alarm.key) else {
             return false;
         };
         if !slot.will_wake(waker) {
-            old = Some(std::mem::replace(slot, waker.clone()));
+            old = Some(std::mem::replace(slot, owned));
         }
         drop(waiting);
         drop(old);
