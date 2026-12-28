@@ -1,6 +1,6 @@
 //! Load generator for the echo servers of perf/baseline, for many workers.
 //!
-//!     multicore_client ADDRESS CONNECTIONS PAYLOAD closed|RATE WARM_MS WINDOW_MS THREADS
+//!     multicore_client ADDRESS CONNECTIONS PAYLOAD closed|RATE|LOW-HIGH WARM_MS WINDOW_MS THREADS
 //!
 //! It follows the protocol of defaults_client: it prints `connected`, waits
 //! for `go`, and prints `begin` and `end` around the window. Each thread has its
@@ -11,6 +11,8 @@
 //! request that could not be sent on time because the reply before it was late is
 //! measured from its scheduled time. If only the client was late, the request is
 //! measured from its real start, and the delay is reported as lag.
+//!
+//! LOW-HIGH are two rates in turn, 50 ms each, starting with the low one.
 //!
 //! It also says what a judge needs to trust it: the CPU time of each thread, the
 //! lag, and the replies in both halves of the window.
@@ -26,14 +28,50 @@ use std::{
 };
 
 const DRAIN: Duration = Duration::from_secs(15);
+/// How long each rate of a changing load lasts.
+const PHASE: Duration = Duration::from_millis(50);
+
+/// The times of paced requests, counted over all connections.
+#[derive(Clone, Copy)]
+struct Schedule {
+    /// Requests in a phase of each rate.
+    phases: [u64; 2],
+}
+impl Schedule {
+    fn parse(load: &str) -> Self {
+        let (low, high) = load.split_once('-').unwrap_or((load, load));
+        let phases = [low, high].map(|rate| {
+            let requests = rate.parse::<u64>().unwrap() * PHASE.as_millis() as u64;
+            // The first request of a phase is then due exactly when the phase begins.
+            assert!(
+                requests > 0 && requests.is_multiple_of(1000),
+                "whole requests in a phase"
+            );
+            requests / 1000
+        });
+        Self { phases }
+    }
+    /// When a request is due, from the start of the load.
+    fn due(&self, number: u64) -> Duration {
+        let [low, high] = self.phases;
+        let (rounds, rest) = (number / (low + high), number % (low + high));
+        let (before, index, requests) = if rest < low {
+            (0, rest, low)
+        } else {
+            (1, rest - low, high)
+        };
+        let phase = PHASE.as_nanos() as u64;
+        Duration::from_nanos((rounds * 2 + before) * phase + index * phase / requests)
+    }
+}
 
 #[derive(Clone)]
 struct Options {
     address: String,
     connections: usize,
     payload: usize,
-    /// Requests per second over all connections. Zero is a closed loop.
-    rate: f64,
+    /// None is a closed loop.
+    schedule: Option<Schedule>,
     warm: Duration,
     window: Duration,
     threads: usize,
@@ -203,17 +241,13 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
         lag: Histogram::new(),
         busy: 0.0,
     };
-    let period = (options.rate > 0.0)
-        .then(|| Duration::from_secs_f64(options.connections as f64 / options.rate));
-    // Requests are spread over the period. All connections have the same one, so
-    // their order never changes.
+    // The connections take turns, so each thread knows the numbers of its requests.
     let due = |turn: usize| {
-        let period = period.unwrap();
-        let share = ids[turn % ids.len()] as f64 / options.connections as f64;
-        zero + period.mul_f64((turn / ids.len()) as f64 + share)
+        let number = turn / ids.len() * options.connections + ids[turn % ids.len()];
+        zero + options.schedule.unwrap().due(number as u64)
     };
     let mut turn = 0;
-    if period.is_none() {
+    if options.schedule.is_none() {
         for (token, peer) in peers.iter_mut().enumerate() {
             start(peer, &poll, token, Instant::now());
         }
@@ -233,7 +267,7 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
             assert!(now < end + DRAIN, "a reply never arrived");
         }
         let mut timeout = Some(Duration::from_millis(100));
-        if period.is_some() && now < end && !ids.is_empty() {
+        if options.schedule.is_some() && now < end && !ids.is_empty() {
             while due(turn) <= now {
                 let time = due(turn);
                 let token = turn % ids.len();
@@ -285,7 +319,7 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
             if done >= end {
                 continue;
             }
-            if period.is_none() {
+            if options.schedule.is_none() {
                 start(peer, &poll, token, done);
             } else if let Some(time) = peer.owed.pop_front() {
                 start(peer, &poll, token, time);
@@ -310,18 +344,14 @@ fn say(line: &str) {
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [address, connections, payload, load, warm, window, threads] = &args[..] else {
-        panic!("usage: ADDRESS CONNECTIONS PAYLOAD closed|RATE WARM_MS WINDOW_MS THREADS");
+        panic!("usage: ADDRESS CONNECTIONS PAYLOAD closed|RATE|LOW-HIGH WARM_MS WINDOW_MS THREADS");
     };
     let millis = |text: &String| Duration::from_millis(text.parse().unwrap());
     let options = Options {
         address: address.clone(),
         connections: connections.parse().unwrap(),
         payload: payload.parse().unwrap(),
-        rate: if load == "closed" {
-            0.0
-        } else {
-            load.parse().unwrap()
-        },
+        schedule: (load != "closed").then(|| Schedule::parse(load)),
         warm: millis(warm),
         window: millis(window),
         threads: threads.parse().unwrap(),
@@ -369,6 +399,24 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_request_follows_from_the_phase_of_the_last() {
+        for (load, low, high) in [("5000-960000", 5_000, 960_000), ("20000", 20_000, 20_000)] {
+            let schedule = Schedule::parse(load);
+            let mut wanted = 0u64;
+            for number in 0..200_000 {
+                let got = schedule.due(number).as_nanos() as u64;
+                // Adding up periods of whole nanoseconds loses up to one for each request of a phase.
+                assert!(
+                    wanted.abs_diff(got) <= 1,
+                    "{number}: {got} instead of {wanted}"
+                );
+                let rate = if got / 50_000_000 % 2 == 0 { low } else { high };
+                wanted = got + 1_000_000_000 / rate;
+            }
+        }
+    }
 
     #[test]
     fn percentiles_are_within_one_percent() {

@@ -151,6 +151,10 @@ class Plan(unittest.TestCase):
                 self.assertLess(cell["conns"], 8192)
         self.assertIn("5,000", measure.plan_text())
 
+    def test_early_set(self):
+        names = {cell["name"] for cell in measure.cells(measure.EARLY["workers"], {})} | {case[0] for case in measure.small((1,))}
+        self.assertLessEqual(set(measure.EARLY["cells"]), names)
+
     def test_loads_that_grow(self):
         rates = {(8, "tenth"): 80_000, (8, "half"): 400_000}
         loads = {cell["name"]: cell["load"] for cell in measure.cells((8,), rates)}

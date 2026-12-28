@@ -47,6 +47,17 @@ MOST_BUSY, MOST_LAG, MOST_STEAL, MOST_DRIFT = 0.9, 100, 0.01, 0.1
 JOBS, SPREAD = 3, 10
 # Loads that grow with the workers, as parts of what Tokio reached in a trial before the first round.
 SHARES = {"tenth": 0.1, "half": 0.5}
+# Requests/s of the load that jumps. The low one does not grow, because the cell asks how fast the other workers join.
+LOW, HIGH = 5000, 60_000
+# A smaller set that shows early whether a design scales at all.
+EARLY = {
+    "runtimes": ("ritsu", CORE, "tokio"), "workers": (1, 8, 16), "rounds": 10,
+    "cells": ("closed, 1,000", "5,000/s, 64", "a half of the maximum, 64 each", "one blocked worker",
+              "spawn and join, one task", "spawn and join, every worker", "ping-pong, one pair",
+              "ping-pong, a pair for each worker", "channel, 8 to 8"),
+}
+# The cells in which every worker is busy show the waits for locks.
+TRACED = ("closed, 64 each", "closed, 1,000")
 PLAN = f"""The servers run W worker threads on W physical cores of one NUMA node, one hardware thread of each. The
 client has other whole cores, all their hardware threads. One more core is left to the system.
 
@@ -69,6 +80,10 @@ client has other whole cores, all their hardware threads. One more core is left 
 - p99.9 at 5,000 requests/s rests on 10 requests for each sample. It is shown and never judged.
 - Paced loads that grow with the workers are {SHARES['tenth']:.0%} and {SHARES['half']:.0%} of the replies/s of Tokio with 64 connections for each
   worker, from two trials before the first round. All runtimes get the same rate.
+- The jumping load has {LOW:,} requests/s for 50 ms, then {HIGH:,} for each worker for 50 ms. If the client is late with more
+  than 1% of the requests at some number of workers, that number has no verdict, for any runtime.
+- Go has no server for the irregular long requests.
+- **The early set** has {EARLY['rounds']} rounds, no Go, {', '.join(map(str, EARLY['workers']))} workers and the cells marked below. All other rules are the same.
 - Counters and traces come from separate runs after the last round. No time is ever taken from them.
 """
 
@@ -96,6 +111,9 @@ def cells(workers, rates):
             add("one blocked worker", 64, "5000", "block")
         if w >= 8:
             add("half of the workers blocked", 64, "5000", "block", w // 2)
+        add("jumping load", 1000, f"{LOW}-{HIGH * w}")
+        add("one long request in 200", 64, "20000", "spike200")
+        add("one long request in 2,000", 64, "20000", "spike2000")
     return found
 
 
@@ -458,6 +476,9 @@ def run(arguments):
     info["rates"] = {f"{w} {share}": rate for (w, share), rate in rates.items()}
     (arguments.out / "machine.json").write_text(json.dumps(info, indent=1))
     todo = [("socket", cell) for cell in cells(workers, rates)] + [("small", case) for case in small(workers)]
+    if arguments.early:
+        todo = [(kind, item) for kind, item in todo if (item["name"] if kind == "socket" else item[0]) in EARLY["cells"]]
+    measured = {(item["name"], item["workers"]) for kind, item in todo if kind == "socket"}
     if arguments.only:
         todo = [(kind, item) for kind, item in todo if re.search(arguments.only, item["name"] if kind == "socket" else item[0])]
     failures, longest = 0, 0.0
@@ -477,8 +498,10 @@ def run(arguments):
                 break
             for kind, item in todo:
                 name, w = (item["name"], item["workers"]) if kind == "socket" else (item[0], item[2])
-                runtimes = [*RUNTIMES]
-                if kind == "socket" and w > 1 and name in ("closed, 1,000", "20,000/s, 1,000"):
+                runtimes = [*(EARLY["runtimes"] if arguments.early else RUNTIMES)]
+                if kind == "socket" and item["mode"].startswith("spike") and "go" in runtimes:
+                    runtimes.remove("go")
+                if not arguments.early and kind == "socket" and w > 1 and name in ("closed, 1,000", "20,000/s, 1,000"):
                     runtimes.append(ONE)
                 turn = number % len(runtimes)
                 for runtime in runtimes[turn:] + runtimes[:turn]:
@@ -493,15 +516,17 @@ def run(arguments):
             print(f"Round {number + 1}: {longest:.0f} s, {(time.monotonic() - started) / 60:.1f} min in all", flush=True)
         if not arguments.quick:
             for cell in cells(workers, rates):
-                if cell["name"] in ("closed, 64 each", "5,000/s, 64"):
+                if (cell["name"], cell["workers"]) not in measured:
+                    continue
+                if cell["name"] in (*TRACED, "5,000/s, 64"):
                     try:
                         _, counted, replies = sample(cell, CORE, options, counters=True)
                         store(cell["name"], cell["workers"], CORE, "counters",
                               {f"count_{name}_per_reply": value / replies for name, value in counted.items()})
                     except (defaults.Failure, subprocess.SubprocessError) as error:
                         print(f"No counters for {cell['name']}, {cell['workers']} workers: {error}", flush=True)
-                if cell["name"] == "closed, 64 each" and LINUX and not arguments.no_trace:
-                    for runtime in RUNTIMES:
+                if cell["name"] in TRACED and LINUX and not arguments.no_trace:
+                    for runtime in EARLY["runtimes"] if arguments.early else RUNTIMES:
                         try:
                             store(cell["name"], cell["workers"], runtime, "trace", locks(cell, runtime, options))
                         except (defaults.Failure, subprocess.SubprocessError, RuntimeError, OSError) as error:
@@ -642,9 +667,9 @@ def report_text(folders):
                 texts = ["not judged" if rare else final(jobs, cell, w, other, metric) for other in ("tokio", "ritsu")]
                 lines.append(f"| {cell} | {w} | {NAMES[metric]} | " + " | ".join(show(value((cell, w, name), metric)) for name in names)
                              + " | " + " | ".join(texts) + " |")
-        lines += ["", "### Scaling", "", "Replies/s with 64 connections for each worker, and operations/s of the small tests, for each worker, "
+        lines += ["", "### Scaling", "", "Replies/s of closed loops, and operations/s of the small tests, for each worker, "
                   "relative to the smallest number of workers. A star marks closed loops in which the client was the limit in most samples.", ""]
-        scaled = ("closed, 64 each", "spawn and join, every worker", "ping-pong, a pair for each worker")
+        scaled = ("closed, 64 each", "closed, 1,000", "spawn and join, every worker", "ping-pong, a pair for each worker")
         counts = sorted({w for cell, w in places if cell in scaled})
         lines += ["| Cell | Runtime | " + " | ".join(map(str, counts)) + " |", "| --- | --- |" + " ---: |" * len(counts)]
         for cell in scaled:
@@ -674,17 +699,18 @@ def report_text(folders):
 
 
 def plan_text(workers=WORKERS):
-    lines = ["## Rules, fixed before the run", "", PLAN, "| Cell | Workers | Connections | Load | Background |", "| --- | --- | --- | --- | --- |"]
+    lines = ["## Rules, fixed before the run", "", PLAN, "| Cell | Workers | Connections | Load | Background | Early set |", "| --- | --- | --- | --- | --- | --- |"]
+    early = lambda name: "yes" if name in EARLY["cells"] else ""
     listed = {}
     for cell in cells(workers, {}):
         listed.setdefault(cell["name"], []).append(cell)
     for name, group in listed.items():
         conns = sorted({cell["conns"] for cell in group})
-        load = "closed loop" if group[0]["load"] == "closed" else "see above" if group[0]["load"] == "0" else f"{int(group[0]['load']):,} requests/s"
-        noise = "" if group[0]["mode"] == "plain" else "blocks for 50 ms, then sleeps for 50 ms"
-        lines.append(f"| {name} | {', '.join(str(cell['workers']) for cell in group)} | {', '.join(map(str, conns))} | {load} | {noise} |")
+        load = "closed loop" if group[0]["load"] == "closed" else "see above" if group[0]["load"] == "0" or "-" in group[0]["load"] else f"{int(group[0]['load']):,} requests/s"
+        noise = "" if group[0]["mode"] == "plain" else "a long one computes for 1 to 5 ms" if group[0]["mode"].startswith("spike") else "blocks for 50 ms, then sleeps for 50 ms"
+        lines.append(f"| {name} | {', '.join(str(cell['workers']) for cell in group)} | {', '.join(map(str, conns))} | {load} | {noise} | {early(name)} |")
     for name in dict.fromkeys(case[0] for case in small(workers)):
-        lines.append(f"| {name} | {', '.join(map(str, workers))} | | | |")
+        lines.append(f"| {name} | {', '.join(map(str, workers))} | | | | {early(name)} |")
     return "\n".join(lines) + "\n"
 
 
@@ -694,14 +720,17 @@ def main():
     parser.add_argument("folders", nargs="*", type=Path)
     parser.add_argument("--out", type=Path, default=Path("multicore-results"))
     parser.add_argument("--minutes", type=float, default=60, help="no round starts that would end later")
-    parser.add_argument("--rounds", type=int, default=ROUNDS)
-    parser.add_argument("--workers", type=lambda text: [int(part) for part in text.split(",")], default=list(WORKERS))
+    parser.add_argument("--early", action="store_true", help="the smaller set")
+    parser.add_argument("--rounds", type=int)
+    parser.add_argument("--workers", type=lambda text: [int(part) for part in text.split(",")], )
     parser.add_argument("--only", default="", help="regular expression for the cells")
     parser.add_argument("--commit", default="unknown")
     parser.add_argument("--shared", action="store_true", help="only test the script on a machine that is too small")
     parser.add_argument("--quick", action="store_true", help="without counters and traces")
     parser.add_argument("--no-trace", action="store_true")
     options = parser.parse_args()
+    options.rounds = options.rounds or (EARLY["rounds"] if options.early else ROUNDS)
+    options.workers = options.workers or list(EARLY["workers"] if options.early else WORKERS)
     if options.work == "plan":
         print(plan_text())
     elif options.work == "probe":
