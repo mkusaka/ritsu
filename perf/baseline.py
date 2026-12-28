@@ -501,7 +501,10 @@ def prototype_counts(options):
                 calls = sum(twice.values()) - sum(once.values())
                 rows.append((f"system_calls/{metric}", name, calls / n))
     for name in names:
-        waits = run(*program("probe", name), "rescue", 2000, timeout=300).strip().split(",")
+        # Each round waits for one look at the others, so a rare look gets fewer rounds.
+        look = next((int(part) for part in name.partition("@")[2].split(":") if part.isdigit()), 1000)
+        rounds = min(2000, max(100, 200_000_000 // look))
+        waits = run(*program("probe", name), "rescue", rounds, timeout=300).strip().split(",")
         rows += [(f"rescue/{part}/us", name, float(value)) for part, value in zip(("p50", "p99", "p99.9"), waits)]
         waits = run(*program("probe", name), "gap", 1000, timeout=300).strip().split(",")
         rows += [(f"socket_after_the_waiter_left/{part}/us", name, float(value))

@@ -269,7 +269,7 @@ mod on_proto {
         };
         let runtime = Builder::new(workers)
             .watch(every)
-            .sizes(size("PROTO_HAUL", usize::MAX), size("PROTO_BATCH", 128))
+            .sizes(size("PROTO_HAUL", 32), size("PROTO_BATCH", 128))
             .level(size("PROTO_LEVEL", 1) == 1)
             .build()
             .unwrap();

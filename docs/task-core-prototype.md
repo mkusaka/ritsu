@@ -151,7 +151,7 @@ wakes itself are in a queue without a lock. See the rules at the top of
 | --- | --- |
 | Spawn or wake on a worker | It stays there. A sleeper is called only if a task waits behind another one |
 | Wake from outside | The workers in turn. The chosen one is woken if it sleeps |
-| Search | Half of a queue, [without a limit](#why-the-p99-with-1000-connections-was-high). While one worker searches, no other is called |
+| Search | Half of a queue, at most 32. Busy workers [even out](#results-of-the-third-round) longer queues. While one worker searches, no other is called |
 | Long poll | Every worker looks at the others once in a millisecond. An idle one takes any waiting task, a busy one helps only a worker that is still in the same turn. One sleeper keeps this limit while anyone is awake, see [duty.rs](../crates/ritsu-core-proto/src/duty.rs) |
 | Idle process | No periodic wakes. The watching sleeper has no limit while all sleep |
 | End of a worker | It refuses new tasks, aborts those in its list and stays until its queue is empty and its pinned tasks are gone. Later wakes go to other workers, or destroy the task if none is left |
@@ -720,3 +720,57 @@ and an atomic operation counts as one instruction, although it takes longer.
   over the queue without a lock, the table of local futures, the word of the task and the loop of the worker.
 - So reusing allocations could save at most 7% of the instructions. It is not built.
 
+### Results of the third round
+
+All at `87bdc45b`, after a [complete run of Checks](https://github.com/mkusaka/ritsu/actions/runs/52175800177) there:
+[threads](https://github.com/mkusaka/ritsu/actions/runs/52179400166),
+[watch](https://github.com/mkusaka/ritsu/actions/runs/52180863417) and
+[four cells](https://github.com/mkusaka/ritsu/actions/runs/52187456791).
+Files: [watch](../perf/prototype-52180863417.csv), [cells](../perf/prototype-52187456791.csv).
+
+**Price of the watch.** Ratios to Ritsu, six hosts:
+
+| | Look each 1 ms | 2 ms | 1 s | Tokio |
+| --- | ---: | ---: | ---: | ---: |
+| CPU, 5,000 requests/s | 1.10 | 1.08 | **1.04** | 1.04 |
+| CPU, 20,000 requests/s, 64 connections | 1.04 | 1.02 | 0.98 | 0.99 |
+| CPU, 20,000 requests/s, 1,000 connections | 1.04 | 1.03 | 1.00 | 1.04 |
+| CPU, the same, all on one worker of Ritsu | 1.41 | 1.39 | 1.35 | 1.39 |
+| p99, 64 busy connections, 64 bytes | 1.10 | 1.08 | 1.05 | 1.22 |
+| p99, 64 busy connections, 16 KiB | 1.06 | 1.07 | 1.06 | 1.24 |
+| p99, 5,000 requests/s | 1.10 | 1.09 | 1.11 | 1.19 |
+
+- **The promise of a millisecond explains the CPU at 5,000 requests/s,** by the rule. It costs 1.1 µs of 15.6 for each
+  reply. Looking each 2 ms saves 0.5 µs, but then a task waits up to 2.07 ms at p99, over the limit.
+- **All connections on one worker:** the prototype costs the same as Tokio. Traced, its two workers sleep 0.24 times for
+  each reply and the one of Ritsu 0.08 times. So the reading is not refuted that spreading a small load costs
+  sleeps. It is not proved to be the whole difference.
+- **64 connections:** still missed without tracing. On the three Intel hosts it is 1.17 to 1.28 with 64 bytes, on the
+  three AMD hosts 0.95 to 1.02. No host was an EPYC 7763, so the question about that type stays open. Tokio is
+  at 1.18 to 1.26 on all six.
+- **The second reading is refuted** as a cause at 5,000 requests/s. The watcher can rest once in two looks at most, and a
+  lone busy connection has 0.07 futex calls for each reply. The 8 calls of a lone request come from `strace`, which
+  makes each request slow enough for a rest in between. With requests that far apart they are real.
+
+**Four cells.** p99 with 1,000 connections, eight hosts:
+
+| | 64 bytes | 16 KiB | By the rule |
+| --- | ---: | ---: | --- |
+| No limit to 32, both with even queues | 0.99 | 1.04 | No win, and not without effect: **the limit is 32** |
+| Even to uneven queues, both with 32 | 0.96 | 0.94 | **Even queues stay** |
+
+With both, all connections on one worker of Ritsu reach the replies/s of Tokio, and no p99 of the skew scenarios
+is more than 1.02 of that before.
+
+**The check that failed in the second run** was a probe that waits for a look in each round. With a look once in a second
+2,000 rounds take over half an hour, and its limit is 300 s. That it is no lost wake was counted, with two workers:
+
+| 100 rounds, a look each second | Ran on the other worker | A limit ended | A call | Longest wait |
+| --- | ---: | ---: | ---: | ---: |
+| One task behind a blocked one, the case of the probe | 100 | 100 | 0 | 1,005 ms |
+| Two tasks behind a blocked one | 100 | 0 | 100 | 1.0 ms |
+| A spawn from outside | | 0 | 0 | 3.2 ms |
+| A timer | | 1 | 100 | 3.5 ms |
+
+The first case needs the look in every round, and only that one, as the rules say. A test now runs the others with a
+look after an hour.

@@ -345,6 +345,35 @@ fn local_tasks_stay_on_their_worker() {
     });
 }
 
+/// The look at the others would hide a lost wake for a millisecond. Here it comes after an
+/// hour, so whatever waits for it hangs. Only a single task behind a blocked one needs it.
+#[test]
+fn nothing_but_a_lone_task_behind_a_blocked_one_needs_the_look() {
+    within(|| {
+        let every = Some(Duration::from_secs(3600));
+        let runtime = Builder::new(2).watch(every).build().unwrap();
+        for round in 0..if cfg!(miri) { 3 } else { 300 } {
+            // Workers that just fell asleep and such that rest.
+            thread::sleep(Duration::from_micros(round * 37 % 2000));
+            block_on(runtime.spawn(async {})).unwrap();
+            // Two tasks behind a blocked one. A sleeper is called for them.
+            block_on(runtime.spawn(async {
+                let (done, first) = mpsc::channel();
+                for _ in 0..2 {
+                    let done = done.clone();
+                    let child = async move { drop(done.send(())) };
+                    Spawner::current().unwrap().spawn(child).detach();
+                }
+                first.recv().unwrap();
+            }))
+            .unwrap();
+            let nap = ritsu_core_proto::source::sleep(Duration::from_micros(round * 53 % 1500));
+            block_on(runtime.spawn(nap)).unwrap();
+        }
+        runtime.shutdown(LIMIT).unwrap();
+    });
+}
+
 #[test]
 fn local_and_movable_tasks_take_turns() {
     within(|| {

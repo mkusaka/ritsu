@@ -40,9 +40,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Tasks taken from another worker at once. Half of its queue, without a smaller limit: a
-/// worker with a short queue serves new events before the old ones of the other.
-const HAUL: usize = usize::MAX;
+/// The most tasks taken from another worker at once, half of its queue otherwise. Busy workers
+/// even out longer queues at their next look, see `level`.
+const HAUL: usize = 32;
 /// Events taken from the kernel at once.
 const BATCH: usize = 128;
 /// Turns after which a worker without sockets and timers reads the clock.

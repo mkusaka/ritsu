@@ -91,9 +91,9 @@ charges and its sockets do not change.
   beside 32 others, but raised that of the others from 2.9 to 37 µs. The slot is a
   second variant. If it is used, other workers can steal it. Tokio's is private, and
   a task there waits while its worker is stuck, which breaks invariant 7.
-- An idle worker takes half of a FIFO. The first version took at most 32, which came from
-  a review without a measurement and made p99 worse, see the
-  [cause](task-core-prototype.md#why-the-p99-with-1000-connections-was-high). A spawn or wake on a worker stays there,
+- An idle worker takes half of a FIFO, at most 32. That alone left unequal queues and a
+  [high p99](task-core-prototype.md#why-the-p99-with-1000-connections-was-high), so busy workers
+  now even theirs out at each look. A spawn or wake on a worker stays there,
   and a sleeper is told only if a task waits behind another one.
 - **Changed after the first version:** that rule alone breaks invariant 7. A single task
   that is queued during a long poll tells nobody, and a sleeper without a limit never

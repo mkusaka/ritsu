@@ -11,22 +11,22 @@ places of the [baseline](baseline.md) and halves the memory of an idle task. It 
 limits that were fixed in advance, and you have to accept those or ask for more work. The
 [conditions](#conditions-before-the-core-is-replaced) come first.
 
-## Update after the second round
+## Update after the third round
 
-The tables below are from the first round. Two more complete runs and one of latencies followed, with rules
-fixed before, see the [results](task-core-prototype.md#results).
+The tables below are from the first round. Three rounds followed, each with rules fixed before, see the
+[results](task-core-prototype.md#results-of-the-third-round).
 
-| Miss | State | Now |
+| Miss | State | Now, as a ratio to Ritsu |
 | --- | --- | --- |
-| p99, 1,000 connections, 16 KiB | **Removed** | 0.94, 1.02 and 1.02 of Ritsu. The cause was a limit of 32 for stolen tasks |
-| p99, 1,000 connections, 64 bytes | Mostly removed, but not by the rule | 1.07, 1.02 and 1.02, from 1.23 and 1.32 |
-| p99, 64 connections | Unknown. A shared event queue fits, and Tokio is no better | 1.31, 1.00 and 1.02 with 64 bytes, 1.29, 1.03 and 1.00 with 16 KiB. It is bad mostly on one type of host |
-| CPU at 5,000 requests/s | Unknown | 1.07 and 1.16 |
-| Local tasks | Unknown in part. A second allocation is the price of no unsafe code there | 1.58 and 1.30, still faster than Tokio for one task |
-| System calls of a lone request and of a wake from outside | Structural with these rules for the helper | 8.0 against 6.2, and 4.2 against 2.1 |
+| p99, 1,000 connections | **Removed with 16 KiB.** With 64 bytes by a small margin not | 1.02 and 1.02 in both complete runs, 0.94 and 1.07 in the traced one. Even queues came after that and lower it by 4 and 6% |
+| CPU at 5,000 requests/s | **Structural.** It is the price of helping within a millisecond | 1.10 on six hosts, 1.04 without that promise, like Tokio |
+| p99, 64 connections | Not removed. Tokio is worse | 1.10 and 1.06. It is missed on Intel hosts and met on the AMD hosts of that run |
+| Local tasks | Explained: a turn of a task costs more. The second allocation is a small part | 1.58 and 1.30, still faster than Tokio for one task |
+| CPU, one worker could carry the load | Not removed. The same as Tokio | 1.41 on six hosts |
+| System calls of rare requests and of a wake from outside | Structural with these rules for the helper | 8.0 against 6.2, and 4.2 against 2.1 |
 
-The recommendation does not change: the design, but not yet this code. For unsafe code, typed rights now win by the
-rule: three unsafe places, and no measurable cost in the server load.
+The recommendation does not change: the design, but not yet this code. For unsafe code, typed rights won by the rule:
+three unsafe places, and no measurable cost in the server load.
 
 ## Limits
 
@@ -142,7 +142,7 @@ The prototype still lacks features, see below, so the difference will shrink.
 | Question | My suggestion |
 | --- | --- |
 | Adopt the design? | Yes, after the conditions |
-| Accept +11 to +13% CPU at a low load? | Yes, for a helper within a millisecond |
+| Accept about 10% more CPU at 5,000 requests/s? | Yes. It is the price of a helper within a millisecond, and without it the prototype is like Tokio |
 | Accept a higher p99 with 64 busy connections? | Yes. It is not above Tokio |
 | And with 1,000? | Not yet. First find the cause |
 | Which variant of unsafe code? | One operation, although it fails the rule for spawn and join |
