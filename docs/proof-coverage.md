@@ -94,9 +94,12 @@ handle, and `JoinSet` passes its calls on.
   handle keeps the right and signals once later. If it is there, the handle has not signalled and never will.
   Then no child is lost, no key is in the queue twice, and `join_next` finds a child for each key.
   [children-proof.py](../scripts/children-proof.py) puts ten wrong rules into the file. All are refused.
-- **Open:** that the two handles keep this contract. The steps of the present one are proved in the first proof,
-  but not yet as this contract. The one of the new task core is tested by
-  [group_check.rs](../crates/ritsu-core-proto/tests/group_check.rs).
+- **For the handle of the new task core** the steps are proved on the compiled text of
+  [rights.rs](../crates/ritsu-core-proto/src/task/rights.rs): it waits only with a waker in its cell, the end of the task
+  returns what lies there exactly once, and after the end the next poll returns the output. Only
+  reviewed and [tested](../crates/ritsu-core-proto/tests/group_check.rs): that task.rs calls the waker it gets, and the few
+  lines of `poll_member` that make the waker.
+- **Open:** a proof that joins these steps, or those of the present handle, to the contract above.
 
 ### Wake handshake
 

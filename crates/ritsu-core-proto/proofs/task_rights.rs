@@ -7,6 +7,10 @@
 // Also what the cells hold: while the handle waits there is a waker to call, and whoever ends
 // the task gets it exactly then. After the end the stage holds the output, and whoever ends a
 // task without a handle gets it to drop it. `rings` and `has_output` stand for that, for any type.
+//
+// The steps of the handle and of the end, `wait`, `forget` and `end`: the handle waits only with a
+// waker in its cell, and the end returns what lies there, once. Whoever has seen that the task
+// is done gets the output at the next poll, because that never changes again.
 // scripts/rights-proof.py changes rights.rs to wrong rules. All are refused.
 //
 // Replaced here, because Verus has no model of them:
@@ -27,6 +31,7 @@ use vstd::cell::pcell::{PCell, PointsTo};
 use vstd::cell::CellId;
 use vstd::invariant::*;
 use vstd::resource::ghost_var::*;
+use vstd::resource::map::{GhostMapAuth, GhostPersistentPointsTo};
 use vstd::resource::Loc;
 
 #[path = "../src/state.rs"]
@@ -96,8 +101,15 @@ pub uninterp spec fn rings<W>(waker: W) -> bool;
 // The stage holds the output.
 pub uninterp spec fn has_output<S>(stage: S) -> bool;
 
+// For the cell of a handle that means: there is a waker.
+#[verifier::external_body]
+pub broadcast axiom fn some_rings<K>(waker: Option<K>) ensures #[trigger] rings(waker) == (waker is Some);
+
 // What the handle knows. Nobody else changes it.
 pub ghost struct View { pub alive: bool, pub waiting: bool, pub taken: bool, pub out: bool }
+
+// The task has ended. That never changes again, so this can be kept.
+pub type Ended = GhostPersistentPointsTo<(), ()>;
 
 // What a caller has in its hands during an operation.
 pub tracked struct Purse<S, W> {
@@ -105,10 +117,11 @@ pub tracked struct Purse<S, W> {
     pub run: Option<GhostVar<bool>>,
     pub waker: Option<PointsTo<W>>,
     pub view: Option<GhostVar<View>>,
+    pub ended: Option<Ended>,
 }
 impl<S, W> Purse<S, W> {
-    pub open spec fn is_empty(self) -> bool { self.stage is None && self.run is None && self.waker is None && self.view is None }
-    pub proof fn empty() -> (tracked out: Self) ensures out.is_empty() { Purse { stage: None, run: None, waker: None, view: None } }
+    pub open spec fn is_empty(self) -> bool { self.stage is None && self.run is None && self.waker is None && self.view is None && self.ended is None }
+    pub proof fn empty() -> (tracked out: Self) ensures out.is_empty() { Purse { stage: None, run: None, waker: None, view: None, ended: None } }
 }
 }
 
@@ -144,6 +157,27 @@ impl<'a, T> Owned<'a, T> {
         proof { self.rest.borrow_mut().access = Some(perm); }
         out
     }
+}
+// Short uses of `with`, whose closures Verus does not describe.
+impl<'a, T> Owned<'a, T> {
+    #[verifier::external_body]
+    pub fn set(&mut self, value: T)
+        requires old(self).is_whole(),
+        ensures final(self).cell == old(self).cell, final(self).rest@.run == old(self).rest@.run, final(self).is_whole(), final(self).value() == value,
+    { unimplemented!() }
+}
+impl<'a, K> Owned<'a, Option<K>> {
+    #[verifier::external_body]
+    pub fn replace(&mut self, value: Option<K>) -> (out: Option<K>)
+        requires old(self).is_whole(),
+        ensures final(self).cell == old(self).cell, final(self).rest@.run == old(self).rest@.run, final(self).is_whole(), final(self).value() == value, out == old(self).value(),
+    { unimplemented!() }
+    #[verifier::external_body]
+    pub fn holds<F: FnOnce(&K) -> bool>(&mut self, test: F) -> (out: bool)
+        requires old(self).is_whole(), forall|value: &K| #[trigger] test.requires((value,)),
+        ensures final(self).cell == old(self).cell, final(self).rest@.run == old(self).rest@.run, final(self).is_whole(), final(self).value() == old(self).value(),
+            out ==> old(self).value() is Some && test.ensures((&old(self).value()->0,), true),
+    { unimplemented!() }
 }
 }
 
@@ -198,7 +232,7 @@ pub mod word {
 use super::*;
 use super::cell::*;
 verus! {
-pub ghost struct Ids { pub word: AtomicCellId, pub stage: CellId, pub waker: CellId, pub run: Loc, pub view: Loc }
+pub ghost struct Ids { pub word: AtomicCellId, pub stage: CellId, pub waker: CellId, pub run: Loc, pub view: Loc, pub ended: Loc }
 pub tracked struct Shared<S, W> {
     pub word: PermissionU32,
     pub run: GhostVarAuth<bool>,
@@ -209,6 +243,8 @@ pub tracked struct Shared<S, W> {
     pub waker: Option<PointsTo<W>>,
     // The end took the waker.
     pub given: Ghost<bool>,
+    pub ends: GhostMapAuth<(), ()>,
+    pub ended: Option<Ended>,
 }
 pub struct Rules;
 impl<S, W> InvariantPredicate<Ids, Shared<S, W>> for Rules {
@@ -219,6 +255,8 @@ impl<S, W> Shared<S, W> {
         let s = self;
         let v = s.view@;
         &&& s.run.id() == k.run && s.view.id() == k.view
+        &&& s.ends.id() == k.ended && s.ends@.contains_key(()) == bit(w,4)
+        &&& s.ended is Some == bit(w,4) && (s.ended is Some ==> s.ended->0.id() == k.ended)
         &&& w < 64
         &&& !(bit(w,2) && bit(w,4))
         &&& s.run@ == bit(w,2)
@@ -257,6 +295,9 @@ proof fn settle<S, W>(tracked s: &mut Shared<S, W>, tracked p: &mut Purse<S, W>,
     }
     if op is Pause { s.stage = Some(p.stage.tracked_take()); }
     if op is Finish {
+        assert(s.ends@.dom().disjoint(Set::empty().insert(())));
+        let tracked end = s.ends.insert((), ());
+        s.ended = Some(end.persist());
         if bit(w, 32) { p.waker = Some(s.waker.tracked_take()); s.given@ = true; }
         if bit(w, 16) { s.stage = Some(p.stage.tracked_take()); }
     }
@@ -288,6 +329,7 @@ pub open spec fn sees(k: Ids, view: GhostVar<View>, waiting: bool, out: bool) ->
 pub open spec fn holding<S, W>(k: Ids, p: Purse<S, W>) -> bool {
     &&& p.stage is Some ==> p.stage->0.id() == k.stage
     &&& p.waker is Some ==> p.waker->0.id() == k.waker
+    &&& p.ended is Some ==> p.ended->0.id() == k.ended
 }
 // What each operation needs.
 pub open spec fn able<S, W>(k: Ids, op: Op, p: Purse<S, W>) -> bool {
@@ -361,8 +403,9 @@ impl<S, W> Word<S, W> {
             let tracked perm = made.get();
             let tracked (run_auth, free) = GhostVarAuth::new(false);
             let tracked (view_auth, view) = GhostVarAuth::new(View { alive: true, waiting: false, taken: false, out: false });
-            let ghost ids = Ids { word: bits.id(), stage: stage.id(), waker: waker.id(), run: run_auth.id(), view: view_auth.id() };
-            let tracked shared = Shared { word: perm, run: run_auth, view: view_auth, free: Some(free), stage: Some(stage), waker: Some(waker), given: Ghost(false) };
+            let tracked (ends, _none) = GhostMapAuth::<(), ()>::new(Map::empty());
+            let ghost ids = Ids { word: bits.id(), stage: stage.id(), waker: waker.id(), run: run_auth.id(), view: view_auth.id(), ended: ends.id() };
+            let tracked shared = Shared { word: perm, run: run_auth, view: view_auth, free: Some(free), stage: Some(stage), waker: Some(waker), given: Ghost(false), ends, ended: None };
             assert(17u32 < 64 && 17u32 & 1 != 0 && 17u32 & 2 == 0 && 17u32 & 4 == 0 && 17u32 & 16 != 0 && 17u32 & 32 == 0) by(bit_vector);
             assert(1u32 | 16u32 == 17u32) by(bit_vector);
             let tracked inv = AtomicInvariant::new(ids, shared, 0);
@@ -398,15 +441,19 @@ verus! {
 impl<S, W> Word<S, W> {
     pub open spec fn can_load(&self, p: Purse<S, W>, take: bool) -> bool {
         &&& self.k().word == self.bits.id()
+        &&& self.at_hand(p)
         &&& take ==> p.view is Some && p.stage is None && self.at_hand(p) && self.views(p.view->0, p.view->0@.waiting, p.waker is Some)
         &&& take && p.view->0@.waiting ==> p.waker is None
     }
     pub open spec fn loaded(&self, p: Purse<S, W>, take: bool, word: u32, q: Purse<S, W>) -> bool {
         &&& word < 64
-        &&& !take ==> q == p
-        &&& take ==> self.at_hand(q) && q.view is Some
+        // Who knows that the task has ended sees it, and who sees it knows it from now on.
+        &&& p.ended is Some ==> bit(word, 4)
+        &&& self.at_hand(q) && (bit(word, 4) ==> q.ended is Some)
+        &&& !take ==> q == (Purse { ended: q.ended, ..p })
+        &&& take ==> q.view is Some
         &&& take && bit(word, 4) ==> q.stage is Some && has_output(*q.stage->0.value())
-        &&& take && !bit(word, 4) && p.view->0@.waiting ==> q == p
+        &&& take && !bit(word, 4) && p.view->0@.waiting ==> q == (Purse { ended: q.ended, ..p })
         &&& take && !bit(word, 4) && !p.view->0@.waiting ==> q.waker is Some && self.views(q.view->0, false, true)
     }
     fn do_load(&self, Tracked(p): Tracked<&mut Purse<S, W>>, Ghost(take): Ghost<bool>) -> (word: u32)
@@ -418,6 +465,8 @@ impl<S, W> Word<S, W> {
             word = self.bits.load(Tracked(&s.word));
             proof {
                 bits(word);
+                if p.ended is Some { p.ended.tracked_borrow().agree(&s.ends); }
+                if bit(word, 4) { p.ended = Some(s.ended.tracked_borrow().duplicate()); }
                 if take {
                     let tracked mut view = p.view.tracked_take();
                     s.view.agree(&view);

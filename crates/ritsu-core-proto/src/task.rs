@@ -17,7 +17,7 @@ mod rights;
 mod word;
 use crate::base::{panicked, Panic};
 use cell::Owned;
-use rights::{Cells, Finished, Running, Side};
+use rights::{Cells, Finished, Running, Side, Waited};
 use std::{
     any::Any,
     fmt,
@@ -222,10 +222,8 @@ where
             let error = JoinError::Panicked(panicked(panic));
             discard(mem::replace(&mut result, Err(error)));
         }
-        running.with(|stage| *stage = Stage::Output(result));
-        self.header.finished();
-        let Finished { waker, stage } = running.finish();
-        if let Some(waker) = waker.and_then(|mut waker| waker.with(Option::take)) {
+        let (waker, stage) = running.end(Stage::Output(result), || self.header.finished());
+        if let Some(waker) = waker {
             call(waker);
         }
         if let Some(stage) = stage {
@@ -431,32 +429,25 @@ where
         waker: &Waker,
         side: &mut Option<Side<Option<Waker>>>,
     ) -> Poll<Result<F::Output, JoinError>> {
-        let old = side.take().unwrap_or_else(|| broken());
-        let mut own = match self.cells.reclaim(old) {
-            Ok(own) => own,
-            Err(stage) => return Poll::Ready(output(stage)),
-        };
-        let mut old = None;
-        // `will_wake` is no code of a user.
-        let same = |old: &mut Option<Waker>| old.as_ref().is_some_and(|old| old.will_wake(waker));
-        if !own.with(same) {
-            // `clone` is, so it runs outside the access, and its panic keeps the handle whole.
-            match catch_unwind(AssertUnwindSafe(|| waker.clone())) {
-                Ok(new) => old = own.with(|slot| slot.replace(new)),
-                Err(panic) => {
-                    *side = Some(own.keep());
-                    resume_unwind(panic);
-                }
-            }
-        }
-        let armed = own.arm();
-        discard(old);
-        match armed {
-            Ok(armed) => {
+        let own = side.take().unwrap_or_else(|| broken());
+        // `will_wake` is no code of a user. `clone` is, so it runs outside the access, and its
+        // panic keeps the handle whole.
+        let same = |old: &Waker| old.will_wake(waker);
+        let clone = || catch_unwind(AssertUnwindSafe(|| waker.clone()));
+        match self.cells.wait(own, same, clone) {
+            Waited::Pending(armed, old) => {
+                discard(old);
                 *side = Some(armed);
                 Poll::Pending
             }
-            Err(stage) => Poll::Ready(output(stage)),
+            Waited::Ready(stage, old) => {
+                discard(old);
+                Poll::Ready(output(stage))
+            }
+            Waited::Failed(kept, panic) => {
+                *side = Some(kept);
+                resume_unwind(panic);
+            }
         }
     }
 
@@ -478,10 +469,9 @@ where
         if self.cells.is_done() {
             return None;
         }
-        match self.cells.reclaim(side.take()?) {
-            Ok(mut own) => {
-                let waker = own.with(Option::take);
-                *side = Some(own.keep());
+        match self.cells.forget(side.take()?) {
+            Ok((kept, waker)) => {
+                *side = Some(kept);
                 discard(waker);
                 None
             }

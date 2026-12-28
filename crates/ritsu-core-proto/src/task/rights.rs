@@ -49,6 +49,7 @@ impl<S, W> Cells<S, W> {
     pub closed spec fn is_sound(&self) -> bool { self.word.guards(&self.waker, &self.stage) }
     pub closed spec fn owns_stage(&self, own: &Owned<S>) -> bool { self.word.owns_stage(own) }
     pub closed spec fn owns_waker(&self, own: &Owned<W>) -> bool { self.word.owns_waker(own) }
+    pub closed spec fn knows(&self, ended: Ended) -> bool { ended.id() == self.word.k().ended }
     pub closed spec fn fits(&self, token: &Token<W>) -> bool { self.word.belongs(token, false) }
 }
 impl<W> Side<W> {
@@ -188,14 +189,23 @@ impl<S, W> Cells<S, W> {
         state::must_queue(old)
     }
 
-    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
+    #[cfg_attr(verus_only, verus_spec(out =>
+        with -> ended: Tracked<Option<Ended>>
+        requires self.is_sound(),
+        ensures out ==> ended@ is Some && self.knows(ended@->0),
+    ))]
     pub(super) fn is_done(&self) -> bool {
         #[cfg(verus_only)]
         proof_decl! { let tracked mut purse: Purse<S, W> = Purse::empty(); }
         #[cfg(verus_only)]
         proof_with! { Tracked(&mut purse), Ghost(false) }
         let old = self.word.load();
-        state::is_done(old)
+        let done = state::is_done(old);
+        #[cfg(verus_only)]
+        proof_decl! { let tracked ended = purse.ended; }
+        #[cfg(verus_only)]
+        proof_with! { |= Tracked(ended) }
+        done
     }
 
     /// Start to run a queued task. True asks to destroy the future. In every other state
@@ -209,6 +219,8 @@ impl<S, W> Cells<S, W> {
         #[cfg(verus_only)]
         proof_with! { Tracked(&mut purse), Ghost(false) }
         let mut old = self.word.load();
+        #[cfg(verus_only)]
+        proof! { purse.ended = None; }
         // Wakes, aborts and the handle change other bits, so then this tries again. Only the
         // caller can change these. A plain addition would show the output to others in a
         // wrong state, before the mistake is noticed.
@@ -236,8 +248,9 @@ impl<S, W> Cells<S, W> {
     /// Take the waker back, or the output if the task is done. The output goes out once,
     /// because the side is used up.
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires self.is_sound(), side.is_of(self),
-        ensures match out {
+        with Tracked(ended): Tracked<Option<Ended>>
+        requires self.is_sound(), side.is_of(self), ended is Some ==> self.knows(ended->0),
+        ensures ended is Some ==> out is Err, match out {
             Ok(own) => own.is_sound() && own.cells() == self,
             Err(stage) => self.owns_stage(&stage) && has_output(stage.value()),
         }
@@ -256,7 +269,7 @@ impl<S, W> Cells<S, W> {
         proof_with! { => Tracked(rights) }
         let token = token.open();
         #[cfg(verus_only)]
-        proof_decl! { let tracked mut purse: Purse<S, W> = Purse { stage: None, run: None, waker: rights.waker, view: rights.view }; }
+        proof_decl! { let tracked mut purse: Purse<S, W> = Purse { stage: None, run: None, waker: rights.waker, view: rights.view, ended: ended }; }
         #[cfg(verus_only)]
         proof_with! { Tracked(&mut purse), Ghost(true) }
         let mut old = self.word.load();
@@ -301,7 +314,7 @@ impl<S, W> Cells<S, W> {
         proof_with! { => Tracked(rights) }
         let _token = token.open();
         #[cfg(verus_only)]
-        proof_decl! { let tracked mut purse: Purse<S, W> = Purse { stage: None, run: None, waker: rights.waker, view: rights.view }; }
+        proof_decl! { let tracked mut purse: Purse<S, W> = Purse { stage: None, run: None, waker: rights.waker, view: rights.view, ended: None }; }
         #[cfg(verus_only)]
         proof_with! { Tracked(&mut purse) }
         let old = self.word.apply(Op::Detach);
@@ -326,16 +339,6 @@ impl<S, W> Cells<S, W> {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl<'a, S, W> Reclaimed<'a, S, W> {
-    /// Use the waker. Nothing of it can leave the closure.
-    #[cfg_attr(verus_only, verus_spec(out =>
-        requires old(self).is_sound(), forall|value: &mut W| *value == old(self).value() ==> #[trigger] access.requires((value,)),
-        ensures final(self).is_sound(), final(self).cells() == old(self).cells(), did(access, old(self).value(), final(self).value(), out),
-    ))]
-    #[inline(always)]
-    pub(super) fn with<R>(&mut self, access: impl FnOnce(&mut W) -> R) -> R {
-        self.waker.with(access)
-    }
-
     /// Let the end of the task call the waker, or get the output if it came first. The
     /// waker is then dropped with the task.
     #[cfg_attr(verus_only, verus_spec(out =>
@@ -359,7 +362,7 @@ impl<'a, S, W> Reclaimed<'a, S, W> {
         proof_with! { => Tracked(rights) }
         let token = token.open();
         #[cfg(verus_only)]
-        proof_decl! { let tracked mut purse: Purse<S, W> = Purse { stage: None, run: None, waker: rights.waker, view: rights.view }; let tracked access: Rest<W>; }
+        proof_decl! { let tracked mut purse: Purse<S, W> = Purse { stage: None, run: None, waker: rights.waker, view: rights.view, ended: None }; let tracked access: Rest<W>; }
         #[cfg(verus_only)]
         proof_with! { => Tracked(access) }
         waker.end();
@@ -399,7 +402,7 @@ impl<'a, S, W> Reclaimed<'a, S, W> {
         proof_with! { => Tracked(rights) }
         let token = token.open();
         #[cfg(verus_only)]
-        proof_decl! { let tracked mut purse: Purse<S, W> = Purse { stage: None, run: None, waker: rights.waker, view: rights.view }; let tracked access: Rest<W>; }
+        proof_decl! { let tracked mut purse: Purse<S, W> = Purse { stage: None, run: None, waker: rights.waker, view: rights.view, ended: None }; let tracked access: Rest<W>; }
         #[cfg(verus_only)]
         proof_with! { => Tracked(access) }
         waker.end();
@@ -440,7 +443,7 @@ impl<'a, S, W> Running<'a, S, W> {
         proof_with! { => Tracked(rest) }
         stage.end();
         #[cfg(verus_only)]
-        proof_decl! { let tracked mut purse: Purse<S, W> = Purse { stage: rest.access, run: rest.run, waker: None, view: None }; }
+        proof_decl! { let tracked mut purse: Purse<S, W> = Purse { stage: rest.access, run: rest.run, waker: None, view: None, ended: None }; }
         #[cfg(verus_only)]
         proof_with! { Tracked(&mut purse) }
         let old = cells.word.apply(Op::Pause);
@@ -461,7 +464,7 @@ impl<'a, S, W> Running<'a, S, W> {
         proof_with! { => Tracked(rest) }
         stage.end();
         #[cfg(verus_only)]
-        proof_decl! { let tracked mut purse: Purse<S, W> = Purse { stage: rest.access, run: rest.run, waker: None, view: None }; }
+        proof_decl! { let tracked mut purse: Purse<S, W> = Purse { stage: rest.access, run: rest.run, waker: None, view: None, ended: None }; }
         #[cfg(verus_only)]
         proof_with! { Tracked(&mut purse) }
         let old = cells.word.apply(Op::Finish);
@@ -483,5 +486,119 @@ impl<'a, S, W> Running<'a, S, W> {
         #[cfg(verus_only)]
         proof! { assert(purse.waker is None && purse.stage is None); }
         Finished { waker, stage }
+    }
+}
+
+/// A handle that waits for nothing, and the waker that it had.
+type Kept<K> = (Side<Option<K>>, Option<K>);
+
+/// The outcome of a poll of the handle. The value that it replaced is code of a user, so the
+/// caller drops it.
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) enum Waited<'a, S, K, P> {
+    /// The end of the task calls the new waker.
+    Pending(Side<Option<K>>, Option<K>),
+    /// The output is there. Nobody calls a waker.
+    Ready(Owned<'a, S>, Option<K>),
+    /// The new waker could not be made. The handle is as before.
+    Failed(Side<Option<K>>, P),
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl<S, K> Cells<S, Option<K>> {
+    /// Take the output, or leave a waker for the end. `same` says whether the present one will
+    /// do, and `clone` makes the new one.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        // Whoever has seen that the task is done gets the output.
+        with Tracked(ended): Tracked<Option<Ended>>
+        requires
+            self.is_sound(), side.is_of(self), clone.requires(()), ended is Some ==> self.knows(ended->0),
+            forall|waker: &K| #[trigger] same.requires((waker,)),
+        ensures match out {
+            Waited::Pending(side, _) => side.is_of(self) && ended is None,
+            Waited::Ready(stage, _) => self.owns_stage(&stage) && has_output(stage.value()),
+            Waited::Failed(side, _) => side.is_of(self) && ended is None,
+        },
+    ))]
+    #[inline(always)]
+    pub(super) fn wait<P>(
+        &self,
+        side: Side<Option<K>>,
+        same: impl FnOnce(&K) -> bool,
+        clone: impl FnOnce() -> Result<K, P>,
+    ) -> Waited<'_, S, K, P> {
+        #[cfg(verus_only)]
+        proof! { broadcast use some_rings; }
+        #[cfg(verus_only)]
+        proof_with! { Tracked(ended) }
+        let reclaimed = self.reclaim(side);
+        let mut own = match reclaimed {
+            Ok(own) => own,
+            Err(stage) => return Waited::Ready(stage, None),
+        };
+        let mut old = None;
+        if !own.waker.holds(same) {
+            match clone() {
+                Ok(new) => old = own.waker.replace(Some(new)),
+                Err(panic) => return Waited::Failed(own.keep(), panic),
+            }
+        }
+        match own.arm() {
+            Ok(side) => Waited::Pending(side, old),
+            Err(stage) => Waited::Ready(stage, old),
+        }
+    }
+
+    /// Take the waker back without a new one, or the output if the task is done.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires self.is_sound(), side.is_of(self),
+        ensures match out {
+            Ok((side, _)) => side.is_of(self),
+            Err(stage) => self.owns_stage(&stage) && has_output(stage.value()),
+        },
+    ))]
+    pub(super) fn forget(&self, side: Side<Option<K>>) -> Result<Kept<K>, Owned<'_, S>> {
+        #[cfg(verus_only)]
+        proof_with! { Tracked(None) }
+        let reclaimed = self.reclaim(side);
+        match reclaimed {
+            Ok(mut own) => {
+                let waker = own.waker.replace(None);
+                Ok((own.keep(), waker))
+            }
+            Err(stage) => Err(stage),
+        }
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl<'a, S, K> Running<'a, S, Option<K>> {
+    /// The end, after the future was destroyed. `finished` runs before anybody can see it.
+    /// Returns the waker to call, and the output if nobody wants it.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires self.is_sound(), has_output(output), finished.requires(()),
+        ensures out.1 is Some ==> self.cells().owns_stage(&out.1->0) && has_output(out.1->0.value()),
+    ))]
+    #[inline(always)]
+    pub(super) fn end(
+        mut self,
+        output: S,
+        finished: impl FnOnce(),
+    ) -> (Option<K>, Option<Owned<'a, S>>) {
+        #[cfg(verus_only)]
+        proof! { broadcast use some_rings; }
+        self.stage.set(output);
+        finished();
+        let Finished { waker, stage } = self.finish();
+        let waker = match waker {
+            Some(mut own) => {
+                let waker = own.replace(None);
+                #[cfg(verus_only)]
+                proof! { assert(waker is Some); }
+                waker
+            }
+            None => None,
+        };
+        (waker, stage)
     }
 }

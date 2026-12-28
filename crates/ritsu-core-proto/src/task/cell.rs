@@ -64,4 +64,23 @@ impl<'a, T> Owned<'a, T> {
     /// Give the cell up.
     #[inline(always)]
     pub(crate) fn end(self) {}
+
+    /// Drop the value where it is, and put another one there.
+    #[inline(always)]
+    pub(crate) fn set(&mut self, value: T) {
+        self.with(|place| *place = value);
+    }
+}
+
+impl<K> Owned<'_, Option<K>> {
+    #[inline(always)]
+    pub(crate) fn replace(&mut self, value: Option<K>) -> Option<K> {
+        self.with(|place| std::mem::replace(place, value))
+    }
+
+    /// False if there is no value.
+    #[inline(always)]
+    pub(crate) fn holds(&mut self, test: impl FnOnce(&K) -> bool) -> bool {
+        self.with(|place| place.as_ref().is_some_and(test))
+    }
 }

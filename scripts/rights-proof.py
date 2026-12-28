@@ -21,6 +21,12 @@ WRONG = [
     ("the handle does not see that the end came first", "        if state::is_done(old) {\n            #[cfg(verus_only)]\n            proof_with! { Tracked(purse.stage.tracked_take()), Tracked(None) }\n            let stage = Owned::new(&cells.stage);", "        if false {\n            #[cfg(verus_only)]\n            proof_with! { Tracked(purse.stage.tracked_take()), Tracked(None) }\n            let stage = Owned::new(&cells.stage);"),
     ("the handle takes its waker while the end can", "if waiting && !state::is_done(old) {", "if false {"),
     ("a queued task is run by two", "while state::can_begin(old) {", "while true {"),
+    ("the handle waits without a waker", "old = own.waker.replace(Some(new)),", "old = own.waker.replace(None),"),
+    ("a waker that is not there will do", "if !own.waker.holds(same) {", "if own.waker.holds(same) {"),
+    ("the end does not return the waker", "                let waker = own.replace(None);\n                #[cfg(verus_only)]\n                proof! { assert(waker is Some); }", "                let waker = None::<K>;\n                #[cfg(verus_only)]\n                proof! { assert(waker is Some); }"),
+    ("the end does not store the output", "        self.stage.set(output);\n", ""),
+    ("who asks whether the task is done hears so too early", "        let done = state::is_done(old);\n        #[cfg(verus_only)]\n        proof_decl! { let tracked ended", "        let done = true;\n        #[cfg(verus_only)]\n        proof_decl! { let tracked ended"),
+    ("the handle that knows of the end waits", "        if state::is_done(old) {\n            #[cfg(verus_only)]\n            proof_with! { Tracked(purse.stage.tracked_take()), Tracked(None) }\n            let stage = Owned::new(&self.stage);", "        if false {\n            #[cfg(verus_only)]\n            proof_with! { Tracked(purse.stage.tracked_take()), Tracked(None) }\n            let stage = Owned::new(&self.stage);"),
     ("the handle that goes away takes a waker that the end has", "if !(done && waiting) {", "if true {"),
 ]
 

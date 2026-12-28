@@ -719,7 +719,8 @@ Two visible changes: a lone movable task that is woken during a turn is spare wh
 tasks wait. And a sleeper that is called for a lone task at a busy worker takes it now. Before, it went back to sleep.
 
 Counts for each reply on a Mac with ten cores and a load near 100, medians of five rounds that alternate. The variant
-is `lazy-role`:
+is `lazy-role`. The client sends in bursts, because its timer has steps of 1 ms: about five requests at once at 5,000
+requests/s, and twenty at 20,000. Single requests were not measured:
 
 | Load | Workers | Locks before | Locks after | Sleeps | Calls | Tasks moved |
 | --- | ---: | ---: | ---: | --- | --- | --- |
