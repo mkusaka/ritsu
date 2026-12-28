@@ -6,7 +6,7 @@ include!("../src/files_policy.rs");
 include!("../src/uring_transition.rs");
 
 verus! {
-spec fn action(started: bool, length: usize, write: bool) -> Dispatch {
+pub(crate) closed spec fn action(started: bool, length: usize, write: bool) -> Dispatch {
     if !started {Dispatch::Cancelled} else if length == 0 {Dispatch::Empty}
     else if write {Dispatch::Write} else {Dispatch::Read}
 }
