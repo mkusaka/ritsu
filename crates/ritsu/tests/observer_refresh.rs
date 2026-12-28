@@ -14,6 +14,13 @@ use std::{
     task::{Context, Wake, Waker},
 };
 
+struct Hostile;
+impl Wake for Hostile {
+    fn wake(self: Arc<Self>) {
+        panic!("hostile wake");
+    }
+}
+
 struct LastReference(Arc<AtomicUsize>);
 impl Wake for LastReference {
     fn wake(self: Arc<Self>) {
