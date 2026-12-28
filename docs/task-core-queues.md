@@ -3,6 +3,8 @@
 With 8 and 12 busy workers the [prototype](task-core-prototype.md) has 1.7 to 1.9 times the p99 of Tokio and 3.4 to 4 times that of the present
 core, see [the measurement](multicore.md). This page looks for the cause and compares designs. The proposal is built as a variant, `Builder::spread`, and the default is as before.
 
+The [paid result and remaining tail](task-core-tail.md) show where the model below was wrong. Its split between kernel and queue time is a prediction, not a measurement.
+
 ## The cause
 
 A [model](../perf/queue_model.py) of the rules, not of the hardware: turns of 3.9 µs, events from one queue in batches of up to 128, stealing of half

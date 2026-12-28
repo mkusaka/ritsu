@@ -42,7 +42,7 @@ load. Whoever has short tasks and no blocking calls gains little and pays 7 to 1
 
 It scales, and most requests are faster than with Tokio. But some take four to six times as long as the median. Over two seconds all
 connections get the same, so it is not a few that are slow for long. Queues that differ in length for a short time would explain it. That
-is a reading so far, their length was not measured. See [the run](multicore.md).
+is a reading so far, their length was not measured. See [the run](multicore.md). A [later comparison](task-core-tail.md) measured the queues and found that equal lengths alone did not close the gap.
 
 **Not known:** see the [list](#what-is-not-verified).
 

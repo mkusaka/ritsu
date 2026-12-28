@@ -221,6 +221,8 @@ The server mode `one` keeps all connections on one worker with the present core
 only. For Tokio and the new core it is the usual cell, because one accept task
 starts all their connections. So it is shown and not judged.
 
+See [the remaining p99 and CPU cost](task-core-tail.md) for the results of the spreading run and the split between kernel and other CPU time.
+
 The complete set waits until the new rules are in the core.
 
 ## Runs and cost
