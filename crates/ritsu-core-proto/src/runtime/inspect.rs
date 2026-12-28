@@ -26,6 +26,40 @@ pub struct Inventory {
 }
 
 impl Spawner {
+    /// Unstable queue and admission sample. A cancelled call leaves the line on drop.
+    /// The warning can miss wrapped wakers and cannot rule out alternate progress.
+    #[cfg(feature = "counters")]
+    pub fn metrics(&self) -> crate::metrics::Sample {
+        use std::sync::atomic::Ordering::Relaxed;
+        let shared = self.shared();
+        let mut sample = crate::metrics::Sample::queues(
+            shared
+                .workers
+                .iter()
+                .map(|worker| worker.queued.load(Relaxed) + worker.pinned.load(Relaxed)),
+        );
+        if let Some(room) = &shared.seats {
+            let (most, callers) = room.sample(&mut sample);
+            if most > 0 && callers.len() >= most {
+                let holders = shared.workers.iter().map(|worker| {
+                    worker
+                        .queue
+                        .lock()
+                        .unwrap()
+                        .roll
+                        .iter()
+                        .filter(|task| {
+                            let (header, id) = task.identity();
+                            header.seated && callers.contains(&id)
+                        })
+                        .count()
+                });
+                sample.all_waiting = holders.sum::<usize>() == most;
+            }
+        }
+        sample
+    }
+
     /// Count what the runtime holds. This visits every worker and takes a lock at each.
     pub fn inventory(&self) -> Inventory {
         let shared = self.shared();

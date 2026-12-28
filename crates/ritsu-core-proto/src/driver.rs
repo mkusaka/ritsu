@@ -123,6 +123,8 @@ pub(crate) struct Driver {
 
 /// Memory that one worker uses again and again.
 pub(crate) struct Scratch {
+    #[cfg(feature = "counters")]
+    capacity: usize,
     raw: Buffer,
     events: Vec<Event>,
     ready: Vec<(Event, Arc<Readiness>)>,
@@ -131,6 +133,8 @@ pub(crate) struct Scratch {
 impl Scratch {
     pub(crate) fn new(events: usize) -> Self {
         Self {
+            #[cfg(feature = "counters")]
+            capacity: events,
             raw: Queue::buffer(events),
             events: Vec::new(),
             ready: Vec::new(),
@@ -169,6 +173,8 @@ impl Driver {
     /// a lock.
     pub(crate) fn deliver(&self, scratch: &mut Scratch) {
         if !scratch.events.is_empty() {
+            #[cfg(feature = "counters")]
+            crate::metrics::useful();
             let sources = self.sources();
             for event in scratch.events.drain(..) {
                 let slot = (event.key & ((1 << SLOT_BITS) - 1)) as u32;
@@ -187,6 +193,10 @@ impl Driver {
         }
         let end = |one| self.duty.remove(one);
         self.timers.take_due(&mut scratch.wakers, end);
+        #[cfg(feature = "counters")]
+        if !scratch.wakers.is_empty() {
+            crate::metrics::useful();
+        }
         for waker in scratch.wakers.drain(..) {
             crate::task::call(waker);
         }
@@ -218,10 +228,46 @@ impl Driver {
             let (raw, events) = (&mut scratch.raw, &mut scratch.events);
             self.queue
                 .wait(raw, events, false, || self.timers.first(), limit);
+            #[cfg(feature = "counters")]
+            crate::metrics::fetched(events.len(), scratch.capacity);
         } else {
             let is_parked = || self.duty.is_parked(worker);
             self.bells[worker].0.wait(is_parked, limit, scratch);
         }
+    }
+
+    #[cfg(feature = "counters")]
+    pub(crate) fn before_wait(&self, events: bool, limit: Option<Instant>) {
+        let timer = events
+            && self
+                .timers
+                .first()
+                .is_some_and(|due| limit.is_none_or(|end| due <= end));
+        crate::metrics::sleep(events, timer, limit.is_some());
+    }
+
+    #[cfg(feature = "counters")]
+    pub(crate) fn after_wait(
+        &self,
+        scratch: &Scratch,
+        limit: Option<Instant>,
+        stopping: bool,
+        queued: bool,
+    ) {
+        use crate::metrics::{wake, Wake};
+        wake(if stopping {
+            Wake::Stop
+        } else if !scratch.events.is_empty() {
+            Wake::Event
+        } else if self.has_events(scratch) {
+            Wake::Timer
+        } else if queued {
+            Wake::Task
+        } else if limit.is_some_and(|end| sys::time::now() >= end) {
+            Wake::Look
+        } else {
+            Wake::Spare
+        });
     }
 
     /// Whether the last wait has brought an event, or a timer is due.
@@ -258,11 +304,15 @@ impl Driver {
     #[must_use]
     pub(crate) fn look(&self, me: &mut Me, scratch: &mut Scratch) -> bool {
         if !self.duty.take_role(me) {
+            #[cfg(feature = "counters")]
+            crate::metrics::add(66, 1);
             return false;
         }
         self.queue
             .wait(&mut scratch.raw, &mut scratch.events, true, || None, None);
         self.duty.end_role(me);
+        #[cfg(feature = "counters")]
+        crate::metrics::fetched(scratch.events.len(), scratch.capacity);
         true
     }
 

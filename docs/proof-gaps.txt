@@ -23,7 +23,6 @@ direct  crates/ritsu-core-proto/src/marks.rs count
 direct  crates/ritsu-core-proto/src/marks.rs end_role
 direct  crates/ritsu-core-proto/src/marks.rs end_watch
 direct  crates/ritsu-core-proto/src/marks.rs make_bed
-direct  crates/ritsu-core-proto/src/marks.rs offer
 direct  crates/ritsu-core-proto/src/marks.rs remove
 direct  crates/ritsu-core-proto/src/marks.rs set_asleep
 direct  crates/ritsu-core-proto/src/marks.rs set_deep
@@ -39,11 +38,9 @@ direct  crates/ritsu-core-proto/src/marks.rs try_role
 direct  crates/ritsu-core-proto/src/marks.rs try_uncount
 direct  crates/ritsu-core-proto/src/marks.rs try_watch
 direct  crates/ritsu-core-proto/src/marks.rs uncount
-direct  crates/ritsu-core-proto/src/marks.rs withdraw
 direct  crates/ritsu-core-proto/src/metrics.rs add
-direct  crates/ritsu-core-proto/src/metrics.rs drop
 direct  crates/ritsu-core-proto/src/metrics.rs publish
-direct  crates/ritsu-core-proto/src/metrics.rs register
+direct  crates/ritsu-core-proto/src/metrics.rs turns
 direct  crates/ritsu-core-proto/src/park.rs unpark
 direct  crates/ritsu-core-proto/src/probe.rs call_when_idle
 direct  crates/ritsu-core-proto/src/probe.rs gained
@@ -56,7 +53,6 @@ direct  crates/ritsu-core-proto/src/room.rs poll
 direct  crates/ritsu-core-proto/src/room.rs refill
 direct  crates/ritsu-core-proto/src/room.rs settle
 direct  crates/ritsu-core-proto/src/room.rs try_take
-direct  crates/ritsu-core-proto/src/runtime.rs count
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
 direct  crates/ritsu-core-proto/src/runtime.rs drop
 direct  crates/ritsu-core-proto/src/runtime.rs give
@@ -67,7 +63,6 @@ direct  crates/ritsu-core-proto/src/runtime.rs next_home
 direct  crates/ritsu-core-proto/src/runtime.rs pop_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs push_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs retire
-direct  crates/ritsu-core-proto/src/runtime.rs start
 direct  crates/ritsu-core-proto/src/scope.rs set_alarm
 direct  crates/ritsu-core-proto/src/task.rs join
 direct  crates/ritsu-core-proto/src/term.rs drop

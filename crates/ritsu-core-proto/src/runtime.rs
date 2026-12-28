@@ -131,13 +131,12 @@ pub enum Count {
 }
 
 #[cfg(feature = "counters")]
-static COUNTS: [std::sync::atomic::AtomicU64; 18] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 18];
+pub use crate::metrics::counts;
 
 #[inline(always)]
 pub(crate) fn count(_what: Count, _by: usize) {
     #[cfg(feature = "counters")]
-    COUNTS[_what as usize].fetch_add(_by as u64, std::sync::atomic::Ordering::Relaxed);
+    crate::metrics::add(_what as usize, _by as u64);
 }
 
 /// Lock, and count it and whether somebody else had the lock.
@@ -159,47 +158,13 @@ pub(crate) fn lock_counted<T>(
     mutex.lock().unwrap()
 }
 
-/// Everything counted so far in this process.
-#[cfg(feature = "counters")]
-pub fn counts() -> [(&'static str, u64); 20] {
-    let names = [
-        "calls",
-        "moves",
-        "handovers",
-        "sleeps",
-        "looks",
-        "relieved",
-        "reads",
-        "limits",
-        "locks",
-        "contended",
-        "source_locks",
-        "sources_contended",
-        "batches",
-        "shortest",
-        "longest",
-        "pushes",
-        "pushes_contended",
-        "pushed",
-        "offers",
-        "withdraws",
-    ];
-    std::array::from_fn(|at| {
-        let value = COUNTS
-            .iter()
-            .chain(&crate::marks::WRITES)
-            .nth(at)
-            .unwrap()
-            .load(std::sync::atomic::Ordering::Relaxed);
-        (names[at], value)
-    })
-}
-
 /// The place of a task that no list has. It was refused before.
 const UNLISTED: u32 = u32::MAX;
 
 /// What each task knows about the runtime.
 pub(crate) struct Header {
+    #[cfg(feature = "counters")]
+    pub(crate) stamp: crate::metrics::Stamp,
     home: Arc<Home>,
     /// Its place in the list of its home. Written once, before anyone else has the
     /// task.
@@ -648,7 +613,16 @@ impl Sleeper for Asleep<'_> {
     fn wait(&mut self, _: &mut Me, in_queue: bool, limited: bool) {
         let limit = limited.then_some(self.own.patrol);
         let (me, scratch) = (self.own.me, &mut self.own.scratch);
+        #[cfg(feature = "counters")]
+        self.shared.driver.before_wait(in_queue, limit);
         self.shared.driver.wait(me, in_queue, limit, scratch);
+        #[cfg(feature = "counters")]
+        self.shared.driver.after_wait(
+            scratch,
+            limit,
+            self.shared.phase.now() != Stage::Open,
+            self.shared.workers[me].queued.load(Relaxed) != 0,
+        );
     }
 
     fn has_events(&mut self) -> bool {
@@ -684,6 +658,8 @@ impl Sleeper for Asleep<'_> {
 
 impl Shared {
     fn schedule(&self, task: Runnable<Header>) {
+        #[cfg(feature = "metric-times")]
+        task.header().stamp.publish();
         self.probe.gained();
         let current = current().filter(|current| std::ptr::eq(&*current.home.shared, self));
         let here = current.as_ref().map(|current| current.home.worker);
@@ -1160,6 +1136,10 @@ impl Shared {
             {
                 again = run(current, task);
             }
+            #[cfg(feature = "metric-times")]
+            if let Some(task) = &again {
+                task.header().stamp.publish();
+            }
         }
         // A destructor polls as well, and the last turn may have used up its units.
         budget::reset();
@@ -1536,6 +1516,8 @@ impl Spawner {
     {
         let shared = self.shared();
         let header = Header {
+            #[cfg(feature = "counters")]
+            stamp: Default::default(),
             home: home.clone(),
             slot: AtomicU32::new(UNLISTED),
             pinned: false,
@@ -1560,6 +1542,8 @@ impl Spawner {
         };
         task.header().slot.store(slot, Relaxed);
         shared.probe.gained();
+        #[cfg(feature = "metric-times")]
+        task.header().stamp.publish();
         let queued = locked.push(task);
         let (pile, movable) = (locked.pile(), locked.queue.movable());
         drop(locked);
@@ -1618,6 +1602,8 @@ where
         return Handle::refused(refusal);
     }
     let header = Header {
+        #[cfg(feature = "counters")]
+        stamp: Default::default(),
         home: current.home.clone(),
         slot: AtomicU32::new(UNLISTED),
         pinned: true,
@@ -1631,6 +1617,8 @@ where
     }
     current.list_pinned(&task);
     current.home.shared.probe.gained();
+    #[cfg(feature = "metric-times")]
+    task.header().stamp.publish();
     current.push_pinned(task);
     handle
 }
@@ -1864,6 +1852,8 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
         }
     }
     let _fatal = Fatal;
+    #[cfg(feature = "counters")]
+    let _metrics = crate::metrics::register(me.worker());
     let current = Rc::new(Current {
         pinned: RefCell::default(),
         pinned_live: RefCell::default(),

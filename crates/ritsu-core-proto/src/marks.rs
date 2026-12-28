@@ -6,12 +6,6 @@
 use crate::sys::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::SeqCst};
 use std::marker::PhantomData;
 
-/// How often a bit of `offered` was set and cleared, for the measurements. All workers read that
-/// word, so each write costs the others a cache miss.
-#[cfg(feature = "counters")]
-pub(crate) static WRITES: [std::sync::atomic::AtomicU64; 2] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
-
 /// One worker in the rules of its sleep. Made once for each, and neither cloned nor copied.
 pub(crate) struct Me {
     worker: usize,
@@ -301,7 +295,7 @@ impl Marks {
     pub(crate) fn offer(&self, pile: Pile) -> Attend {
         self.offered.0.fetch_or(1 << pile.worker, SeqCst);
         #[cfg(feature = "counters")]
-        WRITES[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        crate::metrics::add(18, 1);
         Attend(())
     }
     pub(crate) fn is_offered(&self, empty: &Empty<'_>) -> bool {
@@ -310,7 +304,7 @@ impl Marks {
     pub(crate) fn withdraw(&self, empty: Empty<'_>) {
         self.offered.0.fetch_and(!(1 << empty.worker), SeqCst);
         #[cfg(feature = "counters")]
-        WRITES[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        crate::metrics::add(19, 1);
     }
     /// The bits of all others.
     pub(crate) fn offers(&self, me: &mut Me) -> u64 {

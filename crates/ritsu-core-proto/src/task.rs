@@ -411,6 +411,10 @@ where
             self.finish(running, Err(self.header.aborted()));
             return None;
         }
+        // Only successful Begin, never a cancellation turn. The header type is
+        // static, so the compiler can discard this for other schedulers.
+        #[cfg(feature = "counters")]
+        let _measurement = crate::metrics::poll(&self.header);
         let waker = Waker::from(self.clone());
         let mut context = Context::from_waker(&waker);
         let polled = catch_unwind(AssertUnwindSafe(|| {
@@ -421,6 +425,8 @@ where
                 _ => broken(),
             })
         }));
+        #[cfg(feature = "metric-times")]
+        crate::metrics::end_turn(_measurement);
         match polled {
             Ok(Poll::Pending) => {
                 let kept = running.pause();
@@ -493,6 +499,12 @@ impl<H: Schedule> Reference<H> {
     /// The type of its future, such as `my_app::serve::{{closure}}`.
     pub fn kind(&self) -> &'static str {
         self.0.kind()
+    }
+
+    // The task waker is made from a clone of this same Arc in Run::run.
+    #[cfg(feature = "counters")]
+    pub(crate) fn identity(&self) -> (&H, *const ()) {
+        (self.0.header(), Arc::as_ptr(&self.0).cast())
     }
 
     /// Whether both refer to the same task.

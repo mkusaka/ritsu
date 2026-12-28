@@ -12,6 +12,11 @@ mod sys {
 }
 #[path = "../src/duty.rs"]
 mod duty;
+// The model has no registered measurement threads.
+#[cfg(feature = "counters")]
+mod metrics {
+    pub(crate) fn add(_: usize, _: u64) {}
+}
 #[path = "../src/marks.rs"]
 mod marks;
 use duty::{Duty, Note, Sleeper};

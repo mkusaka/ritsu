@@ -73,6 +73,8 @@ struct State {
     /// The number of the next call that waits.
     next: u64,
     waiting: BTreeMap<u64, (usize, Waker)>,
+    #[cfg(feature = "counters")]
+    waits: u64,
     /// Calls that have their units and were not polled since.
     served: BTreeSet<u64>,
     /// Calls of [`Room::closed`].
@@ -204,6 +206,8 @@ impl Room {
                 closed: false,
                 next: 0,
                 waiting: BTreeMap::new(),
+                #[cfg(feature = "counters")]
+                waits: 0,
                 served: BTreeSet::new(),
                 watching: BTreeMap::new(),
             }),
@@ -305,6 +309,21 @@ impl Room {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "counters")]
+    pub(crate) fn sample(
+        &self,
+        sample: &mut crate::metrics::Sample,
+    ) -> (usize, std::collections::HashSet<*const ()>) {
+        let state = self.state.lock().unwrap();
+        sample.waiting = state.waiting.len();
+        sample.waits = state.waits;
+        let mut callers = std::collections::HashSet::new();
+        if sample.waiting >= self.most {
+            callers.extend(state.waiting.values().map(|(_, waker)| waker.data()));
+        }
+        (self.most, callers)
     }
 
     /// Units that somebody has.
@@ -448,6 +467,10 @@ impl Future for Take {
                 let number = state.next;
                 state.next += 1;
                 state.waiting.insert(number, (this.units, waker));
+                #[cfg(feature = "counters")]
+                {
+                    state.waits = state.waits.wrapping_add(1);
+                }
                 this.place = Some(number);
                 None
             }
