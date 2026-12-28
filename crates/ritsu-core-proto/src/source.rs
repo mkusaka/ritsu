@@ -1,8 +1,12 @@
 //! Readiness of one source, and operations that wait for it.
 //!
-//! An edge sets READY and raises a counter. An operation runs while READY is set. If it
-//! would block, READY is cleared, but only if the counter is still the one from before
-//! the operation. So an edge that arrives during the operation is kept.
+//! [`Readiness`] says when an operation may run. If the operation would block, the side is no
+//! longer ready, unless an edge came meanwhile.
+//!
+//! | Way | Who | Waits |
+//! | --- | --- | --- |
+//! | [`Io::poll_io`], [`Io::poll_with`] | The only operation of its side, as `&mut` shows | Alone |
+//! | [`Io::read_with`], [`Io::write_with`] | Any number through `&Io` | In the order in which they began |
 //!
 //! **A short transfer clears READY as well**, which saves the second call before
 //! each sleep. That needs all of these conditions:
@@ -16,109 +20,47 @@
 //! | No urgent data was reported | A read stops there |
 use crate::{
     driver::Alarm,
+    readiness::{self, Signs, Ticket},
     runtime::{self, Home},
-    sys::{
-        events::Queue,
-        sync::{
-            atomic::{AtomicU32, Ordering::SeqCst},
-            Arc as Shared, Mutex,
-        },
-        time, Event,
-    },
+    sys::{events::Queue, sync::Arc as Shared, time, Event},
 };
 use std::{
-    future::{poll_fn, Future},
+    future::Future,
     io,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     task::{ready, Context, Poll, Waker},
     time::{Duration, Instant},
 };
 
-const READY: u32 = 1;
-const CLOSED: u32 = 2;
-const URGENT: u32 = 4;
-const EDGE: u32 = 8;
-
-/// Which half of a source an operation uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Side {
-    /// Reading and accepting.
-    Read,
-    /// Writing and connecting.
-    Write,
-}
-
-#[derive(Default)]
-struct Half {
-    word: AtomicU32,
-    waker: Mutex<Option<Waker>>,
-}
-
-#[derive(Default)]
-pub(crate) struct Readiness {
-    read: Half,
-    write: Half,
-}
-
-impl Half {
-    fn set(&self, closed: bool, urgent: bool) -> Option<Waker> {
-        let bits = READY | if closed { CLOSED } else { 0 } | if urgent { URGENT } else { 0 };
-        let mut seen = self.word.load(SeqCst);
-        loop {
-            let next = seen.wrapping_add(EDGE) | bits;
-            match self.word.compare_exchange(seen, next, SeqCst, SeqCst) {
-                Ok(_) => break,
-                Err(now) => seen = now,
-            }
-        }
-        self.waker.lock().unwrap().take()
-    }
-
-    fn clear(&self, seen: u32) {
-        // A failure means that an edge came meanwhile.
-        let _ = self
-            .word
-            .compare_exchange(seen, seen & !READY, SeqCst, SeqCst);
-    }
-
-    /// The state if it is ready. Otherwise the waker is called by the next edge.
-    fn wait(&self, waker: &Waker) -> Poll<u32> {
-        let seen = self.word.load(SeqCst);
-        if seen & READY != 0 {
-            return Poll::Ready(seen);
-        }
-        let mut slot = self.waker.lock().unwrap();
-        // An edge sets the word before it takes the waker.
-        let seen = self.word.load(SeqCst);
-        if seen & READY != 0 {
-            return Poll::Ready(seen);
-        }
-        let mut old = None;
-        if !slot.as_ref().is_some_and(|slot| slot.will_wake(waker)) {
-            old = slot.replace(waker.clone());
-        }
-        drop(slot);
-        drop(old);
-        Poll::Pending
-    }
-}
-
 impl Readiness {
     pub(crate) fn set(&self, event: &Event, mut wake: impl FnMut(Waker)) {
+        let signs = Signs {
+            closed: event.closed,
+            urgent: event.urgent,
+            broken: false,
+        };
         if event.readable {
-            self.read.set(event.closed, event.urgent).map(&mut wake);
+            self.edge(Side::Read, signs).wake(&mut wake);
         }
         if event.writable {
-            self.write.set(event.closed, false).map(&mut wake);
+            let signs = Signs {
+                urgent: false,
+                ..signs
+            };
+            self.edge(Side::Write, signs).wake(&mut wake);
         }
     }
 }
+
+pub use crate::readiness::Side;
+
+pub(crate) type Readiness = readiness::Readiness<Waker>;
 
 /// A source in the driver of a runtime. It is added at its first use.
 pub struct Io<S> {
     source: S,
-    place: Option<Place>,
+    place: OnceLock<Place>,
 }
 
 struct Place {
@@ -154,7 +96,7 @@ impl<S: Watch> Io<S> {
     pub fn new(source: S) -> Self {
         Self {
             source,
-            place: None,
+            place: OnceLock::new(),
         }
     }
 
@@ -163,22 +105,53 @@ impl<S: Watch> Io<S> {
         &self.source
     }
 
-    fn place(&mut self) -> io::Result<&Place> {
-        if self.place.is_none() {
-            let (home, _) = runtime::nearest()?;
-            let readiness = Arc::<Readiness>::default();
-            // A new stream can nearly always be written. If not, the first try says so.
-            readiness.write.set(false, false);
-            let source = &self.source;
-            let watch = |queue: &Queue, key| source.watch(queue, key);
-            let key = home.shared.driver.add(readiness.clone(), watch)?;
-            self.place = Some(Place {
-                home,
-                key,
-                readiness,
-            });
+    fn place(&self) -> io::Result<&Place> {
+        match self.place.get() {
+            Some(place) => Ok(place),
+            None => self.enter(),
         }
-        Ok(self.place.as_ref().expect("set above"))
+    }
+
+    /// Several first uses can come at once. The one that stores its place tells the kernel, and
+    /// the others use that place.
+    #[cold]
+    fn enter(&self) -> io::Result<&Place> {
+        let (home, _) = runtime::nearest()?;
+        let readiness = Arc::<Readiness>::default();
+        // A new stream can nearly always be written. If not, the first try says so.
+        readiness
+            .edge(Side::Write, Signs::default())
+            .wake(|_| unreachable!("nobody knows it yet"));
+        let driver = &home.shared.driver;
+        let mut first = false;
+        let added = driver.add(readiness.clone(), |queue, key| {
+            let place = Place {
+                home: home.clone(),
+                key,
+                readiness: readiness.clone(),
+            };
+            first = self.place.set(place).is_ok();
+            if !first {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            self.source.watch(queue, key)
+        });
+        if let (Err(error), true) = (added, first) {
+            // Others can wait there already.
+            let signs = Signs {
+                broken: true,
+                ..Signs::default()
+            };
+            for side in [Side::Read, Side::Write] {
+                readiness.edge(side, signs).wake(Waker::wake);
+            }
+            return Err(error);
+        }
+        match self.place.get() {
+            Some(place) => Ok(place),
+            // The runtime has ended before the closure ran.
+            None => Err(io::Error::other("the runtime has ended")),
+        }
     }
 
     /// Run an operation when the source is ready, until it does not block.
@@ -192,8 +165,20 @@ impl<S: Watch> Io<S> {
         asked: Option<usize>,
         operation: impl FnMut(&S) -> io::Result<usize>,
     ) -> Poll<io::Result<usize>> {
+        self.poll_alone(context, side, asked, operation)
+    }
+
+    /// The caller makes sure that there is no other operation of this side.
+    pub(crate) fn poll_alone(
+        &self,
+        context: &mut Context<'_>,
+        side: Side,
+        asked: Option<usize>,
+        operation: impl FnMut(&S) -> io::Result<usize>,
+    ) -> Poll<io::Result<usize>> {
         let is_drained = |count: &usize| asked.is_some_and(|asked| is_short(*count, asked));
-        self.poll_until(context, side, operation, is_drained)
+        let wait = |readiness: &Readiness| readiness.wait_alone(side, || context.waker().clone());
+        self.poll_until(side, wait, operation, is_drained)
     }
 
     /// Run any operation when the source is ready, until it does not block.
@@ -206,46 +191,56 @@ impl<S: Watch> Io<S> {
         side: Side,
         operation: impl FnMut(&S) -> io::Result<R>,
     ) -> Poll<io::Result<R>> {
-        self.poll_until(context, side, operation, |_| false)
+        let wait = |readiness: &Readiness| readiness.wait_alone(side, || context.waker().clone());
+        self.poll_until(side, wait, operation, |_| false)
     }
 
-    /// Wait for an operation that reads or accepts. It runs only inside of a poll, so dropping
-    /// this loses no result. See [`Io::poll_with`].
-    pub async fn read_with<R>(
-        &mut self,
-        mut operation: impl FnMut(&S) -> io::Result<R>,
-    ) -> io::Result<R> {
-        poll_fn(|context| self.poll_with(context, Side::Read, &mut operation)).await
+    /// Wait for an operation that reads or accepts. See [`Io::poll_with`] for what it may do.
+    ///
+    /// Any number of them can wait at once. They are woken in the order in which they began to
+    /// wait. One that finds the source ready runs at once and can overtake them. The
+    /// operation runs only inside of a poll, so dropping this loses no result, and the next one
+    /// is woken in its place. **Poll it or drop it:** one that was woken and is only kept holds up
+    /// the others until the next event.
+    pub fn read_with<R, F>(&self, operation: F) -> Operation<'_, S, F>
+    where
+        F: FnMut(&S) -> io::Result<R>,
+    {
+        Operation::new(self, Side::Read, operation)
     }
 
     /// The same for an operation that writes or connects.
-    pub async fn write_with<R>(
-        &mut self,
-        mut operation: impl FnMut(&S) -> io::Result<R>,
-    ) -> io::Result<R> {
-        poll_fn(|context| self.poll_with(context, Side::Write, &mut operation)).await
+    pub fn write_with<R, F>(&self, operation: F) -> Operation<'_, S, F>
+    where
+        F: FnMut(&S) -> io::Result<R>,
+    {
+        Operation::new(self, Side::Write, operation)
     }
 
     /// `is_drained` says of a result that the next attempt would block.
     fn poll_until<R>(
-        &mut self,
-        context: &mut Context<'_>,
+        &self,
         side: Side,
+        mut wait: impl FnMut(&Readiness) -> bool,
         mut operation: impl FnMut(&S) -> io::Result<R>,
         is_drained: impl Fn(&R) -> bool,
     ) -> Poll<io::Result<R>> {
-        self.place()?;
-        let place = self.place.as_ref().expect("set above");
-        let half = match side {
-            Side::Read => &place.readiness.read,
-            Side::Write => &place.readiness.write,
-        };
+        let place = self.place()?;
+        let readiness = &place.readiness;
         loop {
-            let seen = ready!(half.wait(context.waker()));
+            let Some(seen) = readiness.may_try(side) else {
+                if wait(readiness) {
+                    return Poll::Pending;
+                }
+                continue;
+            };
+            if seen.is_broken() {
+                return Poll::Ready(Err(io::Error::other("the source cannot be watched")));
+            }
             match operation(&self.source) {
                 Ok(result) => {
-                    if is_drained(&result) && seen & (CLOSED | URGENT) == 0 {
-                        half.clear(seen);
+                    if is_drained(&result) && seen.trusts_short() {
+                        readiness.nothing_left(side, seen);
                     }
                     return Poll::Ready(Ok(result));
                 }
@@ -253,7 +248,7 @@ impl<S: Watch> Io<S> {
                     if place.home.shared.driver.is_closed() {
                         return Poll::Ready(Err(io::Error::other("the runtime has ended")));
                     }
-                    half.clear(seen);
+                    readiness.nothing_left(side, seen);
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Poll::Ready(Err(error)),
@@ -265,9 +260,64 @@ impl<S: Watch> Io<S> {
 impl<S> Drop for Io<S> {
     fn drop(&mut self) {
         if let Some(place) = self.place.take() {
-            // The kernel forgets the descriptor when it is closed, right after this.
-            place.home.shared.driver.remove(place.key);
+            // The driver has forgotten a source that the kernel refused.
+            if !place.readiness.is_broken() {
+                // The kernel forgets the descriptor when it is closed, right after this.
+                place.home.shared.driver.remove(place.key);
+            }
         }
+    }
+}
+
+/// One of several operations on a source. See [`Io::read_with`].
+#[must_use = "futures do nothing unless polled"]
+pub struct Operation<'a, S, F> {
+    io: &'a Io<S>,
+    run: F,
+    side: Side,
+    /// Its place among those that wait, once it had to.
+    ticket: Option<Ticket>,
+}
+
+// The operation is never pinned.
+impl<S, F> Unpin for Operation<'_, S, F> {}
+
+impl<'a, S, F> Operation<'a, S, F> {
+    fn new(io: &'a Io<S>, side: Side, run: F) -> Self {
+        Self {
+            io,
+            run,
+            side,
+            ticket: None,
+        }
+    }
+
+    /// Done or given up.
+    fn leave(&mut self) {
+        if let (Some(ticket), Some(place)) = (self.ticket.take(), self.io.place.get()) {
+            if let Some(next) = place.readiness.leave(ticket) {
+                next.wake();
+            }
+        }
+    }
+}
+
+impl<S: Watch, R, F: FnMut(&S) -> io::Result<R>> Future for Operation<'_, S, F> {
+    type Output = io::Result<R>;
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<R>> {
+        let this = &mut *self;
+        let (side, ticket) = (this.side, &mut this.ticket);
+        let wait = |readiness: &Readiness| readiness.wait(side, ticket, || context.waker().clone());
+        let result = ready!(this.io.poll_until(side, wait, &mut this.run, |_| false));
+        this.leave();
+        Poll::Ready(result)
+    }
+}
+
+impl<S, F> Drop for Operation<'_, S, F> {
+    fn drop(&mut self) {
+        self.leave();
     }
 }
 

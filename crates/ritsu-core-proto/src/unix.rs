@@ -1,22 +1,22 @@
 //! Sockets with a path.
 //!
 //! **No short transfer means anything here.** A read ends at a passed descriptor although more is
-//! there, and no event follows. So all calls go through [`Io::read_with`] and
-//! [`Io::write_with`], and a read before each sleep finds nothing.
+//! there, and no event follows. So no call says how much it asked for, and each sleep costs a read
+//! that finds nothing.
 use crate::source::{sleep, Io, Side};
 use rustix::{
     io::Errno,
     net::{AddressFamily, SocketAddrUnix, SocketType},
 };
 use std::{
-    future::Future,
+    future::{poll_fn, Future},
     io::{self, Read, Write},
     os::{
         fd::OwnedFd,
         unix::net::{self, SocketAddr},
     },
     path::Path,
-    pin::pin,
+    pin::{pin, Pin},
     task::Poll,
     time::Duration,
 };
@@ -36,7 +36,7 @@ impl UnixListener {
     }
 
     /// Wait for the next connection.
-    pub async fn accept(&mut self) -> io::Result<UnixStream> {
+    pub async fn accept(&self) -> io::Result<UnixStream> {
         let stream = self
             .0
             .read_with(|listener| Ok(listener.accept()?.0))
@@ -83,13 +83,21 @@ impl UnixStream {
 
     /// Read what is there, at least one byte unless the stream has ended.
     pub async fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.0.read_with(|mut stream| stream.read(buffer)).await
+        poll_fn(|context| {
+            self.0
+                .poll_with(context, Side::Read, |mut stream| stream.read(buffer))
+        })
+        .await
     }
 
     /// Send all bytes. Dropping this can leave a part of them sent.
     pub async fn write_all(&mut self, mut bytes: &[u8]) -> io::Result<()> {
         while !bytes.is_empty() {
-            let count = self.0.write_with(|mut stream| stream.write(bytes)).await?;
+            let count = poll_fn(|context| {
+                self.0
+                    .poll_with(context, Side::Write, |mut stream| stream.write(bytes))
+            })
+            .await?;
             bytes = &bytes[count..];
         }
         Ok(())
@@ -142,31 +150,31 @@ impl UnixDatagram {
     }
 
     /// Receive a packet and who sent it. What does not fit into the buffer is lost.
-    pub async fn recv_from(&mut self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+    pub async fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
         self.0.read_with(|socket| socket.recv_from(buffer)).await
     }
 
     /// Receive a packet.
-    pub async fn recv(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+    pub async fn recv(&self, buffer: &mut [u8]) -> io::Result<usize> {
         self.0.read_with(|socket| socket.recv(buffer)).await
     }
 
     /// Send a packet to the connected peer. Waits while its queue is full.
-    pub async fn send(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        retry(&mut self.0, |socket| socket.send(bytes)).await
+    pub async fn send(&self, bytes: &[u8]) -> io::Result<usize> {
+        retry(&self.0, |socket| socket.send(bytes)).await
     }
 
     /// Send a packet to a path. Waits while the queue there is full.
-    pub async fn send_to(&mut self, bytes: &[u8], path: impl AsRef<Path>) -> io::Result<usize> {
+    pub async fn send_to(&self, bytes: &[u8], path: impl AsRef<Path>) -> io::Result<usize> {
         let path = path.as_ref();
-        retry(&mut self.0, |socket| socket.send_to(bytes, path)).await
+        retry(&self.0, |socket| socket.send_to(bytes, path)).await
     }
 }
 
 /// Send, and try again after a while also without an event. A full queue belongs to the
 /// receiver, and the sender may hear nothing when there is room again.
 async fn retry(
-    socket: &mut Io<net::UnixDatagram>,
+    socket: &Io<net::UnixDatagram>,
     mut send: impl FnMut(&net::UnixDatagram) -> io::Result<usize>,
 ) -> io::Result<usize> {
     let mut attempt = |socket: &net::UnixDatagram| match send(socket) {
@@ -178,13 +186,15 @@ async fn retry(
     };
     loop {
         let mut pause = pin!(sleep(RETRY));
-        let sent = std::future::poll_fn(|context| {
-            if let Poll::Ready(result) = socket.poll_with(context, Side::Write, &mut attempt) {
+        let mut sending = socket.write_with(&mut attempt);
+        let sent = poll_fn(|context| {
+            if let Poll::Ready(result) = Pin::new(&mut sending).poll(context) {
                 return Poll::Ready(Some(result));
             }
             pause.as_mut().poll(context).map(|()| None)
         })
         .await;
+        drop(sending);
         if let Some(result) = sent {
             return result;
         }

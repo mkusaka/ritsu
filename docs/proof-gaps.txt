@@ -34,6 +34,8 @@ direct  crates/ritsu-core-proto/src/marks.rs try_uncount
 direct  crates/ritsu-core-proto/src/marks.rs try_watch
 direct  crates/ritsu-core-proto/src/marks.rs uncount
 direct  crates/ritsu-core-proto/src/park.rs unpark
+direct  crates/ritsu-core-proto/src/readiness.rs change
+direct  crates/ritsu-core-proto/src/readiness.rs leave
 direct  crates/ritsu-core-proto/src/runtime.rs close
 direct  crates/ritsu-core-proto/src/runtime.rs count
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
@@ -50,9 +52,6 @@ direct  crates/ritsu-core-proto/src/runtime.rs start
 direct  crates/ritsu-core-proto/src/runtime.rs work
 direct  crates/ritsu-core-proto/src/scope.rs give_back
 direct  crates/ritsu-core-proto/src/scope.rs take
-direct  crates/ritsu-core-proto/src/source.rs clear
-direct  crates/ritsu-core-proto/src/source.rs set
-direct  crates/ritsu-core-proto/src/source.rs wait
 direct  crates/ritsu-core-proto/src/task.rs join
 direct  crates/ritsu-core-proto/src/timers.rs cancel
 direct  crates/ritsu-core-proto/src/timers.rs publish

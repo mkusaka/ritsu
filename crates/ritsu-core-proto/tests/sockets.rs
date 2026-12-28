@@ -8,13 +8,18 @@ use ritsu_core_proto::{
 };
 use rustix::net::{sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 use std::{
-    future::Future,
+    future::{poll_fn, Future},
     io::{self, IoSlice, Read, Write},
     mem::MaybeUninit,
     net::{self, SocketAddr},
     os::{fd::AsFd, unix::net as std_unix},
     path::PathBuf,
-    sync::mpsc,
+    pin::Pin,
+    sync::{
+        atomic::{AtomicUsize, Ordering::SeqCst},
+        mpsc, Arc,
+    },
+    task::Poll,
     thread,
     time::Duration,
 };
@@ -64,7 +69,7 @@ fn any_port() -> SocketAddr {
 fn unix_streams_echo_all_bytes_and_see_the_end() {
     run(|| async {
         let place = Place::new("echo");
-        let mut listener = UnixListener::bind(&place.0).unwrap();
+        let listener = UnixListener::bind(&place.0).unwrap();
         let path = place.0.clone();
         let client = thread::spawn(move || {
             for size in [1, 999, 1000, 1001, 400_000] {
@@ -101,7 +106,7 @@ fn a_connection_to_a_path_works_and_a_missing_one_is_an_error() {
     run(|| async {
         let place = Place::new("connect");
         assert!(UnixStream::connect(&place.0).await.is_err());
-        let mut listener = UnixListener::bind(&place.0).unwrap();
+        let listener = UnixListener::bind(&place.0).unwrap();
         let mut client = UnixStream::connect(&place.0).await.unwrap();
         let mut server = listener.accept().await.unwrap();
         client.write_all(b"hello").await.unwrap();
@@ -147,7 +152,7 @@ fn a_read_that_a_passed_descriptor_cuts_short_hides_nothing() {
 #[test]
 fn datagrams_that_came_with_one_event_are_all_received() {
     run(|| async {
-        let mut socket = UdpSocket::bind(any_port()).unwrap();
+        let socket = UdpSocket::bind(any_port()).unwrap();
         let address = socket.local_addr().unwrap();
         let client = net::UdpSocket::bind(any_port()).unwrap();
         for size in [3, 0, 9, 1] {
@@ -176,13 +181,139 @@ fn datagrams_that_came_with_one_event_are_all_received() {
     });
 }
 
+/// Several tasks receive from one socket, and some of them give up. Each datagram arrives once.
+/// Prints how often they ask the kernel, because each attempt is a system call.
+#[test]
+fn several_receivers_share_a_socket() {
+    for receivers in [1, 4] {
+        let attempts = run(move || async move {
+            const COUNT: usize = 2000;
+            let socket = net::UdpSocket::bind(any_port()).unwrap();
+            socket.set_nonblocking(true).unwrap();
+            let address = socket.local_addr().unwrap();
+            let socket = Arc::new(Io::new(socket));
+            let (attempts, received) = (Arc::new(AtomicUsize::new(0)), mpsc::channel());
+            let spawner = ritsu_core_proto::runtime::Spawner::current().unwrap();
+            let tasks: Vec<_> = (0..receivers)
+                .map(|id| {
+                    let (socket, attempts) = (socket.clone(), attempts.clone());
+                    let received = received.0.clone();
+                    spawner.spawn(async move {
+                        for turn in 0usize.. {
+                            let mut packet = [0; 4];
+                            let mut receiving = socket.read_with(|socket| {
+                                attempts.fetch_add(1, SeqCst);
+                                socket.recv(&mut packet)
+                            });
+                            if id % 2 == 1 && turn % 3 == 0 {
+                                // Wait a little, then drop it, perhaps after it was woken.
+                                let mut once = false;
+                                let given_up = poll_fn(|context| {
+                                    let result = Pin::new(&mut receiving).poll(context);
+                                    if result.is_ready() || std::mem::replace(&mut once, true) {
+                                        return Poll::Ready(result);
+                                    }
+                                    context.waker().wake_by_ref();
+                                    Poll::Pending
+                                })
+                                .await;
+                                drop(receiving);
+                                if given_up.is_pending() {
+                                    continue;
+                                }
+                            } else {
+                                receiving.await.unwrap();
+                            }
+                            let number = u32::from_le_bytes(packet);
+                            if number == u32::MAX {
+                                return;
+                            }
+                            received.send(number).unwrap();
+                        }
+                    })
+                })
+                .collect();
+            let (client, received) = (net::UdpSocket::bind(any_port()).unwrap(), received.1);
+            let mut seen = vec![0; COUNT];
+            for burst in 0..COUNT / 4 {
+                for n in burst * 4..burst * 4 + 4 {
+                    client.send_to(&(n as u32).to_le_bytes(), address).unwrap();
+                }
+                for _ in 0..4 {
+                    // Loopback loses nothing while so little is on its way.
+                    seen[received.recv().unwrap() as usize] += 1;
+                }
+            }
+            assert!(seen.iter().all(|&times| times == 1));
+            for task in tasks {
+                client.send_to(&u32::MAX.to_le_bytes(), address).unwrap();
+                task.detach();
+            }
+            attempts.load(SeqCst) as f64 / COUNT as f64
+        });
+        println!("{receivers} receivers: {attempts:.2} attempts for each datagram");
+    }
+}
+
+/// Only one of them tells the kernel.
+#[test]
+fn many_first_uses_at_once_find_one_place() {
+    run(|| async {
+        for _ in 0..200 {
+            let socket = Arc::new(UdpSocket::bind(any_port()).unwrap());
+            let address = socket.local_addr().unwrap();
+            let spawner = ritsu_core_proto::runtime::Spawner::current().unwrap();
+            let tasks: Vec<_> = (0..4)
+                .map(|_| {
+                    let socket = socket.clone();
+                    spawner.spawn(async move { socket.recv(&mut [0; 1]).await.unwrap() })
+                })
+                .collect();
+            let client = net::UdpSocket::bind(any_port()).unwrap();
+            for _ in 0..4 {
+                client.send_to(&[1], address).unwrap();
+            }
+            for task in tasks {
+                assert_eq!(task.await.unwrap(), 1);
+            }
+        }
+    });
+}
+
+/// A source that the kernel does not watch is an error for everybody, and nothing stays behind.
+#[test]
+fn a_source_that_cannot_be_watched_is_an_error() {
+    run(|| async {
+        let socket = UdpSocket::bind(any_port()).unwrap();
+        socket.connect(socket.local_addr().unwrap()).unwrap();
+        // The slot of the refused one is used again.
+        for _ in 0..2 {
+            let file = Io::new(NotWatched);
+            assert!(file.read_with(|_| Ok(())).await.is_err());
+            assert!(file.read_with(|_| Ok(())).await.is_err());
+            socket.send(b"x").await.unwrap();
+            drop(file);
+            assert_eq!(socket.recv(&mut [0; 9]).await.unwrap(), 1);
+        }
+    });
+}
+
+struct NotWatched;
+impl std::os::fd::AsFd for NotWatched {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        // Neither system watches a descriptor of this number.
+        // SAFETY: nobody uses it as if it were open.
+        unsafe { std::os::fd::BorrowedFd::borrow_raw(1_000_000) }
+    }
+}
+
 #[test]
 fn an_unreachable_peer_is_an_error_and_the_socket_goes_on() {
     run(|| async {
         let gone = net::UdpSocket::bind(any_port()).unwrap();
         let peer = gone.local_addr().unwrap();
         drop(gone);
-        let mut socket = UdpSocket::bind(any_port()).unwrap();
+        let socket = UdpSocket::bind(any_port()).unwrap();
         socket.connect(peer).unwrap();
         socket.send(b"x").await.unwrap();
         let error = socket.recv(&mut [0; 9]).await.unwrap_err();
@@ -197,13 +328,13 @@ fn an_unreachable_peer_is_an_error_and_the_socket_goes_on() {
 fn packets_wait_for_room_and_keep_their_order() {
     run(|| async {
         let place = Place::new("packets");
-        let mut receiver = UnixDatagram::bind(&place.0).unwrap();
+        let receiver = UnixDatagram::bind(&place.0).unwrap();
         // More than any queue holds.
         const COUNT: u32 = 3000;
         let path = place.0.clone();
         let spawner = ritsu_core_proto::runtime::Spawner::current().unwrap();
         let sending = spawner.spawn(async move {
-            let mut sender = UnixDatagram::unbound().unwrap();
+            let sender = UnixDatagram::unbound().unwrap();
             for n in 0..COUNT {
                 let sent = sender.send_to(&n.to_le_bytes(), &path).await.unwrap();
                 assert_eq!(sent, 4);
@@ -217,7 +348,7 @@ fn packets_wait_for_room_and_keep_their_order() {
             assert_eq!(packet[..4], n.to_le_bytes());
         }
         sending.await.unwrap();
-        let (mut one, mut other) = UnixDatagram::pair().unwrap();
+        let (one, other) = UnixDatagram::pair().unwrap();
         one.send(b"packet").await.unwrap();
         assert_eq!(other.recv(&mut [0; 9]).await.unwrap(), 6);
     });
@@ -231,7 +362,7 @@ fn an_operation_of_a_user_can_leave_data_behind() {
         let mut client = net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let stream = listener.accept().unwrap().0;
         stream.set_nonblocking(true).unwrap();
-        let mut stream = Io::new(stream);
+        let stream = Io::new(stream);
         let later = thread::spawn(move || {
             thread::sleep(Duration::from_millis(20));
             client.write_all(b"abc").unwrap();

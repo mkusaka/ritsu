@@ -391,8 +391,39 @@ two workers with `lazy-role`, 15 rounds in turn. **It passes, so each worker has
 - A [test](../crates/ritsu-core-proto/tests/sockets.rs) sends three parts in one event, with a descriptor in the second. With the
   shortcut in `UnixStream::read` it never ends.
 - The simulation runs the same operations with reads that are cut short without another event.
-- **Not there yet:** two operations of the same kind on one source, for example several receivers of
-  one UDP socket, and splitting a source into halves. An operation needs `&mut Io`.
+- **Not there yet:** halves of a stream.
+
+#### Several operations on one source
+
+Any number of tasks can receive from one UDP socket, accept from one listener or run
+`Io::read_with`. [readiness.rs](../crates/ritsu-core-proto/src/readiness.rs) holds the rules.
+
+| Question | Answer |
+| --- | --- |
+| Who is woken by an edge? | The one that has waited longest. At the end of a stream, or of the runtime, all |
+| What if one edge brought more than that one takes? | It wakes the next one when it is done |
+| What if it is dropped? | It wakes the next one as well |
+| What if it finds nothing? | It waits again at its old place |
+| Can a new one overtake? | Yes. One that finds the source ready runs at once. So there is no strict order of service |
+| What if a woken one is kept, and neither polled nor dropped? | It holds up the others until the next edge |
+
+The present core wakes all waiters at each edge. With several receivers that costs a wake and a failed
+system call for each of them.
+
+| Cost without contention | Before | Now |
+| --- | ---: | ---: |
+| Locks of the source for a request on a TCP connection | 3.0 | 2.0 |
+| Bytes of a source and its readiness, Linux / macOS | 96 / 112 | 96 / 104 |
+| Allocations for a wait | 0 | 0 |
+| Bytes in the future of a shared receive | | 8 more, for its place |
+| Attempts of the kernel for a datagram, one / four receivers, macOS | | 1.37 / 1.31 |
+
+- A lock is saved because an edge without a waiter takes none. Every edge of a socket reports writing as well.
+- One waiter of each side lies in the source. A second one at the same time allocates a table, which stays.
+- The specification `receivers` runs on one thread, on real threads, in Loom and in Shuttle. Of five faults that were
+  put in it finds four: a turn that is not passed on, a wait although the source became ready, an edge that is
+  cleared, and a mark that goes too early. The fifth wakes only one waiter at the end. The others still
+  follow one after the other, so only a direct test sees it.
 
 ### A fault in the first version
 

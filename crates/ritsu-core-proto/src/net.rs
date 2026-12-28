@@ -22,17 +22,10 @@ impl TcpListener {
         self.0.get_ref().local_addr()
     }
 
-    /// Wait for the next connection. It joins the driver at its first use.
-    pub async fn accept(&mut self) -> io::Result<TcpStream> {
-        let mut accepted = None;
-        poll_fn(|context| {
-            self.0.poll_io(context, Side::Read, None, |listener| {
-                accepted = Some(accept(listener)?);
-                Ok(0)
-            })
-        })
-        .await?;
-        Ok(TcpStream(Io::new(accepted.expect("no error"))))
+    /// Wait for the next connection. Any number of tasks can do so at once. It joins the driver at its first use.
+    pub async fn accept(&self) -> io::Result<TcpStream> {
+        let stream = self.0.read_with(accept).await?;
+        Ok(TcpStream(Io::new(stream)))
     }
 }
 

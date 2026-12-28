@@ -83,7 +83,7 @@ fn main() {
 fn requests(runtime: &Runtime, count: usize, timeout: Option<Duration>, pause: Duration) {
     let (send, address) = mpsc::channel();
     let server = runtime.spawn(async move {
-        let mut listener = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         send.send(listener.local_addr().unwrap()).unwrap();
         let mut stream = listener.accept().await.unwrap();
         while read(&mut stream, timeout).await {

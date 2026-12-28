@@ -30,7 +30,7 @@ fn any_port() -> SocketAddr {
 }
 
 async fn serve(address: mpsc::Sender<SocketAddr>) {
-    let mut listener = TcpListener::bind(any_port()).unwrap();
+    let listener = TcpListener::bind(any_port()).unwrap();
     address.send(listener.local_addr().unwrap()).unwrap();
     loop {
         let mut stream = listener.accept().await.unwrap();
