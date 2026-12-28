@@ -8,7 +8,7 @@
 use std::sync;
 
 mod slot;
-pub use slot::{observed, oneshot, Observer, Publisher, Receiver};
+pub use slot::Observer;
 #[doc(hidden)]
 pub mod transitions;
 pub use transitions::TryTakeError;

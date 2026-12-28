@@ -30,12 +30,7 @@ payload. These obligations remain outside the proof.
 
 Run `bash scripts/memory.sh` with stable Rust, rustfmt, Clippy and nextest.
 The isolated [Loom workspace](../crates/verus-memory/loom) pins dependencies
-in its own lockfile and compiles the actual slot source against Loom's Arc
-and Mutex. It checks publish versus take, two concurrent takes, abandonment versus
-take, and close versus publish with a counted destructor. This covers small executions
-under Loom's model and leaves the behavior of std synchronization trusted.
-
-Two additional tests share a message-passing scenario. The writer stores 42
+in its own lockfile. Two tests share a message-passing scenario. The writer stores 42
 to an initially zero atomic payload with Relaxed ordering and sets a flag
 with Release. The reader tests the flag before joining the writer and loads
 the payload with Relaxed ordering only when the flag is true. Acquire on the

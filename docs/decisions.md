@@ -64,7 +64,7 @@ row itself only when new evidence confirms or refines it.
 | 0030 | 2026-12-26 | Keep links to the jobs that can move in the inbox | adopted | The newest one is found and removed in constant time. | [measurement](storage.md#storage-and-admission-comparisons) |
 | 0031 | 2026-12-26 | Recycle the signal and join cell of finished local tasks | adopted | A warm spawn needs one allocation in place of three. | [details](decisions/0031-task-allocations.md) |
 | 0032 | 2026-12-27 | One allocation for each task that is spawned on a worker | open | A spawn and join takes 3 allocations on Linux and 5 on macOS against 1 in Tokio, but the backend that embedded tasks lost. | [details](decisions/0031-task-allocations.md) |
-| 0033 | 2026-12-27 | Storage types of verus-memory that the runtime does not use | open | They are kept until the prototype decides, because BoxQueue and Strong may fit it (stated afterwards, 2026-12-27). | [details](decisions/0033-unused-storage-types.md) |
+| 0033 | 2026-12-27 | Storage types of verus-memory that the runtime does not use | replaced by 0190 | They are kept until the prototype decides, because BoxQueue and Strong may fit it (stated afterwards, 2026-12-27). | [details](decisions/0033-unused-storage-types.md) |
 | 0034 | 2026-12-26 | A mutex moves its value into the guard | replaced by 0035 | Moving cost four times as much at 1 KiB and made futures large. | [details](decisions/0035-mutex-storage.md) |
 | 0035 | 2026-12-27 | A mutex keeps its value in a box | adopted | It is as fast as UnsafeCell on the lock paths and needs no unsafe code. | [details](decisions/0035-mutex-storage.md) |
 | 0036 | 2026-12-26 | A bounded channel wakes one writer after another | adopted | Waking all writers took a median of 874 ms, the chain 67 ms. | [measurement](primitives.md#channel-contention) |
@@ -218,6 +218,10 @@ row itself only when new evidence confirms or refines it.
 | 0184 | 2026-12-29 | Refill vacant file slots and poll the ring and eventfd outside the SQ | adopted | A cached read beside a 1 s read took at most 69 µs, and after a noisy first comparison the six-host medians were 0.999 and 0.993 of baseline at depths 1 and 32. | [Linux comparisons](uring.md#validation) |
 | 0185 | 2026-12-29 | Stagger TCP attempts by 250 ms or advance on failure, with at most eight in flight | adopted | One silent address used to cost the whole limit (1 s in the example and 5 s in ritsu-http); the RFC 8305 delay gave 255 ms to a 5 ms answer in virtual time, and eight bounds socket use while allowing two seconds of starts (judgement). | [rules](io.md#connecting-to-one-of-several-addresses) |
 | 0186 | 2026-12-29 | New core: a worker leaves its sleep and hands on the limit, the watch and the search before it calls the wakers of its events | adopted | A waker that blocked kept them, so the others slept without a limit and a task behind a stuck worker waited for ever; handing on only the watch would leave the calls for spare work muted. | [who waits for a worker](task-core-idle.md#code-of-the-program-while-others-wait-for-a-worker) |
+| 0187 | 2026-12-29 | Remove the synchronous publication endpoints | adopted | Only tests used them; the runtime uses the transitions and implements Observer directly. | [storage](storage.md) |
+| 0188 | 2026-12-29 | Remove the experimental TimingWheel | adopted | Neither runtime uses it and the ordered map won the long-horizon comparison in 0018. | [storage](storage.md) |
+| 0189 | 2026-12-29 | Remove Ring and StealDeque | adopted | Neither core uses the scanning deque or its fixed ring; the current inbox uses linked admission order (0030). | [storage](storage.md) |
+| 0190 | 2026-12-29 | Retire the experimental payload queues, slots, slabs and counted owners now | adopted | Neither task core uses this ownership stack, so keeping its unsafe code and proof clients until the core decision buys no runtime coverage. | [storage](storage.md) |
 
 ## Sources that disagree
 
