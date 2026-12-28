@@ -36,6 +36,23 @@ fn defaults_start_and_invalid_options_are_refused() {
 }
 
 #[test]
+fn thread_name_and_capacity_apply_to_the_runtime() {
+    let rt = Runtime::builder()
+        .workers(2)
+        .capacity(3)
+        .thread_name("app")
+        .build()
+        .unwrap();
+    let name = rt.spawn(async { thread::current().name().unwrap().to_owned() });
+    let name = rt.block_on(name.unwrap()).unwrap();
+    assert!(["app-0", "app-1"].contains(&name.as_str()), "{name}");
+    let held: Vec<_> = (0..6).map(|_| rt.spawn(pending::<()>()).unwrap()).collect();
+    assert!(rt.spawn(async {}).unwrap_err().is_full());
+    drop(held);
+}
+
+/// Present core only: a task can be tied to a worker, which has a capacity of its own.
+#[test]
 fn thread_name_and_capacity_apply_to_every_worker() {
     let rt = Runtime::builder()
         .workers(2)
@@ -57,6 +74,7 @@ fn thread_name_and_capacity_apply_to_every_worker() {
     }
 }
 
+/// Present core only: a task waits for a blocked worker although another is idle.
 #[test]
 fn workers_do_not_steal_by_default() {
     let rt = Runtime::builder().workers(2).capacity(8).build().unwrap();

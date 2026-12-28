@@ -94,8 +94,7 @@ Not built. One counter for all workers would be a line that everybody writes. Th
 | Halves, `PollState`, `into_inner` and `SocketBuilder` over the new readiness | `PollState` keeps a ticket of the new table |
 | More than 64 workers | An error from `build`. Today it is a panic |
 | Timers and sockets while all workers are blocked | **Open**, see [below](#decided-and-open). A test for each shows it with one worker |
-| No poll after a bounded shutdown gave up | Two tests found such a poll. The worker has to look again before it starts a task |
-| Thread names, and names of stuck tasks, which two tests miss | Small. The budget and the time limit of a scope are on their way |
+| Thread names | Small. |
 
 **Windows:** `ritsu` leaves sockets to async-io, which has a thread of its own, and workers sleep on a condition variable. The
 least for the new core is an event queue with only a bell and a limit, about 25 lines. Sockets stay with async-io and wake by a waker.
@@ -134,9 +133,14 @@ Without the limit 63 tests of `ritsu` failed on macOS. Linux has the same failur
 | Class | Tests | |
 | --- | ---: | --- |
 | Expect a full runtime | 30 | Pass with the limit |
-| Expect the old core | 28 | They ask for one worker, its own capacity, its threads or its order. **They end there, so what they check afterwards is not shown.** The cleanup tests among them get a version without a fixed worker |
-| Real gap | 3 | In the list above |
+| Expect the old core | 28 | They ask for one worker, its own capacity, its threads or its order. See below |
+| Real gap | 3 | Fixed since: a poll after a shutdown had given a worker up, and the names of stuck tasks |
 | All workers blocked | 2 | Open |
+
+Half of the 28 check more than the place. They now have a second form that names no worker, and it passes on both cores. The others say
+"Present core only" and why. In the trial the tasks were wrapped by `ritsu`, so the tests of cleanup, stealing and shutdown also ran straight
+on the prototype. That found three more gaps, all fixed: it reported the panic of a destructor and not that of the poll before it, a shutdown
+with a very long limit panicked, and a handle could not be printed. What fails there now needs a limit, a graceful shutdown or a certain worker.
 
 In the other crates two count the capacity of one worker, and one expects the name of a stuck task.
 

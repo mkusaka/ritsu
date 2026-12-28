@@ -21,6 +21,7 @@ fn exchange(executor: &LocalExecutor, pair: &mut (UnixStream, UnixStream)) {
         .unwrap();
 }
 
+/// Present core only: it asks when the reactor thread ends.
 #[test]
 fn drivers_keep_the_watchdog_and_release_everything() {
     assert!(!shutdown_idle_reactor().unwrap());

@@ -210,6 +210,7 @@ fn six_hot_peers_do_not_starve_a_new_task_or_revive_retired_wakers() {
     }
 }
 
+/// Present core only: a worker has a capacity of its own.
 #[test]
 fn a_saturated_worker_does_not_steal() {
     let rt = start(3, 2).unwrap();
@@ -278,6 +279,42 @@ fn a_final_wake_does_not_keep_a_full_worker_busy() {
     assert_eq!(ex.run_until(rt.spawn(async { 7 }).unwrap()), Ok(7));
 }
 
+#[test]
+fn racing_wakes_resume_a_task_once_and_later_ones_do_nothing() {
+    let rt = start(2, 2).unwrap();
+    let pool = rt.spawner();
+    let ex = LocalExecutor::new();
+    let (wakes, wake_rx) = mpsc::channel();
+    let (released, dropped) = mpsc::channel();
+    let guard = Report(released);
+    let mut polls = 0;
+    let task = pool
+        .spawn(poll_fn(move |cx| {
+            let _keep = &guard;
+            polls += 1;
+            if polls == 1 {
+                wakes.send(cx.waker().clone()).unwrap();
+                return Poll::Pending;
+            }
+            Poll::Ready(polls)
+        }))
+        .unwrap();
+    let wake = wake_rx.recv_timeout(LIMIT).unwrap();
+    thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| wake.wake_by_ref());
+        }
+    });
+    assert_eq!(ex.run_until(task), Ok(2));
+    let place = dropped.recv_timeout(LIMIT).unwrap();
+    assert_ne!(place, thread::current().id());
+    rt.shutdown();
+    wake.wake();
+    assert!(dropped.try_recv().is_err());
+    assert!(matches!(pool.spawn(async {}), Err(e) if e.kind() == SpawnErrorKind::Closed));
+}
+
+/// Present core only: a task that has started stays on its worker.
 #[test]
 fn stolen_task_resumes_and_drops_on_the_thief() {
     let rt = start(2, 2).unwrap();

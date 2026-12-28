@@ -554,7 +554,17 @@ fn recover_closed<F: Future<Output = Token>>(error: SpawnError<F>) {
 }
 
 #[test]
+fn waiters_of_every_kind_race_and_all_finish() {
+    race_waiters(false);
+}
+
+/// Present core only: a task can be tied to a worker.
+#[test]
 fn pinned_waiters_race_movable_ones_and_all_finish_in_place() {
+    race_waiters(true);
+}
+
+fn race_waiters(in_place: bool) {
     let jobs = if cfg!(miri) { 4 } else { 60 };
     bounded(move || {
         for start in runtimes::both() {
@@ -581,7 +591,8 @@ fn pinned_waiters_race_movable_ones_and_all_finish_in_place() {
                                 match i % 3 {
                                     0 => {
                                         let task = spawner.spawn_on_wait(place, whoami).await;
-                                        assert_eq!(task.unwrap().await, Ok(owner));
+                                        let ran = task.unwrap().await.unwrap();
+                                        assert!(!in_place || ran == owner);
                                     }
                                     1 => {
                                         let task = spawner.spawn_preferred_wait(place, whoami);
@@ -610,6 +621,7 @@ fn pinned_waiters_race_movable_ones_and_all_finish_in_place() {
 }
 
 // The thief frees a slot on its victim, which only the victim's line can use.
+/// Present core only: a worker has a capacity of its own, and a steal frees a place there.
 #[test]
 fn a_steal_wakes_a_waiter_for_the_victim() {
     bounded(|| {
@@ -706,16 +718,19 @@ fn graceful_close_allows_synchronous_rescan_inside_the_detached_batch() {
     });
 }
 
+/// Present core only: a worker has a capacity of its own, and a steal frees a place there.
 #[test]
 fn a_thief_stopped_inside_a_vacancy_callback_never_polls_its_new_job() {
     transfer_callback(TransferEnd::Close);
 }
 
+/// Present core only: a worker has a capacity of its own, and a steal frees a place there.
 #[test]
 fn abort_during_transfer_leaves_the_refilled_source_untouched() {
     transfer_callback(TransferEnd::Abort);
 }
 
+/// Present core only: a worker has a capacity of its own, and a steal frees a place there.
 #[test]
 fn withdrawal_during_transfer_drops_the_body_with_an_escaped_abort_handle() {
     transfer_callback(TransferEnd::Withdraw);
@@ -1615,6 +1630,8 @@ fn failed_release_observes_the_latest_binding_inside_its_ticket_limit() {
     });
 }
 
+/// Present core only: it counts the places of one worker. See
+/// tests/task_properties.rs for the end of queued tasks on either core.
 #[test]
 fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
     struct Receipt {
@@ -1985,6 +2002,7 @@ fn repeated_return_bursts_refill_both_lines_without_releasing_the_survivor() {
     });
 }
 
+/// Present core only: a worker has a capacity of its own, and a steal frees a place there.
 #[test]
 fn repeated_returns_route_both_saturated_thieves_to_the_blocked_owner() {
     bounded(|| {

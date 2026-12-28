@@ -19,6 +19,7 @@ fn rejects_bad_configuration_and_addresses() {
     ));
 }
 
+/// Present core only: a worker has a capacity of its own.
 #[test]
 fn saturated_owner_accepts_notifications_and_reuses_capacity() {
     let rt = Runtime::new(2, 1).unwrap();
@@ -160,6 +161,7 @@ fn panicking_poll_does_not_retire_worker() {
     assert_eq!(ex.run_until(next), Ok(42));
 }
 
+/// Present core only: a task can be tied to a worker, which has a capacity of its own.
 #[test]
 fn blocked_worker_loses_only_movable_jobs_and_regains_capacity() {
     let rt = Runtime::with_work_stealing(2, 2).unwrap();
@@ -276,6 +278,16 @@ fn cancellation_before_claim_skips_user_poll() {
 
 #[test]
 fn concurrent_movable_submissions_survive_repeated_rescans() {
+    submit_from_four_threads(false);
+}
+
+/// Present core only: a task that has started stays on its worker.
+#[test]
+fn concurrent_movable_submissions_stay_where_they_start() {
+    submit_from_four_threads(true);
+}
+
+fn submit_from_four_threads(stays: bool) {
     let rt = Runtime::with_work_stealing(4, 64).unwrap();
     let producers: Vec<_> = (0..4)
         .map(|producer| {
@@ -297,7 +309,7 @@ fn concurrent_movable_submissions_survive_repeated_rescans() {
                                     }
                                 })
                                 .await;
-                                assert_eq!(thread::current().id(), owner);
+                                assert!(!stays || thread::current().id() == owner);
                                 (producer, round, index)
                             })
                             .unwrap()

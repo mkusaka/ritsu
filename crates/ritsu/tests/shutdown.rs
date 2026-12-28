@@ -51,6 +51,59 @@ fn left_behind(result: Result<(), ritsu::runtime::ShutdownTimeout>, worker: usiz
     assert!(error.workers().iter().any(|w| w.index() == worker));
 }
 
+/// The number of this worker, from the name of its thread.
+fn this_worker() -> usize {
+    let name = thread::current().name().unwrap().to_owned();
+    name.rsplit('-').next().unwrap().parse().unwrap()
+}
+
+#[test]
+fn an_abandoned_worker_is_reported_and_its_task_ends_after_its_poll() {
+    bounded(|| {
+        for start in runtimes::both() {
+            let rt = start(3, 4).unwrap();
+            let (spawner, ex) = (rt.spawner(), LocalExecutor::new());
+            let (live, polls) = (Arc::default(), Arc::<AtomicUsize>::default());
+            let (send, wait) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let payload = Payload::new(&live);
+            let blocked = rt
+                .spawn(async move {
+                    send.send(this_worker()).unwrap();
+                    gate.recv_timeout(LONG).unwrap();
+                    drop(payload);
+                    7
+                })
+                .unwrap();
+            let worker = wait.recv_timeout(LONG).unwrap();
+            // Some of them can be queued behind the blocked one.
+            let others: Vec<_> = (0..6)
+                .map(|_| {
+                    let (payload, polls) = (Payload::new(&live), polls.clone());
+                    rt.spawn(async move {
+                        polls.fetch_add(1, Ordering::SeqCst);
+                        pending::<()>().await;
+                        drop(payload);
+                    })
+                    .unwrap()
+                })
+                .collect();
+            left_behind(rt.shutdown_timeout(SHORT), worker);
+            assert!(live.load(Ordering::SeqCst) >= 1);
+            assert!(spawner.spawn(async {}).unwrap_err().is_closed());
+            let before = polls.load(Ordering::SeqCst);
+            release.send(()).unwrap();
+            assert_eq!(ex.run_until(blocked), Ok(7));
+            for task in others {
+                assert!(ex.run_until(task).unwrap_err().is_cancelled());
+            }
+            assert_eq!(live.load(Ordering::SeqCst), 0);
+            assert_eq!(polls.load(Ordering::SeqCst), before, "polled after the end");
+        }
+    });
+}
+
+/// Present core only: the tasks of a worker stay with it.
 #[test]
 fn an_abandoned_worker_is_reported_and_cleans_up_after_its_poll() {
     bounded(|| {
@@ -259,14 +312,13 @@ fn the_grace_period_ends_in_cancellation_and_then_abandonment() {
             let (send, wait) = mpsc::channel();
             let (release, gate) = mpsc::channel();
             let task = rt
-                .spawner()
-                .spawn_on(1, async move {
-                    send.send(()).unwrap();
+                .spawn(async move {
+                    send.send(this_worker()).unwrap();
                     gate.recv_timeout(LONG).unwrap();
                 })
                 .unwrap();
-            wait.recv_timeout(LONG).unwrap();
-            left_behind(rt.shutdown_graceful(SHORT, SHORT), 1);
+            let worker = wait.recv_timeout(LONG).unwrap();
+            left_behind(rt.shutdown_graceful(SHORT, SHORT), worker);
             release.send(()).unwrap();
             assert_eq!(ex.run_until(task), Ok(()));
         }

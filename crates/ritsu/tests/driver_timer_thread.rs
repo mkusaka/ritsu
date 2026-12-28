@@ -5,6 +5,7 @@ use ritsu::{internal::shutdown_idle_timer, io::IoDriver, time::sleep, LocalExecu
 use std::{fs::File, process::Command, time::Duration};
 const SHORT: Duration = Duration::from_millis(2);
 
+/// Present core only: it asks which threads serve timers.
 #[test]
 fn an_owner_needs_no_timer_thread_and_falls_back_to_it() {
     if std::env::var_os("RITSU_FEW_DESCRIPTORS").is_some() {

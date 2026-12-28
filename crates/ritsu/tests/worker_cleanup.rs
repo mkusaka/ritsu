@@ -29,24 +29,34 @@ impl Drop for Output {
     }
 }
 
+/// A task that a second worker takes from a blocked one, which has a place free again at once. Both
+/// have a capacity of their own, and what has started stays.
 fn stolen_poll(finish: Finish) {
-    controlled_transfer(runtimes::with_work_stealing(2, 2).unwrap(), finish);
+    controlled_transfer(runtimes::with_work_stealing(2, 2).unwrap(), finish, true);
 }
 
-fn controlled_transfer(rt: Runtime, finish: Finish) {
+/// A task on whatever worker is free beside a blocked one.
+fn any_poll(finish: Finish) {
+    controlled_transfer(runtimes::with_work_stealing(2, 4).unwrap(), finish, false);
+}
+
+fn controlled_transfer(rt: Runtime, finish: Finish, stolen: bool) {
     let spawner = rt.spawner();
     let ex = LocalExecutor::new();
     let (hold, gate) = mpsc::channel();
     let (started, owners) = mpsc::channel();
     let home = started.clone();
-    let blocker = spawner
-        .spawn_on(0, async move {
-            home.send(thread::current().id()).unwrap();
-            gate.recv_timeout(LIMIT).unwrap();
-        })
-        .unwrap();
+    let first = async move {
+        home.send(thread::current().id()).unwrap();
+        gate.recv_timeout(LIMIT).unwrap();
+    };
+    let blocker = if stolen {
+        spawner.spawn_on(0, first).unwrap()
+    } else {
+        spawner.spawn(first).unwrap()
+    };
     let source = owners.recv_timeout(LIMIT).unwrap();
-    let fixed = spawner.spawn_on(1, pending::<()>()).unwrap();
+    let fixed = stolen.then(|| spawner.spawn_on(1, pending::<()>()).unwrap());
     let (release, resume) = mpsc::channel();
     let (notify, destroyed) = mpsc::channel();
     let task = if matches!(finish, Finish::CleanupAfterAbort) {
@@ -70,39 +80,39 @@ fn controlled_transfer(rt: Runtime, finish: Finish) {
             resume.recv_timeout(LIMIT).unwrap();
             std::task::Poll::Ready(payload.output())
         });
-        spawner.spawn_preferred(0, body).unwrap()
+        start_beside(&spawner, stolen, body)
     } else {
-        spawner
-            .spawn_preferred(0, async move {
-                started.send(thread::current().id()).unwrap();
-                resume.recv_timeout(LIMIT).unwrap();
-                if matches!(finish, Finish::Panic) {
-                    panic!("panic after transfer");
-                }
-                let output = Output(notify);
-                if matches!(finish, Finish::PendingAfterAbort) {
-                    let mut polled = false;
-                    std::future::poll_fn(|_| {
-                        assert!(!polled, "the cancelled body was polled again");
-                        polled = true;
-                        std::task::Poll::<()>::Pending
-                    })
-                    .await;
-                }
-                output
-            })
-            .unwrap()
+        start_beside(&spawner, stolen, async move {
+            started.send(thread::current().id()).unwrap();
+            resume.recv_timeout(LIMIT).unwrap();
+            if matches!(finish, Finish::Panic) {
+                panic!("panic after transfer");
+            }
+            let output = Output(notify);
+            if matches!(finish, Finish::PendingAfterAbort) {
+                let mut polled = false;
+                std::future::poll_fn(|_| {
+                    assert!(!polled, "the cancelled body was polled again");
+                    polled = true;
+                    std::task::Poll::<()>::Pending
+                })
+                .await;
+            }
+            output
+        })
     };
     let destination = owners.recv_timeout(LIMIT).unwrap();
     assert_ne!(source, destination);
-    assert!(matches!(
-        spawner.spawn_on(1, async {}),
-        Err(e) if e.kind() == SpawnErrorKind::Full
-    ));
-    // The transfer already freed a source slot, even with the poll blocked.
-    let queued = spawner
-        .spawn_on(0, async { thread::current().id() })
-        .unwrap();
+    let queued = stolen.then(|| {
+        assert!(matches!(
+            spawner.spawn_on(1, async {}),
+            Err(e) if e.kind() == SpawnErrorKind::Full
+        ));
+        // The transfer already freed a source slot, even with the poll blocked.
+        spawner
+            .spawn_on(0, async { thread::current().id() })
+            .unwrap()
+    });
     match finish {
         Finish::ReadyAfterAbort => {
             task.abort();
@@ -118,8 +128,10 @@ fn controlled_transfer(rt: Runtime, finish: Finish) {
             task.abort();
             release.send(()).unwrap();
             // No user wake is possible. Abort must supply a cleanup turn
-            // while the only destination seat left is still held.
-            assert_eq!(destroyed.recv_timeout(LIMIT).unwrap(), destination);
+            // while the only destination seat left is still held. A core whose started tasks move
+            // can give that turn to another worker.
+            let place = destroyed.recv_timeout(LIMIT).unwrap();
+            assert!(place == destination || !stolen && place != thread::current().id());
             let error = ex.run_until(task).err().unwrap();
             assert!(error.is_cancelled());
         }
@@ -169,42 +181,102 @@ fn controlled_transfer(rt: Runtime, finish: Finish) {
             assert_eq!(parent.0.load(Ordering::SeqCst), 0);
         }
     }
-    let next = spawner
-        .spawn_on(1, async { thread::current().id() })
-        .unwrap();
+    // The worker goes on.
+    let next = async { thread::current().id() };
+    let next = if stolen {
+        spawner.spawn_on(1, next).unwrap()
+    } else {
+        spawner.spawn(next).unwrap()
+    };
     assert_eq!(ex.run_until(next), Ok(destination));
     hold.send(()).unwrap();
     ex.run_until(blocker).unwrap();
-    assert_eq!(ex.run_until(queued), Ok(source));
+    if let Some(queued) = queued {
+        assert_eq!(ex.run_until(queued), Ok(source));
+    }
     rt.shutdown();
-    assert_eq!(ex.run_until(fixed), Err(Cancelled.into()));
+    if let Some(fixed) = fixed {
+        assert_eq!(ex.run_until(fixed), Err(Cancelled.into()));
+    }
 }
 
+/// The free worker gets it, also if it is queued at the blocked one.
+fn start_beside<F>(
+    spawner: &ritsu::runtime::Spawner,
+    stolen: bool,
+    body: F,
+) -> ritsu::runtime::RemoteTask<F::Output>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    if stolen {
+        return spawner.spawn_preferred(0, body).unwrap();
+    }
+    spawner.spawn(body).unwrap()
+}
+
+#[test]
+fn an_abort_during_the_last_poll_can_lose_to_ready() {
+    any_poll(Finish::ReadyAfterAbort);
+}
+
+/// Present core only: see [`stolen_poll`].
 #[test]
 fn abort_after_cancel_check_can_lose_to_ready() {
     stolen_poll(Finish::ReadyAfterAbort);
 }
 
 #[test]
+fn an_abort_during_a_poll_cleans_up_after_pending() {
+    any_poll(Finish::PendingAfterAbort);
+}
+
+/// Present core only: see [`stolen_poll`].
+#[test]
 fn abort_during_a_stolen_poll_cleans_up_after_pending() {
     stolen_poll(Finish::PendingAfterAbort);
 }
 
+#[test]
+fn a_cleanup_panic_after_an_abort_discards_ready() {
+    any_poll(Finish::CleanupAfterAbort);
+}
+
+/// Present core only: see [`stolen_poll`].
 #[test]
 fn cleanup_panic_after_abort_discards_ready_on_the_destination() {
     stolen_poll(Finish::CleanupAfterAbort);
 }
 
 #[test]
+fn a_withdrawal_after_an_abort_discards_ready() {
+    any_poll(Finish::AbortThenWithdraw);
+}
+
+/// Present core only: see [`stolen_poll`].
+#[test]
 fn withdrawal_after_abort_discards_ready_on_the_destination() {
     stolen_poll(Finish::AbortThenWithdraw);
 }
 
 #[test]
+fn a_caught_panic_is_reported_and_the_worker_goes_on() {
+    any_poll(Finish::Panic);
+}
+
+/// Present core only: see [`stolen_poll`].
+#[test]
 fn caught_panic_releases_destination_before_observation() {
     stolen_poll(Finish::Panic);
 }
 
+#[test]
+fn a_withdrawn_result_is_destroyed_where_it_ran() {
+    any_poll(Finish::Withdraw);
+}
+
+/// Present core only: see [`stolen_poll`].
 #[test]
 fn withdrawn_result_is_destroyed_on_destination() {
     stolen_poll(Finish::Withdraw);
@@ -638,7 +710,17 @@ mod isolation {
 }
 
 #[test]
+fn pinned_storage_keeps_its_address_until_drop() {
+    poll_and_drop_in_place(false);
+}
+
+/// Present core only: the worker that took a task keeps it.
+#[test]
 fn stolen_pinned_storage_keeps_its_address_until_drop() {
+    poll_and_drop_in_place(true);
+}
+
+fn poll_and_drop_in_place(stolen: bool) {
     use std::{
         cell::Cell,
         future::Future,
@@ -699,16 +781,19 @@ fn stolen_pinned_storage_keeps_its_address_until_drop() {
         let block = |id| {
             let (entered, started) = mpsc::channel();
             let (release, gate) = mpsc::channel();
-            let task = spawner
-                .spawn_on(id, async move {
-                    entered.send(thread::current().id()).unwrap();
-                    gate.recv_timeout(LIMIT).unwrap();
-                })
-                .unwrap();
+            let body = async move {
+                entered.send(thread::current().id()).unwrap();
+                gate.recv_timeout(LIMIT).unwrap();
+            };
+            let task = if stolen {
+                spawner.spawn_on(id, body).unwrap()
+            } else {
+                spawner.spawn(body).unwrap()
+            };
             (task, release, started.recv_timeout(LIMIT).unwrap())
         };
         let (home, resume_home, source) = block(0);
-        let (away, resume_away, owner) = block(1);
+        let away = stolen.then(|| block(1));
         let (events, visits) = mpsc::channel();
         let probe = Probe {
             events,
@@ -716,23 +801,27 @@ fn stolen_pinned_storage_keeps_its_address_until_drop() {
             ready,
             _pin: PhantomPinned,
         };
-        let task = spawner.spawn_preferred(0, probe).unwrap();
+        let task = start_beside(&spawner, stolen, probe);
         let abort = task.abort_handle();
-        let full = spawner.spawn_on(0, async {}).unwrap_err();
-        assert_eq!(full.kind(), SpawnErrorKind::Full);
-        resume_away.send(()).unwrap();
-        rt.block_on(away).unwrap();
+        let owner = away.map(|(away, resume_away, owner)| {
+            let full = spawner.spawn_on(0, async {}).unwrap_err();
+            assert_eq!(full.kind(), SpawnErrorKind::Full);
+            resume_away.send(()).unwrap();
+            rt.block_on(away).unwrap();
+            owner
+        });
+        let on_owner = |worker| owner.is_none_or(|owner| owner == worker);
 
         let first = visits.recv_timeout(LIMIT).unwrap();
         assert_ne!(first.worker, source);
-        assert_eq!(first.worker, owner);
+        assert!(on_owner(first.worker));
         assert_eq!(first.address & 255, 0);
         assert_eq!(first.count, 1);
         let mut saved = vec![first.wake.unwrap()];
         for count in 2..=POLLS {
             saved.last().unwrap().wake_by_ref();
             let visit = visits.recv_timeout(LIMIT).unwrap();
-            assert_eq!(visit.worker, owner);
+            assert!(on_owner(visit.worker));
             assert_eq!(visit.address, first.address);
             assert_eq!(visit.count, count);
             saved.push(visit.wake.unwrap());
@@ -746,18 +835,23 @@ fn stolen_pinned_storage_keeps_its_address_until_drop() {
 
         let last = visits.recv_timeout(LIMIT).unwrap();
         assert!(last.wake.is_none());
-        assert_eq!(last.worker, owner);
+        assert!(on_owner(last.worker));
         assert_eq!(last.address, first.address);
         assert_eq!(last.count, POLLS);
-        let next = spawner.spawn_on(1, pending::<()>()).unwrap();
-        let other = spawner.spawn_on(1, pending::<()>()).unwrap();
+        let refill = [(); 2].map(|()| {
+            if stolen {
+                spawner.spawn_on(1, pending::<()>()).unwrap()
+            } else {
+                spawner.spawn(pending::<()>()).unwrap()
+            }
+        });
         for stale in saved {
             stale.wake();
         }
         abort.abort();
         let status = visits.try_recv().err();
         assert_eq!(status, Some(mpsc::TryRecvError::Disconnected));
-        for replacement in [next, other] {
+        for replacement in refill {
             replacement.abort();
             assert!(rt.block_on(replacement).unwrap_err().is_cancelled());
         }
@@ -767,7 +861,17 @@ fn stolen_pinned_storage_keeps_its_address_until_drop() {
 }
 
 #[test]
+fn dropping_a_group_retires_busy_and_queued_children_once() {
+    drop_a_group(false);
+}
+
+/// Present core only: queued children are destroyed on the worker that got them.
+#[test]
 fn dropping_a_group_retires_both_busy_and_queued_children_on_their_workers() {
+    drop_a_group(true);
+}
+
+fn drop_a_group(in_place: bool) {
     use std::{
         future::{poll_fn, Future},
         sync::{
@@ -850,19 +954,25 @@ fn dropping_a_group_retires_both_busy_and_queued_children_on_their_workers() {
         assert!(!seen[id]);
         seen[id] = true;
         if id < 2 {
-            assert_eq!(worker, active[id].0);
+            assert!(!in_place || worker == active[id].0);
         } else {
-            let owner = active.iter().position(|child| child.0 == worker).unwrap();
-            queued[owner] += 1;
+            assert_ne!(worker, thread::current().id());
+            if let Some(owner) = active.iter().position(|child| child.0 == worker) {
+                queued[owner] += 1;
+            }
         }
     }
 
-    assert_eq!(queued, [1, 1]);
+    assert!(!in_place || queued == [1, 1], "{queued:?}");
     // Refill the admission lanes before replaying both stale signals.
     let spawner = rt.spawner();
     let replacement = [0, 1].map(|id| {
-        let wait = spawner.spawn_on_wait(id, pending::<()>());
-        rt.block_on(wait).unwrap()
+        if in_place {
+            rt.block_on(spawner.spawn_on_wait(id, pending::<()>()))
+                .unwrap()
+        } else {
+            rt.block_on(spawner.spawn_wait(pending::<()>())).unwrap()
+        }
     });
     for (_, stale) in active {
         stale.wake();
@@ -880,17 +990,27 @@ fn dropping_a_group_retires_both_busy_and_queued_children_on_their_workers() {
 }
 
 #[test]
+fn each_cleanup_at_the_end_returns_its_place() {
+    end_with_three_tasks(false);
+}
+
+/// Present core only: tasks that have started end before the others.
+#[test]
 fn pending_cleanup_returns_capacity_before_the_unstarted_batch() {
+    end_with_three_tasks(true);
+}
+
+fn end_with_three_tasks(in_order: bool) {
     use std::{future::poll_fn, task::Poll};
 
     struct Charge {
         spawner: ritsu::runtime::Spawner,
-        send: mpsc::Sender<(bool, Option<usize>)>,
+        send: mpsc::Sender<(bool, usize)>,
         started: bool,
     }
     impl Drop for Charge {
         fn drop(&mut self) {
-            let remaining = self.spawner.outstanding_on(0);
+            let remaining = self.spawner.outstanding_tasks();
             let _ = self.send.send((self.started, remaining));
         }
     }
@@ -907,7 +1027,7 @@ fn pending_cleanup_returns_capacity_before_the_unstarted_batch() {
         started: true,
     };
     let sleeper = spawner
-        .spawn_on(0, async move {
+        .spawn(async move {
             let _charge = local;
             poll_fn(move |cx| {
                 signal.send(cx.waker().clone()).unwrap();
@@ -921,7 +1041,7 @@ fn pending_cleanup_returns_capacity_before_the_unstarted_batch() {
     let (resume, gate) = mpsc::channel();
     let (entered, wait) = mpsc::channel();
     let active = spawner
-        .spawn_on(0, async move {
+        .spawn(async move {
             entered.send(()).unwrap();
             gate.recv_timeout(LIMIT).unwrap();
         })
@@ -932,11 +1052,11 @@ fn pending_cleanup_returns_capacity_before_the_unstarted_batch() {
         send,
         started: false,
     };
-    let unstarted = spawner.spawn_on(0, async move { drop(queued) }).unwrap();
-    assert_eq!(spawner.outstanding_on(0), Some(3));
+    let unstarted = spawner.spawn(async move { drop(queued) }).unwrap();
+    assert_eq!(spawner.outstanding_tasks(), 3);
     thread::scope(|scope| {
         scope.spawn(|| {
-            let request = spawner.spawn_on_wait(0, pending::<()>());
+            let request = spawner.spawn_wait(pending::<()>());
             let error = LocalExecutor::new().run_until(request).unwrap_err();
             assert!(error.is_closed());
             resume.send(()).unwrap();
@@ -948,12 +1068,14 @@ fn pending_cleanup_returns_capacity_before_the_unstarted_batch() {
     ex.run_until(active).unwrap();
     assert!(ex.run_until(sleeper).unwrap_err().is_cancelled());
     assert!(ex.run_until(unstarted).unwrap_err().is_cancelled());
-    assert_eq!(events.try_recv(), Ok((true, Some(2))));
-    assert_eq!(events.try_recv(), Ok((false, Some(1))));
+    let (first, second) = (events.try_recv().unwrap(), events.try_recv().unwrap());
+    assert_eq!((first.1, second.1), (2, 1));
+    assert_ne!(first.0, second.0);
+    assert!(!in_order || first.0, "the unstarted task ended first");
     stale.wake();
     abort.abort();
     assert_eq!(events.try_recv(), Err(mpsc::TryRecvError::Disconnected));
-    assert_eq!(spawner.outstanding_on(0), Some(0));
+    assert_eq!(spawner.outstanding_tasks(), 0);
 }
 
 #[test]
@@ -1164,15 +1286,15 @@ fn closing_between_abort_and_pending_retires_the_armed_poll_once() {
             gate.recv_timeout(LIMIT).unwrap();
             Poll::<()>::Pending
         });
-        let task = pool.spawn_on(0, body).unwrap();
-        let (owner, stale) = seen.recv_timeout(LIMIT).unwrap();
+        let task = pool.spawn(body).unwrap();
+        let (_, stale) = seen.recv_timeout(LIMIT).unwrap();
         let abort = task.abort_handle();
         for value in 0..4 {
             stale.wake_by_ref();
             abort.abort();
-            let other = pool.spawn_on(1, async move { value }).unwrap();
+            let other = pool.spawn(async move { value }).unwrap();
             assert_eq!(rt.block_on(other), Ok(value));
-            assert_eq!(pool.outstanding_on(0), Some(1));
+            assert_eq!(pool.outstanding_tasks(), 1);
         }
         let kept = if withdraw {
             drop(task);
@@ -1180,11 +1302,12 @@ fn closing_between_abort_and_pending_retires_the_armed_poll_once() {
         } else {
             Some(task)
         };
+        let _filler = pool.spawn(pending::<()>()).unwrap();
         let stopping = thread::spawn(move || rt.shutdown());
-        // The blocked owner cannot return a slot. A closed refusal is
+        // The runtime is full, and the blocked owner cannot return a slot. A closed refusal is
         // therefore a deterministic barrier before the poll returns.
         let local = LocalExecutor::new();
-        let denied = local.run_until(pool.spawn_on_wait(0, async {}));
+        let denied = local.run_until(pool.spawn_wait(async {}));
         let Err(error) = denied else {
             panic!("closed worker accepted a submission");
         };
@@ -1195,7 +1318,10 @@ fn closing_between_abort_and_pending_retires_the_armed_poll_once() {
         if let Some(kept) = kept {
             assert!(local.run_until(kept).unwrap_err().is_cancelled());
         }
-        assert_eq!(disposed.recv_timeout(LIMIT).unwrap(), owner);
+        assert_ne!(
+            disposed.recv_timeout(LIMIT).unwrap(),
+            thread::current().id()
+        );
         abort.abort();
         stale.wake();
         assert_eq!(pool.outstanding_tasks(), 0);
