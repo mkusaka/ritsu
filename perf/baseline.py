@@ -616,10 +616,10 @@ def prototype_scaling(options):
     for name in names:
         features = "counters" + (",lazy-role" if name.startswith("proto-lazy") else "")
         run("cargo", f"+{RUST}", "build", "--locked", "--release", "-p", "ritsu-core-proto", "--features", features,
-            "--example", "scaling", cwd=ROOT)
+            "--example", "scaling", cwd=ROOT.parent)
         for work, times in (("spawn", 20_000), ("spawn-everywhere", 64_000), ("message", 20_000), ("wake", 500)):
             for workers in SCALE:
-                command = [ROOT / "target/release/examples/scaling", workers, work]
+                command = [ROOT.parent / "target/release/examples/scaling", workers, work]
                 once, twice = ({key: int(value) for key, value in csv.reader(run(*command, n).splitlines())}
                                for n in (times, 2 * times))
                 parts = {key: (twice[key] - once[key]) / times for key in once}
