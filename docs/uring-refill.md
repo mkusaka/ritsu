@@ -15,6 +15,16 @@ separates the unconsumed SQ suffix, and hands unresolved flights to a reaper
 (or drains inline). Only final data CQEs or a successful armed drain release
 kernel-visible storage (O279–317,323–411,453–550).
 
+## Wait decision
+
+Use external poll only for partial occupancy. A one-shot in-ring `PollAdd`
+would combine submission and wait in one enter, but consumes SQ space and
+introduces a non-data CQE even at full depth. On failure the reaper would
+have to retain the eventfd, signal or cancel the poll and distinguish its
+completion (and any cancel CQE) from data and markers: a sleeping poll can
+hold up `IO_DRAIN`. External poll costs a separate wait but leaves every
+active CQE attributable to a live flight and no wake request to reap.
+
 ## Proposal (inference, not implemented)
 
 * Keep one owner and a fixed, sparse slot table. Drain visible CQEs, commit
