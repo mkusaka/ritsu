@@ -113,6 +113,11 @@ impl Driver {
         let r = &self.lookout;
         let mut prior = vec![None; self.shards.len()];
         let all = u64::MAX >> (64 - prior.len());
+        // A snapshot with all bits set can be the gap between two
+        // requests. Check for intervening turns before disarming.
+        const QUIET_SCANS: usize = 25;
+        let mut last_turns = vec![0; prior.len()];
+        let mut quiet = 0;
         let mut active = 0;
         let mut scratch = Scratch::new(batch);
         let mut outer = Scratch::new(batch);
@@ -120,17 +125,20 @@ impl Driver {
         while !self.is_closed() {
             let now = sys::time::now();
             let asleep = self.duty.sleepers();
-            if now >= scan || asleep == all {
+            if now >= scan {
                 count(Count::Looks, 1);
                 scan = now + interval;
                 let mut stalled = 0;
+                let mut unchanged = asleep == all;
                 let mut work = 0;
                 for (i, last) in prior.iter_mut().enumerate() {
+                    let (turn, waiting) = progress(i);
+                    unchanged &= last_turns[i] == turn;
+                    last_turns[i] = turn;
                     if asleep & (1 << i) != 0 {
                         *last = None;
                         continue;
                     }
-                    let (turn, waiting) = progress(i);
                     if last.replace(turn) == Some(turn) {
                         stalled |= 1 << i;
                         if waiting {
@@ -138,6 +146,7 @@ impl Driver {
                         }
                     }
                 }
+                quiet = if unchanged { quiet + 1 } else { 0 };
                 self.subscribe(active ^ stalled, stalled);
                 active = stalled;
                 if work != 0 {
@@ -150,7 +159,8 @@ impl Driver {
                 }
             }
             let mut due = Some(scan);
-            if asleep == all {
+            if quiet >= QUIET_SCANS && asleep == all {
+                quiet = 0;
                 // The worker clears its bit then tests resting. One of us
                 // sees the other even if it never reached the kernel wait.
                 r.resting.store(true, SeqCst);

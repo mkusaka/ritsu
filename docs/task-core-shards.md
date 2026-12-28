@@ -21,6 +21,42 @@ The two-worker trial at 1,000 busy connections moved p99 from 1.53–1.74 to 0.9
 - With the scope tests running in parallel, `metrics::observations` saw 40,991 polls instead of 40,000. A private registry exercises the same retirement and summation without including other runtimes.
 - The blocked-waker Shuttle case exceeded one million steps at seed 155 here. In 62,475 iterations the lookout saw shard zero as both subscribed and asleep, with an expired timer and 200 µs left to the next scan. It could not take the gate but still waited on that past deadline. On a missed gate or sleep, remove both the subscription and deadline until the next scan. All 300 seeds × 15 orders passed. This reproduces the mechanism, not the exact schedule of the earlier trial's seed 7.
 
+## Counter experiment, fixed before collecting
+
+No wall-clock or CPU comparison on the shared Mac. Two workers; every `perf/baseline.py` `EVERY` cell. Three 2 s count windows after 500 ms warmup per arm: immediate rest (`e0cd251d`), its identical repeat and rest only after 25 consecutive unchanged all-asleep scans. Use `defaults_client` for bursts and `multicore_client` for singles. Report median outer wait returns per completed reply, worker fetches, migrations and steals separately. The diagnostic target for the new arm is at most 0.55 lookout returns per reply at 5k and 0.15 at 20k without blocking, and zero continuing scans at idle. A busy or blocked cell is descriptive. Nothing here judges speed, tails or CPU. Require free Linux runs for those.
+
+### Mac counts (not a speed comparison)
+
+`server proto 2` with `proto-lazy,proto-counters`, client protocol of `prototype_work`, three rounds, rotating arm order. One connection setup failed with `AddrNotAvailable`; kept completed windows and spaced subsequent starts to avoid exhausting local ports. Each entry below is a median of three ratios. Returns include scans, interrupts and real arrivals at assisted shards. Fetches include nonblocking and assisted fetches, moves count stolen entries (possibly repeatedly), migrations count changes of poll worker. The last five columns are for quiet rest only.
+
+| Cell | Lookout returns per reply: immediate / equal / quiet | Fetches | Migrations | Moves | Assisted event batches | Sleeps |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| closed-64-64 | .078 / .096 / .080 | .431 | .150 | .212 | .034 | .187 |
+| closed-1000-64 | .069 / .067 / .083 | .275 | .305 | .428 | .046 | .009 |
+| closed-5000-64 | .050 / .056 / .046 | .185 | .438 | .342 | .028 | .004 |
+| closed-64-16384 | .151 / .123 / .136 | .581 | .079 | .166 | .080 | .252 |
+| closed-1000-16384 | .180 / .160 / .134 | .512 | .442 | .576 | .095 | .044 |
+| closed-5000-16384 | .170 / .160 / .133 | .379 | .440 | .749 | .088 | .000 |
+| paced-64 | .115 / .120 / .106 | .562 | .150 | .210 | .042 | .346 |
+| paced-1000 | .071 / .087 / .100 | .336 | .373 | .420 | .061 | .088 |
+| paced-5000 | .103 / .110 / .093 | .344 | .512 | .415 | .058 | .120 |
+| even-paced | .351 / .362 / .290 | 1.159 | .269 | .239 | .028 | .756 |
+| busy-worker | .381 / .279 / .327 | 1.063 | .142 | .304 | .163 | .059 |
+| blocked-worker | .500 / .501 / .475 | 1.379 | .238 | .245 | .269 | .622 |
+| one-worker-closed | .093 / .079 / .081 | .278 | .281 | .351 | .044 | .046 |
+| one-worker-paced | .122 / .135 / .100 | .453 | .378 | .358 | .033 | .176 |
+| jumping-load | .208 / .201 / .187 | .615 | .382 | .332 | .021 | .362 |
+| one-long-in-200 | .180 / .168 / .183 | .587 | .162 | .292 | .072 | .137 |
+| one-long-in-2000 | .113 / .112 / .102 | .461 | .137 | .231 | .044 | .224 |
+| single-5000 | .402 / .435 / .279 | 1.114 | .320 | .253 | .023 | .884 |
+| single-20000 | .077 / .113 / .073 | .322 | .353 | .371 | .035 | .104 |
+| single-5000-64 | .307 / .328 / .225 | .845 | .226 | .360 | .029 | .493 |
+| single-20000-64 | .120 / .116 / .111 | .512 | .165 | .279 | .031 | .259 |
+
+The plain 5k and 20k cells meet the count targets; `one-long-in-200` does not if included at 20k. `an_idle_runtime_with_a_socket_rests` observed zero further scans. Equal runs vary substantially; do not infer CPU parity with no lookout. Quiet rest checks turns even for sleeping workers, so an entire request between looks resets the idle count. It still scans for about 10 ms after activity ends.
+
+**What the counts cannot settle.** The present core never steals a started connection. Here `paced-1000` has .420 moves and .373 migrations, but `single-20000` also has .371 and .353. They do not identify stealing immediately after a burst as the CPU cause. At 1,000 busy connections, 16 KiB has .512 fetches and .576 moves versus .275 and .428 at 64 B. This is neither x64 nor a breakdown of CPU. Do not change steal order on this evidence. The discriminating comparison needs separate free arm64 runs with and without stealing and a local look before stealing, plus singles and skew controls, before attributing CPU. No such ablation is in the runtime.
+
 ## Free screen, fixed before running
 
 Two workers, three hosts each on free Ubuntu 24.04 x64 then arm64, one run at a time. Five 10 s rounds per host, all prototype cells including singles, bursts, blocked, skew, 64 B and 16 KiB. Arms: ritsu, tokio, proto-lazy+aa126466, duplicate of that commit with identical defaults, proto-lazy. Judge duplicate first: over 3% apart or fewer than three valid paired rounds is undecided; exclude saturated closed clients (>90%). Median paired ratios within host then median across hosts per architecture. Against main require CPU and p99 ≤1.03, busy replies/s ≥0.98, fixed-rate p50 and p99.9 ≤1.03. Report 5,000-connection p99 separately. Also apply the [owner's conditions](task-core.md#conditions-for-replacing-the-present-core) independently. Count lookout wait returns per completed reply separately from timings. No paid run or default change.
