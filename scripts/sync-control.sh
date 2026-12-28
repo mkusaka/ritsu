@@ -541,7 +541,7 @@ echo 'Rejected a stale watch revision in the shared publication decision.'
 # genuine wait with a self-wake loop while there is no readable data.
 mkdir -p "$tmp/src/channel"
 cp crates/ritsu/proofs/pipe.rs "$tmp/proofs/"
-for change in 's/if exhausted {/if false {/' 's/room==0 {/room==0 \&\& !exhausted {/'; do
+for change in 's/if exhausted {/if false {/' 's/room == 0 {/room == 0 \&\& !exhausted {/'; do
     sed "$change" crates/ritsu/src/channel/pipe_steps.rs >"$tmp/src/channel/pipe_steps.rs"
     if "$verus" "$tmp/proofs/pipe.rs" --verify-root --verify-function prefix >"$tmp/log" 2>&1 ||
         ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||

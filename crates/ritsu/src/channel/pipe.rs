@@ -36,10 +36,6 @@ use std::{
 use verus_async::waiter::{claim, register};
 
 include!("pipe_steps.rs");
-macro_rules! run {
-    ($($i:item)*)=>{$($i)*};
-}
-pipe_steps!(run);
 
 struct Ring {
     bytes: Box<[u8]>,

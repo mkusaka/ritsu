@@ -3,8 +3,6 @@ use loom::{
     thread,
 };
 include!("../../src/channel/pipe_steps.rs");
-macro_rules! run { ($($i:item)*)=>{$($i)*}; }
-pipe_steps!(run);
 
 #[test]
 fn first_wait_and_last_peer_drop_have_no_missing_wakeup() {

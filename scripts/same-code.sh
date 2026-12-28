@@ -74,6 +74,12 @@ fn main() {
             println!("{}", n.unwrap());
         }
     });
+    let (mut read, mut write) = channel::pipe::pipe(4);
+    LocalExecutor::new().run_until(async {
+        let mut bytes = [0; 3];
+        println!("{:?}", write.write_all(b"abc").await);
+        println!("{:?} {bytes:?}", read.read_exact(&mut bytes).await);
+    });
     let limiter = ritsu::time::RateLimiter::new(
         std::num::NonZeroU32::new(2).unwrap(),
         std::time::Duration::from_millis(1),

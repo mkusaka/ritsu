@@ -6,35 +6,6 @@ spec fn at(cap:int,head:int,i:int)->int {
     if i>=cap-head {i-(cap-head)} else {head+i}
 }
 }
-macro_rules! checked_pipe {
-    ($kind:item fn prefix($c:ident:usize,$h:ident:&mut usize,$u:ident:&mut usize,$w:ident:bool,$z:ident:bool,$q:ident:usize,$e:ident:bool)->Step $body:block) => {
-        verus! {
-            $kind
-            fn prefix($c:usize,$h:&mut usize,$u:&mut usize,$w:bool,$z:bool,$q:usize,$e:bool)->(step:Step)
-                requires *old($h)<$c,*old($u)<=$c,
-                ensures *final($h)<$c,*final($u)<=$c,
-                    match step {
-                        Step::Wait=>!$z && $q>0 && *old($u)==(if $w {$c} else {0usize})
-                            && *old($u)==*final($u) && *old($h)==*final($h),
-                        Step::Yield=>$e && ($q==0 || $z || *old($u)!=(if $w {$c} else {0usize}))
-                            && *old($u)==*final($u) && *old($h)==*final($h),
-                        Step::Closed=>!$e && $z && $q>0 && ($w || *old($u)==0)
-                            && *old($u)==*final($u) && *old($h)==*final($h),
-                        Step::Prefix(start,n)=> !$e && n<=$q && start+n<=$c && (n==0)==($q==0)
-                            && (if $w {
-                                *final($u)==*old($u)+n && *final($h)==*old($h)
-                                && (n>0 ==> !$z && start==at($c as int,*old($h) as int,*old($u) as int))
-                            } else {
-                                *final($u)+n==*old($u)
-                                && (n>0 ==> start==*old($h))
-                                && *final($h)==at($c as int,*old($h) as int,n as int)
-                            }),
-                    },
-            $body
-        }
-    }
-}
-pipe_steps!(checked_pipe);
 
 verus! {
 // The old unread bytes never alias the appended contiguous prefix.
