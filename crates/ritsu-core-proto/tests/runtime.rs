@@ -4,14 +4,16 @@ use ritsu_core_proto::{
     runtime::{block_on, Builder, Runtime, Spawner},
     scope::{Limits, Scope},
     task::JoinError,
+    unix::UnixStream,
 };
 use std::{
     future::{pending, poll_fn, Future},
+    pin::Pin,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
-        mpsc, Arc,
+        mpsc, Arc, Mutex,
     },
-    task::Poll,
+    task::{Context, Poll, Wake, Waker},
     thread,
     time::Duration,
 };
@@ -465,5 +467,69 @@ fn a_long_queue_that_changes_can_be_stolen_from() {
         });
         block_on(parent).unwrap();
         assert_eq!(total.load(SeqCst), 5 * count);
+    });
+}
+
+#[test]
+fn the_panic_of_the_poll_is_reported_and_not_that_of_the_destructor() {
+    struct Twice;
+    impl Future for Twice {
+        type Output = ();
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+            panic!("poll")
+        }
+    }
+    impl Drop for Twice {
+        fn drop(&mut self) {
+            panic!("destructor")
+        }
+    }
+    let runtime = runtime(1);
+    let error = runtime.block_on(runtime.spawn(Twice)).unwrap_err();
+    assert_eq!(error.into_panic().downcast_ref(), Some(&"poll"));
+    // Longer than the clock can count, so without a limit.
+    runtime.shutdown(Duration::MAX).unwrap();
+}
+
+/// A waker that runs while the worker looks for events, and blocks it there.
+#[test]
+fn nothing_is_polled_after_a_shutdown_gave_the_worker_up() {
+    struct Block(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
+    impl Wake for Block {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).unwrap();
+            self.1.lock().unwrap().recv_timeout(LIMIT).unwrap();
+        }
+    }
+    within(|| {
+        let runtime = Builder::new(1).watch(None).build().unwrap();
+        let (entered, inside) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let seen = polls.clone();
+        let task = runtime.spawn(async move {
+            let (one, mut two) = std::os::unix::net::UnixStream::pair().unwrap();
+            let mut one = UnixStream::from_std(one).unwrap();
+            let waker = Waker::from(Arc::new(Block(entered, Mutex::new(gate))));
+            let mut byte = [0];
+            let mut read = std::pin::pin!(one.read(&mut byte));
+            assert!(read
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            std::io::Write::write_all(&mut two, b"x").unwrap();
+            // The task is always ready, so the worker only looks at the events between two turns.
+            loop {
+                seen.fetch_add(1, SeqCst);
+                ritsu::coop::yield_now().await;
+            }
+        });
+        inside.recv_timeout(LIMIT).unwrap();
+        let before = polls.load(SeqCst);
+        assert_eq!(runtime.shutdown(Duration::ZERO).unwrap_err().workers, [0]);
+        release.send(()).unwrap();
+        let next = Builder::new(1).build().unwrap();
+        assert!(next.block_on(task).unwrap_err().is_cancelled());
+        assert_eq!(polls.load(SeqCst), before);
     });
 }

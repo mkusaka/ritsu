@@ -766,7 +766,7 @@ impl Shared {
         let mut pinned_turn = false;
         let mut turn = 0u32;
         let (mut turns, mut looked) = (0, sys::time::now());
-        while !self.closing.load(Relaxed) {
+        loop {
             turn = turn.wrapping_add(1);
             worker.turns.store(turn, Relaxed);
             turns += 1;
@@ -807,6 +807,12 @@ impl Shared {
             }
             if next.is_none() {
                 next = current.pop_pinned();
+            }
+            // Not before the look, which runs wakers. One that blocks can end after a shutdown has
+            // given this worker up, and then nothing may be polled any more.
+            if self.closing.load(Relaxed) {
+                again = next;
+                break;
             }
             let Some(task) = next else {
                 if !self.search(place) {
@@ -1319,7 +1325,8 @@ impl Runtime {
             }
         }
         let started = self.threads.len();
-        let deadline = limit.map(|limit| Instant::now() + limit);
+        // A limit that is too long for the clock is none.
+        let deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
         let mut ended = shared.ended.lock().unwrap();
         while ended.len() < started {
             let Some(deadline) = deadline else {

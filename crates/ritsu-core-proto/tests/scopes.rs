@@ -327,7 +327,7 @@ fn closing_a_scope_answers_everybody_who_waits() {
     let mut charge = pin!(scope.charge(1));
     assert!(poll(spawn.as_mut()).is_pending() && poll(charge.as_mut()).is_pending());
     scope.close();
-    let back = block_on(spawn).err().expect("closed").0;
+    let back = block_on(spawn).expect_err("closed").0;
     assert_eq!(block_on(back), 3, "the future comes back");
     assert!(matches!(block_on(charge), Err(NoRoom::Closed)));
     assert!(matches!(

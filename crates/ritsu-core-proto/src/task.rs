@@ -219,8 +219,13 @@ where
             running.with(|stage| *stage = Stage::Empty)
         }));
         if let Err(panic) = destroyed {
-            let error = JoinError::Panicked(panicked(panic));
-            discard(mem::replace(&mut result, Err(error)));
+            if matches!(result, Err(JoinError::Panicked(_))) {
+                // The first panic is the cause.
+                discard(panic);
+            } else {
+                let error = JoinError::Panicked(panicked(panic));
+                discard(mem::replace(&mut result, Err(error)));
+            }
         }
         let (waker, stage) = running.end(Stage::Output(result), || self.header.finished());
         if let Some(waker) = waker {
@@ -600,6 +605,14 @@ impl<T> Handle<T> {
     /// Whether the output is ready or was taken.
     pub fn is_finished(&self) -> bool {
         self.task.as_ref().is_none_or(|task| task.is_finished())
+    }
+}
+
+impl<T> fmt::Debug for Handle<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Handle")
+            .field("consumed", &self.task.is_none())
+            .finish_non_exhaustive()
     }
 }
 
