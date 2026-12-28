@@ -60,7 +60,7 @@ jobs:
             cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$features"
           done
           for variant in counters counters,lazy-role; do
-            cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$variant" --test net -- --test-threads 1
+            cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$variant" --test net --test counters -- --test-threads 1
           done
       - name: Repeat the tests with real threads and sockets on busy CPUs
         run: |
