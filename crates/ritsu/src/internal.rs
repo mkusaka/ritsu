@@ -15,6 +15,11 @@ pub use crate::{
     stream::simulated::from_sim_interval,
 };
 
+/// The error of a task that panicked with this payload.
+pub fn panicked(payload: Box<dyn std::any::Any + Send>) -> crate::JoinError {
+    crate::JoinError::panic(payload)
+}
+
 /// An experiment with a queue of seven places. [`crate::channel::mpsc`] is the one to
 /// use.
 pub mod mailbox {

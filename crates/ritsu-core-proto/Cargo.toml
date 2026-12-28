@@ -25,6 +25,8 @@ required-features = ["counters"]
 
 [dependencies]
 pin-project-lite = "0.2"
+# Named in src/base.rs only.
+ritsu = { path = "../ritsu", features = ["internals"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["event", "fs", "net", "time"] }

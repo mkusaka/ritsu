@@ -16,6 +16,7 @@ doctest = false
 [dependencies]
 shuttle = "0.9.12"
 pin-project-lite = "0.2"
+ritsu = { package = "ritsu-shuttle", path = "../../../ritsu-check/models/shuttle" }
 ritsu-check = { path = "../../../ritsu-check" }
 
 [features]

@@ -194,6 +194,59 @@ fn abort_races_with_the_last_wake() {
     });
 }
 
+// What an abandoned wait of a `TaskGroup` does.
+#[test]
+fn forgetting_the_waker_races_with_the_end() {
+    model(|| {
+        let mut it = waiting();
+        let shared = it.shared.clone();
+        let old = Arc::new(Bell(shared.clone()));
+        let waker = Waker::from(old.clone());
+        let first = Pin::new(&mut it.handle).poll(&mut Context::from_waker(&waker));
+        assert!(first.is_pending());
+        drop(waker);
+        let waker = it.waker;
+        let thread = thread::spawn(move || shared.publish(waker));
+        it.handle.unregister();
+        // A second time finds nothing to do.
+        it.handle.unregister();
+        let early = it.shared.rung.load(Relaxed);
+        let second = poll(&mut it.handle, &it.shared);
+        thread.join().unwrap();
+        assert_eq!(Arc::strong_count(&old), 1, "the old waker is gone");
+        let output = if second.is_pending() {
+            assert_eq!(early, 0);
+            assert_eq!(it.shared.rung.load(Relaxed), 1, "the new waker");
+            poll(&mut it.handle, &it.shared)
+        } else {
+            second
+        };
+        assert!(matches!(&output, Poll::Ready(Ok(_))));
+        drop(output);
+        assert_eq!(it.shared.outputs.load(Relaxed), 1);
+        assert_eq!(it.shared.drops.load(Relaxed), 1);
+    });
+}
+
+// An abort handle that is used while the handle takes the output and the memory goes.
+#[test]
+fn a_late_abort_handle_does_nothing() {
+    model(|| {
+        let mut it = waiting();
+        let abort = it.handle.abort_handle();
+        drop(it.reference);
+        let other = thread::spawn(move || abort.abort());
+        it.shared.publish(it.waker);
+        let end = poll(&mut it.handle, &it.shared);
+        drop(it.handle);
+        other.join().unwrap();
+        let output = matches!(&end, Poll::Ready(Ok(_)));
+        drop(end);
+        assert_eq!(it.shared.drops.load(Relaxed), 1);
+        assert_eq!(it.shared.outputs.load(Relaxed), usize::from(output));
+    });
+}
+
 #[test]
 fn dropping_or_detaching_the_handle_races_with_the_end() {
     for detach in [false, true] {

@@ -75,12 +75,13 @@ async fn holds<const N: usize>(waker: std::sync::Arc<std::sync::Mutex<Option<Wak
     std::hint::black_box(&bytes);
 }
 
-// Bytes that one waker keeps after the end of its task.
-fn retained<const N: usize>() -> isize {
+// Bytes that one waker, or an abort handle in place of it, keeps after the end of its task.
+fn retained<const N: usize>(by_abort_handle: bool) -> isize {
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     drop(slot.lock());
     let before = LIVE.get();
     let (task, handle) = task::new(holds::<N>(slot.clone()), Header([0; 2]));
+    let abort = by_abort_handle.then(|| handle.abort_handle());
     handle.detach();
     // The first turn waits, and the second one ends the task.
     assert!(task.run().is_none());
@@ -90,9 +91,13 @@ fn retained<const N: usize>() -> isize {
             TURN.take().unwrap()
         })
         .run();
+    if abort.is_some() {
+        drop(slot.lock().unwrap().take());
+    }
     let kept = LIVE.get() - before;
     drop(slot.lock().unwrap().take());
-    assert_eq!(LIVE.get(), before, "the last waker frees the task");
+    drop(abort);
+    assert_eq!(LIVE.get(), before, "the last one frees the task");
     kept
 }
 
@@ -101,8 +106,16 @@ thread_local! {
 }
 
 #[test]
-fn a_stale_waker_keeps_little() {
-    let sizes = [retained::<16>(), retained::<1024>(), retained::<16384>()];
-    println!("bytes kept by a stale waker for futures of 16, 1024 and 16384 bytes: {sizes:?}");
-    assert!(sizes.iter().all(|&kept| kept < task::LARGE as isize + 256));
+fn a_stale_waker_or_abort_handle_keeps_little() {
+    for by_abort_handle in [false, true] {
+        let sizes = [
+            retained::<16>(by_abort_handle),
+            retained::<1024>(by_abort_handle),
+            retained::<1900>(by_abort_handle),
+            retained::<16384>(by_abort_handle),
+        ];
+        println!("kept for futures of 16, 1024, 1900 and 16384 bytes: {sizes:?}, by an abort handle: {by_abort_handle}");
+        // The limit in the documentation of `AbortHandle`.
+        assert!(sizes.iter().all(|&kept| kept > 0 && kept <= 2_150));
+    }
 }

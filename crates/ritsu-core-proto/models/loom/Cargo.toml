@@ -16,6 +16,7 @@ doctest = false
 [dependencies]
 loom = "0.7.3"
 pin-project-lite = "0.2"
+ritsu = { package = "ritsu-loom", path = "../../../ritsu-check/models/loom" }
 
 [features]
 wake-slot = []

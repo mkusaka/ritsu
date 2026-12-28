@@ -6,7 +6,7 @@
 use crate::{
     runtime::start_pinned,
     slab::Slab,
-    task::{Handle, JoinError},
+    task::{AbortHandle, Handle, JoinError},
 };
 use pin_project_lite::pin_project;
 use std::{
@@ -152,6 +152,22 @@ impl<T> LocalTask<T> {
         if let Some(handle) = self.handle.take() {
             self.forget();
             handle.detach();
+        }
+    }
+
+    /// See [`Handle::abort`].
+    pub fn abort(&self) {
+        if let Some(handle) = &self.handle {
+            handle.abort();
+        }
+    }
+
+    /// See [`Handle::abort_handle`]. It can go to other threads. The future is still destroyed
+    /// on the worker of the task.
+    pub fn abort_handle(&self) -> AbortHandle {
+        match &self.handle {
+            Some(handle) => handle.abort_handle(),
+            None => AbortHandle::of_nothing(),
         }
     }
 

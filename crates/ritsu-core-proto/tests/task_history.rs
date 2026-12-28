@@ -210,7 +210,7 @@ impl World {
                 model.wake();
                 model.abort = true;
                 drop(model);
-                handle.cancel();
+                handle.abort();
             }
             Step::Detach => {
                 let handle = self.handle.lock().unwrap().take();

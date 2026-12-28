@@ -15,6 +15,7 @@
 mod cell;
 mod rights;
 mod word;
+use crate::base::{panicked, Panic};
 use cell::Owned;
 use rights::{Cells, Finished, Running, Side};
 use std::{
@@ -25,7 +26,7 @@ use std::{
     panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
     pin::Pin,
     // A waker needs this Arc in every build.
-    sync::Arc,
+    sync::{Arc, Weak},
     task::{Context, Poll, Wake, Waker},
 };
 
@@ -33,19 +34,74 @@ use std::{
 pub enum JoinError {
     /// It was cancelled before it finished.
     Cancelled,
-    /// Its poll or its destructor panicked with this payload.
-    Panicked(Box<dyn Any + Send>),
+    /// Its poll or its destructor panicked. This has the payload.
+    Panicked(Panic),
     /// Its scope was full, so it never started.
     Full,
 }
 
+impl JoinError {
+    /// The task was aborted, or its runtime ended.
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled)
+    }
+
+    /// The task panicked.
+    pub fn is_panic(&self) -> bool {
+        matches!(self, Self::Panicked(_))
+    }
+
+    /// Take the payload of the panic, for [`resume_unwind`].
+    ///
+    /// # Panics
+    /// Panics if the task did not. See [`Self::try_into_panic`].
+    pub fn into_panic(self) -> Box<dyn Any + Send> {
+        self.try_into_panic()
+            .expect("the task has no panic payload")
+    }
+
+    /// Take the payload of the panic, or return the error if there is none.
+    pub fn try_into_panic(self) -> Result<Box<dyn Any + Send>, Self> {
+        match self {
+            Self::Panicked(panic) => Ok(panic.into_panic()),
+            other => Err(other),
+        }
+    }
+}
+
 impl fmt::Debug for JoinError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Cancelled => "Cancelled",
-            Self::Panicked(_) => "Panicked",
-            Self::Full => "Full",
-        })
+        match self {
+            Self::Cancelled => f.write_str("Cancelled"),
+            Self::Panicked(panic) => panic.fmt(f),
+            Self::Full => f.write_str("Full"),
+        }
+    }
+}
+
+impl fmt::Display for JoinError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("task was cancelled"),
+            Self::Panicked(panic) => fmt::Display::fmt(panic, f),
+            Self::Full => f.write_str("the scope of the task was full"),
+        }
+    }
+}
+
+impl std::error::Error for JoinError {}
+
+/// A payload cannot be compared, so a panic is not equal to anything.
+impl PartialEq for JoinError {
+    fn eq(&self, other: &Self) -> bool {
+        !self.is_panic() && mem::discriminant(self) == mem::discriminant(other)
+    }
+}
+
+impl From<JoinError> for std::io::Error {
+    /// Keeps the error as the source of an error of kind Other.
+    fn from(error: JoinError) -> Self {
+        Self::other(error)
     }
 }
 
@@ -78,10 +134,12 @@ fn broken() -> ! {
 }
 
 /// Drop a value of a user. Its panic has nowhere to go.
-fn discard<T>(value: T) {
+pub(crate) fn discard<T>(value: T) {
     if let Err(panic) = catch_unwind(AssertUnwindSafe(|| drop(value))) {
-        // The payload can panic as well when it is dropped.
-        mem::forget(panic);
+        // The payload can panic as well when it is dropped. That ends here.
+        if let Err(second) = catch_unwind(AssertUnwindSafe(|| drop(panic))) {
+            mem::forget(second);
+        }
     }
 }
 
@@ -147,7 +205,8 @@ where
             running.with(|stage| *stage = Stage::Empty)
         }));
         if let Err(panic) = destroyed {
-            discard(mem::replace(&mut result, Err(JoinError::Panicked(panic))));
+            let error = JoinError::Panicked(panicked(panic));
+            discard(mem::replace(&mut result, Err(error)));
         }
         running.with(|stage| *stage = Stage::Output(result));
         self.header.finished();
@@ -232,7 +291,9 @@ where
                 return kept.then(|| Runnable(Some(self)));
             }
             Ok(Poll::Ready(output)) => self.finish(running, Ok(output)),
-            Err(panic) => self.finish(running, Err(JoinError::Panicked(panic))),
+            Err(panic) => {
+                self.finish(running, Err(JoinError::Panicked(panicked(panic))));
+            }
         }
         None
     }
@@ -298,7 +359,12 @@ impl<H: Schedule> Reference<H> {
     }
 }
 
-trait Join<T>: Send + Sync {
+trait Abort: Send + Sync {
+    /// Ask the holder of the right to destroy the future.
+    fn abort(self: Arc<Self>);
+}
+
+trait Join<T>: Abort {
     /// The side is there before and after each call, until the output goes out.
     fn join(
         &self,
@@ -306,7 +372,8 @@ trait Join<T>: Send + Sync {
         side: &mut Option<Side<Option<Waker>>>,
     ) -> Poll<Result<T, JoinError>>;
     fn detach(&self, side: Side<Option<Waker>>);
-    fn abort(self: Arc<Self>);
+    /// Drop the waker of the last call. Returns the output if the task ended first.
+    fn unregister(&self, side: &mut Option<Side<Option<Waker>>>) -> Option<Result<T, JoinError>>;
     fn is_finished(&self) -> bool;
 }
 
@@ -314,6 +381,17 @@ fn output<F: Future>(stage: Owned<'_, Stage<F>>) -> Result<F::Output, JoinError>
     match take(stage) {
         Stage::Output(output) => output,
         _ => broken(),
+    }
+}
+
+impl<F, H> Abort for Task<F, H>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+    H: Schedule,
+{
+    fn abort(self: Arc<Self>) {
+        Run::abort(self);
     }
 }
 
@@ -367,12 +445,85 @@ where
         }
     }
 
-    fn abort(self: Arc<Self>) {
-        Run::abort(self);
+    fn unregister(
+        &self,
+        side: &mut Option<Side<Option<Waker>>>,
+    ) -> Option<Result<F::Output, JoinError>> {
+        // The end has called the waker and dropped it.
+        if self.cells.is_done() {
+            return None;
+        }
+        match self.cells.reclaim(side.take()?) {
+            Ok(mut own) => {
+                let waker = own.with(Option::take);
+                *side = Some(own.keep());
+                discard(waker);
+                None
+            }
+            Err(stage) => Some(output(stage)),
+        }
     }
 
     fn is_finished(&self) -> bool {
         self.cells.is_done()
+    }
+}
+
+/// A task whose result is there without a task that runs.
+struct Ended<T>(std::sync::Mutex<Option<Result<T, JoinError>>>);
+
+impl<T> Drop for Ended<T> {
+    fn drop(&mut self) {
+        // As for every output that nobody takes.
+        discard(self.0.get_mut().map(Option::take));
+    }
+}
+
+impl<T: Send> Abort for Ended<T> {
+    fn abort(self: Arc<Self>) {}
+}
+
+impl<T: Send> Join<T> for Ended<T> {
+    fn join(&self, _: &Waker, _: &mut Option<Side<Option<Waker>>>) -> Poll<Result<T, JoinError>> {
+        let result = self.0.lock().unwrap().take();
+        Poll::Ready(result.unwrap_or(Err(JoinError::Cancelled)))
+    }
+    fn detach(&self, _: Side<Option<Waker>>) {}
+    fn unregister(&self, _: &mut Option<Side<Option<Waker>>>) -> Option<Result<T, JoinError>> {
+        None
+    }
+    fn is_finished(&self) -> bool {
+        true
+    }
+}
+
+/// The right to abort a task, apart from its handle. It neither keeps the task running nor
+/// aborts it when it is dropped. After the end of the task it does nothing, and it never
+/// reaches a later one.
+///
+/// **It keeps memory.** While one exists, the allocation of the task stays, although its
+/// future and output are gone. That is at most about 2.1 KB, because a future above
+/// [`LARGE`] has an allocation of its own.
+#[derive(Clone)]
+pub struct AbortHandle(Weak<dyn Abort>);
+
+impl AbortHandle {
+    /// For a task whose output was taken.
+    pub(crate) fn of_nothing() -> Self {
+        Self(Weak::<Ended<()>>::new())
+    }
+
+    /// Ask for the end of the task without waiting. A poll in progress can still finish it.
+    pub fn abort(&self) {
+        if let Some(task) = self.0.upgrade() {
+            task.abort();
+        }
+    }
+}
+
+impl fmt::Debug for AbortHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AbortHandle")
     }
 }
 
@@ -394,9 +545,29 @@ impl<T> Handle<T> {
 
     /// Ask for the end of the task without waiting. The handle then returns
     /// [`JoinError::Cancelled`], or the output if the task was faster.
-    pub fn cancel(&self) {
+    pub fn abort(&self) {
         if let Some(task) = &self.task {
             task.clone().abort();
+        }
+    }
+
+    /// The right to abort the task, for somebody who does not wait for it.
+    pub fn abort_handle(&self) -> AbortHandle {
+        match &self.task {
+            Some(task) => AbortHandle(Arc::downgrade(&(task.clone() as Arc<dyn Abort>))),
+            None => AbortHandle::of_nothing(),
+        }
+    }
+
+    /// Forget the waker of the last poll. The output stays.
+    pub fn unregister(&mut self)
+    where
+        T: Send + 'static,
+    {
+        let Some(task) = &self.task else { return };
+        if let Some(result) = task.unregister(&mut self.side) {
+            // The end came right now. Keep the output for the next poll.
+            self.task = Some(Arc::new(Ended(std::sync::Mutex::new(Some(result)))));
         }
     }
 
@@ -405,24 +576,8 @@ impl<T> Handle<T> {
     where
         T: Send + 'static,
     {
-        struct Refused(std::sync::Mutex<Option<JoinError>>);
-        impl<T> Join<T> for Refused {
-            fn join(
-                &self,
-                _: &Waker,
-                _: &mut Option<Side<Option<Waker>>>,
-            ) -> Poll<Result<T, JoinError>> {
-                let error = self.0.lock().unwrap().take();
-                Poll::Ready(Err(error.unwrap_or(JoinError::Cancelled)))
-            }
-            fn detach(&self, _: Side<Option<Waker>>) {}
-            fn abort(self: Arc<Self>) {}
-            fn is_finished(&self) -> bool {
-                true
-            }
-        }
         Self {
-            task: Some(Arc::new(Refused(std::sync::Mutex::new(Some(error))))),
+            task: Some(Arc::new(Ended(std::sync::Mutex::new(Some(Err(error)))))),
             side: None,
         }
     }
@@ -438,10 +593,10 @@ impl<T> Future for Handle<T> {
 
     fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
         let this = &mut *self;
-        let task = this
-            .task
-            .as_ref()
-            .expect("a handle was polled after its end");
+        let Some(task) = &this.task else {
+            // The output was taken before.
+            return Poll::Ready(Err(JoinError::Cancelled));
+        };
         let result = task.join(context.waker(), &mut this.side);
         if result.is_ready() {
             this.task = None;

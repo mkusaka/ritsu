@@ -414,6 +414,7 @@ name = "ritsu-core-proto"
 version = "0.1.0"
 dependencies = [
  "pin-project-lite",
+ "ritsu",
  "rustix",
 ]
 

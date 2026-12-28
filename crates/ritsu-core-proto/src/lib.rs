@@ -4,6 +4,7 @@
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod base;
 #[cfg(not(ritsu_model))]
 #[path = "../../ritsu/src/io/datagram.rs"]
 mod datagram;
