@@ -7,9 +7,10 @@ use ritsu::{
 use ritsu_core_proto::{
     room::Room,
     runtime::{self, Builder, Runtime, Spawner},
+    unix::{UnixDatagram, UnixStream},
 };
 use std::{
-    future::{pending, Future},
+    future::{pending, poll_fn, Future},
     pin::pin,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
@@ -99,6 +100,83 @@ fn children_that_are_ready_leave_a_turn_to_the_neighbour() {
     });
     let rounds = rounds.unwrap();
     assert!((1..=UNITS + 1).contains(&rounds), "{rounds}");
+}
+
+/// Two ends of a stream. If asked, both are watched by the driver already.
+async fn pair(watched: bool) -> (UnixStream, UnixStream) {
+    let (mut one, mut two) = UnixStream::pair().unwrap();
+    if watched {
+        for _ in 0..2 {
+            {
+                let mut byte = [0; 1];
+                let mut read = pin!(two.read(&mut byte));
+                poll_fn(|context| {
+                    assert!(read.as_mut().poll(context).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                one.write_all(b"x").await.unwrap();
+                assert_eq!(read.await.unwrap(), 1);
+            }
+            std::mem::swap(&mut one, &mut two);
+        }
+    }
+    (one, two)
+}
+
+#[test]
+fn a_stream_that_is_always_ready_leaves_a_turn_to_the_neighbour() {
+    for watched in [false, true] {
+        let rounds = beside(move |stop| async move {
+            let (mut one, mut two) = pair(watched).await;
+            let mut rounds = 0;
+            while !stop.load(SeqCst) {
+                one.write_all(b"x").await.unwrap();
+                assert_eq!(two.read(&mut [0; 8]).await.unwrap(), 1);
+                rounds += 1;
+            }
+            rounds
+        });
+        assert!(rounds <= UNITS / 2 + 1, "{rounds}, watched: {watched}");
+    }
+}
+
+#[test]
+fn errors_and_the_end_of_a_stream_are_charged() {
+    for watched in [false, true] {
+        for reads in [false, true] {
+            let rounds = beside(move |stop| async move {
+                let (mut one, two) = pair(watched).await;
+                drop(two);
+                let mut rounds = 0;
+                while !stop.load(SeqCst) {
+                    if reads {
+                        assert_eq!(one.read(&mut [0; 8]).await.unwrap(), 0);
+                    } else {
+                        assert!(one.write(b"x").await.is_err());
+                    }
+                    rounds += 1;
+                }
+                rounds
+            });
+            assert!(rounds <= UNITS + 1, "{rounds}, {watched}, {reads}");
+        }
+    }
+}
+
+#[test]
+fn datagrams_that_are_always_there_leave_a_turn_to_the_neighbour() {
+    let rounds = beside(|stop| async move {
+        let (one, two) = UnixDatagram::pair().unwrap();
+        let mut rounds = 0;
+        while !stop.load(SeqCst) {
+            one.send(b"x").await.unwrap();
+            assert_eq!(two.recv(&mut [0; 8]).await.unwrap(), 1);
+            rounds += 1;
+        }
+        rounds
+    });
+    assert!(rounds <= UNITS / 2 + 1, "{rounds}");
 }
 
 #[test]

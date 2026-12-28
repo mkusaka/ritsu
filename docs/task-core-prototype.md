@@ -316,7 +316,7 @@ holds a worker, and the others wait for help each time.
 
 | Charged | Not charged |
 | --- | --- |
-| Channels, locks and `Semaphore` of `ritsu`, `join_next` of a set or group, waits for a scope | Timers, `CancellationToken`, awaiting a single handle, `try_` calls |
+| Channels, locks and `Semaphore` of `ritsu`, `join_next` of a set or group, waits for a scope, every result of a socket, a pipe or a signal, errors too | Timers, `CancellationToken`, awaiting a single handle, `try_` calls |
 
 | Place | What happens |
 | --- | --- |

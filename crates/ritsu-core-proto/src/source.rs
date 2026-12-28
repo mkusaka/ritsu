@@ -19,6 +19,7 @@
 //! | No end of the stream was reported | It came in the same edge, and none follows |
 //! | No urgent data was reported | A read stops there |
 use crate::{
+    base::budget,
     driver::Alarm,
     readiness::{self, Signs, Ticket},
     runtime::{self, Home},
@@ -218,8 +219,9 @@ impl<S: Watch> Io<S> {
         is_drained: impl Fn(&usize) -> bool,
         operation: impl FnMut(&S) -> io::Result<usize>,
     ) -> Poll<io::Result<usize>> {
-        let wait = |readiness: &Readiness| readiness.wait_alone(side, || context.waker().clone());
-        self.poll_until(side, wait, operation, is_drained)
+        let wait =
+            |readiness: &Readiness, waker: &Waker| readiness.wait_alone(side, || waker.clone());
+        self.poll_until(context, side, wait, operation, is_drained)
     }
 
     /// Run any operation when the source is ready, until it does not block.
@@ -232,8 +234,9 @@ impl<S: Watch> Io<S> {
         side: Side,
         operation: impl FnMut(&S) -> io::Result<R>,
     ) -> Poll<io::Result<R>> {
-        let wait = |readiness: &Readiness| readiness.wait_alone(side, || context.waker().clone());
-        self.poll_until(side, wait, operation, |_| false)
+        let wait =
+            |readiness: &Readiness, waker: &Waker| readiness.wait_alone(side, || waker.clone());
+        self.poll_until(context, side, wait, operation, |_| false)
     }
 
     /// Wait for an operation that reads or accepts. See [`Io::poll_with`] for what it may do.
@@ -256,11 +259,28 @@ impl<S: Watch> Io<S> {
         Operation::new(self, Side::Write, operation)
     }
 
-    /// `is_drained` says of a result that the next attempt would block.
+    /// Every way to use a source goes through here. A result takes a unit of the budget, an error
+    /// too, and without a unit nothing is tried.
     fn poll_until<R>(
         &self,
+        context: &mut Context<'_>,
         side: Side,
-        mut wait: impl FnMut(&Readiness) -> bool,
+        wait: impl FnMut(&Readiness, &Waker) -> bool,
+        operation: impl FnMut(&S) -> io::Result<R>,
+        is_drained: impl Fn(&R) -> bool,
+    ) -> Poll<io::Result<R>> {
+        ready!(budget::poll_available(context));
+        let result = ready!(self.attempt(context.waker(), side, wait, operation, is_drained));
+        budget::spend();
+        Poll::Ready(result)
+    }
+
+    /// `is_drained` says of a result that the next attempt would block.
+    fn attempt<R>(
+        &self,
+        waker: &Waker,
+        side: Side,
+        mut wait: impl FnMut(&Readiness, &Waker) -> bool,
         mut operation: impl FnMut(&S) -> io::Result<R>,
         is_drained: impl Fn(&R) -> bool,
     ) -> Poll<io::Result<R>> {
@@ -280,7 +300,7 @@ impl<S: Watch> Io<S> {
         let readiness = &place.readiness;
         loop {
             let Some(seen) = readiness.may_try(side) else {
-                if wait(readiness) {
+                if wait(readiness, waker) {
                     return Poll::Pending;
                 }
                 continue;
@@ -368,8 +388,11 @@ impl<S: Watch, R, F: FnMut(&S) -> io::Result<R>> Future for Operation<'_, S, F> 
     fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<R>> {
         let this = &mut *self;
         let (side, ticket) = (this.side, &mut this.ticket);
-        let wait = |readiness: &Readiness| readiness.wait(side, ticket, || context.waker().clone());
-        let result = ready!(this.io.poll_until(side, wait, &mut this.run, |_| false));
+        let wait =
+            |readiness: &Readiness, waker: &Waker| readiness.wait(side, ticket, || waker.clone());
+        let result = ready!(this
+            .io
+            .poll_until(context, side, wait, &mut this.run, |_| false));
         this.leave();
         Poll::Ready(result)
     }
