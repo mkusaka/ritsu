@@ -122,8 +122,11 @@ pub fn check<S: Spec>(initial: &S, history: &History<S::Op, S::Ret>) -> Result<(
 
 fn events<S: Spec>(initial: &S, history: &History<S::Op, S::Ret>) -> Vec<Event> {
     let mut events: Vec<Event> = Vec::new();
+    // The last event of each operation, or what came before it if it has none.
+    let mut last: Vec<Option<usize>> = Vec::new();
     for (record, call) in history.records.iter().enumerate() {
-        let mut after = None;
+        // The clock orders all others.
+        let mut after = history.previous(record).and_then(|previous| last[previous]);
         let mut add = |kind, at| {
             events.push(Event {
                 record,
@@ -174,6 +177,7 @@ fn events<S: Spec>(initial: &S, history: &History<S::Op, S::Ret>) -> Vec<Event> 
             }
             End::Stuck => {}
         }
+        last.push(after);
     }
     events
 }

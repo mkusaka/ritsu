@@ -94,6 +94,9 @@ impl CancellationToken {
     }
 
     /// Whether the signal has been raised.
+    ///
+    /// This does not wait for other threads. If nothing else orders the calls, it can
+    /// still be false for a moment after another thread has raised the signal.
     pub fn is_cancelled(&self) -> bool {
         read_token(&self.0.cancelled)
     }

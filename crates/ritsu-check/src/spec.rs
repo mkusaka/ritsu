@@ -37,8 +37,8 @@ pub trait Spec: Clone + Eq + Hash + Debug + Send + Sync + 'static {
 
     /// Whether this call reads memory without a lock, so that it can miss what
     /// another thread has just finished. C11 allows that if nothing else orders the
-    /// two. Only Loom shows it, and there the call can be explained at any moment
-    /// since the previous call of its own thread.
+    /// two. Only Loom shows it. There the call can take effect at any moment
+    /// after the previous call of its own thread did.
     fn may_be_stale(&self, _op: &Self::Op) -> bool {
         false
     }

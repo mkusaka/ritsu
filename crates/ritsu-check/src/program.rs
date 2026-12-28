@@ -66,8 +66,6 @@ struct Worker<T> {
     current: Option<OpId>,
     woken: bool,
     parked: Option<T>,
-    // When its previous operation was over.
-    finished: u64,
 }
 
 struct Board<S: Spec, T> {
@@ -158,12 +156,11 @@ impl<S: Spec, E: Engine> Monitor<S, E> {
                 return false;
             }
             let id = board.history.begin(task.op.clone());
-            board.workers[worker].current = Some(id);
+            let previous = board.workers[worker].current.replace(id);
             board.workers[worker].woken = false;
             let start = board.history.start(id);
             if task.stale {
-                let since = board.workers[worker].finished;
-                board.history.stale(id, since);
+                board.history.stale(id, previous);
             }
             (id, start)
         };
@@ -181,7 +178,6 @@ impl<S: Spec, E: Engine> Monitor<S, E> {
                 Ok(Poll::Ready(ret)) => {
                     let mut board = self.board();
                     board.history.ready(id, start, ret);
-                    board.workers[worker].finished = board.history.now();
                     return true;
                 }
                 Err(panic) => {
@@ -211,7 +207,6 @@ impl<S: Spec, E: Engine> Monitor<S, E> {
             drop(call);
             let mut board = self.board();
             board.history.dropped(id, start);
-            board.workers[worker].finished = board.history.now();
             return true;
         }
         self.fail(format!(
@@ -257,7 +252,6 @@ where
                 current: None,
                 woken: false,
                 parked: None,
-                finished: 0,
             })
             .collect(),
         running: count,

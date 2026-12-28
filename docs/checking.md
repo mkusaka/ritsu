@@ -382,7 +382,7 @@ reason that a user would accept:
 | Exception | Reason |
 | --- | --- |
 | `try_` calls report `Full`, `Empty` or `Queued` although a unit is there (`set_aside`) | It is set aside for a wait that was overtaken or is ahead. Documented, since 2026-12-28 at each call of the channel and the actor as well |
-| `is_cancelled` and `OnceCell::get` can miss what just happened (`may_be_stale`) | One atomic load, and nothing orders it after the change. Only in Loom, and never older than the last call of the same thread |
+| `is_cancelled` and `OnceCell::get` can miss what just happened (`may_be_stale`) | One atomic load, and nothing orders it after the change. Only in Loom, and never older than what the previous call of the same thread saw. A thread can miss the same news twice, which this check got wrong until seed 20815000028 |
 | `pipe` moves fewer bytes than possible | Documented. At least one, and never more than there are |
 | `Shared::peek` can succeed before a wait has returned | The output is there. That it does not poll the future has a test of its own |
 | `FutureSet` chooses among complete children | "As they complete". **This one was too wide**: a set that serves the last one first passed all checks, and could starve an output. Now an output that is ready has to come before all futures that are added later, which is documented too. With this fault, `sequences`, `threads` and `shuttle` fail |

@@ -56,6 +56,8 @@ pub struct OpId(pub(crate) usize);
 #[derive(Clone, Debug)]
 pub struct History<O, R> {
     clock: u64,
+    // Operations that can miss news, each with the one before it on its thread.
+    stale: Vec<(usize, usize)>,
     /// The operations in the order of their first polls.
     pub records: Vec<Record<O, R>>,
 }
@@ -64,6 +66,7 @@ impl<O, R> Default for History<O, R> {
     fn default() -> Self {
         Self {
             clock: 0,
+            stale: Vec::new(),
             records: Vec::new(),
         }
     }
@@ -89,10 +92,20 @@ impl<O, R> History<O, R> {
         OpId(self.records.len() - 1)
     }
 
-    /// Let an operation take effect as early as `since`, before it started. See
-    /// [`crate::Spec::may_be_stale`].
-    pub fn stale(&mut self, id: OpId, since: u64) {
-        self.records[id.0].start = since;
+    /// Let an operation take effect before it started, but after the previous one of its
+    /// thread took effect. That can be long before the previous one was over, so a thread
+    /// can miss the same news twice. See [`crate::Spec::may_be_stale`].
+    pub fn stale(&mut self, id: OpId, previous: Option<OpId>) {
+        self.records[id.0].start = previous.map_or(0, |previous| self.start(previous));
+        self.stale
+            .extend(previous.map(|previous| (id.0, previous.0)));
+    }
+
+    pub(crate) fn previous(&self, record: usize) -> Option<usize> {
+        let mut pairs = self.stale.iter();
+        pairs
+            .find(|(late, _)| *late == record)
+            .map(|(_, previous)| *previous)
     }
 
     /// When an operation started.

@@ -551,3 +551,48 @@ fn agrees_with_brute_force() {
         assert!(yes.iter().chain(&no).all(|&n| n > 150), "{yes:?} {no:?}");
     }
 }
+
+/// A flag that is read with one atomic load.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Flag(bool);
+impl Spec for Flag {
+    type Op = bool;
+    type Ret = bool;
+    // True raises the flag, false reads it.
+    fn step(&mut self, raise: &bool) -> Option<bool> {
+        self.0 |= raise;
+        Some(self.0)
+    }
+}
+
+/// Calls one after the other, as (thread, raise, seen). Reads can miss news.
+fn explained(calls: &[(usize, bool, bool)]) -> bool {
+    let mut history = History::default();
+    let mut previous = [None; 2];
+    for &(thread, raise, seen) in calls {
+        let id = history.begin(raise);
+        let start = history.start(id);
+        if !raise {
+            history.stale(id, previous[thread]);
+        }
+        history.ready(id, start, seen);
+        previous[thread] = Some(id);
+    }
+    check(&Flag(false), &history).is_ok()
+}
+
+#[test]
+fn a_thread_can_miss_the_news_of_another_but_not_its_own() {
+    let raise = |thread| (thread, true, true);
+    let read = |thread, seen| (thread, false, seen);
+    // Twice as well, because nothing orders the threads.
+    assert!(explained(&[raise(0), read(1, false), read(1, false)]));
+    assert!(explained(&[raise(0), read(1, false), read(1, true)]));
+    // Never back, and never behind an own call.
+    assert!(!explained(&[raise(0), read(1, true), read(1, false)]));
+    assert!(!explained(&[raise(0), read(0, false)]));
+    assert!(!explained(&[raise(0), read(0, true), read(0, false)]));
+    assert!(!explained(&[raise(0), raise(1), read(1, false)]));
+    // Nor news that did not happen.
+    assert!(!explained(&[read(1, true), raise(0)]));
+}
