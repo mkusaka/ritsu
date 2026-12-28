@@ -81,9 +81,11 @@ load more expensive, and both workers share one core there.
 
 | Two whole cores against one worker | Then |
 | --- | --- |
-| Clearly more CPU | Rule 1 of the [balance page](task-core-balance.md), which keeps a small load together, pays on real cores and is built as planned |
-| About the same CPU | Most of its gain comes from hardware threads. Its target of 0.90 of Tokio has to change, and p99 decides whether it is built |
+| Clearly more CPU | Rule 1 of the [balance page](task-core-balance.md), which keeps a small load together, pays on real cores and stays |
+| About the same CPU | Most of its gain comes from hardware threads. Its target of 0.90 of Tokio has to change, and p99 decides whether it stays |
 
+Rule 1 landed before this could run. So the core before it (32bd67fa) answers
+the question, and the present core shows in the same rounds what the rule saves.
 x64 also has the arm with two threads of one core, which shows how much of the
 old result it explains.
 
@@ -92,7 +94,7 @@ before more rules are built on it.
 
 | Result with 8 and 16 workers | Then |
 | --- | --- |
-| Level with or better than Tokio | Rules 1 and 3 go on as planned |
+| Level with or better than Tokio | The rules go on as planned |
 | Clearly worse than Tokio, with waits for locks | The queues or the table of sources are split before any other rule |
 | The shared word of offers is written for many replies while all are busy | It gets a rule of its own, because its author expects almost no writes |
 | No verdict with 16 workers | These machines cannot answer, and dedicated ones are needed |

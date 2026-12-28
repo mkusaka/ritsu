@@ -51,6 +51,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # An older commit is built as an arm of its own.
+          fetch-depth: 0
       - run: perf/multicore/setup.sh
       - run: python3 perf/multicore/measure.py probe
       - run: python3 perf/multicore/second.py run --shared --rounds 1 --out second/rehearsal
@@ -89,6 +91,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # An older commit is built as an arm of its own.
+          fetch-depth: 0
       - run: perf/multicore/setup.sh
       - run: python3 perf/multicore/measure.py probe
       - name: Measure

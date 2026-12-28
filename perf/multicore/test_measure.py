@@ -130,9 +130,9 @@ class Second(unittest.TestCase):
         self.assertEqual(arms["tokio, " + second.THREADS], ("tokio", 2, [1, 16]))
         self.assertEqual(arms["tokio, " + second.CORES], ("tokio", 2, [1, 2]))
         self.assertEqual(arms["tokio, " + second.SHARED], ("tokio", 2, [1]))
-        self.assertEqual((len(arms), client), (11, [11, 12, 13, 14]))
+        self.assertEqual((len(arms), client), (13, [11, 12, 13, 14]))
         single = [{"cpus": [n], "node": 0, "cache": ""} for n in range(30)]
-        self.assertEqual(len(second.arms(single)[0]), 8)
+        self.assertEqual(len(second.arms(single)[0]), 9)
 
     def test_counters(self):
         text = "20000;;cycles:u;1;100.00;;\n<not supported>;;instructions;0;100.00;;\n30;;cpu-migrations;1;100.00;;\n"
