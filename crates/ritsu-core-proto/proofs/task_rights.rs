@@ -158,26 +158,41 @@ impl<'a, T> Owned<'a, T> {
         out
     }
 }
-// Short uses of `with`, whose closures Verus does not describe.
+// Short uses of `with`. Here they do to the cell what the closure in cell.rs does there.
 impl<'a, T> Owned<'a, T> {
-    #[verifier::external_body]
     pub fn set(&mut self, value: T)
         requires old(self).is_whole(),
         ensures final(self).cell == old(self).cell, final(self).rest@.run == old(self).rest@.run, final(self).is_whole(), final(self).value() == value,
-    { unimplemented!() }
+    {
+        let tracked mut perm = self.rest.borrow_mut().access.tracked_take();
+        *self.cell.place.borrow_mut(Tracked(&mut perm)) = value;
+        proof { self.rest.borrow_mut().access = Some(perm); }
+    }
 }
 impl<'a, K> Owned<'a, Option<K>> {
-    #[verifier::external_body]
     pub fn replace(&mut self, value: Option<K>) -> (out: Option<K>)
         requires old(self).is_whole(),
         ensures final(self).cell == old(self).cell, final(self).rest@.run == old(self).rest@.run, final(self).is_whole(), final(self).value() == value, out == old(self).value(),
-    { unimplemented!() }
-    #[verifier::external_body]
+    {
+        let mut out = value;
+        let tracked mut perm = self.rest.borrow_mut().access.tracked_take();
+        core::mem::swap(self.cell.place.borrow_mut(Tracked(&mut perm)), &mut out);
+        proof { self.rest.borrow_mut().access = Some(perm); }
+        out
+    }
     pub fn holds<F: FnOnce(&K) -> bool>(&mut self, test: F) -> (out: bool)
         requires old(self).is_whole(), forall|value: &K| #[trigger] test.requires((value,)),
         ensures final(self).cell == old(self).cell, final(self).rest@.run == old(self).rest@.run, final(self).is_whole(), final(self).value() == old(self).value(),
             out ==> old(self).value() is Some && test.ensures((&old(self).value()->0,), true),
-    { unimplemented!() }
+    {
+        let tracked mut perm = self.rest.borrow_mut().access.tracked_take();
+        let out = match self.cell.place.borrow(Tracked(&perm)) {
+            Some(value) => test(value),
+            None => false,
+        };
+        proof { self.rest.borrow_mut().access = Some(perm); }
+        out
+    }
 }
 }
 
