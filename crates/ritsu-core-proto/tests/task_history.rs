@@ -313,7 +313,7 @@ impl World {
                     Ok(_) => Ok(()),
                     Err(JoinError::Cancelled) => Err(false),
                     Err(JoinError::Panicked(_)) => Err(true),
-                    Err(JoinError::Full) => unreachable!("no scope"),
+                    Err(JoinError::Full | JoinError::Late) => unreachable!("no scope"),
                 };
                 assert_eq!(model.ended, Some(result));
                 model.waiting = false;

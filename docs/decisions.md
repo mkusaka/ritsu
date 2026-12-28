@@ -183,6 +183,8 @@ row itself only when new evidence confirms or refines it.
 | 0149 | 2026-12-28 | A spawn inside a `block_on` in a task, or into another runtime, belongs to the scope of the task | adopted | Otherwise code for a limited client could start any number of tasks that way, and a spawn without a scope pays one read of a thread-local at most, and only outside of a worker. | [scopes](task-core-prototype.md#scopes) |
 | 0150 | 2026-12-28 | The prototype tries an operation before it registers the source | adopted | A connection whose request or end has arrived needs no registration and no event, 10.5 calls in place of 13.8, while one without costs a failed read more. | [calls](task-core-prototype.md#one-accepted-connection) |
 | 0151 | 2026-12-28 | Only a source whose descriptor somebody else can have is deleted from the event queue of the prototype | adopted | Closing is enough for the others and saves a call, but an open duplicate kept waking workers for nothing. | [calls](task-core-prototype.md#one-accepted-connection) |
+| 0152 | 2026-12-28 | The end of the time of a scope aborts its tasks in portions of 64 | adopted | Whoever fills a scope would otherwise decide how long one turn of the worker takes that also serves the sockets. | [scopes](task-core-prototype.md#scopes) |
+| 0153 | 2026-12-28 | A task that cannot be stopped is named by the type of its future | adopted | The name is a constant of the program, so it costs no byte in a task, and a client with a time limit gets to know what goes on. | [scopes](task-core-prototype.md#scopes) |
 
 ## Sources that disagree
 

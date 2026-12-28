@@ -28,6 +28,7 @@ use crate::{
         },
     },
     task::{self, Handle, JoinError, Reference, Runnable, Schedule},
+    timers::Alarm,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -151,6 +152,9 @@ pub fn counts() -> [(&'static str, u64); 15] {
         (names[at], value)
     })
 }
+
+/// The place of a task that no list has. It was refused before.
+const UNLISTED: u32 = u32::MAX;
 
 /// What each task knows about the runtime.
 pub(crate) struct Header {
@@ -454,6 +458,13 @@ impl Worker {
 }
 
 impl Schedule for Header {
+    fn aborted(&self) -> JoinError {
+        match &self.limit {
+            Some(limit) if limit.is_over() => JoinError::Late,
+            _ => JoinError::Cancelled,
+        }
+    }
+
     fn schedule(task: Runnable<Self>) {
         // The clone keeps the runtime alive, because the task can end meanwhile.
         let home = task.header().home.clone();
@@ -462,9 +473,12 @@ impl Schedule for Header {
 
     fn finished(&self) {
         if let Some(limit) = &self.limit {
-            limit.give_back();
+            limit.leave(self);
         }
         let place = self.slot.load(Relaxed);
+        if place == UNLISTED {
+            return;
+        }
         if self.pinned {
             // Only its worker runs and destroys a pinned task.
             let current = current().expect("a pinned task ended elsewhere");
@@ -913,10 +927,38 @@ impl Spawner {
         // Also from a task of another runtime, or it could leave its scope that way.
         let current = current();
         let limit = limit_of(current.as_deref());
-        if limit.as_ref().is_some_and(|limit| !limit.take()) {
-            return Handle::refused(JoinError::Full);
+        if let Some(refusal) = limit.as_ref().and_then(|limit| limit.refuses()) {
+            return Handle::refused(refusal);
         }
         self.spawn_near(current.as_deref(), future, limit)
+    }
+
+    /// Start a task that belongs to no scope.
+    pub(crate) fn spawn_free<F>(&self, future: F) -> Handle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.spawn_near(current().as_deref(), future, None)
+    }
+
+    /// Its workers are gone, and its timers were all woken.
+    pub(crate) fn has_ended(&self) -> bool {
+        self.shared().driver.is_closed()
+    }
+
+    /// Wake after this time, from a worker of this runtime.
+    pub(crate) fn alarm(&self, after: Duration, waker: Waker) -> Alarm {
+        let current = current();
+        let here = current.filter(|current| std::ptr::eq(&*current.home.shared, self.shared()));
+        let worker = here.map(|current| current.home.worker);
+        self.shared()
+            .driver
+            .alarm(worker, sys::time::now() + after, waker)
+    }
+
+    pub(crate) fn cancel_alarm(&self, alarm: Alarm) {
+        self.shared().driver.cancel(alarm);
     }
 
     fn next_home(&self) -> &Arc<Home> {
@@ -967,11 +1009,15 @@ impl Spawner {
         let shared = self.shared();
         let header = Header {
             home: home.clone(),
-            slot: AtomicU32::new(0),
+            slot: AtomicU32::new(UNLISTED),
             pinned: false,
             limit,
         };
         let (task, handle) = task::new(future, header);
+        if is_too_late(&task) {
+            drop(task);
+            return handle;
+        }
         let reference = task.reference();
         let worker = &shared.workers[home.worker];
         let mut locked = worker.lock();
@@ -995,6 +1041,12 @@ impl Spawner {
     }
 }
 
+/// Before anybody can run it, or the end of the scope could miss it.
+fn is_too_late(task: &Runnable<Header>) -> bool {
+    let limit = task.header().limit.as_ref();
+    limit.is_some_and(|limit| !limit.enter(task))
+}
+
 /// Start a pinned task on the current worker.
 pub(crate) fn start_pinned<F>(future: F) -> Handle<F::Output>
 where
@@ -1003,16 +1055,20 @@ where
 {
     let current = current().expect("spawn_local needs a worker");
     let limit = current.limit.borrow().clone();
-    if limit.as_ref().is_some_and(|limit| !limit.take()) {
-        return Handle::refused(JoinError::Full);
+    if let Some(refusal) = limit.as_ref().and_then(|limit| limit.refuses()) {
+        return Handle::refused(refusal);
     }
     let header = Header {
         home: current.home.clone(),
-        slot: AtomicU32::new(0),
+        slot: AtomicU32::new(UNLISTED),
         pinned: true,
         limit,
     };
     let (task, handle) = task::new(future, header);
+    if is_too_late(&task) {
+        drop(task);
+        return handle;
+    }
     // During the end of the worker as well. It destroys what is queued.
     current.list_pinned(&task);
     current.push_pinned(task);

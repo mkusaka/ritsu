@@ -53,7 +53,14 @@ direct  crates/ritsu-core-proto/src/runtime.rs pop_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs push_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs retire
 direct  crates/ritsu-core-proto/src/runtime.rs start
+direct  crates/ritsu-core-proto/src/scope.rs drop
+direct  crates/ritsu-core-proto/src/scope.rs set_alarm
 direct  crates/ritsu-core-proto/src/task.rs join
+direct  crates/ritsu-core-proto/src/term.rs drop
+direct  crates/ritsu-core-proto/src/term.rs enter
+direct  crates/ritsu-core-proto/src/term.rs leave
+direct  crates/ritsu-core-proto/src/term.rs poll
+direct  crates/ritsu-core-proto/src/term.rs portion
 direct  crates/ritsu-core-proto/src/timers.rs cancel
 direct  crates/ritsu-core-proto/src/timers.rs publish
 direct  crates/ritsu-core-proto/src/timers.rs renew

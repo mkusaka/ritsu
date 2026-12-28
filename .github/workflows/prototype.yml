@@ -78,7 +78,7 @@ jobs:
       - run: |
           rustup toolchain install nightly --profile minimal --component miri
           for model in '' -Zmiri-tree-borrows; do
-            MIRIFLAGS="$model -Zmiri-strict-provenance" timeout 900 cargo +nightly miri test --locked -p ritsu-core-proto --test task_history --test runtime --test groups --test group_check --test room_check --test scopes
+            MIRIFLAGS="$model -Zmiri-strict-provenance" timeout 900 cargo +nightly miri test --locked -p ritsu-core-proto --test task_history --test runtime --test groups --test group_check --test room_check --test scopes --test term_check
           done
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:

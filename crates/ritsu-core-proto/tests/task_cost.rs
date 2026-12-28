@@ -1,11 +1,16 @@
 //! Allocations and bytes of one task. These numbers do not depend on the load.
-use ritsu_core_proto::task::{self, Runnable, Schedule};
+use ritsu_core_proto::{
+    runtime::Builder,
+    scope::{Limits, Scope},
+    task::{self, Runnable, Schedule},
+};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
     future::Future,
     pin::Pin,
     task::{Context, Poll, Waker},
+    time::Duration,
 };
 
 struct Counting;
@@ -118,4 +123,34 @@ fn a_stale_waker_or_abort_handle_keeps_little() {
         // The limit in the documentation of `AbortHandle`.
         assert!(sizes.iter().all(|&kept| kept > 0 && kept <= 2_150));
     }
+}
+
+// One timer for each, and it goes with the scope. The clock could not show that, because a
+// worker that sleeps already keeps the time at which it wants to wake up.
+#[test]
+fn a_scope_that_is_gone_takes_its_timer_along() {
+    let runtime = Builder::new(1).build().unwrap();
+    let limits = Limits {
+        time: Some(Duration::from_secs(3_600)),
+        ..Limits::default()
+    };
+    let kept = |count: usize| {
+        let before = LIVE.get();
+        for _ in 0..count {
+            drop(Scope::new(runtime.spawner(), limits));
+        }
+        LIVE.get() - before
+    };
+    // The first one can leave an empty store behind.
+    kept(1);
+    assert_eq!(kept(1_000), 0);
+    let before = COUNT.get().0;
+    drop(Scope::new(runtime.spawner(), Limits::default()));
+    let free = COUNT.get().0 - before;
+    let before = COUNT.get().0;
+    drop(Scope::new(runtime.spawner(), limits));
+    println!(
+        "allocations of a scope: {free}, with a time limit {}",
+        COUNT.get().0 - before
+    );
 }

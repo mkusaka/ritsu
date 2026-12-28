@@ -41,6 +41,7 @@ pub mod state;
 pub mod supervise;
 mod sys;
 pub mod task;
+pub mod term;
 mod timers;
 #[cfg(not(ritsu_model))]
 pub mod udp;

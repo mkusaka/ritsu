@@ -14,7 +14,7 @@ pub use ritsu::{
     JoinError as Panic,
 };
 pub(crate) use ritsu::{
-    coop::checkpoint,
+    coop::{checkpoint, yield_now},
     internal::{
         children::{Completion, Member},
         panicked,

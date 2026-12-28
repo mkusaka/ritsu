@@ -241,7 +241,7 @@ finds a fault, `-` if none does:
 ## Scopes
 
 A [scope](../crates/ritsu-core-proto/src/scope.rs) limits what one client has at a time: live tasks,
-bytes and blocking jobs. The application opens one for each client.
+bytes and blocking jobs, and how long all of it may last. The application opens one for each client.
 
 | Call | If there is no room |
 | --- | --- |
@@ -267,9 +267,26 @@ bytes and blocking jobs. The application opens one for each client.
 | --- | --- |
 | A thread that a task starts itself, a closure on the threads for blocking work | Pass the `Scope` on and spawn with it |
 | Memory that nobody charges | The protocol crates have to charge theirs, and none does yet |
-| Time | Open |
 | Hostile code. Whoever has a `Spawner` can open another scope | A process of its own |
 | Reserved shares for classes of blocking work | The pools of `ritsu` have separate limits for files, names and other closures |
+
+**The time limit.** At its end the scope closes, its tasks are aborted and end with `JoinError::Late`,
+and whoever waits for room gets `NoRoom::Late`. `Scope::over` waits for that moment.
+
+| Question | Answer |
+| --- | --- |
+| A task that computes without a pause, a blocking job | Goes on, because nothing can stop it. `Scope::overdue` names the task by the type of its future, `Scope::used` counts the job |
+| A task that comes while the scope ends | One lock decides. Either it is refused or the end finds it |
+| Many tasks | The scope is marked first. Then each turn stops or wakes 64 at most and gives way. The end of one task takes 1,960 instructions, with its own last turn, so 10,000 tasks take 20 million and no turn more than 125,000 |
+| The end of the runtime before that | Not the end of the time. The tasks end with `Cancelled` |
+| Aborted by hand just before the end | `Late`, if the future is destroyed after the end |
+| Cost | One timer and 3 allocations for the scope, one entry in a list for each task. Without a time limit one test of a pointer, and only in a scope |
+
+The [specification](../crates/ritsu-core-proto/tests/term_check.rs) covers the list and the mark, and a
+[simulation](../crates/ritsu-core-proto/tests/scope_time.rs) the whole runtime in simulated time.
+**It found a fault that was about to land:** a task that was refused before a worker had listed it
+gave up place 0 at its end, which belonged to another task. The end of the runtime would never have
+cancelled that one.
 
 **A way out of the scope is closed.** A spawn inside of a `block_on` in a task, or into another
 runtime, had no limit before, because the worker counts as outside there.

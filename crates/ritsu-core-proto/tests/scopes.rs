@@ -311,6 +311,7 @@ fn closing_a_scope_answers_everybody_who_waits() {
         tasks: Some(1),
         bytes: Some(1),
         jobs: Some(1),
+        time: None,
     };
     let scope = Scope::new(runtime.spawner(), limits);
     let inner = scope.clone();
@@ -351,4 +352,35 @@ fn the_end_of_the_runtime_leaves_nobody_waiting() {
     assert!(matches!(block_on(late), Err(JoinError::Cancelled)));
     assert!(matches!(block_on(held), Err(JoinError::Cancelled)));
     assert_eq!(scope.used().tasks, Some(0));
+}
+
+fn time(limit: Duration) -> Limits {
+    Limits {
+        time: Some(limit),
+        ..Limits::default()
+    }
+}
+
+#[test]
+fn the_end_of_the_runtime_is_not_the_end_of_the_time() {
+    let runtime = runtime(1);
+    let scope = Scope::new(runtime.spawner(), time(Duration::from_secs(3_600)));
+    let task = scope.try_spawn(pending::<()>()).unwrap();
+    let (local, parent) = (scope.clone(), scope.clone());
+    // One that is pinned belongs to the scope as well.
+    let pinned = parent.try_spawn(async move {
+        let handle = ritsu_core_proto::local::spawn_local(pending::<()>());
+        handle.detach();
+        assert!(local.used().time.unwrap() < Duration::from_secs(3_600));
+    });
+    block_on(pinned.unwrap()).unwrap();
+    // This wakes all timers, also those that are not due.
+    runtime.shutdown(LIMIT).unwrap();
+    assert!(
+        poll(pin!(scope.over())).is_pending(),
+        "the time is not over"
+    );
+    assert_eq!(block_on(task), Err(JoinError::Cancelled));
+    assert!(scope.overdue().is_empty());
+    assert_eq!(scope.used().tasks, None);
 }

@@ -24,6 +24,8 @@ pub enum NoRoom {
     Closed,
     /// The call asks for more than there can ever be.
     TooLarge,
+    /// The time of the scope is over.
+    Late,
 }
 
 impl fmt::Display for NoRoom {
@@ -31,6 +33,7 @@ impl fmt::Display for NoRoom {
         f.write_str(match self {
             Self::Closed => "the scope is closed",
             Self::TooLarge => "more than the limit of the scope",
+            Self::Late => "the time of the scope is over",
         })
     }
 }
@@ -126,13 +129,17 @@ impl Room {
     /// Give out nothing any more. Calls that wait end with an error. Units that were given out
     /// stay valid.
     pub fn close(&self) {
-        let mut state = self.state.lock().unwrap();
-        state.closed = true;
-        let waiting = std::mem::take(&mut state.waiting);
-        drop(state);
+        let waiting = self.shut();
         waiting
             .into_values()
             .for_each(|(_, waker)| crate::task::call(waker));
+    }
+
+    /// As [`Self::close`], but the caller has to wake these.
+    pub(crate) fn shut(&self) -> BTreeMap<u64, (usize, Waker)> {
+        let mut state = self.state.lock().unwrap();
+        state.closed = true;
+        std::mem::take(&mut state.waiting)
     }
 }
 

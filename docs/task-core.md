@@ -199,6 +199,13 @@ The last three rows are counts and not ratios, see [one accepted connection](tas
 present core needs 2.2 calls for the pause and 5.6 with the job. Tokio ran without its I/O driver there, so its workers sleep more
 cheaply than in a server ([run](https://github.com/mkusaka/ritsu/actions/runs/52288869153)).
 
+### Left for stage 2
+
+| Work | Why not earlier |
+| --- | --- |
+| The protocol crates charge their bytes to the scope of the client, with `Scope::charge` | They run on the present core until then |
+| Each connection of a server gets a scope with limits for tasks, bytes, jobs and time by default, as the [security policy](plan.md#security-policy) asks | The same |
+
 ## Tests that exist before the first benchmark
 
 Generated histories of wake, poll, move, cancel, join, panic and drop, compared with

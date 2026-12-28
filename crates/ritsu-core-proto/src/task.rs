@@ -36,14 +36,21 @@ pub enum JoinError {
     Cancelled,
     /// Its poll or its destructor panicked. This has the payload.
     Panicked(Panic),
-    /// Its scope was full, so it never started.
+    /// Its scope was full or closed, so it never started.
     Full,
+    /// The time of its scope is over. It was stopped, or it never started.
+    Late,
 }
 
 impl JoinError {
-    /// The task was aborted, or its runtime ended.
+    /// The task was aborted, or its runtime or the time of its scope ended.
     pub fn is_cancelled(&self) -> bool {
-        matches!(self, Self::Cancelled)
+        matches!(self, Self::Cancelled | Self::Late)
+    }
+
+    /// The time of its scope is over.
+    pub fn is_late(&self) -> bool {
+        matches!(self, Self::Late)
     }
 
     /// The task panicked.
@@ -75,6 +82,7 @@ impl fmt::Debug for JoinError {
             Self::Cancelled => f.write_str("Cancelled"),
             Self::Panicked(panic) => panic.fmt(f),
             Self::Full => f.write_str("Full"),
+            Self::Late => f.write_str("Late"),
         }
     }
 }
@@ -85,6 +93,7 @@ impl fmt::Display for JoinError {
             Self::Cancelled => f.write_str("task was cancelled"),
             Self::Panicked(panic) => fmt::Display::fmt(panic, f),
             Self::Full => f.write_str("the scope of the task was full"),
+            Self::Late => f.write_str("the time of the scope of the task is over"),
         }
     }
 }
@@ -111,6 +120,11 @@ pub trait Schedule: Send + Sync + Sized + 'static {
     fn schedule(task: Runnable<Self>);
     /// The future is destroyed. Called once, before the handle is notified.
     fn finished(&self) {}
+    /// What the handle gets if the task is aborted. Called once, when its future is about to be
+    /// destroyed. **This must neither panic nor wait**, or the task would never end for its handle.
+    fn aborted(&self) -> JoinError {
+        JoinError::Cancelled
+    }
 }
 
 enum Stage<F: Future> {
@@ -245,6 +259,8 @@ where
 
 trait Run<H: Schedule>: Send + Sync {
     fn header(&self) -> &H;
+    /// The type of the future. It costs no memory in the task.
+    fn kind(&self) -> &'static str;
     fn abort(self: Arc<Self>);
     /// Only for the holder of the right.
     fn run(self: Arc<Self>) -> Option<Runnable<H>>;
@@ -262,6 +278,10 @@ where
         &self.header
     }
 
+    fn kind(&self) -> &'static str {
+        std::any::type_name::<F>()
+    }
+
     fn abort(self: Arc<Self>) {
         if self.cells.abort() {
             H::schedule(Runnable(Some(self)));
@@ -272,7 +292,7 @@ where
     fn run(self: Arc<Self>) -> Option<Runnable<H>> {
         let (mut running, cancel) = self.cells.begin();
         if cancel {
-            self.finish(running, Err(JoinError::Cancelled));
+            self.finish(running, Err(self.header.aborted()));
             return None;
         }
         let waker = Waker::from(self.clone());
@@ -300,7 +320,7 @@ where
 
     fn cancel(&self) {
         let (running, _) = self.cells.begin();
-        self.finish(running, Err(JoinError::Cancelled));
+        self.finish(running, Err(self.header.aborted()));
     }
 }
 
@@ -349,6 +369,11 @@ impl<H: Schedule> Reference<H> {
     /// Ask the holder of the right to destroy the future.
     pub fn abort(self) {
         self.0.abort();
+    }
+
+    /// The type of its future, such as `my_app::serve::{{closure}}`.
+    pub fn kind(&self) -> &'static str {
+        self.0.kind()
     }
 
     /// Whether both refer to the same task.

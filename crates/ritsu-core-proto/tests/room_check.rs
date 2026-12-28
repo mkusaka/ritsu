@@ -141,6 +141,7 @@ check!(room, Units, lib = [ritsu_core_proto, ritsu_core_loom, ritsu_core_shuttle
                         }
                         Err(NoRoom::Closed) => Ret::Closed,
                         Err(NoRoom::TooLarge) => Ret::TooLarge,
+                        Err(NoRoom::Late) => unreachable!("a room has no time"),
                     },
                     Op::TryTake(units) if self.room.try_take(units) => {
                         self.held.put(units);

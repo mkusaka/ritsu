@@ -65,7 +65,9 @@ core/group.rs  TaskGroup, DetachOnDrop  none 2026-12-28 Each belongs to one task
 core/readiness.rs  Readiness, Seen, Signs, Ticket  check readiness_check::receivers
 core/runtime.rs  Spawner, Stuck, Builder, Runtime  none 2026-12-28 Its promises are about service and not about the results of calls. Simulation, Loom and a proof check them
 core/room.rs  Room, Take  check room_check::room
+core/scope.rs  Limits, Scope, Rejected, Permit, Charge  none 2026-12-28 They count with room.rs and end with term.rs. tests/scopes.rs and tests/scope_time.rs run them
 core/source.rs  Io, Operation, Sleep  none 2026-12-28 Open. The simulation of sockets checks them, and readiness_check repeats the steps of an operation
 core/supervise.rs  Monotonic  none 2026-12-28 A clock without state that changes
+core/term.rs  Term, Over  check term_check::term
 core/task.rs  Handle, AbortHandle  check group_check::join_set
 core/task.rs  Runnable, Reference  none 2026-12-28 Histories, Loom and a proof check them

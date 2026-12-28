@@ -1,4 +1,4 @@
-//! Limits for one client: live tasks, bytes and blocking jobs. The application opens a scope
+//! Limits for one client: live tasks, bytes, blocking jobs and time. The application opens a scope
 //! for each client, because the runtime cannot know who one is.
 //!
 //! - A task holds its place from before its spawn to the destruction of its future. What it
@@ -12,7 +12,7 @@
 //!
 //! - A thread that a task starts itself, and a closure on the threads for blocking work. They have
 //!   no scope unless the code passes the [`Scope`] on and spawns with it.
-//! - Memory that nobody charges, and time.
+//! - Memory that nobody charges.
 //! - Code that means harm. Whoever has a [`Spawner`] can open another scope. The limits are for
 //!   clients whose requests our own code serves.
 //!
@@ -23,12 +23,20 @@
 //! waits in its own scope keeps its place meanwhile, so leave room for the children of as many tasks
 //! as may spawn at once.
 use crate::{
-    base::blocking,
+    base::{blocking, yield_now},
     room::{NoRoom, Room},
-    runtime::{current_limit, Spawner},
-    task::{Handle, JoinError},
+    runtime::{current_limit, Header, Spawner},
+    sys::{sync::Mutex, time::now},
+    task::{call, Handle, JoinError, Reference, Runnable},
+    term::Term,
+    timers::Alarm,
 };
-use std::{future::Future, sync::Arc};
+use std::{
+    future::Future,
+    sync::{Arc, Weak},
+    task::{Wake, Waker},
+    time::{Duration, Instant},
+};
 
 /// How much a [`Scope`] may have at a time. None is no limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,15 +47,178 @@ pub struct Limits {
     pub bytes: Option<usize>,
     /// Blocking jobs that wait or run.
     pub jobs: Option<usize>,
+    /// How long the scope may last, from its creation.
+    pub time: Option<Duration>,
+}
+
+/// The time limit of a scope. One timer, whatever the scope has.
+struct Time {
+    term: Arc<Term<Reference<Header>>>,
+    begin: Instant,
+    due: Instant,
+    /// For the timer and for the rest of the work at the end.
+    spawner: Spawner,
+    /// Taken back with the scope. The timer can fire before it is written here.
+    alarm: Mutex<Option<Alarm>>,
 }
 
 pub(crate) struct Limit {
     tasks: Option<Arc<Room>>,
     bytes: Option<Arc<Room>>,
     jobs: Option<Arc<Room>>,
+    time: Option<Time>,
+}
+
+/// Fires at the end of the time. It does not keep the scope alive.
+struct Bell(Weak<Limit>);
+impl Wake for Bell {
+    fn wake(self: Arc<Self>) {
+        if let Some(limit) = self.0.upgrade() {
+            Limit::end(&limit);
+        }
+    }
+}
+
+/// The most tasks and waiting calls that one turn stops or wakes at the end of a scope. Whoever
+/// fills a scope decides how many there are, and must not decide how long a turn takes.
+const PORTION: usize = if cfg!(ritsu_model) { 2 } else { 64 };
+
+/// What is left to do at the end of a scope.
+struct Rest {
+    waiting: Vec<Waker>,
+    limit: Arc<Limit>,
+    /// The last task that was stopped.
+    last: Option<usize>,
+}
+
+impl Rest {
+    /// False if this was the last portion.
+    fn portion(&mut self) -> bool {
+        let woken = self.waiting.len().min(PORTION);
+        self.waiting.drain(..woken).for_each(call);
+        let Some(time) = &self.limit.time else {
+            return !self.waiting.is_empty();
+        };
+        // The references leave the lock before they are used.
+        let tasks = time.term.portion(self.last, PORTION - woken);
+        let more = woken + tasks.len() == PORTION;
+        self.last = tasks.last().map(|task| task.0).or(self.last);
+        tasks.into_iter().for_each(|(_, task)| task.abort());
+        more
+    }
+}
+
+/// Without this, somebody outside of the runtime would wait forever if that ends in between.
+impl Drop for Rest {
+    fn drop(&mut self) {
+        self.waiting.drain(..).for_each(call);
+    }
+}
+
+/// The header lies in the allocation of its task, so this is different for all live tasks.
+fn number(header: &Header) -> usize {
+    std::ptr::from_ref(header).addr()
 }
 
 impl Limit {
+    /// The timer fired.
+    fn end(self: &Arc<Self>) {
+        let Some(time) = &self.time else { return };
+        let left = time.due.saturating_duration_since(now());
+        if !left.is_zero() {
+            // The end of the runtime wakes all timers. In every other case the time still comes.
+            if !time.spawner.has_ended() {
+                self.set_alarm(time, left);
+            }
+            return;
+        }
+        self.stop(time);
+    }
+
+    /// The time is over.
+    fn stop(self: &Arc<Self>, time: &Time) {
+        // This first, so that nothing gets in while the rest goes on. Whoever then sees a closed
+        // room also sees the reason.
+        let mut waiting: Vec<_> = time.term.end().into_values().collect();
+        for room in self.rooms() {
+            waiting.extend(room.shut().into_values().map(|(_, waker)| waker));
+        }
+        let mut rest = Rest {
+            waiting,
+            limit: self.clone(),
+            last: None,
+        };
+        if rest.portion() {
+            let sweep = async move {
+                while rest.portion() {
+                    yield_now().await;
+                }
+            };
+            time.spawner.spawn_free(sweep).detach();
+        }
+    }
+
+    fn set_alarm(self: &Arc<Self>, time: &Time, after: Duration) {
+        let bell = Waker::from(Arc::new(Bell(Arc::downgrade(self))));
+        let alarm = time.spawner.alarm(after, bell);
+        let old = time.alarm.lock().unwrap().replace(alarm);
+        if let Some(old) = old {
+            time.spawner.cancel_alarm(old);
+        }
+    }
+
+    fn rooms(&self) -> impl Iterator<Item = &Arc<Room>> {
+        [&self.tasks, &self.bytes, &self.jobs].into_iter().flatten()
+    }
+
+    async fn wait(&self, room: &Option<Arc<Room>>, units: usize) -> Result<(), NoRoom> {
+        if self.is_over() {
+            return Err(NoRoom::Late);
+        }
+        let result = match room {
+            Some(room) => room.take(units).await,
+            None => Ok(()),
+        };
+        match result {
+            Err(NoRoom::Closed) if self.is_over() => Err(NoRoom::Late),
+            result => result,
+        }
+    }
+
+    fn close(&self) {
+        self.rooms().for_each(|room| room.close());
+    }
+
+    pub(crate) fn is_over(&self) -> bool {
+        self.time.as_ref().is_some_and(|time| time.term.is_over())
+    }
+
+    /// Take the place of one task, or say why there is none.
+    pub(crate) fn refuses(&self) -> Option<JoinError> {
+        // Also without a limit for tasks, whose room would be closed.
+        if self.is_over() {
+            return Some(JoinError::Late);
+        }
+        (!self.take()).then_some(JoinError::Full)
+    }
+
+    /// False if the time is over. The end of the scope stops every task that entered.
+    pub(crate) fn enter(&self, task: &Runnable<Header>) -> bool {
+        self.time.as_ref().is_none_or(|time| {
+            let number = number(task.header());
+            time.term.enter(number, task.reference()).is_ok()
+        })
+    }
+
+    /// The future of this task is gone.
+    pub(crate) fn leave(&self, header: &Header) {
+        if let Some(time) = &self.time {
+            // Whoever ends the task still has another reference to it.
+            drop(time.term.leave(number(header)));
+        }
+        self.give_back();
+    }
+
     /// Take the place of one task, without waiting.
     pub(crate) fn take(&self) -> bool {
         self.tasks.as_ref().is_none_or(|room| room.try_take(1))
@@ -57,6 +228,15 @@ impl Limit {
     pub(crate) fn give_back(&self) {
         if let Some(room) = &self.tasks {
             room.give_back(1);
+        }
+    }
+}
+
+impl Drop for Time {
+    fn drop(&mut self) {
+        let alarm = self.alarm.lock().unwrap().take();
+        if let Some(alarm) = alarm {
+            self.spawner.cancel_alarm(alarm);
         }
     }
 }
@@ -81,16 +261,25 @@ impl<F> std::fmt::Debug for Rejected<F> {
 impl Scope {
     /// A scope whose tasks start with this spawner.
     pub fn new(spawner: Spawner, limits: Limits) -> Self {
+        let begin = now();
         let room = |most: Option<usize>| most.map(|most| Arc::new(Room::new(most)));
         let limit = Limit {
             tasks: room(limits.tasks),
             bytes: room(limits.bytes),
             jobs: room(limits.jobs),
+            time: limits.time.map(|time| Time {
+                term: Arc::default(),
+                begin,
+                due: begin + time,
+                spawner: spawner.clone(),
+                alarm: Mutex::new(None),
+            }),
         };
-        Self {
-            spawner,
-            limit: Arc::new(limit),
+        let limit = Arc::new(limit);
+        if let (Some(time), Some(after)) = (&limit.time, limits.time) {
+            limit.set_alarm(time, after);
         }
+        Self { spawner, limit }
     }
 
     /// The scope of the running task. Code that keeps bytes for a client charges them here.
@@ -109,16 +298,16 @@ impl Scope {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        match self.limit.take() {
-            true => Ok(self.spawner.spawn_charged(future, self.limit.clone())),
-            false => Err(Rejected(future)),
+        match self.limit.refuses() {
+            None => Ok(self.spawner.spawn_charged(future, self.limit.clone())),
+            Some(_) => Err(Rejected(future)),
         }
     }
 
     /// Wait for the place of one task, before its future is built. Dropping the wait leaves the
     /// line, and a place that it was given goes to the next one.
     pub async fn reserve(&self) -> Result<Permit, NoRoom> {
-        wait(&self.limit.tasks, 1).await?;
+        self.limit.wait(&self.limit.tasks, 1).await?;
         Ok(Permit(Some(self.clone())))
     }
 
@@ -149,13 +338,16 @@ impl Scope {
     /// # Errors
     /// More than the limit can never be free, so that fails at once.
     pub async fn charge(&self, bytes: usize) -> Result<Charge, NoRoom> {
-        wait(&self.limit.bytes, bytes).await?;
+        self.limit.wait(&self.limit.bytes, bytes).await?;
         Ok(self.charged(bytes))
     }
 
     /// Take the bytes now, or return None if they are not free or others wait for more than
     /// there is.
     pub fn try_charge(&self, bytes: usize) -> Option<Charge> {
+        if self.limit.is_over() {
+            return None;
+        }
         let room = self.limit.bytes.as_ref();
         room.is_none_or(|room| room.try_take(bytes))
             .then(|| self.charged(bytes))
@@ -177,9 +369,8 @@ impl Scope {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        wait(&self.limit.jobs, 1)
-            .await
-            .map_err(BlockError::NoRoom)?;
+        let room = self.limit.wait(&self.limit.jobs, 1).await;
+        room.map_err(BlockError::NoRoom)?;
         let place = Charge {
             room: self.limit.jobs.clone(),
             bytes: 1,
@@ -197,10 +388,29 @@ impl Scope {
     /// were admitted stay, and a spawn inside of them ends with [`JoinError::Full`]. This does
     /// nothing for a limit that is not set.
     pub fn close(&self) {
-        let Limit { tasks, bytes, jobs } = &*self.limit;
-        for room in [tasks, bytes, jobs].into_iter().flatten() {
-            room.close();
+        self.limit.close();
+    }
+
+    /// Wait until the time of the scope is over. Without a limit that never happens.
+    ///
+    /// At that moment the scope closes, its tasks are aborted, 64 in a turn, and whoever waits for
+    /// room gets [`NoRoom::Late`]. A task ends with [`JoinError::Late`] if its future is destroyed
+    /// after the end, also if it was aborted by hand just before. A task that computes without a pause
+    /// goes on until its next await, because nothing can stop it. [`Self::overdue`] names it.
+    /// The same holds for a blocking job, which counts in [`Self::used`].
+    pub async fn over(&self) {
+        match &self.limit.time {
+            Some(time) => time.term.over().await,
+            None => std::future::pending().await,
         }
+    }
+
+    /// The tasks that are still there although the time is over, by the type of their future.
+    /// Right after the end this also has tasks that are about to go. Empty before it.
+    pub fn overdue(&self) -> Vec<&'static str> {
+        let time = self.limit.time.as_ref();
+        let left = time.map_or(Vec::new(), |time| time.term.overdue());
+        left.iter().map(Reference::kind).collect()
     }
 
     /// What is in use now, where there is a limit.
@@ -210,14 +420,12 @@ impl Scope {
             tasks: used(&self.limit.tasks),
             bytes: used(&self.limit.bytes),
             jobs: used(&self.limit.jobs),
+            time: self
+                .limit
+                .time
+                .as_ref()
+                .map(|time| now().saturating_duration_since(time.begin)),
         }
-    }
-}
-
-async fn wait(room: &Option<Arc<Room>>, units: usize) -> Result<(), NoRoom> {
-    match room {
-        Some(room) => room.take(units).await,
-        None => Ok(()),
     }
 }
 
@@ -313,5 +521,142 @@ impl Spawner {
                 Err(_) => Handle::refused(JoinError::Full),
             }
         }
+    }
+}
+
+#[cfg(all(test, not(ritsu_model)))]
+mod tests {
+    use super::*;
+    use crate::runtime::{block_on, Builder};
+    use std::{sync::mpsc, task::Context};
+
+    fn hour(limits: Limits) -> Limits {
+        Limits {
+            time: Some(Duration::from_secs(3_600)),
+            ..limits
+        }
+    }
+
+    /// The end of the time, without a wait for it. So no test depends on how fast it is.
+    fn end(scope: &Scope) {
+        scope.limit.stop(scope.limit.time.as_ref().unwrap());
+    }
+
+    // No timer of the driver is early today. If one ever is, the scope still has to end.
+    #[test]
+    fn a_timer_that_is_early_is_set_again() {
+        let runtime = Builder::new(1).build().unwrap();
+        let limits = Limits {
+            time: Some(Duration::from_millis(100)),
+            ..Limits::default()
+        };
+        let scope = Scope::new(runtime.spawner(), limits);
+        let time = scope.limit.time.as_ref().unwrap();
+        for _ in 0..3 {
+            // As if it had fired.
+            let alarm = time.alarm.lock().unwrap().take().unwrap();
+            time.spawner.cancel_alarm(alarm);
+            Limit::end(&scope.limit);
+            if now() < time.due {
+                assert!(!scope.limit.is_over(), "it ended too early");
+            }
+            if time.alarm.lock().unwrap().is_none() {
+                // This one was not early any more.
+                break;
+            }
+        }
+        block_on(scope.over());
+        assert!(now() >= time.due);
+    }
+
+    // More than one turn stops, of each kind.
+    #[test]
+    fn the_end_reaches_many_tasks_and_everybody_who_waits() {
+        const MANY: usize = if cfg!(miri) { 2 * PORTION } else { 1_000 };
+        let runtime = Builder::new(2).build().unwrap();
+        let limits = hour(Limits {
+            bytes: Some(1),
+            jobs: Some(1),
+            ..Limits::default()
+        });
+        let scope = Scope::new(runtime.spawner(), limits);
+        let sleepers: Vec<_> = (0..MANY)
+            .map(|_| scope.try_spawn(std::future::pending::<()>()).unwrap())
+            .collect();
+        // Held by nobody who ends with the scope.
+        let byte = scope.try_charge(1).unwrap();
+        let mut waits: Vec<_> = (0..MANY).map(|_| Box::pin(scope.charge(1))).collect();
+        let mut context = Context::from_waker(Waker::noop());
+        for wait in &mut waits {
+            assert!(wait.as_mut().poll(&mut context).is_pending());
+        }
+        end(&scope);
+        for wait in waits {
+            assert_eq!(block_on(wait).err(), Some(NoRoom::Late));
+        }
+        for sleeper in sleepers {
+            assert_eq!(block_on(sleeper), Err(JoinError::Late));
+        }
+        assert!(scope.overdue().is_empty());
+        drop(byte);
+    }
+
+    async fn computes(started: mpsc::Sender<()>, stop: mpsc::Receiver<()>) {
+        started.send(()).unwrap();
+        // No await, so nothing can stop it.
+        stop.recv().unwrap();
+        std::future::pending::<()>().await;
+    }
+
+    #[test]
+    fn a_task_that_cannot_be_stopped_is_named_after_the_end() {
+        let runtime = Builder::new(2).build().unwrap();
+        let scope = Scope::new(runtime.spawner(), hour(Limits::default()));
+        let (started, running) = mpsc::channel();
+        let (stop, stopped) = mpsc::channel();
+        let busy = scope.try_spawn(computes(started, stopped)).unwrap();
+        let asleep = scope.try_spawn(std::future::pending::<()>()).unwrap();
+        running.recv().unwrap();
+        assert!(scope.overdue().is_empty(), "nothing is late before the end");
+        end(&scope);
+        block_on(scope.over());
+        assert_eq!(block_on(asleep), Err(JoinError::Late));
+        let names = scope.overdue();
+        assert_eq!(names.len(), 1);
+        assert!(names[0].contains("scope::tests::computes"), "{names:?}");
+        assert!(!busy.is_finished());
+        stop.send(()).unwrap();
+        let late = block_on(busy).unwrap_err();
+        assert!(late.is_late() && late.is_cancelled());
+        assert!(scope.overdue().is_empty());
+        // Nothing starts any more, although there is no limit for tasks, bytes or jobs.
+        assert!(scope.try_spawn(async {}).is_err());
+        assert!(scope.try_charge(1).is_none());
+        assert_eq!(block_on(scope.charge(1)).err(), Some(NoRoom::Late));
+        assert!(matches!(
+            block_on(scope.block(|| ())),
+            Err(BlockError::NoRoom(NoRoom::Late))
+        ));
+    }
+
+    // The end can come after a spawn has asked and before the task is in the list of its worker.
+    // Such a task has no place there, and must not give up that of another one.
+    #[test]
+    fn a_task_that_comes_too_late_leaves_the_others_listed() {
+        let runtime = Builder::new(1).build().unwrap();
+        let first = runtime.spawn(std::future::pending::<()>());
+        let limits = Limits {
+            time: Some(Duration::ZERO),
+            ..Limits::default()
+        };
+        let scope = Scope::new(runtime.spawner(), limits);
+        block_on(scope.over());
+        let limit = scope.limit.clone();
+        let late = block_on(scope.spawner.spawn_charged(async {}, limit));
+        assert_eq!(late, Err(JoinError::Late));
+        // This cancels what is in the list.
+        runtime.shutdown(Duration::from_secs(60)).unwrap();
+        assert!(first.is_finished(), "it was forgotten");
+        assert_eq!(block_on(first), Err(JoinError::Cancelled));
     }
 }
