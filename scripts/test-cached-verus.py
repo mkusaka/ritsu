@@ -7,6 +7,9 @@ import sys
 import tempfile
 import unittest
 
+# A complete run of CI sets such variables, and the tests choose their own.
+for name in [n for n in os.environ if n.startswith(("RITSU_", "VERUS", "IRC11_"))]:
+    del os.environ[name]
 SCRIPTS = Path(__file__).resolve().parent
 FAKE = """#!/usr/bin/env python3
 import os, pathlib, sys
