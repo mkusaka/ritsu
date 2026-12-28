@@ -107,6 +107,8 @@ after two weeks: on some kernels, 5.10 among them, a read that was only partly i
   [a second call that wakes all](https://github.com/oven-sh/bun/blob/43ab102b1ac9af5b20e06553111791dacedea711/src/threading/ThreadPool.rs#L735) for a few long jobs, since in a chain the last of n starts n wakes late.
 - Tokio's receiver has [`recv_many`](https://github.com/tokio-rs/tokio/blob/5b726c6fd0b058af3664fbbfd5fa20a75ebb73be/tokio/src/sync/mpsc/bounded.rs#L319), so the call has a known name and form.
 - Tokio lets [at most half of the workers search](https://github.com/tokio-rs/tokio/blob/5b726c6fd0b058af3664fbbfd5fa20a75ebb73be/tokio/src/runtime/scheduler/multi_thread/idle.rs#L110) for work at a time.
+- celld (Durable Objects by Deno, in Rust, now merged into workerd) commits log entries [in groups without waiting for a group](https://github.com/denoland/celld/blob/8702f6d186c77698dbfb30cf29e3b1922a88f008/crates/celld/node_log.rs#L160): block for the first,
+  take what has already arrived, commit once. A burst of eight had paid for eight chains of `fsync`, about 4 ms each. Merging at the sender was tried there and gained nothing, because no queue forms on that side.
 - [ffwd](https://www.cs.uic.edu/~jakob/papers/sosp17_draft.pdf) sends operations to one thread that owns the data, in place of a lock.
 
 **Next places:** permits of a semaphore that are given back together, and a scoped start of n tasks that wakes n workers (idea).
@@ -145,6 +147,9 @@ how many tasks a thief takes, and the size of an io_uring batch. The safeguard f
 The design for [blocked workers](task-core-blocked.md) uses only time, 10 ms. **An idea to add:** a hint in the types, as in Chromium. A call that says "will block" could start a spare worker
 at once and need no guess. The time stays for code without the hint. That also reopens [0050](decisions.md), whose reason was that a started task could not leave its worker.
 
+celld counts [two things for each of its V8 isolates](https://github.com/denoland/celld/blob/8702f6d186c77698dbfb30cf29e3b1922a88f008/crates/logic/isolate.rs#L11): turns that run or wait, which are load, and requests that live there, which are memory. Its reason to count the queue as well:
+only one turn runs there at a time, so the running ones alone could never ask for help (read). For Ritsu that means length of the queue for placement, and tasks alive only for limits.
+
 The same view for a small load: a worker that is awake without work is not free capacity but cost.
 
 ## 7. Go on early, and hold back only what others can see
@@ -169,6 +174,20 @@ Neither may weaken what a completed call promises today.
 
 **Next places** (idea): the first patrol of each worker, timers that many connections set with the same length, and a mutex that lets others pass for a bounded time. The last one gives up strict order,
 so it would be a type or a mode of its own.
+
+## Finding faults by machine
+
+Principle 1 came from faults that no test had looked for. [celld](https://github.com/denoland/celld/blob/8702f6d186c77698dbfb30cf29e3b1922a88f008/docs/testing.md) (read) is built so that such tests are cheap:
+
+| It does | In Ritsu |
+| --- | --- |
+| All decisions about coordination are a pure core without I/O. A simulator drives the clock, the randomness and the store, and can stop a node at each `await` | The simulation has a clock, sockets and seeds. Stops in code of the user are new |
+| A model with a fixed verdict for each configuration. Most of them must **fail**: an old fault, or a checker that was broken on purpose | Wrong rules that a proof must refuse, and planted faults. The same idea |
+| The model also removed code: a safeguard that prevented nothing that was promised, and could lose data | Idea: ask of each rule for sleeping which promise breaks without it. A rule that none needs goes |
+| A lint forbids clocks, randomness and spawns outside of one module | Idea, for the new core: whatever bypasses `sys` escapes the simulation |
+| A `select` with a fixed order [needs a reason as text](https://github.com/denoland/celld/blob/8702f6d186c77698dbfb30cf29e3b1922a88f008/crates/celld/tokio_select.rs#L63) | Idea, for [`select!`](futures.md#macros), whose order is always fixed. A comment may do |
+
+It does not run its model in CI and updates it by hand. The proofs of Ritsu read the production text, which is the stronger form.
 
 ## Where they fail
 
@@ -206,6 +225,7 @@ Not everything here should be built. An idea fits if the answer to each question
 | Read files in place if they are in memory | Tokio 1.6.0 | Trust full reads only, give up after misses, limit the size, and test partly cached files on old kernels |
 | Start a task in place | Deno, Kotlin | A call of its own, with scopes, abort and panics. `spawn` stays |
 | Look for events by a measured interval | Tokio, Linux | It replaces the fixed 50 µs and 64 turns. Timers and stuck workers keep a limit of their own. CPU at least 5% lower with 5,000 connections |
+| Refuse a connection at the limit | celld | It [accepts and answers 503](https://github.com/denoland/celld/blob/8702f6d186c77698dbfb30cf29e3b1922a88f008/crates/logic/isolate.rs#L160), because a client in the backlog waits without an answer until its own deadline. `ritsu-http` leaves clients there on purpose. So this would be an option beside that |
 | Fewer workers for a small load | CockroachDB, Erlang | Decided with the lookout, as one design. A raw signal and two limits |
 | A hint for calls that will block | Chromium | Part of the design of spare workers, and optional |
 
