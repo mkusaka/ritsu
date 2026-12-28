@@ -391,7 +391,7 @@ two workers with `lazy-role`, 15 rounds in turn. **It passes, so each worker has
 - A [test](../crates/ritsu-core-proto/tests/sockets.rs) sends three parts in one event, with a descriptor in the second. With the
   shortcut in `UnixStream::read` it never ends.
 - The simulation runs the same operations with reads that are cut short without another event.
-- **Not there yet:** halves of a stream.
+- **Not there yet:** the traits for reading and writing.
 
 #### Several operations on one source
 
@@ -424,6 +424,23 @@ system call for each of them.
   put in it finds four: a turn that is not passed on, a wait although the source became ready, an edge that is
   cleared, and a mark that goes too early. The fifth wakes only one waiter at the end. The others still
   follow one after the other, so only a direct test sees it.
+
+#### Halves of a stream
+
+`split` borrows a TCP or Unix stream, and `into_split` gives two halves for different tasks. The names and the
+meaning are those of `ritsu`: dropping the owned write half sends the end, `forget` prevents that, and `reunite`
+puts the stream together again. [Tests](../crates/ritsu-core-proto/tests/split.rs) of `ritsu` that need no trait
+pass here as well.
+
+- Each side has one half, and its operations need `&mut`. So they wait alone and need no place in a row.
+- The futures are made by hand. Nested async functions keep a copy of each argument at each level, and a waiting
+  connection holds one of them:
+
+| Future of `TcpStream`, bytes | Before | Now |
+| --- | ---: | ---: |
+| `read` | 56 | 24 |
+| `read_exact` | 120 | 32 |
+| `write_all` | 88 | 24 |
 
 ### A fault in the first version
 

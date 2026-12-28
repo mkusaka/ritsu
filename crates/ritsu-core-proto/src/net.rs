@@ -1,8 +1,11 @@
 //! TCP streams for the measurements.
-use crate::source::{Io, Side};
+use crate::{
+    source::Io,
+    split::{self, OwnedReadHalf, OwnedWriteHalf, ReadHalf, WriteHalf},
+};
 use std::{
-    future::poll_fn,
-    io::{self, Read, Write},
+    future::Future,
+    io,
     net::{self, SocketAddr},
 };
 
@@ -43,7 +46,7 @@ fn accept(listener: &net::TcpListener) -> io::Result<net::TcpStream> {
 }
 
 /// A connected socket.
-pub struct TcpStream(Io<net::TcpStream>);
+pub struct TcpStream(pub(crate) Io<net::TcpStream>);
 
 impl TcpStream {
     /// Take a stream that was connected elsewhere.
@@ -52,45 +55,63 @@ impl TcpStream {
         Ok(Self(Io::new(stream)))
     }
 
+    /// The address of the other end.
+    pub fn peer_addr(&self) -> io::Result<SocketAddr> {
+        self.0.get_ref().peer_addr()
+    }
+
     /// See the method of the standard library.
     pub fn set_nodelay(&self, on: bool) -> io::Result<()> {
         self.0.get_ref().set_nodelay(on)
     }
 
-    /// Read what is there, at least one byte unless the stream has ended.
-    pub async fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        poll_fn(|context| {
-            let asked = Some(buffer.len());
-            self.0
-                .poll_io(context, Side::Read, asked, |mut stream| stream.read(buffer))
-        })
-        .await
+    /// Read what is there, at least one byte unless the stream has ended or the buffer is
+    /// empty. Dropping this loses nothing.
+    pub fn read<'a>(
+        &'a mut self,
+        buffer: &'a mut [u8],
+    ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
+        split::read(self, buffer)
     }
 
     /// Fill the buffer. An earlier end is an error.
-    pub async fn read_exact(&mut self, buffer: &mut [u8]) -> io::Result<()> {
-        let mut filled = 0;
-        while filled < buffer.len() {
-            match self.read(&mut buffer[filled..]).await? {
-                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
-                count => filled += count,
-            }
-        }
-        Ok(())
+    pub fn read_exact<'a>(
+        &'a mut self,
+        buffer: &'a mut [u8],
+    ) -> impl Future<Output = io::Result<()>> + Send + 'a {
+        split::read_exact(self, buffer)
     }
 
-    /// Send all bytes.
-    pub async fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let mut sent = 0;
-        while sent < bytes.len() {
-            let rest = &bytes[sent..];
-            sent += poll_fn(|context| {
-                let asked = Some(rest.len());
-                self.0
-                    .poll_io(context, Side::Write, asked, |mut stream| stream.write(rest))
-            })
-            .await?;
-        }
-        Ok(())
+    /// Write some bytes from the front. Dropping this while it waits has written nothing.
+    pub fn write<'a>(
+        &'a mut self,
+        bytes: &'a [u8],
+    ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
+        split::write(self, bytes)
+    }
+
+    /// Send all bytes. Dropping this can leave a part of them sent.
+    pub fn write_all<'a>(
+        &'a mut self,
+        bytes: &'a [u8],
+    ) -> impl Future<Output = io::Result<()>> + Send + 'a {
+        split::write_all(self, bytes)
+    }
+
+    /// Send the end without waiting for the peer. Later writes fail. An already disconnected
+    /// socket counts as success.
+    pub fn shutdown(&mut self) -> io::Result<()> {
+        split::close_write(self)
+    }
+
+    /// Two halves that borrow the stream, for reading and writing at the same time. Dropping
+    /// them does not shut it down.
+    pub fn split(&mut self) -> (ReadHalf<&Self>, WriteHalf<&Self>) {
+        split::borrow(self)
+    }
+
+    /// Two halves for different tasks. Dropping the write half sends the end.
+    pub fn into_split(self) -> (OwnedReadHalf<Self>, OwnedWriteHalf<Self>) {
+        split::own(self)
     }
 }
