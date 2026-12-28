@@ -50,3 +50,7 @@ ritsu-core-proto/udp.rs:recv_from ~ ritsu-core-proto/unix.rs:recv_from
 # A method of two spawners. Each starts a task on its own core and returns the handle of that
 # core. The signature is the larger part, and one version would need a trait over both.
 ritsu-core-proto/group.rs:shield ~ ritsu/runtime/shield.rs:shield
+
+# The scope returns the future if it is closed, and the spawner a handle. Both wait in `reserve`,
+# and what is left is the signature.
+ritsu-core-proto/scope.rs:spawn_wait ~ ritsu-core-proto/scope.rs:spawn_wait

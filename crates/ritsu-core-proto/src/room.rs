@@ -7,7 +7,33 @@
 //!   A call that is dropped after that passes them on. **One that is only kept, neither polled nor
 //!   dropped, holds them**, and others wait for those units.
 //! - No code of a user runs under the lock.
-use crate::{base::budget, sys::sync::Mutex};
+//!
+//! **With a stock** a room serves callers that mostly take one unit, such as the tasks of a
+//! runtime. Each part, one for each worker, keeps some free units in a word of its own. So
+//! a unit that is taken and given back at the same part changes only that word, twice.
+//!
+//! | Step | Rule |
+//! | --- | --- |
+//! | Take one | From the word of the part. If it has none, take some from the room under the lock |
+//! | The room has none either | Collect what all parts have, under the lock |
+//! | Still nothing | Refuse, but only if no unit came back while it looked. Otherwise look again |
+//! | Give one back | To the word. If that has too many, some go to the room |
+//! | Somebody waits | All words are stopped. Nobody takes from a stopped word, and whoever gives back to one takes the lock and serves the line |
+//!
+//! So the strict order holds here too, and a unit is refused only if at some moment of the call
+//! all were taken or given to somebody in the line. The number of units in a word changes
+//! together with a count of the returns. If all words are empty twice in a row with the same counts,
+//! then they were all empty between the two looks. Under the lock nothing else puts units there.
+use crate::{
+    base::budget,
+    sys::sync::{
+        atomic::{
+            AtomicU64,
+            Ordering::{AcqRel, Acquire},
+        },
+        Mutex, MutexGuard,
+    },
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -48,6 +74,8 @@ struct State {
     waiting: BTreeMap<u64, (usize, Waker)>,
     /// Calls that have their units and were not polled since.
     served: BTreeSet<u64>,
+    /// Calls of [`Room::closed`].
+    watching: BTreeMap<u64, Waker>,
 }
 
 impl State {
@@ -76,10 +104,93 @@ impl State {
     }
 }
 
+/// The units are in the lower bits. Then follow the sign that the word is stopped, and the count of
+/// the returns, which may overflow.
+const STOPPED: u64 = 1 << 31;
+const UNITS: u64 = STOPPED - 1;
+const RETURN: u64 = 1 << 32;
+
+/// The free units of one part. Two of them on one cache line would slow each other down.
+#[derive(Default)]
+#[repr(align(128))]
+struct Part(AtomicU64);
+
+impl Part {
+    /// The latest value, also of another thread that has no other order with this one.
+    fn look(&self) -> u64 {
+        self.0.fetch_or(0, AcqRel)
+    }
+
+    /// Returns the value before, also if there is no change.
+    fn change(&self, next: impl Fn(u64) -> Option<u64>) -> u64 {
+        let mut word = self.0.load(Acquire);
+        while let Some(new) = next(word) {
+            match self.0.compare_exchange_weak(word, new, AcqRel, Acquire) {
+                Ok(_) => break,
+                Err(now) => word = now,
+            }
+        }
+        word
+    }
+
+    fn take(&self) -> bool {
+        let has_one = |word: u64| word & STOPPED == 0 && word & UNITS > 0;
+        has_one(self.change(|word| has_one(word).then(|| word - 1)))
+    }
+
+    /// Take all units, and stop the word or not.
+    fn clear(&self, stopped: bool) -> usize {
+        let mark = if stopped { STOPPED } else { 0 };
+        let before = self.change(|word| Some(word & !(UNITS | STOPPED) | mark));
+        (before & UNITS) as usize
+    }
+}
+
+/// What the parts have, see the module.
+struct Stock {
+    parts: Box<[Part]>,
+    /// How many move between the room and a part at once.
+    batch: usize,
+}
+
+impl Stock {
+    /// Take what is there.
+    fn collect(&self) -> usize {
+        self.parts
+            .iter()
+            .filter(|part| part.look() & UNITS > 0)
+            .map(|part| part.clear(false))
+            .sum()
+    }
+
+    /// As [`Self::collect`]. Nothing means that all parts were empty at one moment.
+    fn collect_or_prove(&self) -> usize {
+        let mut before = None;
+        loop {
+            let found = self.collect();
+            if found > 0 {
+                return found;
+            }
+            let now: Vec<_> = self.parts.iter().map(Part::look).collect();
+            if now.iter().all(|word| word & UNITS == 0) {
+                if before.as_ref() == Some(&now) {
+                    return 0;
+                }
+                before = Some(now);
+            }
+        }
+    }
+
+    fn stop(&self) -> usize {
+        self.parts.iter().map(|part| part.clear(true)).sum()
+    }
+}
+
 /// See the module.
 pub struct Room {
     most: usize,
     state: Mutex<State>,
+    stock: Option<Stock>,
 }
 
 impl Room {
@@ -93,19 +204,132 @@ impl Room {
                 next: 0,
                 waiting: BTreeMap::new(),
                 served: BTreeSet::new(),
+                watching: BTreeMap::new(),
             }),
+            stock: None,
+        }
+    }
+
+    /// A room in which this many parts keep units near them.
+    pub fn with_stock(most: usize, parts: usize) -> Self {
+        // With a small room most calls would find nothing in their part otherwise.
+        Self::with_batch(most, parts, (most / (8 * parts)).clamp(1, 32))
+    }
+
+    /// The same with a fixed number of units that move at once. For tests.
+    pub fn with_batch(most: usize, parts: usize, batch: usize) -> Self {
+        Self {
+            stock: Some(Stock {
+                parts: (0..parts).map(|_| Part::default()).collect(),
+                batch,
+            }),
+            ..Self::new(most)
+        }
+    }
+
+    /// Take one unit without waiting, as [`Self::try_take`] does.
+    ///
+    /// # Panics
+    /// Panics without such a part.
+    #[inline]
+    pub fn try_take_at(&self, part: usize) -> bool {
+        self.stock().parts[part].take() || self.refill(part)
+    }
+
+    /// Give one unit back that was taken before, at whatever part.
+    ///
+    /// # Panics
+    /// Panics without such a part.
+    #[inline]
+    pub fn give_back_at(&self, part: usize) {
+        let stock = self.stock();
+        let before = stock.parts[part].0.fetch_add(RETURN + 1, AcqRel);
+        if before & STOPPED != 0 || before & UNITS >= 2 * stock.batch as u64 {
+            self.settle(part);
+        }
+    }
+
+    fn stock(&self) -> &Stock {
+        self.stock.as_ref().expect("this room has no parts")
+    }
+
+    #[cold]
+    fn refill(&self, part: usize) -> bool {
+        let stock = self.stock();
+        let mut state = self.state.lock().unwrap();
+        // Somebody waits, or the room is closed.
+        if state.closed || !state.waiting.is_empty() {
+            return false;
+        }
+        if state.free == 0 {
+            state.free = stock.collect_or_prove();
+        }
+        let units = state.free.min(stock.batch);
+        if units == 0 {
+            return false;
+        }
+        state.free -= units;
+        stock.parts[part].0.fetch_add(units as u64 - 1, AcqRel);
+        true
+    }
+
+    /// The word is stopped or has too many.
+    #[cold]
+    fn settle(&self, part: usize) {
+        let mut state = self.state.lock().unwrap();
+        let stopped = self.is_stopped(&state);
+        state.free += self.stock().parts[part].clear(stopped);
+        let wake = self.serve(state);
+        wake.into_iter().for_each(crate::task::call);
+    }
+
+    fn is_stopped(&self, state: &State) -> bool {
+        state.closed || !state.waiting.is_empty()
+    }
+
+    /// Serve the line and end the lock. Parts that were stopped for the line go on without one.
+    fn serve(&self, mut state: MutexGuard<'_, State>) -> Vec<Waker> {
+        let before = self.is_stopped(&state);
+        let wake = state.serve();
+        self.go_on(before, &state);
+        wake
+    }
+
+    /// The line was not empty before, or the room was closed.
+    fn go_on(&self, stopped: bool, state: &State) {
+        if let Some(stock) = self.stock.as_ref().filter(|_| stopped) {
+            if !self.is_stopped(state) {
+                for part in &stock.parts {
+                    part.0.fetch_and(!STOPPED, AcqRel);
+                }
+            }
         }
     }
 
     /// Units that somebody has.
     pub fn used(&self) -> usize {
-        self.most - self.state.lock().unwrap().free
+        let state = self.state.lock().unwrap();
+        let stock = self.stock.iter().flat_map(|stock| &stock.parts);
+        let kept: usize = stock.map(|part| (part.look() & UNITS) as usize).sum();
+        // A unit can come back to a part that this has passed, and be collected.
+        self.most.saturating_sub(state.free + kept)
     }
 
     /// Take units without waiting. This also fails after the close, and while a call waits whose
     /// units are not there yet.
     pub fn try_take(&self, units: usize) -> bool {
-        self.state.lock().unwrap().take(units)
+        let mut state = self.state.lock().unwrap();
+        if let Some(stock) = self.stock.as_ref().filter(|_| !self.is_stopped(&state)) {
+            // Nothing leaves the room meanwhile. So these units are enough at one moment, or
+            // too few at the moment of the last look.
+            while state.free < units {
+                match stock.collect_or_prove() {
+                    0 => return false,
+                    found => state.free += found,
+                }
+            }
+        }
+        state.take(units)
     }
 
     /// Wait for units.
@@ -117,12 +341,16 @@ impl Room {
         }
     }
 
+    /// Wait for the close. This is not in the line.
+    pub(crate) fn closed(&self) -> Closed<'_> {
+        Closed(self, None)
+    }
+
     /// Give units back that were taken before.
     pub fn give_back(&self, units: usize) {
         let mut state = self.state.lock().unwrap();
         state.free += units;
-        let wake = state.serve();
-        drop(state);
+        let wake = self.serve(state);
         wake.into_iter().for_each(crate::task::call);
     }
 
@@ -139,7 +367,50 @@ impl Room {
     pub(crate) fn shut(&self) -> BTreeMap<u64, (usize, Waker)> {
         let mut state = self.state.lock().unwrap();
         state.closed = true;
-        std::mem::take(&mut state.waiting)
+        if let Some(stock) = &self.stock {
+            state.free += stock.stop();
+        }
+        let watching = std::mem::take(&mut state.watching);
+        let mut waiting = std::mem::take(&mut state.waiting);
+        waiting.extend(
+            watching
+                .into_iter()
+                .map(|(number, waker)| (number, (0, waker))),
+        );
+        waiting
+    }
+}
+
+/// See [`Room::closed`].
+pub(crate) struct Closed<'a>(&'a Room, Option<u64>);
+
+impl Future for Closed<'_> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        let waker = context.waker().clone();
+        let mut state = self.0.state.lock().unwrap();
+        if state.closed {
+            return Poll::Ready(());
+        }
+        let number = self.1.unwrap_or(state.next);
+        if self.1.is_none() {
+            state.next += 1;
+        }
+        let old = state.watching.insert(number, waker);
+        drop(state);
+        self.1 = Some(number);
+        crate::task::discard(old);
+        Poll::Pending
+    }
+}
+
+impl Drop for Closed<'_> {
+    fn drop(&mut self) {
+        if let Some(number) = self.1 {
+            let old = self.0.state.lock().unwrap().watching.remove(&number);
+            crate::task::discard(old);
+        }
     }
 }
 
@@ -175,7 +446,13 @@ impl Future for Take {
         let old = match this.place {
             None if state.closed => return Poll::Ready(Err(NoRoom::Closed)),
             None => {
+                // From here on every unit that comes back goes through the lock.
+                let stock = this.room.stock.as_ref();
+                if let Some(stock) = stock.filter(|_| state.waiting.is_empty()) {
+                    state.free += stock.stop();
+                }
                 if state.take(this.units) {
+                    this.room.go_on(true, &state);
                     budget::spend();
                     return Poll::Ready(Ok(()));
                 }
@@ -208,14 +485,50 @@ impl Drop for Take {
     fn drop(&mut self) {
         let Some(number) = self.place else { return };
         let mut state = self.room.state.lock().unwrap();
+        let stopped = self.room.is_stopped(&state);
         if state.served.remove(&number) {
             state.free += self.units;
         }
         let old = state.waiting.remove(&number);
         // Those behind it may fit now.
         let wake = state.serve();
+        self.room.go_on(stopped, &state);
         drop(state);
         crate::task::discard(old);
         wake.into_iter().for_each(crate::task::call);
+    }
+}
+
+#[cfg(all(test, not(ritsu_model)))]
+mod tests {
+    use super::*;
+
+    /// If a part stayed stopped, everything would still be right, but each call would lock.
+    #[test]
+    fn the_parts_work_without_the_lock_again_after_the_line() {
+        let room = Arc::new(Room::with_batch(2, 2, 2));
+        let stopped = || {
+            let parts = &room.stock().parts;
+            parts
+                .iter()
+                .filter(|part| part.look() & STOPPED != 0)
+                .count()
+        };
+        assert!(room.try_take(2));
+        let mut context = Context::from_waker(Waker::noop());
+        for served in [false, true] {
+            let mut call = Box::pin(room.take(1));
+            assert!(call.as_mut().poll(&mut context).is_pending());
+            assert_eq!(stopped(), 2);
+            if served {
+                room.give_back_at(1);
+                assert_eq!(call.as_mut().poll(&mut context), Poll::Ready(Ok(())));
+            }
+            drop(call);
+            assert_eq!(stopped(), 0);
+        }
+        assert_eq!(room.used(), 2);
+        room.close();
+        assert_eq!(stopped(), 2);
     }
 }

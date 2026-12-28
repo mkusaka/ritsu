@@ -69,21 +69,8 @@ http, ws, tls and compat need no change to compile or run. The demo needs an opt
 
 ## The limit of a runtime
 
-Not built. One counter for all workers would be a line that everybody writes. The new core takes the lock of one worker for each spawn from
-`ritsu` and for each end of such a task. So each worker can keep some free places under that lock:
-
-| Part | Rule |
-| --- | --- |
-| Spawn | Take a place of that worker. If it has none, take 32 from the shared counter |
-| End of a task | Give the place to that worker. Above 64, 32 go back |
-| Nothing left in the counter | Collect the places of all workers, one lock after another. Only then is the runtime full |
-| Somebody waits for room | A flag, read at each end of a task. While it is set, places go straight to the first who waits |
-
-- **Cost:** one addition under a lock that is held anyway and one read, and a write to the shared line at most once for 32 places.
-- **How exact:** never more tasks than the limit, because each place exists once. A spawn can be refused too early only if a place comes back
-  while it collects. Then it was full at some moment of the search, as with the present search over the workers.
-- **No limit** has a name of its own, such as `unlimited()`. Then no counter is written.
-- It needs a proof that places are neither lost nor doubled, and Loom for a wait that begins while a place comes back.
+[Built in the prototype](task-core-prototype.md#a-limit-for-the-runtime) and off by default there. In stage 2 `capacity` sets it, and no limit
+has a name of its own, such as `unlimited()`.
 
 ## What stage 1 still lacks
 

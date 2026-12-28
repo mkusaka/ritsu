@@ -307,6 +307,40 @@ different sizes. First seed that finds a fault, `-` if none does:
 The harness polls each call with one waker, so the last one has a test in
 [scopes.rs](../crates/ritsu-core-proto/tests/scopes.rs).
 
+## A limit for the runtime
+
+`Builder::limit` sets the most tasks at a time, from the spawn until the future is destroyed. It is off by default here. One counter
+for all workers would be a line that everybody writes. So each worker keeps some free places in a word of its own, in
+[room.rs](../crates/ritsu-core-proto/src/room.rs), which also has the rules.
+
+| Call on a full runtime | Result |
+| --- | --- |
+| `spawn` | The task never starts and ends with `JoinError::Full` |
+| `try_spawn` of a scope | The future comes back, and the place in the scope is free again |
+| `spawn_wait`, `reserve` | Wait in strict order, first for the scope and then for the runtime. The end of either one ends the wait |
+| `spawn_local`, `block_on` | Need no place |
+
+- **How exact:** there are never more tasks. A spawn is refused only if at some moment of the call all places were taken or given to
+  somebody who waits. Whoever has seen the end of a task finds its place free.
+- **Tasks that all wait in `spawn_wait` wait for each other**, because each keeps its own place. The same holds for a scope.
+- A supervised child that finds no place has failed. Its policy decides, and without `give_up_after` that is a new try after each pause.
+
+| A task that a worker starts and awaits, arm64, one worker | Instructions |
+| --- | ---: |
+| Before | 1,927 |
+| Without a limit | 1,947 |
+| With a limit of 1,024 or 65,536 | 1,998 |
+
+It allocates nothing for a task. With more workers only the calls that find their word empty or too full take the lock, at most one of 32 if
+the limit is large enough. That is by the rules and not measured.
+
+| Check | |
+| --- | --- |
+| The specification of a scope's units, also for a room whose parts keep units | Sequences, threads, Loom and Shuttle. Seven of nine wrong rules that were put in are refused |
+| [room_loom.rs](../crates/ritsu-core-proto/tests/room_loom.rs) | The eighth: a refusal after two looks without comparing the returns. It needs a place that moves three times |
+| A test in room.rs | The ninth, which only costs time: the words stay stopped after a wait |
+| [limit.rs](../crates/ritsu-core-proto/tests/limit.rs) | Who takes and returns a place: ends, aborts, scopes, waits that are dropped, shutdown, a supervisor |
+
 ## Budget
 
 Each poll of a task may finish 64 operations. Then the next one yields, before it takes anything, and

@@ -222,3 +222,20 @@ fn a_sleep_keeps_the_clock_under_which_it_was_made() {
         drop(runtime.spawner());
     });
 }
+
+#[test]
+fn a_spawn_that_waits_for_a_place_in_the_runtime_lets_the_clock_go_on() {
+    let runtime = Builder::new(2).limit(1).build().unwrap();
+    let clock = TestClock::new();
+    let start = clock.now();
+    let waited = run_until(&clock, &runtime, async {
+        let spawner = runtime.spawner();
+        let first = spawner.spawn(sleep(HOUR));
+        // Only the end of the first one makes room.
+        let second = spawner.spawn_wait(async { now() }).await;
+        first.await.unwrap();
+        second.await.unwrap() - start
+    });
+    assert_eq!(waited, HOUR);
+    runtime.shutdown(LIMIT).unwrap();
+}

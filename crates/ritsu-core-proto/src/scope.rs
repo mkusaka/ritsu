@@ -25,16 +25,17 @@
 use crate::{
     base::{blocking, yield_now},
     room::{NoRoom, Room},
-    runtime::{current_limit, Header, Spawner},
+    runtime::{current_limit, Header, Seat, Spawner},
     sys::sync::Mutex,
     task::{call, Handle, JoinError, Reference, Runnable},
     term::Term,
     time::{Clock, Set},
 };
 use std::{
-    future::Future,
+    future::{poll_fn, Future},
+    pin::pin,
     sync::{Arc, Weak},
-    task::{Wake, Waker},
+    task::{Poll, Wake, Waker},
     time::{Duration, Instant},
 };
 
@@ -189,6 +190,21 @@ impl Limit {
         self.rooms().for_each(|room| room.close());
     }
 
+    /// Wait until nobody gets the place of a task any more, and say why.
+    async fn ended(&self) -> NoRoom {
+        // The end of the time closes the room as well. A scope without a room still has its time.
+        match (&self.tasks, &self.time) {
+            (Some(room), _) => room.closed().await,
+            (None, Some(time)) => time.term.over().await,
+            (None, None) => std::future::pending().await,
+        }
+        if self.is_over() {
+            NoRoom::Late
+        } else {
+            NoRoom::Closed
+        }
+    }
+
     pub(crate) fn is_over(&self) -> bool {
         self.time.as_ref().is_some_and(|time| time.term.is_over())
     }
@@ -284,24 +300,48 @@ impl Scope {
         })
     }
 
-    /// Start a task, or return the future if the scope is full or closed, or if others wait
-    /// for room that is not there yet.
+    /// Start a task, or return the future if the scope or the runtime is full or closed, or if
+    /// others wait for room that is not there yet.
     pub fn try_spawn<F>(&self, future: F) -> Result<Handle<F::Output>, Rejected<F>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
         match self.limit.refuses() {
-            None => Ok(self.spawner.spawn_charged(future, self.limit.clone())),
+            None => self
+                .spawner
+                .spawn_charged(future, self.limit.clone())
+                .map_err(Rejected),
             Some(_) => Err(Rejected(future)),
         }
     }
 
     /// Wait for the place of one task, before its future is built. Dropping the wait leaves the
     /// line, and a place that it was given goes to the next one.
+    ///
+    /// The place in the scope comes first and then one in the runtime, so that a client whose scope
+    /// is full keeps no place from others.
     pub async fn reserve(&self) -> Result<Permit, NoRoom> {
         self.limit.wait(&self.limit.tasks, 1).await?;
-        Ok(Permit(Some(self.clone())))
+        // Gives the place back if this ends before there is one in the runtime.
+        let place = Place(&self.limit);
+        let seat = match self.spawner.try_seat() {
+            Some(seat) => seat,
+            None => self.wait_for_seat().await?,
+        };
+        std::mem::forget(place);
+        Ok(Permit(Some((self.clone(), seat))))
+    }
+
+    /// The runtime is full. This also ends if the scope does.
+    async fn wait_for_seat(&self) -> Result<Seat, NoRoom> {
+        let mut seat = pin!(self.spawner.seat());
+        let mut end = pin!(self.limit.ended());
+        poll_fn(|context| match seat.as_mut().poll(context) {
+            Poll::Pending => end.as_mut().poll(context).map(Err),
+            ready => ready,
+        })
+        .await
     }
 
     /// Start a task as soon as there is room. If the scope is closed, the future comes back.
@@ -424,7 +464,7 @@ impl Scope {
 
 /// The place of one task that was not started yet. Dropping it gives the place back.
 #[must_use = "dropping it gives the place back"]
-pub struct Permit(Option<Scope>);
+pub struct Permit(Option<(Scope, Seat)>);
 
 impl Permit {
     /// Start the task. This cannot fail. After the end of the runtime the task is cancelled.
@@ -433,16 +473,24 @@ impl Permit {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let Scope { spawner, limit } = self.0.take().expect("spawned once");
-        spawner.spawn_charged(future, limit)
+        let (Scope { spawner, limit }, seat) = self.0.take().expect("spawned once");
+        spawner.spawn_seated(future, Some(limit), seat)
     }
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        if let Some(scope) = &self.0 {
+        if let Some((scope, _)) = &self.0 {
             scope.limit.give_back();
         }
+    }
+}
+
+/// The place of one task in a scope.
+struct Place<'a>(&'a Limit);
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.0.give_back();
     }
 }
 
@@ -489,9 +537,12 @@ impl std::fmt::Display for BlockError {
 impl std::error::Error for BlockError {}
 
 impl Spawner {
-    /// Start a task as soon as the scope of the running task has room. Without a limit this
-    /// starts it with the first poll. If the scope is closed, the result is that of a task
-    /// which never started, [`JoinError::Full`].
+    /// Start a task as soon as the scope of the running task and the runtime have room. Without a
+    /// limit this starts it with the first poll. If the scope is closed, the result is that of a
+    /// task which never started, [`JoinError::Full`].
+    ///
+    /// **Tasks that all wait here wait for each other**, because each keeps its own place. See
+    /// [`Builder::limit`](crate::runtime::Builder::limit).
     ///
     /// Dropping the wait drops the future, which was not polled.
     // An async function would store the future twice. The result is a handle that nobody awaited.
@@ -503,7 +554,15 @@ impl Spawner {
     {
         async move {
             let Some(limit) = current_limit() else {
-                return self.spawn(future);
+                let seat = match self.try_seat() {
+                    Some(seat) => Ok(seat),
+                    None => self.seat().await,
+                };
+                return match seat {
+                    Ok(seat) => self.spawn_seated(future, None, seat),
+                    // The runtime has ended, and cancels it.
+                    Err(_) => self.spawn(future),
+                };
             };
             let scope = Scope {
                 spawner: self.clone(),
@@ -648,7 +707,12 @@ mod tests {
         let scope = Scope::new(runtime.spawner(), limits);
         block_on(scope.over());
         let limit = scope.limit.clone();
-        let late = block_on(scope.spawner.spawn_charged(async {}, limit));
+        let late = block_on(
+            scope
+                .spawner
+                .spawn_charged(async {}, limit)
+                .unwrap_or_else(|_| unreachable!("the runtime has no limit")),
+        );
         assert_eq!(late, Err(JoinError::Late));
         // This cancels what is in the list.
         runtime.shutdown(Duration::from_secs(60)).unwrap();

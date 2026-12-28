@@ -1,4 +1,6 @@
 //! The specification of the units of a scope: strict order, also among calls of different sizes.
+//! A room whose parts keep free units has the same one. So no unit is lost or doubled, and one is
+//! refused only if at some moment of the call none was free.
 use ritsu_check::{
     check, Call, Dropped, Generate, Held, Kept, Ledger, Line, Rng, Rule, Spec, Subject,
 };
@@ -17,6 +19,8 @@ struct Units {
 enum Op {
     Take(usize),
     TryTake(usize),
+    // At one of the parts. Without them it is the same as the others.
+    TryTakeAt(usize),
     GiveBack,
     Close,
 }
@@ -31,6 +35,18 @@ enum Ret {
     Done,
 }
 
+/// The parts of the second subject.
+const PARTS: usize = 2;
+
+impl Op {
+    fn units(self) -> usize {
+        match self {
+            Op::Take(units) | Op::TryTake(units) => units,
+            _ => 1,
+        }
+    }
+}
+
 impl Spec for Units {
     type Op = Op;
     type Ret = Ret;
@@ -39,13 +55,16 @@ impl Spec for Units {
         Some(match *op {
             Op::Take(units) if units > self.most => Ret::TooLarge,
             Op::Take(_) if self.closed => Ret::Closed,
-            Op::Take(units) | Op::TryTake(units) if !self.closed && units <= self.free => {
+            Op::Take(_) | Op::TryTake(_) | Op::TryTakeAt(_)
+                if !self.closed && op.units() <= self.free =>
+            {
+                let units = op.units();
                 self.free -= units;
                 self.held.push(units);
                 Ret::Taken
             }
             Op::Take(_) => return None,
-            Op::TryTake(_) => Ret::Refused,
+            Op::TryTake(_) | Op::TryTakeAt(_) => Ret::Refused,
             Op::GiveBack if self.held.is_empty() => return None,
             Op::GiveBack => {
                 let units = self.held.remove(0);
@@ -81,7 +100,7 @@ impl Spec for Units {
     fn line(&self, op: &Op) -> Option<Line> {
         let needs = match *op {
             Op::Take(units) if units <= self.most => units,
-            Op::TryTake(units) => units,
+            Op::TryTake(_) | Op::TryTakeAt(_) => op.units(),
             _ => return None,
         };
         Some(Line {
@@ -93,7 +112,7 @@ impl Spec for Units {
     }
 
     fn set_aside(&self, op: &Op) -> Option<Ret> {
-        matches!(op, Op::TryTake(_)).then_some(Ret::Refused)
+        matches!(op, Op::TryTake(_) | Op::TryTakeAt(_)).then_some(Ret::Refused)
     }
 }
 
@@ -113,8 +132,9 @@ impl Generate for Units {
         let units = 1 + rng.below(self.most + beyond);
         match rng.below(20) {
             0..=8 => Op::Take(units),
-            9..=11 => Op::TryTake(units.min(self.most)),
-            12..=18 => Op::GiveBack,
+            9 | 10 => Op::TryTake(units.min(self.most)),
+            11 | 12 => Op::TryTakeAt(rng.below(PARTS)),
+            13..=18 => Op::GiveBack,
             _ => Op::Close,
         }
     }
@@ -147,10 +167,67 @@ check!(room, Units, lib = [ritsu_core_proto, ritsu_core_loom, ritsu_core_shuttle
                         self.held.put(units);
                         Ret::Taken
                     }
-                    Op::TryTake(_) => Ret::Refused,
+                    Op::TryTakeAt(part) if part < PARTS && self.room.try_take(1) => {
+                        self.held.put(1);
+                        Ret::Taken
+                    }
+                    Op::TryTake(_) | Op::TryTakeAt(_) => Ret::Refused,
                     Op::GiveBack => {
                         let units = self.held.take().await;
                         self.room.give_back(units);
+                        Ret::Gave(units)
+                    }
+                    Op::Close => {
+                        self.room.close();
+                        Ret::Done
+                    }
+                }
+            })
+        }
+    }
+} as Real);
+
+check!(room_with_stock, Units, lib = [ritsu_core_proto, ritsu_core_loom, ritsu_core_shuttle] => {
+    use lib::room::{NoRoom, Room};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    pub struct Real {
+        held: Held<usize>,
+        room: Arc<Room>,
+        next: AtomicUsize,
+    }
+    impl Subject<Units> for Real {
+        fn new(initial: &Units, _: &Ledger) -> Self {
+            Self { held: Held::default(), room: Arc::new(Room::with_batch(initial.most, PARTS, 2)), next: AtomicUsize::new(0) }
+        }
+        fn start<'a>(&'a self, op: &'a Op) -> Call<'a, Ret> {
+            Box::pin(async move {
+                match *op {
+                    Op::Take(units) => match self.room.take(units).await {
+                        Ok(()) => {
+                            self.held.put(units);
+                            Ret::Taken
+                        }
+                        Err(NoRoom::Closed) => Ret::Closed,
+                        Err(NoRoom::TooLarge) => Ret::TooLarge,
+                        Err(NoRoom::Late) => unreachable!("a room has no time"),
+                    },
+                    Op::TryTake(units) if self.room.try_take(units) => {
+                        self.held.put(units);
+                        Ret::Taken
+                    }
+                    Op::TryTakeAt(part) if self.room.try_take_at(part) => {
+                        self.held.put(1);
+                        Ret::Taken
+                    }
+                    Op::TryTake(_) | Op::TryTakeAt(_) => Ret::Refused,
+                    Op::GiveBack => {
+                        let units = self.held.take().await;
+                        if units == 1 {
+                            self.room.give_back_at(self.next.fetch_add(1, Relaxed) % PARTS);
+                        } else {
+                            self.room.give_back(units);
+                        }
                         Ret::Gave(units)
                     }
                     Op::Close => {

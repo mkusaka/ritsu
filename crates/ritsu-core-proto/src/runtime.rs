@@ -17,6 +17,7 @@ use crate::{
     marks::{Attend, Empty, Me, Pile, Queued, RingAt},
     park::Parker,
     probe::Probe,
+    room::{NoRoom, Room},
     scope::Limit,
     slab::Slab,
     sys::{
@@ -165,6 +166,8 @@ pub(crate) struct Header {
     /// task.
     slot: AtomicU32,
     pinned: bool,
+    /// It has one of the places of the runtime, if that has a limit.
+    seated: bool,
     /// None costs one branch wherever it matters.
     limit: Option<std::sync::Arc<Limit>>,
 }
@@ -222,6 +225,8 @@ pub(crate) struct Shared {
     ended: Mutex<Vec<usize>>,
     end: Condvar,
     probe: Probe,
+    /// The places for tasks, if the runtime has a limit. Each worker keeps some.
+    seats: Option<std::sync::Arc<Room>>,
 }
 
 /// All workers of a runtime. Loom has no `Arc` of a slice.
@@ -478,6 +483,10 @@ impl Schedule for Header {
         if let Some(limit) = &self.limit {
             limit.leave(self);
         }
+        // Before anybody sees the output, so that whoever waited for this task finds the place free.
+        if self.seated {
+            self.home.leave_seat();
+        }
         let place = self.slot.load(Relaxed);
         if place == UNLISTED {
             return;
@@ -504,6 +513,20 @@ impl Schedule for Header {
 }
 
 impl Home {
+    /// Take the place of one task without waiting. True without a limit as well.
+    #[inline]
+    fn take_seat(&self) -> bool {
+        let seats = self.shared.seats.as_ref();
+        seats.is_none_or(|seats| seats.try_take_at(self.worker))
+    }
+
+    #[inline]
+    pub(crate) fn leave_seat(&self) {
+        if let Some(seats) = &self.shared.seats {
+            seats.give_back_at(self.worker);
+        }
+    }
+
     fn forget(&self, place: u32) {
         let worker = &self.shared.workers[self.worker];
         // The reference is dropped after the lock.
@@ -897,6 +920,10 @@ impl Shared {
 
     fn close(&self) {
         self.closing.store(true, SeqCst);
+        if let Some(seats) = &self.seats {
+            // Whoever waits for a place gets an error.
+            seats.close();
+        }
         for worker in 0..self.workers.len() {
             self.driver.unpark(worker);
         }
@@ -940,6 +967,8 @@ impl Spawner {
 
     /// Start a task. On a worker of this runtime it stays there until that is busy with
     /// something else. After the shutdown it is cancelled at once.
+    ///
+    /// If its scope or the runtime is full, it never starts and ends with [`JoinError::Full`].
     pub fn spawn<F>(&self, future: F) -> Handle<F::Output>
     where
         F: Future + Send + 'static,
@@ -951,16 +980,23 @@ impl Spawner {
         if let Some(refusal) = limit.as_ref().and_then(|limit| limit.refuses()) {
             return Handle::refused(refusal);
         }
-        self.spawn_near(current.as_deref(), future, limit)
+        let (home, here) = self.home_near(current.as_deref());
+        let Some(seated) = self.admit(home, limit.as_deref()) else {
+            return Handle::refused(JoinError::Full);
+        };
+        self.start(future, home, here, limit, seated)
     }
 
-    /// Start a task that belongs to no scope.
+    /// Start a task that belongs to no scope and needs no place in the runtime. For work of the
+    /// runtime itself that has to be done.
     pub(crate) fn spawn_free<F>(&self, future: F) -> Handle<F::Output>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.spawn_near(current().as_deref(), future, None)
+        let current = current();
+        let (home, here) = self.home_near(current.as_deref());
+        self.start(future, home, here, None, false)
     }
 
     #[cfg(feature = "test-clock")]
@@ -992,33 +1028,87 @@ impl Spawner {
         &self.0[next]
     }
 
-    /// Start a task whose place in its scope is already taken.
+    /// Start a task whose place in its scope is already taken. If the runtime is full, the place
+    /// goes back and the future too.
     pub(crate) fn spawn_charged<F>(
         &self,
         future: F,
         limit: std::sync::Arc<Limit>,
-    ) -> Handle<F::Output>
+    ) -> Result<Handle<F::Output>, F>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.spawn_near(current().as_deref(), future, Some(limit))
+        let current = current();
+        let (home, here) = self.home_near(current.as_deref());
+        match self.admit(home, Some(&limit)) {
+            Some(seated) => Ok(self.start(future, home, here, Some(limit), seated)),
+            None => Err(future),
+        }
     }
 
-    /// Start it on this worker, if it is one of this runtime.
-    fn spawn_near<F>(
+    /// Start a task whose places in its scope and in the runtime are taken.
+    pub(crate) fn spawn_seated<F>(
         &self,
-        current: Option<&Current>,
         future: F,
         limit: Option<std::sync::Arc<Limit>>,
+        seat: Seat,
     ) -> Handle<F::Output>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
+        let current = current();
+        let (home, here) = self.home_near(current.as_deref());
+        // From here on the task has it.
+        seat.keep();
+        self.start(future, home, here, limit, true)
+    }
+
+    /// Wait for the place of one task in the runtime.
+    pub(crate) async fn seat(&self) -> Result<Seat, NoRoom> {
+        if let Some(seats) = &self.shared().seats {
+            seats.take(1).await?;
+        }
+        Ok(self.taken_seat())
+    }
+
+    /// The same without waiting.
+    pub(crate) fn try_seat(&self) -> Option<Seat> {
+        let current = current();
+        let (home, _) = self.home_near(current.as_deref());
+        home.take_seat().then(|| self.taken_seat())
+    }
+
+    fn taken_seat(&self) -> Seat {
+        Seat(Some(self.clone()))
+    }
+
+    /// This worker, if it is one of this runtime, and whether it is.
+    fn home_near<'a>(&'a self, current: Option<&'a Current>) -> (&'a Arc<Home>, bool) {
         let here = current.filter(|current| std::ptr::eq(&*current.home.shared, self.shared()));
         let home = here.map_or_else(|| self.next_home(), |current| &current.home);
-        self.start(future, home, here.is_some(), limit)
+        (home, here.is_some())
+    }
+
+    /// Whether a task may start there. True if it has a place in the runtime, and false if it needs
+    /// none, because there is no limit or the runtime ends and cancels it. If the runtime is full, this returns None and gives
+    /// the place in the scope back.
+    #[inline]
+    fn admit(&self, home: &Home, limit: Option<&Limit>) -> Option<bool> {
+        if self.shared().seats.is_none() {
+            return Some(false);
+        }
+        if home.take_seat() {
+            return Some(true);
+        }
+        if self.shared().closing.load(SeqCst) {
+            return Some(false);
+        }
+        if let Some(limit) = limit {
+            limit.give_back();
+        }
+        None
     }
 
     fn start<F>(
@@ -1027,6 +1117,7 @@ impl Spawner {
         home: &Arc<Home>,
         here: bool,
         limit: Option<std::sync::Arc<Limit>>,
+        seated: bool,
     ) -> Handle<F::Output>
     where
         F: Future + Send + 'static,
@@ -1037,6 +1128,7 @@ impl Spawner {
             home: home.clone(),
             slot: AtomicU32::new(UNLISTED),
             pinned: false,
+            seated,
             limit,
         };
         let (task, handle) = task::new(future, header);
@@ -1068,6 +1160,21 @@ impl Spawner {
     }
 }
 
+/// The place of one task in a runtime. Dropping it gives the place back.
+pub(crate) struct Seat(Option<Spawner>);
+impl Seat {
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+impl Drop for Seat {
+    fn drop(&mut self) {
+        if let Some(spawner) = &self.0 {
+            spawner.0[0].leave_seat();
+        }
+    }
+}
+
 /// Before anybody can run it, or the end of the scope could miss it.
 fn is_too_late(task: &Runnable<Header>) -> bool {
     let limit = task.header().limit.as_ref();
@@ -1089,6 +1196,7 @@ where
         home: current.home.clone(),
         slot: AtomicU32::new(UNLISTED),
         pinned: true,
+        seated: false,
         limit,
     };
     let (task, handle) = task::new(future, header);
@@ -1167,6 +1275,7 @@ pub struct Builder {
     haul: usize,
     batch: usize,
     level: bool,
+    limit: Option<usize>,
 }
 
 impl Builder {
@@ -1178,6 +1287,7 @@ impl Builder {
             haul: HAUL,
             batch: BATCH,
             level: true,
+            limit: None,
         }
     }
 
@@ -1202,6 +1312,19 @@ impl Builder {
         self
     }
 
+    /// The most tasks at a time, from the spawn until the future is destroyed. None by default
+    /// in this prototype. A [local](crate::local) task does not count, and neither does the future of a
+    /// `block_on`.
+    ///
+    /// A spawn on a full runtime fails with [`JoinError::Full`], and [`Spawner::spawn_wait`] waits.
+    /// **If all tasks wait there, none can go on**, because each keeps its own place. So
+    /// leave room for as many children as may start at once.
+    pub fn limit(mut self, tasks: usize) -> Self {
+        assert!(tasks > 0);
+        self.limit = Some(tasks);
+        self
+    }
+
     /// Start the threads.
     pub fn build(self) -> io::Result<Runtime> {
         let (duty, places) = Duty::new(self.workers, self.watch.is_some(), LAZY_ROLE);
@@ -1217,6 +1340,9 @@ impl Builder {
             ended: Mutex::default(),
             end: Condvar::new(),
             probe: Probe::new(self.workers),
+            seats: self
+                .limit
+                .map(|most| std::sync::Arc::new(Room::with_stock(most, self.workers))),
         });
         let homes: Vec<_> = (0..self.workers)
             .map(|worker| {
