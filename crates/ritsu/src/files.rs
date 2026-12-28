@@ -18,14 +18,6 @@ include!("files_policy.rs");
 macro_rules! items {
     ($($i:item)*) => { $($i)* };
 }
-macro_rules! documented_policy {
-    ($policy:item $($i:item)*) => {
-        /// How [`Driver::new`] selects its backend.
-        $policy
-        $($i)*
-    };
-}
-file_policy!(documented_policy);
 #[path = "submission_steps.rs"]
 #[cfg_attr(not(all(feature = "uring", target_os = "linux")), allow(dead_code))]
 pub(crate) mod submission_steps;

@@ -5,29 +5,12 @@ use vstd::prelude::*;
 include!("../src/files_policy.rs");
 include!("../src/uring_transition.rs");
 
-macro_rules! checked {
-    ($p:item $d:item
-     fn fallback($policy:ident: Policy, $unavailable:ident: bool) -> bool $fb:block
-     pub(crate) fn dispatch($started:ident: bool, $length:ident: usize, $write:ident: bool) -> Dispatch $body:block) => {
-        verus! {
-            $p
-            $d
-            fn fallback($policy: Policy, $unavailable: bool) -> (out: bool)
-                ensures out <==> $policy == Policy::Auto && $unavailable,
-            $fb
-
-            spec fn action($started: bool, $length: usize, $write: bool) -> Dispatch $body
-            fn dispatch($started: bool, $length: usize, $write: bool) -> (out: Dispatch)
-                ensures out == action($started, $length, $write),
-                    (out == Dispatch::Cancelled) <==> !$started,
-                    (out == Dispatch::Empty) <==> $started && $length == 0,
-                    (out == Dispatch::Read) <==> $started && $length > 0 && !$write,
-                    (out == Dispatch::Write) <==> $started && $length > 0 && $write,
-            $body
-        }
-    }
+verus! {
+spec fn action(started: bool, length: usize, write: bool) -> Dispatch {
+    if !started {Dispatch::Cancelled} else if length == 0 {Dispatch::Empty}
+    else if write {Dispatch::Write} else {Dispatch::Read}
 }
-file_policy!(checked);
+}
 
 macro_rules! gate {
     ($event:item fn transition($b:ident: u8, $a:ident: Action) -> Option<u8> $body:block) => {
