@@ -103,6 +103,11 @@ impl<M, R> Address<M, R> {
     /// Wait for capacity and send without a reply. Success means that the message was
     /// queued. Fails with the message if the mailbox closes first. Dropping the future
     /// before it completes discards the message.
+    ///
+    /// Freed capacity wakes one waiting call. If that future is then only kept, neither
+    /// polled nor dropped, the others go on waiting. Drop a pending call, instead of keeping
+    /// it across other work. This holds for [`request`](Self::request) and
+    /// [`ask`](Self::ask) as well.
     pub fn tell(&self, message: M) -> impl Future<Output = Result<(), SendError<M>>> + '_ {
         let send = self.0.send((message, None));
         async move { send.await.map_err(|e| SendError(e.0 .0)) }

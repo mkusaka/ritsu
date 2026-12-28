@@ -687,6 +687,29 @@ fn requests_over_the_limit_wait_in_order() {
     });
 }
 
+/// As documented at `Client`. The others are not stuck forever, because their wait has a limit.
+#[test]
+fn a_request_that_is_only_kept_can_hold_a_place() {
+    let config = ClientConfig {
+        max_connections: 1,
+        acquire_timeout: Duration::from_millis(50),
+        ..ClientConfig::default()
+    };
+    let (client, _) = Scripts::client([reusable()], config);
+    within(async {
+        let first = client.get("http://a/").await.unwrap();
+        let mut kept = Box::pin(client.get("http://a/"));
+        assert!(poll(kept.as_mut()).await.is_none());
+        drop(first);
+        // The place is free, but it belongs to the one that is not polled.
+        let result = client.get("http://a/").await;
+        assert!(matches!(result, Err(Error::Timeout("connection limit"))));
+        drop(kept);
+        let result = client.get("http://a/").await;
+        assert!(!matches!(result, Err(Error::Timeout(_))));
+    });
+}
+
 #[test]
 fn an_idle_connection_makes_room_for_another_origin() {
     let config = ClientConfig {

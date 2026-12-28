@@ -63,6 +63,9 @@ impl Notify {
 
     /// Wait for a signal and consume it. The future joins the queue on its first
     /// pending poll.
+    ///
+    /// A future that was woken and is then only kept, neither polled nor dropped, keeps its
+    /// signal from the others. Drop a pending wait, instead of keeping it across other work.
     pub fn notified(&self) -> Notified {
         Notified(Acquire {
             pool: Some(self.0.clone()),
@@ -110,6 +113,10 @@ impl AutoResetEvent {
 
     /// Wait for the flag and clear it. The future joins the queue on its first
     /// pending poll. Cancellation passes a reserved signal on.
+    ///
+    /// A future that was released and is then only kept, neither polled nor dropped, keeps
+    /// its signal from the others. Drop a pending wait, instead of keeping it across other
+    /// work.
     pub fn wait(&self) -> Notified {
         self.0.notified()
     }

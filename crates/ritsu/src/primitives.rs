@@ -549,6 +549,10 @@ impl Semaphore {
     }
 
     /// Wait for a permit. The future joins the queue on its first pending poll.
+    ///
+    /// A permit that is given back goes to the oldest waiter. If that future is then only
+    /// kept, neither polled nor dropped, nobody else gets the permit. Drop a pending
+    /// acquire, instead of keeping it across other work.
     pub fn acquire(&self) -> Acquire {
         Acquire {
             pool: Some(self.0.clone()),

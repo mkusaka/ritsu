@@ -293,6 +293,10 @@ struct Shared<C: Connect> {
 /// until dropped. Waiting for another request while holding responses can
 /// therefore last until the timeout.
 ///
+/// A request that waits and is only kept, neither polled nor dropped, can get a place and
+/// keep it from the others in the same way. Drop a pending request, instead of keeping it
+/// across other work.
+///
 /// A request is repeated at most once, on a new connection, and only if its
 /// method is idempotent and a reused connection closed before any byte of a
 /// response. Every other failure is returned.

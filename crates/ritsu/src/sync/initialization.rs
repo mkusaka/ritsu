@@ -63,6 +63,9 @@ struct Signals {
 /// is cancelled, the next caller runs its own. Initializing the same cell from
 /// within its initializer deadlocks.
 ///
+/// If the call that initializes is only kept, neither polled nor dropped, all others wait
+/// for it. Drop a pending call, instead of keeping it across other work.
+///
 /// ```
 /// use ritsu::{sync::OnceCell, LocalExecutor};
 ///

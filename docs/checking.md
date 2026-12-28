@@ -391,7 +391,7 @@ reason that a user would accept:
 | `pipe` moves fewer bytes than possible | Documented. At least one, and never more than there are |
 | `Shared::peek` can succeed before a wait has returned | The output is there. That it does not poll the future has a test of its own |
 | `FutureSet` chooses among complete children | "As they complete". **This one was too wide**: a set that serves the last one first passed all checks, and could starve an output. Now an output that is ready has to come before all futures that are added later, which is documented too. With this fault, `sequences`, `threads` and `shuttle` fail |
-| A call that is only kept holds up others (`kept`) | See [the table](#futures-that-are-only-kept). For some types it is not documented yet |
+| A call that is only kept holds up others (`kept`) | See [the table](#futures-that-are-only-kept). Documented for each type |
 | The delay of `try_acquire` | Removed, see above |
 
 The other types had proofs, property tests and Loom tests before. That nothing was found
@@ -430,18 +430,19 @@ steps.
 
 | Type | A kept call that was woken holds | Tokio | Documented in ritsu |
 | --- | --- | --- | --- |
-| `Semaphore`, `Mutex`, `AutoResetEvent` | Its permit, the lock or the signal. `try_acquire` fails too | The same | No |
-| `RwLock` | Everything, **also if it only reads**: each reader passes a gate with one permit | A read holds one share, others read on | No |
+| `Semaphore`, `Mutex`, `Notify`, `AutoResetEvent` | Its permit, the lock or the signal. `try_acquire` fails too | The same | Yes |
+| `RwLock` | Everything, **also if it only reads**: each reader passes a gate with one permit | A read holds one share, others read on | Yes |
 | `channel`, receive | One value | One receiver only | Yes |
-| `channel` and `actor`, send | All free places for those that wait. `try_send` passes once | One place | Yes, not for `actor` |
-| `rendezvous`, receive | One value | Has none | No |
-| `RateLimiter` | The turn, also if there are tokens for others | Has none | No |
-| `OnceCell`, the call that initializes | The cell | The same | No |
+| `channel` and `actor`, send | All free places for those that wait. `try_send` passes once | One place | Yes |
+| `rendezvous`, receive | One value | Has none | Yes |
+| `RateLimiter` | The turn, also if there are tokens for others | Has none | Yes |
+| `OnceCell`, the call that initializes | The cell | The same | Yes |
 | `Shared` | The output, until it is polled or dropped | Has none | Yes |
 
 `Condvar` has no rule of its own, because its client holds a mutex. Broadcast, watch, the
-events for all and the meeting points hold nothing. Parts without a specification are not covered,
-such as the pool of the HTTP client, which hands out its connections with a `Semaphore`.
+events for all and the meeting points hold nothing. The pool of the HTTP client
+has no specification. It hands out places with a `Semaphore`, so a kept request can hold one, until
+the others give up after `acquire_timeout`. That is documented and has a test.
 
 ### What these checks cannot see
 

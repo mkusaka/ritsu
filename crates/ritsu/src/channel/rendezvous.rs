@@ -248,6 +248,10 @@ impl<T> Receiver<T> {
     ///
     /// Dropping the future before it completes takes nothing. The value stays
     /// with its sender for the next receiver.
+    ///
+    /// Each offer wakes one waiting receiver. If that future is then only kept, neither
+    /// polled nor dropped, the value stays from the others. Drop a pending receive, instead
+    /// of keeping it across other work.
     pub async fn recv(&self) -> Result<T, RecvError> {
         let mut request = Request {
             channel: &self.0 .0,

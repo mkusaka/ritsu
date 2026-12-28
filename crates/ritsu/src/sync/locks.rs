@@ -74,6 +74,10 @@ impl<T> Mutex<T> {
     }
     /// Wait for the lock. The future joins the queue on its first pending poll.
     /// Locking again while holding the guard deadlocks.
+    ///
+    /// The lock goes to the oldest waiter. If that future is then only kept, neither polled
+    /// nor dropped, nobody else gets the lock. Drop a pending lock call, instead of keeping
+    /// it across other work.
     #[inline(always)]
     pub fn lock(&self) -> Lock<'_, T> {
         Lock {
@@ -364,6 +368,10 @@ struct Shared<T> {
 /// readers wait behind it, so writers are not starved. There is no poisoning,
 /// as with [`Mutex`]. Forgetting a guard blocks later writers forever, and a
 /// forgotten write guard also blocks readers.
+///
+/// The lock goes to the oldest waiter. If that future is then only kept, neither polled nor
+/// dropped, all others wait, also readers behind a read. Drop a pending call, instead of
+/// keeping it across other work.
 ///
 /// # Deadlock on recursive reads
 /// A task must not await a second read while it holds a read guard of the same

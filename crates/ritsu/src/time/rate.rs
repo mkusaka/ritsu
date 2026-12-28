@@ -206,6 +206,10 @@ impl<C: Clock> RateLimiter<C> {
     ///
     /// Tokens are taken only when this completes. Dropping a pending acquire
     /// takes none, leaves the queue and lets the next waiter go on.
+    ///
+    /// The first waiter keeps its turn until it has its tokens. If that future is only kept,
+    /// neither polled nor dropped, all others wait, also if there are tokens for them. Drop
+    /// a pending acquire, instead of keeping it across other work.
     pub async fn acquire(&self, n: u32) -> Result<(), ExceedsCapacity> {
         if n > self.capacity.get() {
             return Err(ExceedsCapacity);
