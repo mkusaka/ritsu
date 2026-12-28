@@ -214,6 +214,7 @@ row itself only when new evidence confirms or refines it.
 | 0180 | 2026-12-29 | Shard optional prototype counters by worker and sample paired timings | adopted | Replace 20 shared increments with single-writer blocks aligned to 128 bytes. At 1 in 64 turns the pair costs about 3 clock reads per 64 publications instead of 3 per turn. | [metrics](task-core-metrics.md) |
 | 0181 | 2026-12-29 | Wake newly admitted readers before retiring a cancelled writer's waker | adopted | With one reader holding the lock, cancelling the queued writer left the next reader with zero wakes until the writer's destructor returned. A drop guard keeps retirement panic-safe if a wake unwinds. Mutex and permit cancellation already return at most one callback. | [blocking wakers](../crates/ritsu-check/tests/cancel_wake.rs) |
 | 0182 | 2026-12-29 | Move the `recv_many` prefix with front pops after one output reservation | adopted | Verus cannot check `extend` over `drain`. The verified loop keeps the same lock counts in all three schedules without changing `recv`. | [batch proof](proof-coverage.md#receiving-several-values) |
+| 0183 | 2026-12-29 | Limits for the instructions of four operations in the `counts` suite, 1% above the value of a pinned compiler | adopted | callgrind gave the same count within 0.1% on four hosts. ir-assert does not see atomics and brings a young macro into each test build, and a pair of machine code raised a false alarm where a call was not inlined, so both were refused as a gate. | [limits and trial](zero-cost-checks.md) |
 
 ## Sources that disagree
 

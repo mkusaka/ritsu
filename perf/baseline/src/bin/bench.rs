@@ -201,6 +201,7 @@ macro_rules! tests {
         /// The work of a test.
         pub async fn work(test: &str, count: usize) -> Duration {
             match test {
+                "lock" => super::lock(count).await,
                 "spawn-1" => spawn_join(count, 1).await,
                 "spawn-1000" => spawn_join(count, 1000).await,
                 "yield-1" => yields(count, 1).await,
@@ -221,6 +222,17 @@ macro_rules! tests {
             }
         }
     };
+}
+
+/// A lock of `ritsu` that nobody else wants, for the count of its instructions.
+async fn lock(count: usize) -> Duration {
+    let value = ritsu::sync::Mutex::new(0);
+    let start = Instant::now();
+    for _ in 0..count {
+        *value.lock().await += 1;
+    }
+    assert_eq!(*value.lock().await, count);
+    start.elapsed()
 }
 
 /// Spawning on an executor of one thread, whose tasks need not be Send.

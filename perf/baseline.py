@@ -6,10 +6,10 @@
     python3 perf/baseline.py plan
     python3 perf/baseline.py report DIR [--csv FILE]
 
-Counts are allocations, live bytes, sizes, system calls and the size of the
+Counts are allocations, live bytes, sizes, system calls, instructions and the size of the
 smallest program. They do not depend on the load of the machine. On Linux,
 Ritsu's are checked against baseline/limits.csv. Exits with 1 if one of them
-grew. System calls need Linux and strace.
+grew. System calls need Linux and strace, instructions need valgrind.
 
 Elsewhere the numbers are only printed. The standard library of macOS allocates
 each mutex on its first use and that of Linux does not, so they differ.
@@ -215,6 +215,27 @@ def system_calls(runtimes=RUNTIMES):
     return rows, details
 
 
+# Work of one worker that takes the same number of instructions each time. A reply of the echo
+# server does not: it varied by 3%, see docs/zero-cost-checks.md.
+OPERATIONS = {"spawn_and_join": "spawn-1", "turn_after_a_wake": "yield-1",
+              "uncontended_lock": "lock", "channel_message": "channel-1-1"}
+
+
+def instruction_counts(runtime):
+    """Instructions outside of the kernel: the difference between N and 2N operations, divided by N."""
+    n, rows = 10_000, []
+    for operation, test in OPERATIONS.items():
+        totals = []
+        for count in (n, 2 * n):
+            with tempfile.TemporaryDirectory() as directory:
+                out = Path(directory) / "out"
+                run("valgrind", "-q", "--tool=callgrind", f"--callgrind-out-file={out}",
+                    RELEASE / "bench", runtime, "inside", test, 1, 1, env=os.environ | {"BENCH_COUNT": str(count)})
+                totals.append(int(re.search(r"^(?:summary|totals): (\d+)", out.read_text(), re.M)[1]))
+        rows.append((f"instructions/{operation}", runtime, (totals[1] - totals[0]) / n))
+    return rows
+
+
 def programs():
     """Stripped size with the default release profile and one made for size."""
     rows = []
@@ -241,6 +262,8 @@ def limit_for(metric, value):
         return value
     if metric.startswith("system_calls/"):
         return math.ceil(10 * value + 5) / 10
+    if metric.startswith("instructions/"):
+        return math.ceil(10 * value * 1.01) / 10
     if metric.endswith("/bytes"):
         return math.ceil(value * 1.005 + 0.5)
     return math.ceil(10 * value + 1) / 10
@@ -296,6 +319,7 @@ def counts(options):
     if LINUX:
         found, details = system_calls()
         rows += found
+        rows += instruction_counts("ritsu")
     rows += programs()
     options.out.mkdir(parents=True, exist_ok=True)
     with open(options.out / "counts.csv", "w", newline="") as file:
@@ -307,6 +331,18 @@ def counts(options):
         print("\n| System calls per operation | Runtime | Three rounds | Medians |\n| --- | --- | --- | --- |")
         for line in details:
             print("| " + " | ".join(line) + " |")
+    if LINUX:
+        # The new core still changes, so it has no limit, and this suite does not run for its changes.
+        # So it must not fail here either. The same program with one feature more.
+        try:
+            run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "bench", "--features", "proto", cwd=HOME)
+            found = instruction_counts("proto")
+        except subprocess.CalledProcessError as error:
+            print(f"\nThe new core was not counted: {error}")
+        else:
+            print("\n| The new core, without a limit | Instructions |\n| --- | ---: |")
+            for metric, _, value in found:
+                print(f"| {metric} | {show(value)} |")
     for line in broken:
         print(f"\nFAILED: {line}")
     return bool(broken)

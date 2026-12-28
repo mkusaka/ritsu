@@ -113,7 +113,7 @@ jobs:
       - if: contains(matrix.needs, 'go')
         run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt
       - if: contains(matrix.needs, 'go') || inputs.audit
-        run: command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
+        run: if ! { command -v strace && command -v valgrind; }; then sudo apt-get update && sudo apt-get install -y strace valgrind; fi
       - if: contains(matrix.needs, 'fuzz')
         run: rustup toolchain install nightly --profile minimal
       - if: contains(matrix.needs, 'fuzz')
