@@ -118,6 +118,11 @@ fn assert_no_tokio() {
 fn fetch(protocol: &str, together: usize) -> usize {
     let runtime = Runtime::new(2, 256).unwrap();
     let executor = HyperExecutor::new(runtime.spawner());
+    // Only the tasks of the client, so that the test can wait for them.
+    let own = HyperExecutor::new(runtime.spawner());
+    let http2 = protocol == "h2";
+    // The pool keeps a task to close idle connections, unless they never expire.
+    let idle = http2.then_some(Duration::from_secs(60));
     let ca = Authority::new();
     let accepted = Arc::new(AtomicUsize::new(0));
     within(async {
@@ -151,10 +156,10 @@ fn fetch(protocol: &str, together: usize) -> usize {
         });
         let server = server.ok().unwrap();
         let tls = connector(&ca, &["h2", "http/1.1"]);
-        let client: Client<_, Full<Bytes>> = Client::builder(executor.clone())
+        let client: Client<_, Full<Bytes>> = Client::builder(own.clone())
             .timer(HyperTimer)
             .pool_timer(HyperTimer)
-            .pool_idle_timeout(Duration::from_secs(60))
+            .pool_idle_timeout(idle)
             .build(Connect { addr, tls });
         for _ in 0..3 {
             let requests = (0..together).map(|id| {
@@ -171,6 +176,15 @@ fn fetch(protocol: &str, together: usize) -> usize {
             });
             for request in requests.collect::<Vec<_>>() {
                 request.await.unwrap();
+            }
+            if !http2 {
+                // A task that was there before the response puts the connection
+                // back. The end of the body does not wait for it. Afterwards
+                // only open connections have a task.
+                until("a connection did not return to the pool", || {
+                    own.active() <= accepted.load(SeqCst)
+                })
+                .await;
             }
         }
         drop(server);
