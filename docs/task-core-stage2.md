@@ -79,11 +79,11 @@ has a name of its own, such as `unlimited()`.
 | Missing | Least that is needed |
 | --- | --- |
 | Shutdown that lets tasks finish, and one that does not wait | Refuse new tasks and wait until the lists are empty. Close and leave the threads |
-| A source after its runtime has ended | Register again where it is polled. Today this is an error |
 | Halves, `PollState`, `into_inner` and `SocketBuilder` over the new readiness | `PollState` keeps a ticket of the new table |
-| More than 64 workers | An error from `build`. Today it is a panic |
 | Timers and sockets while all workers are blocked | **Open**, see [below](#decided-and-open). A test for each shows it with one worker |
-| Thread names | Small |
+
+**At most 64 workers.** `build` gives an error for more, and for a name with a NUL byte, as in `ritsu`. The default of `ritsu` is one
+worker for each unit of `available_parallelism`, so with this core it has to stop at 64.
 
 **Windows is done:** the prototype has the level of `ritsu` there, see [platforms](platforms.md#the-new-core-on-windows). Its sockets are those
 of `ritsu` with async-io. Timers are later than in `ritsu` until the rules for sleeping workers change. A queue with IOCP can come later.

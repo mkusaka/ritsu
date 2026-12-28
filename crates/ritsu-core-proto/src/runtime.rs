@@ -59,6 +59,8 @@ const READ_CLOCK: u32 = 32;
 /// A busy worker looks for events after this many turns or this time, whichever is
 /// first. The time matters for long turns: 64 of 100 µs each would take 6.4 ms.
 const LOOK_AT_EVENTS: u32 = 64;
+/// One bit for each in a word. `Duty` needs the same.
+const MOST_WORKERS: usize = 64;
 const LOOK_AFTER: Duration = Duration::from_micros(50);
 /// Every worker looks at the others once in this time, also from its sleep.
 const WATCH: Duration = Duration::from_millis(1);
@@ -1536,6 +1538,7 @@ pub struct Builder {
     level: bool,
     spread: Spread,
     limit: Option<usize>,
+    name: String,
 }
 
 /// Which queues get the tasks of a batch of events. For experiments, see
@@ -1558,7 +1561,7 @@ pub enum Spread {
 }
 
 impl Builder {
-    /// A runtime with this many threads, at most 64.
+    /// A runtime with this many threads, from 1 to 64. See [`Builder::build`].
     pub fn new(workers: usize) -> Self {
         Self {
             workers,
@@ -1568,7 +1571,15 @@ impl Builder {
             level: true,
             spread: SPREAD,
             limit: None,
+            name: "ritsu-proto".into(),
         }
+    }
+
+    /// The beginning of the names of the threads. The first worker of the default is
+    /// "ritsu-proto-0".
+    pub fn thread_name(mut self, prefix: impl Into<String>) -> Self {
+        self.name = prefix.into();
+        self
     }
 
     /// How often a worker looks at the others, 1 ms by default. Tests use None, so that it
@@ -1606,13 +1617,29 @@ impl Builder {
     /// **If all tasks wait there, none can go on**, because each keeps its own place. So
     /// leave room for as many children as may start at once.
     pub fn limit(mut self, tasks: usize) -> Self {
-        assert!(tasks > 0);
         self.limit = Some(tasks);
         self
     }
 
     /// Start the threads.
+    ///
+    /// # Errors
+    /// InvalidInput for no worker or more than 64, for a limit of 0 and for a name with a NUL byte.
+    /// The error of the system if it gives no thread or no event queue. Threads that already run end
+    /// first.
     pub fn build(self) -> io::Result<Runtime> {
+        let problem = if !(1..=MOST_WORKERS).contains(&self.workers) {
+            Some("a runtime has 1 to 64 workers")
+        } else if self.limit == Some(0) {
+            Some("a limit of no tasks")
+        } else if self.name.contains('\0') {
+            Some("the name of a thread contains a NUL byte")
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, problem));
+        }
         let (duty, places) = Duty::new(self.workers, self.watch.is_some());
         let shared = Arc::new(Shared {
             workers: (0..self.workers).map(Worker::new).collect(),
@@ -1646,7 +1673,7 @@ impl Builder {
         };
         for (home, me) in homes.iter().zip(places) {
             let current = (home.clone(), homes.clone(), me);
-            let name = format!("ritsu-proto-{}", home.worker);
+            let name = format!("{}-{}", self.name, home.worker);
             let thread = sys::thread::Builder::new()
                 .name(name)
                 .spawn(move || run_worker(current.0, current.1, current.2));

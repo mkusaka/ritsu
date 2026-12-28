@@ -332,3 +332,32 @@ fn a_child_that_finds_no_place_fails_and_can_be_tried_again() {
         }
     });
 }
+
+#[test]
+fn a_builder_refuses_what_cannot_run() {
+    let builders = [
+        Builder::new(0),
+        Builder::new(65),
+        Builder::new(1).limit(0),
+        Builder::new(1).thread_name("a\0b"),
+    ];
+    for builder in builders {
+        let error = builder.build().err().expect("this cannot run");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+    let runtime = Builder::new(64).build().unwrap();
+    runtime.block_on(runtime.spawn(async {})).unwrap();
+}
+
+#[test]
+fn threads_have_the_name_of_their_runtime() {
+    let name = || std::thread::current().name().map(str::to_owned);
+    for (builder, name_of_worker) in [
+        (Builder::new(1), "ritsu-proto-0"),
+        (Builder::new(1).thread_name("mail"), "mail-0"),
+    ] {
+        let runtime = builder.build().unwrap();
+        let found = runtime.block_on(runtime.spawn(async move { name() }));
+        assert_eq!(found.unwrap().as_deref(), Some(name_of_worker));
+    }
+}
