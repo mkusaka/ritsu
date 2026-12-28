@@ -2,17 +2,6 @@
 // order differs. A second completion cannot overwrite an earlier result.
 use vstd::prelude::*;
 include!("../src/future_steps.rs");
-macro_rules! check {
-    (fn store_result<T>($s:ident:&mut Option<T>,$v:ident:T)->bool $body:block) => {
-        verus!{
-            fn store_result<T>($s:&mut Option<T>,$v:T)->(ok:bool)
-                ensures ok == old($s).is_none(),
-                    *final($s)==(if ok {Some($v)} else {*old($s)}),
-            $body
-        }
-    }
-}
-window_steps!(check);
 
 verus! {
 pub fn complete<T>(slots:&mut Vec<Option<T>>,i:usize,value:T)

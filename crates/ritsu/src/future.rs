@@ -99,8 +99,6 @@ pub fn join<A, B>(
 }
 
 include!("future_steps.rs");
-macro_rules! items {($($i:item)*)=>{$($i)*};}
-window_steps!(items);
 
 /// Run all futures of an iterator, at most `limit` at the same time, and return
 /// their outputs in input order.
