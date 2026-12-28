@@ -178,6 +178,25 @@ Roots without production source cannot fail when the code changes. Two such
 models, of the simulated driver and of the local task recycler, were removed.
 The remaining ones are a rank lemma and a memory model example.
 
+### File ring refill
+
+[Active count](../crates/ritsu/src/active_count.rs) is shared directly with
+[active prefix](../crates/ritsu/proofs/active_prefix.rs) and
+[typed receipts](../crates/ritsu/proofs/active_descriptor.rs) through
+`support/drain_batch.rs`. Between receipt windows the proofs check one
+vacant-slot installation, the new generation against a stale receipt, and
+withdrawal of precisely the unconsumed journal suffix. They assume the SQ
+head observation and the tag of each kernel completion are truthful.
+[Source controls](../scripts/ring-prefix-cuts.py) check how the owner calls
+these bodies, not the behavior of `io_uring_enter` or `poll`.
+
+[The sleep handshake](../crates/ritsu/src/uring/wake.rs) is shared with
+[Loom](../crates/ritsu/loom/tests/uring.rs), not Verus. Its direct and
+no-proof entries are intentional. Loom substitutes a mutex for the inbox
+and an unread signal for an eventfd write. It checks send, close and both
+racing with sleep, and finds a lost wake when the second check precedes
+arming. It does not establish kernel readiness or eventual scheduling.
+
 ## Limits of the script
 
 - An expansion shows that a client parses a body. It says nothing about the

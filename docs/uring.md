@@ -44,7 +44,8 @@ The driver does not guess in the last case, because a wrong guess fails every re
 ## Admission and ownership
 
 - Configure 1 through 256 slots. Setup returns kernel errors directly. The running thread owns one
-  ring. A cloned `Handle` can submit from any application thread.
+  ring. A cloned `Handle` can submit from any application thread. Depths
+  above one also need one nonblocking eventfd for arrival notifications.
 - A permit covers both queued and executing requests. Admission never waits
   for a free slot. Rejection returns the original file and buffer with
   WouldBlock, BrokenPipe or InvalidInput. Use `File::try_clone` before
@@ -120,27 +121,41 @@ race winner for each attempted cancellation.
 The data SQ push in owner.rs publishes one initialized Vec range per
 file operation. No SQPOLL, linked operations, multishot or skipped completions
 are enabled. The thread retains each descriptor and allocation in ManuallyDrop
-until a matching final CQE or an acknowledged recovery drain. Indices are reused only after batch drain. The low byte addresses the slot. The upper 56 bits identify the batch, with the last epoch reserved. On exhaustion the driver closes without entering another SQE.
-An interrupted enter keeps the outstanding set. Ordinary shutdown still
-drains accepted work. One slow operation can delay the next batch.
+until a matching final CQE or an acknowledged recovery drain. A slot can
+be reused as soon as its own CQE is taken. The low byte addresses the slot;
+the upper 56 bits identify the submission wave. The last epoch is reserved.
+On exhaustion the owner stops publishing and freezes outstanding work.
+
+When idle the owner waits for a batch from the inbox. With every slot busy
+it submits and waits for a CQE. With vacancies and live operations it submits
+without waiting, then polls the ring and eventfd if the CQ is empty. The
+owner arms notification **before** rechecking the inbox. A send or close
+publishes before taking the arm and writing the eventfd. A stale signal
+only causes another check. No wake operation competes for a data slot.
+After a CQ window the owner drains up to the number of vacancies from the
+FIFO and immediately submits the new wave. No slot is promised to a caller
+whose admission was rejected. Ordinary shutdown still drains accepted work.
 
 ## Loss and recovery
 
 An enter failure, invalid completion or unwinding batch freezes submission
 and closes admission. Recovery never submits a data SQE. Only an empty data SQ can receive a drain marker.
 This depends on one owner, no SQPOLL, no external use of the ring fd,
-all pushes preceding the first enter and no previous batch outstanding.
+and finishing each submission wave before publishing the next.
 
-1. Before enter, no kernel operation can have started. Otherwise the
-   fresh acquire load of SQ head gives the unconsumed suffix length.
-   An impossible length authorizes no early release. Under these conditions
-   returning from enter freezes a contiguous consumed prefix.
-2. Read visible CQEs for that prefix. If requests remain, attempt synchronous
+1. Before the first enter of **this wave**, none of its operations can have
+   started. Otherwise a fresh acquire load of SQ head gives the unconsumed
+   suffix length. An impossible length authorizes no early release. The
+   initial dense wave is in index order. On refill the owner records slot
+   indices in publication order and withdraws only the journal suffix, not
+   a suffix of the slot table. Older flights may still occupy higher indices.
+2. Read visible CQEs for all surviving slots. If requests remain, attempt synchronous
    ring cancellation with a 20 ms timeout and scan for up to 80 ms more.
    Cancellation is best effort. In this phase only a matching final CQE permits releasing
    a consumed request. Interrupted or unsupported cancellation does not
    change that rule. A write may already have taken effect.
-3. Return each unsubmitted vector with an inner BrokenPipe. For requests
+3. Return each unsubmitted vector with an inner BrokenPipe (for sparse
+   refills this happens before scanning for late completions). For requests
    still outstanding, release the reply permit and close the response.
    The caller sees outer BrokenPipe without receiving the allocation.
 4. A late completion thread keeps the ring and unresolved storage. It
@@ -186,7 +201,8 @@ and the pinned io-uring crate's SubmissionQueue and register_sync_cancel.
 One ring thread swaps an empty reusable deque with the nonempty inbox
 under the channel lock. It processes the detached FIFO without callbacks
 under that lock. Producers can fill the replacement deque while the
-driver prepares the current generation. The same admission permits
+driver prepares the current generation. During refill the owner takes
+individual requests instead of swapping the whole deque. The same admission permits
 cover both queues and submitted work. A closing inbox still drains
 accepted items. The channel proof checks the actual swap and its
 preconditions. A missing swap is rejected by the mutation suite.
@@ -332,7 +348,8 @@ kernel progress or verifies the entire owner loop.
 `Driver::with_stall_timeout(capacity, interval)` opts into extended
 enter arguments. Setup reports Unsupported if the ring lacks EXT_ARG.
 The interval must be positive and fit in signed 64-bit nanoseconds.
-`Driver::new` keeps the original enter path and has no stall deadline.
+`Driver::new` has no stall deadline. The partial-depth poll uses the same
+remaining budget as a full-depth enter; inbox wakes do not renew it.
 
 The budget starts after publication. Only a validated completion that
 reduces a still-nonempty batch renews it. Interrupts, empty returns and
@@ -1266,6 +1283,18 @@ changes to these call sites. They do not verify the external SQ push,
 the OS error adapter, file destruction, kernel memory access or CQE
 authenticity. The Miri replay opens /dev/null with isolation disabled
 and injects completions without submitting to the kernel.
+
+### Refill and the frozen journal
+
+[Refill](../crates/ritsu/src/uring/refill.rs) keeps a sparse array of flights.
+The initial dense staging proofs below still apply before the first refill.
+The shared [install and withdrawal](../crates/ritsu/src/active_count.rs)
+bodies check the vacancy, credit increment, appended index and exact set
+removed on failure. `refill_generation` rejects a stale receipt after reuse.
+`typed_start` and `typed_failure` in [active_descriptor](../crates/ritsu/proofs/active_descriptor.rs)
+carry the descriptor and buffer rights through reuse, and preserve both
+prior generations and the consumed part of the new wave. See the
+[coverage limits](proof-coverage.md#file-ring-refill) and [measurement procedure](uring-refill.md).
 
 ### Active window and recovery
 
