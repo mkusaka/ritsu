@@ -9,8 +9,11 @@ use std::{
     future::{poll_fn, Future},
     io::{Read, Write},
     net::{Shutdown, SocketAddr, TcpStream as Client},
-    sync::{mpsc, Arc, Mutex},
-    task::{Context, Wake, Waker},
+    sync::{
+        atomic::{AtomicUsize, Ordering::SeqCst},
+        mpsc, Arc, Mutex,
+    },
+    task::{Context, Poll, Wake, Waker},
     thread,
     time::{Duration, Instant},
 };
@@ -227,6 +230,54 @@ fn a_batch_of_events_reaches_every_task() {
                 }
             }
             runtime.block_on(blocks).unwrap();
+        });
+    }
+}
+
+/// A task that wakes itself is ready again, but in no queue until its worker goes on. That one may
+/// call a waker that blocks before.
+#[test]
+fn a_waker_that_blocks_does_not_hold_a_ready_task() {
+    struct Blocks(mpsc::Sender<()>);
+    impl Wake for Blocks {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).unwrap();
+            thread::sleep(Duration::from_millis(400));
+        }
+    }
+    for spread in [Spread::Own, Spread::Shortest] {
+        within(move || {
+            let runtime = Builder::new(2).spread(spread).build().unwrap();
+            let polls: Vec<_> = (0..2).map(|_| Arc::new(AtomicUsize::new(0))).collect();
+            for one in &polls {
+                let polls = one.clone();
+                let work = poll_fn(move |context| {
+                    polls.fetch_add(1, SeqCst);
+                    context.waker().wake_by_ref();
+                    Poll::<()>::Pending
+                });
+                runtime.spawn(work).detach();
+            }
+            let (began, blocked) = mpsc::channel();
+            let mut timer = Box::pin(sleep(Duration::from_millis(20)));
+            let waker = Waker::from(Arc::new(Blocks(began)));
+            runtime.block_on(poll_fn(|_| {
+                let mut context = Context::from_waker(&waker);
+                assert!(timer.as_mut().poll(&mut context).is_pending());
+                Poll::Ready(())
+            }));
+            blocked.recv().unwrap();
+            // Longer than a look of the other worker takes, also on a busy machine.
+            thread::sleep(Duration::from_millis(100));
+            let count = || polls.iter().map(|one| one.load(SeqCst)).collect::<Vec<_>>();
+            let before = count();
+            thread::sleep(Duration::from_millis(200));
+            let after = count();
+            let went_on = after
+                .iter()
+                .zip(&before)
+                .all(|(after, before)| after > before);
+            assert!(went_on, "{spread:?}: {before:?}, then {after:?}");
         });
     }
 }

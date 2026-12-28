@@ -991,6 +991,18 @@ impl Shared {
                 if used && (turns >= LOOK_AT_EVENTS || now.duration_since(looked) >= LOOK_AFTER) {
                     (turns, looked) = (0, now);
                     if self.driver.look(place, &mut own.scratch) {
+                        // A waker can be code of the program and block. So nothing that others could
+                        // run may be in the hand of this worker. Without an event none is called.
+                        let calls = again.is_some() && self.driver.has_events(&own.scratch);
+                        if let Some(task) = again
+                            .take_if(|task: &mut Runnable<Header>| calls && !task.header().pinned)
+                        {
+                            let mut locked = worker.lock();
+                            locked.push(task).by_itself();
+                            let left = locked.queue.movable();
+                            drop(locked);
+                            self.offer(Pile::behind(me, left));
+                        }
                         self.deliver(own);
                     }
                 }

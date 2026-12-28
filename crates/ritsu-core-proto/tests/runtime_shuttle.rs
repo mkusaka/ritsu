@@ -21,7 +21,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
         Arc,
     },
-    task::{Poll, Waker},
+    task::{Poll, Wake, Waker},
     time::Duration,
 };
 
@@ -248,6 +248,60 @@ simulate!(
     (150, 25),
     CALM,
     |_, rng| closing(rng)
+);
+
+// A task that wakes itself in its turn is in the hand of its worker afterwards. If that one then
+// calls a waker that blocks until the task has run again, the other worker has to run it.
+simulate!(
+    a_task_that_goes_on_is_not_behind_a_blocked_waker,
+    (300, 15),
+    CALM,
+    |world, rng| {
+        type Turns = (Mutex<usize>, shuttle::sync::Condvar);
+        struct Blocks(Arc<Turns>, Arc<Gate>);
+        impl Wake for Blocks {
+            fn wake(self: Arc<Self>) {
+                let (turns, more) = &*self.0;
+                let mut now = turns.lock().unwrap();
+                // One turn may have begun already.
+                let enough = *now + 2;
+                while *now < enough {
+                    now = more.wait(now).unwrap();
+                }
+                drop(now);
+                self.1.open();
+            }
+        }
+        let mut rng = rng;
+        let runtime = Builder::new(2 + rng.below(2)).build().unwrap();
+        let clock = Clock::start(&world, runtime.spawner());
+        let turns = Arc::new((Mutex::new(0), shuttle::sync::Condvar::new()));
+        let done = Arc::new(AtomicBool::new(false));
+        let (ends, counted) = (done.clone(), turns.clone());
+        let task = runtime.spawn(async move {
+            while !ends.load(SeqCst) {
+                *counted.0.lock().unwrap() += 1;
+                counted.1.notify_all();
+                // Half of the seeds prefer one thread until it yields.
+                thread::yield_now();
+                yield_now().await;
+            }
+        });
+        let passed = Gate::new();
+        let mut timer = Box::pin(sleep(Duration::from_millis(1)));
+        let waker = Waker::from(Arc::new(Blocks(turns, passed.clone())));
+        let waits = runtime.block_on(poll_fn(|_| {
+            let mut context = std::task::Context::from_waker(&waker);
+            Poll::Ready(timer.as_mut().poll(&mut context).is_pending())
+        }));
+        // The clock may have passed the time before the first poll.
+        if waits {
+            block_on(passed.passed());
+        }
+        done.store(true, SeqCst);
+        block_on(task).unwrap();
+        clock.stop();
+    }
 );
 
 // One worker delivers timers of several tasks and gives some to another one, which may have
