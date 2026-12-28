@@ -7,26 +7,19 @@ mkdir -p .tools
 tmp=$(mktemp -d .tools/storage.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 cp -r crates/verus-memory/{src,proofs} "$tmp"
-sed -i 's/Some(generation + 1)/Some(generation)/' "$tmp/src/storage_steps.rs"
-for model in storage; do
-    "$verus" "crates/verus-memory/proofs/$model.rs"
-    if "$verus" "$tmp/proofs/$model.rs" >"$tmp/log" 2>&1; then
-        echo "Mutation survived: $model" >&2
-        exit 1
-    fi
-    case "$model" in
-        storage) expected='out.unwrap() == generation + 1' ;;
-    esac
-    if ! grep -Fq 'postcondition not satisfied' "$tmp/log" || ! grep -Fq "$expected" "$tmp/log"; then
-        cat "$tmp/log" >&2
-        exit 1
-    fi
-    echo "Negative control passed for $model: $expected"
-done
+sed -i.bak 's/Some(generation + 1)/Some(generation)/' "$tmp/src/storage_steps.rs"
+"$verus" crates/verus-memory/proofs/storage.rs
+if "$verus" "$tmp/proofs/storage.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'out.unwrap() == generation + 1' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: reuse must advance the generation.'
 
 # Isolate the count mutation so an earlier generation failure cannot mask it.
 cp crates/verus-memory/src/storage_steps.rs "$tmp/src/"
-sed -i 's/^    if previous == 1/    if previous == 2/' "$tmp/src/count_steps.rs"
+sed -i.bak 's/^    if previous == 1/    if previous == 2/' "$tmp/src/count_steps.rs"
 if "$verus" "$tmp/proofs/storage.rs" >"$tmp/log" 2>&1; then
     echo 'Early reclamation was accepted' >&2
     exit 1
@@ -38,7 +31,7 @@ fi
 echo 'Negative control passed: early final-release right rejected.'
 
 cp crates/verus-memory/src/strong_steps.rs "$tmp/src/"
-sed -i 's/^    previous == 1$/    previous == 2/' "$tmp/src/strong_steps.rs"
+sed -i.bak 's/^    previous == 1$/    previous == 2/' "$tmp/src/strong_steps.rs"
 "$verus" crates/verus-memory/proofs/strong.rs
 if "$verus" "$tmp/proofs/strong.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -47,8 +40,10 @@ if "$verus" "$tmp/proofs/strong.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Negative control passed: early physical deallocation rejected.'
+
+cp crates/verus-memory/src/{count_steps,strong_steps}.rs "$tmp/src/"
 # Forgetting the successor silently strands all later free cells.
-sed -i 's/\*free = slot.next.take();/*free = None;/' "$tmp/src/arena_steps.rs"
+sed -i.bak 's/\*free = slot.next.take();/*free = None;/' "$tmp/src/arena_steps.rs"
 "$verus" crates/verus-memory/proofs/arena.rs
 if "$verus" "$tmp/proofs/arena.rs" >"$tmp/log" 2>&1 ||
     ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -94,7 +89,7 @@ arena_access_control 'slot.value.as_ref()' 'None' 'ensures out.is_some() == slot
 cp crates/verus-memory/src/arena_layout.rs "$tmp/src/"
 
 # A successful CAS must make the allocated ID unavailable immediately.
-sed -i 's/let \$next = \$id + 1;/let $next = $id;/' "$tmp/src/arena_id.rs"
+sed -i.bak 's/let \$next = \$id + 1;/let $next = $id;/' "$tmp/src/arena_id.rs"
 "$verus" crates/verus-memory/proofs/arena_key.rs
 if "$verus" "$tmp/proofs/arena_key.rs" >"$tmp/log" 2>&1 ||
     ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -105,7 +100,7 @@ fi
 echo 'Negative control passed: arena ID allocation must advance.'
 
 cp crates/verus-memory/src/arena_id.rs "$tmp/src/"
-sed -i 's/Err(actual) => id = actual/Err(actual) => id = 0/' "$tmp/src/arena_claim.rs"
+sed -i.bak 's/Err(actual) => id = actual/Err(actual) => id = 0/' "$tmp/src/arena_claim.rs"
 if "$verus" "$tmp/proofs/arena_key.rs" --verify-root --verify-function claim_identifier >"$tmp/log" 2>&1 ||
     ! grep -Fq 'assertion failed' "$tmp/log" ||
     ! grep -Fq 'arena_claim!(project_claim)' "$tmp/log"; then
@@ -209,7 +204,7 @@ echo 'Negative control passed: inline tickets retain all eight bits.'
 
 # A drained closed word must not ask its consumer to retry.
 cp crates/verus-memory/src/word_steps.rs "$tmp/src/"
-sed -i 's/8 => Err(RecvError::Closed)/8 => Err(RecvError::Empty)/' "$tmp/src/word_reply.rs"
+sed -i.bak 's/8 => Err(RecvError::Closed)/8 => Err(RecvError::Empty)/' "$tmp/src/word_reply.rs"
 "$verus" crates/verus-memory/proofs/word_cas.rs
 if "$verus" "$tmp/proofs/word_cas.rs" --verify-root --verify-function receive_status >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -220,7 +215,7 @@ fi
 echo 'Negative control passed: a drained closed word is terminal.'
 
 # A middle steal must keep all pinned tickets below the selected lane.
-sed -i 's/(word \& lower)/(word \& 0)/' "$tmp/src/splice_steps.rs"
+sed -i.bak 's/(word \& lower)/(word \& 0)/' "$tmp/src/splice_steps.rs"
 if "$verus" "$tmp/proofs/packed.rs" --verify-root --verify-function steal_word >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
    ! grep -Fq 'spliced($w,i)' "$tmp/log"; then
@@ -230,8 +225,8 @@ fi
 echo 'Negative control passed: a steal preserves lower pinned tickets.'
 
 # A different unused lane cannot count as progress by another worker.
-cp crates/verus-memory/src/commit.rs "$tmp/src/"
-sed -i 's/len(b)<=k<7/len(b)<k<7/' "$tmp/proofs/word_cas.rs"
+cp crates/verus-memory/src/{word_reply,splice_steps}.rs "$tmp/src/"
+sed -i.bak 's/len(b)<=k<7/len(b)<k<7/' "$tmp/proofs/word_cas.rs"
 if "$verus" "$tmp/proofs/word_cas.rs" --verify-root --verify-function different >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'a[k]==b[k]' "$tmp/log"; then
@@ -255,7 +250,7 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     "$IRC11_VERUS" crates/verus-memory/irc11/transport.rs
     cp -r crates/verus-memory/{src,irc11} "$tmp/"
-    sed -i 's/Acquire, AcqRel, Acquire/Acquire, AcqRel, Relaxed/' "$tmp/src/queue_orders.rs"
+    sed -i.bak 's/Acquire, AcqRel, Acquire/Acquire, AcqRel, Relaxed/' "$tmp/src/queue_orders.rs"
     if "$IRC11_VERUS" "$tmp/irc11/transport.rs" --verify-root --verify-function retry_sees_publish >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'snapshot_sees_publish(q,first,last' "$tmp/log"; then
@@ -267,7 +262,7 @@ fi
 
 cp crates/verus-memory/src/splice_steps.rs "$tmp/src/"
 # A priority thief must not pick the newest eligible ticket.
-sed -i 's/if oldest { oldest_movable(b) }/if oldest { victim(b) }/' "$tmp/src/splice_steps.rs"
+sed -i.bak 's/if oldest { oldest_movable(b) }/if oldest { victim(b) }/' "$tmp/src/splice_steps.rs"
 if "$verus" "$tmp/proofs/packed.rs" --verify-root --verify-function steal_word >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
    ! grep -Fq 'selected($b,i,$o)' "$tmp/log"; then
@@ -294,7 +289,7 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-async/{proofs,src} "$dir/verus-async"
     cp crates/ritsu/proofs/returns.rs "$dir/ritsu/proofs"
     cp crates/ritsu/src/runtime/return_{steps,handshake}.rs "$dir/ritsu/src/runtime"
-    sed -i 's/parked_full.swap(true/parked_full.swap(false/' "$dir/ritsu/src/runtime/return_handshake.rs"
+    sed -i.bak 's/parked_full.swap(true/parked_full.swap(false/' "$dir/ritsu/src/runtime/return_handshake.rs"
     if "$IRC11_VERUS" "$dir/verus-memory/irc11/worker_returns.rs" --verify-root --verify-function scan >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
        ! grep -Fq '!ok ==> final(s).action.is_some()' "$tmp/log"; then
@@ -303,7 +298,7 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: a saturated scanner must leave the return gate armed.'
     cp crates/ritsu/src/runtime/return_handshake.rs "$dir/ritsu/src/runtime"
-    sed -i '/service(\&cell,\&mut live/d' "$dir/verus-memory/irc11/worker_returns.rs"
+    sed -i.bak '/service(\&cell,\&mut live/d' "$dir/verus-memory/irc11/worker_returns.rs"
     if "$IRC11_VERUS" "$dir/verus-memory/irc11/worker_returns.rs" --verify-root --verify-function repeat >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(live==0)' "$tmp/log"; then
@@ -312,7 +307,7 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: delayed publication requires another scanner turn.'
     cp crates/verus-memory/irc11/worker_returns.rs "$dir/verus-memory/irc11"
-    sed -i '/proof {consume(c,h);}/d' "$dir/verus-memory/irc11/worker_credits.rs"
+    sed -i.bak '/proof {consume(c,h);}/d' "$dir/verus-memory/irc11/worker_credits.rs"
     if "$IRC11_VERUS" "$dir/verus-memory/irc11/worker_credits.rs" --verify-root --verify-function return_credit >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'balance(final(c),final(s),live)' "$tmp/log"; then
@@ -320,7 +315,7 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: publication must consume the unique return right.'
-    sed -i 's/\*live += 1;/\*live += 0;/' "$dir/ritsu/src/runtime/return_steps.rs"
+    sed -i.bak 's/\*live += 1;/\*live += 0;/' "$dir/ritsu/src/runtime/return_steps.rs"
     if "$IRC11_VERUS" "$dir/verus-memory/irc11/worker_credits.rs" --verify-only-module math --verify-function admit_live >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
        ! grep -Fq '*final($x)==*old($x)+1' "$tmp/log"; then
@@ -330,7 +325,7 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     echo 'Negative control passed: a newly accepted job increments the live count.'
     cp crates/ritsu/src/runtime/return_steps.rs "$dir/ritsu/src/runtime"
     cp crates/verus-memory/irc11/worker_credits.rs "$dir/verus-memory/irc11"
-    sed -i '/drain(\&cell,\&mut live,Tracked(\&mut s),Tracked(\&mut joined));/d' "$dir/verus-memory/irc11/worker_credits.rs"
+    sed -i.bak '/drain(\&cell,\&mut live,Tracked(\&mut s),Tracked(\&mut joined));/d' "$dir/verus-memory/irc11/worker_credits.rs"
     if "$IRC11_VERUS" "$dir/verus-memory/irc11/worker_credits.rs" --verify-root --verify-function lifecycle >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(s.n==0)' "$tmp/log"; then
