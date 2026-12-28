@@ -129,7 +129,44 @@ def check_withdrawal(primitives, locks):
     """)
 
 
-def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority, mailbox, hint, locks, fanout):
+def check_many(channel, many):
+    for endpoint, one in (("Receiver", "false"), ("SingleReceiver", "true")):
+        exact(body(many, f"impl<T> {endpoint}<T>"), "fn recv_many(",
+              f"self.0.many::<{one}>(out,limit).await")
+    exact(many, "fn many<const ONE:bool>(", """
+        if limit==0{return 0;}
+        let mut receive=self.recv::<ONE>();
+        let(count,writer)=std::future::poll_fn(|cx|{
+            receive.retry(cx,|shared,state,(),_|{
+                let Ok((first,writer))=shared.pop(state) else{return(0,None);};
+                let left=state.queue.len();
+                let free=if state.closed{left}else{state.readers.unreserved(left)};
+                let count=batch::append(&mut state.queue,out,first,free,limit);
+                if count>1{shared.hint.publish(shared.limit,state.queue.len());}
+                (count,writer)
+            })
+        }).await;
+        if let Some(wake)=writer{wake_committed(wake);}
+        count
+    """)
+    exact(channel, "fn recv<const ONE:bool>(", "Subscription{shared:&self.shared,pending:suspend(()),}")
+    exact(channel, "fn retry<R>(", """
+        if self.pending.role.ticket.is_none(){
+            assert!(self.pending.payload.is_some(),"channel future polled after completion");
+            let mut state=self.shared.state.lock().unwrap();
+            if self.ready_first(&mut state){
+                if crate::coop::exhausted(){drop(state);return crate::coop::defer(cx);}
+                crate::coop::spend();
+                return Poll::Ready(operation(self.shared,&mut state,consume_pending(&mut self.pending),false,));
+            }
+            drop(state);
+        }
+        self.queued(cx,operation)
+    """)
+
+
+def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority, mailbox, hint, locks, fanout, many):
+    check_many(channel, many)
     exact(body(channel, "impl WakeSet"), "fn deliver(", """
         if self.sleeping{available.notify_one();}
         wake_pair::deliver(self.writer,self.reader,wake_committed);
@@ -805,9 +842,19 @@ if __name__ == "__main__":
         "src/channel/fair.rs", "src/primitives.rs", "src/channel.rs",
         "src/channel/rendezvous.rs", "proofs/fair_channel.rs", "proofs/fair_payload.rs", "src/coop.rs",
         "src/channel/priority.rs", "src/mailbox.rs", "src/channel_hint.rs", "src/sync/locks.rs", "src/channel/fanout.rs",
+        "src/channel/many.rs",
     )]
     check(*inputs)
     changes = [
+        (12, "state.readers.unreserved(left)", "left"),
+        (12, "(count,writer)}", "(0,writer)}"),
+        (12, "wake_committed(wake);", "drop(wake);"),
+        (2, "ifstart_writer(before,self.limit)", "iftrue"),
+        (2, "ifstart_writer(before,self.limit)", "iffalse"),
+        (2, "ifturn.granted{crate::coop::spend();}",
+         "ifturn.granted{crate::coop::spend();}else{state.queue.pop_front();}"),
+        (2, "ifcrate::coop::exhausted(){drop(state);returncrate::coop::defer(cx);",
+         "ifcrate::coop::exhausted(){state.queue.pop_front();drop(state);returncrate::coop::defer(cx);"),
         (0, "*ticket=self.waiting.first()", "*ticket=None"),
         (2, "ifONE{Self::queue", "if!ONE{Self::queue"),
         (2, "self.0.send::<true>", "self.0.send::<false>"),

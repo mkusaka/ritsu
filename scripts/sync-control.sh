@@ -481,6 +481,31 @@ if "$verus" "$tmp/wake_order.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected sending writer and reader results to the opposite owner.'
 
+# recv_many: break the production loop and the first-pop writer test.
+mkdir "$tmp/many"
+printf '%s\n' '#![feature(proc_macro_hygiene)]' 'mod batch;' 'fn main() {}' >"$tmp/many/check.rs"
+reject_many() {
+    python3 scripts/mutate.py "crates/ritsu/src/$1.rs" "$tmp/many/batch.rs" "$2" "$3"
+    if "$verus" "$tmp/many/check.rs" >"$tmp/log" 2>&1 ||
+        ! grep -Fq "error: $4" "$tmp/log" || ! grep -Fq "$5" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected recv_many: $6."
+}
+reject_many channel/many/batch 'free.min' '(if free < queue.len() { free + 1 } else { free }).min' \
+    'postcondition not satisfied' 'count <= free + 1' 'taking one reserved value'
+reject_many channel/many/batch pop_front pop_back \
+    'assertion failed' 'assert(out@ =~=' 'taking the newest value'
+reject_many channel/many/batch 'out.push(first);' '' \
+    'invariant not satisfied before loop' 'out@ == old(out)@.push(first)' 'counting a missing append'
+reject_many channel/many/batch '1 + moved' 0 \
+    'postcondition not satisfied' '1 <= count <= limit' 'returning zero after a pop'
+for rule in true false; do
+    reject_many writer_steps 'before == limit' "$rule" \
+        'postcondition not satisfied' 'out == (before == limit)' "start_writer always $rule"
+done
+
 # A second dequeue while the queue is already writable must not
 # start a competing writer chain, even if existing coverage is enough.
 sed -e 's|include!("|include!("'"$PWD"'/crates/ritsu/proofs/|g' \
