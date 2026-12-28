@@ -4,20 +4,6 @@ include!("../../verus-async/proofs/shared/receipt.rs");
 use vstd::simple_pptr::PPtr;
 include!("shared/cleanup.rs");
 include!("../src/output_steps.rs");
-macro_rules! checked_output {
-    (fn settle_output<S,R>($c:ident:&mut Option<S>, $o:ident:Option<R>) -> Option<(S,R)> $b:block) => {
-        verus! {
-            fn settle_output<S,R>($c:&mut Option<S>, $o:Option<R>) -> (out:Option<(S,R)>)
-                requires old($c).is_some(),
-                ensures match $o {
-                    Some(value) => out == Some((old($c).unwrap(),value)) && final($c).is_none(),
-                    None => out.is_none() && *final($c) == *old($c),
-                },
-            $b
-        }
-    }
-}
-output_steps!(checked_output);
 
 verus! {
 // The local output adapter preserves the sender on failed pinned cleanup.

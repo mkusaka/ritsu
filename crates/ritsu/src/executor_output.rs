@@ -15,7 +15,6 @@ macro_rules! decision {
     };
 }
 cleanup_steps!(decision);
-output_steps!(decision);
 
 pin_project_lite::pin_project! {
     struct Output<F, S> {
