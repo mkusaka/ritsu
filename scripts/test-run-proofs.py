@@ -101,6 +101,28 @@ class Runner(unittest.TestCase):
         runner = str(Path(__file__).with_name("run-proofs.py"))
         return subprocess.run([sys.executable, runner, "--trace", str(output), str(script)], capture_output=True, text=True)
 
+    def test_finds_the_weak_verifier_and_its_suites(self):
+        self.assertIsNone(self.checks.weak)
+        self.write(MODULE["WEAK"], VERIFIER)
+        self.assertEqual(self.fresh().weak, str(self.root / MODULE["WEAK"]))
+        self.write(MODULE["SUITES"]["weak-odd"][0], "model=crates/a/irc11/order.rs\n")
+        self.write("crates/a/irc11/order.rs", '#[path = "../proofs/two.rs"] mod two;')
+        found = MODULE["suites"](self.fresh(), {"crates/a/src/step.rs"})
+        self.assertEqual(found, ["weak-even", "weak-odd"])
+        self.assertEqual(MODULE["suites"](self.fresh(), {"crates/a/src/deep.rs"}), [])
+
+    def test_a_passed_weak_suite_is_forgotten_with_its_files(self):
+        weak = (self.root / MODULE["WEAK"]).parent
+        for name, text in {"verus": VERIFIER, "version.txt": "1", "vstd.vir": ""}.items():
+            self.write(f"{weak.relative_to(self.root)}/{name}", text)
+        self.write("crates/verus-memory/irc11/order.rs", "")
+        self.write(MODULE["SUITES"]["weak-odd"][0], "model=crates/verus-memory/irc11/order.rs\n")
+        first = MODULE["control_pass"](self.fresh(), "weak-odd")
+        self.assertEqual(first, MODULE["control_pass"](self.fresh(), "weak-odd"))
+        self.assertNotEqual(first, MODULE["control_pass"](self.fresh(), "weak-even"))
+        self.write("crates/verus-memory/irc11/order.rs", "// changed")
+        self.assertNotEqual(first, MODULE["control_pass"](self.fresh(), "weak-odd"))
+
     def test_script_inputs_are_the_files_it_opened(self):
         output = self.root / "reads.json"
         result = self.trace(output, Path(__file__).with_name("ordered-set.py"))

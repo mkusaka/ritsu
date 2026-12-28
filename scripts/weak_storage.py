@@ -8,6 +8,11 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "crates/verus-memory/check-controls.sh"
+# The controls edit their copies in place, and macOS wants a suffix after -i.
+PORTABLE = """if [[ $(uname) == Darwin ]]; then
+    sed() { if [[ $1 == -i ]]; then shift; command sed -i '' "$@"; else command sed "$@"; fi; }
+fi
+"""
 GUARD = 'if [[ -n "${IRC11_VERUS:-}" ]]; then'
 
 
@@ -57,7 +62,7 @@ def run(case):
         # the measured_cycle negative control. Keep the proof limits.
         env.setdefault("RUST_MIN_STACK", str(64 * 1024 * 1024))
         result = subprocess.run(
-            ["bash", "-euo", "pipefail", "-c", body], cwd=ROOT,
+            ["bash", "-euo", "pipefail", "-c", PORTABLE + body], cwd=ROOT,
             env=env, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )

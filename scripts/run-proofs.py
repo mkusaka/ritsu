@@ -4,7 +4,7 @@
     python3 scripts/run-proofs.py --all            every root this machine can check
     python3 scripts/run-proofs.py FILE...          the named roots or source checks
 
-Add --list to print the selection without running it, --fresh to ignore earlier
+Add --controls to print the control suites that read a changed file, --list to print the selection without running it, --fresh to ignore earlier
 results and -j N to set the number of parallel checks. REV defaults to the
 merge base with origin/main. See docs/proof-guide.md.
 
@@ -54,7 +54,11 @@ SUITES = {
     "runtime-controls": ["scripts/slot-control.sh", "scripts/e2e.sh"],
     "io-controls": ["scripts/buffer-control.sh", "scripts/ring-control.sh", "scripts/sync-control.sh"],
     "storage-controls": ["crates/verus-memory/check-controls.sh"],
+    "weak-even": ["scripts/memory.sh", "crates/verus-memory/check-controls.sh"],
+    "weak-odd": ["scripts/memory.sh", "crates/verus-memory/check-controls.sh"],
 }
+# Where docs/memory.md and CI build the pinned weak-memory verifier
+WEAK = ".tools/weak/source/target-verus/debug/verus"
 TLA_REVISION = "ff97d67bd2dd1e3f277dbf182d4c907aa7b0eee8"
 TLA_DIGEST = "4029d04ac2ac78bf94dd99a0bea9b98accd77aa80344187c17817f7ac3902864"
 
@@ -73,7 +77,7 @@ class Checks:
         folders = [self.root, *self.root.parents]
         installed = [f / ".tools" / local / "verus" for f in folders if (f / ".tools" / local / "verus").is_file()]
         self.verus = environment.get("VERUS") or str((installed or [self.root / ".tools" / local / "verus"])[0])
-        self.weak = environment.get("IRC11_VERUS")
+        self.weak = environment.get("IRC11_VERUS") or next((str(f / WEAK) for f in folders if (f / WEAK).is_file()), None)
         self.environment = dict(environment, VERUS=self.verus)
         # A debug build of the weak-memory verifier needs a deeper stack.
         self.environment.setdefault("RUST_MIN_STACK", str(64 * 1024 * 1024))
@@ -335,10 +339,10 @@ def changed(root, revision):
     return set(files) | set(git(root, "ls-files", "--others", "--exclude-standard"))
 
 
-def suites(checks, files):
-    """Control suites that name an affected file or a root that reads one."""
+def control_inputs(checks):
+    """The files that each control suite names, and those that they read."""
     sources = {p.relative_to(checks.root).as_posix() for p in checks.root.glob("crates/*/**/*.rs") if "target" not in p.parts}
-    found = []
+    found = {}
     for suite, scripts in SUITES.items():
         text = "\n".join((checks.root / s).read_text() for s in scripts if (checks.root / s).is_file())
         tails = set(re.findall(r"(?:src|proofs|temporal|irc11)/[\w/-]+\.rs", text))
@@ -346,9 +350,25 @@ def suites(checks, files):
         for line in re.findall(r"^\s*for \w+ in (.*?);? *(?:do)?$", text, re.M):
             tails |= {f"proofs/{stem}.rs" for stem in line.split()}
         named = {p for p in sources if any(p.endswith("/" + tail) for tail in tails)}
-        if set(scripts).union(*(inputs(checks.root, name, checks.scanned) for name in named)) & files:
-            found.append(suite)
+        found[suite] = set(scripts).union(*(inputs(checks.root, name, checks.scanned) for name in named))
     return found
+
+
+def suites(checks, files):
+    """Control suites that name an affected file or a root that reads one."""
+    return [suite for suite, reads in control_inputs(checks).items() if reads & files]
+
+
+def control_pass(checks, suite):
+    """Where the pass of a whole control suite is stored for the present files."""
+    files = set(control_inputs(checks)[suite])
+    # The scripts copy these folders as a whole and call each other.
+    for folder in ("scripts", "crates/verus-memory", "crates/ritsu/src/io"):
+        files |= {p.relative_to(checks.root).as_posix() for p in (checks.root / folder).glob("**/*")
+                  if p.suffix in (".py", ".sh", ".rs") and "target" not in p.parts}
+    lines = [FORMAT, suite, checks.version(checks.verus), checks.version(checks.weak)]
+    lines += [f"{path} {checks.digest(path)}" for path in sorted(files)]
+    return checks.cache / "passed" / hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 
 def select(checks, files):
@@ -368,14 +388,31 @@ def main(arguments):
     parser.add_argument("--changed", nargs="?", const="", metavar="REV")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--controls", action="store_true")
+    parser.add_argument("--weak-verifier", action="store_true", help="print the path of the weak-memory verifier")
     parser.add_argument("--fresh", action="store_true", default=bool(os.getenv("RITSU_PROOF_FRESH")))
     parser.add_argument("-j", "--jobs", type=int, default=int(os.getenv("RITSU_PROOF_JOBS") or os.cpu_count() or 1))
+    parser.add_argument("--passed", metavar="SUITE", help="whether this weak suite has passed with the same files")
+    parser.add_argument("--record", metavar="SUITE", help="remember that this weak suite has passed")
     options = parser.parse_args(arguments)
+    if options.passed:
+        return int(not control_pass(Checks(), options.passed).is_file())
+    if options.record:
+        path = control_pass(Checks(), options.record)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(options.record + "\n")
+        return 0
+    if options.weak_verifier:
+        print(Checks().weak or "")
+        return 0
+    if options.controls and options.changed is None:
+        parser.error("--controls needs --changed")
     if sum((bool(options.names), options.changed is not None, options.all)) != 1:
         parser.error("name some roots, or use one of --changed and --all")
     checks = Checks()
     if options.fresh:
         checks.environment["RITSU_PROOF_FRESH"] = "1"
+    skipped = []
     if options.names:
         names = [Path(os.path.relpath(p, ROOT)).as_posix() for p in options.names]
         if absent := [n for n in names if not (ROOT / n).is_file()]:
@@ -385,19 +422,30 @@ def main(arguments):
         names = checks.roots()
     else:
         files = changed(ROOT, options.changed)
+        affected = suites(checks, files)
+        if options.controls:
+            print("\n".join(affected))
+            return 0
         names = select(checks, files)
-        for suite in suites(checks, files):
+        # check.sh affected runs the weak ones.
+        for suite in (s for s in affected if not s.startswith("weak-")):
             print(f"Negative controls also read a changed file. CI runs them, or use bash scripts/check.sh {suite}")
-    if not checks.weak and (weak := [n for n in names if checks.kind(n) == "weak"]):
-        print(f"Skipping {len(weak)} weak-memory roots. Set IRC11_VERUS as described in docs/memory.md")
-        names = [n for n in names if n not in weak]
+    if not checks.weak:
+        skipped = [n for n in names if checks.kind(n) == "weak"]
+        names = [n for n in names if n not in skipped]
+    # The last line, so that nobody reads a pass that left something out.
+    notice = f"SKIPPED {len(skipped)} weak-memory roots: no verifier at {WEAK}. See docs/memory.md" if skipped else ""
     if options.list:
         print("\n".join(names))
-        return 0
-    if not names:
+        result = 0
+    elif not names:
         print("No proof reads a changed file")
-        return 0
-    return run(checks, names, options.jobs, options.fresh)
+        result = 0
+    else:
+        result = run(checks, names, options.jobs, options.fresh)
+    if notice:
+        print(notice, file=sys.stderr if options.list else sys.stdout)
+    return result
 
 
 if __name__ == "__main__":

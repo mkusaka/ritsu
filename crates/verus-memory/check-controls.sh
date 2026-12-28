@@ -607,7 +607,8 @@ echo 'Negative control passed: draining the backlog cannot discard a rejected pa
 # Refreshing the loser before the competing CAS may select another
 # ticket. The proof of a failed CAS requires the original snapshot.
 cp -r crates/verus-memory/{src,proofs} "$tmp"
-sed -i '/^    let other=claim_step/i\    let (seen,_)=observe(q,Tracked(&*r),Tracked(&*l));' "$tmp/proofs/index_overlap.rs"
+sed -i '/^    let other=claim_step/i\
+    let (seen,_)=observe(q,Tracked(&*r),Tracked(&*l));' "$tmp/proofs/index_overlap.rs"
 if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function competing_thieves >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'assert(other.is_err())' "$tmp/log"; then
@@ -710,7 +711,8 @@ echo 'Negative control passed: draining a word decreases the occupancy mask.'
 # The same handle cannot authorize two physical decrements.
 cp -r crates/verus-memory/{src,proofs} "$tmp"
 "$verus" crates/verus-memory/proofs/strong_bound.rs
-sed -i '/auth.delete_points_to(h);/a\        auth.delete_points_to(h);' "$tmp/proofs/strong_bound.rs"
+sed -i '/auth.delete_points_to(h);/a\
+        auth.delete_points_to(h);' "$tmp/proofs/strong_bound.rs"
 if "$verus" "$tmp/proofs/strong_bound.rs" --verify-root --verify-function consume >"$tmp/log" 2>&1 ||
    ! grep -Fq 'use of moved value: `h`' "$tmp/log" ||
    ! grep -Fq 'auth.delete_points_to(h)' "$tmp/log"; then
@@ -721,7 +723,8 @@ echo 'Negative control passed: a consumed strong handle cannot authorize another
 
 # A reference borrowed through one handle keeps its fraction until last use.
 "$verus" crates/verus-memory/proofs/strong_borrow.rs
-sed -i '/let still_live=use_ref(borrowed);/i\    let early=release_share(p,Tracked(last),Tracked(a),finish).unwrap();
+sed -i '/let still_live=use_ref(borrowed);/i\
+    let early=release_share(p,Tracked(last),Tracked(a),finish).unwrap();
 s/^    release_share(p,Tracked(last),Tracked(a),finish).unwrap()/    early/' "$tmp/proofs/strong_borrow.rs"
 if "$verus" "$tmp/proofs/strong_borrow.rs" --verify-root --verify-function overlap >"$tmp/log" 2>&1 ||
    ! grep -Fq 'error[E0505]' "$tmp/log" ||
@@ -1066,7 +1069,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         client=$child
     done
     "$IRC11_VERUS" crates/verus-memory/irc11/strong_cycle.rs
-    sed -i '/let ghost detached=view@;/a\    proof {view=ViewSeen::new();}' "$tmp/irc11/strong_collect.rs"
+    sed -i '/let ghost detached=view@;/a\
+    proof {view=ViewSeen::new();}' "$tmp/irc11/strong_collect.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_collect.rs" --verify-root --verify-function collect >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(roots.seen.contains(detached))' "$tmp/log"; then
@@ -1105,7 +1109,8 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     "$IRC11_VERUS" crates/verus-memory/irc11/slab_retire.rs
-    sed -i '/let Tracked(rest)=release(raw/i\    proof {view=ViewSeen::new();}' "$tmp/irc11/slab_retire.rs"
+    sed -i '/let Tracked(rest)=release(raw/i\
+    proof {view=ViewSeen::new();}' "$tmp/irc11/slab_retire.rs"
     if "$IRC11_VERUS" "$tmp/irc11/slab_retire.rs" --verify-only-module arena --verify-function remove_and_drain >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(rest.seen.contains(remover@))' "$tmp/log"; then
@@ -1117,7 +1122,8 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i -e '/let tracked mut view=\*views.tracked_borrow(me);/a\    let tracked original=view;' -e '/Tracked(updated)/s/Tracked(groups),Tracked(view),Tracked(rights)/Tracked(groups),Tracked(original),Tracked(rights)/' "$tmp/irc11/slab_retire.rs"
+    sed -i -e '/let tracked mut view=\*views.tracked_borrow(me);/a\
+    let tracked original=view;' -e '/Tracked(updated)/s/Tracked(groups),Tracked(view),Tracked(rights)/Tracked(groups),Tracked(original),Tracked(rights)/' "$tmp/irc11/slab_retire.rs"
     if "$IRC11_VERUS" "$tmp/irc11/slab_retire.rs" --verify-only-module arena --verify-function final_claim >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'remover@.contains(v)' "$tmp/log"; then
@@ -1130,7 +1136,8 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     "$IRC11_VERUS" crates/verus-memory/irc11/slab_claim.rs
-    sed -i '/^            attempt$/i\            if attempt.is_none() {return None;}' "$tmp/irc11/slab_claim.rs"
+    sed -i '/^            attempt$/i\
+            if attempt.is_none() {return None;}' "$tmp/irc11/slab_claim.rs"
     if "$IRC11_VERUS" "$tmp/irc11/slab_claim.rs" --verify-root --verify-function acquire >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'final(s).n==old(s).n' "$tmp/log"; then
@@ -1179,7 +1186,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         client=$child
     done
     "$IRC11_VERUS" crates/verus-memory/irc11/box_retry_end.rs
-    sed -i '/^    claim(p,Tracked(stored),Ghost(take))/i\    let _duplicate=claim(p,Tracked(stored),Ghost(take));' "$tmp/irc11/box_raw.rs"
+    sed -i '/^    claim(p,Tracked(stored),Ghost(take))/i\
+    let _duplicate=claim(p,Tracked(stored),Ghost(take));' "$tmp/irc11/box_raw.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_raw.rs" --verify-root --verify-function transfer >"$tmp/log" 2>&1 ||
        ! grep -Fq 'error[E0382]' "$tmp/log" ||
        ! grep -Fq 'Tracked(stored)' "$tmp/log"; then
@@ -1329,7 +1337,8 @@ echo 'Negative control passed: prefix removal must advance the head.'
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i '/let tracked c=b.cells.tracked_remove(id);/a\    let tracked other=b.cells.tracked_remove(id);' "$tmp/irc11/box_board.rs"
+    sed -i '/let tracked c=b.cells.tracked_remove(id);/a\
+    let tracked other=b.cells.tracked_remove(id);' "$tmp/irc11/box_board.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_board.rs" --verify-root --verify-function receive >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'let tracked other=b.cells.tracked_remove(id)' "$tmp/log"; then
@@ -1704,7 +1713,8 @@ echo 'Negative control passed: installation requires an empty predecessor.'
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i '/^    consume(ptr,permission)$/i\    let _second=consume(ptr,permission);' "$tmp/irc11/box_reclaim.rs"
+    sed -i '/^    consume(ptr,permission)$/i\
+    let _second=consume(ptr,permission);' "$tmp/irc11/box_reclaim.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_reclaim.rs" --verify-root --verify-function reclaim >"$tmp/log" 2>&1 ||
        ! grep -Fq 'error[E0382]' "$tmp/log" ||
        ! grep -Fq 'consume(ptr,permission)' "$tmp/log"; then
@@ -1725,7 +1735,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     cp crates/verus-memory/irc11/box_push.rs "$tmp/irc11/"
     echo 'Negative control passed: a second contention cannot erase the first mismatch.'
-    sed -i '/let ghost placed=\*s;/i\    let _duplicate=consume(b.ptr,b.perm);' "$tmp/irc11/box_push.rs"
+    sed -i '/let ghost placed=\*s;/i\
+    let _duplicate=consume(b.ptr,b.perm);' "$tmp/irc11/box_push.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_push.rs" --verify-root --verify-function enqueue >"$tmp/log" 2>&1 ||
        ! grep -Fq 'error[E0382]' "$tmp/log" ||
        ! grep -Fq 'consume(b.ptr,b.perm)' "$tmp/log"; then
@@ -2214,7 +2225,8 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i '/let ghost closed=\*s;/a\    proof {*vs=ViewSeen::new();}' "$tmp/irc11/inline_refuse.rs"
+    sed -i '/let ghost closed=\*s;/a\
+    proof {*vs=ViewSeen::new();}' "$tmp/irc11/inline_refuse.rs"
     if "$IRC11_VERUS" "$tmp/irc11/inline_refuse.rs" --verify-root --verify-function refuse >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(t==closed.mask.last)' "$tmp/log"; then
@@ -2430,7 +2442,8 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i '/let ghost detached=view@;/a\    proof {view=ViewSeen::new();}' "$tmp/irc11/strong_retire.rs"
+    sed -i '/let ghost detached=view@;/a\
+    proof {view=ViewSeen::new();}' "$tmp/irc11/strong_retire.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_retire.rs" --verify-root --verify-function retire >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(rest.seen.contains(detached))' "$tmp/log"; then
@@ -2514,7 +2527,7 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i 's/let root = .*/let owner = $retain;/;t;s/let owner = .*/let root = $anchor;/' "$tmp/src/upgrade_steps.rs"
+    sed -i -e 's/let root = .*/let owner = $retain;/' -e t -e 's/let owner = .*/let root = $anchor;/' "$tmp/src/upgrade_steps.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_upgrade.rs" --verify-root --verify-function upgrade >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'clone_saved(stored,Tracked(&current)' "$tmp/log"; then
@@ -2598,7 +2611,8 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i '/let rest=release(a,Tracked(current)/i\    proof {*vs=ViewSeen::new();}' "$tmp/irc11/strong_upgrade.rs"
+    sed -i '/let rest=release(a,Tracked(current)/i\
+    proof {*vs=ViewSeen::new();}' "$tmp/irc11/strong_upgrade.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_upgrade.rs" --verify-root --verify-function upgrade >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(rest@.seen.contains(before))' "$tmp/log"; then
@@ -2610,7 +2624,8 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i '/let ghost settled=original@;/a\    proof {original=ViewSeen::new();}' "$tmp/irc11/strong_takeover.rs"
+    sed -i '/let ghost settled=original@;/a\
+    proof {original=ViewSeen::new();}' "$tmp/irc11/strong_takeover.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_takeover.rs" --verify-root --verify-function takeover >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(rest@.seen.contains(settled))' "$tmp/log"; then
@@ -2929,7 +2944,8 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i '/let Tracked(owner)=root.ownership;/d; /let current=use_ref(loan);/i\    let Tracked(owner)=root.ownership;' "$tmp/irc11/strong_lifetime.rs"
+    sed -i '/let Tracked(owner)=root.ownership;/d; /let current=use_ref(loan);/i\
+    let Tracked(owner)=root.ownership;' "$tmp/irc11/strong_lifetime.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_lifetime.rs" --verify-root --verify-function lifecycle >"$tmp/log" 2>&1 ||
        ! grep -Fq 'error[E0505]' "$tmp/log" ||
        ! grep -Fq 'root.ownership' "$tmp/log"; then
@@ -3305,7 +3321,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: the logical retry must refresh the node count.'
     cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
-    sed -i '/^    Some((survivor,grant))$/i\    if grant.is_none() {return None;}' "$tmp/irc11/slab_observe.rs"
+    sed -i '/^    Some((survivor,grant))$/i\
+    if grant.is_none() {return None;}' "$tmp/irc11/slab_observe.rs"
     if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-root --verify-function acquire_and_refresh >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'None=>*final(g)==*old(g) && final(s).n==old(s).n' "$tmp/log"; then
@@ -3323,7 +3340,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: the first node read cannot count as a mismatch.'
     cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
-    sed -i '/let Tracked(rest)=release(p,Tracked(current),fresh,/c\    let tracked rest=current;' "$tmp/irc11/slab_observe.rs"
+    sed -i '/let Tracked(rest)=release(p,Tracked(current),fresh,/c\
+    let tracked rest=current;' "$tmp/irc11/slab_observe.rs"
     if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-root --verify-function unwind_pending >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(rest.n==s.n)' "$tmp/log"; then
@@ -3368,7 +3386,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: successful cancellation spends one unit of debt.'
     cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
-    sed -i '/let rest=release(p,pool,slot,Tracked(&mut view)/c\    let rest=pool;' "$tmp/irc11/slab_observe.rs"
+    sed -i '/let rest=release(p,pool,slot,Tracked(&mut view)/c\
+    let rest=pool;' "$tmp/irc11/slab_observe.rs"
     if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-root --verify-function finish_claim >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(rest@.n==1)' "$tmp/log"; then
@@ -3395,7 +3414,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: only successful election recycles the nonexhausted slot.'
     cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
-    sed -i '/let rem=release(p,pool,entry,Tracked(&mut view)/c\    let rem=pool;' "$tmp/irc11/slab_observe.rs"
+    sed -i '/let rem=release(p,pool,entry,Tracked(&mut view)/c\
+    let rem=pool;' "$tmp/irc11/slab_observe.rs"
     if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-module resident_slot >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(rem@.n==1)' "$tmp/log"; then

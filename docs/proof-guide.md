@@ -68,11 +68,15 @@ python3 scripts/run-proofs.py --all           # everything this machine can chec
 It runs each root and source check that reads a changed file, directly or
 through includes. A pass is reused only while the inputs and the verifier are
 identical. Add `--list` to run-proofs.py to see a selection, and `--fresh` to
-ignore stored passes. Roots in verus-memory/irc11 need `IRC11_VERUS`, see
-[memory](memory.md). Without it they are skipped, and the output says so.
+ignore stored passes.
 
-The command also names the negative control suites that read a changed file.
-They need GNU tools, so they run in CI or on Linux.
+Roots in verus-memory/irc11 and the suites `weak-even` and `weak-odd` need the
+weak-memory verifier. It is found under `.tools/weak` of this checkout or of
+one around it, or name it in `IRC11_VERUS`. See [memory](memory.md). Without it
+the last lines of the output name what was skipped.
+
+The command also names the other negative control suites that read a changed
+file. Some need GNU tools, so they run in CI or on Linux.
 
 When a source check fails, it prints the first difference and the production
 lines that changed since it last passed. If code only moved, update the text

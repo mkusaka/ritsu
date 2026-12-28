@@ -317,8 +317,8 @@ listener_control withdraw_and_retire 's/(outcome,Ghost(returned))/(outcome,Ghost
 
 # Validate the same poll-to-pop edge with a missing allocation transfer.
 mkdir -p "$tmp/credits"
-cp "$root/temporal/"{service,ownership}.rs "$tmp/credits/"
-sed -i "s|../../ritsu/|$PWD/crates/ritsu/|g" "$tmp/credits/ownership.rs"
+cp "$root/temporal/service.rs" "$tmp/credits/"
+sed "s|../../ritsu/|$PWD/crates/ritsu/|g" "$root/temporal/ownership.rs" >"$tmp/credits/ownership.rs"
 sed -e "s|../../ritsu/|$PWD/crates/ritsu/|g" \
     -e 's/(Some(storage::take(entries)),displaced)/(None,displaced)/' \
     "$root/temporal/loans.rs" >"$tmp/credits/loans.rs"

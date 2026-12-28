@@ -10,7 +10,8 @@ esac
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
-if [[ $share != odd ]]; then
+# The suite models runs the Loom part. The shards hold only what needs the weak verifier.
+if [[ $share == all ]]; then
 export CARGO_TARGET_DIR="${RITSU_MEMORY_TARGET_DIR:-$PWD/.tools/memory-target}"
 manifest=crates/verus-memory/loom/Cargo.toml
 cargo +stable fmt --manifest-path "$manifest" -- --check
@@ -21,7 +22,9 @@ if [[ -z "${IRC11_VERUS:-}" ]]; then
     echo "Skipping iRC11. Set IRC11_VERUS as described in docs/memory.md."
     exit 0
 fi
+fi
 
+if [[ $share != odd ]]; then
 model=crates/verus-memory/irc11/message_passing.rs
 "$IRC11_VERUS" "$model"
 if "$IRC11_VERUS" --cfg relaxed_control "$model" >"$log" 2>&1; then
