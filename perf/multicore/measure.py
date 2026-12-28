@@ -438,6 +438,8 @@ def sample(cell, runtime, options, trace=None, counters=False):
         "client_lag_us": found["lag"][2] if not closed else 0.0,
         "drift": abs(found["halves"][0] - found["halves"][1]) / replies * 2 if closed else 0.0,
         "steal": host["all"][1],
+        # The part of the requests that were sent within 50 us of the one before.
+        "together": found["arrivals"][1],
     }
     row["counts"] = float(row["client_lag_us"] <= MOST_LAG and row["steal"] <= MOST_STEAL and row["drift"] <= MOST_DRIFT
                           and (not closed or row["client_busiest"] <= MOST_BUSY))
@@ -771,6 +773,13 @@ def report_text(folders):
                 first = next((rate[w] / w for w in counts if rate[w]), None)
                 if first:
                     lines.append(f"| {cell} | {name} | " + " | ".join(f"{rate[w] / w / first:.2f}{star[w]}" if rate[w] else "" for w in counts) + " |")
+        lines += ["", "### How the requests arrived", "", "The part that the client sent within 50 us of the request before, median of all samples.", "",
+                  "| Cell | Workers | Part |", "| --- | ---: | ---: |"]
+        for cell, w in places:
+            parts = [part for table in jobs for (name, workers, _), values in table.items() if (name, workers) == (cell, w)
+                     for part in values.get("together", {}).values()]
+            if parts:
+                lines.append(f"| {cell} | {w} | {statistics.median(parts):.2f} |")
         lines += ["", "### Samples that do not count", "", "| Job | Cell | Workers | Runtime | Samples | Busiest client thread | Lag p99, us | Halves differ by | Steal |",
                   "| --- | --- | ---: | --- |" + " ---: |" * 5]
         for folder, _, table, _ in chosen:

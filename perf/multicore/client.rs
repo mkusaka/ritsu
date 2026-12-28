@@ -14,6 +14,9 @@
 //!
 //! LOW-HIGH are two rates in turn, 50 ms each, starting with the low one.
 //!
+//! `arrivals COUNT SHARE` says how the requests of the window really arrived: the part that was
+//! sent within 50 us of the one before, over all connections. Single requests are near 0, bursts near 1.
+//!
 //! It also says what a judge needs to trust it: the CPU time of each thread, the
 //! lag, and the replies in both halves of the window.
 #![forbid(unsafe_code)]
@@ -30,6 +33,16 @@ use std::{
 const DRAIN: Duration = Duration::from_secs(15);
 /// How long each rate of a changing load lasts.
 const PHASE: Duration = Duration::from_millis(50);
+
+/// Requests this close to the one before arrive together.
+const TOGETHER: Duration = Duration::from_micros(50);
+
+/// The part of the requests that were sent close to the one before.
+fn together(sent: &mut [Instant]) -> f64 {
+    sent.sort_unstable();
+    let close = |pair: &&[Instant]| pair[1] - pair[0] < TOGETHER;
+    sent.windows(2).filter(close).count() as f64 / sent.len().max(1) as f64
+}
 
 /// The times of paced requests, counted over all connections.
 #[derive(Clone, Copy)]
@@ -123,6 +136,8 @@ struct Seen {
     most: u64,
     latency: Histogram,
     lag: Histogram,
+    /// The real time of each request in the window.
+    sent: Vec<Instant>,
     /// Part of the window that the thread was running.
     busy: f64,
 }
@@ -239,6 +254,7 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
         most: 0,
         latency: Histogram::new(),
         lag: Histogram::new(),
+        sent: Vec::new(),
         busy: 0.0,
     };
     // The connections take turns, so each thread knows the numbers of its requests.
@@ -247,6 +263,7 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
         zero + options.schedule.unwrap().due(number as u64)
     };
     let mut turn = 0;
+    let inside = |time: Instant| time >= begin && time < end;
     if options.schedule.is_none() {
         for (token, peer) in peers.iter_mut().enumerate() {
             start(peer, &poll, token, Instant::now());
@@ -278,6 +295,9 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
                     let sent = Instant::now();
                     if time >= begin {
                         seen.lag.add(sent - time);
+                    }
+                    if inside(sent) {
+                        seen.sent.push(sent);
                     }
                     start(peer, &poll, token, sent);
                 }
@@ -318,10 +338,16 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
             if done >= end {
                 continue;
             }
-            if options.schedule.is_none() {
-                start(peer, &poll, token, done);
-            } else if let Some(time) = peer.owed.pop_front() {
-                start(peer, &poll, token, time);
+            let from = if options.schedule.is_none() {
+                Some(done)
+            } else {
+                peer.owed.pop_front()
+            };
+            if let Some(from) = from {
+                if inside(done) {
+                    seen.sent.push(done);
+                }
+                start(peer, &poll, token, from);
             }
         }
     }
@@ -377,10 +403,12 @@ fn main() {
     say("end");
     let (mut latency, mut lag, mut halves) = (Histogram::new(), Histogram::new(), [0; 2]);
     let (mut fewest, mut most, mut busy) = (u64::MAX, 0, Vec::new());
+    let mut sent = Vec::new();
     for thread in threads {
         let seen = thread.join().unwrap();
         latency.merge(&seen.latency);
         lag.merge(&seen.lag);
+        sent.extend(seen.sent);
         (halves[0], halves[1]) = (halves[0] + seen.halves[0], halves[1] + seen.halves[1]);
         (fewest, most) = (fewest.min(seen.fewest), most.max(seen.most));
         busy.push(format!("{:.3}", seen.busy));
@@ -391,6 +419,7 @@ fn main() {
         let at = [0.5, 0.99, 0.999, 1.0 - 1e-9].map(|f| format!("{:.1}", times.percentile(f)));
         println!("{name} {} {}", times.total(), at.join(" "));
     }
+    println!("arrivals {} {:.3}", sent.len(), together(&mut sent));
     println!("busy {}", busy.join(" "));
     say("done");
 }
@@ -398,6 +427,24 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrivals_tell_bursts_from_single_requests() {
+        let zero = Instant::now();
+        let share = |mut times: Vec<u64>| {
+            times.reverse();
+            let mut sent: Vec<_> = times
+                .iter()
+                .map(|&micros| zero + Duration::from_micros(micros))
+                .collect();
+            together(&mut sent)
+        };
+        assert_eq!(share((0..1000).map(|n| n * 200).collect()), 0.0);
+        // Five requests at once in each millisecond.
+        let bursts = (0..1000).map(|n| n / 5 * 1000 + n % 5).collect();
+        assert_eq!(share(bursts), 0.8);
+        assert_eq!(share(Vec::new()), 0.0);
+    }
 
     #[test]
     fn the_next_request_follows_from_the_phase_of_the_last() {
