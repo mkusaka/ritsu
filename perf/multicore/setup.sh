@@ -18,7 +18,7 @@ sudo apt-get -o DPkg::Lock::Timeout=300 install -qy build-essential curl ca-cert
 # perf belongs to a kernel, but one of another version mostly works. The set does not need it.
 if ! perf --version >/dev/null 2>&1; then
     sudo apt-get install -qy "linux-tools-$(uname -r)" || sudo apt-get install -qy linux-tools-generic || true
-    perf=$(find /usr/lib/linux-tools* -name perf 2>/dev/null | sort -V | tail -n 1)
+    perf=$(find -L /usr/lib/linux-*tools* -name perf -type f 2>/dev/null | sort -V | tail -n 1)
     [[ -z $perf ]] || sudo ln -sf "$perf" /usr/local/bin/perf
 fi
 if ! "$HOME/.cargo/bin/cargo" "+$rust" --version >/dev/null 2>&1; then

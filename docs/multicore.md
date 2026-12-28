@@ -24,6 +24,7 @@ change of the rule needs a new set.
 ```sh
 gh workflow run multicore.yml -f work=probe   # what the machines offer, a few minutes
 gh workflow run multicore.yml -f work=test    # one round, says nothing about the runtimes
+gh workflow run multicore.yml -f work=second  # what a second worker costs, see second.py
 gh workflow run multicore.yml -f work=set     # three jobs for each architecture
 ```
 
@@ -41,8 +42,20 @@ the system and about 1.1 W for the client in closed loops.
 
 ## Machines
 
-The workflow uses 30 virtual CPUs of Ubicloud. By their documentation these are
-15 cores with two threads on x64 and 30 cores on arm64. So x64 stops at 8
+The workflow asks Ubicloud for 30 virtual CPUs. The first probe found:
+
+| | arm64 | x64 |
+| --- | --- | --- |
+| Machine | Neoverse-N1 | Amazon m8i.8xlarge, Xeon 6975P-C |
+| Cores | 30 with one thread | 16 with two threads |
+| A fixed loop on each CPU alone, slowest to fastest | 1.004 | 1.17 |
+| Two loops at once show hidden shared cores | none beside CPU 0 | only the sibling that lscpu names |
+| Stolen time under full load | 0, but the kernel may not see it | 0 |
+| perf counters | cycles, instructions and cache misses | not known yet |
+| bpftrace | works | works |
+
+Ubicloud's documentation promises an AMD EPYC with 15 cores for x64, so another
+job may get another machine. The report keeps processors apart. x64 stops at 8
 workers. With 16 workers on arm64 the client has 13 cores, which is enough for
 paced loads and small tests only.
 
@@ -51,5 +64,6 @@ paced loads and small tests only.
 The price is $0.01875 a minute for both machines, and $0.03 if an x64 job gets
 the premium processor. The jobs on GitHub's runners are free.
 
-| Run | Work | Paid minutes | Cost |
+| Run | Work | Paid minutes | Cost, about |
 | --- | --- | ---: | ---: |
+| [52258792791](https://github.com/mkusaka/ritsu/actions/runs/52258792791) | Probe of both machines | 4 | $0.08 |

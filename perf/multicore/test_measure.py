@@ -5,7 +5,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import measure  # noqa: E402
+import measure
+import second  # noqa: E402
 
 
 def machine(folder, sockets, each, threads):
@@ -112,6 +113,30 @@ class Report(unittest.TestCase):
         self.assertIn("jobs disagree, 0.80/0.80/1.20", self.line((80, 100), (80, 100), (120, 100)))
         self.assertIn("jobs disagree, 0.80/1.00/0.80", self.line((80, 100), (100, 100), (80, 100)))
         self.assertIn("better, 0.80", self.line((80, 100)))
+
+
+class Second(unittest.TestCase):
+    def test_arms(self):
+        machine = [{"cpus": [n, n + 15], "node": 0, "cache": ""} for n in range(15)]
+        arms, client = second.arms(machine)
+        self.assertEqual(arms["tokio, " + second.THREADS], ("tokio", 2, [1, 16]))
+        self.assertEqual(arms["tokio, " + second.CORES], ("tokio", 2, [1, 2]))
+        self.assertEqual(arms["tokio, " + second.SHARED], ("tokio", 2, [1]))
+        self.assertEqual((len(arms), client), (10, [11, 12, 13, 14]))
+        single = [{"cpus": [n], "node": 0, "cache": ""} for n in range(30)]
+        self.assertEqual(len(second.arms(single)[0]), 7)
+
+    def test_counters(self):
+        text = "20000;;cycles:u;1;100.00;;\n<not supported>;;instructions;0;100.00;;\n30;;cpu-migrations;1;100.00;;\n"
+        self.assertEqual(second.counted(text, 1000), {"cycles": 20, "cpu-migrations": 0.03})
+
+    def test_result(self):
+        def job(cost):
+            values = lambda v: {"cpu_us": dict.fromkeys(range(10), v), "counts": dict.fromkeys(range(10), 1)}
+            return {("L", 0, f"tokio, {second.ALONE}"): values(10), ("L", 0, f"tokio, {second.CORES}"): values(cost)}
+        name = f"tokio, {second.CORES}"
+        self.assertEqual(second.result([job(12), job(13), job(12)], "L", name, "cpu_us"), "1.20 more (1.20/1.30/1.20)")
+        self.assertEqual(second.result([job(12), job(10), job(12)], "L", name, "cpu_us"), "1.20 open (1.20/1.00/1.20)")
 
 
 class Plan(unittest.TestCase):

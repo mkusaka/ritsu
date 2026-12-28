@@ -177,6 +177,8 @@ def describe():
         "last_level_caches": len({core["cache"] for core in machine}),
         "governor": read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "not visible"),
         "boost": read("/sys/devices/system/cpu/cpufreq/boost", "") or read("/sys/devices/system/cpu/intel_pstate/no_turbo", "not visible"),
+        "idle": " ".join([read("/sys/devices/system/cpu/cpuidle/current_driver", "no driver"),
+                          *(read(path) for path in sorted(Path("/sys/devices/system/cpu/cpu0/cpuidle").glob("state*/name")))]),
         "memory_gib": round(int(re.search(r"MemTotal:\s+(\d+)", read("/proc/meminfo"))[1]) / 2**20, 1),
         "mitigations": {path.name: path.read_text().strip() for path in Path("/sys/devices/system/cpu/vulnerabilities").glob("*")
                         if "Mitigation" in path.read_text()},

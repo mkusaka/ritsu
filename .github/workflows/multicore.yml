@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       work:
-        description: What to do. Look at the machine, try the script, or measure
+        description: What to do. Look at the machine, try the scripts, or measure a second worker or the set
         type: choice
-        options: [probe, test, set]
+        options: [probe, test, second, set]
         default: probe
       machines:
         description: Architectures
@@ -32,6 +32,7 @@ jobs:
           set -o pipefail
           python3 perf/multicore/test_measure.py
           python3 perf/multicore/measure.py plan | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 perf/multicore/second.py plan | tee -a "$GITHUB_STEP_SUMMARY"
   probe:
     needs: plan
     if: inputs.work == 'probe'
@@ -54,8 +55,8 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        # Three jobs are a set. They show how much a result depends on one machine.
-        job: ${{ fromJSON(inputs.work == 'set' && '[1,2,3]' || '[1]') }}
+        # Three jobs show how much a result depends on one machine.
+        job: ${{ fromJSON(inputs.work == 'test' && '[1]' || '[1,2,3]') }}
         machine: ${{ fromJSON(inputs.machines == 'both' && '["x64","arm64"]' || format('["{0}"]', inputs.machines)) }}
     runs-on: ubicloud-standard-30${{ matrix.machine == 'arm64' && '-arm' || '' }}-ubuntu-2404
     timeout-minutes: 60
@@ -68,17 +69,22 @@ jobs:
       - name: Measure
         env:
           WORK: ${{ inputs.work }}
-          # 15 cores with two threads, or 30 cores.
-          WORKERS: ${{ matrix.machine == 'arm64' && '1,2,4,8,16' || '1,2,4,8' }}
+          # 15 or 16 cores with two threads, or 30 cores. A test takes two sizes to save money.
+          WORKERS: ${{ matrix.machine == 'arm64' && (inputs.work == 'test' && '4,16' || '1,2,4,8,16') || (inputs.work == 'test' && '4,8' || '1,2,4,8') }}
+          TEST: ${{ inputs.work == 'test' && '1' || '' }}
           OUT: results/${{ matrix.machine }}-${{ matrix.job }}
         run: |
           if [[ $WORK == set ]]; then options=(--minutes 46); else options=(--rounds 1); fi
+          if [[ $WORK != set ]]; then python3 perf/multicore/second.py run --out "second/${OUT#*/}" --commit "$GITHUB_SHA" ${TEST:+--rounds 1}; fi
+          [[ $WORK != second ]] || exit 0
           python3 perf/multicore/measure.py run --out "$OUT" --commit "$GITHUB_SHA" --workers "$WORKERS" "${options[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: multicore-${{ matrix.machine }}-${{ matrix.job }}
-          path: results
+          path: |
+            results
+            second
   report:
     needs: measure
     if: always() && needs.measure.result != 'skipped'
@@ -90,9 +96,11 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: results
           merge-multiple: true
-      - run: python3 perf/multicore/measure.py report results/* | tee report.md >> "$GITHUB_STEP_SUMMARY"
+      - run: |
+          if [[ -d second ]]; then python3 perf/multicore/second.py report second/* >> report.md; fi
+          if [[ -d results ]]; then python3 perf/multicore/measure.py report results/* >> report.md; fi
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: multicore-report

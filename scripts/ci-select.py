@@ -91,7 +91,7 @@ SUITES = {
     "demo-reactor": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 7.1},
     "demo-worker": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 7.1},
     "counts": {"group": "counts", "builds": ["perf/baseline"], "minutes": 4,
-               "scripts": ["perf/baseline.py", "perf/multicore/client.rs", "perf/multicore/measure.py", "perf/multicore/test_measure.py"]},
+               "scripts": ["perf/baseline.py", "perf/multicore/client.rs", "perf/multicore/measure.py", "perf/multicore/second.py", "perf/multicore/test_measure.py"]},
     "fuzz": {"group": "fuzz", "watches": ["fuzz/", "crates/ritsu-http/", "crates/ritsu-http-proto/", "crates/ritsu-ws/"], "minutes": 2.6},
     "autobahn": {"group": "autobahn", "watches": ["crates/ritsu-ws/", "crates/ritsu-http-proto/"], "minutes": 0.8},
     "duplex": {"group": "duplex", "watches": [
