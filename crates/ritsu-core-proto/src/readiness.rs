@@ -71,7 +71,7 @@ impl Seen {
     }
 }
 
-// The decisions about a word.
+// The decisions about a word. Verus has no contract for `then_some`.
 
 fn is_ready(word: u32) -> bool {
     word & READY != 0
@@ -90,12 +90,20 @@ fn after_edge(word: u32, signs: Signs) -> u32 {
 
 /// None if an edge came after `seen`. A waiter that came or went does not matter.
 fn after_nothing_left(word: u32, seen: Seen) -> Option<u32> {
-    (word / EDGE == seen.0 / EDGE).then_some(word & !READY)
+    if word / EDGE == seen.0 / EDGE {
+        Some(word & !READY)
+    } else {
+        None
+    }
 }
 
 /// None if nobody has to wait.
 fn with_waiter(word: u32) -> Option<u32> {
-    (!is_ready(word)).then_some(word | WAITING)
+    if is_ready(word) {
+        None
+    } else {
+        Some(word | WAITING)
+    }
 }
 
 fn without_waiters(word: u32) -> u32 {
@@ -203,7 +211,11 @@ impl<W> Readiness<W> {
     /// Whether an operation may run.
     pub fn may_try(&self, side: Side) -> Option<Seen> {
         let word = self.read(side);
-        is_ready(word).then_some(Seen(word))
+        if is_ready(word) {
+            Some(Seen(word))
+        } else {
+            None
+        }
     }
 
     /// An operation that would block, or a short transfer, has shown that nothing is left. An

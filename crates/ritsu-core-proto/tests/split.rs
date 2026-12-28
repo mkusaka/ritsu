@@ -210,10 +210,27 @@ fn the_end_comes_after_the_data_and_later_writes_fail() {
         b.write_all(b"reply").await.unwrap();
         a.read_exact(&mut bytes[..5]).await.unwrap();
         assert_eq!(&bytes[..5], b"reply");
-        // Nothing asked for is nothing read, and not the end.
-        assert_eq!(a.read(&mut []).await.unwrap(), 0);
         drop(b);
         a.shutdown().unwrap();
+    });
+}
+
+/// Also while nothing is there. Linux says EAGAIN to such a call.
+#[test]
+fn nothing_asked_for_is_nothing_read_at_once() {
+    run(async {
+        let (mut a, mut b) = tcp_pair();
+        let (mut c, _d) = UnixStream::pair().unwrap();
+        for _ in 0..2 {
+            assert_eq!(a.read(&mut []).await.unwrap(), 0);
+            assert_eq!(a.split().0.read_vectored(&mut []).await.unwrap(), 0);
+            assert_eq!(c.read(&mut []).await.unwrap(), 0);
+            // Not ready any more, on either system.
+            assert!(soon(a.read(&mut [0; 1])).await.is_none());
+            assert!(soon(c.read(&mut [0; 1])).await.is_none());
+        }
+        b.write_all(b"x").await.unwrap();
+        a.read_exact(&mut [0; 1]).await.unwrap();
     });
 }
 

@@ -118,6 +118,10 @@ pub(crate) fn poll_read<S: Stream>(
     context: &mut Context<'_>,
     parts: &mut [IoSliceMut<'_>],
 ) -> Poll<io::Result<usize>> {
+    // Linux answers a read of nothing with EAGAIN if nothing is there, and macOS with zero.
+    if parts.iter().all(|part| part.is_empty()) {
+        return Poll::Ready(Ok(0));
+    }
     let asked = S::TRUSTS_SHORT.then(|| parts.iter().map(|part| part.len()).sum());
     let read = |handle: &S::Handle| S::read(handle, parts);
     stream.io().poll_alone(context, Side::Read, asked, read)
