@@ -28,6 +28,8 @@ self_wait_steps!(report_item);
 mod budget;
 mod operations;
 mod owner;
+#[cfg(all(test, not(miri)))]
+mod refill_tests;
 pub use budget::RingBudget;
 
 use crate::files::{checked_buffer, route_buffer, Inbox, Pack, Reply, Storage, Transfer};
