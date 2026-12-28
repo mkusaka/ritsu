@@ -1,162 +1,148 @@
-# Plan: the new core inside of ritsu
+# Plan: the new core replaces the present one
 
-Stage 2 of the [report](task-core-report.md#what-adoption-costs). Nothing here is built. The idea and the answers to
-[four questions](#decided-and-open) are agreed. The move begins once the rules for sleeping workers are settled, because their proofs
-and measurements use the present paths. [Trials](#the-trials) in a throwaway copy answered what reading could not.
+The owner wants the change in one go, without a time in which `ritsu` has two cores. This page is the plan. **Nothing of it is built, and the
+owner is asked once more directly before the [replacement](#the-replacement) itself.** The earlier plan, both cores behind a feature, is in the history of this page.
+What its [trial](#what-the-trial-showed) found still holds.
 
-**The feature only adds the new core. The program chooses it when it builds a runtime.**
+**No reason was found why it cannot work.** One question is larger than the others: the new core has no driver for a thread without a
+runtime, and `LocalExecutor`, used in 203 files, is such a thread. That is [open](#open-a-thread-without-a-runtime).
 
-```rust
-Runtime::builder().core(Core::Moving).build()   // needs the feature moving-core
-```
+## Conditions
 
-If the feature itself chose, one crate that turns it on would change the runtime of every other crate, because Cargo adds
-features up. This way both cores can run in one program, and a crate that does not know the feature keeps what it had.
-For our tests a variable `RITSU_CORE` sets the default. It is read only with the feature `internals`.
+**The limits for p99, CPU and throughput, and how they are measured, are in [task-core.md](task-core.md).** They have been changed several times, so this page
+does not repeat them.
+
+| The others | State on 2026-12-29 |
+| --- | --- |
+| Sockets and timers are served within 20 ms while all workers are blocked | Not built. [Design and limits](task-core-blocked.md) |
+| The shutdown is proved | Tests only |
+| The [long soak](core-soak.md) has passed | First run under way. **It counts for the version that replaces,** so it is repeated after the last change of the scheduler |
+| Windows, macOS and Linux | The prototype runs on all three. Timers on Windows are [later](platforms.md#the-new-core-on-windows) |
+
+## Before it, each step green on main
+
+None of these changes what a user of `ritsu` gets. Steps 1 to 4 do not depend on each other.
+
+| Step | What | Done when |
+| --- | --- | --- |
+| 1. Tests that name no worker | `spawn_on`, `outstanding_on` and work stealing go out of every test that asks for something else. The 28 that ask only about the present design [say so](#what-the-trial-showed) already | The rest passes on the prototype through its test shim |
+| 2. Callers use what both cores offer | The demo loses its options for the driver and stealing. **`HyperExecutor::on_worker` and HTTP `serve` keep `spawn_on`,** because without it they would be slower until the replacement. On the new core it is a plain `spawn` | No other caller outside of `ritsu` names a worker or an `IoDriver` |
+| 3. Missing features in the prototype | A shutdown that lets tasks finish and one that does not wait. Its sockets get `PollState`, `into_inner` and `SocketBuilder` | The tests of `ritsu` for them pass on it |
+| 4. **`LocalExecutor`, and a foreign `block_on`. Open** | See [below](#open-a-thread-without-a-runtime) | No operation there is slower than on the present core |
+| 5. Move the files | `ritsu-core-proto/src` goes to `ritsu/src/core`, 9,200 lines. `ritsu` does not name them yet. The old crate stays as a [shell](#what-moves) that compiles them for its tests, Loom and Shuttle | Paths only. No proof, count or test changes |
+| 6. Rehearsal on a branch | The replacement, with all of CI, Windows and macOS, the soak and the baseline through `ritsu`. It is not merged, and it is rebased until the conditions are met | Its list of changed tests is read by somebody else |
+
+### Open: a thread without a runtime
+
+The new core gives an error where a socket or a timer waits on such a thread. The present core serves it, and nothing may get slower than there.
+
+| Form | State |
+| --- | --- |
+| The thread waits in an event queue of the new driver itself | **The way to go,** but not built. In a [trial](local-executor-new-core.md) it needs fewer calls and instructions than the present core for sockets and timers. A socket that moves to another executor while the first one is idle failed there. Counts on Linux and Windows and the proof are missing |
+| One runtime for the process, with one worker, that waits for it | **Not enough for `LocalExecutor`:** each wait changes the thread twice. A thread in a foreign `block_on` waits in no queue of ours, so something like it stays possible there |
+
+## The replacement
+
+One range of commits, pushed together, green at its end. `git revert` of the range takes it back.
+
+| Commit | What | Size |
+| --- | --- | --- |
+| 1. The switch, **the one to read** | `Runtime`, `Spawner`, handles, `Timer` and `Async` over the moved core. The signatures stay as they are | Some hundred lines. The [trial](#what-the-trial-showed) needed fewer than 800 with the choice between two cores |
+| 2. Delete the present core | Files that nobody names any more | 8,300 lines, no line changed |
+| 3. Its proofs, scripts, CI suites and measuring programs | See [what goes](#what-goes-with-it) | Mostly deleted. Those that read a deleted and a kept file are cut |
+| 4. Pages | runtime.md, io.md, time.md, platforms.md, the guide, the decision log | |
+
+- **Directly before it the last commit gets the tag `fixed-core`.** The tag is pushed at that time and not earlier.
+- **After it `ritsu` and its crates have version 0.2.0.** That is needed for the [comparison](#old-against-new-afterwards), not for a release.
+- Taking it back is simple while nothing is built on it. So for the first week changes of the public API wait.
+
+**After it,** one at a time: `spawn` returns the handle and no `Result`, scopes and limits become public, the names `spawn_on`, `spawn_preferred`, `on_worker`,
+`work_stealing` and `io_driver` go, and the shell keeps only the model builds.
 
 ## What moves
 
 | Now | Then |
 | --- | --- |
-| `ritsu-core-proto/src/*`, without the files below | `ritsu/src/moving/*`. `crate::` becomes `crate::moving::`, 40 places. The shell has a module of that name too |
-| Paths in the proofs, their three scripts, concurrent-types.txt and the lists of CI | New ones |
+| `ritsu-core-proto/src/*` | `ritsu/src/core/*`. `crate::` becomes `crate::core::` |
+| Paths in its proofs, their scripts, concurrent-types.txt and the lists of CI | New ones |
 | base.rs | One file in each crate with the same names. In `ritsu` its paths begin with `crate::` |
-| net.rs, udp.rs, unix.rs, split.rs, io.rs, supervise.rs | Not needed in `ritsu` once its own types can wait in the new driver |
-| The crate `ritsu-core-proto` | A shell that compiles the moved files by one path. Its tests, the Loom and Shuttle builds and `perf/baseline` stay as they are |
+| net.rs, udp.rs, unix.rs, split.rs, io.rs, supervise.rs | Not needed: the types of `ritsu` wait in the new driver |
+| The crate `ritsu-core-proto` | A shell. The simulated event queue is in `ritsu-check`, which depends on `ritsu`, and Cargo allows no cycle |
 
-The shell is needed: the simulated event queue is in `ritsu-check`, which depends on `ritsu` itself.
+## What goes with it
 
-## One name, two cores
+| Part | Goes | Lines |
+| --- | --- | ---: |
+| Scheduler and tasks | runtime.rs, and of `runtime/` reply, vacancy, returns, cleanup, shutdown, context | 2,255 |
+| `LocalExecutor` | Its use of the driver, and more or less of the rest by the form that is chosen | A part of 1,229 |
+| Driver on Linux and macOS | kqueue, linux, parked, parker, edge, readiness, worker, deadlines, the thread for timers. 1,021 are unit tests | 4,843 |
+| Proofs | Of 403 files 42 read a deleted one, 9,989 lines. 21 of them read nothing else and go. **The other 21 need a look each,** as some are about buffers, files and permits | 5,787 at least |
+| Scripts | vacancy-proof.py, drive-proof.py, driver-token.py, subscription.py, dispatch-cuts.py, shutdown-proof.py. Parts of temporal.sh, e2e.sh, sync-control.sh, buffer-control.sh, slot-control.sh | |
+| Suites of CI | The second one of a pair that only differs in the driver: stress-worker or stress-thread, demo-worker or demo-reactor. worker-stress and worker-tcp. Together up to 16 minutes of work | |
+| Features | `inline-readiness` | |
+| Tests | Eight files about drivers and stealing, 38 tests, and all others that say "Present core only" | |
+| Measuring programs in `perf` | Those that compare drivers, stealing or affinity. Their results stay | |
 
-| Type | With the feature | Without it |
-| --- | --- | --- |
-| `Runtime`, `Spawner` | Hold one core or the other | As now |
-| `RemoteTask`, `AbortHandle`, entries of `JoinSet` | Hold a handle of one core or the other | As now |
-| `JoinError` | One type. The new reason "scope full" is added | The same |
-| `Timer` and all of `time` | Registers where it is polled, as now. The new driver is a third place | As now |
-| `Async` and all sockets | Belong to the driver of the thread that makes them. A listener from `main` moves to the new one at its first wait there | As now |
-| `LocalExecutor`, `spawn_local` | The present code, also beside the new core | As now |
+Kept: `JoinSet`, groups, supervisor, channels, locks, files, io_uring, the blocking pool, processes, signals, the test clock, async-io for Windows and other systems.
 
-**Without the feature nothing changes, because none of this is compiled.** With it, the present core pays for each operation on a socket:
+## What changes for a program
 
-| Linux, Rust 1.101, [run](https://github.com/mkusaka/ritsu/actions/runs/52311974498) | Without | With |
-| --- | ---: | ---: |
-| System calls | | The same |
-| Instructions outside the kernel: a write and a read that succeed at once | 521 | 489 |
-| The same if the read has to wait | 3,559 | 3,686 |
-| Connect, accept and close | 2,910 | 3,092 |
-| Bytes of a socket / of the future of a read | 56 / 288 | 72 / 336 |
-
-**An operation tries first and looks at the drivers only if it has to wait.** The present core alone could do that too. On macOS, what `ritsu` does
-around the system call of an awaited read is then 80 instructions and not 146, and 99 and not 103 for a polled one. The first form of the trial looked before each attempt, and then
-the first row took 88 instructions more. All numbers of the present core are still taken without the feature, and those of the new one with
-the shell until step 5.
-
-## Public behaviour
-
-One source text serves both, because **the signatures stay in stage 2**. New signatures are stage 3.
-
-| Call | On the new core in stage 2 | Who is affected |
-| --- | --- | --- |
-| `spawn` | Returns `Ok` unless the runtime is closed or full | Nobody |
-| `capacity` | [One limit for the runtime](#the-limit-of-a-runtime): workers times capacity, set or default | Nobody. HTTP `serve`, `HyperExecutor` and the demo rely on a full runtime to slow down |
-| `spawn_on`, `spawn_preferred` | As `spawn`. A wrong index is still an error | `HyperExecutor::on_worker`, tests, `perf` |
-| `work_stealing`, `io_driver` | Ignored | The demo has options for both |
-| `outstanding_tasks`, `outstanding_on` | The live tasks, which each worker has listed | Demo metrics, tests |
-
-One difference stays: a source counts as ready only once its driver has seen the event. So the order of two sources, or of a source and a
-time limit, is that of the events. Code that promises more has to ask the system, as [signal.rs](../crates/ritsu/src/signal.rs) does.
-
-http, ws, tls and compat need no change to compile or run. The demo needs an option `--core`.
-
-## The limit of a runtime
-
-[Built in the prototype](task-core-prototype.md#a-limit-for-the-runtime) and off by default there. In stage 2 `capacity` sets it, and no limit
-has a name of its own, such as `unlimited()`.
-
-## What stage 1 still lacks
-
-| Missing | Least that is needed |
+| Public behaviour | |
 | --- | --- |
-| Shutdown that lets tasks finish, and one that does not wait | Refuse new tasks and wait until the lists are empty. Close and leave the threads |
-| Halves, `PollState`, `into_inner` and `SocketBuilder` over the new readiness | `PollState` keeps a ticket of the new table |
-| Timers and sockets while all workers are blocked | **Open**, see [below](#decided-and-open). A test for each shows it with one worker |
+| A task can go on in another thread after each `await` | Its future was already `Send`. A library that keeps something of the thread across an `await` needs `spawn_local` |
+| A blocked worker does not stop the tasks beside it | Programs that relied on the order of one worker lose it |
+| `capacity` | One [limit for the runtime](task-core-prototype.md#a-limit-for-the-runtime), workers times capacity, set or default. No limit only by a name |
+| `spawn_on`, `spawn_preferred` | As `spawn`, until they go. A wrong index is still an error |
+| `work_stealing`, `io_driver` | Ignored, until they go |
+| More than 64 workers | An error from `build`. The default stops at 64 |
+| `outstanding_tasks`, `outstanding_on` | Tasks that live, by the worker that has listed them |
+| The order of two sources, or of a source and a time limit | That of the events. A source is ready once its driver has seen the event, so code that promises more asks the system, as [signal.rs](../crates/ritsu/src/signal.rs) does |
+| CPU and p99 | No worse than now where the [conditions](#conditions) look. Other loads can be, see the [report](task-core-report.md) |
 
-**At most 64 workers.** `build` gives an error for more, and for a name with a NUL byte, as in `ritsu`. The default of `ritsu` is one
-worker for each unit of `available_parallelism`, so with this core it has to stop at 64.
+## What falls away from the earlier plan
 
-**Windows is done:** the prototype has the level of `ritsu` there, see [platforms](platforms.md#the-new-core-on-windows). Its sockets are those
-of `ritsu` with async-io. Timers are later than in `ritsu` until the rules for sleeping workers change. A queue with IOCP can come later.
+- The type over both cores and its branch in each handle, the feature `moving-core`, `RITSU_CORE`.
+- The choice of the driver for each socket. It took 16 bytes for each and 127 instructions more for a read that has to wait.
+- The second run of all tests: 9 minutes for a push and 26 a day, by estimate.
+- Two forms of `JoinSet` behind one name.
 
-## Tests, proofs and CI
+**Try first stays as an idea.** The new core already tries an operation before it registers a new source. An operation that looks at its place only when it has
+to wait took 489 instructions in the trial against 521 for a write and a read that succeed at once.
 
-Minutes are estimates from today's suites. The limits are about nine minutes for a job and few jobs.
+What is lost: going back by a switch, and a time in which a user can compare both cores without another checkout.
 
-| What | How | More for a push | More for the daily run |
-| --- | --- | ---: | ---: |
-| Tests of all crates | One build with the feature, run twice. The present suite without it stays | 4 | 4 |
-| Stress | `stress-moving` beside the two that exist | 2 | 5 |
-| Demo with load and restarts | A third run | 0 | 7 |
-| Soak test of `ritsu` | A second run with the variable | 0 | 3 |
-| Miri for tasks | The histories, now started by hand | 0 | 4 |
-| Windows and macOS | The tests a second time | 1 and 2 | 1 and 2 |
-| Proofs, Loom, Shuttle | The same files at new paths. No second run | 0 | 0 |
-| **Sum** | One more Linux job for a push | **9** | **26** |
+## Old against new afterwards
 
-Everything takes 86 minutes in 9 jobs today. Tests that only ask about the old design, such as pinning, get a list
-with a reason for each. A test that is on the list and passes is an error, so the list cannot grow stale.
+`perf/baseline` builds both into one program: the new one by its path, the old one from a checkout of the tag, as
+`fixed = { package = "ritsu", path = "…" }`. So they still run in the same job on the same host, next to Tokio.
 
-## The trials
+**Tried on 2026-12-29** with `ritsu` and ritsu-http of two commits:
 
-Tasks, timers and sockets ran on the new core behind the names of `ritsu`, with a simple form of the limit. A variable chose the core.
-
-| Tests | Present core, feature on | New core |
-| --- | ---: | ---: |
-| `ritsu`, macOS | 900 of 900 | 872 |
-| http, ws, tls, compat, demo, stress, macOS, first form | 409 of 409 | 406 |
-| `ritsu` with io_uring, http, ws, tls, compat, Linux | 1,216 of 1,216 | 1,186 |
-
-What is left of the 63 failures of the first trial:
-
-| Class | State |
+| Way | Result |
 | --- | --- |
-| Expect a full runtime, 30 | Pass, since the runtime has a limit |
-| Expect the old core, 28 and later 4 more | Those that check more than the place have a second form that names no worker and passes on both cores. The others say "Present core only" and why |
-| Real gaps, 3 | Fixed: a poll after a shutdown had given a worker up, in two tests. The names of stuck tasks are there, but the trial does not pass them on |
-| All workers blocked, 2 | Open |
+| Checkout and different version numbers | Both runtimes run in one program |
+| Checkout and the same version number | Cargo refuses: a lock file cannot tell the two apart |
+| A Git dependency on the tag | Cargo refuses: this repository has SHA-256 names, which its Git library does not know |
 
-**In the trial `ritsu` wraps the tasks, which can hide a fault of the new core.** So the tests of cleanup, stealing and shutdown also ran
-straight on the prototype. That found three more gaps, all fixed: it reported the panic of a destructor and not that of the poll before it, a
-shutdown with a very long limit panicked, and a handle could not be printed. What still fails there needs a graceful shutdown or a certain
-worker.
+The tests of the old core are not run again after the replacement. Its last complete run is that of the tag.
 
-Eight runs of all tests showed five that fail only sometimes. Four expect a certain worker. The fifth was a fault of the trial and is a
-rule for step 3: **the runtime refuses new tasks before it cancels the old ones.** Otherwise a spawn that waits can get the place of a
-cancelled task, and does not return its future.
+## What the trial showed
 
-In the other crates two tests count the capacity of one worker, and one expects the name of a stuck task.
+Tasks, timers and sockets ran on the new core behind the names of `ritsu`, in a throwaway copy, first with the choice between both cores.
 
-| Other question | Answer |
-| --- | --- |
-| One text for `ritsu`, the shell and its Loom and Shuttle builds | Compiles. 58 of 60 chosen tests of the shell passed, two were stopped by a limit of 30 s that is too short for them |
-| Proofs on the moved text | Readiness and task state pass. The rights of a task need a module around the file. The one for sleeping was not finished |
-| Windows | Compiles, before sockets were added. The prototype itself runs there since |
+| Tests on the new core | Passed |
+| --- | ---: |
+| `ritsu`, macOS | 872 of 900 |
+| http, ws, tls, compat, demo, stress, macOS, first form | 406 of 409 |
+| `ritsu` with io_uring, http, ws, tls, compat, Linux | 1,186 of 1,216 |
 
-## Steps
-
-| Step | Taken back by | Stop if |
-| --- | --- | --- |
-| 1. Move the files, keep the shell. `ritsu` does not name them yet | A revert, paths only | A proof or count changes |
-| 2. The missing shutdowns | A revert each | |
-| 3. The feature, `Core`, tasks and timers behind the names. **`ShutdownTimeout` takes the names of stuck tasks from `Stuck::task_names`.** The trial dropped them, and two tests show that. The second test run and the list | Switching the feature off | A test without the feature changes, or the list has an entry without a reason |
-| 4. Sockets in the new driver. They share one type, so all kinds move at once. An operation of either core then [tries first](#one-name-two-cores). **For the present core that is a change, so the owner decides about it here** | A revert. Then they wait with the reactor thread | More locks, calls or bytes than the shell |
-| 5. The demo, stress and soak runs. Then measure through `ritsu` in place of the shell | Leaving the option out | More than 1.03 of the shell in CPU or p99 |
-
-## Decided and open
-
-| Question | Answer |
-| --- | --- |
-| Who chooses the core? | The program. The feature makes it available |
-| Does `capacity` limit the runtime? | Yes, also by default. No limit only by name |
-| Timers and sockets while all workers are blocked | **Open.** A [design](task-core-blocked.md) waits for the owner. See the [report](task-core-report.md#what-adoption-costs) |
-| [`LocalExecutor`](local-executor-new-core.md) | Stays on the present driver in stage 2. **Stage 5 can delete that driver only once `LocalExecutor` no longer needs it** |
+- **28 of `ritsu` expected the old core.** Those that check more than the place have a second form since. The others say "Present core only" and why.
+- Two failed because all workers were blocked, see the [conditions](#conditions). Two count the capacity of one worker, and one expects the name of a stuck task.
+- **Rule for the switch: the runtime refuses new tasks before it cancels the old ones.** Otherwise a spawn that waits can get the place of a cancelled task, and
+  does not return its future.
+- `ShutdownTimeout` takes the names of stuck tasks from `Stuck::task_names`. The trial dropped them, and two tests show that.
+- **A wrapper around the tasks can hide a fault of the core.** So the tests of cleanup, stealing and shutdown also ran straight on the prototype, which found three more
+  gaps, all fixed.
+- http, ws, tls and compat needed no change to compile or run.
+- One text compiles in `ritsu`, the shell and its Loom and Shuttle builds. The proofs of readiness and task state pass on the moved text. That of the rights
+  of a task needs a module around the file. **That of the sleep was not finished.**

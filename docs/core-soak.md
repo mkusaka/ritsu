@@ -3,7 +3,8 @@
 `core_soak` puts mixed load on a task core and looks after every round whether anything is left.
 It exists because the paths of the new core for `Spread::Shortest` and `Spread::Home` are new and
 nothing had run them for longer than a benchmark. Both cores run the same
-[load](../crates/ritsu-compat/examples/core_soak/load.rs), so stage 2 can compare them.
+[load](../crates/ritsu-compat/examples/core_soak/load.rs), so they can be compared until the
+[replacement](task-core-stage2.md).
 
 ```sh
 cargo +stable build --release --locked -p ritsu-compat --all-features \
