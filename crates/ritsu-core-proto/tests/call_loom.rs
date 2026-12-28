@@ -7,7 +7,7 @@ use loom::thread::JoinHandle;
 mod sys {
     pub(crate) use loom::sync;
 }
-#[path = "../src/duty.rs"]
+#[path = "../src/sleep.rs"]
 mod duty;
 // The model has no registered measurement threads.
 #[cfg(feature = "counters")]
@@ -16,9 +16,9 @@ mod metrics {
 }
 #[path = "../src/marks.rs"]
 mod marks;
-use duty::{Duty, Note, Sleeper};
+use duty::{Duty, Sleeper};
 use loom::sync::Arc;
-use marks::{Me, RingAt};
+use marks::Me;
 
 struct Worker {
     duty: Arc<Duty>,
@@ -36,7 +36,7 @@ impl Sleeper for Worker {
     fn waits_at(&mut self, _: &mut Me, _: usize) -> bool {
         false
     }
-    fn wait(&mut self, me: &mut Me, _: bool, _: bool) {
+    fn wait(&mut self, me: &mut Me) {
         self.sleeps += 1;
         if self.sleeps == 1 {
             return;
@@ -45,19 +45,13 @@ impl Sleeper for Worker {
         // If its bit was taken, then it is woken. Otherwise others can still call it.
         assert!(!self.duty.is_asleep(me.worker()) || self.duty.call(&mut None).is_some());
     }
-    fn has_events(&mut self) -> bool {
-        false
-    }
-    fn deliver(&mut self, _: &mut Me, _: bool) {}
-    fn patrol(&mut self, _: &mut Me) {}
-    fn ring(&mut self, _: RingAt) {}
-    fn note(&mut self, _: Note) {}
+    fn awake(&mut self) {}
 }
 
 #[test]
 fn a_worker_that_sleeps_does_not_count_as_searching() {
     loom::model(|| {
-        let (duty, mut places) = Duty::new(1, false);
+        let (duty, mut places) = Duty::new(1);
         let duty = Arc::new(duty);
         let here = duty.clone();
         let caller = loom::thread::spawn(move || {
@@ -69,7 +63,7 @@ fn a_worker_that_sleeps_does_not_count_as_searching() {
             caller: Some(caller),
             sleeps: 0,
         };
-        duty.sleep(&mut places[0], &mut worker);
-        duty.sleep(&mut places[0], &mut worker);
+        duty.sleep(&mut places[0], &mut worker, false);
+        duty.sleep(&mut places[0], &mut worker, false);
     });
 }

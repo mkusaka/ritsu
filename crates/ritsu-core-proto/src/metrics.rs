@@ -206,6 +206,7 @@ pub(crate) enum Wake {
     Timer,
     Task,
     Spare,
+    #[allow(dead_code, reason = "reserved for comparison with the worker watcher")]
     Look,
     Stop,
     #[allow(dead_code)] // Reserved until the dedicated lookout is wired.

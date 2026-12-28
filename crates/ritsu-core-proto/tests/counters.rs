@@ -6,7 +6,7 @@
 #![cfg(all(feature = "counters", not(miri)))]
 use ritsu_core_proto::{
     net::TcpListener,
-    runtime::{counts, Builder, Spread},
+    runtime::{counts, Builder},
     source::sleep,
     unix::UnixStream,
 };
@@ -105,19 +105,12 @@ fn a_duplicate_of_a_dropped_source_wakes_nobody() {
     });
 }
 
-/// Many timers end together while all workers have work. Only the variants for that give some of
-/// their tasks to another worker.
+/// Delivery no longer redistributes batches, even when many timers end together.
 #[test]
-fn only_a_spread_batch_goes_to_other_workers() {
+fn delivery_does_not_push_batches() {
     alone(|| {
-        for spread in [
-            Spread::Own,
-            Spread::Stay,
-            Spread::Surplus,
-            Spread::Shortest,
-            Spread::Home,
-        ] {
-            let runtime = Builder::new(3).spread(spread).build().unwrap();
+        for _ in 0..5 {
+            let runtime = Builder::new(3).build().unwrap();
             let before = count("pushed");
             let work = || async {
                 for _ in 0..50 {
@@ -133,8 +126,7 @@ fn only_a_spread_batch_goes_to_other_workers() {
                 }
             });
             drop(runtime);
-            let gives = matches!(spread, Spread::Surplus | Spread::Shortest | Spread::Home);
-            assert_eq!(count("pushed") > before, gives, "{spread:?}");
+            assert_eq!(count("pushed"), before);
         }
     });
 }

@@ -32,6 +32,21 @@ pub struct Queue {
 pub type Buffer = Vec<epoll::Event>;
 
 impl Queue {
+    // Only the lookout observes children. Level triggering covers full batches.
+    pub fn observe(&self, child: &Self, key: u64, add: bool) {
+        if add {
+            epoll::add(
+                &self.epoll,
+                &child.epoll,
+                EventData::new_u64(key),
+                EventFlags::IN,
+            )
+            .expect("observe epoll");
+        } else {
+            epoll::delete(&self.epoll, &child.epoll).expect("forget epoll");
+        }
+    }
+
     pub fn new() -> io::Result<Self> {
         let epoll = epoll::create(epoll::CreateFlags::CLOEXEC)?;
         let bell = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;

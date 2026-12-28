@@ -12,7 +12,7 @@ use ritsu_check::{
     simulate, simulate_stalls, Rng,
 };
 use ritsu_core_shuttle::{
-    runtime::{block_on, Builder, Runtime, Spawner, Spread},
+    runtime::{block_on, Builder, Runtime, Spawner},
     source::{sleep, Io, Side},
 };
 use shuttle::thread;
@@ -243,13 +243,6 @@ impl Program {
 /// Code stops only in `places`, and is slow in any. `end` is a shutdown in the middle.
 fn program(world: &World, mut rng: Rng, places: &[&[Place]], end: bool) {
     let workers = 2 + rng.below(3);
-    let spread = [
-        Spread::Own,
-        Spread::Stay,
-        Spread::Surplus,
-        Spread::Shortest,
-        Spread::Home,
-    ][rng.below(5)];
     // Without the shutdown one worker at least is left for the others.
     let stops = 1 + rng.below(if end { workers } else { workers - 1 });
     let slow = rng.below(3);
@@ -270,7 +263,7 @@ fn program(world: &World, mut rng: Rng, places: &[&[Place]], end: bool) {
     // for a waker that stops, and this is documented.
     let sleeps = !(places.iter()).any(|(place, pace)| *pace == Stops && DRIVER.contains(place));
     let tasks = 1 + rng.below(5);
-    let mut builder = Builder::new(workers).spread(spread);
+    let mut builder = Builder::new(workers);
     if full {
         // Room for the tasks and for some children.
         builder = builder.limit(2 * (tasks + places.len()) + rng.below(8));
@@ -289,7 +282,7 @@ fn program(world: &World, mut rng: Rng, places: &[&[Place]], end: bool) {
         kept: Vec::new(),
         peers: Vec::new(),
     };
-    let about = format!("{workers} workers, {spread:?}, {tasks} tasks, {places:?}, full {full}");
+    let about = format!("{workers} workers, {tasks} tasks, {places:?}, full {full}");
     clock.expect(format!("code outside is not held up. {about}"));
     let judged: Vec<_> = (0..tasks)
         .map(|_| {
@@ -390,11 +383,9 @@ simulate_stalls!(
 simulate!(the_driver_hides_no_task, (600, 4), CALM, |world, rng| {
     program(&world, rng, &[&DRIVER], false)
 });
-// Known: the worker that watches the others delivers events before it hands the watch on. If a waker
-// stops it there, the others sleep without a limit, and nobody helps a task behind a stuck worker.
+// Delivery cannot take the lookout away from the other workers.
 simulate!(
-    #[should_panic(expected = "not kept: a task goes on while the watcher is in a waker")]
-    known_a_waker_takes_the_watch_along,
+    a_waker_cannot_take_the_watch_along,
     (100, 4),
     CALM,
     |world, _| {
@@ -476,10 +467,9 @@ simulate!(
 
 // All workers are busy or have stopped, and a task lies behind each that has. The documented time
 // to find those is about 2 ms for any number of workers. Some orders take 3 ms with one that has
-// stopped. Known: each more adds a millisecond.
+// stopped. More stalled workers must not add a scan each.
 simulate!(
-    #[should_panic(expected = "a task waited")]
-    known_the_time_to_find_a_task_grows_with_the_workers,
+    help_does_not_take_one_scan_per_stalled_worker,
     (30, 4),
     CALM,
     |world, rng| {

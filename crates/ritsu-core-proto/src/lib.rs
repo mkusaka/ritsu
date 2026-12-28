@@ -13,7 +13,7 @@ pub mod closing;
 #[path = "../../ritsu/src/io/datagram.rs"]
 mod datagram;
 mod driver;
-mod duty;
+mod sleep;
 #[cfg(all(unix, not(ritsu_model)))]
 mod future {
     //! The names that the files of `ritsu` use, see `io`.
@@ -29,7 +29,7 @@ pub mod metrics;
 #[cfg(all(unix, not(ritsu_model)))]
 pub mod net;
 mod park;
-pub mod place;
+// place.rs and duty.rs remain inputs to the historical Verus clients only.
 mod probe;
 #[cfg(all(unix, not(ritsu_model)))]
 #[path = "../../ritsu/src/process.rs"]

@@ -8,7 +8,7 @@ use ritsu_check::{
 };
 use ritsu_core_shuttle::{
     local::spawn_local,
-    runtime::{block_on, Builder, Runtime, Spawner, Spread},
+    runtime::{block_on, Builder, Runtime, Spawner},
     source::{sleep, Io, Side},
     task::{Handle, JoinError},
 };
@@ -314,8 +314,7 @@ simulate!(
     |world, rng| {
         let mut rng = rng;
         let workers = 2 + rng.below(2);
-        let spread = [Spread::Surplus, Spread::Shortest, Spread::Home][rng.below(3)];
-        let builder = Builder::new(workers).spread(spread).watch(None);
+        let builder = Builder::new(workers).watch(None);
         let runtime = builder.build().unwrap();
         let alive = Arc::new(AtomicUsize::new(0));
         for _ in 0..4 {

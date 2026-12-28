@@ -2,7 +2,7 @@
 #![cfg(not(miri))]
 use ritsu_core_proto::{
     net::{TcpListener, TcpStream},
-    runtime::{Builder, Spawner, Spread},
+    runtime::{Builder, Spawner},
     source::sleep,
 };
 use std::{
@@ -206,15 +206,9 @@ fn many_timers_fire_in_time() {
 /// Many events at once, while one worker is blocked again and again.
 #[test]
 fn a_batch_of_events_reaches_every_task() {
-    for spread in [
-        Spread::Own,
-        Spread::Stay,
-        Spread::Surplus,
-        Spread::Shortest,
-        Spread::Home,
-    ] {
+    for _ in 0..5 {
         within(move || {
-            let runtime = Builder::new(3).spread(spread).build().unwrap();
+            let runtime = Builder::new(3).build().unwrap();
             let (send, address) = mpsc::channel();
             runtime.spawn(serve(send)).detach();
             let address = address.recv().unwrap();
@@ -251,9 +245,9 @@ fn a_waker_that_blocks_does_not_hold_a_ready_task() {
             thread::sleep(Duration::from_millis(400));
         }
     }
-    for spread in [Spread::Own, Spread::Shortest] {
+    for attempt in 0..2 {
         within(move || {
-            let runtime = Builder::new(2).spread(spread).build().unwrap();
+            let runtime = Builder::new(2).build().unwrap();
             let polls: Vec<_> = (0..2).map(|_| Arc::new(AtomicUsize::new(0))).collect();
             for one in &polls {
                 let polls = one.clone();
@@ -283,7 +277,7 @@ fn a_waker_that_blocks_does_not_hold_a_ready_task() {
                 .iter()
                 .zip(&before)
                 .all(|(after, before)| after > before);
-            assert!(went_on, "{spread:?}: {before:?}, then {after:?}");
+            assert!(went_on, "{attempt}: {before:?}, then {after:?}");
         });
     }
 }
@@ -308,17 +302,11 @@ fn a_waker_that_blocks_does_not_hide_other_tasks() {
             self.1.wake_by_ref();
         }
     }
-    for spread in [
-        Spread::Own,
-        Spread::Stay,
-        Spread::Surplus,
-        Spread::Shortest,
-        Spread::Home,
-    ] {
+    for attempt in 0..5 {
         // Which worker keeps which timer varies, and with it the order. Try until one was before.
         let judged = (0..20).any(|_| {
             within(move || {
-                let runtime = Builder::new(2).spread(spread).build().unwrap();
+                let runtime = Builder::new(2).build().unwrap();
                 let (began, blocked) = mpsc::channel();
                 let (ran, times) = mpsc::channel();
                 runtime.block_on(async {
@@ -366,10 +354,10 @@ fn a_waker_that_blocks_does_not_hide_other_tasks() {
                 let Some(most) = waits.iter().max() else {
                     return false;
                 };
-                assert!(*most < Duration::from_millis(200), "{spread:?}: {waits:?}");
+                assert!(*most < Duration::from_millis(200), "{attempt}: {waits:?}");
                 true
             })
         });
-        assert!(judged, "{spread:?}: nobody was woken before the waker");
+        assert!(judged, "{attempt}: nobody was woken before the waker");
     }
 }

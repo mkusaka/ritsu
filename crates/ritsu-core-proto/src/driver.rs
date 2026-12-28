@@ -1,127 +1,122 @@
-//! Turns events and deadlines into wakes, and lets workers sleep.
-//!
-//! The runtime has one event queue of the kernel, with all sources and timers. One worker
-//! at a time has the role to wait in it. The others wait for their own bell.
-//!
-//! - Every worker that goes to sleep takes the role if it is free and there are sources or
-//!   timers. Whoever adds one looks whether somebody has the role, and calls a sleeper if not.
-//! - A worker leaves the role before it runs a task. If that takes long, a sleeper whose
-//!   limit ends takes the role. See `duty`, which `proofs/watch.rs` covers.
-//!
-//! The steps of a sleep are in `duty`. Here is what each of them does with the kernel.
+//! One queue per worker. Fetch and publish under one shard's gate; claim
+//! individual callbacks from the published batch without holding the gate.
 use crate::{
-    duty::Duty,
-    marks::{Attend, Me, RingAt, Use, Wake},
+    marks::Wake,
     runtime::{count, lock_counted, Count},
     slab::Slab,
+    sleep::Duty,
+    source::{Place, Readiness},
     sys::{
         self,
         events::{Buffer, Queue},
         sync::{
-            atomic::{AtomicBool, Ordering::SeqCst},
+            atomic::{
+                AtomicBool, AtomicUsize,
+                Ordering::{Relaxed, SeqCst},
+            },
             Mutex, MutexGuard,
         },
         Event,
     },
     task::Later,
+    timers::{self, Timers},
 };
-use std::{collections::BTreeMap, io, sync::Arc, task::Waker, time::Instant};
-
-pub(crate) use crate::timers::Alarm;
-use crate::{
-    source::{Place, Readiness},
-    timers::Timers,
+use std::{
+    collections::{BTreeMap, VecDeque},
+    io,
+    sync::Arc,
+    task::Waker,
+    time::Instant,
 };
+mod lookout;
+use lookout::Lookout;
 
-/// The sleep of a worker that does not wait in the event queue.
-#[cfg(not(any(ritsu_model = "shuttle", all(not(ritsu_model), target_os = "macos"))))]
-#[derive(Default)]
-struct Bell {
-    lock: Mutex<()>,
-    rung: sys::sync::Condvar,
-}
-#[cfg(not(any(ritsu_model = "shuttle", all(not(ritsu_model), target_os = "macos"))))]
-impl Bell {
-    fn new() -> io::Result<Self> {
-        Ok(Self::default())
-    }
-
-    fn wait(&self, is_parked: impl Fn() -> bool, deadline: Option<Instant>, _: &mut Scratch) {
-        let limit = deadline.map(|due| due.saturating_duration_since(sys::time::now()));
-        let mut guard = self.lock.lock().unwrap();
-        while is_parked() {
-            match limit {
-                None => guard = self.rung.wait(guard).unwrap(),
-                Some(limit) => {
-                    drop(self.rung.wait_timeout(guard, limit).unwrap());
-                    break;
-                }
-            }
-        }
-    }
-
-    fn ring(&self) {
-        // The lock is held from the look at the token to the sleep.
-        drop(self.lock.lock().unwrap());
-        self.rung.notify_one();
-    }
-}
-
-/// An event queue without sources, one descriptor for each worker.
-///
-/// On macOS a condition variable with a limit ended up to 160 ms late, and the watcher has a
-/// limit of a millisecond. In Shuttle it never times out, while a queue sleeps by the clock of
-/// the simulated world.
-#[cfg(any(ritsu_model = "shuttle", all(not(ritsu_model), target_os = "macos")))]
-struct Bell(Queue);
-#[cfg(any(ritsu_model = "shuttle", all(not(ritsu_model), target_os = "macos")))]
-impl Bell {
-    fn new() -> io::Result<Self> {
-        Queue::new().map(Self)
-    }
-
-    /// A ring stays in the queue until a wait takes it. One that comes after the limit ends
-    /// a later wait early, so this looks at the token again.
-    fn wait(&self, is_parked: impl Fn() -> bool, deadline: Option<Instant>, scratch: &mut Scratch) {
-        while is_parked() {
-            let (raw, events) = (&mut scratch.raw, &mut scratch.events);
-            self.0.wait(raw, events, false, || None, deadline);
-            if deadline.is_some_and(|due| due <= sys::time::now()) {
-                break;
-            }
-        }
-    }
-
-    fn ring(&self) {
-        self.0.notify();
-    }
-}
-
+// Low 24 bits name the slot. The serial is unique across shards and
+// starts at one (zero belongs to the kernel bell).
+const SLOT_BITS: u32 = 24;
+const SLOT_MASK: u64 = (1 << SLOT_BITS) - 1;
 struct Sources {
-    live: Slab<(u64, Arc<Readiness>, Use)>,
-    /// Numbers are never repeated, so a stale key cannot reach a new source.
+    live: Slab<(u64, Arc<Readiness>)>,
     next: u64,
 }
+#[derive(Clone, Copy)]
+pub(crate) struct Alarm(usize, timers::Alarm);
 
-const SLOT_BITS: u32 = 24;
-
-/// Neighbours on one cache line would slow each other down.
 #[repr(align(128))]
-struct OwnLine<T>(T);
-
-pub(crate) struct Driver {
-    /// Who sleeps, and who waits in the queue.
-    pub(crate) duty: Duty,
+struct Shard {
     queue: Queue,
     sources: Mutex<Sources>,
-    timers: Timers<Use>,
-    bells: Box<[OwnLine<Bell>]>,
+    timers: Timers<()>,
+    used: AtomicUsize,
+    fetch: Mutex<()>,
+    pending: Mutex<VecDeque<Waker>>,
+}
+
+impl Shard {
+    fn new(index: usize) -> io::Result<Self> {
+        Ok(Self {
+            queue: Queue::new()?,
+            sources: Mutex::new(Sources {
+                live: Slab::default(),
+                next: index as u64 + 1,
+            }),
+            timers: Timers::new(0),
+            used: AtomicUsize::new(0),
+            fetch: Mutex::new(()),
+            pending: Mutex::default(),
+        })
+    }
+    fn sources(&self) -> MutexGuard<'_, Sources> {
+        lock_counted(&self.sources, Count::SourceLocks, Count::SourcesContended)
+    }
+    fn gather(&self, scratch: &mut Scratch, look: bool) {
+        self.queue.wait(
+            &mut scratch.raw,
+            &mut scratch.events,
+            look,
+            || self.timers.first(),
+            None,
+        );
+        #[cfg(feature = "counters")]
+        crate::metrics::fetched(scratch.events.len(), scratch.capacity);
+        scratch.received = !scratch.events.is_empty();
+        if scratch.received {
+            let sources = self.sources();
+            for event in scratch.events.drain(..) {
+                if let Some((serial, source)) = sources.live.get((event.key & SLOT_MASK) as u32) {
+                    if *serial == event.key >> SLOT_BITS {
+                        scratch.ready.push((event, source.clone()));
+                    }
+                }
+            }
+            drop(sources);
+            for (event, source) in scratch.ready.drain(..) {
+                source.set(&event, |waker| scratch.wakers.push(waker));
+            }
+        }
+        let before = scratch.wakers.len();
+        self.timers.take_due(&mut scratch.wakers, |()| {
+            self.used.fetch_sub(1, SeqCst);
+        });
+        scratch.expired = scratch.wakers.len() > before;
+        if !scratch.wakers.is_empty() {
+            self.pending
+                .lock()
+                .unwrap()
+                .extend(scratch.wakers.drain(..));
+        }
+    }
+}
+
+pub(crate) struct Driver {
+    pub(crate) duty: Duty,
+    shards: Box<[Shard]>,
+    next: AtomicUsize,
+    lookout: Lookout,
     closed: AtomicBool,
-    /// Where sources went on after this was closed, by their keys here.
     moved: Mutex<BTreeMap<u64, Arc<Place>>>,
 }
 
-/// Memory that one worker uses again and again.
 pub(crate) struct Scratch {
     #[cfg(feature = "counters")]
     capacity: usize,
@@ -129,6 +124,8 @@ pub(crate) struct Scratch {
     events: Vec<Event>,
     ready: Vec<(Event, Arc<Readiness>)>,
     wakers: Vec<Waker>,
+    received: bool,
+    expired: bool,
 }
 impl Scratch {
     pub(crate) fn new(events: usize) -> Self {
@@ -139,319 +136,226 @@ impl Scratch {
             events: Vec::new(),
             ready: Vec::new(),
             wakers: Vec::new(),
+            received: false,
+            expired: false,
         }
     }
 }
-
 impl Driver {
     pub(crate) fn new(workers: usize, duty: Duty) -> io::Result<Self> {
         Ok(Self {
             duty,
-            queue: Queue::new()?,
-            sources: Mutex::new(Sources {
-                live: Slab::default(),
-                next: 0,
-            }),
-            timers: Timers::new(workers),
-            bells: (0..workers)
-                .map(|_| Bell::new().map(OwnLine))
-                .collect::<io::Result<_>>()?,
+            shards: (0..workers).map(Shard::new).collect::<io::Result<_>>()?,
+            next: AtomicUsize::new(0),
+            lookout: Lookout::new()?,
             closed: AtomicBool::new(false),
             moved: Mutex::default(),
         })
     }
-
     pub(crate) fn moved(&self) -> MutexGuard<'_, BTreeMap<u64, Arc<Place>>> {
         self.moved.lock().unwrap()
     }
-
-    fn sources(&self) -> MutexGuard<'_, Sources> {
-        lock_counted(&self.sources, Count::SourceLocks, Count::SourcesContended)
+    pub(crate) fn used(&self, me: usize) -> bool {
+        self.shards[me].used.load(SeqCst) != 0
     }
-
-    /// Deliver what `wait` returned, then the timers that are due. Wakers run without
-    /// a lock.
-    pub(crate) fn deliver(&self, scratch: &mut Scratch) {
-        if !scratch.events.is_empty() {
-            #[cfg(feature = "counters")]
-            crate::metrics::useful();
-            let sources = self.sources();
-            for event in scratch.events.drain(..) {
-                let slot = (event.key & ((1 << SLOT_BITS) - 1)) as u32;
-                match sources.live.get(slot) {
-                    Some((number, source, _)) if *number == event.key >> SLOT_BITS => {
-                        scratch.ready.push((event, source.clone()));
-                    }
-                    // The source was removed after the kernel reported it.
-                    _ => {}
-                }
-            }
-            drop(sources);
-            for (event, source) in scratch.ready.drain(..) {
-                source.set(&event, |waker| scratch.wakers.push(waker));
-            }
-        }
-        let end = |one| self.duty.remove(one);
-        self.timers.take_due(&mut scratch.wakers, end);
-        #[cfg(feature = "counters")]
-        if !scratch.wakers.is_empty() {
-            crate::metrics::useful();
-        }
-        for waker in scratch.wakers.drain(..) {
+    pub(crate) fn deliver(&self, me: usize) {
+        let pending = &self.shards[me].pending;
+        loop {
+            let next = pending.lock().unwrap().pop_front();
+            let Some(waker) = next else { break };
             crate::task::call(waker);
         }
     }
-
-    /// Call a sleeper if there can be events and nobody waits for them. `by` comes from the one
-    /// who added a source or a timer.
-    pub(crate) fn attend(&self, mut by: Option<Attend>) {
-        if self.duty.needs_waiter(&mut by) {
-            count(Count::Handovers, 1);
-            if let Some(call) = self.duty.call(&mut by) {
-                count(Count::Calls, 1);
-                self.wake(call);
+    pub(crate) fn wait(
+        &self,
+        me: usize,
+        scratch: &mut Scratch,
+        _stopping: bool,
+        _queued: impl FnOnce() -> bool,
+    ) {
+        let shard = &self.shards[me];
+        let _gate = shard.fetch.lock().unwrap();
+        // A racing helper may have consumed the interrupt before we took
+        // the gate. Every task and shutdown interrupt first clears our bit.
+        if !self.duty.is_asleep(me) {
+            return;
+        }
+        count(Count::Sleeps, 1);
+        #[cfg(feature = "counters")]
+        crate::metrics::sleep(true, shard.timers.first().is_some(), false);
+        shard.gather(scratch, false);
+        #[cfg(feature = "counters")]
+        {
+            use crate::metrics::{wake, Wake};
+            wake(if _stopping {
+                Wake::Stop
+            } else if scratch.received {
+                Wake::Event
+            } else if scratch.expired {
+                Wake::Timer
+            } else if _queued() {
+                Wake::Task
+            } else {
+                Wake::Spare
+            });
+            if scratch.received || scratch.expired {
+                crate::metrics::useful();
             }
         }
     }
-
-    /// Wait in the queue, or for the bell of this worker, until it is rung, an event comes or a
-    /// timer or the limit is due.
-    pub(crate) fn wait(
-        &self,
-        worker: usize,
-        in_queue: bool,
-        limit: Option<Instant>,
-        scratch: &mut Scratch,
-    ) {
-        if in_queue {
-            // A timer that is added later and is due earlier moves the alarm or sets the token.
-            let (raw, events) = (&mut scratch.raw, &mut scratch.events);
-            self.queue
-                .wait(raw, events, false, || self.timers.first(), limit);
-            #[cfg(feature = "counters")]
-            crate::metrics::fetched(events.len(), scratch.capacity);
-        } else {
-            let is_parked = || self.duty.is_parked(worker);
-            self.bells[worker].0.wait(is_parked, limit, scratch);
-        }
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) fn before_wait(&self, events: bool, limit: Option<Instant>) {
-        let timer = events
-            && self
-                .timers
-                .first()
-                .is_some_and(|due| limit.is_none_or(|end| due <= end));
-        crate::metrics::sleep(events, timer, limit.is_some());
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) fn after_wait(
-        &self,
-        scratch: &Scratch,
-        limit: Option<Instant>,
-        stopping: bool,
-        queued: bool,
-    ) {
-        use crate::metrics::{wake, Wake};
-        wake(if stopping {
-            Wake::Stop
-        } else if !scratch.events.is_empty() {
-            Wake::Event
-        } else if self.has_events(scratch) {
-            Wake::Timer
-        } else if queued {
-            Wake::Task
-        } else if limit.is_some_and(|end| sys::time::now() >= end) {
-            Wake::Look
-        } else {
-            Wake::Spare
-        });
-    }
-
-    /// Whether the last wait has brought an event, or a timer is due.
-    pub(crate) fn has_events(&self, scratch: &Scratch) -> bool {
-        !scratch.events.is_empty()
-            || self
-                .timers
-                .first()
-                .is_some_and(|due| due <= sys::time::now())
-    }
-
-    pub(crate) fn ring(&self, ring: RingAt) {
-        if ring.in_queue {
-            self.queue.notify();
-        } else {
-            self.bells[ring.worker].0.ring();
-        }
-    }
-
     pub(crate) fn wake(&self, call: Wake) {
-        if let Some(ring) = self.duty.wake(call) {
-            self.ring(ring);
-        }
+        self.shards[call.worker].queue.notify();
     }
-
     pub(crate) fn unpark(&self, worker: usize) {
-        if let Some(ring) = self.duty.notify(worker) {
-            self.ring(ring);
+        if let Some(call) = self.duty.notify(worker) {
+            self.wake(call);
         }
     }
-
-    /// Deliver what is there without waiting, unless somebody waits for it already.
-    /// Returns whether it did. Then the caller delivers what came.
-    #[must_use]
-    pub(crate) fn look(&self, me: &mut Me, scratch: &mut Scratch) -> bool {
-        if !self.duty.take_role(me) {
-            #[cfg(feature = "counters")]
-            crate::metrics::add(66, 1);
-            return false;
-        }
-        self.queue
-            .wait(&mut scratch.raw, &mut scratch.events, true, || None, None);
-        self.duty.end_role(me);
-        #[cfg(feature = "counters")]
-        crate::metrics::fetched(scratch.events.len(), scratch.capacity);
-        true
+    pub(crate) fn look(&self, me: usize, scratch: &mut Scratch) -> bool {
+        let shard = &self.shards[me];
+        let _gate = shard.fetch.lock().unwrap();
+        shard.gather(scratch, true);
+        scratch.received || scratch.expired
     }
-
-    /// Whoever waits in the queue has to notice a new first timer. `current` is the worker
-    /// that calls this.
-    fn hasten(&self, current: Option<usize>) {
-        // Whoever takes the role later sees the timer.
-        let Some(waiter) = self.duty.waiter() else {
-            return;
-        };
-        if current == Some(waiter) {
-            return;
-        }
-        if !self.queue.set_alarm(|| self.timers.first()) {
-            self.unpark(waiter);
-        }
-    }
-
-    /// Returns the key of the source.
     pub(crate) fn add(
         &self,
         readiness: Arc<Readiness>,
         register: impl FnOnce(&Queue, u64) -> io::Result<()>,
     ) -> io::Result<u64> {
-        let mut sources = self.sources();
-        if self.closed.load(SeqCst) {
+        let index = self.next.fetch_add(1, Relaxed) % self.shards.len();
+        let shard = &self.shards[index];
+        let mut sources = shard.sources();
+        if self.is_closed() {
             return Err(io::Error::other("the runtime has ended"));
         }
-        sources.next += 1;
-        let number = sources.next;
-        assert!(number < 1 << (64 - SLOT_BITS), "source numbers are used up");
-        let (one, by) = self.duty.add();
-        let slot = sources.live.insert((number, readiness, one));
+        let serial = sources.next;
+        assert!(serial < 1 << (64 - SLOT_BITS), "source numbers are used up");
+        sources.next += self.shards.len() as u64;
+        shard.used.fetch_add(1, SeqCst);
+        let slot = sources.live.insert((serial, readiness));
         drop(sources);
         assert!(slot < 1 << SLOT_BITS, "too many sources");
-        let key = number << SLOT_BITS | u64::from(slot);
-        let registered = register(&self.queue, key);
+        let key = serial << SLOT_BITS | u64::from(slot);
+        let registered = register(&shard.queue, key);
         if registered.is_err() {
             self.remove(key);
         }
-        self.attend(Some(by));
         registered.map(|()| key)
     }
-
-    /// For a source whose descriptor nobody else has. The kernel forgets it at the close.
     pub(crate) fn remove(&self, key: u64) {
         self.remove_with(key, |_| ());
     }
-
-    /// `forget` tells the queue. **Call this before the descriptor is closed or handed out.** The
-    /// kernel finds an entry by the descriptor and the open file, so it cannot be deleted later. If
-    /// the file lives on in a duplicate, its events would wake a worker for nothing.
     pub(crate) fn remove_with(&self, key: u64, forget: impl FnOnce(&Queue)) {
-        let slot = (key & ((1 << SLOT_BITS) - 1)) as u32;
-        let removed = self.sources().live.remove(slot);
-        if let Some((_, _, one)) = removed {
-            forget(&self.queue);
-            self.duty.remove(one);
+        let serial = key >> SLOT_BITS;
+        let shard = &self.shards[((serial - 1) % self.shards.len() as u64) as usize];
+        let slot = (key & SLOT_MASK) as u32;
+        let mut sources = shard.sources();
+        if sources.live.get(slot).is_some_and(|(id, _)| *id == serial) {
+            let removed = sources.live.remove(slot);
+            drop(sources);
+            forget(&shard.queue);
+            shard.used.fetch_sub(1, SeqCst);
+            drop(removed);
         }
     }
-
-    /// Wake at `due`. Whoever waits in the queue is told if this is earlier than all
-    /// others.
     pub(crate) fn alarm(&self, current: Option<usize>, due: Instant, waker: Waker) -> Alarm {
-        let mut by = None;
-        let (alarm, first) = self.timers.add(current, due, waker, || {
-            let (one, attend) = self.duty.add();
-            by = Some(attend);
-            one
+        let index = current.unwrap_or(0);
+        let shard = &self.shards[index];
+        let (alarm, first) = shard.timers.add(None, due, waker, || {
+            shard.used.fetch_add(1, SeqCst);
         });
-        // Another store can have an earlier one.
-        if first && self.timers.first().is_none_or(|first| first >= due) {
-            self.hasten(current);
+        if first && current.is_none() && !shard.queue.set_alarm(|| shard.timers.first()) {
+            shard.queue.notify();
         }
-        // Only the first timer of a store can be the first thing that needs a waiter.
-        if by.is_some() {
-            self.attend(by);
-        }
-        alarm
+        Alarm(index, alarm)
     }
-
-    /// Replace the waker. Returns false if the timer has fired.
     pub(crate) fn renew(&self, alarm: Alarm, waker: &Waker) -> bool {
-        self.timers.renew(alarm, waker)
+        self.shards[alarm.0].timers.renew(alarm.1, waker)
     }
-
     pub(crate) fn cancel(&self, alarm: Alarm) {
-        if let Some(one) = self.timers.cancel(alarm) {
-            self.duty.remove(one);
+        let shard = &self.shards[alarm.0];
+        if shard.timers.cancel(alarm.1).is_some() {
+            shard.used.fetch_sub(1, SeqCst);
         }
     }
-
     #[cfg(ritsu_model)]
     pub(crate) fn describe(&self, worker: usize) -> String {
         self.duty.describe_seat(worker)
     }
-
     pub(crate) fn count_sources(&self) -> usize {
-        self.sources().live.iter().count()
+        self.shards
+            .iter()
+            .map(|s| s.sources().live.iter().count())
+            .sum()
     }
-
     pub(crate) fn count_timers(&self) -> usize {
-        self.timers.len()
+        self.shards.iter().map(|s| s.timers.len()).sum()
     }
-
-    /// How late the first timer is, if its time has passed.
     #[cfg(not(ritsu_model))]
     pub(crate) fn overdue(&self) -> Option<std::time::Duration> {
-        let late = sys::time::now().checked_duration_since(self.timers.first()?)?;
+        let first = self.shards.iter().filter_map(|s| s.timers.first()).min()?;
+        let late = sys::time::now().checked_duration_since(first)?;
         (!late.is_zero()).then_some(late)
     }
-
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(SeqCst)
     }
-
-    /// Nobody waits in the queue any more. The result wakes everything, so that it can see that.
     pub(crate) fn close(&self) -> Later {
         self.closed.store(true, SeqCst);
-        let sources: Vec<_> = {
-            let sources = self.sources();
-            sources
+        self.lookout.stop();
+        let mut wakers = Vec::new();
+        for shard in &self.shards {
+            let _gate = shard.fetch.lock().unwrap();
+            wakers.extend(shard.pending.lock().unwrap().drain(..));
+            shard.timers.take_all(&mut wakers);
+            let sources: Vec<_> = shard
+                .sources()
                 .live
                 .iter()
-                .map(|(_, source, _)| source.clone())
-                .collect()
-        };
-        let mut wakers = Vec::new();
-        self.timers.take_all(&mut wakers);
-        for source in sources {
-            let event = Event {
-                key: 0,
-                readable: true,
-                writable: true,
-                closed: true,
-                urgent: false,
-            };
-            source.set(&event, |waker| wakers.push(waker));
+                .map(|(_, source)| source.clone())
+                .collect();
+            for source in sources {
+                let event = Event {
+                    key: 0,
+                    readable: true,
+                    writable: true,
+                    closed: true,
+                    urgent: false,
+                };
+                source.set(&event, |waker| wakers.push(waker));
+            }
         }
         wakers.into_iter().collect()
+    }
+}
+
+#[cfg(all(test, not(ritsu_model)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_producer_rotates_and_stale_keys_cannot_remove_replacements() {
+        let driver = Driver::new(3, Duty::new(3).0).unwrap();
+        let add = |index: usize| {
+            driver
+                .add(Arc::default(), |queue, _| {
+                    assert!(std::ptr::eq(queue, &driver.shards[index].queue));
+                    Ok(())
+                })
+                .unwrap()
+        };
+        let old = add(0);
+        driver.remove(old);
+        let keys = [add(1), add(2), add(0)];
+        assert_ne!(old, keys[2]);
+        driver.remove_with(old, |_| panic!("stale removal"));
+        assert_eq!(driver.count_sources(), 3);
+        for key in keys {
+            driver.remove(key);
+        }
+        let error = driver.add(Arc::default(), |_, _| Err(io::Error::other("registration")));
+        assert!(error.is_err());
+        assert_eq!(driver.count_sources(), 0);
+        assert!((0..3).all(|i| !driver.used(i)));
     }
 }

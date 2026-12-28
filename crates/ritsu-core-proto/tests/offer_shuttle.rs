@@ -10,7 +10,7 @@ use shuttle::thread::JoinHandle;
 mod sys {
     pub(crate) use shuttle::sync;
 }
-#[path = "../src/duty.rs"]
+#[path = "../src/sleep.rs"]
 mod duty;
 // The model has no registered measurement threads.
 #[cfg(feature = "counters")]
@@ -19,8 +19,8 @@ mod metrics {
 }
 #[path = "../src/marks.rs"]
 mod marks;
-use duty::{Duty, Note, Sleeper};
-use marks::{Empty, Me, Pile, RingAt};
+use duty::{Duty, Sleeper};
+use marks::{Empty, Me, Pile};
 use shuttle::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -46,17 +46,11 @@ impl Sleeper for Looker {
         }
         found
     }
-    fn wait(&mut self, _: &mut Me, _: bool, _: bool) {
+    fn wait(&mut self, _: &mut Me) {
         let called = self.giver.take().unwrap().join().unwrap();
         assert!(called, "nobody has seen the other");
     }
-    fn has_events(&mut self) -> bool {
-        false
-    }
-    fn deliver(&mut self, _: &mut Me, _: bool) {}
-    fn patrol(&mut self, _: &mut Me) {}
-    fn ring(&mut self, _: RingAt) {}
-    fn note(&mut self, _: Note) {}
+    fn awake(&mut self) {}
 }
 
 #[test]
@@ -67,7 +61,7 @@ fn spare_work_and_a_worker_that_falls_asleep_see_each_other() {
         let counted = count.clone();
         let test = move || {
             counted.fetch_add(1, Relaxed);
-            let (duty, mut places) = Duty::new(2, false);
+            let (duty, mut places) = Duty::new(2);
             let duty = Arc::new(duty);
             let peer = Arc::new(Mutex::new(0));
             if old_offer {
@@ -83,7 +77,7 @@ fn spare_work_and_a_worker_that_falls_asleep_see_each_other() {
                 peer,
                 giver: Some(giver),
             };
-            duty.sleep(&mut places[0], &mut looker);
+            duty.sleep(&mut places[0], &mut looker, false);
         };
         shuttle::check_dfs(test, None);
         println!("{} orders", count.load(Relaxed));

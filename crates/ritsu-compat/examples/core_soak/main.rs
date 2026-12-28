@@ -2,13 +2,13 @@
 //!
 //! ```sh
 //! cargo run --release -p ritsu-compat --all-features --features ritsu-core-proto/diagnostics \
-//!     --example core_soak -- spread=home seconds=60
+//!     --example core_soak -- seconds=60
 //! ```
 //!
 //! | Argument | Default | |
 //! | --- | --- | --- |
 //! | `core` | `moving` | `moving` is the new core, `fixed` the present one of `ritsu` |
-//! | `spread` | `own` | `own`, `shortest` or `home`, for the new core |
+//! | `spread` | `own` | Only `own` remains for the sharded core |
 //! | `seconds`, `workers`, `clients` | 60, 4, 64 | |
 //! | `seed` | From the clock | The program prints it. The same seed gives the same work, but not the same order |
 //! | `plant` | | `memory`, `task` or `wake`: a fault that the program has to notice |

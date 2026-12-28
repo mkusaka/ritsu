@@ -4,10 +4,10 @@
 //! | --- | --- |
 //! | A worker takes tasks from the front of its own queue, movable and pinned ones in turn | `Queue::pop` |
 //! | A wake or spawn on a worker stays there. One from outside goes to the workers in turn | `Shared::schedule` |
-//! | With a [`Spread`], the tasks of a batch of events then move to short queues of workers that are awake | `Shared::place` |
+//! | Each worker takes events from its own shard | `Driver::look` |
 //! | Work is spare if two or more movable tasks wait, or one behind a turn that has begun. Only spare work wakes a sleeper | `Pile` |
 //! | A worker without work takes half of the movable tasks of another one | `Shared::steal` |
-//! | A worker that sleeps or wakes up looks at the others once in a millisecond and takes any waiting task. A busy one helps a worker that is in the same turn as at the last look | `Shared::patrol` |
+//! | One lookout watches for stalled workers and makes their work visible | `Driver::watch` |
 //! | No thread holds two queue locks, and none runs code of a user | everywhere |
 //!
 //! A worker that ends hands everything over first. See `Shared::retire`. The end of the whole runtime
@@ -16,15 +16,14 @@
 use crate::{
     base::budget,
     closing::{self, Bell, Exits, Kind, Phase, Roll, Rolls, Stage, Toll},
-    driver::{Driver, Scratch},
-    duty::{Duty, Note, Sleeper},
-    marks::{Attend, Empty, Me, Pile, Queued, RingAt},
+    driver::{Alarm, Driver, Scratch},
+    marks::{Attend, Empty, Me, Pile, Queued},
     park::Parker,
-    place::{Batch, Limits},
     probe::Probe,
     room::{NoRoom, Room, Take},
     scope::Limit,
     slab::Slab,
+    sleep::{Duty, Sleeper},
     sys::{
         self,
         sync::{
@@ -33,7 +32,6 @@ use crate::{
         },
     },
     task::{self, Handle, JoinError, Later, Reference, Runnable, Schedule},
-    timers::Alarm,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -49,43 +47,20 @@ use std::{
 mod inspect;
 pub use inspect::Inventory;
 
-/// The most tasks taken from another worker at once, half of its queue otherwise. Busy workers
-/// even out longer queues at their next look, see `level`.
+/// The most tasks taken from another worker at once, half of its queue otherwise.
 const HAUL: usize = 32;
 /// Events taken from the kernel at once.
 const BATCH: usize = 128;
 /// Tasks that a worker cancels at its end without a pause.
 const PORTION: usize = if cfg!(ritsu_model) { 2 } else { 64 };
-/// Turns after which a worker without sockets and timers reads the clock.
-const READ_CLOCK: u32 = 32;
 /// A busy worker looks for events after this many turns or this time, whichever is
 /// first. The time matters for long turns: 64 of 100 µs each would take 6.4 ms.
 const LOOK_AT_EVENTS: u32 = 64;
 /// One bit for each in a word. `Duty` needs the same.
 const MOST_WORKERS: usize = 64;
 const LOOK_AFTER: Duration = Duration::from_micros(50);
-/// Every worker looks at the others once in this time, also from its sleep.
-const WATCH: Duration = Duration::from_millis(1);
-/// A worker that leaves the event queue wakes nobody to wait there. It is usually back
-/// soon. If more than one task became ready, the spare ones call a sleeper, which ends up
-/// in the queue. If the worker stays away, a sleeper whose limit ends takes the role.
-const LAZY_ROLE: bool = cfg!(feature = "lazy-role");
-/// See `Builder::spread`.
-const SPREAD: Spread = if cfg!(feature = "spread-home") {
-    Spread::Home
-} else if cfg!(feature = "spread-shortest") {
-    Spread::Shortest
-} else {
-    Spread::Own
-};
-/// How much longer than the shortest queue that of a home may be.
-const HOME: Limits = Limits {
-    num: 3,
-    den: 2,
-    slack: 8,
-};
-/// See `Spread::Surplus`. A smaller part is not worth the lock of another queue.
-const SURPLUS: usize = 4;
+/// Two observations of the same awake turn trigger help.
+const WATCH: Duration = Duration::from_micros(400);
 /// How often in a row the slot for the latest wake is served first.
 #[cfg(feature = "wake-slot")]
 const STREAK: u8 = 3;
@@ -223,12 +198,9 @@ pub(crate) struct Shared {
     turn: AtomicUsize,
     phase: Phase,
     bell: Bell,
-    /// A sleeper wakes up now and then to look for stuck workers.
-    watch: Option<Duration>,
     haul: usize,
     batch: usize,
-    level: bool,
-    spread: Spread,
+    helpers: Exits,
     exits: std::sync::Arc<Exits>,
     probe: Probe,
     /// The places for tasks, if the runtime has a limit. Each worker keeps some.
@@ -241,21 +213,7 @@ type Homes = std::sync::Arc<[Arc<Home>]>;
 /// What a worker keeps for itself.
 struct Own {
     me: usize,
-    /// The turns of the others at the last look.
-    seen: Vec<Option<u32>>,
-    /// When to look again.
-    patrol: Instant,
     scratch: Scratch,
-    /// For `place`, empty between two calls: the tasks for each worker, the lengths of the queues, and the turns of the
-    /// others at some delivery before.
-    groups: Vec<Vec<Runnable<Header>>>,
-    lengths: Vec<u32>,
-    turns: Vec<u32>,
-    turns_read: Instant,
-    /// One bit for each worker that was in the same turn for longer than `LOOK_AFTER`.
-    stuck: u64,
-    /// For the choice of two workers. Any numbers will do.
-    dice: u32,
 }
 
 /// The current thread as a worker.
@@ -268,8 +226,6 @@ struct Current {
     pinned_count: Cell<usize>,
     /// W1 is done.
     told: Cell<bool>,
-    /// While events are delivered: how many movable tasks they have put into the own queue.
-    woken: Cell<Option<usize>>,
     home: Arc<Home>,
     homes: Homes,
     /// A task of this worker that has ended. Its place in the list is cleared with
@@ -490,14 +446,6 @@ impl Worker {
             worker: self,
         }
     }
-
-    /// The same for the tasks of a batch, counted apart.
-    fn lock_for_push(&self) -> Locked<'_> {
-        Locked {
-            queue: lock_counted(&self.queue, Count::Pushes, Count::PushesContended),
-            worker: self,
-        }
-    }
 }
 
 impl Schedule for Header {
@@ -609,50 +557,19 @@ impl Sleeper for Asleep<'_> {
         let shared = self.shared;
         shared.workers[peer].lock().has_offer(&shared.driver.duty)
     }
-
-    fn wait(&mut self, _: &mut Me, in_queue: bool, limited: bool) {
-        let limit = limited.then_some(self.own.patrol);
-        let (me, scratch) = (self.own.me, &mut self.own.scratch);
-        #[cfg(feature = "counters")]
-        self.shared.driver.before_wait(in_queue, limit);
-        self.shared.driver.wait(me, in_queue, limit, scratch);
-        #[cfg(feature = "counters")]
-        self.shared.driver.after_wait(
-            scratch,
-            limit,
+    fn wait(&mut self, _: &mut Me) {
+        let me = self.own.me;
+        self.shared.driver.wait(
+            me,
+            &mut self.own.scratch,
             self.shared.phase.now() != Stage::Open,
-            self.shared.workers[me].queued.load(Relaxed) != 0,
+            || self.shared.workers[me].queued.load(Relaxed) != 0,
         );
     }
-
-    fn has_events(&mut self) -> bool {
-        self.shared.driver.has_events(&self.own.scratch)
-    }
-
-    fn deliver(&mut self, _: &mut Me, waited: bool) {
-        if !LAZY_ROLE || self.shared.watch.is_none() {
-            self.shared.driver.attend(None);
-        }
-        if waited {
-            self.shared.deliver(self.own);
-        }
-    }
-
-    fn patrol(&mut self, _: &mut Me) {
-        count(Count::Limits, 1);
-        self.shared.patrol(self.own, sys::time::now(), true);
-    }
-
-    fn ring(&mut self, ring: RingAt) {
-        self.shared.driver.ring(ring);
-    }
-
-    fn note(&mut self, what: Note) {
-        let what = match what {
-            Note::Parks => Count::Sleeps,
-            Note::Relieves => Count::Relieved,
-        };
-        count(what, 1);
+    fn awake(&mut self) {
+        self.shared.driver.awake();
+        self.shared.measure();
+        self.shared.driver.deliver(self.own.me);
     }
 }
 
@@ -686,11 +603,6 @@ impl Shared {
         locked.push_woken(task).by_itself();
         let pile = locked.pile();
         drop(locked);
-        if let Some(current) = current {
-            current
-                .woken
-                .set(current.woken.get().map(|count| count + 1));
-        }
         self.offer(pile);
     }
 
@@ -719,167 +631,6 @@ impl Shared {
         drop(locked);
         self.tell(queued, worker, movable);
         Ok(())
-    }
-
-    /// Wake whoever waited for the events of the last look.
-    fn deliver(&self, own: &mut Own) {
-        self.measure();
-        if self.spread == Spread::Own {
-            self.driver.deliver(&mut own.scratch);
-            return;
-        }
-        // The tasks go into the own queue first, where others see them. A waker can be code of the
-        // program and block, and then nothing that was woken before it may wait for that.
-        let current = current().expect("only a worker delivers");
-        current.woken.set(Some(0));
-        self.driver.deliver(&mut own.scratch);
-        if let Some(woken @ 1..) = current.woken.take() {
-            self.place(own, woken);
-        }
-    }
-
-    /// Move the last `woken` tasks of the own queue to where they should wait. `place.rs` has the
-    /// choice. What is read here may be out of date. Then a queue gets too long, but no task is
-    /// lost. No code of the program runs in here.
-    fn place(&self, own: &mut Own, woken: usize) {
-        let me = own.me;
-        let count = self.workers.len();
-        let others = (u64::MAX >> (64 - count)) & !(1 << me);
-        let asleep = self.driver.duty.sleepers();
-        if asleep & others == others {
-            // A small load stays on one worker.
-            return;
-        }
-        self.note_turns(own, asleep);
-        if self.spread == Spread::Surplus {
-            return self.give_surplus(own, !asleep & !own.stuck & others);
-        }
-        for (length, worker) in own.lengths.iter_mut().zip(&self.workers) {
-            let queued = worker.queued.load(Relaxed) + worker.pinned.load(Relaxed);
-            *length = u32::try_from(queued).unwrap_or(u32::MAX);
-        }
-        let mut locked = self.workers[me].lock();
-        // Others may have taken some, from the front. One from outside may have come behind them, and
-        // then it moves in place of one of these.
-        let kept = locked.queue.movable.len().saturating_sub(woken);
-        let moved = locked.queue.movable.len() - kept;
-        own.lengths[me] = own.lengths[me].saturating_sub(moved as u32);
-        let stuck = match self.spread {
-            // Then this worker is the only one to choose.
-            Spread::Stay => u64::MAX,
-            _ => own.stuck,
-        };
-        let mut choice = Batch::new(me, HOME, asleep, stuck, &own.lengths);
-        for task in locked.queue.movable.drain(kept..) {
-            let home = match self.spread {
-                // Tasks of one listener are listed at one worker, so its number alone would make
-                // that the home of all.
-                Spread::Home => {
-                    let slot = task.header().slot.load(Relaxed) as usize;
-                    Some(slot.wrapping_add(task.header().home.worker) % count)
-                }
-                Spread::Own | Spread::Stay | Spread::Surplus | Spread::Shortest => None,
-            };
-            own.groups[choice.place(home, &mut own.lengths)].push(task);
-        }
-        // These were offered when they were woken.
-        locked.extend(own.groups[me].drain(..)).by_itself();
-        locked.has_offer(&self.driver.duty);
-        drop(locked);
-        // Each group is told before the next is queued, so that no worker waits for all.
-        for peer in self.others(me) {
-            let mut group = std::mem::take(&mut own.groups[peer]);
-            self.hand_or_keep(me, peer, &mut group);
-            own.groups[peer] = group;
-        }
-    }
-
-    /// Look at two of these workers only, and give the one with less to do half of the difference.
-    fn give_surplus(&self, own: &mut Own, candidates: u64) {
-        let me = own.me;
-        let count = candidates.count_ones();
-        if count == 0 {
-            return;
-        }
-        let length = |worker: usize| {
-            let worker = &self.workers[worker];
-            worker.queued.load(Relaxed) + worker.pinned.load(Relaxed)
-        };
-        let mut pick = || {
-            // Xorshift. It never becomes zero.
-            own.dice ^= own.dice << 13;
-            own.dice ^= own.dice >> 17;
-            own.dice ^= own.dice << 5;
-            let bits = (0..own.dice % count).fold(candidates, |bits, _| bits & (bits - 1));
-            bits.trailing_zeros() as usize
-        };
-        let (one, two) = (pick(), pick());
-        let peer = if length(two) < length(one) { two } else { one };
-        let surplus = length(me).saturating_sub(length(peer)) / 2;
-        if surplus <= SURPLUS {
-            return;
-        }
-        let mut group = std::mem::take(&mut own.groups[peer]);
-        let mut locked = self.workers[me].lock();
-        let kept = locked.queue.movable.len().saturating_sub(surplus);
-        group.extend(locked.queue.movable.drain(kept..));
-        locked.has_offer(&self.driver.duty);
-        drop(locked);
-        self.hand_or_keep(me, peer, &mut group);
-        own.groups[peer] = group;
-    }
-
-    /// Queue a group at another worker, or at the own one if that has ended.
-    fn hand_or_keep(&self, me: usize, peer: usize, group: &mut Vec<Runnable<Header>>) {
-        if group.is_empty() || self.hand(peer, group) {
-            return;
-        }
-        // This one has not ended, because it still delivers.
-        let mut locked = self.workers[me].lock();
-        debug_assert!(!locked.queue.closed);
-        locked.extend(group.drain(..)).by_itself();
-        let pile = locked.pile();
-        drop(locked);
-        self.offer(pile);
-    }
-
-    /// Queue movable tasks at another worker. If that has ended, they stay in `group`, and this
-    /// returns false.
-    fn hand(&self, worker: usize, group: &mut Vec<Runnable<Header>>) -> bool {
-        let mut locked = self.workers[worker].lock_for_push();
-        if locked.queue.closed {
-            return false;
-        }
-        count(Count::Pushed, group.len());
-        let queued = locked.extend(group.drain(..));
-        let movable = locked.queue.movable();
-        drop(locked);
-        self.tell(queued, worker, movable);
-        true
-    }
-
-    /// Find workers in a long turn. Nobody writes down when a turn began, because that would cost
-    /// each turn. So compare its number with that of an earlier delivery.
-    fn note_turns(&self, own: &mut Own, asleep: u64) {
-        let now = sys::time::now();
-        let is_later = now.duration_since(own.turns_read) >= LOOK_AFTER;
-        for (peer, worker) in self.workers.iter().enumerate() {
-            let turn = worker.turns.load(Relaxed);
-            let is_same = own.turns[peer] == turn;
-            if !is_same {
-                own.stuck &= !(1 << peer);
-            } else if is_later {
-                own.stuck |= 1 << peer;
-            }
-            if is_later {
-                // A sleeper begins no turn. It is not stuck if it has just woken up next time.
-                let sleeps = asleep & (1 << peer) != 0;
-                own.turns[peer] = turn.wrapping_sub(u32::from(sleeps));
-            }
-        }
-        if is_later {
-            own.turns_read = now;
-        }
     }
 
     /// How far the queues are apart. Only for builds that count.
@@ -945,11 +696,6 @@ impl Shared {
         true
     }
 
-    fn others(&self, me: usize) -> impl Iterator<Item = usize> {
-        let count = self.workers.len();
-        (1..count).map(move |offset| (me + offset) % count)
-    }
-
     /// Look for spare work. Reads one word if there is none.
     fn search(&self, place: &mut Me) -> bool {
         let me = place.worker();
@@ -966,58 +712,6 @@ impl Shared {
             }
             false
         })
-    }
-
-    /// Look at the others. An idle worker looks at all of them and takes any task that
-    /// waits, so that none waits longer than the time between two looks. Only one sleeper
-    /// does this, see `duty`.
-    ///
-    /// A busy one only helps a worker that is in the same turn as before. It looks at the
-    /// next one that is awake, and further only if that one is stuck. So each worker is
-    /// looked at by one other, and the cost for each does not grow with their number.
-    ///
-    /// Returns whether there is something to run.
-    fn patrol(&self, own: &mut Own, now: Instant, idle: bool) -> bool {
-        let Some(watch) = self.watch else {
-            return false;
-        };
-        own.patrol = now + watch;
-        count(Count::Looks, 1);
-        for peer in self.others(own.me) {
-            if self.driver.duty.is_asleep(peer) {
-                continue;
-            }
-            count(Count::Reads, 1);
-            let turns = self.workers[peer].turns.load(Relaxed);
-            let before = own.seen[peer].replace(turns);
-            let stuck = before == Some(turns);
-            if stuck || idle {
-                self.steal(own.me, peer);
-            }
-            if !stuck && !idle {
-                if self.level {
-                    self.level(own.me, peer);
-                }
-                break;
-            }
-        }
-        self.has_work(own.me)
-    }
-
-    /// Two busy workers with queues of different length serve new events at different speed.
-    /// Take half of the difference.
-    fn level(&self, me: usize, peer: usize) {
-        let mine = self.workers[me].movable.load(Relaxed);
-        let theirs = self.workers[peer].movable.load(Relaxed);
-        if theirs > 2 * mine + 16 {
-            let taken = self.workers[peer].lock().queue.take((theirs - mine) / 2);
-            count(Count::Moves, taken.len());
-            let mut own = self.workers[me].lock();
-            own.extend(taken).by_itself();
-            let pile = own.pile();
-            drop(own);
-            self.offer(pile);
-        }
     }
 
     fn has_work(&self, me: usize) -> bool {
@@ -1043,20 +737,22 @@ impl Shared {
             turn = turn.wrapping_add(1);
             worker.turns.store(turn, Relaxed);
             turns += 1;
-            let used = self.driver.duty.is_used();
-            if used || turn.is_multiple_of(READ_CLOCK) {
+            let mut help = self.driver.help(me);
+            while help != 0 {
+                self.steal(me, help.trailing_zeros() as usize);
+                help &= help - 1;
+            }
+            if self.driver.used(me) {
                 let now = sys::time::now();
-                if used && (turns >= LOOK_AT_EVENTS || now.duration_since(looked) >= LOOK_AFTER) {
+                if turns >= LOOK_AT_EVENTS || now.duration_since(looked) >= LOOK_AFTER {
                     (turns, looked) = (0, now);
-                    if self.driver.look(place, &mut own.scratch) {
+                    if self.driver.look(me, &mut own.scratch) {
                         // A waker can be code of the program and block. So nothing that others could
                         // run may be in the hand of this worker when it calls one.
                         let holds = again
                             .as_ref()
                             .is_some_and(|task: &Runnable<Header>| !task.header().pinned);
-                        if !holds {
-                            self.deliver(own);
-                        } else if self.driver.has_events(&own.scratch) {
+                        if holds {
                             let mut locked = worker.lock();
                             if let Some(task) = again.take() {
                                 locked.push(task).by_itself();
@@ -1064,14 +760,10 @@ impl Shared {
                             let left = locked.queue.movable();
                             drop(locked);
                             self.offer(Pile::behind(me, left));
-                            self.deliver(own);
                         }
-                        // Otherwise nothing came. A timer that is due by now waits for the next look,
-                        // because `deliver` reads the clock again and would call its waker.
+                        self.measure();
+                        self.driver.deliver(me);
                     }
-                }
-                if now >= own.patrol {
-                    self.patrol(own, now, false);
                 }
             }
             if let Some(task) = again.take_if(|task: &mut Runnable<Header>| task.header().pinned) {
@@ -1113,12 +805,8 @@ impl Shared {
                         current,
                         own,
                     };
-                    self.driver.duty.sleep(place, &mut sleeper);
-                    // The sleep was a look as well.
+                    self.driver.duty.sleep(place, &mut sleeper, false);
                     (turns, looked) = (0, sys::time::now());
-                    if looked >= own.patrol {
-                        self.patrol(own, looked, true);
-                    }
                 }
                 continue;
             };
@@ -1197,7 +885,7 @@ impl Shared {
                         current,
                         own,
                     };
-                    self.driver.duty.sleep_at_end(place, &mut sleeper);
+                    self.driver.duty.sleep(place, &mut sleeper, true);
                 }
             }
         }
@@ -1623,7 +1311,7 @@ where
     handle
 }
 
-/// Workers that did not end in time. Each is in a poll or a destructor.
+/// Threads that did not end in time. Helper indices follow the workers.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Stuck {
     /// Their numbers.
@@ -1638,7 +1326,16 @@ impl Stuck {
     fn new(workers: Vec<usize>, _shared: &Shared) -> Self {
         Self {
             #[cfg(feature = "diagnostics")]
-            task_names: workers.iter().map(|&at| _shared.probe.name(at)).collect(),
+            task_names: workers
+                .iter()
+                .map(|&at| {
+                    if at < _shared.workers.len() {
+                        _shared.probe.name(at)
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
             workers,
         }
     }
@@ -1686,41 +1383,19 @@ pub struct Builder {
     watch: Option<Duration>,
     haul: usize,
     batch: usize,
-    level: bool,
-    spread: Spread,
     limit: Option<usize>,
     name: String,
 }
 
-/// Which queues get the tasks of a batch of events. For experiments, see
-/// `docs/task-core-queues.md`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Spread {
-    /// The one of the worker that took the events.
-    Own,
-    /// The same, but the tasks are taken back and sorted as for `Shortest`. It shows what that
-    /// costs without what it gains.
-    Stay,
-    /// The shortest ones.
-    Shortest,
-    /// The own one, but if it is much longer than the shorter one of two others, then that one gets half of
-    /// the difference in one piece.
-    Surplus,
-    /// Each task has a worker, unless that is asleep, in a long turn or has much more to do than
-    /// others.
-    Home,
-}
-
 impl Builder {
-    /// A runtime with this many threads, from 1 to 64. See [`Builder::build`].
+    /// A runtime with 1 to 64 workers, plus a lookout and two callback threads
+    /// unless watching is disabled. See [`Builder::build`].
     pub fn new(workers: usize) -> Self {
         Self {
             workers,
             watch: Some(WATCH),
             haul: HAUL,
             batch: BATCH,
-            level: true,
-            spread: SPREAD,
             limit: None,
             name: "ritsu-proto".into(),
         }
@@ -1733,7 +1408,7 @@ impl Builder {
         self
     }
 
-    /// How often a worker looks at the others, 1 ms by default. Tests use None, so that it
+    /// How often the lookout samples workers, 400 µs by default. Tests use None, so that it
     /// cannot hide a lost wake.
     pub fn watch(mut self, every: Option<Duration>) -> Self {
         self.watch = every;
@@ -1745,18 +1420,6 @@ impl Builder {
     pub fn sizes(mut self, tasks: usize, events: usize) -> Self {
         assert!(tasks > 0 && events > 0);
         (self.haul, self.batch) = (tasks, events);
-        self
-    }
-
-    /// Whether busy workers even out their queues. For experiments.
-    pub fn level(mut self, level: bool) -> Self {
-        self.level = level;
-        self
-    }
-
-    /// Which queues get the tasks of a batch of events. For experiments.
-    pub fn spread(mut self, spread: Spread) -> Self {
-        self.spread = spread;
         self
     }
 
@@ -1791,18 +1454,16 @@ impl Builder {
         if let Some(problem) = problem {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, problem));
         }
-        let (duty, places) = Duty::new(self.workers, self.watch.is_some());
+        let (duty, places) = Duty::new(self.workers);
         let shared = Arc::new(Shared {
             workers: (0..self.workers).map(Worker::new).collect(),
             driver: Driver::new(self.workers, duty)?,
             turn: AtomicUsize::new(0),
             phase: Phase::default(),
             bell: Bell::default(),
-            watch: self.watch,
+            helpers: Exits::default(),
             haul: self.haul,
             batch: self.batch,
-            level: self.level,
-            spread: self.spread,
             exits: std::sync::Arc::default(),
             probe: Probe::new(self.workers),
             seats: self
@@ -1836,6 +1497,28 @@ impl Builder {
             // An error drops the runtime, which ends the threads before this one.
             runtime.threads.push(Some(thread?));
         }
+        if let Some(interval) = self.watch {
+            for offset in 0..3 {
+                let shared = shared.clone();
+                let index = self.workers + offset;
+                let name = format!("{}-helper-{offset}", self.name);
+                let thread = sys::thread::Builder::new().name(name).spawn(move || {
+                    if offset == 0 {
+                        shared.driver.watch(shared.batch, interval, |i| {
+                            let worker = &shared.workers[i];
+                            (
+                                worker.turns.load(Relaxed),
+                                worker.movable.load(Relaxed) != 0,
+                            )
+                        });
+                    } else {
+                        shared.driver.caller();
+                    }
+                    shared.helpers.leave(index, 3, || {});
+                })?;
+                runtime.threads.push(Some(thread));
+            }
+        }
         Ok(runtime)
     }
 }
@@ -1859,7 +1542,6 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
         pinned_live: RefCell::default(),
         pinned_count: Cell::new(0),
         told: Cell::new(false),
-        woken: Cell::new(None),
         home,
         homes,
         ended: Cell::new(None),
@@ -1870,15 +1552,7 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
     shared.probe.enter(me.worker());
     let mut own = Own {
         me: me.worker(),
-        seen: vec![None; shared.workers.len()],
-        patrol: sys::time::now(),
         scratch: Scratch::new(shared.batch),
-        groups: shared.workers.iter().map(|_| Vec::new()).collect(),
-        lengths: vec![0; shared.workers.len()],
-        turns: vec![0; shared.workers.len()],
-        turns_read: sys::time::now(),
-        stuck: 0,
-        dice: me.worker() as u32 + 1,
     };
     shared.work(&current, &mut own, &mut me);
     shared.retire(&current, &mut own, &mut me);
@@ -1920,6 +1594,8 @@ impl Runtime {
     /// worker begins no other poll, destroys what it has and ends. Until then the tasks in its
     /// queue stay, and their handles wait.
     ///
+    /// After the last worker leaves, a blocked delivery helper is also reported,
+    /// with an index after the workers. The lookout has the first such index.
     /// Ok says that all workers have left the runtime and all tasks are gone. This also waits for two
     /// things that can block, but not longer than `limit`, and it is no error if one is left:
     ///
@@ -1986,9 +1662,19 @@ impl Runtime {
         let shared = self.spawner.shared();
         let own = self.own_worker();
         let others = (0..self.threads.len()).filter(|&worker| Some(worker) != own);
-        let stuck = shared.exits.workers(&others.collect::<Vec<_>>(), deadline);
+        let n = shared.workers.len();
+        let (workers, helpers): (Vec<_>, Vec<_>) = others.partition(|&i| i < n);
+        let mut stuck = shared.exits.workers(&workers, deadline);
+        // Helpers stop only after the last worker leaves. A worker dropping
+        // its own runtime cannot wait for that point.
+        let wait_helpers = stuck.is_empty() && own.is_none_or(|i| i >= n);
+        if wait_helpers {
+            stuck.extend(shared.helpers.workers(&helpers, deadline));
+        }
         let threads = self.threads.drain(..).enumerate();
-        let ended = threads.filter(|(one, _)| Some(*one) != own && !stuck.contains(one));
+        let ended = threads.filter(|(one, _)| {
+            (*one < n || wait_helpers) && Some(*one) != own && !stuck.contains(one)
+        });
         closing::join(ended.filter_map(|(_, thread)| thread).collect(), deadline);
         shared.exits.calls(deadline);
         if stuck.is_empty() {

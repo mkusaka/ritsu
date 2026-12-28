@@ -34,6 +34,13 @@ fn data(key: u64) -> *mut std::ffi::c_void {
 }
 
 impl Queue {
+    // Only the lookout observes children. Level triggering covers full batches.
+    pub fn observe(&self, child: &Self, key: u64, add: bool) {
+        let flags = if add { Flags::ADD } else { Flags::DELETE };
+        let event = kqueue::Event::new(Filter::Read(child.0.as_raw_fd()), flags, data(key));
+        kevent(&self.0, &[event], &mut [] as &mut [kqueue::Event], None).expect("observe kqueue");
+    }
+
     pub fn new() -> io::Result<Self> {
         let queue = kqueue::kqueue()?;
         rustix::io::fcntl_setfd(&queue, rustix::io::FdFlags::CLOEXEC)?;

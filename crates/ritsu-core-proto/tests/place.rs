@@ -1,7 +1,10 @@
 //! The choice of the queue against the rule in plain words, and the table for the Python model.
 //!
 //! `RITSU_WRITE_TABLE=1 cargo test -p ritsu-core-proto --test place` writes the table again.
-use ritsu_core_proto::place::{Batch, Limits};
+// Replay the historical proof input, not a runtime setting.
+#[path = "../src/place.rs"]
+mod place;
+use place::{Batch, Limits};
 use std::fmt::Write;
 
 struct Case {

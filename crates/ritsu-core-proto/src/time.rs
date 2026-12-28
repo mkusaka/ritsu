@@ -1,7 +1,7 @@
 //! Time for tasks. With the feature `test-clock`, code that runs under a [`TestClock`] sees that
 //! one, as in `ritsu::time`. Everything else has the clock of the system and the timers of its
 //! runtime. The look at busy workers always goes by the real time.
-use crate::{runtime::Spawner, timers::Alarm};
+use crate::{driver::Alarm, runtime::Spawner};
 use std::{
     task::Waker,
     time::{Duration, Instant},

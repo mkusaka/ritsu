@@ -1,7 +1,7 @@
 //! The names that the load needs, on the new core.
 use ritsu_core_proto::{
     net,
-    runtime::{Builder, Runtime, Spawner, Spread},
+    runtime::{Builder, Runtime, Spawner},
     scope::{Limits, Scope},
     task::{Handle, JoinError},
 };
@@ -24,13 +24,8 @@ pub struct Held(ritsu_core_proto::runtime::Inventory);
 
 impl Core {
     pub fn new(workers: usize, spread: &str) -> Self {
-        let spread = match spread {
-            "own" => Spread::Own,
-            "shortest" => Spread::Shortest,
-            "home" => Spread::Home,
-            _ => panic!("spread is own, shortest or home"),
-        };
-        let builder = Builder::new(workers).spread(spread).limit(LIMIT);
+        assert_eq!(spread, "own", "only sharded delivery remains");
+        let builder = Builder::new(workers).limit(LIMIT);
         Self(builder.build().unwrap())
     }
     pub fn spawner(&self) -> Spawn {
