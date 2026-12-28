@@ -271,6 +271,9 @@ bytes and blocking jobs. The application opens one for each client.
 | Hostile code. Whoever has a `Spawner` can open another scope | A process of its own |
 | Reserved shares for classes of blocking work | The pools of `ritsu` have separate limits for files, names and other closures |
 
+**A way out of the scope is closed.** A spawn inside of a `block_on` in a task, or into another
+runtime, had no limit before, because the worker counts as outside there.
+
 The line of units has a [specification](../crates/ritsu-core-proto/tests/room_check.rs) with calls of
 different sizes. First seed that finds a fault, `-` if none does:
 

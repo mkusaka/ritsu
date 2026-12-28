@@ -66,6 +66,44 @@ fn full<T>(result: &Result<T, JoinError>) -> bool {
 }
 
 #[test]
+fn a_spawn_inside_a_nested_block_on_belongs_to_the_scope() {
+    let runtime = runtime(2);
+    let scope = Scope::new(runtime.spawner(), tasks(2));
+    let other = Scope::new(runtime.spawner(), tasks(9));
+    let spawner = runtime.spawner();
+    let parent = scope.try_spawn(async move {
+        let inner = spawner.clone();
+        let first = runtime::block_on(async move {
+            let first = inner.spawn(pending::<()>());
+            assert!(full(&inner.spawn(async {}).await), "inside");
+            // One more level.
+            assert!(runtime::block_on(async {
+                full(&inner.spawn(async {}).await)
+            }));
+            [first]
+        });
+        assert!(full(&spawner.spawn(async {}).await), "after it");
+        drop(first);
+    });
+    block_on(parent.unwrap()).unwrap();
+    assert_eq!(other.used().tasks, Some(0));
+    // A thread outside belongs to no scope.
+    block_on(runtime.spawn(async {})).unwrap();
+    runtime.shutdown(LIMIT).unwrap();
+}
+
+#[test]
+fn a_spawn_into_another_runtime_belongs_to_the_scope() {
+    let (one, two) = (runtime(1), runtime(1));
+    let scope = Scope::new(one.spawner(), tasks(1));
+    let spawner = two.spawner();
+    let parent = scope.try_spawn(async move { spawner.spawn(async {}).await });
+    assert!(full(&block_on(parent.unwrap()).unwrap()));
+    one.shutdown(LIMIT).unwrap();
+    two.shutdown(LIMIT).unwrap();
+}
+
+#[test]
 fn a_waiting_spawn_gets_the_place_of_a_task_that_is_gone() {
     /// The place is free only after this.
     struct Slow(Arc<AtomicUsize>);

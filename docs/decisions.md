@@ -180,6 +180,7 @@ row itself only when new evidence confirms or refines it.
 | 0146 | 2026-12-28 | Task ids | rejected | Nothing needs them, `ritsu` has none, and an id that keeps an address from being used again would hold up to 2 KB for each task. | [abort handles](../crates/ritsu-core-proto/src/task.rs) |
 | 0147 | 2026-12-28 | Both task cores share the set behind `JoinSet`, but not `TaskGroup` | adopted | The rules for keys and lost wakes are the same for any handle, and the present core allocates the same 49,488 bytes for 100 children, while a proof is bound to the text of `TaskGroup`, which has only a few lines to share. | [children](join-set.md) |
 | 0148 | 2026-12-28 | The units of a scope are given out in strict order, under a lock | adopted | A large charge would never be served if small ones could pass it, and one lock to take and one to give back is little beside a spawn, where one atomic operation each could not serve waiting calls in order. | [scopes](task-core-prototype.md#scopes) |
+| 0149 | 2026-12-28 | A spawn inside a `block_on` in a task, or into another runtime, belongs to the scope of the task | adopted | Otherwise code for a limited client could start any number of tasks that way, and a spawn without a scope pays one read of a thread-local at most, and only outside of a worker. | [scopes](task-core-prototype.md#scopes) |
 
 ## Sources that disagree
 

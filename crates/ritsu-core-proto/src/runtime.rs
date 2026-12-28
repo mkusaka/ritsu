@@ -257,9 +257,11 @@ mod local {
         pub(super) static CURRENT: RefCell<Option<Rc<Current>>> = RefCell::new(None);
         /// The runtime of a thread that is not one of its workers.
         pub(super) static OUTSIDE: RefCell<Option<Homes>> = RefCell::new(None);
+        /// The scope of a task that is inside of a `block_on`, where its worker counts as outside.
+        pub(super) static BLOCKED: RefCell<Option<std::sync::Arc<Limit>>> = RefCell::new(None);
     }
 }
-use local::{CURRENT, OUTSIDE};
+use local::{BLOCKED, CURRENT, OUTSIDE};
 
 // None outside of a worker, and while the thread ends.
 fn current() -> Option<Rc<Current>> {
@@ -271,7 +273,17 @@ fn current() -> Option<Rc<Current>> {
 
 /// The scope of the running task. Without one this touches nothing atomic.
 pub(crate) fn current_limit() -> Option<std::sync::Arc<Limit>> {
-    current().and_then(|current| current.limit.borrow().clone())
+    limit_of(current().as_deref())
+}
+
+fn limit_of(current: Option<&Current>) -> Option<std::sync::Arc<Limit>> {
+    match current {
+        Some(current) => current.limit.borrow().clone(),
+        None => {
+            let limit = BLOCKED.try_with(|limit| limit.borrow().clone());
+            limit.ok().flatten()
+        }
+    }
 }
 
 /// The worker whose driver serves the current thread, and the number of the thread if it
@@ -898,16 +910,13 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let shared = self.shared();
-        let current = current().filter(|current| std::ptr::eq(&*current.home.shared, shared));
-        let Some(current) = current else {
-            return self.start(future, self.next_home(), false, None);
-        };
-        let limit = current.limit.borrow().clone();
+        // Also from a task of another runtime, or it could leave its scope that way.
+        let current = current();
+        let limit = limit_of(current.as_deref());
         if limit.as_ref().is_some_and(|limit| !limit.take()) {
             return Handle::refused(JoinError::Full);
         }
-        self.start(future, &current.home, true, limit)
+        self.spawn_near(current.as_deref(), future, limit)
     }
 
     fn next_home(&self) -> &Arc<Home> {
@@ -925,12 +934,23 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let current = current();
-        let here = current
-            .as_ref()
-            .filter(|current| std::ptr::eq(&*current.home.shared, self.shared()));
+        self.spawn_near(current().as_deref(), future, Some(limit))
+    }
+
+    /// Start it on this worker, if it is one of this runtime.
+    fn spawn_near<F>(
+        &self,
+        current: Option<&Current>,
+        future: F,
+        limit: Option<std::sync::Arc<Limit>>,
+    ) -> Handle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let here = current.filter(|current| std::ptr::eq(&*current.home.shared, self.shared()));
         let home = here.map_or_else(|| self.next_home(), |current| &current.home);
-        self.start(future, home, here.is_some(), Some(limit))
+        self.start(future, home, here.is_some(), limit)
     }
 
     fn start<F>(
@@ -1238,17 +1258,26 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
 }
 
 fn enter<F: Future>(homes: Option<Homes>, future: F) -> F::Output {
-    struct Outside(Option<Rc<Current>>, Option<Homes>);
+    struct Outside(
+        Option<Rc<Current>>,
+        Option<Homes>,
+        Option<std::sync::Arc<Limit>>,
+    );
     impl Drop for Outside {
         fn drop(&mut self) {
             CURRENT.with(|slot| *slot.borrow_mut() = self.0.take());
             OUTSIDE.with(|slot| *slot.borrow_mut() = self.1.take());
+            let inner =
+                BLOCKED.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), self.2.take()));
+            drop(inner);
         }
     }
+    let limit = current_limit();
     let current = CURRENT.with(|slot| slot.borrow_mut().take());
     let homes = homes.or_else(|| current.as_ref().map(|current| current.homes.clone()));
     let before = OUTSIDE.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), homes));
-    let _outside = Outside(current, before);
+    let scope = BLOCKED.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), limit));
+    let _outside = Outside(current, before, scope);
     let signal = std::sync::Arc::new(Signal(Parker::default()));
     let waker = Waker::from(signal.clone());
     let mut context = Context::from_waker(&waker);

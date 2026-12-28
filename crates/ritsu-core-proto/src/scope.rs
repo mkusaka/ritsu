@@ -2,8 +2,8 @@
 //! for each client, because the runtime cannot know who one is.
 //!
 //! - A task holds its place from before its spawn to the destruction of its future. What it
-//!   spawns belongs to the same scope, on whatever worker it runs, also after its handle was
-//!   detached.
+//!   spawns belongs to the same scope, on whatever worker it runs, also from a `block_on` inside
+//!   it and also after its handle was detached.
 //! - Whoever waits for room is served in strict order, see [`crate::room`].
 //! - Without a limit a spawn never fails and never waits, and it costs a test of a pointer.
 //!   A limit that is not set costs nothing either.
