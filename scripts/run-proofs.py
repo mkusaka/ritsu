@@ -31,7 +31,7 @@ import time
 import traceback
 import urllib.request
 
-from proof_inputs import reached
+from proof_inputs import reached, shared
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ".tools/proof-cache"
@@ -71,7 +71,8 @@ def inputs(root, start, cache):
 class Checks:
     def __init__(self, root=ROOT, environment=os.environ):
         self.root, self.scanned, self.digests = Path(root).resolve(), {}, {}
-        self.cache = self.root / CACHE
+        # What a script opened depends on its version, so that stays here.
+        self.cache, self.store = self.root / CACHE, shared(self.root) / CACHE
         local = {"Darwin arm64": "verus-arm64-macos"}.get(f"{platform.system()} {platform.machine()}", "verus-x86-linux")
         # A worktree shares the tools of the main checkout.
         folders = [self.root, *self.root.parents]
@@ -149,18 +150,18 @@ class Checks:
 
     def passed(self, name):
         key = self.key(name)
-        if key is None or not (self.cache / "passed" / key).is_file():
+        if key is None or not (self.store / "passed" / key).is_file():
             return False
-        (self.cache / "passed" / key).touch()
+        (self.store / "passed" / key).touch()
         return True
 
     def forget(self, days=30):
         """Drop results that no run has used for a while."""
         old = time.time() - days * 86400
-        for path in (self.cache / "passed").glob("*"):
+        for path in (self.store / "passed").glob("*"):
             if path.stat().st_mtime < old:
                 path.unlink(missing_ok=True)
-        for path in (self.cache / "verus").glob("*"):
+        for path in (self.store / "verus").glob("*"):
             if path.stat().st_mtime < old:
                 shutil.rmtree(path, ignore_errors=True)
 
@@ -169,8 +170,8 @@ class Checks:
         self.digests, self.scanned = {}, {}
         key, files = self.key(name), [self.root / path for path in self.inputs(name) or ()]
         if key and all(f.is_file() and f.stat().st_mtime < started for f in files):
-            (self.cache / "passed").mkdir(parents=True, exist_ok=True)
-            (self.cache / "passed" / key).write_text(name + "\n")
+            (self.store / "passed").mkdir(parents=True, exist_ok=True)
+            (self.store / "passed" / key).write_text(name + "\n")
 
     def temporal(self):
         """Build the pinned temporal logic library once per verifier."""
@@ -359,18 +360,6 @@ def suites(checks, files):
     return [suite for suite, reads in control_inputs(checks).items() if reads & files]
 
 
-def control_pass(checks, suite):
-    """Where the pass of a whole control suite is stored for the present files."""
-    files = set(control_inputs(checks)[suite])
-    # The scripts copy these folders as a whole and call each other.
-    for folder in ("scripts", "crates/verus-memory", "crates/ritsu/src/io"):
-        files |= {p.relative_to(checks.root).as_posix() for p in (checks.root / folder).glob("**/*")
-                  if p.suffix in (".py", ".sh", ".rs") and "target" not in p.parts}
-    lines = [FORMAT, suite, checks.version(checks.verus), checks.version(checks.weak)]
-    lines += [f"{path} {checks.digest(path)}" for path in sorted(files)]
-    return checks.cache / "passed" / hashlib.sha256("\n".join(lines).encode()).hexdigest()
-
-
 def select(checks, files):
     picked = []
     for name in checks.roots():
@@ -392,16 +381,7 @@ def main(arguments):
     parser.add_argument("--weak-verifier", action="store_true", help="print the path of the weak-memory verifier")
     parser.add_argument("--fresh", action="store_true", default=bool(os.getenv("RITSU_PROOF_FRESH")))
     parser.add_argument("-j", "--jobs", type=int, default=int(os.getenv("RITSU_PROOF_JOBS") or os.cpu_count() or 1))
-    parser.add_argument("--passed", metavar="SUITE", help="whether this weak suite has passed with the same files")
-    parser.add_argument("--record", metavar="SUITE", help="remember that this weak suite has passed")
     options = parser.parse_args(arguments)
-    if options.passed:
-        return int(not control_pass(Checks(), options.passed).is_file())
-    if options.record:
-        path = control_pass(Checks(), options.record)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(options.record + "\n")
-        return 0
     if options.weak_verifier:
         print(Checks().weak or "")
         return 0
@@ -427,9 +407,8 @@ def main(arguments):
             print("\n".join(affected))
             return 0
         names = select(checks, files)
-        # check.sh affected runs the weak ones.
-        for suite in (s for s in affected if not s.startswith("weak-")):
-            print(f"Negative controls also read a changed file. CI runs them, or use bash scripts/check.sh {suite}")
+        for suite in affected:
+            print(f"Negative controls also read a changed file. The checks before a landing run them if there is time, otherwise CI, or use bash scripts/check.sh {suite}")
     if not checks.weak:
         skipped = [n for n in names if checks.kind(n) == "weak"]
         names = [n for n in names if n not in skipped]

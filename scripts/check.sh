@@ -22,6 +22,7 @@ case "${1:-all}" in
   selection)
     python3 scripts/test-ci-select.py
     python3 scripts/test-ci-run.py
+    python3 scripts/test-landing.py
     ;;
   coverage)
     python3 scripts/test-proof-coverage.py
@@ -128,7 +129,7 @@ case "${1:-all}" in
   models)
     bash scripts/memory.sh
     manifest=crates/ritsu/loom/Cargo.toml
-    export CARGO_TARGET_DIR="$PWD/.tools/memory-target"
+    export CARGO_TARGET_DIR="${RITSU_MEMORY_TARGET_DIR:-$PWD/.tools/memory-target}"
     cargo +stable fmt --manifest-path "$manifest" -- --check
     cargo +stable clippy --manifest-path "$manifest" --locked --all-targets -- -D warnings
     cargo +stable nextest run --manifest-path "$manifest" --locked
@@ -154,25 +155,11 @@ case "${1:-all}" in
     ;;
   affected)
     # Run this before each push. It takes seconds unless proofs changed.
-    controls=$(python3 scripts/run-proofs.py --changed "${@:2}" --controls)
-    weak=$(grep '^weak-' <<< "$controls" || true)
-    verifier=$(python3 scripts/run-proofs.py --weak-verifier)
     cargo +stable fmt --all -- --check
     python3 scripts/tcb.py
     python3 scripts/proof-coverage.py --check
     python3 scripts/decisions.py
-    if [[ -n $verifier ]]; then
-      failed=
-      for suite in $weak; do
-        if python3 scripts/run-proofs.py --passed "$suite"; then echo "$suite passed before with the same files"; continue; fi
-        if IRC11_VERUS=$verifier bash "$0" "$suite"; then python3 scripts/run-proofs.py --record "$suite"; else failed+=" $suite"; fi
-      done
-      if [[ -n $failed ]]; then echo "FAILED:$failed"; exit 1; fi
-    fi
     python3 scripts/run-proofs.py --changed "${@:2}"
-    if [[ -z $verifier && -n $weak ]]; then
-      echo "SKIPPED the weak-memory suites" $weak "although a file that they read changed: no verifier. See docs/memory.md"
-    fi
     ;;
   stress-thread|stress-worker)
     # Every suite with fresh seeds. A failure prints its seed.

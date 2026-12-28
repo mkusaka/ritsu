@@ -30,10 +30,10 @@ if [[ ${1:-} == --negative-only ]]; then exit 0; fi
 revision=ff97d67bd2dd1e3f277dbf182d4c907aa7b0eee8
 digest=4029d04ac2ac78bf94dd99a0bea9b98accd77aa80344187c17817f7ac3902864
 archive=".tools/verus-tla-$revision.tar.gz"
-if ! echo "$digest  $archive" | sha256sum --check --status 2>/dev/null; then
+if ! echo "$digest  $archive" | sha256sum -c - >/dev/null 2>&1; then
     curl --retry 3 -fsSL "https://codeload.github.com/anvil-verifier/verus-tla/tar.gz/$revision" \
         -o "$tmp/archive.tgz"
-    echo "$digest  $tmp/archive.tgz" | sha256sum --check
+    echo "$digest  $tmp/archive.tgz" | sha256sum -c -
     mv "$tmp/archive.tgz" "$archive"
 fi
 mkdir -p "$tmp/upstream"

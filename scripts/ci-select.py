@@ -150,7 +150,9 @@ def tree(revision="HEAD"):
 
 def contents(files):
     """The text of the scripts, manifests and workflows of another commit."""
-    names = [p for p in files if p.endswith((".py", ".sh", ".yml", ".toml"))]
+    # A suite can also list a source file among its scripts.
+    listed = {p for rule in SUITES.values() for p in rule.get("scripts", [])}
+    names = [p for p in files if p.endswith((".py", ".sh", ".yml", ".toml")) or p in listed]
     request = "".join(f"{files[p].split()[1]}\n" for p in names).encode()
     data = subprocess.run(["git", "cat-file", "--batch"], cwd=ROOT, input=request, stdout=subprocess.PIPE, check=True).stdout
     found, start = {}, 0

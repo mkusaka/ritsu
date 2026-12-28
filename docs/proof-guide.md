@@ -70,13 +70,14 @@ through includes. A pass is reused only while the inputs and the verifier are
 identical. Add `--list` to run-proofs.py to see a selection, and `--fresh` to
 ignore stored passes.
 
-Roots in verus-memory/irc11 and the suites `weak-even` and `weak-odd` need the
-weak-memory verifier. It is found under `.tools/weak` of this checkout or of
-one around it, or name it in `IRC11_VERUS`. See [memory](memory.md). Without it
-the last lines of the output name what was skipped.
+Roots in verus-memory/irc11 need the weak-memory verifier. It is found under
+`.tools/weak` of this checkout or of one around it, or name it in
+`IRC11_VERUS`. See [memory](memory.md). Without it the last line of the output
+names what was skipped.
 
-The command also names the other negative control suites that read a changed
-file. Some need GNU tools, so they run in CI or on Linux.
+The command also names the suites with negative controls that read a changed
+file. `scripts/landing.py` runs them [before a branch lands](ci.md#before-a-branch-lands),
+as far as ten minutes allow, and CI runs the rest.
 
 When a source check fails, it prints the first difference and the production
 lines that changed since it last passed. If code only moved, update the text

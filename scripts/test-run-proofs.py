@@ -111,17 +111,13 @@ class Runner(unittest.TestCase):
         self.assertEqual(found, ["weak-even", "weak-odd"])
         self.assertEqual(MODULE["suites"](self.fresh(), {"crates/a/src/deep.rs"}), [])
 
-    def test_a_passed_weak_suite_is_forgotten_with_its_files(self):
-        weak = (self.root / MODULE["WEAK"]).parent
-        for name, text in {"verus": VERIFIER, "version.txt": "1", "vstd.vir": ""}.items():
-            self.write(f"{weak.relative_to(self.root)}/{name}", text)
-        self.write("crates/verus-memory/irc11/order.rs", "")
-        self.write(MODULE["SUITES"]["weak-odd"][0], "model=crates/verus-memory/irc11/order.rs\n")
-        first = MODULE["control_pass"](self.fresh(), "weak-odd")
-        self.assertEqual(first, MODULE["control_pass"](self.fresh(), "weak-odd"))
-        self.assertNotEqual(first, MODULE["control_pass"](self.fresh(), "weak-even"))
-        self.write("crates/verus-memory/irc11/order.rs", "// changed")
-        self.assertNotEqual(first, MODULE["control_pass"](self.fresh(), "weak-odd"))
+    def test_a_worktree_shares_passes_with_the_main_checkout(self):
+        main = self.root / "main"
+        (main / ".tools").mkdir(parents=True)
+        (self.root / ".git").write_text(f"gitdir: {main}/.git/worktrees/one\n")
+        self.assertEqual(len(self.run_all()[2]), 2)
+        self.assertEqual(len(list((main / ".tools/proof-cache/passed").iterdir())), 2)
+        self.assertEqual(self.run_all()[2], [])
 
     def test_script_inputs_are_the_files_it_opened(self):
         output = self.root / "reads.json"

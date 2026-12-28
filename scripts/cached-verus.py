@@ -21,10 +21,10 @@ import sys
 import tempfile
 import time
 
-from proof_inputs import reached
+from proof_inputs import reached, shared
 
 ROOT = Path(__file__).resolve().parents[1]
-STORE = ROOT / ".tools/proof-cache/verus"
+STORE = shared(ROOT) / ".tools/proof-cache/verus"
 # Change this to forget every stored answer.
 FORMAT = "1"
 # Options with and without a value that cannot change anything but the answer.

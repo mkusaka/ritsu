@@ -30,3 +30,13 @@ def reached(starts, cache):
             cache[path] = [Path(os.path.normpath(p)) for p in found]
         queue += cache[path]
     return seen
+
+
+def shared(root):
+    """The main checkout of a worktree. All worktrees keep passes and answers there."""
+    link = Path(root) / ".git"
+    if link.is_file():
+        folder = Path(link.read_text().split("gitdir:", 1)[1].strip())
+        if folder.parent.name == "worktrees" and (folder.parents[2] / ".tools").is_dir():
+            return folder.parents[2]
+    return Path(root)
