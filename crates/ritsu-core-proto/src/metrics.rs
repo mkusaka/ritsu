@@ -107,8 +107,11 @@ thread_local! {
     static LOCAL: std::cell::OnceCell<Arc<Block>> = const { std::cell::OnceCell::new() };
     static LAST: Cell<Option<Wake>> = const {Cell::new(None)};
 }
-pub(crate) struct Registration(std::marker::PhantomData<*mut ()>);
-pub(crate) fn register(worker: usize) -> Registration {
+pub(crate) struct Registration<'a>(&'a Mutex<Registry>, std::marker::PhantomData<*mut ()>);
+pub(crate) fn register(worker: usize) -> Registration<'static> {
+    register_in(&REGISTRY, worker)
+}
+fn register_in(registry: &Mutex<Registry>, worker: usize) -> Registration<'_> {
     #[cfg(feature = "metric-times")]
     timing::resume();
     LOCAL.with(|local| {
@@ -120,17 +123,17 @@ pub(crate) fn register(worker: usize) -> Registration {
                 [const { AtomicU64::new(0) }; 64],
             ))
         });
-        REGISTRY.lock().unwrap().live.push(block.clone());
+        registry.lock().unwrap().live.push(block.clone());
     });
-    Registration(std::marker::PhantomData)
+    Registration(registry, std::marker::PhantomData)
 }
-impl Drop for Registration {
+impl Drop for Registration<'_> {
     fn drop(&mut self) {
         #[cfg(feature = "metric-times")]
         timing::pause();
         LOCAL.with(|local| {
             let block = local.get().unwrap();
-            let mut registry = REGISTRY.lock().unwrap();
+            let mut registry = self.0.lock().unwrap();
             registry.live.retain(|item| !Arc::ptr_eq(block, item));
             block.sum(&mut registry.retired);
         });
@@ -145,7 +148,10 @@ pub(crate) fn add(index: usize, by: u64) {
 }
 /// Unstable process totals, including workers that have exited. Values wrap.
 pub fn counts() -> [(&'static str, u64); N] {
-    let registry = REGISTRY.lock().unwrap();
+    counts_in(&REGISTRY)
+}
+fn counts_in(registry: &Mutex<Registry>) -> [(&'static str, u64); N] {
+    let registry = registry.lock().unwrap();
     let mut totals = registry.retired;
     for block in &registry.live {
         block.sum(&mut totals);
@@ -429,11 +435,17 @@ pub use timing::turns;
 fn observations() {
     let sample = Sample::queues([2, 9, 1, 6].into_iter());
     assert_eq!((sample.shortest, sample.longest), (1, 9));
+    // Other unit tests run real workers concurrently, including during this test.
+    let registry = Arc::new(Mutex::new(Registry {
+        live: Vec::new(),
+        retired: [0; N],
+    }));
     let (tx, rx) = std::sync::mpsc::channel();
     for _ in 0..4 {
+        let registry = registry.clone();
         let tx = tx.clone();
         std::thread::spawn(move || {
-            let guard = register(0);
+            let guard = register_in(&registry, 0);
             let stamp = Stamp::default();
             for i in 0..10000 {
                 stamp.begin(i % 2);
@@ -473,7 +485,7 @@ fn observations() {
     for _ in 0..4 {
         rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
     }
-    let all = counts();
+    let all = counts_in(&registry);
     assert_eq!(all[20], ("polls", 40000));
     assert_eq!(all[21], ("migrations", 39996));
     assert_eq!(all[26], ("sleep_work", 28));
