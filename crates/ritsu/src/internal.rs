@@ -15,6 +15,12 @@ pub use crate::{
     stream::simulated::from_sim_interval,
 };
 
+/// What `JoinSet` is made of, for any kind of handle.
+pub mod children {
+    pub use crate::runtime::children::{Completion, Member, ReadySet};
+    pub use verus_memory::Key;
+}
+
 /// The error of a task that panicked with this payload.
 pub fn panicked(payload: Box<dyn std::any::Any + Send>) -> crate::JoinError {
     crate::JoinError::panic(payload)

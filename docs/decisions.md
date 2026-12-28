@@ -178,6 +178,7 @@ row itself only when new evidence confirms or refines it.
 | 0144 | 2026-12-28 | The prototype of the task core uses `ritsu` through one module | adopted | It shares the code of `JoinSet` and the supervisor, and since Cargo allows no cycle, the new core becomes a module of `ritsu` in stage 2, where only the paths in `base.rs` change. | [base.rs](../crates/ritsu-core-proto/src/base.rs) |
 | 0145 | 2026-12-28 | An abort handle of the new core holds its task weakly, and has no compact form | adopted | A stale handle keeps at most 2,150 bytes, because larger futures have an allocation of their own, so the relay of the present core would only cost an allocation. | [test](../crates/ritsu-core-proto/tests/task_cost.rs) |
 | 0146 | 2026-12-28 | Task ids | rejected | Nothing needs them, `ritsu` has none, and an id that keeps an address from being used again would hold up to 2 KB for each task. | [abort handles](../crates/ritsu-core-proto/src/task.rs) |
+| 0147 | 2026-12-28 | Both task cores share the set behind `JoinSet`, but not `TaskGroup` | adopted | The rules for keys and lost wakes are the same for any handle, and the present core allocates the same 49,488 bytes for 100 children, while a proof is bound to the text of `TaskGroup`, which has only a few lines to share. | [children](join-set.md) |
 
 ## Sources that disagree
 

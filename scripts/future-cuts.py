@@ -504,7 +504,7 @@ def check_withdrawal(token, group):
 
 if __name__ == "__main__":
     token = source("crates/ritsu/src/sync.rs")
-    group = source("crates/ritsu/src/runtime/join_set.rs")
+    group = source("crates/ritsu/src/runtime/children.rs")
     check_withdrawal(token, group)
     for changed in [(token.replace("claim(&mutself.ticket)", "None"), group),
                     (token, group.replace("ifself.registered", "iffalse"))]:

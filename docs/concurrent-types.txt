@@ -38,7 +38,7 @@ primitives/versioned.rs  VersionedEvent, VersionListener  check meeting::version
 process.rs  Command, ChildStdin, ChildStdout, ChildStderr, LimitedOutput, Child  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 runtime.rs  Spawner, Runtime, TaskGroup  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
 runtime/join_error.rs  JoinError  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
-runtime/join_set.rs  JoinSet  none 2026-12-28 It needs an executor, and the task core will replace the present one. Its specification comes with that
+runtime/children.rs  Completion, ReadySet  check futures::ready
 runtime/reply.rs  Handle, AbortHandle  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
 runtime/shield.rs  DetachOnDrop  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
 runtime/shutdown.rs  RunningWorker, ShutdownTimeout  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own

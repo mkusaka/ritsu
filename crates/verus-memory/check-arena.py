@@ -407,6 +407,154 @@ def project_claim(exact):
 
 
 
+def set_steps(exact, join_set, children, others):
+    """The statements of a JoinSet, after a check of all the text between them."""
+    # The set itself works with any handle. JoinSet passes each call on, and these wrappers
+    # are fixed as well, so that the statements below are what a JoinSet runs.
+    #
+    # The proof covers this combined text for the handle of the present core, whose
+    # poll_member it reads from reply.rs. The task core in ritsu-core-proto uses the same set
+    # with a handle of its own. For that one the text is only tested.
+    for name, wanted in (("get", "self.tasks.get(key)"), ("get_mut", "self.tasks.get_mut(key)"),
+                         ("values", "self.tasks.values()")):
+        exact(children, name, wanted)
+    exact(join_set, "join_next", "self.tasks.join_next()")
+    exact(join_set, "poll_member", "reply::Handle::poll_member(self, make)")
+    exact(join_set, "signal", "Completion::signal(self);")
+    for text, field in ((join_set, "tasks: ReadySet<reply::Handle<T, Completion>>,"),
+                        (children, "tasks: Arena<H>,")):
+        if text.count(field) != 1:
+            raise ValueError(f"review the storage of a JoinSet: {field}")
+    withdraw = exact(children, "drop", """
+        if self.registered {
+            let observer=claim(&mut self.ready.0.lock().unwrap().waiter);
+            discard(observer);
+        }
+    """)
+    register = exact(children, "poll", """
+        let next=cx.waker().clone();
+        let (key,retired)={
+            let mut guard=self.ready.0.lock().unwrap();
+            let State{queue,waiter}=&mut *guard;
+            select(queue,waiter,next)
+        };
+        self.registered=key.is_none();
+        discard(retired);
+        match key {
+            Some(key)=>Poll::Ready(key),
+            None=>Poll::Pending,
+        }
+    """)
+    exact(join_set, "abort_handle", "self.tasks.get(key).map(reply::Handle::abort_handle)")
+    exact(join_set, "compact_abort_handle",
+          "self.tasks.get_mut(key).map(reply::Handle::compact_abort_handle)")
+    push = exact(children, "push", """
+        let waiter={
+            let mut guard=self.0.lock().unwrap();
+            let State{queue,waiter}=&mut *guard;
+            publish(queue,waiter,key)
+        };
+        if let Some(waiter)=waiter {
+            waiter.wake();
+        }
+    """)
+    exact(children, "signal", "self.ready.push(self.key);")
+    insert = exact(children, "insert", """
+        let key=self.tasks.insert(task);
+        self.ready.push(key);
+        key
+    """)
+    exact(join_set, "spawn<F>", "Ok(self.tasks.insert(self.spawner.spawn_observed(future)?))")
+    # The same synchronous suffix after the worker accepts or rejects
+    # the child. The wait and the cancellation of a waiting submission are
+    # verified separately by the worker admission client.
+    exact(join_set, "spawn_wait<F>", """
+        let admission=self.spawner.spawn_observed_wait(future);
+        crate::future::map(admission, |task| Ok(self.tasks.insert(task?)))
+    """)
+    # The proof knows insert only as a part of these two spawns.
+    if join_set.count("self.tasks.insert(") != 2 or children.count("fn insert(") != 1:
+        raise ValueError("review every caller of ReadySet::insert")
+    # The module, its one user and the export for the prototype.
+    for name, text in others.items():
+        if text.count("ReadySet") != (name == "internal.rs"):
+            raise ValueError(f"the arena proof does not cover the ReadySet in {name}")
+    # A rejection returns before the call of insert, because the argument comes first. So the
+    # body of a spawn is that of insert with the argument in its place and the result in Ok.
+    if not insert.endswith("key") or insert.count("(task)") != 1:
+        raise ValueError("review the composition of spawn and insert")
+    immediate = insert.replace("(task)", "(self.spawner.spawn_observed(future)?)")
+    immediate = immediate[:-len("key")] + "Ok(key)"
+    exact(join_set, "abort_all", """
+        for task in self.tasks.values() {
+            task.abort();
+        }
+    """)
+    join_next = exact(children, "join_next", """
+        while !self.tasks.is_empty() {
+            crate::coop::checkpoint().await;
+            let available=take_ready(&mut self.ready.0.lock().unwrap().queue);
+            let key=match available {
+                Some(key)=>key,
+                None=>{Next{ready:&self.ready,registered:false,}.await}
+            };
+            let task=self.tasks.get_mut(key).expect("live join key");
+            let result=task.poll_member(||Completion{key,ready:self.ready.clone(),});
+            if let Poll::Ready(result)=result {
+                self.tasks.remove(key);
+                return Some((key,result));
+            }
+        }
+        None
+    """)
+    return withdraw, register, push, immediate, join_next
+
+
+# Changes that set_steps has to refuse: the file, the text and what replaces it.
+SPAWN = "Ok(self.tasks.insert(self.spawner.spawn_observed(future)?))"
+WAITED = "Ok(self.tasks.insert(task?))"
+PUBLISH = "        self.ready.push(key);\n        key\n"
+SET_CHANGES = (
+    ("set", SPAWN, "self.tasks.insert(self.spawner.spawn_observed(future)?);\n" + SPAWN),
+    ("set", SPAWN, "let task = self.spawner.spawn_observed(future)?;\nself.abort_all();\n"
+                   "Ok(self.tasks.insert(task))"),
+    ("set", SPAWN, "if self.is_empty() { return Err(full(future)); }\n" + SPAWN),
+    ("set", SPAWN, SPAWN.replace("future", "other")),
+    ("set", SPAWN, SPAWN.replace("?", ".unwrap()")),
+    ("set", WAITED, WAITED.replace("?", ".unwrap()")),
+    ("set", "impl<T: Send + 'static> JoinSet<T> {",
+     "impl<T: Send + 'static> JoinSet<T> {\nfn adopt(&mut self, task: Task<T>) { self.tasks.insert(task); }"),
+    ("set", "self.tasks.join_next()", "self.tasks.join_other()"),
+    ("set", "reply::Handle::poll_member(self, make)", "Poll::Pending"),
+    ("set", "Completion::signal(self);", "drop(self);"),
+    ("set", "task.abort();", ""),
+    ("set", "tasks: ReadySet<", "tasks: OtherSet<"),
+    ("children", PUBLISH, "        key\n"),
+    ("children", PUBLISH, "        self.ready.push(key);\n" + PUBLISH),
+    ("children", PUBLISH, "        if self.is_empty() { return key; }\n" + PUBLISH),
+    ("children", PUBLISH, "        drop(self.values().count());\n" + PUBLISH),
+    ("children", "self.tasks.get(key)", "None"),
+    ("children", "self.tasks.get_mut(key)\n", "None\n"),
+    ("children", "self.tasks.values()", "self.tasks.values().skip(1)"),
+    ("children", "claim(&mut self.ready.0.lock().unwrap().waiter)", "None"),
+    ("runtime.rs", "mod join_set;", "mod join_set; type Other = children::ReadySet<()>;"),
+    ("internal.rs", "ReadySet", "ReadySet, ReadySet as Other"),
+)
+
+
+def refuse_set_changes(exact, join_set, children, others):
+    for place, site, replacement in SET_CHANGES:
+        texts = {"set": join_set, "children": children, **others}
+        if texts[place].count(site) != 1:
+            raise ValueError(f"no place for the control {site!r} in {place}")
+        texts[place] = texts[place].replace(site, replacement)
+        try:
+            set_steps(exact, texts.pop("set"), texts.pop("children"), texts)
+        except ValueError:
+            continue
+        raise ValueError(f"accepted {replacement!r} for {site!r} in {place}")
+
+
 def join_client(exact):
     # Use the real queue implementation, its established contracts and
     # the direct-verification Slot. Trace all generated include paths.
@@ -447,59 +595,14 @@ def join_client(exact):
     (HERE / "src/strong_steps.rs").read_text()
     join_set = (runtime / "join_set.rs").read_text()
     reply = (runtime / "reply.rs").read_text()
-    withdraw = exact(join_set, "drop", """
-        if self.registered {
-            let observer=claim(&mut self.ready.0.lock().unwrap().waiter);
-            discard(observer);
-        }
-    """)
-    register = exact(join_set, "poll", """
-        let next=cx.waker().clone();
-        let (key,retired)={
-            let mut guard=self.ready.0.lock().unwrap();
-            let State{queue,waiter}=&mut *guard;
-            select(queue,waiter,next)
-        };
-        self.registered=key.is_none();
-        discard(retired);
-        match key {
-            Some(key)=>Poll::Ready(key),
-            None=>Poll::Pending,
-        }
-    """)
-    exact(join_set, "abort_handle", "self.tasks.get(key).map(reply::Handle::abort_handle)")
-    exact(join_set, "compact_abort_handle",
-          "self.tasks.get_mut(key).map(reply::Handle::compact_abort_handle)")
-    push = exact(join_set, "push", """
-        let waiter={
-            let mut guard=self.0.lock().unwrap();
-            let State{queue,waiter}=&mut *guard;
-            publish(queue,waiter,key)
-        };
-        if let Some(waiter)=waiter {
-            waiter.wake();
-        }
-    """)
-    exact(join_set, "signal", "self.ready.push(self.key);")
-    immediate = exact(join_set, "spawn<F>", """
-        let key=self.tasks.insert(self.spawner.spawn_observed(future)?);
-        self.ready.push(key);
-        Ok(key)
-    """)
-    suffix = """
-        let key=self.tasks.insert(task?);
-        self.ready.push(key);
-        Ok(key)
-    """
-    exact(join_set, "spawn_wait<F>", """
-        let admission=self.spawner.spawn_observed_wait(future);
-        crate::future::map(admission, |task| {
-    """ + suffix + "})")
-    # Compare the synchronous suffix after the worker accepts or rejects
-    # the child. The wait and the cancellation of a waiting submission are
-    # verified separately by the worker admission client.
-    if "".join(suffix.split()).replace("task?", "self.spawner.spawn_observed(future)?") != "".join(immediate.split()):
-        raise ValueError("review JoinSet spawn and spawn_wait suffixes")
+    children = (runtime / "children.rs").read_text()
+    # Every other source, because the proof knows one user of the set only.
+    source_root = runtime.parent
+    others = {path.relative_to(source_root).as_posix(): path.read_text()
+              for path in sorted(source_root.rglob("*.rs"))
+              if path not in (runtime / "children.rs", runtime / "join_set.rs")}
+    withdraw, register, push, immediate, join_next = set_steps(exact, join_set, children, others)
+    refuse_set_changes(exact, join_set, children, others)
     poll = exact(reply, "poll_member", """
         let Some(handle)=self.0.as_ref() else {return Poll::Ready(Err(JoinError::cancelled()));};
         let mut pair=handle.state().lock().unwrap();
@@ -598,11 +701,6 @@ def join_client(exact):
         (decomposition, "let waiter=&mut *observer;"),
         ("waiter.wake();", "return Some(waiter);"),
     ))
-    exact(join_set, "abort_all", """
-        for task in self.tasks.values() {
-            task.abort();
-        }
-    """)
     member_impl = reply.split("impl<T, O> Handle<T, O> {", 1)[1]
     abort = exact(member_impl, "abort", """
         if let Some(handle)=self.0.as_ref() {
@@ -696,23 +794,6 @@ def join_client(exact):
         ("let Pair { worker, result } = &mut *pair;",
          "let worker=&mut held.1; let result=&mut member.1;"),
     ))
-    join_next = exact(join_set, "join_next", """
-        while !self.tasks.is_empty() {
-            crate::coop::checkpoint().await;
-            let available=take_ready(&mut self.ready.0.lock().unwrap().queue);
-            let key=match available {
-                Some(key)=>key,
-                None=>{Next{ready:&self.ready,registered:false,}.await}
-            };
-            let task=self.tasks.get_mut(key).expect("live join key");
-            let result=task.poll_member(||Completion{key,ready:self.ready.clone(),});
-            if let Poll::Ready(result)=result {
-                self.tasks.remove(key);
-                return Some((key,result));
-            }
-        }
-        None
-    """)
     # One iteration after checkpoint. Rechecking starts just after
     # publication won a race with an initially empty fast-path pop.
     start = join_next.index("let available =")

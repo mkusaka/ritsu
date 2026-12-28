@@ -1,4 +1,4 @@
-//! `FutureSet`, `OrderedSet` and `shared` of `ritsu::future`.
+//! `FutureSet`, `OrderedSet` and `shared` of `ritsu::future`, and the set behind `JoinSet`.
 use ritsu_check::{
     check, Call, Dropped, Effort, Generate, Held, Ledger, Payload, Rng, Spec, Subject,
 };
@@ -6,7 +6,7 @@ use std::{collections::VecDeque, sync::Mutex};
 
 /// Client 0 owns the set. The others complete its children.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Children<const ORDERED: bool> {
+struct Children<const ORDERED: bool, const REMOVES: bool> {
     limit: usize,
     // In the order of their insertion, and whether each is complete.
     present: Vec<(u32, bool)>,
@@ -21,7 +21,7 @@ struct Children<const ORDERED: bool> {
 enum Op {
     Push(u32),
     Next,
-    /// Take out the oldest child. For the set without an order.
+    /// Take out the oldest child. For `FutureSet`.
     Remove,
     Len,
     Complete(usize),
@@ -37,7 +37,7 @@ enum Ret {
     Completed(u32),
 }
 
-impl<const ORDERED: bool> Children<ORDERED> {
+impl<const ORDERED: bool, const REMOVES: bool> Children<ORDERED, REMOVES> {
     /// Takes a child out of the set.
     fn leave(&mut self, place: usize) -> u32 {
         let id = self.present.remove(place).0;
@@ -57,7 +57,7 @@ impl<const ORDERED: bool> Children<ORDERED> {
     }
 }
 
-impl<const ORDERED: bool> Spec for Children<ORDERED> {
+impl<const ORDERED: bool, const REMOVES: bool> Spec for Children<ORDERED, REMOVES> {
     type Op = Op;
     type Ret = Ret;
 
@@ -118,7 +118,7 @@ impl<const ORDERED: bool> Spec for Children<ORDERED> {
     }
 }
 
-impl<const ORDERED: bool> Generate for Children<ORDERED> {
+impl<const ORDERED: bool, const REMOVES: bool> Generate for Children<ORDERED, REMOVES> {
     fn initial(rng: &mut Rng) -> Self {
         Self {
             limit: if ORDERED {
@@ -137,7 +137,7 @@ impl<const ORDERED: bool> Generate for Children<ORDERED> {
     fn op_of(&self, rng: &mut Rng, serial: u32, client: usize) -> Op {
         match (client, rng.below(20)) {
             (0, 0..=8) => Op::Push(serial),
-            (0, 9) if !ORDERED => Op::Remove,
+            (0, 9) if REMOVES => Op::Remove,
             (0, 10) => Op::Len,
             (0, _) => Op::Next,
             (_, n) => Op::Complete(n % 2),
@@ -154,7 +154,7 @@ const OWNER: Effort = Effort {
 
 macro_rules! real {
     ($name:ident, $ordered:literal, $set:ident, $create:expr, $push:expr, $next:expr, $remove:expr) => {
-        check!($name, Children<$ordered>, lib => {
+        check!($name, Children<$ordered, { !$ordered }>, lib => {
             use lib::{future::$set, channel::oneshot::{channel, Receiver, Sender}};
 
             // The set with the keys of its children.
@@ -165,8 +165,8 @@ macro_rules! real {
                 open: [Held<(u32, Sender<Payload>)>; 2],
                 ledger: Ledger,
             }
-            impl Subject<Children<$ordered>> for Real {
-                fn new(initial: &Children<$ordered>, ledger: &Ledger) -> Self {
+            impl Subject<Children<$ordered, { !$ordered }>> for Real {
+                fn new(initial: &Children<$ordered, { !$ordered }>, ledger: &Ledger) -> Self {
                     #[allow(clippy::redundant_closure_call)]
                     let set = $create(initial.limit);
                     Self {
@@ -231,6 +231,69 @@ real!(
     async |set: &mut OrderedSet<_>| set.next().await,
     |_: &mut OrderedSet<_>, _: Option<_>| -> bool { unreachable!("no key to remove by") }
 );
+
+// The part of `JoinSet` that both task cores share. Here a receiver stands for the handle of
+// a child, because it can wait without a runtime.
+check!(ready, Children<false, false>, lib => {
+    use lib::{
+        channel::oneshot::{channel, Receiver, Sender},
+        internal::children::{Completion, Member, ReadySet},
+    };
+    use std::{future::Future, pin::Pin, sync::Arc, task::{Context, Poll, Waker}};
+
+    pub struct Child(u32, Receiver<Payload>);
+    impl Member for Child {
+        type Output = u32;
+        fn poll_member(&mut self, make: impl FnOnce() -> Completion) -> Poll<u32> {
+            let waker = Waker::from(Arc::new(make()));
+            let polled = Pin::new(&mut self.1).poll(&mut Context::from_waker(&waker));
+            polled.map(|value| {
+                assert_eq!(value.expect("nobody drops it").value, self.0);
+                self.0
+            })
+        }
+    }
+    pub struct Real {
+        set: Mutex<Option<ReadySet<Child>>>,
+        open: [Held<(u32, Sender<Payload>)>; 2],
+        ledger: Ledger,
+    }
+    impl Subject<Children<false, false>> for Real {
+        fn new(_: &Children<false, false>, ledger: &Ledger) -> Self {
+            Self {
+                set: Mutex::new(Some(ReadySet::default())),
+                open: Default::default(),
+                ledger: ledger.clone(),
+            }
+        }
+        fn start<'a>(&'a self, op: &'a Op) -> Call<'a, Ret> {
+            Box::pin(async move {
+                if let Op::Complete(group) = *op {
+                    let (id, sender) = self.open[group].take().await;
+                    drop(sender.send(self.ledger.payload(id)));
+                    return Ret::Completed(id);
+                }
+                let mut lent = Lent::new(&self.set);
+                let set = lent.1.as_mut().expect("one client owns the set");
+                match *op {
+                    Op::Push(id) => {
+                        let (sender, receiver) = channel();
+                        let key = set.insert(Child(id, receiver));
+                        assert_eq!(set.get(key).map(|child| child.0), Some(id));
+                        self.open[id as usize % 2].put((id, sender));
+                        Ret::Pushed
+                    }
+                    Op::Next => Ret::Output(set.join_next().await.map(|(key, id)| {
+                        assert!(set.get(key).is_none(), "a joined child is gone");
+                        id
+                    })),
+                    Op::Len => Ret::Count(set.len()),
+                    Op::Remove | Op::Complete(_) => unreachable!("not for this set"),
+                }
+            })
+        }
+    }
+} as Real, OWNER);
 
 /// Takes a part for one call and puts it back, also if the call is dropped.
 struct Lent<'a, E>(&'a Mutex<Option<E>>, Option<E>);

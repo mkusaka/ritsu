@@ -297,7 +297,7 @@ And into the types at which tasks meet, hand over or initialize:
 | A dropped wait keeps its notification | condvar | 482 | 31 | 18 | 0 |
 | `send_modify` overwrites an update in between | watch | - | 33 | 3 | 0 |
 
-And into the sets of futures, `shared`, the mailboxes and the plain wakers:
+`ready` is the part of `JoinSet` that both task cores share. And into the sets of futures, `shared`, the mailboxes and the plain wakers:
 
 | Fault | Client | sequences | threads | Loom | Shuttle |
 | --- | --- | --- | --- | --- | --- |
@@ -313,6 +313,10 @@ And into the sets of futures, `shared`, the mailboxes and the plain wakers:
 | A request loses the right to a reply | actor | 0 | 1 | 2 | 0 |
 | `wake_one` wakes nobody | queue | 0 | 0 | 3 | 0 |
 | A new waker does not replace the old one | waker | 33 | 0 | 0 | 0 |
+| The end of a child wakes nobody | ready | 21 | 1 | 2 | 1 |
+| No second look before a wait | ready | 21 | 2 | 2 | 1 |
+| The newest child comes first | ready | 8 | 8 | - | 1 |
+| A dropped wait takes a child along | ready | 94 | 8 | 54 | 8 |
 
 The fault of the last receiver was not found at first, because no call could see the
 values. The client asks for the length since then. A specification finds only what its
@@ -536,7 +540,7 @@ one checks the promise about a stuck receiver.
 | Gate | Done, with 27 rows checked and 31 with a reason |
 | actor, mailbox, FutureSet, OrderedSet, Shared, AtomicWaker, WaitQueue | Done |
 | Notify, AutoResetEvent, CancellationToken, broadcast, watch | Done |
-| JoinSet | Waits for the task core, because it needs an executor |
+| JoinSet | Its set is done, see `ready`. The handles of the present core need an executor |
 | Nightly jobs: 20 times the seeds, ThreadSanitizer, mutations | See [deep-checks.yml](../.github/workflows/deep-checks.yml). ThreadSanitizer found nothing in its first run in CI |
 | Wrong use that must not compile | Done for tasks and guards, see [misuse.md](../crates/ritsu-check/src/misuse.md) |
 

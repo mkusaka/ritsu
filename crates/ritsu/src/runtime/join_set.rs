@@ -1,70 +1,18 @@
-use super::*;
-use std::collections::VecDeque;
-use verus_async::completion_queue::{publish, select, take_ready};
-use verus_async::waiter::claim;
-use verus_memory::{Arena, Key};
+use super::{
+    children::{Completion, Member, ReadySet},
+    *,
+};
+use verus_memory::Key;
 
-#[derive(Default)]
-struct State {
-    queue: VecDeque<Key>,
-    waiter: Option<Waker>,
-}
-#[derive(Default)]
-struct Ready(Mutex<State>);
-impl Ready {
-    fn push(&self, key: Key) {
-        let waiter = {
-            let mut guard = self.0.lock().unwrap();
-            let State { queue, waiter } = &mut *guard;
-            publish(queue, waiter, key)
-        };
-        if let Some(waiter) = waiter {
-            waiter.wake();
-        }
-    }
-}
-
-// Installed once for a pending child. Only finish can invoke this waker.
-// Withdrawal drops it without publishing. No child retains the parent waker.
-struct Completion {
-    key: Key,
-    ready: Arc<Ready>,
-}
 impl Observer for Completion {
     fn signal(self) {
-        self.ready.push(self.key);
+        Completion::signal(self);
     }
 }
-
-struct Next<'a> {
-    ready: &'a Ready,
-    registered: bool,
-}
-impl Future for Next<'_> {
-    type Output = Key;
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Key> {
-        let next = cx.waker().clone();
-        let (key, retired) = {
-            let mut guard = self.ready.0.lock().unwrap();
-            let State { queue, waiter } = &mut *guard;
-            select(queue, waiter, next)
-        };
-        self.registered = key.is_none();
-        // Once removed, a key must be delivered even if the displaced
-        // registration invokes a faulty destructor.
-        discard(retired);
-        match key {
-            Some(key) => Poll::Ready(key),
-            None => Poll::Pending,
-        }
-    }
-}
-impl Drop for Next<'_> {
-    fn drop(&mut self) {
-        if self.registered {
-            let observer = claim(&mut self.ready.0.lock().unwrap().waiter);
-            discard(observer);
-        }
+impl<T> Member for reply::Handle<T, Completion> {
+    type Output = Result<T, JoinError>;
+    fn poll_member(&mut self, make: impl FnOnce() -> Completion) -> Poll<Self::Output> {
+        reply::Handle::poll_member(self, make)
     }
 }
 
@@ -72,15 +20,13 @@ impl Drop for Next<'_> {
 /// no ordering guarantee. Dropping the set aborts its remaining children.
 pub struct JoinSet<T> {
     spawner: Spawner,
-    tasks: Arena<reply::Handle<T, Completion>>,
-    ready: Arc<Ready>,
+    tasks: ReadySet<reply::Handle<T, Completion>>,
 }
 impl<T> JoinSet<T> {
     pub(super) fn new(spawner: Spawner) -> Self {
         Self {
             spawner,
-            tasks: Arena::new(),
-            ready: Arc::default(),
+            tasks: ReadySet::default(),
         }
     }
 }
@@ -99,9 +45,7 @@ impl<T: Send + 'static> JoinSet<T> {
     where
         F: Future<Output = T> + Send + 'static,
     {
-        let key = self.tasks.insert(self.spawner.spawn_observed(future)?);
-        self.ready.push(key);
-        Ok(key)
+        Ok(self.tasks.insert(self.spawner.spawn_observed(future)?))
     }
     /// Start a child, waiting for capacity. See [`Spawner::spawn_wait`].
     ///
@@ -116,11 +60,7 @@ impl<T: Send + 'static> JoinSet<T> {
         F: Future<Output = T> + Send + 'static,
     {
         let admission = self.spawner.spawn_observed_wait(future);
-        crate::future::map(admission, |task| {
-            let key = self.tasks.insert(task?);
-            self.ready.push(key);
-            Ok(key)
-        })
+        crate::future::map(admission, |task| Ok(self.tasks.insert(task?)))
     }
     /// Split off a cancellation right for one child. Unknown or already
     /// joined keys return None.
@@ -145,34 +85,9 @@ impl<T: Send + 'static> JoinSet<T> {
     /// Wait for any child to finish and return its key and result. Returns
     /// None once the set is empty. Dropping this wait keeps every child and
     /// every result in the set.
-    pub async fn join_next(&mut self) -> Option<(Key, Result<T, JoinError>)> {
-        while !self.tasks.is_empty() {
-            crate::coop::checkpoint().await;
-            // Pop a ready key without cloning the parent waker. On a
-            // miss, Next rechecks under the registration lock.
-            let available = take_ready(&mut self.ready.0.lock().unwrap().queue);
-            let key = match available {
-                Some(key) => key,
-                None => {
-                    Next {
-                        ready: &self.ready,
-                        registered: false,
-                    }
-                    .await
-                }
-            };
-            // No suspension between removing a key and either taking its
-            // result or installing the sole callback for its next appearance.
-            let task = self.tasks.get_mut(key).expect("live join key");
-            let result = task.poll_member(|| Completion {
-                key,
-                ready: self.ready.clone(),
-            });
-            if let Poll::Ready(result) = result {
-                self.tasks.remove(key);
-                return Some((key, result));
-            }
-        }
-        None
+    pub fn join_next(
+        &mut self,
+    ) -> impl Future<Output = Option<(Key, Result<T, JoinError>)>> + use<'_, T> {
+        self.tasks.join_next()
     }
 }

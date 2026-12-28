@@ -5,6 +5,7 @@ use crate::{
     LocalExecutor,
 };
 mod builder;
+pub(crate) mod children;
 mod context;
 mod join_error;
 mod reply;

@@ -1,5 +1,9 @@
 # JoinSet completion queue
 
+The set and its queue are in [children.rs](../crates/ritsu/src/runtime/children.rs). They work
+with any kind of handle, because the prototype of the task core uses them too. Their
+[specification](../crates/ritsu-check/tests/futures.rs) is `ready`.
+
 Each successful submission inserts a handle in a generational arena and
 publishes its key once to the set's FIFO. The first probe either consumes
 the completed result or stores a typed completion observer directly in
