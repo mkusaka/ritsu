@@ -1,7 +1,8 @@
 # Plan: the new core inside of ritsu
 
 Stage 2 of the [report](task-core-report.md#what-adoption-costs). Nothing here is built. The idea and the answers to
-[four questions](#decided-and-open) are agreed, the start is not. [Trials](#the-trials) in a throwaway copy answered what reading could not.
+[four questions](#decided-and-open) are agreed. The move begins once the rules for sleeping workers are settled, because their proofs
+and measurements use the present paths. [Trials](#the-trials) in a throwaway copy answered what reading could not.
 
 **The feature only adds the new core. The program chooses it when it builds a runtime.**
 
