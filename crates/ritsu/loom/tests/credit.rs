@@ -6,8 +6,6 @@ use std::collections::BTreeMap;
 #[allow(dead_code)]
 #[path = "../../src/primitives/wait_steps.rs"]
 mod wait_steps;
-#[path = "../../../verus-async/src/waiter.rs"]
-mod waiter;
 use wait_steps::*;
 #[allow(dead_code)]
 #[path = "../../src/primitives/grant_steps.rs"]
