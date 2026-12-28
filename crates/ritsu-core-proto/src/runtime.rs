@@ -123,7 +123,7 @@ pub(crate) fn lock_counted<T>(
 
 /// Everything counted so far in this process.
 #[cfg(feature = "counters")]
-pub fn counts() -> [(&'static str, u64); 13] {
+pub fn counts() -> [(&'static str, u64); 15] {
     let names = [
         "calls",
         "moves",
@@ -138,9 +138,16 @@ pub fn counts() -> [(&'static str, u64); 13] {
         "source_locks",
         "sources_contended",
         "settles",
+        "offers",
+        "withdraws",
     ];
     std::array::from_fn(|at| {
-        let value = COUNTS[at].load(std::sync::atomic::Ordering::Relaxed);
+        let value = COUNTS
+            .iter()
+            .chain(&crate::marks::WRITES)
+            .nth(at)
+            .unwrap()
+            .load(std::sync::atomic::Ordering::Relaxed);
         (names[at], value)
     })
 }
