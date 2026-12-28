@@ -332,9 +332,9 @@ impl Drop for ExitGuard {
 /// batch. Completed storage may still be held by the caller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RecoveryStatus {
-    /// Number of requests in the failed batch.
+    /// Initial batch size, or occupied slots at failure after a refill.
     pub batch: usize,
-    /// Length of the prefix the kernel took from the submission queue.
+    /// Requests in that set taken by the kernel, not an array boundary.
     pub consumed: usize,
     /// Requests whose storage the driver still has to retain.
     pub unresolved: usize,

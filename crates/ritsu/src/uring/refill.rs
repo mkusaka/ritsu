@@ -154,11 +154,10 @@ impl Refill {
         if !self.sparse {
             return recover(ring, slots, self.entered, recovery);
         }
-        let pending = if self.entered {
-            ring.submission().len()
-        } else {
-            self.journal.len()
-        };
+        // An impossible SQ length, like a failed observation, cannot grant
+        // permission to withdraw even one kernel-visible flight.
+        let wave = self.journal.len();
+        let pending = wave - frozen_cut(wave, self.entered, ring.submission().len());
         let total = outstanding(&slots);
         recovery.0.status.lock().unwrap().sparse = Some((total, total - pending));
         // No enter after withdrawal: queue_marker checks the real SQ length.

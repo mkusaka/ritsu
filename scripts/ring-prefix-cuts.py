@@ -247,7 +247,8 @@ def check(driver, budget, owner, limit, primitives, blocking, refill, wake, coun
         raise ValueError("review ring prefix: armed poll")
     exact(refill, "fn freeze(", """
         if !self.sparse { return recover(ring, slots, self.entered, recovery); }
-        let pending = if self.entered { ring.submission().len() } else { self.journal.len() };
+        let wave = self.journal.len();
+        let pending = wave - frozen_cut(wave, self.entered, ring.submission().len());
         let total = outstanding(&slots);
         recovery.0.status.lock().unwrap().sparse = Some((total, total - pending));
         active_count::withdraw_pending(&mut slots, &self.journal, pending, |job| {
@@ -674,7 +675,8 @@ def verify():
         (7, "self.0.store(true,Ordering::SeqCst);ifready()", "letseen=ready();self.0.store(true,Ordering::SeqCst);ifseen"),
         (6, "inbox.is_closed()||!inbox.is_empty()", "inbox.is_closed()"),
         (0, "self.wake.signal();", ""),
-        (6, "&self.journal,pending,", "&self.journal,self.journal.len(),"),
+        (6, "frozen_cut(wave,self.entered,ring.submission().len())", "0"),
+        (6, "&self.journal,pending,",  "&self.journal,self.journal.len(),"),
         (8, "journal.push(indexasu8);", "journal.push(0);"),
         (2, "complete_active(batch,token,rc,left)?;", "complete_active(batch,0,rc,left)?;"),
         (2, "complete_active(batch,token,rc,left)?;", "let_=complete_active(batch,token,rc,left);"),
