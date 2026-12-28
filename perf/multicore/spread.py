@@ -25,6 +25,7 @@ ROUNDS, WORKERS, EQUAL = 10, (8, 12), 3
 TODAY, AGAIN, SHORTEST, SURPLUS = CORE, f"{CORE}@h32", f"{CORE}@s1", f"{CORE}@s4"
 VARIANTS = (TODAY, AGAIN, SHORTEST, SURPLUS)
 PRESENT = "ritsu"
+REFERENCES = (PRESENT, "tokio")
 ARMS = (PRESENT, "tokio", *VARIANTS)
 BUSY, BLOCKED = "closed, 1,000", "closed, 1,000, one blocked worker"
 CELLS = {BUSY: "plain", BLOCKED: "block"}
@@ -38,14 +39,17 @@ GAIN, KEEPS = 0.85, 0.98
 BEFORE_LISTS = ""
 SPAWN = "spawn and join, every worker"
 MINUTES = 40
-PLAN = f"""- **Question.** Is p99 with {' and '.join(map(str, WORKERS))} busy workers at most that of the present core, and at what CPU and throughput?
+PLAN = f"""- **Question.** Are p99 and replies/s with {' and '.join(map(str, WORKERS))} busy workers as good as those of the better one of the present core and Tokio?
 - **Arms.** {', '.join(ARMS)}. @s1 gives a task to the shortest queue, @s4 moves only the surplus. @h32 is {CORE} once more.
 - **Cells.** 1,000 connections of 64 bytes in a closed loop, as usual and with one worker blocked again and again. One accept task starts
   all connections, so with the new core and Tokio they always begin on one worker. The present core also runs with all of them kept on one
   worker. That is shown and never judged.
 - **Machine, order and samples** as in measure.py: {ROUNDS} rounds, all arms in each, the order moves on by one. Another job takes the place of a refused one.
 - **Ratios** within a round, the median of the rounds, for each job. An answer needs all jobs.
-- **An arm meets the condition** if p99 with {' and '.join(map(str, WORKERS))} workers is at most {1 + EQUAL / 100} of the present core and replies/s are at least {1 - EQUAL / 100}.
+- **The measure** is the better one of the present core and Tokio in the usual cell, for p99 and for replies/s, each with {' and '.join(map(str, WORKERS))}
+  workers. It is chosen from these two arms alone, by the medians of the rounds and then of the jobs, and printed first.
+- **An arm meets the conditions** if in the usual cell p99 is at most {1 + EQUAL / 100} of its measure and replies/s are at least {1 - EQUAL / 100} of theirs.
+- **All connections started on one worker** is the same cell for the new core and Tokio. There the measure is Tokio, with the same limits.
 - **It replaces today's way** if p99 is at most {GAIN} of {TODAY}, replies/s are at least {KEEPS}, and p99 with one blocked worker is at most {1 + EQUAL / 100}.
 - **No verdict** where {TODAY} differs from {AGAIN} by more than {EQUAL}% in that metric, or with fewer than {measure.FEWEST} rounds that count.
 - Counters come from separate runs after the last round. No time is taken from them.
@@ -74,10 +78,41 @@ def answer(jobs, wanted):
     return "no verdict" if not found or any(ratio is None for ratio, _, _ in found) else "yes"
 
 
+def chosen(jobs, workers, metric):
+    """The better one of the present core and Tokio in the usual cell, and the values of both. No other arm is read."""
+    found = {}
+    for name in REFERENCES:
+        medians = []
+        for table in jobs:
+            row = table.get((BUSY, workers, name), {})
+            values = [value for n, value in row.get(metric, {}).items() if row["counts"][n]]
+            if len(values) < measure.FEWEST:
+                return None, {}
+            medians.append(statistics.median(values))
+        if not medians:
+            return None, {}
+        found[name] = statistics.median(medians)
+    return (max if metric in measure.HIGHER else min)(found, key=found.get), found
+
+
+def keeps(jobs, arm, reference):
+    """Whether p99 and replies/s are as good as those of the reference, a function of workers and metric."""
+    wanted = []
+    for w in WORKERS:
+        for metric, low, high in (("p99_us", 0, 1 + EQUAL / 100), ("per_second", 1 - EQUAL / 100, float("inf"))):
+            if not (base := reference(w, metric)):
+                return "no verdict"
+            wanted.append(((BUSY, w), arm, base, metric, low, high))
+    return answer(jobs, wanted)
+
+
 def condition(jobs, arm):
-    most = 1 + EQUAL / 100
-    return answer(jobs, [((BUSY, w), arm, PRESENT, *limit) for w in WORKERS
-                         for limit in (("p99_us", 0, most), ("per_second", 1 - EQUAL / 100, float("inf")))])
+    return keeps(jobs, arm, lambda workers, metric: chosen(jobs, workers, metric)[0])
+
+
+def one_start(jobs, arm):
+    """All connections started on one worker. For Tokio and the new core that is the usual cell."""
+    return keeps(jobs, arm, lambda workers, metric: "tokio")
 
 
 def replaces(jobs, arm):
@@ -162,9 +197,15 @@ def report_text(folders):
     jobs = [table for _, _, table, _ in loaded]
     for folder, info, table, _ in loaded:
         lines += measure.heading(folder, info, table)
-    lines += ["", f"{len(jobs)} jobs. The rules want {measure.JOBS}.", "",
-              "| Arm | p99 and replies/s as the present core | Replaces today's way |", "| --- | --- | --- |"]
-    lines += [f"| {arm} | {condition(jobs, arm)} | {replaces(jobs, arm) if arm in (SHORTEST, SURPLUS) else ''} |" for arm in (TODAY, SHORTEST, SURPLUS)]
+    lines += ["", f"{len(jobs)} jobs. The rules want {measure.JOBS}.", "", "The measure, from the present core and Tokio alone:", "",
+              "| Workers | Metric | " + " | ".join(REFERENCES) + " | Measure |", "| ---: | --- |" + " ---: |" * len(REFERENCES) + " --- |"]
+    for workers in WORKERS:
+        for metric in ("p99_us", "per_second"):
+            name, values = chosen(jobs, workers, metric)
+            lines.append(f"| {workers} | {METRICS[metric]} | " + " | ".join(measure.show(values.get(one)) for one in REFERENCES) + f" | {name or 'none'} |")
+    lines += ["", "| Arm | Meets the conditions | All connections started on one worker, against Tokio | Replaces today's way |", "| --- | --- | --- | --- |"]
+    lines += [f"| {arm} | {condition(jobs, arm)} | {one_start(jobs, arm)} | {replaces(jobs, arm) if arm in (SHORTEST, SURPLUS) else ''} |"
+              for arm in (TODAY, SHORTEST, SURPLUS)]
 
     def table_of(name, workers, metrics, judged, bases):
         arms = [arm for arm in (*ARMS, ONE, f"{CORE}+{BEFORE_LISTS}") if any((name, workers, arm) in table for table in jobs)]
@@ -184,7 +225,7 @@ def report_text(folders):
 
     for name in CELLS:
         for workers in WORKERS:
-            lines += table_of(name, workers, METRICS, JUDGED, (PRESENT, TODAY))
+            lines += table_of(name, workers, METRICS, JUDGED, (*REFERENCES, TODAY))
             lines += ["", "Counters for each reply, and the queues for each batch:", "",
                       "| Arm | " + " | ".join(COUNTED) + " |", "| --- |" + " ---: |" * len(COUNTED)]
             for arm in (TODAY, SHORTEST, SURPLUS):

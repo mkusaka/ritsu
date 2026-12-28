@@ -221,14 +221,14 @@ class Plan(unittest.TestCase):
 
 
 class Spreading(unittest.TestCase):
-    def job(self, busy=100, blocked=100, again=100, replies=100, counts=5):
-        """One job in which today's way and the present core have 100 of everything."""
+    def job(self, busy=100, blocked=100, again=100, replies=100, counts=5, tokio=(150, 90)):
+        """One job in which today's way and the present core have 100 of everything. Tokio has this p99 and these replies."""
         def values(p99, rate=100):
             return {"p99_us": dict.fromkeys(range(5), p99), "per_second": dict.fromkeys(range(5), rate), "counts": {n: float(n < counts) for n in range(5)}}
         table = {}
         for cell, p99 in ((spread.BUSY, busy), (spread.BLOCKED, blocked)):
             for w in spread.WORKERS:
-                table |= {(cell, w, spread.PRESENT): values(100), (cell, w, spread.TODAY): values(100),
+                table |= {(cell, w, spread.PRESENT): values(100), (cell, w, "tokio"): values(*tokio), (cell, w, spread.TODAY): values(100),
                           (cell, w, spread.AGAIN): values(again), (cell, w, spread.SHORTEST): values(p99, replies)}
         return table
 
@@ -242,6 +242,24 @@ class Spreading(unittest.TestCase):
         self.assertEqual(ask(self.job(), self.job(again=104)), "no verdict")
         self.assertEqual(ask(self.job(), self.job(counts=2)), "no verdict")
         self.assertEqual(ask(), "no verdict")
+
+    def test_the_better_one_is_the_measure(self):
+        job = self.job(tokio=(90, 110))
+        self.assertEqual([spread.chosen([job], 8, metric)[0] for metric in ("p99_us", "per_second")], ["tokio", "tokio"])
+        self.assertEqual(spread.condition([job], spread.SHORTEST), "no")
+        # Each metric has its own measure.
+        job = self.job(busy=92, replies=98, tokio=(90, 90))
+        self.assertEqual([spread.chosen([job], 8, metric)[0] for metric in ("p99_us", "per_second")], ["tokio", spread.PRESENT])
+        self.assertEqual(spread.condition([job], spread.SHORTEST), "yes")
+        # The median of the jobs decides, not one of them.
+        jobs = [self.job(tokio=(p99, 90)) for p99 in (50, 120, 130)]
+        self.assertEqual(spread.chosen(jobs, 8, "p99_us")[0], spread.PRESENT)
+        self.assertEqual(spread.chosen([self.job(counts=2)], 8, "p99_us")[0], None)
+
+    def test_all_started_on_one_worker(self):
+        ask = lambda *jobs: spread.one_start(jobs, spread.SHORTEST)
+        self.assertEqual(ask(self.job(busy=150, replies=90)), "yes")
+        self.assertEqual(ask(self.job(replies=90, tokio=(150, 100))), "no")
 
     def test_replaces(self):
         ask = lambda *jobs: spread.replaces(jobs, spread.SHORTEST)

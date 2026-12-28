@@ -185,7 +185,8 @@ the answer does not depend on the open rules for workers that run dry.
 | No verdict with 16 workers | 12 workers answer for the closed loop, and 16 need a larger machine |
 
 **Spreading** (`spread`, arm64). It answers the first condition for the new
-core: p99 with 8 and 12 busy workers not above the present core. The arms and the
+core: p99 and replies/s with 8 and 12 busy workers as good as those of the
+better one of the present core and Tokio. The arms and the
 rules are in [spread.py](../perf/multicore/spread.py) and on the
 [page of the queues](task-core-queues.md). In the early set the busiest CPU of
 the client was at most 0.67 busy with 12 workers, so the client is not the limit.
