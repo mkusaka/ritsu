@@ -8,7 +8,7 @@ body, compact = helpers["body"], helpers["compact"]
 exact = helpers["exact"]
 
 
-def check(driver, budget, owner, limit, primitives, blocking):
+def check(driver, budget, owner, limit, primitives, blocking, refill, wake, count):
     exact(driver, "pub async fn drain(", """
             crate::blocking::guarded_drain(
                 || {
@@ -93,6 +93,7 @@ def check(driver, budget, owner, limit, primitives, blocking):
     """)
     exact(driver, "fn drain_inner(", """
         self.handle.tx.close();
+        self.handle.wake.signal();
         let exit = &self.recovery.0.exit;
         let result = loop {
             let listener = {
@@ -202,48 +203,109 @@ def check(driver, budget, owner, limit, primitives, blocking):
     let claimed = claim_active(batch, token, |flight| flight.token, left);
     finish_slot(claimed, rc)
     """)
-    exact(owner, "fn run_batch(", """
-    for slot in &mut *batch {
-        slot.as_mut().unwrap().publish(ring)?;
+    exact(wake, "fn arm(", """
+        self.0.store(true, Ordering::SeqCst);
+        if ready() { self.take(); return false; }
+        true
+    """)
+    exact(wake, "fn take(", """self.0.swap(false, Ordering::SeqCst)""")
+    exact(driver, "fn signal(", """
+        let Some(fd) = &self.fd else { return };
+        if self.sleep.take() {
+            while rustix::io::write(fd, &1u64.to_ne_bytes()) == Err(rustix::io::Errno::INTR) {}
+        }
+    """)
+    if "})?;self.wake.signal();Ok(Operation{" not in driver:
+        raise ValueError("review ring prefix: publication before wake")
+    exact(count, "fn install<T>(", """
+        assert!(slots[index].is_none()); slots[index] = Some(job); *left += 1;
+        journal.push(index as u8);
+    """)
+    exact(refill, "fn fill(", """
+        let mut index = 0;
+        for _ in 0..self.depth - *left {
+            let Ok(request) = inbox.try_recv() else { break };
+            while index < slots.len() && slots[index].is_some() { index += 1; }
+            let tag = ring_steps::data_tag(self.epoch, index)
+                .ok_or_else(|| io::Error::other("ring token space exhausted"))?;
+            if index == slots.len() { slots.push(None); }
+            let Some(job) = request.prepare(tag) else { continue; };
+            self.sparse = true;
+            self.entered = false;
+            install(slots, index, job, left, &mut self.journal);
+            slots[index].as_mut().unwrap().publish(ring)?;
+            index += 1;
+        }
+        if !self.journal.is_empty() { self.epoch += 1; }
+        Ok(())
+    """)
+    if compact('''if !self.wake.sleep.arm(|| inbox.is_closed() || !inbox.is_empty()) {
+        return Ok(());
     }
-    *entered = true;
-    let mut outstanding = batch.len();
+    let result = poll(&mut fds, timeout.as_ref());
+    self.wake.sleep.take();''') not in body(refill, "fn wait("):
+        raise ValueError("review ring prefix: armed poll")
+    exact(refill, "fn freeze(", """
+        if !self.sparse { return recover(ring, slots, self.entered, recovery); }
+        let pending = if self.entered { ring.submission().len() } else { self.journal.len() };
+        let total = outstanding(&slots);
+        recovery.0.status.lock().unwrap().sparse = Some((total, total - pending));
+        active_count::withdraw_pending(&mut slots, &self.journal, pending, |job| {
+            job.finish(Err(io::ErrorKind::BrokenPipe.into()));
+        });
+        let extent = slots.len();
+        recover_slots(ring, slots, extent, recovery, spawn_reaper);
+    """)
+    exact(refill, "fn run(", """
+    for slot in &mut *slots { slot.as_mut().unwrap().publish(ring)?; }
+    let mut left = slots.len();
     let mut watch = stall_ns.map(Watch::new);
-    while outstanding != 0 {
-        let before = outstanding;
-        match enter(ring, watch.as_ref()) {
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
+    while left != 0 {
+        let full = left == self.depth;
+        self.entered = true;
+        while full || !ring.submission().is_empty() {
+            let result = if full { enter(ring, watch.as_ref()) } else { ring.submit() };
+            match result {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+            if ring.submission().is_empty() { break; }
         }
-        active_window(
-            batch,
-            ring.completion().map(|cqe| (cqe.user_data(), cqe.result())),
-            &mut outstanding,
-        )?;
-        if reset_after_progress(before, outstanding) {
-            watch = stall_ns.map(Watch::new);
+        self.journal.clear();
+        if !full && ring.completion().is_empty() {
+            if inbox.is_closed() && inbox.is_empty() {
+                match enter(ring, watch.as_ref()) {
+                    Err(e) if e.kind() != io::ErrorKind::Interrupted => return Err(e),
+                    _ => {}
+                }
+            } else { self.wait(ring, inbox, watch.as_ref())?; }
         }
+        let before = left;
+        active_window(slots, ring.completion().map(|cqe| (cqe.user_data(), cqe.result())), &mut left,)?;
+        if reset_after_progress(before, left) { watch = stall_ns.map(Watch::new); }
+        if left != 0 { self.fill(ring, inbox, slots, &mut left)?; }
     }
     Ok(())
     """)
     exact(owner, "fn drive(", """
     let mut batch = Vec::with_capacity(reserve);
-    let mut epoch = 0u64;
+    let mut state = refill::Refill { depth, wake, epoch: 0, entered: false, sparse: false, journal: Vec::with_capacity(reserve), };
     let mut incoming = std::collections::VecDeque::with_capacity(reserve);
     while inbox.recv_batch_blocking(&mut incoming).is_ok() {
-        let mut entered = false;
+        state.entered = false;
+        state.sparse = false;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            stage(&mut batch, &mut incoming, epoch)?;
-            run_batch(&mut ring, &mut batch, &mut entered, stall_ns)
+            stage(&mut batch, &mut incoming, state.epoch)?;
+            state.epoch += 1;
+            state.run(&mut ring, &inbox, &mut batch, stall_ns)
         }))
         .unwrap_or_else(|_| Err(io::Error::other("ring batch panicked")));
         if let Err(err) = result {
             let frozen = freeze(inbox, batch);
-            recover(ring, frozen, entered, recovery);
+            state.freeze(ring, frozen, recovery);
             return Err(err);
         }
-        epoch += 1;
     }
     Ok(())
     """)
@@ -314,9 +376,12 @@ def check(driver, budget, owner, limit, primitives, blocking):
         });
     """)
     exact(owner, "fn recover_with(", """
-        use std::time::{Duration, Instant};
         let pending = if entered { ring.submission().len() } else { 0 };
         let consumed = frozen_cut(batch.len(), entered, pending);
+        recover_slots(ring, batch, consumed, recovery, spawn);
+    """)
+    exact(owner, "fn recover_slots(", """
+        use std::time::{Duration, Instant};
         recovery.record(&batch, consumed, false, false, 0);
         drain_visible(&mut ring, &mut batch, consumed);
         if pending_prefix(&batch, consumed) {
@@ -481,6 +546,10 @@ def check(driver, budget, owner, limit, primitives, blocking):
     exact(driver, "fn observe(", """
         {
             let mut slot = self.0.status.lock().unwrap();
+            if let Some((batch, consumed)) = slot.sparse {
+                status.batch = batch;
+                status.consumed = consumed;
+            }
             let entry = slot.details.get_or_insert(RecoveryDetails {
                 status,
                 initially_live: status.unresolved,
@@ -556,7 +625,7 @@ def check(driver, budget, owner, limit, primitives, blocking):
 
 def verify():
     src = ROOT / "crates/ritsu/src"
-    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs", "uring/owner.rs", "time/limit.rs", "primitives.rs", "blocking.rs")]
+    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs", "uring/owner.rs", "time/limit.rs", "primitives.rs", "blocking.rs", "uring/refill.rs", "uring/wake.rs", "active_count.rs")]
     check(*files)
     for index, old, new in [
         (0, "progress.drainer==Some(me)", "false"),
@@ -598,11 +667,18 @@ def verify():
         (2, ".user_data(entry.token)", ".user_data(0)"),
         (2, "claim_active(batch,token,", "claim_active(batch,0,"),
         (2, "resolve_slot(item,rc)", "resolve_slot(item,0)"),
-        (2, "*entered=true;", "*entered=false;"),
-        (2, "letmutoutstanding=batch.len();", "letmutoutstanding=0;"),
+        (6, "self.entered=true;", "self.entered=false;"),
+        (6, "letmutleft=slots.len();", "letmutleft=0;"),
+        (6, "slots[index].is_some()", "slots[index].is_none()"),
+        (8, "assert!(slots[index].is_none());", ""),
+        (7, "self.0.store(true,Ordering::SeqCst);ifready()", "letseen=ready();self.0.store(true,Ordering::SeqCst);ifseen"),
+        (6, "inbox.is_closed()||!inbox.is_empty()", "inbox.is_closed()"),
+        (0, "self.wake.signal();", ""),
+        (6, "&self.journal,pending,", "&self.journal,self.journal.len(),"),
+        (8, "journal.push(indexasu8);", "journal.push(0);"),
         (2, "complete_active(batch,token,rc,left)?;", "complete_active(batch,0,rc,left)?;"),
         (2, "complete_active(batch,token,rc,left)?;", "let_=complete_active(batch,token,rc,left);"),
-        (2, "recover(ring,frozen,entered,recovery)", "recover(ring,frozen,false,recovery)"),
+        (2, "state.freeze(ring,frozen,recovery)", "drop(frozen)"),
         (2, "epoch+=1;", "epoch+=0;"),
         (2, "flight.finish(result);", "drop(flight);"),
         (2, "isolate(||drop(buffer));", "drop(buffer);"),
@@ -630,7 +706,7 @@ def verify():
                 raise
         else:
             raise ValueError(f"accepted ring mutation: {old}")
-    print("Checked ring settlement order and rejected fifty-nine source mutations.")
+    print("Checked ring settlement order and rejected source mutations including refill, wake and withdrawal.")
 
 
 if __name__ == "__main__":

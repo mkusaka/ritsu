@@ -33,6 +33,33 @@ spec fn delivered<T>(initial:Seq<Option<Entry<FlightRight<T>>>>,image:Seq<T>,
 // The prefix length is the number of delivered values. A full window
 // may be empty (e.g. an interrupted enter). A short prefix is fatal.
 // The kernel must already have finished each matching operation.
+// Induction step between two CQ windows. A new generation may change
+// exactly one empty position and its image. Earlier receipts cannot take it.
+fn refill_generation<T>(slots:&mut [Option<Entry<FlightRight<T>>>],left:&mut usize,
+    i:usize, epoch:u64, previous:u64, job:FlightRight<T>, journal:&mut Vec<u8>, Ghost(value):Ghost<T>,
+    Ghost(image):Ghost<Seq<T>>)
+    requires keeps_rights(old(slots)@,image), holds(job,value),
+        i<old(slots).len()<=256, old(slots)@[i as int].is_none(),
+        *old(left)==remaining(old(slots)@,old(slots)@.len()), *old(left)<256,
+        previous<epoch<u64::MAX/256,
+    ensures keeps_rights(final(slots)@,image.update(i as int,value)),
+        *final(left)==remaining(final(slots)@,final(slots)@.len()),
+        *final(left)==*old(left)+1, final(journal)@ == old(journal)@.push(i as u8),
+        final(slots)@ == old(slots)@.update(i as int,Some(Entry {
+            token:(epoch*256+i) as u64, payload:job })),
+{
+    let token=data_tag(epoch,i).unwrap();
+    let stale=data_tag(previous,i).unwrap();
+    active_count::install(slots,i,Entry{token,payload:job},left,journal);
+    proof {
+        assert(slots@.update(i as int,None) =~= old(slots)@);
+        subtract_claim(slots@,i as int,slots@.len());
+        assert(keeps_rights(slots@,image.update(i as int,value)));
+    }
+    let hit=active_cqe(slots,stale,left);
+    assert(hit.is_none());
+}
+
 fn active_prefix<T>(slots:&mut [Option<Entry<FlightRight<T>>>],left:&mut usize,
     tags:&[u64],Ghost(image):Ghost<Seq<T>>)->(values:Vec<T>)
     requires size_of::<T>()>0,keeps_rights(old(slots)@,image),

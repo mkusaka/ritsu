@@ -128,6 +128,8 @@ direct  crates/ritsu/src/runtime.rs set
 direct  crates/ritsu/src/runtime.rs spawn_observed
 direct  crates/ritsu/src/supervisor.rs submit
 direct  crates/ritsu/src/timed/condvar.rs wait_timeout
+direct  crates/ritsu/src/uring/wake.rs arm
+direct  crates/ritsu/src/uring/wake.rs take
 model-only  crates/verus-async/temporal/connect.rs
 model-only  crates/verus-memory/irc11/queue.rs
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!

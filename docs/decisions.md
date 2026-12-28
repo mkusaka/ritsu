@@ -215,6 +215,7 @@ row itself only when new evidence confirms or refines it.
 | 0181 | 2026-12-29 | Wake newly admitted readers before retiring a cancelled writer's waker | adopted | With one reader holding the lock, cancelling the queued writer left the next reader with zero wakes until the writer's destructor returned. A drop guard keeps retirement panic-safe if a wake unwinds. Mutex and permit cancellation already return at most one callback. | [blocking wakers](../crates/ritsu-check/tests/cancel_wake.rs) |
 | 0182 | 2026-12-29 | Move the `recv_many` prefix with front pops after one output reservation | adopted | Verus cannot check `extend` over `drain`. The verified loop keeps the same lock counts in all three schedules without changing `recv`. | [batch proof](proof-coverage.md#receiving-several-values) |
 | 0183 | 2026-12-29 | Limits for the instructions of four operations in the `counts` suite, 1% above the value of a pinned compiler | adopted | callgrind gave the same count within 0.1% on four hosts. ir-assert does not see atomics and brings a young macro into each test build, and a pair of machine code raised a false alarm where a call was not inlined, so both were refused as a gate. | [limits and trial](zero-cost-checks.md) |
+| 0184 | 2026-12-29 | Refill vacant file slots and poll the ring and eventfd outside the SQ | adopted | A cached read beside a 1 s read took at most 69 µs, and after a noisy first comparison the six-host medians were 0.999 and 0.993 of baseline at depths 1 and 32. | [Linux comparisons](uring.md#validation) |
 
 ## Sources that disagree
 

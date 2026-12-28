@@ -33,7 +33,16 @@ fn finish(mut op: Operation) -> Completion {
 }
 
 fn beside_slow(full: bool, abandon: bool, shutdown: bool) {
-    let driver = Driver::new(2).unwrap();
+    let driver = match Driver::new(2) {
+        Ok(driver) => driver,
+        Err(e)
+            if matches!(e.raw_os_error(), Some(1 | 13 | 38))
+                && std::env::var_os("RITSU_REQUIRE_URING").is_none() =>
+        {
+            return
+        }
+        Err(e) => panic!("ring setup: {e}"),
+    };
     let handle = driver.handle();
     let (slow, mut release) = read(&handle);
     until(|| handle.tx.is_empty());
@@ -92,25 +101,21 @@ fn beside_slow(full: bool, abandon: bool, shutdown: bool) {
 }
 
 #[test]
-#[ignore = "requires refill"]
 fn later_arrival() {
     beside_slow(false, false, false);
 }
 
 #[test]
-#[ignore = "requires refill"]
 fn first_vacancy() {
     beside_slow(true, false, false);
 }
 
 #[test]
-#[ignore = "requires refill"]
 fn abandoned_and_cancelled() {
     beside_slow(false, true, false);
 }
 
 #[test]
-#[ignore = "requires refill"]
 fn closing_with_live_read() {
     beside_slow(false, false, true);
 }

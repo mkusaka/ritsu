@@ -101,7 +101,7 @@ impl Flight {
         // batch retains the file and Vec without accessing its allocation
         // until the final CQE or a successful drain. Interrupts keep the
         // same SQ. Recovery retains unresolved kernel-visible storage.
-        // Only drive publishes, once per slot before any CQ processing.
+        // Only drive publishes, once per generation of a vacant slot.
         unsafe { ring.submission().push(&entry) }
             .map_err(|_| io::Error::other("ring capacity invariant"))
     }
@@ -184,36 +184,9 @@ fn enter(ring: &IoUring, watch: Option<&Watch>) -> io::Result<usize> {
     }
 }
 
-fn run_batch(
-    ring: &mut IoUring,
-    batch: &mut [Option<Flight>],
-    entered: &mut bool,
-    stall_ns: Option<u64>,
-) -> io::Result<()> {
-    for slot in &mut *batch {
-        slot.as_mut().unwrap().publish(ring)?;
-    }
-    *entered = true;
-    let mut outstanding = batch.len();
-    let mut watch = stall_ns.map(Watch::new);
-    while outstanding != 0 {
-        let before = outstanding;
-        match enter(ring, watch.as_ref()) {
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-        active_window(
-            batch,
-            ring.completion().map(|cqe| (cqe.user_data(), cqe.result())),
-            &mut outstanding,
-        )?;
-        if reset_after_progress(before, outstanding) {
-            watch = stall_ns.map(Watch::new);
-        }
-    }
-    Ok(())
-}
+#[path = "refill.rs"]
+mod refill;
+use active_count::install;
 
 // Payloads are protected by ManuallyDrop even if the driver unwinds.
 // A final CQE, an unsubmitted slot or an acknowledged drain returns
@@ -278,17 +251,27 @@ fn recover(ring: IoUring, batch: Vec<Option<Flight>>, entered: bool, recovery: R
 
 fn recover_with(
     mut ring: IoUring,
-    mut batch: Vec<Option<Flight>>,
+    batch: Vec<Option<Flight>>,
     entered: bool,
     recovery: Recovery,
     spawn: impl FnOnce(Reaper) -> io::Result<thread::JoinHandle<()>>,
 ) {
-    use std::time::{Duration, Instant};
     // With no SQPOLL, the kernel consumes SQEs synchronously during
     // enter. The freshly borrowed SQ loads its head with Acquire. All
     // entries were published before the first enter, or none were entered.
     let pending = if entered { ring.submission().len() } else { 0 };
     let consumed = frozen_cut(batch.len(), entered, pending);
+    recover_slots(ring, batch, consumed, recovery, spawn);
+}
+
+fn recover_slots(
+    mut ring: IoUring,
+    mut batch: Vec<Option<Flight>>,
+    consumed: usize,
+    recovery: Recovery,
+    spawn: impl FnOnce(Reaper) -> io::Result<thread::JoinHandle<()>>,
+) {
+    use std::time::{Duration, Instant};
     recovery.record(&batch, consumed, false, false, 0);
     drain_visible(&mut ring, &mut batch, consumed);
     if pending_prefix(&batch, consumed) {
@@ -577,24 +560,33 @@ pub(super) fn drive(
     recovery: Recovery,
     stall_ns: Option<u64>,
     reserve: usize,
+    depth: usize,
+    wake: Arc<Wake>,
 ) -> io::Result<()> {
     let mut batch = Vec::with_capacity(reserve);
-    let mut epoch = 0u64;
+    let mut state = refill::Refill {
+        depth,
+        wake,
+        epoch: 0,
+        entered: false,
+        sparse: false,
+        journal: Vec::with_capacity(reserve),
+    };
     let mut incoming = std::collections::VecDeque::with_capacity(reserve);
     while inbox.recv_batch_blocking(&mut incoming).is_ok() {
-        let mut entered = false;
+        state.entered = false;
+        state.sparse = false;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            stage(&mut batch, &mut incoming, epoch)?;
-            run_batch(&mut ring, &mut batch, &mut entered, stall_ns)
+            stage(&mut batch, &mut incoming, state.epoch)?;
+            state.epoch += 1;
+            state.run(&mut ring, &inbox, &mut batch, stall_ns)
         }))
         .unwrap_or_else(|_| Err(io::Error::other("ring batch panicked")));
         if let Err(err) = result {
             let frozen = freeze(inbox, batch);
-            recover(ring, frozen, entered, recovery);
+            state.freeze(ring, frozen, recovery);
             return Err(err);
         }
-        // Every successful batch used an epoch below u64::MAX / 256.
-        epoch += 1;
     }
     Ok(())
 }

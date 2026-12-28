@@ -7,6 +7,25 @@ tmp=$(mktemp -d .tools/ring.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 # Include the complete transitive proof inputs before mutating individual files.
 cp -R crates/ritsu/{src,proofs} "$tmp/"
+# A start cannot dispense with the vacancy premise. Recovery may not
+# dispose of the whole journal when only a suffix stayed in the SQ.
+for routine in typed_start typed_failure; do
+    if [[ $routine == typed_start ]]; then
+        mutation='s/old(slots)@\[i as int\].is_none(),epoch/epoch/'
+        reason='precondition not satisfied'
+    else
+        mutation='s/withdraw_pending(slots,journal,pending,dispose)/withdraw_pending(slots,journal,journal.len(),dispose)/'
+        reason='postcondition not satisfied'
+    fi
+    sed "$mutation" crates/ritsu/proofs/active_descriptor.rs >"$tmp/proofs/active_descriptor.rs"
+    if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/active_descriptor.rs" --verify-root --verify-function "$routine" --multiple-errors 4 >"$tmp/log" 2>&1 ||
+       ! grep -Fq "$reason" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected invalid refill ownership in $routine."
+done
+cp crates/ritsu/proofs/active_descriptor.rs "$tmp/proofs/"
 sed 's/^    if blocked {/    if true {/' crates/ritsu/src/blocking/drain_poll.rs >"$tmp/src/blocking/drain_poll.rs"
 if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_poll.rs" --verify-module drain_poll >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||

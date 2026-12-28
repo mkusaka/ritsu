@@ -139,6 +139,60 @@ spec fn delivered<F,B>(initial:Seq<Option<Entry<FlightRight<Frozen<F,B>>>>>,imag
     forall|k:int|0<=k<values.len() ==> receipt(initial,image,tags,codes,k,#[trigger] values[k])
 }
 
+// Bridge a typed receipt window to a failed refill. The journal contains
+// exactly this wave's starts; earlier generations must survive withdrawal.
+spec fn wave<F,B>(slots:Seq<Option<Entry<FlightRight<Frozen<F,B>>>>>,
+    journal:Seq<u8>, epoch:u64)->bool {
+    &&& forall|k:int|0<=k<journal.len() ==> {
+        let i=#[trigger] journal[k] as int;
+        &&& i<slots.len()
+        &&& slots[i].is_some()
+        &&& slots[i].unwrap().token==epoch*256+i
+    }
+    &&& forall|a:int,b:int| 0<=a<b<journal.len() ==> #[trigger] journal[a]!=#[trigger] journal[b]
+}
+
+fn typed_start<F,B>(slots:&mut [Option<Entry<FlightRight<Frozen<F,B>>>>],left:&mut usize,
+    journal:&mut Vec<u8>,i:usize,epoch:u64,job:FlightRight<Frozen<F,B>>,
+    Ghost(value):Ghost<Frozen<F,B>>,Ghost(image):Ghost<Seq<Frozen<F,B>>>)
+    requires keeps_rights(old(slots)@,image),holds(job,value),owns_descriptor(value),
+        i<old(slots).len()<=256,old(slots)@[i as int].is_none(),epoch<u64::MAX/256,
+        *old(left)==remaining(old(slots)@,old(slots)@.len()),*old(left)<256,
+        wave(old(slots)@,old(journal)@,epoch),
+    ensures wave(final(slots)@,final(journal)@,epoch),
+        keeps_rights(final(slots)@,image.update(i as int,value)),
+        *final(left)==remaining(final(slots)@,final(slots)@.len()),*final(left)==*old(left)+1,
+        final(journal)@==old(journal)@.push(i as u8),
+        final(slots)@==old(slots)@.update(i as int,Some(Entry{token:(epoch*256+i) as u64,payload:job})),
+{
+    let token=data_tag(epoch,i).unwrap();
+    active_count::install(slots,i,Entry{token,payload:job},left,journal);
+    proof {
+        assert(slots@.update(i as int,None) =~= old(slots)@);
+        subtract_claim(slots@,i as int,slots@.len());
+        assert forall|k:int|0<=k<old(journal).len() implies (#[trigger] old(journal)@[k])!=i by {}
+        assert(wave(slots@,journal@,epoch));
+    }
+}
+
+fn typed_failure<F,B,D:Fn(Entry<FlightRight<Frozen<F,B>>>)>(
+    slots:&mut [Option<Entry<FlightRight<Frozen<F,B>>>>],journal:&[u8],pending:usize,
+    epoch:u64,Ghost(image):Ghost<Seq<Frozen<F,B>>>,dispose:D)
+    requires keeps_rights(old(slots)@,image),wave(old(slots)@,journal@,epoch),pending<=journal.len(),
+        forall|x:Entry<FlightRight<Frozen<F,B>>>| #[trigger] dispose.requires((x,)),
+    ensures keeps_rights(final(slots)@,image),
+        forall|j:int|0<=j<old(slots).len() && old(slots)@[j].is_some() &&
+            old(slots)@[j].unwrap().token<epoch*256 ==> #[trigger] final(slots)@[j]==old(slots)@[j],
+        forall|k:int|0<=k<journal.len()-pending ==> {
+            let i=#[trigger] journal@[k] as int;
+            final(slots)@[i]==old(slots)@[i]
+        },
+        forall|k:int|journal.len()-pending<=k<journal.len() ==>
+            final(slots)@[(#[trigger] journal@[k]) as int].is_none(),
+{
+    active_count::withdraw_pending(slots,journal,pending,dispose);
+}
+
 // The prefix length is the number of delivered values. A full window
 // may be empty (e.g. an interrupted enter). A short prefix is fatal.
 // The kernel must already have finished each matching operation.

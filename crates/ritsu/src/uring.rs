@@ -28,6 +28,24 @@ self_wait_steps!(report_item);
 mod budget;
 mod operations;
 mod owner;
+use std::sync::atomic;
+mod wake;
+
+#[derive(Default)]
+struct Wake {
+    sleep: wake::Sleep,
+    fd: Option<std::os::fd::OwnedFd>,
+}
+
+impl Wake {
+    fn signal(&self) {
+        let Some(fd) = &self.fd else { return };
+        if self.sleep.take() {
+            // EAGAIN means a previous signal already makes the fd readable.
+            while rustix::io::write(fd, &1u64.to_ne_bytes()) == Err(rustix::io::Errno::INTR) {}
+        }
+    }
+}
 #[cfg(all(test, not(miri)))]
 mod refill_tests;
 pub use budget::RingBudget;
@@ -122,6 +140,7 @@ struct Request {
 pub struct Handle {
     tx: crate::channel::Sender<Request>,
     permits: Arc<Semaphore>,
+    wake: Arc<Wake>,
 }
 
 impl Handle {
@@ -131,6 +150,7 @@ impl Handle {
             Self {
                 tx,
                 permits: Arc::new(Semaphore::new(capacity)),
+                wake: Arc::default(),
             },
             Inbox(rx),
         )
@@ -234,6 +254,7 @@ impl Handle {
                 buffer: B::unpack(buffer),
             }
         })?;
+        self.wake.signal();
         Ok(Operation {
             gate,
             response: rx,
@@ -261,6 +282,8 @@ struct Report {
 
 #[derive(Default)]
 struct Progress {
+    // Physical positions include holes; report only flights present at failure.
+    sparse: Option<(usize, usize)>,
     charge: Option<Box<budget::Charge>>,
     exited: bool,
     details: Option<RecoveryDetails>,
@@ -421,9 +444,13 @@ impl Recovery {
         self.observe(status, None);
     }
 
-    fn observe(&self, status: RecoveryStatus, scan: Option<bool>) {
+    fn observe(&self, mut status: RecoveryStatus, scan: Option<bool>) {
         {
             let mut slot = self.0.status.lock().unwrap();
+            if let Some((batch, consumed)) = slot.sparse {
+                status.batch = batch;
+                status.consumed = consumed;
+            }
             let entry = slot.details.get_or_insert(RecoveryDetails {
                 status,
                 initially_live: status.unresolved,
@@ -521,7 +548,13 @@ impl Driver {
         if !budget::valid_depth(capacity) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let (handle, rx) = Handle::pair(capacity);
+        let (mut handle, rx) = Handle::pair(capacity);
+        if capacity > 1 {
+            use rustix::event::{eventfd, EventfdFlags};
+            Arc::get_mut(&mut handle.wake).unwrap().fd =
+                Some(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
+        }
+        let wake = handle.wake.clone();
         let recovery = Recovery::default();
         let reporter = recovery.clone();
         let (started, ready) = crate::channel::bounded(1);
@@ -541,7 +574,7 @@ impl Driver {
                     recovery: reporter.clone(),
                     result: Err(io::ErrorKind::Other),
                 };
-                let result = owner::drive(ring, rx, reporter, stall_ns, reserve);
+                let result = owner::drive(ring, rx, reporter, stall_ns, reserve, capacity, wake);
                 exit.result = result.as_ref().map(|_| ()).map_err(io::Error::kind);
                 result
             })?;
@@ -597,6 +630,7 @@ impl Driver {
 
     async fn drain_inner(&self) -> io::Result<()> {
         self.handle.tx.close();
+        self.handle.wake.signal();
         let exit = &self.recovery.0.exit;
         let result = loop {
             let listener = {
@@ -619,6 +653,7 @@ impl Driver {
     /// Call from outside the ring thread. Drop closes without joining.
     pub fn shutdown(mut self) -> io::Result<()> {
         self.handle.tx.close();
+        self.handle.wake.signal();
         let worker = self.worker.take().unwrap();
         if worker.thread().id() == thread::current().id() {
             return Err(io::Error::new(
@@ -635,6 +670,7 @@ impl Driver {
 impl Drop for Driver {
     fn drop(&mut self) {
         self.handle.tx.close();
+        self.handle.wake.signal();
     }
 }
 
