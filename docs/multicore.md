@@ -47,6 +47,13 @@ The numbers are the speed against one worker, one for each job.
   fixed before, is met on all four hosts with whole cores and on two of the others. So most of the way to 4 is still unexplained. It is
   not the allocator, which reaches 3.97, and not that the counters of two workers share a cache line: to separate
   them gave 0.89, 1.19, 1.03 and 1.01.
+- **Larger queue buffers were tried and dropped.** The buffers of all workers start small and side by side. With room for 256 tasks two workers
+  spawned 1.60, 1.37 and 1.63 times as much on three hosts with whole cores, but only 8 of 11 rounds agreed on one of them, and one host
+  was 8% slower with four workers. The limits, fixed before, were 9 rounds and 3%. With 512 bytes for each buffer all three hosts were 23% to 34% slower with four workers, and
+  the queue on cache lines of its own gained nothing. An idle runtime of four workers would hold 47 KB in place of 14, or 18 with the small ones.
+  A build has fast and slow states that depend on where its memory lies, so a gain in one build does not promise one in the next.
+- Not the reason either: a wake that counts a reference to the home of its task (0.98, 1.54 and 0.81 without it), and lists of workers that share
+  cache lines (1.08, 1.04 and 0.97 apart), each with four workers.
 - Against Tokio the new core needs 5% to 7% more CPU for a reply with 8 and 12
   workers, and its p99 is 1.7 to 1.9 times as long.
 - **The shared word of offers is written too often** by the rule: for 1.7% to 4.0% of the
