@@ -28,6 +28,7 @@ from collections import Counter
 import csv
 import math
 import os
+import platform
 from pathlib import Path
 import re
 import resource
@@ -423,6 +424,11 @@ def cpu_time(pid):
     return total
 
 
+def on_this_machine(script):
+    """A script for bpftrace. There is no epoll_wait on arm64, and naming it stops the whole script."""
+    return script.replace("tracepoint:syscalls:sys_exit_epoll_wait, ", "") if ARM else script
+
+
 def load_client(cpus, address, conns, payload, load, window):
     """The client of a scenario. A rate after = means single arrivals at exact times."""
     if load.startswith("="):
@@ -637,7 +643,7 @@ def dissect(options):
                     client.expect("connected")
                     children[0].send("noise")
                     # The pid of taskset and env is that of the server.
-                    trace = subprocess.Popen(["sudo", "bpftrace", "-e", TRACE % (*[children[0].process.pid] * 2, WINDOW)],
+                    trace = subprocess.Popen(["sudo", "bpftrace", "-e", on_this_machine(TRACE) % (*[children[0].process.pid] * 2, WINDOW)],
                                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                     time.sleep(1.5)
                     client.send("go")
@@ -816,7 +822,10 @@ tracepoint:syscalls:sys_exit_epoll_pwait2 /pid == %d/ {
 }
 interval:ms:%d { exit(); }
 """
-CALLS = {0: "read", 1: "write", 35: "nanosleep", 44: "sendto", 45: "recvfrom", 202: "futex", 230: "clock_nanosleep",
+ARM = platform.machine() in ("aarch64", "arm64")
+CALLS = {22: "epoll_pwait", 63: "read", 64: "write", 86: "timerfd_settime", 98: "futex", 115: "clock_nanosleep",
+         206: "sendto", 207: "recvfrom", 441: "epoll_pwait2"} if ARM else {
+         0: "read", 1: "write", 35: "nanosleep", 44: "sendto", 45: "recvfrom", 202: "futex", 230: "clock_nanosleep",
          232: "epoll_wait", 281: "epoll_pwait", 286: "timerfd_settime", 441: "epoll_pwait2"}
 LONE = [("lone", 1, SMALL, "closed", "plain")]
 
@@ -851,7 +860,7 @@ def threads(options):
                     pid = server.process.pid
                     client.send("go")
                     # Attaching takes about a second. So it counts for a quarter of the window, in its middle.
-                    trace = subprocess.Popen(["sudo", "bpftrace", "-e", THREADS % (pid, pid, pid, WINDOW // 4)],
+                    trace = subprocess.Popen(["sudo", "bpftrace", "-e", on_this_machine(THREADS) % (pid, pid, pid, WINDOW // 4)],
                                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                     client.expect("begin")
                     before = ran(pid)

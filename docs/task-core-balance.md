@@ -255,5 +255,25 @@ requests that arrive one by one.
   it goes.
 
 **Known before the start:** on two Neoverse-N1 machines with single requests, 5,000 requests/s and two whole cores, p50 with rule 1 was 48 to 57 µs in
-all twenty rounds, and mostly 36 to 44 without. One worker had 34 to 42. That fits one more wake between cores for each request. The counters of both versions with
+all twenty rounds, and mostly 36 to 44 without. One worker had 34 to 42. The first guess was one more wake between cores for each request. The counters of both versions with
 single requests, on two hosts of each kind, have to show the cause before the rule is judged for good.
+
+**The counters refute that guess,** before run 3 started. [arm64](https://github.com/mkusaka/ritsu/actions/runs/52290434851) and
+[x64](https://github.com/mkusaka/ritsu/actions/runs/52291011713), 5,000 single requests in a second, two hosts each: Neoverse-V3 and N2, Xeon 6975P-C and EPYC 7763.
+
+| For each reply | Before rule 1 | With rule 1 |
+| --- | ---: | ---: |
+| Sleeps | 1.37 to 1.38 | 1.42 to 1.51 |
+| Looks at the others | 0.38 | 0.38 |
+| Sleeps that end by their limit | 0.19 | 0.21 to 0.26 |
+| A sleeper is woken to take a limit | 0.10 to 0.11 | 0.10 to 0.14 |
+| Calls, tasks moved | Below 0.01 | Below 0.01 |
+| Another worker takes the place in the event queue | Not counted | 0.10 to 0.14 |
+
+- **Only about one request in ten comes with such a wake,** with or without the rule. To explain 12 µs at p50, most would need one. So the cause of
+  the slower p50 on the Neoverse-N1 is **still unknown**. None of the four processors here is that one.
+- **The place does not stay with single requests.** It changes 500 to 700 times in a second, about as often as a sleeper is woken to take a limit.
+  Probably the helper's limit ends while the holder has just begun a turn, and then it takes the free place although nobody is stuck.
+- **The look each millisecond does cost sleeps here:** 0.37 to 0.51 for each reply beyond the one that every request needs. That is what
+  rule 3 is aimed at.
+
