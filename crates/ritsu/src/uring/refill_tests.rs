@@ -67,7 +67,8 @@ fn beside_slow(full: bool, abandon: bool, shutdown: bool) {
     };
     if abandon {
         drop(cached());
-        until(|| handle.permits.available_permits() == 1);
+        // The old driver can return both permits before this observation.
+        until(|| handle.permits.available_permits() > 0);
         let op = cached();
         let won = op.cancel();
         let done = finish(op);
