@@ -107,6 +107,20 @@ after it has read the time and then seen that it is alone. With two or more awak
 That needs no shared record and no shorter limit. A second worker that wakes in between began its turn after the time was
 read, so the alarm is still at most one limit after that.
 
+**The simplest case it has to get right: one timer and nothing else to do.** Today a pause of 2 ms in an idle process costs 5.7 system calls, 2.2 in the
+present core and 1.0 in Tokio without its I/O driver. An accepted connection, a lone request and a blocking job after a pause pay
+the same: whoever leaves the idle state wakes the resting watcher before its turn, then several sleeps end by their limit for
+nothing. So the resting watcher has to sleep on the alarm as well, and whoever leaves only sets it. Counted before and after:
+
+| One event in an idle process | Now | Goal |
+| --- | ---: | --- |
+| A pause of 2 ms | 5.7 | At most 2 for sleeping and waking, beside the timer itself |
+| An empty blocking job after a pause | 11.1 | At most the 7.4 of Tokio |
+| A small file read after a pause | 18.3 | At most the 12.9 of Tokio |
+
+The alarm is only ever set and never stopped. Whoever stops one could be held up before the call and then switch off an alarm that
+somebody else has set since. So it goes off once for nothing after work that ends early.
+
 It is built only if moving the alarm is clearly cheaper than waking up: [alarm_cost](../crates/ritsu-core-proto/examples/alarm_cost.rs)
 on two hosts has to show that 2,000 moves cost at most half of the CPU time of 1,000 sleeps that end by their limit.
 

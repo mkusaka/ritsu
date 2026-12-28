@@ -192,8 +192,12 @@ Cells that are behind Tokio at the start, as ratios to the present core. **Rows 
 | p99.9 beside turns of 100 µs, two runs | 2.3 / 1.8 | 1.1 / 0.8 |
 | Replies/s, all connections on one worker, two runs | 208,000 / 399,000 | 220,000 / 391,000 |
 | System calls for an accepted connection that ends at once | 13.8, then 10.5 | 7.0 |
+| System calls for a pause of 2 ms in an idle process | 5.7 | 1.0 |
+| The same, with an empty blocking job after it | 11.1 | 7.4 |
 
-The last row is a count and not a ratio, see [one accepted connection](task-core-prototype.md#one-accepted-connection).
+The last three rows are counts and not ratios, see [one accepted connection](task-core-prototype.md#one-accepted-connection). The
+present core needs 2.2 calls for the pause and 5.6 with the job. Tokio ran without its I/O driver there, so its workers sleep more
+cheaply than in a server ([run](https://github.com/mkusaka/ritsu/actions/runs/52288869153)).
 
 ## Tests that exist before the first benchmark
 
