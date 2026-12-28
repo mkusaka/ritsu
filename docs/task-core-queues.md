@@ -205,7 +205,8 @@ arms of the prototype are equal within 2%, and by the rule above the replies/s s
 
 ## The paid run
 
-**Fixed on 2026-12-29 before it started.** It answers the owner's first condition: p99 with 8 and 12 busy workers not above the present core.
+**Fixed on 2026-12-29 before it started.** It answers two of the owner's [conditions](task-core.md#conditions-for-replacing-the-present-core) with 8 and 12 busy workers: p99 at most that of the better one of
+the present core and Tokio, and at least its throughput.
 
 | | |
 | --- | --- |
@@ -217,12 +218,16 @@ arms of the prototype are equal within 2%, and by the rule above the replies/s s
 
 How it is read, medians of the ratios within a round, for each job:
 
-- **An arm meets the condition** if p99 with 8 and with 12 workers is at most 1.03 of the present core in all three jobs, and replies/s are at least 0.97 of it.
+- **First the measure is chosen from the present core and Tokio alone,** for p99 and for replies/s, each with 8 and with 12 workers: medians of the rounds in each job, then the median of the jobs.
+  Only then the other arms are read.
+- **An arm meets the conditions** if in the usual cell p99 is at most 1.03 of its measure and replies/s are at least 0.97 of theirs, with 8 and with 12 workers in all three jobs.
+- **All connections started on one worker** is the same load for Tokio and the new core. There the measure is Tokio, so replies/s of the usual cell have to be at least 0.97 of Tokio's as well.
 - **It replaces today's way** if p99 is at most 0.85 of it with 8 and 12 workers in all jobs, replies/s are at least 0.98 of it, and p99 with one blocked worker is at most
   1.03 of it.
-- If both arms do that, the shortest queue is taken if it meets the condition and `@s4` does not. If both or none do, the one with less CPU for each reply, and if they differ by less than 3%, `@s4`,
+- If both arms do that, the shortest queue is taken if it meets the conditions and `@s4` does not. If both or none do, the one with less CPU for each reply, and if they differ by less than 3%, `@s4`,
   because it takes fewer locks and needs no search.
 - p50 may be above Tokio's, but not above the own mean. CPU for each reply is reported against all, and the condition for it belongs to small loads.
 - If the two equal arms differ by more than 3% in a cell, that value decides nothing. If the busiest thread of the client uses more than 0.90 of its processor, the
   sample does not count. It was 0.67 at most with these cells before.
+- Samples that do not count are left out of the choice of the measure as well. With fewer than three good rounds of the present core or of Tokio in a job there is no verdict.
 - Changes of the list of workers for a spawn are in all arms of the new core or in none.

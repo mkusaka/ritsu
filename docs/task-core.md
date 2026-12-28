@@ -221,6 +221,43 @@ The last three rows are counts and not ratios, see [one accepted connection](tas
 present core needs 2.2 calls for the pause and 5.6 with the job. Tokio ran without its I/O driver there, so its workers sleep more
 cheaply than in a server ([run](https://github.com/mkusaka/ritsu/actions/runs/52288869153)).
 
+### Conditions for replacing the present core
+
+Set by the owner, in this form since 2026-12-29. Making the new core the default and deleting the old one stay the owner's decision. Steps that can be taken back need none.
+
+**The measure in each cell is the better one of the present core and Tokio.** Up to 3% counts as equal. All are measured on the same machine in the same rounds.
+
+| | Condition | Present core | Tokio | New core, last measured |
+| --- | --- | ---: | ---: | ---: |
+| 1 | p99 with 8 busy workers, 1,000 connections, 64 bytes: at most the better one | **519 µs** | 946 | 1,778 |
+| | The same with 12 | **353 µs** | 795 | 1,397 |
+| 2 | CPU for each reply under a small load, with bursts and with single requests: at most the better one | 1 | 0.99 to 1.39 | 1.04 to 1.41 |
+| 3 | Throughput: at least the better one, with busy connections. 8 and 12 workers | 2.0 and 3.0 million replies/s | Comes with the paid run | Comes with the paid run |
+| | The same if all connections start on one worker | 0.23 million | As in the row above | As in the row above |
+| 4 | Sockets and timers within 20 ms while all workers are blocked | 10 to 20 ms by design | | Never, before one returns. A [trial](task-core-blocked.md) repairs it |
+| 5 | The shutdown is proved, and the long soak has passed | | | No, and not started |
+
+**How the better one is chosen,** fixed before any result is seen: for each cell and each value, take the median of the rounds on each host, then the median over the hosts, for the present core and for
+Tokio only. The better of these two is the measure for that value in that cell, on all hosts. Our own arms are read after that choice.
+
+- The numbers for bursts in the second row are ratios to the present core. Single requests have not been measured beside it yet.
+- **If all connections start on one worker,** the measure is Tokio. In Tokio and in the new core one task accepts all connections in any case, so the usual cell with busy connections already is that
+  load. It is measured and judged once for both.
+- p99 with 5,000 busy connections and two workers is reported beside it and not judged.
+- **If only the second one is missed,** that is no exception by itself. A report shows the distance to the present core and to Tokio apart, what was tried and what one gets for it, and the owner decides.
+- Help within about 1 ms stays promised, and CPU is not bought with a worse p99.
+
+What a [model](task-core-queues.md) says about the first one: 483 and 317 µs with the shortest queue, and 483 and 322 for the present core. So equal is possible, with no room to spare. Handing over only the surplus
+gives 538 and 381, which is above the limit.
+
+### Two principles
+
+From the owner, on 2026-12-29:
+
+- **What exists is no reason for a design.** Things may be built again any number of times. That a proof, a measurement or a place of a file would be lost does not count.
+- **A new rule for the scheduler should take another one away.** Once the lookout has its form, each rule for sleeping and for spreading tasks is taken out once, to see which promise or which
+  number breaks without it. A rule that nothing needs goes.
+
 ### Left for stage 2
 
 | Work | Why not earlier |
