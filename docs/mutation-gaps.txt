@@ -12,3 +12,42 @@ accepted  crates/ritsu/src/primitives/credit_steps.rs  replace needs_budget -> b
 accepted  crates/ritsu/src/primitives/credit_steps.rs  replace > with < in needs_budget  ticket.is_none() && free > 0  As above
 same  crates/ritsu/src/channel/fanout.rs  replace && with || in Publisher<T>::send  if self.0.limit == 1 && state.history.capacity() == 0 {  Changes only for how many values memory is reserved at first
 same  crates/ritsu/src/channel/fanout.rs  replace == with != in Publisher<T>::send  if self.0.limit == 1 && state.history.capacity() == 0 {  As above, for either of the two comparisons
+# Swaps of calls of user code, from scripts/swap-calls.py, on macOS and with a part of the tests
+same  crates/ritsu/src/channel/oneshot.rs  swap with the statement after in drop  crate::primitives::run_batch(std::iter::once(value), drop);  Two destructors or wakers of the same caller. Nobody else waits for either
+same  crates/ritsu/src/channel/oneshot.rs  swap with the statement after in poll_with  retire_committed(prior);  Two destructors or wakers of the same caller. Nobody else waits for either
+same  crates/ritsu/src/channel/oneshot.rs  swap with the statement before in drop  crate::primitives::run_batch(std::iter::once(value), drop);  The other side is gone when a value or a waker is left, so nobody waits for the lock
+same  crates/ritsu/src/channel/oneshot.rs  swap with the statement before in drop  drop(old);  Two destructors or wakers of the same caller. Nobody else waits for either
+same  crates/ritsu/src/channel/oneshot.rs  swap with the statement before in poll_with  retire_committed(Some(next));  The caller still holds a clone of this waker, so nothing of the user runs here
+same  crates/ritsu/src/channel/oneshot.rs  swap with the statement before in poll_with  retire_committed(prior);  What moves is a field of this future, and nobody else sees it
+accepted  crates/ritsu/src/io/time.rs  swap with the statement before in enroll  retire_wakers(old, unused);  The timer thread sleeps until its old deadline if the destructor of an old waker blocks first. Only the timer that is being changed is then late
+same  crates/ritsu/src/primitives.rs  swap with the statement after in drop  retire_observer(old);  A cancelled wait has either its own old waker or the next one to wake, never both, see abandon
+same  crates/ritsu/src/primitives.rs  swap with the statement after in poll  retire_observer(old);  Only the arms of a match change places
+same  crates/ritsu/src/primitives.rs  swap with the statement before in poll_grant  retire_committed(Some(next));  The caller still holds a clone of this waker, so nothing of the user runs here
+same  crates/ritsu/src/primitives.rs  swap with the statement before in poll_grant  retire_observer(old);  What moves is arithmetic on data of this call, and nobody else waits for it
+same  crates/ritsu/src/runtime.rs  swap with the statement after in answer_waiters  self.vacancy.closed();  Everybody is told in either order
+same  crates/ritsu/src/runtime.rs  swap with the statement after in drop  self.0.pinned.closed();  The directory has only hints, and this worker has ended
+same  crates/ritsu/src/runtime.rs  swap with the statement after in drop  self.0.vacancy.closed();  Everybody is told in either order
+accepted  crates/ritsu/src/runtime.rs  swap with the statement after in drop  shard.vacancy.released();  The first call has the fence for both, see Vacancy::offered. The Loom models have the order, and scripts/vacancy-proof.py compares the source
+same  crates/ritsu/src/runtime.rs  swap with the statement after in settle  discard(rejected);  Two destructors or wakers of the same caller. Nobody else waits for either
+accepted  crates/ritsu/src/runtime.rs  swap with the statement after in steal  drop((src, dst));  No test has a waker that blocks here under both locks. scripts/vacancy-proof.py and drive-proof.py compare the order
+accepted  crates/ritsu/src/runtime.rs  swap with the statement after in steal  local.vacancy.released();  As in Freed::drop
+accepted  crates/ritsu/src/runtime.rs  swap with the statement before in drop  self.0.vacancy.closed();  A shutdown has closed the inbox before. Otherwise only a worker that panics gets here, and scripts/vacancy-proof.py compares the order
+accepted  crates/ritsu/src/runtime.rs  swap with the statement before in submit  waker.wake();  The waker belongs to the executor of ritsu and does not block. It would only wait for the lock
+same  crates/ritsu/src/runtime/ready.rs  swap with the statement before in poll  discard(retired);  The flag is read by the next poll of the same future only
+same  crates/ritsu/src/runtime/reply.rs  swap with the statement after in detach  discard(previous);  Two destructors or wakers of the same caller. Nobody else waits for either
+open 2026-12-29  crates/ritsu/src/runtime/reply.rs  swap with the statement after in drop  waker.wake();  If the destructor of the waker blocks, the request to cancel would come later. No test drops a handle with such a waker
+same  crates/ritsu/src/runtime/reply.rs  swap with the statement after in poll  drop(release_receipt(&mut self.0, &previous));  Two destructors or wakers of the same caller. Nobody else waits for either
+same  crates/ritsu/src/runtime/reply.rs  swap with the statement after in poll_member  drop(release_receipt(&mut self.0, &previous));  Two destructors or wakers of the same caller. Nobody else waits for either
+same  crates/ritsu/src/runtime/reply.rs  swap with the statement after in resolve  drop(old);  The waker belongs to the executor of ritsu and does not block
+same  crates/ritsu/src/runtime/reply.rs  swap with the statement after in resolve  let _ = isolated(|| waiter.signal());  Only the arms of a match change places
+same  crates/ritsu/src/runtime/reply.rs  swap with the statement before in begin  drop(old);  The waker belongs to the executor of ritsu and does not block
+same  crates/ritsu/src/runtime/reply.rs  swap with the statement before in resolve  drop(old);  The waker belongs to the executor of ritsu and does not block
+same  crates/ritsu/src/runtime/vacancy.rs  swap with the statement after in retry_release  if isolated(|| waker.wake()).is_ok() {  The loop ends or goes on with the same ticket
+accepted  crates/ritsu/src/runtime/vacancy.rs  swap with the statement before in register  let _ = isolated(|| drop(displaced));  The old waker belongs to the caller, and the scan for a place comes after both
+open 2026-12-29  crates/ritsu/src/sync/locks.rs  swap with the statement after in drop  crate::primitives::retire_observer(old);  A real weakness of RwLock: the own old waker goes before the next ones are woken. If its destructor blocks, they do not hear that they have the lock
+same  crates/ritsu/src/sync/locks.rs  swap with the statement after in drop  crate::primitives::retire_observer(removed);  A cancelled wait has either its own old waker or the next one to wake, never both, see abandon
+same  crates/ritsu/src/sync/locks.rs  swap with the statement after in leave  drop(value.take());  Without another handle the value of a reader stays, so its destructor cannot run here
+same  crates/ritsu/src/sync/locks.rs  swap with the statement after in poll  drop(data);  What moves is arithmetic on data of this call, and nobody else waits for it
+same  crates/ritsu/src/sync/locks.rs  swap with the statement before in contended  crate::primitives::retire_committed(Some(next));  The caller still holds a clone of this waker, so nothing of the user runs here
+same  crates/ritsu/src/sync/locks.rs  swap with the statement before in contended  crate::primitives::retire_observer(old);  What moves is arithmetic on data of this call, and nobody else waits for it
+same  crates/ritsu/src/sync/locks.rs  swap with the statement before in poll  crate::primitives::retire_observer(old);  What moves is arithmetic on data of this call, and nobody else waits for it
