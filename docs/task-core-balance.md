@@ -190,3 +190,25 @@ equal, with 1,048 against 1,077 µs in one run. So that cell is not shown to be 
 - **All arms of the prototype share one base,** changed before the start. The commit of rule 1 and the one before it fail a test for
   the halves of a stream on Linux, and a version that fails a test is not measured. Between that and the fix, the way in which
   operations wait on a source was rewritten too. In the files of the scheduler, `6fa2a78d` equals the commit before rule 1.
+
+**When a version counts as checked.** An exception, agreed with the coordinator before the start. A complete run of Checks that is started
+by hand sets `RITSU_PROOF_FRESH`, and the tests of two scripts of the CI inherited it. So its first job fails for every
+commit from before the fix. A version counts as passed if
+
+- every job except `first` succeeded, and
+- `first` failed only in `test_token` of `test-ci-run.py` and in seven tests of `test-cached-verus.py`, and both pass on a Mac at that
+  commit without the variable.
+- For `6fa2a78d` one broken link in `docs/decisions.md` is allowed too. It points to a heading that went with rule 1, and
+  that commit never goes to main.
+
+Every other failure stops the run.
+
+| Version | [Checks](https://github.com/mkusaka/ritsu/actions/workflows/ci.yml) | `first`, on GitHub | The same on a Mac, as for a push |
+| --- | --- | --- | --- |
+| `6fa2a78d` | [52269515188](https://github.com/mkusaka/ritsu/actions/runs/52269515188) | Only the failures above. shear, similar and deny pass | selection, coverage, shear and deny pass |
+| `969bbd0e` | [52269619964](https://github.com/mkusaka/ritsu/actions/runs/52269619964) | Only the failures above. decisions, shear, similar and deny pass | selection, coverage, decisions, shear and deny pass |
+| `e6ceda56` | [52268521673](https://github.com/mkusaka/ritsu/actions/runs/52268521673) | The same | The same |
+
+With the variable, exactly the seven tests of `test-cached-verus.py` fail on the Mac as well, at all three. `similar` fails there with
+thousands of pairs, because the Mac has another build of the tool, so only its result on GitHub counts.
+
