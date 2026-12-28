@@ -54,7 +54,8 @@ RUST_RUNTIMES = RUNTIMES[:3]
 # proto@2000 sets how often a worker looks at the others, in microseconds. b64 sets the most
 # events of one wait and h8 the most tasks that move at once, as in proto-lazy@b64:h8.
 # l0 leaves the queues of busy workers uneven. Any runtime takes w1 for one worker and c1 for a
-# server on one CPU, as in tokio@w1, to tell what a second worker or CPU costs.
+# server on one CPU, as in tokio@w1, to tell what a second worker or CPU costs. A commit after a
+# plus sign takes the prototype of that commit, as in proto-lazy+9f616ee3@w1, beside the present one.
 PROTOTYPES = {name: name for name in (
     "proto", "proto-lazy", "proto-lazy-slot")}
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
@@ -74,7 +75,12 @@ def build():
 
 
 def is_prototype(runtime):
-    return runtime.partition("@")[0] in PROTOTYPES
+    return runtime.partition("@")[0].partition("+")[0] in PROTOTYPES
+
+
+def built(name, counters=False):
+    """Where the programs of a prototype are built."""
+    return HOME / "target" / (name + "-counters" * counters)
 
 
 def placed(runtime, cpus):
@@ -85,10 +91,21 @@ def placed(runtime, cpus):
 
 def build_prototypes(runtimes, counters=False):
     for name in dict.fromkeys(name.partition("@")[0] for name in runtimes):
-        if name in PROTOTYPES:
-            features = PROTOTYPES[name] + (",proto-counters" if counters else "")
-            run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bins", "--features", features,
-                "--target-dir", HOME / "target" / (name + "-counters" * counters), cwd=HOME)
+        if not is_prototype(name):
+            continue
+        variant, _, commit = name.partition("+")
+        home = HOME
+        if commit:
+            # The programs have to be the same, or the arms would not do the same work.
+            run("git", "diff", "--exit-code", commit, "HEAD", "--", "perf/baseline/src", cwd=ROOT.parent)
+            tree = HOME / "target" / "at" / commit
+            tree.mkdir(parents=True, exist_ok=True)
+            archive = subprocess.run(["git", "archive", commit], cwd=ROOT.parent, check=True, stdout=subprocess.PIPE).stdout
+            subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
+            home = tree / "perf" / "baseline"
+        features = PROTOTYPES[variant] + (",proto-counters" if counters else "")
+        run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bins", "--features", features,
+            "--target-dir", built(name, counters), cwd=home)
 
 
 def program(kind, runtime, counters=False):
@@ -100,7 +117,7 @@ def program(kind, runtime, counters=False):
         names = {"b": "PROTO_BATCH", "h": "PROTO_HAUL", "l": "PROTO_LEVEL"}
         settings = [f"{names[part[0]]}={part[1:]}" if part[0] in names else f"PROTO_WATCH_US={part}"
                     for part in options.split(":") if part and part[0] not in "wc"]
-        command = [HOME / "target" / (name + "-counters" * counters) / "release" / kind, "proto"]
+        command = [built(name, counters) / "release" / kind, "proto"]
         return ["env", *settings, *command] if settings else command
     return [RELEASE / kind, name]
 
