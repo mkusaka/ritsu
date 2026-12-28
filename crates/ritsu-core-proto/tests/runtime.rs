@@ -2,7 +2,7 @@
 use ritsu_core_proto::{
     local::spawn_local,
     runtime::{block_on, Builder, Runtime, Spawner, Stuck},
-    scope::Scope,
+    scope::{Limits, Scope},
     task::JoinError,
 };
 use std::{
@@ -407,7 +407,13 @@ fn local_and_movable_tasks_take_turns() {
 fn a_scope_limits_its_tasks_and_their_children() {
     within(|| {
         let runtime = runtime(2);
-        let scope = Scope::new(runtime.spawner(), 3);
+        let scope = Scope::new(
+            runtime.spawner(),
+            Limits {
+                tasks: Some(3),
+                ..Limits::default()
+            },
+        );
         let parent = scope.try_spawn(async {
             let spawner = Spawner::current().unwrap();
             let first = spawner.spawn(pending::<()>());
@@ -418,7 +424,7 @@ fn a_scope_limits_its_tasks_and_their_children() {
             drop((first, second));
         });
         block_on(parent.ok().unwrap()).unwrap();
-        while scope.live() > 0 {
+        while scope.used().tasks != Some(0) {
             thread::yield_now();
         }
         let tasks: Vec<_> = (0..3)
@@ -426,7 +432,7 @@ fn a_scope_limits_its_tasks_and_their_children() {
             .collect();
         assert!(scope.try_spawn(pending::<()>()).is_err());
         drop(tasks);
-        while scope.live() > 0 {
+        while scope.used().tasks != Some(0) {
             thread::yield_now();
         }
     });

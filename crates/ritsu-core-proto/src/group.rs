@@ -57,6 +57,20 @@ impl<T: Send + 'static> JoinSet<T> {
         self.add(self.spawner.spawn(future))
     }
 
+    /// Start a child as soon as the scope of the running task has room, see
+    /// [`Spawner::spawn_wait`]. Dropping the wait drops the future and leaves the set as it was.
+    // An async function would store the future twice.
+    #[allow(clippy::manual_async_fn)]
+    pub fn spawn_wait<F>(&mut self, future: F) -> impl Future<Output = Key> + use<'_, T, F>
+    where
+        F: Future<Output = T> + Send + 'static,
+    {
+        async move {
+            let task = self.spawner.spawn_wait(future).await;
+            self.tasks.insert(task)
+        }
+    }
+
     /// Put a task into the set that was started in another way, for example in a scope.
     pub fn add(&mut self, task: Handle<T>) -> Key {
         self.tasks.insert(task)
@@ -106,6 +120,20 @@ impl<T: Send + 'static> TaskGroup<T> {
         F: Future<Output = T> + Send + 'static,
     {
         self.add(self.spawner.spawn(future));
+    }
+
+    /// Start a child as soon as the scope of the running task has room, see
+    /// [`Spawner::spawn_wait`]. Dropping the wait drops the future and leaves the group as it was.
+    // An async function would store the future twice.
+    #[allow(clippy::manual_async_fn)]
+    pub fn spawn_wait<F>(&mut self, future: F) -> impl Future<Output = ()> + use<'_, T, F>
+    where
+        F: Future<Output = T> + Send + 'static,
+    {
+        async move {
+            let task = self.spawner.spawn_wait(future).await;
+            self.children.push_back(task);
+        }
     }
 
     /// Put a task into the group that was started in another way.
@@ -203,8 +231,9 @@ impl Spawner {
     /// Run a section to its end even if the caller is dropped, for steps that must not stop
     /// halfway. It runs as a task of its own and has to own what it uses.
     ///
-    /// Dropping the call before its first poll drops the section. Afterwards the section goes on,
-    /// and its result is dropped if nobody waits for it. The end of the runtime cuts it off,
+    /// The section takes a place in the scope of the caller, which keeps its own, and waits for one
+    /// if there is none. Dropping the call before that drops the section. Afterwards the section goes
+    /// on, and its result is dropped if nobody waits for it. The end of the runtime cuts it off,
     /// and then the caller gets [`JoinError::Cancelled`].
     // An async function would store the section twice.
     #[allow(clippy::manual_async_fn)]
@@ -216,7 +245,7 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        async move { self.spawn(section).detach_on_drop().await }
+        async move { self.spawn_wait(section).await.detach_on_drop().await }
     }
 }
 

@@ -269,6 +269,11 @@ fn current() -> Option<Rc<Current>> {
         .flatten()
 }
 
+/// The scope of the running task. Without one this touches nothing atomic.
+pub(crate) fn current_limit() -> Option<std::sync::Arc<Limit>> {
+    current().and_then(|current| current.limit.borrow().clone())
+}
+
 /// The worker whose driver serves the current thread, and the number of the thread if it
 /// is a worker itself.
 pub(crate) fn nearest() -> io::Result<(Arc<Home>, Option<usize>)> {

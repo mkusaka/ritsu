@@ -238,6 +238,56 @@ finds a fault, `-` if none does:
 | A wait that is given up loses the output of a task that ends now | - | - | - | - | task_loom.rs |
 | A wait that is given up keeps its waker | - | - | - | - | task_loom.rs, groups.rs |
 
+## Scopes
+
+A [scope](../crates/ritsu-core-proto/src/scope.rs) limits what one client has at a time: live tasks,
+bytes and blocking jobs. The application opens one for each client.
+
+| Call | If there is no room |
+| --- | --- |
+| `Spawner::spawn` in a task of the scope | The task ends with `JoinError::Full` |
+| `Scope::try_spawn` | The future comes back |
+| `Scope::spawn_wait`, `Spawner::spawn_wait`, also of sets and groups, `shield` | Waits |
+| `Scope::reserve` | Waits before the future is built |
+| `Scope::charge`, `try_charge` | Waits for bytes, or returns None |
+| `Scope::block` | Waits. The closure keeps its place until it has ended, also if nobody waits for it |
+
+- **Strict order.** Nobody passes a call that waits, also if a smaller one would fit. So a large
+  charge is served some day, and the price is that small ones wait behind it.
+- **Without a limit** a spawn never fails or waits and has no atomic operation for it. On a worker it
+  has one allocation of 80 bytes and four locks with its join. Before the groups it had 88 bytes.
+- **A place costs a lock** when it is taken and one when it is given back. Before it was one atomic
+  operation each, but that could not serve waiting calls in order.
+- **A wait that was woken holds what it was given** until it is polled or dropped, as a permit of
+  `Semaphore`. A `select!` that only keeps it holds up others.
+- **A waiting task keeps its own place.** If all places belong to tasks that wait for another one,
+  they wait forever. Leave room for the children.
+
+| Not covered | Instead |
+| --- | --- |
+| A thread that a task starts itself, a closure on the threads for blocking work | Pass the `Scope` on and spawn with it |
+| Memory that nobody charges | The protocol crates have to charge theirs, and none does yet |
+| Time | Open |
+| Hostile code. Whoever has a `Spawner` can open another scope | A process of its own |
+| Reserved shares for classes of blocking work | The pools of `ritsu` have separate limits for files, names and other closures |
+
+The line of units has a [specification](../crates/ritsu-core-proto/tests/room_check.rs) with calls of
+different sizes. First seed that finds a fault, `-` if none does:
+
+| Fault | sequences | threads | Loom | Shuttle |
+| --- | --- | --- | --- | --- |
+| A dropped wait keeps the units that it was given | 4 | 5 | 3 | 0 |
+| A large call that leaves the line wakes nobody | 4 | 5 | 58 | 0 |
+| Only one call is served when several fit | 184 | 5 | - | 5 |
+| A small call passes a large one | 4 | 3 | 5 | 0 |
+| No second look before a wait | - | - | 3 | 3 |
+| The close wakes nobody | 9 | 1 | 14 | 1 |
+| Units that come back wake nobody | 3 | 1 | 1 | 0 |
+| A new waker does not replace the old one | - | - | - | - |
+
+The harness polls each call with one waker, so the last one has a test in
+[scopes.rs](../crates/ritsu-core-proto/tests/scopes.rs).
+
 ## Driver
 
 One event queue for the runtime. One worker at a time waits in it, the others wait for

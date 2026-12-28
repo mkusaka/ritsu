@@ -430,6 +430,7 @@ steps.
 
 | Type | A kept call that was woken holds | Tokio | Documented in ritsu |
 | --- | --- | --- | --- |
+| Tasks, bytes and jobs of a scope in the new core | Its units and no more. `try_` calls get the rest | Has none | Yes |
 | `Semaphore`, `Mutex`, `Notify`, `AutoResetEvent` | Its permit, the lock or the signal. `try_acquire` fails too | The same | Yes |
 | `RwLock` | Everything, **also if it only reads**: each reader passes a gate with one permit | A read holds one share, others read on | Yes |
 | `channel`, receive | One value | One receiver only | Yes |

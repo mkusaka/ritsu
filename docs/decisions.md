@@ -179,6 +179,7 @@ row itself only when new evidence confirms or refines it.
 | 0145 | 2026-12-28 | An abort handle of the new core holds its task weakly, and has no compact form | adopted | A stale handle keeps at most 2,150 bytes, because larger futures have an allocation of their own, so the relay of the present core would only cost an allocation. | [test](../crates/ritsu-core-proto/tests/task_cost.rs) |
 | 0146 | 2026-12-28 | Task ids | rejected | Nothing needs them, `ritsu` has none, and an id that keeps an address from being used again would hold up to 2 KB for each task. | [abort handles](../crates/ritsu-core-proto/src/task.rs) |
 | 0147 | 2026-12-28 | Both task cores share the set behind `JoinSet`, but not `TaskGroup` | adopted | The rules for keys and lost wakes are the same for any handle, and the present core allocates the same 49,488 bytes for 100 children, while a proof is bound to the text of `TaskGroup`, which has only a few lines to share. | [children](join-set.md) |
+| 0148 | 2026-12-28 | The units of a scope are given out in strict order, under a lock | adopted | A large charge would never be served if small ones could pass it, and one lock to take and one to give back is little beside a spawn, where one atomic operation each could not serve waiting calls in order. | [scopes](task-core-prototype.md#scopes) |
 
 ## Sources that disagree
 

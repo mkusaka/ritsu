@@ -17,6 +17,7 @@ mod marks;
 pub mod net;
 mod park;
 pub mod readiness;
+pub mod room;
 pub mod runtime;
 pub mod scope;
 mod slab;

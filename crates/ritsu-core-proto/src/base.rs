@@ -2,6 +2,17 @@
 //! becomes a module of `ritsu`, these paths change and nothing else.
 #[cfg(not(ritsu_model))]
 pub(crate) use ritsu::io::{append_from, AsyncRead, AsyncWrite, PollRead, PollState, PollWrite};
+/// Names in the interface of this crate.
+pub use ritsu::{
+    blocking,
+    internal::children::{Key, ReadySet},
+    supervisor::{
+        ChildId, ChildSpec, Failure, Reason, Report, Restart, Supervisor, SupervisorClosed,
+        SupervisorHandle,
+    },
+    sync::CancellationToken,
+    JoinError as Panic,
+};
 pub(crate) use ritsu::{
     coop::checkpoint,
     internal::{
@@ -11,14 +22,4 @@ pub(crate) use ritsu::{
     },
     time::Clock,
     Cancelled,
-};
-/// Names in the interface of this crate.
-pub use ritsu::{
-    internal::children::{Key, ReadySet},
-    supervisor::{
-        ChildId, ChildSpec, Failure, Reason, Report, Restart, Supervisor, SupervisorClosed,
-        SupervisorHandle,
-    },
-    sync::CancellationToken,
-    JoinError as Panic,
 };

@@ -37,6 +37,9 @@ direct  crates/ritsu-core-proto/src/marks.rs try_watch
 direct  crates/ritsu-core-proto/src/marks.rs uncount
 direct  crates/ritsu-core-proto/src/marks.rs withdraw
 direct  crates/ritsu-core-proto/src/park.rs unpark
+direct  crates/ritsu-core-proto/src/room.rs drop
+direct  crates/ritsu-core-proto/src/room.rs poll
+direct  crates/ritsu-core-proto/src/room.rs try_take
 direct  crates/ritsu-core-proto/src/runtime.rs close
 direct  crates/ritsu-core-proto/src/runtime.rs count
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
@@ -50,8 +53,6 @@ direct  crates/ritsu-core-proto/src/runtime.rs pop_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs push_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs retire
 direct  crates/ritsu-core-proto/src/runtime.rs start
-direct  crates/ritsu-core-proto/src/scope.rs give_back
-direct  crates/ritsu-core-proto/src/scope.rs take
 direct  crates/ritsu-core-proto/src/task.rs join
 direct  crates/ritsu-core-proto/src/timers.rs cancel
 direct  crates/ritsu-core-proto/src/timers.rs publish
