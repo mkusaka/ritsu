@@ -73,7 +73,8 @@ p99 in µs, p99.9 behind it:
 | 20,000/s, one in 200 is long, 2 workers | 1,589 / 2,882 | 1,731 / 2,926 | 1,732 / 2,909 | 1,647 / 2,926 | |
 | 20,000/s, one in 2,000 is long, 2 workers | 47 / 67 | 47 / 67 | 50 / 70 | 47 / 67 | |
 
-With rare long requests the runs of one design differ by more than the designs do, so those rows decide nothing.
+With rare long requests the runs of one design differ by more than the designs do, so those rows decide nothing. With one in 2,000 at two workers, p99.9 lies
+between 61 and 938 µs in 12 runs of the same design. So a real measurement of that load needs more runs than the others as well.
 
 **What it costs,** for each reply. A lock of a queue of another worker is the price that the model can count but not give in time:
 
@@ -128,5 +129,14 @@ Two points from the code:
    there. Whether one processor is enough for the client has to be checked first. The two-worker cells only show that nothing gets worse.
 4. **One paid run at the end** with 8 and 12 workers, only if the free cells show the gain.
 
-**Limits, fixed now:** p99 with 8 and 12 workers below Tokio's, replies/s at least 0.98 of the version before, all cells with two workers (CPU, p99, p99.9) within
-1.03 of it, for bursts and for single requests, and the skewed load as well.
+**Limits, fixed on 2026-12-28 before anything was built:**
+
+| Load | Limit |
+| --- | --- |
+| 8 and 12 busy workers | p99 below Tokio's. Replies/s at least 0.98 of the version before |
+| The same, p50 | It may be above Tokio's, but not above its own mean. In a closed loop the mean follows from the throughput, so a p50 near the mean is fairness and not lost time |
+| Paced loads, bursts and single requests | CPU, p50, p99 and p99.9 at most 1.03 of the version before. Nobody waits in a queue there, so p50 has no reason to rise |
+| Busy, two workers, and the skewed load | CPU and p99 at most 1.03 of the version before, replies/s at least 0.98. p50 as with 8 workers |
+
+Mean, p50, p90, p99 and p99.9 are reported together, for the prototype before and after, Tokio and the present core. The second arm is decided before the
+paid run if the free cells allow it. The word of offers stays for now and is measured again with this design.
