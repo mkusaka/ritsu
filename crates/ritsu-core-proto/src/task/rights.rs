@@ -34,7 +34,7 @@ use super::{
 };
 #[cfg(verus_only)]
 use super::{
-    cell::{Rest, Rights},
+    cell::{did, Rest, Rights},
     *,
 };
 use crate::state::{self, Op};
@@ -57,17 +57,19 @@ impl<W> Side<W> {
 impl<'a, S, W> Running<'a, S, W> {
     pub closed spec fn cells(&self) -> &Cells<S, W> { self.cells }
     pub closed spec fn is_sound(&self) -> bool { self.cells.is_sound() && self.cells.word.runs(&self.stage) }
+    pub closed spec fn value(&self) -> S { self.stage.value() }
 }
 impl<'a, S, W> Reclaimed<'a, S, W> {
     pub closed spec fn cells(&self) -> &Cells<S, W> { self.cells }
     pub closed spec fn is_sound(&self) -> bool {
         self.cells.is_sound() && self.cells.word.reclaimed(&self.waker, &self.side.token) && !self.side.waiting
     }
+    pub closed spec fn value(&self) -> W { self.waker.value() }
 }
 impl<'a, S, W> Finished<'a, S, W> {
     pub(super) open(super) spec fn is_from(&self, cells: &Cells<S, W>) -> bool {
         &&& self.waker is Some ==> cells.owns_waker(&self.waker->0)
-        &&& self.stage is Some ==> cells.owns_stage(&self.stage->0)
+        &&& self.stage is Some ==> cells.owns_stage(&self.stage->0) && has_output(self.stage->0.value())
     }
 }
 }
@@ -237,7 +239,7 @@ impl<S, W> Cells<S, W> {
         requires self.is_sound(), side.is_of(self),
         ensures match out {
             Ok(own) => own.is_sound() && own.cells() == self,
-            Err(stage) => self.owns_stage(&stage),
+            Err(stage) => self.owns_stage(&stage) && has_output(stage.value()),
         }
     ))]
     #[inline(always)]
@@ -325,9 +327,9 @@ impl<S, W> Cells<S, W> {
 #[cfg_attr(verus_only, verus_verify)]
 impl<'a, S, W> Reclaimed<'a, S, W> {
     /// Use the waker. Nothing of it can leave the closure.
-    #[cfg_attr(verus_only, verus_spec(
-        requires old(self).is_sound(), forall|value: &mut W| access.requires((value,)),
-        ensures final(self).is_sound(), final(self).cells() == old(self).cells(),
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires old(self).is_sound(), forall|value: &mut W| *value == old(self).value() ==> #[trigger] access.requires((value,)),
+        ensures final(self).is_sound(), final(self).cells() == old(self).cells(), did(access, old(self).value(), final(self).value(), out),
     ))]
     #[inline(always)]
     pub(super) fn with<R>(&mut self, access: impl FnOnce(&mut W) -> R) -> R {
@@ -337,10 +339,10 @@ impl<'a, S, W> Reclaimed<'a, S, W> {
     /// Let the end of the task call the waker, or get the output if it came first. The
     /// waker is then dropped with the task.
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires self.is_sound(),
+        requires self.is_sound(), rings(self.value()),
         ensures match out {
             Ok(side) => side.is_of(self.cells()),
-            Err(stage) => self.cells().owns_stage(&stage),
+            Err(stage) => self.cells().owns_stage(&stage) && has_output(stage.value()),
         }
     ))]
     #[inline(always)]
@@ -417,9 +419,9 @@ impl<'a, S, W> Reclaimed<'a, S, W> {
 #[cfg_attr(verus_only, verus_verify)]
 impl<'a, S, W> Running<'a, S, W> {
     /// Use the future. Nothing of it can leave the closure.
-    #[cfg_attr(verus_only, verus_spec(
-        requires old(self).is_sound(), forall|value: &mut S| access.requires((value,)),
-        ensures final(self).is_sound(), final(self).cells() == old(self).cells(),
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires old(self).is_sound(), forall|value: &mut S| *value == old(self).value() ==> #[trigger] access.requires((value,)),
+        ensures final(self).is_sound(), final(self).cells() == old(self).cells(), did(access, old(self).value(), final(self).value(), out),
     ))]
     #[inline(always)]
     pub(super) fn with<R>(&mut self, access: impl FnOnce(&mut S) -> R) -> R {
@@ -446,7 +448,10 @@ impl<'a, S, W> Running<'a, S, W> {
     }
 
     /// The future is destroyed and the output is stored.
-    #[cfg_attr(verus_only, verus_spec(out => requires self.is_sound(), ensures out.is_from(self.cells())))]
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires self.is_sound(), has_output(self.value()),
+        ensures out.is_from(self.cells()), out.waker is Some ==> rings(out.waker->0.value()),
+    ))]
     #[inline(always)]
     pub(super) fn finish(self) -> Finished<'a, S, W> {
         let Self { cells, stage } = self;
@@ -474,6 +479,9 @@ impl<'a, S, W> Running<'a, S, W> {
             let own = Owned::new(&cells.stage);
             stage = Some(own);
         }
+        // Whoever waits is called, and an output that nobody wants is dropped.
+        #[cfg(verus_only)]
+        proof! { assert(purse.waker is None && purse.stage is None); }
         Finished { waker, stage }
     }
 }

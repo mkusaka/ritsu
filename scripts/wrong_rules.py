@@ -10,14 +10,14 @@ VERUS = os.getenv("VERUS", ".tools/verus-x86-linux/verus")
 REFUSED = "precondition not satisfied", "postcondition not satisfied", "invariant not satisfied", "assertion failed"
 
 
-def refuse(crate, production, proof, wrong, *options):
-    """`wrong` has a reason, a text that occurs once, and what replaces it."""
+def refuse(crate, production, proof, wrong, *options, also=()):
+    """`wrong` has a reason, a text that occurs once, and what replaces it. The proof reads `also` too."""
     source = (ROOT / crate / production).read_text()
     with tempfile.TemporaryDirectory(dir=ROOT / ".tools") as folder:
         folder = Path(folder)
-        for path in (production, proof):
+        for path in (production, proof, *also):
             (folder / path).parent.mkdir(parents=True, exist_ok=True)
-        (folder / proof).write_text((ROOT / crate / proof).read_text())
+            (folder / path).write_text((ROOT / crate / path).read_text())
 
         def verify(text):
             (folder / production).write_text(text)

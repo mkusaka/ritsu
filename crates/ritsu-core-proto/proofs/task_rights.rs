@@ -4,6 +4,11 @@
 // each function that makes an access has the only permission for that cell, and has given
 // it up before the operation that hands the cell to somebody else.
 //
+// Also what the cells hold: while the handle waits there is a waker to call, and whoever ends
+// the task gets it exactly then. After the end the stage holds the output, and whoever ends a
+// task without a handle gets it to drop it. `rings` and `has_output` stand for that, for any type.
+// scripts/rights-proof.py changes rights.rs to wrong rules. All are refused.
+//
 // Replaced here, because Verus has no model of them:
 // - src/task/cell.rs. The access is a PCell with its permission in place of an UnsafeCell.
 //   `Owned::new` requires that permission, and this is the obligation of its callers.
@@ -12,7 +17,8 @@
 // Assumed: sequential consistency, which production asks for with SeqCst. A caller of
 // `side`, `reclaim` and `detach` passes the token and side of the same task. Production
 // compares the address. Not covered: src/task.rs, with the pin, the destruction in place,
-// unwinding and the count of Arc. A permission can be dropped, so a leak is not found.
+// unwinding and the count of Arc: so not that the waker is called and the output dropped by
+// whoever got them. Elsewhere a permission can be dropped, so a leak is not found.
 #![feature(proc_macro_hygiene)]
 #![allow(unused_imports, dead_code, unused_variables)]
 use vstd::prelude::*;
@@ -84,6 +90,12 @@ proof fn bits(w: u32)
 #[verifier::exec_allows_no_decreases_clause]
 pub fn broken() -> ! { loop { } }
 
+// What the cells of a task hold, for any type. A client says what it means for its own types.
+// The cell with the waker holds one that can be called.
+pub uninterp spec fn rings<W>(waker: W) -> bool;
+// The stage holds the output.
+pub uninterp spec fn has_output<S>(stage: S) -> bool;
+
 // What the handle knows. Nobody else changes it.
 pub ghost struct View { pub alive: bool, pub waiting: bool, pub taken: bool, pub out: bool }
 
@@ -112,14 +124,20 @@ pub struct Token<W> { pub waker: Tracked<Option<PointsTo<W>>>, pub view: Tracked
 pub tracked struct Rights<W> { pub waker: Option<PointsTo<W>>, pub view: Option<GhostVar<View>> }
 
 pub fn address<T>(of: &T) -> usize { 0 }
+// The closure made `after` from `before`.
+#[verifier::prophetic]
+pub open spec fn did<T, R, F: FnOnce(&mut T) -> R>(access: F, before: T, after: T, out: R) -> bool {
+    exists|value: &mut T| *value == before && *final(value) == after && #[trigger] access.ensures((value,), out)
+}
 impl<'a, T> Owned<'a, T> {
+    pub open spec fn value(&self) -> T { *self.rest@.access->0.value() }
     pub open spec fn is_whole(&self) -> bool { self.rest@.access is Some && self.rest@.access->0.id() == self.cell.place.id() }
-    // The access ends with the call, and nothing of the right changes. What the closure does
-    // to the value is not described.
+    // The access ends with the call, and nothing of the right changes. The value is what the
+    // closure makes of it.
     pub fn with<R, F: FnOnce(&mut T) -> R>(&mut self, access: F) -> (out: R)
-        requires old(self).is_whole(), forall|value: &mut T| access.requires((value,)),
+        requires old(self).is_whole(), forall|value: &mut T| *value == old(self).value() ==> #[trigger] access.requires((value,)),
         ensures final(self).cell == old(self).cell, final(self).rest@.run == old(self).rest@.run,
-            final(self).is_whole(),
+            final(self).is_whole(), did(access, old(self).value(), final(self).value(), out),
     {
         let tracked mut perm = self.rest.borrow_mut().access.tracked_take();
         let out = access(self.cell.place.borrow_mut(Tracked(&mut perm)));
@@ -216,6 +234,8 @@ impl<S, W> Shared<S, W> {
         &&& s.waker is Some ==> s.waker->0.id() == k.waker
         &&& s.given@ ==> bit(w,4)
         &&& bit(w,4) && v.waiting && !v.taken ==> s.given@
+        &&& v.waiting && s.waker is Some ==> rings(*s.waker->0.value())
+        &&& bit(w,4) && s.stage is Some ==> has_output(*s.stage->0.value())
         &&& s.given@ && !v.taken && v.alive ==> v.waiting
     }
 }
@@ -275,8 +295,9 @@ pub open spec fn able<S, W>(k: Ids, op: Op, p: Purse<S, W>) -> bool {
     &&& match op {
         Op::Wake | Op::Abort => true,
         Op::Begin => false,
-        Op::Pause | Op::Finish => p.stage is Some && p.run is Some && p.run->0.id() == k.run && p.run->0@ && p.waker is None,
-        Op::Join => p.view is Some && sees(k, p.view->0, false, true) && p.waker is Some && p.stage is None,
+        Op::Pause | Op::Finish => p.stage is Some && p.run is Some && p.run->0.id() == k.run && p.run->0@ && p.waker is None
+            && (op is Finish ==> has_output(*p.stage->0.value())),
+        Op::Join => p.view is Some && sees(k, p.view->0, false, true) && p.waker is Some && rings(*p.waker->0.value()) && p.stage is None,
         Op::Leave => p.view is Some && sees(k, p.view->0, true, false) && p.waker is None && p.stage is None,
         Op::Detach => p.view is Some && sees(k, p.view->0, p.view->0@.waiting, p.waker is Some) && p.stage is None,
     }
@@ -289,10 +310,14 @@ pub open spec fn after<S, W>(k: Ids, op: Op, p: Purse<S, W>, word: u32, q: Purse
         Op::Wake | Op::Abort => q == p,
         Op::Begin => false,
         Op::Pause => q.stage is None,
-        Op::Finish => (bit(word, 32) ==> q.waker is Some) && (!bit(word, 16) ==> q.stage is Some),
-        Op::Join => if done { q.stage is Some } else { q.waker is None && q.view is Some && sees(k, q.view->0, true, false) },
-        Op::Leave => if done { q.stage is Some } else { q.waker is Some && q.view is Some && sees(k, q.view->0, false, true) },
-        Op::Detach => (done ==> q.stage is Some) && (!(done && p.view->0@.waiting) ==> q.waker is Some),
+        // Exactly who sees JOINING gets the waker, and has to call it.
+        Op::Finish => {
+            &&& q.waker is Some == bit(word, 32) && (q.waker is Some ==> rings(*q.waker->0.value()))
+            &&& q.stage is Some == !bit(word, 16) && (q.stage is Some ==> has_output(*q.stage->0.value()))
+        },
+        Op::Join => if done { q.stage is Some && has_output(*q.stage->0.value()) } else { q.waker is None && q.view is Some && sees(k, q.view->0, true, false) },
+        Op::Leave => if done { q.stage is Some && has_output(*q.stage->0.value()) } else { q.waker is Some && q.view is Some && sees(k, q.view->0, false, true) },
+        Op::Detach => (done ==> q.stage is Some && has_output(*q.stage->0.value())) && (!(done && p.view->0@.waiting) ==> q.waker is Some),
     }
 }
 
@@ -380,7 +405,7 @@ impl<S, W> Word<S, W> {
         &&& word < 64
         &&& !take ==> q == p
         &&& take ==> self.at_hand(q) && q.view is Some
-        &&& take && bit(word, 4) ==> q.stage is Some
+        &&& take && bit(word, 4) ==> q.stage is Some && has_output(*q.stage->0.value())
         &&& take && !bit(word, 4) && p.view->0@.waiting ==> q == p
         &&& take && !bit(word, 4) && !p.view->0@.waiting ==> q.waker is Some && self.views(q.view->0, false, true)
     }
