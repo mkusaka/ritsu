@@ -15,7 +15,8 @@
 //! LOW-HIGH are two rates in turn, 50 ms each, starting with the low one.
 //!
 //! `arrivals COUNT SHARE` says how the requests of the window really arrived: the part that was
-//! sent within 50 us of the one before, over all connections. Single requests are near 0, bursts near 1.
+//! sent less than 25 us after the one before, over all connections. Single requests are near 0,
+//! bursts near 1. Above 30,000 requests/s single requests come as close as that, too.
 //!
 //! It also says what a judge needs to trust it: the CPU time of each thread, the
 //! lag, and the replies in both halves of the window.
@@ -34,8 +35,8 @@ const DRAIN: Duration = Duration::from_secs(15);
 /// How long each rate of a changing load lasts.
 const PHASE: Duration = Duration::from_millis(50);
 
-/// Requests this close to the one before arrive together.
-const TOGETHER: Duration = Duration::from_micros(50);
+/// Requests this close to the one before arrive together. The client of the baseline has the same limit.
+const TOGETHER: Duration = Duration::from_micros(25);
 
 /// The part of the requests that were sent close to the one before.
 fn together(sent: &mut [Instant]) -> f64 {
@@ -439,7 +440,9 @@ mod tests {
                 .collect();
             together(&mut sent)
         };
-        assert_eq!(share((0..1000).map(|n| n * 200).collect()), 0.0);
+        for period in [200, 50] {
+            assert_eq!(share((0..1000).map(|n| n * period).collect()), 0.0);
+        }
         // Five requests at once in each millisecond.
         let bursts = (0..1000).map(|n| n / 5 * 1000 + n % 5).collect();
         assert_eq!(share(bursts), 0.8);

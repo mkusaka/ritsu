@@ -167,7 +167,7 @@ def report_text(folders):
             parts = [part for table in jobs for place, values in table.items() if place[0] == load for part in values.get("together", {}).values()]
             lines += ["", f"### {load} connections", ""]
             if parts:
-                lines += [f"Of the requests {statistics.median(parts):.0%} were sent within 50 us of the one before.", ""]
+                lines += [f"Of the requests {statistics.median(parts):.0%} were sent less than 25 us after the one before.", ""]
             lines += ["Medians of the jobs, then the ratio to one worker of the same runtime. "
                       "Ritsu and the core with rule 1 are compared with one worker of the core without it.", "",
                       "| Arm | " + " | ".join(METRICS.values()) + " | " + " | ".join(f"{text.rpartition(',')[0] or text}, ratio" for text in METRICS.values()) + " | Spread of CPU between jobs | Samples that do not count |",
