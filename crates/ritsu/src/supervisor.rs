@@ -15,7 +15,7 @@ use crate::{
     blocking::caught,
     channel::mpsc,
     future::{either, Either, FutureSet, Member},
-    runtime::{JoinError, Spawner},
+    runtime::{JoinError, RemoteTask, Spawner},
     sync::CancellationToken,
     time::{Backoff, Clock, Monotonic},
 };
@@ -23,7 +23,6 @@ use std::{
     any::Any,
     collections::{BTreeMap, VecDeque},
     future::{poll_fn, Future},
-    panic::resume_unwind,
     pin::Pin,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -32,6 +31,8 @@ use std::{
     task::Poll,
     time::Duration,
 };
+
+pub(crate) mod spawned;
 
 /// When to start a child again after it returned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -594,21 +595,15 @@ where
     F: Future<Output = Result<(), E>> + Send + 'static,
 {
     let admitted = either(aborted.cancelled(), spawner.spawn_wait(child)).await;
-    let Either::Right(Ok(mut task)) = admitted else {
+    let Either::Right(Ok(task)) = admitted else {
         return Err(JoinError::from(crate::Cancelled).into());
     };
-    let result = match either(&mut task, aborted.cancelled()).await {
-        Either::Left(result) => result,
-        Either::Right(()) => {
-            task.abort();
-            task.await
-        }
-    };
-    match result.map_err(JoinError::try_into_panic) {
-        Ok(result) => result,
-        // Caught and reported by the supervisor. This runs no panic hook.
-        Err(Ok(payload)) => resume_unwind(payload),
-        Err(Err(cancelled)) => Err(cancelled.into()),
+    spawned::watch(task, &aborted, JoinError::try_into_panic).await
+}
+
+impl<T: Send + 'static> spawned::Abortable for RemoteTask<T> {
+    fn abort(&self) {
+        RemoteTask::abort(self);
     }
 }
 

@@ -24,6 +24,7 @@ pub mod source;
 #[cfg(not(ritsu_model))]
 pub mod split;
 pub mod state;
+pub mod supervise;
 mod sys;
 pub mod task;
 mod timers;

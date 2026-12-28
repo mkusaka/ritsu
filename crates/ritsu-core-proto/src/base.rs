@@ -5,10 +5,18 @@ pub(crate) use ritsu::{
     internal::{
         children::{Completion, Member},
         panicked,
+        spawned::{watch, Abortable},
     },
+    time::Clock,
+    Cancelled,
 };
 /// Names in the interface of this crate.
 pub use ritsu::{
     internal::children::{Key, ReadySet},
+    supervisor::{
+        ChildId, ChildSpec, Failure, Reason, Report, Restart, Supervisor, SupervisorClosed,
+        SupervisorHandle,
+    },
+    sync::CancellationToken,
     JoinError as Panic,
 };

@@ -21,6 +21,11 @@ pub mod children {
     pub use verus_memory::Key;
 }
 
+/// What `SupervisorHandle::add_spawned` does with the handle of a task.
+pub mod spawned {
+    pub use crate::supervisor::spawned::{watch, Abortable};
+}
+
 /// The error of a task that panicked with this payload.
 pub fn panicked(payload: Box<dyn std::any::Any + Send>) -> crate::JoinError {
     crate::JoinError::panic(payload)
