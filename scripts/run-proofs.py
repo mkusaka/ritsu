@@ -41,7 +41,7 @@ SCRIPTS = [
     *(f"scripts/{name}.py" for name in (
         "future-cuts", "ordered-set", "shared-driver", "observer-cuts", "fair-queue", "http-fields",
         "dispatch-cuts", "ring-prefix-cuts", "subscription", "driver-token", "drive-proof",
-        "process-proof", "vacancy-proof", "shutdown-proof", "duty-proof", "readiness-proof",
+        "process-proof", "vacancy-proof", "shutdown-proof", "duty-proof", "readiness-proof", "children-proof",
     )),
     *(f"crates/verus-memory/check-{name}.py" for name in ("owner", "box", "slab")),
 ]

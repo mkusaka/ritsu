@@ -1,5 +1,6 @@
 """Run the public Arena wrappers against the checked slot transitions."""
 from pathlib import Path
+import re
 import runpy
 import subprocess
 
@@ -407,14 +408,66 @@ def project_claim(exact):
 
 
 
-def set_steps(exact, join_set, children, others):
+def without_ghosts(text):
+    """Remove what only the verifier sees. The compiler removes the same."""
+    text = re.sub(r"(?ms)^#\[cfg\(verus_only\)\]\nverus! \{\n.*?^\}\n", "", text)
+    ghost = re.compile(r"[ \t]*(?:#\[cfg_attr\(verus_only|#\[cfg\(verus_only\)\]\s*(?:proof(?:_decl|_with)?!|use\b)\s*)")
+    while match := ghost.search(text):
+        end = text.index(";", match.end()) + 1 if match[0].rstrip().endswith("use") else None
+        depth = match[0].count("[") - match[0].count("]") + match[0].count("(") - match[0].count(")")
+        at = match.end()
+        while end is None:
+            depth += (text[at] in "([{") - (text[at] in ")]}")
+            at += 1
+            if depth == 0 and text[at - 1] in ")]}":
+                end = at
+        text = text[:match.start()] + text[end:].removeprefix("\n")
+    if "verus" in re.sub(r"\buse verus_\w+|//[^\n]*", "", text):
+        raise ValueError("review what the verifier alone sees of a JoinSet")
+    return text
+
+
+def with_queue(exact, children, ready):
+    """The text of children.rs with the short functions of ready.rs in their places."""
+    exact(ready, "take", "take_ready(&mut self.0.lock().unwrap().queue)")
+    exact(ready, "next", "Next{ready:self,registered:false,}")
+    exact(ready, "completion", "move||Completion{key,ready:this.clone(),}")
+    for site, body in (
+        ("self.ready.take()", "take_ready(&mut self.ready.0.lock().unwrap().queue)"),
+        ("""let next = self.ready.next();
+                    next.await""", """Next {
+                        ready: &self.ready,
+                        registered: false,
+                    }
+                    .await"""),
+        ("Ready::completion(&self.ready, key)", """|| Completion {
+                key,
+                ready: self.ready.clone(),
+            }"""),
+    ):
+        if children.count(site) != 1:
+            raise ValueError(f"review the use of the ready queue: {site}")
+        children = children.replace(site, body)
+    # Only insert signals from here.
+    if len(re.findall(r"\bready\b\s*\.\s*push|\bReady\b\s*::\s*push", children)) != 1:
+        raise ValueError("review who adds to the ready queue")
+    return children + ready
+
+
+def set_steps(exact, join_set, children, ready, others):
     """The statements of a JoinSet, after a check of all the text between them."""
+    # The queue has one owner.
+    for name, text in {"join_set.rs": join_set, **others}.items():
+        wanted = ["mod ready;"] if name == "runtime.rs" else []
+        if re.findall(r"\bready\s*::\s*[A-Z{*]|\bready\s+as\b|(?:pub[^;{]*)?\bmod ready\b;?", text) != wanted:
+            raise ValueError(f"the arena proof does not cover the ready queue in {name}")
+    children = with_queue(exact, children, ready)
     # The set itself works with any handle. JoinSet passes each call on, and these wrappers
     # are fixed as well, so that the statements below are what a JoinSet runs.
     #
     # The proof covers this combined text for the handle of the present core, whose
-    # poll_member it reads from reply.rs. The task core in ritsu-core-proto uses the same set
-    # with a handle of its own. For that one the text is only tested.
+    # poll_member it reads from reply.rs. For any other handle, crates/ritsu/proofs/children.rs
+    # proves the set from a contract of poll_member.
     for name, wanted in (("get", "self.tasks.get(key)"), ("get_mut", "self.tasks.get_mut(key)"),
                          ("values", "self.tasks.values()")):
         exact(children, name, wanted)
@@ -536,20 +589,28 @@ SET_CHANGES = (
     ("children", "self.tasks.get(key)", "None"),
     ("children", "self.tasks.get_mut(key)\n", "None\n"),
     ("children", "self.tasks.values()", "self.tasks.values().skip(1)"),
-    ("children", "claim(&mut self.ready.0.lock().unwrap().waiter)", "None"),
+    ("ready", "claim(&mut self.ready.0.lock().unwrap().waiter)", "None"),
+    ("ready", "publish(queue, waiter, key)", "waiter.take()"),
+    ("ready", "take_ready(&mut self.0.lock().unwrap().queue)", "None"),
+    ("ready", "ready: this.clone(),", "ready: Arc::default(),"),
+    ("children", "Ready::completion(&self.ready, key)", "Ready::completion(&self.ready, other)"),
+    ("children", "self.ready.take()", "None"),
     ("runtime.rs", "mod join_set;", "mod join_set; type Other = children::ReadySet<()>;"),
+    ("runtime.rs", "mod ready;", "mod ready; type Other = ready::Ready;"),
+    ("runtime.rs", "mod ready;", "pub(crate) mod ready;"),
+    ("set", "use verus_memory::Key;", "use verus_memory::Key; use super::ready::Ready;"),
     ("internal.rs", "ReadySet", "ReadySet, ReadySet as Other"),
 )
 
 
-def refuse_set_changes(exact, join_set, children, others):
+def refuse_set_changes(exact, join_set, children, ready, others):
     for place, site, replacement in SET_CHANGES:
-        texts = {"set": join_set, "children": children, **others}
+        texts = {"set": join_set, "children": children, "ready": ready, **others}
         if texts[place].count(site) != 1:
             raise ValueError(f"no place for the control {site!r} in {place}")
         texts[place] = texts[place].replace(site, replacement)
         try:
-            set_steps(exact, texts.pop("set"), texts.pop("children"), texts)
+            set_steps(exact, texts.pop("set"), texts.pop("children"), texts.pop("ready"), texts)
         except ValueError:
             continue
         raise ValueError(f"accepted {replacement!r} for {site!r} in {place}")
@@ -595,14 +656,15 @@ def join_client(exact):
     (HERE / "src/strong_steps.rs").read_text()
     join_set = (runtime / "join_set.rs").read_text()
     reply = (runtime / "reply.rs").read_text()
-    children = (runtime / "children.rs").read_text()
+    children = without_ghosts((runtime / "children.rs").read_text())
+    ready = (runtime / "ready.rs").read_text()
     # Every other source, because the proof knows one user of the set only.
     source_root = runtime.parent
     others = {path.relative_to(source_root).as_posix(): path.read_text()
               for path in sorted(source_root.rglob("*.rs"))
-              if path not in (runtime / "children.rs", runtime / "join_set.rs")}
-    withdraw, register, push, immediate, join_next = set_steps(exact, join_set, children, others)
-    refuse_set_changes(exact, join_set, children, others)
+              if path not in (runtime / "children.rs", runtime / "ready.rs", runtime / "join_set.rs")}
+    withdraw, register, push, immediate, join_next = set_steps(exact, join_set, children, ready, others)
+    refuse_set_changes(exact, join_set, children, ready, others)
     poll = exact(reply, "poll_member", """
         let Some(handle)=self.0.as_ref() else {return Poll::Ready(Err(JoinError::cancelled()));};
         let mut pair=handle.state().lock().unwrap();

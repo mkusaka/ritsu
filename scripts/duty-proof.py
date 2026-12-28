@@ -1,12 +1,10 @@
 """Change src/duty.rs of the prototype to wrong rules. The proof has to refuse each one."""
 from pathlib import Path
-import os
-import subprocess
-import tempfile
+import runpy
 
 ROOT = Path(__file__).resolve().parents[1]
 CRATE = ROOT / "crates/ritsu-core-proto"
-VERUS = os.getenv("VERUS", ".tools/verus-x86-linux/verus")
+refuse = runpy.run_path(str(ROOT / "scripts/wrong_rules.py"))["refuse"]
 
 RELIEVE = """        if self.watched && self.marks.counted(me) == 0 {
             let deep = self.marks.deep(me);
@@ -126,13 +124,6 @@ WRONG = [
 ]
 
 
-def verify(folder, text):
-    (folder / "src/duty.rs").write_text(text)
-    # The rules and the shared memory do not change, and proofs/watch.rs is checked on its own.
-    command = [VERUS, folder / "proofs/watch.rs", "--verify-only-module", "duty"]
-    return subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-
-
 def check_pushes():
     """Tasks are added to a queue in one place, which says so to the caller."""
     text = (CRATE / "src/runtime.rs").read_text()
@@ -146,25 +137,8 @@ def check_pushes():
 
 def main():
     check_pushes()
-    source = (CRATE / "src/duty.rs").read_text()
-    with tempfile.TemporaryDirectory(dir=ROOT / ".tools") as folder:
-        folder = Path(folder)
-        for name in ("src", "proofs"):
-            (folder / name).mkdir()
-        (folder / "proofs/watch.rs").write_text((CRATE / "proofs/watch.rs").read_text())
-        result = verify(folder, source)
-        if result.returncode:
-            raise SystemExit(result.stdout)
-        for reason, old, new in WRONG:
-            if source.count(old) != 1:
-                raise SystemExit(f"review the text of: {reason}")
-            result = verify(folder, source.replace(old, new))
-            # A wrong rule and not a program that does not compile.
-            refused = "precondition not satisfied", "postcondition not satisfied", "invariant not satisfied"
-            if result.returncode == 0 or not any(r in result.stdout for r in refused) or "verification results::" not in result.stdout:
-                raise SystemExit(f"not refused: {reason}\n{result.stdout}")
-            print("Rejected:", reason)
-    print(f"Rejected {len(WRONG)} wrong rules")
+    # The rules and the shared memory do not change, and proofs/watch.rs is checked on its own.
+    refuse("crates/ritsu-core-proto", "src/duty.rs", "proofs/watch.rs", WRONG, "--verify-only-module", "duty")
 
 
 if __name__ == "__main__":

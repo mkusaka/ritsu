@@ -1,13 +1,11 @@
 """Change src/readiness.rs of the prototype to wrong rules. The proof has to refuse each one."""
 from pathlib import Path
-import os
 import re
-import subprocess
-import tempfile
+import runpy
 
 ROOT = Path(__file__).resolve().parents[1]
 CRATE = ROOT / "crates/ritsu-core-proto"
-VERUS = os.getenv("VERUS", ".tools/verus-x86-linux/verus")
+refuse = runpy.run_path(str(ROOT / "scripts/wrong_rules.py"))["refuse"]
 
 SETTLE = "        self.settle(side, &mut table);\n"
 WRONG = [
@@ -51,11 +49,6 @@ WRONG = [
 ]
 
 
-def verify(folder, text):
-    (folder / "src/readiness.rs").write_text(text)
-    return subprocess.run([VERUS, folder / "proofs/readiness.rs"], cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-
-
 def check_locks(text):
     """The proof says what holds at `unlock`. So a guard may not end in another way."""
     for body in text[text.index("    fn unlock("):].split(" fn ")[1:]:
@@ -69,26 +62,8 @@ def check_locks(text):
 
 
 def main():
-    source = (CRATE / "src/readiness.rs").read_text()
-    check_locks(source)
-    with tempfile.TemporaryDirectory(dir=ROOT / ".tools") as folder:
-        folder = Path(folder)
-        for name in ("src", "proofs"):
-            (folder / name).mkdir()
-        (folder / "proofs/readiness.rs").write_text((CRATE / "proofs/readiness.rs").read_text())
-        result = verify(folder, source)
-        if result.returncode:
-            raise SystemExit(result.stdout)
-        for reason, old, new in WRONG:
-            if source.count(old) != 1:
-                raise SystemExit(f"review the text of: {reason}")
-            result = verify(folder, source.replace(old, new))
-            # A wrong rule and not a program that does not compile.
-            refused = "precondition not satisfied", "postcondition not satisfied", "invariant not satisfied", "assertion failed"
-            if result.returncode == 0 or not any(r in result.stdout for r in refused) or "verification results::" not in result.stdout:
-                raise SystemExit(f"not refused: {reason}\n{result.stdout}")
-            print("Rejected:", reason)
-    print(f"Rejected {len(WRONG)} wrong rules")
+    check_locks((CRATE / "src/readiness.rs").read_text())
+    refuse("crates/ritsu-core-proto", "src/readiness.rs", "proofs/readiness.rs", WRONG)
 
 
 if __name__ == "__main__":

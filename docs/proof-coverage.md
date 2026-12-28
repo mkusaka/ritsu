@@ -87,14 +87,16 @@ routing. It does not verify the compiler's forwarding of Rust calls.
 [children.rs](../crates/ritsu/src/runtime/children.rs) to the verifier. That set works with any
 handle, and `JoinSet` passes its calls on.
 
-- **Proved for the handle of the present core only.** The script fixes the text of each wrapper in
-  `JoinSet`, puts the body of `insert` into that of `spawn`, and stops at any other statement,
-  call or user of the set.
-- **For the handle of the new task core the same text is only tested**, by
+- **For the handle of the present core** the script fixes the text of each wrapper in `JoinSet`, puts
+  the body of `insert` into that of `spawn`, and stops at any other statement, call or user of the set.
+- **For any handle** [children.rs](../crates/ritsu/proofs/children.rs) proves the same file from a contract:
+  whoever polls a child gives its handle the right to one signal. If the output is not there, the
+  handle keeps the right and signals once later. If it is there, the handle has not signalled and never will.
+  Then no child is lost, no key is in the queue twice, and `join_next` finds a child for each key.
+  [children-proof.py](../scripts/children-proof.py) puts ten wrong rules into the file. All are refused.
+- **Open:** that the two handles keep this contract. The steps of the present one are proved in the first proof,
+  but not yet as this contract. The one of the new task core is tested by
   [group_check.rs](../crates/ritsu-core-proto/tests/group_check.rs).
-- **Open:** a contract for `Member::poll_member` would let one proof cover both handles. It has to
-  say that the output comes once, and that a pending call signals once later. The present proof
-  opens the slot of the handle instead, so its client has to change.
 
 ### Wake handshake
 

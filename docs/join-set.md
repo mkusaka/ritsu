@@ -1,6 +1,6 @@
 # JoinSet completion queue
 
-The set and its queue are in [children.rs](../crates/ritsu/src/runtime/children.rs). They work
+The set is in [children.rs](../crates/ritsu/src/runtime/children.rs), its queue in [ready.rs](../crates/ritsu/src/runtime/ready.rs). They work
 with any kind of handle, because the prototype of the task core uses them too. Their
 [specification](../crates/ritsu-check/tests/futures.rs) is `ready`.
 

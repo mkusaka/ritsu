@@ -1,0 +1,38 @@
+"""Change a production file to wrong rules. Its proof has to refuse each one."""
+from pathlib import Path
+import os
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+VERUS = os.getenv("VERUS", ".tools/verus-x86-linux/verus")
+# A wrong rule and not a program that does not compile.
+REFUSED = "precondition not satisfied", "postcondition not satisfied", "invariant not satisfied", "assertion failed"
+
+
+def refuse(crate, production, proof, wrong, *options):
+    """`wrong` has a reason, a text that occurs once, and what replaces it."""
+    source = (ROOT / crate / production).read_text()
+    with tempfile.TemporaryDirectory(dir=ROOT / ".tools") as folder:
+        folder = Path(folder)
+        for path in (production, proof):
+            (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / proof).write_text((ROOT / crate / proof).read_text())
+
+        def verify(text):
+            (folder / production).write_text(text)
+            return subprocess.run([VERUS, folder / proof, *options], cwd=ROOT, text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+        result = verify(source)
+        if result.returncode:
+            raise SystemExit(result.stdout)
+        for reason, old, new in wrong:
+            if source.count(old) != 1:
+                raise SystemExit(f"review the text of: {reason}")
+            result = verify(source.replace(old, new))
+            if (result.returncode == 0 or not any(r in result.stdout for r in REFUSED)
+                    or "verification results::" not in result.stdout):
+                raise SystemExit(f"not refused: {reason}\n{result.stdout}")
+            print("Rejected:", reason)
+    print(f"Rejected {len(wrong)} wrong rules")

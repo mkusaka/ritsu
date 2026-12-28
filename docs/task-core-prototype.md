@@ -211,7 +211,7 @@ that they have in `ritsu`. Dropping a handle, a set or a group cancels its tasks
 
 | Part | Where the code is |
 | --- | --- |
-| Set and queue of a `JoinSet` | Shared with the present core, in [children.rs](../crates/ritsu/src/runtime/children.rs) |
+| Set and queue of a `JoinSet` | Shared with the present core, in [children.rs](../crates/ritsu/src/runtime/children.rs). [Proved](proof-coverage.md#children-of-a-joinset) for any handle that keeps its contract. That the one of this core does is only tested |
 | Supervisor | That of `ritsu`. [supervise.rs](../crates/ritsu-core-proto/src/supervise.rs) starts its children as tasks and gives it the timers of this core |
 | `TaskGroup`, `shield` | [group.rs](../crates/ritsu-core-proto/src/group.rs). A proof is bound to the text of the present `TaskGroup`, so that one did not move |
 | Handles, `JoinError` | Of this core |

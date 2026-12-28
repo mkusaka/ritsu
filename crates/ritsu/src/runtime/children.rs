@@ -1,104 +1,33 @@
 //! What `JoinSet` does with the handles of its children. It works with any kind of handle,
 //! so the task core in `ritsu-core-proto` uses it too.
-use super::discard;
-use crate::sys::sync::Mutex;
-use std::{
-    collections::VecDeque,
-    future::Future,
-    pin::Pin,
-    sync::Arc,
-    task::{Context, Poll, Wake, Waker},
-};
-use verus_async::completion_queue::{publish, select, take_ready};
-use verus_async::waiter::claim;
+//!
+//! `proofs/children.rs` proves for any handle that no child is lost and no key comes twice. It
+//! reads this file as it is compiled. `Member` in the proof says what a handle has to do for that.
+use super::ready::Ready;
+pub use super::ready::{Completion, Member};
+use std::{sync::Arc, task::Poll};
 use verus_memory::{Arena, Key};
 
-/// The handle of a child in a [`ReadySet`].
-pub trait Member {
-    /// What the child leaves.
-    type Output;
-    /// Take the output, or keep what `make` returns and signal it once as soon as the
-    /// output is there.
-    fn poll_member(&mut self, make: impl FnOnce() -> Completion) -> Poll<Self::Output>;
-}
-
-#[derive(Default)]
-struct State {
-    queue: VecDeque<Key>,
-    waiter: Option<Waker>,
-}
-#[derive(Default)]
-struct Ready(Mutex<State>);
-impl Ready {
-    fn push(&self, key: Key) {
-        let waiter = {
-            let mut guard = self.0.lock().unwrap();
-            let State { queue, waiter } = &mut *guard;
-            publish(queue, waiter, key)
-        };
-        if let Some(waiter) = waiter {
-            waiter.wake();
-        }
-    }
-}
-
-/// Installed once for a pending child. Only its end can signal this. Withdrawal drops it
-/// without publishing. No child retains the parent waker.
-pub struct Completion {
-    key: Key,
-    ready: Arc<Ready>,
-}
-impl Completion {
-    /// The output of the child can be taken.
-    pub fn signal(self) {
-        self.ready.push(self.key);
-    }
-}
-
-/// For handles that keep a waker. It must be called once at most.
-impl Wake for Completion {
-    fn wake(self: Arc<Self>) {
-        self.ready.push(self.key);
-    }
-}
-
-struct Next<'a> {
-    ready: &'a Ready,
-    registered: bool,
-}
-impl Future for Next<'_> {
-    type Output = Key;
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Key> {
-        let next = cx.waker().clone();
-        let (key, retired) = {
-            let mut guard = self.ready.0.lock().unwrap();
-            let State { queue, waiter } = &mut *guard;
-            select(queue, waiter, next)
-        };
-        self.registered = key.is_none();
-        // Once removed, a key must be delivered even if the displaced
-        // registration invokes a faulty destructor.
-        discard(retired);
-        match key {
-            Some(key) => Poll::Ready(key),
-            None => Poll::Pending,
-        }
-    }
-}
-impl Drop for Next<'_> {
-    fn drop(&mut self) {
-        if self.registered {
-            let observer = claim(&mut self.ready.0.lock().unwrap().waiter);
-            discard(observer);
-        }
-    }
-}
+#[cfg(verus_only)]
+use super::*;
+#[cfg(verus_only)]
+use vstd::prelude::*;
 
 /// Children that are joined as they finish. A key never names a later child.
+#[cfg_attr(verus_only, verus_verify)]
 pub struct ReadySet<H> {
     tasks: Arena<H>,
     ready: Arc<Ready>,
 }
+
+#[cfg(verus_only)]
+verus! {
+impl<H> ReadySet<H> {
+    pub closed spec fn children(&self) -> Map<Key, H> { self.tasks@ }
+    pub closed spec fn is_sound(&self) -> bool { self.ready.id() == self.tasks.id() }
+}
+}
+
 impl<H> Default for ReadySet<H> {
     fn default() -> Self {
         Self {
@@ -116,12 +45,6 @@ impl<H> ReadySet<H> {
     pub fn is_empty(&self) -> bool {
         self.tasks.is_empty()
     }
-    /// Add a child.
-    pub fn insert(&mut self, task: H) -> Key {
-        let key = self.tasks.insert(task);
-        self.ready.push(key);
-        key
-    }
     /// The handle of a child that was not joined.
     pub fn get(&self, key: Key) -> Option<&H> {
         self.tasks.get(key)
@@ -135,34 +58,75 @@ impl<H> ReadySet<H> {
         self.tasks.values()
     }
 }
+
+#[cfg_attr(verus_only, verus_verify)]
+impl<H> ReadySet<H> {
+    /// Add a child.
+    #[cfg_attr(verus_only, verus_spec(key =>
+        requires old(self).is_sound(),
+        ensures final(self).is_sound(), final(self).children() == old(self).children().insert(key, task), !old(self).children().contains_key(key),
+    ))]
+    pub fn insert(&mut self, task: H) -> Key {
+        #[cfg(verus_only)]
+        proof_decl! { let tracked mut hand = Hand::empty(); }
+        #[cfg(verus_only)]
+        proof_with! { Tracked(&mut hand) }
+        let key = self.tasks.insert(task);
+        #[cfg(verus_only)]
+        proof_with! { Tracked(&mut hand) }
+        self.ready.push(key);
+        #[cfg(verus_only)]
+        proof! { assert(hand.is_empty()); }
+        key
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
 impl<H: Member> ReadySet<H> {
     /// Wait for any child to finish. None if the set is empty. Dropping the wait loses no
     /// child and no output.
+    #[cfg_attr(verus_only, verifier::exec_allows_no_decreases_clause)]
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires old(self).is_sound(),
+        ensures final(self).is_sound(), joined(old(self).children().dom(), final(self).children().dom(), out),
+    ))]
     pub async fn join_next(&mut self) -> Option<(Key, H::Output)> {
+        #[cfg(verus_only)]
+        proof_decl! { let tracked mut hand = Hand::empty(); }
+        #[cfg_attr(verus_only, verus_spec(invariant
+            hand.is_empty(), self.is_sound(), self.children().dom() =~= old(self).children().dom()))]
         while !self.tasks.is_empty() {
             crate::coop::checkpoint().await;
             // Pop a ready key without cloning the parent waker. On a
             // miss, Next rechecks under the registration lock.
-            let available = take_ready(&mut self.ready.0.lock().unwrap().queue);
+            #[cfg(verus_only)]
+            proof_with! { Tracked(&mut hand) }
+            let available = self.ready.take();
             let key = match available {
                 Some(key) => key,
                 None => {
-                    Next {
-                        ready: &self.ready,
-                        registered: false,
-                    }
-                    .await
+                    #[cfg(verus_only)]
+                    proof_with! { Tracked(&mut hand) }
+                    let next = self.ready.next();
+                    next.await
                 }
             };
+            #[cfg(verus_only)]
+            proof! { hand.arrived(key); self.tasks.is_live(&hand); }
             // No suspension between removing a key and either taking its
             // result or installing the sole callback for its next appearance.
             let task = self.tasks.get_mut(key).expect("live join key");
-            let result = task.poll_member(|| Completion {
-                key,
-                ready: self.ready.clone(),
-            });
+            #[cfg(verus_only)]
+            proof_decl! { let ghost lent = hand.lend(task); }
+            let result = task.poll_member(Ready::completion(&self.ready, key));
+            #[cfg(verus_only)]
+            proof! { if result is Pending { hand.left(task, lent); } else { hand.take_back(task); } }
             if let Poll::Ready(result) = result {
+                #[cfg(verus_only)]
+                proof_with! { Tracked(&mut hand) }
                 self.tasks.remove(key);
+                #[cfg(verus_only)]
+                proof! { assert(hand.is_empty()); }
                 return Some((key, result));
             }
         }
