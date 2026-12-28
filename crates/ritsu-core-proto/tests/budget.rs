@@ -192,7 +192,7 @@ fn units_of_a_scope_leave_a_turn_to_the_neighbour() {
         let mut rounds = 0;
         while !stop.load(SeqCst) {
             room.take(1).await.unwrap();
-            room.give_back(1);
+            room.give_back(1).run();
             rounds += 1;
         }
         rounds

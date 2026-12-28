@@ -10,7 +10,7 @@
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering::SeqCst},
-        Arc,
+        Arc, Mutex,
     },
     task::{Wake, Waker},
     time::Duration,
@@ -38,6 +38,8 @@ trait Door: Send + Sync {
     fn pass(&self);
     fn open(&self);
     fn pause(&self);
+    /// The name of the current thread.
+    fn thread(&self) -> String;
 }
 
 macro_rules! door {
@@ -65,6 +67,13 @@ macro_rules! door {
             fn pause(&self) {
                 $pause
             }
+            fn thread(&self) -> String {
+                String::from(
+                    $library::thread::current()
+                        .name()
+                        .unwrap_or("without a name"),
+                )
+            }
         }
     };
 }
@@ -75,15 +84,18 @@ door!(Simulated, shuttle, shuttle::thread::yield_now());
 #[derive(Clone)]
 pub struct Gate {
     door: Arc<dyn Door>,
-    // How often it was reached, and how many threads are in it.
-    counts: Arc<(AtomicUsize, AtomicUsize)>,
+    // How often it was reached.
+    reached: Arc<AtomicUsize>,
+    // The threads that are in it. No engine switches under this lock.
+    inside: Arc<Mutex<Vec<String>>>,
 }
 
 impl Gate {
     fn with(door: Arc<dyn Door>) -> Self {
         Self {
             door,
-            counts: Arc::default(),
+            reached: Arc::default(),
+            inside: Arc::default(),
         }
     }
 
@@ -104,23 +116,26 @@ impl Gate {
 
     /// Stop here, for example in a poll.
     pub fn pass(&self, pace: Pace) {
-        self.counts.0.fetch_add(1, SeqCst);
-        self.counts.1.fetch_add(1, SeqCst);
+        self.reached.fetch_add(1, SeqCst);
+        let thread = self.door.thread();
+        self.inside.lock().unwrap().push(thread.clone());
         match pace {
             Pace::Stops => self.door.pass(),
             Pace::Slow(turns) => (0..turns).for_each(|_| self.door.pause()),
         }
-        self.counts.1.fetch_sub(1, SeqCst);
+        let mut inside = self.inside.lock().unwrap();
+        let place = inside.iter().position(|one| *one == thread);
+        inside.swap_remove(place.expect("it is inside"));
     }
 
     /// How often code has come here.
     pub fn reached(&self) -> usize {
-        self.counts.0.load(SeqCst)
+        self.reached.load(SeqCst)
     }
 
-    /// How many threads are in code that has stopped or is slow.
-    pub fn inside(&self) -> usize {
-        self.counts.1.load(SeqCst)
+    /// The names of the threads that are in code that has stopped or is slow.
+    pub fn inside(&self) -> Vec<String> {
+        self.inside.lock().unwrap().clone()
     }
 
     /// A waker that stops when it is called or when its last clone is dropped.

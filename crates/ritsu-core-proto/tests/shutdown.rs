@@ -16,7 +16,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const LONG: Duration = Duration::from_secs(60);
+/// Miri takes half a minute for the backtrace of one panic.
+const LONG: Duration = Duration::from_secs(if cfg!(miri) { 600 } else { 60 });
 const SHORT: Duration = Duration::from_millis(5);
 const EVER: Duration = Duration::MAX;
 

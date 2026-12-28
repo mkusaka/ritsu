@@ -174,11 +174,11 @@ check!(room, Units, lib = [ritsu_core_proto, ritsu_core_loom, ritsu_core_shuttle
                     Op::TryTake(_) | Op::TryTakeAt(_) => Ret::Refused,
                     Op::GiveBack => {
                         let units = self.held.take().await;
-                        self.room.give_back(units);
+                        self.room.give_back(units).run();
                         Ret::Gave(units)
                     }
                     Op::Close => {
-                        self.room.close();
+                        self.room.close().run();
                         Ret::Done
                     }
                 }
@@ -224,14 +224,14 @@ check!(room_with_stock, Units, lib = [ritsu_core_proto, ritsu_core_loom, ritsu_c
                     Op::GiveBack => {
                         let units = self.held.take().await;
                         if units == 1 {
-                            self.room.give_back_at(self.next.fetch_add(1, Relaxed) % PARTS);
+                            self.room.give_back_at(self.next.fetch_add(1, Relaxed) % PARTS).run();
                         } else {
-                            self.room.give_back(units);
+                            self.room.give_back(units).run();
                         }
                         Ret::Gave(units)
                     }
                     Op::Close => {
-                        self.room.close();
+                        self.room.close().run();
                         Ret::Done
                     }
                 }

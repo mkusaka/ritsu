@@ -23,6 +23,7 @@ use crate::{
         },
         Event,
     },
+    task::Later,
 };
 use std::{collections::BTreeMap, io, sync::Arc, task::Waker, time::Instant};
 
@@ -378,8 +379,8 @@ impl Driver {
         self.closed.load(SeqCst)
     }
 
-    /// Nobody waits in the queue any more. Wake everything, so that it can see that.
-    pub(crate) fn close(&self) {
+    /// Nobody waits in the queue any more. The result wakes everything, so that it can see that.
+    pub(crate) fn close(&self) -> Later {
         self.closed.store(true, SeqCst);
         let sources: Vec<_> = {
             let sources = self.sources();
@@ -401,6 +402,6 @@ impl Driver {
             };
             source.set(&event, |waker| wakers.push(waker));
         }
-        wakers.into_iter().for_each(crate::task::call);
+        wakers.into_iter().collect()
     }
 }

@@ -13,11 +13,11 @@ fn a_unit_that_moves_while_somebody_looks_is_found() {
     model.check(|| {
         let room = Arc::new(Room::with_batch(2, 2, 2));
         assert!(room.try_take(2));
-        room.give_back_at(1);
+        room.give_back_at(1).run();
         let shared = room.clone();
         let taker = thread::spawn(move || assert!(shared.try_take_at(0), "there was always one"));
         for part in [0, 1, 0] {
-            room.give_back_at(part);
+            room.give_back_at(part).run();
             // The other thread can have it by now.
             if !room.try_take_at(1 - part) {
                 break;

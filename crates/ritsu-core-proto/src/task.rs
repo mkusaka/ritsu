@@ -20,6 +20,7 @@ use cell::Owned;
 use rights::{Cells, Finished, Running, Side, Waited};
 use std::{
     any::Any,
+    collections::VecDeque,
     fmt,
     future::Future,
     mem,
@@ -128,7 +129,11 @@ pub trait Schedule: Send + Sync + Sized + 'static {
     /// Queue a task that became runnable. This runs inside wakers.
     fn schedule(task: Runnable<Self>);
     /// The future is destroyed. Called once, before the handle is notified.
-    fn finished(&self) {}
+    ///
+    /// The result is called when the output is there and its joiner was told.
+    fn finished(&self) -> Later {
+        Later::default()
+    }
     /// What the handle gets if the task is aborted. Called once, when its future is about to be
     /// destroyed. **This must neither panic nor wait**, or the task would never end for its handle.
     fn aborted(&self) -> JoinError {
@@ -196,6 +201,69 @@ pub(crate) fn discard<T>(value: T) {
 /// Wakers are code of a user and can panic.
 pub(crate) fn call(waker: Waker) {
     discard(catch_unwind(AssertUnwindSafe(|| waker.wake())));
+}
+
+/// Wakers of others that still have to be called. They are code of users and can block for any time.
+/// So call them last: without a lock, and after everything that somebody else waits for.
+///
+/// Every end of a task has one, and nearly all are empty. So that costs one pointer that is null.
+#[must_use = "somebody waits for these calls"]
+#[derive(Default)]
+#[allow(
+    clippy::box_collection,
+    reason = "the queue itself would cost each end of a task about 40 instructions"
+)]
+pub struct Later(Option<Box<VecDeque<Waker>>>);
+
+impl Later {
+    /// Call them, one after another. If one blocks, those behind it wait.
+    #[inline]
+    pub fn run(self) {
+        if let Some(wakers) = self.0 {
+            Self::call(*wakers);
+        }
+    }
+
+    #[cold]
+    fn call(wakers: VecDeque<Waker>) {
+        wakers.into_iter().for_each(call);
+    }
+
+    /// These come after the others.
+    #[inline]
+    pub(crate) fn and(self, more: Self) -> Self {
+        match (self.0, more.0) {
+            (Some(mut first), Some(second)) => {
+                first.extend(*second);
+                Self(Some(first))
+            }
+            (first, second) => Self(first.or(second)),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    /// Take at most this many from the front.
+    pub(crate) fn portion(&mut self, most: usize) -> Self {
+        let Some(wakers) = &mut self.0 else {
+            return Self::default();
+        };
+        let count = wakers.len().min(most);
+        let portion = wakers.drain(..count).collect();
+        if wakers.is_empty() {
+            self.0 = None;
+        }
+        portion
+    }
+}
+
+impl FromIterator<Waker> for Later {
+    fn from_iter<I: IntoIterator<Item = Waker>>(wakers: I) -> Self {
+        let wakers: VecDeque<_> = wakers.into_iter().collect();
+        Self((!wakers.is_empty()).then(|| Box::new(wakers)))
+    }
 }
 
 /// Futures and outputs above this size get an allocation of their own. A waker that somebody
@@ -267,10 +335,15 @@ where
                 discard(mem::replace(&mut result, Err(error)));
             }
         }
-        let (waker, stage) = running.end(Stage::Output(result), || self.header.finished());
+        let mut later = Later::default();
+        let store = || later = self.header.finished();
+        let (waker, stage) = running.end(Stage::Output(result), store);
+        // Each of these can block. Whoever waits for this task comes first, then those who wait for
+        // its place, and then the output that nobody waits for.
         if let Some(waker) = waker {
             call(waker);
         }
+        later.run();
         if let Some(stage) = stage {
             discard(take(stage));
         }
@@ -400,6 +473,9 @@ impl<H: Schedule> Drop for Runnable<H> {
 }
 
 /// Keeps the memory of a task and can cancel it. It has no other right.
+///
+/// Dropping the last one runs no code of a user. The contracts in `rights` say who gets the future,
+/// the output and the waker, so the cells are empty by then.
 pub struct Reference<H: Schedule>(Arc<dyn Run<H>>);
 
 impl<H: Schedule> Clone for Reference<H> {

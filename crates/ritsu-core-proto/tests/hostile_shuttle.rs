@@ -331,8 +331,13 @@ fn program(world: &World, mut rng: Rng, places: &[&[Place]], end: bool) {
             }
         }
         let ended = program.runtime.shutdown(Duration::ZERO);
-        // A worker that has ended does not run code of a user any more.
-        let left_out = ended.is_ok() && program.gate.inside() > 0;
+        // A worker that has ended does not run code of a user any more. The thread that tells those who
+        // still wait can be in a waker, and the documentation says so.
+        let is_worker = |name: &String| {
+            let number = name.strip_prefix("ritsu-proto-");
+            number.is_some_and(|number| number.parse::<usize>().is_ok())
+        };
+        let left_out = ended.is_ok() && program.gate.inside().iter().any(is_worker);
         program.gate.open();
         assert!(!left_out, "the shutdown left out a worker. {about}");
         clock.expect(format!("each result arrives after a shutdown. {about}"));
@@ -361,18 +366,16 @@ fn program(world: &World, mut rng: Rng, places: &[&[Place]], end: bool) {
 }
 
 /// All places but those of the known faults below.
-const SOUND: [&[Place]; 1] = [&TURN];
-/// Without a shutdown. That one still waits for the driver, see below.
-const GOING: [&[Place]; 2] = [&TURN, &DRIVER];
+const SOUND: [&[Place]; 4] = [&TURN, &MEMORY, &DRIVER, &LINE];
 
 simulate!(tasks_go_on, (200, 4), CALM, |world, rng| program(
-    &world, rng, &GOING, false
+    &world, rng, &SOUND, false
 ));
 simulate!(a_shutdown_returns, (200, 4), CALM, |world, rng| program(
     &world, rng, &SOUND, true
 ));
 simulate_stalls!(tasks_go_on_with_stalls, (100, 4), CALM, |world, rng| {
-    program(&world, rng, &GOING, false)
+    program(&world, rng, &SOUND, false)
 });
 simulate_stalls!(
     a_shutdown_returns_with_stalls,
@@ -406,7 +409,7 @@ simulate!(
         }));
         let clock = Clock::start(&world, move || spawner.state());
         clock.expect("a timer calls its waker");
-        while gate.inside() == 0 {
+        while gate.inside().is_empty() {
             thread::yield_now();
         }
         clock.expect("a task goes on while the watcher is in a waker");
@@ -429,14 +432,6 @@ simulate!(
         block_on(parent).unwrap();
         clock.stop();
     }
-);
-// Known: whoever waits for a place is woken before the result of the task that ended is there.
-simulate!(
-    #[should_panic(expected = "not kept: a task goes on while a worker is free")]
-    known_the_line_holds_up_a_result,
-    (400, 4),
-    CALM,
-    |world, rng| program(&world, rng, &[&LINE], false)
 );
 // A worker drops the memory of the task that ended last after it has taken the next one. Until
 // 2026-12-29 a waker still lay in there if somebody joined the task just when it ended.
@@ -477,23 +472,6 @@ simulate!(
         runtime.block_on(join).unwrap();
         clock.stop();
     }
-);
-// Known: the shutdown itself wakes those who wait for a place, before its time begins.
-simulate!(
-    #[should_panic(expected = "not kept: a shutdown returns by its limit")]
-    known_a_shutdown_calls_the_line,
-    (400, 4),
-    CALM,
-    |world, rng| program(&world, rng, &[&LINE], true)
-);
-// Known: the last worker counts as ended before it wakes whoever waits for the driver. The shutdown
-// waits for its thread without a limit.
-simulate!(
-    #[should_panic(expected = "not kept: a shutdown returns by its limit")]
-    known_a_shutdown_waits_for_the_driver,
-    (400, 4),
-    CALM,
-    |world, rng| program(&world, rng, &[&DRIVER], true)
 );
 
 // All workers are busy or have stopped, and a task lies behind each that has. The documented time

@@ -24,16 +24,16 @@
 //! as may spawn at once.
 use crate::{
     base::{blocking, yield_now},
-    room::{NoRoom, Room},
+    room::{NoRoom, Room, Take},
     runtime::{current_limit, Header, Seat, Spawner},
     sys::sync::Mutex,
-    task::{call, Handle, JoinError, Reference, Runnable},
+    task::{discard, Handle, JoinError, Later, Reference, Runnable},
     term::Term,
     time::{Clock, Set},
 };
 use std::{
     future::{poll_fn, Future},
-    pin::pin,
+    pin::{pin, Pin},
     sync::{Arc, Weak},
     task::{Poll, Wake, Waker},
     time::{Duration, Instant},
@@ -85,35 +85,47 @@ impl Wake for Bell {
 /// fills a scope decides how many there are, and must not decide how long a turn takes.
 const PORTION: usize = if cfg!(ritsu_model) { 2 } else { 64 };
 
-/// What is left to do at the end of a scope.
+/// What is left to do at the end of a scope. The tasks are stopped first. Whoever waits is told
+/// after that and always in a task, because a waker can block.
 struct Rest {
-    waiting: Vec<Waker>,
     limit: Arc<Limit>,
     /// The last task that was stopped.
     last: Option<usize>,
+    waiting: Later,
 }
 
 impl Rest {
-    /// False if this was the last portion.
-    fn portion(&mut self) -> bool {
-        let woken = self.waiting.len().min(PORTION);
-        self.waiting.drain(..woken).for_each(call);
+    /// Stop the next tasks. False if these were the last ones. This runs no code of a user.
+    fn stop(&mut self) -> bool {
         let Some(time) = &self.limit.time else {
-            return !self.waiting.is_empty();
+            return false;
         };
         // The references leave the lock before they are used.
-        let tasks = time.term.portion(self.last, PORTION - woken);
-        let more = woken + tasks.len() == PORTION;
+        let tasks = time.term.portion(self.last, PORTION);
+        let more = tasks.len() == PORTION;
         self.last = tasks.last().map(|task| task.0).or(self.last);
         tasks.into_iter().for_each(|(_, task)| task.abort());
         more
+    }
+
+    async fn finish(mut self) {
+        while self.stop() {
+            yield_now().await;
+        }
+        while !self.waiting.is_empty() {
+            self.waiting.portion(PORTION).run();
+            yield_now().await;
+        }
     }
 }
 
 /// Without this, somebody outside of the runtime would wait forever if that ends in between.
 impl Drop for Rest {
     fn drop(&mut self) {
-        self.waiting.drain(..).for_each(call);
+        let waiting = std::mem::take(&mut self.waiting);
+        if let Some(time) = &self.limit.time {
+            time.spawner.announce(waiting);
+        }
     }
 }
 
@@ -141,22 +153,16 @@ impl Limit {
     fn stop(self: &Arc<Self>, time: &Time) {
         // This first, so that nothing gets in while the rest goes on. Whoever then sees a closed
         // room also sees the reason.
-        let mut waiting: Vec<_> = time.term.end().into_values().collect();
-        for room in self.rooms() {
-            waiting.extend(room.shut().into_values().map(|(_, waker)| waker));
-        }
+        let over = time.term.end().into_values().collect();
+        let waiting = self.rooms().map(|room| room.close());
         let mut rest = Rest {
-            waiting,
+            waiting: waiting.fold(over, Later::and),
             limit: self.clone(),
             last: None,
         };
-        if rest.portion() {
-            let sweep = async move {
-                while rest.portion() {
-                    yield_now().await;
-                }
-            };
-            time.spawner.spawn_free(sweep).detach();
+        // This is inside of the call of a timer, so the wakers have to wait for the task.
+        if rest.stop() || !rest.waiting.is_empty() {
+            time.spawner.spawn_free(rest.finish()).detach();
         }
     }
 
@@ -187,7 +193,9 @@ impl Limit {
     }
 
     fn close(&self) {
-        self.rooms().for_each(|room| room.close());
+        // All of them first.
+        let waiting = self.rooms().map(|room| room.close());
+        waiting.fold(Later::default(), Later::and).run();
     }
 
     /// Wait until nobody gets the place of a task any more, and say why.
@@ -227,12 +235,12 @@ impl Limit {
     }
 
     /// The future of this task is gone.
-    pub(crate) fn leave(&self, header: &Header) {
+    pub(crate) fn leave(&self, header: &Header) -> Later {
         if let Some(time) = &self.time {
             // Whoever ends the task still has another reference to it.
             drop(time.term.leave(number(header)));
         }
-        self.give_back();
+        self.give_back()
     }
 
     /// Take the place of one task, without waiting.
@@ -241,10 +249,9 @@ impl Limit {
     }
 
     /// The task has ended.
-    pub(crate) fn give_back(&self) {
-        if let Some(room) = &self.tasks {
-            room.give_back(1);
-        }
+    pub(crate) fn give_back(&self) -> Later {
+        let room = self.tasks.as_ref();
+        room.map_or_else(Later::default, |room| room.give_back(1))
     }
 }
 
@@ -324,24 +331,32 @@ impl Scope {
     pub async fn reserve(&self) -> Result<Permit, NoRoom> {
         self.limit.wait(&self.limit.tasks, 1).await?;
         // Gives the place back if this ends before there is one in the runtime.
-        let place = Place(&self.limit);
+        let mut place = Place {
+            limit: Some(&self.limit),
+            seat: None,
+        };
         let seat = match self.spawner.try_seat() {
             Some(seat) => seat,
-            None => self.wait_for_seat().await?,
+            None => self.wait_for_seat(&mut place).await?,
         };
-        std::mem::forget(place);
+        place.limit = None;
         Ok(Permit(Some((self.clone(), seat))))
     }
 
     /// The runtime is full. This also ends if the scope does.
-    async fn wait_for_seat(&self) -> Result<Seat, NoRoom> {
-        let mut seat = pin!(self.spawner.seat());
+    async fn wait_for_seat(&self, place: &mut Place<'_>) -> Result<Seat, NoRoom> {
+        place.seat = self.spawner.wait_for_seat();
         let mut end = pin!(self.limit.ended());
-        poll_fn(|context| match seat.as_mut().poll(context) {
-            Poll::Pending => end.as_mut().poll(context).map(Err),
-            ready => ready,
+        poll_fn(|context| {
+            // Without a limit there is a place at once.
+            let seat = place.seat.as_mut();
+            match seat.map_or(Poll::Ready(Ok(())), |seat| Pin::new(seat).poll(context)) {
+                Poll::Pending => end.as_mut().poll(context).map(Err),
+                ready => ready,
+            }
         })
-        .await
+        .await?;
+        Ok(self.spawner.taken_seat())
     }
 
     /// Start a task as soon as there is room. If the scope is closed, the future comes back.
@@ -480,17 +495,28 @@ impl Permit {
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        if let Some((scope, _)) = &self.0 {
-            scope.limit.give_back();
+        if let Some((scope, seat)) = self.0.take() {
+            // Both, and then the calls.
+            scope.limit.give_back().and(seat.give_back()).run();
         }
     }
 }
 
-/// The place of one task in a scope.
-struct Place<'a>(&'a Limit);
+/// The place of one task in a scope, while it waits for one in the runtime.
+struct Place<'a> {
+    limit: Option<&'a Limit>,
+    seat: Option<Take>,
+}
 impl Drop for Place<'_> {
     fn drop(&mut self) {
-        self.0.give_back();
+        // Both, and then the calls.
+        let (seat, own) = self
+            .seat
+            .as_mut()
+            .map_or_else(Default::default, Take::leave);
+        let place = self.limit.map_or_else(Later::default, Limit::give_back);
+        place.and(seat).run();
+        discard(own);
     }
 }
 
@@ -511,7 +537,7 @@ impl Charge {
 impl Drop for Charge {
     fn drop(&mut self) {
         if let Some(room) = &self.room {
-            room.give_back(self.bytes);
+            room.give_back(self.bytes).run();
         }
     }
 }
@@ -655,6 +681,38 @@ mod tests {
         }
         assert!(scope.overdue().is_empty());
         drop(byte);
+    }
+
+    // Somebody can wait with code that blocks. The tasks are stopped all the same, and the timer that
+    // ends the scope goes on.
+    #[test]
+    fn the_end_does_not_wait_for_whoever_waits_for_it() {
+        struct Blocks(mpsc::Sender<()>, std::sync::Mutex<mpsc::Receiver<()>>);
+        impl Wake for Blocks {
+            fn wake(self: Arc<Self>) {
+                self.0.send(()).unwrap();
+                let _ = self.1.lock().unwrap().recv();
+            }
+        }
+        // One worker for the waker that blocks, and one for the rest.
+        let runtime = Builder::new(2).build().unwrap();
+        let scope = Scope::new(runtime.spawner(), hour(Limits::default()));
+        let tasks: Vec<_> = (0..2 * PORTION)
+            .map(|_| scope.try_spawn(std::future::pending::<()>()).unwrap())
+            .collect();
+        let (called, wait) = mpsc::channel();
+        let (open, gate) = mpsc::channel();
+        let waker = Waker::from(Arc::new(Blocks(called, std::sync::Mutex::new(gate))));
+        let mut over = pin!(scope.over());
+        let pending = over.as_mut().poll(&mut Context::from_waker(&waker));
+        assert!(pending.is_pending());
+        // All of this hangs if it waits for the waker.
+        end(&scope);
+        for task in tasks {
+            assert_eq!(block_on(task), Err(JoinError::Late));
+        }
+        wait.recv().unwrap();
+        drop(open);
     }
 
     async fn computes(started: mpsc::Sender<()>, stop: mpsc::Receiver<()>) {

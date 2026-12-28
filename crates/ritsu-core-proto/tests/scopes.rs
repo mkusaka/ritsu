@@ -169,7 +169,7 @@ fn a_wait_rings_the_waker_of_its_last_poll() {
         assert!(polled.is_pending());
     }
     assert_eq!(Arc::strong_count(&old), 1, "the old waker is gone");
-    room.give_back(1);
+    room.give_back(1).run();
     assert_eq!((old.0.load(SeqCst), new.0.load(SeqCst)), (0, 1));
     assert_eq!(poll(wait), Poll::Ready(Ok(())));
 }

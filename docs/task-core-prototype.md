@@ -410,13 +410,13 @@ under the lock of its queue.
 
 | Step | Who | What |
 | --- | --- | --- |
-| R1 to R4 | The caller | Say that the end has begun, let each roll refuse, close the line for places, wake every worker |
+| R1 to R4 | The caller | Say that the end has begun, let each roll refuse, close the line for places, wake every worker. R3 calls nobody itself |
 | W1 | Each worker, once | Say that it has no local task. After it has seen R1 it refuses new ones. Its end does the same |
 | F1, F2 | Whoever clears an ended task from a roll | Remove it under the lock. If the roll refuses and is empty now, ring after the lock |
 | D | The caller, up to the grace | Look at one roll after another under the lock of the bell, and wait if one is not done |
 | E1, E2 | The caller | R1 to R3 if nobody did them, then say that all is cancelled, and wake every worker |
 | E3 | Each worker | Close its roll for good, cancel what is on it, 64 at a time, and destroy what is in its queue |
-| E4 | The caller, up to the limit | Wait for the workers |
+| E4 | The caller, up to the limit | Wait for the workers, then for their threads, and then until everybody was told |
 
 - **Once a roll was seen done, no task of a user is listed there any more.** So D needs no lock over all workers. Only work of the runtime
   itself can still come, which stops the tasks of a scope whose time ends during the grace. If D misses that, no task of a user is left either.
@@ -434,24 +434,49 @@ went to their end without W1, and the first thread waited forever. The simulatio
 | [closing_check.rs](../crates/ritsu-core-proto/tests/closing_check.rs) | The rolls and the bell against a specification: sequences, threads, Loom and Shuttle. Ten wrong rules that were put in are refused |
 | [shutdown_shuttle.rs](../crates/ritsu-core-proto/tests/shutdown_shuttle.rs) | The whole runtime in simulated orders with threads that are held up: accepted tasks run to their end, two threads that shut down, a place of a cancelled task, a scope that ends during the grace, the end in the background |
 | [shutdown.rs](../crates/ritsu-core-proto/tests/shutdown.rs) | The same with real threads, and stuck workers |
+| [blocking_wakers.rs](../crates/ritsu-core-proto/tests/blocking_wakers.rs) | The next section |
 
-@FAULTS@
+Rules that were broken on purpose, 20 in the runtime and ten in the list: each is noticed by a test. Two of them showed that a test was missing or too weak: the
+order at the end of a task, and the wait until everybody was told. That a sleeping worker has to report is noticed only with real threads and not by the simulation.
 
 | Instructions, arm64, one worker | Before | Now |
 | --- | ---: | ---: |
-| A turn of a task that wakes itself | 406 | 385 |
-| A spawn on a worker and its join | 1,963 | 1,932 |
+| A turn of a task that wakes itself | 420 | 400 |
+| A spawn on a worker and its join | 1,996 | 1,975 |
 
-A spawn has no new step. The end of a task has one test more under a lock that it takes anyway. Both numbers fell because the rare
-branch of the loop is now a call of its own. With that branch in the loop they were 420 and 1,994. A task still has 80 bytes.
+A spawn has no new step. The end of a task has one test more under a lock that it takes anyway, and a pointer for the calls that come last.
+Both got shorter because rare branches are now calls of their own. A task still has 80 bytes.
 
 Not covered:
 
 - **There is no proof yet.** The steps were agreed with its author, so that it can take them as they are.
 - A poll that a worker has decided on before E2 can still begin after the caller was told that this worker is left behind.
-- Wakers of whoever waits for a place run on the calling thread. One that blocks can exceed a limit, as in `ritsu`.
 - A supervisor tries to start a failed child again as its policy says, until the grace is over. Stop it first.
 - While the workers begin to refuse, one can refuse a spawn and another one still accept the next.
+
+### Code of a user can block
+
+A waker is code of a user, and so are its clone and every destructor. A review on 2026-12-29 found two places where something else waited for a
+waker: `shutdown(5 ms)` took 1.5 s, and a result came 1.5 s late, each as long as an unrelated waker blocked. A search for more of the kind
+and [programs with hostile code](checking.md) found the last five rows.
+
+| Place | Before | Now |
+| --- | --- | --- |
+| End of a task | Whoever got its place was called before the joiner | The joiner first, then who got the place, then the drop of an output that nobody wants. The place is free before the output can be seen, as before |
+| Shutdown, places and timers | The caller and the last worker called those who waited | A thread of its own does, started only if somebody waits. So the caller keeps its limit, no worker counts as stuck because of a waker, and those who wait hear of the end also if all workers are stuck |
+| Shutdown, threads | The caller joined them without a limit. The values of a thread can block in their destructor | With a limit another thread joins them |
+| End of a scope's time | Those who waited for it were called in the timer, before the tasks were stopped | The tasks first. The calls are made in a task |
+| A dropped permit, a dropped wait, the close of a scope | One place was given back or one line closed, its waiters called, and only then the next | All of them first, then the calls |
+| Memory of an ended task | If a handle was polled just when the task ended, its waker was dropped with the memory. A worker did that with the next task in its hand | The handle gets its waker back, and nothing of a user is left there |
+| A cancelled wait for a place or bytes | It dropped its own waker and then told whoever fits now | The other way round |
+| Test clock | A waker was cloned under a lock that every turn takes | Cloned before |
+
+The functions that give something back return these calls as a [`Later`](../crates/ritsu-core-proto/src/task.rs), which the compiler does not
+let the caller forget.
+
+**What is left:** a joiner whose waker blocks holds up whoever gets the place of that task, because the result is what somebody asked for. The place
+itself is free. The wakers of one such list are called one after another. If one blocks, those behind it wait. The same holds for the wakers of
+one batch of events. If the thread for the calls cannot be started, the caller makes them.
 
 ## Budget
 

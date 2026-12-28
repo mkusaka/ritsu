@@ -20,14 +20,17 @@
 //! - The refusal counts the list of each worker once, under its lock.
 use crate::{
     slab::Slab,
-    sys::sync::{
-        atomic::{
-            AtomicU8,
-            Ordering::{Relaxed, SeqCst},
+    sys::{
+        self,
+        sync::{
+            atomic::{
+                AtomicU8,
+                Ordering::{Relaxed, SeqCst},
+            },
+            Condvar, Mutex,
         },
-        Condvar, Mutex,
     },
-    task::{call, discard},
+    task::{call, discard, Later},
 };
 use std::{
     collections::BTreeMap,
@@ -183,6 +186,11 @@ impl<T: Clone> Roll<T> {
         Toll(self.is_done())
     }
 
+    /// All that are listed.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
+        self.live.iter()
+    }
+
     /// The next ones to cancel, in the order of their places, behind `last`. After [`Self::end`]
     /// this reaches all.
     pub fn portion(&self, last: Option<u32>, most: usize) -> Vec<(u32, T)> {
@@ -316,6 +324,123 @@ impl<D> Drop for Done<'_, D> {
             let old = self.bell.0.lock().unwrap().wakers.remove(&number);
             discard(old);
         }
+    }
+}
+
+#[derive(Default)]
+struct Leaving {
+    workers: Vec<usize>,
+    /// Threads that call wakers.
+    calling: usize,
+}
+
+/// Which workers have ended, and who is still called at the end.
+///
+/// Whoever waited for something of the runtime has to hear of its end. Their wakers can block, so
+/// neither a worker nor a caller with a limit calls them. A thread does that, which is started only
+/// if there are any. It also comes if all workers are stuck.
+#[derive(Default)]
+pub struct Exits {
+    leaving: Mutex<Leaving>,
+    changed: Condvar,
+}
+
+impl Exits {
+    /// Let another thread call these. If none can be started, this one does.
+    pub fn announce(self: &Arc<Self>, later: Later) {
+        if later.is_empty() {
+            return;
+        }
+        // In a place of its own, because a thread that cannot be started drops what it was given.
+        let later = Arc::new(std::sync::Mutex::new(later));
+        self.leaving.lock().unwrap().calling += 1;
+        let run = {
+            let (exits, later) = (self.clone(), later.clone());
+            move || {
+                std::mem::take(&mut *later.lock().unwrap()).run();
+                exits.leaving.lock().unwrap().calling -= 1;
+                exits.changed.notify_all();
+            }
+        };
+        let name = String::from("ritsu-proto-end");
+        let thread = sys::thread::Builder::new().name(name).spawn(run.clone());
+        if thread.is_err() {
+            run();
+        }
+    }
+
+    /// The last thing that a worker does for the runtime. `last` runs before the last one counts.
+    pub fn leave(&self, worker: usize, workers: usize, last: impl FnOnce()) {
+        let mut leaving = self.leaving.lock().unwrap();
+        if leaving.workers.len() + 1 == workers {
+            drop(leaving);
+            last();
+            leaving = self.leaving.lock().unwrap();
+        }
+        leaving.workers.push(worker);
+        drop(leaving);
+        self.changed.notify_all();
+    }
+
+    /// Wait until these workers have left. Returns those that are left at the deadline.
+    pub fn workers(&self, workers: &[usize], deadline: Option<Instant>) -> Vec<usize> {
+        self.wait(deadline, |leaving| {
+            let left = workers.iter().filter(|one| !leaving.workers.contains(one));
+            let left: Vec<_> = left.copied().collect();
+            (left.is_empty(), left)
+        })
+    }
+
+    /// Wait until everybody was called, or for the deadline.
+    pub fn calls(&self, deadline: Option<Instant>) {
+        self.wait(deadline, |leaving| (leaving.calling == 0, ()));
+    }
+
+    fn wait<T>(&self, deadline: Option<Instant>, look: impl Fn(&Leaving) -> (bool, T)) -> T {
+        let mut leaving = self.leaving.lock().unwrap();
+        loop {
+            let (is_over, seen) = look(&leaving);
+            if is_over {
+                return seen;
+            }
+            let Some(deadline) = deadline else {
+                leaving = self.changed.wait(leaving).unwrap();
+                continue;
+            };
+            let rest = deadline.saturating_duration_since(Instant::now());
+            if rest.is_zero() {
+                return seen;
+            }
+            leaving = self.changed.wait_timeout(leaving, rest).unwrap().0;
+        }
+    }
+}
+
+/// Wait for the threads of workers that have left. Values of a thread can have destructors that
+/// block, and the system knows no limit for such a wait. So with a deadline another thread waits, and
+/// after it nobody does.
+pub fn join(threads: Vec<sys::thread::JoinHandle<()>>, deadline: Option<Instant>) {
+    let all = |threads: Vec<sys::thread::JoinHandle<()>>| {
+        for thread in threads {
+            let _ = thread.join();
+        }
+    };
+    // The models have no such values.
+    let Some(deadline) = deadline.filter(|_| cfg!(not(ritsu_model))) else {
+        return all(threads);
+    };
+    if threads.is_empty() {
+        return;
+    }
+    let (joined, wait) = std::sync::mpsc::channel::<()>();
+    let run = move || {
+        all(threads);
+        drop(joined);
+    };
+    let name = String::from("ritsu-proto-join");
+    // If this cannot start, the threads end alone.
+    if std::thread::Builder::new().name(name).spawn(run).is_ok() {
+        let _ = wait.recv_timeout(deadline.saturating_duration_since(Instant::now()));
     }
 }
 

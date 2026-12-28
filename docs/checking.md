@@ -193,24 +193,26 @@ timers, sockets, joins and of the line in front of a full runtime. Tasks that ne
 | Promise | While |
 | --- | --- |
 | Each task goes on, and its result arrives | At least one worker is not stopped |
-| `shutdown` returns by its limit, and names a worker if code still runs on one | Any number of them are stopped |
+| `shutdown` returns by its limit, and names a worker if code still runs on one. The thread that tells those who still wait is none | Any number of them are stopped |
 | A task behind a stopped one is found within about 2 ms, judged as 5 | All workers are busy or stopped |
 | After the end each handle has a result and each future is destroyed | The gate is open again |
 
 **One exception is documented:** a waker of the same look at the driver that was not called yet waits. So tasks have no timers in programs where a waker of the driver stops.
 
-It found seven faults, the five of the review and two more. One is repaired. Each of the others has a test with `should_panic` that names it `known_`. That test fails as soon as the fault is gone, and then its places go to the others.
+It found seven faults, the five of the review and two more. The test of a fault that is still there has `should_panic` and a name with `known_`. It fails as soon
+as the fault is gone, and then its places go to the others.
 
-| Known in the new core | First seed |
-| --- | --- |
-| The worker that watches the others delivers events before it hands the watch on. A waker that blocks there leaves the others asleep without a limit | 0 |
-| Whoever waits for a place in a full runtime is woken before the result of the ended task is there | 0 |
-| `shutdown` wakes that line itself, before its time begins | 0 |
-| The last worker counts as ended before it wakes what waits for the driver. `shutdown` then joins its thread without a limit | 26 |
-| With busy workers, the time to find a waiting task grows by about 1 ms for each worker that has stopped: 3 ms with one, 8 to 10 ms with six | 1 |
-| **New:** a worker drops the memory of the last task after it has taken the next one. If somebody joined the last one just when it ended, a waker lies in there | 20 |
+| Fault in the new core | First seed | State |
+| --- | --- | --- |
+| A worker looks at the driver while it holds the task that has just woken itself. Nobody else can take that | 22 | Repaired |
+| Whoever waits for a place in a full runtime is woken before the result of the ended task is there | 0 | Repaired, see [code of a user can block](task-core-prototype.md#code-of-a-user-can-block) |
+| `shutdown` wakes that line itself, before its time begins | 0 | Repaired. A thread of its own does |
+| The last worker counts as ended before it wakes what waits for the driver. `shutdown` then joins its thread without a limit | 26 | Repaired in the same way |
+| **New:** a worker drops the memory of the last task after it has taken the next one. If somebody joined the last one just when it ended, a waker lies in there | 20 | Repaired |
+| With busy workers, the time to find a waiting task grows by about 1 ms for each worker that has stopped: 3 ms with one, 8 to 10 ms with six | 1 | Known |
+| **New:** the worker that watches the others delivers events before it hands the watch on. A waker that blocks there leaves the others asleep without a limit | 0 | Known |
 
-**Not covered:** a waker that stops in `clone`, which needs unsafe code, thread-local destructors, and wakers of scopes.
+**Not covered:** a waker that stops in `clone`, which needs unsafe code, thread-local destructors, and wakers of scopes. [blocking_wakers.rs](../crates/ritsu-core-proto/tests/blocking_wakers.rs) has fixed cases for the last two.
 
 ## Gate
 

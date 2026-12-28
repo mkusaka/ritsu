@@ -29,7 +29,7 @@ impl Spawner {
     /// Count what the runtime holds. This visits every worker and takes a lock at each.
     pub fn inventory(&self) -> Inventory {
         let shared = self.shared();
-        let live = |worker: &super::Worker| worker.lock().queue.live.iter().count();
+        let live = |worker: &super::Worker| worker.lock().queue.roll.iter().count();
         Inventory {
             tasks: shared.workers.iter().map(live).sum(),
             places: shared.seats.as_ref().map_or(0, |seats| seats.used()),
@@ -88,7 +88,7 @@ impl Spawner {
             };
             let waiting = (queue.movable.len(), queue.pinned.len());
             let _ = writeln!(text, ", queued {} and {} local", waiting.0, waiting.1);
-            for task in queue.live.iter() {
+            for task in queue.roll.iter() {
                 kinds.entry(task.kind()).or_default()[0] += 1;
             }
             for task in queue.movable.iter().chain(&queue.pinned) {

@@ -9,6 +9,7 @@ direct  crates/ritsu-check/src/sim.rs stop
 direct  crates/ritsu-check/src/subject.rs drop
 direct  crates/ritsu-check/src/subject.rs payload
 direct  crates/ritsu-core-proto/src/closing.rs drop
+direct  crates/ritsu-core-proto/src/closing.rs leave
 direct  crates/ritsu-core-proto/src/closing.rs poll
 direct  crates/ritsu-core-proto/src/closing.rs raise
 direct  crates/ritsu-core-proto/src/driver.rs close
@@ -44,8 +45,6 @@ direct  crates/ritsu-core-proto/src/probe.rs call_when_idle
 direct  crates/ritsu-core-proto/src/probe.rs gained
 direct  crates/ritsu-core-proto/src/room.rs change
 direct  crates/ritsu-core-proto/src/room.rs drop
-direct  crates/ritsu-core-proto/src/room.rs drop
-direct  crates/ritsu-core-proto/src/room.rs give_back_at
 direct  crates/ritsu-core-proto/src/room.rs go_on
 direct  crates/ritsu-core-proto/src/room.rs look
 direct  crates/ritsu-core-proto/src/room.rs poll
@@ -56,7 +55,6 @@ direct  crates/ritsu-core-proto/src/room.rs try_take
 direct  crates/ritsu-core-proto/src/runtime.rs count
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
 direct  crates/ritsu-core-proto/src/runtime.rs drop
-direct  crates/ritsu-core-proto/src/runtime.rs finish
 direct  crates/ritsu-core-proto/src/runtime.rs give
 direct  crates/ritsu-core-proto/src/runtime.rs hand_or_keep
 direct  crates/ritsu-core-proto/src/runtime.rs list_pinned

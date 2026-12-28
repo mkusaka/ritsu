@@ -29,8 +29,9 @@ struct Turns {
 #[derive(Default)]
 struct Driven {
     clock: Option<TestClock>,
-    /// Called when no task is left that could run.
-    idle: Option<Waker>,
+    /// Called when no task is left that could run. Shared, because a clone of a waker is code of a
+    /// user, and each turn takes this lock.
+    idle: Option<std::sync::Arc<Waker>>,
 }
 
 #[cfg_attr(
@@ -78,7 +79,7 @@ impl Probe {
         if again.is_none() && self.turns.busy.fetch_sub(1, SeqCst) == 1 {
             let idle = self.turns.driven.lock().unwrap().idle.clone();
             if let Some(idle) = idle {
-                crate::task::call(idle);
+                crate::task::call(Waker::clone(&idle));
             }
         }
         again
@@ -92,13 +93,8 @@ impl Probe {
     }
 
     pub(crate) fn call_when_idle(&self, waker: &Waker) {
-        let old = self
-            .turns
-            .driven
-            .lock()
-            .unwrap()
-            .idle
-            .replace(waker.clone());
+        let waker = std::sync::Arc::new(waker.clone());
+        let old = self.turns.driven.lock().unwrap().idle.replace(waker);
         crate::task::discard(old);
     }
 

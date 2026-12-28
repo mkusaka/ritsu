@@ -33,6 +33,7 @@ use crate::{
         },
         Mutex, MutexGuard,
     },
+    task::Later,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -241,12 +242,13 @@ impl Room {
     /// # Panics
     /// Panics without such a part.
     #[inline]
-    pub fn give_back_at(&self, part: usize) {
+    pub fn give_back_at(&self, part: usize) -> Later {
         let stock = self.stock();
         let before = stock.parts[part].0.fetch_add(RETURN + 1, AcqRel);
         if before & STOPPED != 0 || before & UNITS >= 2 * stock.batch as u64 {
-            self.settle(part);
+            return self.settle(part);
         }
+        Later::default()
     }
 
     fn stock(&self) -> &Stock {
@@ -275,12 +277,11 @@ impl Room {
 
     /// The word is stopped or has too many.
     #[cold]
-    fn settle(&self, part: usize) {
+    fn settle(&self, part: usize) -> Later {
         let mut state = self.state.lock().unwrap();
         let stopped = self.is_stopped(&state);
         state.free += self.stock().parts[part].clear(stopped);
-        let wake = self.serve(state);
-        wake.into_iter().for_each(crate::task::call);
+        self.serve(state)
     }
 
     fn is_stopped(&self, state: &State) -> bool {
@@ -288,11 +289,11 @@ impl Room {
     }
 
     /// Serve the line and end the lock. Parts that were stopped for the line go on without one.
-    fn serve(&self, mut state: MutexGuard<'_, State>) -> Vec<Waker> {
+    fn serve(&self, mut state: MutexGuard<'_, State>) -> Later {
         let before = self.is_stopped(&state);
         let wake = state.serve();
         self.go_on(before, &state);
-        wake
+        wake.into_iter().collect()
     }
 
     /// The line was not empty before, or the room was closed.
@@ -346,38 +347,26 @@ impl Room {
         Closed(self, None)
     }
 
-    /// Give units back that were taken before.
-    pub fn give_back(&self, units: usize) {
+    /// Give units back that were taken before. The result tells those who got them.
+    pub fn give_back(&self, units: usize) -> Later {
         let mut state = self.state.lock().unwrap();
         state.free += units;
-        let wake = self.serve(state);
-        wake.into_iter().for_each(crate::task::call);
+        self.serve(state)
     }
 
-    /// Give out nothing any more. Calls that wait end with an error. Units that were given out
-    /// stay valid.
-    pub fn close(&self) {
-        let waiting = self.shut();
-        waiting
-            .into_values()
-            .for_each(|(_, waker)| crate::task::call(waker));
-    }
-
-    /// As [`Self::close`], but the caller has to wake these.
-    pub(crate) fn shut(&self) -> BTreeMap<u64, (usize, Waker)> {
+    /// Give out nothing any more. Calls that wait end with an error, and the result tells them. Units
+    /// that were given out stay valid.
+    pub fn close(&self) -> Later {
         let mut state = self.state.lock().unwrap();
         state.closed = true;
         if let Some(stock) = &self.stock {
             state.free += stock.stop();
         }
         let watching = std::mem::take(&mut state.watching);
-        let mut waiting = std::mem::take(&mut state.waiting);
-        waiting.extend(
-            watching
-                .into_iter()
-                .map(|(number, waker)| (number, (0, waker))),
-        );
-        waiting
+        let waiting = std::mem::take(&mut state.waiting);
+        drop(state);
+        let waiting = waiting.into_values().map(|(_, waker)| waker);
+        waiting.chain(watching.into_values()).collect()
     }
 }
 
@@ -481,9 +470,13 @@ impl Future for Take {
     }
 }
 
-impl Drop for Take {
-    fn drop(&mut self) {
-        let Some(number) = self.place else { return };
+impl Take {
+    /// Leave the line, as a drop does. The result tells those who got the units. The own waker comes
+    /// back too. Drop it after that, because its destructor can block.
+    pub(crate) fn leave(&mut self) -> (Later, Option<Waker>) {
+        let Some(number) = self.place.take() else {
+            return (Later::default(), None);
+        };
         let mut state = self.room.state.lock().unwrap();
         let stopped = self.room.is_stopped(&state);
         if state.served.remove(&number) {
@@ -494,8 +487,15 @@ impl Drop for Take {
         let wake = state.serve();
         self.room.go_on(stopped, &state);
         drop(state);
-        crate::task::discard(old);
-        wake.into_iter().for_each(crate::task::call);
+        (wake.into_iter().collect(), old.map(|(_, waker)| waker))
+    }
+}
+
+impl Drop for Take {
+    fn drop(&mut self) {
+        let (later, own) = self.leave();
+        later.run();
+        crate::task::discard(own);
     }
 }
 
@@ -521,14 +521,14 @@ mod tests {
             assert!(call.as_mut().poll(&mut context).is_pending());
             assert_eq!(stopped(), 2);
             if served {
-                room.give_back_at(1);
+                room.give_back_at(1).run();
                 assert_eq!(call.as_mut().poll(&mut context), Poll::Ready(Ok(())));
             }
             drop(call);
             assert_eq!(stopped(), 0);
         }
         assert_eq!(room.used(), 2);
-        room.close();
+        room.close().run();
         assert_eq!(stopped(), 2);
     }
 }

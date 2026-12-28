@@ -15,24 +15,24 @@
 //! `closing`.
 use crate::{
     base::budget,
-    closing::{self, Bell, Kind, Phase, Roll, Rolls, Stage, Toll},
+    closing::{self, Bell, Exits, Kind, Phase, Roll, Rolls, Stage, Toll},
     driver::{Driver, Scratch},
     duty::{Duty, Note, Sleeper},
     marks::{Attend, Empty, Me, Pile, Queued, RingAt},
     park::Parker,
     place::{Batch, Limits},
     probe::Probe,
-    room::{NoRoom, Room},
+    room::{NoRoom, Room, Take},
     scope::Limit,
     slab::Slab,
     sys::{
         self,
         sync::{
             atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed},
-            Arc, Condvar, Mutex, MutexGuard,
+            Arc, Mutex, MutexGuard,
         },
     },
-    task::{self, Handle, JoinError, Reference, Runnable, Schedule},
+    task::{self, Handle, JoinError, Later, Reference, Runnable, Schedule},
     timers::Alarm,
 };
 use std::{
@@ -264,8 +264,7 @@ pub(crate) struct Shared {
     batch: usize,
     level: bool,
     spread: Spread,
-    ended: Mutex<Vec<usize>>,
-    end: Condvar,
+    exits: std::sync::Arc<Exits>,
     probe: Probe,
     /// The places for tasks, if the runtime has a limit. Each worker keeps some.
     seats: Option<std::sync::Arc<Room>>,
@@ -552,14 +551,25 @@ impl Schedule for Header {
         home.shared.schedule(task);
     }
 
-    fn finished(&self) {
-        if let Some(limit) = &self.limit {
-            limit.leave(self);
-        }
+    fn finished(&self) -> Later {
         // Before anybody sees the output, so that whoever waited for this task finds the place free.
-        if self.seated {
-            self.home.leave_seat();
+        // Whoever gets the place hears of it only after that, because a waker can block.
+        let mut later = Later::default();
+        if let Some(limit) = &self.limit {
+            later = limit.leave(self);
         }
+        if self.seated {
+            later = later.and(self.home.leave_seat());
+        }
+        self.unlist();
+        later
+    }
+}
+
+impl Header {
+    /// The task leaves the list of its worker, now or with the next use of the lock. This runs no code of
+    /// a user, because the output is not there yet: a ring wakes a thread that shuts the runtime down.
+    fn unlist(&self) {
         let place = self.slot.load(Relaxed);
         if place == UNLISTED {
             return;
@@ -577,11 +587,11 @@ impl Schedule for Header {
                 let Some(before) = current.ended.replace(Some(place)) else {
                     return;
                 };
-                self.home.forget(before);
+                drop(self.home.forget(before));
                 return;
             }
         }
-        self.home.forget(place);
+        drop(self.home.forget(place));
     }
 }
 
@@ -594,16 +604,18 @@ impl Home {
     }
 
     #[inline]
-    pub(crate) fn leave_seat(&self) {
-        if let Some(seats) = &self.shared.seats {
-            seats.give_back_at(self.worker);
-        }
+    pub(crate) fn leave_seat(&self) -> Later {
+        let seats = self.shared.seats.as_ref();
+        seats.map_or_else(Later::default, |seats| seats.give_back_at(self.worker))
     }
 
-    fn forget(&self, place: u32) {
+    /// Take a task off the list. The caller drops the result without a lock.
+    fn forget(&self, place: u32) -> Option<Reference<Header>> {
         let worker = &self.shared.workers[self.worker];
         let forgotten = worker.lock().queue.forget(Some(place));
-        self.shared.forgotten(forgotten);
+        let (reference, toll) = forgotten?;
+        self.shared.bell.ring(toll);
+        reference
     }
 }
 
@@ -1097,9 +1109,8 @@ impl Shared {
             pinned_turn = next.is_none();
             let mut left = worker.movable.load(Relaxed);
             if next.is_none() || again.is_some() {
-                let forgotten;
                 let mut locked = worker.lock();
-                forgotten = locked.queue.forget(current.ended.take());
+                let forgotten = locked.queue.forget(current.ended.take());
                 if let Some(task) = again.take() {
                     locked.push(task).by_itself();
                 }
@@ -1210,15 +1221,11 @@ impl Shared {
                 }
             }
         }
-        let last = {
-            let mut ended = self.ended.lock().unwrap();
-            ended.push(me);
-            ended.len() == self.workers.len()
-        };
-        if last {
-            self.driver.close();
-        }
-        self.end.notify_all();
+        // A caller that waits for this worker also joins it. So it counts only when nothing of a user
+        // is left to run.
+        self.exits.leave(me, self.workers.len(), || {
+            self.exits.announce(self.driver.close());
+        });
     }
 
     /// F2, after the lock.
@@ -1261,7 +1268,7 @@ impl Shared {
         closing::refuse(self, &self.bell);
         // R3. Whoever waits for a place gets an error.
         if let Some(seats) = &self.seats {
-            seats.close();
+            self.exits.announce(seats.close());
         }
     }
 
@@ -1416,10 +1423,11 @@ impl Spawner {
                 Ok(self.start(future, home, here, Some(limit), seated, Kind::Task))
             }
             Ok(seated) => {
+                let mut later = limit.give_back();
                 if seated {
-                    home.leave_seat();
+                    later = later.and(home.leave_seat());
                 }
-                limit.give_back();
+                later.run();
                 Err(future)
             }
             Err(_) => Err(future),
@@ -1459,7 +1467,19 @@ impl Spawner {
         home.take_seat().then(|| self.taken_seat())
     }
 
-    fn taken_seat(&self) -> Seat {
+    /// The same in the hands of the caller, who gets a [`Self::taken_seat`] at the end. None without a
+    /// limit.
+    pub(crate) fn wait_for_seat(&self) -> Option<Take> {
+        let seats = self.shared().seats.as_ref();
+        seats.map(|seats| seats.take(1))
+    }
+
+    /// Whoever waited for something of this runtime or of a scope that ends with it.
+    pub(crate) fn announce(&self, later: Later) {
+        self.shared().exits.announce(later);
+    }
+
+    pub(crate) fn taken_seat(&self) -> Seat {
         Seat(Some(self.clone()))
     }
 
@@ -1480,14 +1500,20 @@ impl Spawner {
         if home.take_seat() {
             return Ok(true);
         }
+        Err(self.no_seat(limit))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn no_seat(&self, limit: Option<&Limit>) -> JoinError {
         if let Some(limit) = limit {
-            limit.give_back();
+            limit.give_back().run();
         }
-        Err(if self.is_open() {
+        if self.is_open() {
             JoinError::Full
         } else {
             JoinError::Closed
-        })
+        }
     }
 
     /// Whether no shutdown has begun.
@@ -1553,12 +1579,20 @@ impl Seat {
     fn keep(mut self) {
         self.0 = None;
     }
+
+    /// As a drop. The result tells who gets it.
+    pub(crate) fn give_back(mut self) -> Later {
+        self.leave()
+    }
+
+    fn leave(&mut self) -> Later {
+        let spawner = self.0.take();
+        spawner.map_or_else(Later::default, |spawner| spawner.0[0].leave_seat())
+    }
 }
 impl Drop for Seat {
     fn drop(&mut self) {
-        if let Some(spawner) = &self.0 {
-            spawner.0[0].leave_seat();
-        }
+        self.leave().run();
     }
 }
 
@@ -1781,8 +1815,7 @@ impl Builder {
             batch: self.batch,
             level: self.level,
             spread: self.spread,
-            ended: Mutex::default(),
-            end: Condvar::new(),
+            exits: std::sync::Arc::default(),
             probe: Probe::new(self.workers),
             seats: self
                 .limit
@@ -1892,6 +1925,13 @@ impl Runtime {
     /// worker begins no other poll, destroys what it has and ends. Until then the tasks in its
     /// queue stay, and their handles wait.
     ///
+    /// Ok says that all workers have left the runtime and all tasks are gone. This also waits for two
+    /// things that can block, but not longer than `limit`, and it is no error if one is left:
+    ///
+    /// - Whoever waited for a place, a timer or a socket of the runtime is told, by another thread. It calls
+    ///   one waker after another, so one that blocks for good keeps the news from those behind it.
+    /// - The threads of the workers end. Then the destructors of their thread-local values run.
+    ///
     /// On a worker of this runtime this neither waits for that worker nor reports it. It ends after
     /// the present poll.
     pub fn shutdown(mut self, limit: Duration) -> Result<(), Stuck> {
@@ -1951,29 +1991,11 @@ impl Runtime {
         let shared = self.spawner.shared();
         let own = self.own_worker();
         let others = (0..self.threads.len()).filter(|&worker| Some(worker) != own);
-        let mut ended = shared.ended.lock().unwrap();
-        let stuck = loop {
-            let running = others.clone().filter(|worker| !ended.contains(worker));
-            let running: Vec<_> = running.collect();
-            if running.is_empty() {
-                break running;
-            }
-            let Some(deadline) = deadline else {
-                ended = shared.end.wait(ended).unwrap();
-                continue;
-            };
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break running;
-            }
-            ended = shared.end.wait_timeout(ended, left).unwrap().0;
-        };
-        drop(ended);
-        for (worker, thread) in self.threads.drain(..).enumerate() {
-            if Some(worker) != own && !stuck.contains(&worker) {
-                let _ = thread.map(sys::thread::JoinHandle::join);
-            }
-        }
+        let stuck = shared.exits.workers(&others.collect::<Vec<_>>(), deadline);
+        let threads = self.threads.drain(..).enumerate();
+        let ended = threads.filter(|(one, _)| Some(*one) != own && !stuck.contains(one));
+        closing::join(ended.filter_map(|(_, thread)| thread).collect(), deadline);
+        shared.exits.calls(deadline);
         if stuck.is_empty() {
             Ok(())
         } else {
