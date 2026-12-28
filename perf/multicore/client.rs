@@ -112,15 +112,24 @@ impl Histogram {
     fn total(&self) -> u64 {
         self.0.iter().sum()
     }
+    /// The middle of a bucket, in microseconds.
+    fn middle(index: usize) -> f64 {
+        // The first two octaves share the unshifted buckets.
+        let shift = (index >> Self::BITS).saturating_sub(1) as u32;
+        let base = (index - ((shift as usize) << Self::BITS)) as u64;
+        ((base << shift) + (1 << shift) / 2) as f64 / 1000.0
+    }
+    fn mean(&self) -> f64 {
+        let times = self.0.iter().enumerate().filter(|(_, &count)| count > 0);
+        let sum: f64 = times.map(|(at, &count)| Self::middle(at) * count as f64).sum();
+        sum / self.total().max(1) as f64
+    }
     /// Microseconds, the middle of the bucket.
     fn percentile(&self, fraction: f64) -> f64 {
         let mut left = (self.total() as f64 * fraction) as u64;
         for (index, &count) in self.0.iter().enumerate() {
             if left < count {
-                // The first two octaves share the unshifted buckets.
-                let shift = (index >> Self::BITS).saturating_sub(1) as u32;
-                let base = (index - ((shift as usize) << Self::BITS)) as u64;
-                return ((base << shift) + (1 << shift) / 2) as f64 / 1000.0;
+                return Self::middle(index);
             }
             left -= count;
         }
@@ -420,6 +429,7 @@ fn main() {
         let at = [0.5, 0.99, 0.999, 1.0 - 1e-9].map(|f| format!("{:.1}", times.percentile(f)));
         println!("{name} {} {}", times.total(), at.join(" "));
     }
+    println!("average {:.1} {:.1}", latency.mean(), latency.percentile(0.9));
     println!("arrivals {} {:.3}", sent.len(), together(&mut sent));
     println!("busy {}", busy.join(" "));
     say("done");
@@ -480,6 +490,7 @@ mod tests {
                 "{got} instead of {wanted}"
             );
         }
+        assert!((times.mean() / 50_000.5 - 1.0).abs() < 0.01);
         assert_eq!(times.total(), 100_000);
         assert_eq!(Histogram::new().percentile(0.5), 0.0);
         for nanos in [1, 127, 128, 255, 256, 1_000, u64::MAX / 2] {

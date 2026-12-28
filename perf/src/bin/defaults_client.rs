@@ -205,6 +205,15 @@ fn latency(name: &str, seen: &[Seen], owner: Option<usize>) {
     );
 }
 
+/// Mean and p90 of all, in microseconds. A line of its own, because the other one is older.
+fn average(seen: &[Seen]) {
+    let mut nanos: Vec<_> = seen.iter().flat_map(|s| s.nanos.iter().copied()).collect();
+    nanos.sort_unstable();
+    let sum: f64 = nanos.iter().map(|&time| time as f64).sum();
+    let mean = sum / nanos.len().max(1) as f64 / 1000.0;
+    println!("average {mean:.1} {:.1}", percentile(&nanos, 0.9));
+}
+
 /// How the requests really arrive: the part that was sent less than 25 us after the one before,
 /// over all connections. Near one for bursts and for a closed load, near zero for requests
 /// that come one by one, up to about 30,000 in a second. multicore_client counts the same.
@@ -287,6 +296,7 @@ fn main() {
     latency("all", &seen, None);
     latency("owner0", &seen, Some(0));
     latency("owner1", &seen, Some(1));
+    average(&seen);
     arrivals(&seen, &starts);
     say("done");
 }

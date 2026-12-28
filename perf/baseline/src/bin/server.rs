@@ -274,7 +274,7 @@ mod on_proto {
     use ritsu::coop::yield_now;
     use ritsu_core_proto::{
         net::{TcpListener, TcpStream},
-        runtime::{Builder, Spawner},
+        runtime::{Builder, Spawner, Spread},
         source::sleep,
     };
 
@@ -312,6 +312,7 @@ mod on_proto {
             .watch(every)
             .sizes(size("PROTO_HAUL", 32), size("PROTO_BATCH", 128))
             .level(size("PROTO_LEVEL", 1) == 1)
+            .spread([Spread::Own, Spread::Shortest, Spread::Home, Spread::Stay][size("PROTO_SPREAD", 0)])
             .build()
             .unwrap();
         runtime.spawn(accept(payload)).detach();

@@ -115,7 +115,7 @@ def program(kind, runtime, counters=False):
     if name == "go":
         return [RELEASE / "baseline-go", kind]
     if is_prototype(runtime):
-        names = {"b": "PROTO_BATCH", "h": "PROTO_HAUL", "l": "PROTO_LEVEL"}
+        names = {"b": "PROTO_BATCH", "h": "PROTO_HAUL", "l": "PROTO_LEVEL", "s": "PROTO_SPREAD"}
         settings = [f"{names[part[0]]}={part[1:]}" if part[0] in names else f"PROTO_WATCH_US={part}"
                     for part in options.split(":") if part and part[0] not in "wc"]
         command = [built(name, counters) / "release" / kind, "proto"]
@@ -366,10 +366,10 @@ BALANCE = [
 ]
 EVERY = [case for cases in SOCKETS.values() for case in cases] + BALANCE
 METRICS = {"ns": "ns per operation", "rss_bytes": "resident bytes per task",
-           "per_second": "replies per second", "p50_us": "p50, us", "p99_us": "p99, us",
+           "per_second": "replies per second", "mean_us": "mean, us", "p50_us": "p50, us", "p90_us": "p90, us", "p99_us": "p99, us",
            "p999_us": "p99.9, us", "cpu_us": "server CPU per reply, us"}
 # Added after the first run to explain its results. They get no verdict.
-DIAGNOSTIC = {"near": "share of requests less than 25 us after the one before", "busy_cpus": "CPUs in use", "sleeps_per_second": "sleeps of a thread per second"}
+DIAGNOSTIC = {"near": "share of requests less than 25 us after the one before", "busy_cpus": "CPUs in use", "client_cpus": "CPUs that the client uses", "sleeps_per_second": "sleeps of a thread per second"}
 PLAN = f"""Two worker threads for every runtime on two CPUs, the client on two others. {len(HOSTS)}
 hosts for each group. Every round visits all runtimes of a scenario before the
 next round. The order rotates by one each round and starts elsewhere on each host.
@@ -424,6 +424,19 @@ def cpu_time(pid):
     return total
 
 
+def processors():
+    """Those of the server and those of the client."""
+    cpus = defaults.cpu_sets()
+    if WORKERS > len(cpus[0] or range(WORKERS)):
+        every = sorted(cpus[0] + cpus[1])
+        if ARM and WORKERS < len(every):
+            # Whole cores. The client gets what is left, and client_cpus shows whether that is enough.
+            return [every[:WORKERS], every[WORKERS:]]
+        # Only an indication: the client and the server share all processors.
+        return [every] * 2
+    return cpus
+
+
 def on_this_machine(script):
     """A script for bpftrace. There is no epoll_wait on arm64, and naming it stops the whole script."""
     return script.replace("tracepoint:syscalls:sys_exit_epoll_wait, ", "") if ARM else script
@@ -453,14 +466,15 @@ def socket_sample(case, runtime, cpus):
         server.send("noise")
         client.send("go")
         client.expect("begin")
-        before = cpu_time(server.process.pid)
+        before, spent = cpu_time(server.process.pid), cpu_time(client.process.pid)
         client.expect("end")
         used = cpu_time(server.process.pid) - before
+        spent = cpu_time(client.process.pid) - spent
         _, lines = client.expect("done")
     finally:
         for child in children:
             child.close()
-    row = {}
+    row = {"client_cpus": spent / 1e6 / window}
     for line in lines:
         if line[0] == "replies":
             replies = int(line[1])
@@ -468,6 +482,8 @@ def socket_sample(case, runtime, cpus):
             row["cpu_us"] = used / 1000 / max(replies, 1)
         elif line[0] == "arrivals":
             row["near"] = float(line[2])
+        elif line[0] == "average":
+            row["mean_us"], row["p90_us"] = map(float, line[1:])
         elif line[0] == "lag" and float(line[3]) > 100:
             raise defaults.Failure(f"the client was late, {line[3]} us at p99")
         elif line[0] == "latency" and "." in line[2]:
@@ -495,10 +511,7 @@ def measure(options):
         cases = EVERY if group == "any" else SOCKETS[group]
         take = socket_sample
     cases = [case for case in cases if re.fullmatch(options.only, case[0])]
-    cpus = defaults.cpu_sets()
-    if WORKERS > len(cpus[0] or range(WORKERS)):
-        # Only an indication: the client and the server share all processors.
-        cpus = [sorted(cpus[0] + cpus[1])] * 2
+    cpus = processors()
     print(f"server CPUs {cpus[0]}, client CPUs {cpus[1]}", flush=True)
     options.out.mkdir(parents=True, exist_ok=True)
     start, failures = time.monotonic(), 0
@@ -895,7 +908,7 @@ def prototype_work(options):
     run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "multicore_client", cwd=HOME)
     names = [name for name in options.runtimes if is_prototype(name)]
     build_prototypes(names, counters=True)
-    cpus = defaults.cpu_sets()
+    cpus = processors()
     print("\n| Scenario | Runtime | Replies | Per reply |\n| --- | --- | ---: | --- |")
     for case in [case for case in EVERY if re.fullmatch(options.only, case[0])]:
         name, conns, payload, load, mode = case
