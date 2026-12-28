@@ -411,6 +411,13 @@ def split_time(pid):
     return (int(fields[11]) / tick, int(fields[12]) / tick) if fields else (0, 0)
 
 
+def counted_by(server):
+    """The counters of the core since its start."""
+    server.send("counts")
+    _, lines = server.expect("counted")
+    return {line[1]: int(line[2]) for line in lines if line[0] == "count"}
+
+
 def sample(cell, runtime, options, trace=None, counters=False):
     """One server and one client. Returns the metrics of the sample."""
     workers, conns, closed = cell["workers"], cell["conns"], cell["load"] == "closed"
@@ -432,15 +439,17 @@ def sample(cell, runtime, options, trace=None, counters=False):
         tracing = trace(pid) if trace else None
         client.send("go")
         client.expect("begin")
+        first = counted_by(server) if counters else {}
         groups = {"server": server_cpus or [], "client": client_cpus or []}
         host, before, split = ticks(groups), baseline.cpu_time(pid), split_time(pid)
         client.expect("end")
+        last = counted_by(server) if counters else {}
+        if tracing and tracing.poll() is None:
+            tracing.kill()
+            raise defaults.Failure("the trace went on after the window")
         used, after, host = baseline.cpu_time(pid) - before, split_time(pid), share_stolen(host, ticks(groups))
         _, lines = client.expect("done")
         text = tracing.communicate(timeout=60)[0] if tracing else ""
-        if counters:
-            server.send("counts")
-            _, counted = server.expect("counted")
     finally:
         for child in children:
             child.close()
@@ -467,7 +476,8 @@ def sample(cell, runtime, options, trace=None, counters=False):
     if trace:
         return row, text
     if counters:
-        return row, {line[1]: int(line[2]) for line in counted if line[0] == "count"}, replies
+        # Both for the window only, without the warm-up.
+        return row, {name: last[name] - first[name] for name in last}, replies
     return row
 
 

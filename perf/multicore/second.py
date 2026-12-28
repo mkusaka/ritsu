@@ -76,8 +76,10 @@ class Place:
 
 
 def count(pid):
-    """Counts events of all threads of the server for one second inside the window."""
-    return subprocess.Popen(["sudo", "perf", "stat", "-x", ";", "-e", ",".join(EVENTS), "-p", str(pid), "sleep", "1"],
+    """Counts events of all threads of the server for one second inside the window, so after the warm-up."""
+    wait = measure.LONG_WARM + 200
+    return subprocess.Popen(["sudo", "perf", "stat", "-D", str(wait), "-x", ";", "-e", ",".join(EVENTS), "-p", str(pid),
+                             "sleep", str(wait / 1000 + 1)],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
 

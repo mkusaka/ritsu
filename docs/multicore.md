@@ -39,6 +39,9 @@ rule 1 is 6fa2a78d, with it 969bbd0e.
 - The planned three jobs for each processor were not reached, because the
   labels gave three kinds and one refused machine. The rows against Tokio and
   with against without rule 1 were computed afterwards, by the same method.
+- The context switches and other events in the report of this run come from the
+  first second of the load, which was still the warm-up. The table above does not
+  use them.
 - p99 on Neoverse-N1 cannot be judged. The same core differs from itself by 7%
   and 15% there at 20,000 requests/s.
 
