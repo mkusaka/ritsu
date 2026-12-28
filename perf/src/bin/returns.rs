@@ -7,12 +7,17 @@ use std::{
     time::Instant,
 };
 
-include!("../../../crates/verus-async/src/remote.rs");
+#[allow(dead_code)]
+#[path = "../../../crates/verus-async/src/join.rs"]
+mod join;
+#[allow(dead_code)]
+#[path = "../../../crates/verus-async/src/remote.rs"]
+mod remote;
+use remote::release_live;
 macro_rules! last_item {
     ($item:item) => { $item };
     ($item:item $($rest:item)+) => { last_item!($($rest)+); };
 }
-remote_steps!(last_item);
 
 include!("../../../crates/ritsu/src/runtime/return_steps.rs");
 return_steps!(last_item);
