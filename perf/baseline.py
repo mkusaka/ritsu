@@ -899,15 +899,21 @@ def prototype_work(options):
                 client.expect("connected")
                 server.send("noise")
                 trace = LINUX and shutil.which("bpftrace") and subprocess.Popen(
-                    ["sudo", "bpftrace", "-e", "tracepoint:raw_syscalls:sys_enter /pid == %d/ { @calls = count(); } "
-                     "interval:ms:%d { exit(); }" % (server.process.pid, WINDOW)],
+                    ["sudo", "bpftrace", "-B", "line", "-e",
+                     # The counter with its time, on the clock of time.monotonic_ns.
+                     "tracepoint:raw_syscalls:sys_enter /pid == %d/ { @calls = count(); } "
+                     "interval:ms:20 { printf(\"at %%llu\\n\", nsecs); print(@calls); } "
+                     "interval:ms:%d { exit(); }" % (server.process.pid, WARM + 3 * WINDOW + 3000)],
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                if trace:
-                    time.sleep(1.5)
+                # The first start of bpftrace takes seconds. The first sample tells that it counts.
+                while trace and not trace.stdout.readline().startswith("at "):
+                    if trace.poll() is not None:
+                        raise SystemExit("bpftrace ended before it counted")
                 client.send("go")
-                seen = []
+                seen, times = [], []
                 for word in ("begin", "end"):
                     client.expect(word)
+                    times.append(time.monotonic_ns())
                     server.send("counts")
                     seen.append({line[1]: int(line[2]) for line in server.expect("counted")[1] if line[0] == "count"})
                 _, lines = client.expect("done")
@@ -918,8 +924,24 @@ def prototype_work(options):
             replies = next(int(line[1]) for line in lines if line[0] == "replies")
             text = ", ".join(f"{what} {(seen[1][what] - seen[0][what]) / replies:.4f}" for what in seen[0])
             if trace:
-                calls = re.search(r"@calls: (\d+)", trace.communicate(timeout=30)[0])
-                text += f", system calls {int(calls[1]) / replies:.4f}" if calls else ""
+                printed = trace.communicate(timeout=60)[0]
+                points = [tuple(map(int, point)) for point in
+                          re.findall(r"^at (\d+)\s+@calls: (\d+)$", printed, re.M)]
+
+                def calls_at(moment):
+                    """The counter at this time, on the line between the two samples around it."""
+                    after = next(place for place, point in enumerate(points) if point[0] >= moment)
+                    (from_time, low), (to_time, high) = points[after - 1], points[after]
+                    return low + (high - low) * (moment - from_time) / (to_time - from_time)
+
+                if len(points) < 2 or not points[0][0] < times[0] < times[1] < points[-1][0]:
+                    raise SystemExit(f"bpftrace did not cover the window: {len(points)} samples, {times}\n{printed[:1500]}")
+                calls = (calls_at(times[1]) - calls_at(times[0])) / replies
+                # In a closed loop each reply takes a read and a write of its own. The rest is for the
+                # requests that are under way at the ends of the window.
+                if load == "closed" and calls < 1.9:
+                    raise SystemExit(f"{calls:.4f} system calls for each reply cannot be, it takes two: the windows differ")
+                text += f", system calls {calls:.4f}"
             print(f"| {name} | {runtime} | {replies:,} | {text} |", flush=True)
 
 
