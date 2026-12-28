@@ -52,6 +52,33 @@ impl Drop for LastReference {
     }
 }
 
+#[test]
+fn reader_wake_panic_precedes_cancelled_writer_retirement() {
+    let lock = RwLock::new(());
+    let _held = lock.try_read().unwrap();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let mut writer = Box::pin(lock.write());
+    let mut reader = std::pin::pin!(lock.read());
+    let old = Waker::from(Arc::new(LastReference(drops.clone())));
+    let next = Waker::from(Arc::new(Hostile));
+    assert!(writer
+        .as_mut()
+        .poll(&mut Context::from_waker(&old))
+        .is_pending());
+    assert!(reader
+        .as_mut()
+        .poll(&mut Context::from_waker(&next))
+        .is_pending());
+    drop(old);
+    let error = catch_unwind(AssertUnwindSafe(|| drop(writer))).unwrap_err();
+    assert_eq!(error.downcast_ref::<&str>(), Some(&"hostile wake"));
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+    assert!(reader
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_ready());
+}
+
 // Repoll during stack unwinding. The old registration owns the final
 // strong reference and its destructor panics synchronously on replacement.
 struct Refresh<'a, F: Future>(Pin<&'a mut F>);
