@@ -314,6 +314,8 @@ fn closing_a_scope_answers_everybody_who_waits() {
         time: None,
     };
     let scope = Scope::new(runtime.spawner(), limits);
+    // Before the task that waits until nobody has it.
+    let byte = scope.try_charge(1).unwrap();
     let inner = scope.clone();
     let task = scope.try_spawn(async move {
         while inner.used().bytes != Some(0) {
@@ -322,7 +324,6 @@ fn closing_a_scope_answers_everybody_who_waits() {
         // Admitted before the close, and refused in it.
         full(&Spawner::current().unwrap().spawn(async {}).await)
     });
-    let byte = scope.try_charge(1).unwrap();
     let mut spawn = pin!(scope.spawn_wait(async { 3 }));
     let mut charge = pin!(scope.charge(1));
     assert!(poll(spawn.as_mut()).is_pending() && poll(charge.as_mut()).is_pending());
