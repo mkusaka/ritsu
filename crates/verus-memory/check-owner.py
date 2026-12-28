@@ -15,32 +15,8 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-HELPERS = runpy.run_path(str(HERE.parents[1] / "scripts/future-cuts.py"))
-compact, body = HELPERS["compact"], HELPERS["body"]
-
-
-def method(text, name):
-    """Keep the original tokens, including keyword boundaries."""
-    signature = f"fn {name}("
-    clean = re.sub(r"//[^\n]*", "", text)
-    expected = body(compact(clean), signature)
-    start = clean.index("{", clean.index(signature)) + 1
-    depth = 1
-    for end in range(start, len(clean)):
-        depth += (clean[end] == "{") - (clean[end] == "}")
-        if depth == 0:
-            result = clean[start:end].strip()
-            if compact(result) == expected:
-                return result
-            break
-    raise ValueError(f"review owner method {name} extraction")
-
-
-def exact(text, name, wanted):
-    actual = method(text, name)
-    if compact(actual) != compact(wanted):
-        raise ValueError(f"review Strong::{name} projection")
-    return actual
+arenas = runpy.run_path(str(HERE / "check-arena.py"))
+HELPERS, compact, body, method, exact = (arenas[key] for key in ("HELPERS", "compact", "body", "method", "exact"))
 
 
 def check_orders(native):
@@ -945,7 +921,6 @@ if __name__ == "__main__":
         (HERE / "proofs" / proof).read_text()
     source = checked_source().replace('"weak_raw.rs"', f'"{HERE}/proofs/weak_raw.rs"')
     source += f'include!("{HERE}/proofs/support/owner_history.rs");\n'
-    arenas = runpy.run_path(str(HERE / "check-arena.py"))
     slots = runpy.run_path(str(HERE / "check-slot.py"))
     if args.show:
         if args.show == "slot":

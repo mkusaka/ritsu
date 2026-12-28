@@ -8,6 +8,34 @@ HERE = Path(__file__).resolve().parent
 mutate = runpy.run_path(str(HERE.parents[1] / "scripts/mutate.py"))["mutate"]
 
 
+HELPERS = runpy.run_path(str(HERE.parents[1] / "scripts/future-cuts.py"))
+compact, body = HELPERS["compact"], HELPERS["body"]
+
+
+def method(text, name):
+    """Keep the original tokens, including keyword boundaries."""
+    signature = f"fn {name}("
+    clean = re.sub(r"//[^\n]*", "", text)
+    expected = body(compact(clean), signature)
+    start = clean.index("{", clean.index(signature)) + 1
+    depth = 1
+    for end in range(start, len(clean)):
+        depth += (clean[end] == "{") - (clean[end] == "}")
+        if depth == 0:
+            result = clean[start:end].strip()
+            if compact(result) == expected:
+                return result
+            break
+    raise ValueError(f"review owner method {name} extraction")
+
+
+def exact(text, name, wanted):
+    actual = method(text, name)
+    if compact(actual) != compact(wanted):
+        raise ValueError(f"review method {name} projection")
+    return actual
+
+
 def project(text, exact):
     # Project only the identifier counter and iterator adapters. All access,
     # insertion and retirement paths use the public method bodies directly.
