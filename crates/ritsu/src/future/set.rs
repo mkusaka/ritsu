@@ -154,6 +154,9 @@ struct Entry<F> {
 
 /// A changing set of futures that gives out outputs as they complete.
 ///
+/// If several are complete, their order is not specified. But an output that is ready
+/// comes before those of all futures that are added later.
+///
 /// The futures only make progress while [`next`](Self::next) is awaited. A wake costs
 /// one poll of the future that was woken, whatever the size of the set. There is no
 /// limit, so check [`len`](Self::len) before you add more.

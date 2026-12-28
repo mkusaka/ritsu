@@ -354,6 +354,40 @@ in that time. That was the same fault. Without this exception, Loom finds it in 
 programs of a push, and only without it seed 1639 fails. So an exception in a specification needs the question what else its
 cause allows.
 
+**The same shape elsewhere.** All reads of a clock and all atomic loads shortly before a lock
+in ritsu, its HTTP, TLS and WebSocket crates and the prototype were read on 2026-12-28 for a value that
+is used after it can be outdated. None is a fault:
+
+| Place | Why it is safe |
+| --- | --- |
+| Timers of a worker and of the process | Two threads can fire the timers of one owner with different times. `examined` keeps the latest, which is the same repair |
+| `Timer::poll` | It registers under the lock, and whoever fires timers looks after that. It can be late and not early |
+| `TestClock`, `sim::Clock` | They read and move the time under their lock |
+| `Interval`, `Retry`, `Timeout` of a stream, supervisor | One owner through `&mut`, so nobody acts in between |
+| `Parker::park_timeout` | The limit counts from the call. The token is looked at again under the lock and at the end |
+| Idle connections of the HTTP client | The time is read under the lock of the map, for ages and for new entries |
+| Limits of HTTP, TLS and WebSocket | They belong to one task, or a changed deadline wakes the wait, which listens before it reads |
+| Alarm of the prototype | The first deadline and the clock are read under its lock. That was a fault once |
+| Timers of the prototype | What falls due after the read of the clock stays, and is the first deadline of the next sleep |
+| `Bell` of the prototype | The rest of the limit is computed before the lock, so a sleep can end later by the time for which the lock is held |
+| Lengths of queues before stealing | A guess about how much to take. The lock limits it to what is there |
+| Readiness, spinning of the executor, file cursor on Windows | They look again after the lock, or the flag is set before what it guards |
+
+Loops with a compare and exchange were not part of this. The types that have them are checked
+by the derived checks or Loom.
+
+**The exceptions in the specifications.** Each lets more than one answer pass, so each needs a
+reason that a user would accept:
+
+| Exception | Reason |
+| --- | --- |
+| `try_` calls report `Full`, `Empty` or `Queued` although a unit is there (`set_aside`) | It is set aside for a wait that was overtaken or is ahead. Documented, since 2026-12-28 at each call of the channel and the actor as well |
+| `is_cancelled` and `OnceCell::get` can miss what just happened (`may_be_stale`) | One atomic load, and nothing orders it after the change. Only in Loom, and never older than the last call of the same thread |
+| `pipe` moves fewer bytes than possible | Documented. At least one, and never more than there are |
+| `Shared::peek` can succeed before a wait has returned | The output is there. That it does not poll the future has a test of its own |
+| `FutureSet` chooses among complete children | "As they complete". **This one was too wide**: a set that serves the last one first passed all checks, and could starve an output. Now an output that is ready has to come before all futures that are added later, which is documented too. With this fault, `sequences`, `threads` and `shuttle` fail |
+| The delay of `try_acquire` | Removed, see above |
+
 The other types had proofs, property tests and Loom tests before. That nothing was found
 in them says that those were good. The injected faults show that the checks can fail.
 

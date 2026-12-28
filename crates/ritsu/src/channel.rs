@@ -786,6 +786,7 @@ impl<T> Sender<T> {
 
     /// Send without waiting. The error returns the value when the channel is full
     /// or closed. This can overtake a pending [`Sender::send`] once.
+    /// After that the next room is set aside for it, and this reports `Full`.
     pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
         self.0.try_send(value)
     }
@@ -811,6 +812,9 @@ impl<T> Sender<T> {
 
 impl<T> Receiver<T> {
     /// Take the oldest value without waiting.
+    ///
+    /// This can overtake a pending [`Receiver::recv`] once. After that the next value
+    /// is set aside for it, and this reports `Empty`.
     pub fn try_recv(&self) -> Result<T, TryRecvError> {
         self.0.try_recv()
     }

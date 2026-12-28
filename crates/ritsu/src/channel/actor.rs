@@ -92,7 +92,8 @@ impl<M, R> Address<M, R> {
         self.0.is_closed()
     }
     /// Send without a reply and without waiting for capacity. The error returns the
-    /// message.
+    /// message. This can overtake a pending send once. After that the next room is set
+    /// aside for it, and this reports `Full`.
     pub fn try_tell(&self, message: M) -> Result<(), TrySendError<M>> {
         self.0.try_send((message, None)).map_err(|e| match e {
             TrySendError::Full((m, _)) => TrySendError::Full(m),

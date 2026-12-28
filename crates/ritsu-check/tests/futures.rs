@@ -10,6 +10,8 @@ struct Children<const ORDERED: bool> {
     limit: usize,
     // In the order of their insertion, and whether each is complete.
     present: Vec<(u32, bool)>,
+    // Pairs of a child and one that was complete before the first was added.
+    behind: Vec<(u32, u32)>,
     // Children that somebody can still complete, in two groups, so that they complete
     // in different orders. One that left the set stays here.
     open: [Vec<u32>; 2],
@@ -36,8 +38,15 @@ enum Ret {
 }
 
 impl<const ORDERED: bool> Children<ORDERED> {
+    /// Takes a child out of the set.
+    fn leave(&mut self, place: usize) -> u32 {
+        let id = self.present.remove(place).0;
+        self.behind
+            .retain(|&(late, early)| late != id && early != id);
+        id
+    }
     fn deliver(&mut self, place: usize) -> Ret {
-        Ret::Output(Some(self.present.remove(place).0))
+        Ret::Output(Some(self.leave(place)))
     }
     fn complete(&mut self, group: usize, place: usize) -> Ret {
         let id = self.open[group].remove(place);
@@ -56,6 +65,8 @@ impl<const ORDERED: bool> Spec for Children<ORDERED> {
         Some(match *op {
             Op::Push(_) if self.present.len() == self.limit => Ret::Full,
             Op::Push(id) => {
+                let complete = self.present.iter().filter(|child| child.1);
+                self.behind.extend(complete.map(|child| (id, child.0)));
                 self.present.push((id, false));
                 self.open[id as usize % 2].push(id);
                 Ret::Pushed
@@ -69,20 +80,24 @@ impl<const ORDERED: bool> Spec for Children<ORDERED> {
                 self.deliver(place)
             }
             Op::Remove if self.present.is_empty() => Ret::Removed(None),
-            Op::Remove => Ret::Removed(Some(self.present.remove(0).0)),
+            Op::Remove => Ret::Removed(Some(self.leave(0))),
             Op::Len => Ret::Count(self.present.len()),
             Op::Complete(group) if self.open[group].is_empty() => return None,
             Op::Complete(group) => self.complete(group, 0),
         })
     }
 
-    // Without an order, any complete child can be next. Two calls that complete
-    // children can overtake each other as well.
+    // "As they complete": among children that are complete, the set decides. But one that
+    // is complete comes before all that are added later, so it cannot wait forever.
+    // Which child a call of this test completes is its own choice.
     fn resolve(&mut self, op: &Op, seen: &Ret) -> Option<Ret> {
         match (op, seen) {
             (Op::Next, Ret::Output(Some(id))) if !ORDERED => {
                 let place = self.present.iter().position(|child| *child == (*id, true));
                 if let Some(place) = place {
+                    if self.behind.iter().any(|&(late, _)| late == *id) {
+                        return None;
+                    }
                     return Some(self.deliver(place));
                 }
             }
@@ -112,6 +127,7 @@ impl<const ORDERED: bool> Generate for Children<ORDERED> {
                 usize::MAX
             },
             present: Vec::new(),
+            behind: Vec::new(),
             open: Default::default(),
         }
     }
@@ -264,7 +280,8 @@ impl Spec for TwoSteps {
             }
         }
     }
-    // A waiting clone can finish the future without returning yet.
+    // A waiting clone can finish the future without returning yet. The output is there
+    // then. That a peek never polls the future itself is tested in tests/future_set.rs.
     fn resolve(&mut self, op: &SharedOp, seen: &bool) -> Option<bool> {
         if matches!(op, SharedOp::Peek) && *seen && self.events >= 2 {
             self.finished = true;
