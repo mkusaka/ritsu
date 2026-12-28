@@ -8,8 +8,8 @@ BASE defaults to origin/main. Each check runs only if a file that it reads has c
 1. The tests, examples and doc examples of the suite stable: of the changed packages first, then of
    those that build on them. Then the Loom tests. All of them have to pass, and the first failure
    ends the run.
-2. The suites that put wrong rules into proofs. They get ten minutes together, and what is not
-   finished then is left to CI. The verifier's answers are stored, so the next try gets further.
+2. The suites that put wrong rules into proofs. They get three minutes together, and what is not
+   finished then is left to CI. All of them are if the machine has too much to do already. The verifier's answers are stored, so the next try gets further.
    Only one branch at a time does this on a machine.
 
 scripts/ci-select.py knows the files. A pass is stored under a hash of their contents, the command
@@ -39,7 +39,10 @@ STORE = shared(ROOT) / ".tools/landing"
 # These put wrong rules into proofs, which rarely depend on a change of ordinary code.
 HEAVY = ("liveness", "runtime-controls", "io-controls", "weak-even", "weak-odd")
 # Seconds for all of them, with the time that another branch keeps their lock.
-BUDGET = 600
+BUDGET = 180
+# They start hundreds of small programs one after another. With more than this many threads for each
+# processor every one of those waits, and CI needs less than a minute with stored answers.
+LOAD = 5
 # They change every package.
 EVERYWHERE = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml")
 # Free space in GB below which no check starts, and how many minutes to wait for it.
@@ -280,7 +283,14 @@ def main(arguments):
     until = time.monotonic() + BUDGET
     heavy = [c for c in branch.heavy(proofs.version(proofs.verus), proofs.weak and proofs.version(proofs.weak) or "none")
              if not (STORE / c[2]).is_file()]
+    load = os.getloadavg()[0] / (os.cpu_count() or 1)
+    if heavy and load > LOAD:
+        left += [f"{name} (load {load:.0f} for each processor)" for name, *_ in heavy]
+        heavy = []
+    asked = time.monotonic()
     lock = alone(until) if heavy else None
+    if heavy:
+        print(f"waited {time.monotonic() - asked:.0f} s for the place of the heavy suites", flush=True)
     for check in sorted(heavy, key=lambda c: seconds(c[0])):
         name, rest = check[0], until - time.monotonic()
         if name.startswith("weak-") and not proofs.weak:

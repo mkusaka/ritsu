@@ -77,7 +77,7 @@ names what was skipped.
 
 The command also names the suites with negative controls that read a changed
 file. `scripts/landing.py` runs them [before a branch lands](ci.md#before-a-branch-lands),
-as far as ten minutes allow, and CI runs the rest.
+as far as three minutes allow, and CI runs the rest.
 
 When a source check fails, it prints the first difference and the production
 lines that changed since it last passed. If code only moved, update the text
