@@ -53,7 +53,8 @@ RUST_RUNTIMES = RUNTIMES[:3]
 # same source, built into a directory of its own. Name them with --runtimes. A suffix as in
 # proto@2000 sets how often a worker looks at the others, in microseconds. b64 sets the most
 # events of one wait and h8 the most tasks that move at once, as in proto-lazy@b64:h8.
-# l0 leaves the queues of busy workers uneven.
+# l0 leaves the queues of busy workers uneven. Any runtime takes w1 for one worker and c1 for a
+# server on one CPU, as in tokio@w1, to tell what a second worker or CPU costs.
 PROTOTYPES = {name: name for name in (
     "proto", "proto-lazy", "proto-lazy-slot")}
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
@@ -76,6 +77,12 @@ def is_prototype(runtime):
     return runtime.partition("@")[0] in PROTOTYPES
 
 
+def placed(runtime, cpus):
+    """The CPUs and the workers of a server, after the options w and c of its name."""
+    options = {part[0]: int(part[1:]) for part in runtime.partition("@")[2].split(":") if part[:1] in ("w", "c") and part}
+    return (cpus[:options["c"]] if cpus and "c" in options else cpus), options.get("w", WORKERS)
+
+
 def build_prototypes(runtimes, counters=False):
     for name in dict.fromkeys(name.partition("@")[0] for name in runtimes):
         if name in PROTOTYPES:
@@ -86,16 +93,16 @@ def build_prototypes(runtimes, counters=False):
 
 def program(kind, runtime, counters=False):
     """The command that starts one runtime."""
-    if runtime == "go":
+    name, _, options = runtime.partition("@")
+    if name == "go":
         return [RELEASE / "baseline-go", kind]
     if is_prototype(runtime):
-        name, _, options = runtime.partition("@")
         names = {"b": "PROTO_BATCH", "h": "PROTO_HAUL", "l": "PROTO_LEVEL"}
         settings = [f"{names[part[0]]}={part[1:]}" if part[0] in names else f"PROTO_WATCH_US={part}"
-                    for part in options.split(":") if part]
+                    for part in options.split(":") if part and part[0] not in "wc"]
         command = [HOME / "target" / (name + "-counters" * counters) / "release" / kind, "proto"]
         return ["env", *settings, *command] if settings else command
-    return [RELEASE / kind, runtime]
+    return [RELEASE / kind, name]
 
 
 def allocations():
@@ -388,8 +395,9 @@ def cpu_time(pid):
 def socket_sample(case, runtime, cpus):
     _, conns, payload, load, mode = case
     children = []
+    own, workers = placed(runtime, cpus[0])
     try:
-        server = defaults.Child(cpus[0], *program("server", runtime), WORKERS, payload, mode)
+        server = defaults.Child(own, *program("server", runtime), workers, payload, mode)
         children.append(server)
         address, _ = server.expect("listening")
         client = defaults.Child(cpus[1], defaults.BIN / "defaults_client", f"tcp:{address[0]}",
@@ -414,7 +422,7 @@ def socket_sample(case, runtime, cpus):
             row["cpu_us"] = used / 1000 / max(replies, 1)
         elif line[0] == "latency" and int(line[2]):
             # Only Ritsu can say which worker owns a connection.
-            if line[1] != "all" and (runtime != "ritsu" or mode == "plain"):
+            if line[1] != "all" and (runtime.partition("@")[0] != "ritsu" or mode == "plain"):
                 continue
             prefix = "" if line[1] == "all" else line[1] + "_"
             row |= {prefix + name: float(value) for name, value in zip(("p50_us", "p99_us", "p999_us"), line[3:])}
@@ -430,7 +438,9 @@ def measure(options):
         take = micro_sample
     else:
         run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
-        cases, take = SOCKETS[group], socket_sample
+        # Scenarios of several groups on one host, chosen with --only.
+        cases = [case for cases in SOCKETS.values() for case in cases] if group == "any" else SOCKETS[group]
+        take = socket_sample
     cases = [case for case in cases if re.fullmatch(options.only, case[0])]
     cpus = defaults.cpu_sets()
     if WORKERS > len(cpus[0] or range(WORKERS)):
@@ -444,7 +454,7 @@ def measure(options):
         writer.writerow(("scenario", "runtime", "round", "metric", "value"))
         for case in cases:
             able = case[4] if group == "micro" else RUNTIMES
-            runtimes = tuple(name for name in options.runtimes if name in able or is_prototype(name))
+            runtimes = tuple(name for name in options.runtimes if name.partition("@")[0] in able or is_prototype(name))
             for number in range(options.rounds):
                 turn = (number + options.host) % len(runtimes)
                 for runtime in runtimes[turn:] + runtimes[:turn]:
@@ -669,6 +679,87 @@ def instructions(options):
                     print(f"| {value:.1f} | `{function[:150]}` |")
 
 
+# Where a function belongs. The first pattern that fits counts, on the name of the function.
+KINDS = [
+    ("sleep, wake and switch", r"schedul|futex|wake|__switch|context_switch|finish_task|dequeue_|enqueue_|pick_next|update_curr|"
+                               r"psi_|ttwu|try_to|resched|idle|hrtimer|select_task|cpuacct|rq_|_rq|update_load|update_cfs"),
+    ("events", r"^(do_)?(sys_)?e?p(oll)?_|epoll|eventpoll|ep_"),
+    ("network", r"tcp|skb|inet|ip_|sock|sk_|net|loopback|dev_|nf_|napi|qdisc|xmit|softirq|csum|copy_|_copy|import_|iov"),
+    ("entry and exit of a call", r"syscall|entry_|exit_to|do_syscall|fpregs|x64_sys|ret_from|audit"),
+]
+
+
+def profile(options):
+    """CPU time of a server by function, in us for each reply. Sampled, so only for attribution."""
+    build()
+    build_prototypes(options.runtimes)
+    run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
+    cpus = defaults.cpu_sets()
+    print("server CPUs", cpus[0], "client CPUs", cpus[1])
+    for case in [case for cases in SOCKETS.values() for case in cases if re.fullmatch(options.only, case[0])]:
+        name, conns, payload, load, mode = case
+        for runtime in options.runtimes:
+            samples, used, count, stats = Counter(), 0, 0, Counter()
+            own, workers = placed(runtime, cpus[0])
+            for number in range(options.rounds):
+                children = []
+                try:
+                    server = defaults.Child(own, *program("server", runtime), workers, payload, mode)
+                    children.append(server)
+                    address, _ = server.expect("listening")
+                    client = defaults.Child(cpus[1], defaults.BIN / "defaults_client", f"tcp:{address[0]}",
+                                            conns, payload, load, WARM, WINDOW)
+                    children.append(client)
+                    client.expect("connected")
+                    server.send("noise")
+                    client.send("go")
+                    client.expect("begin")
+                    pid, before = server.process.pid, cpu_time(server.process.pid)
+                    with tempfile.TemporaryDirectory() as directory:
+                        file = Path(directory) / "perf"
+                        if number % 2 == 0:
+                            tool = ["record", "-q", "-e", "cpu-clock", "-F", "4999", "-o", file]
+                        else:
+                            tool = ["stat", "-x", ",", "-o", file, "-e",
+                                    "task-clock,context-switches,cpu-migrations,cycles,instructions,cache-misses"]
+                        subprocess.run(["sudo", "perf", *map(str, tool), "-p", str(pid), "--", "sleep", "1.5"],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        client.expect("end")
+                        spent = cpu_time(pid) - before
+                        _, lines = client.expect("done")
+                        replies = next(int(line[1]) for line in lines if line[0] == "replies")
+                        if number % 2 == 0:
+                            used, count = used + spent, count + replies
+                            text = run("sudo", "perf", "script", "-i", file, "-F", "ip,sym", stderr=subprocess.DEVNULL)
+                            samples.update(line.split(None, 1)[1].partition("+")[0].strip() for line in text.splitlines()
+                                           if len(line.split(None, 1)) == 2)
+                        else:
+                            for line in run("sudo", "cat", file).splitlines():
+                                part = line.split(",")
+                                if len(part) > 2 and re.fullmatch(r"[\d.]+", part[0]):
+                                    # 1.5 s out of the window.
+                                    stats[part[2]] += float(part[0]) / (replies * 1500 / WINDOW)
+                finally:
+                    for child in children:
+                        child.close()
+            each = used / 1000 / max(count, 1)
+            whole = max(sum(samples.values()), 1)
+            kinds = Counter()
+            for symbol, value in samples.items():
+                user = "::" in symbol or symbol.startswith(("<", "_R", "[unknown"))
+                kind = "user code" if user else next((k for k, pattern in KINDS if re.search(pattern, symbol)), "other kernel and libc")
+                kinds[kind] += value
+            print(f"\n**{name}, {runtime}: {each:.2f} us for each reply, {whole} samples**\n\n| Kind | us |\n| --- | ---: |")
+            for kind, value in kinds.most_common():
+                print(f"| {kind} | {each * value / whole:.2f} |")
+            print("\n| Counter | For each reply |\n| --- | ---: |")
+            for event, value in stats.items():
+                print(f"| {event} | {value / max(options.rounds // 2, 1):.3f} |")
+            print("\n| Function | us |\n| --- | ---: |")
+            for symbol, value in samples.most_common(45):
+                print(f"| `{symbol[:110]}` | {each * value / whole:.3f} |", flush=True)
+
+
 # What each thread of a server did, the same for every runtime. The tracing costs time, so
 # the CPU times of such a run are only good to compare the threads.
 THREADS = """
@@ -879,7 +970,7 @@ def main():
     global WORKERS
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("group", choices=["counts", "micro", *SOCKETS, "plan", "report", "tighten",
-                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "dissect", "compare"])
+                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "any", "dissect", "compare"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
     parser.add_argument("--rounds", type=int, default=5)
@@ -890,7 +981,7 @@ def main():
     parser.add_argument("--runtimes", type=lambda text: tuple(text.split(",")), default=RUNTIMES,
                         help="runtimes to measure, such as ritsu,tokio,proto-lazy")
     options = parser.parse_args()
-    unknown = {name for name in options.runtimes if name not in RUNTIMES and not is_prototype(name)}
+    unknown = {name for name in options.runtimes if name.partition("@")[0] not in RUNTIMES and not is_prototype(name)}
     if unknown:
         parser.error(f"unknown runtimes: {', '.join(sorted(unknown))}")
     WORKERS = options.workers
@@ -898,6 +989,8 @@ def main():
         return prototype_scaling(options)
     if options.group == "prototype-counts":
         return prototype_counts(options)
+    if options.group == "profile":
+        return profile(options)
     if options.group == "instructions":
         return instructions(options)
     if options.group == "threads":

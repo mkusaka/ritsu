@@ -9,7 +9,7 @@ on:
         description: Regular expression for the scenarios
         default: closed-1000-64
       group:
-        description: dissect, threads for the work of each thread, instructions for the micro tests, or prototype-scaling for counts with 4 to 64 workers
+        description: dissect, threads for the work of each thread, instructions for the micro tests, profile for the CPU time by function, or prototype-scaling for counts with 4 to 64 workers
         default: dissect
       rounds:
         description: Rounds of all runtimes
@@ -44,7 +44,7 @@ jobs:
           go-version: 1.24.3
           cache: false
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
-      - run: sudo apt-get update -q && sudo apt-get install -qy bpftrace strace valgrind
+      - run: sudo apt-get update -q && sudo apt-get install -qy bpftrace strace valgrind "linux-tools-$(uname -r)" && sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
       - env:
           RUNTIMES: ${{ inputs.runtimes }}
           ONLY: ${{ inputs.only }}

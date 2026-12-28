@@ -6,7 +6,7 @@ on:
         description: Runtimes in one comparison, see PROTOTYPES in perf/baseline.py
         default: ritsu,tokio,proto,proto-lazy
       groups:
-        description: JSON list of groups out of micro, echo and skew
+        description: JSON list of groups out of micro, echo, skew and any
         default: '["micro", "echo", "skew"]'
       only:
         description: Regular expression for the scenarios
