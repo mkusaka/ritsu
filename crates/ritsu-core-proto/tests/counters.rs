@@ -110,7 +110,13 @@ fn a_duplicate_of_a_dropped_source_wakes_nobody() {
 #[test]
 fn only_a_spread_batch_goes_to_other_workers() {
     alone(|| {
-        for spread in [Spread::Own, Spread::Stay, Spread::Shortest, Spread::Home] {
+        for spread in [
+            Spread::Own,
+            Spread::Stay,
+            Spread::Surplus,
+            Spread::Shortest,
+            Spread::Home,
+        ] {
             let runtime = Builder::new(3).spread(spread).build().unwrap();
             let before = count("pushed");
             let work = || async {
@@ -127,7 +133,7 @@ fn only_a_spread_batch_goes_to_other_workers() {
                 }
             });
             drop(runtime);
-            let gives = matches!(spread, Spread::Shortest | Spread::Home);
+            let gives = matches!(spread, Spread::Surplus | Spread::Shortest | Spread::Home);
             assert_eq!(count("pushed") > before, gives, "{spread:?}");
         }
     });

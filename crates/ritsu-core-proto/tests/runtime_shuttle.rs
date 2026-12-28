@@ -313,7 +313,7 @@ simulate!(
     |world, rng| {
         let mut rng = rng;
         let workers = 2 + rng.below(2);
-        let spread = [Spread::Shortest, Spread::Home][rng.below(2)];
+        let spread = [Spread::Surplus, Spread::Shortest, Spread::Home][rng.below(3)];
         let builder = Builder::new(workers).spread(spread).watch(None);
         let runtime = builder.build().unwrap();
         let alive = Arc::new(AtomicUsize::new(0));

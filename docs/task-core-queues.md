@@ -182,3 +182,47 @@ How it is read, medians of the ratios within a round, then of the hosts:
 - If the client uses more than 0.95 of its processor, the replies/s of that cell say nothing about the server. Its latencies then contain waits in the client.
 - Counters come from separate runs: length of the shortest and longest queue at each delivery, pushes and how many had to wait, moves, wakes, and writes of the word of offers.
 - **Rare long requests** (one in 200, one in 2,000): their p99.9 is reported with the lowest and highest host, and decides nothing unless all hosts agree.
+
+## Variant A: hand over only the surplus
+
+From a review. The worker that took a batch keeps it, unless its queue is much longer than that of others. Then it looks at two others, chosen at random, and gives the one with less to do half of the
+difference in one piece, if that is more than 4 tasks. It is `Spread::Surplus`, `@s4`. Medians of 8 runs of the [model](../perf/queue_model_loads.py), p99 in µs and locks of a foreign queue for each reply:
+
+| Load | As it is | Shortest queue | Surplus, more than 4 |
+| --- | ---: | ---: | ---: |
+| Busy, 8 workers | 1,662 / 0.02 | 483 / 0.42 | 538 / **0.05** |
+| Busy, 12 workers | 1,344 / 0.03 | 317 / 0.56 | 381 / 0.05 |
+| Busy, one of 8 blocked | 1,838 / 0.02 | 553 / 0.40 | 596 / 0.05 |
+| 20,000/s in bursts, 8 workers | 14 / 0.37 | 13 / 0.43 | 14 / 0.36 |
+| 20,000/s in bursts, 2 workers | 32 / 0.11 | 31 / 0.11 | 32 / 0.11 |
+
+It is there for its few locks. The same model gives 483 and 322 for the present core, so by the model it misses the [condition of the owner](task-core.md) and the shortest queue meets it.
+
+## The free run with three workers decided nothing
+
+[Run 52326692837](https://github.com/mkusaka/ritsu/actions/runs/52326692837), six hosts with four whole cores. The client used its whole processor in every cell, so the workers were never the limit. All
+arms of the prototype are equal within 2%, and by the rule above the replies/s say nothing. What it shows: taking the tasks back (`@s3`) costs 1% of the CPU or less, inside the noise.
+
+## The paid run
+
+**Fixed on 2026-12-29 before it started.** It answers the owner's first condition: p99 with 8 and 12 busy workers not above the present core.
+
+| | |
+| --- | --- |
+| Arms | The present core, Tokio, the new core as it is (`proto-lazy`), the same once more (`@h32`), `@s1` with the shortest queue, `@s4` with the surplus. All of the new core are one commit without rule 1 that has passed Checks |
+| Cells | 1,000 busy connections of 64 bytes, as usual and with one worker blocked again and again. 8 and 12 workers |
+| Shown, not judged | The present core with all connections on one worker. In the new core and in Tokio one task accepts all connections anyway, so there the usual cell is that load already |
+| Size | Three jobs on a machine with whole cores, ten rounds each, all arms in each round, started in turn |
+| Reported | Mean, p50, p90, p99, p99.9, replies/s, CPU for each reply, the share of the processors that the client uses, and from separate runs the counters |
+
+How it is read, medians of the ratios within a round, for each job:
+
+- **An arm meets the condition** if p99 with 8 and with 12 workers is at most 1.03 of the present core in all three jobs, and replies/s are at least 0.97 of it.
+- **It replaces today's way** if p99 is at most 0.85 of it with 8 and 12 workers in all jobs, replies/s are at least 0.98 of it, and p99 with one blocked worker is at most
+  1.03 of it.
+- If both arms do that, the shortest queue is taken if it meets the condition and `@s4` does not. If both or none do, the one with less CPU for each reply, and if they differ by less than 3%, `@s4`,
+  because it takes fewer locks and needs no search.
+- p50 may be above Tokio's, but not above the own mean. CPU for each reply is reported against all, and the condition for it belongs to small loads.
+- If the two equal arms differ by more than 3% in a cell, that value decides nothing. If the busiest thread of the client uses more than 0.90 of its processor, the
+  sample does not count. It was 0.67 at most with these cells before.
+- Changes of the list of workers for a spawn are in all arms of the new core or in none.

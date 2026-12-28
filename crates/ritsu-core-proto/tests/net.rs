@@ -206,7 +206,13 @@ fn many_timers_fire_in_time() {
 /// Many events at once, while one worker is blocked again and again.
 #[test]
 fn a_batch_of_events_reaches_every_task() {
-    for spread in [Spread::Own, Spread::Stay, Spread::Shortest, Spread::Home] {
+    for spread in [
+        Spread::Own,
+        Spread::Stay,
+        Spread::Surplus,
+        Spread::Shortest,
+        Spread::Home,
+    ] {
         within(move || {
             let runtime = Builder::new(3).spread(spread).build().unwrap();
             let (send, address) = mpsc::channel();
@@ -302,7 +308,13 @@ fn a_waker_that_blocks_does_not_hide_other_tasks() {
             self.1.wake_by_ref();
         }
     }
-    for spread in [Spread::Own, Spread::Stay, Spread::Shortest, Spread::Home] {
+    for spread in [
+        Spread::Own,
+        Spread::Stay,
+        Spread::Surplus,
+        Spread::Shortest,
+        Spread::Home,
+    ] {
         // Which worker keeps which timer varies, and with it the order. Try until one was before.
         let judged = (0..20).any(|_| {
             within(move || {

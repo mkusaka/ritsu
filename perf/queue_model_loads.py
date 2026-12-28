@@ -43,7 +43,7 @@ def run(W=8, conns=1000, turn=3.9, client=25.0, seed=1, until=150_000, warm=30_0
         push(t + 3.0, "go", v)
     def target(w, c, t):
         h = home[c]
-        if place == "own": return w
+        if place in ("own", "surplus"): return w
         awake = [v for v in range(W) if (v not in asleep) and (v == w or t - begun[v] < long_turn)]
         short = min(awake or [w], key=lambda v: (len(Q[v]), (v - w) % W))
         if place == "short": return short
@@ -61,6 +61,13 @@ def run(W=8, conns=1000, turn=3.9, client=25.0, seed=1, until=150_000, warm=30_0
         for v in touched:
             add("push_locks", t); cost += 0.05
             if v in asleep: wake(v, t)
+        if place == "surplus":
+            # Hand half of the difference to the shorter of two others, in one piece.
+            others = [v for v in range(W) if v != w and v not in asleep and t - begun[v] < long_turn]
+            if others:
+                v = min(R.sample(others, min(2, len(others))), key=lambda v: len(Q[v])); k = (len(Q[w]) - len(Q[v])) // 2
+                if k > slack:
+                    Q[v].extend(reversed([Q[w].pop() for _ in range(k)])); add("push_locks", t); cost += 0.05
         looked[w], turns[w] = t, 0; return cost
     def steal(w, v, t, most):
         k = min((len(Q[v]) + 1) // 2, most)
@@ -131,7 +138,8 @@ def run(W=8, conns=1000, turn=3.9, client=25.0, seed=1, until=150_000, warm=30_0
 K = ["kreps", "p50", "p99", "p999", "push", "steal", "wakes", "sleeps", "away", "long", "least"]
 D = [("own (as it is)", dict(place="own")), ("a shortest", dict(place="short")), ("c home", dict(place="home")),
      ("mixed, 1.5x + 8", dict(place="mixed", factor=1.5, slack=8)), ("mixed, 2x + 16", dict(place="mixed")), ("mixed, 4x + 32", dict(place="mixed", factor=4, slack=32)),
-     ("mixed, 1.5x + 8, moving home", dict(place="mixed", factor=1.5, slack=8, follow=True))]
+     ("mixed, 1.5x + 8, moving home", dict(place="mixed", factor=1.5, slack=8, follow=True)),
+     ("surplus to one of two, > 16", dict(place="surplus", slack=16)), ("surplus to one of two, > 4", dict(place="surplus", slack=4))]
 L = [("busy, 8 workers", dict(W=8)), ("busy, 12 workers", dict(W=12)), ("busy, all homes on one of 8", dict(W=8, skew=True)), ("busy, one of 8 blocked", dict(W=8, block=1)),
      ("busy, one long in 2,000, 8", dict(W=8, spikes=2000)),
      ("20,000/s bursts, 2", dict(W=2, load=("burst", 20000), until=400_000)), ("20,000/s singles, 2", dict(W=2, load=("single", 20000), until=400_000)),

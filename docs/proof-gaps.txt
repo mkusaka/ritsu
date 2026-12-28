@@ -56,6 +56,7 @@ direct  crates/ritsu-core-proto/src/runtime.rs distribute
 direct  crates/ritsu-core-proto/src/runtime.rs drop
 direct  crates/ritsu-core-proto/src/runtime.rs end
 direct  crates/ritsu-core-proto/src/runtime.rs give
+direct  crates/ritsu-core-proto/src/runtime.rs hand_or_keep
 direct  crates/ritsu-core-proto/src/runtime.rs list_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs nearest
 direct  crates/ritsu-core-proto/src/runtime.rs next_home

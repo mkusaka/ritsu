@@ -80,6 +80,8 @@ const HOME: Limits = Limits {
     den: 2,
     slack: 8,
 };
+/// See `Spread::Surplus`. A smaller part is not worth the lock of another queue.
+const SURPLUS: usize = 4;
 /// How often in a row the slot for the latest wake is served first.
 #[cfg(feature = "wake-slot")]
 const STREAK: u8 = 3;
@@ -282,6 +284,8 @@ struct Own {
     turns_read: Instant,
     /// One bit for each worker that was in the same turn for longer than `LOOK_AFTER`.
     stuck: u64,
+    /// For the choice of two workers. Any numbers will do.
+    dice: u32,
 }
 
 /// The current thread as a worker.
@@ -736,6 +740,9 @@ impl Shared {
             return;
         }
         self.note_turns(own, asleep);
+        if self.spread == Spread::Surplus {
+            return self.give_surplus(own, !asleep & !own.stuck & others);
+        }
         for (length, worker) in own.lengths.iter_mut().zip(&self.workers) {
             let queued = worker.queued.load(Relaxed) + worker.pinned.load(Relaxed);
             *length = u32::try_from(queued).unwrap_or(u32::MAX);
@@ -760,7 +767,7 @@ impl Shared {
                     let slot = task.header().slot.load(Relaxed) as usize;
                     Some(slot.wrapping_add(task.header().home.worker) % count)
                 }
-                Spread::Own | Spread::Stay | Spread::Shortest => None,
+                Spread::Own | Spread::Stay | Spread::Surplus | Spread::Shortest => None,
             };
             own.groups[choice.place(home, &mut own.lengths)].push(task);
         }
@@ -771,17 +778,58 @@ impl Shared {
         // Each group is told before the next is queued, so that no worker waits for all.
         for peer in self.others(me) {
             let mut group = std::mem::take(&mut own.groups[peer]);
-            if !group.is_empty() && !self.hand(peer, &mut group) {
-                // That worker has ended. This one has not, because it still delivers.
-                let mut locked = self.workers[me].lock();
-                debug_assert!(!locked.queue.closed);
-                locked.extend(group.drain(..)).by_itself();
-                let pile = locked.pile();
-                drop(locked);
-                self.offer(pile);
-            }
+            self.hand_or_keep(me, peer, &mut group);
             own.groups[peer] = group;
         }
+    }
+
+    /// Look at two of these workers only, and give the one with less to do half of the difference.
+    fn give_surplus(&self, own: &mut Own, candidates: u64) {
+        let me = own.me;
+        let count = candidates.count_ones();
+        if count == 0 {
+            return;
+        }
+        let length = |worker: usize| {
+            let worker = &self.workers[worker];
+            worker.queued.load(Relaxed) + worker.pinned.load(Relaxed)
+        };
+        let mut pick = || {
+            // Xorshift. It never becomes zero.
+            own.dice ^= own.dice << 13;
+            own.dice ^= own.dice >> 17;
+            own.dice ^= own.dice << 5;
+            let bits = (0..own.dice % count).fold(candidates, |bits, _| bits & (bits - 1));
+            bits.trailing_zeros() as usize
+        };
+        let (one, two) = (pick(), pick());
+        let peer = if length(two) < length(one) { two } else { one };
+        let surplus = length(me).saturating_sub(length(peer)) / 2;
+        if surplus <= SURPLUS {
+            return;
+        }
+        let mut group = std::mem::take(&mut own.groups[peer]);
+        let mut locked = self.workers[me].lock();
+        let kept = locked.queue.movable.len().saturating_sub(surplus);
+        group.extend(locked.queue.movable.drain(kept..));
+        locked.has_offer(&self.driver.duty);
+        drop(locked);
+        self.hand_or_keep(me, peer, &mut group);
+        own.groups[peer] = group;
+    }
+
+    /// Queue a group at another worker, or at the own one if that has ended.
+    fn hand_or_keep(&self, me: usize, peer: usize, group: &mut Vec<Runnable<Header>>) {
+        if group.is_empty() || self.hand(peer, group) {
+            return;
+        }
+        // This one has not ended, because it still delivers.
+        let mut locked = self.workers[me].lock();
+        debug_assert!(!locked.queue.closed);
+        locked.extend(group.drain(..)).by_itself();
+        let pile = locked.pile();
+        drop(locked);
+        self.offer(pile);
     }
 
     /// Queue movable tasks at another worker. If that has ended, they stay in `group`, and this
@@ -1501,6 +1549,9 @@ pub enum Spread {
     Stay,
     /// The shortest ones.
     Shortest,
+    /// The own one, but if it is much longer than the shorter one of two others, then that one gets half of
+    /// the difference in one piece.
+    Surplus,
     /// Each task has a worker, unless that is asleep, in a long turn or has much more to do than
     /// others.
     Home,
@@ -1641,6 +1692,7 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
         turns: vec![0; shared.workers.len()],
         turns_read: sys::time::now(),
         stuck: 0,
+        dice: me.worker() as u32 + 1,
     };
     shared.work(&current, &mut own, &mut me);
     shared.retire(&current, &mut own, &mut me);

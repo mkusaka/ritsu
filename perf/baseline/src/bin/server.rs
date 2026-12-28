@@ -290,7 +290,7 @@ mod on_proto {
     }
 
     async fn accept(payload: usize) {
-        let mut listener = TcpListener::bind(any_port()).unwrap();
+        let listener = TcpListener::bind(any_port()).unwrap();
         listening(listener.local_addr().unwrap());
         let spawner = Spawner::current().unwrap();
         loop {
@@ -313,8 +313,13 @@ mod on_proto {
             .sizes(size("PROTO_HAUL", 32), size("PROTO_BATCH", 128))
             .level(size("PROTO_LEVEL", 1) == 1)
             .spread(
-                [Spread::Own, Spread::Shortest, Spread::Home, Spread::Stay]
-                    [size("PROTO_SPREAD", 0)],
+                [
+                    Spread::Own,
+                    Spread::Shortest,
+                    Spread::Home,
+                    Spread::Stay,
+                    Spread::Surplus,
+                ][size("PROTO_SPREAD", 0)],
             )
             .build()
             .unwrap();

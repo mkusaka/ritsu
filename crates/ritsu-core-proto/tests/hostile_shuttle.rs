@@ -243,7 +243,13 @@ impl Program {
 /// Code stops only in `places`, and is slow in any. `end` is a shutdown in the middle.
 fn program(world: &World, mut rng: Rng, places: &[&[Place]], end: bool) {
     let workers = 2 + rng.below(3);
-    let spread = [Spread::Own, Spread::Stay, Spread::Shortest, Spread::Home][rng.below(4)];
+    let spread = [
+        Spread::Own,
+        Spread::Stay,
+        Spread::Surplus,
+        Spread::Shortest,
+        Spread::Home,
+    ][rng.below(5)];
     // Without the shutdown one worker at least is left for the others.
     let stops = 1 + rng.below(if end { workers } else { workers - 1 });
     let slow = rng.below(3);
