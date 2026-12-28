@@ -1,4 +1,5 @@
 use vstd::prelude::*;
+use std::collections::VecDeque;
 include!("support/future_registry.rs");
 
 // scripts/ordered-set.py checks the wrapper expressions and the two

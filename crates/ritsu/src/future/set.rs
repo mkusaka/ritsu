@@ -17,7 +17,6 @@ pub struct Key(pub(super) u64);
 
 include!("registry_steps.rs");
 macro_rules! registry_items { ($($item:item)*) => { $($item)* }; }
-future_registry_steps!(registry_items);
 include!("gate_steps.rs");
 gate_steps!(registry_items);
 
