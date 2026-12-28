@@ -116,12 +116,20 @@ fn main() {
     println!("{:?} {} {:?}", rx.try_recv(), tx.close(), rx.try_recv());
 }
 EOF
+addresses() {
+    if [[ $(uname -sm) == 'Darwin arm64' ]]; then
+        # ADRP and its consumer encode one address across two instructions.
+        python3 scripts/macho-addresses.py "$1"
+    else
+        cat
+    fi
+}
 build() {
     find "$work/repo/crates" -name '*.rs' -exec touch {} +
     (cd "$work/app" && cargo +stable build --release --quiet)
     local program="$work/app/target/release/app"
     nm "$program" | awk '{ print $NF }' | sort >"$work/$1.symbols"
-    objdump -d --no-show-raw-insn "$program" | sed -E '/file format/d
+    objdump -d --no-show-raw-insn "$program" | addresses "$program" | sed -E '/file format/d
         s/^ *[0-9a-f]+:?//; s/([^#])0x[0-9a-f]+/\1ADDRESS/g
         s/<[^>]*\+ADDRESS>/<RELATIVE>/g; s/; .*//' >"$work/$1.instructions"
 }
