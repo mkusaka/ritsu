@@ -638,10 +638,10 @@ impl Drop for Acquire {
             } = &mut *state;
             let (old, wake) = cancel_credit(&mut queue.pending, &mut self.ticket, free, *coalesce);
             drop(state);
-            retire_observer(old);
             if let Some((_, w)) = wake {
                 wake_selected(w);
             }
+            retire_observer(old);
         }
     }
 }

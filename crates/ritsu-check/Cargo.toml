@@ -17,6 +17,6 @@ ritsu-shuttle = { path = "models/shuttle" }
 
 [package.metadata.cargo-shear]
 # Named only by the check! macro and by examples in misuse.md.
-ignored = ["ritsu", "ritsu-loom", "ritsu-shuttle"]
+ignored = ["ritsu-loom", "ritsu-shuttle"]
 # The model builds are packages of their own.
 ignored-paths = ["models/**"]

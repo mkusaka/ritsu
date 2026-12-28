@@ -313,7 +313,9 @@ fn release<W,V>(l:&mut Lock<W,V>,write:bool,guard:&mut Option<V>,Ghost(name):Gho
 
 // Drop a pending call. It leaves the queue, which can let in those behind it, or it returns
 // the share that it was given and never used.
-fn cancel<W,V>(l:&mut Lock<W,V>,ticket:&mut Option<u128>,write:bool)->(out:(Option<W>,Vec<W>))
+// Callback plan in delivery order. observer-cuts.py checks that Access::drop
+// drains the first component before retiring the second, outside the lock.
+fn cancel<W,V>(l:&mut Lock<W,V>,ticket:&mut Option<u128>,write:bool)->(out:(Vec<W>,Option<W>))
     requires old(l).valid(),owns(*old(l),*old(ticket),write),old(ticket).is_some(),
         old(ticket).is_some() && !old(l).queue@.contains_key(old(ticket).unwrap()) && write
             ==> old(l).value.is_some(),
@@ -322,7 +324,9 @@ fn cancel<W,V>(l:&mut Lock<W,V>,ticket:&mut Option<u128>,write:bool)->(out:(Opti
         ({
             let id=old(ticket).unwrap();
             &&& !final(l).queue@.contains_key(id) && !final(l).held@.contains_key(id as int)
-            &&& out.0.is_some()==old(l).queue@.contains_key(id)
+            &&& out.1.is_some()==old(l).queue@.contains_key(id)
+            &&& out.1.is_some() ==> out.1==Some(old(l).queue@[id].1)
+            &&& out.0@.len()+final(l).queue@.dom().len()==old(l).queue@.remove(id).dom().len()
             &&& forall|i:int| #[trigger] old(l).held@.contains_key(i) && i!=id ==> final(l).held@.contains_key(i)
         }),
 {
@@ -346,7 +350,10 @@ fn cancel<W,V>(l:&mut Lock<W,V>,ticket:&mut Option<u128>,write:bool)->(out:(Opti
             vstd::set_lib::lemma_len_subset(older(middle.queue@,t),older(before.queue@,t));
         }
     }
-    (observer,woken)
+    proof {
+        assert(middle.queue@ =~= before.queue@.remove(id));
+    }
+    (woken,observer)
 }
 
 // A reader with a share clones the handle, still under the mutex.

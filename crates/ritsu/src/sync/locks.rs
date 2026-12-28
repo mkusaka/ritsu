@@ -265,10 +265,10 @@ impl<T> Drop for Lock<'_, T> {
             } = &mut *state;
             let (removed, wake) = queue.cancel_lock(reserved, &mut self.ticket);
             drop(state);
-            crate::primitives::retire_observer(removed);
             if let Some(waker) = wake {
                 crate::primitives::wake_selected(waker);
             }
+            crate::primitives::retire_observer(removed);
         }
     }
 }
@@ -540,6 +540,15 @@ impl<'a, T> Future for Access<'a, T> {
         entered.map_or(Poll::Pending, Poll::Ready)
     }
 }
+// Removing a queued writer can admit readers even while another reader
+// holds the lock. Retire the writer last, also if a reader's wake panics.
+struct RetireAfterAdmission(Option<Waker>);
+impl Drop for RetireAfterAdmission {
+    fn drop(&mut self) {
+        crate::primitives::retire_observer(self.0.take());
+    }
+}
+
 impl<T> Drop for Access<'_, T> {
     fn drop(&mut self) {
         if self.ticket.is_none() {
@@ -555,8 +564,9 @@ impl<T> Drop for Access<'_, T> {
         let old = cancel_share(queue, &mut self.ticket, readers, writer, self.write);
         let admitted = data.settle();
         drop(data);
-        crate::primitives::retire_observer(old);
+        let retired = RetireAfterAdmission(old);
         drop(admitted);
+        drop(retired);
     }
 }
 

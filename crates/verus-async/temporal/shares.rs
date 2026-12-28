@@ -84,7 +84,7 @@ fn holder_returns<W,V>(l:&mut Lock<W,V>,write:bool,guard:&mut Option<V>,Ghost(na
 }
 
 fn other_gives_up<W,V>(l:&mut Lock<W,V>,ticket:&mut Option<u128>,write:bool,Ghost(target):Ghost<u128>)
-    ->(out:(Option<W>,Vec<W>))
+    ->(out:(Vec<W>,Option<W>))
     requires old(l).valid(),owns(*old(l),*old(ticket),write),old(ticket).is_some(),
         *old(ticket)!=Some(target),
         !old(l).queue@.contains_key(old(ticket).unwrap()) && write ==> old(l).value.is_some(),

@@ -89,8 +89,8 @@ def check_withdrawal(primitives, locks):
             let Pool{coalesce,free,queue,}=&mut *state;
             let(old,wake)=cancel_credit(&mut queue.pending,&mut self.ticket,free,*coalesce);
             drop(state);
-            retire_observer(old);
             if let Some((_,w))=wake{wake_selected(w);}
+            retire_observer(old);
         }
     """)
 
@@ -111,8 +111,8 @@ def check_withdrawal(primitives, locks):
             let State{queue,reserved,..}=&mut *state;
             let(removed,wake)=queue.cancel_lock(reserved,&mut self.ticket);
             drop(state);
-            crate::primitives::retire_observer(removed);
             if let Some(waker)=wake{crate::primitives::wake_selected(waker);}
+            crate::primitives::retire_observer(removed);
         }
     """)
     exact(primitives, "fn cancel_lock(", """
@@ -873,8 +873,11 @@ if __name__ == "__main__":
         (1, "claim_mutex(slot,reserved,&self.pending,ticket)", "claim_mutex(slot,reserved,&self.pending,&mutNone)"),
         (1, "release(pool);", ""),
         (1, "release(&self.0);", ""),
-        (1, "free,*coalesce);drop(state);retire_observer(old);", "free,false);drop(state);retire_observer(old);"),
-        (1, "drop(state);retire_observer(old);", "retire_observer(old);drop(state);"),
+        (1, "free,*coalesce);drop(state);", "free,false);drop(state);"),
+        (1, "drop(state);ifletSome((_,w))=wake{wake_selected(w);}retire_observer(old);",
+         "retire_observer(old);drop(state);ifletSome((_,w))=wake{wake_selected(w);}"),
+        (1, "ifletSome((_,w))=wake{wake_selected(w);}retire_observer(old);",
+         "retire_observer(old);ifletSome((_,w))=wake{wake_selected(w);}"),
         (1, "wake_selected(w);", "drop(w);"),
         (1, "(removed,next.map(|(_,w)|w))", "(next.map(|(_,w)|w),removed)"),
         (1, "finish_observer(waker,Waker::wake)", "finish_observer(waker,drop)"),
@@ -883,7 +886,10 @@ if __name__ == "__main__":
         (10, "restore_guard(&mutstate.data,value);", ""),
         (10, "queue.select_lock(reserved)", "None"),
         (10, "let(removed,wake)=queue.cancel_lock", "let(wake,removed)=queue.cancel_lock"),
-        (10, "drop(state);crate::primitives::retire_observer(removed);", "crate::primitives::retire_observer(removed);drop(state);"),
+        (10, "drop(state);ifletSome(waker)=wake{crate::primitives::wake_selected(waker);}crate::primitives::retire_observer(removed);",
+         "crate::primitives::retire_observer(removed);drop(state);ifletSome(waker)=wake{crate::primitives::wake_selected(waker);}"),
+        (10, "ifletSome(waker)=wake{crate::primitives::wake_selected(waker);}crate::primitives::retire_observer(removed);",
+         "crate::primitives::retire_observer(removed);ifletSome(waker)=wake{crate::primitives::wake_selected(waker);}"),
         (2, ".hint.publish(self.limit,state.queue.len())", ".hint.publish(self.limit,0)"),
         (2, "self.shared.hint.probe(SEND);", "self.shared.hint.probe(SEND);returnPoll::Pending;"),
         (9, "load_hint(&self.occupied)", "true"),

@@ -271,6 +271,8 @@ def check_shares(locks):
         crate::primitives::retire_observer(old);
         entered.map_or(Poll::Pending,Poll::Ready)
     """)
+    exact(body(locks, "impl Drop for RetireAfterAdmission"), "fn drop(",
+          "crate::primitives::retire_observer(self.0.take());")
     exact(body(locks, "impl<T> Drop for Access<'_, T>"), "fn drop(", """
         if self.ticket.is_none() {return;}
         let mut data=self.lock.0.lock().unwrap();
@@ -278,8 +280,9 @@ def check_shares(locks):
         let old=cancel_share(queue,&mut self.ticket,readers,writer,self.write);
         let admitted=data.settle();
         drop(data);
-        crate::primitives::retire_observer(old);
+        let retired=RetireAfterAdmission(old);
         drop(admitted);
+        drop(retired);
     """)
     exact(body(locks, "impl<T> RwLock<T>"), "fn leave(", """
         if !write {drop(value.take());}
@@ -311,6 +314,7 @@ def share_controls(locks):
         ("if!write{drop(value.take());}", ""),
         ("ifwrite{restore_guard(&mutdata.value,value);}", ""),
         ("return_share(write,readers,writer);", ""),
+        ("drop(admitted);drop(retired);", "drop(retired);drop(admitted);"),
         ("letold=cancel_share(queue,&mutself.ticket,readers,writer,self.write);letadmitted=data.settle();",
          "letold=cancel_share(queue,&mutself.ticket,readers,writer,self.write);letadmitted=Admitted::default();"),
         ("drop(data);letentered=entered.map(share);", "letentered=entered.map(share);"),
