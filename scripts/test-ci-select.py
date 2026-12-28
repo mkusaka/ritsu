@@ -68,7 +68,7 @@ class Table(unittest.TestCase):
     def test_records(self):
         self.check(NONE, edit=["docs/plan.md"])
         self.check(NONE, edit=["docs/progress.md", "docs/decisions.md", "docs/proof-guide.md", "docs/memory.md"])
-        self.check(NONE, edit=["AGENTS.md", "LICENSE-MIT", "docs/proof-gaps.txt"])
+        self.check(NONE, edit=["AGENTS.md", "LICENSE-MIT", "docs/proof-gaps.txt", "scripts/similar.txt"])
         self.check(NONE, add=["docs/new.md", "perf/new.csv"])
         self.check(NONE, remove=["docs/design.md"])
 
@@ -87,7 +87,8 @@ class Table(unittest.TestCase):
         self.check(http, edit=["crates/ritsu-http/src/serve.rs"])
         self.check(WHOLE | DEMO, edit=["crates/ritsu-demo/src/server.rs"])
         self.check(WHOLE | STRESS, edit=["crates/ritsu-stress/tests/runtime.rs"])
-        self.check(http, edit=["fuzz/corpus/" + min(p for p in FILES if p.startswith("fuzz/corpus/"))[12:]])
+        # Only the tests of these crates read it.
+        self.check(WHOLE | {"fuzz"}, edit=["fuzz/corpus/" + min(p for p in FILES if p.startswith("fuzz/corpus/"))[12:]])
         # A proof and a benchmark include this file.
         self.check(http | VERIFIED | {"comparison", "autobahn"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
         self.check(http | {"autobahn"}, edit=["crates/ritsu-ws/src/session.rs"])
@@ -95,8 +96,12 @@ class Table(unittest.TestCase):
 
     def test_runtime(self):
         self.check(RITSU | VERIFIED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
-        self.check(RITSU, edit=["crates/ritsu/tests/spawn.rs"])
-        self.check(RITSU, edit=["crates/ritsu/examples/soak.rs"])
+        # Cargo does not compile the tests of a package for those that depend on it.
+        for path in ("crates/ritsu/tests/spawn.rs", "crates/ritsu/examples/soak.rs"):
+            self.check(RITSU - DEMO - {"comparison", "counts", "stress-thread", "stress-worker"}, edit=[path])
+        # The new core has tests of its own, and the counts do not build it.
+        for path in ("crates/ritsu-core-proto/src/task.rs", "crates/ritsu-core-proto/tests/threads.rs"):
+            self.check(WHOLE | {"windows"}, edit=[path])
         self.check(RITSU | VERIFIED | {"miri-memory"}, edit=["crates/verus-memory/src/slab.rs"])
         self.check(RITSU | VERIFIED, add=["crates/ritsu/src/new.rs"])
         self.check(RITSU | VERIFIED, remove=["crates/ritsu/src/coop.rs"])
@@ -143,10 +148,12 @@ class Table(unittest.TestCase):
     def test_everything_that_selects_all(self):
         for path in (".github/workflows/ci.yml", "scripts/ci-select.py", "scripts/ci-run.py", "scripts/bootstrap.sh",
                      "scripts/cached-verus.py", "scripts/proof_inputs.py", "Cargo.lock", "Cargo.toml", "perf/Cargo.lock",
-                     "crates/ritsu/Cargo.toml", "deny.toml", ".gitignore"):
+                     ".github/workflows/suites.yml", "deny.toml", ".gitignore"):
             self.check(ALL - WATCHING, edit=[path])
         self.check(ALL - WATCHING | {"fuzz"}, edit=["fuzz/Cargo.lock"])
-        self.check(ALL - WATCHING | {"fuzz"}, edit=["crates/ritsu-http/Cargo.toml"])
+        # What a manifest changes for others is in Cargo.lock.
+        self.check(RITSU | {"deny", "ohm"}, edit=["crates/ritsu/Cargo.toml"])
+        self.check(WHOLE | STRESS | DEMO | {"counts", "fuzz", "deny", "ohm"}, edit=["crates/ritsu-http/Cargo.toml"])
         self.check(ALL - WATCHING, add=["rust-toolchain.toml"])
         self.check(ALL - WATCHING, add=["something.unknown"])
         self.check(ALL - WATCHING, add=["crates/ritsu/build.bin"])
@@ -270,6 +277,23 @@ class Coverage(unittest.TestCase):
         text = (select["ROOT"] / "scripts/check.sh").read_text()
         for suite in SUITES:
             self.assertRegex(text, rf"(?m)^  (?:[\w-]+\|)*{suite}(?:\|[\w-]+)*\)$")
+
+    def test_helpers_by_hand(self):
+        """No suite and no workflow may start a helper that the selection ignores."""
+        texts = [select["ROOT"] / "scripts/check.sh", *(select["ROOT"] / ".github/workflows").glob("*.yml")]
+        others = [p for p in (select["ROOT"] / "scripts").glob("*.*") if p.suffix in (".py", ".sh") and p.name not in ("ci-select.py", "test-ci-select.py")]
+        for path in select["BY_HAND"]:
+            self.assertIn(path, FILES)
+            name = path.split("/")[-1]
+            for file in {*texts, *others} - {select["ROOT"] / path}:
+                self.assertNotIn(name, file.read_text(errors="replace"), file)
+
+    def test_suites_are_only_called(self):
+        """Only ci.yml may start the long part, so that the runs of main take turns."""
+        text = (select["ROOT"] / ".github/workflows/suites.yml").read_text()
+        self.assertEqual(re.findall(r"(?ms)^on:\n  (\w+):", text), ["workflow_call"])
+        callers = [p.name for p in (select["ROOT"] / ".github/workflows").glob("*.yml") if "workflows/suites.yml" in p.read_text()]
+        self.assertEqual(callers, ["ci.yml"])
 
     def test_macos_starts_for_its_code(self):
         text = (select["ROOT"] / ".github/workflows/macos.yml").read_text()

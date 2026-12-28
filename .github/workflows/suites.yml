@@ -1,0 +1,215 @@
+name: Suites
+# The long part of Checks. ci.yml calls it, and the runs of main take turns.
+on:
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        required: true
+      audit:
+        type: boolean
+        required: true
+permissions:
+  contents: read
+  # Look up earlier results
+  actions: read
+env:
+  # Nothing reads this state in a fresh checkout. A panic names its line without it.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  FULL: ${{ inputs.full }}
+jobs:
+  # Again, because the run before this one may have passed some of them in the meantime.
+  decide:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.decide.outputs.jobs }}
+      windows: ${{ steps.decide.outputs.windows }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $FULL == true ]]; then set -- --full; fi
+          python3 scripts/ci-select.py "$@"
+
+  # The affected suites, packed into few jobs
+  suites:
+    needs: decide
+    if: needs.decide.outputs.jobs != '' && needs.decide.outputs.jobs != '[]'
+    name: ${{ matrix.suites }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.decide.outputs.jobs) }}
+    env:
+      VERUS_REV: d2b273e8d5831a607c144597d57e885f8050d34a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # This job may have waited long for a slot. Test the newest commit then, unless CI itself changed.
+      - name: Move on to the newest commit
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          git fetch -q --depth=1 origin "$GITHUB_REF"
+          if ! git diff --quiet HEAD FETCH_HEAD && git diff --quiet HEAD FETCH_HEAD -- .github scripts/ci-select.py scripts/ci-run.py; then
+            git checkout -q --detach FETCH_HEAD
+            echo "::notice::Testing $(git rev-parse --short=12 HEAD) instead of ${GITHUB_SHA::12}"
+          fi
+      - if: contains(matrix.needs, 'nextest') || contains(matrix.needs, 'verus') || contains(matrix.needs, 'ohm')
+        env:
+          WITH_VERUS: ${{ contains(matrix.needs, 'verus') && '1' || '0' }}
+          WITH_OHM: ${{ contains(matrix.needs, 'ohm') && '1' || '0' }}
+        run: bash scripts/bootstrap.sh
+      - if: contains(matrix.needs, 'miri')
+        run: rustup toolchain install nightly --profile minimal --component miri,rust-src && cargo +nightly miri setup
+      - if: contains(matrix.needs, 'weak')
+        run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt,rustc-dev,llvm-tools
+      - if: contains(matrix.needs, 'weak')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: verifier
+        with:
+          path: .tools/weak/source/target-verus/debug
+          # It keeps the Z3 that it was built with.
+          key: weak-v2-ubuntu24-${{ runner.arch }}-${{ env.VERUS_REV }}
+      - name: Build pinned Verus with weak memory
+        if: contains(matrix.needs, 'weak') && steps.verifier.outputs.cache-hit != 'true'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          set -eo pipefail
+          curl -fsSL --retry 3 "https://codeload.github.com/verus-lang/verus/tar.gz/$VERUS_REV" -o .tools/weak.tgz
+          echo 'ade53cc12c0ea869696ea5dd78afed8fef06ff8cf171903cca372816f6b3840f  .tools/weak.tgz' | sha256sum -c -
+          mkdir -p .tools/weak
+          tar xzf .tools/weak.tgz --strip-components=1 -C .tools/weak
+          cp .tools/verus-x86-linux/z3 .tools/weak/source/
+          cd .tools/weak/source
+          source ../tools/activate
+          vargo build --vstd-weak-memory
+      # Answers of the verifier, each under a hash of its input. An old entry is never wrong.
+      - if: contains(matrix.needs, 'verus')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools/proof-cache
+          key: proofs-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: proofs-v3-
+      - if: contains(matrix.needs, 'go')
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.24.3
+          cache: false
+      - if: contains(matrix.needs, 'go')
+        run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt
+      - if: contains(matrix.needs, 'go') || inputs.audit
+        run: command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
+      - if: contains(matrix.needs, 'fuzz')
+        run: rustup toolchain install nightly --profile minimal
+      - if: contains(matrix.needs, 'fuzz')
+        id: fuzz
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.13.2-${{ runner.os }}
+      - if: contains(matrix.needs, 'fuzz') && steps.fuzz.outputs.cache-hit != 'true'
+        run: cargo +nightly install cargo-fuzz --version 0.13.2 --locked
+      # The inputs that the daily run found
+      - if: contains(matrix.needs, 'fuzz')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/work
+          key: fuzz-work-${{ github.run_id }}
+          restore-keys: fuzz-work-
+      - id: run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AUDIT: ${{ inputs.audit }}
+          RITSU_VERUS_LOG: ${{ runner.temp }}/verus.log
+          SUITES: ${{ matrix.suites }}
+          NEEDS: ${{ matrix.needs }}
+        run: |
+          if [[ $FULL == true ]]; then set -- "$@" --full; fi
+          if [[ $AUDIT == true ]]; then set -- "$@" --audit; fi
+          if [[ $NEEDS == *weak* ]]; then
+            export IRC11_VERUS=$PWD/.tools/weak/source/target-verus/debug/verus
+          fi
+          read -ra suites <<< "$SUITES"
+          python3 scripts/ci-run.py --red "$@" "${suites[@]}"
+      # The name of this entry holds the results. See docs/ci.md.
+      - if: always() && steps.run.outputs.record != ''
+        run: mkdir -p .tools/record && echo "$GITHUB_SHA" > .tools/record/commit
+        shell: bash
+      - if: always() && steps.run.outputs.record != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools/record
+          key: ${{ steps.run.outputs.record }}
+      - if: always() && contains(matrix.needs, 'verus')
+        run: |
+          [[ ! -f "$RUNNER_TEMP/verus.log" ]] ||
+            { echo '```'; cut -f1 "$RUNNER_TEMP/verus.log" | sort | uniq -c; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always() && contains(matrix.needs, 'verus')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools/proof-cache
+          key: proofs-v3-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: output-${{ strategy.job-index }}
+          path: |
+            .tools/ci-out
+            target/autobahn
+            fuzz/artifacts
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14
+
+  windows:
+    needs: decide
+    if: needs.decide.outputs.windows != ''
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # This job may have waited long for a slot. Test the newest commit then, unless CI itself changed.
+      - name: Move on to the newest commit
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          git fetch -q --depth=1 origin "$GITHUB_REF"
+          if ! git diff --quiet HEAD FETCH_HEAD && git diff --quiet HEAD FETCH_HEAD -- .github scripts/ci-select.py scripts/ci-run.py; then
+            git checkout -q --detach FETCH_HEAD
+            echo "::notice::Testing $(git rev-parse --short=12 HEAD) instead of ${GITHUB_SHA::12}"
+          fi
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - id: run
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $FULL == true ]]; then set -- --full; fi
+          python scripts/ci-run.py --red "$@" windows
+      # The name of this entry holds the results. See docs/ci.md.
+      - if: always() && steps.run.outputs.record != ''
+        run: mkdir -p .tools/record && echo "$GITHUB_SHA" > .tools/record/commit
+        shell: bash
+      - if: always() && steps.run.outputs.record != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools/record
+          key: ${{ steps.run.outputs.record }}

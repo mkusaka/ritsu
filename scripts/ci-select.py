@@ -65,32 +65,33 @@ SUITES = {
     "coverage": {"group": "quick", "always": True},
     "decisions": {"group": "quick", "always": True},
     "shear": {"group": "quick", "always": True},
-    "similar": {"group": "quick", "always": True},
+    "similar": {"group": "quick", "always": True, "scripts": ["scripts/similar.txt"]},
     # The complete run repeats it daily, because new advisories appear without a change here.
-    "deny": {"group": "quick"},
-    "stable": {"group": "cargo", "builds": [WORKSPACE], "minutes": 5.2},
+    "deny": {"group": "quick", "manifests": True},
+    "stable": {"group": "cargo", "builds": [WORKSPACE], "minutes": 6.1},
     "features": {"group": "cargo", "builds": [WORKSPACE, "perf"], "minutes": 0.6},
     "comparison": {"group": "cargo", "builds": ["perf"], "minutes": 1},
     "runtime-proofs": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 4.5},
     "library-proofs": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1.5},
-    "models": {"group": "proofs", "builds": ["crates/ritsu/loom", "crates/verus-memory/loom"], "proves": True, "minutes": 0.6},
-    "liveness": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 6},
+    "models": {"group": "proofs", "builds": ["crates/ritsu/loom", "crates/verus-memory/loom"], "proves": True, "minutes": 0.7},
+    "liveness": {"group": "proofs", "proves": True, "minutes": 0.5, "fresh": 6},
     "runtime-controls": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1.2},
-    "io-controls": {"group": "proofs", "proves": True, "minutes": 0.6, "fresh": 7.5},
-    "storage-controls": {"group": "proofs", "proves": True, "minutes": 0.6, "fresh": 10.5},
+    "io-controls": {"group": "proofs", "proves": True, "minutes": 0.8, "fresh": 7.5},
+    "storage-controls": {"group": "proofs", "proves": True, "minutes": 0.8, "fresh": 10.5},
     "weak-even": {"group": "proofs", "proves": True, "minutes": 0.4, "fresh": 6},
     "weak-odd": {"group": "proofs", "proves": True, "minutes": 0.4, "fresh": 6},
     "uring": {"group": "uring", "builds": ["crates/ritsu"], "minutes": 3.6},
-    "miri-memory": {"group": "miri", "builds": ["crates/verus-memory"], "minutes": 1.2},
-    "miri-tasks": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 3.8},
-    "miri-sync": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 2.6},
-    "miri-io": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 2.3},
-    "stress-thread": {"group": "stress", "builds": ["crates/ritsu-stress"], "minutes": 2.4},
-    "stress-worker": {"group": "stress", "builds": ["crates/ritsu-stress"], "minutes": 2},
-    "worker-stress": {"group": "stress", "builds": ["crates/ritsu-stress", "crates/ritsu"], "minutes": 3.4},
-    "demo-reactor": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 7.1},
-    "demo-worker": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 7.1},
-    "counts": {"group": "counts", "builds": ["perf/baseline"], "minutes": 4,
+    "miri-memory": {"group": "miri", "builds": ["crates/verus-memory"], "minutes": 1.5},
+    "miri-tasks": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 4.9},
+    "miri-sync": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 3.4},
+    "miri-io": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 3.1},
+    "stress-thread": {"group": "stress", "builds": ["crates/ritsu-stress"], "minutes": 2.5},
+    "stress-worker": {"group": "stress", "builds": ["crates/ritsu-stress"], "minutes": 1.9},
+    "worker-stress": {"group": "stress", "builds": ["crates/ritsu-stress", "crates/ritsu"], "minutes": 3.1},
+    "demo-reactor": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 6.7},
+    "demo-worker": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 6.7},
+    # The new core is an optional dependency there, and this suite does not turn it on.
+    "counts": {"group": "counts", "builds": ["perf/baseline"], "without": ["crates/ritsu-core-proto"], "minutes": 4.2,
                "scripts": ["perf/baseline.py", "perf/multicore/client.rs", "perf/multicore/measure.py", "perf/multicore/second.py", "perf/multicore/test_measure.py"]},
     "fuzz": {"group": "fuzz", "watches": ["fuzz/", "crates/ritsu-http/", "crates/ritsu-http-proto/", "crates/ritsu-ws/"], "minutes": 2.6},
     "autobahn": {"group": "autobahn", "watches": ["crates/ritsu-ws/", "crates/ritsu-http-proto/"], "minutes": 0.8},
@@ -99,19 +100,23 @@ SUITES = {
         "crates/ritsu-tls/tests/duplex.rs", "crates/ritsu-tls/tests/rhythm.rs"], "minutes": 7.5},
     "worker-tcp": {"group": "worker-tcp", "watches": ["perf/src/bin/worker_tcp.rs", "crates/ritsu/src/io/parked.rs"], "minutes": 3.5},
     # A development compiler. New dependencies break it, not new code.
-    "ohm": {"group": "ohm", "minutes": 3.7},
+    "ohm": {"group": "ohm", "manifests": True, "minutes": 5.1},
     "windows": {"group": "windows", "builds": ["crates/ritsu", "crates/ritsu-core-proto", "crates/verus-async", "crates/verus-memory"], "minutes": 3.5},
     "macos": {"group": "macos", "builds": [WORKSPACE, "perf"], "minutes": 6},
 }
 # Suites whose opened files the complete run compares with their inputs.
 AUDITED = [name for name, rule in SUITES.items() if rule["group"] in ("proofs", "miri", "cargo", "uring")]
 # A job gets new suites up to this many minutes. The complete run prefers fewer jobs.
-MINUTES, FULL_MINUTES = 9, 20
+MINUTES, FULL_MINUTES = 7, 20
 # Workflows with a daily run whose failure every summary repeats.
 DAILY = ("Checks", "Fuzzing", "TLS duplex progress", "macOS readiness", "Deep checks")
 # Directories of a crate that only the verifier or a separate Loom crate reads.
 PROOFS = ("proofs", "temporal", "irc11")
 SEPARATE = (*PROOFS, "loom")
+# Cargo compiles these only for the package itself, not for a package that depends on it.
+OWN_TARGETS = ("tests", "benches", "examples")
+# Helpers for a person. No suite and no workflow starts them, which a test checks.
+BY_HAND = ("scripts/same-code.sh",)
 # Read by tests at run time, so no include names them.
 DATA = {f"crates/ritsu-{name}": ["fuzz/corpus/"] for name in ("http", "http-proto", "ws")}
 # Prose and recorded measurements. They matter only where a source includes or a script names them.
@@ -122,7 +127,7 @@ COMMENT = re.compile(r"^\s*(?://|#(?![!\[])).*$", re.M)
 # Kinds of files that a crate may hold. Another kind counts as unknown.
 KNOWN = (".rs", ".go", ".txt", ".jsonl", ".stderr", ".proptest-regressions", *RECORDS)
 RUNNER = "scripts/run-proofs.py"
-WORKFLOW = ".github/workflows/ci.yml"
+WORKFLOWS = {".github/workflows/ci.yml", ".github/workflows/suites.yml"}
 # Every suite has a part of its own in this file.
 CHECK = "scripts/check.sh"
 ALWAYS = {f"scripts/{name}" for name in ("bootstrap.sh", "ci-select.py", "ci-run.py", "test-ci-select.py", "cached-verus.py", "proof_inputs.py")}
@@ -196,31 +201,34 @@ class Tree:
         found = (p.as_posix() for p in reached([self.root / path for path in paths if path.endswith(".rs")], self.scanned))
         return {p[len(prefix):] for p in found if p.startswith(prefix)} & self.files.keys()
 
-    def package(self, folder):
-        """Sources of one package and the folders of the packages that it names by path."""
-        if folder not in self.packages:
+    def package(self, folder, itself=True):
+        """Sources of one package and the folders of the packages that it names by path.
+
+        For a package that others only depend on, Cargo compiles neither its tests nor what only they need.
+        """
+        if (folder, itself) not in self.packages:
             below = self.under(folder)
             # A workspace inside the folder is a package of its own.
             nested = [p.rsplit("/", 1)[0] for p in below if p.endswith("/Cargo.lock") and p != f"{folder}/Cargo.lock"]
             # Cargo reads no script, although a crate may keep its proof checks next to the sources.
-            own = {p for p in below if not is_record(p) and not p.endswith((".py", ".sh"))} - self.under(*nested, *(f"{folder}/{part}" for part in SEPARATE))
+            own = {p for p in below if not is_record(p) and not p.endswith((".py", ".sh"))} - self.under(*nested, *(f"{folder}/{part}" for part in (*SEPARATE, *(() if itself else OWN_TARGETS))))
             manifest, near = tomllib.loads(self.read(f"{folder}/Cargo.toml")), []
             for table in (manifest, *manifest.get("target", {}).values()):
-                for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
+                for kind in ("dependencies", "build-dependencies", *(("dev-dependencies",) if itself else ())):
                     near += [posixpath.normpath(f"{folder}/{entry['path']}") for entry in table.get(kind, {}).values()
                              if isinstance(entry, dict) and "path" in entry]
-            data = self.under(*DATA[folder]) if folder in DATA else set()
-            self.packages[folder] = own | self.reach(own) | data, near
-        return self.packages[folder]
+            data = self.under(*DATA[folder]) if folder in DATA and itself else set()
+            self.packages[folder, itself] = own | self.reach(own) | data, near
+        return self.packages[folder, itself]
 
-    def built(self, folders):
-        """Sources of these packages and of everything that they depend on."""
-        found, seen, queue = set(), set(), list(folders)
+    def built(self, folders, without=()):
+        """Sources of these packages with their tests, and of everything that they depend on."""
+        found, seen, queue = set(), set(without), list(folders)
         while queue:
-            folder = queue.pop()
+            folder = queue.pop(0)
             if folder not in seen:
                 seen.add(folder)
-                own, near = self.package(folder)
+                own, near = self.package(folder, folder in folders)
                 found |= own
                 queue += near
         return found
@@ -267,7 +275,9 @@ class Tree:
         # A workflow cannot change another one. Its scripts belong to it.
         workflows = {p for p in self.files if re.fullmatch(r"\.github/workflows/[\w-]+\.yml", p)}
         used = [self.called(suite) for suite in SUITES] + [self.scripts(self.named(p)) for p in workflows]
-        return (found | (workflows - {WORKFLOW}) | {CHECK}).union(*used) - ALWAYS
+        # A manifest matters to the suites that build its package. What it changes for others is in Cargo.lock.
+        found |= {p for p in self.files if re.fullmatch(r"crates/[^/]+/Cargo\.toml", p)}
+        return (found | (workflows - WORKFLOWS) | {CHECK, *BY_HAND}).union(*used) - ALWAYS
 
     def inputs(self, suite):
         """The files that can change the result of a suite."""
@@ -279,7 +289,9 @@ class Tree:
             found = (self.files.keys() - self.assigned) | scripts
             members = [p[:-len("/Cargo.toml")] for p in self.files if re.fullmatch(r"crates/[^/]+/Cargo\.toml", p)]
             for folder in rule.get("builds", []):
-                found |= self.built(members if folder == WORKSPACE else [folder])
+                found |= self.built(members if folder == WORKSPACE else [folder], rule.get("without", ()))
+            if rule.get("manifests"):
+                found |= {p for p in self.files if p.endswith("Cargo.toml")}
             if rule.get("proves"):
                 found |= self.under(*(f"crates/{crate}/{part}" for crate in CORE for part in ("src", *PROOFS)))
                 roots = {p for p in self.files if re.match(r"crates/[^/]+/(?:proofs|temporal|irc11)/", p)}
@@ -523,6 +535,7 @@ def main(arguments):
                 print("jobs=" + json.dumps(jobs), file=file)
                 print("quick=" + " ".join(s for s in chosen if SUITES[s]["group"] == "quick"), file=file)
                 print("windows=" + ("windows" if "windows" in chosen else ""), file=file)
+                print("wanted=" + str(bool(jobs) or "windows" in chosen).lower(), file=file)
         print(*(f"{j['minutes']:5} min  {j['suites']}  [{j['needs']}]" for j in jobs), sep="\n")
     print(summary)
     if page := os.environ.get("GITHUB_STEP_SUMMARY"):

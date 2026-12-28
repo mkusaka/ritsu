@@ -11,7 +11,9 @@ decides which suites a commit can affect and packs them into few jobs.
 | `windows` | Clippy and tests on Windows |
 
 A page in docs ends with the first job. The other jobs wait only for the
-decision. A failure of a quick check does not stop them.
+decision. A failure of a quick check does not stop them. They live in
+[suites.yml](../.github/workflows/suites.yml), which only the Checks workflow
+calls.
 
 ## The scarce resource
 
@@ -22,10 +24,14 @@ wait for a slot, and on how many wait one after another, more than on runner
 minutes.
 
 - Suites that share builds or stored answers form a group, and groups fill a
-  job up to nine minutes. The setup of a job takes about half a minute.
-- One run of Checks goes on at a time. Only the newest push waits for it.
-  GitHub ends the pushes in between before they take a slot. The newest one
-  covers them, because it runs everything that has not passed yet.
+  job up to seven minutes. The setup of a job takes about half a minute.
+- The first job starts at once for every push. The suites of one push run at a
+  time, and only the newest push waits for them. GitHub ends the ones in between
+  before they take a slot. The newest one covers them. It decides again when its
+  turn comes, and runs everything that has not passed until then.
+- **A turn is never cut short.** However many pushes arrive, the suites that run
+  end, and then the newest push has its turn. So every push has a complete result
+  after at most two turns, its own or that of a newer push which covers it.
 - A job that gets its slot late tests the newest commit of main then. The
   summary names the commit. If CI itself changed in between, it keeps its own.
 - [macOS](../.github/workflows/macos.yml) is a workflow of its own, and nothing
@@ -35,6 +41,9 @@ minutes.
 - On a push the two demo servers share one machine. They then take about half as
   many uploads and downloads. Messages, restarts and all assertions stay the
   same, and the daily run gives each server a machine for itself.
+- Checks waits mostly for itself. In the runs of main from 2026-12-27 20:35 to
+  2026-12-28 16:43 UTC the first job waited 215 minutes for the run before and 44
+  for a runner. So shorter jobs help twice, and measurements need not give way.
 - Measurements take turns, and each uses at most three jobs at a time.
 - Only [multicore.yml](../.github/workflows/multicore.yml) may use the paid
   runners of Ubicloud, for [measurements with many workers](multicore.md). It
@@ -90,8 +99,14 @@ exactly the same inputs passed before, on main or on the same pull request.
 - Proofs and their controls read the sources and proofs of the three core
   crates, what the proofs of other crates include, and the scripts that the
   suite starts.
+- Tests, benchmarks and examples count for the suites that build their own
+  package. Cargo does not compile them for a package that depends on it.
+- A manifest of a crate counts for the suites that build the crate, for the
+  advisories and for the development compiler. What it changes for others is in
+  `Cargo.lock`.
 - A file that no rule knows is an input of every suite. So are `ci.yml`,
-  manifests, lock files and shared scripts.
+  `suites.yml`, lock files and shared scripts. Helpers that only a person starts
+  are listed in the script, and a test checks that no suite names them.
 - Markdown pages, measurements and licenses are inputs only if a source
   includes or a script names them. The README files of the HTTP, TLS and
   WebSocket crates are doc tests, so they count.
