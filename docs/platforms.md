@@ -73,12 +73,32 @@ Its event queue there has only a bell and a time limit, see [plain.rs](../crates
 | Not promised on Windows | Instead |
 | --- | --- |
 | Help for a task behind a long turn within about 1 ms | Within about one tick. An idle worker mostly took it at once, and at worst after 15 ms |
-| A timer that is as punctual as in `ritsu` | At worst both are one tick late. **Half of the timers were 11 ms late here and 2 to 5 ms in `ritsu`.** The look at the other workers has a limit of 1 ms, which Windows rounds up to a tick, and the timer then waits for the next one. Without that look both are the same |
+| A timer that is as punctual as in `ritsu` | At worst both are one tick late. In the middle this one is [later](#why-timers-are-later) |
 | Sockets in the event queue of the runtime | Each event goes through the thread of async-io |
 | Unix sockets, signals, child processes | Not in `ritsu` either |
 
-Measured in two processes of [one job](https://github.com/mkusaka/ritsu/actions/runs/52329372011) with sleeps of 5 and 20 ms.
 Loom, Shuttle and the proofs do not run on Windows. They cover the rules, but not plain.rs.
+
+### Why timers are later
+
+**The look at the other workers cuts one wait into several.** Its limit is 1 ms, and Windows ends such a wait only at the next tick. A timer
+of 5 ms is over by then, and one of 20 ms waits for one more tick. It is not the event queue: the same queue without the look is as punctual as
+`ritsu` and as a bare condition variable.
+
+| Median delay, range of the rounds | Sleep of 5 ms | Sleep of 20 ms |
+| --- | ---: | ---: |
+| New core | 10.6 to 10.8 ms | 11.0 to 11.1 ms |
+| New core without the look, `watch(None)` | 4.1 to 4.6 ms | 1.8 to 2.1 ms |
+| `ritsu` | 4.2 to 4.8 ms, once 10.1 | 2.1 to 5.2 ms |
+| A condition variable | 4.2 to 5.0 ms | 2.1 to 5.1 ms |
+| Largest delay of all | 14.8 ms | 15.8 ms |
+
+Four rounds of 100 sleeps for each row, eight for `ritsu`, in two processes of
+[one job](https://github.com/mkusaka/ritsu/actions/runs/52329372011). A count on macOS, where the rules are the same, shows the cuts: for each
+sleep the two workers wait 5.1 to 5.4 times, and 3 of these waits end by a limit. Without the look they wait 2.1 to 2.2 times, and none does.
+
+Nothing is changed for this now. How idle workers look after busy ones is being redesigned, and the row without the look is what a new design
+can reach.
 
 ## Check another target
 
