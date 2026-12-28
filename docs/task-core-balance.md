@@ -152,6 +152,10 @@ hosts each, for attribution only.
 about ten. Tokio looks after 61 tasks. The change: after 64 turns, or after a turn that itself took longer than 50 µs. So
 short turns get larger batches, and long turns still let events in after each one. It has no new constant.
 
+**An idea for rule 4 from a review, not tried:** choose the next look by how many events the last one brought, as network drivers of Linux do (NAPI). A look that brings
+many shortens the way to the next one, a look that brings few or none makes it longer, between two limits. **Timers and the look at other workers need limits of their own,** because both hang
+on the same clock today: a longer way between looks for events must neither delay a timer nor the help for a stuck worker.
+
 - **What it can cost:** events wait up to 64 short turns longer in the kernel, and then behind the same queue as before.
 - **Judged alone,** with the same runs as the others: replies/s with 5,000 connections and 64 bytes at least 1.00 of Tokio, and p99
   and p99.9 of all cells at most 1.03 of the prototype without it.

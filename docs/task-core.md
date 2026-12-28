@@ -103,7 +103,7 @@ charges and its sockets do not change.
 - **The cost does not grow with the workers.** One sleeper looks at a time and hands that
   on, for any number of workers. It reads the state of the workers that are awake. A busy worker looks at the next
   one that is awake, and further only past stuck ones. So each worker is looked at by one
-  other, and if all are busy, a stuck one is found within about 2 ms with any number of workers.
+  other. **How soon a stuck one gets help depends on the case,** see the table below.
   An idle process has no timed wakes. See the [counts](task-core-prototype.md#cost-of-looking)
   and the [options](task-core-prototype.md#who-helps-a-long-poll).
 - A wake from outside goes to a worker in turn, without a global queue.
@@ -115,6 +115,20 @@ charges and its sockets do not change.
   does between them is assumed, see the [list](task-core-prototype.md#a-fault-in-the-first-version).
   The same proof covers who waits for events, also for a source that a thread outside
   adds while all workers sleep.
+
+**Help for tasks behind a stuck worker, today.** Corrected on 2026-12-29 after a review. This page had said about 2 ms for any number of workers.
+
+| Case | Longest time until somebody helps | Known from |
+| --- | --- | --- |
+| A worker sleeps | About 1 ms. It looks at all that are awake and takes any waiting task | Measured with two workers, 1.06 ms at p99 |
+| All others are busy, sockets or timers are in use, one is stuck | About 2 ms and one turn | A model |
+| The same, k stuck workers in a row | **About 1 ms more for each further one:** 3 ms for two, 5 for four, 8 for seven of 8. The look goes on past a stuck one only after it has seen it twice | A model |
+| All others are busy, and there is no socket and no timer | The clock is read every 32 turns. With turns of 100 µs that is 6 ms for one, 16 for four in a row | A model |
+| All are stuck | No limit, see [blocked workers](task-core-blocked.md) | A test |
+| Windows | Timed waits end about every 15.6 ms, so none of these times holds there | Measured |
+
+The owner wants help within about 1 ms kept. Repairing the third and the fourth case belongs to the design of the looks, together with
+[rule 3](task-core-balance.md#proposed-design) and the lookout.
 
 ### Driver, two candidates
 

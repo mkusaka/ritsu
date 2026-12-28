@@ -9,7 +9,7 @@ until that ends.
 
 | Blocked | New core today | Present core |
 | --- | --- | --- |
-| Some of the workers | The others take over within about 1 ms, tasks and sockets | Tasks next to the blocked one wait. Its sockets and timers are served after 10 to 20 ms |
+| Some of the workers | The others take over, tasks and sockets. Within about 1 ms if one of them sleeps. If all others are busy it [takes longer](task-core.md) | Tasks next to the blocked one wait. Its sockets and timers are served after 10 to 20 ms |
 | **All** of them | **Nothing happens until one returns.** If it waits for a timer of its own runtime, it never does | Sockets and timers after 10 to 20 ms. Tasks wait |
 
 So there are two questions, and they can be answered one after the other:
