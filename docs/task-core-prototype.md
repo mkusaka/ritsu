@@ -118,6 +118,29 @@ All but the typed rights were built, measured and [removed](#results).
 | `checked-cells`: a mutex at each access | 1, the pin | 7 lock pairs |
 | `boxed-futures` | 0 | The same, and a second allocation |
 
+**A second try without unsafe code** was counted on 2026-12-29 and dropped at ef25a37a. The box with the
+future is the right to poll it, so no access is checked. One mutex protects the rest, and the bookkeeping part of a finished
+task serves the next one if `Arc::get_mut` shows that nobody else has it. Limits, fixed before: memory of a sleeping task
+at most 1.10 of the present core, and only then times. All tests of the crate passed except those about the
+unsafe files and one that demands a single allocation for a first task. Counts on Linux, x86-64, with callgrind:
+
+| | Present | Safe | Ratio |
+| --- | ---: | ---: | ---: |
+| **Resident bytes of a small sleeping task** (`memory-trivial`) | 128 | 152 | **1.19** |
+| The same with a timer (`memory-timer`) | 256 | 280 | 1.09 |
+| Instructions for a spawn and join, one at a time | 1,862 | 2,211 | 1.19 |
+| 1,000 at a time | 1,300 | 1,539 | 1.18 |
+| Atomic operations for a spawn and join, one at a time | 32 | 35 | 1.09 |
+| Instructions of a turn that wakes itself (`yield-1`) | 363 | 473 | 1.30 |
+| Atomic operations of that turn | 7 | 10 | 1.43 |
+
+- **It misses the limit by 11 bytes.** A second allocation needs a pointer with its type, 16 bytes, and the
+  overhead of the allocator, at least 8. A future of 512 bytes adds only 4%.
+- 8 of the bytes that it saved come from a list of tasks without a tag, which the present core could have as well.
+- A turn needs three more atomic operations, because a mutex takes two where the word takes one.
+- **No time was measured.** On macOS a mutex allocates, so the first use of each task costs more there.
+- Unsafe code remains in the macro of pin-project-lite, which local tasks use too.
+
 - **What the types rule out** is tested by programs that must not compile, in
   [tests/rights.rs](../crates/ritsu-core-proto/tests/rights.rs). `pause`, `finish` and `arm` take the right and
   end the access before they touch the word. The access is in a private field. Otherwise
