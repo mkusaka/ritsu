@@ -62,6 +62,7 @@ ALONE_IN_FULL = ("demo",)
 # builds and proves name the packages and proofs that a suite reads. A suite with watches is long and
 # rarely finds anything. Its listed files decide, and the daily complete run covers the rest. minutes are
 # the work without the setup of a job. fresh are the minutes if no answer of the verifier is reused.
+# Storage estimates reflect remaining roots and controls, not new timings.
 SUITES = {
     "selection": {"group": "quick", "always": True},
     "coverage": {"group": "quick", "always": True},
@@ -72,18 +73,18 @@ SUITES = {
     "deny": {"group": "quick", "manifests": True},
     "stable": {"group": "cargo", "builds": [WORKSPACE], "minutes": 7.3},
     "features": {"group": "variants", "builds": [WORKSPACE, "perf"], "minutes": 1.4},
-    "comparison": {"group": "variants", "builds": ["perf"], "minutes": 1},
+    "comparison": {"group": "variants", "builds": ["perf"], "minutes": 0.9},
     "runtime-proofs": {"group": "proofs", "proves": True, "minutes": 1.5, "fresh": 4.5},
-    "library-proofs": {"group": "proofs", "proves": True, "minutes": 3, "fresh": 1.5},
-    "models": {"group": "proofs", "builds": ["crates/ritsu/loom", "crates/verus-memory/loom"], "proves": True, "minutes": 0.7},
+    "library-proofs": {"group": "proofs", "proves": True, "minutes": 3, "fresh": 1.2},
+    "models": {"group": "proofs", "builds": ["crates/ritsu/loom", "crates/verus-memory/loom"], "proves": True, "minutes": 0.6},
     "liveness": {"group": "proofs", "proves": True, "minutes": 0.5, "fresh": 6},
     "runtime-controls": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1.2},
     "io-controls": {"group": "proofs", "proves": True, "minutes": 0.8, "fresh": 7.5},
-    "storage-controls": {"group": "proofs", "proves": True, "minutes": 0.8, "fresh": 10.5},
-    "weak-even": {"group": "proofs", "proves": True, "minutes": 0.4, "fresh": 6},
-    "weak-odd": {"group": "proofs", "proves": True, "minutes": 0.4, "fresh": 6},
+    "storage-controls": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 2},
+    "weak-even": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1},
+    "weak-odd": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1},
     "uring": {"group": "uring", "builds": ["crates/ritsu"], "minutes": 3.6},
-    "miri-memory": {"group": "miri", "builds": ["crates/verus-memory"], "minutes": 1.5},
+    "miri-memory": {"group": "miri", "builds": ["crates/verus-memory"], "minutes": 0.5},
     "miri-tasks": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 4.9},
     "miri-sync": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 3.4},
     "miri-io": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 3.1},

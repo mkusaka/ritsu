@@ -43,7 +43,7 @@ SCRIPTS = [
         "dispatch-cuts", "ring-prefix-cuts", "subscription", "driver-token", "drive-proof",
         "process-proof", "vacancy-proof", "shutdown-proof", "duty-proof", "readiness-proof", "children-proof", "rights-proof", "place-proof",
     )),
-    *(f"crates/verus-memory/check-{name}.py" for name in ("owner", "box", "slab")),
+    "crates/verus-memory/check-arena.py",
 ]
 # These roots hold placeholders. Only their script can fill them in.
 PROJECTED = {

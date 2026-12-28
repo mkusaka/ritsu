@@ -87,27 +87,16 @@ checks. A successful run must execute both scripts/memory.sh and
 crates/verus-memory/check-controls.sh with IRC11_VERUS set. Verify the
 actual revision in each result.
 
-[First weak-memory job on 1df282db](https://github.com/mkusaka/ritsu/actions/runs/51984835065/job/160729405513)
-passed the pinned build, 44 Loom cases, the worker history checks and
-retirement controls through the weak-atomic finalization witness. Later
-gate bounds and worker retry checks require separate runs.
-
 ### Reproducing weak CI
 
 Run `bash scripts/weak-parallel.sh` with IRC11_VERUS set to the
 pinned weak verifier. The default runs visibility, ordinary storage
-and all weak storage guards. CI assigns even zero-based guard indices
-and visibility through worker rollback to one job, odd indices and
-visibility from worker owner onward to the other. The first also runs
-Loom and the second runs ordinary storage. Standalone memory.sh runs
-both visibility partitions by default.
+and all weak storage guards. CI divides the guards by index parity and
+runs one visibility partition in each job. Loom runs in `models` and
+ordinary storage controls run in `storage-controls`.
 Both jobs must pass. Each parses the full guard list before selecting
 its half. Set RITSU_WEAK_SHARD to even or odd to reproduce one job.
 
-The [earlier run](https://github.com/mkusaka/ritsu/actions/runs/52051324463/job/160942953122)
-spent 570 s in the combined script. The sums of individual guard times
-were 561 and 576 seconds for the two halves, measured with overlapping
-workers. They are scheduling estimates, not independent elapsed times.
 Each runner uses two concurrent guard processes unless RITSU_STORAGE_JOBS
 is set. Each needs the same pinned build. A cache miss may build twice.
 RUST_MIN_STACK defaults to 64 MiB for the debug weak storage checks.

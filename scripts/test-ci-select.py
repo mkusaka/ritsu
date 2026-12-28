@@ -102,7 +102,7 @@ class Table(unittest.TestCase):
         # The new core has tests of its own, and the counts do not build it.
         for path in ("crates/ritsu-core-proto/src/task.rs", "crates/ritsu-core-proto/tests/threads.rs"):
             self.check(WHOLE | {"windows"}, edit=[path])
-        self.check(RITSU | VERIFIED | {"miri-memory"}, edit=["crates/verus-memory/src/slab.rs"])
+        self.check(RITSU | VERIFIED | {"miri-memory"}, edit=["crates/verus-memory/src/storage.rs"])
         self.check(RITSU | VERIFIED, add=["crates/ritsu/src/new.rs"])
         self.check(RITSU | VERIFIED, remove=["crates/ritsu/src/coop.rs"])
 
@@ -122,7 +122,7 @@ class Table(unittest.TestCase):
     def test_scripts(self):
         self.check({"liveness"}, edit=["scripts/temporal.sh"])
         self.check({"storage-controls"} | WEAK, edit=["crates/verus-memory/check-controls.sh"])
-        self.check({"runtime-proofs", "library-proofs", "storage-controls"} | WEAK, edit=["crates/verus-memory/check-owner.py"])
+        self.check({"runtime-proofs", "library-proofs", "storage-controls"} | WEAK, edit=["crates/verus-memory/check-arena.py"])
         self.check({"uring"}, edit=["scripts/soak-report.py"])
         # Two suites start the proof runner, and one tests it.
         self.check({"runtime-proofs", "library-proofs", "stable"}, edit=["scripts/run-proofs.py"])
@@ -205,7 +205,7 @@ class Reports(unittest.TestCase):
     def test_audit(self):
         read = lambda path: (select["ROOT"] / path).read_text(errors="replace")
         source, root = select["Tree"](FILES, read, WORDS), select["ROOT"]
-        log = f"""1 openat(AT_FDCWD, "a", O_RDONLY) = 3<{root}/crates/verus-memory/src/slab.rs>
+        log = f"""1 openat(AT_FDCWD, "a", O_RDONLY) = 3<{root}/crates/verus-memory/src/storage.rs>
 2 openat(AT_FDCWD</x>, "b", O_RDONLY) = 4<{root}/crates/ritsu/src/../src/coop.rs>
 3 openat(AT_FDCWD</x>, "c", O_RDONLY) = 5</usr/lib/c.so>
 """

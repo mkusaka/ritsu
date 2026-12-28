@@ -3,10 +3,9 @@
 use std::{
     collections::{HashMap, VecDeque},
     hint::black_box,
-    sync::{Arc, Mutex},
     time::Instant,
 };
-use verus_memory::{AdmissionDeque, Arena, ConcurrentSlab};
+use verus_memory::{AdmissionDeque, Arena};
 const WIDTH: usize = 64;
 const LOOPS: usize = 512;
 fn measure(mut run: impl FnMut(usize)) {
@@ -91,89 +90,4 @@ fn main() {
             })
         },
     );
-    let slab = ConcurrentSlab::new();
-    let table = Mutex::new(HashMap::with_capacity(WIDTH));
-    compare(
-        "slab",
-        || {
-            measure(|seed| {
-                for n in 0..WIDTH {
-                    keys.push(slab.insert(black_box(seed + n)));
-                }
-                for key in keys.drain(..) {
-                    let v = slab.acquire(key).unwrap();
-                    assert!(slab.retire(key));
-                    black_box(*v);
-                }
-            })
-        },
-        || {
-            measure(|seed| {
-                for n in 0..WIDTH {
-                    table
-                        .lock()
-                        .unwrap()
-                        .insert(seed + n, Arc::new(black_box(seed + n)));
-                }
-                for n in 0..WIDTH {
-                    let v = table.lock().unwrap()[&(seed + n)].clone();
-                    assert!(table.lock().unwrap().remove(&(seed + n)).is_some());
-                    black_box(*v);
-                }
-            })
-        },
-    );
-    compare(
-        "scoped",
-        || {
-            measure(|seed| {
-                for n in 0..WIDTH {
-                    keys.push(slab.insert(black_box(seed + n)));
-                }
-                for key in keys.drain(..) {
-                    slab.with(key, |v| {
-                        assert!(slab.retire(key));
-                        black_box(*v);
-                    })
-                    .unwrap();
-                }
-            })
-        },
-        || {
-            measure(|seed| {
-                for n in 0..WIDTH {
-                    table
-                        .lock()
-                        .unwrap()
-                        .insert(seed + n, Arc::new(black_box(seed + n)));
-                }
-                for n in 0..WIDTH {
-                    let v = table.lock().unwrap()[&(seed + n)].clone();
-                    assert!(table.lock().unwrap().remove(&(seed + n)).is_some());
-                    black_box(*v);
-                }
-            })
-        },
-    );
-    let key = slab.insert(5);
-    let lease = slab.acquire(key).unwrap();
-    let arc = Arc::new(5);
-    compare(
-        "lease",
-        || {
-            measure(|_| {
-                for _ in 0..WIDTH {
-                    black_box(lease.clone());
-                }
-            })
-        },
-        || {
-            measure(|_| {
-                for _ in 0..WIDTH {
-                    black_box(arc.clone());
-                }
-            })
-        },
-    );
-    assert!(slab.retire(key));
 }

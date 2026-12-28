@@ -75,11 +75,10 @@ openly that pointer correspondence and arbitrary interleavings are unproved.
 The `arena_claim!` projection checks the retry assignment against the
 physical counter and bounds losses by the remaining ID space.
 `socket_ops.rs` and `cursor_lease!` are adapters around system
-calls and checked steps. `inline_queue.rs` supplies the actual exchange
-arguments to both the SC insertion and overlapping transfer clients. The `transport_api!`
-projection checks public affinity arguments against physical inline
-operations. Its matcher also guards method forwarding and snapshot
-routing. It does not verify the compiler's forwarding of Rust calls.
+calls and checked steps. The mailbox proof reaches proof-only mask, index
+and ticket steps through `word_cas.rs`. The storage and control proofs
+also retain count and retain steps without a production caller. These are
+listed as `no-production`, not as coverage of runtime operations.
 
 ### Children of a JoinSet
 

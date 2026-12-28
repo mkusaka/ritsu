@@ -7,7 +7,7 @@
 | Candidate | Against | Result | Source |
 | --- | --- | --- | --- |
 | Seven byte tickets in one word, 8 producers | Mutex and VecDeque | 8.3 against 20.7 ms | [queue](../queue.md#localexecutor-inbox-probe) |
-| BoxQueue, 2 pairs of threads | concurrent-queue | 2.20 against 1.57 ms | [storage](../storage.md#comparison) |
+| BoxQueue, 2 pairs of threads | concurrent-queue | 2.20 against 1.57 ms | [storage](../../perf/queue.csv) |
 | Ticket workers, skewed jobs | Mutex inbox | 3.8% slower | [old page](https://github.com/mkusaka/ritsu/blob/38ba38c9/docs/ticket-pool.md) |
 | Atomic slots | Mutex inbox | Six limits broken | [defaults](../defaults.md#atomic-slots-against-the-mutex-inbox) |
 

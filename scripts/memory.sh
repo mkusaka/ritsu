@@ -47,16 +47,6 @@ if "$IRC11_VERUS" --cfg unrelated_wake_control "$model" >"$log" 2>&1 ||
 fi
 echo "Rejected treating an unrelated interrupt as a causal shutdown."
 
-model=crates/verus-memory/irc11/reclaim.rs
-"$IRC11_VERUS" "$model"
-if "$IRC11_VERUS" --cfg relaxed_control "$model" >"$log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$log" ||
-   ! grep -Fq 'cuts[j].end.contains(cuts[i].start)' "$log"; then
-    cat "$log" >&2
-    exit 1
-fi
-echo "iRC11 rejected final release without acquisition."
-
 model=crates/verus-memory/irc11/queue.rs
 "$IRC11_VERUS" "$model"
 if "$IRC11_VERUS" --cfg relaxed_control "$model" >"$log" 2>&1 ||

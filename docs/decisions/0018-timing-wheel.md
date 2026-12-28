@@ -16,7 +16,7 @@ Median ns for each timer, map / wheel:
 | 960 s | 1,000 | 78 / 95 | 70 / 112 | 39 / 162 | 62,736 / 4,417,008 |
 | 960 s | 100,000 | 140 / 156 | 135 / 199 | 42 / 194 | 6.2 / 28.5 million |
 
-**Decision.** Keep the map. The wheel stays in verus-memory without a user.
+**Decision.** Keep the map. The unused wheel was later removed with the other storage experiments.
 
 **Why.** The wheel is faster for short deadlines. It loses all phases with long ones,
 and it holds much more memory for few timers. It also rounds a deadline up to 1 ms.

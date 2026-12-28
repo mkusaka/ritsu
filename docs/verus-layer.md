@@ -93,10 +93,10 @@ verus-memory roots include Ritsu source.
 
 | Part | Reusable | Reason |
 | --- | --- | --- |
-| Data structures in verus-memory: Arena, slabs, BoxQueue, Strong, TimingWheel, oneshot | Yes, as ordinary Rust | Independent of Ritsu. The proof covers steps, not the public API |
+| Data structures in verus-memory: Arena, AdmissionDeque, ticket word | Yes, as ordinary Rust | Independent of Ritsu. The proof covers steps, not the public API |
 | Slot transitions and budget | Yes, with contracts | Small, generic, no Ritsu types |
 | temporal/service.rs, rank and handoff lemmas | Yes | Used by 16 files. Needs verus-tla |
-| irc11 queue and retry lemmas | With effort | Used by 34 and 17 files, but needs a source build of Verus |
+| irc11 queue and retry lemmas | With effort | Shared lemmas; need a source build of Verus |
 | Worker, fleet, admission and driver proofs | No | They describe Ritsu's scheduler |
 | Source checks and coverage | No | They name Ritsu functions and paths |
 | run-proofs.py | Yes | Only the lists at its top are specific |

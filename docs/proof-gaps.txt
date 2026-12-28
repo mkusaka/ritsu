@@ -134,6 +134,14 @@ model-only  crates/verus-async/temporal/connect.rs
 model-only  crates/verus-memory/irc11/queue.rs
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
 no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
+no-production  crates/verus-memory/src/box_steps.rs box_steps!
+no-production  crates/verus-memory/src/box_steps.rs mask_steps!
+no-production  crates/verus-memory/src/count_steps.rs
+no-production  crates/verus-memory/src/index_steps.rs index_steps!
+no-production  crates/verus-memory/src/oldest_steps.rs oldest_steps!
+no-production  crates/verus-memory/src/splice_steps.rs splice_steps!
+no-production  crates/verus-memory/src/strong_steps.rs retain_attempt!
+no-production  crates/verus-memory/src/ticket_steps.rs ticket_steps!
 no-proof  crates/ritsu-core-proto/src/marks.rs
 no-proof  crates/ritsu-core-proto/src/sys/alarm.rs
 no-proof  crates/ritsu-core-proto/src/timers.rs
@@ -147,7 +155,6 @@ no-proof  crates/verus-memory/src/shard.rs
 no-proof  crates/verus-memory/src/slab.rs
 no-proof  crates/verus-memory/src/strong.rs
 no-proof  crates/verus-memory/src/tickets.rs
-no-proof  crates/verus-memory/src/weak.rs
 no-source  crates/ritsu/proofs/process.rs
 no-source  crates/ritsu/proofs/shutdown.rs
 no-source  crates/verus-memory/irc11/message_passing.rs

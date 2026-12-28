@@ -23,23 +23,5 @@ crates/ritsu-macros/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu-tls/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu-ws/src/lib.rs  #![forbid(unsafe_code)]
 crates/verus-async/src/lib.rs  #![forbid(unsafe_code)]
-crates/verus-memory/src/atomic_slot.rs  #[allow(unsafe_code)]
-crates/verus-memory/src/atomic_slot.rs  unsafe fn replace_cell<T>(cell: &UnsafeCell<Option<T>>, next: Option<T>) -> Option<T> {
-crates/verus-memory/src/atomic_slot.rs  unsafe { cell.get().replace(next) }
-crates/verus-memory/src/atomic_slot_impl.rs  #[allow(unsafe_code)]
-crates/verus-memory/src/atomic_slot_impl.rs  unsafe impl<T: Send> Sync for AtomicSlot<T> {}
-crates/verus-memory/src/atomic_slot_impl.rs  #[allow(unsafe_code)]
-crates/verus-memory/src/atomic_slot_impl.rs  #[allow(unsafe_code)]
-crates/verus-memory/src/atomic_slot_steps.rs  let prior=unsafe { replace_cell(&$this.data,$next) };
-crates/verus-memory/src/box_queue.rs  #[allow(unsafe_code)]
-crates/verus-memory/src/box_queue.rs  box_extract!(value, unsafe { Box::from_raw(value) })
 crates/verus-memory/src/lib.rs  #![deny(unsafe_code)]
 crates/verus-memory/src/lib.rs  #![deny(unsafe_op_in_unsafe_fn)]
-crates/verus-memory/src/strong.rs  #[allow(unsafe_code)]
-crates/verus-memory/src/strong.rs  unsafe impl<T: Send + Sync> Send for Strong<T> {}
-crates/verus-memory/src/strong.rs  #[allow(unsafe_code)]
-crates/verus-memory/src/strong.rs  unsafe impl<T: Send + Sync> Sync for Strong<T> {}
-crates/verus-memory/src/strong.rs  #[allow(unsafe_code)]
-crates/verus-memory/src/strong.rs  unsafe { self.ptr.as_ref() }
-crates/verus-memory/src/strong.rs  #[allow(unsafe_code)]
-crates/verus-memory/src/strong.rs  unsafe { drop(Box::from_raw(raw)) },
