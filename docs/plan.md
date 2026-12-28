@@ -26,10 +26,12 @@ memory.
 | 2 | One [performance baseline](baseline.md) against Tokio, smol and Go | Done, and CI guards the counts. The HTTP rows of the [optimization list](optimization.md) are done as well, except the accept path |
 | 3 | Prototype started tasks that can move between workers, outside the runtime. A task normally resumes where it was woken, and an idle worker can take it. `spawn_local` serves futures that are not Send | Built, see the [report](task-core-report.md). Its missed limits are measured again, and its conditions are worked on |
 | 3a | [One specification, every check](checking.md): a development crate that derives model, linearizability, Loom, Shuttle, simulation and mutation tests | On main. Types without a specification remain in the list of its gate |
-| 4 | Adopt it with proofs, or keep pinned tasks. Then delete the storage types that neither design uses | Owner decides on the results |
+| 4 | Stage 1: close the gaps of the new core in its own crate, to the [goals of the owner](task-core.md#goals-for-stages-1-and-2). How workers sleep, wake and look after each other comes first, then the proof of shutdown | In progress |
+| 5 | Stage 2: offer it as a second backend behind a feature of `ritsu`, and run all tests and the soak test with both. The default stays | After stage 1 |
+| 6 | Make it the default, or drop it. Then delete the storage types that neither design uses | Owner decides on a new report |
 
 Pinning started tasks was the first step of the [design](design.md), not a final
-choice. **Until step 4, do not start new proofs that depend on tasks never
+choice. **Until step 6, do not start new proofs that depend on tasks never
 moving, or on storage types without a user in the runtime.** Upkeep of the present
 ones continues.
 
@@ -187,10 +189,11 @@ groups. Announce a large change here before it lands, and remove the row afterwa
 
 | Work | Paths |
 | --- | --- |
-| Misses and counts of the task core prototype | crates/ritsu-core-proto, perf/ |
-| Contracts for its idle protocol and event role | crates/ritsu-core-proto/src/duty*, proofs/watch.rs, then driver.rs |
-| Its timers, then Unix sockets, UDP and user operations | crates/ritsu-core-proto/src/driver.rs and sys |
-| What the cloud group left on its branch: reproduced faults first, then tests | Files that a fault concerns |
+| Sleep, wake and looks of the new core, and its measurements against Tokio | crates/ritsu-core-proto: duty, park, marks, runtime, state. perf/baseline |
+| Rules and proof of that design, then of shutdown | crates/ritsu-core-proto/src/duty.rs and proofs, together with the row above |
+| Several operations on one source, halves of a stream, buffered reads | crates/ritsu-core-proto: source, net, udp, unix |
+| JoinSet, groups, supervisor, abort handles, shield, limits of a scope | crates/ritsu-core-proto: scope, new modules |
+| Measurements with eight and more cores | perf/multicore |
 
 Open, inherited from the cloud group:
 

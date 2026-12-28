@@ -164,6 +164,33 @@ on drop instead. See [decision 0047](decisions.md#decisions).
 The size of the smallest stripped program is recorded, not judged. The owner expects
 to reduce it later. Ritsu has 453 KB now, smol 470 KB and Tokio 486 KB.
 
+## Goals for stages 1 and 2
+
+Set by the owner on 2026-12-28 with the approval of stages 1 and 2 of the [report](task-core-report.md#what-adoption-costs).
+The default core of `ritsu` does not change in them.
+
+- **The aim is to be better than Tokio in CPU, p99 and throughput, in every scenario.** That includes the load that one
+  worker could carry, where the CPU is 1.41 of Ritsu and Tokio is at 1.39.
+- **Help within about 1 ms stays promised.** No gain in CPU may be paid with a worse p99.
+- **Order:** first how workers sleep, wake each other and look after busy ones. The proof of shutdown waits until that
+  design stands. Work that does not depend on it, such as `JoinSet`, goes on beside it.
+- **Measurements with eight or more cores come early.**
+- A scenario that stays behind Tokio does not stop stage 2. Its cause and what was tried are written down, and the
+  owner gets a new report before the core becomes the default.
+
+Cells that are behind Tokio at the start, as ratios to the present core:
+
+| Cell | New core | Tokio |
+| --- | ---: | ---: |
+| CPU, 5,000 requests/s | 1.10 | 1.04 |
+| CPU, 20,000 requests/s, 64 connections | 1.04 | 0.99 |
+| CPU, 20,000 requests/s, all on one worker | 1.41 | 1.39 |
+| CPU, 20,000 requests/s, 1,000 connections | 1.04 | 1.04 |
+| p99, 1,000 busy connections, 64 bytes, two runs | 1.02 / 1.02 | 0.90 / 1.41 |
+| p99, 5,000 busy connections, two runs | 1.03 / 1.08 | 0.95 / 0.98 |
+| p99.9 beside turns of 100 µs, two runs | 2.3 / 1.8 | 1.1 / 0.8 |
+| Replies/s, all connections on one worker, two runs | 208,000 / 399,000 | 220,000 / 391,000 |
+
 ## Tests that exist before the first benchmark
 
 Generated histories of wake, poll, move, cancel, join, panic and drop, compared with
