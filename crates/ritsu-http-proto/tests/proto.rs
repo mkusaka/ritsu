@@ -865,3 +865,42 @@ fn received_fields_can_be_extended() {
         assert_eq!(fields.iter().last(), Some(("Added", &b"x"[..])));
     }
 }
+
+#[test]
+fn parse_errors_name_their_status_and_cause() {
+    use ParseError::*;
+    for (error, code) in [
+        (StartLineTooLong, 414),
+        (HeaderTooLong, 431),
+        (TooManyHeaders, 431),
+        (HeadTooLarge, 431),
+        (TrailersTooLarge, 431),
+        (UnsupportedTransferEncoding, 501),
+        (UnsupportedVersion, 505),
+        (InvalidHost, 400),
+        (InvalidChunkSize, 400),
+    ] {
+        assert_eq!(error.status().code(), code, "{error:?}");
+        assert!(error.to_string().contains(&format!("{error:?}")));
+    }
+}
+
+/// A parser is printed with its progress, but never with what it has received.
+#[test]
+fn a_printed_parser_keeps_secrets() {
+    let mut head = RequestParser::new(Limits::default());
+    head.parse(b"GET /?key=hunter2 HTTP/1.1\r\nCookie: hunter2")
+        .unwrap();
+    let head = format!("{head:?}");
+    assert!(head.contains("started: true"), "{head}");
+
+    let mut body = BodyDecoder::new(Framing::Chunked, Limits::default());
+    body.decode(b"1;key=hunter2", 1).unwrap();
+    let body = format!("{body:?}");
+    assert!(body.contains(" bytes)"), "{body}");
+
+    for text in [head, body] {
+        assert!(!text.contains("hunter2"), "{text}");
+        assert!(!text.contains("104, 117, 110"), "{text}");
+    }
+}

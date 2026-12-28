@@ -109,6 +109,8 @@ jobs:
       - run: |
           part=${PART:-$(($(date +%s) / 86400 % 7))}
           code=0
+          # A mutation can allocate without end, which once took the whole runner down.
+          ulimit -v 12000000
           cargo mutants --no-shuffle --shard "$part/7" -f "$SOURCES.rs" -f "$SOURCES/**/*.rs" \
             --test-package "$TESTS" --timeout 180 || code=$?
           # 2 and 3 are survivors and hangs, which the list decides about.

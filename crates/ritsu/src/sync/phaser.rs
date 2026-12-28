@@ -111,3 +111,22 @@ impl Drop for Party {
         self.step(true);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nobody_joins_after_the_last_phase_or_beyond_the_count() {
+        for (phase, parties) in [(u64::MAX, 1), (0, usize::MAX)] {
+            let phaser = Phaser::new();
+            *phaser.0.round.lock().unwrap() = Round {
+                phase,
+                parties,
+                arrived: 0,
+            };
+            assert!(phaser.register().is_none());
+            assert_eq!(phaser.registered(), parties);
+        }
+    }
+}
