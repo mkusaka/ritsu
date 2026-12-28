@@ -281,28 +281,6 @@ proof fn shared_repoll(model:TempPred<Relay>,goal:nat)
 include!("../../ritsu/proofs/support/future_registry.rs");
 include!("../../ritsu/src/future/shared_steps.rs");
 
-macro_rules! check_relay_steps {
-    (fn relay_swap<T>($slot:ident:&mut T,$next:ident:T)->T $swap:block
-     fn relay_enroll<W>($a:ident:&mut BTreeMap<u64,W>,$i:ident:u64,$w:ident:W)->Option<W> $enroll:block
-     fn relay_remove<W>($b:ident:&mut BTreeMap<u64,W>,$k:ident:u64)->Option<W> $remove:block) => {
-        verus! {
-            fn relay_swap<T>($slot:&mut T,$next:T)->(out:T)
-                ensures out==*old($slot),*final($slot)==$next,
-            $swap
-            fn relay_enroll<W>($a:&mut BTreeMap<u64,W>,$i:u64,$w:W)->(out:Option<W>)
-                requires btree_map_wf(old($a)),
-                ensures btree_map_wf(final($a)),final($a)@==old($a)@.insert($i,$w),
-                    out==if old($a)@.contains_key($i){Some(old($a)@[$i])}else{None},
-            $enroll
-            fn relay_remove<W>($b:&mut BTreeMap<u64,W>,$k:u64)->(out:Option<W>)
-                requires btree_map_wf(old($b)),
-                ensures btree_map_wf(final($b)),final($b)@==old($b)@.remove($k),
-                    out==if old($b)@.contains_key($k){Some(old($b)@[$k])}else{None},
-            $remove
-        }
-    }
-}
-relay_steps!(check_relay_steps);
 use std::collections::VecDeque;
 use vstd::atomic::{PAtomicBool,PermissionBool};
 

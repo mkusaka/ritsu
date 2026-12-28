@@ -80,6 +80,12 @@ fn main() {
         println!("{:?}", write.write_all(b"abc").await);
         println!("{:?} {bytes:?}", read.read_exact(&mut bytes).await);
     });
+    LocalExecutor::new().run_until(async {
+        let limit = std::num::NonZeroUsize::new(2).unwrap();
+        println!("{:?}", ritsu::future::buffered((0..5).map(|n| async move { n }), limit).await);
+        let sum = ritsu::future::shared(async { 6 * 7 });
+        println!("{} {}", sum.clone().await, sum.await);
+    });
     let limiter = ritsu::time::RateLimiter::new(
         std::num::NonZeroU32::new(2).unwrap(),
         std::time::Duration::from_millis(1),

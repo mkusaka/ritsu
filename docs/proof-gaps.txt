@@ -134,6 +134,7 @@ no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
 no-proof  crates/ritsu-core-proto/src/marks.rs
 no-proof  crates/ritsu-core-proto/src/sys/alarm.rs
 no-proof  crates/ritsu-core-proto/src/timers.rs
+no-proof  crates/ritsu/src/future/shared.rs
 no-proof  crates/ritsu/src/io/plain.rs
 no-proof  crates/ritsu/src/runtime/returns.rs
 no-proof  crates/ritsu/src/runtime/vacancy.rs

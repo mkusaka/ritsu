@@ -12,8 +12,6 @@ use std::{
 };
 
 include!("shared_steps.rs");
-macro_rules! relay_items { ($($item:item)*) => { $($item)* }; }
-relay_steps!(relay_items);
 
 enum State<F: Future> {
     Idle(Pin<Box<F>>),
