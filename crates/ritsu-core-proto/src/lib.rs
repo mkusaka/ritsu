@@ -23,6 +23,7 @@ mod marks;
 #[cfg(not(ritsu_model))]
 pub mod net;
 mod park;
+pub mod place;
 mod probe;
 #[cfg(not(ritsu_model))]
 #[path = "../../ritsu/src/process.rs"]
