@@ -8,7 +8,8 @@ as in Go. It is a crate of its own, and nothing in `ritsu` uses it.
 [missing features](#what-adoption-costs) and a proof for shutdown.
 
 **The strongest argument against it:** the present core is proved in more places, and it uses less CPU at a low, even
-load. Whoever has short tasks and no blocking calls gains little and pays 7 to 16% more CPU there, depending on the run. And speed with more than two workers is not verified, although that is what a core with moving tasks is for.
+load. Whoever has short tasks and no blocking calls gains little and pays 7 to 16% more CPU there, depending on the run. And with 8 and 12 busy workers its p99 is
+1.7 to 1.9 times that of Tokio and 3.4 to 4 times that of the present core.
 
 | What it does better | Ritsu now | New core | Tokio |
 | --- | ---: | ---: | ---: |
@@ -29,7 +30,21 @@ load. Whoever has short tasks and no blocking calls gains little and pays 7 to 1
 | p99 at 5,000 requests/s, in bursts | 1.10, earlier 0.95 and 0.35 | 1.19 | Unknown. It differs between the runs |
 | Start and join a local task, one at a time | 1.58 / 1.30 | 3.8 / 2.6 | Known: a turn of a task costs more instructions. With 1,000 at a time it is 1.19 / 0.90 |
 
-**Not known:** speed with more than two workers, and more, see the [list](#what-is-not-verified).
+**The largest gap comes with more workers.** 1,000 busy connections, 64 bytes, whole cores of one type of processor, three jobs that agree:
+
+| Workers | | Ritsu now | New core | Tokio |
+| ---: | --- | ---: | ---: | ---: |
+| 8 | p99 | 519 µs | **1,778 µs** | 946 µs |
+| 12 | p99 | 353 µs | **1,397 µs** | 795 µs |
+| 8 | p50 | 490 to 497 µs | 385 to 398 µs | 437 to 441 µs |
+| 8 | Speed against one worker | 8.2 to 8.7 | 7.3 to 7.7 | 7.5 |
+| 12 | Speed against one worker | 12.3 to 13.1 | 10.8 to 11.4 | 9.4 to 9.6 |
+
+It scales, and most requests are faster than with Tokio. But some take four to six times as long as the median. Over two seconds all
+connections get the same, so it is not a few that are slow for long. Queues that differ in length for a short time would explain it. That
+is a reading so far, their length was not measured. See [the run](multicore.md).
+
+**Not known:** see the [list](#what-is-not-verified).
 
 **A correction of 2026-12-28: every load with a fixed rate here is one of bursts.** The client slept with a timer that has steps of 1 ms. So
 at 20,000 requests/s about 20 arrive at once and at 5,000/s about 5, and then nothing until the next millisecond. This was noticed only
@@ -77,8 +92,8 @@ The rule was fixed before: a count agrees if the ranges overlap. That finds larg
 
 ## More than two workers
 
-**Speed is not verified.** No idle machine with eight or more cores was available. These are counts, and they allow no
-claim about scaling.
+Speed was measured in one closed load and a few small tests with 8 to 16 workers on one type of processor, see [above](#should-started-tasks-move-between-workers)
+and [the page about it](multicore.md). The counts below are older and allow no claim about speed.
 
 Counts for each operation, one Linux host with **two processors** for all workers,
 [run](https://github.com/mkusaka/ritsu/actions/runs/52197542035):
@@ -126,7 +141,7 @@ Counts for each operation, one Linux host with **two processors** for all worker
 
 | Subject | What is there instead |
 | --- | --- |
-| Speed with more than two workers | Counts on two processors |
+| Speed with more than two workers, beside one closed load and a few small tests on one type of processor | Counts on two processors. There is no verdict for 16 workers with sockets, because the client was the limit |
 | Waiting for locks, the event queue and the table of sources with many processors | Nothing |
 | Requests with a fixed rate that arrive one by one or at random | One run on whole cores with an earlier version. All other rows have bursts |
 | Times of the code on main | Times of two earlier versions and the comparison above. At 5,000 requests/s and for timers it does not hold |
@@ -172,4 +187,4 @@ Counts for each operation, one Linux host with **two processors** for all worker
 | Adopt this core? | Yes, steps 1 and 2. Decide about step 4 after both backends have run side by side |
 | Accept 10% more CPU at a low load for help within a millisecond? | Yes. Looking each 2 ms saves half a microsecond for each reply and breaks the limit of 2 ms for a waiting task |
 | Accept the other missed limits? | Yes. Tokio is no better in most of them. The exception is the CPU at a low load, which is the row above |
-| What would change my mind? | A measurement with eight or more workers in which the new core does not gain, or a fifth fault in the rules for sleeping |
+| What would change my mind? | If p99 with 8 and more workers cannot be brought below Tokio's without losing throughput, or a fifth fault in the rules for sleeping |

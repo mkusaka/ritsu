@@ -158,6 +158,9 @@ short turns get larger batches, and long turns still let events in after each on
 
 ### How it will be judged
 
+**Added on 2026-12-28, before run 2 was read:** rules 1 and 4 are final only after a cell with 8 busy workers. p99 there is 1.7 to 1.9 of
+Tokio's, and rule 4 makes the batches of events larger, which could add to it.
+
 Fixed before it is built. Rules 1 and 3 are judged first, without rule 2. Each judgement is two runs on GitHub's runners with
 two workers, six hosts and five rounds each, with Tokio, one worker and the present prototype in every round. Then 1, 2, 4, 8
 and 16 workers on machines with whole cores.

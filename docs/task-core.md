@@ -179,6 +179,10 @@ The default core of `ritsu` does not change in them. There is a
 - A scenario that stays behind Tokio does not stop stage 2. Its cause and what was tried are written down, and the
   owner gets a new report before the core becomes the default.
 
+**The two rows with 8 and 12 workers weigh more than any with two,** because such a core is made for many workers. They came on
+2026-12-28 from [a machine with whole cores](multicore.md). A change of the rules for sleeping, waking or looking is final only after a cell with 8
+busy workers.
+
 Cells that are behind Tokio at the start, as ratios to the present core. **Rows in requests/s are loads of bursts,** one each millisecond, see the
 [correction](task-core-report.md). With single requests the start is not known well enough for a row:
 
@@ -190,6 +194,8 @@ Cells that are behind Tokio at the start, as ratios to the present core. **Rows 
 | CPU, 20,000 requests/s, 1,000 connections | 1.04 | 1.04 |
 | p99, 1,000 busy connections, 64 bytes, two runs | 1.02 / 1.02 | 0.90 / 1.41 |
 | p99, 5,000 busy connections, two runs | 1.03 / 1.08 | 0.95 / 0.98 |
+| **p99, 1,000 busy connections, 8 workers** | 3.4 | 1.8 |
+| **p99, 1,000 busy connections, 12 workers** | 4.0 | 2.3 |
 | p99.9 beside turns of 100 µs, two runs | 2.3 / 1.8 | 1.1 / 0.8 |
 | Replies/s, all connections on one worker, two runs | 208,000 / 399,000 | 220,000 / 391,000 |
 | System calls for an accepted connection that ends at once | 13.8, then 10.5 | 7.0 |
