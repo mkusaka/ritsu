@@ -356,15 +356,17 @@ fn program(world: &World, mut rng: Rng, places: &[&[Place]], end: bool) {
 
 /// All places but those of the known faults below.
 const SOUND: [&[Place]; 1] = [&TURN];
+/// Without a shutdown. That one still waits for the driver, see below.
+const GOING: [&[Place]; 2] = [&TURN, &DRIVER];
 
 simulate!(tasks_go_on, (200, 4), CALM, |world, rng| program(
-    &world, rng, &SOUND, false
+    &world, rng, &GOING, false
 ));
 simulate!(a_shutdown_returns, (200, 4), CALM, |world, rng| program(
     &world, rng, &SOUND, true
 ));
 simulate_stalls!(tasks_go_on_with_stalls, (100, 4), CALM, |world, rng| {
-    program(&world, rng, &SOUND, false)
+    program(&world, rng, &GOING, false)
 });
 simulate_stalls!(
     a_shutdown_returns_with_stalls,
@@ -373,15 +375,6 @@ simulate_stalls!(
     |world, rng| { program(&world, rng, &SOUND, true) }
 );
 
-// Known: a task that woke itself in its turn is held by its worker while that looks at the driver.
-// Nobody else can take it, and a waker that stops there keeps it for good.
-simulate!(
-    #[should_panic(expected = "not kept: a task goes on while a worker is free")]
-    known_the_driver_hides_a_task,
-    (400, 4),
-    CALM,
-    |world, rng| program(&world, rng, &[&DRIVER], false)
-);
 // Known: whoever waits for a place is woken before the result of the task that ended is there.
 simulate!(
     #[should_panic(expected = "not kept: a task goes on while a worker is free")]
