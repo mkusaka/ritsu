@@ -22,9 +22,18 @@ rule 1 is 6fa2a78d, with it 969bbd0e.
 | Without rule 1 against Tokio, two cores | 1.12, 1.14 | 1.40, 1.22 | 1.17 |
 | The same core against itself, one worker | 0.97, 1.03 | 0.99, 0.97 | 1.01 |
 
-- The second worker costs the new core CPU on whole cores too, so this is not a
-  property of hardware threads. Tokio does not pay it.
+- With single requests the second worker costs the new core CPU on whole cores
+  too, and on the Xeon as much as on two threads of one core. Tokio does not pay
+  it.
 - Rule 1 saved nothing here, on one core or on two.
+- **This does not explain the result on GitHub's runners.** The client here sends
+  every request when it is due, so single requests arrive. The client of
+  perf/baseline sleeps with a timer of 1 ms, so about 20 arrive at once at 20,000
+  requests/s. Then a second worker takes a part of the burst, which rule 1 is
+  aimed at. The two measurements differ in the load and in the cores. Bursts on
+  whole cores were not measured.
+- p50 on both Neoverse-N1 jobs is 1.42 with rule 1 and 1.12 and 1.07 without, against one
+  worker. Rule 1 has it in every round. The cause is not known.
 - At 20,000 requests/s the second worker is clearly dearer only on Neoverse-N1,
   with 1.42 and 1.27. Tokio has 1.18 and 1.10 there.
 - The planned three jobs for each processor were not reached, because the
