@@ -24,10 +24,13 @@ use crate::{
         Event,
     },
 };
-use std::{io, sync::Arc, task::Waker, time::Instant};
+use std::{collections::BTreeMap, io, sync::Arc, task::Waker, time::Instant};
 
 pub(crate) use crate::timers::Alarm;
-use crate::{source::Readiness, timers::Timers};
+use crate::{
+    source::{Place, Readiness},
+    timers::Timers,
+};
 
 /// The sleep of a worker that does not wait in the event queue.
 #[cfg(not(any(ritsu_model = "shuttle", all(not(ritsu_model), target_os = "macos"))))]
@@ -113,6 +116,8 @@ pub(crate) struct Driver {
     timers: Timers<Use>,
     bells: Box<[OwnLine<Bell>]>,
     closed: AtomicBool,
+    /// Where sources went on after this was closed, by their keys here.
+    moved: Mutex<BTreeMap<u64, Arc<Place>>>,
 }
 
 /// Memory that one worker uses again and again.
@@ -147,7 +152,12 @@ impl Driver {
                 .map(|_| Bell::new().map(OwnLine))
                 .collect::<io::Result<_>>()?,
             closed: AtomicBool::new(false),
+            moved: Mutex::default(),
         })
+    }
+
+    pub(crate) fn moved(&self) -> MutexGuard<'_, BTreeMap<u64, Arc<Place>>> {
+        self.moved.lock().unwrap()
     }
 
     fn sources(&self) -> MutexGuard<'_, Sources> {

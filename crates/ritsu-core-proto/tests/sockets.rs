@@ -592,3 +592,53 @@ fn an_operation_of_a_user_can_leave_data_behind() {
         client.read_exact(&mut [0; 2]).unwrap();
     });
 }
+
+#[test]
+fn sockets_outlive_their_runtimes() {
+    let runtime = || Builder::new(2).build().unwrap();
+    let (near, mut far) = std_unix::UnixStream::pair().unwrap();
+    near.set_nonblocking(true).unwrap();
+    let io = Io::new(near);
+    let read = || {
+        io.read_with(|mut near| {
+            let mut byte = [0];
+            near.read(&mut byte).map(|count| (count, byte[0]))
+        })
+    };
+    // Both began on the first runtime and still wait when it ends, and again when the next one does.
+    let (mut first, mut second, mut given_up) = (read(), read(), read());
+    for _ in 0..3 {
+        runtime().block_on(poll_fn(|cx| {
+            for one in [&mut first, &mut second, &mut given_up] {
+                assert!(Pin::new(one).poll(cx).is_pending());
+            }
+            Poll::Ready(())
+        }));
+    }
+    drop(given_up);
+    runtime().block_on(async {
+        let write = async {
+            sleep(Duration::from_millis(5)).await;
+            far.write_all(&[7, 8]).unwrap();
+        };
+        let both = ritsu::future::try_join(&mut first, &mut second);
+        let (Ok((one, two)), ()) = ritsu::future::join(both, write).await else {
+            panic!("a read failed");
+        };
+        let mut both = [one, two];
+        both.sort();
+        assert_eq!(both, [(1, 7), (1, 8)]);
+    });
+    // A runtime that has ended takes nothing, and nothing hangs.
+    let ended = runtime();
+    let spawner = ended.spawner();
+    ended.block_on(poll_fn(|cx| {
+        assert!(Pin::new(&mut read()).poll(cx).is_pending());
+        Poll::Ready(())
+    }));
+    drop((ended, spawner));
+    runtime().block_on(async {
+        drop(far);
+        assert_eq!(read().await.unwrap(), (0, 0));
+    });
+}

@@ -63,6 +63,9 @@ pub(crate) type Readiness = readiness::Readiness<Waker>;
 /// The kernel watches open files and not descriptors. If somebody may have a duplicate, the driver
 /// tells it to stop when this is dropped, which costs a system call. That is so for every
 /// source that comes from a user.
+///
+/// It can outlive its runtime. The next operation that would block then adds it to the runtime
+/// where it is polled.
 pub struct Io<S: Watch> {
     source: S,
     place: OnceLock<Place>,
@@ -70,7 +73,7 @@ pub struct Io<S: Watch> {
     shared: bool,
 }
 
-struct Place {
+pub(crate) struct Place {
     home: Shared<Home>,
     key: u64,
     readiness: Arc<Readiness>,
@@ -140,7 +143,55 @@ impl<S: Watch> Io<S> {
     fn place(&self) -> io::Result<&Place> {
         match self.place.get() {
             Some(place) => Ok(place),
-            None => self.enter(),
+            None => {
+                self.enter(|place| self.place.set(place).is_ok())?;
+                // Without a place the runtime has ended before the closure ran.
+                let place = self.place.get();
+                place.ok_or_else(|| io::Error::other("the runtime has ended"))
+            }
+        }
+    }
+
+    /// The place after one whose runtime has ended. Operations can still use the old one, so it
+    /// stays, and the ended driver knows the next one. Then a source needs no memory for this.
+    #[cold]
+    fn place_after(&self, old: &Place) -> io::Result<Arc<Place>> {
+        // Held while the source is added, so there is only one. The next driver never locks this.
+        let mut moved = old.home.shared.driver.moved();
+        if let Some(place) = moved.get(&old.key) {
+            return Ok(place.clone());
+        }
+        let mut next = None;
+        self.enter(|place| {
+            next = Some(Arc::new(place));
+            true
+        })?;
+        let next = next.ok_or_else(|| io::Error::other("the runtime has ended"))?;
+        moved.insert(old.key, next.clone());
+        Ok(next)
+    }
+
+    /// The driver has forgotten a source that the kernel refused.
+    fn leave(&self, place: &Place) {
+        if place.readiness.is_broken() {
+            return;
+        }
+        let driver = &place.home.shared.driver;
+        // The descriptor is still open here, and is closed right after this.
+        if self.shared {
+            driver.remove_with(place.key, |queue| self.source.forget(queue));
+        } else {
+            driver.remove(place.key);
+        }
+    }
+
+    #[cold]
+    fn leave_later_ones(&self, first: &Place) {
+        let after = |place: &Place| place.home.shared.driver.moved().remove(&place.key);
+        let mut next = after(first);
+        while let Some(place) = next {
+            self.leave(&place);
+            next = after(&place);
         }
     }
 
@@ -156,7 +207,7 @@ impl<S: Watch> Io<S> {
     /// Several first uses can come at once. The one that stores its place tells the kernel, and
     /// the others use that place.
     #[cold]
-    fn enter(&self) -> io::Result<&Place> {
+    fn enter(&self, set: impl FnOnce(Place) -> bool) -> io::Result<()> {
         let (home, _) = runtime::nearest()?;
         let readiness = Arc::<Readiness>::default();
         // A new stream can nearly always be written. If not, the first try says so.
@@ -171,7 +222,7 @@ impl<S: Watch> Io<S> {
                 key,
                 readiness: readiness.clone(),
             };
-            first = self.place.set(place).is_ok();
+            first = set(place);
             if !first {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
@@ -188,11 +239,7 @@ impl<S: Watch> Io<S> {
             }
             return Err(error);
         }
-        match self.place.get() {
-            Some(place) => Ok(place),
-            // The runtime has ended before the closure ran.
-            None => Err(io::Error::other("the runtime has ended")),
-        }
+        Ok(())
     }
 
     /// Run an operation when the source is ready, until it does not block.
@@ -219,8 +266,9 @@ impl<S: Watch> Io<S> {
         is_drained: impl Fn(&usize) -> bool,
         operation: impl FnMut(&S) -> io::Result<usize>,
     ) -> Poll<io::Result<usize>> {
-        let wait =
-            |readiness: &Readiness, waker: &Waker| readiness.wait_alone(side, || waker.clone());
+        let wait = |readiness: &Arc<Readiness>, waker: &Waker| {
+            readiness.wait_alone(side, || waker.clone())
+        };
         self.poll_until(context, side, wait, operation, is_drained)
     }
 
@@ -234,8 +282,9 @@ impl<S: Watch> Io<S> {
         side: Side,
         operation: impl FnMut(&S) -> io::Result<R>,
     ) -> Poll<io::Result<R>> {
-        let wait =
-            |readiness: &Readiness, waker: &Waker| readiness.wait_alone(side, || waker.clone());
+        let wait = |readiness: &Arc<Readiness>, waker: &Waker| {
+            readiness.wait_alone(side, || waker.clone())
+        };
         self.poll_until(context, side, wait, operation, |_| false)
     }
 
@@ -265,7 +314,7 @@ impl<S: Watch> Io<S> {
         &self,
         context: &mut Context<'_>,
         side: Side,
-        wait: impl FnMut(&Readiness, &Waker) -> bool,
+        wait: impl FnMut(&Arc<Readiness>, &Waker) -> bool,
         operation: impl FnMut(&S) -> io::Result<R>,
         is_drained: impl Fn(&R) -> bool,
     ) -> Poll<io::Result<R>> {
@@ -280,7 +329,7 @@ impl<S: Watch> Io<S> {
         &self,
         waker: &Waker,
         side: Side,
-        mut wait: impl FnMut(&Readiness, &Waker) -> bool,
+        mut wait: impl FnMut(&Arc<Readiness>, &Waker) -> bool,
         mut operation: impl FnMut(&S) -> io::Result<R>,
         is_drained: impl Fn(&R) -> bool,
     ) -> Poll<io::Result<R>> {
@@ -296,9 +345,11 @@ impl<S: Watch> Io<S> {
                 }
             }
         }
-        let place = self.place()?;
-        let readiness = &place.readiness;
+        let first = self.place()?;
+        let mut moved = None;
         loop {
+            let place = moved.as_deref().unwrap_or(first);
+            let readiness = &place.readiness;
             let Some(seen) = readiness.may_try(side) else {
                 if wait(readiness, waker) {
                     return Poll::Pending;
@@ -317,7 +368,10 @@ impl<S: Watch> Io<S> {
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     if place.home.shared.driver.is_closed() {
-                        return Poll::Ready(Err(io::Error::other("the runtime has ended")));
+                        // It counts as ready for good, so every later poll comes here too.
+                        let next = self.place_after(place)?;
+                        moved = Some(next);
+                        continue;
                     }
                     readiness.nothing_left(side, seen);
                 }
@@ -336,17 +390,12 @@ impl<S: Watch + std::fmt::Debug> std::fmt::Debug for Io<S> {
 
 impl<S: Watch> Drop for Io<S> {
     fn drop(&mut self) {
-        if let Some(place) = self.place.take() {
-            // The driver has forgotten a source that the kernel refused.
-            if !place.readiness.is_broken() {
-                let driver = &place.home.shared.driver;
-                // The descriptor is still open here, and is closed right after this.
-                if self.shared {
-                    driver.remove_with(place.key, |queue| self.source.forget(queue));
-                } else {
-                    driver.remove(place.key);
-                }
-            }
+        let Some(first) = self.place.take() else {
+            return;
+        };
+        self.leave(&first);
+        if first.home.shared.driver.is_closed() {
+            self.leave_later_ones(&first);
         }
     }
 }
@@ -359,6 +408,8 @@ pub struct Operation<'a, S: Watch, F> {
     side: Side,
     /// Its place among those that wait, once it had to.
     ticket: Option<Ticket>,
+    /// Where they wait, if the source has moved to another runtime.
+    moved: Option<Arc<Readiness>>,
 }
 
 // The operation is never pinned.
@@ -371,13 +422,15 @@ impl<'a, S: Watch, F> Operation<'a, S, F> {
             run,
             side,
             ticket: None,
+            moved: None,
         }
     }
 
     /// Done or given up.
     fn leave(&mut self) {
-        if let (Some(ticket), Some(place)) = (self.ticket.take(), self.io.place.get()) {
-            place.readiness.leave(ticket);
+        if let (Some(ticket), Some(first)) = (self.ticket.take(), self.io.place.get()) {
+            let readiness = self.moved.as_ref().unwrap_or(&first.readiness);
+            readiness.leave(ticket);
         }
     }
 }
@@ -387,12 +440,20 @@ impl<S: Watch, R, F: FnMut(&S) -> io::Result<R>> Future for Operation<'_, S, F> 
 
     fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<R>> {
         let this = &mut *self;
-        let (side, ticket) = (this.side, &mut this.ticket);
-        let wait =
-            |readiness: &Readiness, waker: &Waker| readiness.wait(side, ticket, || waker.clone());
-        let result = ready!(this
-            .io
-            .poll_until(context, side, wait, &mut this.run, |_| false));
+        let (side, io) = (this.side, this.io);
+        let (ticket, moved) = (&mut this.ticket, &mut this.moved);
+        let wait = |readiness: &Arc<Readiness>, waker: &Waker| {
+            let first = &io.place.get().expect("it has a place by now").readiness;
+            let old = moved.as_ref().unwrap_or(first);
+            if !Arc::ptr_eq(old, readiness) {
+                if let Some(ticket) = ticket.take() {
+                    old.leave(ticket);
+                }
+                *moved = Some(readiness.clone());
+            }
+            readiness.wait(side, ticket, || waker.clone())
+        };
+        let result = ready!(io.poll_until(context, side, wait, &mut this.run, |_| false));
         this.leave();
         Poll::Ready(result)
     }

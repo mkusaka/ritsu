@@ -747,6 +747,19 @@ of this repository run on them without a change, also WebSocket over TLS.
 - A half waits alone, so a `PollState` stays empty. After it is dropped, the task can be woken once for nothing.
 - `ritsu::time` still runs on the timers of `ritsu` there, not on those of the new core.
 
+#### A source that outlives its runtime
+
+As in `ritsu`, a socket can go on in another runtime once its own has ended. The end wakes everything that waits. The
+next operation that would block then registers the socket in the runtime where it is polled.
+
+- **The old place stays, and the driver of the ended runtime knows the next one.** Another task can still use the old one, so
+  replacing it would need a lock for every operation. Each runtime that ended costs an entry in a table and one more try of
+  the kernel for each poll, until the socket is dropped. The socket also keeps the memory of that runtime, as before.
+- The normal path is the same: only a try that would block asks whether the runtime has ended, and it did so before.
+- A source takes no more bytes, and the future of a shared operation 8. A first version kept the next place in the source, which
+  took 16 bytes for each socket.
+- A [test](../crates/ritsu-core-proto/tests/sockets.rs) lets two operations begin on one runtime, wait in two more and end in a fourth.
+
 ### Signals and child processes
 
 `ritsu_core_proto::signal` and `process` are the files of `ritsu`, compiled here by their paths. They reach the driver
@@ -759,8 +772,8 @@ in [cases](../crates/ritsu/tests/cases) run on both cores, except two that ask w
 | Exit of a child | A pidfd on Linux, and the signal SIGCHLD where there is none |
 | Pipes of a child | Each end |
 
-- **A source belongs to the runtime in which it first waited.** In `ritsu` a source can go on in another executor. Here
-  an operation fails once that runtime has ended, and outside of any runtime one that would block is an error.
+- **A source belongs to the runtime in which it first waited** until that has ended. See
+  [below](#a-source-that-outlives-its-runtime). Outside of any runtime an operation that would block is an error.
 - An end of a pipe can go to another child. So the driver tells the kernel to forget it.
 
 ### Blocking jobs, files and io_uring

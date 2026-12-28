@@ -202,6 +202,7 @@ row itself only when new evidence confirms or refines it.
 | 0168 | 2026-12-29 | New core: a busy worker looks for events after 64 turns or after a turn above 50 µs, and no longer after 50 µs | rejected | p99 with 1,000 and 5,000 connections is 0.89 and 0.93, but with 64 connections it is 1.18 and replies/s are 0.96 on twelve hosts. | [run 2](task-core-balance.md#run-2-the-result) |
 | 0169 | 2026-12-29 | New core: a task that woke itself is queued before wakers of the program are called | adopted | A waker that blocked kept it from every other worker for as long as it blocked; the lock is taken only if a look has brought something. | [code](../crates/ritsu-core-proto/src/runtime.rs) |
 | 0170 | 2026-12-29 | New core: `spawn_eager`, which runs the first turn of a task inside of the caller | rejected | A trial saves 51 to 60% of the instructions for a task that never waits but 3 to 4% for one that does, and no place in our crates gains clearly; a user with many children that mostly have their answer at once would reopen it. | [design](task-core-eager.md) |
+| 0166 | 2026-12-29 | New core: a socket whose runtime has ended registers where it is polled next, and its old place stays | adopted | `ritsu` allows it, and a place that can be replaced would need a lock for each operation, while the table of the ended driver costs nothing for a source that stays. | [rules](task-core-prototype.md#a-source-that-outlives-its-runtime) |
 
 ## Sources that disagree
 
