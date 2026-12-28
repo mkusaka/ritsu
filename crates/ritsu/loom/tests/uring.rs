@@ -6,6 +6,66 @@ use loom::thread;
 mod state;
 use state::Gate;
 
+#[path = "../../src/uring/wake.rs"]
+mod wake;
+
+// The mutex represents channel publication; the bit represents an unread
+// eventfd count (poll is level triggered). A close must wake even with no job.
+fn sleep_race(send: bool, close: bool, check_before_arm: bool) {
+    loom::model(move || {
+        let sleep = Arc::new(wake::Sleep::default());
+        let inbox = Arc::new(loom::sync::Mutex::new((false, false)));
+        let publish = |closing: bool| {
+            let inbox = inbox.clone();
+            let sleep = sleep.clone();
+            thread::spawn(move || {
+                {
+                    let mut queue = inbox.lock().unwrap();
+                    if closing {
+                        queue.1 = true;
+                    } else if !queue.1 {
+                        queue.0 = true;
+                    } else {
+                        return false;
+                    }
+                }
+                sleep.take()
+            })
+        };
+        let sender = send.then(|| publish(false));
+        let closer = close.then(|| publish(true));
+        let ready = || {
+            let closed = inbox.lock().unwrap().1;
+            closed || inbox.lock().unwrap().0
+        };
+        let parked = if check_before_arm {
+            let stale = ready();
+            sleep.arm(|| stale)
+        } else {
+            sleep.arm(ready)
+        };
+        let mut readable = false;
+        for job in sender.into_iter().chain(closer) {
+            readable |= job.join().unwrap();
+        }
+        assert!(ready());
+        assert!(!parked || readable, "lost inbox wake");
+    });
+}
+
+#[test]
+fn refill_send_close_and_sleep() {
+    sleep_race(true, false, false);
+    sleep_race(false, true, false);
+    sleep_race(true, true, false);
+}
+
+#[test]
+#[should_panic(expected = "lost inbox wake")]
+fn refill_check_before_arm_loses_send() {
+    sleep_race(true, false, true);
+}
+
 #[test]
 fn cancellation_and_dispatch_have_exactly_one_winner() {
     loom::model(|| {

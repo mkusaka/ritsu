@@ -142,6 +142,7 @@ no-proof  crates/ritsu/src/io/plain.rs
 no-proof  crates/ritsu/src/runtime/returns.rs
 no-proof  crates/ritsu/src/runtime/vacancy.rs
 no-proof  crates/ritsu/src/timed/condvar.rs
+no-proof  crates/ritsu/src/uring/wake.rs
 no-proof  crates/verus-memory/src/shard.rs
 no-proof  crates/verus-memory/src/slab.rs
 no-proof  crates/verus-memory/src/slot.rs
