@@ -6,6 +6,10 @@ license = "MIT OR Apache-2.0"
 description = "Prototype of a task core whose started tasks can move between workers"
 publish = false
 
+[lib]
+# The only examples are in files of ritsu, name it and run there.
+doctest = false
+
 [features]
 # Variants to compare. Each replaces one part and is chosen when the crate is built.
 # The latest task that a worker woke runs before the others, three times in a row at most.
@@ -29,7 +33,9 @@ pin-project-lite = "0.2"
 ritsu = { path = "../ritsu", features = ["internals"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-rustix = { version = "1", features = ["event", "fs", "net", "time"] }
+rustix = { version = "1", features = ["event", "fs", "net", "process", "time"] }
+# For signals and child processes, as in ritsu.
+signal-hook = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 ritsu-check = { path = "../ritsu-check" }
@@ -37,6 +43,7 @@ ritsu-core-loom = { path = "models/loom" }
 ritsu-core-shuttle = { path = "models/shuttle" }
 loom = "0.7.3"
 shuttle = "0.9.12"
+signal-hook = { version = "0.4", default-features = false }
 
 # Verus sets verus_only while it verifies. The models set ritsu_model, see src/sys.rs.
 [lints.rust]

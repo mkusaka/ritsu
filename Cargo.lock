@@ -1111,6 +1111,7 @@ dependencies = [
  "ritsu-core-shuttle",
  "rustix",
  "shuttle",
+ "signal-hook",
 ]
 
 [[package]]

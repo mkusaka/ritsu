@@ -143,6 +143,15 @@ impl<S: Watch> Io<S> {
         }
     }
 
+    /// Watch the source now if this runs inside of a runtime.
+    #[cfg(not(ritsu_model))]
+    pub(crate) fn watch_if_possible(&self) -> io::Result<()> {
+        if runtime::nearest().is_ok() {
+            self.place()?;
+        }
+        Ok(())
+    }
+
     /// Several first uses can come at once. The one that stores its place tells the kernel, and
     /// the others use that place.
     #[cold]
@@ -296,6 +305,12 @@ impl<S: Watch> Io<S> {
                 Err(error) => return Poll::Ready(Err(error)),
             }
         }
+    }
+}
+
+impl<S: Watch + std::fmt::Debug> std::fmt::Debug for Io<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Io").field(&self.source).finish()
     }
 }
 

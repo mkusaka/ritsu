@@ -1,0 +1,57 @@
+//! The names of `ritsu` that its own tests use, for the new core.
+#![allow(dead_code, unused_imports)]
+pub use ritsu::{future, io, time};
+use ritsu_core_proto::{
+    group::TaskGroup,
+    runtime::{self, Builder},
+    task::{Handle, JoinError},
+};
+pub use ritsu_core_proto::{process, signal};
+use std::{convert::Infallible, future::Future, io::Result, sync::OnceLock};
+
+/// The tests make a new executor for each step and go on with the same signal or child. A source of
+/// the new core stays with the runtime in which it first waited, so all steps share one.
+pub struct LocalExecutor(&'static runtime::Runtime);
+impl LocalExecutor {
+    pub fn new() -> Self {
+        static SHARED: OnceLock<runtime::Runtime> = OnceLock::new();
+        Self(SHARED.get_or_init(|| Builder::new(2).build().unwrap()))
+    }
+    pub fn run_until<F: Future>(&self, future: F) -> F::Output {
+        self.0.block_on(future)
+    }
+}
+
+pub struct Runtime(runtime::Runtime);
+impl Runtime {
+    pub fn new(workers: usize, _: usize) -> Result<Self> {
+        Builder::new(workers).build().map(Self)
+    }
+    pub fn spawn<F>(&self, future: F) -> std::result::Result<Handle<F::Output>, Infallible>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        Ok(self.0.spawn(future))
+    }
+    pub fn group<T: Send + 'static>(&self) -> Group<T> {
+        Group(self.0.group())
+    }
+    pub fn shutdown(self) {
+        self.0.shutdown(std::time::Duration::from_secs(60)).unwrap();
+    }
+}
+
+pub struct Group<T>(TaskGroup<T>);
+impl<T: Send + 'static> Group<T> {
+    pub fn spawn<F>(&mut self, future: F) -> std::result::Result<(), Infallible>
+    where
+        F: Future<Output = T> + Send + 'static,
+    {
+        self.0.spawn(future);
+        Ok(())
+    }
+    pub async fn join_all(self) -> Vec<std::result::Result<T, JoinError>> {
+        self.0.join_all().await
+    }
+}

@@ -10,16 +10,29 @@ mod base;
 mod datagram;
 mod driver;
 mod duty;
+#[cfg(not(ritsu_model))]
+mod future {
+    //! The names that the files of `ritsu` use, see `io`.
+    pub(crate) use crate::base::{race, try_join};
+}
 pub mod group;
+#[cfg(not(ritsu_model))]
+mod io;
 pub mod local;
 mod marks;
 #[cfg(not(ritsu_model))]
 pub mod net;
 mod park;
+#[cfg(not(ritsu_model))]
+#[path = "../../ritsu/src/process.rs"]
+pub mod process;
 pub mod readiness;
 pub mod room;
 pub mod runtime;
 pub mod scope;
+#[cfg(not(ritsu_model))]
+#[path = "../../ritsu/src/signal.rs"]
+pub mod signal;
 mod slab;
 pub mod source;
 #[cfg(not(ritsu_model))]
@@ -34,3 +47,20 @@ pub mod udp;
 #[cfg(not(ritsu_model))]
 pub mod unix;
 mod waiters;
+
+/// For the unit tests of the files of `ritsu`.
+#[cfg(all(test, not(ritsu_model)))]
+mod time {
+    pub(crate) use crate::base::timeout;
+}
+#[cfg(all(test, not(ritsu_model)))]
+struct LocalExecutor(runtime::Runtime);
+#[cfg(all(test, not(ritsu_model)))]
+impl LocalExecutor {
+    fn new() -> Self {
+        Self(runtime::Builder::new(1).build().unwrap())
+    }
+    fn run_until<F: std::future::Future>(&self, future: F) -> F::Output {
+        self.0.block_on(future)
+    }
+}

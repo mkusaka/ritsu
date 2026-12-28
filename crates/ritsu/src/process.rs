@@ -44,6 +44,8 @@ use std::{
     process::{ExitStatus, Output, Stdio},
 };
 
+// The new core compiles this file by its path, and then a plain `mod` looks elsewhere.
+#[path = "process/orphan.rs"]
 mod orphan;
 
 /// Bytes requested by one step of `read_to_end`.

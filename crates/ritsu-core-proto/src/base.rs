@@ -1,7 +1,7 @@
 //! All that this crate takes from `ritsu`, and the only place that names it. When this core
 //! becomes a module of `ritsu`, these paths change and nothing else.
-#[cfg(not(ritsu_model))]
-pub(crate) use ritsu::io::{append_from, AsyncRead, AsyncWrite, PollRead, PollState, PollWrite};
+#[cfg(all(test, not(ritsu_model)))]
+pub(crate) use ritsu::time::timeout;
 /// Names in the interface of this crate.
 pub use ritsu::{
     blocking,
@@ -22,4 +22,9 @@ pub(crate) use ritsu::{
     },
     time::Clock,
     Cancelled,
+};
+#[cfg(not(ritsu_model))]
+pub(crate) use ritsu::{
+    future::{race, try_join},
+    io::{append_from, AsyncRead, AsyncWrite, PollRead, PollState, PollWrite, Transfer},
 };

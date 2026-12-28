@@ -576,6 +576,22 @@ of this repository run on them without a change, also WebSocket over TLS.
 - A half waits alone, so a `PollState` stays empty. After it is dropped, the task can be woken once for nothing.
 - `ritsu::time` still runs on the timers of `ritsu` there, not on those of the new core.
 
+### Signals and child processes
+
+`ritsu_core_proto::signal` and `process` are the files of `ritsu`, compiled here by their paths. They reach the driver
+only through `Async`, for which [io.rs](../crates/ritsu-core-proto/src/io.rs) has the few methods that they use. Their tests
+in [cases](../crates/ritsu/tests/cases) run on both cores, except two that ask whether the thread of the old driver ends.
+
+| Part | Source in the driver |
+| --- | --- |
+| Signal | The read end of a socket pair for each listener. The handler writes a byte to the other end |
+| Exit of a child | A pidfd on Linux, and the signal SIGCHLD where there is none |
+| Pipes of a child | Each end |
+
+- **A source belongs to the runtime in which it first waited.** In `ritsu` a source can go on in another executor. Here
+  an operation fails once that runtime has ended, and outside of any runtime one that would block is an error.
+- An end of a pipe can go to another child. So the driver tells the kernel to forget it.
+
 ### A fault in the first version
 
 macOS CI showed it once: a task that was queued during a long turn waited for the end of
