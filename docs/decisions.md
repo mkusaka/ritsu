@@ -194,6 +194,7 @@ row itself only when new evidence confirms or refines it.
 | 0160 | 2026-12-28 | New core: a thread beside the workers serves sockets and timers while all workers are blocked | open | Without it a turn that waits for a timer of its own runtime never ends if all workers are blocked; about 0.06% of one processor under load is an estimate. | [design](task-core-blocked.md#part-1-a-lookout-for-sockets-and-timers) |
 | 0161 | 2026-12-28 | New core: more workers start by themselves while all are blocked | open | It would run tasks that wait in every other design, but workers that come and go need the largest part of a new proof. | [design](task-core-blocked.md#part-2-spare-workers-for-tasks) |
 | 0162 | 2026-12-28 | One queue for the readers and writers of RwLock, in place of a semaphore and a second wait for the readers | adopted | A read that was woken and only kept held up all other readers, unlike in Tokio, and now holds one share. A read and its release take 2 lock operations and not 3, a write 2 and not 4, and a handover to ten readers 11 and not 32. | [shares](primitives.md#shares-of-rwlock) |
+| 0163 | 2026-12-28 | Wake one waiting sender for each place that is freed | rejected | A kept send would then hold one place and not stop all others that wait, as in Tokio. A drain of ten places costs the same 10 wakes, but with 10 senders and one receiver 1,000 messages need 997 wakes and not 581, and with 32 senders and 4 receivers 1,001 and not 548. | [counts](fair-queue.md#one-waiting-sender-after-another) |
 
 ## Sources that disagree
 

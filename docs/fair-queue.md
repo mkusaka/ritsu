@@ -422,6 +422,33 @@ receive the committed wake. The proof models the two lock acquisitions
 and assumes the guarded callback adapter returns. A regression accepts
 the value from the old waker's destructor and then panics.
 
+## One waiting sender after another
+
+A receive wakes a sender only if the queue was full. Each sender that was served wakes the
+next one while there is room. So a send that was woken and is only kept stops all others that
+wait, also with many places free. Tokio gives each free place to one waiting sender.
+
+One wake for each place that is freed was tried on 2026-12-28. The proof would allow it: `demand` would then
+be the number of free places for senders as well, as it is the number of values for receivers. The
+order of the senders stays the same. If ten places are drained while ten senders wait, both ways need ten
+wakes and ten polls, and the ten senders run in one round and not in ten.
+
+But under a steady load with more senders than receivers it costs more. Today a new send
+often finds a free place and never waits. With a wake for each place, nearly each message
+wakes a sender, and a new send can still take the place before it runs. Polls and wakes for 1,000
+messages in a deterministic load, before and with a wake for each place:
+
+| Senders, receivers | Places | Polls | Wakes |
+| --- | --- | --- | --- |
+| 10, 1 | 10 | 2,581 to 2,997 | 581 to 997 |
+| 10, 1 | 64 | 2,479 to 2,997 | 478 to 997 |
+| 32, 4 | 10 | 2,548 to 3,001 | 548 to 1,001 |
+| 32, 4, half of the steps with a call that does not wait | 64 | 1,634 to 2,295 | 310 to 995 |
+| 32, 32 | 4 | 3,387 to 3,863 | 1,386 to 1,863 |
+| 32, 32 | 10 | 2,224 to 2,223 | 223 to 223 |
+
+So the chain stays, and `send` documents what a kept future does. These are counts, not times.
+
 ## Broadcast disposal
 
 The cursor destructor is amenable to direct verification at two cuts.

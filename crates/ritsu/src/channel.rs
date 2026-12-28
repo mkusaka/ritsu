@@ -796,9 +796,10 @@ impl<T> Sender<T> {
     /// Dropping the future before it completes discards the unsent value. To
     /// keep the value, use [`Sender::try_send`].
     ///
-    /// Freed capacity wakes one waiting sender. A pending send that is neither
-    /// polled nor dropped can delay other senders in the same way as described
-    /// for [`Receiver::recv`].
+    /// Freed capacity wakes one waiting sender, and that one wakes the next when it is
+    /// done. If it is only kept, neither polled nor dropped, all others that wait go on
+    /// waiting, however many places are free. New sends still find them. Drop a pending
+    /// send, instead of keeping it across unrelated work.
     ///
     /// # Panics
     /// The future panics if polled again after completing.
