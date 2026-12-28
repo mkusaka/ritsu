@@ -97,6 +97,11 @@ workers sleep. A new source can wait for one limit in return.
 - **On Linux** the watcher waits on a timerfd, and ringing it is setting it to now. On macOS the bell is a kqueue already
   and takes a timer.
 
+**Simplified before it was built.** The watcher always sleeps on the alarm, and only a worker that is the only one awake puts it off,
+after it has read the time and then seen that it is alone. With two or more awake nobody does, so the alarm is a limit as now.
+That needs no shared record and no shorter limit. A second worker that wakes in between began its turn after the time was
+read, so the alarm is still at most one limit after that.
+
 It is built only if moving the alarm is clearly cheaper than waking up: [alarm_cost](../crates/ritsu-core-proto/examples/alarm_cost.rs)
 on two hosts has to show that 2,000 moves cost at most half of the CPU time of 1,000 sleeps that end by their limit.
 
@@ -155,3 +160,21 @@ no other in the 50 ms before, so that a memory of long turns does not help. If i
 - p99.9 is reported for each cell, also where p99 passes. With one long request in 200 it consists of the long ones themselves.
 - **No constant is tuned on two threads of one core.** 50 µs for rule 2 is the time after which a worker looks for events today, and
   half of the limit for rule 3 is a first value. Machines with whole cores decide about them.
+
+## Run 2: rules 1 and 4
+
+**Fixed before it started.** Two runs with six hosts and five rounds each. All arms in each round:
+
+| Arm | What it is |
+| --- | --- |
+| tokio, ritsu | References |
+| `proto-lazy+9f616ee3` | The prototype before both rules, with the look before a sleep that takes no locks |
+| `proto-lazy+` the commit that brings rule 1 | Rule 1 alone |
+| `proto-lazy` | Rules 1 and 4 |
+| `proto-lazy@w1` | One worker, the lowest that keeping together can reach |
+
+All server scenarios of the baseline, and the three with a jumping load and with rare long requests. The limits are those
+[above](#how-it-will-be-judged). Rule 1 is compared with the arm before it, rule 4 with rule 1. The goal of 0.90 of Tokio applies to all
+rules together, so it is reported here and decided later. A rule stays only if it breaks no limit in either run. The counters of
+each arm come from separate runs, among them `settles`, which counts how often the place in the event queue changes its worker.
+
