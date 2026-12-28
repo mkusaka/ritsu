@@ -165,7 +165,7 @@ pub(crate) struct Marks {
     /// queue between two turns does not count. This is a preference, and no rule depends on it.
     last_there: AtomicUsize,
     /// One bit for each queue that may have spare work. A set bit can be out of date, but none is
-    /// missing. While all workers are busy, nobody clears any and so nobody has to set one.
+    /// missing. While a queue keeps its work, nobody clears its bit and so nobody has to set it.
     offered: OwnLine<AtomicU64>,
     seats: Box<[Seat]>,
 }

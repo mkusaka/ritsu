@@ -820,7 +820,7 @@ that may have spare work.
 | --- | --- |
 | Work is spare if two or more movable tasks wait, or one behind a turn that has begun | There were two meanings before, and one of them read a number that changes without a lock |
 | Whoever makes work spare sets the bit, if it is not set, and then looks at the sleepers | A worker that falls asleep sets its own bit first and reads the word after it. So one of them sees the other |
-| Only a looker that finds the queue empty clears the bit, under the lock of the queue | A bit can be out of date, but none is missing. While all workers are busy nobody clears any, so a push does not write the shared word |
+| Only a looker that finds the queue empty clears the bit, under the lock of the queue | A bit can be out of date, but none is missing. While a queue keeps its work, further pushes do not write the shared word |
 | A worker that falls asleep looks only into the queues whose bit is set, and so does the search for work | One read if nothing waits. Each lock beyond that finds work, or clears a bit that one push has set |
 
 Two visible changes: a lone movable task that is woken during a turn is spare when the next turn begins, also if pinned
@@ -840,9 +840,23 @@ requests/s, and twenty at 20,000. Single requests were not measured:
 One round with 4 and 16 workers gave 7.3 to 6.6 and 15.7 to 5.7 locks at 5,000 requests/s. Somebody else had the lock in
 0.036 cases for each reply with 64 workers at 20,000 requests/s before, and now in 0.007.
 
-**What to expect with 64 busy processors.** The word is written at most twice for each time a looker finds a queue
-empty, and never while all are busy. It is read by every worker that runs dry or falls asleep. The words of the sleepers
-are written at each sleep anyway, so this adds less than they cost. This is an argument and not a measurement.
+**With many busy workers the word is written now and then.** On 32 whole cores with 1,000 busy connections, 8 and 12
+workers wrote it for 1.7% to 4.0% of the replies, without a sleep or a call (run
+[52300935664](https://github.com/mkusaka/ritsu/actions/runs/52300935664)). This page had expected no write while all are busy.
+That was wrong. The likely reason, not measured: a worker whose queue runs empty steals, and a thief that empties a queue
+clears its bit. The rule stays correct, because the proof lets anybody clear the bit of an empty queue at any time. What
+the writes cost is open.
+
+**The rule stays for now, and that departs from a limit set in advance.** By [the plan](multicore.md) of that measurement the
+rule changes at 1% of the replies or more.
+
+| Reason to keep it | Evidence |
+| --- | --- |
+| The limit of 1% came from the author's expectation that there are almost no writes | It was wrong, see above |
+| No lock was near its limit of 5% of the replies | A queue was found held for at most 0.8%, the table of sources for 0.01%. What the cache line of the word costs was not measured, and the counters of that build can hide some waiting |
+| The queues are uneven with many workers, and work on that changes how often one is emptied by a thief | p99 there is 1.7 to 1.9 times that of Tokio |
+
+After that work it is measured again. Then the cycles for each reply with and without the word decide, not the share of writes.
 
 The proof covers the race, and [offer_shuttle.rs](../crates/ritsu-core-proto/tests/offer_shuttle.rs) runs all 33,000 orders of
 one push and one sleeper. Loom cannot do it, because it treats SeqCst loads as acquire loads and so lets both miss each other.
