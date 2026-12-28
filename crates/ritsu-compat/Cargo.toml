@@ -25,7 +25,10 @@ hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "http1", "http2"] }
 pem = "4"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+ritsu-core-proto = { path = "../ritsu-core-proto" }
+ritsu-http = { path = "../ritsu-http" }
 ritsu-tls = { path = "../ritsu-tls", features = ["platform-verifier"] }
+ritsu-ws = { path = "../ritsu-ws" }
 # "rt" only to ask whether a runtime exists. No test starts one.
 tokio = { version = "1", default-features = false, features = ["io-util", "rt"] }
 tower-service = "0.3"
@@ -64,4 +67,9 @@ required-features = ["hyper"]
 
 [[test]]
 name = "download"
+required-features = ["hyper"]
+
+[[test]]
+name = "new_core"
+# For the dependency on ritsu, which the certificates of ritsu-tls need.
 required-features = ["hyper"]

@@ -3,11 +3,13 @@
 //! Each side of a stream has one half, and its operations need `&mut`. So they wait alone and
 //! cost the same as those of the whole stream.
 use crate::{
+    base::{append_from, AsyncRead, AsyncWrite, PollRead, PollState, PollWrite},
     net::TcpStream,
-    source::{Io, Side},
+    source::{is_short, Io, Side},
     unix::UnixStream,
 };
 use std::{
+    cell::Cell,
     fmt,
     future::{poll_fn, Future},
     io::{self, IoSlice, IoSliceMut, Read, Write},
@@ -122,9 +124,11 @@ pub(crate) fn poll_read<S: Stream>(
     if parts.iter().all(|part| part.is_empty()) {
         return Poll::Ready(Ok(0));
     }
-    let asked = S::TRUSTS_SHORT.then(|| parts.iter().map(|part| part.len()).sum());
+    let asked = parts.iter().map(|part| part.len()).sum();
+    let is_drained = |count: &usize| S::TRUSTS_SHORT && is_short(*count, asked);
     let read = |handle: &S::Handle| S::read(handle, parts);
-    stream.io().poll_alone(context, Side::Read, asked, read)
+    let io = stream.io();
+    io.poll_alone(context, Side::Read, is_drained, read)
 }
 
 /// The caller has the only way to write.
@@ -133,9 +137,11 @@ pub(crate) fn poll_write<S: Stream>(
     context: &mut Context<'_>,
     parts: &[IoSlice<'_>],
 ) -> Poll<io::Result<usize>> {
-    let asked = S::TRUSTS_SHORT.then(|| parts.iter().map(|part| part.len()).sum());
+    let asked = parts.iter().map(|part| part.len()).sum();
+    let is_drained = |count: &usize| S::TRUSTS_SHORT && is_short(*count, asked);
     let write = |handle: &S::Handle| S::write(handle, parts);
-    stream.io().poll_alone(context, Side::Write, asked, write)
+    let io = stream.io();
+    io.poll_alone(context, Side::Write, is_drained, write)
 }
 
 pub(crate) fn read<'a, S: Stream>(
@@ -150,6 +156,30 @@ pub(crate) fn write<'a, S: Stream>(
     bytes: &'a [u8],
 ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
     poll_fn(move |context| poll_write(stream, context, &[IoSlice::new(bytes)]))
+}
+
+/// Append what has arrived. Nothing is allocated before that.
+fn read_append<'a, S: Stream>(
+    stream: &'a S,
+    buffer: &'a mut Vec<u8>,
+    limit: usize,
+) -> impl Future<Output = io::Result<usize>> + Send + 'a {
+    poll_fn(move |context| {
+        if limit == 0 {
+            return Poll::Ready(Ok(0));
+        }
+        // The space that the read got can be smaller than the limit.
+        let asked = Cell::new(0);
+        let is_drained = |count: &usize| S::TRUSTS_SHORT && is_short(*count, asked.get());
+        let read = |handle: &S::Handle| {
+            append_from(buffer, limit, |space| {
+                asked.set(space.len());
+                S::read(handle, &mut [IoSliceMut::new(space)])
+            })
+        };
+        let io = stream.io();
+        io.poll_alone(context, Side::Read, is_drained, read)
+    })
 }
 
 /// Fill the buffer.
@@ -332,3 +362,154 @@ macro_rules! debug {
     )*};
 }
 debug!(TcpStream, UnixStream);
+
+// The traits of `ritsu`. A half waits alone, so its wait needs no place in the `PollState` of a
+// caller. After such a state was dropped the task can be woken once for nothing.
+
+impl<P: Share> AsyncRead for ReadHalf<P> {
+    fn read<'a>(
+        &'a mut self,
+        buffer: &'a mut [u8],
+    ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
+        read(&*self.0, buffer)
+    }
+    fn read_append<'a>(
+        &'a mut self,
+        buffer: &'a mut Vec<u8>,
+        limit: usize,
+    ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
+        read_append(&*self.0, buffer, limit)
+    }
+}
+
+impl<P: Share> AsyncWrite for WriteHalf<P> {
+    fn write<'a>(
+        &'a mut self,
+        bytes: &'a [u8],
+    ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
+        write(&*self.stream, bytes)
+    }
+    fn write_vectored<'a>(
+        &'a mut self,
+        parts: &'a [IoSlice<'a>],
+    ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
+        poll_fn(move |context| poll_write(&*self.stream, context, parts))
+    }
+    fn is_write_vectored(&self) -> bool {
+        true
+    }
+    async fn close_write(&mut self) -> io::Result<()> {
+        close_write(&*self.stream)
+    }
+}
+
+impl<P: Share> PollRead for ReadHalf<P> {
+    fn poll_read(
+        &mut self,
+        _: &mut PollState,
+        context: &mut Context<'_>,
+        buffer: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        poll_read(&*self.0, context, &mut [IoSliceMut::new(buffer)])
+    }
+}
+
+impl<P: Share> PollWrite for WriteHalf<P> {
+    fn poll_write(
+        &mut self,
+        _: &mut PollState,
+        context: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        poll_write(&*self.stream, context, &[IoSlice::new(bytes)])
+    }
+    fn poll_write_vectored(
+        &mut self,
+        _: &mut PollState,
+        context: &mut Context<'_>,
+        parts: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        poll_write(&*self.stream, context, parts)
+    }
+    fn poll_close_write(&mut self, _: &mut PollState, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(close_write(&*self.stream))
+    }
+}
+
+// Not for every `Stream` at once, which would exclude references to other types.
+macro_rules! whole_stream {
+    ($stream:ty) => {
+        impl AsyncRead for $stream {
+            fn read<'a>(
+                &'a mut self,
+                buffer: &'a mut [u8],
+            ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
+                read(self, buffer)
+            }
+            fn read_append<'a>(
+                &'a mut self,
+                buffer: &'a mut Vec<u8>,
+                limit: usize,
+            ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
+                read_append(self, buffer, limit)
+            }
+        }
+        impl AsyncWrite for $stream {
+            fn write<'a>(
+                &'a mut self,
+                bytes: &'a [u8],
+            ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
+                write(self, bytes)
+            }
+            fn write_vectored<'a>(
+                &'a mut self,
+                parts: &'a [IoSlice<'a>],
+            ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
+                poll_fn(move |context| poll_write(self, context, parts))
+            }
+            fn is_write_vectored(&self) -> bool {
+                true
+            }
+            async fn close_write(&mut self) -> io::Result<()> {
+                close_write(self)
+            }
+        }
+        impl PollRead for $stream {
+            fn poll_read(
+                &mut self,
+                state: &mut PollState,
+                context: &mut Context<'_>,
+                buffer: &mut [u8],
+            ) -> Poll<io::Result<usize>> {
+                borrow(self).0.poll_read(state, context, buffer)
+            }
+        }
+        impl PollWrite for $stream {
+            fn poll_write(
+                &mut self,
+                state: &mut PollState,
+                context: &mut Context<'_>,
+                bytes: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                borrow(self).1.poll_write(state, context, bytes)
+            }
+            fn poll_write_vectored(
+                &mut self,
+                state: &mut PollState,
+                context: &mut Context<'_>,
+                parts: &[IoSlice<'_>],
+            ) -> Poll<io::Result<usize>> {
+                borrow(self).1.poll_write_vectored(state, context, parts)
+            }
+            fn poll_close_write(
+                &mut self,
+                _: &mut PollState,
+                _: &mut Context<'_>,
+            ) -> Poll<io::Result<()>> {
+                Poll::Ready(close_write(self))
+            }
+        }
+    };
+}
+whole_stream!(TcpStream);
+whole_stream!(UnixStream);

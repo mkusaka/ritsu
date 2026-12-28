@@ -1,5 +1,10 @@
-//! Halves of a stream. These are the tests of `ritsu` in tests/split.rs that need no trait.
+//! Halves of a stream and the traits for reading and writing, with the tests of `ritsu` in
+//! tests/split.rs and tests/read_append.rs.
 #![cfg(not(miri))]
+use ritsu::io::{
+    AsyncBufRead, AsyncRead, AsyncWrite, BufReader, BufferPool, CopyState, PollRead, PollState,
+    PollWrite,
+};
 use ritsu_core_proto::{
     net::TcpStream,
     runtime::{Builder, Runtime, Spawner},
@@ -253,5 +258,151 @@ fn a_dropped_read_loses_nothing() {
             read.read_exact(&mut byte).await.unwrap();
             assert_eq!(byte, [turn]);
         }
+    });
+}
+
+#[test]
+fn poll_traits_drive_streams_and_halves() {
+    async fn exchange(read: &mut impl PollRead, write: &mut impl PollWrite) {
+        let (mut input, mut output) = (PollState::new(), PollState::new());
+        let mut bytes = [0; 8];
+        let early =
+            poll_fn(|cx| Poll::Ready(read.poll_read(&mut input, cx, &mut bytes).is_pending()));
+        assert!(early.await);
+        let slices = [IoSlice::new(b"a"), IoSlice::new(b"b")];
+        let n = poll_fn(|cx| write.poll_write_vectored(&mut output, cx, &slices)).await;
+        assert_eq!(n.unwrap(), 2);
+        let n = poll_fn(|cx| read.poll_read(&mut input, cx, &mut bytes)).await;
+        assert_eq!(&bytes[..n.unwrap()], b"ab");
+        poll_fn(|cx| write.poll_flush(&mut output, cx))
+            .await
+            .unwrap();
+        poll_fn(|cx| write.poll_close_write(&mut output, cx))
+            .await
+            .unwrap();
+        let n = poll_fn(|cx| read.poll_read(&mut input, cx, &mut bytes)).await;
+        assert_eq!(n.unwrap(), 0);
+        let error = poll_fn(|cx| write.poll_write(&mut output, cx, b"late")).await;
+        assert_eq!(error.unwrap_err().kind(), ErrorKind::BrokenPipe);
+    }
+    run(async {
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        exchange(&mut a, &mut b).await;
+        let (a, b) = UnixStream::pair().unwrap();
+        let (mut read, _keep) = a.into_split();
+        let (_open, mut write) = b.into_split();
+        exchange(&mut read, &mut write).await;
+        let (mut a, mut b) = tcp_pair();
+        exchange(&mut a, &mut b).await;
+    });
+}
+
+#[test]
+fn close_write_reaches_every_stream_and_wrapper() {
+    // The reader drains earlier data before the end. Repeating the call is safe.
+    async fn finish(mut write: impl AsyncWrite, mut read: impl AsyncRead) {
+        assert_eq!(write.write(b"end").await.unwrap(), 3);
+        write.flush().await.unwrap();
+        write.close_write().await.unwrap();
+        write.close_write().await.unwrap();
+        let mut bytes = [0; 8];
+        assert_eq!(read.read(&mut bytes).await.unwrap(), 3);
+        assert_eq!(read.read(&mut bytes).await.unwrap(), 0);
+        let error = write.write(b"late").await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+        drop(read);
+        write.close_write().await.unwrap();
+    }
+    run(async {
+        let (a, b) = tcp_pair();
+        finish(a, b).await;
+        let (a, b) = UnixStream::pair().unwrap();
+        finish(a, b).await;
+        let (a, b) = tcp_pair();
+        let (_read, write) = a.into_split();
+        finish(write, b).await;
+        let (mut a, b) = tcp_pair();
+        finish(a.split().1, b).await;
+        let (a, b) = UnixStream::pair().unwrap();
+        finish(BufReader::with_capacity(8, a).unwrap(), b).await;
+    });
+}
+
+#[test]
+fn buffered_reads_find_lines_and_keep_the_rest() {
+    run(async {
+        let (a, mut b) = tcp_pair();
+        b.write_all(b"first\nsec").await.unwrap();
+        let mut lines = BufReader::with_capacity(16, a).unwrap();
+        let mut line = Vec::new();
+        lines.read_until(b'\n', &mut line, 80).await.unwrap();
+        assert_eq!(line, b"first\n");
+        // The rest is there, and the next part comes later.
+        let later = Spawner::current().unwrap().spawn(async move {
+            sleep(Duration::from_millis(10)).await;
+            b.write_all(b"ond\nend").await.unwrap();
+        });
+        line.clear();
+        lines.read_until(b'\n', &mut line, 80).await.unwrap();
+        assert_eq!(line, b"second\n");
+        later.await.unwrap();
+        while lines.buffered() != b"end" {
+            assert!(!lines.fill_buf().await.unwrap().is_empty());
+        }
+        let (mut a, rest) = lines.into_parts();
+        assert_eq!(rest, b"end");
+        assert_eq!(a.read(&mut [0; 4]).await.unwrap(), 0);
+    });
+}
+
+/// More than one read of the largest size is there with a single event, so a read that fills
+/// its space must not count as the last one.
+#[test]
+fn appending_reads_take_everything_and_allocate_nothing_before() {
+    const TOTAL: usize = 100_000;
+    run(async {
+        let (mut a, mut b) = tcp_pair();
+        let mut bytes = Vec::new();
+        assert_eq!(a.read_append(&mut bytes, 0).await.unwrap(), 0);
+        assert!(soon(a.read_append(&mut bytes, TOTAL)).await.is_none());
+        assert_eq!(bytes.capacity(), 0);
+        b.write_all(&vec![7; TOTAL]).await.unwrap();
+        // All of it has arrived before the first read, and nothing follows, not even the end.
+        sleep(Duration::from_millis(20)).await;
+        while bytes.len() < TOTAL {
+            a.read_append(&mut bytes, usize::MAX).await.unwrap();
+        }
+        assert!(bytes.len() == TOTAL && bytes.iter().all(|&byte| byte == 7));
+        // The limit is kept, and what is behind it stays there.
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        b.write_all(b"abcdef").await.unwrap();
+        let mut bytes = Vec::new();
+        assert_eq!(a.read_append(&mut bytes, 4).await.unwrap(), 4);
+        assert_eq!(a.read_append(&mut bytes, 4).await.unwrap(), 2);
+        assert_eq!(bytes, b"abcdef");
+    });
+}
+
+#[test]
+fn a_copy_runs_between_the_halves_of_two_streams() {
+    const TOTAL: usize = 300_000;
+    run(async {
+        let spawner = Spawner::current().unwrap();
+        let (client, server) = tcp_pair();
+        let (mut read, mut write) = client.into_split();
+        let (mut peer_read, mut peer_write) = server.into_split();
+        let echo = spawner.spawn(async move {
+            let pool = BufferPool::new(1, 4096).unwrap();
+            let mut copy = CopyState::new(pool.acquire().await).unwrap();
+            copy.run(&mut peer_read, &mut peer_write).await.unwrap()
+        });
+        let sender = spawner.spawn(async move {
+            write.write_all(&vec![3; TOTAL]).await.unwrap();
+        });
+        let mut bytes = Vec::new();
+        while read.read_append(&mut bytes, 1000).await.unwrap() > 0 {}
+        assert!(bytes.len() == TOTAL && bytes.iter().all(|&byte| byte == 3));
+        sender.await.unwrap();
+        assert_eq!(echo.await.unwrap(), TOTAL as u64);
     });
 }

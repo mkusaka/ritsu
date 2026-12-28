@@ -69,7 +69,8 @@ struct Place {
     readiness: Arc<Readiness>,
 }
 
-fn is_short(count: usize, asked: usize) -> bool {
+/// Whether a transfer of a TCP stream shows that nothing is left.
+pub(crate) fn is_short(count: usize, asked: usize) -> bool {
     0 < count && count < asked && count < 1 << 30
 }
 
@@ -165,18 +166,19 @@ impl<S: Watch> Io<S> {
         asked: Option<usize>,
         operation: impl FnMut(&S) -> io::Result<usize>,
     ) -> Poll<io::Result<usize>> {
-        self.poll_alone(context, side, asked, operation)
+        let is_drained = |count: &usize| asked.is_some_and(|asked| is_short(*count, asked));
+        self.poll_alone(context, side, is_drained, operation)
     }
 
-    /// The caller makes sure that there is no other operation of this side.
+    /// The caller makes sure that there is no other operation of this side. `is_drained` says of a
+    /// result that the next attempt would block, see [`is_short`].
     pub(crate) fn poll_alone(
         &self,
         context: &mut Context<'_>,
         side: Side,
-        asked: Option<usize>,
+        is_drained: impl Fn(&usize) -> bool,
         operation: impl FnMut(&S) -> io::Result<usize>,
     ) -> Poll<io::Result<usize>> {
-        let is_drained = |count: &usize| asked.is_some_and(|asked| is_short(*count, asked));
         let wait = |readiness: &Readiness| readiness.wait_alone(side, || context.waker().clone());
         self.poll_until(side, wait, operation, is_drained)
     }

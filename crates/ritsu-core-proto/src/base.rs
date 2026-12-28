@@ -1,5 +1,7 @@
 //! All that this crate takes from `ritsu`, and the only place that names it. When this core
 //! becomes a module of `ritsu`, these paths change and nothing else.
+#[cfg(not(ritsu_model))]
+pub(crate) use ritsu::io::{append_from, AsyncRead, AsyncWrite, PollRead, PollState, PollWrite};
 pub(crate) use ritsu::{
     coop::checkpoint,
     internal::{

@@ -1082,7 +1082,10 @@ dependencies = [
  "pem",
  "rcgen",
  "ritsu",
+ "ritsu-core-proto",
+ "ritsu-http",
  "ritsu-tls",
+ "ritsu-ws",
  "tokio",
  "tower-service",
 ]

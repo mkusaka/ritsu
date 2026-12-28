@@ -425,7 +425,6 @@ two workers with `lazy-role`, 15 rounds in turn. **It passes, so each worker has
 - A [test](../crates/ritsu-core-proto/tests/sockets.rs) sends three parts in one event, with a descriptor in the second. With the
   shortcut in `UnixStream::read` it never ends.
 - The simulation runs the same operations with reads that are cut short without another event.
-- **Not there yet:** the traits for reading and writing.
 
 #### Several operations on one source
 
@@ -485,6 +484,15 @@ pass here as well.
 | `read` | 56 | 24 |
 | `read_exact` | 120 | 32 |
 | `write_all` | 88 | 24 |
+
+**Traits.** Streams and halves implement `AsyncRead`, `AsyncWrite`, `PollRead` and `PollWrite` of `ritsu`, so
+`BufReader`, `CopyState` and `Transfer` work as they are. [HTTP, TLS and WebSocket](../crates/ritsu-compat/tests/new_core.rs)
+of this repository run on them without a change, also WebSocket over TLS.
+
+- `read_append` allocates nothing before data arrives, as in `ritsu`. Its space can be smaller than the limit, and a
+  read that fills this space says nothing about what is left. With the limit as the size, the test never ends.
+- A half waits alone, so a `PollState` stays empty. After it is dropped, the task can be woken once for nothing.
+- `ritsu::time` still runs on the timers of `ritsu` there, not on those of the new core.
 
 ### A fault in the first version
 
