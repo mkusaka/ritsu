@@ -115,6 +115,14 @@ class Report(unittest.TestCase):
         self.assertIn("better, 0.80", self.line((80, 100)))
 
 
+class Itself(unittest.TestCase):
+    def test_a_cell_that_cannot_repeat_itself_has_no_verdict(self):
+        values = lambda v: {"cpu_us": dict.fromkeys(range(5), v), "counts": dict.fromkeys(range(5), 1)}
+        for again, wanted in ((10, "better"), (11, "no verdict")):
+            table = {("c", 8, measure.CORE): values(10), ("c", 8, "tokio"): values(20), ("c", 8, measure.AGAIN): values(again)}
+            self.assertEqual(measure.verdict(table, "c", 8, measure.CORE, "tokio", "cpu_us")[0], wanted)
+
+
 class Second(unittest.TestCase):
     def test_arms(self):
         machine = [{"cpus": [n, n + 15], "node": 0, "cache": ""} for n in range(15)]
@@ -122,9 +130,9 @@ class Second(unittest.TestCase):
         self.assertEqual(arms["tokio, " + second.THREADS], ("tokio", 2, [1, 16]))
         self.assertEqual(arms["tokio, " + second.CORES], ("tokio", 2, [1, 2]))
         self.assertEqual(arms["tokio, " + second.SHARED], ("tokio", 2, [1]))
-        self.assertEqual((len(arms), client), (10, [11, 12, 13, 14]))
+        self.assertEqual((len(arms), client), (11, [11, 12, 13, 14]))
         single = [{"cpus": [n], "node": 0, "cache": ""} for n in range(30)]
-        self.assertEqual(len(second.arms(single)[0]), 7)
+        self.assertEqual(len(second.arms(single)[0]), 8)
 
     def test_counters(self):
         text = "20000;;cycles:u;1;100.00;;\n<not supported>;;instructions;0;100.00;;\n30;;cpu-migrations;1;100.00;;\n"

@@ -71,6 +71,33 @@ The report keeps processors apart. x64 stops at 8
 workers. With 16 workers on arm64 the client has 13 cores, which is enough for
 paced loads and small tests only.
 
+## What each run decides
+
+A paid run starts only with a question here, and with what each answer changes.
+
+**Second worker** (`second`). On GitHub's runners a second worker makes a small
+load more expensive, and both workers share one core there.
+
+| Two whole cores against one worker | Then |
+| --- | --- |
+| Clearly more CPU | Rule 1 of the [balance page](task-core-balance.md), which keeps a small load together, pays on real cores and is built as planned |
+| About the same CPU | Most of its gain comes from hardware threads. Its target of 0.90 of Tokio has to change, and p99 decides whether it is built |
+
+x64 also has the arm with two threads of one core, which shows how much of the
+old result it explains.
+
+**Early set** (`early`, arm64). It asks whether the present core scales at all,
+before more rules are built on it.
+
+| Result with 8 and 16 workers | Then |
+| --- | --- |
+| Level with or better than Tokio | Rules 1 and 3 go on as planned |
+| Clearly worse than Tokio, with waits for locks | The queues or the table of sources are split before any other rule |
+| The shared word of offers is written for many replies while all are busy | It gets a rule of its own, because its author expects almost no writes |
+| No verdict with 16 workers | These machines cannot answer, and dedicated ones are needed |
+
+The complete set waits until the new rules are in the core.
+
 ## Runs and cost
 
 The price is $0.01875 a minute for both machines, and $0.03 if an x64 job gets

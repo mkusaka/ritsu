@@ -23,13 +23,16 @@ from measure import CORE, defaults
 
 ROUNDS, COUNTED = 10, 2
 LOADS = {"20,000/s, 1,000": ("20000", 1000), "5,000/s, 1,000": ("5000", 1000)}
+AGAIN = "1 worker, again"
 ALONE, THREADS, CORES, SHARED = "1 worker", "2 on the threads of a core", "2 on two cores", "2 on one CPU"
 METRICS = {"cpu_us": "CPU per reply, us", "p50_us": "p50, us", "p99_us": "p99, us", "p999_us": "p99.9, us"}
 EVENTS = ("cycles", "instructions", "cache-misses", "context-switches", "cpu-migrations")
 PLAN = f"""- **Arms.** The new core and Tokio with one worker on one CPU, two workers on the two threads of one core, two
   workers on two cores whose other threads stay idle, and two workers on one CPU. The arm with threads needs a
   machine with two of them. The reference is Ritsu with two workers and all connections on one of them.
-- **Load.** 1,000 connections, 64 bytes, {' and '.join(load for load, _ in LOADS.values())} requests/s. The client has four other cores.
+  One worker of the new core runs twice in each round. If that ratio is {measure.CLEAR}% or more away from 1, the cell cannot
+  tell the others apart either.
+- **Load.** 64 bytes and {'; '.join(f'{load} connections' for load in LOADS)}. The client has four other cores.
 - **The machine is judged first,** as in measure.py. Another job takes the place of one that is refused.
 - **Order.** {ROUNDS} rounds. A round visits every arm of a load once, and the order moves on by one with each round.
 - **Sample.** As in measure.py: a new server, {measure.LONG_WARM} ms of warm-up, {measure.WINDOW} ms measured. It counts only if the client
@@ -52,6 +55,7 @@ def arms(machine):
     if len(one) < 2:
         del places[THREADS]
     found = {f"{runtime}, {name}": (runtime, *place) for runtime in (CORE, "tokio") for name, place in places.items()}
+    found[f"{CORE}, {AGAIN}"] = (CORE, *places[ALONE])
     for name in (THREADS, CORES):
         if name in places:
             found[f"ritsu, all on one worker, {name}"] = (measure.ONE, *places[name])

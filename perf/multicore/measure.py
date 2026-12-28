@@ -37,6 +37,8 @@ CORE = "proto-lazy"
 RUNTIMES = ("ritsu", CORE, "tokio", "go")
 # Only Ritsu can put every connection on one worker. For the others that load is the plain one.
 ONE = "ritsu, all on worker 0"
+# The new core a second time in the same round. It shows what a difference between two runtimes means.
+AGAIN = f"{CORE}, again"
 WORKERS = (1, 2, 4, 8, 12, 16)
 ROUNDS, FEWEST = 5, 3
 WINDOW, WARM, LONG_WARM, MICRO_WINDOW = 2000, 750, 1500, 200
@@ -52,7 +54,7 @@ SHARES = {"tenth": 0.1, "half": 0.5}
 LOW, HIGH = 5000, 60_000
 # A smaller set that shows early whether a design scales at all.
 EARLY = {
-    "runtimes": ("ritsu", CORE, "tokio"), "workers": (1, 8, 16), "rounds": 10,
+    "runtimes": ("ritsu", CORE, "tokio", AGAIN), "workers": (1, 8, 16), "rounds": 10,
     "cells": ("closed, 1,000", "5,000/s, 64", "a half of the maximum, 64 each", "one blocked worker",
               "spawn and join, one task", "spawn and join, every worker", "ping-pong, one pair",
               "ping-pong, a pair for each worker", "channel, 8 to 8"),
@@ -75,6 +77,8 @@ client has other whole cores, all their hardware threads. One more core is left 
 - **Verdict.** A is better than B in a metric if the median of the ratios within a round is at least {CLEAR}% to its
   side and at least {AGREE:.0%} of the rounds agree. Otherwise the cell is open. A cell needs {FEWEST} rounds in which both
   samples count. The comparisons are the new core against Tokio, which is the goal, and against Ritsu.
+- **Against itself.** The early set measures the new core twice in each round. If the median of that ratio is {CLEAR}% or more
+  away from 1 in a job, the cell has no verdict there.
 - **One job is one opinion,** because these are virtual machines with neighbours. A set is {JOBS} jobs on one architecture.
   The report starts with the spread of their medians and marks more than {SPREAD}%. A verdict stands only if all jobs
   of the architecture agree. Architectures are never mixed.
@@ -362,6 +366,7 @@ def probe(options):
     print("\nperf stat:", works("sudo", "perf", "stat", "-a", "-e", "cycles,instructions,cache-misses", "sleep", "1"))
     print("perf lock:", works("sudo", "perf", "lock", "contention", "-a", "-b", "sleep", "1"))
     print("bpftrace:", works("sudo", "bpftrace", "-e", "tracepoint:lock:contention_begin { @n = count(); } interval:s:1 { exit(); }"))
+    print(f"Processor: {info['processor']}, {info['product'] or 'no product name'}")
     print(f"\nReasons not to measure here: {', '.join(doubts(machine)) or 'none'}")
     print("\nPlacement")
     for w in (1, 2, 4, 6, 7, 8, 12, 16):
@@ -374,6 +379,10 @@ def probe(options):
 
 # ---- Samples ----
 
+def program_of(runtime):
+    return CORE if runtime == AGAIN else runtime
+
+
 def split_time(pid):
     """Seconds of a process in its own code and in the kernel."""
     fields = read(f"/proc/{pid}/stat").rpartition(")")[2].split()
@@ -385,7 +394,7 @@ def sample(cell, runtime, options, trace=None, counters=False):
     """One server and one client. Returns the metrics of the sample."""
     workers, conns, closed = cell["workers"], cell["conns"], cell["load"] == "closed"
     server_cpus, client_cpus = options.place(workers)
-    mode, name = ("one", "ritsu") if runtime == ONE else (cell["mode"], runtime)
+    mode, name = ("one", "ritsu") if runtime == ONE else (cell["mode"], program_of(runtime))
     settings = ["env", f"BASELINE_NOISY={cell['noisy']}"]
     warm = LONG_WARM if conns >= 1000 else WARM
     children = []
@@ -443,7 +452,7 @@ def small_sample(test, workers, runtime, options):
     """Nanoseconds of one operation, CPUs in use and sleeps."""
     where = [] if runtime == "go" else ["inside"]
     before = ticks()
-    values = baseline.pinned(options.place(workers)[0], *baseline.program("bench", runtime), *where, test, workers, MICRO_WINDOW)
+    values = baseline.pinned(options.place(workers)[0], *baseline.program("bench", program_of(runtime)), *where, test, workers, MICRO_WINDOW)
     steal = share_stolen(before, ticks())["all"][1]
     return dict(zip(("ns", "busy_workers", "sleeps_per_second"), values)) | {"steal": steal, "counts": float(steal <= MOST_STEAL)}
 
@@ -629,6 +638,10 @@ def load(folder):
 
 def verdict(table, cell, workers, ours, theirs, metric):
     """better, worse, open or why there is no verdict, and the median ratio."""
+    if ours == CORE and theirs != AGAIN and (cell, workers, AGAIN) in table:
+        _, itself = verdict(table, cell, workers, CORE, AGAIN, metric)
+        if itself is None or abs(itself - 1) * 100 >= CLEAR:
+            return "no verdict", None
     a, b = (table.get((cell, workers, name), {}) for name in (ours, theirs))
     pairs = [a[metric][n] / b[metric][n] for n in sorted(a.get(metric, {}).keys() & b.get(metric, {}).keys())
              if a["counts"][n] and b["counts"][n] and b[metric][n]]
@@ -722,10 +735,10 @@ def report_text(folders):
         if len(jobs) > 1:
             lines += spread_text(jobs)
         places = order([place[:2] for table in jobs for place in table])
-        names = [name for name in (*RUNTIMES, ONE) if any(place[2] == name for table in jobs for place in table)]
+        names = [name for name in (*RUNTIMES, ONE, AGAIN) if any(place[2] == name for table in jobs for place in table)]
         lines += ["### The new core", "", "Medians of the jobs. Ratios are the new core divided by the other one, one for each job.", "",
-                  "| Cell | Workers | Metric | " + " | ".join(names) + " | Against Tokio | Against Ritsu |",
-                  "| --- | ---: | --- |" + " ---: |" * len(names) + " --- | --- |"]
+                  "| Cell | Workers | Metric | " + " | ".join(names) + " | Against Tokio | Against Ritsu | Against itself |",
+                  "| --- | ---: | --- |" + " ---: |" * len(names) + " --- | --- | --- |"]
 
         def value(place, metric):
             values = [found for table in jobs if (found := middle(table, place, metric)) is not None]
@@ -736,7 +749,8 @@ def report_text(folders):
                 rare = metric == "p999_us" and (cell == "5,000/s, 64" or "blocked" in cell)
                 texts = ["not judged" if rare else final(jobs, cell, w, other, metric) for other in ("tokio", "ritsu")]
                 lines.append(f"| {cell} | {w} | {NAMES[metric]} | " + " | ".join(show(value((cell, w, name), metric)) for name in names)
-                             + " | " + " | ".join(texts) + " |")
+                             + " | " + " | ".join(texts) + " | " + "/".join(
+                                 f"{ratio:.2f}" for table in jobs if (ratio := verdict(table, cell, w, CORE, AGAIN, metric)[1])) + " |")
         lines += ["", "### Scaling", "", "Replies/s of closed loops, and operations/s of the small tests, for each worker, "
                   "relative to the smallest number of workers. A star marks closed loops in which the client was the limit in most samples.", ""]
         scaled = ("closed, 64 each", "closed, 1,000", "spawn and join, every worker", "ping-pong, a pair for each worker")
