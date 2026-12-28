@@ -9,6 +9,7 @@ mod derive;
 mod engine;
 mod held;
 mod history;
+pub mod hostile;
 mod program;
 mod rng;
 mod sequence;

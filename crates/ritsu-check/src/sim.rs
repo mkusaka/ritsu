@@ -13,7 +13,10 @@ use std::{
     cell::RefCell,
     collections::VecDeque,
     io,
-    sync::{Arc, OnceLock, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        Arc, OnceLock, Weak,
+    },
     time::{Duration, Instant},
 };
 
@@ -141,9 +144,14 @@ impl World {
     /// Move the clock to the earliest deadline of a waiting thread. Returns false
     /// if none waits with a later one than now.
     pub fn advance_to_next(&self) -> bool {
+        self.advance_until(None)
+    }
+
+    // Not past `end`.
+    fn advance_until(&self, end: Option<Instant>) -> bool {
         let mut state = self.state();
-        let now = state.now;
-        let next = state.waits.iter().flatten().filter(|&&due| due > now).min();
+        let soon = |due: Instant| due > state.now && end.is_none_or(|end| due < end);
+        let next = state.waits.iter().flatten().filter(|&&due| soon(due)).min();
         let Some(&next) = next else {
             return false;
         };
@@ -226,6 +234,58 @@ impl World {
                 world.0.changed.notify_all();
             });
         }
+    }
+}
+
+/// How often the clock moves before a [`Clock`] gives up. The programs here need a few hundred.
+const PATIENCE: usize = 4_000;
+/// How long a program can last. A timer that is due later does not fire.
+const HORIZON: Duration = Duration::from_secs(60);
+
+/// A thread that moves the clock whenever somebody waits for it. A program that hangs would
+/// otherwise go on forever, because time passes for its other threads.
+pub struct Clock {
+    done: Arc<AtomicBool>,
+    // Shuttle does not switch at this lock.
+    promise: Arc<std::sync::Mutex<String>>,
+    thread: shuttle::thread::JoinHandle<()>,
+}
+
+impl Clock {
+    /// Start it. After a long time the run fails with the promise that was stated last and the
+    /// state of the program.
+    pub fn start(world: &World, state: impl Fn() -> String + Send + 'static) -> Self {
+        let done = Arc::new(AtomicBool::new(false));
+        let promise = Arc::new(std::sync::Mutex::new(String::from("it ends")));
+        let (stop, world, stated) = (done.clone(), world.clone(), promise.clone());
+        let end = world.now() + HORIZON;
+        let thread = shuttle::thread::spawn(move || {
+            for step in 0.. {
+                if stop.load(SeqCst) {
+                    return;
+                }
+                let promise = || stated.lock().unwrap().clone();
+                assert!(step < PATIENCE, "not kept: {}\n{}", promise(), state());
+                world.advance_until(Some(end));
+                shuttle::thread::yield_now();
+            }
+        });
+        Self {
+            done,
+            promise,
+            thread,
+        }
+    }
+
+    /// What the program waits for from now on.
+    pub fn expect(&self, promise: impl Into<String>) {
+        *self.promise.lock().unwrap() = promise.into();
+    }
+
+    /// The program has ended.
+    pub fn stop(self) {
+        self.done.store(true, SeqCst);
+        self.thread.join().unwrap();
     }
 }
 

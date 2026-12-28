@@ -178,6 +178,40 @@ and the socket must not have `short` reads.
 `ritsu::sim` and `ritsu::time::TestClock` stay. They are for users and sit above the
 scheduler, so they cannot replace its driver.
 
+### Code of the user that stops
+
+Polls, destructors and wakers belong to the user, and any of them can block. Whoever calls one has to make sure first that nobody else
+waits for what it holds. Wakers that only set a flag never show that this is wrong. A review on 2026-12-28 found five such faults
+in the new core by reading. All tests had passed with them.
+
+[`ritsu_check::hostile::Gate`](../crates/ritsu-check/src/hostile.rs) stops code until it is opened, or makes it slow. It makes wakers that stop when they are called or when the
+last clone is dropped, and values that stop in their destructor. It works with Shuttle and with threads of the system. `sim::Clock` moves the time and fails with the promise that the program stated last.
+
+[hostile_shuttle.rs](../crates/ritsu-core-proto/tests/hostile_shuttle.rs) puts such code into random places of the new core: a poll, a cancelled future, an output that nobody takes, and wakers of
+timers, sockets, joins and of the line in front of a full runtime. Tasks that never stop run beside it. The program judges only what the documentation promises:
+
+| Promise | While |
+| --- | --- |
+| Each task goes on, and its result arrives | At least one worker is not stopped |
+| `shutdown` returns by its limit, and names a worker if code still runs on one | Any number of them are stopped |
+| A task behind a stopped one is found within about 2 ms, judged as 5 | All workers are busy or stopped |
+| After the end each handle has a result and each future is destroyed | The gate is open again |
+
+**One exception is documented:** a waker of the same look at the driver that was not called yet waits. So tasks have no timers in programs where a waker of the driver stops.
+
+It finds six faults, the five of the review and one more. Each has a test with `should_panic` that names it `known_`. That test fails as soon as the fault is gone, and then its places go to the others.
+
+| Known in the new core | First seed |
+| --- | --- |
+| A worker looks at the driver while it holds the task that has just woken itself. Nobody else can take that | 22 |
+| Whoever waits for a place in a full runtime is woken before the result of the ended task is there | 0 |
+| `shutdown` wakes that line itself, before its time begins | 0 |
+| The last worker counts as ended before it wakes what waits for the driver. `shutdown` then joins its thread without a limit | 26 |
+| With busy workers, the time to find a waiting task grows by about 1 ms for each worker that has stopped: 3 ms with one, 8 to 10 ms with six | 1 |
+| **New:** a worker drops the memory of the last task after it has taken the next one. If somebody joined the last one just when it ended, a waker lies in there | 20 |
+
+**Not covered:** a waker that stops in `clone`, which needs unsafe code, thread-local destructors, and wakers of scopes.
+
 ## Gate
 
 [concurrent-types.txt](concurrent-types.txt) names every public type that uses locks or
@@ -454,6 +488,7 @@ the others give up after `acquire_timeout`. That is documented and has a test.
 | Starvation without a promise | `priority` lets waiting senders race, so any order is right | Nothing. The documentation says so |
 | A spent budget | No client runs in a task with a budget | Tests of `ritsu` |
 | A waker or a destructor that panics or calls back | The harness has well-behaved wakers and payloads | Tests of `ritsu`, ritsu-stress |
+| A waker or a destructor that blocks | The same | [Programs with code that stops](#code-of-the-user-that-stops), for the new core |
 | A forgotten future or guard | Every client drops what it starts | Few tests |
 | Real time | A specification can have a virtual clock, as the one of the rate limiter. The checks do not see a timer of the system that is late | Tests of the drivers |
 | Rare orders of more than a few threads | Loom is complete for tiny programs only, the others are random | More seeds at night |

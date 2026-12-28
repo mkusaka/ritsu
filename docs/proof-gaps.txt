@@ -2,8 +2,10 @@
 direct  crates/ritsu-check/src/derive.rs loom
 direct  crates/ritsu-check/src/derive.rs shuttle
 direct  crates/ritsu-check/src/held.rs take
+direct  crates/ritsu-check/src/hostile.rs pass
 direct  crates/ritsu-check/src/sequence.rs poll_slot
 direct  crates/ritsu-check/src/sequence.rs wake
+direct  crates/ritsu-check/src/sim.rs stop
 direct  crates/ritsu-check/src/subject.rs drop
 direct  crates/ritsu-check/src/subject.rs payload
 direct  crates/ritsu-core-proto/src/driver.rs close

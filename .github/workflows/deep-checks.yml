@@ -39,6 +39,8 @@ jobs:
           export RITSU_CHECK_FIRST=${night}000000
           echo "First seed: $RITSU_CHECK_FIRST"
           cargo +stable test --locked -p ritsu-check
+          # Code of the user that stops in polls, destructors and wakers, see docs/checking.md.
+          cargo +stable test --locked -p ritsu-core-proto --test hostile_shuttle
   # Every simulated program of the task core with one thread at a time held up for long, with
   # seeds that no night before has used. See docs/task-core-idle.md.
   stalls:
@@ -58,7 +60,7 @@ jobs:
           night=$(($(date +%s) / 86400))
           export RITSU_CHECK_FIRST=${night}000000
           echo "First seed: $RITSU_CHECK_FIRST"
-          cargo +stable test --locked -p ritsu-core-proto --features lazy-role,ritsu-core-shuttle/lazy-role --test runtime_shuttle
+          cargo +stable test --locked -p ritsu-core-proto --features lazy-role,ritsu-core-shuttle/lazy-role --test runtime_shuttle --test hostile_shuttle
   thread-sanitizer:
     if: inputs.area == '' || inputs.area == 'all'
     runs-on: ubuntu-24.04

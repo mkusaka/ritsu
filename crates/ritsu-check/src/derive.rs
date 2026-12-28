@@ -403,10 +403,14 @@ pub fn simulate(
 ///
 /// The pair holds the number of seeds and of random orders for each. The run fails
 /// if a thread panics or if all of them are blocked.
+///
+/// Attributes go before the name. `#[should_panic(expected = "...")]` marks a fault that is known
+/// and not fixed yet. The test then fails as soon as the fault is gone.
 #[macro_export]
 macro_rules! simulate {
-    ($name:ident, $effort:expr, $faults:expr, $test:expr) => {
+    ($(#[$attribute:meta])* $name:ident, $effort:expr, $faults:expr, $test:expr) => {
         #[test]
+        $(#[$attribute])*
         #[cfg_attr(miri, ignore = "Shuttle switches stacks")]
         fn $name() {
             let site = $crate::site!($name);
@@ -420,8 +424,9 @@ macro_rules! simulate {
 /// orders.
 #[macro_export]
 macro_rules! simulate_stalls {
-    ($name:ident, $effort:expr, $faults:expr, $test:expr) => {
+    ($(#[$attribute:meta])* $name:ident, $effort:expr, $faults:expr, $test:expr) => {
         #[test]
+        $(#[$attribute])*
         #[cfg_attr(miri, ignore = "Shuttle switches stacks")]
         fn $name() {
             let site = $crate::site!($name);
