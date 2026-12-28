@@ -1,5 +1,11 @@
 use loom::{sync, thread};
 use sync::Arc;
+#[allow(dead_code)]
+#[path = "../../../verus-async/src/join.rs"]
+mod join;
+#[allow(dead_code)]
+#[path = "../../../verus-async/src/remote.rs"]
+mod remote;
 mod storage {
     include!("../../src/storage.rs");
 }
@@ -553,13 +559,7 @@ mod admission {
         });
     }
 
-    include!("../../../verus-async/src/remote.rs");
-    macro_rules! live_item {
-        ($arm:item $disarm:item $withdraw:item $pair:item $resolve:item $transfer:item $release:item) => {
-            $transfer
-        };
-    }
-    remote_steps!(live_item);
+    use super::remote::transfer_live;
 
     #[test]
     fn pinned_destination_races_transfer_under_paired_locks() {

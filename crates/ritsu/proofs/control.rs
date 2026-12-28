@@ -4,24 +4,11 @@
 include!("../../verus-memory/proofs/strong.rs");
 use vstd::atomic::PermissionUsize;
 use vstd::simple_pptr::PointsTo;
-include!("../../verus-async/src/remote.rs");
-macro_rules! check_worker {
-    (pub fn arm<W>($w:ident:&mut Option<Option<W>>, $x:ident:W)->(bool,Option<W>) $register:block
-     pub fn disarm<W>($a:ident:&mut Option<Option<W>>)->Option<W> $take:block
-     $withdraw:item $close:item $publish:item $move:item $release:item) => {
-        verus! {
-            fn arm<W>($w:&mut Option<Option<W>>,$x:W)->(out:(bool,Option<W>))
-                requires old($w).is_some(),
-                ensures out==(true,old($w).unwrap()),*final($w)==Some(Some($x)),
-            $register
-            fn disarm<W>($a:&mut Option<Option<W>>)->(out:Option<W>)
-                ensures final($a).is_none(),
-                    out==match *old($a) {Some(x)=>x,None=>None::<W>},
-            $take
-        }
-    }
-}
-remote_steps!(check_worker);
+#[path = "../../verus-async/src/join.rs"]
+mod join;
+#[path = "../../verus-async/src/remote.rs"]
+mod remote;
+use remote::{arm,disarm};
 
 verus! {
 struct Header {

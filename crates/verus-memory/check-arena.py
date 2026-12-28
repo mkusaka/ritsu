@@ -633,7 +633,6 @@ def join_client(exact):
     # Reuse the checked remote macro, including its worker and receipt
     # contracts, with the very same Slot as the JoinSet client.
     rights = (base / "proofs/rights.rs").read_text()
-    remote = (base / "proofs/remote.rs").read_text()
     dispatch = base / "src/remote.rs"
     dispatch.read_text()
     start = "spec fn finished<"
@@ -641,11 +640,7 @@ def join_client(exact):
     if rights.count(start) != 1 or rights.count(end) != 1:
         raise ValueError("review remote publication relation")
     finished = rights[rights.index(start):rights.index(end)]
-    start = "macro_rules! checked_remote"
-    end = "remote_steps!(checked_remote);"
-    if remote.count(start) != 1 or remote.count(end) != 1:
-        raise ValueError("review remote disarm and publication contracts")
-    remote = remote[remote.index(start):remote.index(end) + len(end)]
+    remote = f'#[path="{dispatch}"] mod remote;\nuse remote::{{arm,disarm,resolve_pair,withdraw,withdraw_pair}};\n'
     runtime = HERE.parent / "ritsu/src/runtime"
     control = HERE.parent / "ritsu/proofs/control.rs"
     control.read_text()
@@ -905,7 +900,7 @@ def join_client(exact):
             f'#[path="{waiter}"] mod waiter;\nuse waiter::claim;\n'
             f'#[path="{slot}"] mod join;\nuse join::{{Slot,finish,observe}};\n'
             f'include!("{receipt}");\n' + queue
-            + f'\nverus! {{\n{finished}\n}}\ninclude!("{dispatch}");\n'
+            + f'\nverus! {{\n{finished}\n}}\n'
             + remote + client + '}\n')
 
 

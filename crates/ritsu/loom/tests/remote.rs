@@ -5,9 +5,11 @@ use loom::thread;
 #[path = "../../../verus-async/src/join.rs"]
 mod join;
 use join::*;
-include!("../../../verus-async/src/remote.rs");
+#[allow(dead_code)]
+#[path = "../../../verus-async/src/remote.rs"]
+mod remote;
+use remote::*;
 macro_rules! items { ($($i:item)*)=>{ $($i)* }; }
-remote_steps!(items);
 
 #[test]
 fn cancellation_and_rearming_cannot_lose_both_wakers() {

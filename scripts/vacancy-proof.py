@@ -445,7 +445,7 @@ def recycler_client():
                     'release(cache,deferred,finished,width,!nested && exclusive,prior,current);')
     remote = (ROOT / 'crates/verus-async/src/remote.rs').read_text()
     signature = 'fn withdraw<R, W>(result: &mut Slot<R, W>) -> Slot<R, W>'
-    withdrawal = body(remote, signature + ' {', '\n            }')
+    withdrawal = body(remote, signature + ' {', '\n}')
     code = change(code, '// WITHDRAW_STEP', signature.replace('-> Slot<R, W>', '->(out:Slot<R,W>)')
                   + '\n    ensures out==*old(result),*final(result)==Slot::<R,W>::Taken,\n'
                   + '{\n' + withdrawal + '\n}')

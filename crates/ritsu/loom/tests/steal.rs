@@ -7,10 +7,10 @@ use loom::thread;
 #[allow(dead_code)]
 #[path = "../../../verus-async/src/join.rs"]
 mod join;
-use join::*;
-include!("../../../verus-async/src/remote.rs");
-macro_rules! items { ($($i:item)*)=>{ $($i)* }; }
-remote_steps!(items);
+#[allow(dead_code)]
+#[path = "../../../verus-async/src/remote.rs"]
+mod remote;
+use remote::*;
 
 struct Reservation {
     owner: usize,

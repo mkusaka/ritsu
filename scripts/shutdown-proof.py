@@ -76,7 +76,7 @@ def project():
         return source.split(start)[1].split(end, 1)[0]
 
     remote = (ROOT / 'crates/verus-async/src/remote.rs').read_text()
-    single = extract(remote, 'fn release_live(live: &mut usize, capacity: Option<usize>) -> bool {', '\n            }')
+    single = extract(remote, 'fn release_live(live: &mut usize, capacity: Option<usize>) -> bool {', '\n}')
     steps = (CRATE / 'src/runtime/return_steps.rs').read_text()
     apply = extract(steps, 'fn apply_returns(live: &mut usize, count: usize) {', '\n            }')
     runtime = (CRATE / 'src/runtime.rs').read_text()
