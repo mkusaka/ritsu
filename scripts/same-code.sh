@@ -114,12 +114,6 @@ fn main() {
         println!("{:?}", tx.try_send(n));
     }
     println!("{:?} {} {:?}", rx.try_recv(), tx.close(), rx.try_recv());
-    // Not used by ritsu, but shared through the same proofs.
-    let mut ring = verus_memory::StealDeque::with_capacity(1);
-    for n in 0..std::env::args().count() + 9 {
-        ring.push_back(n.to_string());
-    }
-    println!("{:?} {:?}", ring.pop_front(), ring.steal_matching(|n: &String| n.len() == 1));
 }
 EOF
 build() {

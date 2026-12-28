@@ -153,31 +153,6 @@ if "$verus" "$tmp/proofs/index_progress.rs" --verify-root --verify-function fini
 fi
 echo 'Negative control passed: a dispatch without service cannot imply drain.'
 
-# Advance by exactly one, including when the last physical cell wraps.
-cp crates/verus-memory/src/storage_steps.rs "$tmp/src/"
-sed -i 's/physical(\*head, 1, slots.len())/physical(*head, 0, slots.len())/' "$tmp/src/ring_steps.rs"
-"$verus" crates/verus-memory/proofs/ring.rs
-if "$verus" "$tmp/proofs/ring.rs" >"$tmp/log" 2>&1 ||
-    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'src/ring_steps.rs' "$tmp/log" ||
-    ! grep -Fq 'ensures if *old(len) == 0' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Negative control passed: dequeue must advance the ring head.'
-
-# Reusing the previous hole would overwrite the element just moved.
-cp crates/verus-memory/src/ring_steps.rs "$tmp/src/"
-sed -i 's/hole = next;//' "$tmp/src/erase_steps.rs"
-"$verus" crates/verus-memory/proofs/erase.rs
-if "$verus" "$tmp/proofs/erase.rs" >"$tmp/log" 2>&1 ||
-    ! grep -Fq 'invariant not satisfied at end of loop body' "$tmp/log" ||
-    ! grep -Fq 'mut hole' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Negative control passed: the movable gap must follow the shifted job.'
-
 # Forgetting the successor silently strands all later free cells.
 sed -i 's/\*free = slot.next.take();/*free = None;/' "$tmp/src/arena_steps.rs"
 "$verus" crates/verus-memory/proofs/arena.rs
@@ -337,29 +312,6 @@ if "$verus" "$tmp/proofs/links.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Negative control passed: removing the tail repairs the endpoint.'
-
-# Ignoring the current head changes FIFO order after wrapped growth.
-sed -i 's/let from = physical(head, i, source.len());/let from = i;/' "$tmp/src/grow_steps.rs"
-"$verus" crates/verus-memory/proofs/grow.rs
-if "$verus" "$tmp/proofs/grow.rs" --multiple-errors 4 >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'assertion failed' "$tmp/log" ||
-   ! grep -Fq 'fn grow_and_push<T>' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Negative control passed: growth must respect wrapped FIFO order.'
-
-cp crates/verus-memory/src/grow_steps.rs "$tmp/src/"
-sed -i 's/Some(4usize)/Some(0usize)/' "$tmp/src/grow_steps.rs"
-if "$verus" "$tmp/proofs/grow.rs" --verify-root --verify-function capacity_for >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'src/grow_steps.rs' "$tmp/log" ||
-   ! grep -Fq 'out.unwrap() > n' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Negative control passed: empty growth must allocate at least one seat.'
-cp crates/verus-memory/src/grow_steps.rs "$tmp/src/"
 
 # Owner claims must strip the pinned bit from the returned slot ID.
 python3 scripts/mutate.py crates/verus-memory/src/packed_steps.rs "$tmp/src/packed_steps.rs" \
@@ -1238,48 +1190,6 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     echo 'Negative control passed: the last open timestamp still allows one retry.'
 fi
 
-cp -r crates/verus-memory/{src,proofs} "$tmp/"
-"$verus" crates/verus-memory/proofs/steal.rs
-sed -i 's/if eligible(slots/if !eligible(slots/' "$tmp/src/steal_steps.rs"
-if "$verus" "$tmp/proofs/steal.rs" --verify-root --verify-function newest_slot >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'ensures chooses(q,accept,out)' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Negative control passed: the thief must choose an eligible job.'
-
-cp crates/verus-memory/src/steal_steps.rs "$tmp/src/"
-sed -i 's/return Some(i);/return Some(0usize);/' "$tmp/src/steal_steps.rs"
-if "$verus" "$tmp/proofs/steal_progress.rs" --verify-root --verify-function ordered_scan >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'observed_scan(replies,out)' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Negative control passed: probe history selects the accepted index.'
-
-cp crates/verus-memory/src/steal_steps.rs "$tmp/src/"
-sed -i 's|\$index < \$len / 2|$index < $len|' "$tmp/src/steal_steps.rs"
-if "$verus" "$tmp/proofs/steal.rs" --verify-root --verify-function remove_choice >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'assertion failed' "$tmp/log" ||
-   ! grep -Fq 'assert(selected<=*len-1-selected)' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Negative control passed: erase cannot select a longer shift.'
-
-cp -r crates/verus-memory/{src,proofs} "$tmp/"
-"$verus" crates/verus-memory/proofs/steal_progress.rs
-sed -i 's/{p-1} else {p}/{p} else {p}/' "$tmp/proofs/support/queue_service.rs"
-if "$verus" "$tmp/proofs/steal_progress.rs" --verify-root --verify-function follow >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'assertion failed' "$tmp/log" ||
-   ! grep -Fq 'assert(0<=n<next.len()' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Negative control passed: earlier removals must advance a pending occurrence.'
-
 dispatch=crates/ritsu/proofs/steal_dispatch.rs
 "$verus" "$dispatch"
 if "$verus" "$dispatch" --cfg skip_steal_retag --verify-root --verify-function steal_ready >"$tmp/log" 2>&1 ||
@@ -1289,17 +1199,6 @@ if "$verus" "$dispatch" --cfg skip_steal_retag --verify-root --verify-function s
     exit 1
 fi
 echo 'Negative control passed: the stolen reservation belongs to the destination.'
-
-cp -r crates/verus-memory/{src,proofs} "$tmp/"
-"$verus" crates/verus-memory/proofs/steal_progress.rs
-sed -i 's/physical(\*head, 1, slots.len())/physical(*head, 0, slots.len())/' "$tmp/src/prefix_steps.rs"
-if "$verus" "$tmp/proofs/steal.rs" --verify-root --verify-function erase_prefix >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'assertion failed' "$tmp/log" ||
-   ! grep -Fq 'pos(*head as int, j, cap)' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Negative control passed: prefix removal must advance the head.'
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"

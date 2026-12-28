@@ -21,7 +21,7 @@ pub mod tickets;
 
 mod deque;
 mod storage;
-pub use deque::{AdmissionDeque, Ring, StealDeque};
+pub use deque::AdmissionDeque;
 pub use storage::{Arena, Key};
 mod strong;
 pub use strong::Strong;
