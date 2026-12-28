@@ -144,11 +144,14 @@ fn chosen_seeds(count: u64, again: &'static [u64]) -> impl Iterator<Item = u64> 
     again.iter().copied().chain(range)
 }
 
+// In one of this many programs, some futures are woken and only kept.
+const KEEPING: u64 = 5;
+
 // Run every seed. A failing program is made smaller before it is reported.
 fn seeds<S: Generate, T: Clone + Debug>(
     site: Site,
     (count, again): (u64, &'static [u64]),
-    generate: impl Fn(&mut Rng, &S) -> Vec<T>,
+    generate: impl Fn(&mut Rng, &S, Option<Rng>) -> Vec<T>,
     run: impl Fn(u64, &S, &[T]) -> Result<(), String>,
 ) {
     let count = if cfg!(miri) {
@@ -160,7 +163,9 @@ fn seeds<S: Generate, T: Clone + Debug>(
     for seed in chosen_seeds(count, again) {
         let mut rng = Rng::new(seed);
         let initial = S::initial(&mut rng);
-        let items = generate(&mut rng, &initial);
+        // Choices of their own, so that all others stay as they are for each seed.
+        let keep = (seed % KEEPING == 0).then(|| Rng::new(!seed));
+        let items = generate(&mut rng, &initial, keep);
         let attempt = |items: &[T]| {
             let result = catch_unwind(AssertUnwindSafe(|| run(seed, &initial, items)));
             result.unwrap_or_else(|panic| Err(message(&*panic))).err()
@@ -232,7 +237,7 @@ pub fn sequences<S: Generate, A: Subject<S>>(site: Site, effort: Effort) {
     seeds::<S, _>(
         site,
         (count, effort.again),
-        |rng, initial| sequence::generate(rng, initial, length),
+        |rng, initial, keep| sequence::generate(rng, initial, length, keep),
         |_, initial, steps| sequence::run::<S, A>(initial, steps),
     );
 }
@@ -245,7 +250,7 @@ pub fn threads<S: Generate, A: Subject<S>>(site: Site, effort: Effort) {
     seeds::<S, _>(
         site,
         (count, effort.again),
-        |rng, initial| program::generate(rng, initial, workers, tasks),
+        |rng, initial, keep| program::generate(rng, initial, workers, tasks, keep),
         |_, initial, tasks| {
             (0..repeat).try_for_each(|_| {
                 let (initial, tasks) = (initial.clone(), tasks.to_vec());
@@ -279,9 +284,9 @@ pub fn loom<S: Generate, A: Subject<S>>(site: Site, effort: Effort) {
     seeds::<S, _>(
         site,
         (count, effort.again),
-        |rng, initial| {
+        |rng, initial, keep| {
             let (workers, tasks) = effort.loom_sizes[rng.below(2)];
-            program::generate(rng, initial, workers, tasks)
+            program::generate(rng, initial, workers, tasks, keep)
         },
         |_, initial, tasks| {
             let mut model = loom::model::Builder::new();
@@ -313,7 +318,7 @@ pub fn shuttle<S: Generate, A: Subject<S>>(site: Site, effort: Effort) {
     seeds::<S, _>(
         site,
         (count, effort.again),
-        |rng, initial| program::generate(rng, initial, workers, tasks),
+        |rng, initial, keep| program::generate(rng, initial, workers, tasks, keep),
         |seed, initial, tasks| {
             let failure = Arc::new(Mutex::new(None));
             let found = failure.clone();

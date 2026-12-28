@@ -199,6 +199,7 @@ The same sequential model should later be the abstract state of the Verus contra
 | `Spec::waiting` | Tells the state how many calls wait. `Notify` stores a signal only if nobody does |
 | `Spec::may_be_stale` | A call that is one atomic load, such as `is_cancelled`. In Loom it can miss what another thread has just finished, which C11 allows |
 | `Spec::resolve` | A type that promises one of several answers |
+| `Spec::kept` | What a call may keep from others if its future was woken and is then only kept, see [below](#futures-that-are-only-kept). Nothing, unless a type says otherwise |
 | `Generate::op_of` | Calls of one client, which can own an endpoint that a call borrows |
 | `Generate::last` | The last call of a client. If it ends the waits of all others, a run can contain calls that block their thread. A lost wake is then a deadlock |
 
@@ -390,6 +391,7 @@ reason that a user would accept:
 | `pipe` moves fewer bytes than possible | Documented. At least one, and never more than there are |
 | `Shared::peek` can succeed before a wait has returned | The output is there. That it does not poll the future has a test of its own |
 | `FutureSet` chooses among complete children | "As they complete". **This one was too wide**: a set that serves the last one first passed all checks, and could starve an output. Now an output that is ready has to come before all futures that are added later, which is documented too. With this fault, `sequences`, `threads` and `shuttle` fail |
+| A call that is only kept holds up others (`kept`) | See [the table](#futures-that-are-only-kept). For some types it is not documented yet |
 | The delay of `try_acquire` | Removed, see above |
 
 The other types had proofs, property tests and Loom tests before. That nothing was found
@@ -408,6 +410,38 @@ moves once. So give a small part with its own rule a small model, even if a simu
 thread that it had just started. The wrong version that the test was written for passed. With the
 two roles exchanged Loom finds it. The cause in Loom 0.7.3 is not known. So put the fault in, and
 see the test fail, before you trust it.
+
+### Futures that are only kept
+
+Until 2026-12-28 each client polled or dropped every future that it had started. But a
+`select!` with a long branch and a task that is busy only keep one. If its waker was called,
+it holds what it was woken for, and others may wait although something is there. The new core had
+such a fault: it woke one receiver of a socket, and one that was only kept held up the others
+(d1b11ddb). It was found by hand.
+
+In one of five programs some futures are now only kept, in `sequences` for a while and in
+the others until the end. A call that then waits although it could return is a fault, whichever
+of the kept calls take their share. All four checks find the old rule of d1b11ddb. tests/kept.rs
+makes sure that such futures occur.
+
+Most types of ritsu hand a unit to one waiter, so they hold up others by design. This is what the
+specifications say. The checks fail for a narrower rule. Tokio 1.55.1 was run with the same
+steps.
+
+| Type | A kept call that was woken holds | Tokio | Documented in ritsu |
+| --- | --- | --- | --- |
+| `Semaphore`, `Mutex`, `AutoResetEvent` | Its permit, the lock or the signal. `try_acquire` fails too | The same | No |
+| `RwLock` | Everything, **also if it only reads**: each reader passes a gate with one permit | A read holds one share, others read on | No |
+| `channel`, receive | One value | One receiver only | Yes |
+| `channel` and `actor`, send | All free places for those that wait. `try_send` passes once | One place | Yes, not for `actor` |
+| `rendezvous`, receive | One value | Has none | No |
+| `RateLimiter` | The turn, also if there are tokens for others | Has none | No |
+| `OnceCell`, the call that initializes | The cell | The same | No |
+| `Shared` | The output, until it is polled or dropped | Has none | Yes |
+
+`Condvar` has no rule of its own, because its client holds a mutex. Broadcast, watch, the
+events for all and the meeting points hold nothing. Parts without a specification are not covered,
+such as the pool of the HTTP client, which hands out its connections with a `Semaphore`.
 
 ### What these checks cannot see
 

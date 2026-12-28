@@ -1,5 +1,5 @@
 //! `OnceCell`, and `Condvar` through what it is for: waiting for a condition.
-use ritsu_check::{check, Call, Dropped, Generate, Ledger, Payload, Rng, Spec, Subject};
+use ritsu_check::{check, Call, Dropped, Generate, Kept, Ledger, Payload, Rng, Spec, Subject};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Once(Option<u32>);
@@ -44,6 +44,9 @@ impl Spec for Once {
             // The next caller can still succeed.
             (OnceOp::FailedInit(value), None) => OnceRet::Failed(value),
         })
+    }
+    fn kept(&self, _: &OnceOp) -> Kept {
+        Kept::HoldsAll
     }
     fn dropped(&self, _: &OnceOp) -> Dropped {
         Dropped::NoEffect
@@ -147,6 +150,9 @@ impl Spec for Counter {
             CounterOp::AddTwo => self.0 + 2,
         };
         Some(())
+    }
+    fn kept(&self, _: &CounterOp) -> Kept {
+        Kept::HoldsAll
     }
     // Nothing waits after the change.
     fn dropped(&self, _: &CounterOp) -> Dropped {

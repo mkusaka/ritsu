@@ -7,7 +7,7 @@
 //! An asynchronous operation is not one event but a short chain of them: it joins
 //! its line, may lose a unit, takes effect or leaves. Each has a point inside
 //! its own interval.
-use crate::{Change, Dropped, End, History, Interval, Line, Rule, Spec};
+use crate::{Change, Dropped, End, History, Interval, Kept, Line, Rule, Spec};
 use std::{
     collections::HashSet,
     fmt::{self, Debug},
@@ -175,7 +175,7 @@ fn events<S: Spec>(initial: &S, history: &History<S::Op, S::Ret>) -> Vec<Event> 
                 let end = u64::MAX;
                 add(Kind::Perhaps, since(Interval { start: 0, end }));
             }
-            End::Stuck => {}
+            End::Stuck | End::Kept => {}
         }
         last.push(after);
     }
@@ -236,20 +236,69 @@ impl<S: Spec> Search<'_, S> {
         false
     }
 
-    fn finished(&mut self, world: &World<S>) -> bool {
-        for (id, record) in self.history.records.iter().enumerate() {
+    // The world without the calls that were woken and only kept. Each bit of `took` tells
+    // whether one of them has taken its share before, as far as its type may hold one.
+    fn without_kept(&self, world: &World<S>, took: u32) -> World<S> {
+        let mut world = world.clone();
+        let records = self.history.records.iter().enumerate();
+        let kept = records.filter(|(_, record)| record.end == End::Kept);
+        for (bit, (id, record)) in kept.enumerate() {
+            let line = world.spec.line(&record.op);
             let place = world.waiting.iter().position(|w| w.record == id);
-            // Waiting behind an operation that waits itself is no fault.
-            let (_, entitled) = world.entitled(world.spec.line(&record.op), place);
-            if record.end == End::Stuck && entitled {
-                if let Some(ret) = world.spec.clone().step(&record.op) {
-                    self.longest.clone_from(&self.order);
-                    self.reason = format!(
-                        "#{id} {:?} waits forever, although it could return {ret:?} from {:?}",
-                        record.op, world.spec
-                    );
-                    return false;
+            let mut change = Change::Left;
+            if took >> bit & 1 == 1 && world.spec.kept(&record.op) == Kept::HoldsItsShare {
+                let (_, entitled) = world.entitled(line, place);
+                if entitled && world.spec.step(&record.op).is_some() {
+                    change = Change::Served;
                 }
+            }
+            if let Some(place) = place {
+                world.waiting.remove(place);
+                let calls = world.waiting.len();
+                world.spec.waiting(change, &record.op, calls);
+            }
+        }
+        world
+    }
+
+    // What a call that waits at the end could return.
+    fn could_return(world: &World<S>, record: usize, op: &S::Op) -> Option<S::Ret> {
+        let place = world.waiting.iter().position(|w| w.record == record);
+        // Waiting behind an operation that waits itself is no fault.
+        let (_, entitled) = world.entitled(world.spec.line(op), place);
+        entitled.then(|| world.spec.clone().step(op)).flatten()
+    }
+
+    fn finished(&mut self, world: &World<S>) -> bool {
+        let records = &self.history.records;
+        let line = |op| world.spec.line(op).map(|line| line.id);
+        let kept = records.iter().filter(|record| record.end == End::Kept);
+        let held = kept
+            .clone()
+            .filter(|record| world.spec.kept(&record.op) == Kept::HoldsAll);
+        let held: Vec<_> = held.map(|record| line(&record.op)).collect();
+        // Which of the kept calls would take their share is not known. So it is a fault only if
+        // the others could go on in every case.
+        let cases = 0..1u32 << kept.clone().count();
+        let worlds: Vec<_> = cases.map(|took| self.without_kept(world, took)).collect();
+        for (id, record) in records.iter().enumerate() {
+            if record.end != End::Stuck || held.contains(&line(&record.op)) {
+                continue;
+            }
+            let mut results =
+                (worlds.iter()).map(|world| Self::could_return(world, id, &record.op));
+            if let (Some(Some(ret)), true) = (results.next(), results.all(|ret| ret.is_some())) {
+                let kept = if kept.clone().next().is_some() {
+                    ", whatever the calls take that are only kept"
+                } else {
+                    ""
+                };
+                self.reason = format!(
+                    "#{id} {:?} waits forever, although it could return {ret:?} from {:?}{kept}",
+                    record.op, worlds[0].spec
+                );
+                self.longest.clone_from(&self.order);
+                return false;
             }
         }
         true

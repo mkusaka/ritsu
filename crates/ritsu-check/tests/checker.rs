@@ -1,5 +1,7 @@
 //! The checker against histories with a known answer and against brute force.
-use ritsu_check::{check, Dropped, End, History, Interval, Line, Poll, Record, Rng, Rule, Spec};
+use ritsu_check::{
+    check, Dropped, End, History, Interval, Kept, Line, Poll, Record, Rng, Rule, Spec,
+};
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -25,6 +27,7 @@ struct Queue {
     limit: usize,
     closed: bool,
     dropped: Dropped,
+    kept: Kept,
     rule: Option<Rule>,
 }
 fn queue(limit: usize) -> Queue {
@@ -33,6 +36,7 @@ fn queue(limit: usize) -> Queue {
         limit,
         closed: false,
         dropped: Dropped::NoEffect,
+        kept: Kept::HoldsNobody,
         rule: None,
     }
 }
@@ -62,6 +66,9 @@ impl Spec for Queue {
     }
     fn dropped(&self, _: &Op) -> Dropped {
         self.dropped
+    }
+    fn kept(&self, _: &Op) -> Kept {
+        self.kept
     }
     fn line(&self, op: &Op) -> Option<Line> {
         let rule = self.rule?;
@@ -331,7 +338,7 @@ fn choices(spec: &Queue, records: &[Record<Op, Ret>]) -> Vec<Vec<Point>> {
             End::Open => {
                 effect = Some((points.len(), (id, Act::Effect, call.start, u64::MAX)));
             }
-            End::Stuck => {}
+            End::Stuck | End::Kept => {}
         }
         let mut next = vec![];
         for prefix in &all {
@@ -595,4 +602,33 @@ fn a_thread_can_miss_the_news_of_another_but_not_its_own() {
     assert!(!explained(&[raise(0), raise(1), read(1, false)]));
     // Nor news that did not happen.
     assert!(!explained(&[read(1, true), raise(0)]));
+}
+
+#[test]
+fn a_call_that_is_only_kept_holds_up_what_its_type_says() {
+    let pending = |op, start, end| waited(op, &[(start, start + 1, false)], end);
+    // Two receivers wait, and only the first one is woken. It is kept.
+    let history = |values: &[u8]| {
+        let mut all = vec![pending(Recv, 1, End::Kept), pending(Recv, 3, End::Stuck)];
+        for (&value, start) in values.iter().zip([5, 7]) {
+            all.push(ready(Send(value), start, start + 1, Done));
+        }
+        all
+    };
+    for rule in [None, Some(Rule::Fifo), Some(Rule::OvertakenOnce)] {
+        let q = |kept| Queue {
+            kept,
+            rule,
+            ..queue(2)
+        };
+        bad(&q(Kept::HoldsNobody), history(&[1]), "waits forever");
+        good(&q(Kept::HoldsItsShare), history(&[1]));
+        bad(&q(Kept::HoldsItsShare), history(&[1, 2]), "waits forever");
+        good(&q(Kept::HoldsAll), history(&[1, 2]));
+        // Nothing is there for the other one.
+        good(&q(Kept::HoldsNobody), history(&[]));
+        // One that was never woken is a lost wake, whatever the type says.
+        let lost = vec![pending(Recv, 1, End::Stuck), ready(Send(1), 5, 6, Done)];
+        bad(&q(Kept::HoldsAll), lost, "waits forever");
+    }
 }

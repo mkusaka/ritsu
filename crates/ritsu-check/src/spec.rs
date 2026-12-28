@@ -43,6 +43,15 @@ pub trait Spec: Clone + Eq + Hash + Debug + Send + Sync + 'static {
         false
     }
 
+    /// What this call may keep from others if its future was woken and is then only kept,
+    /// neither polled nor dropped. A `select!` with a long branch and a busy task do that.
+    ///
+    /// The checks keep some futures and report every other call that then waits although it
+    /// could return. A type for which that is right has to say so to its users as well.
+    fn kept(&self, _op: &Self::Op) -> Kept {
+        Kept::HoldsNobody
+    }
+
     /// The number of calls that wait in a line is now `calls`. A type whose steps
     /// depend on it, such as a signal that is stored only if nobody waits, keeps the
     /// number in its state. If it matters which calls wait, as for a meeting point,
@@ -76,6 +85,17 @@ pub enum Dropped {
     EitherWay,
     /// Nothing happened. An effect is an error.
     NoEffect,
+}
+
+/// What a woken call that nobody polls keeps from the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kept {
+    /// Nothing. The others go on as if it were not there.
+    HoldsNobody,
+    /// What it would take itself, such as one permit. The rest goes to others.
+    HoldsItsShare,
+    /// All that its line waits for, or everything if the type has no lines.
+    HoldsAll,
 }
 
 /// The state of one line of waiting calls.

@@ -1,6 +1,6 @@
 //! `ritsu::internal::mailbox` and `ritsu::channel::actor`. Client 0 owns the only receiver.
 use ritsu_check::{
-    check, Call, Dropped, Generate, Ledger, Line, Payload, Rng, Rule, Spec, Subject, CLIENTS,
+    check, Call, Dropped, Generate, Kept, Ledger, Line, Payload, Rng, Rule, Spec, Subject, CLIENTS,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -268,6 +268,13 @@ impl Spec for Actor {
                 R::Done
             }
         })
+    }
+    // A receive holds one value. A send is woken alone, and tells the next one only when it is done.
+    fn kept(&self, op: &ActorOp) -> Kept {
+        match op {
+            ActorOp::Tell(_) | ActorOp::Request(..) => Kept::HoldsAll,
+            _ => Kept::HoldsItsShare,
+        }
     }
     fn dropped(&self, _: &ActorOp) -> Dropped {
         Dropped::NoEffect

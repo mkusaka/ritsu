@@ -1,6 +1,6 @@
 //! `RateLimiter` on a virtual clock. Moving the clock is a call like any other.
 use ritsu_check::{
-    check, Call, Change, Dropped, Effort, Generate, Ledger, Line, Rng, Rule, Spec, Subject,
+    check, Call, Change, Dropped, Effort, Generate, Kept, Ledger, Line, Rng, Rule, Spec, Subject,
 };
 use std::collections::BTreeMap;
 
@@ -71,6 +71,10 @@ impl Spec for Bucket {
         })
     }
 
+    // Whoever is in front keeps the turn, also if there are tokens for others.
+    fn kept(&self, _: &Op) -> Kept {
+        Kept::HoldsAll
+    }
     fn dropped(&self, _: &Op) -> Dropped {
         Dropped::NoEffect
     }

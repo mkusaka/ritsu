@@ -1,5 +1,7 @@
 //! `Semaphore`, `Mutex` and `RwLock` of `ritsu::sync`. All three serve in strict order.
-use ritsu_check::{check, Call, Dropped, Generate, Held, Ledger, Line, Rng, Rule, Spec, Subject};
+use ritsu_check::{
+    check, Call, Dropped, Generate, Held, Kept, Ledger, Line, Rng, Rule, Spec, Subject,
+};
 
 /// Counts free units. A reader takes one and a writer all of them.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -76,6 +78,9 @@ impl Spec for Pool {
             Op::Acquire => None,
         }
     }
+    fn kept(&self, _: &Op) -> Kept {
+        Kept::HoldsItsShare
+    }
     // A permit that was already assigned passes to the next waiter.
     fn dropped(&self, _: &Op) -> Dropped {
         Dropped::NoEffect
@@ -147,6 +152,9 @@ impl Spec for Exclusive {
             Op::TryAcquire => Some(Ret::Refused),
             Op::Acquire => None,
         }
+    }
+    fn kept(&self, _: &Op) -> Kept {
+        Kept::HoldsItsShare
     }
     fn dropped(&self, _: &Op) -> Dropped {
         Dropped::NoEffect
@@ -240,6 +248,13 @@ impl Spec for Shared {
             RwOp::Read | RwOp::Write => return None,
         }
         Some(Ret::Acquired(state.value))
+    }
+    // Readers go through one gate as well, so that one that is kept stops the others.
+    fn kept(&self, op: &RwOp) -> Kept {
+        match op {
+            RwOp::Read | RwOp::Write => Kept::HoldsAll,
+            _ => Kept::HoldsItsShare,
+        }
     }
     fn dropped(&self, _: &RwOp) -> Dropped {
         Dropped::NoEffect

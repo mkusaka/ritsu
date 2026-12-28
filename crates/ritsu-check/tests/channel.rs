@@ -1,6 +1,6 @@
 //! Channels of `ritsu::channel` with and without a limit.
 use ritsu_check::{
-    check, Call, Dropped, Generate, Ledger, Line, Payload, Rng, Rule, Spec, Subject,
+    check, Call, Dropped, Generate, Kept, Ledger, Line, Payload, Rng, Rule, Spec, Subject,
 };
 use std::collections::VecDeque;
 
@@ -59,6 +59,13 @@ impl Spec for Queue {
         })
     }
 
+    // A receive holds one value. A send is woken alone, and tells the next one only when it is done.
+    fn kept(&self, op: &Op) -> Kept {
+        match op {
+            Op::Send(_) => Kept::HoldsAll,
+            _ => Kept::HoldsItsShare,
+        }
+    }
     // A dropped send discards its value and a dropped receive takes nothing.
     fn dropped(&self, _: &Op) -> Dropped {
         Dropped::NoEffect

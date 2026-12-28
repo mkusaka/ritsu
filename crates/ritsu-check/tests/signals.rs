@@ -1,5 +1,7 @@
 //! `Notify` with its nonblocking form `AutoResetEvent`, and `CancellationToken`.
-use ritsu_check::{check, Call, Change, Dropped, Generate, Ledger, Line, Rng, Rule, Spec, Subject};
+use ritsu_check::{
+    check, Call, Change, Dropped, Generate, Kept, Ledger, Line, Rng, Rule, Spec, Subject,
+};
 
 /// Signals on their way to waiting calls, and at most one stored beyond that.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -42,6 +44,9 @@ impl Spec for Signal {
         }
     }
 
+    fn kept(&self, _: &Op) -> Kept {
+        Kept::HoldsItsShare
+    }
     // The signal of a dropped wait passes on or merges with a stored one.
     fn dropped(&self, _: &Op) -> Dropped {
         Dropped::NoEffect

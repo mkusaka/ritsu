@@ -1,6 +1,6 @@
 //! `FutureSet`, `OrderedSet` and `shared` of `ritsu::future`, and the set behind `JoinSet`.
 use ritsu_check::{
-    check, Call, Dropped, Effort, Generate, Held, Ledger, Payload, Rng, Spec, Subject,
+    check, Call, Dropped, Effort, Generate, Held, Kept, Ledger, Payload, Rng, Spec, Subject,
 };
 use std::{collections::VecDeque, sync::Mutex};
 
@@ -350,6 +350,9 @@ impl Spec for TwoSteps {
             self.finished = true;
         }
         self.step(op)
+    }
+    fn kept(&self, _: &SharedOp) -> Kept {
+        Kept::HoldsAll
     }
     fn dropped(&self, _: &SharedOp) -> Dropped {
         Dropped::NoEffect

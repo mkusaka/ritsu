@@ -1,7 +1,7 @@
 //! The channel closes with the last endpoint of a side, and receivers can block.
 //! See channel.rs for calls that share both endpoints.
 use ritsu_check::{
-    check, Call, Dropped, Effort, Generate, Ledger, Line, Payload, Rng, Rule, Spec, Subject,
+    check, Call, Dropped, Effort, Generate, Kept, Ledger, Line, Payload, Rng, Rule, Spec, Subject,
     CLIENTS,
 };
 use std::{collections::VecDeque, sync::Mutex};
@@ -99,6 +99,13 @@ impl Spec for Sides {
         })
     }
 
+    // A receive holds one value. A send is woken alone, and tells the next one only when it is done.
+    fn kept(&self, op: &Op) -> Kept {
+        match op {
+            Op::Send(..) => Kept::HoldsAll,
+            _ => Kept::HoldsItsShare,
+        }
+    }
     fn dropped(&self, _: &Op) -> Dropped {
         Dropped::NoEffect
     }
@@ -183,6 +190,9 @@ impl Spec for Blocking {
     type Ret = Ret;
     fn step(&mut self, op: &Op) -> Option<Ret> {
         self.0.step(op)
+    }
+    fn kept(&self, op: &Op) -> Kept {
+        self.0.kept(op)
     }
     fn dropped(&self, op: &Op) -> Dropped {
         self.0.dropped(op)
@@ -368,6 +378,9 @@ macro_rules! variant {
             type Ret = Ret;
             fn step(&mut self, op: &Op) -> Option<Ret> {
                 self.0.step(op)
+            }
+            fn kept(&self, op: &Op) -> Kept {
+                self.0.kept(op)
             }
             fn dropped(&self, op: &Op) -> Dropped {
                 self.0.dropped(op)

@@ -30,6 +30,9 @@ pub enum End<R> {
     /// It was pending when nothing else in the program could run. A
     /// specification that lets it finish shows that a wake was lost.
     Stuck,
+    /// Its waker was called, and its owner only kept the future until nothing else in
+    /// the program could run. See [`crate::Spec::kept`].
+    Kept,
     /// The record stops here. The operation may have taken effect.
     Open,
 }
@@ -131,6 +134,11 @@ impl<O, R> History<O, R> {
         self.finish(id, End::Dropped(at));
     }
 
+    /// Record that the operation was woken and is not polled any more.
+    pub fn kept(&mut self, id: OpId) {
+        self.finish(id, End::Kept);
+    }
+
     /// Record that the operation is pending and nothing else can run.
     pub fn stuck(&mut self, id: OpId) {
         self.finish(id, End::Stuck);
@@ -165,6 +173,7 @@ impl<O: Debug, R: Debug> fmt::Display for History<O, R> {
                 End::Ready(at, ret) => writeln!(f, " {ret:?} {}-{}", at.start, at.end)?,
                 End::Dropped(at) => writeln!(f, " dropped {}-{}", at.start, at.end)?,
                 End::Stuck => writeln!(f, " still pending when nothing could run")?,
+                End::Kept => writeln!(f, " woken and only kept")?,
                 End::Open => writeln!(f, " not finished")?,
             }
         }

@@ -28,6 +28,9 @@ enum Patience {
     Polls(usize),
     // Wait for a wake and drop instead of using it.
     Wakes(usize),
+    // Keep it without polling it until the run is over, after the first pending poll or
+    // once it is woken. The client has no other call, as a task that is busy.
+    Keeps { woken: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -39,11 +42,13 @@ pub(crate) struct Task<O> {
     stale: bool,
 }
 
+/// With `keep`, some futures are only kept.
 pub(crate) fn generate<S: Generate>(
     rng: &mut Rng,
     initial: &S,
     workers: usize,
     tasks: usize,
+    mut keep: Option<Rng>,
 ) -> Vec<Task<S::Op>> {
     assert!(workers <= crate::CLIENTS, "more threads than clients");
     (0..workers * tasks)
@@ -59,6 +64,17 @@ pub(crate) fn generate<S: Generate>(
                 _ => Patience::Endless,
             },
         })
+        .map(|mut task| {
+            // A client with a last call has to make it, or others block their threads.
+            let last = initial.last(task.worker);
+            if let (Some(rng), None) = (keep.as_mut(), last) {
+                if rng.chance(25) {
+                    let woken = rng.chance(50);
+                    task.patience = Patience::Keeps { woken };
+                }
+            }
+            task
+        })
         .collect()
 }
 
@@ -66,6 +82,8 @@ struct Worker<T> {
     current: Option<OpId>,
     woken: bool,
     parked: Option<T>,
+    // It does not poll its future any more.
+    keeps: bool,
 }
 
 struct Board<S: Spec, T> {
@@ -93,6 +111,9 @@ impl<S: Spec, E: Engine> Monitor<S, E> {
             return;
         }
         board.workers[worker].woken = true;
+        if board.workers[worker].keeps {
+            return;
+        }
         let Some(thread) = board.workers[worker].parked.take() else {
             return;
         };
@@ -120,6 +141,22 @@ impl<S: Spec, E: Engine> Monitor<S, E> {
         }
     }
 
+    // Stay with a future that is only kept until the run is over, because its end would
+    // wake others.
+    fn keep(&self, worker: usize) {
+        let thread = E::current();
+        let mut board = self.board();
+        if board.over {
+            return;
+        }
+        board.workers[worker].keeps = true;
+        board.workers[worker].parked = Some(thread);
+        self.rest(board);
+        while !self.board().over {
+            E::park();
+        }
+    }
+
     // One worker less can run. The last one ends the run.
     fn rest(&self, mut board: MutexGuard<'_, Board<S, E::Thread>>) {
         board.running -= 1;
@@ -136,7 +173,12 @@ impl<S: Spec, E: Engine> Monitor<S, E> {
         let mut parked = Vec::new();
         for worker in workers {
             if let Some(thread) = worker.parked.take() {
-                history.stuck(worker.current.expect("only pending operations park"));
+                let id = worker.current.expect("only pending operations park");
+                if worker.keeps && worker.woken {
+                    history.kept(id);
+                } else {
+                    history.stuck(id);
+                }
                 parked.push(thread);
             }
         }
@@ -189,6 +231,15 @@ impl<S: Spec, E: Engine> Monitor<S, E> {
                 }
             }
             self.board().history.pending(id, start, woken);
+            if let Patience::Keeps { woken } = task.patience {
+                if !woken || self.wait(worker) {
+                    self.keep(worker);
+                }
+                if self.board().failure.is_some() {
+                    std::mem::forget(call);
+                }
+                return false;
+            }
             if task.patience != Patience::Polls(count) {
                 if !self.wait(worker) {
                     if self.board().failure.is_some() {
@@ -252,6 +303,7 @@ where
                 current: None,
                 woken: false,
                 parked: None,
+                keeps: false,
             })
             .collect(),
         running: count,

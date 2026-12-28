@@ -20,11 +20,19 @@ pub(crate) enum Step<O> {
     // Poll again, with or without a wake.
     Poll(usize),
     Drop(usize),
+    // Do not poll it in a settle, although it is woken.
+    Keep(usize),
     // Poll until no wake is left. What stays pending has to wait.
     Settle,
 }
 
-pub(crate) fn generate<S: Generate>(rng: &mut Rng, initial: &S, length: usize) -> Vec<Step<S::Op>> {
+/// With `keep`, some futures are only kept after they were started.
+pub(crate) fn generate<S: Generate>(
+    rng: &mut Rng,
+    initial: &S,
+    length: usize,
+    mut keep: Option<Rng>,
+) -> Vec<Step<S::Op>> {
     (0..length)
         .map(|serial| {
             let slot = rng.below(SLOTS);
@@ -37,6 +45,14 @@ pub(crate) fn generate<S: Generate>(rng: &mut Rng, initial: &S, length: usize) -
                 17 | 18 => Step::Drop(slot),
                 _ => Step::Settle,
             }
+        })
+        .flat_map(|step| {
+            let chosen = keep.as_mut().is_some_and(|rng| rng.chance(25));
+            let kept = match &step {
+                Step::Start(slot, _, true) if chosen => Some(*slot),
+                _ => None,
+            };
+            [Some(step), kept.map(Step::Keep)].into_iter().flatten()
         })
         .collect()
 }
@@ -54,6 +70,7 @@ struct Slot<'a, S: Spec> {
     call: Call<'a, S::Ret>,
     id: Option<OpId>,
     woken: Arc<Flag>,
+    kept: bool,
 }
 
 pub(crate) fn run<S: Spec, A: Subject<S>>(
@@ -73,18 +90,29 @@ pub(crate) fn run<S: Spec, A: Subject<S>>(
                     call: subject.start(op),
                     id: None,
                     woken: Arc::default(),
+                    kept: false,
                 });
                 if *now {
                     poll_slot(&mut slots[*slot], &mut history);
                 }
             }
             Step::Poll(slot) => poll_slot(&mut slots[*slot], &mut history),
+            Step::Keep(slot) => {
+                if let Some(slot) = &mut slots[*slot] {
+                    slot.kept = true;
+                }
+            }
             Step::Drop(slot) => drop_slot(&mut slots[*slot], &mut history),
             Step::Settle => {
                 settle(&mut slots, &mut history)?;
                 let mut now = history.clone();
-                for id in slots.iter().flatten().filter_map(|slot| slot.id) {
-                    now.stuck(id);
+                for slot in slots.iter().flatten() {
+                    match slot.id {
+                        // Settled, so only one that is kept can be woken.
+                        Some(id) if slot.woken.0.load(Ordering::Relaxed) => now.kept(id),
+                        Some(id) => now.stuck(id),
+                        None => {}
+                    }
                 }
                 crate::check(initial, &now).map_err(|violation| violation.to_string())?;
             }
@@ -103,7 +131,7 @@ fn settle<S: Spec>(
     history: &mut History<S::Op, S::Ret>,
 ) -> Result<(), String> {
     for _ in 0..100 {
-        let ready = |slot: &Slot<'_, S>| slot.woken.0.load(Ordering::Relaxed);
+        let ready = |slot: &Slot<'_, S>| !slot.kept && slot.woken.0.load(Ordering::Relaxed);
         let Some(slot) = slots
             .iter_mut()
             .find(|slot| slot.as_ref().is_some_and(ready))
@@ -117,6 +145,7 @@ fn settle<S: Spec>(
 
 fn poll_slot<S: Spec>(slot: &mut Option<Slot<'_, S>>, history: &mut History<S::Op, S::Ret>) {
     let Some(call) = slot else { return };
+    call.kept = false;
     let woken = call.woken.0.swap(false, Ordering::Relaxed);
     let (id, start) = match call.id {
         Some(id) => (id, history.now()),

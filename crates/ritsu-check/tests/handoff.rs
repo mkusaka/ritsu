@@ -1,6 +1,6 @@
 //! `rendezvous`, `priority` and `pipe` of `ritsu::channel`.
 use ritsu_check::{
-    check, Call, Change, Dropped, Generate, Ledger, Line, Payload, Rng, Rule, Spec, Subject,
+    check, Call, Change, Dropped, Generate, Kept, Ledger, Line, Payload, Rng, Rule, Spec, Subject,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -57,6 +57,9 @@ impl Spec for Handoff {
         })
     }
 
+    fn kept(&self, _: &Op) -> Kept {
+        Kept::HoldsItsShare
+    }
     fn dropped(&self, _: &Op) -> Dropped {
         Dropped::NoEffect
     }
