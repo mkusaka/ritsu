@@ -3,17 +3,6 @@ include!("../src/fs_steps.rs");
 include!("../src/io/timer_steps.rs");
 
 macro_rules! checked {
-    (fn limit($l:ident:usize)->usize $lim:block
-     fn check_count($a:ident:usize,$n:ident:usize)->Option<usize> $check:block) => {
-        verus! {
-            fn limit($l:usize)->(out:usize)
-                ensures out <= $l, out <= 65536, $l<=65536 ==> out==$l, $l>65536 ==> out==65536,
-            $lim
-            fn check_count($a:usize,$n:usize)->(out:Option<usize>)
-                ensures out.is_some() <==> $n<=$a, out.is_some() ==> out.unwrap()==$n,
-            $check
-        }
-    };
     (fn new_stamp($n:ident:u64)->Option<u64> $new:block
      fn unregister<T>($s:ident:&mut Option<T>)->Option<T> $remove:block) => {
         verus! {
@@ -26,7 +15,6 @@ macro_rules! checked {
         }
     }
 }
-cursor_steps!(checked);
 timer_steps!(checked);
 
 verus! {

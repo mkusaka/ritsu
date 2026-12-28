@@ -1,18 +1,42 @@
 // Share exact staged read bounds with Verus. The worker owns a descriptor
 // reference and a serial permit, in that drop order, through normal and
 // unwinding paths. The same lease is exercised with Loom resources.
-macro_rules! cursor_steps {
-    ($wrapper:ident) => {
-        $wrapper! {
-            fn limit(length: usize) -> usize {
-                if length <= 65536 { length } else { 65536 }
-            }
-            fn check_count(requested: usize, count: usize) -> Option<usize> {
-                if count <= requested { Some(count) } else { None }
-            }
-        }
-    };
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures out <= length, out <= 65536, length <= 65536 ==> out == length, length > 65536 ==> out == 65536))]
+fn limit(length: usize) -> usize {
+    if length <= 65536 {
+        length
+    } else {
+        65536
+    }
 }
+
+#[cfg_attr(verus_only, verus_spec(out => ensures out == if count <= requested { Some(count) } else { None }))]
+fn check_count(requested: usize, count: usize) -> Option<usize> {
+    if count <= requested {
+        Some(count)
+    } else {
+        None
+    }
+}
+
+// Preserve the loan even on a short operation or a syscall error.
+#[cfg_attr(verus_only, verus_spec(out => ensures out.0 == owner, out.1 == match result {
+    Ok(n) => Ok(if n <= requested { Some(n) } else { None }),
+    Err(error) => Err(error),
+}))]
+fn finish_cursor<B, E>(
+    owner: B,
+    requested: usize,
+    result: Result<usize, E>,
+) -> (B, Result<Option<usize>, E>) {
+    let count = match result {
+        Ok(n) => Ok(check_count(requested, n)),
+        Err(error) => Err(error),
+    };
+    (owner, count)
+}
+
 #[allow(unused_macros)]
 macro_rules! cursor_release {
     ($emit:ident) => {
@@ -47,40 +71,4 @@ macro_rules! cursor_lease {
             }
         }
     }
-}
-
-// Preserve the loan even on a short operation or a syscall error.
-macro_rules! cursor_result {
-    ($emit:ident) => {
-        $emit! {
-            fn finish_cursor<B,E>(owner:B,requested:usize,result:Result<usize,E>)->(B,Result<Option<usize>,E>){
-                let count=match result {
-                    Ok(n)=>Ok(check_count(requested,n)),
-                    Err(error)=>Err(error),
-                };
-                (owner,count)
-            }
-        }
-    };
-}
-
-// IoSlice and IoSliceMut encode each segment length in 32 bits on Windows.
-#[allow(unused_macros)]
-macro_rules! cursor_extent {
-    ($emit:ident) => {
-        $emit! {
-            fn vector_extent(parts:&[Vec<u8>],cap:usize)->Option<usize> {
-                let mut i=0usize;
-                let mut total=Some(0usize);
-                while i<parts.len() {
-                    let n=parts[i].len();
-                    if let Some(prev)=total {
-                        total=if n>cap || n>usize::MAX-prev {None} else {Some(prev+n)};
-                    }
-                    i+=1;
-                }
-                total
-            }
-        }
-    };
 }

@@ -1,4 +1,5 @@
-include!("owned_cursor.rs");
+#![feature(proc_macro_hygiene)]
+include!("support/owned_cursor.rs");
 include!("../src/position_steps.rs");
 
 macro_rules! position_check {

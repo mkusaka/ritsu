@@ -11,8 +11,6 @@ use loom::{
 };
 include!("../../src/fs_steps.rs");
 cursor_lease!();
-macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
-cursor_steps!(rust_items);
 
 struct File(Arc<AtomicBool>);
 impl Drop for File {
@@ -61,7 +59,6 @@ fn early_publication_permits_overlap() {
     check(true)
 }
 
-cursor_result!(rust_items);
 #[test]
 fn completed_cursor_owner_is_reclaimed_once() {
     loom::model(|| {

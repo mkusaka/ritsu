@@ -82,7 +82,7 @@ including short counts, EOF and OS errors. Use only the reported read
 prefix. These operations accept the full initialized vector. They have
 no implicit 64 KiB staging limit.
 
-[The client](../crates/ritsu/proofs/owned_cursor.rs) checks the production
+[The client](../crates/ritsu/proofs/support/owned_cursor.rs) checks the production
 count validation and reply transfer using a tracked pointer for an arbitrary
 post-syscall vector. It follows the owner through a delivered or abandoned
 reply. Syscall behavior, cursor ordering in the filesystem, queue fairness
@@ -228,7 +228,7 @@ the lockfile, then run it with taskset -c 6,7. Timing uses nearest
 ranks. The tails are noisy. Keep drain explicit and repeat on isolated
 hardware before making performance claims.
 
-The [cursor proof](../crates/ritsu/proofs/owned_cursor.rs) also expands
+The [cursor proof](../crates/ritsu/proofs/support/owned_cursor.rs) also expands
 the actual lease method. On normal return the operation observes the file
 operand, the file permission is consumed before the permit permission,
 and the caller receives the same output. Passing the permit operand
@@ -247,7 +247,7 @@ Dropping an admitted request relinquishes the reply and cannot undo I/O.
 
 The worker checks the aggregate length before constructing views, rejects
 oversized Windows entries and applies finish_cursor to the complete owner.
-The [vector reply client](../crates/ritsu/proofs/owned_cursor.rs) checks
+The [vector reply client](../crates/ritsu/proofs/support/owned_cursor.rs) checks
 the production vector_extent loop against the mathematical byte total
 and per-segment bound. It instantiates the result check with this total
 and follows the entire vector through one reply or abandonment. A

@@ -1,9 +1,10 @@
+#![feature(proc_macro_hygiene)]
 // Rank zero is terminal disposition, including discard after cancellation.
 // One is a dispatched syscall, ranks 2..capacity+1 are FIFO positions.
 // Waiting for admission holds the serial lease and has rank capacity+2.
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
-include!("../../ritsu/proofs/owned_cursor.rs");
+include!("../../ritsu/proofs/support/owned_cursor.rs");
 mod serial {include!("serial.rs");}
 
 verus! {

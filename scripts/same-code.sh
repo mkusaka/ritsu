@@ -86,6 +86,20 @@ fn main() {
         let sum = ritsu::future::shared(async { 6 * 7 });
         println!("{} {}", sum.clone().await, sum.await);
     });
+    LocalExecutor::new().run_until(async {
+        let file = ritsu::fs::FileSystem::shared().open("Cargo.toml").await.unwrap();
+        println!("{:?}", file.read_owned(vec![0; 4]).await.unwrap());
+        println!("{:?}", file.read_vectored_owned(vec![vec![0; 2], vec![0; 3]]).await.unwrap());
+        let mut line = [0; 8];
+        println!("{:?}", ritsu::stdio::stdin().read(&mut line).await);
+    });
+    let driver = ritsu::files::Driver::new(ritsu::files::Policy::Blocking, 2).unwrap();
+    let file = std::fs::File::open("Cargo.toml").unwrap();
+    let read = driver.read_at(file, vec![0; 4], 0).ok().unwrap();
+    println!("{}", LocalExecutor::new().run_until(read).is_ok());
+    let local = LocalExecutor::new();
+    let task = local.spawn_local(async { 5 });
+    println!("{:?}", local.run_until(task).ok());
     let limiter = ritsu::time::RateLimiter::new(
         std::num::NonZeroU32::new(2).unwrap(),
         std::time::Duration::from_millis(1),

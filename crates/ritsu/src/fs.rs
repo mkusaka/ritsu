@@ -26,10 +26,8 @@ use cursor::Cursor;
 
 include!("fs_steps.rs");
 macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
-cursor_steps!(rust_items);
 cursor_lease!();
-cursor_result!(rust_items);
-cursor_extent!(rust_items);
+include!("fs_extent.rs");
 include!("position_steps.rs");
 position_steps!(rust_items);
 
