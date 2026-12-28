@@ -10,6 +10,16 @@
 //!
 //! Whoever has the lock second sees what the other did before it.
 //!
+//! **Spare work and sleepers do not miss each other**, without a look into every queue:
+//!
+//! | A worker that goes to sleep | Whoever makes work in a queue spare |
+//! | --- | --- |
+//! | sets its bit in `asleep` | sets the bit of the queue in `offered`, if it is not set |
+//! | reads `offered`, and looks into the queues whose bit is set | looks at the sleepers |
+//!
+//! A looker that finds such a queue empty clears its bit under the lock of the queue. Then the
+//! queue is empty at that moment, so whoever saw the bit before it has nothing left to show.
+//!
 //! **While a worker is awake, at least one sleeper has a limit, or somebody is about to give
 //! one a limit:**
 //!
@@ -38,7 +48,7 @@
 //! Each number or bit is written before the other side is read, so that one of two workers
 //! in a race sees the other. `proofs/watch.rs` proves the claim for any number of workers.
 //! It reads this file as it is compiled. A step in a wrong order does not verify.
-use super::marks::{Attend, Busy, Marks, Me, Queued, RingAt, Use, Wake};
+use super::marks::{Attend, Busy, Empty, Marks, Me, Pile, Queued, RingAt, Use, Wake};
 #[cfg(verus_only)]
 use super::*;
 #[cfg(verus_only)]
@@ -62,8 +72,12 @@ pub(crate) trait Sleeper {
         ensures final(me).stays(old(me)), final(me).seen() == (if out { old(me).seen() } else { Seen { queue: true, ..old(me).seen() } }),
     ))]
     fn has_work(&mut self, me: &mut Me) -> bool;
-    /// Whether a task waits behind another one at another worker.
-    fn others_wait(&mut self) -> bool;
+    /// Whether there is a movable task in the queue of another worker. Looks under its lock, and
+    /// withdraws the offer if not.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        ensures final(me).same_but(old(me)), final(me).saw() == (if out { old(me).saw() } else { old(me).saw().insert(peer as nat) }),
+    ))]
+    fn waits_at(&mut self, me: &mut Me, peer: usize) -> bool;
     /// Wait in the event queue, or else for the bell, until this worker is rung, an event comes
     /// or, if it is limited, the next look at the others is due. It may return for no reason.
     #[cfg_attr(verus_only, verus_spec(
@@ -119,6 +133,9 @@ impl Duty {
     pub closed spec fn attends(&self, by: Option<Attend>) -> bool { self.marks.attends(by) }
     pub closed spec fn knows(&self, me: &Me) -> bool { self.is_sound() && self.marks.knows(me) }
     pub closed spec fn may_look(&self, me: &Me) -> bool { self.is_sound() && self.marks.may_look(me) }
+    pub closed spec fn saw_all(&self, me: &Me) -> bool { forall|v: nat| v < self.workers() && v != me.worker() ==> #[trigger] me.saw().contains(v) }
+    pub closed spec fn needs(&self, by: Option<Attend>) -> bool { self.marks.needs(by) }
+    pub closed spec fn must_offer(&self, pile: &Pile) -> bool { self.marks.is_piled(pile) }
     pub closed spec fn must_wake(&self, wake: &Wake) -> bool { self.marks.is_owed(wake.worker, wake.debt@, Owed::Wake(wake.worker as nat)) }
 }
 }
@@ -158,15 +175,54 @@ impl Duty {
     pub(crate) fn sleep<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) {
         self.enter(me);
         // Everything queued before the bit was visible is seen here.
-        if !sleeper.ends() && !sleeper.has_work(me) && !sleeper.others_wait() {
-            if self.watched {
-                self.watch(me, sleeper);
-            } else {
-                self.park(me, sleeper, false);
-            }
+        if !sleeper.ends() && !sleeper.has_work(me) && !self.others_wait(me, sleeper) {
+            self.rest(me, sleeper);
         }
         // Also after finding work at once.
         self.leave(me, sleeper);
+    }
+
+    /// Sleep after a look at the own queue and at the offers of all others.
+    #[cfg_attr(verus_only, verus_spec(
+        requires self.has(old(me)), old(me).pc() is Entering, old(me).is_ready(), self.saw_all(old(me)),
+        ensures self.has(final(me)), final(me).pc() is Exit1 || final(me).pc() is Woken,
+    ))]
+    fn rest<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) {
+        if self.watched {
+            self.watch(me, sleeper);
+        } else {
+            self.park(me, sleeper, false);
+        }
+    }
+
+    /// Whether spare work waits at another worker.
+    #[cfg_attr(verus_only, verifier::exec_allows_no_decreases_clause)]
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires self.has(old(me)), old(me).pc() is Entering, old(me).seen().bit,
+        ensures final(me).same_but(old(me)), !out ==> self.saw_all(final(me)),
+    ))]
+    fn others_wait<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) -> bool {
+        let mut offers = self.marks.offers(me);
+        #[cfg_attr(verus_only, verus_spec(invariant
+            self.has(me), me.same_but(old(me)),
+            forall|v: nat| v < self.workers() && v != me.worker() && !#[trigger] bit(offers, v) ==> me.saw().contains(v),
+            forall|v: nat| #[trigger] bit(offers, v) ==> v < self.workers(),
+        ))]
+        while offers != 0 {
+            #[cfg(verus_only)]
+            proof! { lowest(offers); lowest_cleared(offers); }
+            let peer = offers.trailing_zeros() as usize;
+            offers &= offers - 1;
+            if sleeper.waits_at(me, peer) {
+                return true;
+            }
+        }
+        #[cfg(verus_only)]
+        proof! {
+            no_bits();
+            assert forall|v: nat| v < self.workers() && v != me.worker() implies #[trigger] me.saw().contains(v) by { assert(!bit(offers, v)); }
+        }
+        false
     }
 
     /// The same for a worker that ends. It waits for its own tasks only, and nobody watches.
@@ -429,18 +485,51 @@ impl Duty {
         self.marks.asleep() & (1 << worker) != 0
     }
 
-    /// Choose a sleeper to look for spare work, or for the role if `by` says that something was
-    /// added. While one searches, no other is called.
+    /// Show spare work to workers that go to sleep. Then the caller calls a sleeper for what this
+    /// returns.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires self.is_sound(), self.must_offer(&pile),
+        ensures self.needs(out), out is Some == pile.spare,
+    ))]
+    pub(crate) fn offer(&self, pile: Pile) -> Option<Attend> {
+        if !pile.is_spare() {
+            return None;
+        }
+        match self.marks.see_offer(pile) {
+            Ok(need) => Some(need),
+            Err(pile) => Some(self.marks.offer(pile)),
+        }
+    }
+
+    /// A looker has found this queue empty.
+    #[cfg_attr(verus_only, verus_spec(
+        requires self.is_sound(), empty.worker < self.workers(),
+    ))]
+    pub(crate) fn withdraw(&self, empty: Empty<'_>) {
+        if self.marks.is_offered(&empty) {
+            self.marks.withdraw(empty);
+        }
+    }
+
+    /// The queues with offers, except the own one.
+    #[cfg_attr(verus_only, verus_spec(
+        requires self.has(old(me)),
+    ))]
+    pub(crate) fn offers(&self, me: &mut Me) -> u64 {
+        self.marks.offers(me)
+    }
+
+    /// Choose a sleeper for what `by` stands for: spare work, or a source that was added. While one searches, no other is called.
     #[cfg_attr(verus_only, verifier::exec_allows_no_decreases_clause)]
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires self.is_sound(), self.attends(*old(by)),
+        requires self.is_sound(), self.needs(*old(by)),
         ensures *final(by) is None, out is Some ==> self.must_wake(&out->0),
     ))]
     pub(crate) fn call(&self, by: &mut Option<Attend>) -> Option<Wake> {
         if self.marks.is_searched(by) {
             return None;
         }
-        #[cfg_attr(verus_only, verus_spec(invariant self.is_sound(), self.attends(*by)))]
+        #[cfg_attr(verus_only, verus_spec(invariant self.is_sound(), self.needs(*by)))]
         loop {
             let asleep = self.marks.sleepers(by);
             if asleep == 0 {

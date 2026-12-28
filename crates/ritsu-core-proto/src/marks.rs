@@ -4,6 +4,7 @@
 //! All are SeqCst. The rules need that one of two workers in a race sees the other, and
 //! weaker orderings do not promise this.
 use crate::sys::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::SeqCst};
+use std::marker::PhantomData;
 
 /// One worker in the rules of its sleep. Made once for each, and neither cloned nor copied.
 pub(crate) struct Me {
@@ -53,10 +54,54 @@ pub(crate) struct Missed {
 #[must_use = "it stays in the count"]
 pub(crate) struct Use(());
 
-/// A source or timer was added, and maybe nobody waits for its events. Ended by the functions
-/// below that find somebody, or call a sleeper.
-#[must_use = "nobody may wait for the events"]
+/// A source or timer was added, and maybe nobody waits for its events. Or spare work was
+/// offered, and maybe nobody looks for it. Ended by the functions below that find somebody, or
+/// call a sleeper.
+#[must_use = "nobody may wait for the events, or look for the work"]
 pub(crate) struct Attend(());
+
+/// The movable tasks of a queue after a change. Work is spare, so others may take it, if there
+/// are two or more tasks, or one that waits behind a turn that has begun. A lone task that is
+/// woken during a turn is not spare yet. It is when the next turn begins.
+#[must_use = "nobody may know of the spare work"]
+pub(crate) struct Pile {
+    worker: usize,
+    spare: bool,
+}
+
+impl Pile {
+    /// After tasks were added.
+    pub(crate) fn grown(worker: usize, movable: usize) -> Self {
+        let spare = movable >= 2;
+        Self { worker, spare }
+    }
+
+    /// Behind a turn that begins now, or in the queue of a worker that is busy.
+    pub(crate) fn behind(worker: usize, movable: usize) -> Self {
+        let spare = movable >= 1;
+        Self { worker, spare }
+    }
+
+    pub(crate) fn is_spare(&self) -> bool {
+        self.spare
+    }
+}
+
+/// A queue without movable tasks, as long as its lock is held.
+pub(crate) struct Empty<'a> {
+    worker: usize,
+    lock: PhantomData<&'a mut ()>,
+}
+
+impl<'a> Empty<'a> {
+    /// Only with the guard of the lock.
+    pub(crate) fn seen<T>(worker: usize, _lock: &'a mut T) -> Self {
+        Self {
+            worker,
+            lock: PhantomData,
+        }
+    }
+}
 
 /// The token of a parked worker was set. It may not look at the token before it is rung.
 #[must_use = "the worker does not notice its token"]
@@ -88,6 +133,10 @@ struct Seat {
     in_queue: AtomicBool,
 }
 
+/// Neighbours on one cache line would slow each other down.
+#[repr(align(128))]
+struct OwnLine<T>(T);
+
 pub(crate) struct Marks {
     /// One bit for each worker that sleeps or is about to.
     asleep: AtomicU64,
@@ -106,6 +155,9 @@ pub(crate) struct Marks {
     used: AtomicUsize,
     /// The number plus one of the worker that waits in the event queue or looks into it.
     role: AtomicUsize,
+    /// One bit for each queue that may have spare work. A set bit can be out of date, but none is
+    /// missing. While all workers are busy, nobody clears any and so nobody has to set one.
+    offered: OwnLine<AtomicU64>,
     seats: Box<[Seat]>,
 }
 
@@ -121,6 +173,7 @@ impl Marks {
             searching: AtomicU64::new(0),
             used: AtomicUsize::new(0),
             role: AtomicUsize::new(0),
+            offered: OwnLine(AtomicU64::new(0)),
             seats: (0..workers)
                 .map(|_| Seat {
                     token: AtomicU8::new(EMPTY),
@@ -232,6 +285,27 @@ impl Marks {
         end_if(asleep == 0, by);
         asleep
     }
+    /// Ends the pile if its bit is set.
+    pub(crate) fn see_offer(&self, pile: Pile) -> Result<Attend, Pile> {
+        if self.offered.0.load(SeqCst) & (1 << pile.worker) == 0 {
+            return Err(pile);
+        }
+        Ok(Attend(()))
+    }
+    pub(crate) fn offer(&self, pile: Pile) -> Attend {
+        self.offered.0.fetch_or(1 << pile.worker, SeqCst);
+        Attend(())
+    }
+    pub(crate) fn is_offered(&self, empty: &Empty<'_>) -> bool {
+        self.offered.0.load(SeqCst) & (1 << empty.worker) != 0
+    }
+    pub(crate) fn withdraw(&self, empty: Empty<'_>) {
+        self.offered.0.fetch_and(!(1 << empty.worker), SeqCst);
+    }
+    /// The bits of all others.
+    pub(crate) fn offers(&self, me: &mut Me) -> u64 {
+        self.offered.0.load(SeqCst) & !(1 << me.worker)
+    }
     pub(crate) fn aim(&self, worker: usize) -> Aim {
         self.searching.fetch_or(1 << worker, SeqCst);
         Aim { worker }
@@ -329,8 +403,9 @@ impl Marks {
     #[cfg(ritsu_model)]
     pub(crate) fn describe(&self) -> String {
         format!(
-            "asleep {:?} searching {:?} limited {:?} deep {:?} watcher {:?} resting {:?} used {:?} role {:?}",
-            self.asleep, self.searching, self.limited, self.deep, self.watcher, self.resting, self.used, self.role
+            "asleep {:?} searching {:?} limited {:?} deep {:?} watcher {:?} resting {:?} used {:?} role {:?} offered {:?}",
+            self.asleep, self.searching, self.limited, self.deep, self.watcher, self.resting, self.used, self.role,
+            self.offered.0
         )
     }
 }

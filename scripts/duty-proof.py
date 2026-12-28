@@ -30,13 +30,11 @@ CLEAR = "        self.marks.clear_asleep(me);\n"
 # The first three are like the versions that were in use before the proof.
 WRONG = [
     ("nobody hands the limit on", RELIEVE, ""),
-    ("only a worker that slept hands its duties on", """                self.park(me, sleeper, false);
-            }
+    ("only a worker that slept hands its duties on", """            self.rest(me, sleeper);
         }
         // Also after finding work at once.
         self.leave(me, sleeper);
-""", """                self.park(me, sleeper, false);
-            }
+""", """            self.rest(me, sleeper);
             self.leave(me, sleeper);
         }
 """),
@@ -67,12 +65,12 @@ WRONG = [
 """, "            self.park(me, sleeper, false);\n"),
     ("a sleeper looks before its bit is set", """        self.enter(me);
         // Everything queued before the bit was visible is seen here.
-        if !sleeper.ends() && !sleeper.has_work(me) && !sleeper.others_wait() {
+        if !sleeper.ends() && !sleeper.has_work(me) && !self.others_wait(me, sleeper) {
 """, """        let found = sleeper.has_work(me);
         self.enter(me);
         if !found {
 """),
-    ("a worker sleeps although it found work", "!sleeper.ends() && !sleeper.has_work(me) && !sleeper.others_wait()", "!sleeper.ends() && !sleeper.others_wait()"),
+    ("a worker sleeps although it found work", "!sleeper.ends() && !sleeper.has_work(me) && !self.others_wait(me, sleeper)", "!sleeper.ends() && !self.others_wait(me, sleeper)"),
     ("a worker sleeps again without a look", "if watched && self.is_over(me, sleeper) {", "if watched && false {"),
     ("the watcher sleeps again without a look", """                if self.is_over(me, sleeper) {
                     return;
@@ -109,6 +107,19 @@ WRONG = [
 """),
     ("the role is kept after the wait", "        if in_queue {\n            self.marks.end_role(me);\n", "        if in_queue {\n"),
     ("the token is not taken", "let woken = self.marks.take_token(me);", "let woken = false;"),
+    ("a worker sleeps without a look at the offers", " && !self.others_wait(me, sleeper) {", " {"),
+    ("a worker looks at the offers before its bit is set", """        self.enter(me);
+        // Everything queued before the bit was visible is seen here.
+        if !sleeper.ends() && !sleeper.has_work(me) && !self.others_wait(me, sleeper) {
+""", """        let others = self.others_wait(me, sleeper);
+        self.enter(me);
+        if !sleeper.ends() && !sleeper.has_work(me) && !others {
+"""),
+    ("a worker skips a queue with an offer", "            offers &= offers - 1;\n", "            offers &= offers - 1;\n            offers &= offers - (offers > 0) as u64;\n"),
+    ("a worker believes an offer to be over without a look", "            if sleeper.waits_at(me, peer) {\n", "            if peer > 0 && sleeper.waits_at(me, peer) {\n"),
+    ("spare work is shown by nothing", """            Err(pile) => Some(self.marks.offer(pile)),
+""", """            Err(_) => None,
+"""),
     ("no look into the queue after the look at the others", "        sleeper.patrol(me);\n        sleeper.has_work(me)\n", "        sleeper.patrol(me);\n        false\n"),
     ("a worker whose bit was taken sleeps on", "        sleeper.has_work(me) || !self.marks.sees_bit(me) || sleeper.ends()", "        sleeper.has_work(me) || sleeper.ends()"),
 ]

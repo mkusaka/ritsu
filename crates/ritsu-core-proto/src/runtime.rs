@@ -4,7 +4,7 @@
 //! | --- | --- |
 //! | A worker takes tasks from the front of its own queue, movable and pinned ones in turn | `Queue::pop` |
 //! | A wake or spawn on a worker stays there. One from outside goes to the workers in turn | `Shared::schedule` |
-//! | A task that waits behind another one is spare. Only spare work wakes a sleeper | `Queue::spare` |
+//! | Work is spare if two or more movable tasks wait, or one behind a turn that has begun. Only spare work wakes a sleeper | `Pile` |
 //! | A worker without work takes half of the movable tasks of another one | `Shared::steal` |
 //! | A worker that sleeps or wakes up looks at the others once in a millisecond and takes any waiting task. A busy one helps a worker that is in the same turn as at the last look | `Shared::patrol` |
 //! | No thread holds two queue locks, and none runs code of a user | everywhere |
@@ -13,7 +13,7 @@
 use crate::{
     driver::{Driver, Scratch},
     duty::{Duty, Note, Sleeper},
-    marks::{Me, Queued, RingAt},
+    marks::{Attend, Empty, Me, Pile, Queued, RingAt},
     park::Parker,
     scope::Limit,
     slab::Slab,
@@ -357,9 +357,18 @@ struct Locked<'a> {
     worker: &'a Worker,
 }
 impl Locked<'_> {
-    /// Whether another worker could take something without taking the only task.
-    fn spare(&self) -> bool {
-        self.queue.movable() > 0 && self.queue.len() + self.worker.pinned.load(Relaxed) > 1
+    /// Whether there is a movable task. If not, then the offer of this queue is over.
+    fn has_offer(&mut self, duty: &Duty) -> bool {
+        let found = self.queue.movable() > 0;
+        if !found {
+            duty.withdraw(Empty::seen(self.worker.number, &mut self.queue));
+        }
+        found
+    }
+
+    /// Whether others may take something after tasks were added.
+    fn pile(&self) -> Pile {
+        Pile::grown(self.worker.number, self.queue.movable())
     }
 
     // Tasks are added to a queue only here.
@@ -473,11 +482,9 @@ impl Sleeper for Asleep<'_> {
         self.shared.has_work(self.own.me)
     }
 
-    fn others_wait(&mut self) -> bool {
+    fn waits_at(&mut self, _: &mut Me, peer: usize) -> bool {
         let shared = self.shared;
-        shared
-            .others(self.own.me)
-            .any(|peer| shared.workers[peer].lock().spare())
+        shared.workers[peer].lock().has_offer(&shared.driver.duty)
     }
 
     fn wait(&mut self, _: &mut Me, in_queue: bool, limited: bool) {
@@ -527,7 +534,7 @@ impl Shared {
                 current.push_pinned(task);
                 return;
             }
-            if self.offer(home, task).is_err() {
+            if self.give(home, task).is_err() {
                 // The worker keeps running while a pinned task is alive.
                 unreachable!("a pinned task has lost its worker");
             }
@@ -542,11 +549,9 @@ impl Shared {
             return self.distribute(task);
         }
         locked.push_woken(task).by_itself();
-        let spare = locked.spare();
+        let pile = locked.pile();
         drop(locked);
-        if spare {
-            self.call();
-        }
+        self.offer(pile);
     }
 
     /// Give a task from outside to the workers in turn.
@@ -554,7 +559,7 @@ impl Shared {
         let count = self.workers.len();
         let start = self.turn.fetch_add(1, Relaxed);
         for offset in 0..count {
-            match self.offer(start.wrapping_add(offset) % count, task) {
+            match self.give(start.wrapping_add(offset) % count, task) {
                 Ok(()) => return,
                 Err(back) => task = back,
             }
@@ -564,48 +569,60 @@ impl Shared {
     }
 
     /// Queue a task at a worker that is not the current one.
-    fn offer(&self, worker: usize, task: Runnable<Header>) -> Result<(), Runnable<Header>> {
+    fn give(&self, worker: usize, task: Runnable<Header>) -> Result<(), Runnable<Header>> {
         let mut locked = self.workers[worker].lock();
         if locked.queue.closed {
             return Err(task);
         }
-        let pinned = task.header().pinned;
         let queued = locked.push(task);
+        let movable = locked.queue.movable();
         drop(locked);
-        self.tell(queued, !pinned);
+        self.tell(queued, worker, movable);
         Ok(())
     }
 
-    /// Another thread has queued a task. `movable` tells whether others can take it.
-    fn tell(&self, queued: Queued, movable: bool) {
-        match self.driver.duty.tell(queued) {
-            Ok(call) => self.driver.wake(call),
+    /// Another thread has queued a task at this worker, which has so many movable ones now.
+    fn tell(&self, queued: Queued, worker: usize, movable: usize) {
+        let pile = match self.driver.duty.tell(queued) {
+            Ok(call) => {
+                self.driver.wake(call);
+                Pile::grown(worker, movable)
+            }
             // The worker is busy, and nobody knows for how long.
-            Err(_) if movable => self.call(),
-            Err(_) => {}
+            Err(_) => Pile::behind(worker, movable),
+        };
+        self.offer(pile);
+    }
+
+    /// Show spare work to others. Then wake one sleeper to look for it, unless one is looking
+    /// already.
+    fn offer(&self, pile: Pile) {
+        let mut need: Option<Attend> = self.driver.duty.offer(pile);
+        if need.is_some() {
+            if let Some(call) = self.driver.duty.call(&mut need) {
+                count(Count::Calls, 1);
+                self.driver.wake(call);
+            }
         }
     }
 
-    /// Wake one sleeper to look for spare work, unless one is looking already.
-    fn call(&self) {
-        if let Some(call) = self.driver.duty.call(&mut None) {
-            count(Count::Calls, 1);
-            self.driver.wake(call);
-        }
-    }
-
-    /// Take tasks from another worker. `last` also takes its only one.
-    fn steal(&self, thief: usize, victim: usize, last: bool) -> bool {
+    /// Take half of the movable tasks of another worker, or its only one.
+    fn steal(&self, thief: usize, victim: usize) -> bool {
         let mut locked = self.workers[victim].lock();
-        if !(locked.spare() || last && locked.queue.movable() > 0) {
+        if !locked.has_offer(&self.driver.duty) {
             return false;
         }
         let taken = locked.queue.take_half(self.haul);
+        // The last one ends the offer.
+        locked.has_offer(&self.driver.duty);
         drop(locked);
         count(Count::Moves, taken.len());
         let mut own = self.workers[thief].lock();
         // Only a worker that still runs steals, so the queue is open.
         own.extend(taken).by_itself();
+        let pile = own.pile();
+        drop(own);
+        self.offer(pile);
         true
     }
 
@@ -614,12 +631,21 @@ impl Shared {
         (1..count).map(move |offset| (me + offset) % count)
     }
 
-    fn search(&self, me: usize) -> bool {
-        self.others(me).any(|peer| {
-            let worker = &self.workers[peer];
-            let hint = worker.movable.load(Relaxed) > 0
-                && worker.queued.load(Relaxed) + worker.pinned.load(Relaxed) > 1;
-            hint && self.steal(me, peer, false)
+    /// Look for spare work. Reads one word if there is none.
+    fn search(&self, place: &mut Me) -> bool {
+        let me = place.worker();
+        let offers = self.driver.duty.offers(place);
+        // Begin behind the own number, so that not everybody goes to the first queue.
+        let later = offers & (u64::MAX << me);
+        [later, offers & !later].into_iter().any(|mut offers| {
+            while offers != 0 {
+                let peer = offers.trailing_zeros() as usize;
+                offers &= offers - 1;
+                if self.steal(me, peer) {
+                    return true;
+                }
+            }
+            false
         })
     }
 
@@ -647,7 +673,7 @@ impl Shared {
             let before = own.seen[peer].replace(turns);
             let stuck = before == Some(turns);
             if stuck || idle {
-                self.steal(own.me, peer, true);
+                self.steal(own.me, peer);
             }
             if !stuck && !idle {
                 if self.level {
@@ -667,14 +693,23 @@ impl Shared {
         if theirs > 2 * mine + 16 {
             let taken = self.workers[peer].lock().queue.take((theirs - mine) / 2);
             count(Count::Moves, taken.len());
-            self.workers[me].lock().extend(taken).by_itself();
+            let mut own = self.workers[me].lock();
+            own.extend(taken).by_itself();
+            let pile = own.pile();
+            drop(own);
+            self.offer(pile);
         }
     }
 
     fn has_work(&self, me: usize) -> bool {
         let worker = &self.workers[me];
         // Events end a sleep anyway, so the first part is a second safeguard.
-        worker.pinned.load(Relaxed) > 0 || worker.lock().queue.len() > 0
+        if worker.pinned.load(Relaxed) > 0 {
+            return true;
+        }
+        let mut locked = worker.lock();
+        // Its own offer ends here, so that others do not look in vain.
+        locked.has_offer(&self.driver.duty) || locked.queue.len() > 0
     }
 
     /// One worker, until the runtime closes.
@@ -709,7 +744,7 @@ impl Shared {
                 next = current.pop_pinned();
             }
             pinned_turn = next.is_none();
-            let mut spare = worker.movable.load(Relaxed) > 0;
+            let mut left = worker.movable.load(Relaxed);
             if next.is_none() || again.is_some() {
                 // Declared before the lock, so dropped after it: a value may be in there.
                 let _reference;
@@ -722,15 +757,13 @@ impl Shared {
                 if next.is_none() {
                     next = locked.queue.pop();
                 }
-                // What is left waits behind the next task.
-                spare = locked.queue.movable() > 0;
+                left = locked.queue.movable();
             }
             if next.is_none() {
                 next = current.pop_pinned();
             }
-            let spare = spare && next.is_some();
             let Some(task) = next else {
-                if !self.search(me) {
+                if !self.search(place) {
                     let mut sleeper = Asleep { shared: self, own };
                     self.driver.duty.sleep(place, &mut sleeper);
                     // The sleep was a look as well.
@@ -742,9 +775,8 @@ impl Shared {
                 continue;
             };
             self.driver.duty.found(place);
-            if spare {
-                self.call();
-            }
+            // What is left waits behind this turn.
+            self.offer(Pile::behind(me, left));
             if task.header().limit.is_some() {
                 again = run_limited(current, task);
             } else {
@@ -915,15 +947,13 @@ impl Spawner {
         let slot = locked.queue.live.insert(reference);
         task.header().slot.store(slot, Relaxed);
         let queued = locked.push(task);
-        let spare = locked.spare();
+        let (pile, movable) = (locked.pile(), locked.queue.movable());
         drop(locked);
-        if !here {
-            shared.tell(queued, true);
-        } else {
+        if here {
             queued.by_itself();
-            if spare {
-                shared.call();
-            }
+            shared.offer(pile);
+        } else {
+            shared.tell(queued, home.worker, movable);
         }
         handle
     }

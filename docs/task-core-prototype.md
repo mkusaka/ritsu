@@ -460,7 +460,7 @@ of workers. Verus reads [duty.rs](../crates/ritsu-core-proto/src/duty.rs) as it 
 | Each atomic operation is a step of the rules | Proved for a replacement of [marks.rs](../crates/ritsu-core-proto/src/marks.rs) with the same operations. That each production function is this operation is trusted |
 | No wake is lost: a sleeping worker with a task in its queue has its token set, or somebody still has to look at its bit or to set the token | Proved for every sleep. In duty.rs a worker can only sleep after its bit was set and its queue was empty |
 | Whoever queues a task tells the worker | `Locked::push` returns a value that only `tell`, or the worker itself, uses up. Taking a bit returns one that has to be used to wake. The compiler warns if one is ignored, and CI refuses warnings. An explicit `drop` would pass |
-| Earlier and other wrong rules | [duty-proof.py](../scripts/duty-proof.py) puts 36 of them into duty.rs. All are refused |
+| Earlier and other wrong rules | [duty-proof.py](../scripts/duty-proof.py) puts 41 of them into duty.rs. All are refused |
 | What runtime.rs does in one step: look into a queue, wait, deliver | Assumed, as contracts of `Sleeper`. The order of the steps is proved, also inside of `park` |
 | Events are noticed: if there are sources or timers and nobody waits for them, then a worker still looks, is told, or whoever added one will look | Proved on the production text of duty.rs, including `used` passing through zero. That driver.rs calls its functions in this order is assumed |
 | A worker counts as searching only while it is awake, is about to be woken, or the call for it is not over | Proved. The order that was wrong cannot be written any more, because only the mark gives the value that takes the bit |
@@ -492,6 +492,42 @@ The rules now take it, and the claim still holds.
   stranded by it. It registers, looks and sleeps in the same order, so the proof that no wake is lost
   covers its own sleep. And it hands on its duties like any other, so a sleeper that needs a limit or a
   watcher that rests is told. What it waits for are its pinned tasks, and only their wakes matter.
+
+### The look before a sleep
+
+A worker that fell asleep took the lock of every other queue, to see spare work whose owner had looked
+at the sleepers just before. So the locks grew with the workers. Now one shared word has a bit for each queue
+that may have spare work.
+
+| Rule | Reason |
+| --- | --- |
+| Work is spare if two or more movable tasks wait, or one behind a turn that has begun | There were two meanings before, and one of them read a number that changes without a lock |
+| Whoever makes work spare sets the bit, if it is not set, and then looks at the sleepers | A worker that falls asleep sets its own bit first and reads the word after it. So one of them sees the other |
+| Only a looker that finds the queue empty clears the bit, under the lock of the queue | A bit can be out of date, but none is missing. While all workers are busy nobody clears any, so a push does not write the shared word |
+| A worker that falls asleep looks only into the queues whose bit is set, and so does the search for work | One read if nothing waits. Each lock beyond that finds work, or clears a bit that one push has set |
+
+Two visible changes: a lone movable task that is woken during a turn is spare when the next turn begins, also if pinned
+tasks wait. And a sleeper that is called for a lone task at a busy worker takes it now. Before, it went back to sleep.
+
+Counts for each reply on a Mac with ten cores and a load near 100, medians of five rounds that alternate. The variant
+is `lazy-role`:
+
+| Load | Workers | Locks before | Locks after | Sleeps | Calls | Tasks moved |
+| --- | ---: | ---: | ---: | --- | --- | --- |
+| 5,000 requests/s | 2 | 5.6 | 4.9 | 0.87 and 0.83 | 0.17 and 0.18 | 0.20 and 0.29 |
+| 5,000 requests/s | 64 | 56.9 | 5.6 | 1.04 and 1.02 | 0.21 and 0.21 | 0.25 and 0.32 |
+| 20,000 requests/s | 2 | 3.7 | 3.6 | 0.39 and 0.45 | 0.06 and 0.07 | 0.25 and 0.30 |
+| 20,000 requests/s | 64 | 36.9 | 4.3 | 0.58 and 0.59 | 0.11 and 0.11 | 0.34 and 0.34 |
+
+One round with 4 and 16 workers gave 7.3 to 6.6 and 15.7 to 5.7 locks at 5,000 requests/s. Somebody else had the lock in
+0.036 cases for each reply with 64 workers at 20,000 requests/s before, and now in 0.007.
+
+**What to expect with 64 busy processors.** The word is written at most twice for each time a looker finds a queue
+empty, and never while all are busy. It is read by every worker that runs dry or falls asleep. The words of the sleepers
+are written at each sleep anyway, so this adds less than they cost. This is an argument and not a measurement.
+
+The proof covers the race, and [offer_shuttle.rs](../crates/ritsu-core-proto/tests/offer_shuttle.rs) runs all 33,000 orders of
+one push and one sleeper. Loom cannot do it, because it treats SeqCst loads as acquire loads and so lets both miss each other.
 
 ### A call that muted all later ones
 

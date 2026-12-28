@@ -28,7 +28,7 @@ impl Sleeper for Worker {
     fn has_work(&mut self, _: &mut Me) -> bool {
         false
     }
-    fn others_wait(&mut self) -> bool {
+    fn waits_at(&mut self, _: &mut Me, _: usize) -> bool {
         false
     }
     fn wait(&mut self, me: &mut Me, _: bool, _: bool) {

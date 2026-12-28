@@ -87,7 +87,9 @@ Counts for each operation, one Linux host with **two processors** for all worker
 | System calls for a wake from outside | 6.6 | 6.2 | 6.4 | 6.2 | No |
 | Handovers of the event queue | 0 | 0 | 0 | 0 | No |
 
-- **What would limit first, by these counts: a worker that falls asleep takes the lock of every other queue.** So the
+- **The three rows with Yes are out of date.** A worker that falls asleep now reads one word in place of taking every
+  lock. See the [new counts](task-core-prototype.md#the-look-before-a-sleep).
+- **What would limit first, by the counts above: a worker that falls asleep takes the lock of every other queue.** So the
   locks grow with sleeps times workers. It costs most at a low load, and nothing while all are busy.
 - **What these counts cannot show:** waiting for locks. Another worker had the lock in at most 0.5% of
   the cases, but only two workers can run at once here. The event queue and the table of sources are shared by all
