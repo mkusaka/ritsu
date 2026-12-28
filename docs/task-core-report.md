@@ -169,7 +169,7 @@ Counts for each operation, one Linux host with **two processors** for all worker
 | A task can continue on another thread after each `await` | Its future was already `Send`. Libraries that keep a value of the thread across an `await` break, and need `spawn_local` |
 | `spawn` cannot fail any more | No capacity for each worker, so no returned future. Limits belong to a scope. All callers in our crates change |
 | `spawn_on`, `spawn_preferred`, `work_stealing`, `IoDriver` | They lose their meaning and go |
-| **If all workers are blocked, timers and sockets wait** | This is worse than now. The present core has a thread beside the workers that serves both after 10 to 20 ms. With a single worker, a turn that waits for a timer of its own runtime never ends. Shown by a test for one worker and a timer, expected for more workers and for sockets. Open, it waits for a design |
+| **If all workers are blocked, timers and sockets wait** | This is worse than now. The present core has a thread beside the workers that serves both after 10 to 20 ms. With a single worker, a turn that waits for a timer of its own runtime never ends. Shown by a test for one worker and a timer, expected for more workers and for sockets. Open, a [design](task-core-blocked.md) waits for a decision |
 | A blocked worker no longer stops others | Programs that relied on one task after another on one worker lose that order |
 
 | Step | Can be undone by |

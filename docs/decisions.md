@@ -191,6 +191,8 @@ row itself only when new evidence confirms or refines it.
 | 0157 | 2026-12-28 | New core: tasks always go to a home worker for each source | rejected | In a model it wakes a worker for each single request (1.0 in place of 0.05) and has a p99 of 1,662 µs with one of 8 workers blocked, against 553 with the shortest queue. | [model](task-core-queues.md#more-loads) |
 | 0158 | 2026-12-28 | New core: a home that moves to where the task ran last | rejected | In a model its queues settle into any difference that the limits allow, so p99 with one of 8 workers blocked is 761 µs in place of 557. | [model](task-core-queues.md#more-loads) |
 | 0159 | 2026-12-28 | New core: give each task of a batch to the shortest queue of an awake worker | open | A model gives a p99 of 483 in place of 1,698 µs with 8 busy workers, but not the time for its 0.4 foreign locks for each reply; it is built as a variant and then measured. | [model](task-core-queues.md#more-loads) |
+| 0160 | 2026-12-28 | New core: a thread beside the workers serves sockets and timers while all workers are blocked | open | Without it a turn that waits for a timer of its own runtime never ends if all workers are blocked; about 0.06% of one processor under load is an estimate. | [design](task-core-blocked.md#part-1-a-lookout-for-sockets-and-timers) |
+| 0161 | 2026-12-28 | New core: more workers start by themselves while all are blocked | open | It would run tasks that wait in every other design, but workers that come and go need the largest part of a new proof. | [design](task-core-blocked.md#part-2-spare-workers-for-tasks) |
 
 ## Sources that disagree
 
