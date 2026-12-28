@@ -44,12 +44,15 @@ workflow for some. The minutes come from jobs of 2026-12-27.
 
 | Change | Jobs before | Jobs after | Runner minutes before | After |
 | --- | ---: | ---: | ---: | ---: |
-| One page in docs | 3 | 1 | 0.8 | 0.7 |
-| crates/ritsu-http/src/serve.rs | 21 | 5 | 54 | 29 |
-| crates/ritsu/src/runtime/vacancy.rs | 28 | 7 | 64 | 39 |
-| Everything, the daily run | 28 | 6 | 110 | about 80, not measured yet |
+| One page in docs | 3 | 1 | 0.8 | 0.6 |
+| crates/ritsu-http/src/serve.rs | 21 | 5 | 54 | 31 |
+| crates/ritsu/src/runtime/vacancy.rs | 28 | 7 | 64 | 42 |
+| Everything on Linux and Windows, nothing reused | 27 | 9 | 104 | 86 |
 
-Rows two and three contained a macOS job before. These changes no longer start it.
+Rows two and three contained a macOS job before. These changes no longer start
+it. The last row compares the daily run with the first run of the new workflow,
+which also repeats Autobahn, TLS duplex, fuzzing, the TCP comparison and the
+development compiler.
 
 A simulation of ten pushes in ten minutes shows when the tenth has all its
 results. Every push changes the same file, and a number of slots is free for
@@ -57,15 +60,17 @@ Ritsu.
 
 | Change | Free slots | Minutes before | After | Jobs before | After |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| HTTP | 2 | 77 | 27 | 91 | 9 |
-| HTTP | 5 | 29 | 11 | 91 | 10 |
-| HTTP | 20 | 13 | 11 | 126 | 10 |
-| Runtime | 2 | 92 | 21 | 112 | 10 |
-| Runtime | 5 | 31 | 10 | 110 | 14 |
-| Runtime | 20 | 14 | 10 | 187 | 14 |
+| HTTP | 2 | 77 | 29 | 91 | 9 |
+| HTTP | 5 | 29 | 14 | 91 | 10 |
+| HTTP | 20 | 13 | 14 | 126 | 10 |
+| Runtime | 2 | 92 | 22 | 112 | 10 |
+| Runtime | 5 | 31 | 11 | 110 | 14 |
+| Runtime | 20 | 14 | 11 | 187 | 14 |
 
-The runtime row assumes that most answers of the verifier are reused. If a
-change reaches every proof, its job takes 15 to 20 minutes longer.
+With many free slots the wait hardly changes, because fewer jobs also run less
+side by side. The runtime rows assume that most answers of the verifier are
+reused. Then the proof suites take about 2 minutes. If a change reaches every
+proof, they take 23.
 
 ## The rule
 
