@@ -150,7 +150,7 @@ fn owner_equivalent(b:[u8;8])->(out:([u8;8],Option<u8>,u64))
 }
 }
 
-include!("../src/oldest_steps.rs");
+include!("support/oldest_steps.rs");
 verus! {
 spec fn oldest_chosen(b:[u8;8],i:usize)->bool {
     !closed(b) && i<len(b) && b[i as int]<128 &&
@@ -172,7 +172,7 @@ macro_rules! check_oldest {
 }
 oldest_steps!(check_oldest);
 
-include!("../src/splice_steps.rs");
+include!("support/splice_steps.rs");
 verus! {
 spec fn spliced(w:u64,i:usize)->u64 {
     let lower=((1u64 << (i*8) as usize)-1) as u64;

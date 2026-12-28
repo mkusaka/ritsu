@@ -77,8 +77,8 @@ physical counter and bounds losses by the remaining ID space.
 `socket_ops.rs` and `cursor_lease!` are adapters around system
 calls and checked steps. The mailbox proof reaches proof-only mask, index
 and ticket steps through `word_cas.rs`. The storage and control proofs
-also retain count and retain steps without a production caller. These are
-listed as `no-production`, not as coverage of runtime operations.
+also use count and retain steps without a production caller. These files
+live under `proofs/support`, not in the inventory of production operations.
 
 ### Children of a JoinSet
 

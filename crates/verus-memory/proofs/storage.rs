@@ -1,6 +1,6 @@
 use vstd::prelude::*;
 include!("../src/storage_steps.rs");
-include!("../src/count_steps.rs");
+include!("support/count_steps.rs");
 
 verus! {
 // Every offset addresses a different cell including across wrap.

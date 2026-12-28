@@ -1,5 +1,5 @@
 use vstd::prelude::*;
-include!("../src/ticket_steps.rs");
+include!("support/ticket_steps.rs");
 
 macro_rules! checked {
     (fn append(mut $b:ident: [u8;8], $v:ident: u8) -> [u8;8] $push:block

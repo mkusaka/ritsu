@@ -547,7 +547,7 @@ def join_client(exact):
     control = HERE.parent / "ritsu/proofs/control.rs"
     control.read_text()
     (HERE / "proofs/strong.rs").read_text()
-    (HERE / "src/strong_steps.rs").read_text()
+    (HERE / "proofs/support/strong_steps.rs").read_text()
     join_set = (runtime / "join_set.rs").read_text()
     reply = (runtime / "reply.rs").read_text()
     children = without_ghosts((runtime / "children.rs").read_text())

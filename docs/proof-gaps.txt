@@ -132,16 +132,12 @@ direct  crates/ritsu/src/uring/wake.rs arm
 direct  crates/ritsu/src/uring/wake.rs take
 model-only  crates/verus-async/temporal/connect.rs
 model-only  crates/verus-memory/irc11/queue.rs
+model-only  crates/verus-memory/proofs/box_queue.rs
+model-only  crates/verus-memory/proofs/partition.rs
+model-only  crates/verus-memory/proofs/strong.rs
+model-only  crates/verus-memory/proofs/tickets.rs
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
 no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
-no-production  crates/verus-memory/src/box_steps.rs box_steps!
-no-production  crates/verus-memory/src/box_steps.rs mask_steps!
-no-production  crates/verus-memory/src/count_steps.rs
-no-production  crates/verus-memory/src/index_steps.rs index_steps!
-no-production  crates/verus-memory/src/oldest_steps.rs oldest_steps!
-no-production  crates/verus-memory/src/splice_steps.rs splice_steps!
-no-production  crates/verus-memory/src/strong_steps.rs retain_attempt!
-no-production  crates/verus-memory/src/ticket_steps.rs ticket_steps!
 no-proof  crates/ritsu-core-proto/src/marks.rs
 no-proof  crates/ritsu-core-proto/src/sys/alarm.rs
 no-proof  crates/ritsu-core-proto/src/timers.rs

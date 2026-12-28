@@ -49,4 +49,4 @@ macro_rules! index_steps {
     };
 }
 
-include!("commit.rs");
+include!("../../src/commit.rs");

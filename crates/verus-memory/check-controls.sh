@@ -19,7 +19,7 @@ echo 'Negative control passed: reuse must advance the generation.'
 
 # Isolate the count mutation so an earlier generation failure cannot mask it.
 cp crates/verus-memory/src/storage_steps.rs "$tmp/src/"
-sed -i.bak 's/^    if previous == 1/    if previous == 2/' "$tmp/src/count_steps.rs"
+sed -i.bak 's/^    if previous == 1/    if previous == 2/' "$tmp/proofs/support/count_steps.rs"
 if "$verus" "$tmp/proofs/storage.rs" >"$tmp/log" 2>&1; then
     echo 'Early reclamation was accepted' >&2
     exit 1
@@ -30,8 +30,8 @@ if ! grep -Fq 'postcondition not satisfied' "$tmp/log" || ! grep -Fq 'out == if 
 fi
 echo 'Negative control passed: early final-release right rejected.'
 
-cp crates/verus-memory/src/strong_steps.rs "$tmp/src/"
-sed -i.bak 's/^    previous == 1$/    previous == 2/' "$tmp/src/strong_steps.rs"
+cp crates/verus-memory/proofs/support/strong_steps.rs "$tmp/proofs/support/"
+sed -i.bak 's/^    previous == 1$/    previous == 2/' "$tmp/proofs/support/strong_steps.rs"
 "$verus" crates/verus-memory/proofs/strong.rs
 if "$verus" "$tmp/proofs/strong.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -41,7 +41,7 @@ if "$verus" "$tmp/proofs/strong.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Negative control passed: early physical deallocation rejected.'
 
-cp crates/verus-memory/src/{count_steps,strong_steps}.rs "$tmp/src/"
+cp crates/verus-memory/proofs/support/{count_steps,strong_steps}.rs "$tmp/proofs/support/"
 # Forgetting the successor silently strands all later free cells.
 sed -i.bak 's/\*free = slot.next.take();/*free = None;/' "$tmp/src/arena_steps.rs"
 "$verus" crates/verus-memory/proofs/arena.rs
@@ -215,7 +215,7 @@ fi
 echo 'Negative control passed: a drained closed word is terminal.'
 
 # A middle steal must keep all pinned tickets below the selected lane.
-sed -i.bak 's/(word \& lower)/(word \& 0)/' "$tmp/src/splice_steps.rs"
+sed -i.bak 's/(word \& lower)/(word \& 0)/' "$tmp/proofs/support/splice_steps.rs"
 if "$verus" "$tmp/proofs/packed.rs" --verify-root --verify-function steal_word >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
    ! grep -Fq 'spliced($w,i)' "$tmp/log"; then
@@ -225,7 +225,8 @@ fi
 echo 'Negative control passed: a steal preserves lower pinned tickets.'
 
 # A different unused lane cannot count as progress by another worker.
-cp crates/verus-memory/src/{word_reply,splice_steps}.rs "$tmp/src/"
+cp crates/verus-memory/src/word_reply.rs "$tmp/src/"
+cp crates/verus-memory/proofs/support/splice_steps.rs "$tmp/proofs/support/"
 sed -i.bak 's/len(b)<=k<7/len(b)<k<7/' "$tmp/proofs/word_cas.rs"
 if "$verus" "$tmp/proofs/word_cas.rs" --verify-root --verify-function different >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -260,9 +261,9 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     echo 'Negative control passed: weakening the production CAS failure order breaks observation.'
 fi
 
-cp crates/verus-memory/src/splice_steps.rs "$tmp/src/"
+cp crates/verus-memory/proofs/support/splice_steps.rs "$tmp/proofs/support/"
 # A priority thief must not pick the newest eligible ticket.
-sed -i.bak 's/if oldest { oldest_movable(b) }/if oldest { victim(b) }/' "$tmp/src/splice_steps.rs"
+sed -i.bak 's/if oldest { oldest_movable(b) }/if oldest { victim(b) }/' "$tmp/proofs/support/splice_steps.rs"
 if "$verus" "$tmp/proofs/packed.rs" --verify-root --verify-function steal_word >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
    ! grep -Fq 'selected($b,i,$o)' "$tmp/log"; then
