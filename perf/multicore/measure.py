@@ -495,12 +495,13 @@ def small_sample(test, workers, runtime, options):
 LOCKS = """
 tracepoint:lock:contention_begin /pid == %d/ { @since[tid] = nsecs; }
 tracepoint:lock:contention_end /@since[tid]/ {
-  @kernel_waits = count(); @kernel_ns = sum(nsecs - @since[tid]); @by[kstack(16)] = sum(nsecs - @since[tid]);
-  delete(@since[tid]);
+  $waited = nsecs - @since[tid];
+  @kernel_waits = count(); @kernel_ns = sum($waited); @by[kstack(16)] = sum($waited); delete(@since[tid]);
 }
 tracepoint:syscalls:sys_enter_futex /pid == %d && (args.op & 127) %% 9 == 0/ { @futex[tid] = nsecs; }
 tracepoint:syscalls:sys_exit_futex /@futex[tid]/ {
-  @futex_waits = count(); @futex_ns = sum(nsecs - @futex[tid]); delete(@futex[tid]);
+  $slept = nsecs - @futex[tid];
+  @futex_waits = count(); @futex_ns = sum($slept); delete(@futex[tid]);
 }
 interval:ms:%d { exit(); }
 END { clear(@since); clear(@futex); }
@@ -523,18 +524,24 @@ def by_owner(text):
     return found
 
 
+TRACED_MS = 500
+
+
 def locks(cell, runtime, options):
     def trace(pid):
-        script = LOCKS % (pid, pid, WINDOW // 2)
-        # Attaching takes about a second, so this covers a part of the window.
+        script = LOCKS % (pid, pid, TRACED_MS)
+        # Attaching takes one or two seconds, so this begins late in the warm-up or in the window. The load is the same.
         return subprocess.Popen(["sudo", "bpftrace", "-e", script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     row, text = sample(cell, runtime, options, trace=trace)
-    replies = row["per_second"] * WINDOW / 2000
+    replies = row["per_second"] * TRACED_MS / 1000
     values = {name: int(match[1]) if (match := re.search(rf"@{name}: (\d+)", text)) else None
               for name in ("kernel_waits", "kernel_ns", "futex_waits", "futex_ns")}
     if all(value is None for value in values.values()):
         raise RuntimeError("bpftrace saw nothing: " + text.strip()[-300:])
-    values |= {f"kernel_ns_{owner}": time for owner, time in by_owner(text).items()}
+    owners = by_owner(text)
+    if abs(sum(owners.values()) - (values["kernel_ns"] or 0)) > 0.02 * (values["kernel_ns"] or 0) + 1000:
+        raise RuntimeError(f"the waits do not add up: {owners}, but {values['kernel_ns']} in all")
+    values |= {f"kernel_ns_{owner}": time for owner, time in owners.items()}
     waits = {f"trace_{name}_per_reply": (value or 0) / max(replies, 1) for name, value in values.items()}
     # The time that a worker had for a reply.
     return waits | {"trace_worker_ns_per_reply": cell["workers"] * 1e9 / max(row["per_second"], 1)}
