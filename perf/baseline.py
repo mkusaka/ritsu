@@ -437,6 +437,17 @@ def processors():
     return cpus
 
 
+def whole_time(pid):
+    """Nanoseconds of a process with the threads that have ended, in steps of 10 ms. None if it has ended itself."""
+    if not LINUX:
+        return None
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+    except FileNotFoundError:
+        return None
+    return (int(fields[11]) + int(fields[12])) * 1_000_000_000 // os.sysconf("SC_CLK_TCK")
+
+
 def on_this_machine(script):
     """A script for bpftrace. There is no epoll_wait on arm64, and naming it stops the whole script."""
     return script.replace("tracepoint:syscalls:sys_exit_epoll_wait, ", "") if ARM else script
@@ -466,15 +477,16 @@ def socket_sample(case, runtime, cpus):
         server.send("noise")
         client.send("go")
         client.expect("begin")
-        before, spent = cpu_time(server.process.pid), cpu_time(client.process.pid)
+        before, spent = cpu_time(server.process.pid), whole_time(client.process.pid)
         client.expect("end")
         used = cpu_time(server.process.pid) - before
-        spent = cpu_time(client.process.pid) - spent
+        # Its threads end about now, so their own times cannot be read any more.
+        ended = whole_time(client.process.pid)
         _, lines = client.expect("done")
     finally:
         for child in children:
             child.close()
-    row = {"client_cpus": spent / 1e6 / window}
+    row = {} if spent is None or ended is None else {"client_cpus": (ended - spent) / 1e6 / window}
     for line in lines:
         if line[0] == "replies":
             replies = int(line[1])

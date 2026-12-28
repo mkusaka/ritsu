@@ -164,7 +164,7 @@ those tasks.
 ## The free measurement
 
 **Fixed on 2026-12-28 before it started.** Arms in each round: ritsu, tokio, the prototype as it is, the same once more (`@h32`, which repeats a default), `@s1` with the
-shortest queue, `@s2` with a home and the fallback, and `@s3`, which takes the tasks back and sorts them but leaves all with the worker that delivers. All arms of the prototype are one commit that has passed Checks. Five rounds, windows of 10 s for fixed rates.
+shortest queue, `@s2` with a home and the fallback, `@s4` with the surplus only, and `@s3`, which takes the tasks back and sorts them but leaves all with the worker that delivers. All arms of the prototype are one commit that has passed Checks. Five rounds, windows of 10 s for fixed rates.
 
 | Run | Machines | Cells |
 | --- | --- | --- |
