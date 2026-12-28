@@ -91,6 +91,24 @@ of the completion sender without needing kernel support.
 The gate tracks dispatch, cancellation, completion and loss of the reply owner.
 File descriptors, channel internals, the semaphore, the io-uring crate, the kernel and eventual completion remain trust boundaries.
 
+### Refill comparison
+
+Use the same [probe](../crates/ritsu/src/uring/refill_tests.rs) on both
+revisions: copy it into the test-only revision before the driver change.
+Build each with `cargo +stable test --locked -p ritsu --lib --features uring
+--release --no-run`. Run the printed test binary directly with `--exact
+uring::refill_tests::refill_measurement --ignored --nocapture`.
+
+* For `RITSU_REFILL_DEPTH=1` and `32`, trace before, after, after, before
+  with `strace -ff -qq -y`. Count `io_uring_enter`, poll/ppoll, reads and
+  writes on eventfds and all syscalls across threads. Divide by 16,640 reads
+  including warmup. Startup, descriptor cloning and teardown are included.
+* Without tracing, alternate order in seven pairs per depth per host. Each
+  sample times 16,384 cached 4 KiB reads after 256 warmups. Require median
+  paired throughput (old elapsed / new elapsed) ≥0.97. Repeat with the old
+  binary on both sides for noise. Depth 2 measures admission to reply for
+  a cached read beside a one-second socket read. Require less than 1 ms.
+
 ## Gate and concurrent file test
 
 The [executable proof](../crates/ritsu/proofs/uring.rs) checks the Rust
@@ -135,6 +153,13 @@ only causes another check. No wake operation competes for a data slot.
 After a CQ window the owner drains up to the number of vacancies from the
 FIFO and immediately submits the new wave. No slot is promised to a caller
 whose admission was rejected. Ordinary shutdown still drains accepted work.
+
+An in-ring `PollAdd` on the eventfd would combine submission and waiting
+in one enter, at the price of an extra SQ slot and a non-data CQE to
+recognize and rearm. On failure a sleeping poll could hold up `IO_DRAIN`.
+The reaper would have to retain the eventfd, signal or cancel the poll
+and recognize its completion and any cancellation CQE. External poll
+leaves no wake request to reap.
 
 ## Loss and recovery
 
@@ -1295,7 +1320,7 @@ removed on failure. `refill_generation` rejects a stale receipt after reuse.
 `typed_start` and `typed_failure` in [active_descriptor](../crates/ritsu/proofs/active_descriptor.rs)
 carry the descriptor and buffer rights through reuse, and preserve both
 prior generations and the consumed part of the new wave. See the
-[coverage limits](proof-coverage.md#file-ring-refill) and [measurement procedure](uring-refill.md).
+[coverage limits](proof-coverage.md#file-ring-refill) and [Linux comparison](#refill-comparison).
 
 ### Active window and recovery
 
