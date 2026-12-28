@@ -68,7 +68,7 @@ SUITES = {
     "similar": {"group": "quick", "always": True},
     # The complete run repeats it daily, because new advisories appear without a change here.
     "deny": {"group": "quick"},
-    "stable": {"group": "cargo", "builds": [WORKSPACE], "minutes": 4.2},
+    "stable": {"group": "cargo", "builds": [WORKSPACE], "minutes": 5.2},
     "features": {"group": "cargo", "builds": [WORKSPACE, "perf"], "minutes": 0.6},
     "comparison": {"group": "cargo", "builds": ["perf"], "minutes": 1},
     "runtime-proofs": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 4.5},

@@ -65,6 +65,11 @@ required-features = ["hyper"]
 name = "https_client"
 required-features = ["hyper"]
 
+[[example]]
+name = "core_soak"
+path = "examples/core_soak/main.rs"
+required-features = ["hyper"]
+
 [[test]]
 name = "download"
 required-features = ["hyper"]

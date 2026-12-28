@@ -59,6 +59,10 @@ case "${1:-all}" in
     cargo +stable nextest run --locked -p ritsu --features diagnostics --test diagnostics --test diagnostics_hooks
     cargo +stable nextest run --locked -p ritsu-core-proto --features counters,diagnostics,test-clock --test counters --test diagnostics --test test_clock
     cargo +stable nextest run --locked -p ritsu-compat --all-features
+    # Mixed load on the new core. It ends itself if something hangs. See docs/core-soak.md.
+    for spread in shortest home; do
+      cargo +stable run --locked -p ritsu-compat --all-features --features ritsu-core-proto/diagnostics --example core_soak -- "spread=$spread" seconds=20
+    done
     # --doc overrides doctest = false. The examples of these sources run in ritsu.
     cargo +stable test --workspace --exclude ritsu-loom --exclude ritsu-shuttle --exclude ritsu-core-proto --exclude ritsu-core-loom --exclude ritsu-core-shuttle --features ritsu/process --doc --locked
     cargo +stable run --locked --example hello -p ritsu
