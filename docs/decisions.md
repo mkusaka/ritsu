@@ -185,6 +185,7 @@ row itself only when new evidence confirms or refines it.
 | 0151 | 2026-12-28 | Only a source whose descriptor somebody else can have is deleted from the event queue of the prototype | adopted | Closing is enough for the others and saves a call, but an open duplicate kept waking workers for nothing. | [calls](task-core-prototype.md#one-accepted-connection) |
 | 0152 | 2026-12-28 | The end of the time of a scope aborts its tasks in portions of 64 | adopted | Whoever fills a scope would otherwise decide how long one turn of the worker takes that also serves the sockets. | [scopes](task-core-prototype.md#scopes) |
 | 0153 | 2026-12-28 | A task that cannot be stopped is named by the type of its future | adopted | The name is a constant of the program, so it costs no byte in a task, and a client with a time limit gets to know what goes on. | [scopes](task-core-prototype.md#scopes) |
+| 0154 | 2026-12-28 | The task core of the prototype uses the budget of `ritsu`, 64 operations for each poll | adopted | A task whose operations are always ready would hold a worker, and a turn takes 3 instructions more out of 400. | [budget](task-core-prototype.md#budget) |
 
 ## Sources that disagree
 

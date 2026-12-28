@@ -222,7 +222,6 @@ that they have in `ritsu`. Dropping a handle, a set or a group cancels its tasks
 | `add` puts a task into a set or a group | It may have been started in a scope |
 | No compact abort handle | A stale one keeps at most 2,150 bytes, because a future above 2,048 bytes has an allocation of its own. A [test](../crates/ritsu-core-proto/tests/task_cost.rs) holds that |
 | `add_spawned` is a function | The method of the supervisor takes the spawner of the present core |
-| A loop over children that are ready does not yield | This core has no cooperative budget yet |
 
 A spawn and join needs one allocation, as before, and a pending child of a `JoinSet` one more, for its
 waker. A child that has ended before its first look needs none.
@@ -307,6 +306,55 @@ different sizes. First seed that finds a fault, `-` if none does:
 
 The harness polls each call with one waker, so the last one has a test in
 [scopes.rs](../crates/ritsu-core-proto/tests/scopes.rs).
+
+## Budget
+
+Each poll of a task may finish 64 operations. Then the next one yields, before it takes anything, and
+the task goes behind all others. It is the [budget of `ritsu`](../crates/ritsu/src/coop.rs), with the
+same limit and meaning. Without it a loop over messages, children or datagrams that are always there
+holds a worker, and the others wait for help each time.
+
+| Charged | Not charged |
+| --- | --- |
+| Channels, locks and `Semaphore` of `ritsu`, `join_next` of a set or group, waits for a scope | Timers, `CancellationToken`, awaiting a single handle, `try_` calls |
+
+| Place | What happens |
+| --- | --- |
+| A turn of a worker | One write of a thread-local before it. Nothing is restored, because nothing polls around a turn |
+| `block_on` | 64 units for each poll. A task around it gets the rest of its own back |
+| Tasks that a worker destroys at its end | 64 units for each, because a destructor can poll as well |
+
+A turn takes 403.7 instructions, 400.3 without this, on arm64 with a task that only wakes itself.
+Allocations are the same. The code of the present
+core is the same, instruction by instruction. [Tests](../crates/ritsu-core-proto/tests/budget.rs) use one worker. They
+notice if any of the three resets is missing.
+
+| Turns that the budget ended, reads and writes charged | |
+| --- | ---: |
+| 64 connections, one request at a time | 1 of 128,000 |
+| 1,000 connections, one request at a time | 22 of 201,000, all in the loop that accepts them |
+| One connection that sends 200,000 requests at once | 6,249 of 6,252, with 3 sleeps in all |
+
+So a task that used up its units goes behind the others and does not wait in the kernel.
+
+**Rule, fixed on 2026-12-28 before the count.** `prototype-work` with 64 and 1,000 busy connections and
+64 bytes, the version directly before the budget and the one with it in turns in one job. In the
+version with it, reads and writes are charged too. The budget lands if the system calls for each reply
+grow by at most 1%, or by no more than the version before differs from itself.
+
+[Result](https://github.com/mkusaka/ritsu/actions/runs/52296917791) on Linux: the rule is met. Each
+value is the median of four runs. The last column is the largest of the four runs of the version
+before, divided by the smallest.
+
+| Host | Connections | Calls for each reply before | With the budget | Change | Before against itself |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 64 | 3.122 | 3.117 | -0.13% | 0.43% |
+| 1 | 1,000 | 3.130 | 3.131 | +0.04% | 0.30% |
+| 2 | 64 | 3.100 | 3.102 | +0.06% | 0.28% |
+| 2 | 1,000 | 3.075 | 3.077 | +0.09% | 0.38% |
+
+The counts come from a corrected `perf/baseline.py`. Before, the calls and the replies were counted in
+different windows, which gave values below the two calls that a reply needs.
 
 ## Driver
 

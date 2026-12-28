@@ -11,6 +11,7 @@
 //!
 //! A worker that ends hands everything over first. See `Shared::retire`.
 use crate::{
+    base::budget,
     driver::{Driver, Scratch},
     duty::{Duty, Note, Sleeper},
     marks::{Attend, Empty, Me, Pile, Queued, RingAt},
@@ -819,12 +820,16 @@ impl Shared {
             self.driver.duty.found(place);
             // What is left waits behind this turn.
             self.offer(Pile::behind(me, left));
+            // Nothing polls around a turn, and the next one sets this again.
+            budget::reset();
             if task.header().limit.is_some() {
                 again = run_limited(current, task);
             } else {
                 again = task.run();
             }
         }
+        // A destructor polls as well, and the last turn may have used up its units.
+        budget::reset();
         drop(again);
     }
 
@@ -855,7 +860,10 @@ impl Shared {
             drop(locked);
             match next {
                 // Every task was aborted. One from another worker may still be polled.
-                Some(task) => drop(task),
+                Some(task) => {
+                    budget::reset();
+                    drop(task);
+                }
                 None if done => break,
                 None => {
                     let mut sleeper = Asleep { shared: self, own };
@@ -1339,7 +1347,8 @@ fn enter<F: Future>(homes: Option<Homes>, future: F) -> F::Output {
     let mut context = Context::from_waker(&waker);
     let mut future = pin!(future);
     loop {
-        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+        // A task around this gets the rest of its own units back.
+        if let Poll::Ready(output) = budget::scoped(|| future.as_mut().poll(&mut context)) {
             return output;
         }
         signal.0.park();

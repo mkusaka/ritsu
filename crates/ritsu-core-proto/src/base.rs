@@ -16,6 +16,7 @@ pub use ritsu::{
 pub(crate) use ritsu::{
     coop::{checkpoint, yield_now},
     internal::{
+        budget,
         children::{Completion, Member},
         panicked,
         spawned::{watch, Abortable},

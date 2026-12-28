@@ -135,7 +135,7 @@ that these find what the old file finds, then delete that file.
 | AtomicWaker, WaitQueue | `AtomicWaker::new` is const, and a Loom mutex cannot be created in a constant |
 | Parker | Loom has no `wait_timeout_while` |
 | The rest of sync | An import each |
-| coop | Its budget is a standard thread-local, which all threads of a model share. Move it before an executor runs in a model |
+| coop | Done. Each thread of a model has its own budget |
 | Executor, runtime, blocking | `sys::thread` for all threads, and the thread-locals of the current worker |
 | verus-memory | Has no dependency on ritsu, so it needs the module first. Move `sys` there and re-export it, or keep its nine files |
 | I/O driver | Not useful in Loom. Simulation instead |

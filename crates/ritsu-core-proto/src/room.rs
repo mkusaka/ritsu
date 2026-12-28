@@ -7,14 +7,14 @@
 //!   A call that is dropped after that passes them on. **One that is only kept, neither polled nor
 //!   dropped, holds them**, and others wait for those units.
 //! - No code of a user runs under the lock.
-use crate::sys::sync::Mutex;
+use crate::{base::budget, sys::sync::Mutex};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     future::Future,
     pin::Pin,
     sync::Arc,
-    task::{Context, Poll, Waker},
+    task::{ready, Context, Poll, Waker},
 };
 
 /// Why a call for units ended without them.
@@ -161,8 +161,13 @@ impl Future for Take {
         if this.units > this.room.most {
             return Poll::Ready(Err(NoRoom::TooLarge));
         }
-        if this.place.is_none() && this.room.try_take(this.units) {
-            return Poll::Ready(Ok(()));
+        if this.place.is_none() {
+            // Before it takes anything. A call that waits is served by others and never yields.
+            ready!(budget::poll_available(context));
+            if this.room.try_take(this.units) {
+                budget::spend();
+                return Poll::Ready(Ok(()));
+            }
         }
         // Code of a user, so before the lock. The old one is dropped after it.
         let waker = context.waker().clone();
@@ -171,6 +176,7 @@ impl Future for Take {
             None if state.closed => return Poll::Ready(Err(NoRoom::Closed)),
             None => {
                 if state.take(this.units) {
+                    budget::spend();
                     return Poll::Ready(Ok(()));
                 }
                 let number = state.next;
@@ -182,6 +188,7 @@ impl Future for Take {
             Some(number) => {
                 if state.served.remove(&number) {
                     this.place = None;
+                    budget::spend();
                     return Poll::Ready(Ok(()));
                 }
                 let Some(waiting) = state.waiting.get_mut(&number) else {

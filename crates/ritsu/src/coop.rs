@@ -11,21 +11,58 @@
 //! future in the same task. Nonblocking `try_` calls are not charged either, and
 //! computation is never interrupted. Loops using only those need their own
 //! [`checkpoint`].
+#[cfg(not(ritsu_model))]
+use std::cell::Cell;
 use std::{
-    cell::Cell,
     future::{poll_fn, Future},
     pin::Pin,
     task::{ready, Context, Poll},
 };
 /// Units of work available to one poll of a task or root future.
 pub const DEFAULT_BUDGET: u32 = 64;
+#[cfg(not(ritsu_model))]
 thread_local! {
     static LEFT: Cell<Option<u32>> = const { Cell::new(None) };
+}
+#[cfg(ritsu_model)]
+use model::LEFT;
+
+/// All threads of a model run on one thread of the system, and each needs a budget of its own.
+#[cfg(ritsu_model)]
+mod model {
+    use std::cell::Cell;
+    crate::sys::thread_local! {
+        static OWN: Cell<Option<u32>> = Cell::new(None);
+    }
+    /// The methods of a thread-local cell of the standard library that are used here.
+    pub(super) struct Left;
+    pub(super) static LEFT: Left = Left;
+    impl Left {
+        pub(super) fn get(&self) -> Option<u32> {
+            OWN.with(Cell::get)
+        }
+        pub(super) fn set(&self, left: Option<u32>) {
+            OWN.with(|own| own.set(left));
+        }
+        pub(super) fn replace(&self, left: Option<u32>) -> Option<u32> {
+            OWN.with(|own| own.replace(left))
+        }
+    }
 }
 
 /// Restore the enclosing poll even after unwinding or a nested executor.
 pub(crate) fn scoped<T>(poll: impl FnOnce() -> T) -> T {
     with_budget(Some(DEFAULT_BUDGET), poll)
+}
+
+/// Give the next poll its units. For a thread that polls one task after the other and nothing
+/// around them, so that nothing has to be restored.
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
+#[inline]
+pub(crate) fn reset() {
+    #[cfg(feature = "diagnostics")]
+    crate::diagnostics::count_poll_event(&crate::diagnostics::POLLS);
+    LEFT.set(Some(DEFAULT_BUDGET));
 }
 
 fn with_budget<T>(budget: Option<u32>, poll: impl FnOnce() -> T) -> T {

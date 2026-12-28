@@ -15,6 +15,32 @@ pub use crate::{
     stream::simulated::from_sim_interval,
 };
 
+/// The budget of [`crate::coop`] for a scheduler and for operations of its own.
+pub mod budget {
+    use std::task::{Context, Poll};
+
+    /// Give the next poll on this thread its units.
+    #[inline]
+    pub fn reset() {
+        crate::coop::reset();
+    }
+    /// Poll something with units of its own, and give the rest back to the poll around it.
+    pub fn scoped<T>(poll: impl FnOnce() -> T) -> T {
+        crate::coop::scoped(poll)
+    }
+    /// Pending if the units are used up. The task is then woken at once. Call this before an
+    /// operation takes anything.
+    #[inline]
+    pub fn poll_available(cx: &mut Context<'_>) -> Poll<()> {
+        crate::coop::poll_available(cx)
+    }
+    /// Charge an operation that has completed.
+    #[inline]
+    pub fn spend() {
+        crate::coop::spend();
+    }
+}
+
 /// What `JoinSet` is made of, for any kind of handle.
 pub mod children {
     pub use crate::runtime::children::{Completion, Member, ReadySet};
