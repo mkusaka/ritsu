@@ -493,6 +493,7 @@ fn the_panic_of_the_poll_is_reported_and_not_that_of_the_destructor() {
 
 /// A waker that runs while the worker looks for events, and blocks it there.
 #[test]
+#[cfg_attr(miri, ignore = "Miri does not know a flag that the event queue uses")]
 fn nothing_is_polled_after_a_shutdown_gave_the_worker_up() {
     struct Block(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
     impl Wake for Block {

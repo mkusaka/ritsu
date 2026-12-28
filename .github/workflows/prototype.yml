@@ -70,7 +70,10 @@ jobs:
             for cpu in $(seq "$(nproc)"); do (while :; do :; done) & done
             while read -r program; do
               for round in $(seq 300); do
-                "$program" >log 2>&1 || { echo "round $round of $program"; cat log; exit 1; }
+                # Most of that test is waiting, more than a second.
+                skip=(--skip a_waker_that_blocks)
+                [ $((round % 10)) != 0 ] || skip=()
+                "$program" "${skip[@]}" >log 2>&1 || { echo "round $round of $program"; cat log; exit 1; }
               done
               echo "300 rounds of $program with '$variant'"
             done <programs

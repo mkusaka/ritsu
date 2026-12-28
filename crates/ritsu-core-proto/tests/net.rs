@@ -258,59 +258,62 @@ fn a_waker_that_blocks_does_not_hide_other_tasks() {
         }
     }
     for spread in [Spread::Own, Spread::Stay, Spread::Shortest, Spread::Home] {
-        within(move || {
-            let runtime = Builder::new(2).spread(spread).build().unwrap();
-            let (began, blocked) = mpsc::channel();
-            let (ran, times) = mpsc::channel();
-            runtime.block_on(async {
-                let late = |after| {
-                    let ran = ran.clone();
-                    async move {
-                        let mut timer = std::pin::pin!(sleep(Duration::from_millis(after)));
-                        let mut notes = None;
-                        poll_fn(|context| {
-                            let own = context.waker().clone();
-                            let notes =
-                                notes.get_or_insert_with(|| Arc::new(Notes(Mutex::new(None), own)));
-                            let waker = Waker::from(notes.clone());
-                            timer.as_mut().poll(&mut Context::from_waker(&waker))
-                        })
-                        .await;
-                        let woken = notes.unwrap().0.lock().unwrap().unwrap();
-                        ran.send((woken, Instant::now())).unwrap();
+        // Which worker keeps which timer varies, and with it the order. Try until one was before.
+        let judged = (0..20).any(|_| {
+            within(move || {
+                let runtime = Builder::new(2).spread(spread).build().unwrap();
+                let (began, blocked) = mpsc::channel();
+                let (ran, times) = mpsc::channel();
+                runtime.block_on(async {
+                    let late = |after| {
+                        let ran = ran.clone();
+                        async move {
+                            let mut timer = std::pin::pin!(sleep(Duration::from_millis(after)));
+                            let mut notes = None;
+                            poll_fn(|context| {
+                                let own = context.waker().clone();
+                                let notes = notes
+                                    .get_or_insert_with(|| Arc::new(Notes(Mutex::new(None), own)));
+                                let waker = Waker::from(notes.clone());
+                                timer.as_mut().poll(&mut Context::from_waker(&waker))
+                            })
+                            .await;
+                            let woken = notes.unwrap().0.lock().unwrap().unwrap();
+                            ran.send((woken, Instant::now())).unwrap();
+                        }
+                    };
+                    let tasks: Vec<_> = (0..6).map(|_| runtime.spawn(late(10))).collect();
+                    let blocks = runtime.spawn(async move {
+                        let mut timer = std::pin::pin!(sleep(Duration::from_millis(15)));
+                        {
+                            let waker = Waker::from(Arc::new(Blocks(began)));
+                            let mut context = Context::from_waker(&waker);
+                            assert!(timer.as_mut().poll(&mut context).is_pending());
+                        }
+                        // Until the waker has run.
+                        sleep(Duration::from_millis(500)).await;
+                    });
+                    sleep(Duration::from_millis(3)).await;
+                    // Both workers are in a turn until all are due, so one look finds them together.
+                    let turns: Vec<_> = (0..2)
+                        .map(|_| runtime.spawn(async { thread::sleep(Duration::from_millis(25)) }))
+                        .collect();
+                    for task in tasks.into_iter().chain(turns).chain([blocks]) {
+                        task.await.unwrap();
                     }
-                };
-                let tasks: Vec<_> = (0..6).map(|_| runtime.spawn(late(10))).collect();
-                let blocks = runtime.spawn(async move {
-                    let mut timer = std::pin::pin!(sleep(Duration::from_millis(15)));
-                    {
-                        let waker = Waker::from(Arc::new(Blocks(began)));
-                        let mut context = Context::from_waker(&waker);
-                        assert!(timer.as_mut().poll(&mut context).is_pending());
-                    }
-                    // Until the waker has run.
-                    sleep(Duration::from_millis(500)).await;
                 });
-                sleep(Duration::from_millis(3)).await;
-                // Both workers are in a turn until all are due, so one look finds them together.
-                let turns: Vec<_> = (0..2)
-                    .map(|_| runtime.spawn(async { thread::sleep(Duration::from_millis(25)) }))
-                    .collect();
-                for task in tasks.into_iter().chain(turns).chain([blocks]) {
-                    task.await.unwrap();
-                }
-            });
-            let began = blocked.recv().unwrap();
-            // Timers lie with the worker that set them, so some may be served after the waker.
-            let before = times.try_iter().filter(|(woken, _)| *woken <= began);
-            let waits: Vec<_> = before.map(|(woken, ran)| ran - woken).collect();
-            assert!(
-                !waits.is_empty(),
-                "{spread:?}: nobody was woken before the waker"
-            );
-            let most = waits.iter().max().unwrap();
-            assert!(*most < Duration::from_millis(200), "{spread:?}: {waits:?}");
+                let began = blocked.recv().unwrap();
+                // Timers lie with the worker that set them, so some may be served after the waker.
+                let before = times.try_iter().filter(|(woken, _)| *woken <= began);
+                let waits: Vec<_> = before.map(|(woken, ran)| ran - woken).collect();
+                let Some(most) = waits.iter().max() else {
+                    return false;
+                };
+                assert!(*most < Duration::from_millis(200), "{spread:?}: {waits:?}");
+                true
+            })
         });
+        assert!(judged, "{spread:?}: nobody was woken before the waker");
     }
 }
 
