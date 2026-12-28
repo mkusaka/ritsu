@@ -159,4 +159,4 @@ In the other crates two tests count the capacity of one worker, and one expects 
 | Who chooses the core? | The program. The feature makes it available |
 | Does `capacity` limit the runtime? | Yes, also by default. No limit only by name |
 | Timers and sockets while all workers are blocked | **Open.** A [design](task-core-blocked.md) waits for the owner. See the [report](task-core-report.md#what-adoption-costs) |
-| `LocalExecutor` | Stays on the present driver in stage 2. **Stage 5 can delete that driver only once `LocalExecutor` no longer needs it** |
+| [`LocalExecutor`](local-executor-new-core.md) | Stays on the present driver in stage 2. **Stage 5 can delete that driver only once `LocalExecutor` no longer needs it** |
