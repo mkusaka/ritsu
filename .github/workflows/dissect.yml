@@ -17,6 +17,9 @@ on:
       rounds:
         description: Rounds of all runtimes
         default: '6'
+      workers:
+        description: Worker threads. Three on ubuntu-24.04-arm get whole cores
+        default: '2'
       hosts:
         description: JSON list with one entry for each host
         default: '[1, 2, 3, 4]'
@@ -55,9 +58,10 @@ jobs:
           ONLY: ${{ inputs.only }}
           GROUP: ${{ inputs.group }}
           ROUNDS: ${{ inputs.rounds }}
+          WORKERS: ${{ inputs.workers }}
         run: |
           set -o pipefail
           lscpu | grep -E 'Model name|Thread|L3' | tee -a "$GITHUB_STEP_SUMMARY"
           sudo prlimit --pid $$ --nofile=65536:65536
           sudo sysctl -w net.ipv4.ip_local_port_range='10000 65535' net.ipv4.tcp_max_tw_buckets=2000
-          python3 perf/baseline.py "$GROUP" --runtimes "$RUNTIMES" --only "$ONLY" --rounds "$ROUNDS" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 perf/baseline.py "$GROUP" --runtimes "$RUNTIMES" --only "$ONLY" --rounds "$ROUNDS" --workers "$WORKERS" | tee -a "$GITHUB_STEP_SUMMARY"

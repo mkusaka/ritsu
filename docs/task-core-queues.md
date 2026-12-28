@@ -138,6 +138,9 @@ Two points from the code:
 | Paced loads, bursts and single requests | CPU, p50, p99 and p99.9 at most 1.03 of the version before. Nobody waits in a queue there, so p50 has no reason to rise |
 | Busy, two workers, and the skewed load | CPU and p99 at most 1.03 of the version before, replies/s at least 0.98. p50 as with 8 workers |
 
+**p50 stays something to improve.** The expected 505 µs with 8 busy workers are accepted for now. In a closed loop the mean is the number of connections divided by the
+throughput. So once the queues are equal, the way to a lower p50 is less CPU for each reply.
+
 Mean, p50, p90, p99 and p99.9 are reported together, for the prototype before and after, Tokio and the present core. The second arm is decided before the
 paid run if the free cells allow it. The word of offers stays for now and is measured again with this design.
 
