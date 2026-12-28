@@ -30,6 +30,29 @@ memory.
 | 5 | Stage 2: offer it as a second backend behind a feature of `ritsu`, and run all tests and the soak test with both. The default stays | After stage 1 |
 | 6 | Make it the default, or drop it. Then delete the storage types that neither design uses | Owner decides on a new report |
 
+**Storage types for step 6.** No runtime, example or stress program uses these parts of
+[verus-memory](../crates/verus-memory/src/lib.rs), checked at `aa3920a1`. Until the task core is decided, nobody deletes them
+or converts their macros. Each has tests and proofs in its crate, and this user outside it:
+
+| Part | Program in perf |
+| --- | --- |
+| Ring | storage |
+| StealDeque | steal_distance, and a line in [same-code.sh](../scripts/same-code.sh) |
+| BoxQueue | queue |
+| IndexQueue | affinity, affinity_contended, reservation |
+| AtomicSlot | slot_roundtrip |
+| InlineQueue | queue, slot_roundtrip |
+| ConcurrentSlab | storage. ShardedSlab is built on it |
+| ShardedSlab | shards |
+| TimingWheel | wheel, and timer_storage, which [check.sh](../scripts/check.sh) runs |
+| StrongWithWeak | weak |
+| `oneshot`, `observed` and their endpoints | None. Tests only, one of them in `ritsu` |
+
+- AdmissionDeque serves the present core only. If the new one becomes the default, it joins this list. Arena stays,
+  because JoinSet uses it with both.
+- Do not delete by file name. `tickets`, which the mailbox uses, shares queue_orders.rs and packed_steps.rs with BoxQueue.
+  Proofs of `ritsu` include proofs/strong.rs, proofs/links.rs and proofs/support/raw_box.rs of this crate.
+
 Pinning started tasks was the first step of the [design](design.md), not a final
 choice. **Until step 6, do not start new proofs that depend on tasks never
 moving, or on storage types without a user in the runtime.** Upkeep of the present
