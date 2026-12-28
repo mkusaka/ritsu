@@ -114,12 +114,15 @@ fn termination_futures_listen_before_their_first_poll() {
 fn termination_requests_can_repeat_during_a_drain() {
     let _guard = exclusive();
     let mut requests = Termination::new().unwrap();
-    assert!(poll_once(requests.recv()).is_pending());
-    raise(SignalKind::TERMINATE);
-    raise(SignalKind::INTERRUPT);
-    // Neither kind hides the other.
-    assert_eq!(within(requests.recv()).unwrap(), SignalKind::INTERRUPT);
-    assert_eq!(within(requests.recv()).unwrap(), SignalKind::TERMINATE);
+    // The driver can report SIGTERM first, but that depends on the time.
+    for _ in 0..50 {
+        assert!(poll_once(requests.recv()).is_pending());
+        raise(SignalKind::TERMINATE);
+        raise(SignalKind::INTERRUPT);
+        // Neither kind hides the other.
+        assert_eq!(within(requests.recv()).unwrap(), SignalKind::INTERRUPT);
+        assert_eq!(within(requests.recv()).unwrap(), SignalKind::TERMINATE);
+    }
     assert!(poll_once(requests.recv()).is_pending());
     raise(SignalKind::INTERRUPT);
     assert_eq!(within(requests.recv()).unwrap(), SignalKind::INTERRUPT);
