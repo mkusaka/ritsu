@@ -98,9 +98,11 @@ impl Flight {
         }
         .user_data(entry.token);
         // SAFETY: one single-shot operation over initialized bytes. The
-        // batch retains the file and Vec without accessing its allocation
-        // until the final CQE or a successful drain. Interrupts keep the
-        // same SQ. Recovery retains unresolved kernel-visible storage.
+        // table retains the file and Vec without accessing its allocation
+        // until the final CQE or a successful drain. On-demand table growth
+        // moves only handles: the SQ references the fd number and separate
+        // byte allocation, never the Flight. Interrupts keep the same SQ.
+        // Recovery retains unresolved kernel-visible storage.
         // Only drive publishes, once per generation of a vacant slot.
         unsafe { ring.submission().push(&entry) }
             .map_err(|_| io::Error::other("ring capacity invariant"))
@@ -537,8 +539,8 @@ fn stage(
     incoming: &mut std::collections::VecDeque<Request>,
     epoch: u64,
 ) -> io::Result<()> {
-    // The previous batch reached terminal completion. Grow before taking
-    // any new ownership and never move the array while the kernel is active.
+    // Start dense only after the previous live set reached zero. Refill
+    // grows the table separately, without compacting any occupied slots.
     debug_assert!(batch.iter().all(Option::is_none));
     batch.clear();
     if batch.capacity() == 0 && incoming.len() == 1 {

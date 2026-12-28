@@ -733,10 +733,11 @@ With Staging::OnDemand the owner starts with an empty deque and vector. It swaps
 with the inbox and reserves room for the detached requests before
 preparing any flight. Both buffers retain capacity between rounds.
 A larger burst can therefore trigger growth under the channel lock on
-the producer side, or before staging on the owner side. The configured
-admission bound and kernel ring depth are unchanged.
+the producer side, or while staging or refilling on the owner side. Growth
+moves flight metadata, never the separate byte allocation addressed by the SQ.
+The configured admission bound and kernel ring depth are unchanged.
 
-The shared stage_one body assigns a tag using the current compacted
+For the initial dense wave, `stage_one` assigns a tag using the compacted
 length. A cancellation leaves that length unchanged. The
 [recovery client](../crates/ritsu/proofs/drain_batch.rs) composes the
 last preparation with the frozen submission cut, both completion scans
