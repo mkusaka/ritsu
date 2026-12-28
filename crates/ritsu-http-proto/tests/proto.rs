@@ -904,3 +904,25 @@ fn a_printed_parser_keeps_secrets() {
         assert!(!text.contains("104, 117, 110"), "{text}");
     }
 }
+
+#[test]
+fn every_method_has_its_own_variant() {
+    use Method::*;
+    for (name, method, idempotent) in [
+        ("GET", Get, true),
+        ("HEAD", Head, true),
+        ("POST", Post, false),
+        ("PUT", Put, true),
+        ("DELETE", Delete, true),
+        ("CONNECT", Connect, false),
+        ("OPTIONS", Options, true),
+        ("TRACE", Trace, true),
+        ("PATCH", Patch, false),
+    ] {
+        assert_eq!(Method::parse(name), Some(method.clone()));
+        assert_eq!(method.as_str(), name);
+        assert_eq!(method.is_idempotent(), idempotent, "{name}");
+    }
+    // The name is case-sensitive.
+    assert!(matches!(Method::parse("post"), Some(Other(_))));
+}

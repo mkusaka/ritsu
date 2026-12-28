@@ -148,6 +148,11 @@ fn every_channel_and_service_error_is_a_standard_error() {
         channel::broadcast::TryRecvError::Lagged(2),
         "missed 2 broadcast messages",
     );
+    check(
+        channel::broadcast::RecvError::Lagged(2),
+        "missed 2 broadcast messages",
+    );
+    check(channel::broadcast::RecvError::Closed, "broadcast closed");
     check(channel::actor::AskError::Closed(1), "actor mailbox closed");
     let pool = blocking::Pool::new(1, 1).unwrap();
     ritsu::LocalExecutor::new().run_until(pool.drain()).unwrap();
