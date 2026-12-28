@@ -1,29 +1,5 @@
 include!("packed.rs");
 include!("../src/word_steps.rs");
-macro_rules! check_words {
-    (fn send_byte($w:ident:u64,$t:ident:u8)->u64 $send:block
-     fn receive_byte($x:ident:u64)->u64 $recv:block
-     fn close_word($y:ident:u64)->u64 $close:block) => {
-        verus! {
-            fn send_byte($w:u64,$t:u8)->(out:u64)
-                ensures out==if $w>>56<7 {stamp($w,$t)} else {$w},
-            {
-                proof {
-                    assert($t&127u8<128u8 && (if $t>=128u8 {($t&127u8)+128} else {($t&127u8) as int})==$t)
-                        by(bit_vector);
-                }
-                $send
-            }
-            fn receive_byte($x:u64)->(out:u64)
-                ensures out==if $x>>56==0 || $x>>56==8 {$x} else {shift($x)},
-            $recv
-            fn close_word($y:u64)->(out:u64)
-                ensures out==$y | (1u64<<59),
-            $close
-        }
-    };
-}
-word_steps!(check_words);
 
 verus! {
 spec fn enc(b:[u8;8])->u64 {spec_u64_from_le_bytes(b@)}

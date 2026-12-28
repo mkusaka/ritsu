@@ -10,7 +10,6 @@ include!("commit.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $( $i)* };
 }
-word_steps!(rust_items);
 include!("word_reply.rs");
 word_reply!(rust_items);
 include!("packed_steps.rs");

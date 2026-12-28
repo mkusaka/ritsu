@@ -374,11 +374,12 @@ echo 'Negative control passed: packed pop must strip the affinity bit.'
 
 # Ordinary byte tickets must preserve their high bit.
 cp crates/verus-memory/src/packed_steps.rs "$tmp/src/"
-sed -i 's/ticket >= 128/false/' "$tmp/src/word_steps.rs"
+python3 scripts/mutate.py crates/verus-memory/src/word_steps.rs "$tmp/src/word_steps.rs" \
+    'ticket & 127, ticket >= 128' 'ticket & 127, false'
 "$verus" crates/verus-memory/proofs/words.rs
 if "$verus" "$tmp/proofs/words.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'stamp($w,$t)' "$tmp/log"; then
+   ! grep -Fq 'stamp(word, ticket)' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi
