@@ -36,7 +36,7 @@ impl UnixListener {
     pub fn bind(path: impl AsRef<Path>) -> io::Result<Self> {
         let listener = net::UnixListener::bind(path)?;
         listener.set_nonblocking(true)?;
-        Ok(Self(Io::new(listener)))
+        Ok(Self(Io::own(listener)))
     }
 
     /// Wait for the next connection.
@@ -45,7 +45,7 @@ impl UnixListener {
             .0
             .read_with(|listener| Ok(listener.accept()?.0))
             .await?;
-        UnixStream::from_std(stream)
+        UnixStream::own(stream)
     }
 }
 
@@ -59,7 +59,7 @@ impl UnixStream {
         let stream = stream()?;
         loop {
             match rustix::net::connect(&stream, &address) {
-                Ok(()) => return Self::from_std(stream.into()),
+                Ok(()) => return Self::own(stream.into()),
                 // Linux has no event for that.
                 Err(Errno::AGAIN) => sleep(RETRY).await,
                 Err(Errno::INTR) => {}
@@ -71,10 +71,15 @@ impl UnixStream {
     /// Two streams that are connected to each other.
     pub fn pair() -> io::Result<(Self, Self)> {
         let (one, other) = net::UnixStream::pair()?;
-        Ok((Self::from_std(one)?, Self::from_std(other)?))
+        Ok((Self::own(one)?, Self::own(other)?))
     }
 
-    /// Take a stream that was connected elsewhere.
+    fn own(stream: net::UnixStream) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        Ok(Self(Io::own(stream)))
+    }
+
+    /// Take a stream that was connected elsewhere. The caller can have a duplicate of it.
     pub fn from_std(stream: net::UnixStream) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
         Ok(Self(Io::new(stream)))
@@ -82,7 +87,7 @@ impl UnixStream {
 
     /// The source, for other operations such as passing a descriptor.
     pub fn io(&mut self) -> &mut Io<net::UnixStream> {
-        &mut self.0
+        self.0.share()
     }
 
     /// Read what is there, at least one byte unless the stream has ended or the buffer is
@@ -161,21 +166,26 @@ pub struct UnixDatagram(Io<net::UnixDatagram>);
 impl UnixDatagram {
     /// Listen on a new path.
     pub fn bind(path: impl AsRef<Path>) -> io::Result<Self> {
-        Self::from_std(net::UnixDatagram::bind(path)?)
+        Self::own(net::UnixDatagram::bind(path)?)
     }
 
     /// A socket without a path. It can send, but nobody can answer it.
     pub fn unbound() -> io::Result<Self> {
-        Self::from_std(net::UnixDatagram::unbound()?)
+        Self::own(net::UnixDatagram::unbound()?)
     }
 
     /// Two sockets that are connected to each other.
     pub fn pair() -> io::Result<(Self, Self)> {
         let (one, other) = net::UnixDatagram::pair()?;
-        Ok((Self::from_std(one)?, Self::from_std(other)?))
+        Ok((Self::own(one)?, Self::own(other)?))
     }
 
-    /// Take a socket that was made elsewhere.
+    fn own(socket: net::UnixDatagram) -> io::Result<Self> {
+        socket.set_nonblocking(true)?;
+        Ok(Self(Io::own(socket)))
+    }
+
+    /// Take a socket that was made elsewhere. The caller can have a duplicate of it.
     pub fn from_std(socket: net::UnixDatagram) -> io::Result<Self> {
         socket.set_nonblocking(true)?;
         Ok(Self(Io::new(socket)))

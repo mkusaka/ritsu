@@ -66,6 +66,12 @@ impl Queue {
         Ok(())
     }
 
+    /// Forget a source whose file can outlive its descriptor. Any error means that it is not
+    /// there any more.
+    pub fn delete(&self, source: &impl AsFd) {
+        let _ = epoll::delete(&self.epoll, source);
+    }
+
     /// End a wait at the time of the first timer, also one that has begun. Returns false if a
     /// wait that has begun does not notice this.
     ///

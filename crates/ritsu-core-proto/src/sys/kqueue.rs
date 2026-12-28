@@ -67,6 +67,18 @@ impl Queue {
         Ok(())
     }
 
+    /// Forget a source whose descriptor stays open. Any error means that it is not there any
+    /// more.
+    pub fn delete(&self, source: &impl AsFd) {
+        let fd = source.as_fd().as_raw_fd();
+        // With receipts one change is made even if the other one fails.
+        let flags = Flags::DELETE | Flags::RECEIPT;
+        let changes = [Filter::Read(fd), Filter::Write(fd)]
+            .map(|filter| kqueue::Event::new(filter, flags, data(0)));
+        let mut receipts = Vec::with_capacity(changes.len());
+        let _ = kevent(&self.0, &changes, spare_capacity(&mut receipts), None);
+    }
+
     /// See the version for epoll. A kqueue has timers that any thread can move, but they
     /// ended about 4 ms late in a test in which the timeout of kevent ended 1 ms late.
     pub fn set_alarm(&self, _: impl FnOnce() -> Option<Instant>) -> bool {

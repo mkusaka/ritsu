@@ -58,9 +58,15 @@ pub use crate::readiness::Side;
 pub(crate) type Readiness = readiness::Readiness<Waker>;
 
 /// A source in the driver of a runtime. It is added at its first use.
-pub struct Io<S> {
+///
+/// The kernel watches open files and not descriptors. If somebody may have a duplicate, the driver
+/// tells it to stop when this is dropped, which costs a system call. That is so for every
+/// source that comes from a user.
+pub struct Io<S: Watch> {
     source: S,
     place: OnceLock<Place>,
+    /// Whether the file can live on after this, or the descriptor.
+    shared: bool,
 }
 
 struct Place {
@@ -78,17 +84,25 @@ pub(crate) fn is_short(count: usize, asked: usize) -> bool {
 pub trait Watch {
     #[doc(hidden)]
     fn watch(&self, queue: &Queue, key: u64) -> io::Result<()>;
+    #[doc(hidden)]
+    fn forget(&self, queue: &Queue);
 }
 #[cfg(not(ritsu_model))]
 impl<S: std::os::fd::AsFd> Watch for S {
     fn watch(&self, queue: &Queue, key: u64) -> io::Result<()> {
         queue.add(self, key)
     }
+    fn forget(&self, queue: &Queue) {
+        queue.delete(self);
+    }
 }
 #[cfg(ritsu_model = "shuttle")]
 impl Watch for ritsu_check::sim::Socket {
     fn watch(&self, queue: &Queue, key: u64) -> io::Result<()> {
         queue.add(self, key)
+    }
+    fn forget(&self, queue: &Queue) {
+        queue.delete(self);
     }
 }
 
@@ -98,7 +112,23 @@ impl<S: Watch> Io<S> {
         Self {
             source,
             place: OnceLock::new(),
+            shared: true,
         }
+    }
+
+    /// For a descriptor that this crate made and that nobody else has seen.
+    #[cfg(not(ritsu_model))]
+    pub(crate) fn own(source: S) -> Self {
+        let mut io = Self::new(source);
+        io.shared = false;
+        io
+    }
+
+    /// The descriptor is about to be given out.
+    #[cfg(not(ritsu_model))]
+    pub(crate) fn share(&mut self) -> &mut Self {
+        self.shared = true;
+        self
     }
 
     /// The source itself.
@@ -257,13 +287,18 @@ impl<S: Watch> Io<S> {
     }
 }
 
-impl<S> Drop for Io<S> {
+impl<S: Watch> Drop for Io<S> {
     fn drop(&mut self) {
         if let Some(place) = self.place.take() {
             // The driver has forgotten a source that the kernel refused.
             if !place.readiness.is_broken() {
-                // The kernel forgets the descriptor when it is closed, right after this.
-                place.home.shared.driver.remove(place.key);
+                let driver = &place.home.shared.driver;
+                // The descriptor is still open here, and is closed right after this.
+                if self.shared {
+                    driver.remove_with(place.key, |queue| self.source.forget(queue));
+                } else {
+                    driver.remove(place.key);
+                }
             }
         }
     }
@@ -271,7 +306,7 @@ impl<S> Drop for Io<S> {
 
 /// One of several operations on a source. See [`Io::read_with`].
 #[must_use = "futures do nothing unless polled"]
-pub struct Operation<'a, S, F> {
+pub struct Operation<'a, S: Watch, F> {
     io: &'a Io<S>,
     run: F,
     side: Side,
@@ -280,9 +315,9 @@ pub struct Operation<'a, S, F> {
 }
 
 // The operation is never pinned.
-impl<S, F> Unpin for Operation<'_, S, F> {}
+impl<S: Watch, F> Unpin for Operation<'_, S, F> {}
 
-impl<'a, S, F> Operation<'a, S, F> {
+impl<'a, S: Watch, F> Operation<'a, S, F> {
     fn new(io: &'a Io<S>, side: Side, run: F) -> Self {
         Self {
             io,
@@ -313,7 +348,7 @@ impl<S: Watch, R, F: FnMut(&S) -> io::Result<R>> Future for Operation<'_, S, F> 
     }
 }
 
-impl<S, F> Drop for Operation<'_, S, F> {
+impl<S: Watch, F> Drop for Operation<'_, S, F> {
     fn drop(&mut self) {
         self.leave();
     }

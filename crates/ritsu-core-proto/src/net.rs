@@ -17,7 +17,7 @@ impl TcpListener {
     pub fn bind(address: SocketAddr) -> io::Result<Self> {
         let listener = net::TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
-        Ok(Self(Io::new(listener)))
+        Ok(Self(Io::own(listener)))
     }
 
     /// Where it listens.
@@ -28,7 +28,7 @@ impl TcpListener {
     /// Wait for the next connection. Any number of tasks can do so at once. It joins the driver at its first use.
     pub async fn accept(&self) -> io::Result<TcpStream> {
         let stream = self.0.read_with(accept).await?;
-        Ok(TcpStream(Io::new(stream)))
+        Ok(TcpStream(Io::own(stream)))
     }
 }
 
@@ -49,7 +49,8 @@ fn accept(listener: &net::TcpListener) -> io::Result<net::TcpStream> {
 pub struct TcpStream(pub(crate) Io<net::TcpStream>);
 
 impl TcpStream {
-    /// Take a stream that was connected elsewhere.
+    /// Take a stream that was connected elsewhere. The caller can have a duplicate of it, so
+    /// dropping this costs one more system call than for an accepted stream.
     pub fn from_std(stream: net::TcpStream) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
         Ok(Self(Io::new(stream)))

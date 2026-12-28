@@ -294,10 +294,19 @@ impl Driver {
         registered.map(|()| key)
     }
 
+    /// For a source whose descriptor nobody else has. The kernel forgets it at the close.
     pub(crate) fn remove(&self, key: u64) {
+        self.remove_with(key, |_| ());
+    }
+
+    /// `forget` tells the queue. **Call this before the descriptor is closed or handed out.** The
+    /// kernel finds an entry by the descriptor and the open file, so it cannot be deleted later. If
+    /// the file lives on in a duplicate, its events would wake a worker for nothing.
+    pub(crate) fn remove_with(&self, key: u64, forget: impl FnOnce(&Queue)) {
         let slot = (key & ((1 << SLOT_BITS) - 1)) as u32;
         let removed = self.sources().live.remove(slot);
         if let Some((_, _, one)) = removed {
+            forget(&self.queue);
             self.duty.remove(one);
         }
     }

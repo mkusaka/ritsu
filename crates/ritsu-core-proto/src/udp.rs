@@ -17,7 +17,7 @@ impl UdpSocket {
     pub fn bind(address: SocketAddr) -> io::Result<Self> {
         let socket = net::UdpSocket::bind(address)?;
         socket.set_nonblocking(true)?;
-        Ok(Self(Io::new(socket)))
+        Ok(Self(Io::own(socket)))
     }
 
     /// Where it listens.

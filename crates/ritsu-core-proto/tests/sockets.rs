@@ -443,6 +443,35 @@ fn a_source_that_cannot_be_watched_is_an_error() {
     });
 }
 
+/// The kernel watches the open file, so a duplicate would keep the entry of a source that is
+/// gone. Linux then refuses to add the same descriptor again.
+#[test]
+fn a_descriptor_that_lives_on_can_be_watched_again() {
+    run(|| async {
+        let client = net::UdpSocket::bind(any_port()).unwrap();
+        let socket = net::UdpSocket::bind(any_port()).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let address = socket.local_addr().unwrap();
+        // The same descriptor each time.
+        for _ in 0..3 {
+            let io = Io::new(socket.as_fd());
+            client.send_to(b"x", address).unwrap();
+            let receive = |fd: &std::os::fd::BorrowedFd<'_>| {
+                Ok(rustix::net::recv(fd, &mut [0; 1][..], rustix::net::RecvFlags::empty())?.0)
+            };
+            assert_eq!(io.read_with(receive).await.unwrap(), 1);
+        }
+        // A stream of a user, of which a duplicate stays open.
+        let (one, other) = std_unix::UnixStream::pair().unwrap();
+        let duplicate = one.try_clone().unwrap();
+        for stream in [one, duplicate] {
+            let mut stream = UnixStream::from_std(stream).unwrap();
+            (&other).write_all(b"y").unwrap();
+            assert_eq!(stream.read(&mut [0; 1]).await.unwrap(), 1);
+        }
+    });
+}
+
 struct NotWatched;
 impl std::os::fd::AsFd for NotWatched {
     fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {

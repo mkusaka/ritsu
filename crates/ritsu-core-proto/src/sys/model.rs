@@ -43,6 +43,9 @@ impl Queue {
         self.queue.add(source, key);
         Ok(())
     }
+    pub fn delete(&self, source: &ritsu_check::sim::Socket) {
+        self.queue.remove(source);
+    }
     pub fn set_alarm(&self, first: impl Fn() -> Option<Instant>) -> bool {
         if self.movable {
             self.alarm.update(&first, |due, _| {

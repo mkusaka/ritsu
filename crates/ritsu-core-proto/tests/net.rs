@@ -214,3 +214,38 @@ fn an_idle_runtime_with_a_socket_rests() {
         assert_eq!(looks(), before, "nobody looks while all sleep");
     });
 }
+
+/// After its source is gone, a duplicate that is still open wakes nobody.
+#[test]
+#[cfg(feature = "counters")]
+fn a_duplicate_of_a_dropped_source_wakes_nobody() {
+    within(|| {
+        let runtime = Builder::new(2).build().unwrap();
+        let (mut client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let duplicate = server.try_clone().unwrap();
+        // Keeps the event queue in use.
+        let (send, address) = mpsc::channel();
+        runtime.spawn(serve(send)).detach();
+        address.recv().unwrap();
+        runtime
+            .block_on(runtime.spawn(async move {
+                let mut stream = ritsu_core_proto::unix::UnixStream::from_std(server).unwrap();
+                stream.write_all(b"x").await.unwrap();
+            }))
+            .unwrap();
+        client.read_exact(&mut [0]).unwrap();
+        let sleeps = || {
+            let counts = ritsu_core_proto::runtime::counts();
+            counts.iter().find(|(name, _)| *name == "sleeps").unwrap().1
+        };
+        // All asleep, and nothing changes any more.
+        thread::sleep(Duration::from_millis(300));
+        let before = sleeps();
+        for _ in 0..20 {
+            client.write_all(b"y").unwrap();
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(sleeps(), before);
+        drop(duplicate);
+    });
+}
