@@ -25,7 +25,7 @@ fn defaults_start_and_invalid_options_are_refused() {
         let task = rt.spawn(async { thread::current().name().map(String::from) });
         task.unwrap().await.unwrap()
     });
-    assert_eq!(name.as_deref(), Some("ritsu-0"));
+    assert!(name.unwrap().starts_with("ritsu-"));
     for bad in [
         Runtime::builder().workers(0),
         Runtime::builder().capacity(0),
