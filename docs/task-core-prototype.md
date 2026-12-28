@@ -85,8 +85,10 @@ forgotten waker keeps after the end:
 | 1,024 | 1,120 | Header only |
 | 16,384 | 80 | Header only |
 
-So the worst case is about 2.1 KB for each waker, instead of the size of the future. The
-limit of 2,048 is a judgement. How long wakers stay behind depends on the
+So the worst case is about 2.1 KB for each waker, instead of the size of the future. **The same holds for the
+output since 2026-12-29.** Before, only the size of the future was looked at, and a future of 32 bytes with an output of
+64 KiB left 65,600 bytes, even if it was aborted. A [test](../crates/ritsu-core-proto/tests/task_cost.rs) varies both
+sizes. The limit of 2,048 is a judgement. How long wakers stay behind depends on the
 driver and the channels, and is examined with them.
 
 ### Unsafe code and its alternatives
@@ -258,7 +260,7 @@ that they have in `ritsu`. Dropping a handle, a set or a group cancels its tasks
 | --- | --- |
 | A spawn into a set or a group returns no error | A spawn cannot fail here. After the end of the runtime the child is cancelled |
 | `add` puts a task into a set or a group | It may have been started in a scope |
-| No compact abort handle | A stale one keeps at most 2,150 bytes, because a future above 2,048 bytes has an allocation of its own. A [test](../crates/ritsu-core-proto/tests/task_cost.rs) holds that |
+| No compact abort handle | A stale one keeps at most 2,150 bytes, because a future or an output above 2,048 bytes has an allocation of its own. A [test](../crates/ritsu-core-proto/tests/task_cost.rs) holds that |
 | `add_spawned` is a function | The method of the supervisor takes the spawner of the present core |
 
 A spawn and join needs one allocation, as before, and a pending child of a `JoinSet` one more, for its

@@ -63,8 +63,10 @@ fn spawn_and_join_costs() {
     assert!(bytes <= 128, "{bytes} bytes");
 }
 
-/// A future that keeps `N` bytes across its await and hands its waker out.
-async fn holds<const N: usize>(waker: std::sync::Arc<std::sync::Mutex<Option<Waker>>>) {
+/// A future that keeps `N` bytes across its await, hands its waker out and returns `R` bytes.
+async fn holds<const N: usize, const R: usize>(
+    waker: std::sync::Arc<std::sync::Mutex<Option<Waker>>>,
+) -> [u8; R] {
     let bytes = std::hint::black_box([1u8; N]);
     std::future::poll_fn(|context| {
         let mut slot = waker.lock().unwrap();
@@ -78,30 +80,61 @@ async fn holds<const N: usize>(waker: std::sync::Arc<std::sync::Mutex<Option<Wak
     })
     .await;
     std::hint::black_box(&bytes);
+    [2; R]
 }
 
-// Bytes that one waker, or an abort handle in place of it, keeps after the end of its task.
-fn retained<const N: usize>(by_abort_handle: bool) -> isize {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    Detached,
+    Joined,
+    Aborted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Keeper {
+    Waker,
+    AbortHandle,
+    /// The handle itself, after it has the output.
+    Handle,
+}
+
+// Bytes that one of them keeps after the end of its task.
+fn retained<const N: usize, const R: usize>(end: End, keeper: Keeper) -> isize {
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     drop(slot.lock());
     let before = LIVE.get();
-    let (task, handle) = task::new(holds::<N>(slot.clone()), Header([0; 2]));
-    let abort = by_abort_handle.then(|| handle.abort_handle());
-    handle.detach();
+    let future = holds::<N, R>(slot.clone());
+    let (task, mut handle) = task::new(future, Header([0; 2]));
+    let abort = handle.abort_handle();
     // The first turn waits, and the second one ends the task.
     assert!(task.run().is_none());
-    TURN.take()
-        .unwrap_or_else(|| {
-            slot.lock().unwrap().as_ref().unwrap().wake_by_ref();
-            TURN.take().unwrap()
-        })
-        .run();
-    if abort.is_some() {
+    if end == End::Aborted {
+        handle.abort();
+    } else {
+        slot.lock().unwrap().as_ref().unwrap().wake_by_ref();
+    }
+    let handle = if end == End::Detached {
+        handle.detach();
+        TURN.take().unwrap().run();
+        None
+    } else {
+        TURN.take().unwrap().run();
+        let mut context = Context::from_waker(Waker::noop());
+        let result = Pin::new(&mut handle).poll(&mut context);
+        assert_eq!(
+            matches!(result, Poll::Ready(Ok(bytes)) if bytes == [2; R]),
+            end == End::Joined
+        );
+        Some(handle)
+    };
+    let handle = handle.filter(|_| keeper == Keeper::Handle);
+    let abort = (keeper == Keeper::AbortHandle).then_some(abort);
+    if keeper != Keeper::Waker {
         drop(slot.lock().unwrap().take());
     }
     let kept = LIVE.get() - before;
     drop(slot.lock().unwrap().take());
-    drop(abort);
+    drop((abort, handle));
     assert_eq!(LIVE.get(), before, "the last one frees the task");
     kept
 }
@@ -110,19 +143,55 @@ thread_local! {
     static TURN: Cell<Option<Runnable<Header>>> = const { Cell::new(None) };
 }
 
+// The sizes of the future and of its output do not depend on each other.
 #[test]
-fn a_stale_waker_or_abort_handle_keeps_little() {
-    for by_abort_handle in [false, true] {
-        let sizes = [
-            retained::<16>(by_abort_handle),
-            retained::<1024>(by_abort_handle),
-            retained::<1900>(by_abort_handle),
-            retained::<16384>(by_abort_handle),
-        ];
-        println!("kept for futures of 16, 1024, 1900 and 16384 bytes: {sizes:?}, by an abort handle: {by_abort_handle}");
-        // The limit in the documentation of `AbortHandle`.
-        assert!(sizes.iter().all(|&kept| kept > 0 && kept <= 2_150));
+fn whoever_outlives_a_task_keeps_little() {
+    fn row<const N: usize>(end: End, keeper: Keeper) -> [isize; 5] {
+        [
+            retained::<N, 16>(end, keeper),
+            retained::<N, 1024>(end, keeper),
+            retained::<N, 1900>(end, keeper),
+            retained::<N, 16_384>(end, keeper),
+            retained::<N, 65_536>(end, keeper),
+        ]
     }
+    let mut failed = false;
+    for end in [End::Detached, End::Joined, End::Aborted] {
+        for keeper in [Keeper::Waker, Keeper::AbortHandle, Keeper::Handle] {
+            let rows = [
+                row::<16>(end, keeper),
+                row::<1024>(end, keeper),
+                row::<1900>(end, keeper),
+                row::<16_384>(end, keeper),
+                row::<65_536>(end, keeper),
+            ];
+            println!("{end:?}, kept by {keeper:?}: {rows:?}");
+            // The limit in the documentation of `AbortHandle`.
+            failed |= rows.iter().flatten().any(|&kept| kept > 2_150);
+            // A handle that has its output keeps nothing.
+            let least = isize::from(keeper != Keeper::Handle);
+            assert!(rows.iter().flatten().all(|&kept| kept >= least));
+        }
+    }
+    assert!(!failed);
+}
+
+/// A handle that nobody asks keeps the output, but not the future.
+#[test]
+fn a_handle_that_waits_keeps_the_output_only() {
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+    drop(slot.lock());
+    let before = LIVE.get();
+    let (task, handle) = task::new(holds::<65_536, 16>(slot.clone()), Header([0; 2]));
+    assert!(task.run().is_none());
+    slot.lock().unwrap().as_ref().unwrap().wake_by_ref();
+    assert!(TURN.take().unwrap().run().is_none());
+    drop(slot.lock().unwrap().take());
+    assert!(handle.is_finished());
+    let kept = LIVE.get() - before;
+    drop(handle);
+    assert!(kept > 0 && kept <= 2_150, "{kept}");
+    assert_eq!(LIVE.get(), before);
 }
 
 // One timer for each, and it goes with the scope. The clock could not show that, because a

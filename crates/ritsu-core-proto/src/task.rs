@@ -127,16 +127,43 @@ pub trait Schedule: Send + Sync + Sized + 'static {
     }
 }
 
-enum Stage<F: Future> {
+/// How a task keeps an output of type `T` until its handle takes it: as it is, or in a box.
+trait Keep<T>: Send + 'static {
+    fn keep(output: T) -> Self;
+    fn give(self) -> T;
+}
+
+impl<T: Send + 'static> Keep<T> for T {
+    #[inline(always)]
+    fn keep(output: T) -> Self {
+        output
+    }
+    #[inline(always)]
+    fn give(self) -> T {
+        self
+    }
+}
+
+impl<T: Send + 'static> Keep<T> for Box<T> {
+    fn keep(output: T) -> Self {
+        Self::new(output)
+    }
+    fn give(self) -> T {
+        *self
+    }
+}
+
+enum Stage<F, K> {
     Future(F),
-    Output(Result<F::Output, JoinError>),
+    Output(Result<K, JoinError>),
     Empty,
 }
 
-struct Task<F: Future, H> {
+/// `K` keeps the output of `F`.
+struct Task<F, K, H> {
     header: H,
     // Last, because the future can be large.
-    cells: Cells<Stage<F>, Option<Waker>>,
+    cells: Cells<Stage<F, K>, Option<Waker>>,
 }
 
 /// An invariant that protects memory does not hold. Unwinding would continue with
@@ -162,8 +189,8 @@ pub(crate) fn call(waker: Waker) {
     discard(catch_unwind(AssertUnwindSafe(|| waker.wake())));
 }
 
-/// Futures above this size get an allocation of their own. A waker that somebody
-/// forgot keeps the memory of a task, but not that of such a future.
+/// Futures and outputs above this size get an allocation of their own. A waker that somebody
+/// forgot keeps the memory of a task, but not that of such a future or output.
 pub const LARGE: usize = 2048;
 
 /// A new task with its first execution right and its handle.
@@ -173,21 +200,25 @@ where
     F::Output: Send + 'static,
     H: Schedule,
 {
-    if mem::size_of::<F>() > LARGE {
-        allocate::<Pin<Box<F>>, H>(Box::pin(future), header)
-    } else {
-        allocate::<F, H>(future, header)
+    // Both sizes are constants, so one of the four is compiled for each future.
+    let large_output = mem::size_of::<F::Output>() > LARGE;
+    match (mem::size_of::<F>() > LARGE, large_output) {
+        (false, false) => allocate::<F, F::Output, H>(future, header),
+        (true, false) => allocate::<_, F::Output, H>(Box::pin(future), header),
+        (false, true) => allocate::<F, Box<F::Output>, H>(future, header),
+        (true, true) => allocate::<_, Box<F::Output>, H>(Box::pin(future), header),
     }
 }
 
-fn allocate<F, H>(future: F, header: H) -> (Runnable<H>, Handle<F::Output>)
+fn allocate<F, K, H>(future: F, header: H) -> (Runnable<H>, Handle<F::Output>)
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
+    K: Keep<F::Output>,
     H: Schedule,
 {
     let (cells, token) = Cells::new(Stage::Future(future), None);
-    let task = Arc::new(Task::<F, H> { header, cells });
+    let task = Arc::new(Task::<F, K, H> { header, cells });
     // The cells stay here until the last reference is gone.
     let side = task.cells.side(token);
     let handle = Handle {
@@ -199,20 +230,20 @@ where
 
 /// Bytes that a task with this future occupies, without the two counters of its `Arc`.
 pub const fn size_of<F: Future, H>(_: &F) -> usize {
-    mem::size_of::<Task<F, H>>()
+    mem::size_of::<Task<F, F::Output, H>>()
 }
 
-impl<F, H> Task<F, H>
+impl<F, K, H> Task<F, K, H>
 where
     F: Future + Send + 'static,
-    F::Output: Send + 'static,
+    K: Keep<F::Output>,
     H: Schedule,
 {
     /// Destroy the future, publish the result and deliver it.
     fn finish(
         &self,
-        mut running: Running<'_, Stage<F>, Option<Waker>>,
-        mut result: Result<F::Output, JoinError>,
+        mut running: Running<'_, Stage<F, K>, Option<Waker>>,
+        mut result: Result<K, JoinError>,
     ) {
         // Assigning drops the future in place.
         let destroyed = catch_unwind(AssertUnwindSafe(|| {
@@ -238,14 +269,14 @@ where
 }
 
 /// Only an output can be here, and that may move.
-fn take<F: Future>(mut stage: Owned<'_, Stage<F>>) -> Stage<F> {
+fn take<F, K>(mut stage: Owned<'_, Stage<F, K>>) -> Stage<F, K> {
     stage.with(|stage| mem::replace(stage, Stage::Empty))
 }
 
-impl<F, H> Wake for Task<F, H>
+impl<F, K, H> Wake for Task<F, K, H>
 where
     F: Future + Send + 'static,
-    F::Output: Send + 'static,
+    K: Keep<F::Output>,
     H: Schedule,
 {
     fn wake(self: Arc<Self>) {
@@ -271,10 +302,10 @@ trait Run<H: Schedule>: Send + Sync {
     fn cancel(&self);
 }
 
-impl<F, H> Run<H> for Task<F, H>
+impl<F, K, H> Run<H> for Task<F, K, H>
 where
     F: Future + Send + 'static,
-    F::Output: Send + 'static,
+    K: Keep<F::Output>,
     H: Schedule,
 {
     fn header(&self) -> &H {
@@ -313,7 +344,7 @@ where
                 let kept = running.pause();
                 return kept.then(|| Runnable(Some(self)));
             }
-            Ok(Poll::Ready(output)) => self.finish(running, Ok(output)),
+            Ok(Poll::Ready(output)) => self.finish(running, Ok(K::keep(output))),
             Err(panic) => {
                 self.finish(running, Err(JoinError::Panicked(panicked(panic))));
             }
@@ -405,17 +436,17 @@ trait Join<T>: Abort {
     fn is_finished(&self) -> bool;
 }
 
-fn output<F: Future>(stage: Owned<'_, Stage<F>>) -> Result<F::Output, JoinError> {
+fn output<F, K: Keep<T>, T>(stage: Owned<'_, Stage<F, K>>) -> Result<T, JoinError> {
     match take(stage) {
-        Stage::Output(output) => output,
+        Stage::Output(output) => output.map(K::give),
         _ => broken(),
     }
 }
 
-impl<F, H> Abort for Task<F, H>
+impl<F, K, H> Abort for Task<F, K, H>
 where
     F: Future + Send + 'static,
-    F::Output: Send + 'static,
+    K: Keep<F::Output>,
     H: Schedule,
 {
     fn abort(self: Arc<Self>) {
@@ -423,10 +454,10 @@ where
     }
 }
 
-impl<F, H> Join<F::Output> for Task<F, H>
+impl<F, K, H> Join<F::Output> for Task<F, K, H>
 where
     F: Future + Send + 'static,
-    F::Output: Send + 'static,
+    K: Keep<F::Output>,
     H: Schedule,
 {
     fn join(
@@ -522,7 +553,7 @@ impl<T: Send> Join<T> for Ended<T> {
 /// reaches a later one.
 ///
 /// **It keeps memory.** While one exists, the allocation of the task stays, although its
-/// future and output are gone. That is at most about 2.1 KB, because a future above
+/// future and output are gone. That is at most about 2.1 KB, because a future or an output above
 /// [`LARGE`] has an allocation of its own.
 #[derive(Clone)]
 pub struct AbortHandle(Weak<dyn Abort>);
