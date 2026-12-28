@@ -42,6 +42,8 @@ GROUPS = {
     "proofs": (3, "verus weak"),
     "miri": (4, "miri"),
     "cargo": (1, "nextest"),
+    # Apart from stable, which is the longest job of most pushes.
+    "variants": (1, "nextest"),
     "demo": (2, ""),
     "stress": (1, "nextest"),
     "counts": (1, "go"),
@@ -68,11 +70,11 @@ SUITES = {
     "similar": {"group": "quick", "always": True, "scripts": ["scripts/similar.txt"]},
     # The complete run repeats it daily, because new advisories appear without a change here.
     "deny": {"group": "quick", "manifests": True},
-    "stable": {"group": "cargo", "builds": [WORKSPACE], "minutes": 6.1},
-    "features": {"group": "cargo", "builds": [WORKSPACE, "perf"], "minutes": 0.6},
-    "comparison": {"group": "cargo", "builds": ["perf"], "minutes": 1},
-    "runtime-proofs": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 4.5},
-    "library-proofs": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1.5},
+    "stable": {"group": "cargo", "builds": [WORKSPACE], "minutes": 7.3},
+    "features": {"group": "variants", "builds": [WORKSPACE, "perf"], "minutes": 1.4},
+    "comparison": {"group": "variants", "builds": ["perf"], "minutes": 1},
+    "runtime-proofs": {"group": "proofs", "proves": True, "minutes": 1.5, "fresh": 4.5},
+    "library-proofs": {"group": "proofs", "proves": True, "minutes": 3, "fresh": 1.5},
     "models": {"group": "proofs", "builds": ["crates/ritsu/loom", "crates/verus-memory/loom"], "proves": True, "minutes": 0.7},
     "liveness": {"group": "proofs", "proves": True, "minutes": 0.5, "fresh": 6},
     "runtime-controls": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1.2},
@@ -100,12 +102,12 @@ SUITES = {
         "crates/ritsu-tls/tests/duplex.rs", "crates/ritsu-tls/tests/rhythm.rs"], "minutes": 7.5},
     "worker-tcp": {"group": "worker-tcp", "watches": ["perf/src/bin/worker_tcp.rs", "crates/ritsu/src/io/parked.rs"], "minutes": 3.5},
     # A development compiler. New dependencies break it, not new code.
-    "ohm": {"group": "ohm", "manifests": True, "minutes": 5.1},
+    "ohm": {"group": "ohm", "manifests": True, "minutes": 9.5},
     "windows": {"group": "windows", "builds": ["crates/ritsu", "crates/ritsu-core-proto", "crates/verus-async", "crates/verus-memory"], "minutes": 3.5},
     "macos": {"group": "macos", "builds": [WORKSPACE, "perf"], "minutes": 6},
 }
 # Suites whose opened files the complete run compares with their inputs.
-AUDITED = [name for name, rule in SUITES.items() if rule["group"] in ("proofs", "miri", "cargo", "uring")]
+AUDITED = [name for name, rule in SUITES.items() if rule["group"] in ("proofs", "miri", "cargo", "variants", "uring")]
 # A job gets new suites up to this many minutes. The complete run prefers fewer jobs.
 MINUTES, FULL_MINUTES = 7, 20
 # Workflows with a daily run whose failure every summary repeats.
