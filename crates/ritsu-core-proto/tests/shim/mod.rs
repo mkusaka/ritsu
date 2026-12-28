@@ -1,6 +1,8 @@
 //! The names of `ritsu` that its own tests use, for the new core.
 #![allow(dead_code, unused_imports)]
-pub use ritsu::{future, io, time};
+#[cfg(all(target_os = "linux", feature = "uring"))]
+pub use ritsu::uring;
+pub use ritsu::{blocking, files, fs, future, io, stdio, time};
 use ritsu_core_proto::{
     group::TaskGroup,
     runtime::{self, Builder},
@@ -26,6 +28,9 @@ pub struct Runtime(runtime::Runtime);
 impl Runtime {
     pub fn new(workers: usize, _: usize) -> Result<Self> {
         Builder::new(workers).build().map(Self)
+    }
+    pub fn with_work_stealing(workers: usize, _: usize) -> Result<Self> {
+        Self::new(workers, 0)
     }
     pub fn spawn<F>(&self, future: F) -> std::result::Result<Handle<F::Output>, Infallible>
     where

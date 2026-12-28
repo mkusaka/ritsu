@@ -592,6 +592,31 @@ in [cases](../crates/ritsu/tests/cases) run on both cores, except two that ask w
   an operation fails once that runtime has ended, and outside of any runtime one that would block is an error.
 - An end of a pipe can go to another child. So the driver tells the kernel to forget it.
 
+### Blocking jobs, files and io_uring
+
+They run on threads that are not workers and need only a waker. So the new core uses those of `ritsu` without a change,
+and gets no lock, allocation or byte for them. io_uring keeps its thread. The tests of `ritsu` for the pool, files, names, standard streams and
+io_uring run on the new core as well, in [threads.rs](../crates/ritsu-core-proto/tests/threads.rs). Two more cover a job that nobody
+waits for any more, and one that ends after its runtime.
+
+System calls for each operation of one task on two workers, medians of five differences on Linux, run
+[52288869153](https://github.com/mkusaka/ritsu/actions/runs/52288869153). The new core is `lazy-role`. Tokio runs without its I/O driver, so
+it sleeps with a futex alone:
+
+| Operation | Pause before it | Tokio | `ritsu` | New core |
+| --- | ---: | ---: | ---: | ---: |
+| None | 2 ms | 1.03 | 2.21 | 5.70 |
+| An empty job | 2 ms | 7.43 | 5.63 | 11.12 |
+| Read a small file by its name | 2 ms | 12.86 | 11.22 | 18.27 |
+| Read at an offset with io_uring | 2 ms | | 9.22 | 16.11 |
+| An empty job | 0 | 6.25 | 2.01 | 2.37 |
+| Read a small file by its name | 0 | 11.70 | 9.76 | 9.79 |
+| Read at an offset with io_uring | 0 | | 7.01 | 7.04 |
+
+- **Without a pause the new core needs fewer calls than Tokio**, and about as many as `ritsu`.
+- **With a pause it needs the most.** Most of the difference is there without any operation: 5.70 calls for the pause alone. The rest is the
+  sleep during the job. Both are how workers sleep, as for an accepted connection, and not the pool.
+
 ### A fault in the first version
 
 macOS CI showed it once: a task that was queued during a long turn waited for the end of

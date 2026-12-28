@@ -18,6 +18,8 @@ wake-slot = []
 lazy-role = []
 # Count moves, wakes and sleeps.
 counters = []
+# Files through io_uring, on a thread of its own as in ritsu.
+uring = ["ritsu/uring"]
 
 [[example]]
 name = "scaling"
