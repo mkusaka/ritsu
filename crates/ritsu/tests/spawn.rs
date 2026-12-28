@@ -720,7 +720,9 @@ fn graceful_close_allows_synchronous_rescan_inside_the_detached_batch() {
 
             rt.shutdown_graceful(Duration::ZERO, LIMIT).unwrap();
             let parent = delivered.recv_timeout(LIMIT).unwrap();
-            eventually(|| parent.wakes(), 0);
+            // The registration of the poll is gone. Whoever answers on another thread may have seen
+            // it and called the waker once more.
+            eventually(|| Arc::strong_count(&parent), 1);
             assert_eq!(Arc::strong_count(&marker), 1);
             drop((held, earlier));
         }
