@@ -1,31 +1,9 @@
 include!("remote.rs");
 mod withdrawal { include!("shared/withdrawal.rs"); }
 use std::collections::VecDeque;
-include!("../src/completion_queue.rs");
-macro_rules! checked_completion {
-    (pub fn publish<K,W>($q:ident:&mut VecDeque<K>,$w:ident:&mut Option<W>,$k:ident:K)->Option<W> $push:block
-     pub fn take_ready<K>($r:ident:&mut VecDeque<K>)->Option<K> $take:block
-     pub fn select<K,W>($t:ident:&mut VecDeque<K>,$o:ident:&mut Option<W>,$n:ident:W)->(Option<K>,Option<W>) $pop:block) => {
-        verus! {
-            fn publish<K,W>($q:&mut VecDeque<K>,$w:&mut Option<W>,$k:K)->(out:Option<W>)
-                ensures final($q)@==old($q)@.push($k),out==*old($w),final($w).is_none(),
-            $push
-            fn take_ready<K>($r:&mut VecDeque<K>)->(out:Option<K>)
-                ensures if old($r)@.len()==0 {out.is_none() && final($r)@==old($r)@}
-                    else {out==Some(old($r)@[0]) && final($r)@==old($r)@.subrange(1,old($r)@.len() as int)},
-            $take
-            fn select<K,W>($t:&mut VecDeque<K>,$o:&mut Option<W>,$n:W)->(out:(Option<K>,Option<W>))
-                ensures if old($t)@.len()==0 {
-                    out==(None::<K>,*old($o)) && *final($o)==Some($n) && final($t)@==old($t)@
-                } else {
-                    out==(Some(old($t)@[0]),Some($n)) && *final($o)==*old($o)
-                        && final($t)@==old($t)@.subrange(1,old($t)@.len() as int)
-                },
-            $pop
-        }
-    }
-}
-completion_steps!(checked_completion);
+#[path = "../src/completion_queue.rs"]
+mod completion_queue;
+use completion_queue::{publish,select,take_ready};
 verus! {
 // Any finite prefix of older keys. Later announcements join the tail
 // and cannot precede the chosen key.

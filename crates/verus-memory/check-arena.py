@@ -620,19 +620,16 @@ def join_client(exact):
     # Use the real queue implementation, its established contracts and
     # the direct-verification Slot. Trace all generated include paths.
     base = HERE.parent / "verus-async"
-    completion = (base / "proofs/completion_queue.rs").read_text()
+    completion = base / "src/completion_queue.rs"
+    completion.read_text()
     slot = base / "src/join.rs"
     slot.read_text()
     waiter = base / "src/waiter.rs"
     waiter.read_text()
     receipt = base / "proofs/shared/receipt.rs"
     receipt.read_text()
-    start = "use std::collections::VecDeque;"
-    end = "completion_steps!(checked_completion);"
-    if completion.count(start) != 1 or completion.count(end) != 1:
-        raise ValueError("review completion queue contracts")
-    queue = completion[completion.index(start):completion.index(end) + len(end)]
-    queue = queue.replace("../src/completion_queue.rs", str(base / "src/completion_queue.rs"))
+    queue = (f'use std::collections::VecDeque;\n#[path="{completion}"] mod completion_queue;\n'
+             'use completion_queue::{publish,select,take_ready};\n')
     # Reuse the checked remote macro, including its worker and receipt
     # contracts, with the very same Slot as the JoinSet client.
     rights = (base / "proofs/rights.rs").read_text()

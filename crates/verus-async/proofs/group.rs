@@ -70,19 +70,9 @@ proof fn cleanup(a: Inbox, b: Inbox, group: Set<Job>, cap: nat)
 }
 
 use std::collections::VecDeque;
-include!("../src/completion_queue.rs");
-macro_rules! checked_group_pop {
-    ($publish:item pub fn take_ready<K>($q:ident:&mut VecDeque<K>)->Option<K> $pop:block
-     $select:item) => {
-        verus! {
-            fn take_ready<K>($q:&mut VecDeque<K>)->(out:Option<K>)
-                requires old($q)@.len()>0,
-                ensures out==Some(old($q)@[0]),final($q)@==old($q)@.drop_first(),
-            $pop
-        }
-    }
-}
-completion_steps!(checked_group_pop);
+#[path = "../src/completion_queue.rs"]
+mod completion_queue;
+use completion_queue::take_ready;
 
 verus! {
 // Some joined results have already released their worker reservations.

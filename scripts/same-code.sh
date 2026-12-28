@@ -63,6 +63,16 @@ fn main() {
         token.cancel();
         token.cancelled().await;
     });
+    let runtime = ritsu::runtime::Runtime::new(2, 8).unwrap();
+    let mut set = runtime.join_set();
+    for n in 0..4u64 {
+        set.spawn(async move { n }).unwrap();
+    }
+    LocalExecutor::new().run_until(async {
+        while let Some((_, n)) = set.join_next().await {
+            println!("{}", n.unwrap());
+        }
+    });
 }
 EOF
 build() {

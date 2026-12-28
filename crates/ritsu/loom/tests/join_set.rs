@@ -9,9 +9,10 @@ use std::collections::VecDeque;
 #[path = "../../../verus-async/src/join.rs"]
 mod join;
 use join::*;
-include!("../../../verus-async/src/completion_queue.rs");
+#[path = "../../../verus-async/src/completion_queue.rs"]
+mod completion_queue;
+use completion_queue::*;
 macro_rules! items { ($($i:item)*) => { $($i)* }; }
-completion_steps!(items);
 
 #[test]
 fn child_finish_racing_initial_probe_delivers_once() {

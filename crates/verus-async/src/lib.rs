@@ -47,23 +47,7 @@ pub mod remote {
 
 include!("cancellation.rs");
 
-/// FIFO completion announcements with one cancellation-safe parent waiter.
-pub mod completion_queue {
-    use std::collections::VecDeque;
-    include!("completion_queue.rs");
-    macro_rules! documented {
-        ($f0:item $f1:item $f2:item) => {
-            /// Append a finished key and return the parent waker to notify.
-            $f0
-            /// Take the oldest finished key.
-            $f1
-            /// Take the oldest finished key, or register `next` if there is none.
-            /// Returns the key and a waker that was displaced or not needed.
-            $f2
-        };
-    }
-    completion_steps!(documented);
-}
+pub mod completion_queue;
 
 /// Withdrawable join ownership, distinct from a worker's completion right.
 pub mod receipt {
