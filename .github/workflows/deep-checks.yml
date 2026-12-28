@@ -13,7 +13,7 @@ on:
         description: Only the mutations of this area, and no other job
         type: choice
         default: all
-        options: [all, channel, sync, primitives, http]
+        options: [all, channel, sync, primitives, time, http]
   schedule:
     - cron: '17 3 * * *'
 concurrency:
@@ -74,7 +74,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install nightly --profile minimal --component rust-src
       - run: cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu --locked -p ritsu-check --test channel --test locks --test oneshot -- threads
-  # About 1,700 changed lines, one seventh of them each night. A mutation that no
+  # About 1,700 changed lines and those of time, one seventh of them each night. A mutation that no
   # test notices fails the job unless docs/mutation-gaps.txt explains it.
   mutations:
     strategy:
@@ -91,6 +91,9 @@ jobs:
             tests: ritsu,ritsu-check
           - area: primitives
             sources: crates/ritsu/src/primitives
+            tests: ritsu,ritsu-check
+          - area: time
+            sources: crates/ritsu/src/time
             tests: ritsu,ritsu-check
           - area: http
             sources: crates/ritsu-http-proto/src

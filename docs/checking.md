@@ -444,7 +444,8 @@ All four checks of the channel need about 12 seconds of processor time together.
 
 Not worth it now. One mutation of `ritsu` takes about a minute, because three builds of
 the crate and the tests follow each. A small change of the channel has dozens. The
-night job takes 1,700 mutations of the channels, sync, primitives and the HTTP parser in
+night job takes 1,700 mutations of the channels, sync, primitives and the HTTP parser, and
+since 2026-12-28 those of `time`, in
 seven parts.
 
 **First measurement**, one seventh of each area at 635a81ed, with the tests of the crate
