@@ -1,0 +1,437 @@
+// Whoever waits for a source gets the next edge. Verus reads src/readiness.rs as it is compiled.
+//
+// Proved for any number of threads and every interleaving:
+//
+// 1. Whenever the lock is free, a side with a waiter is not ready, unless an edge has changed the
+//    word and has yet to take the lock. That edge takes the lock, and then all waiters.
+// 2. Whenever the lock is free, WAITING is set exactly if the side has a waiter.
+// 3. "Nothing left" clears READY only if no edge came since the operation began.
+// 4. Each path that takes the lock leaves both sides like this when it ends the lock.
+//
+// Replaced here:
+// - The atomic integer. Each exchange is proved to be a step of the rules below.
+// - The mutex. That only one thread has the lock is assumed, and that it finds what the last one
+//   left behind. `unlock` requires that this is in order.
+// - src/waiters.rs. Here a row is only the number of its waiters. A test compares the real
+//   one with plain sequences.
+//
+// Assumed: sequential consistency, which production asks for with SeqCst. Fewer than 2^27 edges
+// during one operation, because the count starts again then. That whoever gets a `Woken` wakes it: the
+// compiler warns if it is ignored. That the kernel reports an edge for new data. Not covered:
+// source.rs, which has to try again after each refused wait.
+#![feature(proc_macro_hygiene)]
+#![allow(unused_imports, dead_code, unused_variables)]
+use vstd::prelude::*;
+use vstd::atomic::*;
+use vstd::invariant::*;
+use vstd::resource::map::{GhostMapAuth, GhostPointsTo};
+use vstd::resource::ghost_var::*;
+use vstd::resource::Loc;
+
+verus! {
+// Nothing is promised about it.
+pub assume_specification<T>[ core::mem::drop::<T> ](what: T);
+
+pub open spec fn ready(w: u32) -> bool { w & 1 != 0 }
+pub open spec fn waits(w: u32) -> bool { w & 8 != 0 }
+
+// What the holder of the lock does with a side at the moment.
+pub ghost enum Work {
+    // WAITING is set exactly if somebody is in the row.
+    Settled,
+    // WAITING is set, but the waiter is not stored yet, or the last one has just gone.
+    Open,
+    // An edge has taken the row. READY and WAITING may both be set.
+    Taken,
+}
+pub ghost struct View { pub row: nat, pub work: Work }
+
+// One side. `edges` has the edges that saw WAITING and have yet to take the lock.
+pub ghost struct Half { pub word: u32, pub view: View, pub edges: Set<nat>, pub made: nat }
+
+pub ghost enum Kind { Edge, NothingLeft, Waiter, NoWaiter }
+// What an exchange does to the word.
+pub open spec fn acts(kind: Kind, word: u32, next: u32) -> bool {
+    match kind {
+        Kind::Edge => ready(next) && waits(next) == waits(word),
+        Kind::NothingLeft => next == word & !1,
+        Kind::Waiter => !ready(word) && next == word | 8,
+        Kind::NoWaiter => next == word & !8,
+    }
+}
+
+impl Half {
+    pub open spec fn inv(self) -> bool {
+        &&& self.view.work is Settled ==> (waits(self.word) <==> self.view.row > 0)
+        &&& !(self.view.work is Settled) ==> waits(self.word)
+        &&& self.view.work is Taken ==> self.view.row == 0
+        &&& ready(self.word) && waits(self.word) ==> self.view.work is Taken || exists|e: nat| self.edges.contains(e)
+        &&& forall|e: nat| #[trigger] self.edges.contains(e) ==> e < self.made
+    }
+    // The steps on the word.
+    pub open spec fn can(self, kind: Kind) -> bool {
+        match kind {
+            Kind::Edge | Kind::NothingLeft => true,
+            Kind::Waiter => self.view.work is Settled,
+            Kind::NoWaiter => self.view.row == 0,
+        }
+    }
+    pub open spec fn next(self, kind: Kind, word: u32) -> Half {
+        match kind {
+            Kind::Edge => if waits(self.word) { Half { word, edges: self.edges.insert(self.made), made: self.made + 1, ..self } } else { Half { word, ..self } },
+            Kind::NothingLeft => Half { word, ..self },
+            Kind::Waiter => Half { word, view: View { work: Work::Open, ..self.view }, ..self },
+            Kind::NoWaiter => Half { word, view: View { row: 0, work: Work::Settled }, ..self },
+        }
+    }
+    // The steps on the row, with the lock.
+    pub open spec fn taken(self, e: nat) -> Half {
+        Half { view: View { row: 0, work: if waits(self.word) { Work::Taken } else { Work::Settled } }, edges: self.edges.remove(e), ..self }
+    }
+    pub open spec fn changed(self, row: nat) -> Half {
+        Half { view: View { row, work: if row == 0 && self.view.row > 0 { Work::Open } else { Work::Settled } }, ..self }
+    }
+}
+
+// The first claim itself.
+pub proof fn no_waiter_misses_an_edge(h: Half)
+    requires h.inv(), h.view.work is Settled, h.view.row > 0,
+    ensures waits(h.word), ready(h.word) ==> exists|e: nat| h.edges.contains(e),
+{
+}
+proof fn word_bits(w: u32)
+    ensures waits(w | 8), ready(w | 8) == ready(w), !ready(w & !1), waits(w & !1) == waits(w), !waits(w & !8), ready(w & !8) == ready(w),
+{
+    assert((w | 8) & 8 != 0 && ((w | 8) & 1 != 0) == (w & 1 != 0) && (w & !1) & 1 == 0 && ((w & !1) & 8 != 0) == (w & 8 != 0)
+        && (w & !8) & 8 == 0 && ((w & !8) & 1 != 0) == (w & 1 != 0)) by(bit_vector);
+}
+proof fn kept(h: Half, kind: Kind, word: u32)
+    requires h.inv(), h.can(kind), acts(kind, h.word, word),
+    ensures h.next(kind, word).inv(),
+{
+    word_bits(h.word);
+    if kind is Edge && waits(h.word) { assert(h.next(kind, word).edges.contains(h.made)); }
+}
+// What an edge does to the word. `c`, `u` and `b` are its signs.
+pub proof fn edge_bits(w: u32, sum: u32, c: u32, u: u32, b: u32)
+    requires sum == if w < 0xffff_ffe0 { w + 32 } else { w - 0xffff_ffe0 }, c == 0 || c == 2, u == 0 || u == 4, b == 0 || b == 16,
+    ensures ({
+        let n = (((sum | 1) | c) | u) | b;
+        ready(n) && waits(n) == waits(w) && n / 32 == if w / 32 == 0x7ff_ffff { 0 } else { w / 32 + 1 }
+    }),
+{
+    let n = (((sum | 1) | c) | u) | b;
+    assert(n & 1 != 0 && (n & 8 != 0) == (w & 8 != 0) && n / 32 == if w / 32 == 0x7ff_ffff { 0u32 } else { add(w / 32, 1) }) by(bit_vector)
+        requires n == (((sum | 1) | c) | u) | b, sum == if w < 0xffff_ffe0 { add(w, 32) } else { sub(w, 0xffff_ffe0) }, c == 0 || c == 2, u == 0 || u == 4, b == 0 || b == 16;
+}
+
+pub ghost struct Ids { pub word: int, pub view: Loc, pub edges: Loc }
+
+// What a step takes along: the view of the side if the caller has the lock, and an edge that still
+// has to take it.
+pub tracked struct Hand { pub view: Option<GhostVar<View>>, pub edge: Option<GhostPointsTo<nat, ()>> }
+impl Hand {
+    pub proof fn empty() -> (tracked out: Hand) ensures out.view is None, out.edge is None { Hand { view: None, edge: None } }
+    pub open spec fn has(self, k: Ids) -> bool { self.view is Some && self.view->0.id() == k.view }
+    pub open spec fn may(self, kind: Kind, k: Ids) -> bool {
+        match kind {
+            Kind::Edge | Kind::NothingLeft => true,
+            Kind::Waiter => self.has(k) && self.view->0@.work is Settled,
+            Kind::NoWaiter => self.has(k) && self.view->0@.row == 0,
+        }
+    }
+    pub open spec fn did(self, kind: Kind, k: Ids, before: Hand, word: u32) -> bool {
+        match kind {
+            Kind::Edge => self.view == before.view && if waits(word) { self.edge is Some && self.edge->0.id() == k.edges } else { self.edge == before.edge },
+            Kind::NothingLeft => self == before,
+            Kind::Waiter => self.edge == before.edge && self.has(k) && self.view->0@ == (View { row: before.view->0@.row, work: Work::Open }),
+            Kind::NoWaiter => self.edge == before.edge && self.has(k) && self.view->0@ == (View { row: 0, work: Work::Settled }),
+        }
+    }
+}
+}
+
+pub mod waiters {
+use super::*;
+use super::sys::sync::atomic::{Kept, Shared};
+verus! {
+#[derive(Clone, Copy, Debug)]
+pub struct Number(pub u32);
+// Who has the lock has the views of both sides, and may take one step that changes no word.
+pub tracked struct Hands {
+    pub first: Option<GhostVar<View>>,
+    pub second: Option<GhostVar<View>>,
+    pub read: Kept,
+    pub write: Kept,
+    pub credit: Option<OpenInvariantCredit>,
+}
+impl Hands {
+    pub open spec fn kept(self, side: int) -> Kept { if side == 0 { self.read } else { self.write } }
+    pub open spec fn same_rest(self, before: Self, side: int) -> bool {
+        self.of(1 - side) == before.of(1 - side) && self.read == before.read && self.write == before.write
+    }
+    // Its view belongs to its side.
+    pub open spec fn has(self, side: int) -> bool { self.of(side) is Some && self.of(side)->0.id() == self.kept(side).constant().view }
+    pub open spec fn of(self, side: int) -> Option<GhostVar<View>> { if side == 0 { self.first } else { self.second } }
+    pub proof fn lend(tracked &mut self, side: int) -> (tracked out: Hand)
+        requires 0 <= side < 2, old(self).of(side) is Some,
+        ensures out.view == old(self).of(side), out.edge is None, final(self).same_rest(*old(self), side), final(self).of(side) is None, final(self).credit == old(self).credit,
+    {
+        if side == 0 { Hand { view: Some(self.first.tracked_take()), edge: None } } else { Hand { view: Some(self.second.tracked_take()), edge: None } }
+    }
+    pub proof fn back(tracked &mut self, side: int, tracked hand: Hand)
+        requires 0 <= side < 2,
+        ensures final(self).of(side) == hand.view, final(self).same_rest(*old(self), side), final(self).credit == old(self).credit,
+    {
+        if side == 0 { self.first = hand.view; } else { self.second = hand.view; }
+    }
+    // An edge that saw WAITING has the lock now.
+    proof fn edge_comes(tracked &mut self, side: int, tracked hand: Hand)
+        requires
+            0 <= side < 2, old(self).has(side), old(self).credit is Some, old(self).of(side)->0@.work is Settled,
+            hand.edge is Some, hand.edge->0.id() == old(self).kept(side).constant().edges,
+        ensures final(self).same_rest(*old(self), side), final(self).has(side), final(self).of(side)->0@.row == 0,
+        opens_invariants any
+    {
+        let tracked credit = self.credit.tracked_take();
+        let tracked kept: Kept = if side == 0 { self.read } else { self.write };
+        let tracked mut view = self.lend(side).view.tracked_unwrap();
+        let tracked edge = hand.edge.tracked_unwrap();
+        open_atomic_invariant_in_proof!(credit => kept => s => {
+            s.view.agree(&view);
+            edge.agree(&s.edges);
+            let ghost e = edge.key();
+            assert(s.half@.edges.contains(e));
+            let ghost t = s.half@.taken(e);
+            s.edges.delete_points_to(edge);
+            assert(s.edges@.dom() =~= t.edges);
+            s.view.update(&mut view, t.view);
+            assert(t.inv());
+            s.half = Ghost(t);
+        });
+        self.back(side, Hand { view: Some(view), edge: None });
+    }
+    // The table has another row than the view says.
+    proof fn row_changes(tracked &mut self, side: int, row: nat)
+        requires
+            0 <= side < 2, old(self).has(side), old(self).credit is Some,
+            old(self).of(side)->0@.work is Open && row > 0 || old(self).of(side)->0@.work is Settled && row <= old(self).of(side)->0@.row,
+        ensures
+            final(self).same_rest(*old(self), side), final(self).has(side), final(self).of(side)->0@.row == row,
+            row > 0 ==> final(self).of(side)->0@.work is Settled,
+        opens_invariants any
+    {
+        let tracked credit = self.credit.tracked_take();
+        let tracked kept: Kept = if side == 0 { self.read } else { self.write };
+        let tracked mut view = self.lend(side).view.tracked_unwrap();
+        open_atomic_invariant_in_proof!(credit => kept => s => {
+            s.view.agree(&view);
+            let ghost t = s.half@.changed(row);
+            assert(t.edges == s.half@.edges && t.word == s.half@.word);
+            s.view.update(&mut view, t.view);
+            assert(t.inv());
+            s.half = Ghost(t);
+        });
+        self.back(side, Hand { view: Some(view), edge: None });
+    }
+}
+// The rows, together with the lock.
+pub struct Table<W> { pub rows: Ghost<(nat, nat)>, pub hands: Tracked<Hands>, pub what: core::marker::PhantomData<W> }
+impl<W> Table<W> {
+    pub open spec fn row(&self, side: int) -> nat { if side == 0 { self.rows@.0 } else { self.rows@.1 } }
+    pub open spec fn view(&self, side: int) -> View { self.hands@.of(side)->0@ }
+    pub open spec fn is_whole(&self, a: Ids, b: Ids) -> bool {
+        self.hands@.first is Some && self.hands@.first->0.id() == a.view && self.hands@.second is Some && self.hands@.second->0.id() == b.view
+            && self.hands@.read.constant() == a && self.hands@.write.constant() == b
+    }
+    pub open spec fn is_settled_at(&self, side: int) -> bool { self.view(side).work is Settled && self.view(side).row == self.row(side) }
+    pub open spec fn is_settled(&self) -> bool { self.is_settled_at(0) && self.is_settled_at(1) }
+    pub open spec fn may_settle(&self, side: int) -> bool {
+        self.is_settled_at(1 - side) && self.view(side).row == self.row(side) && (self.row(side) > 0 ==> self.view(side).work is Settled)
+    }
+    pub open spec fn may_step(&self) -> bool { self.hands@.credit is Some }
+    // A waiter is announced and not stored yet.
+    pub open spec fn is_open(&self, side: int) -> bool { self.is_settled_at(1 - side) && self.view(side).work is Open && self.may_step() }
+    pub proof fn edge_has_come(tracked &mut self, side: int, tracked hand: Hand)
+        requires
+            0 <= side < 2, old(self).hands@.has(side), old(self).may_step(), old(self).is_settled_at(side),
+            hand.edge is Some, hand.edge->0.id() == old(self).hands@.kept(side).constant().edges,
+        ensures
+            final(self).rows == old(self).rows, final(self).hands@.same_rest(old(self).hands@, side), final(self).hands@.has(side),
+            final(self).view(side).row == 0,
+        opens_invariants any
+    { self.hands.borrow_mut().edge_comes(side, hand); }
+    pub proof fn row_has_changed(tracked &mut self, side: int)
+        requires
+            0 <= side < 2, old(self).hands@.has(side), old(self).may_step(),
+            old(self).view(side).work is Open && old(self).row(side) > 0 || old(self).view(side).work is Settled && old(self).row(side) <= old(self).view(side).row,
+        ensures
+            final(self).rows == old(self).rows, final(self).hands@.same_rest(old(self).hands@, side), final(self).hands@.has(side),
+            final(self).view(side).row == final(self).row(side), final(self).row(side) > 0 ==> final(self).view(side).work is Settled,
+        opens_invariants any
+    {
+        let ghost row = self.row(side);
+        self.hands.borrow_mut().row_changes(side, row);
+    }
+    pub open spec fn same_but(&self, before: &Self, side: int) -> bool { self.hands@ == before.hands@ && self.row(1 - side) == before.row(1 - side) }
+    pub open spec fn has_stored(&self, before: &Self, side: int) -> bool { self.same_but(before, side) && self.row(side) > 0 }
+    #[verifier::external_body]
+    pub fn is_empty(&self, side: super::readiness::Side) -> (out: bool) ensures out == (self.row(side as int) == 0) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn take_all(&mut self, side: super::readiness::Side) -> Woken<W> ensures final(self).same_but(old(self), side as int), final(self).row(side as int) == 0 { unimplemented!() }
+    #[verifier::external_body]
+    pub fn remove(&mut self, side: super::readiness::Side, number: Number) -> Option<W>
+        ensures final(self).same_but(old(self), side as int), final(self).row(side as int) <= old(self).row(side as int) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn put_alone(&mut self, side: super::readiness::Side, waiter: W) -> Option<W> ensures final(self).has_stored(old(self), side as int) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn put(&mut self, side: super::readiness::Side, number: Option<Number>, waiter: W) -> (Number, Option<W>) ensures final(self).has_stored(old(self), side as int) { unimplemented!() }
+}
+pub enum Woken<W> { Nobody, One(W), All(Vec<W>) }
+}
+}
+
+pub mod sys { pub mod sync {
+use super::super::*;
+use super::super::waiters::*;
+verus! {
+// Who has the guard has the table.
+pub type MutexGuard<'a, T> = T;
+#[verifier::external_body]
+#[verifier::reject_recursive_types(T)]
+pub struct Mutex<T> { what: core::marker::PhantomData<T> }
+impl<W> Mutex<Table<W>> {
+    pub uninterp spec fn guards(&self, a: Ids, b: Ids) -> bool;
+    // The lock is assumed: only one thread has the table, and `unlock` has left it in order.
+    #[verifier::external_body]
+    pub fn lock(&self) -> (out: Result<Table<W>, ()>)
+        ensures out is Ok, out->Ok_0.is_settled(), out->Ok_0.may_step(), forall|a: Ids, b: Ids| #[trigger] self.guards(a, b) ==> out->Ok_0.is_whole(a, b),
+    { unimplemented!() }
+    // What is assumed of a new mutex: it keeps a table that is in order.
+    #[verifier::external_body]
+    pub fn new(table: Table<W>, Ghost(a): Ghost<Ids>, Ghost(b): Ghost<Ids>) -> (out: Self)
+        requires table.is_whole(a, b), table.is_settled(),
+        ensures out.guards(a, b),
+    { unimplemented!() }
+}
+impl<W> Default for Mutex<Table<W>> {
+    #[verifier::external_body]
+    fn default() -> Self { unimplemented!() }
+}
+}
+pub mod atomic {
+use super::*;
+verus! {
+pub enum Ordering { SeqCst }
+pub tracked struct Shared { pub word: PermissionU32, pub view: GhostVarAuth<View>, pub edges: GhostMapAuth<nat, ()>, pub half: Ghost<Half> }
+pub struct Rule;
+impl InvariantPredicate<Ids, Shared> for Rule {
+    open spec fn inv(k: Ids, s: Shared) -> bool {
+        &&& s.word.id() == k.word && s.view.id() == k.view && s.edges.id() == k.edges
+        &&& s.half@.inv() && s.half@.word == s.word.value() && s.half@.view == s.view@ && s.half@.edges == s.edges@.dom()
+    }
+}
+pub type Kept = &'static AtomicInvariant<Ids, Shared, Rule>;
+pub struct AtomicU32 { pub bits: PAtomicU32, pub shared: Tracked<Kept> }
+impl AtomicU32 {
+    pub open spec fn k(&self) -> Ids { self.shared@.constant() }
+    pub open spec fn is_sound(&self) -> bool { self.k().word == self.bits.id() }
+    // At the start nobody waits and nothing is ready. The view goes to the mutex.
+    pub fn make() -> (out: (Self, Tracked<GhostVar<View>>, Tracked<Kept>))
+        ensures out.2@.constant() == out.0.k(), out.0.is_sound(), out.1@.id() == out.0.k().view, out.1@@ == (View { row: 0, work: Work::Settled }),
+    {
+        let (bits, Tracked(word)) = PAtomicU32::new(0);
+        let ghost view = View { row: 0, work: Work::Settled };
+        let tracked (auth, mine) = GhostVarAuth::new(view);
+        let tracked (edges, none) = GhostMapAuth::new(Map::<nat, ()>::empty());
+        let ghost half = Half { word: 0, view, edges: Set::empty(), made: 0 };
+        let ghost ids = Ids { word: bits.id(), view: auth.id(), edges: edges.id() };
+        proof {
+            assert(0u32 & 1 == 0 && 0u32 & 8 == 0) by(bit_vector);
+            assert(edges@.dom() =~= half.edges);
+        }
+        let tracked shared = AtomicInvariant::new(ids, Shared { word, view: auth, edges, half: Ghost(half) }, 0);
+        let tracked kept = vstd::modes::tracked_static_ref(shared);
+        (AtomicU32 { bits, shared: Tracked(kept) }, Tracked(mine), Tracked(kept))
+    }
+    #[verifier::external_body]
+    pub fn new(value: u32) -> Self { unimplemented!() }
+    pub fn load(&self, order: Ordering) -> u32
+        requires self.is_sound(),
+    {
+        let out;
+        open_atomic_invariant!(self.shared.borrow() => s => { out = self.bits.load(Tracked(&s.word)); });
+        out
+    }
+    fn exchange(&self, seen: u32, next: u32, Tracked(hand): Tracked<&mut Hand>, Ghost(kind): Ghost<Kind>) -> (out: Result<u32, u32>)
+        requires self.is_sound(), old(hand).may(kind, self.k()), acts(kind, seen, next),
+        ensures match out {
+            Ok(before) => before == seen && final(hand).did(kind, self.k(), *old(hand), seen),
+            Err(_) => *final(hand) == *old(hand),
+        },
+    {
+        let out;
+        open_atomic_invariant!(self.shared.borrow() => s => {
+            out = self.bits.compare_exchange(Tracked(&mut s.word), seen, next);
+            proof {
+                if out is Ok {
+                    let ghost h = s.half@;
+                    let ghost t = h.next(kind, next);
+                    if kind is Waiter || kind is NoWaiter {
+                        let tracked mut view = hand.view.tracked_take();
+                        s.view.agree(&view);
+                        kept(h, kind, next);
+                        s.view.update(&mut view, t.view);
+                        hand.view = Some(view);
+                    } else { kept(h, kind, next); }
+                    if kind is Edge && waits(seen) {
+                        assert(!s.edges@.contains_key(h.made)) by { if h.edges.contains(h.made) { } }
+                        let tracked edge = s.edges.insert(h.made, ());
+                        hand.edge = Some(edge);
+                        assert(s.edges@.dom() =~= t.edges);
+                    }
+                    s.half = Ghost(t);
+                }
+            }
+        });
+        out
+    }
+}
+}
+#[verus_verify]
+impl AtomicU32 {
+    #[verus_spec(out =>
+        with Tracked(hand): Tracked<&mut Hand>, Ghost(kind): Ghost<Kind>
+        requires self.is_sound(), old(hand).may(kind, self.k()), acts(kind, seen, next),
+        ensures match out {
+            Ok(before) => before == seen && final(hand).did(kind, self.k(), *old(hand), seen),
+            Err(_) => *final(hand) == *old(hand),
+        })]
+    pub fn compare_exchange(&self, seen: u32, next: u32, won: Ordering, lost: Ordering) -> Result<u32, u32> {
+        verus_exec_expr!(self.exchange(seen, next, Tracked(hand), Ghost(kind)))
+    }
+}
+}
+}}
+
+verus! {
+// A source at the start. So what the functions of readiness.rs require can be had.
+fn start<W>() -> (out: ([sys::sync::atomic::AtomicU32; 2], sys::sync::Mutex<waiters::Table<W>>))
+    ensures out.0[0].is_sound(), out.0[1].is_sound(), out.1.guards(out.0[0].k(), out.0[1].k()),
+{
+    let (read, Tracked(first), Tracked(for_read)) = sys::sync::atomic::AtomicU32::make();
+    let (write, Tracked(second), Tracked(for_write)) = sys::sync::atomic::AtomicU32::make();
+    let table = waiters::Table {
+        rows: Ghost((0, 0)),
+        hands: Tracked(waiters::Hands { first: Some(first), second: Some(second), read: for_read, write: for_write, credit: None }),
+        what: core::marker::PhantomData,
+    };
+    let table = sys::sync::Mutex::new(table, Ghost(read.k()), Ghost(write.k()));
+    ([read, write], table)
+}
+}
+
+#[path = "../src/readiness.rs"]
+mod readiness;
+
+fn main() {}

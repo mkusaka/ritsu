@@ -17,16 +17,24 @@
 //!
 //! WAITING is set exactly while the table has a waiter of that side, whenever the lock is free.
 //! So an edge that wakes nobody and an operation that never waited take no lock.
+//!
+//! `proofs/readiness.rs` proves both for any number of threads. It reads this file as it is
+//! compiled. So a function that takes the lock ends it with `unlock`, on each way out.
 use crate::sys::sync::{
     atomic::{AtomicU32, Ordering::SeqCst},
     Mutex, MutexGuard,
 };
 
-mod waiters;
-pub use waiters::Woken;
-use waiters::{Number, Table};
+#[cfg(verus_only)]
+use super::*;
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+pub use crate::waiters::Woken;
+use crate::waiters::{Number, Table};
 
 /// Which half of a source an operation uses.
+#[cfg_attr(verus_only, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     /// Reading and accepting.
@@ -35,16 +43,23 @@ pub enum Side {
     Write,
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 const READY: u32 = 1;
+#[cfg_attr(verus_only, verus_verify)]
 const CLOSED: u32 = 2;
+#[cfg_attr(verus_only, verus_verify)]
 const URGENT: u32 = 4;
+#[cfg_attr(verus_only, verus_verify)]
 const WAITING: u32 = 8;
 /// The kernel refused to watch the source.
+#[cfg_attr(verus_only, verus_verify)]
 const BROKEN: u32 = 16;
 /// Edges are counted in the rest of the word.
+#[cfg_attr(verus_only, verus_verify)]
 const EDGE: u32 = 32;
 
 /// What an edge says besides that the side is ready.
+#[cfg_attr(verus_only, verus_verify)]
 #[derive(Clone, Copy, Default)]
 pub struct Signs {
     /// The stream had ended.
@@ -56,9 +71,11 @@ pub struct Signs {
 }
 
 /// The word as an operation saw it before it began.
+#[cfg_attr(verus_only, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Seen(u32);
 
+#[cfg_attr(verus_only, verus_verify)]
 impl Seen {
     /// Whether a short transfer means that nothing is left. Not after the end, which came in
     /// the same edge, and not with urgent data.
@@ -73,22 +90,28 @@ impl Seen {
 
 // The decisions about a word. Verus has no contract for `then_some`.
 
+#[cfg_attr(verus_only, verus_spec(out => ensures out == ready(word)))]
 fn is_ready(word: u32) -> bool {
     word & READY != 0
 }
 
+#[cfg_attr(verus_only, verus_spec(out => ensures out == waits(word)))]
 fn has_waiters(word: u32) -> bool {
     word & WAITING != 0
 }
 
+#[cfg_attr(verus_only, verus_spec(out => ensures ready(out), waits(out) == waits(word), out / 32 == if word / 32 == 0x7ff_ffff { 0 } else { word / 32 + 1 }))]
 fn after_edge(word: u32, signs: Signs) -> u32 {
     let closed = if signs.closed { CLOSED } else { 0 };
     let urgent = if signs.urgent { URGENT } else { 0 };
     let broken = if signs.broken { BROKEN } else { 0 };
+    #[cfg(verus_only)]
+    proof! { edge_bits(word, word.wrapping_add(EDGE), closed, urgent, broken); }
     word.wrapping_add(EDGE) | READY | closed | urgent | broken
 }
 
 /// None if an edge came after `seen`. A waiter that came or went does not matter.
+#[cfg_attr(verus_only, verus_spec(out => ensures out == if word / 32 == seen.0 / 32 { Some(word & !1) } else { None::<u32> }))]
 fn after_nothing_left(word: u32, seen: Seen) -> Option<u32> {
     if word / EDGE == seen.0 / EDGE {
         Some(word & !READY)
@@ -98,6 +121,7 @@ fn after_nothing_left(word: u32, seen: Seen) -> Option<u32> {
 }
 
 /// None if nobody has to wait.
+#[cfg_attr(verus_only, verus_spec(out => ensures out == if ready(word) { None::<u32> } else { Some(word | 8) }))]
 fn with_waiter(word: u32) -> Option<u32> {
     if is_ready(word) {
         None
@@ -106,11 +130,13 @@ fn with_waiter(word: u32) -> Option<u32> {
     }
 }
 
+#[cfg_attr(verus_only, verus_spec(out => ensures out == word & !8))]
 fn without_waiters(word: u32) -> u32 {
     word & !WAITING
 }
 
 /// What can happen to a word.
+#[cfg_attr(verus_only, verus_verify)]
 #[derive(Clone, Copy)]
 enum Step {
     Edge(Signs),
@@ -120,6 +146,7 @@ enum Step {
     NoWaiter,
 }
 
+#[cfg_attr(verus_only, verus_spec(out => ensures out is Some ==> acts(step.kind(), word, out->0), step is Edge || step is NoWaiter ==> out is Some, step is Waiter ==> out is Some == !ready(word)))]
 fn after(word: u32, step: Step) -> Option<u32> {
     match step {
         Step::Edge(signs) => Some(after_edge(word, signs)),
@@ -132,13 +159,34 @@ fn after(word: u32, step: Step) -> Option<u32> {
 /// The place of an operation in the row of its side. [`Readiness::leave`] is its only end,
 /// because its waiter can still be there.
 #[must_use = "its waiter may still be there"]
+#[cfg_attr(verus_only, verus_verify)]
 #[derive(Debug)]
 pub struct Ticket {
     side: Side,
     number: Number,
 }
 
+#[cfg(verus_only)]
+verus! {
+impl Step {
+    // Which rule that is.
+    spec fn kind(self) -> Kind {
+        match self {
+            Step::Edge(_) => Kind::Edge,
+            Step::NothingLeft(_) => Kind::NothingLeft,
+            Step::Waiter => Kind::Waiter,
+            Step::NoWaiter => Kind::NoWaiter,
+        }
+    }
+}
+impl<W> Readiness<W> {
+    pub closed spec fn is_sound(&self) -> bool { self.words[0].is_sound() && self.words[1].is_sound() && self.table.guards(self.words[0].k(), self.words[1].k()) }
+    pub closed spec fn k(&self, side: Side) -> Ids { self.words[side as int].k() }
+}
+}
+
 /// Both sides of one source.
+#[cfg_attr(verus_only, verus_verify, verifier::reject_recursive_types(W))]
 pub struct Readiness<W> {
     words: [AtomicU32; 2],
     table: Mutex<Table<W>>,
@@ -154,35 +202,59 @@ impl<W> Default for Readiness<W> {
     }
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl<W> Readiness<W> {
+    #[cfg_attr(verus_only, verus_spec(out => requires self.is_sound(), ensures *out == self.words[side as int], out.is_sound(), out.k() == self.k(side)))]
     fn word(&self, side: Side) -> &AtomicU32 {
         &self.words[side as usize]
     }
 
+    #[cfg_attr(verus_only, verus_spec(out => requires self.is_sound(), ensures out.is_whole(self.k(Side::Read), self.k(Side::Write)), out.is_settled(), out.may_step()))]
     fn lock(&self) -> MutexGuard<'_, Table<W>> {
         // No code of a user runs under this lock, so it is never poisoned.
         self.table.lock().unwrap()
     }
 
+    /// Before that each side has to be settled. Nothing below ends the lock in another way.
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound(), table.is_whole(self.k(Side::Read), self.k(Side::Write)), table.is_settled()))]
+    fn unlock(&self, table: MutexGuard<'_, Table<W>>) {
+        drop(table);
+    }
+
     /// Whether the kernel refused to watch the source.
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
     pub fn is_broken(&self) -> bool {
         Seen(self.read(Side::Read)).is_broken()
     }
 
     // One atomic operation each.
 
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
     fn read(&self, side: Side) -> u32 {
         self.word(side).load(SeqCst)
     }
 
     /// Returns the word before, or the present one if the step does not fit it.
+    #[cfg_attr(verus_only, verifier::exec_allows_no_decreases_clause)]
+    #[cfg_attr(verus_only, verus_spec(out =>
+        with Tracked(hand): Tracked<&mut Hand>
+        requires self.is_sound(), old(hand).may(step.kind(), self.k(side)),
+        ensures match out {
+            Ok(before) => final(hand).did(step.kind(), self.k(side), *old(hand), before),
+            Err(_) => *final(hand) == *old(hand) && !(step is Edge) && !(step is NoWaiter),
+        },
+    ))]
     fn change(&self, side: Side, step: Step) -> Result<u32, u32> {
         let mut seen = self.read(side);
+        #[cfg_attr(verus_only, verus_spec(invariant self.is_sound(), *hand == *old(hand), hand.may(step.kind(), self.k(side))))]
         loop {
             let Some(next) = after(seen, step) else {
                 return Err(seen);
             };
-            match self.word(side).compare_exchange(seen, next, SeqCst, SeqCst) {
+            #[cfg(verus_only)]
+            proof_with! { Tracked(hand), Ghost(step.kind()) }
+            let changed = self.word(side).compare_exchange(seen, next, SeqCst, SeqCst);
+            match changed {
                 Ok(_) => return Ok(seen),
                 Err(now) => seen = now,
             }
@@ -190,25 +262,47 @@ impl<W> Readiness<W> {
     }
 
     /// With the lock, after a waiter has gone.
-    fn settle(&self, side: Side, table: &MutexGuard<'_, Table<W>>) {
+    #[cfg_attr(verus_only, verus_spec(
+        requires self.is_sound(), old(table).is_whole(self.k(Side::Read), self.k(Side::Write)), old(table).may_settle(side as int),
+        ensures final(table).is_whole(self.k(Side::Read), self.k(Side::Write)), final(table).is_settled(),
+    ))]
+    fn settle(&self, side: Side, table: &mut MutexGuard<'_, Table<W>>) {
         if table.is_empty(side) {
-            let _ = self.change(side, Step::NoWaiter);
+            #[cfg(verus_only)]
+            proof_decl! { let tracked mut hand = table.hands.borrow_mut().lend(side as int); }
+            #[cfg(verus_only)]
+            proof_with! { Tracked(&mut hand) }
+            let _changed = self.change(side, Step::NoWaiter);
+            #[cfg(verus_only)]
+            proof! { table.hands.borrow_mut().back(side as int, hand); }
         }
     }
 
     /// The kernel reported something. Change the word, then take the waiters under the lock.
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
     pub fn edge(&self, side: Side, signs: Signs) -> Woken<W> {
+        #[cfg(verus_only)]
+        proof_decl! { let tracked mut hand = Hand::empty(); }
+        #[cfg(verus_only)]
+        proof_with! { Tracked(&mut hand) }
         let before = self.change(side, Step::Edge(signs));
         if !before.is_ok_and(has_waiters) {
+            // Otherwise it owes a look under the lock.
+            #[cfg(verus_only)]
+            proof! { assert(hand.edge is None); }
             return Woken::Nobody;
         }
         let mut table = self.lock();
+        #[cfg(verus_only)]
+        proof! { table.edge_has_come(side as int, hand); }
         let woken = table.take_all(side);
-        self.settle(side, &table);
+        self.settle(side, &mut table);
+        self.unlock(table);
         woken
     }
 
     /// Whether an operation may run.
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
     pub fn may_try(&self, side: Side) -> Option<Seen> {
         let word = self.read(side);
         if is_ready(word) {
@@ -220,51 +314,95 @@ impl<W> Readiness<W> {
 
     /// An operation that would block, or a short transfer, has shown that nothing is left. An
     /// edge that came after `seen` is kept.
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
     pub fn nothing_left(&self, side: Side, seen: Seen) {
-        let _ = self.change(side, Step::NothingLeft(seen));
+        #[cfg(verus_only)]
+        proof_decl! { let tracked mut hand = Hand::empty(); }
+        #[cfg(verus_only)]
+        proof_with! { Tracked(&mut hand) }
+        let _changed = self.change(side, Step::NothingLeft(seen));
     }
 
     /// Wait as the only operation of a side, without a ticket. Returns whether it has to. The
     /// value that `waiter` replaces is dropped without the lock.
     #[must_use = "if not, it has to try again"]
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound(), waiter.requires(())))]
     pub fn wait_alone(&self, side: Side, waiter: impl FnOnce() -> W) -> bool {
-        self.wait_in(side, |table| table.put_alone(side, waiter()))
-            .is_some()
+        let Some(mut table) = self.enter(side) else {
+            return false;
+        };
+        let old = table.put_alone(side, waiter());
+        #[cfg(verus_only)]
+        proof! { table.row_has_changed(side as int); }
+        self.unlock(table);
+        drop(old);
+        true
     }
 
     /// Wait as one of several, at the end of the row, or in place of its own waiter that is still
-    /// there. Refused if the side is
-    /// ready. Then the old ticket stays as it is.
+    /// there. Refused if the side is ready. Then the old ticket stays as it is.
     #[must_use = "if not, it has to try again"]
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound(), waiter.requires(())))]
     pub fn wait(
         &self,
         side: Side,
         ticket: &mut Option<Ticket>,
         waiter: impl FnOnce() -> W,
     ) -> bool {
-        let old = self.wait_in(side, |table| {
-            let number = ticket.as_ref().map(|ticket| ticket.number);
-            let (number, old) = table.put(side, number, waiter());
-            *ticket = Some(Ticket { side, number });
-            old
-        });
-        old.is_some()
+        let Some(mut table) = self.enter(side) else {
+            return false;
+        };
+        let number = match ticket {
+            Some(ticket) => Some(ticket.number),
+            None => None,
+        };
+        let (number, old) = table.put(side, number, waiter());
+        #[cfg(verus_only)]
+        proof! { table.row_has_changed(side as int); }
+        self.unlock(table);
+        *ticket = Some(Ticket { side, number });
+        drop(old);
+        true
     }
 
+    /// Announce a waiter, who has to be stored before the lock ends. None if the side is ready.
+    ///
     /// An edge changes the word before it looks for waiters under this lock. So either it finds
     /// the new one, or the exchange here finds the side ready.
-    fn wait_in(
-        &self,
-        side: Side,
-        put: impl FnOnce(&mut Table<W>) -> Option<W>,
-    ) -> Option<Option<W>> {
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires self.is_sound(),
+        ensures out is Some ==> out->0.is_whole(self.k(Side::Read), self.k(Side::Write)) && out->0.is_open(side as int),
+    ))]
+    fn enter(&self, side: Side) -> Option<MutexGuard<'_, Table<W>>> {
         let mut table = self.lock();
-        self.change(side, Step::Waiter).ok()?;
-        Some(put(&mut table))
+        if !self.announce(side, &mut table) {
+            self.unlock(table);
+            return None;
+        }
+        Some(table)
+    }
+
+    /// With the lock. Only the proof uses the table here.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires self.is_sound(), old(_table).is_whole(self.k(Side::Read), self.k(Side::Write)), old(_table).is_settled(), old(_table).may_step(),
+        ensures
+            final(_table).is_whole(self.k(Side::Read), self.k(Side::Write)),
+            if out { final(_table).is_open(side as int) } else { final(_table).is_settled() },
+    ))]
+    fn announce(&self, side: Side, _table: &mut MutexGuard<'_, Table<W>>) -> bool {
+        #[cfg(verus_only)]
+        proof_decl! { let tracked mut hand = _table.hands.borrow_mut().lend(side as int); }
+        #[cfg(verus_only)]
+        proof_with! { Tracked(&mut hand) }
+        let changed = self.change(side, Step::Waiter);
+        #[cfg(verus_only)]
+        proof! { _table.hands.borrow_mut().back(side as int, hand); }
+        changed.is_ok()
     }
 
     /// The end of an operation that waited, with any result or without one. Takes its waiter out
     /// if no edge did.
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
     pub fn leave(&self, ticket: Ticket) {
         let Ticket { side, number } = ticket;
         if !has_waiters(self.read(side)) {
@@ -272,8 +410,10 @@ impl<W> Readiness<W> {
         }
         let mut table = self.lock();
         let own = table.remove(side, number);
-        self.settle(side, &table);
-        drop(table);
+        #[cfg(verus_only)]
+        proof! { table.row_has_changed(side as int); }
+        self.settle(side, &mut table);
+        self.unlock(table);
         // Code of a user.
         drop(own);
     }

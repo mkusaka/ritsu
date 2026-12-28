@@ -2,7 +2,7 @@
 //!
 //! Each row is a sequence of numbers in ascending order, each with a value. The two forms of
 //! [`Table`] only save memory. A test compares it with plain sequences.
-use super::Side;
+use crate::readiness::Side;
 use std::{collections::VecDeque, num::NonZeroU32};
 
 /// The name of a waiter among those of its side. Not given again before 2^32 others.
@@ -23,7 +23,7 @@ pub struct Line<W> {
 }
 
 /// One waiter of each side needs no memory. Its number is the last one that was given.
-pub(super) enum Table<W> {
+pub(crate) enum Table<W> {
     Few {
         waiting: [Option<W>; 2],
         last: [Number; 2],
@@ -32,7 +32,7 @@ pub(super) enum Table<W> {
 }
 
 impl<W> Table<W> {
-    pub(super) fn is_empty(&self, side: Side) -> bool {
+    pub(crate) fn is_empty(&self, side: Side) -> bool {
         match self {
             Self::Few { waiting, .. } => waiting[side as usize].is_none(),
             Self::Many(lines) => lines[side as usize].waiting.is_empty(),
@@ -58,7 +58,7 @@ impl<W> Table<W> {
 
     /// The only waiter of this side. One that is still there belongs to a future that was
     /// forgotten.
-    pub(super) fn put_alone(&mut self, side: Side, waiter: W) -> Option<W> {
+    pub(crate) fn put_alone(&mut self, side: Side, waiter: W) -> Option<W> {
         match self {
             Self::Few { waiting, .. } => waiting[side as usize].replace(waiter),
             Self::Many(lines) => {
@@ -74,7 +74,7 @@ impl<W> Table<W> {
 
     /// Replace the waiter of this number if it is still there. Otherwise add one at the end.
     /// Returns its number and the waiter that it replaces.
-    pub(super) fn put(
+    pub(crate) fn put(
         &mut self,
         side: Side,
         number: Option<Number>,
@@ -102,7 +102,7 @@ impl<W> Table<W> {
         (line.last, None)
     }
 
-    pub(super) fn remove(&mut self, side: Side, number: Number) -> Option<W> {
+    pub(crate) fn remove(&mut self, side: Side, number: Number) -> Option<W> {
         match self {
             Self::Few { waiting, last } if last[side as usize] == number => {
                 waiting[side as usize].take()
@@ -116,7 +116,7 @@ impl<W> Table<W> {
         }
     }
 
-    pub(super) fn take_all(&mut self, side: Side) -> Woken<W> {
+    pub(crate) fn take_all(&mut self, side: Side) -> Woken<W> {
         match self {
             Self::Few { waiting, .. } => {
                 let only = waiting[side as usize].take();

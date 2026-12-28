@@ -456,6 +456,19 @@ polled soon from one that is kept, so a bound would need a timer.
 - The specification `receivers` runs on one thread, on real threads, in Loom and in Shuttle, and finds each of four
   faults that were put in. It did not find the hang above, because its clients poll or drop what they start.
 
+**That no waiter misses an edge is [proved](../crates/ritsu-core-proto/proofs/readiness.rs)** for any number of threads.
+Verus reads readiness.rs as it is compiled, 63 items.
+
+| Part | State |
+| --- | --- |
+| Whenever the lock is free, a side with a waiter is not ready, unless an edge has yet to take the lock. It then takes all waiters | Proved |
+| The sign for waiters is set exactly if there is one, whenever the lock is free | Proved |
+| "Nothing left" does not clear a newer edge | Proved, with fewer than 2^27 edges during one operation |
+| Wrong rules | [readiness-proof.py](../scripts/readiness-proof.py) puts 19 of them into readiness.rs. All are refused |
+| The table of the waiters | Replaced by the number of waiters. A test compares the real one with plain sequences |
+| That a woken one is woken, the mutex | Assumed. The compiler warns if the woken ones are ignored |
+| That source.rs tries again after a refused wait, and that the kernel reports an edge for new data | Not covered. Loom, Shuttle and real sockets test it |
+
 #### Halves of a stream
 
 `split` borrows a TCP or Unix stream, and `into_split` gives two halves for different tasks. The names and the

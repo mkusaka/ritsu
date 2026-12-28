@@ -92,5 +92,6 @@ nothing about those, and nothing about time.
 
 ## What could still be wrong
 
-A fault in one of the assumed steps. The largest left are the two that are not about sleeping: that the look at the others
-takes a task that waits, and that readiness of a source is not lost between the event and the poll.
+A fault in one of the assumed steps. The largest left is not about sleeping: that the look at the others takes a task that
+waits. That a source keeps an edge until somebody uses it has a
+[proof of its own](task-core-prototype.md#several-operations-on-one-source).

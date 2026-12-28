@@ -32,3 +32,4 @@ mod timers;
 pub mod udp;
 #[cfg(not(ritsu_model))]
 pub mod unix;
+mod waiters;

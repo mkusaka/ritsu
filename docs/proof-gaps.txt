@@ -37,8 +37,6 @@ direct  crates/ritsu-core-proto/src/marks.rs try_watch
 direct  crates/ritsu-core-proto/src/marks.rs uncount
 direct  crates/ritsu-core-proto/src/marks.rs withdraw
 direct  crates/ritsu-core-proto/src/park.rs unpark
-direct  crates/ritsu-core-proto/src/readiness.rs change
-direct  crates/ritsu-core-proto/src/readiness.rs leave
 direct  crates/ritsu-core-proto/src/runtime.rs close
 direct  crates/ritsu-core-proto/src/runtime.rs count
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
@@ -78,12 +76,7 @@ direct  crates/ritsu-http/src/monitor.rs request
 direct  crates/ritsu-http/src/pool.rs acquire
 direct  crates/ritsu-http/src/pool.rs drop
 direct  crates/ritsu-http/src/pool.rs new
-direct  crates/ritsu-http/src/pool.rs update
 direct  crates/ritsu-http/src/server.rs collect
-direct  crates/ritsu-stress/src/harness.rs drop
-direct  crates/ritsu-stress/src/harness.rs new
-direct  crates/ritsu-stress/src/harness.rs note
-direct  crates/ritsu-stress/src/ledger.rs token
 direct  crates/ritsu-stress/src/probe.rs wake
 direct  crates/ritsu-stress/src/socket.rs new
 direct  crates/ritsu-tls/src/stream.rs handshake
@@ -109,7 +102,6 @@ direct  crates/ritsu/src/io/worker.rs look
 direct  crates/ritsu/src/io/worker.rs new
 direct  crates/ritsu/src/io/worker.rs relocate
 direct  crates/ritsu/src/process.rs launch
-direct  crates/ritsu/src/process/orphan.rs adopt
 direct  crates/ritsu/src/runtime.rs clear
 direct  crates/ritsu/src/runtime.rs close
 direct  crates/ritsu/src/runtime.rs dispatch
@@ -117,7 +109,6 @@ direct  crates/ritsu/src/runtime.rs drop
 direct  crates/ritsu/src/runtime.rs outstanding_on
 direct  crates/ritsu/src/runtime.rs set
 direct  crates/ritsu/src/runtime.rs spawn_observed
-direct  crates/ritsu/src/runtime/vacancy.rs update
 direct  crates/ritsu/src/supervisor.rs submit
 direct  crates/ritsu/src/timed/condvar.rs wait_timeout
 model-only  crates/verus-async/temporal/connect.rs

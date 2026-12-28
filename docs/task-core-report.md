@@ -102,7 +102,7 @@ Counts for each operation, one Linux host with **two processors** for all worker
 | One owner of each task | Proved | Proved for any number of threads, on the text that is compiled |
 | No lost wake, somebody helps, events are noticed | Proved for pinned tasks, with a watchdog | Proved for any number of workers, on the text that is compiled, with [assumptions](task-core-idle.md#assumed) about queues, kernel and clock |
 | Shutdown | Proved | **Only tests:** Loom, simulation, real threads |
-| Readiness of sockets | Proved | **Only tests.** The table of sources is simpler, and nothing moves in it |
+| Readiness of sockets | Proved | Proved for the [rules of a source](task-core-prototype.md#several-operations-on-one-source), on the text that is compiled. Only tests for the loop of an operation and the table of sources, which is simpler and in which nothing moves |
 | Weak memory | Proved for several types | The new operations are all sequentially consistent, checked by Loom |
 | Unsafe places for tasks | 9 in the storage crate that it uses | 3, with [what each relies on](task-core-prototype.md#unsafe-code-and-its-alternatives) |
 | Lines for tasks and scheduler | 2,264 | 2,498, with fewer features |
@@ -124,7 +124,7 @@ Counts for each operation, one Linux host with **two processors** for all worker
 | Why p99 with 64 connections depends on the host | Nothing |
 | Why two workers cost more than one at 20,000 requests/s, beyond the look | A count of sleeps that fits |
 | That a waiting task gets help within a millisecond | Measured with two workers. The proof has no bound in time |
-| Shutdown and readiness of sockets | Tests, no proof |
+| Shutdown, and the way of an event from the kernel to its source | Tests, no proof |
 | Memory and speed over hours, a network that is not loopback, HTTP or TLS on this core | Nothing |
 
 ## What adoption costs
