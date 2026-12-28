@@ -22,7 +22,7 @@ permissions:
 jobs:
   plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,6 +33,10 @@ jobs:
           python3 perf/multicore/test_measure.py
           python3 perf/multicore/measure.py plan | tee -a "$GITHUB_STEP_SUMMARY"
           python3 perf/multicore/second.py plan | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Try setup and probe where they are free
+        run: |
+          perf/multicore/setup.sh
+          python3 perf/multicore/measure.py probe
   probe:
     needs: plan
     if: inputs.work == 'probe'

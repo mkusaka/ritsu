@@ -30,6 +30,7 @@ PLAN = f"""- **Arms.** The new core and Tokio with one worker on one CPU, two wo
   workers on two cores whose other threads stay idle, and two workers on one CPU. The arm with threads needs a
   machine with two of them. The reference is Ritsu with two workers and all connections on one of them.
 - **Load.** 1,000 connections, 64 bytes, {' and '.join(load for load, _ in LOADS.values())} requests/s. The client has four other cores.
+- **The machine is judged first,** as in measure.py. Another job takes the place of one that is refused.
 - **Order.** {ROUNDS} rounds. A round visits every arm of a load once, and the order moves on by one with each round.
 - **Sample.** As in measure.py: a new server, {measure.LONG_WARM} ms of warm-up, {measure.WINDOW} ms measured. It counts only if the client
   started 99% of the requests less than {measure.MOST_LAG} us late and other guests took less than {measure.MOST_STEAL:.0%} of the time.
@@ -86,6 +87,8 @@ def run(options):
     chosen, client = arms(measure.cores())
     info = measure.describe() | {"commit": options.commit, "arms": chosen, "client": client}
     (options.out / "machine.json").write_text(json.dumps(info, indent=1))
+    if reasons := measure.doubts(measure.cores()):
+        raise SystemExit(f"Not measured, because {' and '.join(reasons)}.")
     measure.build(False)
     failures = 0
     with open(options.out / "samples.csv", "w", newline="") as file:

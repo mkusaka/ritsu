@@ -15,12 +15,14 @@ sudo systemctl stop unattended-upgrades apt-daily.timer apt-daily-upgrade.timer 
 export DEBIAN_FRONTEND=noninteractive
 sudo apt-get -o DPkg::Lock::Timeout=300 update -q
 sudo apt-get -o DPkg::Lock::Timeout=300 install -qy build-essential curl ca-certificates bpftrace util-linux
-# perf belongs to a kernel, but one of another version mostly works. The set does not need it.
-if ! perf --version >/dev/null 2>&1; then
-    sudo apt-get install -qy "linux-tools-$(uname -r)" || sudo apt-get install -qy linux-tools-generic || true
+# perf belongs to a kernel, but one of another version mostly works. Some packages of cloud
+# kernels lack the program. The set does not need it.
+for package in "linux-tools-$(uname -r)" linux-tools-generic; do
+    ! perf --version >/dev/null 2>&1 || break
+    sudo apt-get install -qy "$package" || true
     perf=$(find -L /usr/lib/linux-*tools* -name perf -type f 2>/dev/null | sort -V | tail -n 1)
     [[ -z $perf ]] || sudo ln -sf "$perf" /usr/local/bin/perf
-fi
+done
 if ! "$HOME/.cargo/bin/cargo" "+$rust" --version >/dev/null 2>&1; then
     curl --retry 3 --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup.sh
     sh /tmp/rustup.sh -y --profile minimal --default-toolchain "$rust" --no-modify-path

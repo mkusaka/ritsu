@@ -55,8 +55,19 @@ The workflow asks Ubicloud for 30 virtual CPUs. The first probe found:
 | perf counters | cycles, instructions and cache misses | not known yet |
 | bpftrace | works | works |
 
-Ubicloud's documentation promises an AMD EPYC with 15 cores for x64, so another
-job may get another machine. The report keeps processors apart. x64 stops at 8
+Ubicloud's documentation promises an AMD EPYC with 15 cores for x64. The test
+got a third machine, a Ryzen 9 7950X3D under Cloud Hypervisor, for the same
+label. There 3.75% of the time was stolen under full load, and CPU 0 shared a
+core with CPU 20 instead of CPU 1 as the kernel says. Cores cannot be chosen on
+such a machine.
+
+On arm64 the test showed no stolen time, but a loop on all CPUs was up to 1.28
+times slower than alone. With 16 workers and 5,000 requests/s every runtime had
+a p99 of milliseconds, and threads of the client woke up 0.5 ms late. So the
+kernel does not see everything that the host takes. Since then a machine is
+judged by its own loops before a set starts, and paced clients never sleep.
+
+The report keeps processors apart. x64 stops at 8
 workers. With 16 workers on arm64 the client has 13 cores, which is enough for
 paced loads and small tests only.
 
@@ -68,3 +79,4 @@ the premium processor. The jobs on GitHub's runners are free.
 | Run | Work | Paid minutes | Cost, about |
 | --- | --- | ---: | ---: |
 | [52258792791](https://github.com/mkusaka/ritsu/actions/runs/52258792791) | Probe of both machines | 4 | $0.08 |
+| [52260088285](https://github.com/mkusaka/ritsu/actions/runs/52260088285) | Test, one round | 20 | $0.49 |

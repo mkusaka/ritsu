@@ -12,6 +12,7 @@ perf/multicore/client.rs.
 """
 import argparse
 import csv
+import gc
 import json
 import math
 import os
@@ -69,6 +70,8 @@ client has other whole cores, all their hardware threads. One more core is left 
 - **A sample counts only if** no thread of the client was busy for more than {MOST_BUSY:.0%} of the window in a closed loop, the
   client started 99% of paced requests less than {MOST_LAG} us late, other guests took less than {MOST_STEAL:.0%} of the time, and
   in a closed loop the halves of the window differ by less than {MOST_DRIFT:.0%}.
+- **The machine is judged first.** Nothing is measured if a loop on all CPUs loses more than {MOST_STEAL:.0%} of the time on the median
+  CPU or {5 * MOST_STEAL:.0%} on one, or if the threads of a core are not those that the kernel names. Another job takes its place.
 - **Verdict.** A is better than B in a metric if the median of the ratios within a round is at least {CLEAR}% to its
   side and at least {AGREE:.0%} of the rounds agree. Otherwise the cell is open. A cell needs {FEWEST} rounds in which both
   samples count. The comparisons are the new core against Tokio, which is the goal, and against Ritsu.
@@ -230,32 +233,96 @@ def share_stolen(before, after):
     return found
 
 
-def together(cpus, repeats=3, count=2_000_000):
-    """Seconds of the loop on each of these CPUs while it runs on all of them. The fastest of some repeats."""
+def on_each(cpus, work):
+    """Runs work(start) on each of these CPUs at the same time and returns the answers. Start waits for all."""
     context = multiprocessing.get_context("fork")
-    start, queues = context.Barrier(len(cpus)), []
+    start, queues, children = context.Barrier(len(cpus)), [], []
 
-    def work(cpu, queue):
+    def child(cpu, queue):
         os.sched_setaffinity(0, {cpu})
-        found = []
+        gc.disable()
+        queue.put(work(start))
+
+    for cpu in cpus:
+        queues.append(context.Queue())
+        children.append(context.Process(target=child, args=(cpu, queues[-1])))
+    for process in children:
+        process.start()
+    found = [queue.get(timeout=120) for queue in queues]
+    for process in children:
+        process.join()
+    return found
+
+
+def together(cpus, repeats=3, count=2_000_000):
+    """Seconds of a fixed loop on each of these CPUs while it runs on all of them. The fastest of some repeats."""
+    def work(start):
+        times = []
         for _ in range(repeats):
             start.wait()
             begin = time.perf_counter()
             for _ in range(count):
                 pass
-            found.append(time.perf_counter() - begin)
-        queue.put(found)
+            times.append(time.perf_counter() - begin)
+        return min(times)
+    return on_each(cpus, work)
 
-    children = []
-    for cpu in cpus:
-        queues.append(context.Queue())
-        children.append(context.Process(target=work, args=(cpu, queues[-1])))
-    for child in children:
-        child.start()
-    found = [queue.get(timeout=120) for queue in queues]
-    for child in children:
-        child.join()
-    return [min(times) for times in found]
+
+def gaps(cpus, seconds=3):
+    """For each CPU the part of the time that a loop did not run, and its longest pause in microseconds. This also
+    finds what a host takes without telling the kernel. Interrupts are shorter than the limit."""
+    def work(start):
+        start.wait()
+        clock = time.perf_counter
+        begin = last = clock()
+        lost = longest = 0.0
+        while last < begin + seconds:
+            now = clock()
+            if now - last > 20e-6:
+                lost += now - last
+                longest = max(longest, now - last)
+            last = now
+        return lost / seconds, longest * 1e6
+    return on_each(cpus, work)
+
+
+def late(cpus, count=500):
+    """For each CPU the p50 and p99 of the microseconds by which it wakes up late from a sleep of a millisecond."""
+    def work(start):
+        start.wait()
+        found = []
+        for _ in range(count):
+            begin = time.perf_counter()
+            time.sleep(0.001)
+            found.append((time.perf_counter() - begin - 0.001) * 1e6)
+        found.sort()
+        return found[count // 2], found[int(count * 0.99)]
+    return on_each(cpus, work)
+
+
+def doubts(machine, tries=5):
+    """Why this machine cannot be measured. Asked before a set, so it does not depend on any runtime."""
+    found = []
+    cpus = [cpu for core in machine for cpu in core["cpus"]]
+    if len(machine[0]["cpus"]) > 1:
+        # The threads that the kernel names have to share a core, and other cores must not.
+        for core, other in list(zip(machine, machine[1:]))[:3]:
+            alone = together(core["cpus"][:1], tries)[0]
+            pair = together(core["cpus"][:2], tries)[0] / alone
+            apart = together([core["cpus"][0], other["cpus"][0]], tries)[0] / alone
+            print(f"CPUs {core['cpus']} at once are slower by {pair:.2f}, on two cores by {apart:.2f}")
+            if pair < 1.3 or apart > 1.15:
+                found.append("its cores are not what the kernel says")
+    lost = gaps(cpus)
+    print("Part of the time that a loop on all CPUs lost: " + ", ".join(f"{cpu}: {part:.2%}" for cpu, (part, _) in zip(cpus, lost)))
+    print(f"Median {statistics.median(part for part, _ in lost):.2%}, longest pause {max(longest for _, longest in lost):.0f} us")
+    if statistics.median(part for part, _ in lost) > MOST_STEAL or max(part for part, _ in lost) > 5 * MOST_STEAL:
+        found.append("something else runs on its CPUs")
+    for name, chosen in (("4 CPUs", cpus[1:5]), ("all CPUs", cpus)):
+        times = late(chosen)
+        print(f"Late from a sleep of 1 ms on {name}: p50 {statistics.median(half for half, _ in times):.0f} us, "
+              f"p99 {statistics.median(most for _, most in times):.0f} us, on the worst CPU {max(most for _, most in times):.0f} us", flush=True)
+    return sorted(set(found))
 
 
 def works(*command):
@@ -295,6 +362,7 @@ def probe(options):
     print("\nperf stat:", works("sudo", "perf", "stat", "-a", "-e", "cycles,instructions,cache-misses", "sleep", "1"))
     print("perf lock:", works("sudo", "perf", "lock", "contention", "-a", "-b", "sleep", "1"))
     print("bpftrace:", works("sudo", "bpftrace", "-e", "tracepoint:lock:contention_begin { @n = count(); } interval:s:1 { exit(); }"))
+    print(f"\nReasons not to measure here: {', '.join(doubts(machine)) or 'none'}")
     print("\nPlacement")
     for w in (1, 2, 4, 6, 7, 8, 12, 16):
         try:
@@ -467,6 +535,8 @@ def run(arguments):
     arguments.out.mkdir(parents=True, exist_ok=True)
     options = Set(arguments)
     workers = possible(arguments.workers, options)
+    if LINUX and not arguments.shared and (reasons := doubts(options.machine)):
+        raise SystemExit(f"Not measured, because {' and '.join(reasons)}.")
     info = describe() | {"commit": arguments.commit, "workers": workers, "shared": arguments.shared,
                          "placement": {w: dict(zip(("server", "client"), options.place(w))) for w in workers}}
     (arguments.out / "plan.md").write_text(plan_text())

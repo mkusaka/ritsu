@@ -283,10 +283,9 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
                 }
                 turn += 1;
             }
-            // The timer of the poll counts milliseconds, so the last one is spent polling.
-            let left = due(turn).saturating_duration_since(Instant::now());
-            let whole = left.as_millis().saturating_sub(1) as u64;
-            timeout = Some(Duration::from_millis(whole.min(100)));
+            // It has cores of its own and never sleeps. An idle virtual CPU can wake up much later
+            // than asked, and that would count as latency of the server.
+            timeout = Some(Duration::ZERO);
         }
         match poll.poll(&mut events, timeout) {
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
