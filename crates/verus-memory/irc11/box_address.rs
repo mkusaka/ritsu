@@ -439,6 +439,7 @@ fn reserve_address(mask:&PAtomicWeakU8,current:u8,Tracked(bits):Tracked<&mut Ato
 }
 
 include!("../src/packed_steps.rs");
+include!("../proofs/support/packed_word.rs");
 include!("../src/commit.rs");
 include!("../proofs/support/fifo_atomic.rs");
 include!("../src/ticket_steps.rs");
@@ -450,21 +451,6 @@ macro_rules! sealed_steps {
                 ensures $b[7]<8 ==> out@==$b@.update(7,($b[7]+8) as u8),
                     $b[7]>=8 ==> out==$b,
             $body
-        }
-    };
-    (fn push_word($w:ident:u64,$id:ident:u8,$local:ident:bool)->(u64,bool) $body:block
-     fn pop_word($u:ident:u64)->(u64,Option<u8>) $pop:block) => {
-        verus! {
-            fn push_word($w:u64,$id:u8,$local:bool)->(out:(u64,bool))
-                requires $w>>56>=8 || ($w==0 && $w>>56==0 && $id<7),
-                ensures $w>>56>=8 ==> out==($w,false),
-                    $w>>56==0 ==> out.1 && out.0==one_word($id,$local),
-            $body
-            fn pop_word($u:u64)->(out:(u64,Option<u8>))
-                requires $u>>56==9,
-                ensures out.1==Some(($u&127) as u8),
-                    out.0==(($u>>8)&0x0000_ffff_ffff_ffff)|(8u64<<56),
-            $pop
         }
     };
 }
@@ -498,7 +484,6 @@ proof fn single_layout(id:u8,local:bool)
             ((ticket as u64)<<offset) | (1u64<<56)),offset==0u64,(ticket&127u8)==id;
 }
 }
-packed_steps!(sealed_steps);
 ticket_steps!(sealed_steps);
 
 verus! {

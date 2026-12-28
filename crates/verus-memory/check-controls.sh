@@ -362,11 +362,12 @@ echo 'Negative control passed: empty growth must allocate at least one seat.'
 cp crates/verus-memory/src/grow_steps.rs "$tmp/src/"
 
 # Owner claims must strip the pinned bit from the returned slot ID.
-sed -i 's/word \& 127/word \& 255/' "$tmp/src/packed_steps.rs"
+python3 scripts/mutate.py crates/verus-memory/src/packed_steps.rs "$tmp/src/packed_steps.rs" \
+    '(word & 127) as u8' '(word & 255) as u8'
 "$verus" crates/verus-memory/proofs/packed.rs
 if "$verus" "$tmp/proofs/packed.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'out.1==Some(($u&127) as u8)' "$tmp/log"; then
+   ! grep -Fq 'out.1 == Some((word & 127) as u8)' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi

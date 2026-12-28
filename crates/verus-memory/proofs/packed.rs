@@ -1,34 +1,6 @@
 include!("index.rs");
 include!("../src/packed_steps.rs");
-macro_rules! packed_checked {
-    (fn push_word($w:ident:u64,$v:ident:u8,$l:ident:bool)->(u64,bool) $push:block
-     fn pop_word($u:ident:u64)->(u64,Option<u8>) $pop:block) => {
-        verus! {
-            fn push_word($w:u64,$v:u8,$l:bool)->(out:(u64,bool))
-                ensures out.1==($w>>56 < 7 && $v<128),
-                    !out.1 ==> out.0==$w,
-                    out.1 ==> out.0==stamp($w,if $l {($v+128) as u8} else {$v}),
-            $push
-            fn pop_word($u:u64)->(out:(u64,Option<u8>))
-                ensures out.1.is_none()==($u>>56==0 || $u>>56==8),
-                    out.1.is_none() ==> out.0==$u,
-                    out.1.is_some() ==> out.0==shift($u) && out.1==Some(($u&127) as u8),
-            $pop
-        }
-    }
-}
-verus! {
-spec fn stamp(w:u64,t:u8)->u64 {
-    let n=w>>56;
-    let offset=(n*8) as u64;
-    (w & 0x00ff_ffff_ffff_ffff & !(255u64<<offset)) | ((t as u64)<<offset) |
-        (((n+1) as u64)<<56)
-}
-spec fn shift(w:u64)->u64 {
-    ((w>>8)&0x0000_ffff_ffff_ffff) | (((((w>>56) as int)-1) as u64)<<56)
-}
-}
-packed_steps!(packed_checked);
+include!("support/packed_word.rs");
 verus! {
 spec fn lane(w:u64,k:u64)->u8 { ((w>>((k*8) as u64)) & 255) as u8 }
 proof fn unpack(w:u64,k:u64)

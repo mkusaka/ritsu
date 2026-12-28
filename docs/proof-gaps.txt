@@ -1,7 +1,6 @@
 # Reviewed gaps. See proof-coverage.md. Update with scripts/proof-coverage.py --update
 direct  crates/ritsu-check/src/derive.rs loom
 direct  crates/ritsu-check/src/derive.rs shuttle
-direct  crates/ritsu-check/src/derive.rs threads
 direct  crates/ritsu-check/src/held.rs take
 direct  crates/ritsu-check/src/sequence.rs poll_slot
 direct  crates/ritsu-check/src/sequence.rs wake
@@ -143,6 +142,7 @@ no-proof  crates/verus-memory/src/shard.rs
 no-proof  crates/verus-memory/src/slab.rs
 no-proof  crates/verus-memory/src/slot.rs
 no-proof  crates/verus-memory/src/strong.rs
+no-proof  crates/verus-memory/src/tickets.rs
 no-proof  crates/verus-memory/src/weak.rs
 no-source  crates/ritsu/proofs/process.rs
 no-source  crates/ritsu/proofs/shutdown.rs

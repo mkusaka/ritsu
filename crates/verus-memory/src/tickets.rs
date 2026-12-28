@@ -7,12 +7,8 @@ ticket_orderings!(rust_ticket_orderings);
 include!("word_steps.rs");
 include!("commit.rs");
 
-macro_rules! rust_items {
-    ($($i:item)*) => { $( $i)* };
-}
 include!("word_reply.rs");
 include!("packed_steps.rs");
-packed_steps!(rust_items);
 
 /// Maximum number of queued tickets.
 pub const CAPACITY: usize = 7;

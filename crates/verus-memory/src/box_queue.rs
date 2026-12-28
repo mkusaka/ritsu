@@ -22,7 +22,6 @@ ticket_steps!(rust_items);
 include!("index_steps.rs");
 index_steps!(rust_items);
 include!("packed_steps.rs");
-packed_steps!(rust_items);
 include!("oldest_steps.rs");
 oldest_steps!(rust_items);
 include!("splice_steps.rs");
