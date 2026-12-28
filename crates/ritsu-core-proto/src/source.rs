@@ -88,7 +88,7 @@ pub trait Watch {
     #[doc(hidden)]
     fn forget(&self, queue: &Queue);
 }
-#[cfg(not(ritsu_model))]
+#[cfg(all(unix, not(ritsu_model)))]
 impl<S: std::os::fd::AsFd> Watch for S {
     fn watch(&self, queue: &Queue, key: u64) -> io::Result<()> {
         queue.add(self, key)
@@ -118,7 +118,7 @@ impl<S: Watch> Io<S> {
     }
 
     /// For a descriptor that this crate made and that nobody else has seen.
-    #[cfg(not(ritsu_model))]
+    #[cfg(all(unix, not(ritsu_model)))]
     pub(crate) fn own(source: S) -> Self {
         let mut io = Self::new(source);
         io.shared = false;
@@ -126,7 +126,7 @@ impl<S: Watch> Io<S> {
     }
 
     /// The descriptor is about to be given out.
-    #[cfg(not(ritsu_model))]
+    #[cfg(all(unix, not(ritsu_model)))]
     pub(crate) fn share(&mut self) -> &mut Self {
         self.shared = true;
         self
@@ -145,7 +145,7 @@ impl<S: Watch> Io<S> {
     }
 
     /// Watch the source now if this runs inside of a runtime.
-    #[cfg(not(ritsu_model))]
+    #[cfg(all(unix, not(ritsu_model)))]
     pub(crate) fn watch_if_possible(&self) -> io::Result<()> {
         if runtime::nearest().is_ok() {
             self.place()?;

@@ -47,7 +47,8 @@ The shell is needed: the simulated event queue is in `ritsu-check`, which depend
 | Connect, accept and close | 2,910 | 3,092 |
 | Bytes of a socket / of the future of a read | 56 / 288 | 72 / 336 |
 
-**An operation tries first and looks at the drivers only if it has to wait.** The first form of the trial looked before each attempt, and then
+**An operation tries first and looks at the drivers only if it has to wait.** The present core alone could do that too. On macOS, what `ritsu` does
+around the system call of an awaited read is then 80 instructions and not 146, and 99 and not 103 for a polled one. The first form of the trial looked before each attempt, and then
 the first row took 88 instructions more. All numbers of the present core are still taken without the feature, and those of the new one with
 the shell until step 5.
 
@@ -82,11 +83,10 @@ has a name of its own, such as `unlimited()`.
 | Halves, `PollState`, `into_inner` and `SocketBuilder` over the new readiness | `PollState` keeps a ticket of the new table |
 | More than 64 workers | An error from `build`. Today it is a panic |
 | Timers and sockets while all workers are blocked | **Open**, see [below](#decided-and-open). A test for each shows it with one worker |
-| Thread names | Small. |
+| Thread names | Small |
 
-**Windows:** `ritsu` leaves sockets to async-io, which has a thread of its own, and workers sleep on a condition variable. The
-least for the new core is an event queue with only a bell and a limit, about 25 lines. Sockets stay with async-io and wake by a waker.
-So the promise about sockets of a blocked worker holds, but each event costs a thread switch, as now. A queue with IOCP can come later.
+**Windows is done:** the prototype has the level of `ritsu` there, see [platforms](platforms.md#the-new-core-on-windows). Its sockets are those
+of `ritsu` with async-io. Timers are later than in `ritsu` until the rules for sleeping workers change. A queue with IOCP can come later.
 
 ## Tests, proofs and CI
 
@@ -140,16 +140,16 @@ In the other crates two tests count the capacity of one worker, and one expects 
 | --- | --- |
 | One text for `ritsu`, the shell and its Loom and Shuttle builds | Compiles. 58 of 60 chosen tests of the shell passed, two were stopped by a limit of 30 s that is too short for them |
 | Proofs on the moved text | Readiness and task state pass. The rights of a task need a module around the file. The one for sleeping was not finished |
-| Windows | Compiles, before sockets were added. Never run there |
+| Windows | Compiles, before sockets were added. The prototype itself runs there since |
 
 ## Steps
 
 | Step | Taken back by | Stop if |
 | --- | --- | --- |
 | 1. Move the files, keep the shell. `ritsu` does not name them yet | A revert, paths only | A proof or count changes |
-| 2. The missing shutdowns, the limit of a runtime and the small queue for Windows | A revert each | |
-| 3. The feature, `Core`, tasks and timers behind the names. The second test run and the list | Switching the feature off | A test without the feature changes, or the list has an entry without a reason |
-| 4. Sockets in the new driver. They share one type, so all kinds move at once | A revert. Then they wait with the reactor thread | More locks, calls or bytes than the shell |
+| 2. The missing shutdowns | A revert each | |
+| 3. The feature, `Core`, tasks and timers behind the names. **`ShutdownTimeout` takes the names of stuck tasks from `Stuck::task_names`.** The trial dropped them, and two tests show that. The second test run and the list | Switching the feature off | A test without the feature changes, or the list has an entry without a reason |
+| 4. Sockets in the new driver. They share one type, so all kinds move at once. An operation of either core then [tries first](#one-name-two-cores). **For the present core that is a change, so the owner decides about it here** | A revert. Then they wait with the reactor thread | More locks, calls or bytes than the shell |
 | 5. The demo, stress and soak runs. Then measure through `ritsu` in place of the shell | Leaving the option out | More than 1.03 of the shell in CPU or p99 |
 
 ## Decided and open

@@ -212,6 +212,13 @@ case "${1:-all}" in
   windows)
     cargo +stable clippy --locked -p ritsu --all-targets -- -D warnings
     cargo +stable test --locked -p ritsu -p verus-async -p verus-memory
+    # The tests of the new core without sockets of its own. The models of Loom and Shuttle run elsewhere.
+    core=(-p ritsu-core-proto --features diagnostics,test-clock --lib)
+    for test in budget diagnostics groups limit readiness ritsu_sockets runtime scopes supervise task_cost task_history test_clock threads; do
+      core+=(--test "$test")
+    done
+    cargo +stable clippy --locked "${core[@]}" -- -D warnings
+    cargo +stable test --locked "${core[@]}"
     ;;
   macos)
     cargo +stable tree --locked -p ritsu --edges normal --prefix none > "${TMPDIR:-/tmp}/graph"

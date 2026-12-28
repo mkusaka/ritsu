@@ -22,6 +22,9 @@ pub mod events;
 #[cfg(all(not(ritsu_model), target_os = "macos"))]
 #[path = "sys/kqueue.rs"]
 pub mod events;
+#[cfg(all(not(ritsu_model), not(any(target_os = "linux", target_os = "macos"))))]
+#[path = "sys/plain.rs"]
+pub mod events;
 #[cfg(ritsu_model)]
 #[path = "sys/model.rs"]
 pub mod events;
@@ -56,7 +59,7 @@ fn limit(look: bool, deadline: Option<std::time::Instant>) -> Option<std::time::
 }
 
 /// The queue of the kernel is private and open, so only a signal can end a wait early.
-#[cfg(not(ritsu_model))]
+#[cfg(all(not(ritsu_model), any(target_os = "linux", target_os = "macos")))]
 fn waited<T>(result: rustix::io::Result<T>) {
     match result {
         Ok(_) | Err(rustix::io::Errno::INTR) => {}

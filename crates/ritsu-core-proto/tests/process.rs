@@ -1,5 +1,5 @@
 //! The tests of `ritsu` in tests/cases/process.rs, on the new core.
-#![cfg(not(miri))]
+#![cfg(all(unix, not(miri)))]
 mod shim;
 
 mod cases {

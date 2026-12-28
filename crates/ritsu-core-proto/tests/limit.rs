@@ -112,7 +112,11 @@ fn there_are_never_more_tasks_than_the_limit_and_no_place_is_lost() {
                 }
             });
             assert!(most.into_inner() <= limit);
-            assert_eq!(full.into_inner() > 0, limit == 3);
+            // Four threads have at most four tasks. Whether they ever meet at three is up to the system.
+            assert!(
+                limit == 3 || full.into_inner() == 0,
+                "refused with free places"
+            );
             assert_eq!(free(runtime), limit);
         });
     }

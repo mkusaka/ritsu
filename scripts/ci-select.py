@@ -100,7 +100,7 @@ SUITES = {
     "worker-tcp": {"group": "worker-tcp", "watches": ["perf/src/bin/worker_tcp.rs", "crates/ritsu/src/io/parked.rs"], "minutes": 3.5},
     # A development compiler. New dependencies break it, not new code.
     "ohm": {"group": "ohm", "minutes": 3.7},
-    "windows": {"group": "windows", "builds": ["crates/ritsu", "crates/verus-async", "crates/verus-memory"], "minutes": 1.8},
+    "windows": {"group": "windows", "builds": ["crates/ritsu", "crates/ritsu-core-proto", "crates/verus-async", "crates/verus-memory"], "minutes": 3.5},
     "macos": {"group": "macos", "builds": [WORKSPACE, "perf"], "minutes": 6},
 }
 # Suites whose opened files the complete run compares with their inputs.

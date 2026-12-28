@@ -1,6 +1,6 @@
 //! Halves of a stream and the traits for reading and writing, with the tests of `ritsu` in
 //! tests/split.rs and tests/read_append.rs.
-#![cfg(not(miri))]
+#![cfg(all(unix, not(miri)))]
 use ritsu::io::{
     AsyncBufRead, AsyncRead, AsyncWrite, BufReader, BufferPool, CopyState, PollRead, PollState,
     PollWrite,

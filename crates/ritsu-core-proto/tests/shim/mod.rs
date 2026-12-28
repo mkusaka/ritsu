@@ -8,6 +8,7 @@ use ritsu_core_proto::{
     runtime::{self, Builder},
     task::{Handle, JoinError},
 };
+#[cfg(unix)]
 pub use ritsu_core_proto::{process, signal};
 use std::{convert::Infallible, future::Future, io::Result, sync::OnceLock};
 

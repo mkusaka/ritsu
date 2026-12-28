@@ -15,7 +15,7 @@ pub use crate::{
 };
 
 /// For the unit tests of the files of `ritsu`.
-#[cfg(all(test, not(ritsu_model)))]
+#[cfg(all(test, unix, not(ritsu_model)))]
 pub(crate) use crate::base::timeout;
 
 /// The current time for deadlines, on the clock of the caller.

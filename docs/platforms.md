@@ -7,7 +7,7 @@ without a CI job is not claimed as supported.
 | --- | --- | --- |
 | Linux x86-64 | Primary | [Checks](../.github/workflows/ci.yml): Clippy and tests for the workspace, selected Miri tests, Loom models, proofs and a strict io_uring suite |
 | macOS arm64 | Tested | [macOS readiness](../.github/workflows/macos.yml): Clippy for the library and tests for the workspace, daily and for changes of its own code |
-| Windows x86-64, MSVC | Fallback | [Checks](../.github/workflows/ci.yml): Clippy for `ritsu`, tests for `ritsu`, `verus-async` and `verus-memory` |
+| Windows x86-64, MSVC | Fallback | [Checks](../.github/workflows/ci.yml): Clippy for `ritsu`, tests for `ritsu`, `verus-async` and `verus-memory`, and those for the [new core](#the-new-core-on-windows) that need no Unix |
 | Other targets | Untested | Nothing. `x86_64-unknown-freebsd` passed `cargo check` once by hand on 2026-12-27 |
 
 [Windows fallback](https://github.com/mkusaka/ritsu/actions/runs/52033956814)
@@ -34,7 +34,7 @@ Each proof library is checked separately for normal and build dependencies.
 | io_uring, `uring` feature | Tested, needs kernel support | No effect | No effect | No effect |
 | Signals | Feature `signal`, tested in CI | Feature `signal`, tested in CI | Not implemented | Not implemented |
 | Child processes | Feature `process`, tested in CI | Feature `process`, tested in CI | Not implemented | Not implemented |
-| Async standard streams | Tested in CI | Tested in CI | Not implemented | Not implemented |
+| Async standard streams | Tested in CI | Tested in CI | Tested in CI | Compiles |
 
 Timers use the monotonic clock of the standard library on every target. On Linux and
 macOS a runtime worker fires its own timers by default, see the
@@ -61,6 +61,24 @@ macOS a runtime worker fires its own timers by default, see the
   with vectored reads and some outcomes of `close_gracefully`.
 - **Proofs.** Verus, Loom and Miri do not run on Windows. The shared state
   transitions are the same source, but the fallback driver has no proof.
+
+- **Timers.** The system ends a timed wait only every 15.6 ms or so. A timer never fires early, but in CI one was up to 16 ms late.
+
+## The new core on Windows
+
+The [prototype](task-core-prototype.md) of the new task core has the same level there as `ritsu`: tasks, timers, limits, scopes and
+supervisors. Blocking work, files, standard streams and the TCP and UDP sockets are those of `ritsu`, and wake a task as any other thread does.
+Its event queue there has only a bell and a time limit, see [plain.rs](../crates/ritsu-core-proto/src/sys/plain.rs).
+
+| Not promised on Windows | Instead |
+| --- | --- |
+| Help for a task behind a long turn within about 1 ms | Within about one tick. An idle worker mostly took it at once, and at worst after 15 ms |
+| A timer that is as punctual as in `ritsu` | At worst both are one tick late. **Half of the timers were 11 ms late here and 2 to 5 ms in `ritsu`.** The look at the other workers has a limit of 1 ms, which Windows rounds up to a tick, and the timer then waits for the next one. Without that look both are the same |
+| Sockets in the event queue of the runtime | Each event goes through the thread of async-io |
+| Unix sockets, signals, child processes | Not in `ritsu` either |
+
+Measured in two processes of [one job](https://github.com/mkusaka/ritsu/actions/runs/52329372011) with sleeps of 5 and 20 ms.
+Loom, Shuttle and the proofs do not run on Windows. They cover the rules, but not plain.rs.
 
 ## Check another target
 

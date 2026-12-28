@@ -1,5 +1,5 @@
 //! Unix sockets, UDP and operations of a user, with the real kernel.
-#![cfg(not(miri))]
+#![cfg(all(unix, not(miri)))]
 use ritsu_core_proto::{
     runtime::{Builder, Runtime},
     source::{sleep, Io},

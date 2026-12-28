@@ -3,7 +3,7 @@
 /// Names in the interface of this crate.
 #[cfg(feature = "diagnostics")]
 pub(crate) use ritsu::internal::Labels;
-#[cfg(all(test, not(ritsu_model)))]
+#[cfg(all(test, unix, not(ritsu_model)))]
 pub(crate) use ritsu::time::timeout;
 #[cfg(feature = "test-clock")]
 pub use ritsu::time::{AutoAdvanceHold, TestClock};
@@ -28,7 +28,7 @@ pub(crate) use ritsu::{
     time::Clock,
     Cancelled,
 };
-#[cfg(not(ritsu_model))]
+#[cfg(all(unix, not(ritsu_model)))]
 pub(crate) use ritsu::{
     future::{race, try_join},
     io::{append_from, AsyncRead, AsyncWrite, PollRead, PollState, PollWrite, Transfer},
