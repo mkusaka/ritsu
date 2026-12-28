@@ -674,40 +674,6 @@ if "$verus" "$tmp/proofs/shard.rs" --verify-root --verify-function route >"$tmp/
 fi
 echo 'Negative control passed: shard lookup rejects the one-past-end index.'
 
-# Full-turn deadlines must use the last available slot.
-"$verus" crates/verus-memory/proofs/wheel.rs
-sed -i 's/deadline - now > width/deadline - now >= width/' "$tmp/src/wheel_steps.rs"
-if "$verus" "$tmp/proofs/wheel.rs" --verify-root --verify-function schedule >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'r.is_some() == admitted(now, deadline, width)' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Negative control passed: wheel admits the last tick in the window.'
-
-# A middle cancellation must point its predecessor at the successor.
-cp -r crates/verus-memory/{src,proofs} "$tmp"
-"$verus" crates/verus-memory/proofs/wheel_links.rs
-sed -i 's/Some((k, next))/Some((k, prev))/' "$tmp/src/wheel_links.rs"
-if "$verus" "$tmp/proofs/wheel_links.rs" --verify-root --verify-function detach >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'out == (write(prev, next), write(next, prev))' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Negative control passed: cancellation preserves the successor.'
-
-# Draining an occupied word must consume one selected bucket per iteration.
-"$verus" crates/verus-memory/proofs/wheel_bits.rs
-sed -i 's/bits \& (bits - 1)/bits/' "$tmp/src/wheel_bits.rs"
-if "$verus" "$tmp/proofs/wheel_bits.rs" --verify-root --verify-function take_low >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'r.1 == (bits & sub(bits, 1u64))' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Negative control passed: draining a word decreases the occupancy mask.'
-
 # The same handle cannot authorize two physical decrements.
 cp -r crates/verus-memory/{src,proofs} "$tmp"
 "$verus" crates/verus-memory/proofs/strong_bound.rs

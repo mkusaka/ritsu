@@ -5,7 +5,7 @@
 **What was tried.** The wheel of verus-memory with 65,536 buckets of 1 ms. The first
 version could not report its next deadline and rejected deadlines beyond 65 seconds. Both
 were added, then the comparison was repeated on Linux at
-[d9f3c1ec](../time.md#jump-and-overflow-measurement).
+[d9f3c1ec](../../perf/timer-storage-d9f3c1ec.csv).
 
 Median ns for each timer, map / wheel:
 

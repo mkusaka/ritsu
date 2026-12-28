@@ -52,8 +52,6 @@ pub use inline_queue::InlineQueue;
 mod shard;
 pub use shard::{ShardedKey, ShardedSlab};
 
-mod wheel;
-pub use wheel::TimingWheel;
 
 #[test]
 fn failed_second_retain_releases_the_anchor() {
