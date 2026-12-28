@@ -282,6 +282,12 @@ class Coverage(unittest.TestCase):
                 code = re.sub(r"(?m)^\s*//.*$", "", (select["ROOT"] / path).read_text(errors="replace"))
                 if 'target_os = "macos"' in code or "kqueue" in path:
                     self.assertTrue(any(s.match(path) for s in starts), f"{path} is missing in macos.yml")
+                # A condition for a whole file also holds for the code that it includes.
+                if any(s.match(path) for s in starts) and re.search(r'(?m)^#!\[cfg\(.*("macos"|\bunix\b)', code):
+                    for name in re.findall(r'(?:include!\(|#\[path = )"([^"]+\.rs)"', code):
+                        part = os.path.normpath(os.path.join(os.path.dirname(path), name))
+                        if part in FILES:
+                            self.assertTrue(any(s.match(part) for s in starts), f"{part} is missing in macos.yml, {path} includes it")
 
     def test_paid_runners(self):
         """Only multicore.yml may cost money, only a person can start it, and it cannot run for long."""
