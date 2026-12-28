@@ -11,7 +11,6 @@ macro_rules! rust_items {
     ($($i:item)*) => { $( $i)* };
 }
 include!("word_reply.rs");
-word_reply!(rust_items);
 include!("packed_steps.rs");
 packed_steps!(rust_items);
 

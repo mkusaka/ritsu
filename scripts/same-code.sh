@@ -74,6 +74,11 @@ fn main() {
             println!("{}", n.unwrap());
         }
     });
+    let (tx, mut rx) = verus_memory::tickets::channel();
+    for n in 0..9 {
+        println!("{:?}", tx.try_send(n));
+    }
+    println!("{:?} {} {:?}", rx.try_recv(), tx.close(), rx.try_recv());
     // Not used by ritsu, but shared through the same proofs.
     let mut ring = verus_memory::StealDeque::with_capacity(1);
     for n in 0..std::env::args().count() + 9 {

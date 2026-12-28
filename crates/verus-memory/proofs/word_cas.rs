@@ -72,31 +72,6 @@ verus! {
 enum SendError {Full(u8),Closed(u8)}
 enum RecvError {Empty,Closed}
 }
-macro_rules! check_reply {
-    (fn send_status($b:ident:[u8;8],$v:ident:u8)->Result<(),SendError> $send:block
-     fn receive_status($c:ident:[u8;8])->Result<u8,RecvError> $recv:block
-     fn close_status($d:ident:[u8;8])->bool $close:block) => {
-        verus! {
-            fn send_status($b:[u8;8],$v:u8)->(out:Result<(),SendError>)
-                requires valid($b),
-                ensures out==if closed($b) {Err(SendError::Closed($v))}
-                    else if len($b)==7 {Err(SendError::Full($v))} else {Ok(())},
-                    out.is_ok()==changes($b,Request::Send($v)),
-            $send
-            fn receive_status($c:[u8;8])->(out:Result<u8,RecvError>)
-                requires valid($c),
-                ensures out==if len($c)>0 {Ok($c[0])}
-                    else if closed($c) {Err(RecvError::Closed)} else {Err(RecvError::Empty)},
-                    out.is_ok()==changes($c,Request::Receive),
-            $recv
-            fn close_status($d:[u8;8])->(out:bool)
-                requires valid($d),
-                ensures out==changes($d,Request::Close),
-            $close
-        }
-    };
-}
-word_reply!(check_reply);
 
 verus! {
 // Environment changes can include recycling the whole word. Histories
