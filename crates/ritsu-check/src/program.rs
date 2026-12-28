@@ -20,6 +20,10 @@ use std::{
 /// Polls of one operation after which wakes count as endless.
 const POLL_LIMIT: usize = 200;
 
+/// How long a waker stands still. No program here needs a tenth of that for the calls of the
+/// other clients.
+const STAND_STILL: usize = 3_000;
+
 /// When a caller gives up. The count is that of pending polls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Patience {
@@ -91,12 +95,14 @@ struct Board<S: Spec, T> {
     workers: Vec<Worker<T>>,
     // Workers that are neither parked nor finished.
     running: usize,
+    // Those of them that stand still in a waker.
+    still: usize,
     over: bool,
     // A panic of the real type.
     failure: Option<String>,
 }
 
-struct Monitor<S: Spec, E: Engine>(Mutex<Board<S, E::Thread>>);
+struct Monitor<S: Spec, E: Engine>(Mutex<Board<S, E::Thread>>, Option<u64>);
 
 impl<S: Spec, E: Engine> Monitor<S, E> {
     // Never hold this over a call into the engine or the subject.
@@ -184,6 +190,33 @@ impl<S: Spec, E: Engine> Monitor<S, E> {
         }
         drop(board);
         parked.into_iter().for_each(E::unpark);
+    }
+
+    // A waker is code of the user and can block, both when it is called and when its last clone
+    // goes. So stand still until all others have finished or wait. If one of them cannot
+    // get there, it waits for something that this thread holds, such as a lock.
+    fn stand_still(&self, id: OpId) {
+        let some = |choice: u64| Rng::new(choice ^ id.0 as u64).chance(50);
+        if !self.1.is_some_and(some) || std::thread::panicking() {
+            return;
+        }
+        self.board().still += 1;
+        for _ in 0..STAND_STILL {
+            let board = self.board();
+            // Each that stands still can go on once the others have.
+            if board.over || board.running == board.still {
+                break;
+            }
+            drop(board);
+            E::pause();
+        }
+        let mut board = self.board();
+        if !board.over && board.running != board.still {
+            board.failure.get_or_insert(String::from(
+                "while a waker blocks, another call that need not wait does not return",
+            ));
+        }
+        board.still -= 1;
     }
 
     // Returns false when the run is over.
@@ -283,10 +316,21 @@ struct Bell<S: Spec, E: Engine> {
 impl<S: Spec, E: Engine> Wake for Bell<S, E> {
     fn wake(self: Arc<Self>) {
         self.monitor.wake(self.worker, self.id);
+        self.monitor.stand_still(self.id);
+    }
+}
+impl<S: Spec, E: Engine> Drop for Bell<S, E> {
+    fn drop(&mut self) {
+        self.monitor.stand_still(self.id);
     }
 }
 
-pub(crate) fn run<S, A, E>(initial: &S, tasks: &[Task<S::Op>]) -> Result<(), String>
+/// With `still`, some wakers stand still.
+pub(crate) fn run<S, A, E>(
+    initial: &S,
+    tasks: &[Task<S::Op>],
+    still: Option<u64>,
+) -> Result<(), String>
 where
     S: Generate,
     A: Subject<S>,
@@ -296,7 +340,7 @@ where
     let subject = Arc::new(A::new(initial, &ledger));
     let count = tasks.iter().map(|task| task.worker + 1).max().unwrap_or(0);
     let count = count.max(initial.clients());
-    let monitor = Arc::new(Monitor::<S, E>(Mutex::new(Board {
+    let board = Mutex::new(Board {
         history: History::default(),
         workers: (0..count)
             .map(|_| Worker {
@@ -307,9 +351,11 @@ where
             })
             .collect(),
         running: count,
+        still: 0,
         over: false,
         failure: None,
-    })));
+    });
+    let monitor = Arc::new(Monitor::<S, E>(board, still));
     let mut handles = Vec::new();
     for worker in 0..count {
         let mut own: Vec<_> = tasks

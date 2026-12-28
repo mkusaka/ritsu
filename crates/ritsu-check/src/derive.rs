@@ -36,6 +36,9 @@ pub struct Effort {
     pub shuttle: (u64, usize),
     /// Threads and operations per thread for Shuttle and real threads.
     pub size: (usize, usize),
+    /// Whether some wakers of some Shuttle programs block until all others have finished or wait.
+    /// Not possible if a call can block its thread.
+    pub wakers_block: bool,
     /// Seeds that found a fault once. Every check runs them first.
     pub again: &'static [u64],
 }
@@ -50,6 +53,7 @@ impl Effort {
         loom_sizes: [(3, 1), (2, 2)],
         shuttle: (400, 25),
         size: (5, 4),
+        wakers_block: true,
         again: &[],
     };
 }
@@ -144,7 +148,8 @@ fn chosen_seeds(count: u64, again: &'static [u64]) -> impl Iterator<Item = u64> 
     again.iter().copied().chain(range)
 }
 
-// In one of this many programs, some futures are woken and only kept.
+// In one of this many programs, some futures are woken and only kept. In another one, some
+// wakers stand still.
 const KEEPING: u64 = 5;
 
 // Run every seed. A failing program is made smaller before it is reported.
@@ -258,7 +263,7 @@ pub fn threads<S: Generate, A: Subject<S>>(site: Site, effort: Effort) {
                 let command = COMMAND.with_borrow(Option::clone);
                 ON_THREADS.lock().unwrap().extend(command.clone());
                 std::thread::spawn(move || {
-                    let _ = done.send(program::run::<S, A, Threads>(&initial, &tasks));
+                    let _ = done.send(program::run::<S, A, Threads>(&initial, &tasks, None));
                 });
                 // Only a call that blocks its thread instead of waiting in its
                 // future gets here. The limit is not part of any other verdict.
@@ -297,7 +302,7 @@ pub fn loom<S: Generate, A: Subject<S>>(site: Site, effort: Effort) {
             // Loom cannot stop early other than by a panic.
             model.check(move || {
                 count.fetch_add(1, Ordering::Relaxed);
-                if let Err(reason) = program::run::<S, A, Loom>(&initial, &tasks) {
+                if let Err(reason) = program::run::<S, A, Loom>(&initial, &tasks, None) {
                     panic!("{reason}");
                 }
             });
@@ -320,12 +325,13 @@ pub fn shuttle<S: Generate, A: Subject<S>>(site: Site, effort: Effort) {
         (count, effort.again),
         |rng, initial, keep| program::generate(rng, initial, workers, tasks, keep),
         |seed, initial, tasks| {
+            let still = (effort.wakers_block && seed % KEEPING == 1).then_some(seed);
             let failure = Arc::new(Mutex::new(None));
             let found = failure.clone();
             let (initial, tasks) = (initial.clone(), tasks.to_vec());
             let test = move || {
                 if found.lock().unwrap().is_none() {
-                    if let Err(reason) = program::run::<S, A, Shuttle>(&initial, &tasks) {
+                    if let Err(reason) = program::run::<S, A, Shuttle>(&initial, &tasks, still) {
                         *found.lock().unwrap() = Some(reason);
                     }
                 }

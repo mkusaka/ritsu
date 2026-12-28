@@ -1,0 +1,43 @@
+"""Check which statements swap-calls.py takes for neighbors."""
+from pathlib import Path
+import runpy
+import unittest
+
+swaps = runpy.run_path(str(Path(__file__).with_name("swap-calls.py")))["swaps"]
+SOURCE = """
+impl Room {
+    fn close(&self) {
+        let waiting = self.shut();
+        // They can stop.
+        waiting
+            .into_values()
+            .for_each(|waker| call(waker));
+        if self.last {
+            self.driver.close();
+        }
+        self.end.notify_all();
+    }
+
+    fn leave(&self) -> bool {
+        discard(self.old);
+        return true;
+    }
+}
+"""
+
+
+class Swap(unittest.TestCase):
+    def test_neighbors(self):
+        found = [(line, name.split()[-3]) for line, name, _ in swaps(Path("room.rs"), SOURCE)]
+        self.assertEqual(found, [(8, "before"), (8, "after"), (10, "after")])
+
+    def test_only_the_order_changes(self):
+        for _, _, changed in swaps(Path("room.rs"), SOURCE):
+            self.assertNotEqual(changed, SOURCE)
+            self.assertEqual(sorted(changed.splitlines()), sorted(SOURCE.splitlines()))
+        last = [changed for *_, changed in swaps(Path("room.rs"), SOURCE)][-1]
+        self.assertLess(last.index("notify_all"), last.index("driver.close"))
+
+
+if __name__ == "__main__":
+    unittest.main()

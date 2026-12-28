@@ -10,6 +10,7 @@ pub(crate) trait Engine: 'static {
     fn current() -> Self::Thread;
     fn park();
     fn unpark(thread: Self::Thread);
+    fn pause();
 }
 
 macro_rules! engine {
@@ -33,6 +34,9 @@ macro_rules! engine {
             }
             fn unpark(thread: Self::Thread) {
                 thread.unpark();
+            }
+            fn pause() {
+                $library::thread::yield_now();
             }
         }
     };

@@ -258,6 +258,7 @@ impl Generate for Blocking {
 // Blocking calls cannot take turns on one thread.
 const BLOCKING: Effort = Effort {
     sequences: (0, 0),
+    wakers_block: false,
     // Four threads have too many orders to see all of them.
     loom: (20, 1_000),
     loom_sizes: [(2, 1), (3, 1)],
