@@ -233,12 +233,14 @@ fn a_task_without_units_goes_behind_all_others() {
 
 #[test]
 fn a_wake_that_comes_while_the_units_are_gone_is_kept() {
+    // Miri takes half a second for each, and LIMIT holds there too.
+    const ROUNDS: usize = if cfg!(miri) { 20 } else { 200 };
     with_one_worker(|runtime| {
         let (sender, receiver) = channel::bounded::<usize>(1);
         let count = Arc::new(AtomicUsize::new(0));
         let taken = count.clone();
         let task = runtime.spawn(async move {
-            for round in 0..200 {
+            for round in 0..ROUNDS {
                 // Leaves between no unit and two for the receive.
                 for _ in 0..UNITS - round % 3 {
                     checkpoint().await;
@@ -247,11 +249,11 @@ fn a_wake_that_comes_while_the_units_are_gone_is_kept() {
                 taken.fetch_add(1, SeqCst);
             }
         });
-        for round in 0..200 {
+        for round in 0..ROUNDS {
             runtime::block_on(sender.send(round)).unwrap();
         }
         runtime::block_on(task).unwrap();
-        assert_eq!(count.load(SeqCst), 200);
+        assert_eq!(count.load(SeqCst), ROUNDS);
     });
 }
 
