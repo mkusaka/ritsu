@@ -121,7 +121,9 @@ impl Histogram {
     }
     fn mean(&self) -> f64 {
         let times = self.0.iter().enumerate().filter(|(_, &count)| count > 0);
-        let sum: f64 = times.map(|(at, &count)| Self::middle(at) * count as f64).sum();
+        let sum: f64 = times
+            .map(|(at, &count)| Self::middle(at) * count as f64)
+            .sum();
         sum / self.total().max(1) as f64
     }
     /// Microseconds, the middle of the bucket.
@@ -429,7 +431,11 @@ fn main() {
         let at = [0.5, 0.99, 0.999, 1.0 - 1e-9].map(|f| format!("{:.1}", times.percentile(f)));
         println!("{name} {} {}", times.total(), at.join(" "));
     }
-    println!("average {:.1} {:.1}", latency.mean(), latency.percentile(0.9));
+    println!(
+        "average {:.1} {:.1}",
+        latency.mean(),
+        latency.percentile(0.9)
+    );
     println!("arrivals {} {:.3}", sent.len(), together(&mut sent));
     println!("busy {}", busy.join(" "));
     say("done");
