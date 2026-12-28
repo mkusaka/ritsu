@@ -23,7 +23,7 @@ The two-worker trial at 1,000 busy connections moved p99 from 1.53–1.74 to 0.9
 
 ## Counter experiment, fixed before collecting
 
-No wall-clock or CPU comparison on the shared Mac. Two workers; every `perf/baseline.py` `EVERY` cell. Three 2 s count windows after 500 ms warmup per arm: immediate rest (`e0cd251d`), its identical repeat and rest only after 25 consecutive unchanged all-asleep scans. Use `defaults_client` for bursts and `multicore_client` for singles. Report median outer wait returns per completed reply, worker fetches, migrations and steals separately. The diagnostic target for the new arm is at most 0.55 lookout returns per reply at 5k and 0.15 at 20k without blocking, and zero continuing scans at idle. A busy or blocked cell is descriptive. Nothing here judges speed, tails or CPU. Require free Linux runs for those.
+No wall-clock or CPU comparison on the shared Mac. Two workers; every `perf/baseline.py` `EVERY` cell. Three 2 s count windows after 500 ms warmup per arm: immediate rest (`e0cd251d`, rebased as `f0d81eaf`), its identical repeat and rest only after 25 consecutive unchanged all-asleep scans. Use `defaults_client` for bursts and `multicore_client` for singles. Report median outer wait returns per completed reply, worker fetches, migrations and steals separately. The diagnostic target for the new arm is at most 0.55 lookout returns per reply at 5k and 0.15 at 20k without blocking, and zero continuing scans at idle. A busy or blocked cell is descriptive. Nothing here judges speed, tails or CPU. Require free Linux runs for those.
 
 ### Mac counts (not a speed comparison)
 
@@ -56,6 +56,24 @@ No wall-clock or CPU comparison on the shared Mac. Two workers; every `perf/base
 The plain 5k and 20k cells meet the count targets; `one-long-in-200` does not if included at 20k. `an_idle_runtime_with_a_socket_rests` observed zero further scans. Equal runs vary substantially; do not infer CPU parity with no lookout. Quiet rest checks turns even for sleeping workers, so an entire request between looks resets the idle count. It still scans for about 10 ms after activity ends.
 
 **What the counts cannot settle.** The present core never steals a started connection. Here `paced-1000` has .420 moves and .373 migrations, but `single-20000` also has .371 and .353. They do not identify stealing immediately after a burst as the CPU cause. At 1,000 busy connections, 16 KiB has .512 fetches and .576 moves versus .275 and .428 at 64 B. This is neither x64 nor a breakdown of CPU. Do not change steal order on this evidence. The discriminating comparison needs separate free arm64 runs with and without stealing and a local look before stealing, plus singles and skew controls, before attributing CPU. No such ablation is in the runtime.
+
+### Follow-up counters, fixed before collecting
+
+Same Mac count protocol, two identical instrumented arms in alternating order for three rounds. `even-paced`, `paced-1000`, `single-5000`, `single-20000`, `closed-1000-64`, `closed-1000-16384`, `blocked-worker`. Split foreign queue lock attempts and moved entries between lookout-directed help and ordinary searches. Count the first ordinary search after a turn separately (there may be a driver look in between). If those searches do not account for at least half the moves on both burst cells in both arms, reject them as the dominant source of transfers here. This cannot measure Linux CPU or cache misses.
+
+| Cell | Search locks/reply | All moves/reply | Help moves/reply | First search share of moves |
+| --- | ---: | ---: | ---: | ---: |
+| even-paced | .186 / .174 | .231 / .243 | .039 / .048 | .561 / .415 |
+| paced-1000 | .041 / .034 | .404 / .364 | .223 / .212 | .374 / .375 |
+| single-5000 | .029 / .043 | .234 / .248 | .113 / .125 | .467 / .469 |
+| single-20000 | .022 / .029 | .298 / .296 | .223 / .165 | .224 / .325 |
+| closed-1000-64 | .011 / .011 | .384 / .382 | .307 / .303 | .183 / .174 |
+| closed-1000-16384 | .007 / .005 | .689 / .592 | .633 / .535 | .078 / .088 |
+| blocked-worker | .162 / .178 | .275 / .266 | .068 / .064 | .520 / .525 |
+
+**Reject immediate search as the dominant source here.** Medians taken independently, including the within-window share. The present core does not migrate started tasks. On this loaded Mac the lookout prompted most moves in the large busy cell. A preempted worker can look blocked and can already be running again by the steal. Separate stale help requests from true stalls on free runners before changing policy.
+
+**Earlier x64 data, not this code.** In trial run 52393059726, five paired rounds per host at 1,000 connections and 16 KiB, `@a1` CPU/reply over `@a5` was 1.102 / 1.117 / 1.010; `@a1` replies/s over shared `@a0` were .902 / .907 / .973. Without lookout, replies/s over present were 1.075 / 1.061 / 1.061. The busiest client medians were .909 / .858 / .893 for `@a1`, so treat this only as a clue. The artifact has no per-thread CPU or help counts. The difference includes effects on workers, not just CPU spent on the lookout thread.
 
 ## Free screen, fixed before running
 

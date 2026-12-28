@@ -76,6 +76,11 @@ const NAMES: &[&str] = &[
     "fetch_empty",
     "fetch_full",
     "fetch_role_miss",
+    "search_locks",
+    "after_poll_locks",
+    "after_poll_moves",
+    "help_locks",
+    "help_moves",
 ];
 const N: usize = NAMES.len();
 #[repr(align(128))]
@@ -240,6 +245,20 @@ pub(crate) fn wake(reason: Wake) {
 pub(crate) fn useful() {
     LAST.set(None);
 }
+// A search can try several foreign locks before one succeeds. Count
+// entries separately: a successful half-steal may move many at once.
+pub(crate) fn search(after_poll: bool, moved: usize) {
+    add(67, 1);
+    if after_poll {
+        add(68, 1);
+        add(69, moved as u64);
+    }
+}
+pub(crate) fn help(moved: usize) {
+    add(70, 1);
+    add(71, moved as u64);
+}
+
 /// Unstable counters for a dedicated lookout thread, separate from worker polls.
 #[derive(Clone, Copy)]
 pub enum Lookout {
@@ -383,7 +402,10 @@ mod timing {
     /// [previous worker, publisher, polling worker, runnable us, poll us]. Worker
     /// numbers start at one, zero means absent. Durations saturate at 2^24-1.
     pub fn turns() -> Vec<[u64; 5]> {
-        let registry = REGISTRY.lock().unwrap();
+        turns_in(&REGISTRY)
+    }
+    fn turns_in(registry: &Mutex<Registry>) -> Vec<[u64; 5]> {
+        let registry = registry.lock().unwrap();
         let mut rows = Vec::new();
         for block in &registry.live {
             for slot in &block.2 {
@@ -402,7 +424,7 @@ mod timing {
         rows
     }
     #[cfg(all(test, feature = "test-clock"))]
-    pub(super) fn check_pair() {
+    pub(super) fn check_pair(registry: &Mutex<Registry>) {
         use std::time::Duration;
         let clock = crate::time::TestClock::new();
         clock.enter(|| {
@@ -414,7 +436,7 @@ mod timing {
             let measurement = stamp.start();
             clock.advance(Duration::from_micros(65));
             end_turn(measurement);
-            assert!(turns().contains(&[3, 2, 1, 16, 65]));
+            assert!(turns_in(registry).contains(&[3, 2, 1, 16, 65]));
         });
     }
     #[test]
@@ -466,6 +488,10 @@ fn observations() {
             sleep(true, false, false);
             sleep(true, true, false);
             sleep(false, false, true);
+            search(false, 3);
+            search(true, 2);
+            search(true, 0);
+            help(5);
             fetched(0, 8);
             fetched(8, 8);
             for action in [
@@ -478,7 +504,7 @@ fn observations() {
                 action.record();
             }
             #[cfg(all(feature = "metric-times", feature = "test-clock"))]
-            timing::check_pair();
+            timing::check_pair(&registry);
             drop(guard);
             tx.send(()).unwrap();
         });
@@ -497,6 +523,16 @@ fn observations() {
     assert_eq!(all[63], ("fetches", 8));
     assert_eq!(all[64], ("fetch_empty", 4));
     assert_eq!(all[65], ("fetch_full", 4));
+    assert_eq!(
+        all[67..],
+        [
+            ("search_locks", 12),
+            ("after_poll_locks", 8),
+            ("after_poll_moves", 8),
+            ("help_locks", 4),
+            ("help_moves", 20)
+        ]
+    );
     #[cfg(all(feature = "metric-times", feature = "test-clock"))]
     {
         assert_eq!(all[49], ("runnable_us_16", 4));

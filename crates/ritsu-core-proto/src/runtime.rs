@@ -677,27 +677,28 @@ impl Shared {
     }
 
     /// Take half of the movable tasks of another worker, or its only one.
-    fn steal(&self, thief: usize, victim: usize) -> bool {
+    fn steal(&self, thief: usize, victim: usize) -> usize {
         let mut locked = self.workers[victim].lock();
         if !locked.has_offer(&self.driver.duty) {
-            return false;
+            return 0;
         }
         let taken = locked.queue.take_half(self.haul);
         // The last one ends the offer.
         locked.has_offer(&self.driver.duty);
         drop(locked);
-        count(Count::Moves, taken.len());
+        let moved = taken.len();
+        count(Count::Moves, moved);
         let mut own = self.workers[thief].lock();
         // Only a worker that still runs steals, so the queue is open.
         own.extend(taken).by_itself();
         let pile = own.pile();
         drop(own);
         self.offer(pile);
-        true
+        moved
     }
 
     /// Look for spare work. Reads one word if there is none.
-    fn search(&self, place: &mut Me) -> bool {
+    fn search(&self, place: &mut Me, _after_poll: bool) -> bool {
         let me = place.worker();
         let offers = self.driver.duty.offers(place);
         // Begin behind the own number, so that not everybody goes to the first queue.
@@ -706,7 +707,10 @@ impl Shared {
             while offers != 0 {
                 let peer = offers.trailing_zeros() as usize;
                 offers &= offers - 1;
-                if self.steal(me, peer) {
+                let moved = self.steal(me, peer);
+                #[cfg(feature = "counters")]
+                crate::metrics::search(_after_poll, moved);
+                if moved != 0 {
                     return true;
                 }
             }
@@ -731,6 +735,7 @@ impl Shared {
         let worker = &self.workers[me];
         let mut again = None;
         let mut pinned_turn = false;
+        let mut after_poll = false;
         let mut turn = 0u32;
         let (mut turns, mut looked) = (0, sys::time::now());
         loop {
@@ -739,7 +744,9 @@ impl Shared {
             turns += 1;
             let mut help = self.driver.help(me);
             while help != 0 {
-                self.steal(me, help.trailing_zeros() as usize);
+                let _moved = self.steal(me, help.trailing_zeros() as usize);
+                #[cfg(feature = "counters")]
+                crate::metrics::help(_moved);
                 help &= help - 1;
             }
             if self.driver.used(me) {
@@ -799,7 +806,7 @@ impl Shared {
                 break;
             }
             let Some(task) = next else {
-                if !self.search(place) {
+                if !self.search(place, std::mem::take(&mut after_poll)) {
                     let mut sleeper = Asleep {
                         shared: self,
                         current,
@@ -810,6 +817,7 @@ impl Shared {
                 }
                 continue;
             };
+            after_poll = true;
             self.driver.duty.found(place);
             // What is left waits behind this turn.
             self.offer(Pile::behind(me, left));
