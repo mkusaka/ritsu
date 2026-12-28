@@ -21,9 +21,9 @@ WRONG = [
             return None;
         }
 """, "        let _refused = self.announce(side, &mut table);\n"),
-    ("the only waiter says so and is not stored", "let old = table.put_alone(side, waiter());", "let old = Some(waiter());"),
-    ("one of several says so and is not stored", "let (number, old) = table.put(side, number, waiter());", "let (number, old) = (number.unwrap(), Some(waiter()));"),
-    ("a waiter is stored on the other side", "table.put_alone(side, waiter())", "table.put_alone(if let Side::Read = side { Side::Write } else { Side::Read }, waiter())"),
+    ("the only waiter says so and is not stored", "let old = table.put_alone(side, waiter);", "let old = Some(waiter);"),
+    ("one of several says so and is not stored", "let (number, old) = table.put(side, number, waiter);", "let (number, old) = (number.unwrap(), Some(waiter));"),
+    ("a waiter is stored on the other side", "table.put_alone(side, waiter)", "table.put_alone(if let Side::Read = side { Side::Write } else { Side::Read }, waiter)"),
     ("an edge does not make the side ready", "word.wrapping_add(EDGE) | READY | closed", "word.wrapping_add(EDGE) | closed"),
     ("an edge is not counted", "    word.wrapping_add(EDGE) | READY | closed", "    word | READY | closed"),
     ("an edge clears the sign of the waiters", "    word.wrapping_add(EDGE) | READY | closed", "    word.wrapping_add(EDGE) & !WAITING | READY | closed"),

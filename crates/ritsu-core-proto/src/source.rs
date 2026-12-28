@@ -266,9 +266,8 @@ impl<S: Watch> Io<S> {
         is_drained: impl Fn(&usize) -> bool,
         operation: impl FnMut(&S) -> io::Result<usize>,
     ) -> Poll<io::Result<usize>> {
-        let wait = |readiness: &Arc<Readiness>, waker: &Waker| {
-            readiness.wait_alone(side, || waker.clone())
-        };
+        let wait =
+            |readiness: &Arc<Readiness>, waker: &Waker| readiness.wait_alone(side, waker.clone());
         self.poll_until(context, side, wait, operation, is_drained)
     }
 
@@ -282,9 +281,8 @@ impl<S: Watch> Io<S> {
         side: Side,
         operation: impl FnMut(&S) -> io::Result<R>,
     ) -> Poll<io::Result<R>> {
-        let wait = |readiness: &Arc<Readiness>, waker: &Waker| {
-            readiness.wait_alone(side, || waker.clone())
-        };
+        let wait =
+            |readiness: &Arc<Readiness>, waker: &Waker| readiness.wait_alone(side, waker.clone());
         self.poll_until(context, side, wait, operation, |_| false)
     }
 
@@ -451,7 +449,7 @@ impl<S: Watch, R, F: FnMut(&S) -> io::Result<R>> Future for Operation<'_, S, F> 
                 }
                 *moved = Some(readiness.clone());
             }
-            readiness.wait(side, ticket, || waker.clone())
+            readiness.wait(side, ticket, waker.clone())
         };
         let result = ready!(io.poll_until(context, side, wait, &mut this.run, |_| false));
         this.leave();

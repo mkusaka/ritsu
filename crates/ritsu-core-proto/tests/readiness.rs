@@ -27,7 +27,7 @@ static ALLOCATOR: Counting = Counting;
 
 fn wait(readiness: &Readiness<&'static str>, name: &'static str) -> Option<Ticket> {
     let mut ticket = None;
-    assert!(readiness.wait(Side::Read, &mut ticket, || name));
+    assert!(readiness.wait(Side::Read, &mut ticket, name));
     ticket
 }
 
@@ -51,12 +51,12 @@ fn an_edge_wakes_all_in_the_order_in_which_they_began() {
     let second = wait(&readiness, "second");
     let third = wait(&readiness, "third");
     // Polled again before anything came.
-    assert!(readiness.wait(Side::Read, &mut first, || "first again"));
+    assert!(readiness.wait(Side::Read, &mut first, "first again"));
     readiness.leave(second.unwrap());
     assert_eq!(edge(&readiness, Signs::default()), ["first again", "third"]);
     // It found nothing and waits again.
     nothing_left(&readiness);
-    assert!(readiness.wait(Side::Read, &mut first, || "once more"));
+    assert!(readiness.wait(Side::Read, &mut first, "once more"));
     readiness.leave(third.unwrap());
     assert_eq!(edge(&readiness, Signs::default()), ["once more"]);
     readiness.leave(first.unwrap());
@@ -69,7 +69,7 @@ fn nobody_waits_while_the_side_is_ready() {
     let first = wait(&readiness, "first");
     assert_eq!(edge(&readiness, Signs::default()), ["first"]);
     let mut late = None;
-    assert!(!readiness.wait(Side::Read, &mut late, || "late"));
+    assert!(!readiness.wait(Side::Read, &mut late, "late"));
     assert!(late.is_none());
     readiness.leave(first.unwrap());
 }
@@ -81,7 +81,7 @@ fn a_single_waiter_of_each_side_allocates_nothing() {
     let round = || {
         for side in [Side::Read, Side::Write] {
             let mut ticket = None;
-            assert!(readiness.wait(side, &mut ticket, || waker.clone()));
+            assert!(readiness.wait(side, &mut ticket, waker.clone()));
             readiness.edge(side, Signs::default()).wake(drop);
             let seen = readiness.may_try(side).unwrap();
             readiness.nothing_left(side, seen);

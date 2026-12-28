@@ -92,7 +92,7 @@ check!(receivers, Inbox, lib = [ritsu_core_proto, ritsu_core_loom, ritsu_core_sh
             let Self(real, ticket) = &mut *self;
             loop {
                 let Some(seen) = real.readiness.may_try(Side::Read) else {
-                    if real.readiness.wait(Side::Read, ticket, || context.waker().clone()) {
+                    if real.readiness.wait(Side::Read, ticket, context.waker().clone()) {
                         return Poll::Pending;
                     }
                     continue;

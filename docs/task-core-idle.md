@@ -53,7 +53,7 @@ a worker has at that moment that others wait for.
 | The search for spare work, during which nobody else is called | No, it is given up first. That was missing too |
 | A task that others could run | No, [it is in a queue](task-core-prototype.md) by then |
 | Tasks that were woken before by the same look | They are in the queue, and others can take them. The wakers behind the one that blocks wait for it, by decision |
-| A lock | **Three places are open:** `wait` and `wait_alone` in readiness.rs and `renew` in timers.rs copy a waker under a lock that a worker needs to deliver. Only a waker from unsafe code can block or panic there, because a copy of an `Arc` only counts |
+| A lock | No. Until 2026-12-29 `wait` and `wait_alone` in readiness.rs and `renew` in timers.rs copied a waker under a lock that a worker needs to deliver. A copy of an `Arc` only counts, but a waker from unsafe code can block or panic there |
 
 The first three are one function, `Duty::deliver`. Its contract accepts only a worker that is awake. That the search has
 ended is not in the contract, because a caller can set that bit at any time, and has a [direct
