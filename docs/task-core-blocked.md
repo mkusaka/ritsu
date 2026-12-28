@@ -77,6 +77,7 @@ By the author of the proof. **Nothing of it is built, modeled or measured.** The
 | Repairs | How |
 | --- | --- |
 | No help while all are blocked | It is not a worker, so it is never stuck behind a task |
+| No help while the watching worker is stuck in a waker, although others sleep | No worker has the watch any more, and the lookout calls wakers only if all are stuck |
 | Help that comes [later with each further stuck worker](task-core.md), 8 ms for seven of 8 | It reads all numbers in each look and has not to confirm one before the next |
 | Help that waits for 32 turns of a worker without sockets | Its look does not depend on turns |
 | Timers of workers on Windows, which any limit makes late | Workers have none any more. The help itself comes only about every 15.6 ms there, as today |
@@ -117,7 +118,7 @@ The lookout is the one that can notice. If all workers are stuck, and a task or 
 
 ## Recommendation
 
-**The larger form of the lookout, if it passes a trial before anything is proved.** It answers four gaps at once that would otherwise need three designs. If it fails the trial, the small lookout of
+**The larger form of the lookout, if it passes a trial before anything is proved.** It answers five gaps at once that would otherwise need several designs. If it fails the trial, the small lookout of
 part 1 is built, because the new core needs an answer for blocked workers before it can be the default.
 
 | Step | What happens | Goes on if |
@@ -135,6 +136,7 @@ part 1 is built, because the new core needs an answer for blocked workers before
 | The same without a socket or timer, with turns of 100 µs | The same |
 | Windows, a sleep of 5 and 20 ms in a task | Median delay at most 1 ms above that of `watch(None)`, which was 4.4 and 2.0 ms |
 | **A waker of the program blocks the lookout** | Another thread looks again within 20 ms, and one stuck worker still gets help. When the old one returns there is one lookout again |
+| The worker that took the events is stuck in a waker, another one in a turn, a third one sleeps | Help within 2 ms for the task behind the second |
 | A waker blocks in the middle of a batch | The tasks behind it in the same batch, and timers due in the same look, are served within 20 ms |
 | CPU, p50 and p99 with bursts and with single requests, all cells with a fixed rate | At most 1.03 |
 | Busy cells and the skewed load | CPU and p99 at most 1.03, replies/s at least 0.98 |

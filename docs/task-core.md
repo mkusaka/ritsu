@@ -125,6 +125,7 @@ charges and its sockets do not change.
 | The same, k stuck workers in a row | **About 1 ms more for each further one:** 3 ms for two, 5 for four, 8 for seven of 8. The look goes on past a stuck one only after it has seen it twice | A model |
 | All others are busy, and there is no socket and no timer | The clock is read every 32 turns. With turns of 100 µs that is 6 ms for one, 16 for four in a row | A model |
 | All are stuck | No limit, see [blocked workers](task-core-blocked.md) | A test |
+| **The watching worker is stuck in a waker of the program** | **No limit, although others sleep.** It delivers events before it hands the watch on. Older than the review, found on 2026-12-29 | A simulated test |
 | Windows | Timed waits end about every 15.6 ms, so none of these times holds there | Measured |
 
 The owner wants help within about 1 ms kept. Repairing the third and the fourth case belongs to the design of the looks, together with

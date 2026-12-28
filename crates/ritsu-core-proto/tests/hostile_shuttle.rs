@@ -375,6 +375,55 @@ simulate_stalls!(
     |world, rng| { program(&world, rng, &SOUND, true) }
 );
 
+// A task that woke itself in its turn is held by its worker while that looks at the driver. It has to be
+// queued before the first waker is called. Seed 724 found a timer that became due between the question
+// whether anything is there and the call.
+simulate!(the_driver_hides_no_task, (600, 4), CALM, |world, rng| {
+    program(&world, rng, &[&DRIVER], false)
+});
+// Known: the worker that watches the others delivers events before it hands the watch on. If a waker
+// stops it there, the others sleep without a limit, and nobody helps a task behind a stuck worker.
+simulate!(
+    #[should_panic(expected = "not kept: a task goes on while the watcher is in a waker")]
+    known_a_waker_takes_the_watch_along,
+    (100, 4),
+    CALM,
+    |world, _| {
+        let runtime = Builder::new(3).build().unwrap();
+        let spawner = runtime.spawner();
+        let gate = Gate::simulated();
+        let waker = gate.waker(Called, Stops);
+        let mut timer = Box::pin(sleep(Duration::from_millis(20)));
+        runtime.block_on(poll_fn(|_| {
+            let _ = timer.as_mut().poll(&mut Context::from_waker(&waker));
+            Poll::Ready(())
+        }));
+        let clock = Clock::start(&world, move || spawner.state());
+        clock.expect("a timer calls its waker");
+        while gate.inside() == 0 {
+            thread::yield_now();
+        }
+        clock.expect("a task goes on while the watcher is in a waker");
+        // One worker is in the waker, one in this turn, and the third one sleeps.
+        let blocks = gate.clone();
+        let (child, handle) = std::sync::mpsc::channel();
+        let parent = runtime.spawn(async move {
+            let behind = Spawner::current().unwrap().spawn(async {});
+            child.send(behind).unwrap();
+            blocks.pass(Stops);
+        });
+        let behind = loop {
+            match handle.try_recv() {
+                Ok(behind) => break behind,
+                Err(_) => thread::yield_now(),
+            }
+        };
+        block_on(behind).unwrap();
+        gate.open();
+        block_on(parent).unwrap();
+        clock.stop();
+    }
+);
 // Known: whoever waits for a place is woken before the result of the task that ended is there.
 simulate!(
     #[should_panic(expected = "not kept: a task goes on while a worker is free")]

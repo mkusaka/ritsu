@@ -991,18 +991,24 @@ impl Shared {
                     (turns, looked) = (0, now);
                     if self.driver.look(place, &mut own.scratch) {
                         // A waker can be code of the program and block. So nothing that others could
-                        // run may be in the hand of this worker. Without an event none is called.
-                        let calls = again.is_some() && self.driver.has_events(&own.scratch);
-                        if let Some(task) = again
-                            .take_if(|task: &mut Runnable<Header>| calls && !task.header().pinned)
-                        {
+                        // run may be in the hand of this worker when it calls one.
+                        let holds = again
+                            .as_ref()
+                            .is_some_and(|task: &Runnable<Header>| !task.header().pinned);
+                        if !holds {
+                            self.deliver(own);
+                        } else if self.driver.has_events(&own.scratch) {
                             let mut locked = worker.lock();
-                            locked.push(task).by_itself();
+                            if let Some(task) = again.take() {
+                                locked.push(task).by_itself();
+                            }
                             let left = locked.queue.movable();
                             drop(locked);
                             self.offer(Pile::behind(me, left));
+                            self.deliver(own);
                         }
-                        self.deliver(own);
+                        // Otherwise nothing came. A timer that is due by now waits for the next look,
+                        // because `deliver` reads the clock again and would call its waker.
                     }
                 }
                 if now >= own.patrol {

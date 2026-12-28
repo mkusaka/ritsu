@@ -199,10 +199,11 @@ timers, sockets, joins and of the line in front of a full runtime. Tasks that ne
 
 **One exception is documented:** a waker of the same look at the driver that was not called yet waits. So tasks have no timers in programs where a waker of the driver stops.
 
-It found six faults, the five of the review and one more. One is repaired. Each of the others has a test with `should_panic` that names it `known_`. That test fails as soon as the fault is gone, and then its places go to the others.
+It found seven faults, the five of the review and two more. One is repaired. Each of the others has a test with `should_panic` that names it `known_`. That test fails as soon as the fault is gone, and then its places go to the others.
 
 | Known in the new core | First seed |
 | --- | --- |
+| The worker that watches the others delivers events before it hands the watch on. A waker that blocks there leaves the others asleep without a limit | 0 |
 | Whoever waits for a place in a full runtime is woken before the result of the ended task is there | 0 |
 | `shutdown` wakes that line itself, before its time begins | 0 |
 | The last worker counts as ended before it wakes what waits for the driver. `shutdown` then joins its thread without a limit | 26 |
