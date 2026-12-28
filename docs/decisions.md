@@ -218,6 +218,8 @@ row itself only when new evidence confirms or refines it.
 | 0184 | 2026-12-29 | Refill vacant file slots and poll the ring and eventfd outside the SQ | adopted | A cached read beside a 1 s read took at most 69 µs, and after a noisy first comparison the six-host medians were 0.999 and 0.993 of baseline at depths 1 and 32. | [Linux comparisons](uring.md#validation) |
 | 0182 | 2026-12-29 | New core: one event queue per worker and one independent lookout | open | At 1,000 busy connections the two-worker trial cut p99 from 1.53–1.74 to 0.90–1.07 of the better reference by rotating registrations instead of redistributing batches, but small-load CPU is still open. | [shards](task-core-shards.md) |
 | 0183 | 2026-12-29 | Keep the lookout armed for 25 quiet scans | open | A gap between requests looks idle even at 5,000/s; checking for unchanged turns brought lookout returns per single reply from 0.402 / 0.435 to 0.279 on the shared Mac, not a CPU result. | [counts](task-core-shards.md#mac-counts-not-a-speed-comparison) |
+| 0184 | 2026-12-29 | New core: one event queue per worker and one independent lookout | open | At 1,000 busy connections the two-worker trial cut p99 from 1.53–1.74 to 0.90–1.07 of the better reference by rotating registrations instead of redistributing batches, but small-load CPU is still open. | [shards](task-core-shards.md) |
+| 0185 | 2026-12-29 | Keep the lookout armed for 25 quiet scans | open | A gap between requests looks idle even at 5,000/s; checking for unchanged turns brought lookout returns per single reply from 0.402 / 0.435 to 0.279 on the shared Mac, not a CPU result. | [counts](task-core-shards.md#mac-counts-not-a-speed-comparison) |
 
 ## Sources that disagree
 
