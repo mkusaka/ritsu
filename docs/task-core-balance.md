@@ -168,10 +168,10 @@ no other in the 50 ms before, so that a memory of long turns does not help. If i
 | Arm | What it is |
 | --- | --- |
 | tokio, ritsu | References |
-| `proto-lazy+32bd67fa` | The commit directly before rule 1. It has the look before a sleep without locks and the halves of a stream |
-| `proto-lazy+32bd67fa@h32` | **The same once more.** The option repeats the default. It shows how far two equal arms differ |
-| `proto-lazy+2a68a75b` | Rule 1 alone |
-| `proto-lazy` | Rules 1 and 4 |
+| `proto-lazy+6fa2a78d` | `969bbd0e` with only rule 1 reverted, on the branch `measure-before` |
+| `proto-lazy+6fa2a78d@h32` | **The same once more.** The option repeats the default. It shows how far two equal arms differ |
+| `proto-lazy+969bbd0e` | Rule 1 alone |
+| `proto-lazy` | `969bbd0e` with rule 4 on top, on the branch `measure-rules` |
 | `proto-lazy@w1` | One worker, the lowest that keeping together can reach |
 
 All server scenarios of the baseline, and the three with a jumping load and with rare long requests. The limits are those
@@ -187,4 +187,6 @@ equal, with 1,048 against 1,077 µs in one run. So that cell is not shown to be 
 - If the two equal arms differ by more than 3% in a cell, that value cannot judge a limit of 1.03 in this run. It is reported as
   undecided. If it is undecided in both runs, that cell alone is repeated with four times the rounds, once, and then judged
   against the larger of 1.03 and what the equal arms differ by.
-
+- **All arms of the prototype share one base,** changed before the start. The commit of rule 1 and the one before it fail a test for
+  the halves of a stream on Linux, and a version that fails a test is not measured. Between that and the fix, the way in which
+  operations wait on a source was rewritten too. In the files of the scheduler, `6fa2a78d` equals the commit before rule 1.
