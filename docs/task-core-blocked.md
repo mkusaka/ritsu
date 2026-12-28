@@ -49,7 +49,31 @@ One thread beside the workers, as the watchdog of the present core.
 | Cost with one request every 20 ms | One more thread is woken for each. This is the worst case and has to be measured |
 | Threads | One more for each runtime |
 | Proof | A new claim: if all workers are awake, the lookout has a limit, or somebody is about to wake it. It changes the rules in duty.rs. That deliveries come from a thread that is not a worker is new there too |
+| A waker that blocks | A waker is code of the program. If it blocks, it blocks the lookout, and then nobody is left again. In a worker that costs one worker. This gap stays, as in the present core. Wakers of the same look that were not called yet wait for one that blocks, as today. Tasks that were woken before it do not |
 | Shutdown | It ends after the last worker, or when the limit of the shutdown is over |
+
+### Alternative: the lookout replaces the watcher
+
+By the author of the proof. **Nothing of it is built, modeled or measured.** The lookout is the only thread that sleeps with a limit, and workers sleep without one.
+
+- The first worker that wakes up while all slept sets a one-shot timer of 1 ms. One exchange on a shared word decides who sets it, and nobody ever stops it.
+- When it goes off, the lookout looks at the workers. If all sleep, it goes on sleeping without a timer. Otherwise it helps and sets the timer again.
+- It wakes a worker that sleeps. If none sleeps and none begins a new turn, it serves sockets and timers itself.
+- The claim no longer needs a second worker that sleeps: while a worker is awake, the timer is set, or a certain thread is about to set it, or the lookout is about to look.
+
+| Saves | |
+| --- | --- |
+| Rules | The watcher, the count of limits, the rest and the relief: 5 of 35 functions in duty.rs, 15 of 65 in marks.rs, about 120 lines and their part of the proof |
+| Wakes with single requests | The relief of a sleeper, counted at 0.10 to 0.14 for each reply |
+| Rule 3, the alarm | It would be the same thing |
+
+| Costs | |
+| --- | --- |
+| Under full load | A look each 1 ms where no worker sleeps with a limit today, about 0.6% of one processor. A tenth of that with a look each 10 ms while all are awake. Estimates |
+| One request in an idle process | One system call for the timer, and one wake of the lookout for nothing |
+| Work | The rules for sleeping are written and proved again, in place of step 1 and rule 3 together |
+
+Open is whether a wake of the lookout costs less than the timed sleeps that it replaces.
 
 ## Part 2: spare workers for tasks
 
@@ -69,16 +93,16 @@ The lookout is the one that can notice. If all workers are stuck, and a task or 
 | A deadlock of the program | Tasks that wait in a blocking way for tasks that have not run yet get free as long as spares are left. With more of them it stays a deadlock |
 | Tasks that may not move (`spawn_local`) | Wait for their worker, as today. One that is started on a spare keeps that spare alive |
 | Cost while nothing is blocked | None beyond part 1. Loops over the workers have to pass over the numbers that are not in use |
-| Proof | Workers that come and go. Today their number is fixed from the start to the shutdown. This is the largest part of the work |
+| Proof | Their number can be fixed from the start: a spare that does not run is a worker that sleeps, and only the lookout may wake it. Its thread starts when it is needed. New are that kind of sleep, and that a spare with tasks of its own does not leave. This follows from reading the rules and is not proved |
 
 ## Proposal
 
 | Step | Gain | Size, a guess |
 | --- | --- | --- |
-| **1. The lookout** | The new core is no longer worse than the present one in this case. **Needed before it can be the default** | About 150 lines and one new claim |
-| **2. Spare workers** | Something that neither the present core nor Tokio has without a call by the program | About 300 lines, and the proof for workers that come and go |
+| **1. The lookout,** as in part 1 or in the larger form | The new core is no longer worse than the present one in this case. **Needed before it can be the default** | About 150 lines and one new claim |
+| **2. Spare workers** | Something that neither the present core nor Tokio has without a call by the program | About 300 lines, and one more kind of sleep in the proof |
 
-Both would come after the [queues](task-core-queues.md). The alarm of [rule 3](task-core-balance.md) touches the same rules as the lookout, so the two should be designed together.
+Both would come after the [queues](task-core-queues.md). The alarm of [rule 3](task-core-balance.md) touches the same rules as the lookout, so the two should be designed together. The larger form is that.
 
 **How step 1 would be judged:** the two tests for blocked workers pass, a socket and a timer are served within 20 ms with 1, 2 and 8 blocked workers, and CPU and p99 of all other cells
 stay within 1.03, among them one request every 20 ms.
