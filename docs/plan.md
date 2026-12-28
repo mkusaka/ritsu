@@ -221,17 +221,18 @@ groups. Announce a large change here before it lands, and remove the row afterwa
 
 Open, inherited from the cloud group:
 
-- **Shared macros in ritsu's io, uring, runtime, fs, files and process** become plain functions with contracts, see
-  [the assessment](verus-layer.md) and [the guide](proof-guide.md). io waits for the decision on the task core.
-  Done in future, the channels, time, blocking, sync, verus-async and for the parts of verus-memory that a runtime uses. Those in runtime mostly serve
-  the present core, so they wait for that decision too. These stay:
+- **Shared macros in ritsu's io, uring and runtime** wait for the decision on the task core. exit_steps, freeze_steps,
+  reaper_steps, report_steps and scan_steps belong to uring. All others are plain functions
+  with contracts now, see [the assessment](verus-layer.md) and [the guide](proof-guide.md), except these:
 
   | Macro | Reason |
   | --- | --- |
   | `define_machine!` in machine.rs | It writes the program and its specification from one table |
   | `sticky_broadcast!` in cancellation.rs | Public, and over expressions of the caller |
-  | `arena_claim!`, `issue_id!`, `gate_steps!`, `token_steps!`, `worker_error_steps!`, those in commit.rs and queue_orders.rs | They take atomics, which each verifier calls in another way |
+  | `arena_claim!`, `issue_id!`, `gate_steps!`, `token_steps!`, `worker_error_steps!`, `park_atomic!`, `occupancy_steps!`, `poll_event_steps!`, those in commit.rs and queue_orders.rs | They take atomics, which each verifier calls in another way |
   | `visit_steps!` in primitives | The program takes any iterator and closures with state. Its proof covers a list and closures without, and returns a log |
+  | `buffer_steps!`, `position_steps!`, `cursor_release!`, `cursor_lease!` | Their proofs put a model in the place of a type, or a permission in the place of `drop` |
+  | `retry_cut!`, `close_channel!`, `cancel_retry!` | They take expressions of the caller, to run them under one lock |
   | `endpoint!`, `endpoints!` in the channels | They write the same Rust for both ends. No proof shares them |
   | All others in verus-memory | Only storage types without a user in a runtime have them, see [the list](#direction-from-2026-12-27) |
 
