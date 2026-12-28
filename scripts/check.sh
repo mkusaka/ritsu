@@ -57,7 +57,7 @@ case "${1:-all}" in
     cargo +stable clippy --workspace --all-targets --locked -- -D warnings
     cargo +stable nextest run --workspace --locked
     cargo +stable nextest run --locked -p ritsu --features diagnostics --test diagnostics --test diagnostics_hooks
-    cargo +stable nextest run --locked -p ritsu-core-proto --features diagnostics,test-clock --test diagnostics --test test_clock
+    cargo +stable nextest run --locked -p ritsu-core-proto --features counters,diagnostics,test-clock --test counters --test diagnostics --test test_clock
     cargo +stable nextest run --locked -p ritsu-compat --all-features
     # --doc overrides doctest = false. The examples of these sources run in ritsu.
     cargo +stable test --workspace --exclude ritsu-loom --exclude ritsu-shuttle --exclude ritsu-core-proto --exclude ritsu-core-loom --exclude ritsu-core-shuttle --features ritsu/process --doc --locked
