@@ -7,10 +7,13 @@ use std::{
 };
 
 const WORKERS: usize = 2;
+/// The numbers of tasks are below this.
+const SWEEP: u32 = 1 << 20;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 struct Ending {
     refuses: [bool; WORKERS],
+    ended: [bool; WORKERS],
     pinned_gone: [bool; WORKERS],
     /// By their number, with the worker that lists them.
     inside: BTreeMap<u32, usize>,
@@ -19,6 +22,9 @@ struct Ending {
 #[derive(Clone, Copy, Debug)]
 enum Op {
     Enter(u32, usize),
+    /// Work of the runtime itself comes and goes. Meanwhile it may hold up whoever waits, and it
+    /// must wake them.
+    Sweep(u32, usize),
     /// The oldest one that this client let in ends.
     Leave,
     /// One step of the refusal.
@@ -51,6 +57,8 @@ impl Spec for Ending {
                 self.inside.insert(id, worker);
                 Ret::Entered
             }
+            Op::Sweep(_, worker) if self.ended[worker] => Ret::Refused,
+            Op::Sweep(..) => Ret::Entered,
             Op::Leave => return self.resolve(op, &Ret::Left(None)),
             Op::Refuse(worker) => {
                 self.refuses[worker] = true;
@@ -65,7 +73,7 @@ impl Spec for Ending {
                 return (closed && self.inside.is_empty()).then_some(Ret::Ok);
             }
             Op::Cancel(worker, _) => {
-                self.refuses[worker] = true;
+                (self.refuses[worker], self.ended[worker]) = (true, true);
                 let here = self.inside.iter().filter(|(_, at)| **at == worker);
                 Ret::Cancelled(here.map(|(id, _)| *id).collect())
             }
@@ -93,7 +101,8 @@ impl Generate for Ending {
     fn op(&self, rng: &mut Rng, serial: u32) -> Op {
         let worker = rng.below(WORKERS);
         match rng.below(16) {
-            0..=4 => Op::Enter(serial, worker),
+            0..=3 => Op::Enter(serial, worker),
+            4 => Op::Sweep(serial, worker),
             5..=8 => Op::Leave,
             9 | 10 => Op::Refuse(worker),
             11 | 12 => Op::PinnedGone(worker),
@@ -135,6 +144,15 @@ check!(closing, Ending, lib = [ritsu_core_proto, ritsu_core_loom, ritsu_core_shu
                             Err(_) => Ret::Refused,
                         }
                     }
+                    Op::Sweep(id, worker) => {
+                        let member = Arc::new(self.ledger.payload(id + SWEEP));
+                        let place = self.rolls.with(worker, |roll| roll.admit(member, Kind::Sweep));
+                        let Ok(place) = place else { return Ret::Refused };
+                        let (member, toll) = self.rolls.with(worker, |roll| roll.leave(place));
+                        assert_eq!(member.expect("it is listed").value, id + SWEEP);
+                        self.bell.ring(toll);
+                        Ret::Entered
+                    }
                     Op::Leave => {
                         let first = {
                             let mut inside = self.inside.lock().unwrap();
@@ -168,7 +186,8 @@ check!(closing, Ending, lib = [ritsu_core_proto, ritsu_core_loom, ritsu_core_shu
                                 assert!(portion.len() <= most);
                                 let Some((place, _)) = portion.last() else { break };
                                 last = Some(*place);
-                                found.extend(portion.iter().map(|(_, member)| member.value));
+                                let ids = portion.iter().map(|(_, member)| member.value);
+                                found.extend(ids.filter(|id| *id < SWEEP));
                             }
                             (toll, found)
                         });

@@ -181,7 +181,7 @@ fn dropping_the_runtime_destroys_every_future_once() {
                 assert!(matches!(block_on(handle), Err(JoinError::Cancelled)));
             }
             let late = spawner.spawn(pending::<()>());
-            assert!(matches!(block_on(late), Err(JoinError::Cancelled)));
+            assert!(matches!(block_on(late), Err(JoinError::Closed)));
         }
     });
 }
@@ -269,7 +269,7 @@ fn a_runtime_dropped_by_its_own_task_ends() {
         send.send(runtime).unwrap();
         // The output exists before the worker notices the end.
         block_on(task).unwrap();
-        while !matches!(block_on(spawner.spawn(async {})), Err(JoinError::Cancelled)) {}
+        while !matches!(block_on(spawner.spawn(async {})), Err(JoinError::Closed)) {}
     });
 }
 

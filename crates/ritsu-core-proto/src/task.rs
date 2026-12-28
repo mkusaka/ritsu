@@ -40,17 +40,24 @@ pub enum JoinError {
     Full,
     /// The time of its scope is over. It was stopped, or it never started.
     Late,
+    /// Its runtime was shutting down, so it never started.
+    Closed,
 }
 
 impl JoinError {
     /// The task was aborted, or its runtime or the time of its scope ended.
     pub fn is_cancelled(&self) -> bool {
-        matches!(self, Self::Cancelled | Self::Late)
+        matches!(self, Self::Cancelled | Self::Late | Self::Closed)
     }
 
     /// The time of its scope is over.
     pub fn is_late(&self) -> bool {
         matches!(self, Self::Late)
+    }
+
+    /// It was spawned after a shutdown of its runtime had begun. No later spawn there succeeds.
+    pub fn is_closed(&self) -> bool {
+        matches!(self, Self::Closed)
     }
 
     /// The task panicked.
@@ -83,6 +90,7 @@ impl fmt::Debug for JoinError {
             Self::Panicked(panic) => panic.fmt(f),
             Self::Full => f.write_str("Full"),
             Self::Late => f.write_str("Late"),
+            Self::Closed => f.write_str("Closed"),
         }
     }
 }
@@ -94,6 +102,7 @@ impl fmt::Display for JoinError {
             Self::Panicked(panic) => fmt::Display::fmt(panic, f),
             Self::Full => f.write_str("the scope of the task was full"),
             Self::Late => f.write_str("the time of the scope of the task is over"),
+            Self::Closed => f.write_str("the runtime of the task is shutting down"),
         }
     }
 }

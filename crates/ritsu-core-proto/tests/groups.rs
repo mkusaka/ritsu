@@ -83,7 +83,7 @@ impl Gate {
 }
 
 fn cancelled<T>(result: &Result<T, JoinError>) -> bool {
-    matches!(result, Err(JoinError::Cancelled))
+    matches!(result, Err(error) if error.is_cancelled())
 }
 
 #[test]

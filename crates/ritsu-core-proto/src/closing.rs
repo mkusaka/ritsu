@@ -6,7 +6,7 @@
 //! | Step | Rule |
 //! | --- | --- |
 //! | Refuse | All workers refuse, one after another. This comes before anything is cancelled, or the place of a cancelled task would go to a new one |
-//! | Wait | Until each roll was seen done. A roll that is done stays so, and nobody has to hold all locks at once |
+//! | Wait | Until each roll was seen done. No task of a user is listed there after that, so nobody has to hold all locks at once |
 //! | End | Each worker cancels what its own roll still lists, in portions |
 //!
 //! - **An accepted task is waited for,** because the roll refuses it or lists it, under one lock.
@@ -15,8 +15,9 @@
 //! - **The lock of the bell comes before that of a roll.** So nobody rings with the latter in hand.
 //! - Any number of threads can end the runtime at once. Each does all steps itself.
 //! - While the workers begin to refuse, one can refuse a spawn and another still accept the next.
-//! - Work of the runtime itself, a [`Kind::Sweep`], is accepted until the worker ends. The wait can
-//!   miss it, but then no task of a user is left either.
+//! - Work of the runtime itself, a [`Kind::Sweep`], is accepted until the worker ends, also at a roll
+//!   that was done. The wait can miss it, but then no task of a user is left either.
+//! - The refusal counts the list of each worker once, under its lock.
 use crate::{
     slab::Slab,
     sys::sync::{
@@ -24,15 +25,17 @@ use crate::{
             AtomicU8,
             Ordering::{Relaxed, SeqCst},
         },
-        Mutex,
+        Condvar, Mutex,
     },
     task::{call, discard},
 };
 use std::{
     collections::BTreeMap,
     future::Future,
-    pin::Pin,
-    task::{Context, Poll, Waker},
+    pin::{pin, Pin},
+    sync::Arc,
+    task::{Context, Poll, Wake, Waker},
+    time::Instant,
 };
 
 /// How far the end of a runtime is.
@@ -142,7 +145,7 @@ impl<T: Clone> Roll<T> {
     pub fn refuse(&mut self) -> Toll {
         if !self.refusing {
             self.refusing = true;
-            self.left = self.live.iter().count();
+            self.left = self.count();
         }
         self.toll()
     }
@@ -160,7 +163,18 @@ impl<T: Clone> Roll<T> {
         self.toll()
     }
 
-    /// No task is left, and none comes.
+    fn count(&self) -> usize {
+        let (mut count, mut place) = (0, 0);
+        while place < self.live.places() {
+            if self.live.get(place).is_some() {
+                count += 1;
+            }
+            place += 1;
+        }
+        count
+    }
+
+    /// Nothing is left, and no task of a user comes any more.
     pub fn is_done(&self) -> bool {
         self.refusing && self.pinned_gone && self.left == 0
     }
@@ -172,11 +186,15 @@ impl<T: Clone> Roll<T> {
     /// The next ones to cancel, in the order of their places, behind `last`. After [`Self::end`]
     /// this reaches all.
     pub fn portion(&self, last: Option<u32>, most: usize) -> Vec<(u32, T)> {
-        self.live
-            .behind(last)
-            .take(most)
-            .map(|(place, member)| (place, member.clone()))
-            .collect()
+        let mut found = Vec::new();
+        let mut place = last.map_or(0, |last| last + 1);
+        while found.len() < most && place < self.live.places() {
+            if let Some(member) = self.live.get(place) {
+                found.push((place, member.clone()));
+            }
+            place += 1;
+        }
+        found
     }
 }
 
@@ -297,6 +315,41 @@ impl<D> Drop for Done<'_, D> {
         if let Some(number) = self.number {
             let old = self.bell.0.lock().unwrap().wakers.remove(&number);
             discard(old);
+        }
+    }
+}
+
+/// Not the token of the thread, because an executor around it may rely on that.
+#[derive(Default)]
+struct Alert(Mutex<bool>, Condvar);
+impl Wake for Alert {
+    fn wake(self: Arc<Self>) {
+        *self.0.lock().unwrap() = true;
+        self.1.notify_one();
+    }
+}
+
+/// Block this thread until every roll is done or this moment has come. Call [`refuse`] first.
+pub fn wait(rolls: &impl Rolls, bell: &Bell, deadline: Option<Instant>) {
+    let alert = Arc::new(Alert::default());
+    let waker = Waker::from(alert.clone());
+    let mut done = pin!(done(rolls, bell));
+    while done
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending()
+    {
+        let mut rung = alert.0.lock().unwrap();
+        while !std::mem::take(&mut *rung) {
+            let Some(deadline) = deadline else {
+                rung = alert.1.wait(rung).unwrap();
+                continue;
+            };
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            rung = alert.1.wait_timeout(rung, left).unwrap().0;
         }
     }
 }

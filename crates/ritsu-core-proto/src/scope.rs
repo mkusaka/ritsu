@@ -560,7 +560,7 @@ impl Spawner {
                 };
                 return match seat {
                     Ok(seat) => self.spawn_seated(future, None, seat),
-                    // The runtime has ended, and cancels it.
+                    // The runtime refuses it.
                     Err(_) => self.spawn(future),
                 };
             };
@@ -570,6 +570,7 @@ impl Spawner {
             };
             match scope.reserve().await {
                 Ok(permit) => permit.spawn(future),
+                Err(_) if !self.is_open() => Handle::refused(JoinError::Closed),
                 Err(_) => Handle::refused(JoinError::Full),
             }
         }

@@ -8,6 +8,9 @@ direct  crates/ritsu-check/src/sequence.rs wake
 direct  crates/ritsu-check/src/sim.rs stop
 direct  crates/ritsu-check/src/subject.rs drop
 direct  crates/ritsu-check/src/subject.rs payload
+direct  crates/ritsu-core-proto/src/closing.rs drop
+direct  crates/ritsu-core-proto/src/closing.rs poll
+direct  crates/ritsu-core-proto/src/closing.rs raise
 direct  crates/ritsu-core-proto/src/driver.rs close
 direct  crates/ritsu-core-proto/src/marks.rs add
 direct  crates/ritsu-core-proto/src/marks.rs aim
@@ -50,11 +53,10 @@ direct  crates/ritsu-core-proto/src/room.rs poll
 direct  crates/ritsu-core-proto/src/room.rs refill
 direct  crates/ritsu-core-proto/src/room.rs settle
 direct  crates/ritsu-core-proto/src/room.rs try_take
-direct  crates/ritsu-core-proto/src/runtime.rs close
 direct  crates/ritsu-core-proto/src/runtime.rs count
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
 direct  crates/ritsu-core-proto/src/runtime.rs drop
-direct  crates/ritsu-core-proto/src/runtime.rs end
+direct  crates/ritsu-core-proto/src/runtime.rs finish
 direct  crates/ritsu-core-proto/src/runtime.rs give
 direct  crates/ritsu-core-proto/src/runtime.rs hand_or_keep
 direct  crates/ritsu-core-proto/src/runtime.rs list_pinned

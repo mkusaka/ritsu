@@ -65,6 +65,7 @@ fn the_end_races_with_a_spawn() {
         let other = thread::spawn(move || spawner.spawn(std::future::pending::<()>()));
         drop(runtime);
         let task = other.join().unwrap();
-        assert!(matches!(block_on(task), Err(JoinError::Cancelled)));
+        let end = block_on(task).unwrap_err();
+        assert!(matches!(end, JoinError::Cancelled | JoinError::Closed));
     });
 }

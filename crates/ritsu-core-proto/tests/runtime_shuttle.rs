@@ -235,7 +235,8 @@ fn closing(mut rng: Rng) {
     });
     drop(runtime);
     let late = other.join().unwrap();
-    assert!(matches!(block_on(late), Err(JoinError::Cancelled)));
+    let late = block_on(late).unwrap_err();
+    assert!(matches!(late, JoinError::Cancelled | JoinError::Closed));
     for task in tasks {
         // It ended or it was cancelled. Both have to be reported.
         let _ = block_on(task);

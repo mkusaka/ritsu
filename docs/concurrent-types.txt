@@ -61,6 +61,7 @@ time/rate.rs  RateLimiter  check rate::rate
 uring.rs  Completion, Rejected, Operation, Handle, Recovery  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 uring.rs  Driver, RecoveryDetails, RecoveryStatus, Retirement  none 2026-12-28 Open. Needs a simulated driver, and the present driver cannot use one
 uring/budget.rs  RingBudget  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
+core/closing.rs  Phase, Roll, Toll, Alone, Bell, Done  check closing_check::closing
 core/group.rs  JoinSet  check group_check::join_set
 core/group.rs  TaskGroup, DetachOnDrop  none 2026-12-28 Each belongs to one task. tests/groups.rs runs them, and tests/task_loom.rs an abandoned wait
 core/readiness.rs  Readiness, Seen, Signs, Ticket  check readiness_check::receivers

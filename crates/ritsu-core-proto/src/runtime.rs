@@ -10,9 +10,12 @@
 //! | A worker that sleeps or wakes up looks at the others once in a millisecond and takes any waiting task. A busy one helps a worker that is in the same turn as at the last look | `Shared::patrol` |
 //! | No thread holds two queue locks, and none runs code of a user | everywhere |
 //!
-//! A worker that ends hands everything over first. See `Shared::retire`.
+//! A worker that ends hands everything over first. See `Shared::retire`. The end of the whole runtime
+//! has the steps R, W, F, D and E of `docs/task-core-prototype.md`, and the rules are in
+//! `closing`.
 use crate::{
     base::budget,
+    closing::{self, Bell, Kind, Phase, Roll, Rolls, Stage, Toll},
     driver::{Driver, Scratch},
     duty::{Duty, Note, Sleeper},
     marks::{Attend, Empty, Me, Pile, Queued, RingAt},
@@ -25,10 +28,7 @@ use crate::{
     sys::{
         self,
         sync::{
-            atomic::{
-                AtomicBool, AtomicU32, AtomicUsize,
-                Ordering::{Relaxed, SeqCst},
-            },
+            atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed},
             Arc, Condvar, Mutex, MutexGuard,
         },
     },
@@ -54,6 +54,8 @@ pub use inspect::Inventory;
 const HAUL: usize = 32;
 /// Events taken from the kernel at once.
 const BATCH: usize = 128;
+/// Tasks that a worker cancels at its end without a pause.
+const PORTION: usize = if cfg!(ritsu_model) { 2 } else { 64 };
 /// Turns after which a worker without sockets and timers reads the clock.
 const READ_CLOCK: u32 = 32;
 /// A busy worker looks for events after this many turns or this time, whichever is
@@ -216,6 +218,9 @@ pub(crate) struct Home {
     pub(crate) shared: Arc<Shared>,
 }
 
+/// What was in the list, and whether a shutdown has to hear of it.
+type Forgotten = Option<(Option<Reference<Header>>, Toll)>;
+
 #[derive(Default)]
 struct Queue {
     movable: VecDeque<Runnable<Header>>,
@@ -227,9 +232,7 @@ struct Queue {
     /// Whose turn it is if both queues have tasks.
     pinned_next: bool,
     /// Every task spawned here that has not ended, wherever it is.
-    live: Slab<Reference<Header>>,
-    /// No spawn is accepted any more.
-    closing: bool,
+    roll: Roll<Reference<Header>>,
     /// The worker has ended. Nothing can be queued any more.
     closed: bool,
 }
@@ -253,7 +256,8 @@ pub(crate) struct Shared {
     pub(crate) driver: Driver,
     /// The next worker for a task from outside.
     turn: AtomicUsize,
-    closing: AtomicBool,
+    phase: Phase,
+    bell: Bell,
     /// A sleeper wakes up now and then to look for stuck workers.
     watch: Option<Duration>,
     haul: usize,
@@ -298,6 +302,8 @@ struct Current {
     /// All pinned tasks of this worker that have not ended.
     pinned_live: RefCell<Slab<Reference<Header>>>,
     pinned_count: Cell<usize>,
+    /// W1 is done.
+    told: Cell<bool>,
     /// While events are delivered: how many movable tasks they have put into the own queue.
     woken: Cell<Option<usize>>,
     home: Arc<Home>,
@@ -362,6 +368,11 @@ pub(crate) fn nearest() -> io::Result<(Arc<Home>, Option<usize>)> {
 }
 
 impl Current {
+    /// Whether W1 is next, once the runtime refuses.
+    fn may_tell(&self) -> bool {
+        !self.told.get() && self.pinned_count.get() == 0
+    }
+
     fn list_pinned(&self, task: &Runnable<Header>) {
         let slot = self.pinned_live.borrow_mut().insert(task.reference());
         self.pinned_count.set(self.pinned_count.get() + 1);
@@ -435,8 +446,10 @@ impl Queue {
         taken
     }
 
-    fn forget(&mut self, slot: u32) -> Option<Reference<Header>> {
-        self.live.remove(slot)
+    /// F1: a task has ended. Ring for the toll after the lock, and drop the reference.
+    #[must_use = "a waiting shutdown would not hear of it"]
+    fn forget(&mut self, slot: Option<u32>) -> Forgotten {
+        slot.map(|slot| self.roll.leave(slot))
     }
 }
 
@@ -527,6 +540,8 @@ impl Schedule for Header {
     fn aborted(&self) -> JoinError {
         match &self.limit {
             Some(limit) if limit.is_over() => JoinError::Late,
+            // The runtime has refused it.
+            _ if self.slot.load(Relaxed) == UNLISTED => JoinError::Closed,
             _ => JoinError::Cancelled,
         }
     }
@@ -587,20 +602,26 @@ impl Home {
 
     fn forget(&self, place: u32) {
         let worker = &self.shared.workers[self.worker];
-        // The reference is dropped after the lock.
-        let _reference = worker.lock().queue.forget(place);
+        let forgotten = worker.lock().queue.forget(Some(place));
+        self.shared.forgotten(forgotten);
     }
 }
 
 /// A worker between the steps in `duty`.
 struct Asleep<'a> {
     shared: &'a Shared,
+    current: &'a Current,
     own: &'a mut Own,
 }
 
 impl Sleeper for Asleep<'_> {
     fn ends(&mut self) -> bool {
-        self.shared.closing.load(SeqCst)
+        match self.shared.phase.now() {
+            Stage::Open => false,
+            // It has to do W1 first. Then it can sleep like before.
+            Stage::Refusing => self.current.may_tell(),
+            Stage::Ending => true,
+        }
     }
 
     fn has_work(&mut self, _: &mut Me) -> bool {
@@ -1076,11 +1097,9 @@ impl Shared {
             pinned_turn = next.is_none();
             let mut left = worker.movable.load(Relaxed);
             if next.is_none() || again.is_some() {
-                // Declared before the lock, so dropped after it: a value may be in there.
-                let _reference;
+                let forgotten;
                 let mut locked = worker.lock();
-                let ended = current.ended.take();
-                _reference = ended.and_then(|place| locked.queue.forget(place));
+                forgotten = locked.queue.forget(current.ended.take());
                 if let Some(task) = again.take() {
                     locked.push(task).by_itself();
                 }
@@ -1088,19 +1107,25 @@ impl Shared {
                     next = locked.queue.pop();
                 }
                 left = locked.queue.movable();
+                drop(locked);
+                self.forgotten(forgotten);
             }
             if next.is_none() {
                 next = current.pop_pinned();
             }
             // Not before the look, which runs wakers. One that blocks can end after a shutdown has
             // given this worker up, and then nothing may be polled any more.
-            if self.closing.load(Relaxed) {
+            if !self.phase.seems_open() && self.has_to_end(current) {
                 again = next;
                 break;
             }
             let Some(task) = next else {
                 if !self.search(place) {
-                    let mut sleeper = Asleep { shared: self, own };
+                    let mut sleeper = Asleep {
+                        shared: self,
+                        current,
+                        own,
+                    };
                     self.driver.duty.sleep(place, &mut sleeper);
                     // The sleep was a look as well.
                     (turns, looked) = (0, sys::time::now());
@@ -1137,11 +1162,21 @@ impl Shared {
         let me = own.me;
         let worker = &self.workers[me];
         self.driver.duty.found(place);
-        let mut locked = worker.lock();
-        locked.queue.closing = true;
-        let live: Vec<_> = locked.queue.live.iter().cloned().collect();
-        drop(locked);
-        live.into_iter().for_each(Reference::abort);
+        // E3. Nothing gets into the list after this.
+        let (toll, mut portion) = {
+            let roll = &mut worker.lock().queue.roll;
+            (roll.end(), roll.portion(None, PORTION))
+        };
+        self.bell.ring(toll);
+        // In portions, because others need the lock to end their tasks.
+        while let Some(&(last, _)) = portion.last() {
+            let more = portion.len() == PORTION;
+            portion.into_iter().for_each(|(_, task)| task.abort());
+            if !more {
+                break;
+            }
+            portion = worker.lock().queue.roll.portion(Some(last), PORTION);
+        }
         let live: Vec<_> = current.pinned_live.borrow().iter().cloned().collect();
         live.into_iter().for_each(Reference::abort);
         loop {
@@ -1149,12 +1184,15 @@ impl Shared {
                 .turns
                 .store(worker.turns.load(Relaxed).wrapping_add(1), Relaxed);
             let mut locked = worker.lock();
-            let ended = current.ended.take();
-            let _reference = ended.and_then(|place| locked.queue.forget(place));
+            let forgotten = locked.queue.forget(current.ended.take());
             let next = current.pop_pinned().or_else(|| locked.queue.pop());
             let done = next.is_none() && current.pinned_count.get() == 0;
             locked.queue.closed = done;
+            // W1, if somebody cancels the tasks while another thread still waits for them.
+            let toll = done.then(|| locked.queue.roll.tell_pinned_gone());
             drop(locked);
+            self.forgotten(forgotten);
+            toll.into_iter().for_each(|toll| self.bell.ring(toll));
             match next {
                 // Every task was aborted. One from another worker may still be polled.
                 Some(task) => {
@@ -1163,7 +1201,11 @@ impl Shared {
                 }
                 None if done => break,
                 None => {
-                    let mut sleeper = Asleep { shared: self, own };
+                    let mut sleeper = Asleep {
+                        shared: self,
+                        current,
+                        own,
+                    };
                     self.driver.duty.sleep_at_end(place, &mut sleeper);
                 }
             }
@@ -1179,15 +1221,80 @@ impl Shared {
         self.end.notify_all();
     }
 
-    fn close(&self) {
-        self.closing.store(true, SeqCst);
+    /// F2, after the lock.
+    #[inline]
+    fn forgotten(&self, forgotten: Forgotten) {
+        if let Some((reference, toll)) = forgotten {
+            self.bell.ring(toll);
+            drop(reference);
+        }
+    }
+
+    /// The runtime ends. W1, or true if this worker has to stop. Not inline, because with this in
+    /// the loop each turn took 35 instructions more.
+    #[cold]
+    #[inline(never)]
+    fn has_to_end(&self, current: &Current) -> bool {
+        let ends = self.phase.now() == Stage::Ending;
+        if !ends {
+            self.tell_pinned_gone(current);
+        }
+        ends
+    }
+
+    /// W1. This worker has seen the refusal, so its next pinned spawn sees it as well.
+    fn tell_pinned_gone(&self, current: &Current) {
+        if current.may_tell() {
+            current.told.set(true);
+            let worker = &self.workers[current.home.worker];
+            let toll = worker.lock().queue.roll.tell_pinned_gone();
+            self.bell.ring(toll);
+        }
+    }
+
+    /// R1 to R3: accept no task any more. Those that are there go on. Can be repeated, and whoever
+    /// ends the runtime does all of it.
+    fn refuse(&self) {
+        // R1
+        self.phase.raise(Stage::Refusing);
+        // R2
+        closing::refuse(self, &self.bell);
+        // R3. Whoever waits for a place gets an error.
         if let Some(seats) = &self.seats {
-            // Whoever waits for a place gets an error.
             seats.close();
         }
+    }
+
+    /// D: wait until all tasks are done, up to this moment.
+    fn drain(&self, deadline: Option<Instant>) {
+        self.refuse();
+        // R4. Each worker has to do W1.
+        self.unpark_all();
+        closing::wait(self, &self.bell, deadline);
+    }
+
+    fn close(&self) {
+        // E1. A task that is cancelled gives its place back, and nobody may get that.
+        self.refuse();
+        // E2
+        self.phase.raise(Stage::Ending);
+        self.unpark_all();
+    }
+
+    fn unpark_all(&self) {
         for worker in 0..self.workers.len() {
             self.driver.unpark(worker);
         }
+    }
+}
+
+impl Rolls for Shared {
+    type Member = Reference<Header>;
+    fn count(&self) -> usize {
+        self.workers.len()
+    }
+    fn with<R>(&self, at: usize, use_it: impl FnOnce(&mut Roll<Self::Member>) -> R) -> R {
+        use_it(&mut self.workers[at].lock().queue.roll)
     }
 }
 
@@ -1227,8 +1334,9 @@ impl Spawner {
     }
 
     /// Start a task. On a worker of this runtime it stays there until that is busy with
-    /// something else. After the shutdown it is cancelled at once.
+    /// something else.
     ///
+    /// Once a shutdown has begun, it never starts and ends with [`JoinError::Closed`].
     /// If its scope or the runtime is full, it never starts and ends with [`JoinError::Full`].
     pub fn spawn<F>(&self, future: F) -> Handle<F::Output>
     where
@@ -1242,10 +1350,10 @@ impl Spawner {
             return Handle::refused(refusal);
         }
         let (home, here) = self.home_near(current.as_deref());
-        let Some(seated) = self.admit(home, limit.as_deref()) else {
-            return Handle::refused(JoinError::Full);
-        };
-        self.start(future, home, here, limit, seated)
+        match self.admit(home, limit.as_deref()) {
+            Ok(seated) => self.start(future, home, here, limit, seated, Kind::Task),
+            Err(refusal) => Handle::refused(refusal),
+        }
     }
 
     /// Start a task that belongs to no scope and needs no place in the runtime. For work of the
@@ -1257,7 +1365,7 @@ impl Spawner {
     {
         let current = current();
         let (home, here) = self.home_near(current.as_deref());
-        self.start(future, home, here, None, false)
+        self.start(future, home, here, None, false, Kind::Sweep)
     }
 
     #[cfg(feature = "test-clock")]
@@ -1289,8 +1397,9 @@ impl Spawner {
         &self.0[next]
     }
 
-    /// Start a task whose place in its scope is already taken. If the runtime is full, the place
-    /// goes back and the future too.
+    /// Start a task whose place in its scope is already taken. If the runtime is full or refuses, the
+    /// place goes back and the future too. If a shutdown begins just now, then the future is dropped and the
+    /// handle says so.
     pub(crate) fn spawn_charged<F>(
         &self,
         future: F,
@@ -1303,8 +1412,17 @@ impl Spawner {
         let current = current();
         let (home, here) = self.home_near(current.as_deref());
         match self.admit(home, Some(&limit)) {
-            Some(seated) => Ok(self.start(future, home, here, Some(limit), seated)),
-            None => Err(future),
+            Ok(seated) if self.is_open() => {
+                Ok(self.start(future, home, here, Some(limit), seated, Kind::Task))
+            }
+            Ok(seated) => {
+                if seated {
+                    home.leave_seat();
+                }
+                limit.give_back();
+                Err(future)
+            }
+            Err(_) => Err(future),
         }
     }
 
@@ -1323,7 +1441,7 @@ impl Spawner {
         let (home, here) = self.home_near(current.as_deref());
         // From here on the task has it.
         seat.keep();
-        self.start(future, home, here, limit, true)
+        self.start(future, home, here, limit, true, Kind::Task)
     }
 
     /// Wait for the place of one task in the runtime.
@@ -1352,24 +1470,29 @@ impl Spawner {
         (home, here.is_some())
     }
 
-    /// Whether a task may start there. True if it has a place in the runtime, and false if it needs
-    /// none, because there is no limit or the runtime ends and cancels it. If the runtime is full, this returns None and gives
-    /// the place in the scope back.
+    /// Whether a task may start there. True if it has a place in the runtime, and false if there is no
+    /// limit. If not, this gives the place in the scope back.
     #[inline]
-    fn admit(&self, home: &Home, limit: Option<&Limit>) -> Option<bool> {
+    fn admit(&self, home: &Home, limit: Option<&Limit>) -> Result<bool, JoinError> {
         if self.shared().seats.is_none() {
-            return Some(false);
+            return Ok(false);
         }
         if home.take_seat() {
-            return Some(true);
-        }
-        if self.shared().closing.load(SeqCst) {
-            return Some(false);
+            return Ok(true);
         }
         if let Some(limit) = limit {
             limit.give_back();
         }
-        None
+        Err(if self.is_open() {
+            JoinError::Full
+        } else {
+            JoinError::Closed
+        })
+    }
+
+    /// Whether no shutdown has begun.
+    pub(crate) fn is_open(&self) -> bool {
+        self.shared().phase.now() == Stage::Open
     }
 
     fn start<F>(
@@ -1379,6 +1502,7 @@ impl Spawner {
         here: bool,
         limit: Option<std::sync::Arc<Limit>>,
         seated: bool,
+        kind: Kind,
     ) -> Handle<F::Output>
     where
         F: Future + Send + 'static,
@@ -1400,12 +1524,14 @@ impl Spawner {
         let reference = task.reference();
         let worker = &shared.workers[home.worker];
         let mut locked = worker.lock();
-        if locked.queue.closing {
-            drop(locked);
-            drop(task);
-            return handle;
-        }
-        let slot = locked.queue.live.insert(reference);
+        let slot = match locked.queue.roll.admit(reference, kind) {
+            Ok(slot) => slot,
+            Err(reference) => {
+                drop(locked);
+                drop((reference, task));
+                return handle;
+            }
+        };
         task.header().slot.store(slot, Relaxed);
         shared.probe.gained();
         let queued = locked.push(task);
@@ -1449,6 +1575,10 @@ where
     F::Output: Send + 'static,
 {
     let current = current().expect("spawn_local needs a worker");
+    // Read on the worker that does W1. So after that this is not open.
+    if !current.home.shared.phase.seems_open() {
+        return Handle::refused(JoinError::Closed);
+    }
     let limit = current.limit.borrow().clone();
     if let Some(refusal) = limit.as_ref().and_then(|limit| limit.refuses()) {
         return Handle::refused(refusal);
@@ -1465,7 +1595,6 @@ where
         drop(task);
         return handle;
     }
-    // During the end of the worker as well. It destroys what is queued.
     current.list_pinned(&task);
     current.home.shared.probe.gained();
     current.push_pinned(task);
@@ -1645,7 +1774,8 @@ impl Builder {
             workers: (0..self.workers).map(Worker::new).collect(),
             driver: Driver::new(self.workers, duty)?,
             turn: AtomicUsize::new(0),
-            closing: AtomicBool::new(false),
+            phase: Phase::default(),
+            bell: Bell::default(),
             watch: self.watch,
             haul: self.haul,
             batch: self.batch,
@@ -1700,6 +1830,7 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
         pinned: RefCell::default(),
         pinned_live: RefCell::default(),
         pinned_count: Cell::new(0),
+        told: Cell::new(false),
         woken: Cell::new(None),
         home,
         homes,
@@ -1754,46 +1885,93 @@ impl Runtime {
         enter(Some(self.spawner.0.clone()), future)
     }
 
-    /// Cancel all tasks and wait for the workers for at most this time. A worker that
-    /// is still inside code of a user is reported, and its thread is left alone.
+    /// Refuse new tasks, cancel all others and wait for the workers for at most this time.
+    ///
+    /// A worker cannot be stopped inside a poll or a destructor. If one is still there at the end of
+    /// the time, it is reported and its thread is left alone. When that call returns, the
+    /// worker begins no other poll, destroys what it has and ends. Until then the tasks in its
+    /// queue stay, and their handles wait.
+    ///
+    /// On a worker of this runtime this neither waits for that worker nor reports it. It ends after
+    /// the present poll.
     pub fn shutdown(mut self, limit: Duration) -> Result<(), Stuck> {
-        self.end(Some(limit))
+        // Before anything else, because the first steps call wakers.
+        let deadline = deadline(limit);
+        self.spawner.shared().close();
+        self.finish(deadline)
     }
 
-    fn end(&mut self, limit: Option<Duration>) -> Result<(), Stuck> {
+    /// Refuse new tasks, cancel all others and wait for nothing. The workers end by themselves, as
+    /// one that [`Self::shutdown`] has left alone. For the end of a runtime inside of a task.
+    pub fn shutdown_background(mut self) {
+        self.spawner.shared().close();
+        self.threads.clear();
+    }
+
+    /// Refuse new tasks and let those that are there go on for at most `grace`. Then cancel the rest
+    /// and wait for the workers for at most `limit`.
+    ///
+    /// - Everybody is refused, also a task that is still running. Its spawn ends with
+    ///   [`JoinError::Closed`], and [`Scope::try_spawn`](crate::scope::Scope::try_spawn) returns the
+    ///   future. Whoever waits for a place gets the same error.
+    /// - A task that was accepted before runs, also if it has not begun yet. This includes
+    ///   [local](crate::local) tasks. The call goes on as soon as all are done.
+    /// - A task that never ends takes the whole grace. To ask tasks to end, cancel a
+    ///   `CancellationToken` first. A supervisor whose children fail tries to start them again until
+    ///   then, so stop it as well.
+    /// - The second part and the error are those of [`Self::shutdown`].
+    ///
+    /// # Panics
+    /// On a worker of the same runtime, whose task would wait for itself. Then the runtime ends as if
+    /// it was dropped.
+    pub fn shutdown_graceful(mut self, grace: Duration, limit: Duration) -> Result<(), Stuck> {
+        assert!(
+            self.own_worker().is_none(),
+            "shutdown_graceful on a worker of the same runtime"
+        );
+        let end = deadline(grace);
         let shared = self.spawner.shared();
+        shared.drain(end);
+        let end = deadline(limit);
         shared.close();
-        if let Some(current) = current() {
-            if std::ptr::eq(&*current.home.shared, shared) {
-                // A worker cannot wait for itself. All of them end once this task returns.
-                self.threads.clear();
-                let workers = vec![current.home.worker];
-                return Err(Stuck::new(workers, shared));
-            }
-        }
-        let started = self.threads.len();
-        // A limit that is too long for the clock is none.
-        let deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
+        self.finish(end)
+    }
+
+    /// The number of the current thread, if it is a worker of this runtime. Also inside of a `block_on`.
+    fn own_worker(&self) -> Option<usize> {
+        let own = sys::thread::current().id();
+        let is_own = |thread: &Option<sys::thread::JoinHandle<()>>| {
+            thread.as_ref().is_some_and(|it| it.thread().id() == own)
+        };
+        self.threads.iter().position(is_own)
+    }
+
+    /// E4: wait for all workers except the current thread.
+    fn finish(&mut self, deadline: Option<Instant>) -> Result<(), Stuck> {
+        let shared = self.spawner.shared();
+        let own = self.own_worker();
+        let others = (0..self.threads.len()).filter(|&worker| Some(worker) != own);
         let mut ended = shared.ended.lock().unwrap();
-        while ended.len() < started {
+        let stuck = loop {
+            let running = others.clone().filter(|worker| !ended.contains(worker));
+            let running: Vec<_> = running.collect();
+            if running.is_empty() {
+                break running;
+            }
             let Some(deadline) = deadline else {
                 ended = shared.end.wait(ended).unwrap();
                 continue;
             };
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                break;
+                break running;
             }
             ended = shared.end.wait_timeout(ended, left).unwrap().0;
-        }
-        let ended = ended.clone();
-        let mut stuck = Vec::new();
+        };
+        drop(ended);
         for (worker, thread) in self.threads.drain(..).enumerate() {
-            let Some(thread) = thread else { continue };
-            if ended.contains(&worker) {
-                let _ = thread.join();
-            } else {
-                stuck.push(worker);
+            if Some(worker) != own && !stuck.contains(&worker) {
+                let _ = thread.map(sys::thread::JoinHandle::join);
             }
         }
         if stuck.is_empty() {
@@ -1804,10 +1982,16 @@ impl Runtime {
     }
 }
 
+/// A limit that is too long for the clock is none.
+fn deadline(limit: Duration) -> Option<Instant> {
+    Instant::now().checked_add(limit)
+}
+
 impl Drop for Runtime {
     fn drop(&mut self) {
         if !self.threads.is_empty() {
-            let _ = self.end(None);
+            self.spawner.shared().close();
+            let _ = self.finish(None);
         }
     }
 }

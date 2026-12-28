@@ -348,9 +348,9 @@ fn the_end_of_the_runtime_leaves_nobody_waiting() {
     let mut wait = pin!(scope.spawn_wait(async {}));
     assert!(poll(wait.as_mut()).is_pending());
     runtime.shutdown(LIMIT).unwrap();
-    // The task that had the place is gone, so the next one gets it and is cancelled at once.
+    // The task that had the place is gone, so the next one gets it, and the runtime refuses it.
     let late = block_on(wait).unwrap();
-    assert!(matches!(block_on(late), Err(JoinError::Cancelled)));
+    assert!(matches!(block_on(late), Err(JoinError::Closed)));
     assert!(matches!(block_on(held), Err(JoinError::Cancelled)));
     assert_eq!(scope.used().tasks, Some(0));
 }

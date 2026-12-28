@@ -211,8 +211,8 @@ the other.
 | Case | Behaviour |
 | --- | --- |
 | `block_on` inside a task | The worker counts as blocked. What the inner future starts goes to all workers in turn, and others take the tasks of this one. With a single worker it can wait forever |
-| Runtime dropped by its own task | All tasks end once that task returns |
-| Stuck worker at shutdown | Reported by number. Its tasks end when it comes back |
+| Runtime dropped by its own task | The other workers end at once, and this one after that poll. See [shutdown](#shutdown) |
+| Stuck worker at shutdown | Reported by number. The tasks in its queue end when it comes back |
 | Thread-local values | They can change at each await of a movable task. Libraries that keep one across an await need `spawn_local` |
 
 ### Why the p99 with 1,000 connections was high
@@ -386,6 +386,72 @@ the limit is large enough. That is by the rules and not measured.
 | [room_loom.rs](../crates/ritsu-core-proto/tests/room_loom.rs) | The eighth: a refusal after two looks without comparing the returns. It needs a place that moves three times |
 | A test in room.rs | The ninth, which only costs time: the words stay stopped after a wait |
 | [limit.rs](../crates/ritsu-core-proto/tests/limit.rs) | Who takes and returns a place: ends, aborts, scopes, waits that are dropped, shutdown, a supervisor |
+
+## Shutdown
+
+The end of a runtime is that of a scope around all its tasks. The forms mean what they mean in `ritsu`.
+
+| Form | What it does |
+| --- | --- |
+| `shutdown_graceful(grace, limit)` | Refuses new tasks, lets the others go on for the grace, then as the next one |
+| `shutdown(limit)` | Refuses, cancels all tasks and waits for the workers. A worker inside of a poll at the end of the limit is reported and left alone |
+| `shutdown_background()` | Refuses, cancels and waits for nothing |
+| Drop of the runtime | As `shutdown` without a limit |
+
+- **Refused** is every spawn after the call has begun, also that of a running task and of a [local](../crates/ritsu-core-proto/src/local.rs)
+  task. The handle ends with `JoinError::Closed`. `try_spawn` of a scope gives the future back, except if the shutdown begins during
+  that call.
+- **Waited for** is every task that was accepted, also if it has not begun, and every local task.
+- On a worker of the same runtime `shutdown` waits for the other workers only, and `shutdown_graceful` panics.
+
+**The steps.** The letters are in [runtime.rs](../crates/ritsu-core-proto/src/runtime.rs). The rules are in
+[closing.rs](../crates/ritsu-core-proto/src/closing.rs): each worker has a roll of the tasks that were spawned there and have not ended,
+under the lock of its queue.
+
+| Step | Who | What |
+| --- | --- | --- |
+| R1 to R4 | The caller | Say that the end has begun, let each roll refuse, close the line for places, wake every worker |
+| W1 | Each worker, once | Say that it has no local task. After it has seen R1 it refuses new ones. Its end does the same |
+| F1, F2 | Whoever clears an ended task from a roll | Remove it under the lock. If the roll refuses and is empty now, ring after the lock |
+| D | The caller, up to the grace | Look at one roll after another under the lock of the bell, and wait if one is not done |
+| E1, E2 | The caller | R1 to R3 if nobody did them, then say that all is cancelled, and wake every worker |
+| E3 | Each worker | Close its roll for good, cancel what is on it, 64 at a time, and destroy what is in its queue |
+| E4 | The caller, up to the limit | Wait for the workers |
+
+- **Once a roll was seen done, no task of a user is listed there any more.** So D needs no lock over all workers. Only work of the runtime
+  itself can still come, which stops the tasks of a scope whose time ends during the grace. If D misses that, no task of a user is left either.
+- R2 counts the list of each worker once under its lock. With very many tasks that worker stands still for that time.
+- **All workers refuse before anything is cancelled.** A cancelled task gives its place back, and a spawn that waits would get it and start.
+  A trial of `ritsu` on this core with the other order did that in 6 of 1,500 runs.
+- **Several threads can end a runtime at once.** Each does all its steps itself.
+- After a worker has seen E2 it begins no poll. So a worker that was left alone polls nothing after it comes back.
+
+**A fault in the first version.** W1 was only in the loop of a worker. If one thread waited in D and another one cancelled the tasks, the workers
+went to their end without W1, and the first thread waited forever. The simulation with two threads found it.
+
+| Check | Covers |
+| --- | --- |
+| [closing_check.rs](../crates/ritsu-core-proto/tests/closing_check.rs) | The rolls and the bell against a specification: sequences, threads, Loom and Shuttle. Ten wrong rules that were put in are refused |
+| [shutdown_shuttle.rs](../crates/ritsu-core-proto/tests/shutdown_shuttle.rs) | The whole runtime in simulated orders with threads that are held up: accepted tasks run to their end, two threads that shut down, a place of a cancelled task, a scope that ends during the grace, the end in the background |
+| [shutdown.rs](../crates/ritsu-core-proto/tests/shutdown.rs) | The same with real threads, and stuck workers |
+
+@FAULTS@
+
+| Instructions, arm64, one worker | Before | Now |
+| --- | ---: | ---: |
+| A turn of a task that wakes itself | 406 | 385 |
+| A spawn on a worker and its join | 1,963 | 1,932 |
+
+A spawn has no new step. The end of a task has one test more under a lock that it takes anyway. Both numbers fell because the rare
+branch of the loop is now a call of its own. With that branch in the loop they were 420 and 1,994. A task still has 80 bytes.
+
+Not covered:
+
+- **There is no proof yet.** The steps were agreed with its author, so that it can take them as they are.
+- A poll that a worker has decided on before E2 can still begin after the caller was told that this worker is left behind.
+- Wakers of whoever waits for a place run on the calling thread. One that blocks can exceed a limit, as in `ritsu`.
+- A supervisor tries to start a failed child again as its policy says, until the grace is over. Stop it first.
+- While the workers begin to refuse, one can refuse a spawn and another one still accept the next.
 
 ## Budget
 

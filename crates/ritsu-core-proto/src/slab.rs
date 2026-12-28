@@ -59,16 +59,14 @@ impl<T> Slab<T> {
         }
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
-        self.behind(None).map(|(_, value)| value)
+    /// All places, also free ones. The next new one gets this number.
+    pub(crate) fn places(&self) -> u32 {
+        self.entries.len() as u32
     }
 
-    /// The values behind this place, in order.
-    pub(crate) fn behind(&self, last: Option<u32>) -> impl Iterator<Item = (u32, &T)> {
-        let first = last.map_or(0, |last| last + 1);
-        let entries = (first..).zip(self.entries.iter().skip(first as usize));
-        entries.filter_map(|(place, entry)| match entry {
-            Entry::Full(value) => Some((place, value)),
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
+        self.entries.iter().filter_map(|entry| match entry {
+            Entry::Full(value) => Some(value),
             Entry::Free(_) => None,
         })
     }

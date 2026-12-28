@@ -246,10 +246,10 @@ fn the_end_of_the_runtime_ends_every_wait() {
     runtime.shutdown(LONG).unwrap();
     let other = Builder::new(1).build().unwrap();
     let task = other.block_on(wait);
-    assert_eq!(other.block_on(task), Err(JoinError::Cancelled));
+    assert_eq!(other.block_on(task), Err(JoinError::Closed));
     assert_eq!(
         other.block_on(spawner.spawn(async {})),
-        Err(JoinError::Cancelled)
+        Err(JoinError::Closed)
     );
 }
 
