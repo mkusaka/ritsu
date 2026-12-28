@@ -9,10 +9,6 @@ use crate::{channel::SendError, primitives::DeferredEvent};
 use std::{collections::VecDeque, sync::Arc};
 
 include!("fanout_steps.rs");
-macro_rules! run {
-    ($($i:item)*) => { $($i)* };
-}
-fanout_steps!(run);
 
 struct State<T> {
     // For broadcast, each cursor occupies one boundary. The first bucket

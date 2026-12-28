@@ -1,6 +1,7 @@
 // The channel gives up one reference per released slot. A caller may
 // still hold another reference to any of the same payloads.
-include!("fanout.rs");
+#![feature(proc_macro_hygiene)]
+include!("support/fanout.rs");
 include!("support/failure.rs");
 include!("shared/visits.rs");
 

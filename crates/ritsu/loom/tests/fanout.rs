@@ -7,10 +7,6 @@ use std::collections::VecDeque;
 mod version_steps;
 use version_steps::{advance, observe};
 include!("../../src/channel/fanout_steps.rs");
-macro_rules! run {
-    ($($i:item)*)=>{ $($i)* };
-}
-fanout_steps!(run);
 
 #[test]
 fn competing_publication_and_close_leave_a_single_ordered_suffix() {

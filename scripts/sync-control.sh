@@ -319,11 +319,13 @@ echo 'Rejected a zero-length read as evidence of peer EOF.'
 # single outstanding reader to lose its history is a premature release.
 mkdir -p "$tmp/src/channel"
 cp crates/ritsu/proofs/{fanout,versioned}.rs "$tmp/proofs/"
+mkdir -p "$tmp/proofs/support"
+cp crates/ritsu/proofs/support/fanout.rs "$tmp/proofs/support/"
 cp crates/ritsu/src/primitives/version_steps.rs "$tmp/src/primitives/"
 sed 's/if \*waiting != 0/if *waiting > 1/' crates/ritsu/src/channel/fanout_steps.rs >"$tmp/src/channel/fanout_steps.rs"
 if "$verus" "$tmp/proofs/fanout.rs" --verify-root --verify-function release_front >"$tmp/log" 2>&1 ||
     ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'ensures if *old($waiting)==0' "$tmp/log"; then
+    ! grep -Fq 'ensures if *old(waiting) == 0' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi

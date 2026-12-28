@@ -1,6 +1,7 @@
 // The tracked payload represents the reference owned by the history.
 // Independent subscriber clones stay outside this lock-boundary cut.
-include!("fanout.rs");
+#![feature(proc_macro_hygiene)]
+include!("support/fanout.rs");
 #[path = "../src/channel/fanout/update.rs"]
 mod update;
 use vstd::simple_pptr::PointsTo;

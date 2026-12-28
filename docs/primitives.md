@@ -1047,7 +1047,7 @@ the last representable revision seals publication. Receivers drain
 available data before closure. Dropping a pending receive leaves the
 cursor intact. Public APIs are also reexported from `sync`.
 
-The [proof](../crates/ritsu/proofs/fanout.rs) checks the shared cursor,
+The [proof](../crates/ritsu/proofs/support/fanout.rs) checks the shared cursor,
 publication, counter and release bodies. A ghost sequence of live cursors
 justifies the count at each boundary across admission, cancellation,
 eviction and reading. A zero first count implies every cursor has passed
