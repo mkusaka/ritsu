@@ -29,6 +29,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
+# Other versions score differently. 0.3.1 reports thousands of pairs. CI builds the commit in ci.yml.
+VERSION = "similarity-rs 0.5.1"
 MIN_LINES = 10
 SHARED = 0.6
 # Written alike in every type. Rust asks for one of each.
@@ -114,6 +116,11 @@ def main():
     options.add_argument("--tool", default="similarity-rs")
     options.add_argument("--threshold", type=float, default=0.95)
     options = options.parse_args()
+    found = subprocess.run([options.tool, "--version"], text=True, stdout=subprocess.PIPE).stdout.strip()
+    if found != VERSION:
+        commit = re.search(r"SIMILARITY: (\w+)", (ROOT / ".github/workflows/ci.yml").read_text())[1]
+        sys.exit(f"This needs {VERSION}, not {found or 'nothing'}. Install it anywhere and name it with --tool:\n"
+                 f"cargo install --locked --git https://github.com/mizchi/similarity --rev {commit} similarity-rs --root FOLDER")
     # A tool that cannot find a copy would let everything pass.
     body = "".join(f"    call_{n}(value);\n" for n in range(MIN_LINES))
     probe = {name: f"fn work(value: u8) {{\n{body}}}\n" for name in ("a.rs", "b.rs")}
