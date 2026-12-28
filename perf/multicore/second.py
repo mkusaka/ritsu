@@ -88,10 +88,14 @@ def counted(text, per_second):
 
 def run(options):
     options.out.mkdir(parents=True, exist_ok=True)
-    chosen, client = arms(measure.cores())
-    info = measure.describe() | {"commit": options.commit, "arms": chosen, "client": client}
+    machine = measure.cores()
+    if options.shared:
+        # Only to try the script on a small machine: the arms share its few cores.
+        machine = (machine * 7)[:7]
+    chosen, client = arms(machine)
+    info = measure.describe() | {"commit": options.commit, "arms": chosen, "client": client, "shared": options.shared}
     (options.out / "machine.json").write_text(json.dumps(info, indent=1))
-    if reasons := measure.doubts(measure.cores()):
+    if not options.shared and (reasons := measure.doubts(machine)):
         raise SystemExit(f"Not measured, because {' and '.join(reasons)}.")
     measure.build(False)
     failures = 0
@@ -180,6 +184,7 @@ def main():
     parser.add_argument("folders", nargs="*", type=Path)
     parser.add_argument("--out", type=Path, default=Path("multicore-results/second"))
     parser.add_argument("--rounds", type=int, default=ROUNDS)
+    parser.add_argument("--shared", action="store_true", help="only try the script on a machine that is too small")
     parser.add_argument("--commit", default="unknown")
     options = parser.parse_args()
     if options.work == "run":

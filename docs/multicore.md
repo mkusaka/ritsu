@@ -22,6 +22,7 @@ change of the rule needs a new set.
 ## Use
 
 ```sh
+gh workflow run multicore.yml                 # rehearse on free runners after every change
 gh workflow run multicore.yml -f work=probe   # what the machines offer, a few minutes
 gh workflow run multicore.yml -f work=test    # one round, says nothing about the runtimes
 gh workflow run multicore.yml -f work=second  # what a second worker costs, see second.py
