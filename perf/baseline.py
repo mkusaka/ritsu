@@ -315,6 +315,7 @@ def counts(options):
 
 WORKERS = 2
 WINDOW, WARM = 2000, 500
+PACED_WINDOW = WINDOW
 MICRO_WINDOW = 200
 HOSTS = (1, 2, 3)
 CLEAR, NOISY = 5, 10
@@ -418,6 +419,8 @@ def cpu_time(pid):
 
 def socket_sample(case, runtime, cpus):
     _, conns, payload, load, mode = case
+    # At 5,000 requests/s, p99.9 of 2 s would rest on ten requests.
+    window = WINDOW if load == "closed" else PACED_WINDOW
     children = []
     own, workers = placed(runtime, cpus[0])
     try:
@@ -425,7 +428,7 @@ def socket_sample(case, runtime, cpus):
         children.append(server)
         address, _ = server.expect("listening")
         client = defaults.Child(cpus[1], defaults.BIN / "defaults_client", f"tcp:{address[0]}",
-                                conns, payload, load, WARM, WINDOW)
+                                conns, payload, load, WARM, window)
         children.append(client)
         client.expect("connected")
         server.send("noise")
@@ -442,7 +445,7 @@ def socket_sample(case, runtime, cpus):
     for line in lines:
         if line[0] == "replies":
             replies = int(line[1])
-            row["per_second"] = replies * 1000 / WINDOW
+            row["per_second"] = replies * 1000 / window
             row["cpu_us"] = used / 1000 / max(replies, 1)
         elif line[0] == "latency" and int(line[2]):
             # Only Ritsu can say which worker owns a connection.
@@ -991,7 +994,7 @@ def report(options):
 
 
 def main():
-    global WORKERS
+    global WORKERS, PACED_WINDOW
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("group", choices=["counts", "micro", *SOCKETS, "plan", "report", "tighten",
                                           "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare"])
@@ -999,6 +1002,7 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--host", type=int, default=0, help="number of this host, for the order")
+    parser.add_argument("--window", type=int, default=PACED_WINDOW, help="ms of a load with a fixed rate")
     parser.add_argument("--workers", type=int, default=WORKERS, help="more than two only as an indication")
     parser.add_argument("--csv", type=Path, help="file for the summary of a report")
     parser.add_argument("--only", default=".*", help="regular expression for whole scenario names")
@@ -1008,7 +1012,7 @@ def main():
     unknown = {name for name in options.runtimes if name.partition("@")[0] not in RUNTIMES and not is_prototype(name)}
     if unknown:
         parser.error(f"unknown runtimes: {', '.join(sorted(unknown))}")
-    WORKERS = options.workers
+    WORKERS, PACED_WINDOW = options.workers, options.window
     if options.group == "prototype-scaling":
         return prototype_scaling(options)
     if options.group == "prototype-counts":

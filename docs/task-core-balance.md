@@ -169,6 +169,7 @@ no other in the 50 ms before, so that a memory of long turns does not help. If i
 | --- | --- |
 | tokio, ritsu | References |
 | `proto-lazy+9f616ee3` | The prototype before both rules, with the look before a sleep that takes no locks |
+| `proto-lazy+9f616ee3@h32` | **The same once more.** The option repeats the default. It shows how far two equal arms differ |
 | `proto-lazy+` the commit that brings rule 1 | Rule 1 alone |
 | `proto-lazy` | Rules 1 and 4 |
 | `proto-lazy@w1` | One worker, the lowest that keeping together can reach |
@@ -177,4 +178,13 @@ All server scenarios of the baseline, and the three with a jumping load and with
 [above](#how-it-will-be-judged). Rule 1 is compared with the arm before it, rule 4 with rule 1. The goal of 0.90 of Tokio applies to all
 rules together, so it is reported here and decided later. A rule stays only if it breaks no limit in either run. The counters of
 each arm come from separate runs, among them `settles`, which counts how often the place in the event queue changes its worker.
+
+**What a cell can decide.** Changed before the start, after a look at the older runs: at 5,000 requests/s, p99.9 of two seconds is
+that of the ten slowest requests. Beside turns of 100 µs it was between 0.26 and 4.37 of Tokio by host, and the medians were nearly
+equal, with 1,048 against 1,077 µs in one run. So that cell is not shown to be behind Tokio.
+
+- Loads with a fixed rate now run for ten seconds in each round.
+- If the two equal arms differ by more than 3% in a cell, that value cannot judge a limit of 1.03 in this run. It is reported as
+  undecided. If it is undecided in both runs, that cell alone is repeated with four times the rounds, once, and then judged
+  against the larger of 1.03 and what the equal arms differ by.
 
