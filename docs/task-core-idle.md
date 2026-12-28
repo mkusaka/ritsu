@@ -59,6 +59,32 @@ The first three are one function, `Duty::deliver`. Its contract accepts only a w
 ended is not in the contract, because a caller can set that bit at any time, and has a [direct
 test](../crates/ritsu-core-proto/tests/call_loom.rs).
 
+### What the order costs
+
+Counted for each reply with `proto-lazy` and two workers, before (2f8db0f6) and after (8a3accfd), on 2026-12-29.
+
+| Load | System calls | Calls of a sleeper | Sleeps |
+| --- | ---: | ---: | ---: |
+| Single requests, 4 cells, 2 machines, one run each | at most 0.3% apart | at most 0.005 in either | at most 0.9% apart |
+| Bursts, 64 connections, 4 machines, 6 runs each | +0.1% | +0.5% | 0.0% |
+| Bursts, 1,000 connections, 4 machines, 6 runs each | +0.6% | +1.3% | **+4.5%** |
+| An edge that nobody waits for, on macOS | not counted | none in either | 3.87 and 3.85 |
+
+**The +4.5% was looked at again.** Almost all of it came from one machine, with 16% more sleeps and 2.3% more system calls. The others
+had -1.3%, -0.8% and +4.2%. [The repeat](https://github.com/mkusaka/ritsu/actions/runs/52361273779) had 12 runs of each version on each of
+four machines, and its rule was written before it had a result: with more than 3% more sleeps at the median of the machines, or more than
+3% more system calls on two of them, the cheaper form is tried, which hands on only the watch.
+
+| Machine | Sleeps | System calls |
+| --- | ---: | ---: |
+| Xeon 6973P-C | +1.8% | +0.2% |
+| EPYC 9V45 | +3.3% | +0.5% |
+| EPYC 9V45 | +2.5% | +0.4% |
+| EPYC 9V45 | +1.3% | +0.2% |
+
+**So the order stays:** +2.1% at the median, and no machine above the limit for system calls. All four have a few more sleeps, so there
+probably is a small cost. A possible cause, not shown, is that a called worker gives up its search earlier, so another one can be called.
+
 ## Only tests cover
 
 | Property | Covered by |
