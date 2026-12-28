@@ -1,0 +1,34 @@
+name: Long soak of the task core
+# By hand only, before the task core is replaced and after larger changes of the scheduler.
+# See docs/core-soak.md. A job on GitHub's runners ends after six hours.
+on:
+  workflow_dispatch:
+    inputs:
+      arms:
+        description: What to run, a JSON list with one job for each entry
+        default: '["spread=own", "spread=shortest"]'
+      seconds:
+        description: How long each runs, at most 18000
+        default: '9000'
+permissions:
+  contents: read
+jobs:
+  soak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: ${{ fromJSON(inputs.arms) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - shell: bash
+        env:
+          ARM: ${{ matrix.arm }}
+          SECONDS_EACH: ${{ inputs.seconds }}
+        run: |
+          cargo +stable build --release --locked -p ritsu-compat --all-features \
+            --features ritsu-core-proto/diagnostics --example core_soak
+          target/release/examples/core_soak "$ARM" "seconds=$SECONDS_EACH"

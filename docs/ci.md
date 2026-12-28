@@ -178,6 +178,7 @@ stored answers, and `RITSU_VERUS_LOG=file` notes what happened to each call.
 | [Fuzzing](../.github/workflows/fuzz.yml) | 20 minutes for each target. A push takes one |
 | [TLS duplex progress](../.github/workflows/duplex.yml) | 6 minutes for each case. A push takes one |
 | [Deep checks](../.github/workflows/deep-checks.yml) | More seeds, the thread sanitizer and mutations, see [checking](checking.md) |
+| [Long soak](../.github/workflows/core-soak.yml) | By hand only: the [task core](core-soak.md) under mixed load for hours |
 
 If the last daily run of one of them failed, the first job of every push shows
 an error with a link until a later run passes. Endurance runs and measurements
