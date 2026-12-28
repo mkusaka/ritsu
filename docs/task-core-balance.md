@@ -100,6 +100,38 @@ workers sleep. A new source can wait for one limit in return.
 It is built only if moving the alarm is clearly cheaper than waking up: [alarm_cost](../crates/ritsu-core-proto/examples/alarm_cost.rs)
 on two hosts has to show that 2,000 moves cost at most half of the CPU time of 1,000 sleeps that end by their limit.
 
+**Met, on AMD closely**, [run](https://github.com/mkusaka/ritsu/actions/runs/52259386297). A move counts as after a pause of 200 µs, when
+the caches are colder. Without a pause it takes less than half of that.
+
+| Host | A sleep that ends by its limit | A move | 2,000 moves to 1,000 sleeps |
+| --- | ---: | ---: | ---: |
+| Xeon 6975P-C | 5.6 µs | 0.65 µs | 0.23 |
+| EPYC 9V74 | 6.5 µs | 1.47 µs | 0.45 |
+
+- At 5,000 requests/s that saves 0.7 to 0.9 µs of about 15 for each reply. At 20,000 it is about 0.2 of 12.
+- With more than one worker awake, the shorter limit needs 3,000 moves. That is 0.68 on the EPYC and more than half. But then the
+  load is not small, and the workers that are awake may look after each other as they do now. This is open.
+
+### Other cells behind Tokio
+
+[Samples](https://github.com/mkusaka/ritsu/actions/runs/52259778427) and [calls of each worker](https://github.com/mkusaka/ritsu/actions/runs/52260161447), two
+hosts each, for attribution only.
+
+| Cell | What the prototype does differently | State |
+| --- | --- | --- |
+| 5,000 busy connections | On the Xeon it asks for events 0.38 times for each reply and gets 3.5, Tokio 0.03 times and gets 43. On the EPYC of that run both are close, 0.17 and 0.34 waits, and the prototype still takes 0.8 µs more. The additional time is mostly in the network code of the kernel, 0.2 to 0.7 of 0.3 to 1.2 µs | Partly explained |
+| 1,000 busy connections | 0.11 to 0.13 waits with 6 to 10 events against 0.014 with 75. The CPU is within 6% | The same cause, smaller |
+| Beside a worker that blocks | 0.6 sleeps and 0.31 to 0.38 futex calls for each reply against 0.26 to 0.42 and 0.22 to 0.27 | Rule 1 is aimed at this |
+| p99.9 beside turns of 100 µs | The busy worker takes 3 to 13% of the events when it looks between its turns. Tokio's takes 5 to 20%. That does not explain waits of 1 ms | **Unknown** |
+
+**Rule 4, look for events less often.** A worker with tasks looks for events after 64 turns or 50 µs. With short turns that is after
+about ten. Tokio looks after 61 tasks. The change: after 64 turns, or after a turn that itself took longer than 50 µs. So
+short turns get larger batches, and long turns still let events in after each one. It has no new constant.
+
+- **What it can cost:** events wait up to 64 short turns longer in the kernel, and then behind the same queue as before.
+- **Judged alone,** with the same runs as the others: replies/s with 5,000 connections and 64 bytes at least 1.00 of Tokio, and p99
+  and p99.9 of all cells at most 1.03 of the prototype without it.
+
 ### How it will be judged
 
 Fixed before it is built. Rules 1 and 3 are judged first, without rule 2. Each judgement is two runs on GitHub's runners with
