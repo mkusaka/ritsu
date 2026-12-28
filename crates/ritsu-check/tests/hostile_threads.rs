@@ -25,11 +25,19 @@ const LONG: Duration = Duration::from_secs(3600);
 type Work = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// Fails if this does not return although nothing that it needs is stopped.
-fn returns<T: Send + 'static>(what: &str, call: impl FnOnce() -> T + Send + 'static) -> T {
+fn returns<T: Send + 'static>(
+    gate: &Gate,
+    what: &str,
+    call: impl FnOnce() -> T + Send + 'static,
+) -> T {
     let (done, result) = mpsc::channel();
     thread::spawn(move || done.send(call()));
     let result = result.recv_timeout(Duration::from_secs(20));
-    result.unwrap_or_else(|_| panic!("beside a waker that blocks, this does not return: {what}"))
+    result.unwrap_or_else(|_| {
+        // Or the end of a runtime would hang.
+        gate.open();
+        panic!("beside a waker that blocks, this does not return: {what}")
+    })
 }
 
 fn poll_with(future: &mut Work, waker: &Waker) -> Poll<()> {
@@ -37,7 +45,7 @@ fn poll_with(future: &mut Work, waker: &Waker) -> Poll<()> {
 }
 
 fn until_stopped(gate: &Gate) {
-    returns("the waker is called", {
+    returns(gate, "the waker is called", {
         let gate = gate.clone();
         move || {
             while gate.inside().is_empty() {
@@ -61,11 +69,11 @@ fn a_timer_can_start_and_end_while_the_timer_thread_is_stopped() {
     let mut first: Work = Box::pin(sleep(SHORT));
     assert!(poll_with(&mut first, &gate.waker(Called, Stops)).is_pending());
     until_stopped(&gate);
-    returns("start and drop another timer", || {
+    returns(&gate, "start and drop another timer", || {
         let mut other: Work = Box::pin(sleep(LONG));
         assert!(poll_with(&mut other, Waker::noop()).is_pending());
     });
-    returns("a timer in a runtime", || {
+    returns(&gate, "a timer in a runtime", || {
         let runtime = Runtime::new(1, 4).unwrap();
         runtime
             .block_on(runtime.spawn(sleep(SHORT)).unwrap())
@@ -73,7 +81,7 @@ fn a_timer_can_start_and_end_while_the_timer_thread_is_stopped() {
     });
     gate.open();
     // Both threads serve the whole process, so the next test needs them.
-    returns("a timer after the end", || {
+    returns(&gate, "a timer after the end", || {
         LocalExecutor::new().run_until(sleep(SHORT))
     });
 }
@@ -85,7 +93,7 @@ fn a_socket_in_a_runtime_is_served_while_the_reactor_thread_is_stopped() {
     assert!(poll_with(&mut first, &gate.waker(Called, Stops)).is_pending());
     peer.write_all(b"x").unwrap();
     until_stopped(&gate);
-    returns("read in a runtime", || {
+    returns(&gate, "read in a runtime", || {
         let runtime = Runtime::new(1, 4).unwrap();
         let (read, mut peer) = socket();
         let read = runtime.spawn(read).unwrap();
@@ -118,7 +126,9 @@ fn a_timer_of_a_worker_can_end_while_the_worker_drops_a_waker() {
         .unwrap();
     let lent = there.recv().unwrap();
     until_stopped(&gate);
-    returns("drop a timer that waits at the worker", move || drop(lent));
+    returns(&gate, "drop a timer that waits at the worker", move || {
+        drop(lent)
+    });
     gate.open();
     runtime.block_on(task).unwrap();
 }
@@ -132,15 +142,15 @@ fn others_go_on_while_a_join_waker_blocks_its_worker() {
     let mut join: Work = Box::pin(async move { ends.await.unwrap() });
     assert!(poll_with(&mut join, &gate.waker(Called, Stops)).is_pending());
     until_stopped(&gate);
-    returns("a task of the other worker", {
+    returns(&gate, "a task of the other worker", {
         let task = spawner.spawn_on(1, sleep(SHORT)).unwrap();
         move || LocalExecutor::new().run_until(task).unwrap()
     });
     // The result is there although the waker has not returned.
-    returns("take the result", move || {
+    returns(&gate, "take the result", move || {
         assert!(poll_with(&mut join, Waker::noop()).is_ready());
     });
-    returns("a shutdown with a limit", move || {
+    returns(&gate, "a shutdown with a limit", move || {
         let error = runtime.shutdown_timeout(SHORT).unwrap_err();
         assert_eq!(error.workers()[0].index(), 0);
     });

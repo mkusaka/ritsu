@@ -212,6 +212,15 @@ as the fault is gone, and then its places go to the others.
 | With busy workers, the time to find a waiting task grows by about 1 ms for each worker that has stopped: 3 ms with one, 8 to 10 ms with six | 1 | Known |
 | **New:** the worker that watches the others delivers events before it hands the watch on. A waker that blocks there leaves the others asleep without a limit | 0 | Known |
 
+**In the present core** workers cannot be simulated, so [hostile_threads.rs](../crates/ritsu-check/tests/hostile_threads.rs) blocks wakers with threads of the system and checks that others go on.
+What stands still by design is in [runtime.md](runtime.md#a-waker-must-not-block).
+
+**In the derived checks** one of five Shuttle programs has wakers that stand still, when they are called or when the last clone goes, until every other client has finished or waits.
+A client that cannot get there waits for something that this thread holds, such as a lock. No type of `ritsu` failed. A client whose calls block their thread cannot take part, see `Effort::wakers_block`.
+
+**Order of statements.** cargo-mutants changes expressions, so it never noticed that an order had no test. [swap-calls.py](../scripts/swap-calls.py) lets each call that runs code of the user change places with the statement
+before and after it. The night job runs a seventh of them. Survivors go to the same [list](mutation-gaps.txt).
+
 **Not covered:** a waker that stops in `clone`, which needs unsafe code, thread-local destructors, and wakers of scopes. [blocking_wakers.rs](../crates/ritsu-core-proto/tests/blocking_wakers.rs) has fixed cases for the last two.
 
 ## Gate
@@ -490,7 +499,7 @@ the others give up after `acquire_timeout`. That is documented and has a test.
 | Starvation without a promise | `priority` lets waiting senders race, so any order is right | Nothing. The documentation says so |
 | A spent budget | No client runs in a task with a budget | Tests of `ritsu` |
 | A waker or a destructor that panics or calls back | The harness has well-behaved wakers and payloads | Tests of `ritsu`, ritsu-stress |
-| A waker or a destructor that blocks | The same | [Programs with code that stops](#code-of-the-user-that-stops), for the new core |
+| A destructor of a payload that blocks | Payloads end at once. Wakers do block | [Programs with code that stops](#code-of-the-user-that-stops) |
 | A forgotten future or guard | Every client drops what it starts | Few tests |
 | Real time | A specification can have a virtual clock, as the one of the rate limiter. The checks do not see a timer of the system that is late | Tests of the drivers |
 | Rare orders of more than a few threads | Loom is complete for tiny programs only, the others are random | More seeds at night |

@@ -13,7 +13,7 @@ on:
         description: Only the mutations of this area, and no other job
         type: choice
         default: all
-        options: [all, channel, sync, primitives, time, http]
+        options: [all, channel, sync, primitives, time, http, swaps]
   schedule:
     - cron: '17 3 * * *'
 concurrency:
@@ -131,5 +131,44 @@ jobs:
         with:
           name: mutations-${{ matrix.area }}
           path: mutants.out
+          if-no-files-found: ignore
+          retention-days: 30
+  # Each call that runs a waker or a destructor of the user changes places with its neighbors, a
+  # seventh of them each night. See docs/checking.md.
+  swaps:
+    if: inputs.area == '' || inputs.area == 'all' || inputs.area == 'swaps'
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        include:
+          - core: present
+            sources: crates/ritsu/src/runtime.rs crates/ritsu/src/runtime crates/ritsu/src/io crates/ritsu/src/channel crates/ritsu/src/sync crates/ritsu/src/primitives.rs crates/ritsu/src/primitives crates/ritsu/src/future
+            tests: -p ritsu -p ritsu-check --lib --tests
+          - core: new
+            sources: crates/ritsu-core-proto/src
+            tests: -p ritsu-core-proto
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      CARGO_INCREMENTAL: '0'
+      SOURCES: ${{ matrix.sources }}
+      TESTS: ${{ matrix.tests }}
+      PART: ${{ inputs.part }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: |
+          # Both lists hold several words.
+          # shellcheck disable=SC2086
+          python3 scripts/swap-calls.py run "${PART:-$(($(date +%s) / 86400 % 7))}/7" $SOURCES -- --locked $TESTS
+          python3 scripts/mutation-gaps.py swaps.out
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: swaps-${{ matrix.core }}
+          path: swaps.out
           if-no-files-found: ignore
           retention-days: 30

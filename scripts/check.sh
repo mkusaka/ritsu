@@ -52,6 +52,7 @@ case "${1:-all}" in
     python3 scripts/test-mutate.py
     python3 scripts/concurrent-types.py
     python3 scripts/test-mutation-gaps.py
+    python3 scripts/test-swap-calls.py
     python3 scripts/mutation-gaps.py
     python3 scripts/tcb.py
     cargo +stable fmt --all -- --check
