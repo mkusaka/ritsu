@@ -38,20 +38,6 @@ pub(super) fn take_slot<T>(slot: Option<T>) -> T {
     slot.unwrap()
 }
 
-/// Transfer both fields before suppressing the borrowed writer's destructor.
-/// The owned writer must return its value before releasing the gate.
-#[cfg_attr(verus_only, verus_spec(out =>
-    requires old(permit).is_some(), old(value).is_some(),
-    ensures final(permit).is_none(), final(value).is_none(),
-        out == (*old(permit), *old(value)),
-))]
-pub(super) fn transfer_writer<P, T>(
-    permit: &mut Option<P>,
-    value: &mut Option<T>,
-) -> (Option<P>, Option<T>) {
-    (permit.take(), value.take())
-}
-
 /// Remove the lock reference only when implicit field drop could double panic.
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>

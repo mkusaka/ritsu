@@ -175,7 +175,7 @@ fn combined_inventory_forwards_or_releases_exactly_once() {
 
 #[path = "../../src/primitives/lease_steps.rs"]
 mod lease_steps;
-use lease_steps::{commit_lease, free_turn, stage_lease};
+use lease_steps::{commit_lease, stage_lease};
 
 #[test]
 fn staged_rollback_and_cancellation_forward_to_the_last_live_ticket() {
@@ -209,35 +209,6 @@ fn staged_rollback_and_cancellation_forward_to_the_last_live_ticket() {
         assert!(state.q.is_empty() && third.is_none());
         assert!(state.release(false).is_none());
         assert_eq!(state.free, 1);
-    });
-}
-
-#[test]
-fn direct_reader_cannot_cross_a_reserved_or_active_writer() {
-    loom::model(|| {
-        let mut state = State::default();
-        let mut writer_ticket = None;
-        assert!(!state.poll(&mut writer_ticket, 1));
-        let shared = Arc::new((Mutex::new(state), Mutex::new(Some(42usize))));
-        let peer = shared.clone();
-        let writer = thread::spawn(move || {
-            let mut gate = peer.0.lock().unwrap();
-            assert_eq!(gate.release(false), Some((0, 1)));
-            drop(gate);
-            assert!(peer.0.lock().unwrap().poll(&mut writer_ticket, 2));
-            let value = peer.1.lock().unwrap().take().unwrap();
-            thread::yield_now();
-            *peer.1.lock().unwrap() = Some(value + 1);
-            assert!(peer.0.lock().unwrap().release(false).is_none());
-        });
-        let gate = shared.0.lock().unwrap();
-        if free_turn(gate.free) {
-            assert_eq!(*shared.1.lock().unwrap(), Some(43));
-        }
-        drop(gate);
-        writer.join().unwrap();
-        assert!(free_turn(shared.0.lock().unwrap().free));
-        assert_eq!(*shared.1.lock().unwrap(), Some(43));
     });
 }
 
@@ -307,58 +278,6 @@ fn notify_rollback_races_publication_after_selection() {
             assert_eq!(pool.free, 1);
             assert!(pool.poll(&mut None, 3));
             assert_eq!(pool.free, 0);
-        });
-    }
-}
-
-#[allow(dead_code)]
-#[path = "../../src/sync/drain_steps.rs"]
-mod drain_steps;
-#[path = "../../src/sync/lock_steps.rs"]
-mod lock_steps;
-mod conditional {
-    use super::drain_steps::{finish_reader, reserve};
-    use super::lock_steps::restore;
-    use super::{free_turn, take_signal, thread, Arc, Mutex, State};
-    include!("../../src/primitives/turn_steps.rs");
-
-    #[test]
-    fn conditional_writer_charges_only_after_the_final_reader_reports() {
-        loom::model(|| {
-            let value = Arc::new(42);
-            let reader = value.clone();
-            let gate = Mutex::new(State {
-                free: 1,
-                ..State::default()
-            });
-            let data = Arc::new(Mutex::new((Some(value), 2usize)));
-            let peer = data.clone();
-            let report = thread::spawn(move || {
-                drop(reader);
-                assert!(finish_reader(&mut peer.lock().unwrap().1, &mut None::<()>).is_none());
-            });
-            let probe = || {
-                let mut gate = gate.lock().unwrap();
-                claim_turn!(
-                    free_turn(gate.free),
-                    {
-                        let mut state = data.lock().unwrap();
-                        let (slot, refs) = &mut *state;
-                        reserve(slot, *refs)
-                    },
-                    take_signal(&mut gate.free)
-                )
-            };
-            let result = probe();
-            report.join().unwrap();
-            assert_eq!(free_turn(gate.lock().unwrap().free), result.is_none());
-            let mut value = result.or_else(probe).unwrap();
-            *Arc::get_mut(&mut value).unwrap() += 1;
-            assert_eq!(*value, 43);
-            assert!(probe().is_none());
-            restore(&mut data.lock().unwrap().0, value);
-            assert!(gate.lock().unwrap().release(false).is_none());
-            assert!(free_turn(gate.lock().unwrap().free));
         });
     }
 }

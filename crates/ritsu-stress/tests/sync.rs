@@ -315,7 +315,8 @@ impl<'a> World<'a> for Shared<'a> {
                     lock.try_read().map(|g| Box::new(g) as _)
                 };
                 note(|| format!("try_read: {}", guard.is_some()));
-                let open = self.writer.is_none() && self.queue.is_empty();
+                // Reads without a writer ahead have their share already.
+                let open = self.writer.is_none() && self.queue.iter().all(|other| !other.1);
                 assert_eq!(guard.is_some(), open, "try_read");
                 guard.into_iter().for_each(|g| self.hold(Guard::Read(g)));
             }
@@ -337,12 +338,17 @@ impl<'a> World<'a> for Shared<'a> {
         }
     }
     fn ready(&mut self, tag: Self::Tag, guard: Guard<'a>) {
-        match self.queue.iter().position(|&other| other == tag) {
-            Some(index) => {
-                assert_eq!(index, 0, "{tag:?} overtook {:?}", self.queue);
-                self.queue.remove(0);
-            }
-            None => assert!(self.queue.is_empty(), "{tag:?} overtook {:?}", self.queue),
+        let place = self.queue.iter().position(|&other| other == tag);
+        // Reads get their shares together and can return in any order.
+        let ahead = &self.queue[..place.unwrap_or(self.queue.len())];
+        let together = !tag.1 && ahead.iter().all(|other| !other.1);
+        assert!(
+            ahead.is_empty() || together,
+            "{tag:?} overtook {:?}",
+            self.queue
+        );
+        if let Some(place) = place {
+            self.queue.remove(place);
         }
         self.hold(guard);
     }

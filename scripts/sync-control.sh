@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reject capacity overwrite and writer entry alongside a live reader.
+# Reject capacity overwrite and broken steps of the primitives.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 verus=${VERUS:-.tools/verus-x86-linux/verus}
@@ -9,17 +9,15 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/src/sync" "$tmp/src/primitives" "$tmp/proofs"
 mkdir -p "$tmp/proofs/support" "$tmp/proofs/specs"
 cp crates/ritsu/proofs/specs/*.rs "$tmp/proofs/specs/"
-cp crates/ritsu/proofs/{channel,locks,wait_queue}.rs "$tmp/proofs/"
+cp crates/ritsu/proofs/{channel,wait_queue}.rs "$tmp/proofs/"
 cp crates/ritsu/src/writer_steps.rs "$tmp/src/"
 cp crates/ritsu/src/batch_steps.rs "$tmp/src/"
 sed 's/queue.len() >= limit/queue.len() > limit/' crates/ritsu/src/channel_steps.rs > "$tmp/src/channel_steps.rs"
-python3 scripts/mutate.py crates/ritsu/src/sync/lock_steps.rs "$tmp/src/sync/lock_steps.rs" 'references == 1' 'references <= 2'
 sed 's/^    !removed$/    removed/' crates/ritsu/src/primitives/wait_steps.rs > "$tmp/src/primitives/wait_steps.rs"
-for name in channel locks wait_queue; do
+for name in channel wait_queue; do
     case "$name" in
       channel) condition='final(queue)@.len() <= limit' ;;
       wait_queue) condition='out == !removed' ;;
-      locks) condition='out <==> 1 == references' ;;
     esac
     if "$verus" "$tmp/proofs/$name.rs" >"$tmp/log" 2>&1; then
         echo "Mutation in $name unexpectedly verified" >&2
@@ -121,15 +119,34 @@ operation_control phaser phaser_steps '*phase += 1;' '*phase += 0;' '*final(phas
 operation_control groups group_steps '!registered && queued' 'queued' 'out == (!registered && queued + 1 == target)' sync
 operation_control groups group_steps '*remaining -= 1;' '*remaining -= 0;' 'out == (*old(remaining) == 1)' sync
 operation_control mutex guard_steps 'restore(slot, guard.take().unwrap());' 'let _ = guard.take().unwrap();' '*final(slot) == *old(guard)' sync
-operation_control mutex guard_steps '(permit.take(), value.take())' '(None, value.take())' 'final(permit).is_none()' sync
 
 operation_control mutex guard_steps 'if unwinding {' 'if false {' 'if unwinding { final(owner).is_none()' sync
 
-# Point the copied drain client at the original observer operations.
-sed "s|../../verus-async/src/waiter.rs|$PWD/crates/verus-async/src/waiter.rs|" crates/ritsu/proofs/drain.rs >"$tmp/proofs/drain.rs"
-operation_control drain drain_steps 'if exclusive(*references)' 'if false' 'if *final(references) == 1' sync
-operation_control drain drain_steps '(true, Some(next))' '(false, Some(next))' 'out.0 == (references == 1)' sync
-operation_control drain drain_steps 'withdraw(slot)' 'None' 'out == *old(slot) && final(slot).is_none()' sync
+# The rule of admission for readers and writers, and what a dropped call returns.
+cp crates/ritsu/proofs/{locks,rwlock}.rs "$tmp/proofs/"
+cp crates/ritsu/src/sync/{lock,guard,share}_steps.rs "$tmp/src/sync/"
+cp crates/ritsu/src/primitives/wait_steps.rs "$tmp/src/primitives/"
+operation_control rwlock share_steps '!writer && readers == 0' '!writer' 'out == room(write, readers, writer)' sync
+operation_control rwlock share_steps '!writer && readers < usize::MAX' 'readers < usize::MAX' 'out == room(write, readers, writer)' sync
+operation_control rwlock share_steps 'first(queue).is_some() || !fits' '!fits' 'out == (queue@ == Map' sync
+operation_control rwlock share_steps $'            return_share(write, readers, writer);\n            None' '            None' 'cancelled(old(queue)@' sync
+# The loop at the end of each section. Letting in only the first reader was the fault of the
+# lock before this one: a read that was only kept held up all others.
+rwlock_control() {
+    python3 scripts/mutate.py crates/ritsu/proofs/rwlock.rs "$tmp/proofs/rwlock.rs" "$2" "$3"
+    if "$verus" "$tmp/proofs/rwlock.rs" >"$tmp/log" 2>&1 || ! grep -Fq "$4" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected $1"
+}
+rwlock_control 'letting in only the first of several readers' \
+    '                woken.push(observer);' $'                woken.push(observer);\n                break;' \
+    'loop invariant not satisfied'
+rwlock_control 'a cancelled writer that leaves the readers behind it asleep' \
+    $'    let ghost middle=*l;\n    let woken=settle(l);\n    proof {\n        assert forall|t:u128| #[trigger] l.queue@.contains_key(t) && before.queue@.contains_key(t)\n            implies rank(*l,t)<=rank(before,t) by {' \
+    $'    let ghost middle=*l;\n    let woken=Vec::new();\n    proof {\n        assert forall|t:u128| #[trigger] l.queue@.contains_key(t) && before.queue@.contains_key(t)\n            implies rank(*l,t)<=rank(before,t) by {' \
+    'postcondition not satisfied'
 operation_control locks lock_steps 'slot.take()' 'None' '*final(slot) == None::<T>' sync
 
 # Test the post-dispatch ownership obligation with the same queue and
@@ -546,35 +563,19 @@ for name, expected in (
     ("fn lock_owned(", "let lock=GuardOwner(Some(self));async move{let value=lock.lock().await.into_value();OwnedMutexGuard{lock,value}}"),
     ("fn try_lock_owned(", "let lock=GuardOwner(Some(self));let value=lock.try_lock()?.into_value();Some(OwnedMutexGuard{lock,value})"),
     ("fn into_value(", "let value=lock_steps::withdraw(&mut self.value);std::mem::forget(self);value"),
-    ("fn into_shared(", "let value=lock_steps::withdraw(&mut self.value);std::mem::forget(self);value"),
+    ("fn into_shared(", "let value=lock_steps::withdraw(&mut self.0.value);std::mem::forget(self);value"),
+    ("fn into_unique(", "let value=lock_steps::withdraw(&mut self.0.value);std::mem::forget(self);value"),
     ("fn read_owned(", "let lock=GuardOwner(Some(self));async move{let value=lock.read().await.into_shared();OwnedRwLockReadGuard{lock,value}}"),
     ("fn try_read_owned(", "let lock=GuardOwner(Some(self));let value=lock.try_read()?.into_shared();Some(OwnedRwLockReadGuard{lock,value})"),
-    ("fn write_owned(", "let lock=GuardOwner(Some(self));async move{let (permit,value)=lock.write().await.into_parts();OwnedRwLockWriteGuard{_permit:permit,lock,value,}}"),
-    ("fn try_write_owned(", "let lock=GuardOwner(Some(self));let (permit,value)=lock.try_write()?.into_parts();Some(OwnedRwLockWriteGuard{_permit:permit,lock,value,})"),
-    ("fn into_parts(", "let parts=guard_steps::transfer_writer(&mut self.permit,&mut self.value);std::mem::forget(self);parts"),
-    ("fn put_back(", "restore_guard(&mut self.data.lock().unwrap().value,value);"),
+    ("fn write_owned(", "let lock=GuardOwner(Some(self));async move{let value=lock.write().await.into_unique();OwnedRwLockWriteGuard{lock,value}}"),
+    ("fn try_write_owned(", "let lock=GuardOwner(Some(self));let value=lock.try_write()?.into_unique();Some(OwnedRwLockWriteGuard{lock,value})"),
 ):
     if body(locks, name) != compact(expected):
         raise SystemExit(f"review ownership transfer in {name}")
-# A reader gives up its reference before it reports, and both kinds of a
-# guard return through the same function.
-if not body(locks, "fn leave(").startswith(compact("drop(value.take());let wake={")):
-    raise SystemExit("review the order of a departing reader")
-for guard, last in (
-    ("RwLockReadGuard<'_, T>", "leave"), ("OwnedRwLockReadGuard<T>", "leave"),
-    ("RwLockWriteGuard<'_, T>", "put_back"), ("OwnedRwLockWriteGuard<T>", "put_back"),
-):
-    if body(body(locks, "impl<T> Drop for " + guard), "fn drop(") != f"self.lock.{last}(&mutself.value);":
+# The critical sections of RwLock are checked in scripts/observer-cuts.py.
+for guard, write in (("OwnedRwLockReadGuard<T>", "false"), ("OwnedRwLockWriteGuard<T>", "true")):
+    if body(body(locks, "impl<T> Drop for " + guard), "fn drop(") != f"self.lock.leave({write},&mutself.value);":
         raise SystemExit(f"review guard return in {guard}")
-read = """
-    if !crate::coop::exhausted(){
-        if let Some(reader)=self.try_read(){crate::coop::spend();return reader;}
-    }
-    let _turn=self.gate.acquire().await;
-    self.reader()
-"""
-if body(locks, "fn read(") != compact(read):
-    raise SystemExit("review metered reader registration")
 future = body(locks, "impl<'a,T> Future for Lock<'a,T>")
 fast = """
     if this.ticket.is_none()&&!crate::coop::exhausted(){

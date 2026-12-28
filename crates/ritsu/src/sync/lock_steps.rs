@@ -1,4 +1,4 @@
-//! Exclusive payload transfer under a mutex or reader drain gate.
+//! Exclusive payload transfer under a lock.
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
@@ -15,10 +15,4 @@ pub(super) fn withdraw<T>(slot: &mut Option<T>) -> Option<T> {
 ))]
 pub(super) fn restore<T>(slot: &mut Option<T>, value: T) {
     *slot = Some(value);
-}
-
-/// The base reference is included in the count, even while a writer owns it.
-#[cfg_attr(verus_only, verus_spec(out => ensures out <==> 1 == references))]
-pub(super) fn exclusive(references: usize) -> bool {
-    references == 1
 }

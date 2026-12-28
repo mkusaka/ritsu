@@ -4,7 +4,7 @@
 include!("credit.rs");
 #[path = "../src/primitives/lease_steps.rs"]
 mod lease_steps;
-use lease_steps::{commit_lease, free_turn, stage_lease};
+use lease_steps::{commit_lease, stage_lease};
 
 verus! {
 fn acquire_lease<W,P>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,

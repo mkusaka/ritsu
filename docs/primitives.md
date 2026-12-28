@@ -105,11 +105,10 @@ Contended grants follow registration order. A cancelled selected waiter
 forwards the reservation to the oldest remaining waiter. Dropping an
 unselected waiter removes only its ticket.
 
-RwLock serializes admission using the native FIFO semaphore. Each reader
-owns a private Arc clone. A writer holds the turnstile while draining
-older readers. Later readers cannot bypass it. The writer takes the value
-only at recorded count one and uses Arc::get_mut for mutation. Cancelling
-a waiting writer returns the turnstile. Recursive acquisition and upgrades
+RwLock has [one queue](#shares-of-rwlock) for readers and writers. Each reader
+owns a private Arc clone. A writer gets its share when nobody else has one,
+takes the only handle and uses Arc::get_mut for mutation. Later readers
+cannot bypass a waiting writer. Recursive acquisition and upgrades
 are unsupported. Forgetting a guard can block progress. Both lock types
 require guard destruction and eventual service of selected callers.
 The reusable barrier withdraws an arrival on cancellation only if the
@@ -154,7 +153,7 @@ by address space. There is no rendezvous mode.
 | WaitQueue, Notify | [Listener rights](../crates/verus-async/temporal/listener.rs), [grant forwarding](../crates/ritsu/proofs/notify.rs) and conditional FIFO service | Future fields must carry the assigned key and selected callbacks must complete |
 | Event, Parker | Batch detachment and [Parker timeout and publication progress](../crates/verus-async/temporal/parker.rs) | Condvar return, OS scheduling and callback dispatch |
 | Mutex | [Payload reservation and return](../crates/ritsu/proofs/mutex.rs), conditional FIFO service | Rust guard lifetime, destructor invocation and lock service |
-| RwLock | Linear payload, [writer drain](../crates/verus-async/temporal/drain.rs) and delayed reports | Arc implementation, reader release and gate service |
+| RwLock | [Shares](../crates/ritsu/proofs/rwlock.rs), a single handle for a writer, and [service](../crates/verus-async/temporal/shares.rs) of every waiting call | Arc implementation, holders that leave and callers that poll |
 | Semaphore | Live-key [credit conservation](../crates/ritsu/proofs/credit.rs), [conditional service](../crates/verus-async/temporal/ownership.rs) and Loom cancellation versus grant | Correct mapping from futures to keys, eventual return and callback service |
 | SPSC, MPSC, MPMC | [Physical retry coverage](../crates/ritsu/proofs/delivery.rs), [arbitrary finite endpoint histories](../crates/ritsu/proofs/endpoints.rs) and Loom last-drop races | Arc, Drop, synchronization, wrapper projections and finite interference |
 | Barrier | Live arrival count, detach, reuse and withdrawal | Eventual arrival and callback delivery assumed |
@@ -688,38 +687,42 @@ with publication or abandonment. A [public regression](../crates/ritsu/tests/cha
 holds the old callback open while a new poll completes and the receiver
 drops. The tests also passed under Miri.
 
-## Writer admission and reader retirement
+## Shares of RwLock
 
-The writer holding the FIFO turnstile is the sole possible drain
-listener. A pending writer stores one observer in the data mutex.
-Replacement, cancellation and the last reader each return an observer
-to the caller for disposal or wake after unlocking. The cancellation
-guard owns the turnstile permit until after unregistering. Thus a
-successor cannot lose its registration to an older writer's destructor.
+Since 2026-12-28 one mutex guards one queue of readers and writers, the number of shares
+and the value. Before, a semaphore with one permit admitted one call at a time, and a writer
+then waited a second time for the readers. A read that was woken and only kept held that
+permit and so held up all other readers. The derived checks found that, see
+[checking](checking.md#futures-that-are-only-kept).
 
-Readers acquire an Arc and a recorded reference under the same mutex.
-Drop releases the Arc before reporting departure. Recorded references
-can include a reader between these steps, so the count is conservative.
-After the writer acquires the gate it cannot race a new reader admission.
-Only the final report takes a writer observer. This removes the separate
-broadcast queue and the sampled strong-count test.
+A share counts from the moment at which it is given. Whoever returns one, or gives up while it
+waits, lets in from the front of the queue what fits: all readers up to the next writer, or
+one writer if nobody has a share. The observers are called after the lock is released. A
+granted share that is dropped without a poll goes back in the same way.
 
-[Verus](../crates/ritsu/proofs/drain.rs) checks the production count,
-observer and reservation bodies, including a linear allocation witness
-with arbitrary overlap of physical and recorded releases, and a
-cancellation handoff (14 items). Inverting the last-reader test fails
-the contract. This models physical release with an SC atomic permission
-and assumes the Rust Arc contract. [Loom](../crates/ritsu/loom/tests/drain.rs)
-interleaves two departing readers, a writer and a separate cancellation
-race. The [actual guard tests](../crates/ritsu/tests/drain.rs) also passed
-under Miri. Eventual service still assumes existing readers drop, their
-reports complete and a woken writer is polled.
+[The proof](../crates/ritsu/proofs/rwlock.rs) runs the production steps as one critical section
+each, for any number of calls:
 
-In the release `sync` harness 100,000 immediate write/read pairs measured
-7.347 ms [before](../perf/drain-before.csv) and 5.483 ms
-[after](../perf/drain.csv) versus 6.072 ms for async-lock in the retest.
-Each median includes seven rounds per engine after excluding warm-up
-round zero. Contended tail latency needs a separate comparison.
+- No reader beside a writer. A writer with a share has the only handle to the value, because
+  a reader drops its own before it returns its share.
+- Whenever the mutex is free, nobody waits who could be served. While nobody writes, a read
+  waits only behind a write that waits.
+- The rank of a waiting call never grows, and each share that is returned lowers it. So
+  [every call that waits is served](../crates/verus-async/temporal/shares.rs), also a writer
+  among endless readers, if holders leave and woken calls are polled.
+
+Letting in only the first reader, a new reader that passes a waiting writer, a writer beside
+readers and four more wrong rules fail. The Rust Arc contract is assumed.
+[Loom](../crates/ritsu/loom/tests/drain.rs) checks with a counted Arc that a writer has the only handle.
+The [source checks](../scripts/observer-cuts.py) compare the critical sections with the proof.
+
+| Counts | Before | Now |
+| --- | --- | --- |
+| Read and release, lock operations | 3 | 2 |
+| Write and release, lock operations | 4 | 2 |
+| A writer leaves one waiting reader: lock operations, wakes | 5, 1 | 2, 1 |
+| A writer leaves ten waiting readers: lock operations, wakes, allocations | 32, 10, 0 | 11, 10, 1 |
+
 
 ## Mutex reservation refinement
 
@@ -824,11 +827,8 @@ would need unsafe code or a stored projection, so there is none.
 
 `RwLock::read_owned`, `write_owned` and their `try_` forms do the same. They
 await the borrowing form and move the access out of its guard, so admission,
-the writer turnstile, cancellation and budget charges are the same code. A
-write guard moves the gate permit together with the value and still returns
-the value first. The source checks cover the constructors, both disarms and all
-four destructors. The proofs of the turnstile and of the reader ledger concern
-those shared bodies and did not change. The stress model mixes owned and
+cancellation and budget charges are the same code. The source checks cover the
+constructors, both disarms and all destructors. The stress model mixes owned and
 borrowing calls in one queue.
 
 ## Credit conservation from live keys
@@ -1190,23 +1190,6 @@ Unique live identities, the event wake path and progress by all current
 parties remain assumptions. No comparison result is claimed.
 
 ## Writer progress after admission
-
-The [temporal drain proof](../crates/verus-async/temporal/drain.rs)
-distinguishes the set of readers with a physical handle from those that
-still owe a departure report. The former must be a subset of the latter.
-The reported and physical counts each include one base reference.
-Releasing a reader's handle or reporting its departure reduces the sum
-of remaining obligations by one. Only the last report can select the
-writer. The executable recheck and reservation then transfer the slot.
-
-The existing temporal service theorem applies to this projection with
-weak fairness for reader retirement and writer repoll. Both a writer
-that encounters no outstanding reader and a writer that must drain
-readers are covered. Ignoring physical releases in the rank fails the
-atomic projection contract (20 verified items before mutation).
-This starts when the non-cancelling writer owns the gate. The Rust Arc
-contract, the gate's exclusion of later readers and fairness of the
-projected execution remain assumptions.
 
 ## Priority messaging
 
@@ -1671,67 +1654,9 @@ the guard, fail a callback, cancel the selected future and check the
 successor's payload. Loom uses the same return body during the race with
 cancellation and late registration.
 
-## Composed RwLock turnstile
+## Contention tails
 
-The [turnstile client](../crates/ritsu/proofs/turnstile.rs) instantiates
-the semaphore holder proof at capacity one. An active reader or writer
-owns the sole gate slot. A concurrent acquisition may queue, refresh or
-cancel while a writer drains prior readers, but cannot acquire another
-slot. A successful turn carries its original read or write request.
-
-The client checks arbitrary finite interleavings of gate polls, immediate
-attempts, cancellations, reader admission, physical reader release, delayed
-reports, writer registration, mutation and release. A pending observer
-requires a live writer turn. Admission to mutation requires a sole
-physical reference and exclusive ownership of the protected value.
-Reader and writer release restore the gate only after their respective
-admission or cleanup steps. Writer destruction uses the same checked
-return body as Mutex. Cleanup consumes the final base reference and
-the linear permission for the protected value. Prematurely returning
-the gate while a registered writer waits violates the loop invariant.
-
-The 79 checked items include the imported semaphore and drain witnesses.
-The physical count is a shadow atomic. The client assumes faithful Arc
-lifetime events, representable counts and serialized critical sections.
-It checks safety through the gate. The independent FIFO and drain
-progress theorems require fair release, reader retirement and repoll.
-Native and Miri tests cancel a waiting writer, admit a queued reader,
-drain two readers, then unwind the next writer with a failing callback.
-
-## Writer service from first registration
-
-The [writer progress client](../crates/verus-async/temporal/writer.rs)
-links FIFO gate service and [reader retirement](../crates/verus-async/temporal/drain.rs)
-under one rank. A first poll places the writer behind the physical
-registration set or acquires the gate immediately. Other cancellations,
-release, re-poll and acquisition project from the same capacity-one
-lease transitions. A later arrival cannot increase the prefix rank.
-
-Reader population may increase before gate acquisition. The prefix rank
-therefore reserves enough space for the maximum representable reader
-counts. Removing that allowance fails the rank-decrease check. After
-acquisition the first exclusive probe either finishes or transfers to
-reader retirement. Physical releases and delayed reports each decrease
-the rank. Selection, registration of the draining observer and its final
-recheck use the same observer and reserve bodies as the runtime.
-
-The combined drain client verifies 68 items with imports. Progress
-requires a noncancelled target, fair service of the current phase,
-eventual repoll after selection, reader retirement and completed callbacks.
-A leaked read guard or a stalled holder of the gate violates these
-assumptions. The proof does not impose an elapsed time bound.
-
-## Reader fast path and contention tails
-
-A free read turn permits the semaphore mutex to cover both the gate
-check and the internal reader clone and reference increment. The lock
-order is gate then data. Guard return releases data before the gate
-permit drops. No user callback runs in this interval. At capacity one
-the [turnstile proof](../crates/ritsu/proofs/turnstile.rs) establishes
-that an available gate implies no queued, reserved or owned permit.
-Taking and returning a permit here leaves both maps and counters unchanged
-and produces no wake. An always-open check fails verification. Loom
-races immediate reader admission with a selected and active writer.
+The measurements below are of the lock before the [single queue](#shares-of-rwlock).
 
 The [benchmark](../perf/src/bin/lock_contention.rs) starts four threads,
 each with an independent LocalExecutor and 2,048 timed acquisitions.
@@ -2266,24 +2191,7 @@ the non-cancelling target obtains a guard. Counting unrelated inputs as
 fair service after selection failed the rank argument. The theorem does
 not force a guard holder or a stalled executor to make progress.
 
-### Reader snapshot ownership
-
-[Reader tokens](../crates/verus-async/temporal/reader_tokens.rs) attach
-a distinct linear identity and snapshot to every admitted reader. The
-client runs the capacity-one gate and both admission paths. Physical
-Arc release converts the identity to a report obligation. Only that
-obligation can decrement the recorded count. A writer cannot replace
-the protected value while either form exists. Both retirement cuts
-advance the writer rank under gate ownership. A control that kept the
-released handle live failed the physical count invariant.
-
-The atomic permission represents the Arc count under sequential
-consistency. Library Arc ordering and access to a returned reference
-are trusted. Writer cleanup restores the slot or claims the observer before
-issuing a single-use right to release the gate. Peers can poll or cancel
-and readers can retire during this interval. A control that skipped
-observer withdrawal failed verification. A reentrant observer destructor
-in the public tests checks that the gate stays held until cleanup ends.
+### Ticket headroom
 
 Only a fresh queued semaphore acquisition needs ticket headroom.
 Refresh, grant consumption and immediate acquisition still operate
@@ -2559,55 +2467,13 @@ WAITING in the absence of a second publication. The shared
 [transfer lemma](../crates/verus-memory/proofs/support/mutex_transfer.rs)
 does not verify the implementation of the standard mutex or Condvar.
 
-### Writer admission through reader retirement
-
-[Writer gate cuts](../crates/verus-async/temporal/writer_gate.rs) use
-the capacity-one holder registry inside the same turnstile as the
-reader permissions. Enqueuing a writer establishes its exact FIFO rank.
-Returning a reader's short permit or a writer's cleanup permit advances
-every queued target, and selection detaches the matching wake while
-preserving the future. Accepting that selected ticket establishes the
-precondition for the first drain probe. The snapshot and physical
-reader reports remain live across that handoff.
-
-Refreshing a queued writer now preserves all ranks and replaces exactly
-its own wake record. Cancelling a queued turn retires that observer.
-Cancelling a selected turn forwards the free permit to the oldest peer.
-The cancellation proof tracks all surviving writer ranks and the
-observer selected at each handoff.
-
-The composed witness starts with a reader holding the gate. Two
-writers queue, the second refreshes its observer and the selected
-head cancels. The successor takes the turn but cannot take the value
-until both reader release and delayed reporting finish. The proof
-then replaces the payload, returns the gate and extracts the new value.
-Keeping the stale gate observer failed the forwarding assertion.
-A public API regression reenters try_read and try_write from both
-wake callbacks and checks that neither can bypass the writer.
-
-A second witness holds the final reader's detached observer through
-cancellation of its target and a full successor write. The observer
-permission survives until after extraction of the new payload. A Miri
-regression uses a real Wake callback to cancel the drain and poll
-the successor synchronously before returning.
-
-[The input-based progress theorem](../crates/verus-async/temporal/writer_inputs.rs)
-labels the gate release or selected withdrawal, target poll, admission
-probe, reader release and report, and final writer poll. It requires
-weak fairness of the relevant operation for each stage, without asking
-the scheduler to predict a lower rank. Each relevant cut of a live
-target proves that decrease. Counting unrelated actions as service
-failed verification. The theorem excludes cancellation or unwinding
-of the target and still requires timely release by preceding owners.
-
 ### Guard and direct payload access
 
 Mutex and RwLock use shared bodies for viewing an occupied slot,
 editing its value and consuming the slot. The mutable reference
 contract tracks the final value through the end of the borrow.
 Mutex permissions follow a guard update, release, get_mut update and
-into_inner. The reader proof follows a snapshot through the separate
-Arc release and report, then permits direct mutation and extraction.
+into_inner.
 Miri checks the identity and last reference of non-Copy payloads.
 Arc uniqueness checks, the absence of escaped weak handles and the
 Rust borrow discipline remain trusted. The direct access results
@@ -2615,25 +2481,13 @@ assume that a guard has not been forgotten.
 
 ### Owned guard transfers and a reentrant writer refresh
 
-The [checked transfer](../crates/ritsu/src/sync/guard_steps.rs) moves
-both the permit and the value out of a borrowed writer. The mutex and
-reader reuse the checked single-slot withdrawal. These operations leave
-empty fields before the wrapper skips its borrowed destructor.
+All owned guards reuse the checked single-slot withdrawal, which leaves an
+empty field before the wrapper skips its borrowed destructor.
 The [mutex trace](../crates/ritsu/proofs/mutex.rs) converts both the
 releasing owner and the successor after a cancelled handoff.
-The [turnstile proof](../crates/ritsu/proofs/turnstile.rs) admits writer
-conversion while the gate has queued calls. Conversion preserves the
-whole gate state. The owned writer restores the payload before returning
-its credit.
 
-A [separate race](../crates/ritsu/proofs/drain.rs) checks each position
-of the final reader report relative to writer cancellation and successor
-registration. The turnstile proof also checks the case where replacing
-an observer releases the last reader and then unwinds. The reader takes
-the new notification. Cleanup finds an empty observer slot and returns
-the gate to a queued writer, which can acquire and restore the original
-payload. The [runtime test](../crates/ritsu/tests/drain.rs) runs the
-failing destructor and checks both wake counts and last-reference cleanup.
+A [runtime test](../crates/ritsu/tests/drain.rs) releases the last reader from the
+destructor of a writer's observer. It runs the failing destructor and checks both wake counts and last-reference cleanup.
 Callback behavior, stack unwinding, the wrapper's field drop order,
 standard Arc and the mapping from synchronized calls to proof steps remain
 assumptions.
@@ -2768,60 +2622,13 @@ delivered one wake to the latest observer and none to the old one.
 These timings cover direct polling of a reader handoff, with no waiting
 for another thread or scheduling by an executor.
 
-### Probe before preparing a writer observer
-
-The writer now checks for exclusive access before cloning the waker.
-A ready poll withdraws the payload and permit immediately. If the same
-observer is still registered, the poll keeps it. A changed observer
-requires unlocking, cloning, then checking the reader count again.
-The [drain proof](../crates/ritsu/proofs/drain.rs) covers arbitrary
-reader reports during the unlocked interval. [Loom](../crates/ritsu/loom/tests/drain.rs)
-races the last report with the probe and the recheck. The positive
-identity comparison depends on the standard waker contract.
-
-The [source guard](../scripts/observer-cuts.py) pins the two unlocks
-before cloning and retirement, the final recheck, permit extraction,
-cancellation, reader departure and payload restoration. It checks the
-order of the owned guard fields because dropping the last lock reference
-can run a user destructor. It compares the reviewed bodies and cannot
-prove the standard mutex, field-drop semantics or compiler lowering.
-
-[Raw paired batches](../perf/writer-probe.csv) compare baseline A
-`2b8f21b6` with candidate B `f3d109c3`, independently of the previous
-experiment. [ABBA](https://github.com/mkusaka/ritsu/actions/runs/52090733149/job/161068667119)
-and [BAAB](https://github.com/mkusaka/ritsu/actions/runs/52090733149/job/161068667443)
-both ran on Xeon 6975P-C Linux runners with Rust 1.100.1, logical CPU 0.
-The pairing and units are the same as above. Across both orders,
-median paired mean time fell by 4.91% for refresh and 3.43% with
-cancellation. Median paired p99 fell by 9.41% and 6.65% respectively.
-Neither native binary allocated in the measured loops. The new path
-won all 64 native comparisons. Tokio remained faster at 223 ns and
-283 ns per handoff in the candidate runs. These direct-poll batches
-do not predict cross-thread latency.
-
-| Mode | Order | Mean A | Mean B | Change | p99 A | p99 B | B faster |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Refresh | ABBA | 298.33 | 282.13 | -5.43% | 287.00 | 259.00 | 16/16 |
-| Refresh | BAAB | 297.33 | 283.73 | -4.50% | 287.00 | 260.00 | 16/16 |
-| Cancel then refresh | ABBA | 380.82 | 365.79 | -3.89% | 370.50 | 344.00 | 16/16 |
-| Cancel then refresh | BAAB | 379.56 | 367.42 | -3.26% | 369.00 | 346.00 | 16/16 |
-
-### Reader prefixes and detached grants
+### Prefixes and detached grants
 
 The semaphore balance invariant now orders all live grants, including
 ones still awaiting a callback. Every selected ticket is older than
 every queued ticket, even with multiple permits. This is a statement
 about selection order. Recipients may finish in a different order.
 Reversing the inequality failed verification on enrollment and release.
-
-For an arbitrary selected reader and a queued writer, the turnstile
-proof follows either cancellation or successful admission. Each path
-selects a successor no later than the writer, decreases the writer's
-gate rank and preserves the queue suffix. Only successful admission
-creates a reader obligation. The native and Miri regression checks
-all eight cancellation subsets among three successive readers, then
-requires the later reader to see the writer's update. Dispatch is
-still serial, one granted turn at a time.
 
 ### Concurrent rollback and new signals
 
@@ -3109,72 +2916,6 @@ the refreshed callback and the unused poll observer separately. A native
 test performs this replacement and cancellation from the first callback
 itself and checks that the stale observer never runs.
 
-### RwLock service after gate admission
-
-**Proof scope.** Verus and verus-tla can establish conditional progress
-from admission to exclusive reservation over the existing reader ledger.
-The proof can distinguish physical release, delayed reporting, callback
-settlement, drain polling and reservation after a successful poll. A reader
-or a callback that never returns is outside this claim. The implementation
-of standard Arc, the external scheduler and the mapping of mutex scopes
-to individual replay frames remain assumptions.
-
-The [writer history](../crates/verus-async/temporal/writer_physical.rs)
-now checks each of those steps after a selected writer takes the gate.
-It counts live references, delayed reports, the observer already taken
-by the final reader and the writer's own remaining actions. Independently
-fair service of each outstanding role suffices. A different reader's
-departure may change the responsible reader only when the work decreases.
-Queuing, cancellation or a failed try-lock at the gate cannot discharge
-another reader's obligation.
-
-For an acquisition that stays interested, the history eventually records
-exclusive access and a settled callback. The recorded reservation is a
-snapshot of that acquisition. Later uses of the lock are outside the
-history. A checked execution keeps the detached observer live while the
-writer repolls. A final report before the probe permits immediate
-reservation. A report between probe and recheck leaves the unused clone
-with the polling task. Separate pointer permissions account for the
-retired clone and the selected callback while a reader tries to enter
-the held gate. Callback completion remains a scheduling assumption.
-
-The [turnstile proof](../crates/ritsu/proofs/turnstile.rs) also checks
-an unwind during observer retirement in both orders. The final reader
-releases its physical reference before reporting. The departing writer
-keeps its permit until cleanup and the selected successor receives the
-original payload. The proof models the callback outcome as an input.
-Negative controls reject skipping either reservation, omitting the
-detached callback from the work count and crediting unrelated service.
-
-### Connecting a queued writer to physical reader service
-
-**Proof scope.** The capacity-one holder balance exposes the oldest
-selected ticket when no owner holds the gate. This makes conditional
-progress over actual gate operations and reader steps feasible. A later
-arrival can never become the current service role while an earlier
-writer stays live. There is no guarantee for a writer that withdraws,
-forgets a guard or stops being polled. Scheduling a selected gate
-ticket includes delivery or independent rechecking of its wake.
-
-The checked session now starts with a successful writer enrollment. Its
-rank counts every live request through that writer, including a selected
-call whose wake record has already left the queue. The extra owner bit
-distinguishes accepting a turn from releasing it. Whenever the owner is
-absent the balance equation identifies a unique selected recipient.
-New arrivals, including those in the selection gap, cannot increase the
-rank. Checked release, cancellation, claim, refresh and enqueue operations
-project to the session with the actual ticket and notification maps.
-
-After the target accepts its turn, the rank switches to the bounded
-physical reader work above. One temporal proof reaches a recorded
-reservation with all reports and the detached notification settled. It
-assumes fair service by each current holder, selected recipient and
-reader or writer role, available counters, and continued interest by
-the target. A holder's internal work before release is covered by that
-release assumption. The proof leaves executor scheduling and the standard
-library lock and Arc implementations trusted. Two controls reject treating
-any operation as a release and omitting a peer cancellation.
-
 ### Listener service including detached callbacks
 
 **Proof scope.** The listener service proof can track the exact identities
@@ -3422,8 +3163,7 @@ checks the final payload transfer through the production owner slot.
 During an unwind the guarded adapter receives the lock reference.
 Ordinary field drop keeps it otherwise, so a lone payload panic remains
 observable. Both routes consume the same final allocation permission.
-The [mutex](../crates/ritsu/proofs/mutex.rs) and
-[writer](../crates/ritsu/proofs/turnstile.rs) clients enter this step
+The [mutex](../crates/ritsu/proofs/mutex.rs) client enters this step
 after restoring the payload. This is a projection of the final release.
 It assumes standard Arc destruction, Rust drop order, the current
 thread's panic flag and the unwind adapter. A forgotten future does
@@ -3438,10 +3178,9 @@ allocation is required.
 
 The last notification may also trigger the original failure. A
 selected callback cancels its own pending call and then panics, leaving
-the releasing guard as the sole owner. The mutex and turnstile witnesses
-check the cancellation of that exact successor and the absence of a
-second notification. The reader and writer cases use separate branches
-because a draining writer already holds the permit. The runtime
+the releasing guard as the sole owner. The mutex witness
+checks the cancellation of that exact successor and the absence of a
+second notification. The runtime
 regression checks all three with a failing payload destructor.
 
 ### Generated synchronization histories

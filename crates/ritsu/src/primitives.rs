@@ -49,9 +49,8 @@ mod reset_steps;
 use reset_steps::{enter, merge_signal, raise, reset_flag, take_signal};
 mod credit_steps;
 use credit_steps::{cancel_credit, give, needs_budget, poll_credit};
-include!("primitives/turn_steps.rs");
 mod lease_steps;
-use lease_steps::{commit_lease, free_turn, stage_lease};
+use lease_steps::{commit_lease, stage_lease};
 mod mutex_steps;
 use mutex_steps::{cancel_lock, claim_mutex, poll_lock, select_lock, take_unreserved};
 
@@ -515,30 +514,6 @@ impl Semaphore {
     /// have yet to poll again.
     pub fn available_permits(&self) -> usize {
         self.0.lock().unwrap().free
-    }
-
-    // RwLock read admission is wholly internal and cannot suspend or
-    // call back into a user. Serializing it here is equivalent to taking
-    // and immediately returning a free turn while no peer can enqueue.
-    pub(crate) fn with_free_turn<R>(&self, admit: impl FnOnce() -> R) -> Option<R> {
-        let state = self.0.lock().unwrap();
-        if !free_turn(state.free) {
-            return None;
-        }
-        let result = admit();
-        drop(state);
-        Some(result)
-    }
-
-    // RwLock only. Probe under the same gate -> data lock order as
-    // with_free_turn. The probe cannot suspend or run user code.
-    pub(crate) fn try_acquire_if<R>(
-        &self,
-        admit: impl FnOnce() -> Option<R>,
-    ) -> Option<(OwnedPermit, R)> {
-        let mut state = self.0.lock().unwrap();
-        let value = claim_turn!(free_turn(state.free), admit(), take_signal(&mut state.free))?;
-        Some((OwnedPermit(self.0.clone()), value))
     }
 
     /// Take a permit if one is free. This never overtakes queued waiters, because

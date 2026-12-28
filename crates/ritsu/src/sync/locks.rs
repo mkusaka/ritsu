@@ -1,6 +1,5 @@
-//! A FIFO turnstile transfers exclusive ownership without keeping a
-//! blocking lock across user code. Readers share immutable Arc snapshots.
-use super::{OwnedPermit, Semaphore};
+//! Ownership moves in FIFO order without keeping a blocking lock across user
+//! code. Readers share the value through an Arc.
 use crate::sys::sync::Mutex as Cell;
 use std::{
     ops::{Deref, DerefMut},
@@ -14,13 +13,13 @@ use lock_steps::restore;
 #[path = "guard_steps.rs"]
 mod guard_steps;
 use guard_steps::{edit_slot, restore_guard, take_slot, view_slot};
-use verus_async::waiter::{self, claim};
-#[path = "drain_steps.rs"]
-mod drain_steps;
-use drain_steps::{add_reader, finish_reader, reserve, wait_writer};
+#[path = "share_steps.rs"]
+mod share_steps;
+use share_steps::{admit, cancel_share, fits, poll_share, return_share, try_share};
 
-use crate::primitives::{RegisteredTickets, Ticket};
+use crate::primitives::{wait_steps, RegisteredTickets, Ticket};
 use std::{
+    collections::BTreeMap,
     future::Future,
     pin::Pin,
     task::{Context, Poll, Waker},
@@ -357,21 +356,99 @@ impl<T> Drop for OwnedMutexGuard<T> {
 }
 
 struct Shared<T> {
+    // Every reader has a clone, which it drops before it returns its share. So a
+    // writer that has the only share takes the only handle and can change the
+    // value in place. No access needs a second lock.
     value: Option<Arc<T>>,
-    references: usize,
-    writer: Option<Waker>,
+    // Shares that were given, also to futures that were not polled since.
+    readers: usize,
+    writer: bool,
+    // Readers and writers in the order in which they came, true for a writer.
+    // Whenever this lock is free, the first one cannot get a share.
+    queue: BTreeMap<Ticket, (bool, Waker)>,
+    next: Ticket,
+}
+impl<T> Shared<T> {
+    // A call that has its share takes the handle that goes with it.
+    fn handle(&mut self, write: bool) -> Option<Arc<T>> {
+        if write {
+            lock_steps::withdraw(&mut self.value)
+        } else {
+            Some(view_slot(&self.value).clone())
+        }
+    }
+    fn is_open(&self, write: bool) -> bool {
+        self.queue.is_empty() && fits(write, self.readers, self.writer)
+    }
+    fn try_enter(&mut self, write: bool) -> Option<Arc<T>> {
+        let Self {
+            queue,
+            readers,
+            writer,
+            ..
+        } = self;
+        if !try_share(queue, readers, writer, write) {
+            return None;
+        }
+        self.handle(write)
+    }
+    // Call before the end of each section that returned a share or removed a
+    // waiter, and wake these after it.
+    fn settle(&mut self) -> Admitted {
+        let mut admitted = Admitted::default();
+        while let Some(waker) = admit(&mut self.queue, &mut self.readers, &mut self.writer) {
+            admitted.push(waker, self.queue.len());
+        }
+        admitted
+    }
+}
+
+// Observers of calls that were given a share, woken by the drop of this, also while a
+// panic unwinds. Mostly one, which needs no allocation. Drop it without the lock.
+#[derive(Default)]
+struct Admitted {
+    first: Option<Waker>,
+    more: Vec<Waker>,
+}
+impl Admitted {
+    // At most `left` others can follow.
+    fn push(&mut self, waker: Waker, left: usize) {
+        if self.first.is_none() {
+            self.first = Some(waker);
+        } else {
+            if self.more.is_empty() {
+                self.more.reserve_exact(left + 1);
+            }
+            self.more.push(waker);
+        }
+    }
+}
+impl Drop for Admitted {
+    #[inline]
+    fn drop(&mut self) {
+        let Some(first) = self.first.take() else {
+            return;
+        };
+        if self.more.is_empty() {
+            crate::primitives::wake_selected(first);
+        } else {
+            let more = std::mem::take(&mut self.more);
+            crate::primitives::wake_batch([first].into_iter().chain(more));
+        }
+    }
 }
 
 /// A lock allowing many readers or one writer, held across awaits.
 ///
 /// Readers and writers queue in one FIFO order. Once a writer waits, later
-/// readers wait behind it, so writers are not starved. There is no poisoning,
+/// readers wait behind it, so writers are not starved. When a writer leaves, all
+/// readers up to the next writer get their share together. There is no poisoning,
 /// as with [`Mutex`]. Forgetting a guard blocks later writers forever, and a
 /// forgotten write guard also blocks readers.
 ///
-/// The lock goes to the oldest waiter. If that future is then only kept, neither polled nor
-/// dropped, all others wait, also readers behind a read. Drop a pending call, instead of
-/// keeping it across other work.
+/// A share goes to the oldest waiter. If that future is then only kept, neither polled nor
+/// dropped, it still holds its share: a read keeps writers out, and a write keeps out
+/// everybody. Drop a pending call, instead of keeping it across other work.
 ///
 /// # Deadlock on recursive reads
 /// A task must not await a second read while it holds a read guard of the same
@@ -394,132 +471,140 @@ struct Shared<T> {
 ///     assert_eq!(*config.read().await, ["a", "b"]);
 /// });
 /// ```
-pub struct RwLock<T> {
-    gate: Semaphore,
-    data: Cell<Shared<T>>,
-}
+pub struct RwLock<T>(Cell<Shared<T>>);
 
-// The pending writer owns the turnstile until its observer has been
-// removed. No later writer can be registered when this future is dropped.
-struct Drain<'a, T> {
+// A share and the handle that goes with it, until it is dropped.
+struct Share<'a, T> {
     lock: &'a RwLock<T>,
-    permit: Option<OwnedPermit>,
+    write: bool,
+    value: Option<Arc<T>>,
 }
-
-impl<'a, T> Future for Drain<'a, T> {
-    type Output = RwLockWriteGuard<'a, T>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        let mut data = this.lock.data.lock().unwrap();
-        let count = data.references;
-        let value = if let Some(value) = reserve(&mut data.value, count) {
-            value
-        } else {
-            if data
-                .writer
-                .as_ref()
-                .is_some_and(|w| w.will_wake(cx.waker()))
-            {
-                return Poll::Pending;
-            }
-            // Cloning can release the last reader. Register only after a
-            // locked recheck and retire the old observer outside the lock.
-            drop(data);
-            let next = cx.waker().clone();
-            let mut data = this.lock.data.lock().unwrap();
-            let (ready, old) = wait_writer(data.references, &mut data.writer, next);
-            drop(data);
-            crate::primitives::retire_observer(old);
-            if !ready {
-                return Poll::Pending;
-            }
-            this.lock.take_exclusive().unwrap()
-        };
-        Poll::Ready(RwLockWriteGuard {
-            lock: this.lock,
-            permit: lock_steps::withdraw(&mut this.permit),
-            value: Some(value),
-        })
+impl<T> Drop for Share<'_, T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.lock.leave(self.write, &mut self.value);
     }
 }
 
-impl<T> Drop for Drain<'_, T> {
-    fn drop(&mut self) {
-        if self.permit.is_some() {
-            let old = claim(&mut self.lock.data.lock().unwrap().writer);
-            crate::primitives::retire_observer(old);
+// The future of read and write.
+struct Access<'a, T> {
+    lock: &'a RwLock<T>,
+    write: bool,
+    ticket: Option<Ticket>,
+}
+impl<'a, T> Future for Access<'a, T> {
+    type Output = Share<'a, T>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let (lock, write) = (this.lock, this.write);
+        let share = |value| Share { lock, write, value };
+        if this.ticket.is_none() {
+            let mut data = lock.0.lock().unwrap();
+            if data.is_open(write) {
+                if crate::coop::exhausted() {
+                    drop(data);
+                    return crate::coop::defer(cx);
+                }
+                let value = data.try_enter(write);
+                drop(data);
+                crate::coop::spend();
+                return Poll::Ready(share(value));
+            }
         }
+        let next = cx.waker().clone();
+        let mut data = lock.0.lock().unwrap();
+        // Cloning the waker may have spent the budget or let the others leave. A
+        // call that was served owns its share and must not be put off.
+        if this.ticket.is_none() && crate::coop::exhausted() && data.is_open(write) {
+            drop(data);
+            crate::primitives::retire_committed(Some(next));
+            return crate::coop::defer(cx);
+        }
+        let Shared {
+            queue,
+            next: last,
+            readers,
+            writer,
+            ..
+        } = &mut *data;
+        let (ready, old) = poll_share(queue, last, &mut this.ticket, readers, writer, write, next);
+        let entered = ready.then(|| data.handle(write));
+        drop(data);
+        // The share comes back if the destructor of the observer panics.
+        let entered = entered.map(share);
+        if ready {
+            crate::coop::spend();
+        }
+        crate::primitives::retire_observer(old);
+        entered.map_or(Poll::Pending, Poll::Ready)
+    }
+}
+impl<T> Drop for Access<'_, T> {
+    fn drop(&mut self) {
+        if self.ticket.is_none() {
+            return;
+        }
+        let mut data = self.lock.0.lock().unwrap();
+        let Shared {
+            queue,
+            readers,
+            writer,
+            ..
+        } = &mut *data;
+        let old = cancel_share(queue, &mut self.ticket, readers, writer, self.write);
+        let admitted = data.settle();
+        drop(data);
+        crate::primitives::retire_observer(old);
+        drop(admitted);
     }
 }
 
 impl<T> RwLock<T> {
     /// Create an unlocked lock.
     pub fn new(value: T) -> Self {
-        Self {
-            gate: Semaphore::new(1),
-            data: Cell::new(Shared {
-                value: Some(Arc::new(value)),
-                references: 1,
-                writer: None,
-            }),
-        }
+        Self(Cell::new(Shared {
+            value: Some(Arc::new(value)),
+            readers: 0,
+            writer: false,
+            queue: BTreeMap::new(),
+            next: 0,
+        }))
     }
     /// Wait for shared access. Dropping a pending call leaves the queue. See
     /// [the deadlock on recursive reads](RwLock#deadlock-on-recursive-reads).
     pub async fn read(&self) -> RwLockReadGuard<'_, T> {
-        if !crate::coop::exhausted() {
-            if let Some(reader) = self.try_read() {
-                crate::coop::spend();
-                return reader;
-            }
+        RwLockReadGuard(self.access(false).await)
+    }
+    fn access(&self, write: bool) -> Access<'_, T> {
+        Access {
+            lock: self,
+            write,
+            ticket: None,
         }
-        // The gate decides under its mutex whether to defer a free take
-        // or register behind a waiting writer, including at zero budget.
-        let _turn = self.gate.acquire().await;
-        self.reader()
+    }
+    fn try_access(&self, write: bool) -> Option<Share<'_, T>> {
+        let value = self.0.lock().unwrap().try_enter(write);
+        value.map(|value| Share {
+            lock: self,
+            write,
+            value: Some(value),
+        })
     }
     /// Take shared access without waiting. Returns None while a writer holds the
-    /// lock or anyone is queued.
+    /// lock or waits for it.
     pub fn try_read(&self) -> Option<RwLockReadGuard<'_, T>> {
-        self.gate.with_free_turn(|| self.reader())
-    }
-    // The free-turn fast path nests gate then data. Returning a write
-    // guard releases the data mutex before dropping its gate permit.
-    fn reader(&self) -> RwLockReadGuard<'_, T> {
-        let mut state = self.data.lock().unwrap();
-        let shared = view_slot(&state.value).clone();
-        add_reader(&mut state.references);
-        drop(state);
-        RwLockReadGuard {
-            lock: self,
-            value: Some(shared),
-        }
-    }
-    fn take_exclusive(&self) -> Option<Arc<T>> {
-        let mut cell = self.data.lock().unwrap();
-        let count = cell.references;
-        reserve(&mut cell.value, count)
+        self.try_access(false).map(RwLockReadGuard)
     }
     /// Take exclusive access without waiting. Returns None while any guard exists
     /// or anyone is queued.
     pub fn try_write(&self) -> Option<RwLockWriteGuard<'_, T>> {
-        let (permit, value) = self.gate.try_acquire_if(|| self.take_exclusive())?;
-        Some(RwLockWriteGuard {
-            lock: self,
-            value: Some(value),
-            permit: Some(permit),
-        })
+        self.try_access(true).map(RwLockWriteGuard)
     }
     /// Wait for exclusive access. While waiting for existing readers to finish it
     /// already holds back new ones. Dropping a pending call lets them continue.
     pub async fn write(&self) -> RwLockWriteGuard<'_, T> {
-        let permit = self.gate.acquire().await;
-        Drain {
-            lock: self,
-            permit: Some(permit),
-        }
-        .await
+        RwLockWriteGuard(self.access(true).await)
     }
     /// Like [`RwLock::read`], but the guard keeps the lock alive through the
     /// `Arc` instead of borrowing it, so it can move into a spawned task.
@@ -559,52 +644,42 @@ impl<T> RwLock<T> {
     pub fn write_owned(self: Arc<Self>) -> impl Future<Output = OwnedRwLockWriteGuard<T>> {
         let lock = GuardOwner(Some(self));
         async move {
-            let (permit, value) = lock.write().await.into_parts();
-            OwnedRwLockWriteGuard {
-                _permit: permit,
-                lock,
-                value,
-            }
+            let value = lock.write().await.into_unique();
+            OwnedRwLockWriteGuard { lock, value }
         }
     }
     /// Take exclusive access as [`RwLock::write_owned`] does if
     /// [`RwLock::try_write`] would succeed. Otherwise the `Arc` is dropped.
     pub fn try_write_owned(self: Arc<Self>) -> Option<OwnedRwLockWriteGuard<T>> {
         let lock = GuardOwner(Some(self));
-        let (permit, value) = lock.try_write()?.into_parts();
-        Some(OwnedRwLockWriteGuard {
-            _permit: permit,
-            lock,
-            value,
-        })
+        let value = lock.try_write()?.into_unique();
+        Some(OwnedRwLockWriteGuard { lock, value })
     }
-    // Give up the reference of a reader before reporting it, so that a writer
-    // finds the value unshared.
+    // The end of a guard. A reader gives up its handle first, so that whoever
+    // writes next finds the value unshared.
     #[inline(always)]
-    fn leave(&self, value: &mut Option<Arc<T>>) {
-        drop(value.take());
-        let wake = {
-            let mut data = self.data.lock().unwrap();
-            let Shared {
-                references, writer, ..
-            } = &mut *data;
-            finish_reader(references, writer)
-        };
-        if let Some(wake) = wake {
-            crate::primitives::wake_selected(wake);
+    fn leave(&self, write: bool, value: &mut Option<Arc<T>>) {
+        if !write {
+            drop(value.take());
         }
-    }
-    // Return the value of a writer. Its permit must be dropped afterwards.
-    #[inline(always)]
-    fn put_back(&self, value: &mut Option<Arc<T>>) {
-        restore_guard(&mut self.data.lock().unwrap().value, value);
+        let mut data = self.0.lock().unwrap();
+        if write {
+            restore_guard(&mut data.value, value);
+        }
+        let Shared {
+            readers, writer, ..
+        } = &mut *data;
+        return_share(write, readers, writer);
+        let admitted = data.settle();
+        drop(data);
+        drop(admitted);
     }
     /// Access the value without locking, using the exclusive borrow.
     ///
     /// # Panics
     /// Panics if a guard was forgotten.
     pub fn get_mut(&mut self) -> &mut T {
-        let value = &mut self.data.get_mut().unwrap().value;
+        let value = &mut self.0.get_mut().unwrap().value;
         assert!(value.is_some(), "{FORGOTTEN}");
         Arc::get_mut(edit_slot(value)).expect(FORGOTTEN)
     }
@@ -613,7 +688,7 @@ impl<T> RwLock<T> {
     /// # Panics
     /// Panics if a guard was forgotten.
     pub fn into_inner(self) -> T {
-        let value = self.data.into_inner().unwrap().value;
+        let value = self.0.into_inner().unwrap().value;
         assert!(value.is_some(), "{FORGOTTEN}");
         Arc::into_inner(take_slot(value)).expect(FORGOTTEN)
     }
@@ -626,14 +701,11 @@ impl<T: Default> Default for RwLock<T> {
 /// Shared access to the value. Dropping the last one lets a waiting writer
 /// proceed.
 #[must_use]
-pub struct RwLockReadGuard<'a, T> {
-    lock: &'a RwLock<T>,
-    value: Option<Arc<T>>,
-}
+pub struct RwLockReadGuard<'a, T>(Share<'a, T>);
 impl<T> RwLockReadGuard<'_, T> {
     // The caller now owns the access. Only a borrow and None are forgotten.
     fn into_shared(mut self) -> Option<Arc<T>> {
-        let value = lock_steps::withdraw(&mut self.value);
+        let value = lock_steps::withdraw(&mut self.0.value);
         std::mem::forget(self);
         value
     }
@@ -641,46 +713,30 @@ impl<T> RwLockReadGuard<'_, T> {
 impl<T> Deref for RwLockReadGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
-        view_slot(&self.value).as_ref()
-    }
-}
-impl<T> Drop for RwLockReadGuard<'_, T> {
-    #[inline(always)]
-    fn drop(&mut self) {
-        self.lock.leave(&mut self.value);
+        view_slot(&self.0.value).as_ref()
     }
 }
 /// Exclusive access to the value. Dropping it releases the lock to the next
 /// task in the queue.
 #[must_use]
-pub struct RwLockWriteGuard<'a, T> {
-    lock: &'a RwLock<T>,
-    value: Option<Arc<T>>,
-    permit: Option<OwnedPermit>,
-}
+pub struct RwLockWriteGuard<'a, T>(Share<'a, T>);
 impl<T> RwLockWriteGuard<'_, T> {
     // The caller now owns the access. Only a borrow and None are forgotten.
-    fn into_parts(mut self) -> (Option<OwnedPermit>, Option<Arc<T>>) {
-        let parts = guard_steps::transfer_writer(&mut self.permit, &mut self.value);
+    fn into_unique(mut self) -> Option<Arc<T>> {
+        let value = lock_steps::withdraw(&mut self.0.value);
         std::mem::forget(self);
-        parts
+        value
     }
 }
 impl<T> Deref for RwLockWriteGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
-        view_slot(&self.value).as_ref()
+        view_slot(&self.0.value).as_ref()
     }
 }
 impl<T> DerefMut for RwLockWriteGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
-        Arc::get_mut(edit_slot(&mut self.value)).unwrap()
-    }
-}
-impl<T> Drop for RwLockWriteGuard<'_, T> {
-    #[inline(always)]
-    fn drop(&mut self) {
-        self.lock.put_back(&mut self.value);
+        Arc::get_mut(edit_slot(&mut self.0.value)).unwrap()
     }
 }
 
@@ -700,7 +756,7 @@ impl<T> Deref for OwnedRwLockReadGuard<T> {
 impl<T> Drop for OwnedRwLockReadGuard<T> {
     #[inline(always)]
     fn drop(&mut self) {
-        self.lock.leave(&mut self.value);
+        self.lock.leave(false, &mut self.value);
     }
 }
 
@@ -709,8 +765,6 @@ impl<T> Drop for OwnedRwLockReadGuard<T> {
 /// the queue.
 #[must_use]
 pub struct OwnedRwLockWriteGuard<T> {
-    // Dropped before the lock, whose value can have a destructor.
-    _permit: Option<OwnedPermit>,
     lock: GuardOwner<RwLock<T>>,
     value: Option<Arc<T>>,
 }
@@ -728,6 +782,6 @@ impl<T> DerefMut for OwnedRwLockWriteGuard<T> {
 impl<T> Drop for OwnedRwLockWriteGuard<T> {
     #[inline(always)]
     fn drop(&mut self) {
-        self.lock.put_back(&mut self.value);
+        self.lock.leave(true, &mut self.value);
     }
 }

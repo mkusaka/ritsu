@@ -71,7 +71,7 @@ row itself only when new evidence confirms or refines it.
 | 0037 | 2026-12-27 | Probe a channel of capacity one before waiting | adopted | It avoids sleep and wake cycles while the peer is active. | [measurement](primitives.md#capacity-one-retry-cost) |
 | 0038 | 2026-12-27 | Longer probes, or none while older waiters exist | rejected | Both made channels with several producers slower or their tails longer. | [result](primitives.md#concrete-send-and-receive-futures) |
 | 0039 | 2026-12-27 | Take value and permit of a RwLock together at the end of a drain | rejected | The mean changed by less than 1%, and cancellation became slower. | [measurement](primitives.md#combined-drain-reservation-experiment) |
-| 0040 | 2026-12-27 | A RwLock writer checks access before it clones its waker | adopted | It won all 64 paired comparisons, by 3 to 5% of the mean. | [measurement](primitives.md#probe-before-preparing-a-writer-observer) |
+| 0040 | 2026-12-27 | A RwLock writer checks access before it clones its waker | replaced by 0162 | It won all 64 paired comparisons, by 3 to 5% of the mean. | [measurement](../perf/writer-probe.csv) |
 | 0041 | 2026-12-27 | Move panic isolation of owned guards out of line | rejected | Mean times rose by 0.15 to 1.22%. | [measurement](primitives.md#rejected-out-of-line-panic-adapter) |
 | 0042 | 2026-12-27 | OnceCell keeps the ready check in the outer future | adopted | The other forms made reads of a ready cell 24 to 430% slower. | [measurement](primitives.md#oncecell-cleanup-costs) |
 | 0043 | 2026-12-27 | BufReader searches eight bytes at a time | adopted | A plain loop over bytes was slower than before for large records. | [measurement](buffered.md#in-memory-comparison) |
@@ -193,6 +193,7 @@ row itself only when new evidence confirms or refines it.
 | 0159 | 2026-12-28 | New core: give each task of a batch to the shortest queue of an awake worker | open | A model gives a p99 of 483 in place of 1,698 µs with 8 busy workers, but not the time for its 0.4 foreign locks for each reply; it is built as a variant and then measured. | [model](task-core-queues.md#more-loads) |
 | 0160 | 2026-12-28 | New core: a thread beside the workers serves sockets and timers while all workers are blocked | open | Without it a turn that waits for a timer of its own runtime never ends if all workers are blocked; about 0.06% of one processor under load is an estimate. | [design](task-core-blocked.md#part-1-a-lookout-for-sockets-and-timers) |
 | 0161 | 2026-12-28 | New core: more workers start by themselves while all are blocked | open | It would run tasks that wait in every other design, but workers that come and go need the largest part of a new proof. | [design](task-core-blocked.md#part-2-spare-workers-for-tasks) |
+| 0162 | 2026-12-28 | One queue for the readers and writers of RwLock, in place of a semaphore and a second wait for the readers | adopted | A read that was woken and only kept held up all other readers, unlike in Tokio, and now holds one share. A read and its release take 2 lock operations and not 3, a write 2 and not 4, and a handover to ten readers 11 and not 32. | [shares](primitives.md#shares-of-rwlock) |
 
 ## Sources that disagree
 

@@ -1,151 +1,160 @@
+//! The steps of the lock for readers and writers, with an Arc whose count Loom sees.
 use loom::{
     sync::{Arc, Mutex},
     thread,
 };
-#[path = "../../../verus-async/src/waiter.rs"]
-mod waiter;
-use waiter::claim;
-#[path = "../../src/sync/lock_steps.rs"]
-mod lock_steps;
-use lock_steps::restore;
-#[path = "../../src/sync/drain_steps.rs"]
-mod drain_steps;
-use drain_steps::{add_reader, finish_reader, reserve, wait_writer};
+use std::collections::BTreeMap;
+#[path = "../../src/sync/share_steps.rs"]
+mod share_steps;
 #[allow(dead_code)]
-#[path = "../../src/sync/guard_steps.rs"]
-mod guard_steps;
-use guard_steps::restore_guard;
+#[path = "../../src/primitives/wait_steps.rs"]
+mod wait_steps;
+use share_steps::{admit, cancel_share, poll_share, return_share, try_share};
 
+struct Lock {
+    value: Option<Arc<u8>>,
+    readers: usize,
+    writer: bool,
+    queue: BTreeMap<u128, (bool, u8)>,
+    next: u128,
+}
+impl Lock {
+    fn new() -> Self {
+        Self {
+            value: Some(Arc::new(42)),
+            readers: 0,
+            writer: false,
+            queue: BTreeMap::new(),
+            next: 0,
+        }
+    }
+    fn read(&mut self) -> Arc<u8> {
+        assert!(try_share(
+            &self.queue,
+            &mut self.readers,
+            &mut self.writer,
+            false
+        ));
+        self.value.clone().unwrap()
+    }
+    fn poll(&mut self, ticket: &mut Option<u128>, write: bool, observer: u8) -> bool {
+        poll_share(
+            &mut self.queue,
+            &mut self.next,
+            ticket,
+            &mut self.readers,
+            &mut self.writer,
+            write,
+            observer,
+        )
+        .0
+    }
+    fn admit(&mut self) -> Vec<u8> {
+        std::iter::from_fn(|| admit(&mut self.queue, &mut self.readers, &mut self.writer)).collect()
+    }
+    fn leave(&mut self, write: bool) -> Vec<u8> {
+        return_share(write, &mut self.readers, &mut self.writer);
+        self.admit()
+    }
+    fn cancel(&mut self, ticket: &mut Option<u128>, write: bool) -> (Option<u8>, Vec<u8>) {
+        let own = cancel_share(
+            &mut self.queue,
+            ticket,
+            &mut self.readers,
+            &mut self.writer,
+            write,
+        );
+        (own, self.admit())
+    }
+}
+
+/// A reader drops its handle without the lock and returns its share after that. So whoever
+/// has the only share finds the only handle.
 #[test]
-fn releasing_arc_before_reporting_cannot_admit_writer_early() {
+fn a_writer_with_a_share_has_the_only_handle() {
     loom::model(|| {
-        let base = Arc::new(42);
-        let mut count = 1;
-        let first = base.clone();
-        add_reader(&mut count);
-        let second = base.clone();
-        add_reader(&mut count);
-        let shared = Arc::new(Mutex::new((Some(base), count, None)));
-        let workers = [first, second].map(|reader| {
-            let other = shared.clone();
+        let mut lock = Lock::new();
+        let readers = [lock.read(), lock.read()];
+        let lock = Arc::new(Mutex::new(lock));
+        let workers = readers.map(|reader| {
+            let lock = lock.clone();
             thread::spawn(move || {
                 drop(reader);
-                let mut cell = other.lock().unwrap();
-                let (_, refs, slot) = &mut *cell;
-                finish_reader(refs, slot)
+                lock.lock().unwrap().leave(false)
             })
         });
+        let mut ticket = None;
         let ready = {
-            let mut cell = shared.lock().unwrap();
-            let (data, refs, slot) = &mut *cell;
-            let (ready, old) = wait_writer(*refs, slot, 7);
+            let mut lock = lock.lock().unwrap();
+            let ready = lock.poll(&mut ticket, true, 7);
             if ready {
-                assert_eq!(old, Some(7));
-                let owner = reserve(data, *refs).unwrap();
-                assert_eq!(Arc::strong_count(&owner), 1);
-                let mut borrowed = Some(owner);
-                let mut gate = Some(7);
-                let (owned, mut guard) = guard_steps::transfer_writer(&mut gate, &mut borrowed);
-                assert!(borrowed.is_none() && gate.is_none());
-                restore_guard(data, &mut guard);
-                assert!(guard.is_none());
-                assert_eq!(owned, Some(7));
-            } else {
-                assert!(old.is_none());
-                assert!(reserve(data, *refs).is_none());
+                assert_eq!(Arc::strong_count(lock.value.as_ref().unwrap()), 1);
             }
             ready
         };
-        let delivered = workers
-            .into_iter()
-            .filter_map(|w| w.join().unwrap())
-            .collect::<Vec<_>>();
-        if ready {
-            assert!(delivered.is_empty());
-        } else {
-            assert_eq!(delivered, [7]);
+        let mut woken = Vec::new();
+        for worker in workers {
+            woken.extend(worker.join().unwrap());
         }
-        let mut cell = shared.lock().unwrap();
-        let (data, refs, slot) = &mut *cell;
-        assert!(slot.is_none());
-        let owner = reserve(data, *refs).unwrap();
-        assert_eq!(Arc::strong_count(&owner), 1);
-        assert_eq!(*owner, 42);
+        assert_eq!(woken, if ready { vec![] } else { vec![7] });
+        let mut lock = lock.lock().unwrap();
+        assert!(ready || lock.poll(&mut ticket, true, 8));
+        assert_eq!(Arc::strong_count(lock.value.as_ref().unwrap()), 1);
+        assert!(lock.leave(true).is_empty());
     });
 }
 
+/// The last writer leaves while one of two waiting readers gives up. The other one gets its
+/// share, and no observer is called and dropped as well.
 #[test]
-fn cancellation_retires_only_the_previous_observer() {
+fn readers_get_their_shares_while_one_of_them_gives_up() {
     loom::model(|| {
-        let shared = Arc::new(Mutex::new((2, Some(1))));
-        let other = shared.clone();
-        let reader = thread::spawn(move || {
-            let mut cell = other.lock().unwrap();
-            let (refs, slot) = &mut *cell;
-            finish_reader(refs, slot)
-        });
-        let cancelled = claim(&mut shared.lock().unwrap().1);
-        let mut permit = Some(7);
-        let (ready, unused) = {
-            let mut cell = shared.lock().unwrap();
-            let (refs, slot) = &mut *cell;
-            wait_writer(*refs, slot, 2)
-        };
-        let wake = reader.join().unwrap();
-        assert_eq!(ready, unused == Some(2));
-        if !ready {
-            let mut cell = shared.lock().unwrap();
-            let (refs, slot) = &mut *cell;
-            assert_eq!(wait_writer(*refs, slot, 3), (true, Some(3)));
-        }
-        assert_eq!(lock_steps::withdraw(&mut permit), Some(7));
-        assert!(permit.is_none());
-        let mut returned = [cancelled, wake, unused]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
-        returned.sort_unstable();
-        assert_eq!(returned, [1, 2]);
-        assert_eq!(*shared.lock().unwrap(), (1, None));
+        let mut lock = Lock::new();
+        assert!(lock.poll(&mut None, true, 0));
+        let (mut first, mut second, mut writer) = (None, None, None);
+        assert!(!lock.poll(&mut first, false, 1));
+        assert!(!lock.poll(&mut second, false, 2));
+        assert!(!lock.poll(&mut writer, true, 3));
+        let lock = Arc::new(Mutex::new(lock));
+        let other = lock.clone();
+        let leaves = thread::spawn(move || other.lock().unwrap().leave(true));
+        let (own, let_in) = lock.lock().unwrap().cancel(&mut first, false);
+        let woken = leaves.join().unwrap();
+        assert!(let_in.is_empty());
+        assert_eq!(woken, if own.is_some() { vec![2] } else { vec![1, 2] });
+        let mut lock = lock.lock().unwrap();
+        assert!(lock.poll(&mut second, false, 4));
+        assert_eq!(lock.leave(false), [3]);
+        assert!(lock.poll(&mut writer, true, 5));
+        assert!(lock.leave(true).is_empty());
+        assert_eq!((lock.readers, lock.writer), (0, false));
     });
 }
 
+/// A writer that waits for a reader gives up while the reader leaves. The reader behind it is
+/// let in once, by whoever comes first.
 #[test]
-fn final_report_before_during_or_after_a_writer_probe() {
+fn a_writer_that_gives_up_lets_in_the_reader_behind_it() {
     loom::model(|| {
-        let shared = Arc::new(Mutex::new((Some(42), 2, Some(1))));
-        let other = shared.clone();
-        let reader = thread::spawn(move || {
-            let mut state = other.lock().unwrap();
-            let (_, refs, observer) = &mut *state;
-            finish_reader(refs, observer)
-        });
-
-        let probe = {
-            let mut state = shared.lock().unwrap();
-            let (slot, refs, _) = &mut *state;
-            reserve(slot, *refs)
-        };
-        let (value, retired) = if let Some(value) = probe {
-            (Some(value), None)
-        } else {
-            let mut state = shared.lock().unwrap();
-            let (slot, refs, observer) = &mut *state;
-            let (ready, old) = wait_writer(*refs, observer, 2);
-            let grant = if ready { reserve(slot, *refs) } else { None };
-            (grant, old)
-        };
-        let wake = reader.join().unwrap();
-        match (value, retired, wake) {
-            (Some(42), None, Some(1)) => assert!(probe.is_some()),
-            (Some(42), Some(2), Some(1)) => assert!(probe.is_none()),
-            (None, Some(1), Some(2)) => {
-                let mut state = shared.lock().unwrap();
-                let (slot, refs, _) = &mut *state;
-                assert_eq!(reserve(slot, *refs), Some(42));
-            }
-            other => panic!("unexpected writer ownership {other:?}"),
+        let mut lock = Lock::new();
+        assert!(lock.poll(&mut None, false, 0));
+        let (mut writer, mut reader) = (None, None);
+        assert!(!lock.poll(&mut writer, true, 1));
+        assert!(!lock.poll(&mut reader, false, 2));
+        let lock = Arc::new(Mutex::new(lock));
+        let other = lock.clone();
+        let leaves = thread::spawn(move || other.lock().unwrap().leave(false));
+        let (own, let_in) = lock.lock().unwrap().cancel(&mut writer, true);
+        let woken = leaves.join().unwrap();
+        match own {
+            // The writer still waited.
+            Some(1) => assert_eq!((woken, let_in), (vec![], vec![2])),
+            // It had its share and returned it.
+            None => assert_eq!((woken, let_in), (vec![1], vec![2])),
+            other => panic!("unexpected observer {other:?}"),
         }
-        assert_eq!(*shared.lock().unwrap(), (None, 1, None));
+        let mut lock = lock.lock().unwrap();
+        assert!(lock.poll(&mut reader, false, 3));
+        assert_eq!((lock.readers, lock.writer), (1, false));
     });
 }

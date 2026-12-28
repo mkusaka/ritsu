@@ -3,13 +3,6 @@
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
-#[cfg_attr(verus_only, verus_spec(ok =>
-    ensures ok==(free>0),
-))]
-pub(super) fn free_turn(free: usize) -> bool {
-    free > 0
-}
-
 #[cfg_attr(verus_only, verus_spec(out =>
     requires old(source).is_some(),
     ensures if ready {out==*old(source) && final(source).is_none()}

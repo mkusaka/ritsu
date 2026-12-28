@@ -204,60 +204,93 @@ def check_park(word, public):
     """)
 
 
-def check_writer(locks):
-    """Preserve the mutex and callback order projected by writer_physical.rs."""
-    drain = body(locks, "impl<'a,T> Future for Drain<'a,T>")
-    exact(drain, "fn poll(", """
-        let this=self.get_mut();
-        let mut data=this.lock.data.lock().unwrap();
-        let count=data.references;
-        let value=if let Some(value)=reserve(&mut data.value,count) {
-            value
-        } else {
-            if data.writer.as_ref().is_some_and(|w|w.will_wake(cx.waker())) {
-                return Poll::Pending;
-            }
-            drop(data);
-            let next=cx.waker().clone();
-            let mut data=this.lock.data.lock().unwrap();
-            let (ready,old)=wait_writer(data.references,&mut data.writer,next);
-            drop(data);
-            crate::primitives::retire_observer(old);
-            if !ready {return Poll::Pending;}
-            this.lock.take_exclusive().unwrap()
-        };
-        Poll::Ready(RwLockWriteGuard{
-            lock:this.lock,permit:lock_steps::withdraw(&mut this.permit),value:Some(value),
-        })
+def check_shares(locks):
+    """The critical sections of RwLock, as proofs/rwlock.rs composes them from share_steps.rs."""
+    shared = body(locks, "impl<T> Shared<T>")
+    exact(shared, "fn handle(", """
+        if write {lock_steps::withdraw(&mut self.value)}
+        else {Some(view_slot(&self.value).clone())}
     """)
-    exact(locks, "impl<T> Drop for Drain<'_, T>", """
-        fn drop(&mut self){
-            if self.permit.is_some(){
-                let old=claim(&mut self.lock.data.lock().unwrap().writer);
-                crate::primitives::retire_observer(old);
+    exact(shared, "fn try_enter(", """
+        let Self{queue,readers,writer,..}=self;
+        if !try_share(queue,readers,writer,write) {return None;}
+        self.handle(write)
+    """)
+    exact(shared, "fn is_open(", "self.queue.is_empty() && fits(write,self.readers,self.writer)")
+    exact(shared, "fn settle(", """
+        let mut admitted=Admitted::default();
+        while let Some(waker)=admit(&mut self.queue,&mut self.readers,&mut self.writer) {
+            admitted.push(waker,self.queue.len());
+        }
+        admitted
+    """)
+    exact(locks, "impl Drop for Admitted", """
+        #[inline]
+        fn drop(&mut self) {
+            let Some(first)=self.first.take() else {return;};
+            if self.more.is_empty() {
+                crate::primitives::wake_selected(first);
+            } else {
+                let more=std::mem::take(&mut self.more);
+                crate::primitives::wake_batch([first].into_iter().chain(more));
             }
         }
     """)
-    lock = body(locks, "impl<T> RwLock<T>")
-    exact(lock, "fn write(", """
-        let permit=self.gate.acquire().await;
-        Drain{lock:self,permit:Some(permit),}.await
+    exact(body(locks, "impl<T> Drop for Share<'_, T>"), "fn drop(",
+          "self.lock.leave(self.write,&mut self.value);")
+    exact(body(locks, "impl<'a,T> Future for Access<'a,T>"), "fn poll(", """
+        let this=self.get_mut();
+        let(lock,write)=(this.lock,this.write);
+        let share=|value|Share{lock,write,value};
+        if this.ticket.is_none() {
+            let mut data=lock.0.lock().unwrap();
+            if data.is_open(write) {
+                if crate::coop::exhausted() {
+                    drop(data);
+                    return crate::coop::defer(cx);
+                }
+                let value=data.try_enter(write);
+                drop(data);
+                crate::coop::spend();
+                return Poll::Ready(share(value));
+            }
+        }
+        let next=cx.waker().clone();
+        let mut data=lock.0.lock().unwrap();
+        if this.ticket.is_none() && crate::coop::exhausted() && data.is_open(write) {
+            drop(data);
+            crate::primitives::retire_committed(Some(next));
+            return crate::coop::defer(cx);
+        }
+        let Shared{queue,next:last,readers,writer,..}=&mut *data;
+        let(ready,old)=poll_share(queue,last,&mut this.ticket,readers,writer,write,next);
+        let entered=ready.then(||data.handle(write));
+        drop(data);
+        let entered=entered.map(share);
+        if ready {crate::coop::spend();}
+        crate::primitives::retire_observer(old);
+        entered.map_or(Poll::Pending,Poll::Ready)
     """)
-    exact(lock, "fn take_exclusive(", """
-        let mut cell=self.data.lock().unwrap();
-        let count=cell.references;
-        reserve(&mut cell.value,count)
+    exact(body(locks, "impl<T> Drop for Access<'_, T>"), "fn drop(", """
+        if self.ticket.is_none() {return;}
+        let mut data=self.lock.0.lock().unwrap();
+        let Shared{queue,readers,writer,..}=&mut *data;
+        let old=cancel_share(queue,&mut self.ticket,readers,writer,self.write);
+        let admitted=data.settle();
+        drop(data);
+        crate::primitives::retire_observer(old);
+        drop(admitted);
     """)
-    exact(lock, "fn leave(", """
-        drop(value.take());
-        let wake={
-            let mut data=self.data.lock().unwrap();
-            let Shared{references,writer,..}=&mut *data;
-            finish_reader(references,writer)
-        };
-        if let Some(wake)=wake {crate::primitives::wake_selected(wake);}
+    exact(body(locks, "impl<T> RwLock<T>"), "fn leave(", """
+        if !write {drop(value.take());}
+        let mut data=self.0.lock().unwrap();
+        if write {restore_guard(&mut data.value,value);}
+        let Shared{readers,writer,..}=&mut *data;
+        return_share(write,readers,writer);
+        let admitted=data.settle();
+        drop(data);
+        drop(admitted);
     """)
-    exact(lock, "fn put_back(", "restore_guard(&mut self.data.lock().unwrap().value,value);")
     exact(locks, "impl<L> Drop for GuardOwner<L>", """
         fn drop(&mut self) {
             if let Some(owner)=guard_steps::take_on_panic(&mut self.0,std::thread::panicking()) {
@@ -265,36 +298,34 @@ def check_writer(locks):
             }
         }
     """)
-    exact(locks, "struct OwnedRwLockWriteGuard<T>", """
-        _permit:Option<OwnedPermit>,lock:GuardOwner<RwLock<T>>,value:Option<Arc<T>>,
-    """)
-    for guard in ("RwLockWriteGuard<'_, T>", "OwnedRwLockWriteGuard<T>"):
-        destructor = body(locks, "impl<T> Drop for " + guard)
-        exact(destructor, "fn drop(", "self.lock.put_back(&mut self.value);")
 
 
-def writer_controls(locks):
+def share_controls(locks):
     mutate = runpy.run_path(str(Path(__file__).with_name("mutate.py")))["mutate"]
-    check_writer(locks)
+    check_shares(locks)
     controls = [
-        ("drop(data);letnext=cx.waker().clone();", "letnext=cx.waker().clone();"),
-        ("drop(data);crate::primitives::retire_observer(old);", "drop(old);"),
-        ("lock_steps::withdraw(&mutthis.permit)", "None"),
-        ("self.permit.is_some()", "self.permit.is_none()"),
+        # Let in one waiter and not all that fit.
+        ("whileletSome(waker)=admit(", "ifletSome(waker)=admit("),
+        ("admitted.push(waker,self.queue.len());", ""),
+        ("self.queue.is_empty()&&fits(write,self.readers,self.writer)", "fits(write,self.readers,self.writer)"),
+        ("if!write{drop(value.take());}", ""),
+        ("ifwrite{restore_guard(&mutdata.value,value);}", ""),
+        ("return_share(write,readers,writer);", ""),
+        ("letold=cancel_share(queue,&mutself.ticket,readers,writer,self.write);letadmitted=data.settle();",
+         "letold=cancel_share(queue,&mutself.ticket,readers,writer,self.write);letadmitted=Admitted::default();"),
+        ("drop(data);letentered=entered.map(share);", "letentered=entered.map(share);"),
+        ("letentered=entered.map(share);ifready{crate::coop::spend();}crate::primitives::retire_observer(old);",
+         "ifready{crate::coop::spend();}crate::primitives::retire_observer(old);letentered=entered.map(share);"),
         ("crate::blocking::isolated(||drop(owner))", "drop(owner)"),
-        ("drop(value.take());", ""),
-        ("finish_reader(references,writer)", "None"),
-        ("restore_guard(&mutself.data.lock().unwrap().value,value);", ""),
-        ("_permit:Option<OwnedPermit>,lock:GuardOwner<RwLock<T>>,", "lock:GuardOwner<RwLock<T>>,_permit:Option<OwnedPermit>,"),
     ]
     for old, new in controls:
         changed = mutate(locks, old, new)
         try:
-            check_writer(changed)
+            check_shares(changed)
         except ValueError:
             continue
-        raise ValueError(f"missed writer mutation: {old}")
-    print(f"Writer cuts matched, {len(controls)} source mutations rejected")
+        raise ValueError(f"missed share mutation: {old}")
+    print(f"Share cuts matched, {len(controls)} source mutations rejected")
 
 
 def main(root):
@@ -302,7 +333,7 @@ def main(root):
     sources = [compact((src / file).read_text()) for file in
                ("primitives.rs", "primitives/registration.rs")]
     check(*sources)
-    writer_controls(compact((src / "sync/locks.rs").read_text()))
+    share_controls(compact((src / "sync/locks.rs").read_text()))
     controls = [
         (1, "super::retire_observer(old);"), (1, "super::retire_observer(claim(slot));"),
         (1, "super::wake_selected(waker);"), (1, "queue.0.lock().unwrap().select()"),

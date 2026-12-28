@@ -1,4 +1,4 @@
-use ritsu::sync::RwLock;
+use ritsu::sync::{RwLock, RwLockReadGuard};
 use std::{
     future::Future,
     sync::{
@@ -44,7 +44,7 @@ fn only_last_reader_wakes_the_latest_writer_observer() {
 }
 
 #[test]
-fn writer_cancellation_unregisters_before_handing_off_the_turn() {
+fn a_cancelled_writer_leaves_the_next_one_waiting_for_the_reader() {
     let lock = RwLock::new(7);
     let active = lock.try_read().unwrap();
     let old = Arc::new(Calls::default());
@@ -62,13 +62,14 @@ fn writer_cancellation_unregisters_before_handing_off_the_turn() {
             .poll(&mut Context::from_waker(&waker))
             .is_pending());
     }
-    assert_eq!(next.0.load(Ordering::Relaxed), 1);
+    // It is the first one now, but the reader is still there.
+    assert_eq!(next.0.load(Ordering::Relaxed), 0);
     assert!(queued
         .as_mut()
         .poll(&mut Context::from_waker(&waker))
         .is_pending());
     drop(active);
-    assert_eq!(next.0.load(Ordering::Relaxed), 2);
+    assert_eq!(next.0.load(Ordering::Relaxed), 1);
     assert_eq!(old.0.load(Ordering::Relaxed), 0);
     assert_eq!(*ritsu::LocalExecutor::new().run_until(queued), 7);
 }
@@ -84,8 +85,7 @@ impl Wake for ReentrantDrop {
 }
 impl Drop for ReentrantDrop {
     fn drop(&mut self) {
-        // The old observer is detached but the writer still owns its
-        // permit. An immediate read would bypass the active turn.
+        // The writer has left the queue, so nothing holds back a read.
         if self.lock.try_read().is_some() {
             self.called.fetch_add(2, Ordering::Relaxed);
         } else {
@@ -95,7 +95,7 @@ impl Drop for ReentrantDrop {
 }
 
 #[test]
-fn retiring_writer_observer_cannot_bypass_the_turnstile() {
+fn a_cancelled_writer_lets_readers_in_before_its_observer_is_gone() {
     let lock = Arc::new(RwLock::new(7));
     let reader = lock.try_read().unwrap();
     let called = Arc::new(AtomicUsize::new(0));
@@ -112,7 +112,7 @@ fn retiring_writer_observer_cannot_bypass_the_turnstile() {
         drop(observer);
         assert_eq!(called.load(Ordering::Relaxed), 0);
     }
-    assert_eq!(called.load(Ordering::Relaxed), 1);
+    assert_eq!(called.load(Ordering::Relaxed), 2);
     assert_eq!(*lock.try_read().unwrap(), 7);
     drop(reader);
     assert!(lock.try_write().is_some());
@@ -175,4 +175,99 @@ fn retiring_a_reader_inside_writer_refresh_preserves_the_owned_successor() {
     assert_eq!(Arc::strong_count(&marker), 3);
     drop(guard);
     assert_eq!(Arc::strong_count(&marker), 1);
+}
+
+type Pending<'a, G> = std::pin::Pin<Box<dyn Future<Output = G> + 'a>>;
+
+/// Polls each call once and returns it with the count of its wakes.
+fn waiting<'a, G>(
+    calls: impl IntoIterator<Item = Pending<'a, G>>,
+) -> Vec<(Pending<'a, G>, Arc<Calls>)> {
+    let mut all = Vec::new();
+    for mut call in calls {
+        let count = Arc::new(Calls::default());
+        let waker = Waker::from(count.clone());
+        assert!(call
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        all.push((call, count));
+    }
+    all
+}
+
+#[test]
+fn a_writer_lets_in_all_readers_up_to_the_next_writer() {
+    let lock = RwLock::new(1);
+    let writer = lock.try_write().unwrap();
+    let mut reads = waiting((0..3).map(|_| Box::pin(lock.read()) as Pending<_>));
+    let mut write = waiting([Box::pin(lock.write()) as Pending<_>]);
+    let late = waiting([Box::pin(lock.read()) as Pending<_>]);
+    drop(writer);
+    let woken = |calls: &Arc<Calls>| calls.0.load(Ordering::Relaxed);
+    assert_eq!([0, 1, 2].map(|n| woken(&reads[n].1)), [1; 3]);
+    assert_eq!((woken(&write[0].1), woken(&late[0].1)), (0, 0));
+    assert!(lock.try_read().is_none());
+    // The first one is only kept, and the others read on.
+    let mut cx = Context::from_waker(Waker::noop());
+    let kept = reads.remove(0);
+    for (mut read, _) in reads.drain(..) {
+        assert!(read.as_mut().poll(&mut cx).is_ready());
+    }
+    // It still has a share, which it gives back without a poll.
+    assert_eq!(woken(&write[0].1), 0);
+    drop(kept);
+    assert_eq!(woken(&write[0].1), 1);
+    assert!(write[0].0.as_mut().poll(&mut cx).is_ready());
+}
+
+#[test]
+fn a_write_that_gives_up_lets_the_readers_behind_it_go() {
+    let lock = RwLock::new(1);
+    let reader = lock.try_read().unwrap();
+    let write = waiting([Box::pin(lock.write()) as Pending<_>]);
+    let mut reads = waiting((0..2).map(|_| Box::pin(lock.read()) as Pending<_>));
+    drop(write);
+    let mut cx = Context::from_waker(Waker::noop());
+    for (read, calls) in &mut reads {
+        assert_eq!(calls.0.load(Ordering::Relaxed), 1);
+        assert!(read.as_mut().poll(&mut cx).is_ready());
+    }
+    drop(reader);
+}
+
+#[test]
+fn a_kept_read_keeps_nothing_from_new_readers() {
+    let lock = RwLock::new(1);
+    let writer = lock.try_write().unwrap();
+    let kept = waiting([Box::pin(lock.read()) as Pending<_>]);
+    drop(writer);
+    assert!(lock.try_read().is_some());
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut read = Box::pin(lock.read());
+    assert!(read.as_mut().poll(&mut cx).is_ready());
+    assert!(lock.try_write().is_none());
+    drop((kept, read));
+    assert!(lock.try_write().is_some());
+}
+
+/// There is no poisoning, and the next ones see what the writer left.
+#[test]
+fn a_writer_that_panics_lets_the_readers_in() {
+    let lock = RwLock::new(1);
+    let mut writer = Some(lock.try_write().unwrap());
+    let mut reads = waiting((0..2).map(|_| Box::pin(lock.read()) as Pending<RwLockReadGuard<i32>>));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut guard = writer.take().unwrap();
+        *guard = 2;
+        panic!("while writing");
+    }));
+    assert!(result.is_err());
+    let mut cx = Context::from_waker(Waker::noop());
+    for (read, _) in &mut reads {
+        let std::task::Poll::Ready(guard) = read.as_mut().poll(&mut cx) else {
+            panic!("the lock stayed closed");
+        };
+        assert_eq!(*guard, 2);
+    }
 }

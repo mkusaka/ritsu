@@ -272,35 +272,17 @@ echo 'Rejected releasing a raw write one CQ window before its witness.'
 
 "$verus" "${tla_args[@]}" "$root/temporal/blocking.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/driver.rs"
-"$verus" "${tla_args[@]}" "$root/temporal/drain.rs"
-# Preserve sibling includes and replace only the writer input or commit.
-sed -e '/include!("writer_physical.rs")/!s|include!("|include!("'"$PWD/$root/temporal/"'|g' \
-    "$root/temporal/drain.rs" >"$tmp/physical_drain.rs"
-cp "$root/temporal/role_progress.rs" "$tmp/"
-writer_control() {
-    local name=$1 old=$2 new=$3 expected=$4
-    python3 scripts/mutate.py "$root/temporal/writer_physical.rs" "$tmp/writer_physical.rs" "$old" "$new"
-    if "$verus" "${tla_args[@]}" "$tmp/physical_drain.rs" --verify-root --verify-function "$name" >"$tmp/log" 2>&1 ||
-        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-        ! grep -Fq "$expected" "$tmp/log"; then
-        cat "$tmp/log" >&2
-        exit 1
-    fi
-    echo "Rejected a broken writer $name transition."
-}
-writer_control drain_descent 'responsible(s)==Task::Done ||' \
-    't.last==Operation::Other || responsible(s)==Task::Done ||' \
-    'scheduled()(s,t) && outstanding(s)>0'
-writer_control reserve_cut $'m.writer=reserve(&mut m.slot,m.refs);\n}' $'m.writer=None;\n}' \
-    'drain_step()(s,DrainState{lock:*final(m),last:Operation::Reserve'
-writer_control repoll_cut $'m.writer=reserve(&mut m.slot,m.refs);\n    m.writer.is_some()' false \
-    'drain_step()(s,DrainState{lock:*final(m),last:Operation::Repoll'
-writer_control settled '+(if s.callback.is_some() {1nat}else{0nat})' '+0nat' \
-    '(outstanding(s)==0)==writer_settled()(s)'
-writer_control admission_descent 'WriterDuty::Holder=>t.event==GateEvent::Release,' \
-    'WriterDuty::Holder=>true,' 'service_writer()(s,t) && session_work(s)>0'
-writer_control peer_cancel 'm.withdraw_gate(id)' '(None,None)' \
-    'project(*old(m),*final(m),key,GateEvent::Cancel(id))'
+"$verus" "${tla_args[@]}" "$root/temporal/shares.rs"
+# A release that lowers nothing would leave a waiting writer behind endless readers.
+sed -e "s|../../ritsu/|$PWD/crates/ritsu/|" -e "s|\"role_progress.rs\"|\"$PWD/$root/temporal/role_progress.rs\"|" \
+    -e 's/(Call::Waiting(n),Call::Waiting(m))=>m<n,/(Call::Waiting(n),Call::Waiting(m))=>m<=n,/' \
+    "$root/temporal/shares.rs" >"$tmp/shares.rs"
+if "$verus" "${tla_args[@]}" "$tmp/shares.rs" --verify-root --verify-function eventually_entered >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assert(d.valid());' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected counting a release that brings a waiting call no further.'
 
 "$verus" "${tla_args[@]}" "$root/temporal/transfer.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/ownership.rs"

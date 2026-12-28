@@ -432,7 +432,7 @@ steps.
 | --- | --- | --- | --- |
 | Tasks, bytes and jobs of a scope in the new core | Its units and no more. `try_` calls get the rest | Has none | Yes |
 | `Semaphore`, `Mutex`, `Notify`, `AutoResetEvent` | Its permit, the lock or the signal. `try_acquire` fails too | The same | Yes |
-| `RwLock` | Everything, **also if it only reads**: each reader passes a gate with one permit | A read holds one share, others read on | Yes |
+| `RwLock` | A read holds one share, others read on. A write keeps out everybody. Until 2026-12-28 a kept read held up all others | The same | Yes |
 | `channel`, receive | One value | One receiver only | Yes |
 | `channel` and `actor`, send | All free places for those that wait. `try_send` passes once | One place | Yes |
 | `rendezvous`, receive | One value | Has none | Yes |

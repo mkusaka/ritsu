@@ -149,7 +149,8 @@ proptest! {
 
 // A blocked writer remains at the front while old readers leave. New
 // readers cannot bypass it, even after the last reader reports and
-// before the selected writer runs again.
+// before the selected writer runs again. Without one in front, all readers
+// hold their share at once, also those that are not polled again.
 enum Guard {
     Read(OwnedRwLockReadGuard<usize>),
     Write(OwnedRwLockWriteGuard<usize>),
@@ -167,58 +168,68 @@ fn rw_trace(steps: &[(u8, usize)]) {
     let lock = Arc::new(RwLock::new(0usize));
     let mut calls = [const { None }; CLIENTS];
     let mut held: [Option<Guard>; CLIENTS] = std::array::from_fn(|_| None);
-    let mut queue = VecDeque::new();
-    let mut readers = 0usize;
-    let mut writer = None;
+    // Those that wait, and all that have a share, with whether they write.
+    let mut queue = VecDeque::<(usize, bool)>::new();
+    let mut shares = Vec::<(usize, bool)>::new();
     let mut value = 0usize;
     let mut cx = Context::from_waker(Waker::noop());
+    let fits = |shares: &[(usize, bool)], writing: bool| {
+        shares.is_empty() || !writing && !shares.iter().any(|share| share.1)
+    };
     for &(op, id) in steps {
         if op == 2 {
-            queue.retain(|&entry| entry != id);
+            queue.retain(|&(entry, _)| entry != id);
+            shares.retain(|&(entry, _)| entry != id);
             calls[id] = None;
             match held[id].take() {
-                Some(Guard::Read(guard)) => {
-                    assert_eq!(*guard, value);
-                    readers -= 1;
-                }
-                Some(Guard::Write(guard)) => {
-                    assert_eq!(*guard, value);
-                    assert_eq!(writer.take(), Some(id));
-                }
+                Some(Guard::Read(guard)) => assert_eq!(*guard, value),
+                Some(Guard::Write(guard)) => assert_eq!(*guard, value),
                 None => {}
             }
         } else if held[id].is_none() {
             let (writing, call) = calls[id].get_or_insert_with(|| {
-                queue.push_back(id);
+                queue.push_back((id, op == 1));
                 (op == 1, Box::pin(acquire(lock.clone(), op == 1)))
             });
-            let first = queue.front() == Some(&id);
-            let ready = first && writer.is_none() && (!*writing || readers == 0);
+            if queue.front() == Some(&(id, *writing)) && fits(&shares, *writing) {
+                queue.pop_front();
+                shares.push((id, *writing));
+            }
             let result = call.as_mut().poll(&mut cx);
-            assert_eq!(result.is_ready(), ready);
+            assert_eq!(result.is_ready(), shares.contains(&(id, *writing)));
             if let Poll::Ready(mut grant) = result {
                 match &mut grant {
                     Guard::Read(guard) => {
                         assert!(!*writing);
                         assert_eq!(**guard, value);
-                        readers += 1;
                     }
                     Guard::Write(guard) => {
                         assert!(*writing);
                         assert_eq!(**guard, value);
                         value += 1;
                         **guard = value;
-                        writer = Some(id);
                     }
                 }
-                assert_eq!(queue.pop_front(), Some(id));
                 calls[id] = None;
                 held[id] = Some(grant);
             }
         }
-        let free = queue.is_empty() && writer.is_none();
-        assert_eq!(lock.try_read().is_some(), free);
-        assert_eq!(lock.try_write().is_some(), free && readers == 0);
+        while let Some(&(next, writing)) = queue.front() {
+            if !fits(&shares, writing) {
+                break;
+            }
+            queue.pop_front();
+            shares.push((next, writing));
+        }
+        for writing in [false, true] {
+            let open = queue.is_empty() && fits(&shares, writing);
+            let taken = if writing {
+                lock.try_write().is_some()
+            } else {
+                lock.try_read().is_some()
+            };
+            assert_eq!(taken, open);
+        }
     }
     drop(calls);
     drop(held);

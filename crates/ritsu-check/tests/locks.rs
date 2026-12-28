@@ -249,12 +249,9 @@ impl Spec for Shared {
         }
         Some(Ret::Acquired(state.value))
     }
-    // Readers go through one gate as well, so that one that is kept stops the others.
-    fn kept(&self, op: &RwOp) -> Kept {
-        match op {
-            RwOp::Read | RwOp::Write => Kept::HoldsAll,
-            _ => Kept::HoldsItsShare,
-        }
+    // A read keeps out writers, and a write everybody.
+    fn kept(&self, _: &RwOp) -> Kept {
+        Kept::HoldsItsShare
     }
     fn dropped(&self, _: &RwOp) -> Dropped {
         Dropped::NoEffect
@@ -270,10 +267,8 @@ impl Spec for Shared {
             units: self.0.free,
             needs,
             // The documentation: "or anyone is queued".
-            rule: match op {
-                RwOp::TryRead | RwOp::TryWrite => Rule::FifoAlone,
-                _ => Rule::Fifo,
-            },
+            // A waiting write needs all, so it stops every later read.
+            rule: Rule::Fifo,
         })
     }
     fn set_aside(&self, op: &RwOp) -> Option<Ret> {

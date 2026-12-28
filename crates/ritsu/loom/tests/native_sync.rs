@@ -11,7 +11,7 @@ mod channel_steps;
 use channel_steps::{commit, consume, seal, TryRecvError, TrySendError};
 #[path = "../../src/sync/lock_steps.rs"]
 mod lock_steps;
-use lock_steps::{exclusive, restore, withdraw};
+use lock_steps::{restore, withdraw};
 #[path = "../../../verus-async/src/waiter.rs"]
 mod waiter;
 use waiter::{claim, register};
@@ -100,7 +100,7 @@ fn exclusive_take_and_restore_preserve_single_value() {
         }
         let completed = worker.join().unwrap() as usize + value.is_some() as usize;
         assert_eq!(*cell.lock().unwrap(), Some(completed));
-        assert!(exclusive(Arc::strong_count(&cell)));
+        assert_eq!(Arc::strong_count(&cell), 1);
     });
 }
 

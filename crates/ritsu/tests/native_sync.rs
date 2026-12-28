@@ -1189,7 +1189,7 @@ fn exclusive_channel_withdrawal_preserves_the_committed_suffix() {
 }
 
 #[test]
-fn selected_writer_cancellation_forwards_the_refreshed_gate_and_final_reader_wake() {
+fn a_cancelled_writer_passes_no_wake_to_the_next_one_while_a_reader_is_there() {
     struct Probe {
         lock: Arc<RwLock<usize>>,
         calls: AtomicUsize,
@@ -1210,8 +1210,8 @@ fn selected_writer_cancellation_forwards_the_refreshed_gate_and_final_reader_wak
         })
     };
     let stale = observer();
-    let gate = observer();
-    let drain = observer();
+    let middle = observer();
+    let last = observer();
     let initial = lock.try_write().unwrap();
     let mut read = std::pin::pin!(lock.read());
     assert!(once(read.as_mut()).is_pending());
@@ -1219,7 +1219,7 @@ fn selected_writer_cancellation_forwards_the_refreshed_gate_and_final_reader_wak
     let reader = {
         let mut head = std::pin::pin!(lock.write());
         assert!(once(head.as_mut()).is_pending());
-        for target in [&stale, &gate] {
+        for target in [&stale, &middle] {
             let wake = Waker::from(target.clone());
             assert!(next
                 .as_mut()
@@ -1228,21 +1228,21 @@ fn selected_writer_cancellation_forwards_the_refreshed_gate_and_final_reader_wak
         }
         drop(initial);
         let Poll::Ready(reader) = once(read.as_mut()) else {
-            panic!("reader failed to acquire its selected gate");
+            panic!("the reader did not get its share");
         };
         assert_eq!(*reader, 1);
         reader
     };
     assert_eq!(stale.calls.load(Ordering::Relaxed), 0);
-    assert_eq!(gate.calls.load(Ordering::Relaxed), 1);
-    let wake = Waker::from(drain.clone());
+    assert_eq!(middle.calls.load(Ordering::Relaxed), 0);
+    let wake = Waker::from(last.clone());
     assert!(next
         .as_mut()
         .poll(&mut Context::from_waker(&wake))
         .is_pending());
-    assert_eq!(drain.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(last.calls.load(Ordering::Relaxed), 0);
     drop(reader);
-    assert_eq!(drain.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(last.calls.load(Ordering::Relaxed), 1);
     let Poll::Ready(mut writer) = next.as_mut().poll(&mut Context::from_waker(&wake)) else {
         panic!("selected writer failed to acquire after the last reader");
     };
