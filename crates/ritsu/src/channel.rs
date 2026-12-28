@@ -22,6 +22,7 @@
 pub mod actor;
 mod fair;
 mod fanout;
+mod many;
 pub mod oneshot;
 pub mod pipe;
 pub mod priority;
@@ -1048,6 +1049,44 @@ mod budget_tests {
             }
             run();
         });
+    }
+
+    #[test]
+    fn batch_deferral_keeps_then_passes_the_turn() {
+        let (tx, rx) = bounded(2);
+        let mut out = vec![0];
+        let mut batch = Box::pin(rx.recv_many(&mut out, 2));
+        let mut cx = Context::from_waker(Waker::noop());
+        let next = Arc::new(Count::default());
+        let waker = Waker::from(next.clone());
+        let mut other = std::pin::pin!(rx.recv());
+        assert!(batch.as_mut().poll(&mut cx).is_pending());
+        assert!(other
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        tx.try_send(1).unwrap();
+        exhausted(|| assert!(batch.as_mut().poll(&mut cx).is_pending()));
+        assert_eq!(next.0.load(Ordering::Relaxed), 0);
+        drop(batch);
+        assert_eq!(out, [0]);
+        assert_eq!(next.0.load(Ordering::Relaxed), 1);
+        assert_eq!(other.as_mut().poll(&mut cx), Poll::Ready(Ok(1)));
+        tx.try_send(2).unwrap();
+        tx.try_send(3).unwrap();
+        coop::scoped(|| {
+            for _ in 2..coop::DEFAULT_BUDGET {
+                coop::spend();
+            }
+            assert_eq!(
+                std::pin::pin!(rx.recv_many(&mut out, 2)).poll(&mut cx),
+                Poll::Ready(2)
+            );
+            assert!(!coop::exhausted());
+            coop::spend();
+            assert!(coop::exhausted());
+        });
+        assert_eq!(out, [0, 2, 3]);
     }
 
     #[test]

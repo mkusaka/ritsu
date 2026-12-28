@@ -114,6 +114,49 @@ callbacks remain assumptions.
 The argument excludes withdrawals of unconsumed rendezvous offers and
 closing the channel.
 
+## Receiving several values
+
+`rx.recv_many(&mut out, limit).await` appends a FIFO prefix and returns its
+length. Zero limit returns immediately. Otherwise zero means closed and
+drained. It waits for one, not for `limit`, which may exceed capacity. The
+same endpoints as `recv` support it, including channels without a limit.
+
+Unlike Tokio's single reader, a shared receiver competes for the first
+value exactly like `recv`. A selected reader can lose one race. On retry
+it becomes overdue if it loses, and subsequent batches must leave one
+value per remaining overdue reader while open. These are counts, not
+particular messages. After close all readers can run and drain in lock
+order. A woken call that is only kept can hold up one value as with `recv`;
+dropping it passes on the turn. No append or removal precedes a pending
+return, including a cooperative yield. One completed nonzero-limit call
+costs one budget unit. Choose a modest limit to bound work under the lock.
+
+Only the first pop can leave a full queue. It starts the [writer chain](#one-waiting-sender-after-another)
+after unlock, not a broadcast. The existing retry and drop paths and their
+proofs are unchanged. The extra drain, its reservation arithmetic and its
+composition with the writer chain are tested, not proved. The generated
+checks allow shorter nonempty prefixes while open because the FIFO model
+does not track overdue tickets. `overdue_readers_keep_their_share` checks
+the exact boundary.
+
+`cargo +stable test -p ritsu --test recv_many counts -- --nocapture` sends
+1,000 messages through 128 places. Each round polls each runnable endpoint
+once, senders first. Stop at the last delivery, before shutdown. Counts
+include both sides. State lock acquisitions follow from `Subscription::retry`:
+one per poll plus another on first registration (no budget in this driver).
+
+| Senders/receivers | Wakes, recv → limit 32 | Polls | State locks |
+| --- | --- | --- | --- |
+| 1/1 | 0 → 0 | 2,000 → 2,000 | 2,000 → 2,000 |
+| 8/1 | 854 → 0 | 2,854 → 1,125 | 3,344 → 1,125 |
+| 8/8 | 0 → 581 | 2,000 → 1,993 | 2,000 → 2,287 |
+
+Keep it opt-in for a backlog, especially many senders feeding one consumer.
+It does not pay with one of each here. With eight of each a batch leaves
+other readers waiting in this schedule. The [earlier trial](principles.md)
+used concurrent workers and a different interface; its timings are not
+measurements of this call.
+
 ## Blocking batches
 
 A successful batch receive is a supply event for waiting writers.

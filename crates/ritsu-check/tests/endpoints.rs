@@ -26,6 +26,7 @@ enum Op {
     Send(usize, u32),
     TrySend(usize, u32),
     Recv(usize),
+    Many(usize, usize),
     TryRecv(usize),
     RecvBlocking(usize),
     RecvBatchBlocking(usize),
@@ -52,7 +53,10 @@ impl Op {
     fn client(&self) -> usize {
         match *self {
             Op::Send(client, _) | Op::TrySend(client, _) => client,
-            Op::Recv(client) | Op::TryRecv(client) | Op::RecvBlocking(client) => client,
+            Op::Many(client, _)
+            | Op::Recv(client)
+            | Op::TryRecv(client)
+            | Op::RecvBlocking(client) => client,
             Op::RecvBatchBlocking(client) | Op::Len(client) | Op::Leave(client) => client,
         }
     }
@@ -74,6 +78,12 @@ impl Spec for Sides {
             }
             Op::Send(..) => return None,
             Op::TrySend(..) => Ret::Full,
+            Op::Many(_, limit) => {
+                if limit != 0 && self.values.is_empty() && !self.closed {
+                    return None;
+                }
+                Ret::Batch(self.values.drain(..limit.min(self.values.len())).collect())
+            }
             Op::RecvBatchBlocking(_) if !self.values.is_empty() => {
                 Ret::Batch(self.values.drain(..).collect())
             }
@@ -99,6 +109,15 @@ impl Spec for Sides {
         })
     }
 
+    fn resolve(&mut self, op: &Op, seen: &Ret) -> Option<Ret> {
+        if let (Op::Many(client, limit), Ret::Batch(values)) = (op, seen) {
+            if !values.is_empty() && values.len() < *limit && !self.closed {
+                return self.step(&Op::Many(*client, values.len()));
+            }
+        }
+        self.step(op)
+    }
+
     // A receive holds one value. A send is woken alone, and tells the next one only when it is done.
     fn kept(&self, op: &Op) -> Kept {
         match op {
@@ -113,7 +132,10 @@ impl Spec for Sides {
     fn line(&self, op: &Op) -> Option<Line> {
         let (id, units) = match op {
             Op::Send(..) | Op::TrySend(..) => (0, self.capacity - self.values.len()),
-            Op::Recv(_) | Op::TryRecv(_) | Op::RecvBlocking(_) => (1, self.values.len()),
+            Op::Many(_, 0) => return None,
+            Op::Many(..) | Op::Recv(_) | Op::TryRecv(_) | Op::RecvBlocking(_) => {
+                (1, self.values.len())
+            }
             // "Takes the whole queue regardless."
             Op::RecvBatchBlocking(_) | Op::Len(_) | Op::Leave(_) => return None,
         };
@@ -157,6 +179,7 @@ impl Sides {
             (true, 2..=7) => Op::TrySend(client, serial),
             (true, _) => Op::Send(client, serial),
             (false, 2..=7) => Op::TryRecv(client),
+            (false, 8..=12) => Op::Many(client, rng.below(5)),
             (false, _) => Op::Recv(client),
         }
     }
@@ -190,6 +213,9 @@ impl Spec for Blocking {
     type Ret = Ret;
     fn step(&mut self, op: &Op) -> Option<Ret> {
         self.0.step(op)
+    }
+    fn resolve(&mut self, op: &Op, seen: &Ret) -> Option<Ret> {
+        self.0.resolve(op, seen)
     }
     fn kept(&self, op: &Op) -> Kept {
         self.0.kept(op)
@@ -315,6 +341,12 @@ macro_rules! real {
                         let got = |value: Payload| Ret::Received(value.value);
                         match op {
                             Op::Len(_) => Ret::Count(receiver.len()),
+                            Op::Many(_, limit) => {
+                                let mut batch = Vec::new();
+                                let n = receiver.recv_many(&mut batch, *limit).await;
+                                assert_eq!(n, batch.len());
+                                Ret::Batch(batch.into_iter().map(|v| v.value).collect())
+                            }
                             Op::Recv(_) => receiver.recv().await.map_or(Ret::Closed, got),
                             Op::RecvBlocking(_) => receiver.recv_blocking().map_or(Ret::Closed, got),
                             Op::RecvBatchBlocking(_) => {

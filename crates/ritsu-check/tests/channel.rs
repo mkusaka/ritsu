@@ -17,13 +17,15 @@ enum Op {
     Send(u32),
     TrySend(u32),
     Recv,
+    Many(usize),
     TryRecv,
     Close,
     Len,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Ret {
+    Batch(Vec<u32>),
     Sent,
     Received(u32),
     Full,
@@ -48,6 +50,12 @@ impl Spec for Queue {
             }
             Op::Send(_) => return None,
             Op::TrySend(_) => Ret::Full,
+            Op::Many(limit) => {
+                if limit != 0 && self.values.is_empty() && !self.closed {
+                    return None;
+                }
+                Ret::Batch(self.values.drain(..limit.min(self.values.len())).collect())
+            }
             Op::Recv | Op::TryRecv => match self.values.pop_front() {
                 Some(value) => Ret::Received(value),
                 None if self.closed => Ret::Closed,
@@ -57,6 +65,16 @@ impl Spec for Queue {
             Op::Close => Ret::First(!std::mem::replace(&mut self.closed, true)),
             Op::Len => Ret::Count(self.values.len()),
         })
+    }
+
+    fn resolve(&mut self, op: &Op, seen: &Ret) -> Option<Ret> {
+        // Other readers may have reservations for the suffix.
+        if let (Op::Many(limit), Ret::Batch(values)) = (op, seen) {
+            if !values.is_empty() && values.len() < *limit && !self.closed {
+                return self.step(&Op::Many(values.len()));
+            }
+        }
+        self.step(op)
     }
 
     // A receive holds one value. A send is woken alone, and tells the next one only when it is done.
@@ -74,7 +92,8 @@ impl Spec for Queue {
     fn line(&self, op: &Op) -> Option<Line> {
         let (id, units) = match op {
             Op::Send(_) | Op::TrySend(_) => (0, self.capacity - self.values.len()),
-            Op::Recv | Op::TryRecv => (1, self.values.len()),
+            Op::Many(0) => return None,
+            Op::Recv | Op::TryRecv | Op::Many(_) => (1, self.values.len()),
             Op::Close | Op::Len => return None,
         };
         Some(Line {
@@ -108,7 +127,8 @@ impl Generate for Queue {
         match rng.below(40) {
             0..=10 => Op::Send(serial),
             11..=18 => Op::TrySend(serial),
-            19..=29 => Op::Recv,
+            19..=23 => Op::Many(rng.below(5)),
+            24..=29 => Op::Recv,
             30..=37 => Op::TryRecv,
             38 => Op::Len,
             _ => Op::Close,
@@ -156,6 +176,12 @@ check!(bounded, Queue, lib => {
                         }
                         Err(TrySendError::Closed(back)) => Ret::Rejected(back.value),
                     },
+                    Op::Many(limit) => {
+                        let mut batch = Vec::new();
+                        let n = self.receiver.recv_many(&mut batch, limit).await;
+                        assert_eq!(n, batch.len());
+                        Ret::Batch(batch.into_iter().map(|v| v.value).collect())
+                    }
                     Op::Recv => match self.receiver.recv().await {
                         Ok(got) => Ret::Received(got.value),
                         Err(_) => Ret::Closed,
