@@ -86,6 +86,12 @@ impl Vacancy {
         }
     }
 
+    /// Whether nobody waits. Exact for those who registered before the last
+    /// lock of every inbox by the caller.
+    pub(super) fn is_empty(&self) -> bool {
+        self.waiting.load(Ordering::Relaxed) == 0
+    }
+
     /// Call after closing admission. Everyone must observe it.
     pub(super) fn closed(&self) {
         for (_, waker) in self.update(|queue| vacancy_map::detach(&mut queue.parked)) {

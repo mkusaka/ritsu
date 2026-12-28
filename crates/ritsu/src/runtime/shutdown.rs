@@ -207,9 +207,13 @@ impl Runtime {
     /// handles resolved.
     ///
     /// # Limits of the bound
+    /// A worker that has left its loop is joined, so a thread-local destructor
+    /// that blocks can exceed the limit.
+    ///
     /// Wakers of tasks waiting in [`Spawner::spawn_wait`](super::Spawner::spawn_wait)
-    /// run on this thread. A worker that has left its loop is joined, so a
-    /// thread-local destructor that blocks can exceed the limit.
+    /// run on a thread of their own, or on a worker that ends. One that blocks holds
+    /// up the wakers behind it, and a worker that calls it is reported. If no
+    /// thread can be started, they run on the calling thread.
     ///
     /// Await nothing without a limit before this call, or it is never reached. A
     /// task that blocks its worker cannot be dropped, so its handle does not
@@ -241,19 +245,18 @@ impl Runtime {
     pub fn shutdown_timeout(mut self, limit: Duration) -> Result<(), ShutdownTimeout> {
         let deadline = deadline(limit);
         self.stop();
+        self.spawner.answer_elsewhere();
         self.finish(deadline)
     }
 
     /// Close admission and cancel outstanding work without waiting.
-    ///
-    /// Wakers of tasks waiting in [`Spawner::spawn_wait`](super::Spawner::spawn_wait)
-    /// run on this thread, so one that blocks holds up this call.
     ///
     /// Every worker thread is detached and stops as described for abandoned
     /// workers in [`Self::shutdown_timeout`]. Use this to dispose of a runtime
     /// inside an async task, where the other forms would block a worker.
     pub fn shutdown_background(mut self) {
         self.stop();
+        self.spawner.answer_elsewhere();
         self.threads.clear();
     }
 
@@ -303,6 +306,7 @@ impl Runtime {
         self.drain(end);
         let end = deadline(limit);
         self.stop();
+        self.spawner.answer_elsewhere();
         self.finish(end)
     }
 

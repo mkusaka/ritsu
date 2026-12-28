@@ -498,9 +498,15 @@ def project():
           'shard.returns.drain(&mut inbox.live);')
 
     check(SPAWN,
-          'for shard in self.spawner.shards.iter(){close(shard);} self.spawner.answer_waiters();',
+          'fn stop(&self) {for shard in self.spawner.shards.iter(){close(shard);}}',
+          'self.stop(); if !self.threads.is_empty() {self.spawner.answer_waiters();}',
+          'if thread.spawn(move || spawner.answer_waiters()).is_err() {self.answer_waiters();}',
           'fn answer_waiters(&self) {self.vacancy.closed(); for shard in self.shards.iter()'
           '{shard.pinned.closed();}}')
+    # Every form with a limit answers as well, and only after it has closed.
+    shutdown = re.sub(r'\s+', '', (RUNTIME / 'shutdown.rs').read_text())
+    if shutdown.count('self.stop();') != 3 or shutdown.count('self.stop();self.spawner.answer_elsewhere();') != 3:
+        raise ValueError('review who answers the waiters of a shutdown')
     admission = split(SPAWN, 'fn admit_wait<')[1]
     initial = body(admission.split('\n}', 1)[0], 'crate::coop::checkpoint().await;', 'let mut ticket = Ticket::new(vacancy.clone());')
     initial = change(initial, 'let first = future.take().expect("stored above");', '')

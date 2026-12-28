@@ -651,7 +651,22 @@ impl Spawner {
         for shard in self.shards.iter() {
             shard.lock().unwrap().refusing = true;
         }
-        self.answer_waiters();
+        self.answer_elsewhere();
+    }
+
+    // The same as answer_waiters on a thread of its own, for a caller with a
+    // limit. The wakers are code of the user and can block. Call after the
+    // inboxes refuse, so that nobody new has to be told.
+    fn answer_elsewhere(&self) {
+        let mut lines = self.shards.iter().map(|shard| &shard.pinned);
+        if self.vacancy.is_empty() && lines.all(|line| line.is_empty()) {
+            return;
+        }
+        let spawner = self.clone();
+        let thread = thread::Builder::new().name("ritsu-refusals".into());
+        if thread.spawn(move || spawner.answer_waiters()).is_err() {
+            self.answer_waiters();
+        }
     }
 
     // Whether no task is left. Call after refuse, so that this stays true.
@@ -967,17 +982,21 @@ impl Runtime {
     }
 
     // Tell every worker to exit after its current poll. Repeating is harmless.
+    // The caller answers the waiters.
     fn stop(&self) {
         for shard in self.spawner.shards.iter() {
             close(shard);
         }
-        self.spawner.answer_waiters();
     }
 }
 
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.stop();
+        // The forms with a limit have done it, and end here as well.
+        if !self.threads.is_empty() {
+            self.spawner.answer_waiters();
+        }
         for worker in self.threads.drain(..) {
             if worker.thread().id() != thread::current().id() {
                 let _ = worker.join();

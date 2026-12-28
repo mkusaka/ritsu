@@ -360,9 +360,11 @@ submission. Waiting reuses the
 [capacity queue](#waiting-for-capacity). Calling this on a worker of the same
 runtime panics, because its own task would never finish.
 
-The bound has two exceptions. Wakers of tasks parked in spawn_wait run on the
-calling thread. A worker that has left its loop is joined, and a thread-local
-destructor of user code can block there.
+The bound has one exception. A worker that has left its loop is joined, and a
+thread-local destructor of user code can block there. Wakers of tasks parked in
+spawn_wait run on a thread that is started for them, if there are any. Until 2026-12-29 they
+ran on the calling thread, also in shutdown_background. Runtime::shutdown and dropping a runtime
+have no limit and still call them there.
 
 #### Waits that a blocked task makes endless
 
@@ -393,7 +395,7 @@ with room or unpark a thread.** What stands still while one blocks:
 | The waker waits for | Stands still in ritsu | In Tokio 1.55.1, from its source |
 | --- | --- | --- |
 | A place, in spawn_wait | The worker whose task has just ended, with the tasks started on it. The result of that task is there already, and the place is free. Until 2026-12-29 its result waited too | A task limit is a Semaphore there. A permit inside of the future is released before the result is there, so the result waits |
-| A place, while the runtime shuts down | The caller, also of shutdown_background | No such line |
+| A place, while the runtime shuts down | The others in the line. With shutdown or a drop also the caller | No such line |
 | The exit of a child process | Every other wait for a child in the process, because one thread reaps them all | The sockets and timers of that runtime |
 | A socket or a timer in a worker | That worker. After 10 to 20 ms the reactor thread serves its sockets and timers | The sockets and timers of the whole runtime. Other runtimes go on |
 | A socket or a timer outside of a runtime, or in a LocalExecutor without a driver | All others of these: one thread serves the sockets and one the timers. **For sockets also the help for blocked workers, in every runtime of the process.** A runtime whose workers do not block goes on | Not possible without a runtime |

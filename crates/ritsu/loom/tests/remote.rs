@@ -245,6 +245,7 @@ fn returning_before_resolution_preserves_the_refilled_credit_and_worker() {
 }
 
 #[path = "../../src/runtime/vacancy.rs"]
+#[allow(dead_code)]
 mod vacancy;
 
 // Callbacks in this model always return normally. Propagate Loom failures.

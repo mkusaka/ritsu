@@ -66,7 +66,8 @@ def project():
                    '(match check_bell(rung,expired) {Some(b)=>b,None=>return Decision::Wait})')
     drain = change(drain, 'return;', 'return Decision::Done;') + 'Decision::Retry'
     # Admission stays refused, so nothing has to be held until the stop.
-    capture(r'(self\.drain\(end\);\s*let end = deadline\(limit\);\s*self\.stop\(\);\s*self\.finish\(end\))')
+    capture(r'(self\.drain\(end\);\s*let end = deadline\(limit\);\s*self\.stop\(\);\s*'
+            r'self\.spawner\.answer_elsewhere\(\);\s*self\.finish\(end\))')
     for key, value in [('RING', ring), ('BELL', bell), ('DRAIN', drain)]:
         code = change(code, '// ' + key, value)
 

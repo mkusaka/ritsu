@@ -311,6 +311,27 @@ fn a_failed_release_racing_with_withdrawal_still_reaches_a_live_waiter() {
     });
 }
 
+// A shutdown looks whether anybody waits before it starts a thread to tell them.
+#[test]
+fn a_shutdown_that_finds_nobody_has_closed_before_the_scan() {
+    loom::model(|| {
+        let vacancy = Arc::new(Vacancy::default());
+        let inbox = Arc::new(Mutex::new(false));
+        let (line, closed) = (vacancy.clone(), inbox.clone());
+        let shutdown = thread::spawn(move || {
+            *closed.lock().unwrap() = true;
+            if !line.is_empty() {
+                line.closed();
+            }
+        });
+        let mut waiter = Waiter::new(&vacancy);
+        waiter.ticket.register(Waker::from(waiter.parent.clone()));
+        let refused = *inbox.lock().unwrap();
+        shutdown.join().unwrap();
+        assert!(refused || waiter.parent.woken());
+    });
+}
+
 #[test]
 fn two_releases_cross_a_rearmed_failure_without_revisiting_the_old_key() {
     struct Rearm {
