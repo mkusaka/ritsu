@@ -1,6 +1,7 @@
 """Checks of mutation-gaps.py."""
 from importlib import util
 from pathlib import Path
+import json
 import tempfile
 import unittest
 
@@ -38,8 +39,23 @@ class Gaps(unittest.TestCase):
         changed = "same  a.rs  replace > with < in f  y > 0  x is never 0\n"
         self.assertEqual(len(self.judge(changed)[1]), 1)
 
+    def hang(self, log):
+        name = "a.rs:2:7: replace > with == in f"
+        self.results([], timeout=[name])
+        (self.out / "a.log").write_text(log)
+        result = {"summary": "Timeout", "scenario": {"Mutant": {"name": name}}, "log_path": "a.log"}
+        (self.out / "outcomes.json").write_text(json.dumps({"outcomes": [result]}))
+
+    def test_a_run_that_was_only_slow_is_a_survivor(self):
+        late = "test a has been running for over 60 seconds\n"
+        for log in ("", "test a ... ok\n", late + "test a ... ok\n", late + "     Running b\ntest c ... ok\n"):
+            self.hang(log)
+            report, new = self.judge("")
+            self.assertEqual(len(new), 1, log)
+            self.assertIn("1 of 2 mutations noticed, 50%, 0 of them by a hang", report[0])
+
     def test_a_hang_counts_as_noticed(self):
-        self.results([], timeout=["a.rs:2:7: replace > with == in f"])
+        self.hang("     Running b\ntest c ... ok\ntest a has been running for over 60 seconds\n")
         self.assertIn("2 of 2 mutations noticed, 100%, 1 of them by a hang", self.judge("")[0][0])
 
     def test_the_form_of_the_list(self):

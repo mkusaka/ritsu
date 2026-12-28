@@ -5,7 +5,11 @@ use ritsu::{
 use std::{
     future::Future,
     pin::Pin,
-    task::{Context, Poll, Waker},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    task::{Context, Poll, Wake, Waker},
 };
 fn poll<F: Future>(f: Pin<&mut F>) -> Poll<F::Output> {
     f.poll(&mut Context::from_waker(Waker::noop()))
@@ -196,4 +200,42 @@ fn competing_drivers_observe_every_value_exactly_once() {
                 .collect::<Vec<_>>()
         );
     });
+}
+
+/// A receiver that goes away wakes the next one only if it leaves an offer to it.
+#[test]
+fn a_dropped_receive_wakes_nobody_for_nothing() {
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let (tx, rx) = channel();
+    let woken = [(); 4].map(|_| Arc::new(Count(AtomicUsize::new(0))));
+    let mut waits = [(); 4].map(|_| Box::pin(rx.recv()));
+    for (wait, count) in waits.iter_mut().zip(&woken) {
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+    }
+    let counts = || {
+        woken
+            .each_ref()
+            .map(|count| count.0.load(Ordering::Relaxed))
+    };
+    let [first, second, third, _last] = waits;
+
+    let mut send = Box::pin(tx.send(1));
+    assert!(poll(send.as_mut()).is_pending());
+    assert_eq!(counts(), [1, 0, 0, 0]);
+    // The offer belongs to the first one.
+    drop(second);
+    assert_eq!(counts(), [1, 0, 0, 0]);
+    drop(first);
+    assert_eq!(counts(), [1, 0, 1, 0]);
+    // Woken, but the offer is gone.
+    drop(send);
+    drop(third);
+    assert_eq!(counts(), [1, 0, 1, 0]);
 }

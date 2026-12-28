@@ -11,9 +11,11 @@ source line and a reason. The line stands in for its number, which changes too o
     open YYYY-MM-DD  Nobody has looked at it yet, since this day.
 
 A survivor that is not in the list fails. A mutation that makes the tests hang counts as
-noticed. See docs/checking.md.
+noticed, if the log shows a test that did not end. Otherwise the run was only too slow, and
+the mutation counts as a survivor. See docs/checking.md.
 """
 from pathlib import Path
+import json
 import os
 import re
 import sys
@@ -46,6 +48,28 @@ def survivor(line, root=ROOT):
     return path, mutation, re.sub(r"\s+", " ", source.strip())
 
 
+def cut_off(output):
+    """Return the lines of timeout.txt whose logs show no test that hangs.
+
+    The tests report one that runs for over a minute, and its end.
+    """
+    output, logs = Path(output), {}
+    results = output / "outcomes.json"
+    for result in json.loads(results.read_text())["outcomes"] if results.exists() else []:
+        if result["summary"] == "Timeout":
+            logs[result["scenario"]["Mutant"]["name"]] = output / result["log_path"]
+    cut = []
+    for line in (output / "timeout.txt").read_text().splitlines():
+        log = logs.get(line)
+        text = log.read_text(errors="replace") if log and log.exists() else ""
+        last = re.split(r"(?m)^ +Running ", text)[-1]
+        slow = re.findall(r"(?m)^test (\S+) has been running for over", last)
+        ended = set(re.findall(r"(?m)^test (\S+) \.\.\. \w", last))
+        if ended.issuperset(slow):
+            cut.append(line)
+    return cut
+
+
 def judge(outputs, known, root=ROOT):
     """Return the report and the survivors that are not in the list."""
     count, missed = {}, []
@@ -54,6 +78,10 @@ def judge(outputs, known, root=ROOT):
         count[kind] = len(lines)
         if kind == "missed":
             missed = [(line, survivor(line, root)) for line in lines]
+    slow = [line for out in outputs for line in cut_off(out)]
+    count["timeout"] -= len(slow)
+    count["missed"] += len(slow)
+    missed += [(line, survivor(line, root)) for line in slow]
     noticed = count["caught"] + count["timeout"]
     total = noticed + count["missed"]
     new = [(line, key) for line, key in missed if key not in known]
@@ -62,6 +90,8 @@ def judge(outputs, known, root=ROOT):
         f"{noticed} of {total} mutations noticed, {share}, {count['timeout']} of them by a hang",
         f"{len(missed) - len(new)} known survivors, {len(new)} new",
     ]
+    if slow:
+        report.append(f"{len(slow)} survivors were cut off by the limit of time, although no test hung")
     return report, new
 
 
