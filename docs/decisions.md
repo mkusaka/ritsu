@@ -165,6 +165,7 @@ row itself only when new evidence confirms or refines it.
 | 0131 | 2026-12-28 | All steps of a sleep in the prototype are in duty.rs, also those of `park`, and the runtime does single steps only | open | The order inside of `park` was the largest part that the proof had to assume. | [what is proved](task-core-idle.md) |
 | 0132 | 2026-12-28 | Reuse the allocations of finished local tasks in the prototype | rejected | The allocator is 294 of 2,092 instructions for a spawn and join, and the second allocation explains only 155 of the 735 above the present core. | [instructions](task-core-prototype.md#local-tasks-instructions) |
 | 0133 | 2026-12-28 | The watcher of the prototype rests only if nothing ran since its last look | rejected | Its wake is 0.07 futex calls for each reply of a lone connection and at most one in two looks, so it does not explain the CPU at 5,000 requests/s. | [third round](task-core-prototype.md#results-of-the-third-round) |
+| 0134 | 2026-12-28 | Call a sleeper in the prototype only when the queue of a busy worker does not drain | rejected | Not built. It can save at most the 0.2 calls for each reply at 5,000 requests/s and adds a wait to tasks that are queued behind another. A load in which calls cost more than 5% of the CPU for each reply would reopen it. | [third round](task-core-prototype.md#results-of-the-third-round) |
 
 ## Sources that disagree
 

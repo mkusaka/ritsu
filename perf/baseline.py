@@ -484,6 +484,7 @@ def prototype_counts(options):
     build()
     names = [name for name in options.runtimes if is_prototype(name)]
     build_prototypes(names)
+    build_prototypes(names, counters=True)
     rows = [row for row in allocations() if row[1] in ("ritsu", "tokio")]
     for name in names:
         for work in (["proto"], ["memory", "proto"]):
@@ -504,7 +505,14 @@ def prototype_counts(options):
         # Each round waits for one look at the others, so a rare look gets fewer rounds.
         look = next((int(part) for part in name.partition("@")[2].split(":") if part.isdigit()), 1000)
         rounds = min(2000, max(100, 200_000_000 // look))
-        waits = run(*program("probe", name), "rescue", rounds, timeout=300).strip().split(",")
+        found = run(*program("probe", name, counters=True), "rescue", rounds, timeout=300).strip().split(",")
+        waits, (looked, called) = found[:3], map(int, found[3:])
+        rows += [("rescue/rounds that waited for a look, %", name, 100 * looked / rounds),
+                 ("rescue/rounds with a call, %", name, 100 * called / rounds)]
+        # A few rounds may find the other worker awake or called for something else.
+        if looked < 0.98 * rounds or called > 0.02 * rounds:
+            raise SystemExit(f"{name}: of {rounds} single tasks behind a blocked one, {looked} waited for a look "
+                             f"and {called} saw a call. The rules say all and none.")
         rows += [(f"rescue/{part}/us", name, float(value)) for part, value in zip(("p50", "p99", "p99.9"), waits)]
         waits = run(*program("probe", name), "gap", 1000, timeout=300).strip().split(",")
         rows += [(f"socket_after_the_waiter_left/{part}/us", name, float(value))

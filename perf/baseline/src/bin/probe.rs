@@ -233,20 +233,40 @@ mod on_proto {
     }
 
     /// How long a task waits that is queued during a turn that never ends without it. The
-    /// peer is idle and had time to fall asleep. Prints microseconds.
+    /// peer is idle and had time to fall asleep. Prints microseconds. With counters also in how
+    /// many rounds a limit of a sleep ended, and in how many a sleeper was called. The rules
+    /// call nobody for a single task, so each round has to wait for the look.
     async fn rescue(count: usize) {
+        #[cfg(feature = "proto-counters")]
+        let marks = || {
+            let all = ritsu_core_proto::runtime::counts();
+            ["limits", "calls"].map(|name| all.iter().find(|part| part.0 == name).unwrap().1)
+        };
+        #[cfg(not(feature = "proto-counters"))]
+        let marks = || [0u64; 2];
+        let mut rounds = [0; 2];
         let mut waits = Vec::with_capacity(count);
         for round in 0..count {
             sleep(Duration::from_millis(round as u64 % 7)).await;
+            let before = marks();
             let start = std::time::Instant::now();
             let (done, wait) = std::sync::mpsc::channel();
             let child = async move { done.send(start.elapsed()).unwrap() };
             Spawner::current().unwrap().spawn(child).detach();
             waits.push(wait.recv().unwrap());
+            for (round, (now, before)) in rounds.iter_mut().zip(marks().iter().zip(before)) {
+                *round += usize::from(*now > before);
+            }
         }
         waits.sort_unstable();
         let at = |share: f64| waits[(count as f64 * share) as usize].as_secs_f64() * 1e6;
-        println!("{:.0},{:.0},{:.0}", at(0.5), at(0.99), at(0.999));
+        let [limits, calls] = rounds;
+        println!(
+            "{:.0},{:.0},{:.0},{limits},{calls}",
+            at(0.5),
+            at(0.99),
+            at(0.999)
+        );
     }
 
     /// A socket wakes a task that then blocks for 10 ms. Just after it began, others send a

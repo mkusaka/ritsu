@@ -361,7 +361,10 @@ fn nothing_but_a_lone_task_behind_a_blocked_one_needs_the_look() {
                 let (done, first) = mpsc::channel();
                 for _ in 0..2 {
                     let done = done.clone();
-                    let child = async move { drop(done.send(())) };
+                    // The parent waits for the first one only.
+                    let child = async move {
+                        let _ = done.send(());
+                    };
                     Spawner::current().unwrap().spawn(child).detach();
                 }
                 first.recv().unwrap();
