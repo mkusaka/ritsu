@@ -109,6 +109,32 @@ uring::refill_tests::refill_measurement --ignored --nocapture`.
   binary on both sides for noise. Depth 2 measures admission to reply for
   a cached read beside a one-second socket read. Require less than 1 ms.
 
+**Result: do not land.** Three separate GitHub-hosted Ubuntu 24.04 runners,
+seven pairs fixed before the first run. The first run below passed the
+`uring` suite (210 nextest passes, one skipped, both soaks) and all four
+ordering tests ten times. All four failed on the old driver because the
+cached read waited for the socket. The socket watchdog was one second.
+
+| Runner | New/old depth 1 | Old/old 1 | New/old 32 | Old/old 32 | Beside socket: old median / new median / new max (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [A, EPYC 7763](https://github.com/mkusaka/ritsu/actions/runs/52359556643) | 1.0065 | 0.9751 | 0.9827 | 1.0003 | 1,000,261 / 38.5 / 43.3 |
+| [B, Xeon 6975P-C](https://github.com/mkusaka/ritsu/actions/runs/52361246788) | **0.9503** | 1.0243 | **0.9650** | 0.9935 | 1,000,372 / 18.4 / 24.4 |
+| [C, EPYC 7763](https://github.com/mkusaka/ritsu/actions/runs/52361880316) | 0.9901 | 0.9534 | 0.9946 | 1.0229 | 1,000,219 / 38.0 / 68.7 |
+
+Calls per operation, mean of two traces per version. All six comparisons
+had 0.00006 polls per operation and zero eventfd reads and writes on both
+versions. These are cached-only waves, not the slow-socket workload.
+
+| Runner | Depth 1 enters old → new | Depth 1 all | Depth 32 enters | Depth 32 all |
+| --- | ---: | ---: | ---: | ---: |
+| A | 1 → 1 | 7.0106 → 7.0110 | 0.3958 → 0.3203 | 2.8337 → 2.8626 |
+| B | 1 → 1 | 7.0108 → 7.0108 | 0.3308 → 0.4656 | 2.8330 → 2.8748 |
+| C | 1 → 1 | 7.0109 → 7.0110 | 0.3557 → 0.4014 | 2.8516 → 2.8420 |
+
+Every latency sample passed. B missed both throughput limits. Old/old
+medians alone ranged from 0.9534 to 1.0243, so these runs do not isolate
+an implementation cost. Noise does not waive the limit.
+
 ## Gate and concurrent file test
 
 The [executable proof](../crates/ritsu/proofs/uring.rs) checks the Rust
