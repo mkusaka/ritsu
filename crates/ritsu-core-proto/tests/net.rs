@@ -231,6 +231,14 @@ fn a_duplicate_of_a_dropped_source_wakes_nobody() {
             .block_on(runtime.spawn(async move {
                 let mut stream = ritsu_core_proto::unix::UnixStream::from_std(server).unwrap();
                 stream.write_all(b"x").await.unwrap();
+                // Only a read that waits is registered.
+                let mut byte = [0];
+                let mut read = std::pin::pin!(stream.read(&mut byte));
+                std::future::poll_fn(|context| {
+                    assert!(std::future::Future::poll(read.as_mut(), context).is_pending());
+                    std::task::Poll::Ready(())
+                })
+                .await;
             }))
             .unwrap();
         client.read_exact(&mut [0]).unwrap();

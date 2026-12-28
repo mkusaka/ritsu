@@ -190,6 +190,9 @@ Cells that are behind Tokio at the start, as ratios to the present core:
 | p99, 5,000 busy connections, two runs | 1.03 / 1.08 | 0.95 / 0.98 |
 | p99.9 beside turns of 100 µs, two runs | 2.3 / 1.8 | 1.1 / 0.8 |
 | Replies/s, all connections on one worker, two runs | 208,000 / 399,000 | 220,000 / 391,000 |
+| System calls for an accepted connection that ends at once | 13.8, then 10.5 | 7.0 |
+
+The last row is a count and not a ratio, see [one accepted connection](task-core-prototype.md#one-accepted-connection).
 
 ## Tests that exist before the first benchmark
 

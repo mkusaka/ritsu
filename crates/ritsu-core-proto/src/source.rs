@@ -57,7 +57,7 @@ pub use crate::readiness::Side;
 
 pub(crate) type Readiness = readiness::Readiness<Waker>;
 
-/// A source in the driver of a runtime. It is added at its first use.
+/// A source in the driver of a runtime. It is added at the first operation that would block.
 ///
 /// The kernel watches open files and not descriptors. If somebody may have a duplicate, the driver
 /// tells it to stop when this is dropped, which costs a system call. That is so for every
@@ -255,6 +255,18 @@ impl<S: Watch> Io<S> {
         mut operation: impl FnMut(&S) -> io::Result<R>,
         is_drained: impl Fn(&R) -> bool,
     ) -> Poll<io::Result<R>> {
+        if self.place.get().is_none() {
+            // Often a request has arrived with its connection. Then this saves the registration
+            // and an event. If not, the kernel reports the present state after the registration,
+            // so nothing that comes in between is lost.
+            loop {
+                match operation(&self.source) {
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    result => return Poll::Ready(result),
+                }
+            }
+        }
         let place = self.place()?;
         let readiness = &place.readiness;
         loop {

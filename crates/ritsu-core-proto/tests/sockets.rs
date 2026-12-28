@@ -61,6 +61,17 @@ impl Drop for Place {
     }
 }
 
+/// Poll it once, which has to wait. Only then its source is registered.
+async fn waits<F: Future>(future: F) -> Pin<Box<F>> {
+    let mut future = Box::pin(future);
+    poll_fn(|context| {
+        assert!(future.as_mut().poll(context).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    future
+}
+
 fn any_port() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 0))
 }
@@ -136,6 +147,7 @@ fn a_read_that_a_passed_descriptor_cuts_short_hides_nothing() {
     run(|| async {
         let (sender, receiver) = std_unix::UnixStream::pair().unwrap();
         let mut receiver = UnixStream::from_std(receiver).unwrap();
+        drop(waits(receiver.read(&mut [0; 9])).await);
         send_parts(&sender);
         let (mut all, mut reads) = (Vec::new(), 0);
         while all.len() < 11 {
@@ -155,6 +167,7 @@ fn datagrams_that_came_with_one_event_are_all_received() {
         let socket = UdpSocket::bind(any_port()).unwrap();
         let address = socket.local_addr().unwrap();
         let client = net::UdpSocket::bind(any_port()).unwrap();
+        drop(waits(socket.recv(&mut [0; 9])).await);
         for size in [3, 0, 9, 1] {
             client.send_to(&[7; 9][..size], address).unwrap();
         }
@@ -434,8 +447,10 @@ fn a_source_that_cannot_be_watched_is_an_error() {
         // The slot of the refused one is used again.
         for _ in 0..2 {
             let file = Io::new(NotWatched);
-            assert!(file.read_with(|_| Ok(())).await.is_err());
-            assert!(file.read_with(|_| Ok(())).await.is_err());
+            for _ in 0..2 {
+                let read = file.read_with(|_| Err::<(), _>(io::ErrorKind::WouldBlock.into()));
+                assert_ne!(read.await.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            }
             socket.send(b"x").await.unwrap();
             drop(file);
             assert_eq!(socket.recv(&mut [0; 9]).await.unwrap(), 1);
@@ -455,19 +470,22 @@ fn a_descriptor_that_lives_on_can_be_watched_again() {
         // The same descriptor each time.
         for _ in 0..3 {
             let io = Io::new(socket.as_fd());
-            client.send_to(b"x", address).unwrap();
             let receive = |fd: &std::os::fd::BorrowedFd<'_>| {
                 Ok(rustix::net::recv(fd, &mut [0; 1][..], rustix::net::RecvFlags::empty())?.0)
             };
-            assert_eq!(io.read_with(receive).await.unwrap(), 1);
+            let receiving = waits(io.read_with(receive)).await;
+            client.send_to(b"x", address).unwrap();
+            assert_eq!(receiving.await.unwrap(), 1);
         }
         // A stream of a user, of which a duplicate stays open.
         let (one, other) = std_unix::UnixStream::pair().unwrap();
         let duplicate = one.try_clone().unwrap();
         for stream in [one, duplicate] {
             let mut stream = UnixStream::from_std(stream).unwrap();
+            let mut byte = [0];
+            let reading = waits(stream.read(&mut byte)).await;
             (&other).write_all(b"y").unwrap();
-            assert_eq!(stream.read(&mut [0; 1]).await.unwrap(), 1);
+            assert_eq!(reading.await.unwrap(), 1);
         }
     });
 }

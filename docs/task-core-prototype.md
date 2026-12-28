@@ -521,6 +521,35 @@ Verus reads readiness.rs as it is compiled, 63 items.
 | That a woken one is woken, the mutex | Assumed. The compiler warns if the woken ones are ignored |
 | That source.rs tries again after a refused wait, and that the kernel reports an edge for new data | Not covered. Loom, Shuttle and real sockets test it |
 
+#### One accepted connection
+
+A client connects, ends its side at once and waits for the close, every 2 ms. Two workers, medians of five
+differences on Linux, runs [52276699986](https://github.com/mkusaka/ritsu/actions/runs/52276699986) and
+[52278348933](https://github.com/mkusaka/ritsu/actions/runs/52278348933). The new core is `lazy-role`, before and after an
+operation was tried first.
+
+| Call | Tokio | `ritsu` | New core before | After | Why |
+| --- | ---: | ---: | ---: | ---: | --- |
+| accept4 | 2.00 | 3.00 | 2.00 | 2.00 | The last one finds nothing. Only it shows that the queue is empty |
+| fcntl | | 2.00 | | | `ritsu` sets nonblocking mode afterwards, the others with accept4 |
+| epoll_ctl to add | 1.00 | 1.00 | 1.00 | 0 | Not needed if data or the end is there already |
+| recvfrom | 1.00 | 1.00 | 1.00 | 1.00 | |
+| epoll_ctl to delete | 1.00 | 1.00 | 0 | 0 | Closing is enough if nobody can have a duplicate |
+| close | 1.00 | 1.00 | 1.00 | 1.00 | No shutdown before it |
+| **The connection itself** | **6.00** | **9.00** | **5.00** | **4.00** | |
+| epoll_wait | 1.03 | 2.75 | 3.67 | 3.00 | One is needed |
+| futex | | 1.00 | 5.10 | 3.50 | Wakes and sleeps of the other worker |
+| **All** | **7.03** | **12.75** | **13.81** | **10.50** | |
+
+- **The connection now costs less than in Tokio.** What is left is how workers sleep: the event of the listener wakes
+  the second worker before the first one accepts, and then sleeps with a limit of 1 ms end for nothing.
+- **An operation runs before its source is registered.** If it would block, the source is added, and the kernel
+  reports its present state. So a connection without a request yet costs one failed read more. Tokio reads as
+  early, after its registration.
+- **Who pays for the deletion:** the kernel watches open files and not descriptors. A duplicate of a dropped source
+  that was still open caused 104 sleeps for 20 messages. A source of a user, or one whose descriptor was given out,
+  is therefore deleted. An accepted stream gives no access to its descriptor.
+
 #### Halves of a stream
 
 `split` borrows a TCP or Unix stream, and `into_split` gives two halves for different tasks. The names and the
