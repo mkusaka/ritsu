@@ -175,6 +175,12 @@ impl<U> Timers<U> {
         }
     }
 
+    /// How many wait. Takes every lock.
+    pub(crate) fn len(&self) -> usize {
+        let count = |store: &Store<U>| store.waiting.lock().unwrap().timers.len();
+        self.stores.iter().map(count).sum()
+    }
+
     /// At the end of the runtime. The count stays, because nobody reads it any more.
     pub(crate) fn take_all(&self, wakers: &mut Vec<Waker>) {
         for store in &self.stores {

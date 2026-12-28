@@ -46,6 +46,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod inspect;
+pub use inspect::Inventory;
+
 /// The most tasks taken from another worker at once, half of its queue otherwise. Busy workers
 /// even out longer queues at their next look, see `level`.
 const HAUL: usize = 32;

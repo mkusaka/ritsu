@@ -649,12 +649,13 @@ impl Duty {
         self.marks.waiter().checked_sub(1)
     }
 
-    #[cfg(ritsu_model)]
+    #[cfg(any(ritsu_model, feature = "diagnostics"))]
     pub(crate) fn describe_seat(&self, worker: usize) -> String {
         self.marks.describe_seat(worker)
     }
 
-    #[cfg(ritsu_model)]
+    /// Each value is read on its own, so they do not belong to one moment.
+    #[cfg(any(ritsu_model, feature = "diagnostics"))]
     pub(crate) fn describe(&self) -> String {
         self.marks.describe()
     }

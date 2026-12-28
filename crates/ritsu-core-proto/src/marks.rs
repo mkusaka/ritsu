@@ -424,13 +424,14 @@ impl Marks {
         }
     }
 
-    #[cfg(ritsu_model)]
+    #[cfg(any(ritsu_model, feature = "diagnostics"))]
     pub(crate) fn describe_seat(&self, worker: usize) -> String {
         let seat = &self.seats[worker];
         format!("{:?} in queue {:?}", seat.token, seat.in_queue)
     }
 
-    #[cfg(ritsu_model)]
+    /// Each value is read on its own, so they do not belong to one moment.
+    #[cfg(any(ritsu_model, feature = "diagnostics"))]
     pub(crate) fn describe(&self) -> String {
         format!(
             "asleep {:?} searching {:?} limited {:?} deep {:?} watcher {:?} resting {:?} used {:?} role {:?} offered {:?}",

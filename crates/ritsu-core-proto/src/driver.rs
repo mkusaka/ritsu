@@ -349,6 +349,21 @@ impl Driver {
         self.duty.describe_seat(worker)
     }
 
+    pub(crate) fn count_sources(&self) -> usize {
+        self.sources().live.iter().count()
+    }
+
+    pub(crate) fn count_timers(&self) -> usize {
+        self.timers.len()
+    }
+
+    /// How late the first timer is, if its time has passed.
+    #[cfg(not(ritsu_model))]
+    pub(crate) fn overdue(&self) -> Option<std::time::Duration> {
+        let late = sys::time::now().checked_duration_since(self.timers.first()?)?;
+        (!late.is_zero()).then_some(late)
+    }
+
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(SeqCst)
     }
