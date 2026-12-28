@@ -1,13 +1,14 @@
 """Swap each call that runs code of the user with the statement before and after it.
 
     python3 scripts/swap-calls.py list SOURCE...
-    python3 scripts/swap-calls.py run SOURCE... -- CARGO_TEST_ARGUMENTS...
+    python3 scripts/swap-calls.py run [PART/PARTS] SOURCE... -- CARGO_TEST_ARGUMENTS...
 
 cargo-mutants changes expressions, never the order of statements. But a waker or a destructor can
 block, so what stands before such a call matters (docs/checking.md, "Code of the user that stops").
 
 The results go to swaps.out in the form of cargo-mutants, for scripts/mutation-gaps.py. A swap that
 does not compile is left out. SOURCE is a file or a directory. The sources have to be formatted.
+With 0/7 only every seventh swap runs, beginning with the first.
 """
 from pathlib import Path
 import json
@@ -114,14 +115,14 @@ def cargo(arguments, log, limit):
         return None
 
 
-def run(names, arguments):
+def run(names, arguments, part=0, parts=1):
     (OUTPUT / "log").mkdir(parents=True)
     kinds = {kind: [] for kind in ("caught", "timeout", "missed", "unviable")}
     outcomes = []
 
     def judge(name, log_path):
         with open(log_path, "w") as log:
-            if cargo(["test", *arguments, "--no-run"], log, 1800) != 0:
+            if cargo(["test", "--no-run", *arguments], log, 1800) != 0:
                 return "unviable"
             if name != "nothing" and "Compiling" not in log_path.read_text():
                 return "unviable"
@@ -133,12 +134,20 @@ def run(names, arguments):
 
     if judge("nothing", OUTPUT / "log/baseline.log") != "missed":
         raise SystemExit("The tests fail without a change, see swaps.out/log/baseline.log")
+    count = 0
     for path in sources(names):
         text = path.read_text()
+        chosen = []
+        for number, swap in enumerate(swaps(path, text)):
+            if count % parts == part:
+                chosen.append((number, swap))
+            count += 1
+        if not chosen:
+            continue
         # The next change has to be built. If it is not, this system does not use the file.
         with open(OUTPUT / "log/clean.log", "w") as log:
-            cargo(["test", *arguments, "--no-run"], log, 1800)
-        for number, (line, what, changed) in enumerate(swaps(path, text)):
+            cargo(["test", "--no-run", *arguments], log, 1800)
+        for number, (line, what, changed) in chosen:
             name = f"{path.relative_to(ROOT)}:{line}:1: {what}"
             try:
                 path.write_text(changed)
@@ -159,7 +168,10 @@ def main(arguments):
                 print(f"{path.relative_to(ROOT)}:{line}:1: {what}")
     elif arguments[:1] == ["run"] and "--" in arguments:
         at = arguments.index("--")
-        run(arguments[1:at], arguments[at + 1 :])
+        names, part, parts = arguments[1:at], 0, 1
+        if names and re.fullmatch(r"\d+/\d+", names[0]):
+            part, parts = map(int, names.pop(0).split("/"))
+        run(names, arguments[at + 1 :], part, parts)
     else:
         raise SystemExit(__doc__)
 
