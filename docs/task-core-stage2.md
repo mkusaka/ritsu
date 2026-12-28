@@ -16,7 +16,7 @@ does not repeat them.
 | --- | --- |
 | Sockets and timers are served within 20 ms while all workers are blocked | Not built. [Design and limits](task-core-blocked.md) |
 | The shutdown is proved | Tests only |
-| The [long soak](core-soak.md) has passed | First run under way. **It counts for the version that replaces,** so it is repeated after the last change of the scheduler |
+| The [long soak](core-soak.md) has passed | Both 9,000 s runs passed on `5884675d`, before the scheduler changes of 29 December. **It counts for the version that replaces,** so it is repeated after the last change of the scheduler |
 | Windows, macOS and Linux | The prototype runs on all three. Timers on Windows are [later](platforms.md#the-new-core-on-windows) |
 
 ## Before it, each step green on main

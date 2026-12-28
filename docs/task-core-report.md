@@ -150,7 +150,7 @@ Counts for each operation, one Linux host with **two processors** for all worker
 | Why two workers cost more than one at 20,000 requests/s, beyond the look | A count of sleeps that fits |
 | That a waiting task gets help within a millisecond | Measured with two workers. The proof has no bound in time |
 | Shutdown, and the way of an event from the kernel to its source | Tests, no proof |
-| Memory and speed over hours, a network that is not loopback, HTTP or TLS on this core | Nothing |
+| Speed over hours and a network other than loopback | The [long soak](core-soak.md#runs) checked resident memory for 2½ hours per spread with HTTP and WebSocket over TLS on loopback, before the scheduler changes of 29 December |
 
 ## What adoption costs
 
