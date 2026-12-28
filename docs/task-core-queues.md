@@ -44,20 +44,89 @@ p99 in µs. Tokio measured 946 with 8 workers and 795 with 12.
 - **Rule 4 neither helps nor harms p99 here.** Its larger batches are taken five times less often.
 - Smaller batches (b) stay above Tokio.
 
+## More loads
+
+A [second model](../perf/queue_model_loads.py) adds homes, loads that leave workers idle, a blocked worker and rare long requests. Medians of 12 runs, 6 for
+the last design. The designs:
+
+- **As it is:** a batch goes to the worker that took it.
+- **a. Shortest queue:** each task goes to the shortest queue of a worker that is awake and not in a turn of more than 50 µs. The own queue wins a tie.
+- **c. Home:** each task goes to its home worker, always.
+- **c with a:** to its home, unless that sleeps, is in a long turn, or has a queue longer than 1.5 times the shortest and 8 more. Then as in (a).
+- **Moving home:** the same, but the home is wherever the task ran last.
+
+p99 in µs, p99.9 behind it:
+
+| Load | As it is | a. Shortest | c. Home | c with a | Moving home |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Busy, 8 workers | 1,698 / 2,120 | 483 / 487 | 486 / 490 | 486 / 490 | 500 / 506 |
+| Busy, 12 workers | 1,344 / 1,773 | 317 / 320 | 320 / 324 | 320 / 324 | |
+| Busy, all homes on one of 8 | 1,698 / 2,120 | **483 / 487** | 540 / 584 | 698 / 705 | 664 / 672 |
+| Busy, one of 8 blocked for 50 ms | 1,820 / 2,261 | **553 / 560** | 1,662 / 3,987 | 557 / 605 | 761 / 772 |
+| Busy, 8, one in 2,000 takes 1 to 5 ms | 3,845 / 5,605 | 4,094 / 5,513 | 4,327 / 5,404 | 4,278 / 5,484 | |
+| 20,000/s in bursts, 2 workers | 32 / 33 | 31 / 33 | 32 / 33 | 32 / 33 | 32 / 34 |
+| The same, all homes on one | 32 / 33 | 31 / 33 | 36 / 38 | 34 / 36 | 32 / 35 |
+| 20,000/s in bursts, 8 workers | 14 / 14 | 13 / 14 | 9 / 11 | 15 / 17 | 14 / 16 |
+| 5,000/s in bursts, 2 workers | 14 / 14 | 14 / 14 | 12 / 13 | 13 / 13 | |
+| 5,000/s in bursts, one of 2 blocked | 21 / 22 | 21 / 22 | 22 / 23 | 21 / 22 | |
+| Single requests, 5,000 and 20,000/s | 7 / 7 | 7 / 7 | 7 / 7 | 7 / 7 | 7 / 7 |
+| 20,000/s, one in 200 is long, 2 workers | 1,589 / 2,882 | 1,731 / 2,926 | 1,732 / 2,909 | 1,647 / 2,926 | |
+| 20,000/s, one in 2,000 is long, 2 workers | 47 / 67 | 47 / 67 | 50 / 70 | 47 / 67 | |
+
+With rare long requests the runs of one design differ by more than the designs do, so those rows decide nothing.
+
+**What it costs,** for each reply. A lock of a queue of another worker is the price that the model can count but not give in time:
+
+| Load | | As it is | a | c | c with a |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Busy, 8 workers | Foreign locks | 0.02 | 0.42 | 0.39 | 0.39 |
+| Busy, 12 workers | Foreign locks | 0.03 | 0.56 | 0.50 | 0.50 |
+| 20,000/s in bursts, 2 workers | Foreign locks | 0.11 | 0.11 | 0.25 | 0.22 |
+| 20,000/s in bursts, 8 workers | Foreign locks | 0.37 | 0.43 | 1.68 | 0.57 |
+| | Wakes | 0.33 | 0.30 | 0.35 | 0.30 |
+| 5,000/s in bursts, 2 workers | Foreign locks | 0.01 | 0.01 | 0.50 | 0.40 |
+| Single requests, 20,000/s, 2 workers | Foreign locks | 0 | 0 | **2.00** | 0 |
+| | Wakes | 0.05 | 0.05 | **1.00** | 0.05 |
+| Busy, 8 workers | Tasks away from their home | 88% | 88% | 0 | 0 |
+
+- **The shortest queue is enough for p99.** Wherever queues form, it is as good as a home or better. It has no limits to tune except for the long
+  turn, and it needs no home.
+- **A home for each source alone is out.** It wakes a worker for each single request, and waits behind a blocked worker.
+- **The fallback works.** (c with a) leaves home for none of the tasks under an even busy load, 7% with a blocked worker and 7% with bursts at two
+  workers. Its limits matter only if the homes are uneven: 698 µs with 1.5 times and 8, 1,272 with 2 times and 16, 1,617 with 4 times and 32.
+- **A moving home does not repair that,** because it settles into any difference that the limits allow. Dropped.
+- **All that a home can win is locality,** and the model gives that no value. Today 88% of the tasks run elsewhere as well.
+
+**What gets worse:** p50 with 8 busy workers rises from 365 to 471 µs, because nobody is served early any more. The measured p50 is about 7% above the model, so
+about 505 µs are to be expected, near the mean. Tokio has 437 to 441. That is the price of equal queues, and the present core pays it too, with a p50 near its p99.
+
 ## What the model does not know
 
 | Question | Why it matters |
 | --- | --- |
-| The price of putting a task into the queue of somebody else | A lock and its cache line for each worker that gets a part of the batch, in place of one lock now |
-| Locality | With a home worker (c) a task runs where it ran before. With the shortest queue (a) it wanders, as tasks that are stolen do now |
-| A small load | It must stay on one worker. So only workers that are awake may get a part, and a small batch stays where it is |
-| The skewed load and a blocked worker, the reason for this core | A home that is stuck or overloaded must lose its tasks to others. Stealing stays for that, and the watcher as well |
-| Turns of different length | Then equal queues are not equal work. Stealing has to cover it |
+| The time for a foreign lock, and whether workers wait for each other there | About 0.4 for each reply when all are busy, in place of 0.02 |
+| Locality | The one reason for a home |
+| Two workers that deliver at the same time | Both see the same shortest queue and both fill it. The model places a batch in one instant |
+| Pinned tasks | The length has to include them, or a queue full of them looks short |
+| Two workers | **It overstates the effect there.** Measured with 1,000 busy connections on two workers, p99 is mostly 1.3 to 1.4 times p50, in the model 1.9 times. Against Tokio p99 was 0.83 to 1.28 |
 
-## Next
+Two points from the code:
 
-1. Turns of different length, a blocked worker and a small load in the model, for a, c, and c with (a) as a fallback for a long queue.
-2. The length of the queues and the time from event to turn as counters in the prototype, to check the model at two workers and, if they show it, at
-   three or four on free runners.
-3. One design, judged by rules that are fixed before: p99 with 8 and 12 workers below Tokio's, no loss of throughput, and the cells with two workers
-   within 1.03.
+- **Nobody can see how long a turn of another worker lasts.** There is only its number, and a time for each turn would cost every turn. Whoever delivers can
+  compare the number with that at its own delivery before, if 50 µs or more lie between. That adds no write.
+- **A task is listed at the worker that spawned it.** An accept loop would thus make one worker the home of most connections, the uneven case above. A
+  home has to come from elsewhere, for example from the number of the source.
+
+## Proposal
+
+1. **Build (a), with the choice of the queue as a pure function with a proof.** The home is an argument of the same function, so (c with a) is a second arm of one
+   comparison and not a second design. It uses 1.5 times and 8, and homes by the number of the source. It stays only if CPU for each reply is at least 3% lower
+   than with (a) in a busy cell and nothing else is worse by more than 3%.
+2. **Count in the prototype:** length of the shortest and the longest queue, time from event to turn, foreign locks and how many of them had to wait, and
+   writes of the word of offers.
+3. **Free cells first.** On the arm64 runners with four whole cores, three workers and one processor for the client. The model gives p99 1,314 in place of 2,581 µs
+   there. Whether one processor is enough for the client has to be checked first. The two-worker cells only show that nothing gets worse.
+4. **One paid run at the end** with 8 and 12 workers, only if the free cells show the gain.
+
+**Limits, fixed now:** p99 with 8 and 12 workers below Tokio's, replies/s at least 0.98 of the version before, all cells with two workers (CPU, p99, p99.9) within
+1.03 of it, for bursts and for single requests, and the skewed load as well.

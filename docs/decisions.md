@@ -188,6 +188,9 @@ row itself only when new evidence confirms or refines it.
 | 0154 | 2026-12-28 | The task core of the prototype uses the budget of `ritsu`, 64 operations for each poll | adopted | A task whose operations are always ready would hold a worker, and a turn takes 3 instructions more out of 400. | [budget](task-core-prototype.md#budget) |
 | 0155 | 2026-12-28 | The task core of the prototype uses the diagnostics and the test clock of `ritsu` | adopted | Names, counters and time then mean the same on both cores, and with the features off a turn, a spawn and a task cost what they did. | [names and clock](task-core-prototype.md#names-counters-and-the-test-clock) |
 | 0156 | 2026-12-28 | A limit for all tasks of a runtime in the prototype, with free places at each worker | adopted | One counter would be a line that every worker writes. A task takes 51 instructions more out of 1,947, and a refusal is exact because it compares two looks at all workers. | [limit](task-core-prototype.md#a-limit-for-the-runtime) |
+| 0157 | 2026-12-28 | New core: tasks always go to a home worker for each source | rejected | In a model it wakes a worker for each single request (1.0 in place of 0.05) and has a p99 of 1,662 µs with one of 8 workers blocked, against 553 with the shortest queue. | [model](task-core-queues.md#more-loads) |
+| 0158 | 2026-12-28 | New core: a home that moves to where the task ran last | rejected | In a model its queues settle into any difference that the limits allow, so p99 with one of 8 workers blocked is 761 µs in place of 557. | [model](task-core-queues.md#more-loads) |
+| 0159 | 2026-12-28 | New core: give each task of a batch to the shortest queue of an awake worker | open | A model gives a p99 of 483 in place of 1,698 µs with 8 busy workers, but not the time for its 0.4 foreign locks for each reply; nothing is built. | [model](task-core-queues.md#more-loads) |
 
 ## Sources that disagree
 
