@@ -1,11 +1,13 @@
-//! What a runtime does not do while nothing happens, by the counters of the whole process.
+//! What a runtime does, and what it does not do while nothing happens, by the counters of the
+//! whole process.
 //!
 //! So every test here goes through [`alone`], and no test that starts a runtime may be added
 //! without it. It works however many threads the caller gives to the tests.
 #![cfg(all(feature = "counters", not(miri)))]
 use ritsu_core_proto::{
     net::TcpListener,
-    runtime::{counts, Builder},
+    runtime::{counts, Builder, Spread},
+    source::sleep,
     unix::UnixStream,
 };
 use std::{
@@ -17,7 +19,7 @@ use std::{
     sync::{mpsc, Mutex},
     task::Poll,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Run one test at a time. Its runtimes have ended when it returns, because dropping one waits for
@@ -100,5 +102,33 @@ fn a_duplicate_of_a_dropped_source_wakes_nobody() {
         }
         assert_eq!(sleeps(), before);
         drop(duplicate);
+    });
+}
+
+/// Many timers end together while all workers have work. Only the variants for that give some of
+/// their tasks to another worker.
+#[test]
+fn only_a_spread_batch_goes_to_other_workers() {
+    alone(|| {
+        for spread in [Spread::Own, Spread::Stay, Spread::Shortest, Spread::Home] {
+            let runtime = Builder::new(3).spread(spread).build().unwrap();
+            let before = count("pushed");
+            let work = || async {
+                for _ in 0..50 {
+                    sleep(Duration::from_millis(1)).await;
+                    let begin = Instant::now();
+                    while begin.elapsed() < Duration::from_micros(20) {}
+                }
+            };
+            let tasks: Vec<_> = (0..100).map(|_| runtime.spawn(work())).collect();
+            runtime.block_on(async {
+                for task in tasks {
+                    task.await.unwrap();
+                }
+            });
+            drop(runtime);
+            let gives = matches!(spread, Spread::Shortest | Spread::Home);
+            assert_eq!(count("pushed") > before, gives, "{spread:?}");
+        }
     });
 }

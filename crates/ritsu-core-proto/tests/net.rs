@@ -227,12 +227,6 @@ fn a_batch_of_events_reaches_every_task() {
                 }
             }
             runtime.block_on(blocks).unwrap();
-            #[cfg(feature = "counters")]
-            if matches!(spread, Spread::Shortest | Spread::Home) {
-                let counts = ritsu_core_proto::runtime::counts();
-                let pushed = counts.iter().find(|(name, _)| *name == "pushed").unwrap();
-                assert!(pushed.1 > 0, "no task went to another worker");
-            }
         });
     }
 }
