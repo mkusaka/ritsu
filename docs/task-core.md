@@ -41,7 +41,7 @@ and catching a panic does not repair that.
 - The unsafe code is one private module: storage of the pinned future, exclusive
   projection, destruction in place and the `Sync` implementation. Queues, policy,
   join and scopes stay safe. Address stability and aliasing are checked by Miri and
-  review, because Verus does not model them.
+  review, because Verus [cannot check a pin into a shared cell](task-core-prototype.md#pins-in-verus).
 - A future that is not Send stays in storage of its worker behind a header that is
   Send. It may take a second allocation.
 - A socket stays registered with the driver that has it. A task that moved is

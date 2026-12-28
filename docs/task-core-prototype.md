@@ -28,7 +28,7 @@ the constants and decisions of the production file. **Not covered:**
 | --- | --- | --- |
 | Bodies of run, finish, join and detach | The proof mirrors them, the text is not shared yet, see [below](#contracts-on-the-production-bodies) | Histories, Loom |
 | Weak memory | The proof assumes sequential consistency, so every operation is SeqCst, see [below](#memory-orderings) | Loom finds each ordering that is weakened to relaxed |
-| Pinning, aliasing, unwinding, the count of `Arc` | Verus has no model of them | Miri with both borrow models |
+| The pin of the future in its cell, aliasing, unwinding, the count of `Arc` | Verus cannot check them, see [pins in Verus](#pins-in-verus) | Miri with both borrow models |
 | A right that is forgotten | Values in Verus may be dropped | `Drop` of `Runnable` |
 
 ### Do the checks find faults?
@@ -67,7 +67,7 @@ out access cannot drift away from their [proof](../crates/ritsu-core-proto/proof
 | --- | --- |
 | begin, pause, finish, reclaim, arm, detach and the side of the handle | Proved on the production text |
 | Wakes, values that are handed over, one destruction | Proved on a [transcript](../crates/ritsu-core-proto/proofs/task_state.rs) |
-| run | Trusted. Verus has no `Future`, `Pin` or `catch_unwind` |
+| run | Trusted. Verus refuses the pin into the cell of the task and has no contract for `catch_unwind`, see [pins in Verus](#pins-in-verus) |
 | A right that is lost | Accepted by the proof, because permissions may be dropped. Then a task hangs or leaks, and the histories find it |
 
 Eight faults in the production text were refused, such as an access after `finish` or a `begin` that
@@ -98,7 +98,7 @@ remain, but more than three places have to be trusted. This is the whole list fo
 | --- | --- | --- |
 | The access and `Sync` in [cell.rs](../crates/ritsu-core-proto/src/task/cell.rs) | Give access to the cell that the right names | Verus proves that no two rights for a cell exist. That these lines do what their contract says: review, Miri, Loom |
 | The atomic operations in [word.rs](../crates/ritsu-core-proto/src/task/word.rs) | Be the operation that their contract names | Review, Loom, Miri. No unsafe code |
-| The projection of the pin in `run` | The future never moves, and nobody makes a shared reference to it | Miri with both models, and review. Verus has no model of pinning, aliasing, unwinding or leaks |
+| The projection of the pin in `run` | The future never moves, and nobody makes a shared reference to it | Miri with both models, and review. Verus refuses this pin, and has no model of aliasing, unwinding or leaks |
 | The rest of [task.rs](../crates/ritsu-core-proto/src/task.rs) | Call the functions of rights.rs, with the task they belong to | The types. A wrong state or task ends the process. Histories, Loom |
 | pin-project-lite, for local tasks | Project a pin without moving the future | Its own tests, and Miri on ours. Its macro contains unsafe code |
 | The standard library: `Arc`, `Waker`, `Mutex`, `catch_unwind` | As documented | Trusted without a check of ours |
@@ -139,6 +139,21 @@ In the first complete runs they were slower than now, with 328 and 192 ns agains
 cause:** spawn, each wake and the end took the lock of the queue, although no other thread may
 touch such a task. Now they use a queue of the worker without a lock, and only a wake from another
 thread takes it.
+
+### Pins in Verus
+
+Tried with 0.2026.12.20.7c69201 on 2026-12-29:
+
+| Shape | Result |
+| --- | --- |
+| `Pin::new_unchecked(&mut future)` with the future in a local variable, then `poll` | Verified. With `broadcast use vstd::std_specs::pin::group_pin_axioms` also that a ready value is the one that the future stands for. The claim that it is always ready is refused |
+| The same with a future in a `PCell`, with or without an enum around it | Refused: "unable to check that the argument to `Pin::new_unchecked` obeys pinning restrictions" |
+| The same with a future inside an enum in a local variable | Refused with the same words |
+| `catch_unwind` | No contract, and none of the forms tried was accepted |
+
+- **So polling can be proved, but not the pin into the cell of a task,** which is what `run` does. That stays with Miri and review.
+- `Pin::new_unchecked` as the value of a variable skips the check altogether
+  ([verus#3813](https://github.com/verus-lang/verus/issues/3813), open). So a proof that passes says nothing about a pin that is made that way.
 
 ## Scheduler
 
