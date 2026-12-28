@@ -67,33 +67,59 @@ there. So the next events go to it, and the two take turns for as long as the lo
 
 | Rule | Change | What it costs |
 | --- | --- | --- |
-| 1. The role stays | A worker that was called and runs dry sleeps at its bell. It takes the free place in the event queue only if all others sleep, or if it is still free after its limit | Events wait while the only awake worker has a long turn, up to the limit, as they do today after the lazy role |
+| 1. The role stays | A worker that was called and runs dry sleeps at its bell. It takes the free place in the event queue only if all others sleep, if it is still free after its limit, or if it was the last that slept there | Events wait while the only awake worker has a long turn, up to the limit, as they do today after the lazy role |
 | 2. The late call | A worker calls for help if its queue has not been empty for a time P, looked at between turns, where the clock is read anyway. A worker that had a turn longer than P lately calls at once | Tasks behind the first long turn wait for the look, about 1 ms, in place of a call. That is inside the promise, but longer than now |
-| 3. The alarm that is put off | The watcher sleeps on a timer that others can move. A worker that begins a turn moves it to 1 ms from now, if less than half of that is left | One system call in half a millisecond in place of a wake each millisecond |
+| 3. The alarm that is put off | The watcher sleeps on a timer that others can move. A worker that begins a turn moves it if less than half of its time is left | One system call in half a millisecond in place of a wake each millisecond |
 
-Rule 3 in detail, because it must not hide a stuck worker:
+**Rule 1, when the load grows quickly.** Whoever has two tasks ready calls for help at once, as now, and the helper takes half.
+A helper that finds work stays awake and looks into the event queue itself, every 50 µs or 64 turns. So with enough load
+both get events, and the rule has no effect. It acts only when a worker runs dry. The cell with a jumping load shows whether
+that is fast enough.
 
-- **Who moves it:** a worker between two turns, so one that is not stuck. If others are awake, it first looks whether each of
-  them has begun a new turn since its last look, and moves the alarm only then.
-- **What stays covered:** a worker that is preempted, blocked or computes. It cannot move the alarm, so that ends at most
-  1 ms after its last turn began. The watcher then takes the tasks behind it and the free place in the event queue, which
-  covers sockets and timers. A wake from outside goes to a queue and is found in the same way.
+**Rule 1, when the holder of the events has a long turn.** Nobody waits in the queue then. The other worker's limit ends within
+1 ms, it takes the place and keeps it, because it is now the last that slept there. So one long turn delays events once by up
+to the limit, and an endless task on one worker does so only at its start. "Slept there" matters: a busy worker looks into the
+queue between its turns, and if that counted, the helper would lose the place again each time.
+
+A worker that adds a source or a timer is awake, so it never has to call anybody for that. A thread outside calls only if all
+workers sleep. A new source can wait for one limit in return.
+
+**Rule 3 in detail,** because it must not hide a stuck worker. Corrected with the partner who owns the proof:
+
+- **Who moves the alarm:** a worker between two turns, so one that is not stuck. There is one shared record of the turn numbers of
+  all workers and one mover at a time. It reads the clock, checks that each awake worker has begun a new turn since the
+  record, and only then sets the alarm to that time plus the limit.
+- **With a record for each mover** a stuck worker would look new once to every mover, and each would put the alarm off.
+- **The bound:** if one worker is awake, the limit itself. With more, a worker that gets stuck just after a check is noticed one
+  move later, so up to 1.5 limits after its turn began. The limit is then 2/3 ms, so that the promise stays 1 ms.
+- **What stays covered:** a worker that is preempted, blocked or computes. The watcher then takes the tasks behind it and the free
+  place in the event queue, which covers sockets and timers. A wake from outside goes to a queue and is found in the same way.
 - **On Linux** the watcher waits on a timerfd, and ringing it is setting it to now. On macOS the bell is a kqueue already
   and takes a timer.
 
+It is built only if moving the alarm is clearly cheaper than waking up: [alarm_cost](../crates/ritsu-core-proto/examples/alarm_cost.rs)
+on two hosts has to show that 2,000 moves cost at most half of the CPU time of 1,000 sleeps that end by their limit.
+
 ### How it will be judged
 
-Fixed before it is built. Two runs on GitHub's runners with two workers, six hosts and five rounds each, with Tokio, one
-worker and the present prototype in every round. Then 1, 2, 4, 8 and 16 workers on the machines with many cores.
+Fixed before it is built. Rules 1 and 3 are judged first, without rule 2. Each judgement is two runs on GitHub's runners with
+two workers, six hosts and five rounds each, with Tokio, one worker and the present prototype in every round. Then 1, 2, 4, 8
+and 16 workers on machines with whole cores.
 
 | | Rule |
 | --- | --- |
 | Gain | CPU at 20,000 requests/s with 64 and 1,000 connections and at 5,000 requests/s: at most 0.90 of Tokio in both runs |
 | No loss | p99 and p99.9 in all paced, busy and blocked cells at most 1.03 of the present prototype. Replies/s and p99 of the closed cells at least 0.98 and at most 1.03 of it |
+| A load that jumps | `jumping-load`: 5,000 and 120,000 requests/s in turn, 50 ms each, 1,000 connections. p50, p99 and p99.9 at most 1.03 of the present prototype |
+| Irregular long requests | `one-long-in-200` and `one-long-in-2000`: 20,000 requests/s on 64 connections, where about one in so many computes for 1 to 5 ms. The same limit |
 | The promise | A lone task behind a blocked one waits at most 1.1 ms at p99, two behind it as well |
-| Each rule alone | Rules 1, 2 and 3 are also measured one by one. One that gains less than 2% of the CPU leaves the code |
+| Each rule alone | One that gains less than 2% of the CPU leaves the code |
 | Many workers | The same low rate costs with 16 workers at most 1.10 of that with one |
 
-P is 50 µs. That is the time after which a worker looks for events today. It is not tuned afterwards. If it loses, the
-rule loses.
+**Rule 2 is a variant of its own and comes last.** In both cells with irregular long requests, p50, p99 and p99.9 have to stay within
+1.03 of the variant without it, and p99 must not be worse than Tokio's. One long request in 2,000 leaves most of them with
+no other in the 50 ms before, so that a memory of long turns does not help. If it fails there, it goes, whatever it saves.
 
+- p99.9 is reported for each cell, also where p99 passes. With one long request in 200 it consists of the long ones themselves.
+- **No constant is tuned on two threads of one core.** 50 µs for rule 2 is the time after which a worker looks for events today, and
+  half of the limit for rule 3 is a first value. Machines with whole cores decide about them.

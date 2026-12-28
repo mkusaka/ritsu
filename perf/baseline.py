@@ -333,6 +333,13 @@ SOCKETS = {
         ("one-worker-paced", 1000, SMALL, "20000", "one"),
     ],
 }
+# For a load that is kept together, see docs/task-core-balance.md. Not part of the baseline.
+BALANCE = [
+    ("jumping-load", 1000, SMALL, "5000-120000", "plain"),
+    ("one-long-in-200", 64, SMALL, "20000", "spike200"),
+    ("one-long-in-2000", 64, SMALL, "20000", "spike2000"),
+]
+EVERY = [case for cases in SOCKETS.values() for case in cases] + BALANCE
 METRICS = {"ns": "ns per operation", "rss_bytes": "resident bytes per task",
            "per_second": "replies per second", "p50_us": "p50, us", "p99_us": "p99, us",
            "p999_us": "p99.9, us", "cpu_us": "server CPU per reply, us"}
@@ -439,7 +446,7 @@ def measure(options):
     else:
         run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
         # Scenarios of several groups on one host, chosen with --only.
-        cases = [case for cases in SOCKETS.values() for case in cases] if group == "any" else SOCKETS[group]
+        cases = EVERY if group == "any" else SOCKETS[group]
         take = socket_sample
     cases = [case for case in cases if re.fullmatch(options.only, case[0])]
     cpus = defaults.cpu_sets()
@@ -576,7 +583,7 @@ def dissect(options):
     cpus = defaults.cpu_sets()
     print("| Scenario | Runtime | Round | Replies/s | p50 | p99 | p99.9 | max | Fewest and most replies of a connection "
           "| Waits/s | Events per wait | Most | Unread p50 | Unread p99 |\n|" + " --- |" * 2 + " ---: |" * 12)
-    for case in [case for cases in SOCKETS.values() for case in cases if re.fullmatch(options.only, case[0])]:
+    for case in [case for case in EVERY if re.fullmatch(options.only, case[0])]:
         name, conns, payload, load, mode = case
         for number in range(options.rounds):
             turn = number % len(options.runtimes)
@@ -696,7 +703,7 @@ def profile(options):
     run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
     cpus = defaults.cpu_sets()
     print("server CPUs", cpus[0], "client CPUs", cpus[1])
-    for case in [case for cases in SOCKETS.values() for case in cases if re.fullmatch(options.only, case[0])]:
+    for case in [case for case in EVERY if re.fullmatch(options.only, case[0])]:
         name, conns, payload, load, mode = case
         for runtime in options.runtimes:
             samples, used, count, stats = Counter(), 0, 0, Counter()
@@ -789,7 +796,7 @@ def threads(options):
     cpus = defaults.cpu_sets()
     print("| Scenario | Runtime | Round | Thread | CPU us | Sleeps | Waits with events | Events of such a wait | Empty waits | Calls |\n|"
           + " --- |" * 2 + " ---: |" * 7 + " --- |")
-    for case in [case for cases in (*SOCKETS.values(), LONE) for case in cases if re.fullmatch(options.only, case[0])]:
+    for case in [case for case in EVERY + LONE if re.fullmatch(options.only, case[0])]:
         name, conns, payload, load, mode = case
         for number in range(options.rounds):
             turn = number % len(options.runtimes)
@@ -843,7 +850,7 @@ def prototype_work(options):
     build_prototypes(names, counters=True)
     cpus = defaults.cpu_sets()
     print("\n| Scenario | Runtime | Replies | Per reply |\n| --- | --- | ---: | --- |")
-    for case in [case for cases in SOCKETS.values() for case in cases if re.fullmatch(options.only, case[0])]:
+    for case in [case for case in EVERY if re.fullmatch(options.only, case[0])]:
         name, conns, payload, load, mode = case
         for runtime in names:
             server = defaults.Child(cpus[0], *program("server", runtime, counters=True), WORKERS, payload, mode)
@@ -970,7 +977,7 @@ def main():
     global WORKERS
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("group", choices=["counts", "micro", *SOCKETS, "plan", "report", "tighten",
-                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "any", "dissect", "compare"])
+                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
     parser.add_argument("--rounds", type=int, default=5)
@@ -989,6 +996,11 @@ def main():
         return prototype_scaling(options)
     if options.group == "prototype-counts":
         return prototype_counts(options)
+    if options.group == "alarm":
+        for _ in range(options.rounds):
+            print(run("cargo", f"+{RUST}", "run", "-q", "--locked", "--release", "-p", "ritsu-core-proto",
+                      "--example", "alarm_cost", cwd=ROOT.parent), flush=True)
+        return None
     if options.group == "profile":
         return profile(options)
     if options.group == "instructions":

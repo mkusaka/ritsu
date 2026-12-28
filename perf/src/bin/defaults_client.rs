@@ -21,6 +21,8 @@ use tokio::{
 };
 
 const THREADS: usize = 2;
+/// How long a load that jumps stays at one rate.
+const PHASE: Duration = Duration::from_millis(50);
 const DRAIN: Duration = Duration::from_secs(15);
 
 trait Wire: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
@@ -33,6 +35,8 @@ struct Options {
     payload: usize,
     /// Requests per second over all connections. Zero is a closed loop.
     rate: f64,
+    /// The rate of every other phase, for a load that jumps.
+    other: f64,
     idle: bool,
     warm: Duration,
     window: Duration,
@@ -105,8 +109,8 @@ async fn run(mut peer: Peer, options: Options, id: usize, start: Instant) -> See
         seen.owner = peer.exchange().await;
         return seen;
     }
-    let period = (options.rate > 0.0)
-        .then(|| Duration::from_secs_f64(options.connections as f64 / options.rate));
+    let each = |rate: f64| Duration::from_secs_f64(options.connections as f64 / rate);
+    let period = (options.rate > 0.0).then(|| each(options.rate));
     // Spread the first requests over one period.
     let offset = |period: Duration| period.mul_f64(id as f64 / options.connections as f64);
     let mut due = start + period.map_or(Duration::ZERO, offset);
@@ -120,7 +124,12 @@ async fn run(mut peer: Peer, options: Options, id: usize, start: Instant) -> See
             } else {
                 sent = due;
             }
-            due += period;
+            let phase = (due - start).as_nanos() / PHASE.as_nanos();
+            due += if phase % 2 == 1 {
+                each(options.other)
+            } else {
+                period
+            };
         }
         if sent >= end {
             return seen;
@@ -194,17 +203,24 @@ fn latency(name: &str, seen: &[Seen], owner: Option<usize>) {
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [path, connections, payload, load, warm, window] = &args[..] else {
-        panic!("usage: PATH|tcp:ADDRESS CONNECTIONS PAYLOAD idle|closed|RATE WARM_MS WINDOW_MS");
+        panic!(
+            "usage: PATH|tcp:ADDRESS CONNECTIONS PAYLOAD idle|closed|RATE[-RATE] WARM_MS WINDOW_MS"
+        );
     };
     let millis = |text: &String| Duration::from_millis(text.parse().unwrap());
+    let (rate, other) = match load.as_str() {
+        "idle" | "closed" => (0.0, 0.0),
+        text => {
+            let (first, second) = text.split_once('-').unwrap_or((text, text));
+            (first.parse().unwrap(), second.parse().unwrap())
+        }
+    };
     let options = Options {
         path: path.clone(),
         connections: connections.parse().unwrap(),
         payload: payload.parse().unwrap(),
-        rate: match load.as_str() {
-            "idle" | "closed" => 0.0,
-            rate => rate.parse().unwrap(),
-        },
+        rate,
+        other,
         idle: load == "idle",
         warm: millis(warm),
         window: millis(window),

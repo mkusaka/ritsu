@@ -1,7 +1,7 @@
 //! TCP echo server of perf/baseline.py. The load comes from defaults_client,
 //! the same for every runtime.
 //!
-//!     server RUNTIME WORKERS PAYLOAD plain|one|busy|block
+//!     server RUNTIME WORKERS PAYLOAD plain|one|busy|block|spikeN
 //!
 //! Prints `listening ADDRESS`. On stdin, `noise` starts the background task of
 //! the mode and `quit` exits. The first byte of a reply is the worker that
@@ -11,12 +11,14 @@
 //! choice and spread them as always.
 //! busy: one task computes for 100 µs and yields, forever.
 //! block: one task blocks its thread for 50 ms, then sleeps for 50 ms.
+//! spikeN: about one request in N computes for 1 to 5 ms, at irregular times.
 //!
 //! BASELINE_NOISY sets how many of these background tasks start, one by default.
 #![forbid(unsafe_code)]
 use std::{
     io::{BufRead, Write},
     net::SocketAddr,
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
     thread,
     time::{Duration, Instant},
 };
@@ -37,6 +39,34 @@ fn compute() {
     let start = Instant::now();
     while start.elapsed() < SLICE {
         std::hint::spin_loop();
+    }
+}
+
+/// One request in this many is long. Zero for none.
+static SPIKES: AtomicU64 = AtomicU64::new(0);
+
+/// The work of a request. Which ones are long follows from their number alone, so it is
+/// irregular, and the same for every runtime.
+fn answer() {
+    let every = SPIKES.load(Relaxed);
+    if every == 0 {
+        return;
+    }
+    static NUMBER: AtomicU64 = AtomicU64::new(0);
+    // splitmix64
+    let mut word = NUMBER
+        .fetch_add(1, Relaxed)
+        .wrapping_add(1)
+        .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    word = (word ^ (word >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    word ^= word >> 31;
+    if word.is_multiple_of(every) {
+        let long = Duration::from_micros(1000 + (word >> 32) % 4000);
+        let start = Instant::now();
+        while start.elapsed() < long {
+            std::hint::spin_loop();
+        }
     }
 }
 
@@ -78,6 +108,7 @@ mod on_ritsu {
     async fn echo(mut socket: TcpStream, owner: usize, payload: usize) {
         let mut frame = vec![0; payload];
         while socket.read_exact(&mut frame).await.is_ok() {
+            answer();
             frame[0] = owner as u8;
             if socket.write_all(&frame).await.is_err() {
                 return;
@@ -141,6 +172,7 @@ mod on_tokio {
     async fn echo(mut socket: TcpStream, payload: usize) {
         let mut frame = vec![0; payload];
         while socket.read_exact(&mut frame).await.is_ok() {
+            answer();
             frame[0] = 0;
             if socket.write_all(&frame).await.is_err() {
                 return;
@@ -195,6 +227,7 @@ mod on_smol {
     async fn echo(mut socket: TcpStream, payload: usize) {
         let mut frame = vec![0; payload];
         while socket.read_exact(&mut frame).await.is_ok() {
+            answer();
             frame[0] = 0;
             if socket.write_all(&frame).await.is_err() {
                 return;
@@ -248,6 +281,7 @@ mod on_proto {
     async fn echo(mut socket: TcpStream, payload: usize) {
         let mut frame = vec![0; payload];
         while socket.read_exact(&mut frame).await.is_ok() {
+            answer();
             frame[0] = 0;
             if socket.write_all(&frame).await.is_err() {
                 return;
@@ -306,9 +340,13 @@ mod on_proto {
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [runtime, workers, payload, mode] = &args[..] else {
-        panic!("usage: server RUNTIME WORKERS PAYLOAD plain|one|busy|block");
+        panic!("usage: server RUNTIME WORKERS PAYLOAD plain|one|busy|block|spikeN");
     };
-    assert!(["plain", "one", "busy", "block"].contains(&mode.as_str()));
+    if let Some(every) = mode.strip_prefix("spike") {
+        SPIKES.store(every.parse().unwrap(), Relaxed);
+    } else {
+        assert!(["plain", "one", "busy", "block"].contains(&mode.as_str()));
+    }
     let (workers, payload) = (workers.parse().unwrap(), payload.parse().unwrap());
     match runtime.as_str() {
         "ritsu" => on_ritsu::run(workers, payload, mode),
