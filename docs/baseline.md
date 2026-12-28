@@ -186,6 +186,8 @@ Sleeping tasks start in groups of 1,000 for the same reason.
 
 - Shared virtual machines with four CPUs. **Speed with more than two workers is not
   verified**, for any of these runtimes.
+- **A load with a fixed rate is one of bursts here.** The timer of the client has steps of 1 ms, so 20,000 requests/s are about 20
+  at once each millisecond. Noticed on 2026-12-28, after the runs. Requests that arrive one by one can give other results.
 - Loopback TCP. Most of the CPU per reply is spent in the kernel, which hides
   differences between runtimes.
 - In a closed loop, latency follows from throughput. Read p99 at the fixed rates.

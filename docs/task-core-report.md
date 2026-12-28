@@ -21,15 +21,24 @@ load. Whoever has short tasks and no blocking calls gains little and pays 7 to 1
 
 | Limits that are still missed: at most 1.05 of Ritsu | New core | Tokio | Why |
 | --- | ---: | ---: | --- |
-| CPU for each reply at 5,000 requests/s | 1.10, earlier 1.07 and 1.16 | 1.04 | **Structural.** One worker looks after the others each millisecond, so that a waiting task gets help. Without that it is 1.04 |
-| CPU at 20,000 requests/s that one worker could carry | 1.41 | 1.39 | Mostly unknown. Two workers share the load and sleep three times as often. The look explains 0.06 |
+| CPU for each reply at 5,000 requests/s, in bursts | 1.10, earlier 1.07 and 1.16 | 1.04 | **Structural.** One worker looks after the others each millisecond, so that a waiting task gets help. Without that it is 1.04 |
+| CPU at 20,000 requests/s that one worker could carry, in bursts | 1.41 | 1.39 | Mostly unknown. Two workers share the load and sleep three times as often. The look explains 0.06 |
 | p99, 64 busy connections, 64 bytes / 16 KiB | 1.10 / 1.06 | 1.22 / 1.24 | Unknown. Missed on Intel hosts, met on the AMD hosts of that run |
 | p99, 1,000 busy connections, 64 bytes | 1.02 / 1.02, once 1.07 | 0.90 / 1.41 | Nearly removed, and lowered by 4% since. With 16 KiB it is removed |
 | p99, 5,000 busy connections, 64 bytes | 1.03 / 1.08 | 0.95 / 0.98 | Unknown. Not measured again |
-| p99 at 5,000 requests/s | 1.10, earlier 0.95 and 0.35 | 1.19 | Unknown. It differs between the runs |
+| p99 at 5,000 requests/s, in bursts | 1.10, earlier 0.95 and 0.35 | 1.19 | Unknown. It differs between the runs |
 | Start and join a local task, one at a time | 1.58 / 1.30 | 3.8 / 2.6 | Known: a turn of a task costs more instructions. With 1,000 at a time it is 1.19 / 0.90 |
 
 **Not known:** speed with more than two workers, and more, see the [list](#what-is-not-verified).
+
+**A correction of 2026-12-28: every load with a fixed rate here is one of bursts.** The client slept with a timer that has steps of 1 ms. So
+at 20,000 requests/s about 20 arrive at once and at 5,000/s about 5, and then nothing until the next millisecond. This was noticed only
+later, when a [client with exact times](multicore.md) gave other results. Rows with a fixed rate say nothing about requests that
+arrive one by one. Closed loads are not concerned.
+
+With single requests and two workers on whole cores, the CPU of the new core for each reply was 1.09 to 1.30 of that with one worker at
+5,000 requests/s, on three types of processor. Tokio had 0.99 to 1.04. The likely reason is the look each millisecond, and that is not
+tested yet. See [keeping a small load together](task-core-balance.md).
 
 ## Which numbers are these
 
@@ -119,6 +128,7 @@ Counts for each operation, one Linux host with **two processors** for all worker
 | --- | --- |
 | Speed with more than two workers | Counts on two processors |
 | Waiting for locks, the event queue and the table of sources with many processors | Nothing |
+| Requests with a fixed rate that arrive one by one or at random | One run on whole cores with an earlier version. All other rows have bursts |
 | Times of the code on main | Times of two earlier versions and the comparison above. At 5,000 requests/s and for timers it does not hold |
 | p99 on the AMD EPYC 7763 | One host in the complete runs, where it was worse, and no answer in the last round |
 | Why p99 with 64 connections depends on the host | Nothing |

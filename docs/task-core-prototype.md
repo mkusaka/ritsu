@@ -834,6 +834,9 @@ and no diagnostics, so the difference will shrink.
 
 ## Final comparison
 
+**All loads with a fixed rate on this page are bursts,** one each millisecond, because of the timer of the client. See the
+[correction](task-core-report.md).
+
 **List, fixed on 2026-12-28 before the two runs:** ritsu, tokio, and five builds of the
 prototype. All look every millisecond.
 

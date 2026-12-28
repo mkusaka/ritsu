@@ -49,6 +49,8 @@ struct Seen {
     /// Replies that arrived within the window.
     inside: u64,
     nanos: Vec<u64>,
+    /// When each request of the window was sent, in nanoseconds from the start.
+    sent: Vec<u64>,
 }
 
 struct Peer {
@@ -134,6 +136,8 @@ async fn run(mut peer: Peer, options: Options, id: usize, start: Instant) -> See
         if sent >= end {
             return seen;
         }
+        // A request that is late counts from the time when it was due, but arrives now.
+        let begun = Instant::now();
         seen.owner = peer.exchange().await;
         let done = Instant::now();
         if done >= begin && done < end {
@@ -141,11 +145,12 @@ async fn run(mut peer: Peer, options: Options, id: usize, start: Instant) -> See
         }
         if sent >= begin {
             seen.nanos.push((done - sent).as_nanos() as u64);
+            seen.sent.push((begun - start).as_nanos() as u64);
         }
     }
 }
 
-fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Vec<Seen> {
+fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> (Instant, Vec<Seen>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -171,7 +176,7 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Vec<Seen> {
             }
         });
         drained.await.expect("a reply never arrived");
-        all
+        (start, all)
     })
 }
 
@@ -198,6 +203,28 @@ fn latency(name: &str, seen: &[Seen], owner: Option<usize>) {
         percentile(&nanos, 0.999),
         percentile(&nanos, 1.0)
     );
+}
+
+/// How the requests really arrive: the part that was sent less than 25 us after the one before,
+/// over all connections. Near one for bursts and for a closed load, near zero for requests
+/// that come one by one, up to about 30,000 in a second. multicore_client counts the same.
+fn arrivals(seen: &[Seen], start: &[Instant]) {
+    let first = start.iter().min().copied().unwrap_or_else(Instant::now);
+    let mut sent: Vec<u64> = seen
+        .iter()
+        .zip(start)
+        .flat_map(|(seen, start)| {
+            let offset = (*start - first).as_nanos() as u64;
+            seen.sent.iter().map(move |at| at + offset)
+        })
+        .collect();
+    sent.sort_unstable();
+    let near = sent
+        .windows(2)
+        .filter(|pair| pair[1] - pair[0] < 25_000)
+        .count();
+    let share = near as f64 / sent.len().max(1) as f64;
+    println!("arrivals {} {share:.3}", sent.len());
 }
 
 fn main() {
@@ -243,9 +270,11 @@ fn main() {
     say("begin");
     thread::sleep(options.window);
     say("end");
-    let mut seen = Vec::new();
+    let (mut seen, mut starts) = (Vec::new(), Vec::new());
     for thread in threads {
-        seen.extend(thread.join().unwrap());
+        let (start, part) = thread.join().unwrap();
+        starts.extend(vec![start; part.len()]);
+        seen.extend(part);
     }
     assert_eq!(seen.len(), options.connections);
     let inside: u64 = seen.iter().map(|s| s.inside).sum();
@@ -258,5 +287,6 @@ fn main() {
     latency("all", &seen, None);
     latency("owner0", &seen, Some(0));
     latency("owner1", &seen, Some(1));
+    arrivals(&seen, &starts);
     say("done");
 }

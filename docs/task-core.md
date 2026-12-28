@@ -178,7 +178,8 @@ The default core of `ritsu` does not change in them.
 - A scenario that stays behind Tokio does not stop stage 2. Its cause and what was tried are written down, and the
   owner gets a new report before the core becomes the default.
 
-Cells that are behind Tokio at the start, as ratios to the present core:
+Cells that are behind Tokio at the start, as ratios to the present core. **Rows in requests/s are loads of bursts,** one each millisecond, see the
+[correction](task-core-report.md). With single requests the start is not known well enough for a row:
 
 | Cell | New core | Tokio |
 | --- | ---: | ---: |

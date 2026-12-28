@@ -11,6 +11,9 @@ on:
       only:
         description: Regular expression for the scenarios
         default: '.*'
+      runner:
+        description: ubuntu-24.04, or ubuntu-24.04-arm for four whole cores
+        default: ubuntu-24.04
       rounds:
         description: Rounds of all runtimes for each scenario
         default: '5'
@@ -92,7 +95,7 @@ jobs:
           done
           python3 perf/baseline.py prototype-work --runtimes "$RUNTIMES" --only 'closed-64-64|closed-1000-64|paced-64|even-paced|busy-worker|blocked-worker' | tee -a "$GITHUB_STEP_SUMMARY"
   measure:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 180
     strategy:
       fail-fast: false

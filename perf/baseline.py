@@ -356,13 +356,19 @@ BALANCE = [
     ("jumping-load", 1000, SMALL, "5000-120000", "plain"),
     ("one-long-in-200", 64, SMALL, "20000", "spike200"),
     ("one-long-in-2000", 64, SMALL, "20000", "spike2000"),
+    # Requests that arrive one by one, from the client of perf/multicore. Every other fixed rate
+    # is one of bursts, because defaults_client sleeps in steps of 1 ms.
+    ("single-5000", 1000, SMALL, "=5000", "plain"),
+    ("single-20000", 1000, SMALL, "=20000", "plain"),
+    ("single-5000-64", 64, SMALL, "=5000", "plain"),
+    ("single-20000-64", 64, SMALL, "=20000", "plain"),
 ]
 EVERY = [case for cases in SOCKETS.values() for case in cases] + BALANCE
 METRICS = {"ns": "ns per operation", "rss_bytes": "resident bytes per task",
            "per_second": "replies per second", "p50_us": "p50, us", "p99_us": "p99, us",
            "p999_us": "p99.9, us", "cpu_us": "server CPU per reply, us"}
 # Added after the first run to explain its results. They get no verdict.
-DIAGNOSTIC = {"busy_cpus": "CPUs in use", "sleeps_per_second": "sleeps of a thread per second"}
+DIAGNOSTIC = {"near": "share of requests less than 25 us after the one before", "busy_cpus": "CPUs in use", "sleeps_per_second": "sleeps of a thread per second"}
 PLAN = f"""Two worker threads for every runtime on two CPUs, the client on two others. {len(HOSTS)}
 hosts for each group. Every round visits all runtimes of a scenario before the
 next round. The order rotates by one each round and starts elsewhere on each host.
@@ -417,6 +423,14 @@ def cpu_time(pid):
     return total
 
 
+def load_client(cpus, address, conns, payload, load, window):
+    """The client of a scenario. A rate after = means single arrivals at exact times."""
+    if load.startswith("="):
+        # It spins, so it gets one thread, on CPUs that share nothing with the server.
+        return defaults.Child(cpus, RELEASE / "multicore_client", address, conns, payload, load[1:], WARM, window, 1)
+    return defaults.Child(cpus, defaults.BIN / "defaults_client", f"tcp:{address}", conns, payload, load, WARM, window)
+
+
 def socket_sample(case, runtime, cpus):
     _, conns, payload, load, mode = case
     # At 5,000 requests/s, p99.9 of 2 s would rest on ten requests.
@@ -427,8 +441,7 @@ def socket_sample(case, runtime, cpus):
         server = defaults.Child(own, *program("server", runtime), workers, payload, mode)
         children.append(server)
         address, _ = server.expect("listening")
-        client = defaults.Child(cpus[1], defaults.BIN / "defaults_client", f"tcp:{address[0]}",
-                                conns, payload, load, WARM, window)
+        client = load_client(cpus[1], address[0], conns, payload, load, window)
         children.append(client)
         client.expect("connected")
         server.send("noise")
@@ -447,6 +460,13 @@ def socket_sample(case, runtime, cpus):
             replies = int(line[1])
             row["per_second"] = replies * 1000 / window
             row["cpu_us"] = used / 1000 / max(replies, 1)
+        elif line[0] == "arrivals":
+            row["near"] = float(line[2])
+        elif line[0] == "lag" and float(line[3]) > 100:
+            raise defaults.Failure(f"the client was late, {line[3]} us at p99")
+        elif line[0] == "latency" and "." in line[2]:
+            # The other client has no owners.
+            row |= {name: float(value) for name, value in zip(("p50_us", "p99_us", "p999_us"), line[2:])}
         elif line[0] == "latency" and int(line[2]):
             # Only Ritsu can say which worker owns a connection.
             if line[1] != "all" and (runtime.partition("@")[0] != "ritsu" or mode == "plain"):
@@ -612,8 +632,7 @@ def dissect(options):
                 try:
                     children.append(defaults.Child(cpus[0], *program("server", runtime), WORKERS, payload, mode))
                     address, _ = children[0].expect("listening")
-                    client = defaults.Child(cpus[1], defaults.BIN / "defaults_client", f"tcp:{address[0]}",
-                                            conns, payload, load, WARM, WINDOW)
+                    client = load_client(cpus[1], address[0], conns, payload, load, WINDOW)
                     children.append(client)
                     client.expect("connected")
                     children[0].send("noise")
@@ -734,8 +753,7 @@ def profile(options):
                     server = defaults.Child(own, *program("server", runtime), workers, payload, mode)
                     children.append(server)
                     address, _ = server.expect("listening")
-                    client = defaults.Child(cpus[1], defaults.BIN / "defaults_client", f"tcp:{address[0]}",
-                                            conns, payload, load, WARM, WINDOW)
+                    client = load_client(cpus[1], address[0], conns, payload, load, WINDOW)
                     children.append(client)
                     client.expect("connected")
                     server.send("noise")
@@ -826,8 +844,7 @@ def threads(options):
                     server = defaults.Child(cpus[0], *program("server", runtime), WORKERS, payload, mode)
                     children.append(server)
                     address, _ = server.expect("listening")
-                    client = defaults.Child(cpus[1], defaults.BIN / "defaults_client", f"tcp:{address[0]}",
-                                            conns, payload, load, WARM, WINDOW)
+                    client = load_client(cpus[1], address[0], conns, payload, load, WINDOW)
                     children.append(client)
                     client.expect("connected")
                     server.send("noise")
@@ -866,6 +883,7 @@ def threads(options):
 def prototype_work(options):
     """What a worker did for each reply: moves, calls, handovers, sleeps and looks."""
     run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
+    run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "multicore_client", cwd=HOME)
     names = [name for name in options.runtimes if is_prototype(name)]
     build_prototypes(names, counters=True)
     cpus = defaults.cpu_sets()
@@ -877,8 +895,7 @@ def prototype_work(options):
             client = None
             try:
                 address, _ = server.expect("listening")
-                client = defaults.Child(cpus[1], defaults.BIN / "defaults_client", f"tcp:{address[0]}",
-                                        conns, payload, load, WARM, WINDOW)
+                client = load_client(cpus[1], address[0], conns, payload, load, WINDOW)
                 client.expect("connected")
                 server.send("noise")
                 trace = LINUX and shutil.which("bpftrace") and subprocess.Popen(

@@ -3,6 +3,11 @@
 Work on the [goals of stages 1 and 2](task-core.md): better than Tokio in CPU, p99 and throughput in every scenario, with
 help within about 1 ms, and no gain in CPU paid with p99. Rules and rounds are written here before each run starts.
 
+**Which load.** Until run 2, every load with a fixed rate comes from a client whose timer has steps of 1 ms. So it consists of bursts: about 20
+requests at once at 20,000/s and 5 at 5,000/s. That holds for run 1, for the samples and for run 2. The second worker then gets a
+part of each burst. With requests that arrive one by one there is nothing to share, and the results differ, see
+[run 3](#run-3-both-kinds-of-load).
+
 ## What a second worker costs
 
 The [prototype](task-core-prototype.md) takes 1.41 times the CPU of Ritsu for a load that one worker can carry, and Tokio 1.39.
@@ -212,3 +217,29 @@ Every other failure stops the run.
 With the variable, exactly the seven tests of `test-cached-verus.py` fail on the Mac as well, at all three. `similar` fails there with
 thousands of pairs, because the Mac has another build of the tool, so only its result on GitHub counts.
 
+## Run 3: both kinds of load
+
+**Fixed on 2026-12-28, before it started and before run 2 was read.** Run 2 judges the rules for bursts. A rule is adopted only if it also does no harm with
+requests that arrive one by one.
+
+| Part | Choice |
+| --- | --- |
+| Versions | `6fa2a78d` before rule 1, twice, `969bbd0e` with rule 1, `e6ceda56` with rules 1 and 4. The last one only if rule 4 passes run 2 |
+| References in the same rounds | tokio, ritsu, and `6fa2a78d` with one worker |
+| Single requests | 5,000 and 20,000 requests/s, on 64 and on 1,000 connections |
+| Bursts, for comparison | `paced-1000`, `paced-64`, `even-paced` |
+| Hosts | Six x64 runners, where both workers share a core, and six arm64 runners of GitHub with four whole cores. Both are free. Each kind is judged alone |
+| Size | Two runs, five rounds, ten seconds each |
+
+- **Limit:** with single requests, CPU, p50, p99 and p99.9 at most 1.03 of the version before the rule, in both runs and on both kinds
+  of machine. The equal arms decide what a cell can judge, as in run 2.
+- **How requests arrive** is measured and shown beside each cell: the share that is sent less than 25 µs after the one before, over all
+  connections. A cell with single requests counts only up to 0.1, one with bursts only from 0.5. Both clients report it. A first try gave 0.94 for
+  `paced-1000` and 0.77 for `even-paced`, so those are bursts.
+- **A late client:** a sample with single requests is refused if the client is more than 100 µs late at p99.
+- **If rule 1 wins with bursts and loses with single requests,** a form is looked for that keeps the first without the second. Without one
+  it goes.
+
+**Known before the start:** on two Neoverse-N1 machines with single requests, 5,000 requests/s and two whole cores, p50 with rule 1 was 48 to 57 µs in
+all twenty rounds, and mostly 36 to 44 without. One worker had 34 to 42. That fits one more wake between cores for each request. The counters of both versions with
+single requests, on two hosts of each kind, have to show the cause before the rule is judged for good.
