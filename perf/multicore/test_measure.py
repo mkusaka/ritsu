@@ -129,6 +129,49 @@ class Itself(unittest.TestCase):
             self.assertEqual(measure.verdict(table, "c", 8, measure.CORE, "tokio", "cpu_us")[0], wanted)
 
 
+class Gains(unittest.TestCase):
+    def table(self, ours, theirs, again=None, counts=1):
+        values = lambda v: {"per_second": dict.fromkeys(range(5), v), "counts": dict.fromkeys(range(5), counts)}
+        speeds = {measure.CORE: ours, "tokio": theirs, measure.AGAIN: again or ours}
+        return {("c", w, name): values(v if w > 1 else 100) for name, v in speeds.items() for w in (1, 8)}
+
+    def test_gain(self):
+        self.assertEqual(measure.gain(self.table(700, 700), "c", 8), ("as Tokio", 1.0))
+        self.assertEqual(measure.gain(self.table(800, 700), "c", 8)[0], "as Tokio")
+        self.assertEqual(measure.gain(self.table(350, 700), "c", 8), ("less", 0.5))
+        self.assertEqual(measure.gain(self.table(350, 700, 400), "c", 8)[0], "differs from itself")
+        self.assertEqual(measure.gain(self.table(350, 700, counts=0), "c", 8)[0], "too few samples")
+
+    def test_owner_of_a_lock(self):
+        text = """@by[
+    queued_spin_lock_slowpath+130
+    _raw_spin_lock_irqsave+60
+    ep_poll_callback+50
+    sock_def_readable+70
+    tcp_data_queue+100
+]: 700
+@by[
+    __pv_queued_spin_lock_slowpath+1
+    lock_sock_nested+60
+    tcp_recvmsg+50
+]: 200
+@by[
+    something_else+1
+]: 5
+@kernel_ns: 905
+"""
+        found = measure.by_owner(text)
+        self.assertEqual((found["event_queue"], found["network"], found["other"], found["futex"]), (700, 200, 5, 0))
+
+    def test_the_limit(self):
+        extra = {("c", 8, measure.CORE): {"count_locks_per_reply": 3, "count_contended_per_reply": 0.01, "count_sources_contended_per_reply": 0.08,
+                                          "count_offers_per_reply": 0.02, "count_withdraws_per_reply": 0.02, "trace_worker_ns_per_reply": 1000,
+                                          "trace_kernel_ns_event_queue_per_reply": 60, "trace_kernel_ns_per_reply": 100}}
+        text = "\n".join(measure.gain_text([(Path("job"), {}, self.table(350, 700), extra)]))
+        self.assertIn("| c | 8 | 3.5 | 7.0 |  | less, 0.50 | **less** |", text)
+        self.assertIn("| job | c | 8 | 1.00% | 8.00% | 6.00% | 4.00% | 0.0400, too many | sources |", text)
+
+
 class Second(unittest.TestCase):
     def test_arms(self):
         machine = [{"cpus": [n, n + 15], "node": 0, "cache": ""} for n in range(15)]

@@ -62,7 +62,7 @@ gh workflow run multicore.yml -f work=probe   # what the machines offer, a few m
 gh workflow run multicore.yml -f work=test    # one round, says nothing about the runtimes
 gh workflow run multicore.yml -f work=second  # what a second worker costs, see second.py
 gh workflow run multicore.yml -f work=early -f machines=arm64   # fewer cells, 1, 8 and 16 workers
-gh workflow run multicore.yml -f work=early -f commit=HASH   # a commit with green Checks, not the newest
+gh workflow run multicore.yml -f work=early -f commit=HASH   # a commit with green Checks, measured with the newest scripts
 gh workflow run multicore.yml -f work=set     # three jobs for each architecture
 ```
 
@@ -130,15 +130,17 @@ in the same rounds what the rule saves.
 x64 also has the arm with two threads of one core, which shows how much of the
 old result it explains.
 
-**Early set** (`early`, arm64). It asks whether the present core scales at all,
-before more rules are built on it.
+**Early set** (`early`, arm64). It asks whether the new core gains from 8 and 16
+workers as Tokio does. Only cells in which every worker is busy take part, so
+the answer does not depend on the open rules for workers that run dry.
 
-| Result with 8 and 16 workers | Then |
+| Answer | Then |
 | --- | --- |
-| Level with or better than Tokio | The rules go on as planned |
-| Clearly worse than Tokio, with waits for locks | The queues or the table of sources are split before any other rule |
-| The shared word of offers is written for many replies while all are busy | It gets a rule of its own, because its author expects almost no writes |
-| No verdict with 16 workers | These machines cannot answer, and dedicated ones are needed |
+| It gains as Tokio does | No lock is split before stage 2 |
+| It gains less, and one of the locks is the limit: the queues of tasks, the table of sources or the event queue | Splitting that one goes into the design before stage 2 |
+| It gains less, and none of the three is the limit | Nothing is split, and a profile has to find the reason |
+| The word of offers is written for 1% of the replies or more | Its rule changes, because its author expects almost no writes |
+| No verdict with 16 workers | 12 workers answer for the closed loop, and 16 need a larger machine |
 
 The complete set waits until the new rules are in the core.
 

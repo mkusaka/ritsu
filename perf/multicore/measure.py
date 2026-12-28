@@ -52,13 +52,21 @@ JOBS, SPREAD = 3, 10
 SHARES = {"tenth": 0.1, "half": 0.5}
 # Requests/s of the load that jumps. The low one does not grow, because the cell asks how fast the other workers join.
 LOW, HIGH = 5000, 60_000
-# A smaller set that shows early whether a design scales at all.
+# A smaller set that shows early whether a design scales at all. Every worker is busy in these cells, so
+# it does not depend on the rules for workers that run dry.
 EARLY = {
-    "runtimes": ("ritsu", CORE, "tokio", AGAIN), "workers": (1, 8, 16), "rounds": 10,
-    "cells": ("closed, 1,000", "5,000/s, 64", "a half of the maximum, 64 each", "one blocked worker",
-              "spawn and join, one task", "spawn and join, every worker", "ping-pong, one pair",
-              "ping-pong, a pair for each worker", "channel, 8 to 8"),
+    "runtimes": ("ritsu", CORE, "tokio", AGAIN), "workers": (1, 8, 12, 16), "rounds": 10,
+    "cells": ("closed, 1,000", "spawn and join, every worker", "ping-pong, a pair for each worker", "channel, 8 to 8"),
 }
+# The client may be too weak for 16 workers. Only this cell has 12 as well.
+BETWEEN = 12
+# Gains of the new core from more workers, as a part of the gains of Tokio.
+AS_GOOD = 0.95
+# From here on a lock counts as the limit: the part of the operations that found it held, or, for locks of the
+# kernel, the part of the time of a worker that it waited.
+HELD, WAITED = 0.05, 0.05
+# Writes of the shared word of offers for each reply. Its author expects almost none while all are busy.
+FEW_WRITES = 0.01
 # The cells in which every worker is busy show the waits for locks.
 TRACED = ("closed, 64 each", "closed, 1,000")
 PLAN = f"""The servers run W worker threads on W physical cores of one NUMA node, one hardware thread of each. The
@@ -90,7 +98,20 @@ client has other whole cores, all their hardware threads. One more core is left 
 - The jumping load has {LOW:,} requests/s for 50 ms, then {HIGH:,} for each worker for 50 ms. If the client is late with more
   than 1% of the requests at some number of workers, that number has no verdict, for any runtime.
 - Go has no server for the irregular long requests.
-- **The early set** has {EARLY['rounds']} rounds, no Go, {', '.join(map(str, EARLY['workers']))} workers and the cells marked below. All other rules are the same.
+- **The early set** asks whether the new core gains from more workers as Tokio does. It has {EARLY['rounds']} rounds, no Go,
+  {', '.join(map(str, EARLY['workers']))} workers and the cells marked below, in which every worker is busy. {BETWEEN} workers run in the closed loop
+  only, in case the client is too weak for 16. All other rules are the same.
+  - The gain is the replies/s or operations/s with N workers against one worker in the same round. The new core gains as
+    Tokio does if the median of its gain divided by that of Tokio is at least {AS_GOOD} in every job. It gains less if that is
+    below {AS_GOOD} in every job and {AGREE:.0%} of the rounds agree. Otherwise the cell is open. It also is where the new core
+    differs from itself by {CLEAR}% or more, or the client was the limit. Jobs on different processors count alike, because each
+    is compared with itself.
+  - If it gains less, a lock is the limit from this on: a queue of tasks or the table of sources, if {HELD:.0%} of the operations
+    find it held. The event queue, if a worker waits there for {WAITED:.0%} of its time. The largest one goes into the design
+    before stage 2. If none does, no lock is split, and the reason is looked for elsewhere.
+  - The word of offers is written rarely enough with less than {FEW_WRITES} writes for each reply.
+  - One accept task starts all connections, so with every runtime they begin on one worker. Ritsu also runs with all of
+    them kept there, which is what it does if nobody spreads them.
 - Counters and traces come from separate runs after the last round. No time is ever taken from them.
 """
 
@@ -462,17 +483,34 @@ def small_sample(test, workers, runtime, options):
 # Time that threads of the server waited for locks in the kernel, and their calls of futex. A thread that
 # has nothing to do also waits in futex, so its time says something only in a closed loop.
 LOCKS = """
-tracepoint:lock:contention_begin /pid == %d/ { @since[tid] = nsecs; @flags[tid] = args.flags; }
+tracepoint:lock:contention_begin /pid == %d/ { @since[tid] = nsecs; }
 tracepoint:lock:contention_end /@since[tid]/ {
-  @kernel_waits = count(); @kernel_ns = sum(nsecs - @since[tid]); delete(@since[tid]); delete(@flags[tid]);
+  @kernel_waits = count(); @kernel_ns = sum(nsecs - @since[tid]); @by[kstack(16)] = sum(nsecs - @since[tid]);
+  delete(@since[tid]);
 }
 tracepoint:syscalls:sys_enter_futex /pid == %d && (args.op & 127) %% 9 == 0/ { @futex[tid] = nsecs; }
 tracepoint:syscalls:sys_exit_futex /@futex[tid]/ {
   @futex_waits = count(); @futex_ns = sum(nsecs - @futex[tid]); delete(@futex[tid]);
 }
 interval:ms:%d { exit(); }
-END { clear(@since); clear(@futex); clear(@flags); }
+END { clear(@since); clear(@futex); }
 """
+
+
+# Whose lock it was follows from the innermost function that is known here.
+OWNERS = (("event_queue", r"^(ep_|do_epoll|__ep_|epoll|eventpoll)"), ("futex", r"futex"),
+          ("scheduler", r"^(try_to_wake_up|ttwu|__schedule|schedule|raw_spin_rq|.*rq_lock|newidle|sched_|load_balance)"),
+          ("network", r"^(tcp|__tcp|inet|ip_|__ip|sock|__sock|lock_sock|release_sock|skb|__skb|net|__net|dev|__dev|loopback|process_backlog|sk_|__inet)"))
+
+
+def by_owner(text):
+    """Nanoseconds that threads waited for locks of the kernel, by the part that owns the lock."""
+    found = dict.fromkeys([name for name, _ in OWNERS] + ["other"], 0)
+    for stack, time in re.findall(r"@by\[(.*?)\]: (\d+)", text, re.S):
+        frames = [line.strip().partition("+")[0] for line in stack.strip().splitlines()]
+        owner = next((name for frame in frames for name, pattern in OWNERS if re.search(pattern, frame)), "other")
+        found[owner] += int(time)
+    return found
 
 
 def locks(cell, runtime, options):
@@ -486,7 +524,24 @@ def locks(cell, runtime, options):
               for name in ("kernel_waits", "kernel_ns", "futex_waits", "futex_ns")}
     if all(value is None for value in values.values()):
         raise RuntimeError("bpftrace saw nothing: " + text.strip()[-300:])
-    return {f"trace_{name}_per_reply": (value or 0) / max(replies, 1) for name, value in values.items()}
+    values |= {f"kernel_ns_{owner}": time for owner, time in by_owner(text).items()}
+    waits = {f"trace_{name}_per_reply": (value or 0) / max(replies, 1) for name, value in values.items()}
+    # The time that a worker had for a reply.
+    return waits | {"trace_worker_ns_per_reply": cell["workers"] * 1e9 / max(row["per_second"], 1)}
+
+
+def spawn_counts(workers):
+    """Counters of the new core for each spawn and join, while every worker does that. Without the start."""
+    home = baseline.HOME / "target" / "scaling"
+    build = ["cargo", f"+{baseline.RUST}", "build", "-q", "--locked", "--release", "-p", "ritsu-core-proto", "--features", "counters",
+             "--example", "scaling", "--target-dir", str(home)]
+    subprocess.run(build, cwd=baseline.ROOT.parent, check=True)
+
+    def total(times):
+        text = baseline.run(home / "release/examples/scaling", workers, "spawn-everywhere", times)
+        return {name: int(value) for name, value in (line.split(",") for line in text.split())}
+    few, many = total(200_000), total(1_200_000)
+    return {f"count_{name}_per_reply": (many[name] - few[name]) / 1_000_000 for name in many}
 
 
 # ---- The set ----
@@ -548,17 +603,18 @@ def run(arguments):
     workers = possible(arguments.workers, options)
     if LINUX and not arguments.shared and (reasons := doubts(options.machine)):
         raise SystemExit(f"Not measured, because {' and '.join(reasons)}.")
-    info = describe() | {"commit": arguments.commit, "workers": workers, "shared": arguments.shared,
+    info = describe() | {"commit": arguments.commit, "scripts": os.environ.get("GITHUB_SHA", "the same"), "workers": workers, "shared": arguments.shared,
                          "placement": {w: dict(zip(("server", "client"), options.place(w))) for w in workers}}
     (arguments.out / "plan.md").write_text(plan_text())
     (arguments.out / "machine.json").write_text(json.dumps(info, indent=1))
     build(not arguments.quick)
-    rates = trial(workers, options)
+    rates = {} if arguments.early else trial(workers, options)
     info["rates"] = {f"{w} {share}": rate for (w, share), rate in rates.items()}
     (arguments.out / "machine.json").write_text(json.dumps(info, indent=1))
     todo = [("socket", cell) for cell in cells(workers, rates)] + [("small", case) for case in small(workers)]
     if arguments.early:
         todo = [(kind, item) for kind, item in todo if (item["name"] if kind == "socket" else item[0]) in EARLY["cells"]]
+        todo = [(kind, item) for kind, item in todo if kind == "socket" or item[2] != BETWEEN]
     measured = {(item["name"], item["workers"]) for kind, item in todo if kind == "socket"}
     if arguments.only:
         todo = [(kind, item) for kind, item in todo if re.search(arguments.only, item["name"] if kind == "socket" else item[0])]
@@ -582,7 +638,7 @@ def run(arguments):
                 runtimes = [*(EARLY["runtimes"] if arguments.early else RUNTIMES)]
                 if kind == "socket" and item["mode"].startswith("spike") and "go" in runtimes:
                     runtimes.remove("go")
-                if not arguments.early and kind == "socket" and w > 1 and name in ("closed, 1,000", "20,000/s, 1,000"):
+                if kind == "socket" and w > 1 and name in ("closed, 1,000", "20,000/s, 1,000"):
                     runtimes.append(ONE)
                 turn = number % len(runtimes)
                 for runtime in runtimes[turn:] + runtimes[:turn]:
@@ -612,6 +668,13 @@ def run(arguments):
                             store(cell["name"], cell["workers"], runtime, "trace", locks(cell, runtime, options))
                         except (defaults.Failure, subprocess.SubprocessError, RuntimeError, OSError) as error:
                             print(f"No trace of {runtime}, {cell['workers']} workers: {error}", flush=True)
+            if arguments.early:
+                for w in (w for w in workers if w != BETWEEN):
+                    try:
+                        store("spawn and join, every worker", w, CORE, "counters", spawn_counts(w))
+                    except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as error:
+                        failures += 1
+                        print(f"No counters for spawn, {w} workers: {error}", flush=True)
     info |= {"minutes": round((time.monotonic() - started) / 60, 1), "failures": failures}
     if LINUX:
         info["steal_of_the_run"] = describe()["steal_since_boot"]
@@ -693,7 +756,7 @@ def heading(folder, info, table):
     lines = [f"- **{folder.name}**: {info.get('processor', 'unknown processor')}, {info.get('product', '')}, {info.get('physical_cores')} cores with "
              f"{info.get('threads_per_core')} threads, {info.get('numa_nodes')} NUMA nodes, {info.get('last_level_caches')} last caches, "
              f"{'virtual' if info.get('virtual') else 'not known to be virtual'}, governor {info.get('governor')}, "
-             f"{info.get('steal_of_the_run', 0):.2%} stolen since boot. Commit {info.get('commit')}, {rounds} rounds, "
+             f"{info.get('steal_of_the_run', 0):.2%} stolen since boot. Commit {info.get('commit')}, scripts {info.get('scripts', 'the same')}, {rounds} rounds, "
              f"{info.get('minutes')} minutes, {info.get('failures')} failed samples."]
     if info.get("shared"):
         lines.append("  **This run only tests the script.** Workers and client share cores, so no number means anything.")
@@ -729,9 +792,75 @@ def final(jobs, cell, w, other, metric):
     return (sides.pop() if len(sides) == 1 else "jobs disagree") + ", " + ratios
 
 
+def speed(table, place):
+    """Replies or operations a second by round, of the samples that count."""
+    values = table.get(place, {})
+    found = values.get("per_second") or {n: 1e9 / ns for n, ns in values.get("ns", {}).items()}
+    return {n: value for n, value in found.items() if values["counts"].get(n)}
+
+
+def gains(table, cell, workers, runtime):
+    one, many = speed(table, (cell, 1, runtime)), speed(table, (cell, workers, runtime))
+    return {n: many[n] / one[n] for n in one.keys() & many.keys()}
+
+
+def gain(table, cell, workers):
+    """as Tokio, less, open or why there is no verdict, and the median of our gain divided by that of Tokio."""
+    ours, theirs, again = (gains(table, cell, workers, name) for name in (CORE, "tokio", AGAIN))
+    pairs = [ours[n] / theirs[n] for n in ours.keys() & theirs.keys()]
+    itself = [ours[n] / again[n] for n in ours.keys() & again.keys()]
+    if len(pairs) < FEWEST or len(itself) < FEWEST:
+        return "too few samples", None
+    ratio = statistics.median(pairs)
+    if abs(statistics.median(itself) - 1) * 100 >= CLEAR:
+        return "differs from itself", ratio
+    if ratio >= AS_GOOD:
+        return "as Tokio", ratio
+    return ("less" if sum(pair < 1 for pair in pairs) >= math.ceil(AGREE * len(pairs)) else "open"), ratio
+
+
+def gain_text(loaded):
+    """The answer of the early set, over all jobs."""
+    names = [folder.name for folder, _, _, _ in loaded]
+    lines = ["## What more workers gain", "", "Speed against one worker, medians of the rounds in each job. The last columns divide the gain of the "
+             "new core by that of Tokio.", "", "| Cell | Workers | New core | Tokio | Ritsu | " + " | ".join(names) + " | All jobs |",
+             "| --- | ---: | ---: | ---: | ---: |" + " --- |" * (len(names) + 1)]
+    places = order([(cell, w) for _, _, table, _ in loaded for cell, w, name in table if name == AGAIN and w > 1])
+    for cell, w in places:
+        shown = []
+        for name in (CORE, "tokio", "ritsu"):
+            medians = [statistics.median(found.values()) for _, _, table, _ in loaded if (found := gains(table, cell, w, name))]
+            shown.append("/".join(f"{value:.1f}" for value in medians))
+        found = [gain(table, cell, w) for _, _, table, _ in loaded]
+        sides = {side for side, _ in found}
+        answer = sides.pop() if len(sides) == 1 else "open"
+        lines.append(f"| {cell} | {w} | " + " | ".join(shown) + " | "
+                     + " | ".join(side + (f", {ratio:.2f}" if ratio else "") for side, ratio in found) + f" | **{answer}** |")
+    lines += ["", "Which lock it could be, for the new core from separate runs. The queues and the table of sources: the part of the operations "
+              "that found the lock held. The event queue and the rest of the kernel: the part of its time that a worker waited.", "",
+              "| Job | Cell | Workers | Queues | Sources | Event queue | Rest of the kernel | Writes of the word of offers | The limit |",
+              "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |"]
+    for folder, _, _, extra in loaded:
+        for (cell, w, name), values in extra.items():
+            if name != CORE or "count_locks_per_reply" not in values:
+                continue
+            time = values.get("trace_worker_ns_per_reply")
+            events = values["trace_kernel_ns_event_queue_per_reply"] / time if time else None
+            rest = values["trace_kernel_ns_per_reply"] / time - events if time else None
+            parts = {"queues": values["count_contended_per_reply"], "sources": values["count_sources_contended_per_reply"], "event queue": events}
+            most = {name: part / (WAITED if name == "event queue" else HELD) for name, part in parts.items() if part is not None}
+            top = max(most, key=most.get)
+            writes = values.get("count_offers_per_reply", 0) + values.get("count_withdraws_per_reply", 0)
+            lines.append(f"| {folder.name} | {cell} | {w} | " + " | ".join("" if part is None else f"{part:.2%}" for part in (*parts.values(), rest))
+                         + f" | {writes:.4f}{'' if writes < FEW_WRITES else ', too many'} | {top if most[top] >= 1 else 'none of the three'} |")
+    return lines + [""]
+
+
 def report_text(folders):
     lines = ["# Many workers", ""]
     loaded = [(folder, json.loads((folder / "machine.json").read_text()), *load(folder)) for folder in measured(folders)]
+    if any(name == AGAIN for _, _, table, _ in loaded for _, _, name in table):
+        lines += gain_text(loaded)
     kinds = list(dict.fromkeys(info.get("processor", "unknown processor") for _, info, _, _ in loaded))
     for kind in kinds:
         chosen = [part for part in loaded if part[1].get("processor", "unknown processor") == kind]
