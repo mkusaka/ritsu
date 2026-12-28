@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Run cargo-mutants for the night job on Linux with systemd, in a group of processes with a
+# limit of memory. Names each mutation when it starts.
+#
+#     scripts/mutate.sh SOURCES TESTS PART
+#
+# A runner was lost once, probably to a mutation that allocated without end, and left no log at
+# all. So the limit has to protect the runner. A line in the log is only of use if it stays.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+limit=12G
+
+# Everything that starts in here counts together. The kernel ends the largest process, which
+# is the test, and the others go on.
+limited() {
+    sudo -E systemd-run --quiet --scope --collect --uid="$(id -u)" --gid="$(id -g)" \
+        -p MemoryMax=$limit -p MemorySwapMax=0 -p OOMPolicy=continue \
+        env PATH="$PATH" HOME="$HOME" "$@"
+}
+
+# The limit has to be there, and must not end more than the process that is too large.
+if ! limited bash -c '
+    grep -q . "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max"
+    echo "Limit of memory: $(cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max") bytes"
+    code=0
+    python3 -c "x = b\"x\" * (13 << 30)" || code=$?
+    echo "A process that wants 13 GiB ended with $code"
+    [ "$code" = 137 ]'; then
+    echo "The limit of memory does not work" >&2
+    exit 1
+fi
+
+# cargo-mutants opens a log for each mutation when it begins, and reports only the end.
+announce() {
+    local seen=" " file
+    while sleep 1; do
+        for file in mutants.out/log/*.log; do
+            [[ -e $file && $seen != *" $file "* ]] || continue
+            seen+="$file "
+            echo "$(date -u +%T) begins ${file##*/}," \
+                "$(free -m | awk '/^Mem/ {print $7}') MB of memory and" \
+                "$(df -m --output=avail . | tail -1 | tr -d ' ') MB of disk left"
+        done
+    done
+}
+announce &
+watcher=$!
+trap 'kill $watcher' EXIT
+
+code=0
+limited cargo mutants --no-shuffle --shard "$3/7" -f "$1.rs" -f "$1/**/*.rs" \
+    --test-package "$2" --timeout 180 || code=$?
+# 2 and 3 are survivors and hangs, which the list decides about.
+case $code in 0 | 2 | 3) ;; *) exit "$code" ;; esac
+python3 scripts/mutation-gaps.py mutants.out
