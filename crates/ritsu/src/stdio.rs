@@ -231,8 +231,6 @@ struct Buffer {
 }
 
 include!("stdio_steps.rs");
-macro_rules! input_items { ($($item:item)*) => { $($item)* }; }
-input_steps!(input_items);
 
 /// A blocking read into the given buffer.
 type Source = dyn Fn(&mut [u8]) -> io::Result<usize> + Send + Sync;

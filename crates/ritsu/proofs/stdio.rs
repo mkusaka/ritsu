@@ -1,33 +1,6 @@
 use vstd::prelude::*;
 include!("../src/stdio_steps.rs");
 
-macro_rules! input_check {
-    ($action:item
-     fn input_action($i:ident:usize,$len:ident:usize,$n:ident:usize,$end:ident:bool,$read:ident:bool)
-        ->InputAction $choose:block
-     fn input_result<E>($r:ident:Result<usize,E>)->(usize,Option<Result<(),E>>) $finish:block) => {
-        verus! {
-            $action
-            fn input_action($i:usize,$len:usize,$n:usize,$end:bool,$read:bool)->(out:InputAction)
-                requires $i<=$len,$n>0,
-                ensures match out {
-                    InputAction::Bytes(k)=>0<k<=$n && $i+k<=$len && (k==$n || $i+k==$len),
-                    InputAction::Terminal=>$i==$len && $end,
-                    InputAction::Start=>$i==$len && !$end && !$read,
-                    InputAction::Wait=>$i==$len && !$end && $read,
-                },
-            $choose
-
-            fn input_result<E>($r:Result<usize,E>)->(out:(usize,Option<Result<(),E>>))
-                ensures match $r {
-                    Ok(n)=>out.0==n && out.1==if n==0 {Some(Ok(()))} else {None},
-                    Err(e)=>out.0==0 && out.1==Some(Err(e)),
-                },
-            $finish
-        }
-    };
-}
-input_steps!(input_check);
 
 verus! {
 
