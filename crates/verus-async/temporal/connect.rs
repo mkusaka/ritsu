@@ -1,4 +1,4 @@
-// A new deadline is installed only on a strictly shorter suffix.
+// Each attempt has a limit of its own, so one that has passed takes an address off those left.
 // Fair service means timer delivery while waiting and repoll when due.
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;

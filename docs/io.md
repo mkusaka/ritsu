@@ -566,39 +566,58 @@ revision. The short-write p99 medians were 18,183, 18,968.5 and
 so these runs do not establish a tail guarantee. All Ritsu intervals
 reported zero allocations. The remaining gap to smol is open.
 
-### Sequential TCP attempts
+### Connecting to one of several addresses
 
-Stream::connect_any takes a nonempty address slice and a positive,
-representable duration per attempt. It tries addresses in order and
-returns the first connected stream or the final error. Each occurrence
-is tried once, including duplicates. Stream::connect_host resolves on
-the supplied FileSystem blocking pool first. It reports AddrNotAvailable
-for an empty resolver answer. Resolver errors propagate directly.
+`TcpStream::connect_any` starts the addresses in the order of the list and returns the first that answers, as
+[RFC 8305](https://www.rfc-editor.org/rfc/rfc8305) describes it. `connect_host` resolves a name first and then does the same, and so does
+the `TcpConnector` of ritsu-http. ritsu-compat adapts streams rather than connecting them;
+its HTTPS client example benefits through `connect_host`.
+Each occurrence, including duplicates, gets its own `per_attempt` from its start.
+Use `timeout_at` around the whole call to include resolution and bound total time.
 
-Use timeout_at for an absolute overall deadline. It polls the operation
-first, as timeout does. Cancelling an attempt closes the socket but a
-server may already have observed a connection. A resolver job that
-entered the pool can finish after its caller stops waiting.
+| Event | What follows |
+| --- | --- |
+| 250 ms since the last start | The next address starts. The others go on |
+| An attempt fails, also by its own time limit | The next address starts at once |
+| Eight attempts run | The next address waits until one of them fails |
+| An attempt succeeds | The others are closed, then the stream is returned |
+| The caller drops the future | All are closed |
+| All addresses have failed | Return the original error of the last address in list order, including any OS error number |
 
-The [ordered attempt client](../crates/ritsu/proofs/connect.rs)
-combines the actual timeout decision and retry index. Its input is a
-finite sequence of terminal observations. It proves no earlier success
-was skipped and an error can be returned only at the last index.
-DNS, descriptor lifetime, connect readiness and clock progress remain
-external. The loopback test checks a refused attempt, first-success
-selection, pool resolution, invalid limits and deadline ties.
+- **One silent address costs 250 ms, two cost 500.** Before, each cost the whole time limit of an attempt, which is five
+  seconds in ritsu-http.
+- A server can see a connection that is closed at once. A client that connects often to a far server will cause that if
+  the way takes longer than 250 ms.
+- Eight limits descriptor and registration pressure per caller while allowing a new start every
+  250 ms for the first two seconds even if nothing answers. This is a judgement, not an RFC limit.
+- Fast path counts by inspection, before → after, for a first answer before the stagger:
+  one `connect` future → one, one deadline clock read → one, one `timeout_at` → one.
+  The list machinery adds **0 → 0 allocations and 0 → 0 system calls** beyond those operations,
+  even for multiple addresses. Only the deadline changes. `pin!` keeps the first future in place;
+  `FutureSet` is constructed only after the delay with a socket still pending.
+- The families are not mixed: if a name has four silent IPv6 addresses before the first IPv4 one, that costs a second.
+- An empty list and a zero or unrepresentable limit are InvalidInput. An empty answer of the resolver is AddrNotAvailable. A resolver job
+  that has begun can finish after its caller stopped waiting.
+
+| Evidence | What it covers |
+| --- | --- |
+| [Random lists in virtual time](../crates/ritsu/src/io/connect.rs) | The moment of each start, the answer and its moment, the most at a time, and that every socket is closed at the end, after an answer, after a failure of all and after the caller gave up |
+| [Proof](../crates/ritsu/proofs/connect.rs) of the production [steps](../crates/ritsu/src/io/connect_steps.rs) | The first success is returned, an error only after every address has failed, and something always runs while the caller waits |
+| [Real sockets](../crates/ritsu/tests/sockets.rs), Linux | A listener with a full queue as the silent address |
+
+DNS, the life of a descriptor, the readiness of a connect and the progress of the clock are outside of the proof.
 
 The [socket client](../crates/ritsu/proofs/connection.rs) projects
 the post-writable decision used by both native TCP and Unix streams.
 A failed socket query or pending socket error prevents a peer probe.
 Only a successful probe transfers the stream. The terminal candidate
-uses those observations with the production timeout and index steps.
+uses those observations with the production timeout and connect steps.
 The control hides the terminal observation from the timeout race.
 The OS supplies both results. Neither a writable notification by
 itself nor a successful poll count is proof of peer identity.
 
 The candidate poll client also composes the operation-first race with
-the retry body on pending, expired and ready observations. Its shared
+the end of an attempt on pending, expired and ready observations. Its shared
 [relation](../crates/ritsu/proofs/shared/attempt.rs) feeds the
 [termination argument](../crates/verus-async/temporal/connect.rs).
 Each remaining address costs two service steps before expiry and one

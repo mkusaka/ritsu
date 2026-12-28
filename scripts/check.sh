@@ -113,6 +113,7 @@ case "${1:-all}" in
     cargo +stable nextest run --locked -p ritsu --features process --test signal --test process
     cargo +stable nextest run --locked -p ritsu --features process --lib process::
     cargo +stable nextest run --locked -p ritsu --features test-clock --test test_clock --test timer_properties
+    cargo +stable nextest run --locked -p ritsu --features test-clock --lib io::connect
     cargo +stable test --locked -p ritsu --features test-clock --doc test_clock
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin publication
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin remote

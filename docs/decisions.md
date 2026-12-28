@@ -216,6 +216,7 @@ row itself only when new evidence confirms or refines it.
 | 0182 | 2026-12-29 | Move the `recv_many` prefix with front pops after one output reservation | adopted | Verus cannot check `extend` over `drain`. The verified loop keeps the same lock counts in all three schedules without changing `recv`. | [batch proof](proof-coverage.md#receiving-several-values) |
 | 0183 | 2026-12-29 | Limits for the instructions of four operations in the `counts` suite, 1% above the value of a pinned compiler | adopted | callgrind gave the same count within 0.1% on four hosts. ir-assert does not see atomics and brings a young macro into each test build, and a pair of machine code raised a false alarm where a call was not inlined, so both were refused as a gate. | [limits and trial](zero-cost-checks.md) |
 | 0184 | 2026-12-29 | Refill vacant file slots and poll the ring and eventfd outside the SQ | adopted | A cached read beside a 1 s read took at most 69 µs, and after a noisy first comparison the six-host medians were 0.999 and 0.993 of baseline at depths 1 and 32. | [Linux comparisons](uring.md#validation) |
+| 0185 | 2026-12-29 | Stagger TCP attempts by 250 ms or advance on failure, with at most eight in flight | adopted | One silent address used to cost the whole limit (1 s in the example and 5 s in ritsu-http); the RFC 8305 delay gave 255 ms to a 5 ms answer in virtual time, and eight bounds socket use while allowing two seconds of starts (judgement). | [rules](io.md#connecting-to-one-of-several-addresses) |
 
 ## Sources that disagree
 

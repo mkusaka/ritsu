@@ -19,6 +19,8 @@
 //! it has not happened, or its future had already returned. Calls that take several
 //! steps, such as `read_exact` and `write_all`, can stop in the middle. Use
 //! [`Transfer`] to keep their progress.
+mod connect;
+mod connect_steps;
 #[cfg(target_os = "macos")]
 #[path = "io/kqueue.rs"]
 pub(crate) mod driver;
@@ -84,22 +86,6 @@ pub enum IoDriver {
     /// thread on other targets, uses the reactor thread.
     #[default]
     Worker,
-}
-include!("io/connect_steps.rs");
-macro_rules! connect_items {
-    ($item:item) => {
-        $item
-    };
-}
-connect_steps!(connect_items);
-
-fn attempt_deadline(duration: Duration) -> io::Result<std::time::Instant> {
-    if duration.is_zero() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    now()
-        .checked_add(duration)
-        .ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }
 
 /// A TCP socket that accepts connections. Dropping it closes the socket.
@@ -169,40 +155,24 @@ impl TcpListener {
         Ok((TcpStream(stream), addr))
     }
 }
-async fn connect_ordered<T, F: Future<Output = io::Result<T>>>(
-    addresses: &[SocketAddr],
-    per_attempt: Duration,
-    mut open: impl FnMut(SocketAddr) -> F,
-) -> io::Result<T> {
-    if addresses.is_empty() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let mut index = 0;
-    loop {
-        let address = addresses[index];
-        crate::coop::checkpoint().await;
-        let limit = attempt_deadline(per_attempt)?;
-        let attempt = timeout_at(limit, open(address))
-            .await
-            .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
-        if let Some(result) = finish_attempt(&mut index, addresses.len(), attempt) {
-            return result;
-        }
-    }
-}
-
 impl TcpStream {
-    /// Try addresses in order with a fresh timeout for each connection.
-    /// Return the first success or the final error. The list must not be
-    /// empty. Dropping this future closes the current socket and prevents
-    /// later attempts, but a peer may already have observed a connection.
+    /// Connect to the first address that answers. They start in the order of the list, the
+    /// next one 250 ms after the last, or at once when an attempt fails. So one silent address
+    /// costs about that long. At most eight run at a time, each for `per_attempt` at most.
+    ///
+    /// The others are closed before this returns, and all of them if it is dropped. A peer may
+    /// already have seen such a connection. If all fail, returns the error of the last
+    /// address in the list, even if another attempt finished later.
+    ///
+    /// # Errors
+    /// InvalidInput for an empty list and for a time of zero or one that the clock cannot express.
     pub async fn connect_any(addresses: &[SocketAddr], per_attempt: Duration) -> io::Result<Self> {
-        connect_ordered(addresses, per_attempt, Self::connect).await
+        connect::first_connected(addresses, per_attempt, Self::connect).await
     }
 
     /// Resolve on the supplied blocking pool, for example
-    /// [`FileSystem::shared`](crate::fs::FileSystem::shared), and try the addresses
-    /// in order. The per-attempt duration excludes name resolution. Wrap
+    /// [`FileSystem::shared`](crate::fs::FileSystem::shared), and connect
+    /// to the first that answers, see [`connect_any`](Self::connect_any). The per-attempt duration excludes name resolution. Wrap
     /// the whole call in [timeout](crate::time::timeout) to also bound the wait for DNS.
     ///
     /// ```no_run
@@ -222,7 +192,7 @@ impl TcpStream {
         port: u16,
         per_attempt: Duration,
     ) -> io::Result<Self> {
-        attempt_deadline(per_attempt)?;
+        connect::attempt_deadline(per_attempt)?;
         let addresses = resolver.resolve(host, port).await?;
         if addresses.is_empty() {
             return Err(io::ErrorKind::AddrNotAvailable.into());
@@ -711,62 +681,5 @@ impl UdpSocket {
         let receive =
             |s: &std::net::UdpSocket| datagram::receive(data, |space| s.recv(space), |size| size);
         self.0.read_with(receive).await
-    }
-}
-
-#[cfg(test)]
-mod attempt_tests {
-    use super::*;
-    use std::{cell::Cell, future::pending, time::Instant};
-    struct Loan<'a>(&'a Cell<usize>);
-    impl Drop for Loan<'_> {
-        fn drop(&mut self) {
-            self.0.set(self.0.get() + 1);
-        }
-    }
-
-    #[test]
-    fn never_start_a_successor_before_timeout_cleanup() {
-        let addresses = [SocketAddr::from(([127, 0, 0, 1], 7)); 3];
-        let attempts = Cell::new(0);
-        let retired = Cell::new(0);
-        let open = |_: SocketAddr| {
-            let n = attempts.get();
-            assert_eq!(retired.get(), n);
-            attempts.set(n + 1);
-            let loan = Loan(&retired);
-            async move {
-                let _hold = loan;
-                if n == 0 {
-                    pending::<()>().await;
-                }
-                Ok(n)
-            }
-        };
-        let ex = crate::LocalExecutor::new();
-        let value = ex
-            .run_until(connect_ordered(&addresses, Duration::from_millis(1), open))
-            .unwrap();
-        assert_eq!((value, attempts.get(), retired.get()), (1, 2, 2));
-        crate::io::time::shutdown_idle_timer().unwrap();
-    }
-
-    #[test]
-    fn outer_timeout_retires_first_attempt_without_fallback() {
-        let addresses = [SocketAddr::from(([127, 0, 0, 1], 7)); 3];
-        let attempts = Cell::new(0);
-        let retired = Cell::new(0);
-        let operation = connect_ordered(&addresses, Duration::from_secs(30), |_| {
-            attempts.set(attempts.get() + 1);
-            let loan = Loan(&retired);
-            async move {
-                let _hold = loan;
-                pending::<io::Result<()>>().await
-            }
-        });
-        let result = crate::LocalExecutor::new().run_until(timeout_at(Instant::now(), operation));
-        assert!(result.is_err());
-        assert_eq!((attempts.get(), retired.get()), (1, 1));
-        crate::io::time::shutdown_idle_timer().unwrap();
     }
 }
