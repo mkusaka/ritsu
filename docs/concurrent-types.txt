@@ -27,6 +27,7 @@ io/linux.rs  Async  none 2026-12-28 Open. Needs a simulated driver, and the pres
 io/polling.rs  PollState  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 io/test_clock.rs  TestClock, AutoAdvanceHold  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 io/time.rs  Timer  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
+internal.rs  Labels  none 2026-12-28 The names of one thread, which others read under the lock. tests/diagnostics.rs of the prototype checks what they see
 mailbox.rs  Sender, Receiver  check mailboxes::mailbox
 primitives.rs  Event, Listener  check meeting::event
 primitives.rs  Semaphore, OwnedPermit, Acquire  check locks::semaphore

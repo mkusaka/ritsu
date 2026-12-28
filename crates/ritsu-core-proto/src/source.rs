@@ -385,6 +385,19 @@ impl<S: Watch, F> Drop for Operation<'_, S, F> {
 pub struct Sleep {
     due: Instant,
     alarm: Option<(Shared<Home>, Alarm)>,
+    #[cfg(feature = "test-clock")]
+    test: Test,
+}
+
+/// Which clock a sleep goes by.
+#[cfg(feature = "test-clock")]
+enum Test {
+    /// Not polled yet. `clock.scope(sleep(time))` makes it before the clock is there.
+    Open(Duration),
+    /// The clock of the system.
+    No,
+    /// The test clock under which it was made or polled first.
+    Yes(crate::base::Timer),
 }
 
 /// Wait at least this long.
@@ -392,6 +405,11 @@ pub fn sleep(duration: Duration) -> Sleep {
     Sleep {
         due: time::now() + duration,
         alarm: None,
+        #[cfg(feature = "test-clock")]
+        test: match crate::base::current_test_clock() {
+            Some(_) => Test::Yes(crate::base::Timer::after(duration)),
+            None => Test::Open(duration),
+        },
     }
 }
 
@@ -401,6 +419,18 @@ impl Future for Sleep {
     /// # Panics
     /// Panics without a runtime, because nothing would wake it.
     fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        #[cfg(feature = "test-clock")]
+        {
+            if let Test::Open(duration) = self.test {
+                self.test = match crate::base::current_test_clock() {
+                    Some(_) => Test::Yes(crate::base::Timer::after(duration)),
+                    None => Test::No,
+                };
+            }
+            if let Test::Yes(timer) = &mut self.test {
+                return Pin::new(timer).poll(context).map(|_| ());
+            }
+        }
         if time::now() >= self.due {
             self.cancel();
             return Poll::Ready(());

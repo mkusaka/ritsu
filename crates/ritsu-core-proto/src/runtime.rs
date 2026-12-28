@@ -16,6 +16,7 @@ use crate::{
     duty::{Duty, Note, Sleeper},
     marks::{Attend, Empty, Me, Pile, Queued, RingAt},
     park::Parker,
+    probe::Probe,
     scope::Limit,
     slab::Slab,
     sys::{
@@ -220,6 +221,7 @@ pub(crate) struct Shared {
     level: bool,
     ended: Mutex<Vec<usize>>,
     end: Condvar,
+    probe: Probe,
 }
 
 /// All workers of a runtime. Loom has no `Arc` of a slice.
@@ -569,6 +571,7 @@ impl Sleeper for Asleep<'_> {
 
 impl Shared {
     fn schedule(&self, task: Runnable<Header>) {
+        self.probe.gained();
         let current = current().filter(|current| std::ptr::eq(&*current.home.shared, self));
         let here = current.as_ref().map(|current| current.home.worker);
         if task.header().pinned {
@@ -822,10 +825,14 @@ impl Shared {
             self.offer(Pile::behind(me, left));
             // Nothing polls around a turn, and the next one sets this again.
             budget::reset();
-            if task.header().limit.is_some() {
-                again = run_limited(current, task);
-            } else {
-                again = task.run();
+            // The closure alone would cost instructions in every turn.
+            #[cfg(feature = "test-clock")]
+            {
+                again = self.probe.turn(|| run(current, task));
+            }
+            #[cfg(not(feature = "test-clock"))]
+            {
+                again = run(current, task);
             }
         }
         // A destructor polls as well, and the last turn may have used up its units.
@@ -950,6 +957,11 @@ impl Spawner {
         self.spawn_near(current().as_deref(), future, None)
     }
 
+    #[cfg(feature = "test-clock")]
+    pub(crate) fn probe(&self) -> &Probe {
+        &self.shared().probe
+    }
+
     /// Its workers are gone, and its timers were all woken.
     pub(crate) fn has_ended(&self) -> bool {
         self.shared().driver.is_closed()
@@ -1036,6 +1048,7 @@ impl Spawner {
         }
         let slot = locked.queue.live.insert(reference);
         task.header().slot.store(slot, Relaxed);
+        shared.probe.gained();
         let queued = locked.push(task);
         let (pile, movable) = (locked.pile(), locked.queue.movable());
         drop(locked);
@@ -1079,6 +1092,7 @@ where
     }
     // During the end of the worker as well. It destroys what is queued.
     current.list_pinned(&task);
+    current.home.shared.probe.gained();
     current.push_pinned(task);
     handle
 }
@@ -1088,6 +1102,47 @@ where
 pub struct Stuck {
     /// Their numbers.
     pub workers: Vec<usize>,
+    /// For each of them the innermost future that it polls or destroys and that was wrapped with
+    /// `ritsu::diagnostics::instrument`.
+    #[cfg(feature = "diagnostics")]
+    pub task_names: Vec<Option<&'static str>>,
+}
+
+impl Stuck {
+    fn new(workers: Vec<usize>, _shared: &Shared) -> Self {
+        Self {
+            #[cfg(feature = "diagnostics")]
+            task_names: workers.iter().map(|&at| _shared.probe.name(at)).collect(),
+            workers,
+        }
+    }
+}
+
+impl std::fmt::Display for Stuck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("still running:")?;
+        #[cfg(feature = "diagnostics")]
+        let mut names = self.task_names.iter();
+        for worker in &self.workers {
+            write!(f, " worker {worker}")?;
+            #[cfg(feature = "diagnostics")]
+            if let Some(Some(name)) = names.next() {
+                write!(f, " in {name:?}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for Stuck {}
+
+#[inline(always)]
+fn run(current: &Current, task: Runnable<Header>) -> Option<Runnable<Header>> {
+    if task.header().limit.is_some() {
+        run_limited(current, task)
+    } else {
+        task.run()
+    }
 }
 
 /// The children of this task belong to its scope.
@@ -1155,6 +1210,7 @@ impl Builder {
             level: self.level,
             ended: Mutex::default(),
             end: Condvar::new(),
+            probe: Probe::new(self.workers),
         });
         let homes: Vec<_> = (0..self.workers)
             .map(|worker| {
@@ -1205,6 +1261,7 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
     });
     CURRENT.with(|slot| *slot.borrow_mut() = Some(current.clone()));
     let shared = current.home.shared.clone();
+    shared.probe.enter(me.worker());
     let mut own = Own {
         me: me.worker(),
         seen: vec![None; shared.workers.len()],
@@ -1258,7 +1315,7 @@ impl Runtime {
                 // A worker cannot wait for itself. All of them end once this task returns.
                 self.threads.clear();
                 let workers = vec![current.home.worker];
-                return Err(Stuck { workers });
+                return Err(Stuck::new(workers, shared));
             }
         }
         let started = self.threads.len();
@@ -1276,19 +1333,19 @@ impl Runtime {
             ended = shared.end.wait_timeout(ended, left).unwrap().0;
         }
         let ended = ended.clone();
-        let mut stuck = Stuck { workers: vec![] };
+        let mut stuck = Vec::new();
         for (worker, thread) in self.threads.drain(..).enumerate() {
             let Some(thread) = thread else { continue };
             if ended.contains(&worker) {
                 let _ = thread.join();
             } else {
-                stuck.workers.push(worker);
+                stuck.push(worker);
             }
         }
-        if stuck.workers.is_empty() {
+        if stuck.is_empty() {
             Ok(())
         } else {
-            Err(stuck)
+            Err(Stuck::new(stuck, self.spawner.shared()))
         }
     }
 }

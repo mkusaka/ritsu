@@ -4,8 +4,8 @@ use crate::{
     base::{watch, Abortable, Cancelled, Clock},
     runtime::Spawner,
     source::{sleep, Sleep},
-    sys::time::now,
     task::{Handle, JoinError},
+    time::now,
 };
 use std::{
     future::Future,

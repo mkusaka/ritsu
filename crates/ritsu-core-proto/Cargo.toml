@@ -18,6 +18,10 @@ wake-slot = []
 lazy-role = []
 # Count moves, wakes and sleeps.
 counters = []
+# Names of futures and counters, as in ritsu.
+diagnostics = ["ritsu/diagnostics"]
+# A clock for tests that can be stopped, as in ritsu.
+test-clock = ["ritsu/test-clock"]
 # Files through io_uring, on a thread of its own as in ritsu.
 uring = ["ritsu/uring"]
 

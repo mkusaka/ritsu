@@ -26,10 +26,10 @@ use crate::{
     base::{blocking, yield_now},
     room::{NoRoom, Room},
     runtime::{current_limit, Header, Spawner},
-    sys::{sync::Mutex, time::now},
+    sys::sync::Mutex,
     task::{call, Handle, JoinError, Reference, Runnable},
     term::Term,
-    timers::Alarm,
+    time::{Clock, Set},
 };
 use std::{
     future::Future,
@@ -59,7 +59,8 @@ struct Time {
     /// For the timer and for the rest of the work at the end.
     spawner: Spawner,
     /// Taken back with the scope. The timer can fire before it is written here.
-    alarm: Mutex<Option<Alarm>>,
+    alarm: Mutex<Option<Set>>,
+    clock: Clock,
 }
 
 pub(crate) struct Limit {
@@ -124,7 +125,7 @@ impl Limit {
     /// The timer fired.
     fn end(self: &Arc<Self>) {
         let Some(time) = &self.time else { return };
-        let left = time.due.saturating_duration_since(now());
+        let left = time.due.saturating_duration_since(time.clock.now());
         if !left.is_zero() {
             // The end of the runtime wakes all timers. In every other case the time still comes.
             if !time.spawner.has_ended() {
@@ -160,11 +161,10 @@ impl Limit {
 
     fn set_alarm(self: &Arc<Self>, time: &Time, after: Duration) {
         let bell = Waker::from(Arc::new(Bell(Arc::downgrade(self))));
-        let alarm = time.spawner.alarm(after, bell);
+        let alarm = time.clock.alarm(&time.spawner, after, bell);
         let old = time.alarm.lock().unwrap().replace(alarm);
-        if let Some(old) = old {
-            time.spawner.cancel_alarm(old);
-        }
+        // Not under the lock.
+        drop(old);
     }
 
     fn rooms(&self) -> impl Iterator<Item = &Arc<Room>> {
@@ -232,15 +232,6 @@ impl Limit {
     }
 }
 
-impl Drop for Time {
-    fn drop(&mut self) {
-        let alarm = self.alarm.lock().unwrap().take();
-        if let Some(alarm) = alarm {
-            self.spawner.cancel_alarm(alarm);
-        }
-    }
-}
-
 /// Tasks, bytes and jobs that share their limits. A clone is the same scope. Dropping it does
 /// nothing, and its tasks go on.
 #[derive(Clone)]
@@ -261,7 +252,8 @@ impl<F> std::fmt::Debug for Rejected<F> {
 impl Scope {
     /// A scope whose tasks start with this spawner.
     pub fn new(spawner: Spawner, limits: Limits) -> Self {
-        let begin = now();
+        let clock = Clock::current();
+        let begin = clock.now();
         let room = |most: Option<usize>| most.map(|most| Arc::new(Room::new(most)));
         let limit = Limit {
             tasks: room(limits.tasks),
@@ -272,6 +264,7 @@ impl Scope {
                 begin,
                 due: begin + time,
                 spawner: spawner.clone(),
+                clock,
                 alarm: Mutex::new(None),
             }),
         };
@@ -424,7 +417,7 @@ impl Scope {
                 .limit
                 .time
                 .as_ref()
-                .map(|time| now().saturating_duration_since(time.begin)),
+                .map(|time| time.clock.now().saturating_duration_since(time.begin)),
         }
     }
 }
@@ -527,7 +520,10 @@ impl Spawner {
 #[cfg(all(test, not(ritsu_model)))]
 mod tests {
     use super::*;
-    use crate::runtime::{block_on, Builder};
+    use crate::{
+        runtime::{block_on, Builder},
+        time,
+    };
     use std::{sync::mpsc, task::Context};
 
     fn hour(limits: Limits) -> Limits {
@@ -555,9 +551,9 @@ mod tests {
         for _ in 0..3 {
             // As if it had fired.
             let alarm = time.alarm.lock().unwrap().take().unwrap();
-            time.spawner.cancel_alarm(alarm);
+            drop(alarm);
             Limit::end(&scope.limit);
-            if now() < time.due {
+            if time::now() < time.due {
                 assert!(!scope.limit.is_over(), "it ended too early");
             }
             if time.alarm.lock().unwrap().is_none() {
@@ -566,7 +562,7 @@ mod tests {
             }
         }
         block_on(scope.over());
-        assert!(now() >= time.due);
+        assert!(time::now() >= time.due);
     }
 
     // More than one turn stops, of each kind.

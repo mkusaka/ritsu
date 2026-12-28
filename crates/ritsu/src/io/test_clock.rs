@@ -190,6 +190,17 @@ impl Shared {
     }
 }
 
+/// What the tasks beside a future do that a test clock drives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Others {
+    /// One of them ran in the meantime.
+    Ran,
+    /// Some can run or do so now, elsewhere.
+    Busy,
+    /// None can run.
+    Idle,
+}
+
 /// Tracks wakeups of the root future in [TestClock::run_until].
 struct Root {
     woken: AtomicBool,
@@ -349,6 +360,22 @@ impl TestClock {
     /// Panics if called recursively on the same executor, or if another
     /// executor is already running this way under the same clock.
     pub fn run_until<F: Future>(&self, executor: &LocalExecutor, future: F) -> F::Output {
+        let others = || match executor.tick() {
+            true => Others::Ran,
+            false => Others::Idle,
+        };
+        let drive = self.drive(future, others);
+        self.enter(|| executor.run_until(drive))
+    }
+
+    /// The future of [TestClock::run_until] for any executor. `others` says after each poll
+    /// what the other tasks do. If they are busy, the caller has to wake this future once they
+    /// are not.
+    pub(crate) fn drive<'a, F: Future + 'a>(
+        &'a self,
+        future: F,
+        mut others: impl FnMut() -> Others + 'a,
+    ) -> impl Future<Output = F::Output> + 'a {
         struct Release<'a>(&'a Shared);
         impl Drop for Release<'_> {
             fn drop(&mut self) {
@@ -366,35 +393,42 @@ impl TestClock {
         }
         drop(timeline);
         assert!(!busy, "the test clock already drives an executor");
-        let _release = Release(&self.0);
+        let release = Release(&self.0);
         let waker = Waker::from(root.clone());
-        let mut future = std::pin::pin!(future);
-        // Tasks woken while this future is parked are polled by the executor
-        // itself. If they leave a timer behind, registration wakes this future.
-        let drive = poll_fn(|cx| {
-            root.executor.get_or_init(|| cx.waker().clone());
-            loop {
-                // Work finished under a hold is visible to the checks below
-                // only if they start after its release.
-                let held = self.0.held();
-                let woken = root.woken.swap(false, Ordering::AcqRel);
-                if woken {
-                    let mut cx = Context::from_waker(&waker);
-                    let result = coop::scoped(|| future.as_mut().poll(&mut cx));
-                    if result.is_ready() {
-                        return result;
+        async move {
+            let _release = release;
+            let mut future = std::pin::pin!(future);
+            // Tasks woken while this future is parked are polled by the executor
+            // itself. If they leave a timer behind, registration wakes this future.
+            poll_fn(|cx| {
+                root.executor.get_or_init(|| cx.waker().clone());
+                loop {
+                    // Work finished under a hold is visible to the checks below
+                    // only if they start after its release.
+                    let held = self.0.held();
+                    let woken = root.woken.swap(false, Ordering::AcqRel);
+                    if woken {
+                        let mut cx = Context::from_waker(&waker);
+                        let result = coop::scoped(|| future.as_mut().poll(&mut cx));
+                        if result.is_ready() {
+                            return result;
+                        }
+                    }
+                    let others = others();
+                    if woken || others == Others::Ran || (held && !self.0.held()) {
+                        continue;
+                    }
+                    if others == Others::Busy || !self.advance_to_next() {
+                        return Poll::Pending;
                     }
                 }
-                let ran = executor.tick();
-                if woken || ran || (held && !self.0.held()) {
-                    continue;
-                }
-                if !self.advance_to_next() {
-                    return Poll::Pending;
-                }
-            }
-        });
-        self.enter(|| executor.run_until(drive))
+            })
+            .await
+        }
+    }
+
+    pub(crate) fn current() -> Option<Self> {
+        CURRENT.with_borrow(|current| current.clone().map(Self))
     }
 }
 

@@ -41,6 +41,49 @@ pub mod budget {
     }
 }
 
+/// A test clock that drives the tasks of another executor.
+#[cfg(feature = "test-clock")]
+pub mod test_clock {
+    use crate::time::TestClock;
+    use std::future::Future;
+
+    #[doc(inline)]
+    pub use crate::io::time::Others;
+
+    /// The clock of the caller, if it runs under one.
+    pub fn current() -> Option<TestClock> {
+        TestClock::current()
+    }
+
+    /// `TestClock::run_until` without its executor. `others` says after each poll what the other
+    /// tasks do. If they are busy, wake the result once they are not.
+    pub fn drive<'a, F: Future + 'a>(
+        clock: &'a TestClock,
+        future: F,
+        others: impl FnMut() -> Others + 'a,
+    ) -> impl Future<Output = F::Output> + 'a {
+        clock.drive(future, others)
+    }
+}
+
+/// The names of the futures with [`crate::diagnostics::instrument`] that one thread polls or
+/// destroys, for others to read.
+#[cfg(feature = "diagnostics")]
+#[derive(Default)]
+pub struct Labels(std::sync::Arc<crate::diagnostics::Labels>);
+
+#[cfg(feature = "diagnostics")]
+impl Labels {
+    /// The names that this thread has from now on.
+    pub fn publish(&self) {
+        crate::diagnostics::label_thread(self.0.clone());
+    }
+    /// The innermost one now.
+    pub fn innermost(&self) -> Option<&'static str> {
+        self.0.lock().unwrap().last().copied()
+    }
+}
+
 /// What `JoinSet` is made of, for any kind of handle.
 pub mod children {
     pub use crate::runtime::children::{Completion, Member, ReadySet};

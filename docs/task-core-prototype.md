@@ -356,6 +356,32 @@ before, divided by the smallest.
 The counts come from a corrected `perf/baseline.py`. Before, the calls and the replies were counted in
 different windows, which gave values below the two calls that a reply needs.
 
+## Names, counters and the test clock
+
+The features `diagnostics` and `test-clock` give the tasks of this core what they have in `ritsu`:
+`instrument`, `snapshot` and `TestClock` are the same items. What the core adds is in
+[probe.rs](../crates/ritsu-core-proto/src/probe.rs) and [time.rs](../crates/ritsu-core-proto/src/time.rs).
+
+| Wanted | How |
+| --- | --- |
+| The name of what a stuck worker does | `Stuck::task_names`, the innermost future with `instrument` that it polls or destroys |
+| The name of a task without `instrument` | The type of its future, always there, see [scopes](#scopes) |
+| A clock that stands still | `clock.scope(future)` for one task, `time::run_until(&clock, &runtime, future)` for all tasks of a runtime |
+| When the clock may jump | Only if no task is queued or runs, on any worker. A counter of these tasks exists only with the feature |
+
+- `sleep`, `Monotonic` and the time limit of a scope go by the clock under which they were made. A sleep
+  that was made outside takes the clock of its first poll, because `clock.scope(sleep(hour))` means that.
+- Sockets, blocking jobs and threads outside look idle, as in `ritsu`. Hold the clock for that time.
+- The look at busy workers goes by the real time.
+
+Counted on arm64, one worker:
+
+| | Before | Features off | Both on |
+| --- | ---: | ---: | ---: |
+| Instructions of a turn | 402.9 | 401.8 | 521 |
+| Instructions of a spawn and join | 1,911 | 1,911 | 2,179 |
+| Bytes of a task | 80 | 80 | 80 |
+
 ## Driver
 
 One event queue for the runtime. One worker at a time waits in it, the others wait for

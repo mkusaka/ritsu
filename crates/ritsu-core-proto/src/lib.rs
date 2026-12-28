@@ -23,6 +23,7 @@ mod marks;
 #[cfg(not(ritsu_model))]
 pub mod net;
 mod park;
+mod probe;
 #[cfg(not(ritsu_model))]
 #[path = "../../ritsu/src/process.rs"]
 pub mod process;
@@ -42,6 +43,7 @@ pub mod supervise;
 mod sys;
 pub mod task;
 pub mod term;
+pub mod time;
 mod timers;
 #[cfg(not(ritsu_model))]
 pub mod udp;
@@ -50,10 +52,6 @@ pub mod unix;
 mod waiters;
 
 /// For the unit tests of the files of `ritsu`.
-#[cfg(all(test, not(ritsu_model)))]
-mod time {
-    pub(crate) use crate::base::timeout;
-}
 #[cfg(all(test, not(ritsu_model)))]
 struct LocalExecutor(runtime::Runtime);
 #[cfg(all(test, not(ritsu_model)))]

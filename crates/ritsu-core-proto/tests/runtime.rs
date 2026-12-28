@@ -1,7 +1,7 @@
 //! The scheduler with threads of the operating system.
 use ritsu_core_proto::{
     local::spawn_local,
-    runtime::{block_on, Builder, Runtime, Spawner, Stuck},
+    runtime::{block_on, Builder, Runtime, Spawner},
     scope::{Limits, Scope},
     task::JoinError,
 };
@@ -213,7 +213,6 @@ fn a_stuck_worker_is_reported_and_its_tasks_still_end() {
         let limit = Duration::from_millis(if cfg!(miri) { 5000 } else { 300 });
         let error = runtime.shutdown(limit).unwrap_err();
         assert_eq!(error.workers.len(), 1);
-        assert_ne!(error, Stuck { workers: vec![] });
         release.send(()).unwrap();
         assert!(matches!(block_on(stuck), Err(JoinError::Cancelled)));
         for task in sleeping {

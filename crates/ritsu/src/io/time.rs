@@ -25,6 +25,9 @@ pub(super) mod deadlines;
 #[path = "test_clock.rs"]
 mod test_clock;
 #[cfg(feature = "test-clock")]
+#[cfg_attr(not(feature = "internals"), allow(unused_imports))]
+pub use test_clock::Others;
+#[cfg(feature = "test-clock")]
 pub(super) use test_clock::Source;
 #[cfg(feature = "test-clock")]
 pub use test_clock::{AutoAdvanceHold, TestClock};
