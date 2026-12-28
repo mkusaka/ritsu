@@ -34,6 +34,19 @@ The numbers are the speed against one worker, one for each job.
   core sent 3.8 million replies a second then, Tokio 2.5 million.
 - Every core gets slower in spawn and join when all workers do it. 16 workers of the new
   core finish half as many as one alone. The locks do not explain it.
+- **The list of workers explains a part of that.** `Spawner::current` counted a reference to one list that all workers
+  share, for each spawn. On free runners, spawn and join with a task on each worker, 11 rounds on each host, as the
+  ratio of the speed with a list for each worker to the speed before:
+
+  | | 2 workers | 4 workers |
+  | --- | ---: | ---: |
+  | Neoverse-N2, four whole cores, four hosts | 1.57, 1.72, 1.64, 1.55 | **1.64, 1.57, 1.65, 1.55** |
+  | AMD EPYC, two cores with two threads, four hosts | 1.40, 1.19, 1.30, 0.93 | 1.15, 1.24, 1.11, 1.17 |
+
+  Four whole cores together had 0.85 to 1.03 of the speed of one before, and 1.52 to 1.79 with it. The limit of 15% in 9 of 11 rounds,
+  fixed before, is met on all four hosts with whole cores and on two of the others. So most of the way to 4 is still unexplained. It is
+  not the allocator, which reaches 3.97, and not that the counters of two workers share a cache line: to separate
+  them gave 0.89, 1.19, 1.03 and 1.01.
 - Against Tokio the new core needs 5% to 7% more CPU for a reply with 8 and 12
   workers, and its p99 is 1.7 to 1.9 times as long.
 - **The shared word of offers is written too often** by the rule: for 1.7% to 4.0% of the

@@ -207,6 +207,7 @@ row itself only when new evidence confirms or refines it.
 | 0173 | 2026-12-29 | Offer `recv_many` with one retry ticket per batch | adopted | With eight senders and one receiver it cuts state lock acquisitions from 3,344 to 1,125 per 1,000 messages, but saves none with one of each and adds 287 with eight of each, so leave `recv` alone. | [counts](fair-queue.md#receiving-several-values) |
 | 0174 | 2026-12-29 | The new core ends as a scope around all its tasks: each worker's list refuses first, the caller waits for each list to be empty, and only then is anything cancelled | adopted | A counter of all tasks would cost each spawn, and with another order a spawn that waits gets the place of a cancelled task. | [shutdown](task-core-prototype.md#shutdown) |
 | 0175 | 2026-12-29 | At the end of the new core a thread of its own calls those who still wait, and the end of a task calls its joiner before anybody else | adopted | A waker can block for any time, and the first worker that ends or the caller would then exceed the limit, or nobody would call if all workers are stuck. | [code that blocks](task-core-prototype.md#code-of-a-user-can-block) |
+| 0176 | 2026-12-29 | New core: each worker has its own copy of the list of workers | adopted | A spawn counted a reference to one list that all workers share, and four whole cores spawned 1.55 to 1.65 times as much without it; the interface stays as it is. | [measurement](multicore.md#what-more-workers-gain) |
 
 ## Sources that disagree
 

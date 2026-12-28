@@ -270,7 +270,7 @@ pub(crate) struct Shared {
     seats: Option<std::sync::Arc<Room>>,
 }
 
-/// All workers of a runtime. Loom has no `Arc` of a slice.
+/// All workers of a runtime, in any order. Loom has no `Arc` of a slice.
 type Homes = std::sync::Arc<[Arc<Home>]>;
 
 /// What a worker keeps for itself.
@@ -1835,7 +1835,12 @@ impl Builder {
             threads: Vec::new(),
         };
         for (home, me) in homes.iter().zip(places) {
-            let current = (home.clone(), homes.clone(), me);
+            // Each worker has a list of its own, which begins with its own home. `Spawner::current`
+            // counts a reference to it for each spawn, and with one list for all of them four
+            // workers together spawned no more than one. See docs/multicore.md.
+            let (before, from) = homes.split_at(home.worker);
+            let own: Homes = from.iter().chain(before).cloned().collect();
+            let current = (home.clone(), own, me);
             let name = format!("{}-{}", self.name, home.worker);
             let thread = sys::thread::Builder::new()
                 .name(name)
