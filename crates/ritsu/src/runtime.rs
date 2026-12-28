@@ -133,18 +133,30 @@ type Shard = Arc<SharedInbox>;
 // A reservation covers the inbox, run queue, and waiting or running future.
 struct Reservation(Weak<SharedInbox>);
 
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        if let Some(shard) = self.0.upgrade() {
-            if shard.returns.publish() {
-                let waiter = shard.lock().unwrap().waiter.take();
-                if let Some(waker) = waiter {
-                    waker.wake();
-                }
+impl Reservation {
+    // Free the place. From here on a submission can take it. Whoever waits for
+    // one hears of it when the returned value is dropped.
+    fn free(self) -> Option<Freed> {
+        let shard = self.0.upgrade()?;
+        if shard.returns.publish() {
+            let waiter = shard.lock().unwrap().waiter.take();
+            if let Some(waker) = waiter {
+                waker.wake();
             }
-            shard.vacancy.released();
-            shard.pinned.offered();
         }
+        Some(Freed(shard))
+    }
+}
+
+// Tells whoever waits for a place, also when a panic drops it. Their wakers are
+// code of the user and can block, so nobody else may wait for this thread.
+struct Freed(Shard);
+
+impl Drop for Freed {
+    fn drop(&mut self) {
+        let Self(shard) = self;
+        shard.vacancy.released();
+        shard.pinned.offered();
     }
 }
 
@@ -171,9 +183,11 @@ impl<F: Future, O: Observer> Submitted<F, O> {
         let this = self.project();
         let outcome = panics.outcome(value);
         let clean = panics.keeps_result(destroy(this.payload));
-        drop(this.reservation.take());
+        // Whoever has the result can use the place at once.
+        let freed = this.reservation.take().and_then(Reservation::free);
         let (result, rejected) = after_cleanup(outcome, Err(panics.reason()), clean);
         this.result.resolve(result);
+        drop(freed);
         discard(rejected);
         discard(panics);
     }
@@ -787,6 +801,11 @@ fn drive(owner: Owner, id: usize, pool: Option<Spawner>, driver: Option<Driver>)
 }
 
 /// A fixed set of worker threads. Started tasks stay on their owner.
+///
+/// Some threads serve the whole process: one for sockets and one for timers that are used outside
+/// of a runtime, and one for child processes. The first also helps the blocked workers of every
+/// runtime. **So a [`Waker`](std::task::Waker) of your own must not block.** One that does can hold up
+/// other runtimes too.
 pub struct Runtime {
     spawner: Spawner,
     threads: Vec<JoinHandle<()>>,
@@ -1053,7 +1072,7 @@ mod tests {
     use super::{Bits, WORD};
 
     #[test]
-    fn reservation_drop_bypasses_busy_inbox_without_armed_thief() {
+    fn a_freed_place_bypasses_busy_inbox_without_armed_thief() {
         use super::{Arc, Reservation, Shard};
         let shard = Shard::default();
         let mut guard = shard.lock().unwrap();
@@ -1061,7 +1080,7 @@ mod tests {
         let reservation = Reservation(Arc::downgrade(&shard));
         let (send, recv) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            drop(reservation);
+            drop(reservation.free());
             let _ = send.send(());
         });
         let completed = recv.recv_timeout(std::time::Duration::from_secs(5));

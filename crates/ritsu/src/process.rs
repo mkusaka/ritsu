@@ -671,6 +671,9 @@ impl Child {
     /// block on a full pipe forever. Cancellation loses nothing else. Call
     /// this again or use any other method. Later calls return the same
     /// status.
+    ///
+    /// One thread wakes everybody who waits for a child in this process. So
+    /// a waker of your own that blocks holds up the others.
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         self.stdin = None;
         loop {

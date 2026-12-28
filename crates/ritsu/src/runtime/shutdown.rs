@@ -246,6 +246,9 @@ impl Runtime {
 
     /// Close admission and cancel outstanding work without waiting.
     ///
+    /// Wakers of tasks waiting in [`Spawner::spawn_wait`](super::Spawner::spawn_wait)
+    /// run on this thread, so one that blocks holds up this call.
+    ///
     /// Every worker thread is detached and stops as described for abandoned
     /// workers in [`Self::shutdown_timeout`]. Use this to dispose of a runtime
     /// inside an async task, where the other forms would block a worker.

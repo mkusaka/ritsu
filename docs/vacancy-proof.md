@@ -9,7 +9,7 @@ under `crates/ritsu`. It also imports
 the fleet, return handshake, admission links and raw allocation proofs.
 Keep the physical and terminal modules and their mutation checks when
 relocating these files. The retry loop takes the target scan from `Spawner::submit`
-and the paired notifications from `Reservation::drop`.
+and the paired notifications from `Freed::drop`.
 
 ## Feasibility
 
@@ -408,6 +408,12 @@ task whose released record still owes a result, `release_interval`
 allows arbitrary enabled interference from other jobs, requests and
 closures. Resolving the old pair after a replacement acquired the credit
 preserves the replacement's record and every worker's inbox.
+
+Since 2026-12-29 every task ends like this: `Reservation::free` returns the credit, the result
+is published, and dropping `Freed` notifies the two lines. Before that the lines came before the
+result. The claims have not changed. The script joins the two parts for the
+client of the credits and checks their order in `Submitted::settle`. It does not prove that
+nothing of the user runs before the result. A [test](../crates/ritsu/tests/spawn.rs) with a waker that blocks does that.
 
 ## Conditional FIFO service
 

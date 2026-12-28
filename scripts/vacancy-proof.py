@@ -225,8 +225,7 @@ def fleet_bridge():
     client = change(client, '// SIGNAL_COMMIT', cut + enqueue + ';} effect')
     dispatch = CRATE / 'src/dispatch_steps.rs'
     client = change(client, '// DISPATCH_MODULE', f'#[path = "{dispatch}"] mod dispatch_steps;')
-    release = body(SPAWN, 'impl Drop for Reservation {', '\n}')
-    release = body(release, 'if let Some(shard) = self.0.upgrade() {', 'shard.vacancy.released();')
+    release = body(SPAWN, 'let shard = self.0.upgrade()?;', 'Some(Freed(shard))')
     release = change(release, 'if shard.returns.publish() {', 'if asked {')
     release = change(release, 'shard.lock().unwrap().waiter.take()', 'inbox.waiter.take()')
     release = change(release, 'waker.wake();', 'return Some(waker);')
@@ -354,18 +353,21 @@ def terminal_client():
                   '\n    }')
     settle = change(settle, 'let this = self.project();', '')
     check(settle, 'let clean=panics.keeps_result(destroy(this.payload));'
-          'drop(this.reservation.take());let(result,rejected)=after_cleanup(outcome,Err(panics.reason()),clean);'
-          'this.result.resolve(result);discard(rejected);discard(panics);')
+          'let freed=this.reservation.take().and_then(Reservation::free);'
+          'let(result,rejected)=after_cleanup(outcome,Err(panics.reason()),clean);'
+          'this.result.resolve(result);drop(freed);discard(rejected);discard(panics);')
+    # Freed owns the two notifications and no credit. See RELEASE_LINES and CREDIT_RELEASE.
+    settle = change(settle, 'drop(freed);', '')
     settle = change(settle, 'destroy(this.payload)', 'destruction')
     # The closed fleet returned the release token. Check the same
     # cleanup and error choice with no prior user poll or worker wake.
     closed = split(settle, 'this.result.resolve(result);')[0]
-    closed = change(closed, 'drop(this.reservation.take());', '')
+    closed = change(closed, 'let freed = this.reservation.take().and_then(Reservation::free);', '')
     closed = change(closed, 'let clean = panics.keeps_result(destruction);',
                     'let (body,allocation)=storage.clear(Ghost(original));'
                     'let clean=panics.keeps_result(destruction);allocation.reclaim();')
     client = change(client, '// CLOSE_SETTLE', closed)
-    settle = change(settle, 'drop(this.reservation.take());',
+    settle = change(settle, 'let freed = this.reservation.take().and_then(Reservation::free);',
                     'let (credit,armed)=crate::live::post(false); credit.drain(live);')
     settle = change(settle, 'this.result.resolve(result);',
                     'let ghost expected=result;let wrapped=enclose(result);'
@@ -580,10 +582,11 @@ def project():
     settle = body(SPAWN, 'fn settle(self: Pin<&mut Self>, mut panics: Panics, value: Option<F::Output>) {',
                   '\n    }')
     settle = change(settle, 'let this = self.project();', '')
+    settle = change(settle, 'drop(freed);', '')
     settle = change(settle, 'let outcome = panics.outcome(value);', 'let outcome=Err::<(),u64>(job.2);')
     settle = change(settle, 'let clean = panics.keeps_result(destroy(this.payload));',
                     'let retired=payload.take().unwrap();')
-    settle = change(settle, 'drop(this.reservation.take());',
+    settle = change(settle, 'let freed = this.reservation.take().and_then(Reservation::free);',
                     'let credit=reservation.take().unwrap();'
                     'let (posted,asked)=pending.add(Ghost(prior_count));')
     settle = change(settle, 'let (result, rejected) = after_cleanup(outcome, Err(panics.reason()), clean);',
@@ -593,8 +596,9 @@ def project():
     settle = change(settle, 'discard(rejected);', '')
     settle = change(settle, 'discard(panics);', '')
     code = change(code, '// SETTLE_CANCELLED', settle)
-    release = body(SPAWN, 'impl Drop for Reservation {', '\n}')
-    release = body(release, 'if let Some(shard) = self.0.upgrade() {', '\n        }')
+    # The result is published between the two parts. It touches neither the credit nor a line.
+    release = body(SPAWN, 'let shard = self.0.upgrade()?;', 'Some(Freed(shard))')
+    release += body(SPAWN, 'let Self(shard) = self;', '\n    }')
     release = change(release, 'if shard.returns.publish() {',
                      'let (credit,asked)=live::post(armed); let mut owner=None; if asked {')
     release = change(release, 'let waiter = shard.lock().unwrap().waiter.take();',

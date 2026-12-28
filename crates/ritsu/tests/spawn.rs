@@ -137,6 +137,15 @@ impl Parent {
     }
 }
 
+// A waiter is woken just after the result can be seen.
+fn eventually<T: PartialEq + std::fmt::Debug>(read: impl Fn() -> T, expected: T) {
+    let end = std::time::Instant::now() + LIMIT;
+    while read() != expected && std::time::Instant::now() < end {
+        thread::yield_now();
+    }
+    assert_eq!(read(), expected);
+}
+
 // Block the only worker so that no capacity returns until told to.
 struct Held {
     release: mpsc::Sender<()>,
@@ -180,10 +189,10 @@ fn a_released_slot_wakes_the_oldest_waiter_and_a_dropped_one_passes_it_on() {
             drop(waits[1].take());
             assert_eq!(Arc::strong_count(&marker), 3);
             held.finish();
-            // Capacity returns, and so wakes, before the join is visible.
-            assert_eq!(parents.each_ref().map(|p| p.wakes()), [1, 0, 0]);
+            // Capacity returns before the join is visible, and wakes the oldest.
+            eventually(|| parents.each_ref().map(|p| p.wakes()), [1, 0, 0]);
             drop(waits[0].take());
-            assert_eq!(parents.each_ref().map(|p| p.wakes()), [1, 0, 1]);
+            eventually(|| parents.each_ref().map(|p| p.wakes()), [1, 0, 1]);
             let Poll::Ready(task) = parents[2].poll(waits[2].as_mut().unwrap().as_mut()) else {
                 panic!("a free slot was refused");
             };
@@ -210,7 +219,7 @@ fn a_failed_attempt_keeps_its_place() {
             let held = Held::new(&rt);
             assert!(first.poll(a.as_mut()).is_pending());
             held.finish();
-            assert_eq!((first.wakes(), second.wakes()), (2, 0));
+            eventually(|| (first.wakes(), second.wakes()), (2, 0));
         }
     });
 }
@@ -392,7 +401,7 @@ fn a_detached_task_finishes_and_its_result_is_discarded_in_isolation() {
                 assert_ne!(owner, thread::current().id());
                 let next = ex.run_until(rt.spawn_wait(async { thread::current().id() }));
                 assert_eq!(ex.run_until(next.unwrap()), Ok(owner));
-                assert_eq!(parent.wakes(), 0);
+                eventually(|| parent.wakes(), 0);
             }
             // Detaching a finished task discards its result here.
             let (send, received) = mpsc::channel();
@@ -522,17 +531,17 @@ fn a_slot_wakes_only_waiters_able_to_use_it() {
 
             // Both kinds of waiter hear of the slot, but not the other worker.
             release(held[1].take().unwrap());
-            assert_eq!(wakes(), [0, 1, 0, 1]);
+            eventually(wakes, [0, 1, 0, 1]);
             // The loser keeps its place and is told again.
             held[1] = Some(hold(1));
             assert!(parents[1].poll(fixed[1].as_mut()).is_pending());
             assert!(parents[3].poll(any.as_mut()).is_pending());
             release(held[1].take().unwrap());
-            assert_eq!(wakes(), [0, 2, 0, 2]);
+            eventually(wakes, [0, 2, 0, 2]);
             // A departing waiter passes the slot on within its line.
             let [zero, one] = fixed;
             drop(one);
-            assert_eq!(wakes(), [0, 2, 1, 2]);
+            eventually(wakes, [0, 2, 1, 2]);
             let Poll::Ready(task) = parents[2].poll(preferred.as_mut()) else {
                 panic!("a free slot was refused");
             };
@@ -541,7 +550,7 @@ fn a_slot_wakes_only_waiters_able_to_use_it() {
 
             // Shutdown answers waiters of either kind.
             rt.shutdown();
-            assert_eq!(parents[0].wakes(), 1);
+            eventually(|| parents[0].wakes(), 1);
             let error = ex.run_until(zero).unwrap_err();
             recover_closed(error);
             assert_eq!(Arc::strong_count(&marker), 1);
@@ -711,7 +720,7 @@ fn graceful_close_allows_synchronous_rescan_inside_the_detached_batch() {
 
             rt.shutdown_graceful(Duration::ZERO, LIMIT).unwrap();
             let parent = delivered.try_recv().unwrap();
-            assert_eq!(parent.wakes(), 0);
+            eventually(|| parent.wakes(), 0);
             assert_eq!(Arc::strong_count(&marker), 1);
             drop((held, earlier));
         }
@@ -848,7 +857,7 @@ fn transfer_callback(end: TransferEnd) {
                 // before we try to upgrade the escaped handle again.
                 exited.recv_timeout(LIMIT).unwrap();
                 abort.abort();
-                assert_eq!(parent.wakes(), 0);
+                eventually(|| parent.wakes(), 0);
                 assert!(cleaned.try_recv().is_err());
             } else {
                 release.send(()).unwrap();
@@ -905,7 +914,7 @@ fn replacing_an_observer_can_close_admission_before_the_retry() {
                 let Poll::Ready(Err(error)) = next.poll(wait.as_mut()) else {
                     panic!("a close during registration must prevent another wait");
                 };
-                assert_eq!(next.wakes(), 1);
+                eventually(|| next.wakes(), 1);
                 assert!(error.is_closed());
                 let ex = LocalExecutor::new();
                 let Token(value) = ex.run_until(error.into_inner());
@@ -972,7 +981,7 @@ fn a_release_during_registration_forwards_the_selected_retry() {
             };
             // Its registration is already gone, so ticket drop must
             // forward to the younger observer despite successful submit.
-            assert_eq!(younger.wakes(), 1);
+            eventually(|| younger.wakes(), 1);
             assert!(younger.poll(later.as_mut()).is_pending());
             job.abort();
             assert!(rt.block_on(job).unwrap_err().is_cancelled());
@@ -1032,7 +1041,7 @@ fn stale_wakes_and_abort_handles_cannot_reclaim_a_reused_seat() {
 }
 
 #[test]
-fn a_release_callback_can_refill_the_lane_before_the_old_join_settles() {
+fn a_release_callback_can_refill_the_lane_after_the_old_join_settled() {
     bounded(|| {
         for start in runtimes::ALL {
             let rt = start(1, 1).unwrap();
@@ -1052,9 +1061,9 @@ fn a_release_callback_can_refill_the_lane_before_the_old_join_settles() {
             let (done, delivered) = mpsc::channel();
             let observer = parent.clone();
             let action = move || {
-                let pending = observer.poll(Pin::new(&mut old)).is_pending();
+                let old = observer.poll(Pin::new(&mut old));
                 let job = spawner.spawn(async { 41 }).map_err(|error| error.kind());
-                done.send((pending, old, job)).unwrap();
+                done.send((old, job)).unwrap();
             };
             let repoll = Repoll(std::sync::Mutex::new(Some(Box::new(action))));
             let wake = Waker::from(Arc::new(repoll));
@@ -1064,9 +1073,8 @@ fn a_release_callback_can_refill_the_lane_before_the_old_join_settles() {
                 .poll(&mut Context::from_waker(&wake))
                 .is_pending());
             abort.abort();
-            let (unsettled, old, next) = delivered.recv_timeout(LIMIT).unwrap();
-            assert!(unsettled);
-            assert!(rt.block_on(old).unwrap_err().is_cancelled());
+            let (old, next) = delivered.recv_timeout(LIMIT).unwrap();
+            assert!(matches!(old, Poll::Ready(Err(error)) if error.is_cancelled()));
             assert_eq!(rt.block_on(next.unwrap()).unwrap(), 41);
         }
     });
@@ -1092,8 +1100,8 @@ fn panicking_observers_cannot_strand_the_next_waiter() {
             assert!(chosen.poll(second.as_mut()).is_pending());
             assert!(later.poll(third.as_mut()).is_pending());
             held.finish();
-            assert_eq!(chosen.wakes(), 1);
-            assert_eq!(later.wakes(), 0);
+            eventually(|| chosen.wakes(), 1);
+            eventually(|| later.wakes(), 0);
             let task = rt.block_on(second).unwrap();
             assert_eq!(rt.block_on(task).unwrap(), 7);
         }
@@ -1130,8 +1138,8 @@ fn panic_recovery_skips_a_ticket_rearmed_inside_its_own_callback() {
             }));
             held.finish();
             let (guard, first) = received.recv_timeout(LIMIT).unwrap();
-            assert_eq!(replacement.wakes(), 0);
-            assert_eq!(chosen.wakes(), 1);
+            eventually(|| replacement.wakes(), 0);
+            eventually(|| chosen.wakes(), 1);
             drop(first);
             guard.abort();
             assert!(rt.block_on(guard).unwrap_err().is_cancelled());
@@ -1184,8 +1192,8 @@ fn pinned_reentry_can_cancel_before_the_owner_dispatches() {
             assert!(rt.block_on(task).unwrap_err().is_cancelled());
             assert_eq!(Arc::strong_count(&marker), 1);
             assert_eq!(polls.load(Ordering::SeqCst), 0);
-            assert_eq!(replacement.wakes(), 0);
-            assert_eq!(later.wakes(), 1);
+            eventually(|| replacement.wakes(), 0);
+            eventually(|| later.wakes(), 1);
             let successor = rt.block_on(second).unwrap();
             assert_eq!(rt.block_on(successor).unwrap(), 73);
         }
@@ -1223,25 +1231,24 @@ fn ready_with_abort(during_refill: bool) {
             let (entered, active) = mpsc::channel();
             let (sent, delivered) = mpsc::channel();
             let action = move || {
-                assert!(parent.poll(Pin::new(&mut old)).is_pending());
                 let next = owner
                     .spawn_on(0, async move {
                         entered.send(()).unwrap();
                         pending::<()>().await;
                     })
                     .unwrap();
-                // The cell is occupied again, but the previous poll
-                // has not published its result to the old handle yet.
+                // The cell is occupied again. The previous poll has
+                // published its result, but it has not returned yet.
                 inside.wake_by_ref();
                 inside.wake();
                 if during_refill {
-                    // The worker has returned its credit, but the original
-                    // join has not yet observed Ready. Only the old wake
-                    // registration may be disarmed.
+                    // An abort of the finished task must not reach the new one.
                     old.abort_handle().abort();
-                    assert!(parent.poll(Pin::new(&mut old)).is_pending());
                 }
-                sent.send((old, next)).unwrap();
+                let Poll::Ready(output) = parent.poll(Pin::new(&mut old)) else {
+                    panic!("the result comes before the wake");
+                };
+                sent.send((output, next)).unwrap();
             };
             let repoll = Repoll(std::sync::Mutex::new(Some(Box::new(action))));
             let wake = Waker::from(Arc::new(repoll));
@@ -1255,8 +1262,8 @@ fn ready_with_abort(during_refill: bool) {
                 abort.abort();
             }
             release.send(()).unwrap();
-            let (done, next) = delivered.recv_timeout(LIMIT).unwrap();
-            let output = rt.block_on(done).unwrap();
+            let (output, next) = delivered.recv_timeout(LIMIT).unwrap();
+            let output = output.unwrap();
             assert!(Arc::ptr_eq(&result, &output));
             active.recv_timeout(LIMIT).unwrap();
             stale.wake_by_ref();
@@ -1338,14 +1345,13 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
             }
             let owner = rt.spawner();
             let parent = Arc::<Parent>::default();
-            let probe = parent.clone();
+            assert!(parent.poll(Pin::new(&mut old)).is_pending());
             let mask = disposed.clone();
             let (send, recv) = mpsc::channel();
             let action = move || {
                 let next = owner.spawn_on(0, async { 19 }).unwrap();
                 old.abort_handle().abort();
                 stale.wake();
-                assert!(probe.poll(Pin::new(&mut old)).is_pending());
                 assert_eq!(mask.load(Ordering::SeqCst), 0);
                 let reply = if matches!(when, Observation::Before) {
                     drop(old);
@@ -1364,10 +1370,10 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
                 .is_pending());
             release.send(()).unwrap();
             let (old, next) = recv.recv_timeout(LIMIT).unwrap();
-            // The single worker must finish publication before polling
-            // the replacement. The observer cannot race the check below.
+            // The single worker disposes of the rest before it polls the next
+            // one, so that cannot race the checks below.
             assert_eq!(rt.block_on(next).unwrap(), 19);
-            assert_eq!(parent.wakes(), usize::from(old.is_some()));
+            assert_eq!(parent.wakes(), 1);
             let total = if cancel { 2 } else { 3 };
             if let Some(done) = old {
                 let primary = if fail_poll { 1 } else { 2 };
@@ -1434,7 +1440,7 @@ fn busy_abort_and_stale_wakes_across_detached_relay_delivery() {
             let caller = thread::current().id();
             let expected = if before { owner } else { caller };
             assert_eq!(disposed.recv_timeout(LIMIT).unwrap(), expected);
-            assert_eq!(parent.wakes(), usize::from(!before));
+            eventually(|| parent.wakes(), usize::from(!before));
             assert_eq!(Arc::strong_count(&parent), 1);
 
             let replacement = rt.spawn(pending::<()>()).unwrap();
@@ -1506,8 +1512,8 @@ fn busy_abort_and_stale_wakes_from_retiring_a_join_observer() {
             let next = rt.block_on(rt.spawn_wait(async {})).unwrap();
             rt.block_on(next).unwrap();
             stale.wake();
-            assert_eq!(retired.wakes(), 0);
-            assert_eq!(second.wakes(), 1);
+            eventually(|| retired.wakes(), 0);
+            eventually(|| second.wakes(), 1);
             assert_eq!(Arc::strong_count(&second), 1);
             assert!(rt.block_on(task).unwrap_err().is_cancelled());
         }
@@ -1560,8 +1566,8 @@ fn graceful_close_attempts_every_detached_observer_despite_reentrant_withdrawal(
         rt.shutdown_graceful(Duration::ZERO, LIMIT).unwrap();
         assert_eq!(Arc::strong_count(&marker), 7);
         for (first, last, withdrawn, tail) in batches {
-            assert_eq!(withdrawn.wakes(), 1);
-            assert_eq!(tail.wakes(), 1);
+            eventually(|| withdrawn.wakes(), 1);
+            eventually(|| tail.wakes(), 1);
             for request in [first, last] {
                 let Token(value) = LocalExecutor::new().run_until(request);
                 assert!(Arc::ptr_eq(&value, &marker));
@@ -1617,12 +1623,12 @@ fn failed_release_observes_the_latest_binding_inside_its_ticket_limit() {
             }));
             held.finish();
             let (guard, retained, late, current, newcomer) = receive.recv_timeout(LIMIT).unwrap();
-            assert_eq!(stale.wakes(), 0);
+            eventually(|| stale.wakes(), 0);
             assert_eq!(Arc::strong_count(&stale), 1);
-            assert_eq!(current.wakes(), usize::from(keep));
-            assert_eq!(newcomer.wakes(), 0);
+            eventually(|| current.wakes(), usize::from(keep));
+            eventually(|| newcomer.wakes(), 0);
             drop(retained);
-            assert_eq!(newcomer.wakes(), usize::from(keep));
+            eventually(|| newcomer.wakes(), usize::from(keep));
             drop((first, late));
             guard.abort();
             assert!(rt.block_on(guard).unwrap_err().is_cancelled());
@@ -1757,7 +1763,7 @@ fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
         assert_eq!(polls.load(Ordering::SeqCst), 0);
         for (id, task, drops, parent, marker) in pinned {
             assert_eq!(drops.load(Ordering::SeqCst), 1);
-            assert_eq!(parent.wakes(), usize::from(id != 1 && task.is_some()));
+            eventually(|| parent.wakes(), usize::from(id != 1 && task.is_some()));
             assert_eq!(Arc::strong_count(&parent), 1);
             if let Some(task) = task {
                 let error = ex.run_until(task).unwrap_err();
@@ -1814,18 +1820,18 @@ fn cancelled_group_admission_can_refill_before_the_forwarded_retry() {
             assert!(selected.poll(wait.as_mut()).is_pending());
             assert!(successor.poll(next.as_mut()).is_pending());
             held.finish();
-            assert_eq!((selected.wakes(), successor.wakes()), (1, 0));
+            eventually(|| (selected.wakes(), successor.wakes()), (1, 0));
         }
         let replacement = admitted.recv_timeout(LIMIT).unwrap();
         assert_eq!(group.len(), 1);
-        assert_eq!((selected.wakes(), successor.wakes()), (1, 1));
+        eventually(|| (selected.wakes(), successor.wakes()), (1, 1));
         // The forwarded notification is an opportunity to scan. The
         // cancelled future's destructor has already occupied that slot.
         assert!(successor.poll(next.as_mut()).is_pending());
         assert_eq!(Arc::strong_count(&marker), 2);
         replacement.abort();
         assert!(rt.block_on(replacement).unwrap_err().is_cancelled());
-        assert_eq!((selected.wakes(), successor.wakes()), (1, 2));
+        eventually(|| (selected.wakes(), successor.wakes()), (1, 2));
         let Poll::Ready(Ok(handle)) = successor.poll(next.as_mut()) else {
             panic!("successor did not reuse returned capacity");
         };
@@ -1932,7 +1938,7 @@ fn failed_release_observes_each_rearmed_ticket_once_in_order() {
             let parent = Arc::<Parent>::default();
             assert!(parent.poll(last.as_mut()).is_pending());
             held.finish();
-            assert_eq!(parent.wakes(), 1);
+            eventually(|| parent.wakes(), 1);
             let mut rearmed = Vec::new();
             let mut active = None;
             for expected in 0..3 {
@@ -1940,13 +1946,13 @@ fn failed_release_observes_each_rearmed_ticket_once_in_order() {
                 assert_eq!(id, expected);
                 assert_eq!(guard.is_some(), id == 0);
                 active = active.or(guard);
-                assert_eq!(current.wakes(), 0);
+                eventually(|| current.wakes(), 0);
                 rearmed.push((task, current));
             }
             // Dropping each selected waiter forwards exactly one signal.
             drop(last);
             for (task, current) in rearmed {
-                assert_eq!(current.wakes(), 1);
+                eventually(|| current.wakes(), 1);
                 drop(task);
             }
             let guard = active.unwrap();
@@ -1978,7 +1984,7 @@ fn repeated_return_bursts_refill_both_lines_without_releasing_the_survivor() {
                 victim.abort();
                 held.finish();
                 assert!(rt.block_on(victim).unwrap_err().is_cancelled());
-                assert_eq!((any.wakes(), fixed.wakes()), (1, 1));
+                eventually(|| (any.wakes(), fixed.wakes()), (1, 1));
                 let Poll::Ready(Ok(first)) = any.poll(general.as_mut()) else {
                     panic!("missing returned slot");
                 };
@@ -2078,4 +2084,65 @@ fn repeated_returns_route_both_saturated_thieves_to_the_blocked_owner() {
             assert_eq!(spawner.outstanding_on(worker), Some(0));
         }
     });
+}
+
+/// Stands still until the sender is dropped.
+struct Stops(mpsc::Sender<()>, std::sync::Mutex<mpsc::Receiver<()>>);
+impl Wake for Stops {
+    fn wake(self: Arc<Self>) {
+        self.0.send(()).unwrap();
+        let _ = self.1.lock().unwrap().recv();
+    }
+}
+
+#[test]
+fn a_waiter_whose_waker_blocks_does_not_hold_up_the_result_that_freed_the_slot() {
+    for start in runtimes::both() {
+        bounded(move || {
+            let rt = start(1, 1).unwrap();
+            let (go, gone) = mpsc::channel::<()>();
+            let task = rt
+                .spawn(async move {
+                    let _ = gone.recv();
+                    7
+                })
+                .unwrap();
+            let mut waiter = std::pin::pin!(rt.spawn_wait(async {}));
+            let (called, calls) = mpsc::channel();
+            let (open, gate) = mpsc::channel::<()>();
+            let waker = Waker::from(Arc::new(Stops(called, gate.into())));
+            assert!(waiter
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            drop(go);
+            calls.recv().unwrap();
+            // The waker stands still now, and does until `open` is dropped.
+            let (done, result) = mpsc::channel();
+            let join = thread::spawn(move || {
+                done.send(LocalExecutor::new().run_until(task).unwrap())
+                    .unwrap()
+            });
+            let result = result.recv_timeout(Duration::from_secs(5));
+            drop(open);
+            join.join().unwrap();
+            assert_eq!(result, Ok(7));
+        });
+    }
+}
+
+#[test]
+fn whoever_has_the_result_can_use_the_slot() {
+    for start in runtimes::both() {
+        bounded(move || {
+            let rt = start(1, 1).unwrap();
+            LocalExecutor::new().run_until(async {
+                for i in 0..2_000 {
+                    // The runtime is full with one task.
+                    let task = rt.spawn(async move { i }).expect("the slot is free again");
+                    assert_eq!(task.await, Ok(i));
+                }
+            });
+        });
+    }
 }

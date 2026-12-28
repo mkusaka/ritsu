@@ -123,7 +123,7 @@ direct  crates/ritsu/src/process.rs launch
 direct  crates/ritsu/src/runtime.rs clear
 direct  crates/ritsu/src/runtime.rs close
 direct  crates/ritsu/src/runtime.rs dispatch
-direct  crates/ritsu/src/runtime.rs drop
+direct  crates/ritsu/src/runtime.rs free
 direct  crates/ritsu/src/runtime.rs outstanding_on
 direct  crates/ritsu/src/runtime.rs set
 direct  crates/ritsu/src/runtime.rs spawn_observed

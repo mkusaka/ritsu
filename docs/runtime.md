@@ -104,7 +104,9 @@ assert_eq!(sum, 28);
 - The only error is Closed, and it returns the future. Dropping the wait
   drops the future unpolled. Nothing was submitted in either case.
 - One queue per runtime holds the waiters. Each released slot wakes the
-  oldest waiter still asleep. A woken waiter that fails keeps its place, and
+  oldest waiter still asleep, just after the result of the ended task can be
+  seen. The slot is free before that, so whoever has the result can submit the
+  next task at once. A woken waiter that fails keeps its place, and
   one that is dropped passes the wakeup on. Shutdown wakes everybody.
 - A wakeup is not a reservation. Another submission, including the first
   attempt of a new waiter, can take the slot. Waiting time is unbounded while
@@ -381,6 +383,22 @@ own:
 
 User code that runs on the waiting thread itself, such as a waker or a
 destructor, is outside of every limit.
+
+#### A waker must not block
+
+This concerns programs with wakers or executors of their own. The wakers of ritsu's tasks do not block. A waker runs on
+the thread that has the news, and that thread has other things to do. **So a waker should only set a flag, send to a channel
+with room or unpark a thread.** What stands still while one blocks:
+
+| The waker waits for | Stands still in ritsu | In Tokio 1.55.1, from its source |
+| --- | --- | --- |
+| A place, in spawn_wait | The worker whose task has just ended, with the tasks started on it. The result of that task is there already, and the place is free. Until 2026-12-29 its result waited too | A task limit is a Semaphore there. A permit inside of the future is released before the result is there, so the result waits |
+| A place, while the runtime shuts down | The caller, also of shutdown_background | No such line |
+| The exit of a child process | Every other wait for a child in the process, because one thread reaps them all | The sockets and timers of that runtime |
+| A socket or a timer in a worker | That worker. After 10 to 20 ms the reactor thread serves its sockets and timers | The sockets and timers of the whole runtime. Other runtimes go on |
+| A socket or a timer outside of a runtime, or in a LocalExecutor without a driver | All others of these: one thread serves the sockets and one the timers. **For sockets also the help for blocked workers, in every runtime of the process.** A runtime whose workers do not block goes on | Not possible without a runtime |
+| A job of the blocking pool, a file, a signal | One thread of the pool, or nothing | One thread of the pool, or the driver |
+| A result, in RemoteTask | The worker whose task has ended | The same |
 
 Tokio differs in these points:
 
