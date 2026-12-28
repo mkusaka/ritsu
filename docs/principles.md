@@ -1,0 +1,233 @@
+# Principles for many small tasks
+
+What faults of Ritsu, measurements and other systems have in common, and where else it may apply.
+Collected on 2026-12-29 for the owner. **Nothing here is a decision.** A change that follows from this page
+gets its own row in the [decision log](decisions.md).
+
+| | Principle | Kind |
+| --- | --- | --- |
+| 1 | [Let go of work before code of the user runs](#1-let-go-of-work-before-code-of-the-user-runs) | A promise breaks without it |
+| 2 | [Do not wait for the slowest of a group](#2-do-not-wait-for-the-slowest-of-a-group) | A promise breaks without it, or a latency |
+| 3 | [Try it in place, and hand over only what waits](#3-try-it-in-place-and-hand-over-only-what-waits) | Speed |
+| 4 | [Meet less often, and take more each time](#4-meet-less-often-and-take-more-each-time) | Speed |
+| 5 | [Let a measured signal set the amount](#5-let-a-measured-signal-set-the-amount) | Speed |
+| 6 | [Count who can run, not who exists](#6-count-who-can-run-not-who-exists) | Speed and progress |
+| 7 | [Go on early, and hold back only what others can see](#7-go-on-early-and-hold-back-only-what-others-can-see) | Speed |
+| 8 | [Spread what would happen at the same moment](#8-spread-what-would-happen-at-the-same-moment) | Latency, and honest measurements |
+
+**How to use them.** 1 and 2 belong into tests and proofs, because a fault there shows only when somebody is slow. The others are reasons
+to measure something. Each of them costs more than it gains in some load, see [where they fail](#where-they-fail).
+
+Words for the evidence: **shown** by a test or a measurement in Ritsu, **read** in the source of another system, **idea** without evidence here.
+
+## 1. Let go of work before code of the user runs
+
+A waker, a destructor and a poll can stop for any time. Whatever the thread still holds then stops as well.
+
+| Found in the new core at `77e2b9a9` | Evidence |
+| --- | --- |
+| A task that woke itself was kept in a variable while wakers ran. Nobody else could run it | Shown. One of 2, 3 or 6 ready tasks stood still in 15 of 15 runs |
+| `shutdown(5 ms)` took 1.5 s and returned success, because the last worker was listed as ended before it called wakers | Shown |
+| `shutdown` called the wakers of a full runtime on the thread of its caller | Shown in the simulation |
+| The result of a task reached its parent only after the waker of a stranger, who waited for a place in the full runtime | Shown. 1,504 ms with a waker of 1,500 ms |
+
+**Found by machine.** Random programs whose user code may stop anywhere, checked only against documented promises, find all four. The last two were not known before.
+A linear right to call user code, which is given up while work is hidden and for good when a worker has ended, makes Verus refuse
+the first two orders in a small model.
+
+**Elsewhere.** The marker of V8 has the same limit and says so: [work that is not published](https://github.com/v8/v8/blob/ad1a65ec399380e298e2f84ae6b04e574762cff8/src/heap/base/worklist.h#L59)
+from a local list is invisible to other threads (read).
+
+**Next places:** the loops of the present core that notify one source after the other, and every destructor that runs under a lock (idea).
+
+## 2. Do not wait for the slowest of a group
+
+A group is a good unit to start work, and a bad one to finish it.
+
+| Place | Now | Evidence |
+| --- | --- | --- |
+| [io_uring](uring.md) | The next operations start when all of the batch have ended | Shown. After one read of 1 s, a cached read that takes 60 to 80 µs takes 1 s |
+| `TcpStream::connect_any` | One address after the other, each up to its limit | Shown. 1.00 s and 2.00 s with one and two silent addresses and a limit of 1 s |
+| Wakers of one look at the events | One that blocks delays those behind it | Shown, and [known](task-core-queues.md#how-it-is-built) |
+
+A loop that refills each slot as soon as it is free, against one that waits for the whole batch, thousand cached reads of 4 KiB in a second:
+
+| Slow operations of 2 ms | Whole batch | Refill | Ratio on four hosts |
+| --- | ---: | ---: | ---: |
+| None | 906 to 1,182 | 906 to 1,166 | 0.96 to 1.04 |
+| 0.1% | 317 to 375 | 779 to 1,220 | **2.46 to 3.42** |
+
+- The loops are small programs and not the driver of Ritsu. Its proofs speak about whole batches, so they are the larger part of such a change.
+- On the disks of the runners both reach the limit of the machine, about 20,000 reads/s. That says nothing.
+
+**Elsewhere.** A [study of io_uring in databases](https://arxiv.org/pdf/2512.04859) refills as well and flushes early if few operations are pending (read). For `connect_any`
+the known answer is Happy Eyeballs, [RFC 8305](https://www.rfc-editor.org/rfc/rfc8305): start the next address after a short delay and keep the first.
+
+## 3. Try it in place, and hand over only what waits
+
+A handover costs a queue, a wake and often another thread. Many operations would have been ready at once.
+
+| Operation | Handed over | In place | Evidence |
+| --- | ---: | ---: | --- |
+| Read 4 KiB of a file that is in memory | 15 to 17 µs | 0.3 to 0.6 µs | Shown on four hosts. The second value is only the system call, without an interface around it |
+| The same, not in memory | | 7 to 13 µs lost | Shown. So it pays from a third to a half of hits upwards |
+| Start a task that never waits, and join it | 2,231 instructions | 413 | Shown for a trial without scopes, abort and panics. The real difference is smaller |
+| The same for a task that waits once | 2,631 instructions | 2,318 | The same |
+
+**A warning from Tokio.** Version 1.6.0 read files like this, with `preadv2` and `RWF_NOWAIT`. [Version 1.6.1 took it back](https://github.com/tokio-rs/tokio/blob/master/tokio/CHANGELOG.md)
+after two weeks: on some kernels, 5.10 among them, a read that was only partly in memory [looked like the end of the file](https://github.com/tokio-rs/tokio/issues/3803). So:
+
+- Only a full read counts. After anything shorter, zero included, the ordinary path reads again from the same offset.
+- It is tested with files that are partly in memory, and stops trying after a few misses in a row.
+- A large read would copy for long on a worker. It needs an upper limit.
+
+**Elsewhere** (read):
+
+- Deno [polls each operation once](https://github.com/denoland/deno/blob/5dc81de6790f4e801eb44cc78f2a313ed11b31f7/libs/core/runtime/op_driver/futures_unordered_driver.rs) when it is submitted and stores only what is pending. Its interface also has a lazy form.
+- `UNDISPATCHED` of Kotlin and async functions of C# run up to their first wait in the caller.
+- Chromium separates [a call that may block from one that will](https://github.com/chromium/chromium/blob/d15e666b76a19f3fa39ca97ff335910dcb0d4bb9/base/threading/scoped_blocking_call.h#L24). "May" is the case for trying first.
+
+**What stays different:** a task that starts in place delays its parent and does not run beside it. So it is a call of its own, and `spawn` keeps its meaning.
+
+**Next places:** metadata of files, and name resolution from a cache (idea).
+
+## 4. Meet less often, and take more each time
+
+| Place | Evidence |
+| --- | --- |
+| A receiver of a channel takes up to 32 values under one lock | Shown: 0.61 to 0.86 of the time for each message with 8 senders and 8 receivers. **1.02 to 1.15 with one of each on x64**, 0.81 to 0.83 on arm64 |
+| A worker gives the surplus of a batch to the shorter of two random queues, at once | A model: p99 of 539 µs with 0.05 foreign locks for each reply. The [shortest queue](task-core-queues.md) has 483 and 0.42, the present rule 1,648 |
+| All spawns count up and down on one shared `Arc` | Shown: with a list for each worker, four workers on four whole cores spawn 1.55 to 1.65 times as much (four hosts). It explains a part of why more workers do not spawn more |
+
+**Elsewhere** (read):
+
+- CockroachDB splits its Raft queue into [shards with workers of their own](https://github.com/cockroachdb/cockroach/blob/11147ab57483aac4cbd8bf18193ff0492f409db6/pkg/kv/kvserver/scheduler.go#L225), one of them for urgent ranges.
+- Pingora keeps the newest idle connections in a [small queue without a lock](https://github.com/cloudflare/pingora/blob/cdf55a0f6e9daa73f4814e11e0ca88ea8069b77d/pingora-pool/src/connection.rs#L101) before a locked map.
+- The thread pool of Bun lets [one waking thread wake the next](https://github.com/oven-sh/bun/blob/43ab102b1ac9af5b20e06553111791dacedea711/src/threading/ThreadPool.rs#L77), but has
+  [a second call that wakes all](https://github.com/oven-sh/bun/blob/43ab102b1ac9af5b20e06553111791dacedea711/src/threading/ThreadPool.rs#L735) for a few long jobs, since in a chain the last of n starts n wakes late.
+- Tokio's receiver has [`recv_many`](https://github.com/tokio-rs/tokio/blob/5b726c6fd0b058af3664fbbfd5fa20a75ebb73be/tokio/src/sync/mpsc/bounded.rs#L319), so the call has a known name and form.
+- Tokio lets [at most half of the workers search](https://github.com/tokio-rs/tokio/blob/5b726c6fd0b058af3664fbbfd5fa20a75ebb73be/tokio/src/runtime/scheduler/multi_thread/idle.rs#L110) for work at a time.
+- [ffwd](https://www.cs.uic.edu/~jakob/papers/sosp17_draft.pdf) sends operations to one thread that owns the data, in place of a lock.
+
+**Next places:** permits of a semaphore that are given back together, and a scoped start of n tasks that wakes n workers (idea).
+
+## 5. Let a measured signal set the amount
+
+A fixed batch is right for one load. What others adjust, and by what (read):
+
+| System | Adjusts | By |
+| --- | --- | --- |
+| [Tokio](https://github.com/tokio-rs/tokio/blob/5b726c6fd0b058af3664fbbfd5fa20a75ebb73be/tokio/src/runtime/scheduler/multi_thread/stats.rs#L33) | How many tasks run between two looks at the shared queue, 2 to 127 and 61 at first | A moving average of the time of a poll, for a look each 200 µs |
+| [blocking](https://github.com/smol-rs/blocking/blob/3886a395058267a2eb444be9f6f63425516b9ced/src/lib.rs) of smol | Threads for blocking work | A new one while more than five jobs wait for each idle thread |
+| [PostgreSQL](https://github.com/postgres/postgres/blob/3ad2af9495aa1e3ef924a23e0b5cd947e884d85c/src/backend/storage/aio/read_stream.c) | How far it reads ahead | Whether recent blocks were in memory and whether it had to wait |
+| [Umbra](https://db.in.tum.de/~kohn/papers/query-scheduling-sigmod21.pdf) | Rows in one piece of work | Measured speed, for pieces of 1 to 2 ms |
+| [CockroachDB](https://github.com/cockroachdb/cockroach/blob/11147ab57483aac4cbd8bf18193ff0492f409db6/pkg/util/admission/elastic_cpu_granter.go#L37) | CPU for background work | The p99 between ready and running, 1 ms. Down faster than up |
+| [CockroachDB](https://github.com/cockroachdb/cockroach/blob/11147ab57483aac4cbd8bf18193ff0492f409db6/pkg/util/admission/kv_slot_adjuster.go#L99) | Requests at once | Ready goroutines for each processor. Down from 32, up only below 16 |
+| [Prometheus](https://github.com/prometheus/prometheus/blob/af9983c9b63dba93ac6ae78f1bc2b806bce8aec5/storage/remote/queue_manager.go#L1903) | Parallel senders | Arrivals and time for each send. No change within 30%, and never down while it is behind |
+| [V8](https://github.com/v8/v8/blob/ad1a65ec399380e298e2f84ae6b04e574762cff8/src/heap/scavenger.cc#L1594) | Threads for a young collection | One for each MB, at most 8 |
+| [Linux](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/Documentation/networking/napi.rst#L352) | Interrupts of the network | None while `epoll_wait` finds events. They return when it finds none, or after a time as a safeguard |
+
+**The common shape of a control that does not swing:** two limits with a gap between them, a fast step to the safe side and slow ones back, a bound for both ends,
+and a safeguard that does not depend on the signal. The CockroachDB authors also chose [a raw signal over a smoothed one](https://github.com/cockroachdb/cockroach/blob/11147ab57483aac4cbd8bf18193ff0492f409db6/pkg/util/goschedstats/runnable.go#L36) where it has to be quick.
+
+**Next places:** how often a busy worker looks for events (0.38 looks for each reply with 5,000 connections against 0.03 in Tokio), how many workers take part in a small load,
+how many tasks a thief takes, and the size of an io_uring batch. The safeguard for the first is a separate limit for timers and for stuck workers.
+
+## 6. Count who can run, not who exists
+
+| System | How it knows that a thread is blocked (read) |
+| --- | --- |
+| [Linux work queues](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/Documentation/core-api/workqueue.rst#L123) | The scheduler tells the pool. Work starts only if nobody of that processor is running, and [long work stops to count](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/kernel/workqueue.c#L1586) |
+| Chromium | The code says so. "Will block" adds a thread at once, "may block" [after 1 s](https://github.com/chromium/chromium/blob/d15e666b76a19f3fa39ca97ff335910dcb0d4bb9/base/task/task_features.cc#L70) in the foreground |
+| MySQL thread pool | A query runs [longer than a limit](https://dev.mysql.com/doc/refman/8.0/en/thread-pool-operation.html), 60 ms by default |
+| Kotlin | The code says so. A thread returns its permit for the processor before blocking work |
+
+The design for [blocked workers](task-core-blocked.md) uses only time, 10 ms. **An idea to add:** a hint in the types, as in Chromium. A call that says "will block" could start a spare worker
+at once and need no guess. The time stays for code without the hint. That also reopens [0050](decisions.md), whose reason was that a started task could not leave its worker.
+
+The same view for a small load: a worker that is awake without work is not free capacity but cost.
+
+## 7. Go on early, and hold back only what others can see
+
+| System | What it does (read) |
+| --- | --- |
+| [workerd](https://github.com/cloudflare/workerd/blob/d414dccaea47e4ce00b4e9019739efab0c1120f6/src/workerd/io/io-gate.h#L18) (Durable Objects) | A write is confirmed to the program at once. Messages to the outside wait until it is on disk, and are never sent if it fails |
+| The same, [SQLite](https://github.com/cloudflare/workerd/blob/d414dccaea47e4ce00b4e9019739efab0c1120f6/src/workerd/io/actor-sqlite.h#L29) | Writes of one turn join one transaction, which nobody asked for |
+| [Bun](https://github.com/oven-sh/bun/blob/43ab102b1ac9af5b20e06553111791dacedea711/src/event_loop/DeferredTaskQueue.rs) | A streamed write goes out at the end of the turn, unless the buffer is full or the program flushes |
+
+**Next places** (idea): one flush for all responses that a connection produced in a turn, which HTTP/2 will need, and one `fsync` for all writers that wait for it, as group commit does.
+Neither may weaken what a completed call promises today.
+
+## 8. Spread what would happen at the same moment
+
+- Prometheus gives each target a [fixed offset in its interval](https://github.com/prometheus/prometheus/blob/af9983c9b63dba93ac6ae78f1bc2b806bce8aec5/scrape/target.go#L179) from a hash (read).
+- WebKit hands a contended lock over fairly only [after a random time](https://github.com/WebKit/WebKit/blob/be01776d5e608f82be1915d6fc9ce90eca13626d/Source/WTF/wtf/ParkingLot.cpp#L178), at most once in about 1 ms, and lets others pass in between (read).
+- The mutex of [async-lock](https://github.com/smol-rs/async-lock/blob/c51dd2792aa614b8600716ea4af9571791cee50f/src/mutex.rs#L22) of smol does the same with a limit: others may pass until a waiter has starved for 0.5 ms (read). It is safe code
+  on top of a listener, so the closest example.
+- **Our own case:** a load generator whose timer has steps of 1 ms sent bursts, and hid for days how single requests behave. A model whose bursts and patrol both had a period of
+  exactly 1 ms had the same fault (shown).
+
+**Next places** (idea): the first patrol of each worker, timers that many connections set with the same length, and a mutex that lets others pass for a bounded time. The last one gives up strict order,
+so it would be a type or a mode of its own.
+
+## Where they fail
+
+| Principle | Counterexample |
+| --- | --- |
+| 3 | Files that are rarely in memory lose 7 to 13 µs for each read. A long computation in place stops its parent |
+| 4 | Several values at once are slower for one sender and one receiver on x64. Batches of 128 writes raised their latency [from 12 to 201 µs](https://arxiv.org/pdf/2512.04859) in that study |
+| 5 | Each control adds a state. A wrong signal swings, and a proof has to hold for every value that it may choose |
+| Sharing work at all | [Pingora](https://github.com/cloudflare/pingora/blob/cdf55a0f6e9daa73f4814e11e0ca88ea8069b77d/pingora-runtime/src/lib.rs#L22) has a runtime without stealing, because stealing cost its load more than it gave. [InfluxDB](https://github.com/influxdata/influxdb/blob/185688a5a813016c0d26ec10abbad2ca770670ed/core/executor/src/lib.rs#L49) runs queries in a second runtime with low priority, so that long polls do not delay I/O |
+
+## What fits Ritsu
+
+Not everything here should be built. An idea fits if the answer to each question is yes:
+
+1. Does it remove a stall that users can meet, or a cost that a measurement in Ritsu has shown?
+2. Does it work in safe code, or with less unsafe code than now?
+3. Do the proofs keep their claims, with the new part as a pure function or a separate type?
+4. Does it leave the promises alone: strict order where it is documented, help within about 1 ms, cancellation that loses nothing?
+5. Is the ordinary case at most 3% worse?
+6. Does it replace a mechanism, or stand apart from the others? One more rule in the scheduler has to remove another one.
+
+**Take.** They fit as they are, and touch the scheduler little or not at all.
+
+| Order | Idea | From | Decided by |
+| --- | --- | --- | --- |
+| 1 | Tests and proofs for principle 1 | Our own faults | The simulation finds each fault again if it is put back |
+| 2 | Start the next address early in `connect_any` | RFC 8305 | One silent address costs less than 300 ms |
+| 3 | Refill the io_uring driver | Databases | A cached read beside one of 1 s stays below 1 ms. The proofs of the batch are the price |
+| 4 | A call that receives several values | Tokio's `recv_many` | The table of principle 4 on the final interface. The ordinary receive does not change |
+
+**Adapt.** The idea fits, its usual form does not.
+
+| Idea | From | What has to change |
+| --- | --- | --- |
+| Read files in place if they are in memory | Tokio 1.6.0 | Trust full reads only, give up after misses, limit the size, and test partly cached files on old kernels |
+| Start a task in place | Deno, Kotlin | A call of its own, with scopes, abort and panics. `spawn` stays |
+| Look for events by a measured interval | Tokio, Linux | It replaces the fixed 50 µs and 64 turns. Timers and stuck workers keep a limit of their own. CPU at least 5% lower with 5,000 connections |
+| Fewer workers for a small load | CockroachDB, Erlang | Decided with the lookout, as one design. A raw signal and two limits |
+| A hint for calls that will block | Chromium | Part of the design of spare workers, and optional |
+
+**Leave.** They conflict with a goal or solve a problem that Ritsu does not have.
+
+| Idea | From | Reason |
+| --- | --- | --- |
+| An arena for futures | Deno | Unsafe code for each poll. Reuse of memory alone saved 9% of the instructions and nothing in time |
+| Moving young tasks to another place later | Generational collectors | A future cannot move after its first poll |
+| A runtime without stealing | Pingora | It gives up help for tasks behind a stuck worker |
+| Data owned by one thread, for the queues | ffwd | A queue was held for at most 0.8% of the replies |
+| A thread for each query | PostgreSQL, MySQL | Against light tasks |
+| A mutex that lets others pass, as the default | WebKit, smol | It breaks documented order. As a separate type it would need a user first |
+| Holding back output until it is durable | workerd | It belongs to a program or a storage library, not to a runtime |
+
+## The measurement
+
+[Run 52342479887](https://github.com/mkusaka/ritsu/actions/runs/52342479887) on 2026-12-29 at `202a640`, four free runners of GitHub: two with Neoverse-V3, one EPYC 9V74 and one EPYC 9V45, Linux 7.0. All
+[356 values](../perf/principles-52342479887.csv).
+
+- The machines are shared and virtual, and there was one build of each program. Compare arms on one host, not hosts.
+- A slow operation of the ring is a timer of 2 ms and not a slow disk.
+- The programs and the channel method were a trial on a branch that is deleted. They are not in this repository.
+- The instructions for tasks were counted on a Mac with arm64 and one worker, as the difference between runs of 100,000 and 2,100,000 tasks.
+- Files of other systems were read at the revisions in the links, most of them only in the files that are linked. Claims about their speed are theirs.

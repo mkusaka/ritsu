@@ -68,6 +68,8 @@ Directions that the owner settled on 2026-12-29. They change nothing in the orde
 | HTTP/3 | After HTTP/2. First examine quinn and h3 through ritsu-compat |
 | A pinned future in a shared cell | After the work on performance, a small component with a proof that the future does not move from its first poll to its drop, and a list of what is still assumed |
 
+Ideas for work beyond that, with measurements and what other systems do, are in [principles](principles.md). None of them is decided.
+
 Pinning started tasks was the first step of the [design](design.md), not a final
 choice. **Until step 6, do not start new proofs that depend on tasks never
 moving, or on storage types without a user in the runtime.** Upkeep of the present

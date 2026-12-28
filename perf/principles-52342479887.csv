@@ -1,0 +1,357 @@
+host,cell,arm,value,unit
+arm64-2,"ritsu ring driver, one read of 0 ms before",next read,80,us
+arm64-2,"ritsu ring driver, one read of 20 ms before",next read,20200,us
+arm64-2,"ritsu ring driver, one read of 200 ms before",next read,200300,us
+arm64-2,"ritsu ring driver, one read of 1000 ms before",next read,1000000,us
+arm64-2,"connect_any, 0 silent addresses first, limit 1 s",time,0.16,ms
+arm64-2,"connect_any, 1 silent addresses first, limit 1 s",time,1000.00,ms
+arm64-2,"connect_any, 2 silent addresses first, limit 1 s",time,2000.00,ms
+arm64-2,ring cache depth 4 slow 0.0%,whole batch,1069,k reads/s
+arm64-2,ring cache depth 4 slow 0.0%,refill,1085,k reads/s
+arm64-2,ring cache depth 4 slow 0.0%,whole batch,1179,k reads/s
+arm64-2,ring cache depth 4 slow 0.0%,refill,1078,k reads/s
+arm64-2,ring disk depth 4 slow 0.0%,whole batch,21,k reads/s
+arm64-2,ring disk depth 4 slow 0.0%,refill,19,k reads/s
+arm64-2,ring disk depth 4 slow 0.0%,whole batch,19,k reads/s
+arm64-2,ring disk depth 4 slow 0.0%,refill,19,k reads/s
+arm64-2,ring cache depth 32 slow 0.0%,whole batch,1180,k reads/s
+arm64-2,ring cache depth 32 slow 0.0%,refill,1226,k reads/s
+arm64-2,ring cache depth 32 slow 0.0%,whole batch,1183,k reads/s
+arm64-2,ring cache depth 32 slow 0.0%,refill,1105,k reads/s
+arm64-2,ring disk depth 32 slow 0.0%,whole batch,22,k reads/s
+arm64-2,ring disk depth 32 slow 0.0%,refill,20,k reads/s
+arm64-2,ring disk depth 32 slow 0.0%,whole batch,19,k reads/s
+arm64-2,ring disk depth 32 slow 0.0%,refill,19,k reads/s
+arm64-2,ring cache depth 128 slow 0.0%,whole batch,1181,k reads/s
+arm64-2,ring cache depth 128 slow 0.0%,refill,1163,k reads/s
+arm64-2,ring cache depth 128 slow 0.0%,whole batch,1166,k reads/s
+arm64-2,ring cache depth 128 slow 0.0%,refill,1156,k reads/s
+arm64-2,ring disk depth 128 slow 0.0%,whole batch,22,k reads/s
+arm64-2,ring disk depth 128 slow 0.0%,refill,20,k reads/s
+arm64-2,ring disk depth 128 slow 0.0%,whole batch,20,k reads/s
+arm64-2,ring disk depth 128 slow 0.0%,refill,20,k reads/s
+arm64-2,ring cache depth 4 slow 0.1%,whole batch,346,k reads/s
+arm64-2,ring cache depth 4 slow 0.1%,refill,926,k reads/s
+arm64-2,ring cache depth 4 slow 0.1%,whole batch,348,k reads/s
+arm64-2,ring cache depth 4 slow 0.1%,refill,931,k reads/s
+arm64-2,ring disk depth 4 slow 0.1%,whole batch,22,k reads/s
+arm64-2,ring disk depth 4 slow 0.1%,refill,19,k reads/s
+arm64-2,ring disk depth 4 slow 0.1%,whole batch,20,k reads/s
+arm64-2,ring disk depth 4 slow 0.1%,refill,19,k reads/s
+arm64-2,ring cache depth 32 slow 0.1%,whole batch,355,k reads/s
+arm64-2,ring cache depth 32 slow 0.1%,refill,1224,k reads/s
+arm64-2,ring cache depth 32 slow 0.1%,whole batch,358,k reads/s
+arm64-2,ring cache depth 32 slow 0.1%,refill,1215,k reads/s
+arm64-2,ring disk depth 32 slow 0.1%,whole batch,22,k reads/s
+arm64-2,ring disk depth 32 slow 0.1%,refill,19,k reads/s
+arm64-2,ring disk depth 32 slow 0.1%,whole batch,20,k reads/s
+arm64-2,ring disk depth 32 slow 0.1%,refill,19,k reads/s
+arm64-2,ring cache depth 128 slow 0.1%,whole batch,375,k reads/s
+arm64-2,ring cache depth 128 slow 0.1%,refill,1173,k reads/s
+arm64-2,ring cache depth 128 slow 0.1%,whole batch,375,k reads/s
+arm64-2,ring cache depth 128 slow 0.1%,refill,1224,k reads/s
+arm64-2,ring disk depth 128 slow 0.1%,whole batch,22,k reads/s
+arm64-2,ring disk depth 128 slow 0.1%,refill,20,k reads/s
+arm64-2,ring disk depth 128 slow 0.1%,whole batch,19,k reads/s
+arm64-2,ring disk depth 128 slow 0.1%,refill,20,k reads/s
+arm64-2,cached read of 4 KiB,blocking driver,15374,ns
+arm64-2,cached read of 4 KiB,ring driver,15711,ns
+arm64-2,cached read of 4 KiB,RWF_NOWAIT system call,320,ns
+arm64-2,cached read of 4 KiB,blocking driver,15797,ns
+arm64-2,cached read of 4 KiB,ring driver,15812,ns
+arm64-2,cached read of 4 KiB,RWF_NOWAIT system call,320,ns
+arm64-2,cached read of 4 KiB,blocking driver,15550,ns
+arm64-2,cached read of 4 KiB,ring driver,15780,ns
+arm64-2,cached read of 4 KiB,RWF_NOWAIT system call,320,ns
+arm64-2,read that is not in memory,RWF_NOWAIT refused,8364,ns
+arm64-2,"channel 1 to 1, 2 workers",one at a time,131,ns/message
+arm64-2,"channel 1 to 1, 2 workers",up to 32 at once,108,ns/message
+arm64-2,"channel 1 to 1, 4 workers",one at a time,140,ns/message
+arm64-2,"channel 1 to 1, 4 workers",up to 32 at once,121,ns/message
+arm64-2,"channel 8 to 8, 2 workers",one at a time,171,ns/message
+arm64-2,"channel 8 to 8, 2 workers",up to 32 at once,125,ns/message
+arm64-2,"channel 8 to 8, 4 workers",one at a time,373,ns/message
+arm64-2,"channel 8 to 8, 4 workers",up to 32 at once,185,ns/message
+arm64-2,"channel 1 to 1, 2 workers",one at a time,125,ns/message
+arm64-2,"channel 1 to 1, 2 workers",up to 32 at once,104,ns/message
+arm64-2,"channel 1 to 1, 4 workers",one at a time,138,ns/message
+arm64-2,"channel 1 to 1, 4 workers",up to 32 at once,112,ns/message
+arm64-2,"channel 8 to 8, 2 workers",one at a time,168,ns/message
+arm64-2,"channel 8 to 8, 2 workers",up to 32 at once,110,ns/message
+arm64-2,"channel 8 to 8, 4 workers",one at a time,337,ns/message
+arm64-2,"channel 8 to 8, 4 workers",up to 32 at once,224,ns/message
+arm64-2,"channel 1 to 1, 2 workers",one at a time,134,ns/message
+arm64-2,"channel 1 to 1, 2 workers",up to 32 at once,112,ns/message
+arm64-2,"channel 1 to 1, 4 workers",one at a time,141,ns/message
+arm64-2,"channel 1 to 1, 4 workers",up to 32 at once,114,ns/message
+arm64-2,"channel 8 to 8, 2 workers",one at a time,157,ns/message
+arm64-2,"channel 8 to 8, 2 workers",up to 32 at once,137,ns/message
+arm64-2,"channel 8 to 8, 4 workers",one at a time,315,ns/message
+arm64-2,"channel 8 to 8, 4 workers",up to 32 at once,207,ns/message
+arm64-1,"ritsu ring driver, one read of 0 ms before",next read,88,us
+arm64-1,"ritsu ring driver, one read of 20 ms before",next read,20200,us
+arm64-1,"ritsu ring driver, one read of 200 ms before",next read,200300,us
+arm64-1,"ritsu ring driver, one read of 1000 ms before",next read,1000000,us
+arm64-1,"connect_any, 0 silent addresses first, limit 1 s",time,0.15,ms
+arm64-1,"connect_any, 1 silent addresses first, limit 1 s",time,1000.00,ms
+arm64-1,"connect_any, 2 silent addresses first, limit 1 s",time,2000.00,ms
+arm64-1,ring cache depth 4 slow 0.0%,whole batch,1010,k reads/s
+arm64-1,ring cache depth 4 slow 0.0%,refill,1011,k reads/s
+arm64-1,ring cache depth 4 slow 0.0%,whole batch,1005,k reads/s
+arm64-1,ring cache depth 4 slow 0.0%,refill,1008,k reads/s
+arm64-1,ring disk depth 4 slow 0.0%,whole batch,16,k reads/s
+arm64-1,ring disk depth 4 slow 0.0%,refill,20,k reads/s
+arm64-1,ring disk depth 4 slow 0.0%,whole batch,20,k reads/s
+arm64-1,ring disk depth 4 slow 0.0%,refill,20,k reads/s
+arm64-1,ring cache depth 32 slow 0.0%,whole batch,1087,k reads/s
+arm64-1,ring cache depth 32 slow 0.0%,refill,1078,k reads/s
+arm64-1,ring cache depth 32 slow 0.0%,whole batch,1105,k reads/s
+arm64-1,ring cache depth 32 slow 0.0%,refill,1070,k reads/s
+arm64-1,ring disk depth 32 slow 0.0%,whole batch,22,k reads/s
+arm64-1,ring disk depth 32 slow 0.0%,refill,20,k reads/s
+arm64-1,ring disk depth 32 slow 0.0%,whole batch,20,k reads/s
+arm64-1,ring disk depth 32 slow 0.0%,refill,19,k reads/s
+arm64-1,ring cache depth 128 slow 0.0%,whole batch,1139,k reads/s
+arm64-1,ring cache depth 128 slow 0.0%,refill,1127,k reads/s
+arm64-1,ring cache depth 128 slow 0.0%,whole batch,1046,k reads/s
+arm64-1,ring cache depth 128 slow 0.0%,refill,1136,k reads/s
+arm64-1,ring disk depth 128 slow 0.0%,whole batch,22,k reads/s
+arm64-1,ring disk depth 128 slow 0.0%,refill,20,k reads/s
+arm64-1,ring disk depth 128 slow 0.0%,whole batch,20,k reads/s
+arm64-1,ring disk depth 128 slow 0.0%,refill,19,k reads/s
+arm64-1,ring cache depth 4 slow 0.1%,whole batch,338,k reads/s
+arm64-1,ring cache depth 4 slow 0.1%,refill,860,k reads/s
+arm64-1,ring cache depth 4 slow 0.1%,whole batch,335,k reads/s
+arm64-1,ring cache depth 4 slow 0.1%,refill,882,k reads/s
+arm64-1,ring disk depth 4 slow 0.1%,whole batch,22,k reads/s
+arm64-1,ring disk depth 4 slow 0.1%,refill,20,k reads/s
+arm64-1,ring disk depth 4 slow 0.1%,whole batch,20,k reads/s
+arm64-1,ring disk depth 4 slow 0.1%,refill,20,k reads/s
+arm64-1,ring cache depth 32 slow 0.1%,whole batch,348,k reads/s
+arm64-1,ring cache depth 32 slow 0.1%,refill,1119,k reads/s
+arm64-1,ring cache depth 32 slow 0.1%,whole batch,346,k reads/s
+arm64-1,ring cache depth 32 slow 0.1%,refill,1093,k reads/s
+arm64-1,ring disk depth 32 slow 0.1%,whole batch,22,k reads/s
+arm64-1,ring disk depth 32 slow 0.1%,refill,20,k reads/s
+arm64-1,ring disk depth 32 slow 0.1%,whole batch,20,k reads/s
+arm64-1,ring disk depth 32 slow 0.1%,refill,20,k reads/s
+arm64-1,ring cache depth 128 slow 0.1%,whole batch,362,k reads/s
+arm64-1,ring cache depth 128 slow 0.1%,refill,1095,k reads/s
+arm64-1,ring cache depth 128 slow 0.1%,whole batch,366,k reads/s
+arm64-1,ring cache depth 128 slow 0.1%,refill,1075,k reads/s
+arm64-1,ring disk depth 128 slow 0.1%,whole batch,22,k reads/s
+arm64-1,ring disk depth 128 slow 0.1%,refill,19,k reads/s
+arm64-1,ring disk depth 128 slow 0.1%,whole batch,20,k reads/s
+arm64-1,ring disk depth 128 slow 0.1%,refill,19,k reads/s
+arm64-1,cached read of 4 KiB,blocking driver,15049,ns
+arm64-1,cached read of 4 KiB,ring driver,15398,ns
+arm64-1,cached read of 4 KiB,RWF_NOWAIT system call,320,ns
+arm64-1,cached read of 4 KiB,blocking driver,15059,ns
+arm64-1,cached read of 4 KiB,ring driver,15136,ns
+arm64-1,cached read of 4 KiB,RWF_NOWAIT system call,320,ns
+arm64-1,cached read of 4 KiB,blocking driver,15110,ns
+arm64-1,cached read of 4 KiB,ring driver,15253,ns
+arm64-1,cached read of 4 KiB,RWF_NOWAIT system call,320,ns
+arm64-1,read that is not in memory,RWF_NOWAIT refused,7379,ns
+arm64-1,"channel 1 to 1, 2 workers",one at a time,130,ns/message
+arm64-1,"channel 1 to 1, 2 workers",up to 32 at once,112,ns/message
+arm64-1,"channel 1 to 1, 4 workers",one at a time,127,ns/message
+arm64-1,"channel 1 to 1, 4 workers",up to 32 at once,105,ns/message
+arm64-1,"channel 8 to 8, 2 workers",one at a time,153,ns/message
+arm64-1,"channel 8 to 8, 2 workers",up to 32 at once,117,ns/message
+arm64-1,"channel 8 to 8, 4 workers",one at a time,322,ns/message
+arm64-1,"channel 8 to 8, 4 workers",up to 32 at once,216,ns/message
+arm64-1,"channel 1 to 1, 2 workers",one at a time,132,ns/message
+arm64-1,"channel 1 to 1, 2 workers",up to 32 at once,107,ns/message
+arm64-1,"channel 1 to 1, 4 workers",one at a time,133,ns/message
+arm64-1,"channel 1 to 1, 4 workers",up to 32 at once,111,ns/message
+arm64-1,"channel 8 to 8, 2 workers",one at a time,169,ns/message
+arm64-1,"channel 8 to 8, 2 workers",up to 32 at once,106,ns/message
+arm64-1,"channel 8 to 8, 4 workers",one at a time,380,ns/message
+arm64-1,"channel 8 to 8, 4 workers",up to 32 at once,188,ns/message
+arm64-1,"channel 1 to 1, 2 workers",one at a time,141,ns/message
+arm64-1,"channel 1 to 1, 2 workers",up to 32 at once,102,ns/message
+arm64-1,"channel 1 to 1, 4 workers",one at a time,144,ns/message
+arm64-1,"channel 1 to 1, 4 workers",up to 32 at once,116,ns/message
+arm64-1,"channel 8 to 8, 2 workers",one at a time,166,ns/message
+arm64-1,"channel 8 to 8, 2 workers",up to 32 at once,105,ns/message
+arm64-1,"channel 8 to 8, 4 workers",one at a time,268,ns/message
+arm64-1,"channel 8 to 8, 4 workers",up to 32 at once,206,ns/message
+x64-1,"ritsu ring driver, one read of 0 ms before",next read,110,us
+x64-1,"ritsu ring driver, one read of 20 ms before",next read,20200,us
+x64-1,"ritsu ring driver, one read of 200 ms before",next read,200300,us
+x64-1,"ritsu ring driver, one read of 1000 ms before",next read,1000000,us
+x64-1,"connect_any, 0 silent addresses first, limit 1 s",time,0.22,ms
+x64-1,"connect_any, 1 silent addresses first, limit 1 s",time,1000.00,ms
+x64-1,"connect_any, 2 silent addresses first, limit 1 s",time,2000.00,ms
+x64-1,ring cache depth 4 slow 0.0%,whole batch,908,k reads/s
+x64-1,ring cache depth 4 slow 0.0%,refill,900,k reads/s
+x64-1,ring cache depth 4 slow 0.0%,whole batch,910,k reads/s
+x64-1,ring cache depth 4 slow 0.0%,refill,913,k reads/s
+x64-1,ring disk depth 4 slow 0.0%,whole batch,7,k reads/s
+x64-1,ring disk depth 4 slow 0.0%,refill,16,k reads/s
+x64-1,ring disk depth 4 slow 0.0%,whole batch,10,k reads/s
+x64-1,ring disk depth 4 slow 0.0%,refill,11,k reads/s
+x64-1,ring cache depth 32 slow 0.0%,whole batch,1013,k reads/s
+x64-1,ring cache depth 32 slow 0.0%,refill,1022,k reads/s
+x64-1,ring cache depth 32 slow 0.0%,whole batch,1024,k reads/s
+x64-1,ring cache depth 32 slow 0.0%,refill,1036,k reads/s
+x64-1,ring disk depth 32 slow 0.0%,whole batch,19,k reads/s
+x64-1,ring disk depth 32 slow 0.0%,refill,16,k reads/s
+x64-1,ring disk depth 32 slow 0.0%,whole batch,18,k reads/s
+x64-1,ring disk depth 32 slow 0.0%,refill,18,k reads/s
+x64-1,ring cache depth 128 slow 0.0%,whole batch,1018,k reads/s
+x64-1,ring cache depth 128 slow 0.0%,refill,1017,k reads/s
+x64-1,ring cache depth 128 slow 0.0%,whole batch,1025,k reads/s
+x64-1,ring cache depth 128 slow 0.0%,refill,1019,k reads/s
+x64-1,ring disk depth 128 slow 0.0%,whole batch,14,k reads/s
+x64-1,ring disk depth 128 slow 0.0%,refill,21,k reads/s
+x64-1,ring disk depth 128 slow 0.0%,whole batch,18,k reads/s
+x64-1,ring disk depth 128 slow 0.0%,refill,20,k reads/s
+x64-1,ring cache depth 4 slow 0.1%,whole batch,317,k reads/s
+x64-1,ring cache depth 4 slow 0.1%,refill,775,k reads/s
+x64-1,ring cache depth 4 slow 0.1%,whole batch,317,k reads/s
+x64-1,ring cache depth 4 slow 0.1%,refill,783,k reads/s
+x64-1,ring disk depth 4 slow 0.1%,whole batch,8,k reads/s
+x64-1,ring disk depth 4 slow 0.1%,refill,5,k reads/s
+x64-1,ring disk depth 4 slow 0.1%,whole batch,9,k reads/s
+x64-1,ring disk depth 4 slow 0.1%,refill,16,k reads/s
+x64-1,ring cache depth 32 slow 0.1%,whole batch,339,k reads/s
+x64-1,ring cache depth 32 slow 0.1%,refill,1028,k reads/s
+x64-1,ring cache depth 32 slow 0.1%,whole batch,339,k reads/s
+x64-1,ring cache depth 32 slow 0.1%,refill,1030,k reads/s
+x64-1,ring disk depth 32 slow 0.1%,whole batch,19,k reads/s
+x64-1,ring disk depth 32 slow 0.1%,refill,15,k reads/s
+x64-1,ring disk depth 32 slow 0.1%,whole batch,12,k reads/s
+x64-1,ring disk depth 32 slow 0.1%,refill,21,k reads/s
+x64-1,ring cache depth 128 slow 0.1%,whole batch,349,k reads/s
+x64-1,ring cache depth 128 slow 0.1%,refill,1005,k reads/s
+x64-1,ring cache depth 128 slow 0.1%,whole batch,353,k reads/s
+x64-1,ring cache depth 128 slow 0.1%,refill,997,k reads/s
+x64-1,ring disk depth 128 slow 0.1%,whole batch,21,k reads/s
+x64-1,ring disk depth 128 slow 0.1%,refill,19,k reads/s
+x64-1,ring disk depth 128 slow 0.1%,whole batch,20,k reads/s
+x64-1,ring disk depth 128 slow 0.1%,refill,19,k reads/s
+x64-1,cached read of 4 KiB,blocking driver,15420,ns
+x64-1,cached read of 4 KiB,ring driver,16747,ns
+x64-1,cached read of 4 KiB,RWF_NOWAIT system call,552,ns
+x64-1,cached read of 4 KiB,blocking driver,16252,ns
+x64-1,cached read of 4 KiB,ring driver,17375,ns
+x64-1,cached read of 4 KiB,RWF_NOWAIT system call,551,ns
+x64-1,cached read of 4 KiB,blocking driver,16878,ns
+x64-1,cached read of 4 KiB,ring driver,16784,ns
+x64-1,cached read of 4 KiB,RWF_NOWAIT system call,552,ns
+x64-1,read that is not in memory,RWF_NOWAIT refused,12738,ns
+x64-1,"channel 1 to 1, 2 workers",one at a time,100,ns/message
+x64-1,"channel 1 to 1, 2 workers",up to 32 at once,112,ns/message
+x64-1,"channel 1 to 1, 4 workers",one at a time,105,ns/message
+x64-1,"channel 1 to 1, 4 workers",up to 32 at once,107,ns/message
+x64-1,"channel 8 to 8, 2 workers",one at a time,105,ns/message
+x64-1,"channel 8 to 8, 2 workers",up to 32 at once,70,ns/message
+x64-1,"channel 8 to 8, 4 workers",one at a time,119,ns/message
+x64-1,"channel 8 to 8, 4 workers",up to 32 at once,89,ns/message
+x64-1,"channel 1 to 1, 2 workers",one at a time,90,ns/message
+x64-1,"channel 1 to 1, 2 workers",up to 32 at once,108,ns/message
+x64-1,"channel 1 to 1, 4 workers",one at a time,109,ns/message
+x64-1,"channel 1 to 1, 4 workers",up to 32 at once,114,ns/message
+x64-1,"channel 8 to 8, 2 workers",one at a time,100,ns/message
+x64-1,"channel 8 to 8, 2 workers",up to 32 at once,69,ns/message
+x64-1,"channel 8 to 8, 4 workers",one at a time,121,ns/message
+x64-1,"channel 8 to 8, 4 workers",up to 32 at once,87,ns/message
+x64-1,"channel 1 to 1, 2 workers",one at a time,97,ns/message
+x64-1,"channel 1 to 1, 2 workers",up to 32 at once,112,ns/message
+x64-1,"channel 1 to 1, 4 workers",one at a time,104,ns/message
+x64-1,"channel 1 to 1, 4 workers",up to 32 at once,105,ns/message
+x64-1,"channel 8 to 8, 2 workers",one at a time,104,ns/message
+x64-1,"channel 8 to 8, 2 workers",up to 32 at once,69,ns/message
+x64-1,"channel 8 to 8, 4 workers",one at a time,121,ns/message
+x64-1,"channel 8 to 8, 4 workers",up to 32 at once,86,ns/message
+x64-2,"ritsu ring driver, one read of 0 ms before",next read,114,us
+x64-2,"ritsu ring driver, one read of 20 ms before",next read,20200,us
+x64-2,"ritsu ring driver, one read of 200 ms before",next read,200300,us
+x64-2,"ritsu ring driver, one read of 1000 ms before",next read,1000000,us
+x64-2,"connect_any, 0 silent addresses first, limit 1 s",time,0.26,ms
+x64-2,"connect_any, 1 silent addresses first, limit 1 s",time,1000.00,ms
+x64-2,"connect_any, 2 silent addresses first, limit 1 s",time,2000.00,ms
+x64-2,ring cache depth 4 slow 0.0%,whole batch,965,k reads/s
+x64-2,ring cache depth 4 slow 0.0%,refill,971,k reads/s
+x64-2,ring cache depth 4 slow 0.0%,whole batch,988,k reads/s
+x64-2,ring cache depth 4 slow 0.0%,refill,972,k reads/s
+x64-2,ring disk depth 4 slow 0.0%,whole batch,22,k reads/s
+x64-2,ring disk depth 4 slow 0.0%,refill,19,k reads/s
+x64-2,ring disk depth 4 slow 0.0%,whole batch,19,k reads/s
+x64-2,ring disk depth 4 slow 0.0%,refill,19,k reads/s
+x64-2,ring cache depth 32 slow 0.0%,whole batch,1091,k reads/s
+x64-2,ring cache depth 32 slow 0.0%,refill,1084,k reads/s
+x64-2,ring cache depth 32 slow 0.0%,whole batch,1087,k reads/s
+x64-2,ring cache depth 32 slow 0.0%,refill,1082,k reads/s
+x64-2,ring disk depth 32 slow 0.0%,whole batch,22,k reads/s
+x64-2,ring disk depth 32 slow 0.0%,refill,19,k reads/s
+x64-2,ring disk depth 32 slow 0.0%,whole batch,19,k reads/s
+x64-2,ring disk depth 32 slow 0.0%,refill,20,k reads/s
+x64-2,ring cache depth 128 slow 0.0%,whole batch,1097,k reads/s
+x64-2,ring cache depth 128 slow 0.0%,refill,1104,k reads/s
+x64-2,ring cache depth 128 slow 0.0%,whole batch,1109,k reads/s
+x64-2,ring cache depth 128 slow 0.0%,refill,1096,k reads/s
+x64-2,ring disk depth 128 slow 0.0%,whole batch,22,k reads/s
+x64-2,ring disk depth 128 slow 0.0%,refill,20,k reads/s
+x64-2,ring disk depth 128 slow 0.0%,whole batch,19,k reads/s
+x64-2,ring disk depth 128 slow 0.0%,refill,19,k reads/s
+x64-2,ring cache depth 4 slow 0.1%,whole batch,324,k reads/s
+x64-2,ring cache depth 4 slow 0.1%,refill,826,k reads/s
+x64-2,ring cache depth 4 slow 0.1%,whole batch,325,k reads/s
+x64-2,ring cache depth 4 slow 0.1%,refill,835,k reads/s
+x64-2,ring disk depth 4 slow 0.1%,whole batch,22,k reads/s
+x64-2,ring disk depth 4 slow 0.1%,refill,20,k reads/s
+x64-2,ring disk depth 4 slow 0.1%,whole batch,20,k reads/s
+x64-2,ring disk depth 4 slow 0.1%,refill,20,k reads/s
+x64-2,ring cache depth 32 slow 0.1%,whole batch,346,k reads/s
+x64-2,ring cache depth 32 slow 0.1%,refill,1082,k reads/s
+x64-2,ring cache depth 32 slow 0.1%,whole batch,340,k reads/s
+x64-2,ring cache depth 32 slow 0.1%,refill,1092,k reads/s
+x64-2,ring disk depth 32 slow 0.1%,whole batch,22,k reads/s
+x64-2,ring disk depth 32 slow 0.1%,refill,20,k reads/s
+x64-2,ring disk depth 32 slow 0.1%,whole batch,20,k reads/s
+x64-2,ring disk depth 32 slow 0.1%,refill,19,k reads/s
+x64-2,ring cache depth 128 slow 0.1%,whole batch,357,k reads/s
+x64-2,ring cache depth 128 slow 0.1%,refill,1092,k reads/s
+x64-2,ring cache depth 128 slow 0.1%,whole batch,357,k reads/s
+x64-2,ring cache depth 128 slow 0.1%,refill,1083,k reads/s
+x64-2,ring disk depth 128 slow 0.1%,whole batch,22,k reads/s
+x64-2,ring disk depth 128 slow 0.1%,refill,20,k reads/s
+x64-2,ring disk depth 128 slow 0.1%,whole batch,20,k reads/s
+x64-2,ring disk depth 128 slow 0.1%,refill,20,k reads/s
+x64-2,cached read of 4 KiB,blocking driver,16154,ns
+x64-2,cached read of 4 KiB,ring driver,16171,ns
+x64-2,cached read of 4 KiB,RWF_NOWAIT system call,587,ns
+x64-2,cached read of 4 KiB,blocking driver,16986,ns
+x64-2,cached read of 4 KiB,ring driver,17035,ns
+x64-2,cached read of 4 KiB,RWF_NOWAIT system call,586,ns
+x64-2,cached read of 4 KiB,blocking driver,16082,ns
+x64-2,cached read of 4 KiB,ring driver,17230,ns
+x64-2,cached read of 4 KiB,RWF_NOWAIT system call,569,ns
+x64-2,read that is not in memory,RWF_NOWAIT refused,8672,ns
+x64-2,"channel 1 to 1, 2 workers",one at a time,102,ns/message
+x64-2,"channel 1 to 1, 2 workers",up to 32 at once,108,ns/message
+x64-2,"channel 1 to 1, 4 workers",one at a time,101,ns/message
+x64-2,"channel 1 to 1, 4 workers",up to 32 at once,105,ns/message
+x64-2,"channel 8 to 8, 2 workers",one at a time,120,ns/message
+x64-2,"channel 8 to 8, 2 workers",up to 32 at once,103,ns/message
+x64-2,"channel 8 to 8, 4 workers",one at a time,135,ns/message
+x64-2,"channel 8 to 8, 4 workers",up to 32 at once,93,ns/message
+x64-2,"channel 1 to 1, 2 workers",one at a time,92,ns/message
+x64-2,"channel 1 to 1, 2 workers",up to 32 at once,104,ns/message
+x64-2,"channel 1 to 1, 4 workers",one at a time,102,ns/message
+x64-2,"channel 1 to 1, 4 workers",up to 32 at once,106,ns/message
+x64-2,"channel 8 to 8, 2 workers",one at a time,123,ns/message
+x64-2,"channel 8 to 8, 2 workers",up to 32 at once,105,ns/message
+x64-2,"channel 8 to 8, 4 workers",one at a time,138,ns/message
+x64-2,"channel 8 to 8, 4 workers",up to 32 at once,93,ns/message
+x64-2,"channel 1 to 1, 2 workers",one at a time,95,ns/message
+x64-2,"channel 1 to 1, 2 workers",up to 32 at once,103,ns/message
+x64-2,"channel 1 to 1, 4 workers",one at a time,95,ns/message
+x64-2,"channel 1 to 1, 4 workers",up to 32 at once,105,ns/message
+x64-2,"channel 8 to 8, 2 workers",one at a time,120,ns/message
+x64-2,"channel 8 to 8, 2 workers",up to 32 at once,100,ns/message
+x64-2,"channel 8 to 8, 4 workers",one at a time,137,ns/message
+x64-2,"channel 8 to 8, 4 workers",up to 32 at once,94,ns/message
