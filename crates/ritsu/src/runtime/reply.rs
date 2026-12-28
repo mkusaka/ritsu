@@ -330,6 +330,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn handle_requests_cancellation_before_retiring_join_waker() {
+        use std::{sync::mpsc, task::Wake, time::Duration};
+        const LIMIT: Duration = Duration::from_secs(10);
+        struct Route(mpsc::Sender<()>);
+        impl Wake for Route {
+            fn wake(self: Arc<Self>) {
+                self.0.send(()).unwrap();
+            }
+        }
+        struct Stop(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
+        impl Wake for Stop {
+            fn wake(self: Arc<Self>) {
+                panic!("withdrawal must not wake the abandoned joiner");
+            }
+        }
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                self.0.send(()).unwrap();
+                let _ = self.1.get_mut().unwrap().recv_timeout(LIMIT);
+            }
+        }
+        let (worker, mut handle) = pair::<(), Waker>();
+        let (request, requested) = mpsc::channel();
+        let route = Waker::from(Arc::new(Route(request)));
+        assert!(worker.begin(&Context::from_waker(&route)));
+        let (entered, blocked) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let join = Waker::from(Arc::new(Stop(entered, Mutex::new(wait))));
+        assert!(Pin::new(&mut handle)
+            .poll(&mut Context::from_waker(&join))
+            .is_pending());
+        drop(join);
+        let cancel = std::thread::spawn(move || drop(handle));
+        blocked.recv_timeout(LIMIT).unwrap();
+        let observed = requested.try_recv();
+        release.send(()).unwrap();
+        cancel.join().unwrap();
+        observed.unwrap();
+    }
+
+    #[test]
     fn worker_reuses_then_replaces_and_retires_its_route() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Route(AtomicUsize);
