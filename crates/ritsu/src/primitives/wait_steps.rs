@@ -92,8 +92,6 @@ pub fn withdraw<W>(map: &mut BTreeMap<u128, W>, id: u128) -> Option<W> {
         None => map@ == Map::<u128, W>::empty(),
     },
 ))]
-// Verus has no specification for Option::map with a closure.
-#[allow(clippy::manual_map)]
 pub fn first<W>(map: &BTreeMap<u128, W>) -> Option<u128> {
     let keys = map.keys();
     #[cfg(verus_only)]
@@ -120,10 +118,7 @@ pub fn first<W>(map: &BTreeMap<u128, W>) -> Option<u128> {
         }
     }
     let mut iter = keys;
-    match iter.next() {
-        Some(k) => Some(*k),
-        None => None,
-    }
+    iter.next().copied()
 }
 
 /// Remove the waiter that has waited longest.
@@ -140,13 +135,9 @@ pub fn first<W>(map: &BTreeMap<u128, W>) -> Option<u128> {
             None => old(map)@ == Map::<u128, W>::empty() && final(map)@ == old(map)@,
         },
 ))]
-// Verus has no specification for Option::map with a closure.
-#[allow(clippy::manual_map)]
 pub fn extract<W>(map: &mut BTreeMap<u128, W>) -> Option<(u128, W)> {
-    match first(map) {
-        Some(key) => Some((key, withdraw(map, key).unwrap())),
-        None => None,
-    }
+    let key = first(map)?;
+    Some((key, withdraw(map, key).unwrap()))
 }
 
 /// Remove every waiter.
