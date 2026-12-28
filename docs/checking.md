@@ -460,7 +460,8 @@ and the derived checks together:
 
 [mutate.sh](../scripts/mutate.sh) runs them in a group of processes with 12 GB, checks first
 that this limit works, and names each mutation when it begins. A runner was lost
-once, probably to a mutation that allocated without end, and GitHub kept no log. To make up for one area, start the workflow with
+once, and GitHub kept no log. In the next run of the same mutations, `==` instead of `!=` in
+`listening` reached the limit, so that was probably the cause. To make up for one area, start the workflow with
 `area` and `part`.
 
 A mutation that makes the tests hang counts as noticed, which are 8 of these. Mutations

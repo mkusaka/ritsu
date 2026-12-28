@@ -4,8 +4,9 @@
 #
 #     scripts/mutate.sh SOURCES TESTS PART
 #
-# A runner was lost once, probably to a mutation that allocated without end, and left no log at
-# all. So the limit has to protect the runner. A line in the log is only of use if it stays.
+# A runner was lost once, probably to a mutation that allocated without end (see
+# docs/checking.md), and left no log at all. So the limit has to protect the runner. A line in
+# the log is only of use if it stays.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 limit=12G
