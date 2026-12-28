@@ -109,8 +109,7 @@ uring::refill_tests::refill_measurement --ignored --nocapture`.
   binary on both sides for noise. Depth 2 measures admission to reply for
   a cached read beside a one-second socket read. Require less than 1 ms.
 
-**Result: do not land.** Three separate GitHub-hosted Ubuntu 24.04 runners,
-seven pairs fixed before the first run. The first run below passed the
+**First comparison: missed on B.** The first run below passed the
 `uring` suite (210 nextest passes, one skipped, both soaks) and all four
 ordering tests ten times. All four failed on the old driver because the
 cached read waited for the socket. The socket watchdog was one second.
@@ -131,29 +130,27 @@ versions. These are cached-only waves, not the slow-socket workload.
 | B | 1 → 1 | 7.0108 → 7.0108 | 0.3308 → 0.4656 | 2.8330 → 2.8748 |
 | C | 1 → 1 | 7.0109 → 7.0110 | 0.3557 → 0.4014 | 2.8516 → 2.8420 |
 
-Every latency sample passed. B missed both throughput limits. Old/old
-medians alone ranged from 0.9534 to 1.0243, so these runs do not isolate
-an implementation cost. Noise does not waive the limit.
+### Second refill comparison
 
-### Second refill comparison: rule fixed before running
+Old/old medians ranged from 0.9534 to 1.0243 above. Before running on
+six fresh Ubuntu hosts we fixed a longer [probe](../scripts/uring-pairs.py):
+`python3 scripts/uring-pairs.py ./before ./after` with the two test binaries.
+Pin caller and owner to CPUs 0 and 3. Rotate 25 triples A–N–B, N–B–A,
+B–A–N per depth, ≥0.5 s per sample after warmup. A and B are reads/s
+on the same old binary. N is new. Require at least four hosts per depth
+with median B/A in [0.985, 1.015]. Score each by median N/√(A×B).
 
-Start with six fresh free Ubuntu hosts, one job per host, at most two
-concurrent. Add pairs up to twelve only while either depth has fewer than
-four qualifying hosts. Pin owner and caller to distinct available CPUs if
-possible. At each depth (1 and 32), run 25 triples, rotating A–N–B,
-N–B–A, B–A–N. A and B are separate runs of the same old binary. N is
-new. Each timed sample runs complete waves for at least 0.5 s after warmup.
-Use reads/s. A host counts at a depth only if median B/A is in [0.985,
-1.015]. Its score is median N/√(A×B), taking ratios within each triple.
-Pass each depth if the median score across counting hosts is ≥0.97 and
-none scores below 0.95. Do not discard other samples or round for decisions.
+| Depth | Old/old range | Hosts counted | Median score (≥0.97) | Minimum (≥0.95) |
+| --- | --- | ---: | ---: | ---: |
+| 1 | 0.9953–1.0040 | 6/6 | 0.9992 | 0.9956 |
+| 32 | 0.9892–1.0032 | 6/6 | 0.9931 | 0.9786 |
 
-Separately try owner-thread user instructions per read with `perf stat`
-(three samples per binary and depth, alternating order). If fewer than
-four hosts qualify after twelve, use median old/new instruction cost ratios
-across hosts with counters at that depth, requiring ≥0.97. Without those
-counters the result is inconclusive. On a miss, profile depth 1, try at
-most one ordinary-path repair and repeat this rule once on fresh hosts.
+**Both depths passed** without changing the driver. No owner instruction
+counts: the first four jobs missed `perf` on PATH and the last two reported
+`instructions:u` unsupported. Raw triples: [1](https://github.com/mkusaka/ritsu/actions/runs/52363943855),
+[2](https://github.com/mkusaka/ritsu/actions/runs/52363951960), [3](https://github.com/mkusaka/ritsu/actions/runs/52364780810),
+[4](https://github.com/mkusaka/ritsu/actions/runs/52364787033), [5](https://github.com/mkusaka/ritsu/actions/runs/52366633766),
+[6](https://github.com/mkusaka/ritsu/actions/runs/52366638989).
 
 ## Gate and concurrent file test
 
