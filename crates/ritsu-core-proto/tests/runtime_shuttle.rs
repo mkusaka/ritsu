@@ -8,7 +8,7 @@ use ritsu_check::{
 };
 use ritsu_core_shuttle::{
     local::spawn_local,
-    runtime::{block_on, Builder, Runtime, Spawner},
+    runtime::{block_on, Builder, Runtime, Spawner, Spread},
     source::{sleep, Io, Side},
     task::{Handle, JoinError},
 };
@@ -248,6 +248,48 @@ simulate!(
     (150, 25),
     CALM,
     |_, rng| closing(rng)
+);
+
+// One worker delivers timers of several tasks and gives some to another one, which may have
+// ended by then and refuse them. Tasks that yield keep both awake, or nothing would be given.
+simulate!(
+    a_batch_meets_a_worker_that_has_ended,
+    (300, 15),
+    CALM,
+    |world, rng| {
+        let mut rng = rng;
+        let workers = 2 + rng.below(2);
+        let spread = [Spread::Shortest, Spread::Home][rng.below(2)];
+        let builder = Builder::new(workers).spread(spread).watch(None);
+        let runtime = builder.build().unwrap();
+        let alive = Arc::new(AtomicUsize::new(0));
+        for _ in 0..4 {
+            let guard = Alive::new(&alive);
+            let task = runtime.spawn(async move {
+                let _guard = guard;
+                sleep(Duration::from_secs(1)).await;
+                yield_now().await;
+            });
+            task.detach();
+        }
+        for _ in 0..workers {
+            let guard = Alive::new(&alive);
+            let task = runtime.spawn(async move {
+                let _guard = guard;
+                for _ in 0..200 {
+                    // Half of the seeds prefer one thread until it yields.
+                    thread::yield_now();
+                    yield_now().await;
+                }
+            });
+            task.detach();
+        }
+        (0..rng.below(60)).for_each(|_| thread::yield_now());
+        world.advance(Duration::from_secs(1));
+        (0..rng.below(20)).for_each(|_| thread::yield_now());
+        drop(runtime);
+        assert_eq!(alive.load(SeqCst), 0);
+    }
 );
 
 // Local tasks wake each other on their worker and are woken from outside. Movable tasks of

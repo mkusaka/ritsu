@@ -1,7 +1,7 @@
 # Queues of equal length
 
 With 8 and 12 busy workers the [prototype](task-core-prototype.md) has 1.7 to 1.9 times the p99 of Tokio and 3.4 to 4 times that of the present
-core, see [the measurement](multicore.md). This page looks for the cause and compares designs. **Nothing here is built.**
+core, see [the measurement](multicore.md). This page looks for the cause and compares designs. The proposal is built as a variant, `Builder::spread`, and the default is as before.
 
 ## The cause
 
@@ -140,3 +140,42 @@ Two points from the code:
 
 Mean, p50, p90, p99 and p99.9 are reported together, for the prototype before and after, Tokio and the present core. The second arm is decided before the
 paid run if the free cells allow it. The word of offers stays for now and is measured again with this design.
+
+## How it is built
+
+A waker is code of the program and can block. So a task must not wait in a place that nobody else sees until all wakers of a look have been called.
+
+1. **Each woken task goes into the queue of the worker that delivers,** as before. Others can take it from there.
+2. **After the last waker** the worker takes these tasks back under one lock, keeps its share, and hands each other group to its worker, one lock and one wake each. No code of the
+   program runs in this step.
+3. If all others sleep, step 2 does nothing. So a small load costs one more read of a shared word.
+
+A first draft collected the tasks apart, which saved a lock for each task. **It was dropped,** because a waker that blocked for 50 ms hid them for that time. To call wakers
+of tasks first and all others later was the second idea. They cannot be told apart without unsafe code or one bit beside each waker that is stored, and this way needs neither.
+What was not called yet when a waker blocks waits for it, as before.
+
+**Checked:** the choice of the queue is [proved](../crates/ritsu-core-proto/proofs/place.rs), for one batch and the lengths it is given. That no task is lost on the way is tested, not proved:
+a waker that blocks in the middle of a batch, with real threads, and a batch for a worker that has ended, in the simulation. Both tests fail if the code is changed to hide or to drop
+those tasks.
+
+## The free measurement
+
+**Fixed on 2026-12-28 before it started.** Arms in each round: ritsu, tokio, the prototype as it is, the same once more (`@h32`, which repeats a default), `@s1` with the
+shortest queue, `@s2` with a home and the fallback, and `@s3`, which takes the tasks back and sorts them but leaves all with the worker that delivers. All arms of the prototype are one commit that has passed Checks. Five rounds, windows of 10 s for fixed rates.
+
+| Run | Machines | Cells |
+| --- | --- | --- |
+| Three workers | Six arm64 runners with four whole cores, one of them for the client | Busy: 64, 1,000 and 5,000 connections with 64 bytes, 1,000 with 16 KiB |
+| Two workers | Six x64 runners | All echo, skew and balance cells |
+| Two workers | Three arm64 runners | Single requests, and 20,000/s in bursts |
+
+How it is read, medians of the ratios within a round, then of the hosts:
+
+- **The shortest queue goes on to the paid run** if with three workers and 1,000 connections of 64 bytes p99 is at most 0.85 of the prototype as it is, replies/s are at least 0.98
+  of it, and no cell breaks a limit above. The model expects 0.51 there, but it overstates the effect with two workers.
+- **The home stays** only if its CPU for each reply is at most 0.97 of the shortest queue in one of the busy cells, and no value of any cell is above 1.03 of it.
+- **`@s3` against the prototype as it is gives the price** of taking the tasks back, `@s1` against `@s3` the gain of better places. Both are reported and have no limit of their own.
+- If the two equal arms differ by more than 3% in a cell, that value cannot judge a limit of 1.03. It is reported as undecided.
+- If the client uses more than 0.95 of its processor, the replies/s of that cell say nothing about the server. Its latencies then contain waits in the client.
+- Counters come from separate runs: length of the shortest and longest queue at each delivery, pushes and how many had to wait, moves, wakes, and writes of the word of offers.
+- **Rare long requests** (one in 200, one in 2,000): their p99.9 is reported with the lowest and highest host, and decides nothing unless all hosts agree.

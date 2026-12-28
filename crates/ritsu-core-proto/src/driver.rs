@@ -243,14 +243,16 @@ impl Driver {
     }
 
     /// Deliver what is there without waiting, unless somebody waits for it already.
-    pub(crate) fn look(&self, me: &mut Me, scratch: &mut Scratch) {
+    /// Returns whether it did. Then the caller delivers what came.
+    #[must_use]
+    pub(crate) fn look(&self, me: &mut Me, scratch: &mut Scratch) -> bool {
         if !self.duty.take_role(me, true) {
-            return;
+            return false;
         }
         self.queue
             .wait(&mut scratch.raw, &mut scratch.events, true, || None, None);
         self.duty.end_role(me);
-        self.deliver(scratch);
+        true
     }
 
     /// Whoever waits in the queue has to notice a new first timer. `current` is the worker

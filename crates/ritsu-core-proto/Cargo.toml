@@ -16,6 +16,9 @@ doctest = false
 wake-slot = []
 # No wake when the worker in the event queue leaves it.
 lazy-role = []
+# The tasks of a batch of events go to the shortest queues, or to a home for each task.
+spread-shortest = []
+spread-home = []
 # Count moves, wakes and sleeps.
 counters = []
 # Names of futures and counters, as in ritsu.

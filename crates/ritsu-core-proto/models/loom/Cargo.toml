@@ -21,6 +21,8 @@ ritsu = { package = "ritsu-loom", path = "../../../ritsu-check/models/loom" }
 [features]
 wake-slot = []
 lazy-role = []
+spread-shortest = []
+spread-home = []
 counters = []
 
 [lints.rust]

@@ -54,8 +54,9 @@ jobs:
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
       - name: Histories, Loom, simulation and sockets of every variant
         run: |
-          for variant in '' wake-slot lazy-role; do
-            features=${variant:+$variant,ritsu-core-loom/$variant,ritsu-core-shuttle/$variant}
+          for variant in '' wake-slot lazy-role 'lazy-role spread-shortest' 'lazy-role spread-home'; do
+            features=''
+            for one in $variant; do features+="$one,ritsu-core-loom/$one,ritsu-core-shuttle/$one,"; done
             cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$features"
           done
           for variant in counters counters,lazy-role; do
@@ -63,7 +64,7 @@ jobs:
           done
       - name: Repeat the tests with real threads and sockets on busy CPUs
         run: |
-          for variant in '' lazy-role; do
+          for variant in '' lazy-role lazy-role,spread-shortest lazy-role,spread-home; do
             cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$variant" --test net --test runtime --no-run --message-format json |
               jq -r 'select(.executable and .profile.test) | .executable' >programs
             for cpu in $(seq "$(nproc)"); do (while :; do :; done) & done

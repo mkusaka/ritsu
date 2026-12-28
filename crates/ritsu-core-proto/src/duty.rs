@@ -508,6 +508,12 @@ impl Duty {
         self.marks.asleep() & (1 << worker) != 0
     }
 
+    /// One bit for each worker that sleeps by the rules. A hint, out of date at once.
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
+    pub(crate) fn sleepers(&self) -> u64 {
+        self.marks.asleep()
+    }
+
     /// Show spare work to workers that go to sleep. Then the caller calls a sleeper for what this
     /// returns.
     #[cfg_attr(verus_only, verus_spec(out =>

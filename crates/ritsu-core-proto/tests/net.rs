@@ -2,13 +2,15 @@
 #![cfg(not(miri))]
 use ritsu_core_proto::{
     net::{TcpListener, TcpStream},
-    runtime::{Builder, Spawner},
+    runtime::{Builder, Spawner, Spread},
     source::sleep,
 };
 use std::{
+    future::{poll_fn, Future},
     io::{Read, Write},
     net::{Shutdown, SocketAddr, TcpStream as Client},
-    sync::mpsc,
+    sync::{mpsc, Arc, Mutex},
+    task::{Context, Wake, Waker},
     thread,
     time::{Duration, Instant},
 };
@@ -196,6 +198,120 @@ fn many_timers_fire_in_time() {
             }
         });
     });
+}
+
+/// Many events at once, while one worker is blocked again and again.
+#[test]
+fn a_batch_of_events_reaches_every_task() {
+    for spread in [Spread::Own, Spread::Stay, Spread::Shortest, Spread::Home] {
+        within(move || {
+            let runtime = Builder::new(3).spread(spread).build().unwrap();
+            let (send, address) = mpsc::channel();
+            runtime.spawn(serve(send)).detach();
+            let address = address.recv().unwrap();
+            let blocks = runtime.spawn(async {
+                for _ in 0..20 {
+                    thread::sleep(Duration::from_millis(5));
+                    sleep(Duration::from_millis(1)).await;
+                }
+            });
+            let mut clients: Vec<_> = (0..100).map(|_| connect(address)).collect();
+            for round in 0..100u8 {
+                for client in &mut clients {
+                    client.write_all(&[round; 10]).unwrap();
+                }
+                for client in &mut clients {
+                    let mut back = [0; 10];
+                    client.read_exact(&mut back).unwrap();
+                    assert_eq!(back, [round; 10]);
+                }
+            }
+            runtime.block_on(blocks).unwrap();
+            #[cfg(feature = "counters")]
+            if matches!(spread, Spread::Shortest | Spread::Home) {
+                let counts = ritsu_core_proto::runtime::counts();
+                let pushed = counts.iter().find(|(name, _)| *name == "pushed").unwrap();
+                assert!(pushed.1 > 0, "no task went to another worker");
+            }
+        });
+    }
+}
+
+/// A waker is code of the program and can block. What the same look had woken before it must not
+/// wait for that.
+#[test]
+fn a_waker_that_blocks_does_not_hide_other_tasks() {
+    struct Blocks(mpsc::Sender<Instant>);
+    impl Wake for Blocks {
+        fn wake(self: Arc<Self>) {
+            self.0.send(Instant::now()).unwrap();
+            // Far longer than a busy machine keeps a thread waiting.
+            thread::sleep(Duration::from_millis(300));
+        }
+    }
+    /// Notes when a task was woken.
+    struct Notes(Mutex<Option<Instant>>, Waker);
+    impl Wake for Notes {
+        fn wake(self: Arc<Self>) {
+            self.0.lock().unwrap().get_or_insert_with(Instant::now);
+            self.1.wake_by_ref();
+        }
+    }
+    for spread in [Spread::Own, Spread::Stay, Spread::Shortest, Spread::Home] {
+        within(move || {
+            let runtime = Builder::new(2).spread(spread).build().unwrap();
+            let (began, blocked) = mpsc::channel();
+            let (ran, times) = mpsc::channel();
+            runtime.block_on(async {
+                let late = |after| {
+                    let ran = ran.clone();
+                    async move {
+                        let mut timer = std::pin::pin!(sleep(Duration::from_millis(after)));
+                        let mut notes = None;
+                        poll_fn(|context| {
+                            let own = context.waker().clone();
+                            let notes =
+                                notes.get_or_insert_with(|| Arc::new(Notes(Mutex::new(None), own)));
+                            let waker = Waker::from(notes.clone());
+                            timer.as_mut().poll(&mut Context::from_waker(&waker))
+                        })
+                        .await;
+                        let woken = notes.unwrap().0.lock().unwrap().unwrap();
+                        ran.send((woken, Instant::now())).unwrap();
+                    }
+                };
+                let tasks: Vec<_> = (0..6).map(|_| runtime.spawn(late(10))).collect();
+                let blocks = runtime.spawn(async move {
+                    let mut timer = std::pin::pin!(sleep(Duration::from_millis(15)));
+                    {
+                        let waker = Waker::from(Arc::new(Blocks(began)));
+                        let mut context = Context::from_waker(&waker);
+                        assert!(timer.as_mut().poll(&mut context).is_pending());
+                    }
+                    // Until the waker has run.
+                    sleep(Duration::from_millis(500)).await;
+                });
+                sleep(Duration::from_millis(3)).await;
+                // Both workers are in a turn until all are due, so one look finds them together.
+                let turns: Vec<_> = (0..2)
+                    .map(|_| runtime.spawn(async { thread::sleep(Duration::from_millis(25)) }))
+                    .collect();
+                for task in tasks.into_iter().chain(turns).chain([blocks]) {
+                    task.await.unwrap();
+                }
+            });
+            let began = blocked.recv().unwrap();
+            // Timers lie with the worker that set them, so some may be served after the waker.
+            let before = times.try_iter().filter(|(woken, _)| *woken <= began);
+            let waits: Vec<_> = before.map(|(woken, ran)| ran - woken).collect();
+            assert!(
+                !waits.is_empty(),
+                "{spread:?}: nobody was woken before the waker"
+            );
+            let most = waits.iter().max().unwrap();
+            assert!(*most < Duration::from_millis(200), "{spread:?}: {waits:?}");
+        });
+    }
 }
 
 #[test]
