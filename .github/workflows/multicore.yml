@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       work:
-        description: What to do. Rehearse on free runners, look at the machine, try the scripts, or measure a second worker, the early set or the complete one
+        description: What to do. Rehearse on free runners, look at the machine, try the scripts, or measure a second worker, how a busy load is spread, the early set or the complete one
         type: choice
-        options: [rehearse, probe, test, second, early, set]
+        options: [rehearse, probe, test, second, spread, early, set]
         default: rehearse
       machines:
         description: Architectures
@@ -36,6 +36,7 @@ jobs:
           python3 perf/multicore/test_measure.py
           python3 perf/multicore/measure.py plan | tee -a "$GITHUB_STEP_SUMMARY"
           python3 perf/multicore/second.py plan | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 perf/multicore/spread.py plan | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Try setup and probe where they are free
         run: |
           perf/multicore/setup.sh
@@ -63,9 +64,11 @@ jobs:
       - run: perf/multicore/setup.sh
       - run: python3 perf/multicore/measure.py probe
       - run: python3 perf/multicore/second.py run --shared --rounds 1 --out second/rehearsal
+      - run: python3 perf/multicore/spread.py run --shared --rounds 1 --out spread/rehearsal
+        if: always()
       - run: python3 perf/multicore/measure.py run --shared --early --rounds 1 --out results/rehearsal
         if: always()
-      - run: cat second/rehearsal/report.md results/rehearsal/report.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: cat second/rehearsal/report.md spread/rehearsal/report.md results/rehearsal/report.md | tee -a "$GITHUB_STEP_SUMMARY"
         if: always()
   probe:
     needs: plan
@@ -121,6 +124,7 @@ jobs:
           esac
           if [[ $WORK == test || $WORK == second ]]; then python3 perf/multicore/second.py run --out "second/${OUT#*/}" --commit "$(git rev-parse HEAD)" ${TEST:+--rounds 1}; fi
           [[ $WORK != second ]] || exit 0
+          if [[ $WORK == spread ]]; then exec python3 perf/multicore/spread.py run --out "spread/${OUT#*/}" --commit "$(git rev-parse HEAD)"; fi
           python3 perf/multicore/measure.py run --out "$OUT" --commit "$(git rev-parse HEAD)" "${options[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -129,6 +133,7 @@ jobs:
           path: |
             results
             second
+            spread
   report:
     needs: measure
     if: always() && needs.measure.result != 'skipped'
@@ -143,6 +148,7 @@ jobs:
           merge-multiple: true
       - run: |
           if [[ -d second ]]; then python3 perf/multicore/second.py report second/* >> report.md; fi
+          if [[ -d spread ]]; then python3 perf/multicore/spread.py report spread/* >> report.md; fi
           if [[ -d results ]]; then python3 perf/multicore/measure.py report results/* >> report.md; fi
           cat report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -92,7 +92,7 @@ SUITES = {
     "demo-worker": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 6.7},
     # The new core is an optional dependency there, and this suite does not turn it on.
     "counts": {"group": "counts", "builds": ["perf/baseline"], "without": ["crates/ritsu-core-proto"], "minutes": 4.2,
-               "scripts": ["perf/baseline.py", "perf/multicore/client.rs", "perf/multicore/measure.py", "perf/multicore/second.py", "perf/multicore/test_measure.py"]},
+               "scripts": ["perf/baseline.py", "perf/multicore/client.rs", "perf/multicore/measure.py", "perf/multicore/second.py", "perf/multicore/spread.py", "perf/multicore/test_measure.py"]},
     "fuzz": {"group": "fuzz", "watches": ["fuzz/", "crates/ritsu-http/", "crates/ritsu-http-proto/", "crates/ritsu-ws/"], "minutes": 2.6},
     "autobahn": {"group": "autobahn", "watches": ["crates/ritsu-ws/", "crates/ritsu-http-proto/"], "minutes": 0.8},
     "duplex": {"group": "duplex", "watches": [

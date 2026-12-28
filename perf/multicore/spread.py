@@ -1,0 +1,219 @@
+"""How the new core spreads a busy load over 8 and 12 workers, against the present core and Tokio.
+
+    python3 perf/multicore/spread.py plan
+    python3 perf/multicore/spread.py run --out DIR [--rounds N]
+    python3 perf/multicore/spread.py report DIR...
+
+Everything but the arms, the cells and the rule comes from measure.py.
+"""
+import argparse
+import csv
+import json
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import measure
+from measure import CORE, ONE, baseline, defaults
+
+# ---- Fixed before the first run. Do not adjust it to a result. ----
+
+ROUNDS, WORKERS, EQUAL = 10, (8, 12), 3
+# The options after the @ are those of perf/baseline.py. 32 is what the core uses anyway.
+TODAY, AGAIN, SHORTEST, SURPLUS = CORE, f"{CORE}@h32", f"{CORE}@s1", f"{CORE}@s4"
+VARIANTS = (TODAY, AGAIN, SHORTEST, SURPLUS)
+PRESENT = "ritsu"
+ARMS = (PRESENT, "tokio", *VARIANTS)
+BUSY, BLOCKED = "closed, 1,000", "closed, 1,000, one blocked worker"
+CELLS = {BUSY: "plain", BLOCKED: "block"}
+METRICS = {"mean_us": "mean, us", "p50_us": "p50, us", "p90_us": "p90, us", "p99_us": "p99, us", "p999_us": "p99.9, us",
+           "per_second": "replies/s", "cpu_us": "CPU per reply, us", "client_busiest": "busiest CPU of the client"}
+JUDGED = ("p99_us", "per_second", "cpu_us")
+COUNTED = ("moves", "pushes", "pushes_contended", "locks", "contended", "offers", "shortest", "longest", "batches")
+# A new way replaces today's with a p99 of this part of it and this part of its replies/s.
+GAIN, KEEPS = 0.85, 0.98
+# The commit before every worker got its own list of workers. Empty: that is not measured.
+BEFORE_LISTS = ""
+SPAWN = "spawn and join, every worker"
+MINUTES = 40
+PLAN = f"""- **Question.** Is p99 with {' and '.join(map(str, WORKERS))} busy workers at most that of the present core, and at what CPU and throughput?
+- **Arms.** {', '.join(ARMS)}. @s1 gives a task to the shortest queue, @s4 moves only the surplus. @h32 is {CORE} once more.
+- **Cells.** 1,000 connections of 64 bytes in a closed loop, as usual and with one worker blocked again and again. One accept task starts
+  all connections, so with the new core and Tokio they always begin on one worker. The present core also runs with all of them kept on one
+  worker. That is shown and never judged.
+- **Machine, order and samples** as in measure.py: {ROUNDS} rounds, all arms in each, the order moves on by one. Another job takes the place of a refused one.
+- **Ratios** within a round, the median of the rounds, for each job. An answer needs all jobs.
+- **An arm meets the condition** if p99 with {' and '.join(map(str, WORKERS))} workers is at most {1 + EQUAL / 100} of the present core and replies/s are at least {1 - EQUAL / 100}.
+- **It replaces today's way** if p99 is at most {GAIN} of {TODAY}, replies/s are at least {KEEPS}, and p99 with one blocked worker is at most {1 + EQUAL / 100}.
+- **No verdict** where {TODAY} differs from {AGAIN} by more than {EQUAL}% in that metric, or with fewer than {measure.FEWEST} rounds that count.
+- Counters come from separate runs after the last round. No time is taken from them.
+"""
+
+
+def ratios(table, place, ours, theirs, metric):
+    a, b = (table.get((*place, name), {}) for name in (ours, theirs))
+    return [a[metric][n] / b[metric][n] for n in sorted(a.get(metric, {}).keys() & b.get(metric, {}).keys())
+            if a["counts"][n] and b["counts"][n] and b[metric][n]]
+
+
+def compare(table, place, ours, theirs, metric):
+    """The ratio in one job, or nothing if the core differs from itself or too few rounds count."""
+    pairs, itself = ratios(table, place, ours, theirs, metric), ratios(table, place, AGAIN, TODAY, metric)
+    if min(len(pairs), len(itself)) < measure.FEWEST or abs(statistics.median(itself) - 1) * 100 > EQUAL:
+        return None
+    return statistics.median(pairs)
+
+
+def answer(jobs, wanted):
+    """Whether every job keeps every limit. Each has place, arm, base, metric, and the lowest and highest ratio."""
+    found = [(compare(table, *what), low, high) for table in jobs for *what, low, high in wanted]
+    if any(ratio is not None and not low <= ratio <= high for ratio, low, high in found):
+        return "no"
+    return "no verdict" if not found or any(ratio is None for ratio, _, _ in found) else "yes"
+
+
+def condition(jobs, arm):
+    most = 1 + EQUAL / 100
+    return answer(jobs, [((BUSY, w), arm, PRESENT, *limit) for w in WORKERS
+                         for limit in (("p99_us", 0, most), ("per_second", 1 - EQUAL / 100, float("inf")))])
+
+
+def replaces(jobs, arm):
+    return answer(jobs, [((BUSY, w), arm, TODAY, *limit) for w in WORKERS for limit in (("p99_us", 0, GAIN), ("per_second", KEEPS, float("inf")))]
+                  + [((BLOCKED, w), arm, TODAY, "p99_us", 0, 1 + EQUAL / 100) for w in WORKERS])
+
+
+def setup(name, workers):
+    return {"conns": 1000, "load": "closed", "mode": CELLS[name], "noisy": 1, "workers": workers}
+
+
+def order(number):
+    """Cell, arm and workers of every sample of a round."""
+    cells = {BUSY: [*ARMS, ONE], BLOCKED: [*ARMS]}
+    if BEFORE_LISTS:
+        cells[SPAWN] = [TODAY, AGAIN, f"{CORE}+{BEFORE_LISTS}", "tokio"]
+    for name, arms in cells.items():
+        turn = number % len(arms)
+        for workers in WORKERS:
+            yield from ((name, arm, workers) for arm in arms[turn:] + arms[:turn])
+
+
+def run(options):
+    started = time.monotonic()
+    options.out.mkdir(parents=True, exist_ok=True)
+    places = measure.Set(options)
+    if not options.shared and (reasons := measure.doubts(places.machine)):
+        raise SystemExit(f"Not measured, because {' and '.join(reasons)}.")
+    info = measure.describe() | {"commit": options.commit, "arms": [*ARMS, ONE], "shared": options.shared,
+                                 "placement": {w: dict(zip(("server", "client"), places.place(w))) for w in WORKERS}}
+    (options.out / "machine.json").write_text(json.dumps(info, indent=1))
+    measure.build(False)
+    baseline.build_prototypes([CORE], counters=True)
+    if BEFORE_LISTS:
+        baseline.build_prototypes([f"{CORE}+{BEFORE_LISTS}"])
+    failures, longest = 0, 0.0
+    with open(options.out / "samples.csv", "w", newline="") as file:
+        writer = csv.writer(file, lineterminator="\n")
+        writer.writerow(("cell", "workers", "runtime", "round", "metric", "value"))
+
+        def store(name, workers, arm, number, row):
+            writer.writerows((name, workers, arm, number, metric, f"{value:.6g}") for metric, value in row.items())
+            file.flush()
+
+        for number in range(options.rounds):
+            begin = time.monotonic()
+            if number and begin + longest > started + MINUTES * 60:
+                print(f"The time is up after {number} complete rounds", flush=True)
+                break
+            for name, arm, workers in order(number):
+                try:
+                    if name == SPAWN:
+                        row = measure.small_sample(f"spawn-each-{workers}", workers, arm, places)
+                    else:
+                        row = measure.sample(setup(name, workers), arm, places)
+                except (defaults.Failure, subprocess.SubprocessError, OSError) as error:
+                    failures += 1
+                    print(f"FAILED {name}, {workers} workers, {arm}, round {number}: {error}", flush=True)
+                    continue
+                store(name, workers, arm, number, row)
+            longest = max(longest, time.monotonic() - begin)
+            print(f"Round {number + 1}: {longest:.0f} s, {(time.monotonic() - started) / 60:.1f} min in all", flush=True)
+        for name in CELLS:
+            for workers in WORKERS:
+                for arm in (TODAY, SHORTEST, SURPLUS):
+                    try:
+                        _, counted, replies = measure.sample(setup(name, workers), arm, places, counters=True)
+                    except (defaults.Failure, subprocess.SubprocessError, OSError) as error:
+                        failures += 1
+                        print(f"No counters for {name}, {workers} workers, {arm}: {error}", flush=True)
+                        continue
+                    store(name, workers, arm, "counters", {what: value / replies for what, value in counted.items()})
+    info |= {"failures": failures, "minutes": round((time.monotonic() - started) / 60, 1), "steal_of_the_run": measure.describe().get("steal_since_boot", 0)}
+    (options.out / "machine.json").write_text(json.dumps(info, indent=1))
+    (options.out / "report.md").write_text(report_text([options.out]))
+    return int(failures > 0)
+
+
+def report_text(folders):
+    lines = ["# Spreading a busy load", ""]
+    loaded = [(folder, json.loads((folder / "machine.json").read_text()), *measure.load(folder)) for folder in measure.measured(folders)]
+    jobs = [table for _, _, table, _ in loaded]
+    for folder, info, table, _ in loaded:
+        lines += measure.heading(folder, info, table)
+    lines += ["", f"{len(jobs)} jobs. The rules want {measure.JOBS}.", "",
+              "| Arm | p99 and replies/s as the present core | Replaces today's way |", "| --- | --- | --- |"]
+    lines += [f"| {arm} | {condition(jobs, arm)} | {replaces(jobs, arm) if arm in (SHORTEST, SURPLUS) else ''} |" for arm in (TODAY, SHORTEST, SURPLUS)]
+
+    def table_of(name, workers, metrics, judged, bases):
+        arms = [arm for arm in (*ARMS, ONE, f"{CORE}+{BEFORE_LISTS}") if any((name, workers, arm) in table for table in jobs)]
+        heads = [f"{metrics[metric].rpartition(',')[0] or metrics[metric]} to {base}" for base in bases for metric in judged]
+        yield from ["", f"### {name}, {workers} workers", "", "Medians of the jobs, then the ratio for each job. - is no verdict.", "",
+                    "| Arm | " + " | ".join([*metrics.values(), *heads, "Samples that do not count"]) + " |",
+                    "| --- |" + " ---: |" * (len(metrics) + len(heads) + 1)]
+        for arm in arms:
+            values = [[v for table in jobs if (v := measure.middle(table, (name, workers, arm), metric)) is not None] for metric in metrics]
+            texts = [measure.show(statistics.median(v)) if v else "" for v in values]
+            for base in bases:
+                for metric in judged:
+                    found = [compare(table, (name, workers), arm, base, metric) for table in jobs]
+                    texts.append("" if arm == base else "/".join("-" if ratio is None else f"{ratio:.2f}" for ratio in found))
+            bad = sum(not ok for table in jobs for ok in table.get((name, workers, arm), {}).get("counts", {}).values())
+            yield f"| {arm} | " + " | ".join([*texts, str(bad)]) + " |"
+
+    for name in CELLS:
+        for workers in WORKERS:
+            lines += table_of(name, workers, METRICS, JUDGED, (PRESENT, TODAY))
+            lines += ["", "Counters for each reply, and the queues for each batch:", "",
+                      "| Arm | " + " | ".join(COUNTED) + " |", "| --- |" + " ---: |" * len(COUNTED)]
+            for arm in (TODAY, SHORTEST, SURPLUS):
+                rows = [row for _, _, _, extra in loaded if (row := extra.get((name, workers, arm)))]
+                texts = []
+                for what in COUNTED:
+                    found = [row[what] / (max(row["batches"], 1e-12) if what in ("shortest", "longest") else 1) for row in rows if what in row]
+                    texts.append(f"{statistics.median(found):.3g}" if found else "")
+                lines.append(f"| {arm} | " + " | ".join(texts) + " |")
+    if BEFORE_LISTS:
+        for workers in WORKERS:
+            lines += table_of(SPAWN, workers, {"ns": "ns"}, ("ns",), (f"{CORE}+{BEFORE_LISTS}", "tokio"))
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("work", choices=("plan", "run", "report"))
+    parser.add_argument("folders", nargs="*", type=Path)
+    parser.add_argument("--out", type=Path, default=Path("multicore-results/spread"))
+    parser.add_argument("--rounds", type=int, default=ROUNDS)
+    parser.add_argument("--shared", action="store_true", help="only try the script on a machine that is too small")
+    parser.add_argument("--commit", default="unknown")
+    options = parser.parse_args()
+    if options.work == "run":
+        return run(options)
+    print("## Spreading a busy load: rules, fixed before the run\n\n" + PLAN if options.work == "plan" else report_text(options.folders))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

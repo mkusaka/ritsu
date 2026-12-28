@@ -101,6 +101,7 @@ gh workflow run multicore.yml                 # rehearse on free runners after e
 gh workflow run multicore.yml -f work=probe   # what the machines offer, a few minutes
 gh workflow run multicore.yml -f work=test    # one round, says nothing about the runtimes
 gh workflow run multicore.yml -f work=second  # what a second worker costs, see second.py
+gh workflow run multicore.yml -f work=spread -f machines=arm64 -f commit=HASH   # how a busy load is spread over 8 and 12 workers, see spread.py
 gh workflow run multicore.yml -f work=early -f machines=arm64   # fewer cells, 1, 8 and 16 workers
 gh workflow run multicore.yml -f work=early -f commit=HASH   # a commit with green Checks, measured with the newest scripts
 gh workflow run multicore.yml -f work=set     # three jobs for each architecture
@@ -168,7 +169,8 @@ Rule 1 landed before this could run. So a commit that only takes it back
 (6fa2a78d) answers the question, and the commit below that one (969bbd0e) shows
 in the same rounds what the rule saves.
 x64 also has the arm with two threads of one core, which shows how much of the
-old result it explains.
+old result it explains. The rule saved nothing on whole cores and was taken back
+later (e42d27fe).
 
 **Early set** (`early`, arm64). It asks whether the new core gains from 8 and 16
 workers as Tokio does. Only cells in which every worker is busy take part, so
@@ -181,6 +183,22 @@ the answer does not depend on the open rules for workers that run dry.
 | It gains less, and none of the three is the limit | Nothing is split, and a profile has to find the reason |
 | The word of offers is written for 1% of the replies or more | Its rule changes, because its author expects almost no writes |
 | No verdict with 16 workers | 12 workers answer for the closed loop, and 16 need a larger machine |
+
+**Spreading** (`spread`, arm64). It answers the first condition for the new
+core: p99 with 8 and 12 busy workers not above the present core. The arms and the
+rules are in [spread.py](../perf/multicore/spread.py) and on the
+[page of the queues](task-core-queues.md). In the early set the busiest CPU of
+the client was at most 0.67 busy with 12 workers, so the client is not the limit.
+
+| Answer | Then |
+| --- | --- |
+| The shortest queue or the surplus replaces today's way | It becomes the default of the new core |
+| None does | Today's way stays, and the first condition is not met |
+| The cell with a blocked worker has no verdict | The usual cell still answers the condition, but nothing replaces today's way yet |
+
+The server mode `one` keeps all connections on one worker with the present core
+only. For Tokio and the new core it is the usual cell, because one accept task
+starts all their connections. So it is shown and not judged.
 
 The complete set waits until the new rules are in the core.
 

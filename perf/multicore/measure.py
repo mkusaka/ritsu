@@ -464,6 +464,7 @@ def sample(cell, runtime, options, trace=None, counters=False):
         # With the work that the kernel did there for others, such as receiving.
         "server_cpus_busy": host["server"][0] * len(server_cpus or []),
         "p50_us": found["latency"][1], "p99_us": found["latency"][2], "p999_us": found["latency"][3], "max_us": found["latency"][4],
+        "mean_us": found["average"][0], "p90_us": found["average"][1],
         "client_busiest": max(found["busy"]), "client_mean": statistics.mean(found["busy"]),
         "client_lag_us": found["lag"][2] if not closed else 0.0,
         "drift": abs(found["halves"][0] - found["halves"][1]) / replies * 2 if closed else 0.0,

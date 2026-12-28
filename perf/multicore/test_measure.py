@@ -7,6 +7,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import measure
 import second  # noqa: E402
+import spread  # noqa: E402
 
 
 def machine(folder, sockets, each, threads):
@@ -217,6 +218,44 @@ class Plan(unittest.TestCase):
         loads = {cell["name"]: cell["load"] for cell in measure.cells((8,), rates)}
         self.assertEqual(loads["a tenth of the maximum, 64 each"], "80000")
         self.assertEqual(loads["a half of the maximum, 64 each"], "400000")
+
+
+class Spreading(unittest.TestCase):
+    def job(self, busy=100, blocked=100, again=100, replies=100, counts=5):
+        """One job in which today's way and the present core have 100 of everything."""
+        def values(p99, rate=100):
+            return {"p99_us": dict.fromkeys(range(5), p99), "per_second": dict.fromkeys(range(5), rate), "counts": {n: float(n < counts) for n in range(5)}}
+        table = {}
+        for cell, p99 in ((spread.BUSY, busy), (spread.BLOCKED, blocked)):
+            for w in spread.WORKERS:
+                table |= {(cell, w, spread.PRESENT): values(100), (cell, w, spread.TODAY): values(100),
+                          (cell, w, spread.AGAIN): values(again), (cell, w, spread.SHORTEST): values(p99, replies)}
+        return table
+
+    def test_condition(self):
+        ask = lambda *jobs: spread.condition(jobs, spread.SHORTEST)
+        self.assertEqual(ask(self.job(103), self.job(90), self.job()), "yes")
+        self.assertEqual(ask(self.job(104), self.job(90), self.job()), "no")
+        self.assertEqual(ask(self.job(replies=96)), "no")
+        self.assertEqual(ask(self.job(replies=97)), "yes")
+        # The core differs from itself, or too few rounds count.
+        self.assertEqual(ask(self.job(), self.job(again=104)), "no verdict")
+        self.assertEqual(ask(self.job(), self.job(counts=2)), "no verdict")
+        self.assertEqual(ask(), "no verdict")
+
+    def test_replaces(self):
+        ask = lambda *jobs: spread.replaces(jobs, spread.SHORTEST)
+        self.assertEqual(ask(self.job(85), self.job(50)), "yes")
+        self.assertEqual(ask(self.job(85), self.job(86)), "no")
+        self.assertEqual(ask(self.job(80, blocked=104)), "no")
+        self.assertEqual(ask(self.job(80, replies=97)), "no")
+
+    def test_order_and_arms(self):
+        rounds = [list(spread.order(number)) for number in range(3)]
+        self.assertEqual(len(rounds[0]), len(spread.WORKERS) * (2 * len(spread.ARMS) + 1))
+        self.assertEqual(sorted(rounds[0]), sorted(rounds[1]))
+        self.assertNotEqual(rounds[0][0], rounds[1][0])
+        self.assertIn("PROTO_SPREAD=4", spread.baseline.program("server", spread.SURPLUS))
 
 
 if __name__ == "__main__":
