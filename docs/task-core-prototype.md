@@ -398,17 +398,16 @@ two workers with `lazy-role`, 15 rounds in turn. **It passes, so each worker has
 Any number of tasks can receive from one UDP socket, accept from one listener or run
 `Io::read_with`. [readiness.rs](../crates/ritsu-core-proto/src/readiness.rs) holds the rules.
 
-| Question | Answer |
-| --- | --- |
-| Who is woken by an edge? | The one that has waited longest. At the end of a stream, or of the runtime, all |
-| What if one edge brought more than that one takes? | It wakes the next one when it is done |
-| What if it is dropped? | It wakes the next one as well |
-| What if it finds nothing? | It waits again at its old place |
-| Can a new one overtake? | Yes. One that finds the source ready runs at once. So there is no strict order of service |
-| What if a woken one is kept, and neither polled nor dropped? | It holds up the others until the next edge |
+- **An edge wakes all that wait on its side,** in the order in which they began. The first one that runs takes
+  what is there, and the others wait for the next edge. There is no order of service.
+- **Dropped or kept, an operation holds up nobody.** One that is dropped only takes its waiter out.
+- The present core does the same, and so does Tokio 1.55.1 (`ScheduledIo::wake`).
 
-The present core wakes all waiters at each edge. With several receivers that costs a wake and a failed
-system call for each of them.
+**Waking one was tried and hung.** It woke the one that had waited longest, which passed the turn on when it was done or
+dropped. If it was only kept, by a task that is busy or behind another branch of a `select!`, the datagram
+stayed where it was. Two of [three tests](../crates/ritsu-core-proto/tests/sockets.rs) for that never ended: with the second receive
+in another task, and in the same task under a waker of its own. The runtime cannot tell an operation that is
+polled soon from one that is kept, so a bound would need a timer.
 
 | Cost without contention | Before | Now |
 | --- | ---: | ---: |
@@ -416,14 +415,12 @@ system call for each of them.
 | Bytes of a source and its readiness, Linux / macOS | 96 / 112 | 96 / 104 |
 | Allocations for a wait | 0 | 0 |
 | Bytes in the future of a shared receive | | 8 more, for its place |
-| Attempts of the kernel for a datagram, one / four receivers, macOS | | 1.37 / 1.31 |
+| Attempts of the kernel for a datagram, one / four receivers, macOS | | 1.41 / 1.54. Waking one: 1.37 / 1.31 |
 
 - A lock is saved because an edge without a waiter takes none. Every edge of a socket reports writing as well.
 - One waiter of each side lies in the source. A second one at the same time allocates a table, which stays.
-- The specification `receivers` runs on one thread, on real threads, in Loom and in Shuttle. Of five faults that were
-  put in it finds four: a turn that is not passed on, a wait although the source became ready, an edge that is
-  cleared, and a mark that goes too early. The fifth wakes only one waiter at the end. The others still
-  follow one after the other, so only a direct test sees it.
+- The specification `receivers` runs on one thread, on real threads, in Loom and in Shuttle, and finds each of four
+  faults that were put in. It did not find the hang above, because its clients poll or drop what they start.
 
 #### Halves of a stream
 

@@ -45,53 +45,33 @@ fn nothing_left(readiness: &Readiness<&'static str>) {
 }
 
 #[test]
-fn waiters_are_woken_in_order_and_keep_their_place() {
+fn an_edge_wakes_all_in_the_order_in_which_they_began() {
     let readiness = Readiness::default();
     let mut first = wait(&readiness, "first");
     let second = wait(&readiness, "second");
     let third = wait(&readiness, "third");
-    assert_eq!(edge(&readiness, Signs::default()), ["first"]);
-    // Somebody else took it all.
-    nothing_left(&readiness);
+    // Polled again before anything came.
     assert!(readiness.wait(Side::Read, &mut first, || "first again"));
-    assert_eq!(edge(&readiness, Signs::default()), ["first again"]);
-    // One edge can bring something for several. Each passes the turn on, also one that is dropped.
-    assert_eq!(readiness.leave(first.unwrap()), Some("second"));
-    assert_eq!(readiness.leave(second.unwrap()), Some("third"));
-    assert_eq!(readiness.leave(third.unwrap()), None);
+    readiness.leave(second.unwrap());
+    assert_eq!(edge(&readiness, Signs::default()), ["first again", "third"]);
+    // It found nothing and waits again.
+    nothing_left(&readiness);
+    assert!(readiness.wait(Side::Read, &mut first, || "once more"));
+    readiness.leave(third.unwrap());
+    assert_eq!(edge(&readiness, Signs::default()), ["once more"]);
+    readiness.leave(first.unwrap());
+    assert!(edge(&readiness, Signs::default()).is_empty());
 }
 
 #[test]
-fn one_that_was_not_woken_leaves_without_waking_anybody() {
+fn nobody_waits_while_the_side_is_ready() {
     let readiness = Readiness::default();
     let first = wait(&readiness, "first");
-    let second = wait(&readiness, "second");
-    assert_eq!(readiness.leave(first.unwrap()), None);
-    assert_eq!(edge(&readiness, Signs::default()), ["second"]);
-    nothing_left(&readiness);
-    assert_eq!(readiness.leave(second.unwrap()), None);
-}
-
-/// Not only the first one: at the end of a runtime nobody may poll it any more.
-#[test]
-fn the_end_wakes_all_at_once() {
-    for signs in [
-        Signs {
-            closed: true,
-            ..Signs::default()
-        },
-        Signs {
-            broken: true,
-            ..Signs::default()
-        },
-    ] {
-        let readiness = Readiness::default();
-        let tickets = ["one", "two", "three"].map(|name| wait(&readiness, name));
-        assert_eq!(edge(&readiness, signs), ["one", "two", "three"]);
-        for ticket in tickets {
-            assert_eq!(readiness.leave(ticket.unwrap()), None);
-        }
-    }
+    assert_eq!(edge(&readiness, Signs::default()), ["first"]);
+    let mut late = None;
+    assert!(!readiness.wait(Side::Read, &mut late, || "late"));
+    assert!(late.is_none());
+    readiness.leave(first.unwrap());
 }
 
 #[test]
@@ -105,7 +85,7 @@ fn a_single_waiter_of_each_side_allocates_nothing() {
             readiness.edge(side, Signs::default()).wake(drop);
             let seen = readiness.may_try(side).unwrap();
             readiness.nothing_left(side, seen);
-            assert!(readiness.leave(ticket.unwrap()).is_none());
+            readiness.leave(ticket.unwrap());
         }
     };
     // Some systems allocate a mutex at its first use.

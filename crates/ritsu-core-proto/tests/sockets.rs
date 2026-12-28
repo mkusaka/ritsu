@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 
-const LIMIT: Duration = Duration::from_secs(30);
+const LIMIT: Duration = Duration::from_secs(10);
 
 /// Run a task and the test on a runtime with two workers.
 fn run<F>(test: impl FnOnce() -> F + Send + 'static) -> F::Output
@@ -252,6 +252,126 @@ fn several_receivers_share_a_socket() {
             attempts.load(SeqCst) as f64 / COUNT as f64
         });
         println!("{receivers} receivers: {attempts:.2} attempts for each datagram");
+    }
+}
+
+/// Two receives of one socket. The first one waits longer and is kept without being polled, as a
+/// `select!` with a long branch does. That must not keep a datagram from the second one.
+mod a_receive_that_is_only_kept {
+    use super::*;
+    use std::{
+        sync::Mutex,
+        task::{Context, Wake, Waker},
+    };
+
+    fn once<T>(future: &mut (impl Future<Output = T> + Unpin), waker: &Waker) -> Poll<T> {
+        Pin::new(future).poll(&mut Context::from_waker(waker))
+    }
+
+    /// The socket and one that sends to it.
+    fn pair() -> (Arc<UdpSocket>, net::UdpSocket) {
+        let socket = Arc::new(UdpSocket::bind(any_port()).unwrap());
+        let client = net::UdpSocket::bind(any_port()).unwrap();
+        client.connect(socket.local_addr().unwrap()).unwrap();
+        (socket, client)
+    }
+
+    #[test]
+    fn in_the_same_task() {
+        run(|| async {
+            let (socket, client) = pair();
+            let (mut one, mut two) = ([0; 1], [0; 1]);
+            let mut kept = Box::pin(socket.recv(&mut one));
+            poll_fn(|context| {
+                assert!(once(&mut kept, context.waker()).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            let later = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(20));
+                client.send(&[1]).unwrap();
+            });
+            assert_eq!(socket.recv(&mut two).await.unwrap(), 1);
+            drop(kept);
+            later.join().unwrap();
+        });
+    }
+
+    /// As in a set of futures, which polls only those whose own waker was called.
+    #[test]
+    fn in_the_same_task_with_a_waker_of_its_own() {
+        struct Flag(Mutex<(bool, Option<Waker>)>);
+        impl Wake for Flag {
+            fn wake(self: Arc<Self>) {
+                let mut state = self.0.lock().unwrap();
+                state.0 = true;
+                if let Some(waker) = state.1.take() {
+                    waker.wake();
+                }
+            }
+        }
+        run(|| async {
+            let (socket, client) = pair();
+            let (mut one, mut two) = ([0; 1], [0; 1]);
+            let mut kept = Box::pin(socket.recv(&mut one));
+            let mut member = Box::pin(socket.recv(&mut two));
+            let flag = Arc::new(Flag(Mutex::new((true, None))));
+            let waker = Waker::from(flag.clone());
+            let mut client = Some(client);
+            let count = poll_fn(|context| {
+                if client.is_some() {
+                    assert!(once(&mut kept, context.waker()).is_pending());
+                }
+                let called = {
+                    let mut state = flag.0.lock().unwrap();
+                    state.1 = Some(context.waker().clone());
+                    std::mem::take(&mut state.0)
+                };
+                if called {
+                    if let Poll::Ready(result) = once(&mut member, &waker) {
+                        return Poll::Ready(result.unwrap());
+                    }
+                }
+                if let Some(client) = client.take() {
+                    client.send(&[1]).unwrap();
+                }
+                Poll::Pending
+            })
+            .await;
+            assert_eq!(count, 1);
+        });
+    }
+
+    #[test]
+    fn in_another_task_that_is_busy() {
+        run(|| async {
+            let (socket, client) = pair();
+            let spawner = ritsu_core_proto::runtime::Spawner::current().unwrap();
+            let (waits, waiting) = mpsc::channel();
+            let (release, released) = mpsc::channel::<()>();
+            let own = socket.clone();
+            let busy = spawner.spawn(async move {
+                let mut one = [0; 1];
+                let mut kept = Box::pin(own.recv(&mut one));
+                poll_fn(|context| {
+                    assert!(once(&mut kept, context.waker()).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                waits.send(()).unwrap();
+                // Until the other one has the datagram.
+                released.recv().unwrap();
+            });
+            waiting.recv().unwrap();
+            let later = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(20));
+                client.send(&[1]).unwrap();
+            });
+            assert_eq!(socket.recv(&mut [0; 1]).await.unwrap(), 1);
+            release.send(()).unwrap();
+            busy.await.unwrap();
+            later.join().unwrap();
+        });
     }
 }
 

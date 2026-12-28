@@ -297,3 +297,34 @@ fn unix_connect_finishes_while_its_listener_closes() {
     });
     let _ = std::fs::remove_file(&path);
 }
+
+/// A receive that is kept and never polled again, as in a busy task, must not keep a datagram
+/// from another one.
+#[test]
+fn a_receive_that_is_only_kept_does_not_hold_up_another_one() {
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+    ritsu::LocalExecutor::new()
+        .run_until(ritsu::time::timeout(
+            std::time::Duration::from_secs(20),
+            async {
+                let socket = ritsu::io::UdpSocket::bind(([127, 0, 0, 1], 0).into()).unwrap();
+                let address = socket.local_addr().unwrap();
+                let (mut one, mut two) = ([0; 1], [0; 1]);
+                let mut kept = Box::pin(socket.recv_from(&mut one));
+                let mut nobody = Context::from_waker(Waker::noop());
+                assert!(kept.as_mut().poll(&mut nobody).is_pending());
+                let later = std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    let client = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+                    client.send_to(&[1], address).unwrap();
+                });
+                assert_eq!(socket.recv_from(&mut two).await.unwrap().0, 1);
+                drop(kept);
+                later.join().unwrap();
+            },
+        ))
+        .unwrap();
+}

@@ -4,15 +4,16 @@
 //! waits. The word of each side says what the edges of the kernel reported, and a table under
 //! one lock holds the waiters of both sides.
 //!
-//! **Order.** Waiters of a side are woken in the order in which they began to wait, one for each
-//! edge. Whoever was woken and is done, or gives up, wakes the next one while the side is still
-//! ready. Whoever finds nothing keeps its place. An operation that finds the side ready runs at
-//! once, so it can overtake those that wait. At the end of a stream all are woken.
+//! **An edge wakes all that wait on its side**, in the order in which they began. Whoever comes
+//! first takes what is there, and the others wait for the next edge. So there is no order of
+//! service, and an operation that finds the side ready runs at once.
 //!
-//! **No waiter is lost.** While a side is ready and somebody sleeps, either an edge has yet to
-//! take one of them, or one that was taken has yet to call [`Readiness::leave`] or to clear the
-//! side. That does not hold for a future that was woken and is kept without being polled or
-//! dropped.
+//! Waking only one would save wakes if several receive from one socket. But one that is woken and
+//! only kept, in a busy task or behind a branch of a `select!`, would then keep the data from the
+//! others without a bound.
+//!
+//! **No waiter is lost.** Whenever the lock is free, a side with a waiter is not ready, unless an
+//! edge has changed the word and has yet to take the lock. So each waiter gets the next edge.
 //!
 //! WAITING is set exactly while the table has a waiter of that side, whenever the lock is free.
 //! So an edge that wakes nobody and an operation that never waited take no lock.
@@ -101,9 +102,28 @@ fn without_waiters(word: u32) -> u32 {
     word & !WAITING
 }
 
-/// The place of an operation in the row of its side. [`Readiness::leave`] is its only end: an
-/// operation that was woken has to wake the next one if it leaves the side ready.
-#[must_use = "the next one may wait for it"]
+/// What can happen to a word.
+#[derive(Clone, Copy)]
+enum Step {
+    Edge(Signs),
+    /// An operation that began at this word found nothing, or not enough.
+    NothingLeft(Seen),
+    Waiter,
+    NoWaiter,
+}
+
+fn after(word: u32, step: Step) -> Option<u32> {
+    match step {
+        Step::Edge(signs) => Some(after_edge(word, signs)),
+        Step::NothingLeft(seen) => after_nothing_left(word, seen),
+        Step::Waiter => with_waiter(word),
+        Step::NoWaiter => Some(without_waiters(word)),
+    }
+}
+
+/// The place of an operation in the row of its side. [`Readiness::leave`] is its only end,
+/// because its waiter can still be there.
+#[must_use = "its waiter may still be there"]
 #[derive(Debug)]
 pub struct Ticket {
     side: Side,
@@ -147,11 +167,11 @@ impl<W> Readiness<W> {
         self.word(side).load(SeqCst)
     }
 
-    /// Returns the word before.
-    fn change(&self, side: Side, new: impl Fn(u32) -> Option<u32>) -> Result<u32, u32> {
+    /// Returns the word before, or the present one if the step does not fit it.
+    fn change(&self, side: Side, step: Step) -> Result<u32, u32> {
         let mut seen = self.read(side);
         loop {
-            let Some(next) = new(seen) else {
+            let Some(next) = after(seen, step) else {
                 return Err(seen);
             };
             match self.word(side).compare_exchange(seen, next, SeqCst, SeqCst) {
@@ -164,29 +184,23 @@ impl<W> Readiness<W> {
     /// With the lock, after a waiter has gone.
     fn settle(&self, side: Side, table: &MutexGuard<'_, Table<W>>) {
         if table.is_empty(side) {
-            let _ = self.change(side, |word| Some(without_waiters(word)));
+            let _ = self.change(side, Step::NoWaiter);
         }
     }
 
     /// The kernel reported something. Change the word, then take the waiters under the lock.
     pub fn edge(&self, side: Side, signs: Signs) -> Woken<W> {
-        let before = self.change(side, |word| Some(after_edge(word, signs)));
+        let before = self.change(side, Step::Edge(signs));
         if !before.is_ok_and(has_waiters) {
             return Woken::Nobody;
         }
         let mut table = self.lock();
-        let woken = if signs.closed || signs.broken {
-            table.take_all(side)
-        } else {
-            table.take_first(side).map_or(Woken::Nobody, Woken::One)
-        };
+        let woken = table.take_all(side);
         self.settle(side, &table);
         woken
     }
 
-    /// Whether an operation may run. **One that runs without a ticket owes nothing at its end,
-    /// also if others sleep:** then an edge or one that was woken still has to look after
-    /// them.
+    /// Whether an operation may run.
     pub fn may_try(&self, side: Side) -> Option<Seen> {
         let word = self.read(side);
         is_ready(word).then_some(Seen(word))
@@ -195,7 +209,7 @@ impl<W> Readiness<W> {
     /// An operation that would block, or a short transfer, has shown that nothing is left. An
     /// edge that came after `seen` is kept.
     pub fn nothing_left(&self, side: Side, seen: Seen) {
-        let _ = self.change(side, |word| after_nothing_left(word, seen));
+        let _ = self.change(side, Step::NothingLeft(seen));
     }
 
     /// Wait as the only operation of a side, without a ticket. Returns whether it has to. The
@@ -206,7 +220,8 @@ impl<W> Readiness<W> {
             .is_some()
     }
 
-    /// Wait as one of several, at the end of the row or at the old place. Refused if the side is
+    /// Wait as one of several, at the end of the row, or in place of its own waiter that is still
+    /// there. Refused if the side is
     /// ready. Then the old ticket stays as it is.
     #[must_use = "if not, it has to try again"]
     pub fn wait(
@@ -232,30 +247,22 @@ impl<W> Readiness<W> {
         put: impl FnOnce(&mut Table<W>) -> Option<W>,
     ) -> Option<Option<W>> {
         let mut table = self.lock();
-        self.change(side, with_waiter).ok()?;
+        self.change(side, Step::Waiter).ok()?;
         Some(put(&mut table))
     }
 
-    /// The end of an operation that waited, with any result or without one. If it was woken and
-    /// leaves the side ready, this returns the next one, which the caller wakes.
-    #[must_use = "nobody else wakes it"]
-    pub fn leave(&self, ticket: Ticket) -> Option<W> {
+    /// The end of an operation that waited, with any result or without one. Takes its waiter out
+    /// if no edge did.
+    pub fn leave(&self, ticket: Ticket) {
         let Ticket { side, number } = ticket;
         if !has_waiters(self.read(side)) {
-            // Nobody is in the row, so this one was taken and there is no next one.
-            return None;
+            return;
         }
         let mut table = self.lock();
         let own = table.remove(side, number);
-        // If it was still there, somebody else owes the wake, or an edge is on its way.
-        let next = match own {
-            None if is_ready(self.read(side)) => table.take_first(side),
-            _ => None,
-        };
         self.settle(side, &table);
         drop(table);
         // Code of a user.
         drop(own);
-        next
     }
 }

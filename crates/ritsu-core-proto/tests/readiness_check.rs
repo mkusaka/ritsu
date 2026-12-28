@@ -19,7 +19,7 @@ enum Ret {
 }
 
 /// What the kernel holds for a socket. Each datagram goes to one receiver, in order. There is no
-/// line: one that finds the socket ready can overtake those that wait.
+/// line, because whoever comes first takes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 struct Inbox {
     datagrams: VecDeque<u32>,
@@ -81,8 +81,8 @@ check!(receivers, Inbox, lib = [ritsu_core_proto, ritsu_core_loom, ritsu_core_sh
     struct Receive<'a>(&'a Real, Option<Ticket>);
     impl Receive<'_> {
         fn leave(&mut self) {
-            if let Some(next) = self.1.take().and_then(|ticket| self.0.readiness.leave(ticket)) {
-                next.wake();
+            if let Some(ticket) = self.1.take() {
+                self.0.readiness.leave(ticket);
             }
         }
     }

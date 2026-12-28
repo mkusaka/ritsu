@@ -6,7 +6,7 @@
 //! | Way | Who | Waits |
 //! | --- | --- | --- |
 //! | [`Io::poll_io`], [`Io::poll_with`] | The only operation of its side, as `&mut` shows | Alone |
-//! | [`Io::read_with`], [`Io::write_with`] | Any number through `&Io` | In the order in which they began |
+//! | [`Io::read_with`], [`Io::write_with`] | Any number through `&Io` | Together with the others |
 //!
 //! **A short transfer clears READY as well**, which saves the second call before
 //! each sleep. That needs all of these conditions:
@@ -197,11 +197,9 @@ impl<S: Watch> Io<S> {
 
     /// Wait for an operation that reads or accepts. See [`Io::poll_with`] for what it may do.
     ///
-    /// Any number of them can wait at once. They are woken in the order in which they began to
-    /// wait. One that finds the source ready runs at once and can overtake them. The
-    /// operation runs only inside of a poll, so dropping this loses no result, and the next one
-    /// is woken in its place. **Poll it or drop it:** one that was woken and is only kept holds up
-    /// the others until the next event.
+    /// Any number of them can wait at once. An event wakes all of them, in the order in which
+    /// they began, and the first one that runs takes what is there. The operation runs only inside
+    /// of a poll, so dropping this loses no result.
     pub fn read_with<R, F>(&self, operation: F) -> Operation<'_, S, F>
     where
         F: FnMut(&S) -> io::Result<R>,
@@ -295,9 +293,7 @@ impl<'a, S, F> Operation<'a, S, F> {
     /// Done or given up.
     fn leave(&mut self) {
         if let (Some(ticket), Some(place)) = (self.ticket.take(), self.io.place.get()) {
-            if let Some(next) = place.readiness.leave(ticket) {
-                next.wake();
-            }
+            place.readiness.leave(ticket);
         }
     }
 }
