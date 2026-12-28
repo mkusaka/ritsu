@@ -135,8 +135,11 @@ def added(rows, old, was_there, never_changed):
     The merge by union keeps both versions if two branches change rows next to each other.
     """
     kept, new = {}, {}
+    landed = {row[ROW.match(row).end():] for row in old.values()}
     for row in rows:
         number = ROW.match(row)[1]
+        if row != old.get(number) and row[ROW.match(row).end():] in landed:
+            continue  # It is there under the number that it got when it landed.
         if number in old and (old[number] not in rows or topic(old[number]) == topic(row)):
             if row == old[number]:
                 kept.setdefault(number, row)

@@ -184,6 +184,17 @@ class Branches(unittest.TestCase):
         self.assertEqual(self.land("b").returncode, 0)
         self.assertTrue((self.root / "docs/decisions/0005-mine.md").exists())
 
+    def test_a_row_that_has_landed_under_another_number(self):
+        self.git("checkout", "-q", "-b", "b", "main")
+        self.add(row("0005", "Mine"))
+        (self.root / "docs/b.md").write_text("More.\n")
+        self.commit("mine")
+        self.git("checkout", "-q", "main")
+        self.add(row("0005", "Theirs"), row("0006", "Mine"))
+        self.commit("both")
+        self.assertEqual(self.land("b").returncode, 0)
+        self.assertEqual([line for line in self.lines() if "Mine" in line], [row("0006", "Mine")])
+
     def test_text_between_the_rows_stays(self):
         self.git("checkout", "-q", "-b", "b", "main")
         self.log(HEAD + [row(f"{number:04}", f"Old {number}") for number in range(1, 5)] + ["", "Mine.", row("0005", "Mine")])
