@@ -108,6 +108,12 @@ class Report(unittest.TestCase):
         self.assertIn("Spread between the jobs" if len(jobs) > 1 else "1 of 3 jobs", text)
         return next(line for line in text.partition("### The new core")[2].splitlines() if "p99, us" in line)
 
+    def test_a_refused_machine_leaves_no_samples(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (refused := Path(folder, "refused")).mkdir()
+            text = measure.report_text([refused, self.job(folder, "job", 80, 100)])
+        self.assertIn("better, 0.80", text)
+
     def test_jobs_have_to_agree(self):
         self.assertIn("better, 0.80/0.80/0.80", self.line((80, 100), (80, 100), (80, 100)))
         self.assertIn("jobs disagree, 0.80/0.80/1.20", self.line((80, 100), (80, 100), (120, 100)))

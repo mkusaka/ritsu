@@ -623,6 +623,14 @@ def run(arguments):
 HIGHER = {"per_second"}
 
 
+def measured(folders):
+    """A job that refused its machine leaves no samples."""
+    for folder in folders:
+        if not (folder / "samples.csv").exists():
+            print(f"{folder.name} measured nothing", file=sys.stderr)
+    return [folder for folder in folders if (folder / "samples.csv").exists()]
+
+
 def load(folder):
     """Values by cell, workers and runtime, then metric, then round."""
     table, extra = {}, {}
@@ -721,7 +729,7 @@ def final(jobs, cell, w, other, metric):
 
 def report_text(folders):
     lines = ["# Many workers", ""]
-    loaded = [(folder, json.loads((folder / "machine.json").read_text()), *load(folder)) for folder in folders]
+    loaded = [(folder, json.loads((folder / "machine.json").read_text()), *load(folder)) for folder in measured(folders)]
     kinds = list(dict.fromkeys(info.get("processor", "unknown processor") for _, info, _, _ in loaded))
     for kind in kinds:
         chosen = [part for part in loaded if part[1].get("processor", "unknown processor") == kind]

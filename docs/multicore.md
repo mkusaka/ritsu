@@ -5,7 +5,33 @@ GitHub's runners have two physical cores with two threads each. The
 its two workers share one core. This harness compares Ritsu, the new
 [task core](task-core.md), Tokio and Go with 1 to 16 workers.
 
-There are no results yet. The first runs only show what the machines offer.
+## What a second worker costs
+
+[Run 52279105580](https://github.com/mkusaka/ritsu/actions/runs/52279105580) on
+2026-12-28, 1,000 connections, ten rounds. The table has the CPU for each reply
+at 5,000 requests/s as a ratio within the rounds, one for each job. Without
+rule 1 is 6fa2a78d, with it 969bbd0e.
+
+| | Xeon 6975P-C | Neoverse-N1 | Neoverse-V3 |
+| --- | ---: | ---: | ---: |
+| Without rule 1, two cores against one worker | 1.09, 1.14 | 1.30, 1.21 | 1.17 |
+| The same, two threads of one core | 1.14, 1.14 | | |
+| Tokio, two cores against one worker | 0.99, 1.02 | 1.00, 1.04 | 1.00 |
+| With rule 1 against without it, two cores | 1.00, 1.04 | 1.06, 1.17 | 1.04 |
+| The same, two threads of one core | 1.04, 1.02 | | |
+| Without rule 1 against Tokio, two cores | 1.12, 1.14 | 1.40, 1.22 | 1.17 |
+| The same core against itself, one worker | 0.97, 1.03 | 0.99, 0.97 | 1.01 |
+
+- The second worker costs the new core CPU on whole cores too, so this is not a
+  property of hardware threads. Tokio does not pay it.
+- Rule 1 saved nothing here, on one core or on two.
+- At 20,000 requests/s the second worker is clearly dearer only on Neoverse-N1,
+  with 1.42 and 1.27. Tokio has 1.18 and 1.10 there.
+- The planned three jobs for each processor were not reached, because the
+  labels gave three kinds and one refused machine. The rows against Tokio and
+  with against without rule 1 were computed afterwards, by the same method.
+- p99 on Neoverse-N1 cannot be judged. The same core differs from itself by 7%
+  and 15% there at 20,000 requests/s.
 
 ## The rule
 
@@ -117,3 +143,4 @@ the premium processor. The jobs on GitHub's runners are free.
 | [52258792791](https://github.com/mkusaka/ritsu/actions/runs/52258792791) | Probe of both machines | 4 | $0.08 |
 | [52260088285](https://github.com/mkusaka/ritsu/actions/runs/52260088285) | Test, one round | 20 | $0.49 |
 | [52272060247](https://github.com/mkusaka/ritsu/actions/runs/52272060247) | Probe of both machines, premium off | 4 | $0.08 |
+| [52279105580](https://github.com/mkusaka/ritsu/actions/runs/52279105580) | Second worker, five jobs and a refused Ryzen | 92 | $1.75 |

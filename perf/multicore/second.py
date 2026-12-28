@@ -154,7 +154,7 @@ def result(jobs, load, name, metric):
 
 def report_text(folders):
     lines = ["# What a second worker costs", ""]
-    loaded = [(folder, json.loads((folder / "machine.json").read_text()), *measure.load(folder)) for folder in folders]
+    loaded = [(folder, json.loads((folder / "machine.json").read_text()), *measure.load(folder)) for folder in measure.measured(folders)]
     for kind in dict.fromkeys(info.get("processor", "unknown processor") for _, info, _, _ in loaded):
         chosen = [part for part in loaded if part[1].get("processor", "unknown processor") == kind]
         jobs = [table for _, _, table, _ in chosen]
