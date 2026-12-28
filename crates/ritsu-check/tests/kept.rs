@@ -61,17 +61,28 @@ struct State {
     last: u64,
 }
 
+impl State {
+    // A last waker drop can yield in Shuttle. Never let another worker run
+    // into this system mutex while its owner is suspended.
+    fn remove(&mut self, own: Option<u64>) -> Option<(u64, Waker)> {
+        let number = own?;
+        let at = self.waiting.iter().position(|(id, _)| *id == number)?;
+        self.waiting.remove(at)
+    }
+}
+
 struct Place<'a>(&'a WakesOne, Option<u64>);
 impl Drop for Place<'_> {
     fn drop(&mut self) {
+        let removed;
         let next = {
             let mut state = self.0 .0.lock().unwrap();
-            let own = self.1.take();
-            state.waiting.retain(|(number, _)| Some(*number) != own);
+            removed = state.remove(self.1.take());
             (state.units > 0)
                 .then(|| state.waiting.pop_front())
                 .flatten()
         };
+        drop(removed);
         if let Some((_, waker)) = next {
             waker.wake();
         }
@@ -90,8 +101,10 @@ impl<const HOLDS: bool> Subject<Units<HOLDS>> for WakesOne {
                 return;
             }
             poll_fn(|cx| {
+                // Declare before the guard so both return paths unlock first.
+                let _removed;
                 let mut state = self.0.lock().unwrap();
-                state.waiting.retain(|(number, _)| Some(*number) != place.1);
+                _removed = state.remove(place.1);
                 if state.units > 0 {
                     state.units -= 1;
                     return Poll::Ready(());
