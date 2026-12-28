@@ -1,0 +1,99 @@
+name: Many workers
+# The only workflow that may use paid runners of Ubicloud. scripts/test-ci-select.py checks that,
+# and that nothing but a person starts it. See docs/multicore.md for the rule and the cost.
+on:
+  workflow_dispatch:
+    inputs:
+      work:
+        description: What to do. Look at the machine, try the script, or measure
+        type: choice
+        options: [probe, test, set]
+        default: probe
+      machines:
+        description: Architectures
+        type: choice
+        options: [both, x64, arm64]
+        default: both
+# One at a time, whatever it does.
+concurrency:
+  group: multicore
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: State the rules before a paid machine starts
+        run: |
+          set -o pipefail
+          python3 perf/multicore/test_measure.py
+          python3 perf/multicore/measure.py plan | tee -a "$GITHUB_STEP_SUMMARY"
+  probe:
+    needs: plan
+    if: inputs.work == 'probe'
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: ${{ fromJSON(inputs.machines == 'both' && '["x64","arm64"]' || format('["{0}"]', inputs.machines)) }}
+    runs-on: ubicloud-standard-30${{ matrix.machine == 'arm64' && '-arm' || '' }}-ubuntu-2404
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: perf/multicore/setup.sh
+      - run: python3 perf/multicore/measure.py probe
+  measure:
+    needs: plan
+    if: inputs.work != 'probe'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        # Three jobs are a set. They show how much a result depends on one machine.
+        job: ${{ fromJSON(inputs.work == 'set' && '[1,2,3]' || '[1]') }}
+        machine: ${{ fromJSON(inputs.machines == 'both' && '["x64","arm64"]' || format('["{0}"]', inputs.machines)) }}
+    runs-on: ubicloud-standard-30${{ matrix.machine == 'arm64' && '-arm' || '' }}-ubuntu-2404
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: perf/multicore/setup.sh
+      - run: python3 perf/multicore/measure.py probe
+      - name: Measure
+        env:
+          WORK: ${{ inputs.work }}
+          # 15 cores with two threads, or 30 cores.
+          WORKERS: ${{ matrix.machine == 'arm64' && '1,2,4,8,16' || '1,2,4,8' }}
+          OUT: results/${{ matrix.machine }}-${{ matrix.job }}
+        run: |
+          if [[ $WORK == set ]]; then options=(--minutes 46); else options=(--rounds 1); fi
+          python3 perf/multicore/measure.py run --out "$OUT" --commit "$GITHUB_SHA" --workers "$WORKERS" "${options[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: multicore-${{ matrix.machine }}-${{ matrix.job }}
+          path: results
+  report:
+    needs: measure
+    if: always() && needs.measure.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: results
+          merge-multiple: true
+      - run: python3 perf/multicore/measure.py report results/* | tee report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: multicore-report
+          path: report.md

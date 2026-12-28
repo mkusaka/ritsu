@@ -36,6 +36,10 @@ minutes.
   many uploads and downloads. Messages, restarts and all assertions stay the
   same, and the daily run gives each server a machine for itself.
 - Measurements take turns, and each uses at most three jobs at a time.
+- Only [multicore.yml](../.github/workflows/multicore.yml) may use the paid
+  runners of Ubicloud, for [measurements with many workers](multicore.md). It
+  starts only by hand, one run at a time, with at most 60 minutes for a job and
+  no secrets. A quick check fails if another workflow names these runners.
 
 ## Cost of a push
 

@@ -18,7 +18,14 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "
 smol = "2"
 async-channel = "2"
 stats_alloc = "0.1"
+mio = { version = "1", features = ["os-poll", "net"] }
+rustix = { version = "1", features = ["time"] }
 ritsu-core-proto = { path = "../../crates/ritsu-core-proto", optional = true }
+
+# The client of perf/multicore, which measures these servers with many workers.
+[[bin]]
+name = "multicore_client"
+path = "../multicore/client.rs"
 
 # The prototype of the task core, with one variant for each build. perf/baseline.py
 # builds them into directories of their own.

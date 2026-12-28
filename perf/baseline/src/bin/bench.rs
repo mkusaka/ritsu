@@ -175,6 +175,29 @@ macro_rules! tests {
             start.elapsed()
         }
 
+        /// The same small test in several tasks at once, for example one for each worker.
+        /// The operations are shared out, so the time of one falls if they do not disturb
+        /// each other.
+        pub async fn at_once(count: usize, tasks: usize, spawning: bool) -> Duration {
+            let start = Instant::now();
+            let each = count.div_ceil(tasks);
+            let tasks: Vec<_> = (0..tasks)
+                .map(|_| {
+                    $spawn(async move {
+                        if spawning {
+                            spawn_join(each, 1).await;
+                        } else {
+                            ping_pong(each).await;
+                        }
+                    })
+                })
+                .collect();
+            for task in tasks {
+                $join(task).await;
+            }
+            start.elapsed()
+        }
+
         /// The work of a test.
         pub async fn work(test: &str, count: usize) -> Duration {
             match test {
@@ -186,7 +209,15 @@ macro_rules! tests {
                 "channel-1-1" => to_one(count, 1).await,
                 "channel-8-1" => to_one(count, PEERS).await,
                 "channel-8-8" => to_many(count, PEERS).await,
-                other => panic!("unknown test {other}"),
+                other => {
+                    if let Some(tasks) = other.strip_prefix("spawn-each-") {
+                        at_once(count, tasks.parse().unwrap(), true).await
+                    } else if let Some(tasks) = other.strip_prefix("ping-pong-each-") {
+                        at_once(count, tasks.parse().unwrap(), false).await
+                    } else {
+                        panic!("unknown test {other}")
+                    }
+                }
             }
         }
     };

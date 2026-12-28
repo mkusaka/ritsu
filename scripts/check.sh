@@ -183,6 +183,7 @@ case "${1:-all}" in
       test -z "$(gofmt -l .)"
       go vet ./...
     )
+    python3 perf/multicore/test_measure.py
     python3 perf/baseline.py counts --out "${RITSU_CI_OUT:-.tools/ci-out}/counts" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
     ;;
   fuzz)

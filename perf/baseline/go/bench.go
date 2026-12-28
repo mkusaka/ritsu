@@ -121,6 +121,13 @@ func channel(count, senders, receivers int) {
 	}
 }
 
+// atOnce shares the operations out to several goroutines.
+func atOnce(tasks int, run func(int)) func(int) {
+	return func(count int) {
+		together(tasks, func() { run(each(count, tasks)) }).Wait()
+	}
+}
+
 func bench(args []string) {
 	if len(args) == 2 && args[0] == "memory" {
 		memory(args[1] == "timer")
@@ -141,6 +148,11 @@ func bench(args []string) {
 		"channel-8-1": func(n int) { channel(n, 8, 1) },
 		"channel-8-8": func(n int) { channel(n, 8, 8) },
 	}[args[0]]
+	if tasks, found := strings.CutPrefix(args[0], "spawn-each-"); found {
+		run = atOnce(must(strconv.Atoi(tasks)), spawnOne)
+	} else if tasks, found := strings.CutPrefix(args[0], "ping-pong-each-"); found {
+		run = atOnce(must(strconv.Atoi(tasks)), pingPong)
+	}
 	if run == nil {
 		usage()
 	}

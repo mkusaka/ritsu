@@ -1,0 +1,137 @@
+"""Check placement, verdicts and the plan of perf/multicore/measure.py without measuring."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import measure  # noqa: E402
+
+
+def machine(folder, sockets, each, threads):
+    """The files of /sys for a machine whose second threads come after all first ones, as Linux numbers them."""
+    total = sockets * each
+    for cpu in range(total * threads):
+        core = cpu % total
+        base = Path(folder, "cpu", f"cpu{cpu}")
+        (base / "topology").mkdir(parents=True)
+        (base / "cache/index3").mkdir(parents=True)
+        (base / "topology/thread_siblings_list").write_text(",".join(str(core + total * t) for t in range(threads)))
+        (base / "cache/index3/level").write_text("3")
+        (base / "cache/index3/shared_cpu_list").write_text(str(core // 8))
+    for node in range(sockets):
+        path = Path(folder, "node", f"node{node}")
+        path.mkdir(parents=True)
+        path.joinpath("cpulist").write_text(",".join(f"{node * each + total * t}-{(node + 1) * each - 1 + total * t}" for t in range(threads)))
+    return measure.cores(range(total * threads), folder)
+
+
+class Place(unittest.TestCase):
+    def check(self, sockets, each, threads, workers):
+        with tempfile.TemporaryDirectory() as folder:
+            found = machine(folder, sockets, each, threads)
+        self.assertEqual(len(found), sockets * each)
+        server, client = measure.place(found, workers)
+        core = {cpu: index for index, c in enumerate(found) for cpu in c["cpus"]}
+        node = {cpu: c["node"] for c in found for cpu in c["cpus"]}
+        # One thread of each core, all in one node, and no core shared with the client or the system.
+        self.assertEqual(len({core[cpu] for cpu in server}), workers)
+        self.assertEqual(len({node[cpu] for cpu in server}), 1)
+        self.assertFalse({core[cpu] for cpu in server} & {core[cpu] for cpu in client})
+        self.assertNotIn(0, {core[cpu] for cpu in (*server, *client)})
+        self.assertGreaterEqual(len({core[cpu] for cpu in client}), 0.75 * workers)
+        self.assertEqual(len(client), len({core[cpu] for cpu in client}) * threads)
+        return server, client
+
+    def test_large_enough(self):
+        self.check(1, 17, 1, 8)
+        self.check(1, 32, 2, 8)
+        self.check(1, 48, 2, 16)
+        self.check(1, 64, 1, 16)
+        self.check(2, 24, 2, 16)
+        self.check(1, 96, 1, 32)
+        # The machines of Ubicloud: 30 cores, and 15 cores with two threads.
+        for workers, cores in ((8, 12), (12, 17), (16, 13)):
+            self.assertEqual(len(self.check(1, 30, 1, workers)[1]), cores)
+        self.assertEqual(len(self.check(1, 15, 2, 8)[1]), 12)
+
+    def test_too_small(self):
+        for sockets, each, threads, workers in ((1, 1, 2, 1), (1, 14, 1, 8), (1, 28, 2, 16), (4, 8, 2, 8)):
+            with self.subTest(each=each, workers=workers), self.assertRaises(measure.Small):
+                self.check(sockets, each, threads, workers)
+
+    def test_lists(self):
+        self.assertEqual(measure.numbers("0-2,8,10-11"), [0, 1, 2, 8, 10, 11])
+        self.assertEqual(measure.numbers(""), [])
+
+
+class Verdict(unittest.TestCase):
+    def table(self, ours, theirs, metric, counts=None):
+        good = dict.fromkeys(range(len(ours)), 1.0)
+        return {("c", 8, "a"): {metric: dict(enumerate(ours)), "counts": counts or good},
+                ("c", 8, "b"): {metric: dict(enumerate(theirs)), "counts": good}}
+
+    def judge(self, *arguments, **options):
+        table = self.table(*arguments, **options)
+        return measure.verdict(table, "c", 8, "a", "b", arguments[2])[0]
+
+    def test_sides(self):
+        self.assertEqual(self.judge([110] * 5, [100] * 5, "per_second"), "better")
+        self.assertEqual(self.judge([110] * 5, [100] * 5, "p99_us"), "worse")
+        self.assertEqual(self.judge([90] * 5, [100] * 5, "cpu_us"), "better")
+        self.assertEqual(self.judge([104] * 5, [100] * 5, "per_second"), "open")
+        # Four of five rounds have to agree.
+        self.assertEqual(self.judge([110, 110, 110, 110, 90], [100] * 5, "per_second"), "better")
+        self.assertEqual(self.judge([110, 110, 110, 90, 90], [100] * 5, "per_second"), "open")
+
+    def test_samples_that_do_not_count(self):
+        bad = {0: 1.0, 1: 0.0, 2: 0.0, 3: 0.0, 4: 1.0}
+        self.assertEqual(self.judge([110] * 5, [100] * 5, "per_second", counts=bad), "no verdict")
+        self.assertEqual(measure.verdict({}, "c", 8, "a", "b", "ns"), ("no verdict", None))
+
+
+class Report(unittest.TestCase):
+    def job(self, folder, name, ours, theirs):
+        path = Path(folder, name)
+        path.mkdir()
+        (path / "machine.json").write_text('{"processor": "P"}')
+        rows = ["cell,workers,runtime,round,metric,value"]
+        for runtime, value in ((measure.CORE, ours), ("tokio", theirs), ("ritsu", 100)):
+            rows += [f'"5,000/s, 64",8,{runtime},{n},{metric},{v}' for n in range(5) for metric, v in (("p99_us", value), ("cpu_us", 10), ("counts", 1))]
+        (path / "samples.csv").write_text("\n".join(rows) + "\n")
+        return path
+
+    def line(self, *jobs):
+        with tempfile.TemporaryDirectory() as folder:
+            text = measure.report_text([self.job(folder, f"job{n}", *values) for n, values in enumerate(jobs)])
+        self.assertIn("Spread between the jobs" if len(jobs) > 1 else "1 of 3 jobs", text)
+        return next(line for line in text.partition("### The new core")[2].splitlines() if "p99, us" in line)
+
+    def test_jobs_have_to_agree(self):
+        self.assertIn("better, 0.80/0.80/0.80", self.line((80, 100), (80, 100), (80, 100)))
+        self.assertIn("jobs disagree, 0.80/0.80/1.20", self.line((80, 100), (80, 100), (120, 100)))
+        self.assertIn("jobs disagree, 0.80/1.00/0.80", self.line((80, 100), (100, 100), (80, 100)))
+        self.assertIn("better, 0.80", self.line((80, 100)))
+
+
+class Plan(unittest.TestCase):
+    def test_cells(self):
+        for workers in ((1,), (1, 2, 4, 8), measure.WORKERS):
+            found = measure.cells(workers, {})
+            names = [(cell["name"], cell["workers"]) for cell in found]
+            self.assertEqual(len(names), len(set(names)))
+            # Each worker needs a connection, and Ritsu has room for 8,192 tasks on one worker.
+            for cell in found:
+                self.assertGreaterEqual(cell["conns"], cell["workers"])
+                self.assertLess(cell["conns"], 8192)
+        self.assertIn("5,000", measure.plan_text())
+
+    def test_loads_that_grow(self):
+        rates = {(8, "tenth"): 80_000, (8, "half"): 400_000}
+        loads = {cell["name"]: cell["load"] for cell in measure.cells((8,), rates)}
+        self.assertEqual(loads["a tenth of the maximum, 64 each"], "80000")
+        self.assertEqual(loads["a half of the maximum, 64 each"], "400000")
+
+
+if __name__ == "__main__":
+    unittest.main()

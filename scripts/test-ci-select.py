@@ -112,6 +112,7 @@ class Table(unittest.TestCase):
         self.check({"comparison", "features", "macos", "worker-tcp"}, edit=["perf/src/bin/worker_tcp.rs"])
         self.check({"counts"}, edit=["perf/baseline/src/bin/bench.rs"])
         self.check({"counts"}, edit=["perf/baseline/limits.csv"])
+        self.check({"counts"}, edit=["perf/multicore/measure.py"])
 
     def test_scripts(self):
         self.check({"liveness"}, edit=["scripts/temporal.sh"])
@@ -281,6 +282,23 @@ class Coverage(unittest.TestCase):
                 code = re.sub(r"(?m)^\s*//.*$", "", (select["ROOT"] / path).read_text(errors="replace"))
                 if 'target_os = "macos"' in code or "kqueue" in path:
                     self.assertTrue(any(s.match(path) for s in starts), f"{path} is missing in macos.yml")
+
+    def test_paid_runners(self):
+        """Only multicore.yml may cost money, only a person can start it, and it cannot run for long."""
+        root = select["ROOT"]
+        paid = [p.name for p in (root / ".github").rglob("*") if p.is_file() and "ubicloud" in p.read_text(errors="replace").lower()]
+        self.assertEqual(paid, ["multicore.yml"])
+        text = (root / ".github/workflows/multicore.yml").read_text()
+        code = re.sub(r"(?m)^\s*#.*\n|\s#.*$", "", text)
+        top = dict(re.findall(r"(?m)^(\w+):(.*(?:\n .*)*)", code))
+        self.assertEqual(re.findall(r"(?m)^  ([\w-]+):", top["on"]), ["workflow_dispatch"])
+        self.assertEqual(top["permissions"].split(), ["contents:", "read"])
+        self.assertEqual(code.count("permissions:"), 1)
+        self.assertNotRegex(code, r"secrets\b|github\.token")
+        self.assertIn("group: multicore", top["concurrency"])
+        limits = re.findall(r"(?m)^    timeout-minutes: (.*)$", code)
+        self.assertEqual(len(limits), code.count("runs-on:"))
+        self.assertTrue(all(limit.isdigit() and int(limit) <= 60 for limit in limits), limits)
 
 
 if __name__ == "__main__":

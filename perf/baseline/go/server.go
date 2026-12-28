@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"fmt"
 	"io"
 	"net"
@@ -27,24 +28,32 @@ func server(args []string) {
 		}
 	}()
 	lines := bufio.NewScanner(os.Stdin)
+	noisy := must(strconv.Atoi(cmp.Or(os.Getenv("BASELINE_NOISY"), "1")))
 	for lines.Scan() && lines.Text() != "quit" {
-		switch args[2] {
-		case "busy":
-			go func() {
-				for {
-					for start := time.Now(); time.Since(start) < 100*time.Microsecond; {
-					}
-					runtime.Gosched()
-				}
-			}()
-		case "block":
-			go func() {
-				for {
-					blockThread(50 * time.Millisecond)
-					time.Sleep(50 * time.Millisecond)
-				}
-			}()
+		for range noisy {
+			noise(args[2])
 		}
+	}
+}
+
+// noise starts one background task of the mode.
+func noise(mode string) {
+	switch mode {
+	case "busy":
+		go func() {
+			for {
+				for start := time.Now(); time.Since(start) < 100*time.Microsecond; {
+				}
+				runtime.Gosched()
+			}
+		}()
+	case "block":
+		go func() {
+			for {
+				blockThread(50 * time.Millisecond)
+				time.Sleep(50 * time.Millisecond)
+			}
+		}()
 	}
 }
 

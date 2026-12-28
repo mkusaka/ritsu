@@ -11,6 +11,8 @@
 //! choice and spread them as always.
 //! busy: one task computes for 100 µs and yields, forever.
 //! block: one task blocks its thread for 50 ms, then sleeps for 50 ms.
+//!
+//! BASELINE_NOISY sets how many of these background tasks start, one by default.
 #![forbid(unsafe_code)]
 use std::{
     io::{BufRead, Write},
@@ -42,7 +44,12 @@ fn compute() {
 fn commands(mut noise: impl FnMut()) {
     for line in std::io::stdin().lock().lines() {
         match line.unwrap().as_str() {
-            "noise" => noise(),
+            "noise" => {
+                let count = std::env::var("BASELINE_NOISY").ok();
+                for _ in 0..count.map_or(1, |text| text.parse().unwrap()) {
+                    noise();
+                }
+            }
             #[cfg(feature = "proto-counters")]
             "counts" => {
                 for (name, value) in ritsu_core_proto::runtime::counts() {
