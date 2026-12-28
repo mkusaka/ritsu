@@ -161,9 +161,6 @@ pub(crate) struct Marks {
     used: AtomicUsize,
     /// The number plus one of the worker that waits in the event queue or looks into it.
     role: AtomicUsize,
-    /// The number plus one of the worker that slept in the event queue last. A look into the
-    /// queue between two turns does not count. This is a preference, and no rule depends on it.
-    last_there: AtomicUsize,
     /// One bit for each queue that may have spare work. A set bit can be out of date, but none is
     /// missing. While a queue keeps its work, nobody clears its bit and so nobody has to set it.
     offered: OwnLine<AtomicU64>,
@@ -182,7 +179,6 @@ impl Marks {
             searching: AtomicU64::new(0),
             used: AtomicUsize::new(0),
             role: AtomicUsize::new(0),
-            last_there: AtomicUsize::new(0),
             offered: OwnLine(AtomicU64::new(0)),
             seats: (0..workers)
                 .map(|_| Seat {
@@ -285,12 +281,6 @@ impl Marks {
         end_if(waits, by);
         waits
     }
-    /// If not, then somebody who is awake sees the new source when it parks.
-    pub(crate) fn is_all_asleep(&self, all: u64, by: &mut Option<Attend>) -> bool {
-        let sleep = self.asleep.load(SeqCst) == all;
-        end_if(!sleep, by);
-        sleep
-    }
     pub(crate) fn is_searched(&self, by: &mut Option<Attend>) -> bool {
         let searches = self.searching.load(SeqCst) != 0;
         end_if(searches, by);
@@ -358,16 +348,6 @@ impl Marks {
     }
     pub(crate) fn is_taken(&self, _me: &mut Me) -> bool {
         self.role.load(SeqCst) != 0
-    }
-    pub(crate) fn was_there(&self, me: &mut Me) -> bool {
-        self.last_there.load(SeqCst) == me.worker + 1
-    }
-    pub(crate) fn is_there(&self, me: &mut Me) {
-        self.last_there.store(me.worker + 1, SeqCst);
-    }
-    /// Before the role is taken. If not, then somebody else decides about it later.
-    pub(crate) fn do_all_sleep(&self, all: u64, _me: &mut Me) -> bool {
-        self.asleep.load(SeqCst) == all
     }
     pub(crate) fn try_role(&self, me: &mut Me) -> bool {
         self.role

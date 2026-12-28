@@ -246,7 +246,7 @@ impl Driver {
     /// Returns whether it did. Then the caller delivers what came.
     #[must_use]
     pub(crate) fn look(&self, me: &mut Me, scratch: &mut Scratch) -> bool {
-        if !self.duty.take_role(me, true) {
+        if !self.duty.take_role(me) {
             return false;
         }
         self.queue

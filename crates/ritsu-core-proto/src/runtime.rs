@@ -111,8 +111,6 @@ pub enum Count {
     SourceLocks,
     /// Somebody else had it at that moment.
     SourcesContended,
-    /// Another worker than before sleeps in the event queue.
-    Settles,
     /// Events or timers were delivered.
     Batches,
     /// The shortest and the longest queue at each delivery, summed up.
@@ -127,8 +125,8 @@ pub enum Count {
 }
 
 #[cfg(feature = "counters")]
-static COUNTS: [std::sync::atomic::AtomicU64; 19] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 19];
+static COUNTS: [std::sync::atomic::AtomicU64; 18] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 18];
 
 #[inline(always)]
 pub(crate) fn count(_what: Count, _by: usize) {
@@ -157,7 +155,7 @@ pub(crate) fn lock_counted<T>(
 
 /// Everything counted so far in this process.
 #[cfg(feature = "counters")]
-pub fn counts() -> [(&'static str, u64); 21] {
+pub fn counts() -> [(&'static str, u64); 20] {
     let names = [
         "calls",
         "moves",
@@ -171,7 +169,6 @@ pub fn counts() -> [(&'static str, u64); 21] {
         "contended",
         "source_locks",
         "sources_contended",
-        "settles",
         "batches",
         "shortest",
         "longest",
@@ -641,7 +638,6 @@ impl Sleeper for Asleep<'_> {
         let what = match what {
             Note::Parks => Count::Sleeps,
             Note::Relieves => Count::Relieved,
-            Note::Settles => Count::Settles,
         };
         count(what, 1);
     }
@@ -1560,7 +1556,7 @@ impl Builder {
 
     /// Start the threads.
     pub fn build(self) -> io::Result<Runtime> {
-        let (duty, places) = Duty::new(self.workers, self.watch.is_some(), LAZY_ROLE);
+        let (duty, places) = Duty::new(self.workers, self.watch.is_some());
         let shared = Arc::new(Shared {
             workers: (0..self.workers).map(Worker::new).collect(),
             driver: Driver::new(self.workers, duty)?,

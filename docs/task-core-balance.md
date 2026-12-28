@@ -72,7 +72,7 @@ there. So the next events go to it, and the two take turns for as long as the lo
 
 | Rule | Change | What it costs |
 | --- | --- | --- |
-| 1. The role stays | A worker that was called and runs dry sleeps at its bell. It takes the free place in the event queue only if all others sleep, if it is still free after its limit, or if it was the last that slept there | Events wait while the only awake worker has a long turn, up to the limit, as they do today after the lazy role |
+| 1. The role stays | **Tried and dropped, see [run 2](#run-2-the-result).** A worker that was called and runs dry sleeps at its bell. It takes the free place in the event queue only if all others sleep, if it is still free after its limit, or if it was the last that slept there | Events wait while the only awake worker has a long turn, up to the limit, as they do today after the lazy role |
 | 2. The late call | A worker calls for help if its queue has not been empty for a time P, looked at between turns, where the clock is read anyway. A worker that had a turn longer than P lately calls at once | Tasks behind the first long turn wait for the look, about 1 ms, in place of a call. That is inside the promise, but longer than now |
 | 3. The alarm that is put off | The watcher sleeps on a timer that others can move. A worker that begins a turn moves it if less than half of its time is left | One system call in half a millisecond in place of a wake each millisecond |
 
@@ -148,7 +148,7 @@ hosts each, for attribution only.
 | Beside a worker that blocks | 0.6 sleeps and 0.31 to 0.38 futex calls for each reply against 0.26 to 0.42 and 0.22 to 0.27 | Rule 1 is aimed at this |
 | p99.9 beside turns of 100 µs | The busy worker takes 3 to 13% of the events when it looks between its turns. Tokio's takes 5 to 20%. That does not explain waits of 1 ms | **Unknown** |
 
-**Rule 4, look for events less often.** A worker with tasks looks for events after 64 turns or 50 µs. With short turns that is after
+**Rule 4, look for events less often. Tried and dropped, see [run 2](#run-2-the-result).** A worker with tasks looks for events after 64 turns or 50 µs. With short turns that is after
 about ten. Tokio looks after 61 tasks. The change: after 64 turns, or after a turn that itself took longer than 50 µs. So
 short turns get larger batches, and long turns still let events in after each one. It has no new constant.
 
@@ -238,7 +238,41 @@ Every other failure stops the run.
 With the variable, exactly the seven tests of `test-cached-verus.py` fail on the Mac as well, at all three. `similar` fails there with
 thousands of pairs, because the Mac has another build of the tool, so only its result on GitHub counts.
 
-## Run 3: both kinds of load
+## Run 2: the result
+
+**Rules 1 and 4 both go.** [First part](https://github.com/mkusaka/ritsu/actions/runs/52279050664), [second part](https://github.com/mkusaka/ritsu/actions/runs/52304339773), twelve
+hosts, bursts, two workers. Ratios to the version before, median of the hosts, first / second part. In brackets the lowest and highest of all hosts:
+
+| Rule | Cell | Result | Limit |
+| --- | --- | --- | --- |
+| 1 | CPU in the cells with a fixed rate | 1.00 to 1.05, saved nowhere | At least 2% less |
+| 1 | p99 beside a busy worker | **2.03 / 1.52** (1.13-2.47) | 1.03 |
+| 1 | p99, one long request in 2,000 | **1.12 / 1.06** (0.88-1.53) | 1.03 |
+| 4 | p99, 64 busy connections, 64 bytes | **1.18 / 1.19** (1.01-1.31) | 1.03 |
+| 4 | Replies/s, the same | **0.957 / 0.966** (0.91-0.99) | 0.98 |
+| 4 | p99, 1,000 busy connections, 64 bytes | 0.89 / 0.89 (0.76-1.00) | 1.03 |
+| 4 | p99 and CPU, 5,000 busy connections, 64 bytes | 0.93 / 0.93 and 0.96 / 0.98 | 1.03 |
+
+The two equal arms differed by at most 2% in these cells. p99.9 differed too much between them in many cells and decided nothing.
+
+- **Refuted: that a second worker costs CPU because the place in the event queue changes.** Rule 1 keeps the place, and the CPU stays.
+- **Why rule 1 harms p99:** probably that events wait while the one that keeps the place has a turn of 100 µs. Not examined further.
+- **Rule 4 helps with many connections and harms with few.** So a fixed number of turns is the wrong form. A next look that depends on how many events came last fits this result, see
+  [rule 4](#proposed-design). Not tried.
+- **Run 3 is not started,** because it was to test rule 1 with the other kind of load. Its plan stays below. The high p50 of rule 1 on Neoverse-N1 stays unexplained.
+
+### The next question
+
+**One worker needs 0.66 to 0.82 of Tokio's CPU** in most of the cells with a fixed rate, two workers without rule 1 need 1.01 to 1.11. So what counts is how many workers take part in a small load, and not who
+holds the place. Candidates, none tried in this form:
+
+| Candidate | Idea |
+| --- | --- |
+| The lookout | Workers no longer wake for looks. It comes first in any case, see [blocked workers](task-core-blocked.md) |
+| A late call, rule 2 | A sleeper is called only when work has really waited |
+| As many active workers as the load needs | The number follows the load that was measured shortly before, and the others stay asleep |
+
+## Run 3: both kinds of load, not started
 
 **Fixed on 2026-12-28, before it started and before run 2 was read.** Run 2 judges the rules for bursts. A rule is adopted only if it also does no harm with
 requests that arrive one by one.

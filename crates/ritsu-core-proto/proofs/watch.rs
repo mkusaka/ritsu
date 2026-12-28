@@ -220,8 +220,6 @@ pub open spec fn over(pc: Pc) -> Pc { match pc { Pc::Deep => Pc::DeepOver, Pc::R
 pub enum Step {
     // Before a sleep, and before a look without waiting.
     SeeUsed, SeeUnused, TakeRole, SeeRole,
-    // Leave the free role to others, because this one is awake.
-    SeeAwake(nat),
     // The role is given up.
     EndRole,
     // Write down the place, then try to park.
@@ -247,7 +245,7 @@ pub enum Step {
     SeeOffer(nat), Offers(nat), Withdraw,
     // A sleeper looks at the bits, and then at the queues whose bit is set.
     SeeOffers, SeeNone(nat),
-    Add, Remove(nat), SeeWaiter(nat), SeeNoUse(nat), SeeSearch(nat), SeeNobody(nat), SeeBusy(nat, nat),
+    Add, Remove(nat), SeeWaiter(nat), SeeNoUse(nat), SeeSearch(nat), SeeNobody(nat),
 }
 
 pub open spec fn counted(pc: Pc) -> bool {
@@ -284,9 +282,9 @@ impl State {
         &&& self.place[w] == Place::Out || step is Told || step is Push || step is Settle || step is DoCall || step is Emptied
             || step is Aim || step is Hit || step is Miss || step is Unsearch || step is Add || step is Remove || step is SeeWaiter || step is SeeNoUse
             || step is Pile || step is Behind || step is Taken || step is SeeOffer || step is Offers || step is Withdraw
-            || step is SeeSearch || step is SeeNobody || step is SeeBusy || step is SeeBed || step is DoRing
+            || step is SeeSearch || step is SeeNobody || step is SeeBed || step is DoRing
             || (self.place[w] == Place::Bell || self.place[w] == Place::Queue) && (step is MakeBed || step is TryPark)
-            || self.place[w] == Place::Trying && (step is TakeRole || step is SeeRole || step is SeeAwake)
+            || self.place[w] == Place::Trying && (step is TakeRole || step is SeeRole)
             || self.place[w] != Place::Trying && step is EndRole
             || (self.place[w] == Place::Bell || self.place[w] == Place::Queue)
                 && (step is DeepEnds || step is RestEnds || step is PlainEnds || step is LimitedEnds)
@@ -295,8 +293,6 @@ impl State {
             Step::SeeUnused => sleeps(pc) && self.seen[w].is_ready() && self.used == 0,
             Step::TakeRole => self.place[w] == Place::Trying && self.role is None,
             Step::SeeRole => self.place[w] == Place::Trying && self.role is Some,
-            // The watcher does not leave it, because nobody else may come soon.
-            Step::SeeAwake(v) => self.place[w] == Place::Trying && sleeps(pc) && !(pc is Watch) && v < self.n && !self.asleep.contains(v),
             Step::EndRole => self.place[w] == Place::Leaving || self.place[w] == Place::Looking,
             Step::Enter => pc is Awake && !self.seen[w].queue,
             Step::FoundWork => pc is Entering,
@@ -365,7 +361,6 @@ impl State {
             Step::Add => true,
             Step::Remove(i) => i < self.made && self.owed[i] is Use && self.used > 0,
             Step::SeeWaiter(i) => i < self.made && self.owed[i] is Attend && self.role is Some,
-            Step::SeeBusy(i, v) => i < self.made && self.owed[i] is Attend && v < self.n && !self.asleep.contains(v),
             Step::SeeNoUse(i) => i < self.made && self.owed[i] is Attend && self.used == 0,
             Step::SeeSearch(i) => i < self.made && (self.owed[i] is Attend || self.owed[i] is Offered) && self.searching.contains(w),
             Step::SeeNobody(i) => i < self.made && (self.owed[i] is Attend || self.owed[i] is Offered) && self.asleep =~= Set::empty(),
@@ -391,7 +386,6 @@ impl State {
                 rung: if self.owed[i] == Owed::RingAt(w, self.in_queue[w]) { self.rung.insert(w, true) } else { self.rung },
                 ..self
             },
-            Step::SeeAwake(_) => State { place: self.place.insert(w, Place::Bell), ..self },
             Step::EndRole => State { role: None, place: self.place.insert(w, Place::Out), ..self },
             Step::Enter => State { asleep: self.asleep.insert(w), saw: self.saw.insert(w, Set::empty()), asked: self.asked.filter(|p: (nat, nat)| p.1 != w), seen: self.seen.insert(w, Seen { bit: true, queue: false, quiet: false }), ..self.go(w, Pc::Entering) },
             Step::FoundWork => self.go(w, Pc::Exit1),
@@ -445,7 +439,7 @@ impl State {
             Step::Unsearch => State { searching: self.searching.remove(w), ..self },
             Step::Add => State { used: self.used + 1, made: self.made + 2, owed: self.owed.insert(self.made, Owed::Attend).insert(self.made + 1, Owed::Use), ..self },
             Step::Remove(i) => State { used: (self.used - 1) as nat, owed: self.owed.insert(i, Owed::Done), ..self },
-            Step::SeeWaiter(i) | Step::SeeNoUse(i) | Step::SeeBusy(i, _) => State { owed: self.owed.insert(i, Owed::Done), ..self },
+            Step::SeeWaiter(i) | Step::SeeNoUse(i) => State { owed: self.owed.insert(i, Owed::Done), ..self },
             Step::SeeSearch(i) | Step::SeeNobody(i) => State { asked: self.asks(self.owed[i]), owed: self.owed.insert(i, Owed::Done), ..self },
             Step::Pile(k) => if k >= 2 {
                 State { movable: self.movable.insert(w, k), made: self.made + 1, owed: self.owed.insert(self.made, Owed::Offer(w)), ..self }
@@ -1072,8 +1066,6 @@ proof fn looked_after(s: State, w: nat, step: Step)
     else if step is SeeWaiter { }
     else if step is SeeSearch || step is Miss { still_noticed(s, w, step, w); }
     else if step is SeeNobody { still_noticed(s, w, step, 0); }
-    else if step is SeeAwake { awake_notices(s, w, step, step->SeeAwake_0); }
-    else if step is SeeBusy { awake_notices(s, w, step, step->SeeBusy_1); }
     else if step is Hit {
         assert(t.owed[step->Hit_0] == Owed::Wake(w));
         assert(t.notices(w));
@@ -1082,26 +1074,9 @@ proof fn looked_after(s: State, w: nat, step: Step)
         still_noticed(s, w, step, v);
     }
 }
-// Whoever has no bit is not parked, or is told already. So it looks at the role again.
-proof fn awake_notices(s: State, w: nat, step: Step, v: nat)
-    requires
-        s.inv(), s.can(w, step), v < s.n, s.role is None, !s.asleep.contains(v), step is SeeAwake || step is SeeBusy,
-    ensures s.next(w, step).notices(v),
-{
-    hide(State::watching);
-    hide(State::bedded);
-    hide(State::shown);
-    let t = s.next(w, step);
-    others_stay(s, w, step);
-    assert(s.place.dom().contains(v) && s.seen.dom().contains(v));
-    if t.place[v] == Place::Out || t.place[v] == Place::Trying { return; }
-    assert(s.seen[v].bit);
-    assert(s.helped(v));
-    still_helped(s, w, step, v);
-}
 proof fn still_noticed(s: State, w: nat, step: Step, v: nat)
     requires
-        s.inv(), s.can(w, step), v < s.n, s.role is None, s.next(w, step).role is None, !(step is Hit), !(step is SeeAwake), !(step is SeeBusy),
+        s.inv(), s.can(w, step), v < s.n, s.role is None, s.next(w, step).role is None, !(step is Hit),
         step is SeeSearch || step is Miss ==> v == w,
         !(step is SeeSearch || step is SeeNobody || step is Miss) ==> s.notices(v),
         step is SeeUnused ==> s.used > 0,
@@ -1139,7 +1114,7 @@ proof fn kinds(s: State, w: nat, step: Step)
 // that see somebody.
 proof fn counts(s: State, w: nat, step: Step)
     requires s.inv(), s.can(w, step), s.next(w, step).used > s.next(w, step).attending(),
-    ensures s.used > s.attending() || step is SeeWaiter || step is SeeSearch || step is SeeNobody || step is Hit || step is SeeBusy,
+    ensures s.used > s.attending() || step is SeeWaiter || step is SeeSearch || step is SeeNobody || step is Hit,
 {
     let t = s.next(w, step);
     let a = attends(s.made, s.owed);
@@ -1150,7 +1125,7 @@ proof fn counts(s: State, w: nat, step: Step)
             assert(!a.contains(s.made));
         },
         Step::SeeNoUse(i) => { },
-        Step::SeeWaiter(_) | Step::SeeSearch(_) | Step::SeeNobody(_) | Step::Hit(_, _) | Step::SeeBusy(_, _) => { },
+        Step::SeeWaiter(_) | Step::SeeSearch(_) | Step::SeeNobody(_) | Step::Hit(_, _) => { },
         _ => { assert(b =~= a); },
     }
 }
@@ -1470,17 +1445,6 @@ pub proof fn lowest_cleared(x: u64)
         }
     }
 }
-// If not all bits are set, then one is missing.
-pub proof fn missing(all: u64, x: u64, n: nat) -> (v: nat)
-    requires x != all, forall|w: nat| #[trigger] bit(all, w) <==> w < n, forall|w: nat| #[trigger] bit(x, w) ==> w < n,
-    ensures v < n, !bit(x, v),
-{
-    if forall|w: nat| w < n ==> #[trigger] bit(x, w) {
-        assert forall|w: nat| #[trigger] bit(x, w) <==> bit(all, w) by { }
-        same_bits(x, all);
-    }
-    choose|w: nat| w < n && !#[trigger] bit(x, w)
-}
 pub proof fn lowest(x: u64)
     ensures x != 0 ==> u64_trailing_zeros(x) < 64 && bit(x, u64_trailing_zeros(x) as nat),
 {
@@ -1695,7 +1659,7 @@ proof fn pay(tracked shared: &mut Shared, tracked debt: &mut GhostPointsTo<nat, 
     requires
         old(shared).debts.id() == old(debt).id(), old(shared).debts@ == old(shared).state@.owed, old(shared).places@ == spots(old(shared).state@),
         holds(old(shared).state@), old(debt).key() < old(shared).state@.made ==> old(shared).state@.can(w, step),
-        step is SeeWaiter || step is SeeNoUse || step is SeeSearch || step is SeeNobody || step is SeeBusy || step is Remove,
+        step is SeeWaiter || step is SeeNoUse || step is SeeSearch || step is SeeNobody || step is Remove,
         old(shared).state@.next(w, step).owed == old(shared).state@.owed.insert(old(debt).key(), Owed::Done),
     ensures
         final(shared).state@ == old(shared).state@.next(w, step), holds(final(shared).state@),
@@ -2397,33 +2361,6 @@ impl Marks {
         if had && !(out != 0) { *by = Some(Attend { debt: Tracked(owed.tracked_unwrap()) }); }
         out != 0
     }
-    pub fn is_all_asleep(&self, all: u64, by: &mut Option<Attend>) -> (out: bool)
-        requires self.is_sound(), self.attends(*old(by)), forall|w: nat| #[trigger] bit(all, w) <==> w < self.workers(),
-        ensures self.attends(*final(by)), !out ==> *final(by) is None,
-    {
-        let out;
-        let (had, Tracked(owed)) = take_debt(by);
-        let tracked mut owed = owed;
-        open_atomic_invariant!(self.shared.borrow() => s => {
-            let ghost x = s.asleep.value();
-            out = self.asleep.load(Tracked(&s.asleep));
-            proof {
-                if had && x != all {
-                    let tracked mut debt = owed.tracked_unwrap();
-                    bounds(s.state@);
-                    debt.agree(&s.debts);
-                    assert(s.debts@.dom().contains(debt.key()) && s.state@.owed.dom().contains(debt.key()));
-                    assert forall|w: nat| #[trigger] bit(x, w) implies w < self.workers() by { assert(s.state@.asleep.contains(w)); }
-                    let ghost v = missing(all, x, self.workers());
-                    let ghost which = Step::SeeBusy(debt.key(), v);
-                    pay(&mut s, &mut debt, 0nat, which);
-                    owed = Some(debt);
-                }
-            }
-        });
-        if had && out == all { *by = Some(Attend { debt: Tracked(owed.tracked_unwrap()) }); }
-        out == all
-    }
     pub fn is_searched(&self, by: &mut Option<Attend>) -> (out: bool)
         requires self.is_sound(), self.needs(*old(by)),
         ensures self.needs(*final(by)), out ==> *final(by) is None,
@@ -2751,34 +2688,6 @@ impl Marks {
             }
         });
         out != 0
-    }
-    // Only a preference.
-    #[verifier::external_body]
-    pub fn was_there(&self, me: &mut Me) -> bool ensures final(me).same(old(me)) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn is_there(&self, me: &mut Me) ensures final(me).same(old(me)) { unimplemented!() }
-    pub fn do_all_sleep(&self, all: u64, me: &mut Me) -> (out: bool)
-        requires self.is_sound(), self.knows(old(me)), old(me).at() == Place::Trying, sleeps(old(me).pc()), !(old(me).pc() is Watch),
-            forall|w: nat| #[trigger] bit(all, w) <==> w < self.workers(),
-        ensures final(me).is(old(me)), final(me).place@.value() == (old(me).pc(), if out { Place::Trying } else { Place::Bell }, old(me).seen(), old(me).bed(), old(me).saw()),
-    {
-        let out;
-        open_atomic_invariant!(self.shared.borrow() => s => {
-            let ghost x = s.asleep.value();
-            out = self.asleep.load(Tracked(&s.asleep));
-            proof {
-                bounds(s.state@);
-                me.place.borrow().agree(&s.places);
-                let ghost w = me.index as nat;
-                all_names(s.state@, w);
-                assert forall|v: nat| #[trigger] bit(x, v) implies v < self.workers() by { assert(s.state@.asleep.contains(v)); }
-                if x != all {
-                    let ghost v = missing(all, x, self.workers());
-                    step(&mut s, me.place.borrow_mut(), Step::SeeAwake(v));
-                }
-            }
-        });
-        out == all
     }
     pub fn try_role(&self, me: &mut Me) -> (out: bool)
         requires self.is_sound(), self.knows(old(me)), old(me).at() == Place::Trying,

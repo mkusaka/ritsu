@@ -52,28 +52,48 @@ One thread beside the workers, as the watchdog of the present core.
 | A waker that blocks | A waker is code of the program. If it blocks, it blocks the lookout, and then nobody is left again. In a worker that costs one worker. This gap stays, as in the present core. Wakers of the same look that were not called yet wait for one that blocks, as today. Tasks that were woken before it do not |
 | Shutdown | It ends after the last worker, or when the limit of the shutdown is over |
 
-### Alternative: the lookout replaces the watcher
+### The larger form: the lookout replaces the watcher
 
 By the author of the proof. **Nothing of it is built, modeled or measured.** The lookout is the only thread that sleeps with a limit, and workers sleep without one.
 
 - The first worker that wakes up while all slept sets a one-shot timer of 1 ms. One exchange on a shared word decides who sets it, and nobody ever stops it.
-- When it goes off, the lookout looks at the workers. If all sleep, it goes on sleeping without a timer. Otherwise it helps and sets the timer again.
-- It wakes a worker that sleeps. If none sleeps and none begins a new turn, it serves sockets and timers itself.
-- The claim no longer needs a second worker that sleeps: while a worker is awake, the timer is set, or a certain thread is about to set it, or the lookout is about to look.
+- When it goes off, the lookout reads the turn number of every worker. If all sleep, it goes on sleeping without a timer. Otherwise it helps where needed and sets the timer again.
+- **If a worker sleeps,** the lookout wakes it for the tasks behind a stuck one, or for the place in the event queue.
+- **If all others are busy,** it writes a word with one bit for each stuck worker, new in each look. A worker between two turns takes one bit and then the tasks of that one. This is only a hint:
+  a wrong one costs one look at a queue, and a lost one is written again. It costs each turn one read of a word that hardly ever changes.
+- **If all are stuck,** it serves sockets and timers itself.
+
+**A waker that blocks must not end this.** Today the watcher is a role, and another worker takes it over. One fixed thread would be lost for good. So:
+
+- **The lookout calls wakers only if all workers are stuck.** It sets a mark, looks once more whether they still are, and only then calls the first one.
+- **Whoever comes back and finds the mark takes over at once** and starts a new lookout. A worker looks at the mark after it has set its bit for sleeping, so one of the two sees the other. This is the one
+  new claim for the proof: while the lookout is in a waker, no worker sleeps that has not seen the mark.
+- **One exchange decides who goes on.** The word holds the number of the lookout and the mark. The new one raises the number, the old one takes only its own mark away. If that fails, it ends.
+- **The rest of the batch lies in a shared place** under a lock, and the lookout takes one waker at a time out of it. The kernel does not report those events again, so they must not be in the hand
+  of a thread that may block. The new lookout goes on there. The same holds for timers that were due.
+- **It can hold the place in the event queue** as one more besides the workers, but only if all are stuck, and it gives the place back before the first waker.
+- **Shutdown:** a lookout that is in a waker is not waited for beyond the limit of the shutdown.
+
+| Repairs | How |
+| --- | --- |
+| No help while all are blocked | It is not a worker, so it is never stuck behind a task |
+| Help that comes [later with each further stuck worker](task-core.md), 8 ms for seven of 8 | It reads all numbers in each look and has not to confirm one before the next |
+| Help that waits for 32 turns of a worker without sockets | Its look does not depend on turns |
+| Timers of workers on Windows, which any limit makes late | Workers have none any more. The help itself comes only about every 15.6 ms there, as today |
 
 | Saves | |
 | --- | --- |
-| Rules | The watcher, the count of limits, the rest and the relief: 5 of 35 functions in duty.rs, 15 of 65 in marks.rs, about 120 lines and their part of the proof |
+| Rules | The watcher, the count of limits, the rest and the relief: 5 of 35 functions in duty.rs, 15 of 65 in marks.rs, about 120 lines and their part of the proof. The rule for a blocked lookout takes some of that back |
 | Wakes with single requests | The relief of a sleeper, counted at 0.10 to 0.14 for each reply |
 | Rule 3, the alarm | It would be the same thing |
 
 | Costs | |
 | --- | --- |
-| Under full load | A look each 1 ms where no worker sleeps with a limit today, about 0.6% of one processor. A tenth of that with a look each 10 ms while all are awake. Estimates |
+| Under full load | A look each 1 ms, where no worker sleeps with a limit today: about 0.6% of one processor, an estimate. Every 10 ms would cost a tenth, but then help takes up to 20 ms |
 | One request in an idle process | One system call for the timer, and one wake of the lookout for nothing |
-| Work | The rules for sleeping are written and proved again, in place of step 1 and rule 3 together |
+| Work | The rules for sleeping are written and proved again. How much that is, is a guess |
 
-Open is whether a wake of the lookout costs less than the timed sleeps that it replaces.
+**Whether it saves CPU is open.** Rule 1 looked cheaper on paper too, and [saved nothing](task-core-balance.md#run-2-the-result).
 
 ## Part 2: spare workers for tasks
 
@@ -95,19 +115,40 @@ The lookout is the one that can notice. If all workers are stuck, and a task or 
 | Cost while nothing is blocked | None beyond part 1. Loops over the workers have to pass over the numbers that are not in use |
 | Proof | Their number can be fixed from the start: a spare that does not run is a worker that sleeps, and only the lookout may wake it. Its thread starts when it is needed. New are that kind of sleep, and that a spare with tasks of its own does not leave. This follows from reading the rules and is not proved |
 
-## Proposal
+## Recommendation
 
-| Step | Gain | Size, a guess |
+**The larger form of the lookout, if it passes a trial before anything is proved.** It answers four gaps at once that would otherwise need three designs. If it fails the trial, the small lookout of
+part 1 is built, because the new core needs an answer for blocked workers before it can be the default.
+
+| Step | What happens | Goes on if |
 | --- | --- | --- |
-| **1. The lookout,** as in part 1 or in the larger form | The new core is no longer worse than the present one in this case. **Needed before it can be the default** | About 150 lines and one new claim |
-| **2. Spare workers** | Something that neither the present core nor Tokio has without a call by the program | About 300 lines, and one more kind of sleep in the proof |
+| **1. Trial** | The larger form as a variant, without a proof | See the limits below |
+| **2. Rules and proof** | The model of the rules, then the production text, with the wrong rules that have to be refused | The proof holds, also for a lookout that is blocked |
+| **3. Spare workers** | [Part 2](#part-2-spare-workers-for-tasks), about 300 lines, a guess | The owner wants them |
 
-Both would come after the [queues](task-core-queues.md). The alarm of [rule 3](task-core-balance.md) touches the same rules as the lookout, so the two should be designed together. The larger form is that.
+**Limits for the trial,** fixed on 2026-12-29 before it is built. Against the present version without rule 1, in the same runs, with two workers:
 
-**How step 1 would be judged:** the two tests for blocked workers pass, a socket and a timer are served within 20 ms with 1, 2 and 8 blocked workers, and CPU and p99 of all other cells
-stay within 1.03, among them one request every 20 ms.
+| Question | Limit |
+| --- | --- |
+| All workers blocked, with 1, 2 and 8 of them | Sockets and timers served within 20 ms. Both tests that fail today pass |
+| 1, 2, 4 and 7 of 8 workers stuck in a row, all others busy | A waiting task gets help within 2 ms at p99, whatever their number |
+| The same without a socket or timer, with turns of 100 µs | The same |
+| Windows, a sleep of 5 and 20 ms in a task | Median delay at most 1 ms above that of `watch(None)`, which was 4.4 and 2.0 ms |
+| **A waker of the program blocks the lookout** | Another thread looks again within 20 ms, and one stuck worker still gets help. When the old one returns there is one lookout again |
+| A waker blocks in the middle of a batch | The tasks behind it in the same batch, and timers due in the same look, are served within 20 ms |
+| CPU, p50 and p99 with bursts and with single requests, all cells with a fixed rate | At most 1.03 |
+| Busy cells and the skewed load | CPU and p99 at most 1.03, replies/s at least 0.98 |
+| System calls for a pause of 2 ms and for one request every 20 ms | **At most those of today,** counted before and after. The goal for the pause is 2 for sleeping and waking |
 
-**How step 2 would be judged:** with all workers blocked for 50 ms, p99 of other requests is at most 25 ms. With all workers computing, throughput stays within 1.03. Nothing else changes by
+- p99.9 is reported and decides only where two equal arms agree within 3%.
+- **A gap that stays open is a failure.** So is a broken limit for CPU or p99. If nothing is broken but no load saves CPU, the owner decides whether the repaired gaps are worth the work.
+- Two workers cannot show the cost of a thread that wakes each 1 ms beside 8 busy ones. That cell comes with the paid run.
+- The runs for the [queues](task-core-queues.md) go first.
+
+**How step 3 would be judged:** with all workers blocked for 50 ms, p99 of other requests is at most 25 ms. With all workers computing, throughput stays within 1.03. Nothing else changes by
 more than 3%.
 
-**To decide:** whether step 2 is wanted at all, and whether it is on by default. Step 1 is recommended in any case.
+**The trial needs no decision of the owner,** because it changes nothing for good. To decide after it:
+
+1. Is the lookout built for good, with its proof?
+2. Are spare workers wanted at all, and should they be on by default?
