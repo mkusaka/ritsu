@@ -52,7 +52,7 @@ impl Sleeper for Worker {
 #[test]
 fn a_worker_that_sleeps_does_not_count_as_searching() {
     loom::model(|| {
-        let (duty, mut places) = Duty::new(1, false);
+        let (duty, mut places) = Duty::new(1, false, true);
         let duty = Arc::new(duty);
         let here = duty.clone();
         let caller = loom::thread::spawn(move || {

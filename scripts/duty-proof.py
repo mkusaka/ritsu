@@ -60,9 +60,9 @@ WRONG = [
     ("the watcher rests before it says so", "                self.marks.set_resting(me);\n", ""),
     ("the watcher rests although one is awake", "let all = u64::MAX >> (MOST - workers);", "let all = u64::MAX >> (MOST - workers) >> 1;"),
     ("a sleeper sleeps on although it could not leave", """            if left {
-                self.park(me, sleeper, false);
+                self.park(me, sleeper, false, true);
             }
-""", "            self.park(me, sleeper, false);\n"),
+""", "            self.park(me, sleeper, false, true);\n"),
     ("a sleeper looks before its bit is set", """        self.enter(me);
         // Everything queued before the bit was visible is seen here.
         if !sleeper.ends() && !sleeper.has_work(me) && !self.others_wait(me, sleeper) {
@@ -77,18 +77,19 @@ WRONG = [
                 }
 """, ""),
     ("a worker that ends sleeps without a look", """        if !sleeper.has_work(me) {
-            self.park(me, sleeper, false);
-        }
-        self.leave""", """        self.park(me, sleeper, false);
-        self.leave"""),
+            // Others""", """        if true {
+            // Others"""),
     ("a worker beyond the last is woken", "self.marks.aim(asleep.trailing_zeros() as usize)", "self.marks.aim(1 + asleep.trailing_zeros() as usize)"),
     ("a worker counts as searching while it sleeps", "        self.marks.set_asleep(me);\n        self.found(me);\n", "        self.marks.set_asleep(me);\n"),
     ("a worker stops to search before its bit is set", "        self.marks.set_asleep(me);\n        self.found(me);\n", "        self.found(me);\n        self.marks.set_asleep(me);\n"),
-    ("a new source is ignored", "self.marks.is_used(by) && !self.marks.is_waited_for(by)", "false"),
-    ("a new source is noticed only while somebody waits", "&& !self.marks.is_waited_for(by)", "&& self.marks.is_waited_for(by)"),
+    ("a new source is ignored", "        self.marks.is_used(by)\n            && ", "        false && self.marks.is_used(by)\n            && "),
+    ("a new source is noticed only while somebody waits", "            && !self.marks.is_waited_for(by)\n", "            && self.marks.is_waited_for(by)\n"),
     ("a call for events ends without a look at the sleepers", "        if self.marks.is_searched(by) {\n", "        if true {\n"),
     ("a call for events gives up although somebody sleeps", "            if asleep == 0 {\n", "            if asleep != 1 {\n"),
-    ("a worker takes the role without a look at the sources", "self.marks.has_use(me) && !self.marks.is_taken(me)", "!self.marks.is_taken(me)"),
+    ("a worker takes the role without a look at the sources", "        self.marks.has_use(me)\n            && !self", "        !self"),
+    ("the watcher leaves the free role to others", "sleep_and_look(me, sleeper, true)", "sleep_and_look(me, sleeper, false)"),
+    ("a worker leaves the free role without a look at the others", "|| self.marks.do_all_sleep(self.all, me))", "|| false)"),
+    ("a new source is ignored although all sleep", "|| self.marks.is_all_asleep(self.all, by))", "|| false)"),
     ("a worker parks before it writes down where", """        self.marks.make_bed(me, in_queue);
         let waited = self.marks.try_park(me);
 """, """        let waited = self.marks.try_park(me);

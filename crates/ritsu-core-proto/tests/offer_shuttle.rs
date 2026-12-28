@@ -62,7 +62,7 @@ fn spare_work_and_a_worker_that_falls_asleep_see_each_other() {
         let counted = count.clone();
         let test = move || {
             counted.fetch_add(1, Relaxed);
-            let (duty, mut places) = Duty::new(2, false);
+            let (duty, mut places) = Duty::new(2, false, true);
             let duty = Arc::new(duty);
             let peer = Arc::new(Mutex::new(0));
             if old_offer {
@@ -83,4 +83,68 @@ fn spare_work_and_a_worker_that_falls_asleep_see_each_other() {
         shuttle::check_dfs(test, None);
         println!("{} orders", count.load(Relaxed));
     }
+}
+
+/// Notes where a worker waits. Its waits end at once and for no reason.
+#[derive(Default)]
+struct Places {
+    in_queue: Vec<bool>,
+}
+impl Sleeper for Places {
+    fn ends(&mut self) -> bool {
+        false
+    }
+    fn has_work(&mut self, _: &mut Me) -> bool {
+        false
+    }
+    fn waits_at(&mut self, _: &mut Me, _: usize) -> bool {
+        false
+    }
+    fn wait(&mut self, _: &mut Me, in_queue: bool, _: bool) {
+        self.in_queue.push(in_queue);
+    }
+    fn has_events(&mut self) -> bool {
+        false
+    }
+    fn deliver(&mut self, _: &mut Me, _: bool) {}
+    fn patrol(&mut self, _: &mut Me) {}
+    fn ring(&mut self, _: RingAt) {}
+    fn note(&mut self, _: Note) {}
+}
+
+// A looks into the event queue between its turns. That must not win it the place, or all events
+// would wait behind these turns.
+#[test]
+fn the_event_queue_stays_with_the_last_one_that_slept_there() {
+    let test = || {
+        for keeps_role in [true, false] {
+            let (duty, mut places) = Duty::new(3, false, keeps_role);
+            let (mut a, mut b) = (places.remove(0), places.remove(0));
+            // Something can bring events.
+            let (_one, by) = duty.add();
+            let mut by = Some(by);
+            assert_eq!(duty.needs_waiter(&mut by), !keeps_role, "A and B are awake");
+            // B gets the place at the end, when it is the only one that insists.
+            assert!(duty.take_role(&mut b, true));
+            duty.end_role(&mut b);
+            let mut seen = Places::default();
+            duty.sleep(&mut b, &mut seen);
+            assert_eq!(seen.in_queue, [!keeps_role], "others are awake");
+            duty.sleep_at_end(&mut b, &mut seen);
+            assert!(seen.in_queue[1], "it insists");
+            // Now B was there last. A only looks.
+            assert!(duty.take_role(&mut a, true));
+            duty.end_role(&mut a);
+            duty.sleep(&mut b, &mut seen);
+            assert!(seen.in_queue[2], "B comes back to its place");
+            let mut other = Places::default();
+            duty.sleep(&mut a, &mut other);
+            assert_eq!(
+                other.in_queue,
+                [!keeps_role],
+                "B is awake and has the place"
+            );
+        }
+    };
+    shuttle::check_random(test, 1);
 }

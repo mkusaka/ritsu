@@ -37,7 +37,15 @@
 //! | A worker that parks | A thread that adds a source or a timer |
 //! | --- | --- |
 //! | sets its bit | counts it in `used` |
-//! | reads `used`, and takes the role if it is free | reads the role, and calls a sleeper if it is free |
+//! | reads `used`, and takes the role if it is free and all others sleep | reads the role, and calls a sleeper if it is free and all sleep |
+//!
+//! **The role stays with one worker.** Otherwise whoever was called for spare work would take it when
+//! it runs dry, and two workers would take turns with a load that one can carry. So a worker that
+//! parks takes the free role only if it was the last to sleep in the event queue, or if all others
+//! sleep, or if its limit has ended and the role is still free. In every other case somebody is
+//! awake, or about to be, and decides again when it parks. If that one has a long turn, then the
+//! watcher takes the role after its limit. For the same reason a new source calls a sleeper only
+//! if all sleep.
 //!
 //! If the holder is about to give the role up, then the thread tells nobody. The holder is not
 //! parked, and before it parks again it reads `used` once more.
@@ -60,6 +68,8 @@ pub(crate) enum Note {
     Parks,
     /// A worker that leaves wakes a sleeper, so that it takes a limit.
     Relieves,
+    /// Another worker than before sleeps in the event queue.
+    Settles,
 }
 
 /// What the runtime does in one step of a sleep. The steps and their order are below.
@@ -113,6 +123,8 @@ pub(crate) struct Duty {
     all: u64,
     /// Somebody looks after long turns. Off in tests that have to find a lost wake.
     watched: bool,
+    /// The role stays with one worker.
+    keeps_role: bool,
     marks: Marks,
 }
 
@@ -149,7 +161,7 @@ impl Duty {
             out.0.is_sound(), out.0.workers() == workers, out.1.len() == workers,
             forall|w: int| 0 <= w < workers ==> #[trigger] out.1[w].worker() == w && out.0.has(&out.1[w]) && out.0.is_awake(&out.1[w]),
     ))]
-    pub(crate) fn new(workers: usize, watched: bool) -> (Self, Vec<Me>) {
+    pub(crate) fn new(workers: usize, watched: bool, keeps_role: bool) -> (Self, Vec<Me>) {
         assert!((1..=MOST).contains(&workers), "1 to {MOST} workers");
         #[cfg(verus_only)]
         proof_with! { Ghost(watched) }
@@ -161,6 +173,7 @@ impl Duty {
             Self {
                 all,
                 watched,
+                keeps_role,
                 marks,
             },
             places,
@@ -191,7 +204,7 @@ impl Duty {
         if self.watched {
             self.watch(me, sleeper);
         } else {
-            self.park(me, sleeper, false);
+            self.park(me, sleeper, false, false);
         }
     }
 
@@ -233,7 +246,8 @@ impl Duty {
     pub(crate) fn sleep_at_end<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) {
         self.enter(me);
         if !sleeper.has_work(me) {
-            self.park(me, sleeper, false);
+            // Others may be gone, so it cannot wait for them to take the role.
+            self.park(me, sleeper, false, true);
         }
         self.leave(me, sleeper);
     }
@@ -278,7 +292,7 @@ impl Duty {
             // A watcher that leaves clears its number and then looks at the bits.
             let watched = self.marks.is_watched(me);
             if watched {
-                self.park(me, sleeper, false);
+                self.park(me, sleeper, false, false);
             }
             self.marks.clear_deep(me);
             if watched && self.is_over(me, sleeper) {
@@ -296,9 +310,11 @@ impl Duty {
         ensures self.has(final(me)), final(me).pc() is Exit1 || final(me).pc() is Woken, !out ==> final(me).pc() is Woken, !out ==> final(me).is_ready(),
     ))]
     fn sleep_limited<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) -> bool {
+        // Whether its limit has ended once. Then it takes the role if that is still free.
+        let mut insists = false;
         #[cfg_attr(verus_only, verus_spec(invariant self.has(me), self.watched, me.pc() is Limited, me.is_ready()))]
         loop {
-            if self.sleep_and_look(me, sleeper) {
+            if self.sleep_and_look(me, sleeper, insists) {
                 self.marks.uncount(me);
                 return true;
             }
@@ -308,10 +324,11 @@ impl Duty {
                 self.marks.uncount(me);
                 return true;
             }
+            insists = true;
             self.marks.set_deep(me);
             let left = self.leave_unless_last(me);
             if left {
-                self.park(me, sleeper, false);
+                self.park(me, sleeper, false, true);
             }
             self.marks.clear_deep(me);
             if left {
@@ -337,7 +354,7 @@ impl Duty {
                 self.marks.set_resting(me);
                 // Whoever wakes up after this look sees that we rest.
                 if self.marks.are_asleep(self.all, me) {
-                    self.park(me, sleeper, false);
+                    self.park(me, sleeper, false, true);
                 }
                 self.marks.clear_resting(me);
                 quiet = false;
@@ -345,7 +362,7 @@ impl Duty {
                     return;
                 }
             }
-            if self.sleep_and_look(me, sleeper) {
+            if self.sleep_and_look(me, sleeper, true) {
                 return;
             }
         }
@@ -354,11 +371,12 @@ impl Duty {
     /// Sleep until the next look at the others is due, and take it. Returns whether there is a
     /// reason to leave.
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires self.has(old(me)), old(me).pc() is Limited || old(me).pc() is Watch, old(me).is_ready(),
+        requires self.has(old(me)), old(me).pc() is Limited || old(me).pc() is Watch && insists, old(me).is_ready(),
         ensures self.has(final(me)), final(me).pc() == old(me).pc(), !out ==> final(me).is_ready(),
     ))]
-    fn sleep_and_look<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) -> bool {
-        if self.park(me, sleeper, true) || sleeper.has_work(me) || !self.marks.sees_bit(me) {
+    fn sleep_and_look<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S, insists: bool) -> bool {
+        if self.park(me, sleeper, true, insists) || sleeper.has_work(me) || !self.marks.sees_bit(me)
+        {
             return true;
         }
         sleeper.patrol(me);
@@ -374,14 +392,19 @@ impl Duty {
         sleeper.has_work(me) || !self.marks.sees_bit(me) || sleeper.ends()
     }
 
-    /// Sleep once, in the event queue if nobody else is there. Returns whether the token was set.
+    /// Sleep once, in the event queue if nobody else is there and no other one has to come first.
+    /// Returns whether the token was set.
     #[cfg_attr(verus_only, verus_spec(
-        requires self.has(old(me)), sleeps(on_way(old(me).pc())), old(me).is_ready(),
+        requires self.has(old(me)), sleeps(on_way(old(me).pc())), old(me).is_ready(), old(me).pc() is Watch ==> insists,
         ensures self.has(final(me)), final(me).pc() == over(on_way(old(me).pc())), final(me).seen() == old(me).seen().forgotten(),
     ))]
-    fn park<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S, limited: bool) -> bool {
+    fn park<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S, limited: bool, insists: bool) -> bool {
         sleeper.note(Note::Parks);
-        let in_queue = self.take_role(me);
+        let in_queue = self.take_role(me, insists);
+        if in_queue && !self.marks.was_there(me) {
+            self.marks.is_there(me);
+            sleeper.note(Note::Settles);
+        }
         self.marks.make_bed(me, in_queue);
         let waited = self.marks.try_park(me);
         if waited {
@@ -583,19 +606,27 @@ impl Duty {
         ensures self.attends(*final(by)), !out ==> *final(by) is None,
     ))]
     pub(crate) fn needs_waiter(&self, by: &mut Option<Attend>) -> bool {
-        self.marks.is_used(by) && !self.marks.is_waited_for(by)
+        self.marks.is_used(by)
+            && !self.marks.is_waited_for(by)
+            && (!self.keeps_role || self.marks.is_all_asleep(self.all, by))
     }
 
     /// Before a sleep, or before a look without one: take the role to wait for events, if there
-    /// can be some and nobody has it.
+    /// can be some and nobody has it. Unless it insists, a worker leaves it to others that are awake.
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires self.may_look(old(me)),
+        requires self.may_look(old(me)), old(me).pc() is Watch || on_way(old(me).pc()) is Awake ==> insists,
         ensures
             self.knows(final(me)), final(me).seen() == old(me).seen(), final(me).pc() == on_way(old(me).pc()), final(me).bed() is Unset,
             final(me).at() == (if final(me).pc() is Awake { if out { Place::Looking } else { Place::Out } } else if out { Place::Queue } else { Place::Bell }),
     ))]
-    pub(crate) fn take_role(&self, me: &mut Me) -> bool {
-        self.marks.has_use(me) && !self.marks.is_taken(me) && self.marks.try_role(me)
+    pub(crate) fn take_role(&self, me: &mut Me, insists: bool) -> bool {
+        self.marks.has_use(me)
+            && !self.marks.is_taken(me)
+            && (insists
+                || !self.keeps_role
+                || self.marks.was_there(me)
+                || self.marks.do_all_sleep(self.all, me))
+            && self.marks.try_role(me)
     }
 
     #[cfg_attr(verus_only, verus_spec(

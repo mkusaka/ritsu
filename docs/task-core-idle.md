@@ -12,7 +12,7 @@ bound in milliseconds is proved.
 ## Proved on the production text
 
 Verus reads [duty.rs](../crates/ritsu-core-proto/src/duty.rs) as it is compiled. The
-[proof](../crates/ritsu-core-proto/proofs/watch.rs) has 172 checked items.
+[proof](../crates/ritsu-core-proto/proofs/watch.rs) has 176 checked items.
 
 | Claim | In words |
 | --- | --- |
@@ -24,7 +24,7 @@ Verus reads [duty.rs](../crates/ritsu-core-proto/src/duty.rs) as it is compiled.
 | A set token reaches its worker | While a worker waits and its token is set, it was rung where it waits, or whoever set the token still has to ring there |
 | The order of the steps | Each worker has a value that says where it is in the rules. A step from a wrong place does not verify. This includes `park`: take the role, write down the place, park, wait, take the token, end the role, deliver the events, and look into the queue again |
 
-[duty-proof.py](../scripts/duty-proof.py) puts 41 wrong rules into duty.rs, among them the earlier versions. All
+[duty-proof.py](../scripts/duty-proof.py) puts 44 wrong rules into duty.rs, among them the earlier versions. All
 are refused.
 
 ## Assumed
@@ -36,6 +36,7 @@ are refused.
 | A wait ends after a ring at its place | [driver.rs](../crates/ritsu-core-proto/src/driver.rs): a condition variable, the event queue, on macOS a second one for the bell | Loom for the condition variable, tests with the kernel |
 | Each function of `Asleep` does its one step: `has_work` looks under the lock of the queue, `patrol` and `deliver` add tasks only to the own queue |  [runtime.rs](../crates/ritsu-core-proto/src/runtime.rs) | Review, Loom, simulation |
 | A queue is empty when a looker says so under its lock, and the number of its movable tasks is told after each change | `Locked` in [runtime.rs](../crates/ritsu-core-proto/src/runtime.rs) | Review, simulation. An `Empty` can only be made with the guard of the lock |
+| No task polls a source while the workers end | A worker that has ended never counts as asleep again, so a new source would wait for it | All tasks are aborted by then |
 | Whoever gets a `Queued`, `Wake`, `Ring` or `Attend` uses it | The callers of duty.rs | The compiler warns if one is ignored, and CI refuses warnings. `drop` would pass |
 | What waits in the event queue notices a new source, and an earlier timer | The kernel, `hasten` | Loom for the timer, tests with real sockets |
 | A limit ends, a set token ends the sleep, and a worker that can run gets a processor | Condition variables, the kernel, the clock | Nothing of ours |

@@ -171,6 +171,7 @@ row itself only when new evidence confirms or refines it.
 | 0137 | 2026-12-28 | Take the core with moving tasks through stages 1 and 2: close its gaps in its own crate, then offer it as a second backend behind a feature | adopted | One turn of 50 ms delays unrelated requests by 48 ms on the present core and by less than 0.1 ms on the new one. The owner accepts misses for these stages, aims at better numbers than Tokio everywhere, and decides again before the default changes. | [goals](task-core.md#goals-for-stages-1-and-2) |
 | 0138 | 2026-12-28 | An edge wakes the longest waiting operation of a source in the prototype, and that one passes the turn on | adopted | Waking all costs a wake and a failed system call for each receiver, and four receivers now need no more attempts for a datagram than one. | [several operations](task-core-prototype.md#several-operations-on-one-source) |
 | 0139 | 2026-12-28 | One shared word in the prototype says which queues may have spare work, and only a looker clears its bits | adopted | A worker that fell asleep took 57 locks for each reply with 64 workers, and now 6. | [rules and counts](task-core-prototype.md#the-look-before-a-sleep) |
+| 0140 | 2026-12-28 | A worker of the prototype leaves the free place in the event queue to the last one that slept there | open | Two workers took turns with a load that one can carry, and the same work costs more cycles when it is spread. The times are outstanding. | [rule](task-core-prototype.md#the-place-in-the-event-queue-stays-with-one-worker) |
 
 ## Sources that disagree
 

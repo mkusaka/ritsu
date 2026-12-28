@@ -244,7 +244,7 @@ impl Driver {
 
     /// Deliver what is there without waiting, unless somebody waits for it already.
     pub(crate) fn look(&self, me: &mut Me, scratch: &mut Scratch) {
-        if !self.duty.take_role(me) {
+        if !self.duty.take_role(me, true) {
             return;
         }
         self.queue
