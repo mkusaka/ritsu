@@ -42,3 +42,6 @@ ritsu-tls/stream.rs:read_append ~ ritsu/io/split.rs:read_append
 
 # The model has to offer the interface of the real queue, and that is the larger part.
 ritsu-core-proto/sys/epoll.rs:wait ~ ritsu-core-proto/sys/model.rs:wait
+
+# Two kinds of sockets with their own types of addresses. Both only call datagram::receive.
+ritsu-core-proto/udp.rs:recv_from ~ ritsu-core-proto/unix.rs:recv_from

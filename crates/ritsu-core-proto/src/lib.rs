@@ -4,6 +4,9 @@
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(not(ritsu_model))]
+#[path = "../../ritsu/src/io/datagram.rs"]
+mod datagram;
 mod driver;
 mod duty;
 pub mod local;

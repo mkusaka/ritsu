@@ -236,9 +236,12 @@ impl TcpStream {
         Async::<std::net::TcpStream>::connect(addr).await.map(Self)
     }
     /// Wait for bytes and read as many as are there and fit. Zero means that the
-    /// peer has ended its side, unless `buf` is empty. Dropping the future loses no
-    /// bytes.
+    /// peer has ended its side, unless `buf` is empty. Then this returns at once, also if
+    /// the stream has failed. Dropping the future loses no bytes.
     pub async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         self.0.read_with(|mut socket| socket.read(buf)).await
     }
 }
@@ -281,7 +284,10 @@ impl UdpSocket {
     /// the buffer is too small, the rest of the packet is lost, and Windows reports
     /// an error. Dropping the future loses no packet.
     pub async fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-        self.0.read_with(|s| s.recv_from(buf)).await
+        let receive = |s: &std::net::UdpSocket| {
+            datagram::receive(buf, |space| s.recv_from(space), |result| &mut result.0)
+        };
+        self.0.read_with(receive).await
     }
     /// Send one packet, after waiting for room in the send buffer. Success does not
     /// mean that it arrives. Dropping the future while it waits sends nothing.
@@ -321,6 +327,9 @@ impl UnixStream {
     }
     /// Like [`TcpStream::read`].
     pub async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         self.0.read_with(|mut socket| socket.read(buf)).await
     }
     /// Like [`TcpStream::write`].
@@ -349,6 +358,7 @@ impl UnixListener {
 }
 
 mod borrowed;
+mod datagram;
 mod net;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod socket_builder;
@@ -698,7 +708,9 @@ impl UdpSocket {
     /// Like [`recv_from`](Self::recv_from) from the peer chosen with
     /// [`connect`](Self::connect), or from anyone without one.
     pub async fn recv(&self, data: &mut [u8]) -> io::Result<usize> {
-        self.0.read_with(|s| s.recv(data)).await
+        let receive =
+            |s: &std::net::UdpSocket| datagram::receive(data, |space| s.recv(space), |size| size);
+        self.0.read_with(receive).await
     }
 }
 

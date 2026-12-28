@@ -247,3 +247,103 @@ fn close_write_wakes_a_pending_pipe_reader_and_defaults_to_unsupported() {
     }))
     .unwrap();
 }
+
+/// A read of nothing returns at once, whatever the state of the stream. Linux answers such a call
+/// with EAGAIN while nothing is there, and macOS with zero.
+#[test]
+fn an_empty_buffer_reads_zero_at_once() {
+    async fn at_once(name: &str, read: impl Future<Output = std::io::Result<usize>>) {
+        let mut read = std::pin::pin!(read);
+        let first = poll_fn(|cx| std::task::Poll::Ready(read.as_mut().poll(cx))).await;
+        match first {
+            std::task::Poll::Ready(result) => assert_eq!(result.unwrap(), 0, "{name}"),
+            std::task::Poll::Pending => panic!("{name} waits"),
+        }
+    }
+    macro_rules! check {
+        ($stream:ident, $state:literal) => {
+            at_once(concat!("read, ", $state), $stream.read(&mut [])).await;
+            at_once(
+                concat!("trait, ", $state),
+                AsyncRead::read(&mut $stream, &mut []),
+            )
+            .await;
+            let mut state = PollState::new();
+            let poll = poll_fn(|cx| $stream.poll_read(&mut state, cx, &mut []));
+            at_once(concat!("poll_read, ", $state), poll).await;
+            let mut half = $stream.split().0;
+            at_once(concat!("half, ", $state), half.read(&mut [])).await;
+            at_once(concat!("no parts, ", $state), half.read_vectored(&mut [])).await;
+            let mut parts = [IoSliceMut::new(&mut []), IoSliceMut::new(&mut [])];
+            at_once(
+                concat!("empty parts, ", $state),
+                half.read_vectored(&mut parts),
+            )
+            .await;
+            let mut state = PollState::new();
+            let poll = poll_fn(|cx| half.poll_read(&mut state, cx, &mut []));
+            at_once(concat!("half, poll_read, ", $state), poll).await;
+        };
+    }
+    macro_rules! streams {
+        ($pair:expr) => {
+            let (mut a, mut b) = $pair;
+            check!(a, "nothing there");
+            // An empty part beside another one changes nothing.
+            b.write_all(b"xy").await.unwrap();
+            let mut byte = [0];
+            let mut parts = [IoSliceMut::new(&mut []), IoSliceMut::new(&mut byte)];
+            assert_eq!(a.split().0.read_vectored(&mut parts).await.unwrap(), 1);
+            check!(a, "a byte there");
+            let mut rest = [0; 2];
+            assert_eq!(a.read(&mut rest).await.unwrap(), 1);
+            drop(b);
+            assert_eq!(a.read(&mut rest).await.unwrap(), 0);
+            check!(a, "after the end");
+        };
+    }
+    within(async {
+        streams!(tcp_pair().await);
+        streams!(UnixStream::pair().unwrap());
+        let (a, b) = tcp_pair().await;
+        at_once("peek", a.peek(&mut [])).await;
+        // Closed with unread bytes, so the peer gets a reset.
+        let (mut a, mut b2) = (a, b);
+        a.write_all(b"unread").await.unwrap();
+        b2.read_exact(&mut [0; 1]).await.unwrap();
+        drop(b2);
+        assert_eq!(
+            a.read(&mut [0; 1]).await.unwrap_err().kind(),
+            ErrorKind::ConnectionReset
+        );
+        check!(a, "after a reset");
+    });
+}
+
+/// A datagram is one unit, so an empty buffer takes it and loses its bytes.
+#[test]
+fn an_empty_buffer_still_takes_a_datagram() {
+    within(async {
+        let socket = ritsu::io::UdpSocket::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let client = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        // Nothing is there yet, so it waits.
+        let waits = timeout(Duration::from_millis(20), socket.recv_from(&mut []));
+        assert!(waits.await.is_err());
+        let address = socket.local_addr().unwrap();
+        client.send_to(b"lost", address).unwrap();
+        client.send_to(b"next", address).unwrap();
+        assert_eq!(socket.recv_from(&mut []).await.unwrap().0, 0);
+        let mut packet = [0; 9];
+        assert_eq!(socket.recv_from(&mut packet).await.unwrap().0, 4);
+        assert_eq!(&packet[..4], b"next");
+
+        let (a, b) = ritsu::io::UnixDatagram::pair().unwrap();
+        let waits = timeout(Duration::from_millis(20), b.recv(&mut []));
+        assert!(waits.await.is_err());
+        a.send(b"lost").await.unwrap();
+        a.send(b"next").await.unwrap();
+        assert_eq!(b.recv(&mut []).await.unwrap(), 0);
+        assert_eq!(b.recv(&mut packet).await.unwrap(), 4);
+        assert_eq!(&packet[..4], b"next");
+    });
+}

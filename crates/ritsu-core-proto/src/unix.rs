@@ -4,6 +4,7 @@
 //! there, and no event follows. So no call says how much it asked for, and each sleep costs a read
 //! that finds nothing.
 use crate::{
+    datagram,
     source::{sleep, Io},
     split::{self, OwnedReadHalf, OwnedWriteHalf, ReadHalf, WriteHalf},
 };
@@ -182,12 +183,22 @@ impl UnixDatagram {
 
     /// Receive a packet and who sent it. What does not fit into the buffer is lost.
     pub async fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-        self.0.read_with(|socket| socket.recv_from(buffer)).await
+        let receive = |socket: &net::UnixDatagram| {
+            datagram::receive(
+                buffer,
+                |space| socket.recv_from(space),
+                |result| &mut result.0,
+            )
+        };
+        self.0.read_with(receive).await
     }
 
     /// Receive a packet.
     pub async fn recv(&self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.0.read_with(|socket| socket.recv(buffer)).await
+        let receive = |socket: &net::UnixDatagram| {
+            datagram::receive(buffer, |space| socket.recv(space), |size| size)
+        };
+        self.0.read_with(receive).await
     }
 
     /// Send a packet to the connected peer. Waits while its queue is full.

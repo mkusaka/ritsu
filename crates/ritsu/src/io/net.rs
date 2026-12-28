@@ -1,5 +1,5 @@
 //! Socket options, peeking and conversion from and to std sockets.
-use super::{Async, TcpListener, TcpStream, UdpSocket};
+use super::{datagram, Async, TcpListener, TcpStream, UdpSocket};
 #[cfg(unix)]
 use super::{UnixDatagram, UnixListener, UnixStream};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -116,8 +116,12 @@ impl TcpStream {
     }
 
     /// Copy received bytes without consuming them. Zero on a nonempty
-    /// buffer means EOF. Cancellation has no effect on the data.
+    /// buffer means EOF, and an empty one returns at once. Cancellation has
+    /// no effect on the data.
     pub async fn peek(&self, dst: &mut [u8]) -> io::Result<usize> {
+        if dst.is_empty() {
+            return Ok(0);
+        }
         self.0.read_with(|socket| socket.peek(dst)).await
     }
 }
@@ -184,12 +188,18 @@ impl UdpSocket {
     /// Copy the next packet without consuming it. An undersized buffer
     /// truncates the copy. Cancellation has no effect on the packet.
     pub async fn peek_from(&self, dst: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-        self.0.read_with(|socket| socket.peek_from(dst)).await
+        let peek = |socket: &std::net::UdpSocket| {
+            datagram::receive(dst, |space| socket.peek_from(space), |result| &mut result.0)
+        };
+        self.0.read_with(peek).await
     }
 
     /// Copy the next packet from the connected peer without consuming it.
     pub async fn peek(&self, dst: &mut [u8]) -> io::Result<usize> {
-        self.0.read_with(|socket| socket.peek(dst)).await
+        let peek = |socket: &std::net::UdpSocket| {
+            datagram::receive(dst, |space| socket.peek(space), |size| size)
+        };
+        self.0.read_with(peek).await
     }
 
     /// Whether sending to a broadcast address is allowed.

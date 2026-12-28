@@ -1,5 +1,5 @@
 //! Local datagrams addressed by filesystem path.
-use super::Async;
+use super::{datagram, Async};
 use crate::time::timeout;
 use std::{
     io,
@@ -55,13 +55,18 @@ impl UnixDatagram {
     /// Receive one packet. An undersized buffer truncates it. Cancellation
     /// consumes nothing.
     pub async fn recv(&self, dst: &mut [u8]) -> io::Result<usize> {
-        self.0.read_with(|socket| socket.recv(dst)).await
+        let receive =
+            |socket: &Socket| datagram::receive(dst, |space| socket.recv(space), |size| size);
+        self.0.read_with(receive).await
     }
 
     /// Receive one packet and the sender's address, which is unnamed for an
     /// unbound sender.
     pub async fn recv_from(&self, dst: &mut [u8]) -> io::Result<(usize, LocalAddr)> {
-        self.0.read_with(|socket| socket.recv_from(dst)).await
+        let receive = |socket: &Socket| {
+            datagram::receive(dst, |space| socket.recv_from(space), |result| &mut result.0)
+        };
+        self.0.read_with(receive).await
     }
 
     /// Send one packet to the connected peer. While the receiver's queue is

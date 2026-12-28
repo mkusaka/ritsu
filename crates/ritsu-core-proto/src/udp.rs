@@ -1,5 +1,5 @@
 //! UDP sockets. One successful call takes or sends one datagram.
-use crate::source::Io;
+use crate::{datagram, source::Io};
 use std::{
     io,
     net::{self, SocketAddr},
@@ -33,12 +33,22 @@ impl UdpSocket {
 
     /// Receive a datagram and who sent it. What does not fit into the buffer is lost.
     pub async fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-        self.0.read_with(|socket| socket.recv_from(buffer)).await
+        let receive = |socket: &net::UdpSocket| {
+            datagram::receive(
+                buffer,
+                |space| socket.recv_from(space),
+                |result| &mut result.0,
+            )
+        };
+        self.0.read_with(receive).await
     }
 
     /// Receive a datagram of the connected peer.
     pub async fn recv(&self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.0.read_with(|socket| socket.recv(buffer)).await
+        let receive = |socket: &net::UdpSocket| {
+            datagram::receive(buffer, |space| socket.recv(space), |size| size)
+        };
+        self.0.read_with(receive).await
     }
 
     /// Send a datagram.

@@ -181,6 +181,31 @@ fn datagrams_that_came_with_one_event_are_all_received() {
     });
 }
 
+/// A datagram is one unit, so an empty buffer takes it and loses its bytes.
+#[test]
+fn an_empty_buffer_still_takes_a_datagram() {
+    run(|| async {
+        let socket = UdpSocket::bind(any_port()).unwrap();
+        let client = net::UdpSocket::bind(any_port()).unwrap();
+        client.connect(socket.local_addr().unwrap()).unwrap();
+        let (one, other) = UnixDatagram::pair().unwrap();
+        let later = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            client.send(b"lost").unwrap();
+            client.send(b"next").unwrap();
+        });
+        // It waits until one is there.
+        assert_eq!(socket.recv_from(&mut []).await.unwrap().0, 0);
+        assert_eq!(socket.recv(&mut [0; 9]).await.unwrap(), 4);
+        later.join().unwrap();
+        for text in [&b"lost"[..], b"next!"] {
+            one.send(text).await.unwrap();
+        }
+        assert_eq!(other.recv(&mut []).await.unwrap(), 0);
+        assert_eq!(other.recv(&mut [0; 9]).await.unwrap(), 5);
+    });
+}
+
 /// Several tasks receive from one socket, and some of them give up. Each datagram arrives once.
 /// Prints how often they ask the kernel, because each attempt is a system call.
 #[test]

@@ -174,15 +174,21 @@ impl<S: Socket> OwnedWriteHalf<S> {
 }
 
 impl<P: Share> ReadHalf<P> {
-    /// Read a prefix. Zero on a nonempty buffer means EOF. Cancellation
-    /// consumes nothing.
+    /// Read a prefix. Zero on a nonempty buffer means EOF, and an empty one
+    /// returns at once. Cancellation consumes nothing.
     pub async fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        if dst.is_empty() {
+            return Ok(0);
+        }
         let source = self.0.source();
         source.read_with(|fd| P::Stream::receive(fd, dst)).await
     }
 
     /// Read a prefix into several buffers. Cancellation consumes nothing.
     pub async fn read_vectored(&mut self, dst: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
+        if dst.iter().all(|part| part.is_empty()) {
+            return Ok(0);
+        }
         let source = self.0.source();
         source
             .read_with(|fd| P::Stream::receive_vectored(fd, dst))
@@ -290,6 +296,9 @@ impl<P: Share> PollRead for ReadHalf<P> {
         cx: &mut Context<'_>,
         dst: &mut [u8],
     ) -> Poll<io::Result<usize>> {
+        if dst.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
         let source = self.0.source();
         source.poll_read_with(state, cx, |fd| P::Stream::receive(fd, dst))
     }
