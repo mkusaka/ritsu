@@ -1,42 +1,7 @@
 use vstd::prelude::*;
-include!("../src/time/rate_steps.rs");
-
-macro_rules! checked_rate {
-    (fn uncontended($wait:ident:usize)->bool $first:block
-     fn observed<T>($seen:ident:T,$now:ident:T,$later:ident:bool)->T $observe:block
-     fn refill($t:ident:u32,$cap:ident:u32,$p:ident:u128)->(u32,bool) $refill:block
-     fn charge($b:ident:u32,$n:ident:u32)->Result<u32,u32> $charge:block
-     fn matured<T>($due:ident:Option<T>,$ready:ident:bool)->Result<T,Option<T>> $mature:block) => {
-        verus! {
-            fn uncontended($wait:usize)->(out:bool)
-                ensures out==($wait==0),
-            $first
-            fn observed<T>($seen:T,$now:T,$later:bool)->(out:T)
-                ensures out==(if $later {$now} else {$seen}),
-            $observe
-            fn refill($t:u32,$cap:u32,$p:u128)->(out:(u32,bool))
-                requires $t<=$cap,
-                ensures $t<=out.0<=$cap,
-                    out.1==($t+$p>=$cap),
-                    out.1 ==> out.0==$cap,
-                    !out.1 ==> out.0==$t+$p && $p<u32::MAX,
-            $refill
-            fn charge($b:u32,$n:u32)->(out:Result<u32,u32>)
-                ensures match out {
-                    Ok(left) => left+$n==$b,
-                    Err(need) => 0<need && $b+need==$n,
-                },
-            $charge
-            fn matured<T>($due:Option<T>,$ready:bool)->(out:Result<T,Option<T>>)
-                ensures match out {
-                    Ok(end) => $due==Some(end) && $ready,
-                    Err(wait) => $due==wait && (!$ready || $due.is_none()),
-                },
-            $mature
-        }
-    };
-}
-rate_steps!(checked_rate);
+#[path = "../src/time/rate_steps.rs"]
+mod rate_steps;
+use rate_steps::{charge, matured, observed, refill, uncontended};
 
 verus! {
 

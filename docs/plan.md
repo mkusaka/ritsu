@@ -221,15 +221,16 @@ groups. Announce a large change here before it lands, and remove the row afterwa
 
 Open, inherited from the cloud group:
 
-- **Shared macros in ritsu's io, sync, uring, blocking and time** become plain functions with contracts, see
+- **Shared macros in ritsu's io, uring, runtime, future, fs, files and process** become plain functions with contracts, see
   [the assessment](verus-layer.md) and [the guide](proof-guide.md). io waits for the decision on the task core.
-  Done in verus-async (completion_queue, receipt, remote) and for the parts of verus-memory that a runtime uses. These stay:
+  Done in time, blocking, sync, verus-async and for the parts of verus-memory that a runtime uses. Those in runtime mostly serve
+  the present core, so they wait for that decision too. The channels and primitives/visit_steps.rs are open. These stay:
 
   | Macro | Reason |
   | --- | --- |
   | `define_machine!` in machine.rs | It writes the program and its specification from one table |
   | `sticky_broadcast!` in cancellation.rs | Public, and over expressions of the caller |
-  | `arena_claim!`, `issue_id!`, those in commit.rs and queue_orders.rs | They take atomics, which each verifier calls in another way |
+  | `arena_claim!`, `issue_id!`, `token_steps!`, `worker_error_steps!`, those in commit.rs and queue_orders.rs | They take atomics, which each verifier calls in another way |
   | All others in verus-memory | Only storage types without a user in a runtime have them, see [the list](#direction-from-2026-12-27) |
 
 - **Endurance.** The two-hour run has to be repeated for each later core and driver.

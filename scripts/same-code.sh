@@ -74,6 +74,15 @@ fn main() {
             println!("{}", n.unwrap());
         }
     });
+    let limiter = ritsu::time::RateLimiter::new(
+        std::num::NonZeroU32::new(2).unwrap(),
+        std::time::Duration::from_millis(1),
+    );
+    LocalExecutor::new().run_until(async {
+        for n in 1..4 {
+            println!("{:?} {:?}", limiter.try_acquire(n), limiter.acquire(n).await);
+        }
+    });
     let (tx, mut rx) = verus_memory::tickets::channel();
     for n in 0..9 {
         println!("{:?}", tx.try_send(n));

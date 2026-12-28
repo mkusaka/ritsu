@@ -8,9 +8,9 @@ use std::{
     time::Duration,
 };
 
-include!("rate_steps.rs");
-macro_rules! rate_items { ($($item:item)*) => { $($item)* }; }
-rate_steps!(rate_items);
+#[path = "rate_steps.rs"]
+mod rate_steps;
+use rate_steps::{charge, matured, observed, refill, uncontended};
 
 struct Bucket {
     tokens: u32,
