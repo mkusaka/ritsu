@@ -49,22 +49,4 @@ include!("cancellation.rs");
 
 pub mod completion_queue;
 
-/// Withdrawable join ownership, distinct from a worker's completion right.
-pub mod receipt {
-    use super::join::Slot;
-    include!("receipt.rs");
-    macro_rules! documented {
-        ($f0:item $f1:item $f2:item) => {
-            /// Decide whether the worker can keep its registered waker. `Some(true)`
-            /// keeps it, `Some(false)` skips the poll after cancellation, and None requires
-            /// a new waker.
-            $f0
-            /// Decide how to register an observer. Returns whether to keep the current
-            /// registration and whether to clone a waker and check again.
-            $f1
-            /// Take the handle once the observed slot is no longer waiting.
-            $f2
-        };
-    }
-    receipt_steps!(documented);
-}
+pub mod receipt;

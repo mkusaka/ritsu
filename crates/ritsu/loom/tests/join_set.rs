@@ -12,7 +12,6 @@ use join::*;
 #[path = "../../../verus-async/src/completion_queue.rs"]
 mod completion_queue;
 use completion_queue::*;
-macro_rules! items { ($($i:item)*) => { $($i)* }; }
 
 #[test]
 fn child_finish_racing_initial_probe_delivers_once() {
@@ -106,8 +105,9 @@ fn abandoning_a_borrowed_front_races_finish_without_consuming_it() {
     });
 }
 
-include!("../../../verus-async/src/receipt.rs");
-receipt_steps!(items);
+#[path = "../../../verus-async/src/receipt.rs"]
+mod receipt;
+use receipt::*;
 
 #[test]
 fn completion_racing_observation_releases_one_strong_receipt() {

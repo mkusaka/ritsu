@@ -575,7 +575,7 @@ fn boxed_result<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observe
 }
 
 // RECEIPT_CLIENT
-use super::{Slot,abort,withdraw_pair,resolve_pair};
+use super::{join,Slot,abort,withdraw_pair,resolve_pair};
 
 verus! {
 // Pre-poll cancellation retires the initialized body without running
