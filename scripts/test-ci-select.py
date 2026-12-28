@@ -278,6 +278,16 @@ class Coverage(unittest.TestCase):
         for suite in SUITES:
             self.assertRegex(text, rf"(?m)^  (?:[\w-]+\|)*{suite}(?:\|[\w-]+)*\)$")
 
+    def test_scripts_of_rules_exist(self):
+        for suite, rule in select["SUITES"].items():
+            for path in rule.get("scripts", []):
+                self.assertIn(path, FILES, suite)
+
+    def test_older_commits_need_not_have_them(self):
+        files = {path: entry for path, entry in FILES.items() if path != "perf/multicore/spread.py"}
+        older = select["Tree"](files, lambda path: (select["ROOT"] / path).read_text(errors="replace"))
+        self.assertNotIn("perf/multicore/spread.py", older.inputs("counts"))
+
     def test_helpers_by_hand(self):
         """No suite and no workflow may start a helper that the selection ignores."""
         texts = [select["ROOT"] / "scripts/check.sh", *(select["ROOT"] / ".github/workflows").glob("*.yml")]

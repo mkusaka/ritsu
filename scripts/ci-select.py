@@ -266,7 +266,9 @@ class Tree:
     def called(self, suite):
         text = COMMENT.sub("", self.commands(suite))
         stems = re.findall(r"[\w-]+", " ".join(re.findall(r"\{([\w,-]+)\}", text)))
-        return self.scripts(set(re.findall(r"[\w.-]+", text)) | {f"{stem}.py" for stem in stems}) | set(SUITES[suite].get("scripts", []))
+        # An older commit need not have a script that a rule of today names.
+        listed = self.files.keys() & set(SUITES[suite].get("scripts", []))
+        return self.scripts(set(re.findall(r"[\w.-]+", text)) | {f"{stem}.py" for stem in stems}) | listed
 
     def known(self):
         """Files that some rule assigns to suites or to another workflow. The rest belongs to every suite."""
