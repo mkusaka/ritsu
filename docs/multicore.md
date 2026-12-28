@@ -225,6 +225,20 @@ See [the remaining p99 and CPU cost](task-core-tail.md) for the results of the s
 
 The complete set waits until the new rules are in the core.
 
+## Spreading work on 32 cores
+
+Run 52362616596 (`dad096e5`, Neoverse-V3), 1,000 busy connections of 64 bytes. All 780 samples counted (three jobs, ten rounds each). Client at most 0.67, equal arms 1.00–1.01. Pairs show 8 / 12 workers. The present core sets p99 (515 / 347 µs), Tokio then the present core set throughput (2.09 / 3.06 million replies/s).
+
+| Arm | p99 µs | p99 / measure ≤1.03 | Replies/s / measure ≥0.97 | CPU / present |
+| --- | ---: | ---: | ---: | ---: |
+| `proto-lazy` | 1,761 / 1,397 | 3.4 / 4.0 | 0.93 / 0.94 | 1.04 / 1.06 |
+| Shortest | 758 / 553 | 1.5 / 1.6 | 0.89 / 0.91 | 1.09 / 1.09 |
+| Surplus | 868 / 639 | 1.7 / 1.8 | 0.92 / 0.94 | 1.06 / 1.06 |
+
+**No arm of the new core meets the owner's conditions.** All also miss Tokio's throughput with all starts on one worker at eight workers (0.89–0.93).
+
+Against `proto-lazy`, surplus cut p99 to 0.49 / 0.46 even beside a blocked worker. It kept 0.98 / 1.00 of throughput (0.985, 0.982, 0.985 at eight), while shortest lost 3–4%. Surplus [missed with two workers](task-core-queues.md#harm-with-two-workers). One event queue per worker will replace the shared queue and all its spreading rules; the default is unchanged.
+
 ## Runs and cost
 
 The price is $0.01875 a minute for both machines, and $0.03 if an x64 job gets
@@ -237,3 +251,4 @@ the premium processor. The jobs on GitHub's runners are free.
 | [52272060247](https://github.com/mkusaka/ritsu/actions/runs/52272060247) | Probe of both machines, premium off | 4 | $0.08 |
 | [52279105580](https://github.com/mkusaka/ritsu/actions/runs/52279105580) | Second worker, five jobs and a refused Ryzen | 92 | $1.75 |
 | [52300935664](https://github.com/mkusaka/ritsu/actions/runs/52300935664) | Early set, three jobs | 51 | $0.96 |
+| [52362616596](https://github.com/mkusaka/ritsu/actions/runs/52362616596) | Spreading work, three jobs | 55 | $1.07 |

@@ -272,6 +272,24 @@ holds the place. Candidates, none tried in this form:
 | A late call, rule 2 | A sleeper is called only when work has really waited |
 | As many active workers as the load needs | The number follows the load that was measured shortly before, and the others stay asleep |
 
+## Two workers under a small load
+
+[Harm check](task-core-queues.md#harm-with-two-workers), x64 only, `3950aa20`. CPU per reply of `proto-lazy` divided by the present core's and Tokio's, paired by round, then median within and across six hosts. These are not the spreading ratios or a test of rule 1.
+
+| Arrival | Requests/s | Connections | / present | / Tokio |
+| --- | ---: | ---: | ---: | ---: |
+| Single | 5,000 | 64 | 1.28 | 1.33 |
+| Single | 5,000 | 1,000 | 1.24 | 1.27 |
+| Single | 20,000 | 64 | 1.08 | 1.10 |
+| Single | 20,000 | 1,000 | 1.06 | 1.08 |
+| Bursts | 5,000 | 64 | 1.16 | 1.11 |
+| Bursts | 20,000 | 64 | 1.07 | 1.04 |
+| Bursts | 20,000 | 1,000 | 1.08 | 1.05 |
+| Bursts | 20,000 | 5,000 | 1.05 | 1.01 |
+| Bursts, all starts on one worker | 20,000 | 1,000 | 1.36 | 1.04 |
+
+The new core spent more CPU than both in every row. With single requests the gap was widest at 5,000/s. One event queue per worker will replace the shared queue and all its spreading rules; these results do not test that design.
+
 ## Run 3: both kinds of load, not started
 
 **Fixed on 2026-12-28, before it started and before run 2 was read.** Run 2 judges the rules for bursts. A rule is adopted only if it also does no harm with

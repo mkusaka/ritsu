@@ -205,6 +205,32 @@ It is there for its few locks. The same model gives 483 and 322 for the present 
 [Run 52326692837](https://github.com/mkusaka/ritsu/actions/runs/52326692837), six hosts with four whole cores. The client used its whole processor in every cell, so the workers were never the limit. All
 arms of the prototype are equal within 2%, and by the rule above the replies/s say nothing. What it shows: taking the tasks back (`@s3`) costs 1% of the CPU or less, inside the noise.
 
+## Harm with two workers
+
+[52362093599](https://github.com/mkusaka/ritsu/actions/runs/52362093599) and `checks` passed on x64 (six hosts, five rounds). [52366479165](https://github.com/mkusaka/ritsu/actions/runs/52366479165) succeeded on arm64 at the same `3950aa20`, but skipped `checks` by request. No arm64 verdict.
+
+First, `@h32` against `proto-lazy`. These ratios fall outside 0.97–1.03, so the corresponding comparisons are **undecided**:
+
+| Load | Value | Equal arms |
+| --- | --- | --- |
+| Singles, 5,000 then 20,000/s, each at 64 then 1,000 connections | p99.9 | 0.959, 1.058; 0.956, 1.040 |
+| Bursts, 20,000/s, 64 then 5,000 connections | p99.9 | 1.058, 0.967 |
+| Bursts, 20,000/s, 5,000 connections | p99 | 0.960 |
+| Even, busy worker, blocked worker, one long in 2,000 | p99.9 | 0.960, 0.841, 1.036, 1.038 |
+
+Also noisy but not limits: p90 at `paced-1000` (1.041) and closed p99.9 at 1,000 and 5,000 connections of 64 bytes and skew (0.955, 1.049, 0.960). Closed clients used about 1.99 of two CPUs. Replies/s cannot judge the server and latency includes client waits. Closed p50 stayed below each arm's mean.
+
+**All three miss** against `proto-lazy` (limit 1.03, before rounding). Fixed rates include the paced skew case.
+
+| Arm | Load | Miss |
+| --- | --- | --- |
+| Shortest `@s1` | Jumping load | p99.9 1.125 |
+| Shortest | Bursts, all starts on one worker | p50 1.037, p99.9 1.063 |
+| Home `@s2` | Bursts, 64 then 1,000 connections | CPU 1.03008; p99.9 1.036 |
+| Surplus `@s4` | Singles, 20,000/s, 1,000 connections | p99 1.073 (equal arms 1.02961) |
+
+Home also saved too little CPU against shortest: best busy ratio 0.993, needed 0.97. With one long request in 200, p99.9 ranged across hosts from 1.01–1.02, 1.01–1.02 and 0.98–1.01 for `@s1`, `@s2`, `@s4`; in 2,000, 0.92–1.10, 0.96–1.08 and 0.93–1.11. No unanimous miss. See [CPU under a small load](task-core-balance.md#two-workers-under-a-small-load).
+
 ## The paid run
 
 **Fixed on 2026-12-29 before it started.** It answers two of the owner's [conditions](task-core.md#conditions-for-replacing-the-present-core) with 8 and 12 busy workers: p99 at most that of the better one of
@@ -233,3 +259,15 @@ How it is read, medians of the ratios within a round, for each job:
   sample does not count. It was 0.67 at most with these cells before.
 - Samples that do not count are left out of the choice of the measure as well. With fewer than three good rounds of the present core or of Tokio in a job there is no verdict.
 - Changes of the list of workers for a spawn are in all arms of the new core or in none.
+
+### Result with 8 and 12 workers
+
+[52362616596](https://github.com/mkusaka/ritsu/actions/runs/52362616596): **No arm of the new core meets the owner's conditions.** Pairs show 8 / 12 workers. The present core sets p99 (515 / 347 µs), Tokio then the present core set throughput (2.09 / 3.06 million replies/s).
+
+| Arm | p99 µs | p99 / measure ≤1.03 | Replies/s / measure ≥0.97 | CPU / present |
+| --- | ---: | ---: | ---: | ---: |
+| `proto-lazy` | 1,761 / 1,397 | 3.4 / 4.0 | 0.93 / 0.94 | 1.04 / 1.06 |
+| Shortest | 758 / 553 | 1.5 / 1.6 | 0.89 / 0.91 | 1.09 / 1.09 |
+| Surplus | 868 / 639 | 1.7 / 1.8 | 0.92 / 0.94 | 1.06 / 1.06 |
+
+Only surplus cleared the separate [comparison with `proto-lazy`](multicore.md#spreading-work-on-32-cores), but it missed p99 with two workers. One event queue per worker will replace the shared queue and all its spreading rules; the default is unchanged.
