@@ -239,15 +239,27 @@ impl<S: Spec, E: Engine> Monitor<S, E> {
             }
             (id, start)
         };
-        let waker = Waker::from(Arc::new(Bell {
-            monitor: self.clone(),
-            worker,
-            id,
-        }));
-        let mut cx = Context::from_waker(&waker);
+        let bell = || {
+            Waker::from(Arc::new(Bell {
+                monitor: self.clone(),
+                worker,
+                id,
+            }))
+        };
+        // Usually the same one for each poll. If wakers stand still, each poll has its own and only the
+        // call keeps a clone, so that its last one goes in there and not here.
+        let mut kept = self.1.is_none().then(bell);
         let mut woken = false;
         for count in 1..=POLL_LIMIT {
-            let polled = catch_unwind(AssertUnwindSafe(|| call.as_mut().poll(&mut cx)));
+            let own = kept.take().unwrap_or_else(bell);
+            let polled = catch_unwind(AssertUnwindSafe(|| {
+                call.as_mut().poll(&mut Context::from_waker(&own))
+            }));
+            if self.1.is_none() {
+                kept = Some(own);
+            } else {
+                drop(own);
+            }
             match polled {
                 Ok(Poll::Pending) => {}
                 Ok(Poll::Ready(ret)) => {
