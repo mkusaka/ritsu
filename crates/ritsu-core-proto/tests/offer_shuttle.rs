@@ -53,6 +53,10 @@ impl Sleeper for Looker {
     fn has_events(&mut self) -> bool {
         false
     }
+    fn keep(&mut self, _: bool) {}
+    fn kept(&mut self) -> Option<bool> {
+        None
+    }
     fn deliver(&mut self, _: &mut Me, _: bool) {}
     fn patrol(&mut self, _: &mut Me) {}
     fn ring(&mut self, _: RingAt) {}

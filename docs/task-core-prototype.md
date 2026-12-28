@@ -927,7 +927,7 @@ of workers. Verus reads [duty.rs](../crates/ritsu-core-proto/src/duty.rs) as it 
 | Each atomic operation is a step of the rules | Proved for a replacement of [marks.rs](../crates/ritsu-core-proto/src/marks.rs) with the same operations. That each production function is this operation is trusted |
 | No wake is lost: a sleeping worker with a task in its queue has its token set, or somebody still has to look at its bit or to set the token | Proved for every sleep. In duty.rs a worker can only sleep after its bit was set and its queue was empty |
 | Whoever queues a task tells the worker | `Locked::push` returns a value that only `tell`, or the worker itself, uses up. Taking a bit returns one that has to be used to wake. The compiler warns if one is ignored, and CI refuses warnings. An explicit `drop` would pass |
-| Earlier and other wrong rules | [duty-proof.py](../scripts/duty-proof.py) puts 41 of them into duty.rs. All are refused |
+| Earlier and other wrong rules | [duty-proof.py](../scripts/duty-proof.py) puts 44 of them into duty.rs. All are refused |
 | What runtime.rs does in one step: look into a queue, wait, deliver | Assumed, as contracts of `Sleeper`. The order of the steps is proved, also inside of `park` |
 | Events are noticed: if there are sources or timers and nobody waits for them, then a worker still looks, is told, or whoever added one will look | Proved on the production text of duty.rs, including `used` passing through zero. That driver.rs calls its functions in this order is assumed |
 | A worker counts as searching only while it is awake, is about to be woken, or the call for it is not over | Proved. The order that was wrong cannot be written any more, because only the mark gives the value that takes the bit |

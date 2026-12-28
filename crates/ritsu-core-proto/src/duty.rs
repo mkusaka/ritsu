@@ -87,10 +87,16 @@ pub(crate) trait Sleeper {
     fn wait(&mut self, me: &mut Me, in_queue: bool, limited: bool);
     /// Whether the wait has brought an event, or a timer is due.
     fn has_events(&mut self) -> bool;
+    /// Keep the events for `deliver`, which comes when this worker has left its sleep.
+    fn keep(&mut self, waited: bool);
+    /// What was kept, once.
+    fn kept(&mut self) -> Option<bool>;
     /// The role is free and others may have to take it. Then call the wakers of the events, if the
-    /// worker has waited. They can add tasks to its own queue.
+    /// worker has waited. They can add tasks to its own queue. **They are code of the program and
+    /// can block**, so only [`Duty::deliver`] calls this.
     #[cfg_attr(verus_only, verus_spec(
-        requires !old(me).seen().queue,
+        // Without a watcher the last step of leaving is not taken.
+        requires old(me).pc() is Awake || old(me).pc() is Exit3, !old(me).seen().queue, old(me).seen().quiet,
         ensures final(me).same(old(me)),
     ))]
     fn deliver(&mut self, me: &mut Me, waited: bool);
@@ -180,6 +186,22 @@ impl Duty {
         }
         // Also after finding work at once.
         self.leave(me, sleeper);
+        self.deliver(me, sleeper);
+    }
+
+    /// Call the wakers of the events of the last sleep. One that blocks keeps this worker for any time,
+    /// so by then nobody may wait for something that only this worker can do: it has left its sleep and
+    /// handed on the limit and the watch, the role is free, and it does not count as searching.
+    #[cfg_attr(verus_only, verus_spec(
+        requires self.has(old(me)), self.is_awake(old(me)),
+        ensures self.has(final(me)), self.is_awake(final(me)),
+    ))]
+    fn deliver<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) {
+        if let Some(waited) = sleeper.kept() {
+            // While one searches, nobody else is called for spare work.
+            self.found(me);
+            sleeper.deliver(me, waited);
+        }
     }
 
     /// Sleep after a look at the own queue and at the offers of all others.
@@ -236,6 +258,7 @@ impl Duty {
             self.park(me, sleeper, false);
         }
         self.leave(me, sleeper);
+        self.deliver(me, sleeper);
     }
 
     /// From now on whoever queues a task wakes this worker.
@@ -392,9 +415,9 @@ impl Duty {
             self.marks.end_role(me);
             // After the limit alone the worker still counts as asleep.
             if woken || sleeper.has_events() {
-                // The wakes of the events must not call this worker.
+                // Without its bit it leaves the sleep, and the wakers are called after that.
                 self.marks.stay_awake(me);
-                sleeper.deliver(me, waited);
+                sleeper.keep(waited);
             }
         }
         woken

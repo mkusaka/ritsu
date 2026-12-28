@@ -390,11 +390,11 @@ simulate_stalls!(
 simulate!(the_driver_hides_no_task, (600, 4), CALM, |world, rng| {
     program(&world, rng, &[&DRIVER], false)
 });
-// Known: the worker that watches the others delivers events before it hands the watch on. If a waker
-// stops it there, the others sleep without a limit, and nobody helps a task behind a stuck worker.
+// The worker that watched the others hands the watch on before it calls a waker. Until 2026-12-29 it
+// did so after that. If a waker stopped it, the others slept without a limit, and nobody helped a
+// task behind a stuck worker.
 simulate!(
-    #[should_panic(expected = "not kept: a task goes on while the watcher is in a waker")]
-    known_a_waker_takes_the_watch_along,
+    a_waker_does_not_take_the_watch_along,
     (100, 4),
     CALM,
     |world, _| {

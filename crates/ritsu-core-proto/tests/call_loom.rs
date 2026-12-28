@@ -48,10 +48,86 @@ impl Sleeper for Worker {
     fn has_events(&mut self) -> bool {
         false
     }
+    fn keep(&mut self, _: bool) {}
+    fn kept(&mut self) -> Option<bool> {
+        None
+    }
     fn deliver(&mut self, _: &mut Me, _: bool) {}
     fn patrol(&mut self, _: &mut Me) {}
     fn ring(&mut self, _: RingAt) {}
     fn note(&mut self, _: Note) {}
+}
+
+/// A worker whose wait runs this, and which then calls a waker.
+struct Called<W, D> {
+    wait: Option<W>,
+    waker: Option<D>,
+    kept: Option<bool>,
+}
+impl<W: FnOnce(), D: FnOnce()> Sleeper for Called<W, D> {
+    fn ends(&mut self) -> bool {
+        false
+    }
+    fn has_work(&mut self, _: &mut Me) -> bool {
+        false
+    }
+    fn waits_at(&mut self, _: &mut Me, _: usize) -> bool {
+        false
+    }
+    fn wait(&mut self, _: &mut Me, _: bool, _: bool) {
+        self.wait.take().unwrap()();
+    }
+    fn has_events(&mut self) -> bool {
+        true
+    }
+    fn keep(&mut self, waited: bool) {
+        self.kept = Some(waited);
+    }
+    fn kept(&mut self) -> Option<bool> {
+        self.kept.take()
+    }
+    fn deliver(&mut self, _: &mut Me, _: bool) {
+        self.waker.take().unwrap()();
+    }
+    fn patrol(&mut self, _: &mut Me) {}
+    fn ring(&mut self, _: RingAt) {}
+    fn note(&mut self, _: Note) {}
+}
+
+/// A waker can block the worker that calls it. So by then the calls have to reach others, although
+/// this worker was called itself just before.
+#[test]
+fn others_are_called_while_a_worker_is_in_a_waker() {
+    loom::model(|| {
+        let (duty, mut places) = Duty::new(2, false);
+        let (duty, [first, second]) = (&duty, &mut places[..]) else {
+            unreachable!()
+        };
+        let mut is_called = false;
+        let calls = &mut is_called;
+        // The second worker sleeps for as long as the first one goes through all of this.
+        let while_it_sleeps = move || {
+            // Only now, or the second worker would wait for the events.
+            let (one, _attend) = duty.add();
+            let mut called = Called {
+                wait: Some(|| {
+                    let wake = duty.call(&mut None).expect("it sleeps");
+                    let _it_is_awake_already = duty.wake(wake);
+                }),
+                waker: Some(|| *calls = duty.call(&mut None).is_some()),
+                kept: None,
+            };
+            duty.sleep(first, &mut called);
+            duty.remove(one);
+        };
+        let mut sleeper = Called {
+            wait: Some(while_it_sleeps),
+            waker: None::<fn()>,
+            kept: None,
+        };
+        duty.sleep(second, &mut sleeper);
+        assert!(is_called, "nobody is called while a waker blocks");
+    });
 }
 
 #[test]

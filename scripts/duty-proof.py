@@ -119,6 +119,23 @@ WRONG = [
 """, """            Err(_) => None,
 """),
     ("no look into the queue after the look at the others", "        sleeper.patrol(me);\n        sleeper.has_work(me)\n", "        sleeper.patrol(me);\n        false\n"),
+    ("wakers are called before the watch is handed on", "                sleeper.keep(waited);\n", "                sleeper.deliver(me, waited);\n"),
+    ("a worker calls wakers and then leaves its sleep", """        // Also after finding work at once.
+        self.leave(me, sleeper);
+        self.deliver(me, sleeper);
+""", """        // Also after finding work at once.
+        self.deliver(me, sleeper);
+        self.leave(me, sleeper);
+"""),
+    ("a worker that ends calls wakers and then leaves its sleep", """            self.park(me, sleeper, false);
+        }
+        self.leave(me, sleeper);
+        self.deliver(me, sleeper);
+""", """            self.park(me, sleeper, false);
+        }
+        self.deliver(me, sleeper);
+        self.leave(me, sleeper);
+"""),
     ("a worker whose bit was taken sleeps on", "        sleeper.has_work(me) || !self.marks.sees_bit(me) || sleeper.ends()", "        sleeper.has_work(me) || sleeper.ends()"),
 ]
 

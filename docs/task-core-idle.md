@@ -22,9 +22,9 @@ Verus reads [duty.rs](../crates/ritsu-core-proto/src/duty.rs) as it is compiled.
 | Spare work and sleepers do not miss each other | While a worker sleeps and work in a queue is spare, the worker is about to be woken, or whoever made it spare still has to look at the sleepers, or has done so since this one fell asleep. Then a sleeper was called, or one was searching already |
 | Calls are not muted | A worker counts as searching only while it is awake, will be woken, or the call that chose it is not over |
 | A set token reaches its worker | While a worker waits and its token is set, it was rung where it waits, or whoever set the token still has to ring there |
-| The order of the steps | Each worker has a value that says where it is in the rules. A step from a wrong place does not verify. This includes `park`: take the role, write down the place, park, wait, take the token, end the role, deliver the events, and look into the queue again |
+| The order of the steps | Each worker has a value that says where it is in the rules. A step from a wrong place does not verify. This includes `park`: take the role, write down the place, park, wait, take the token, end the role, leave the sleep and hand on what others need, and only then call wakers |
 
-[duty-proof.py](../scripts/duty-proof.py) puts 41 wrong rules into duty.rs, among them the earlier versions. All
+[duty-proof.py](../scripts/duty-proof.py) puts 44 wrong rules into duty.rs, among them the earlier versions. All
 are refused.
 
 ## Assumed
@@ -38,7 +38,26 @@ are refused.
 | A queue is empty when a looker says so under its lock, and the number of its movable tasks is told after each change | `Locked` in [runtime.rs](../crates/ritsu-core-proto/src/runtime.rs) | Review, simulation. An `Empty` can only be made with the guard of the lock |
 | Whoever gets a `Queued`, `Wake`, `Ring` or `Attend` uses it | The callers of duty.rs | The compiler warns if one is ignored, and CI refuses warnings. `drop` would pass |
 | What waits in the event queue notices a new source, and an earlier timer | The kernel, `hasten` | Loom for the timer, tests with real sockets |
+| Nothing of the program runs between the start of a sleep and the end of `leave` | The contract of `deliver` asks for a worker that has left. That no other function of `Asleep` calls such code | Review, and [hostile wakers](../crates/ritsu-core-proto/tests/hostile_shuttle.rs) in the simulation |
 | A limit ends, a set token ends the sleep, and a worker that can run gets a processor | Condition variables, the kernel, the clock | Nothing of ours |
+
+## Code of the program while others wait for a worker
+
+A waker is code of the program. It can block for any time, and so can the destructor of a waker. So the question is what
+a worker has at that moment that others wait for.
+
+| It has | When it calls a waker of an event or a timer |
+| --- | --- |
+| The limit, or the watch over the others | No. It has left its sleep and handed both on. **Until 2026-12-29 it called wakers before that.** If one blocked, the others slept without a limit, and a task behind a stuck worker waited for ever |
+| The place in the event queue | No, it is given back first |
+| The search for spare work, during which nobody else is called | No, it is given up first. That was missing too |
+| A task that others could run | No, [it is in a queue](task-core-prototype.md) by then |
+| Tasks that were woken before by the same look | They are in the queue, and others can take them. The wakers behind the one that blocks wait for it, by decision |
+| A lock | **Three places are open:** `wait` and `wait_alone` in readiness.rs and `renew` in timers.rs copy a waker under a lock that a worker needs to deliver. Only a waker from unsafe code can block or panic there, because a copy of an `Arc` only counts |
+
+The first three are one function, `Duty::deliver`. Its contract accepts only a worker that is awake. That the search has
+ended is not in the contract, because a caller can set that bit at any time, and has a [direct
+test](../crates/ritsu-core-proto/tests/call_loom.rs).
 
 ## Only tests cover
 
@@ -58,6 +77,7 @@ are refused.
 | A sleeper that was woken to watch found work and handed nothing on | Writing down the rules |
 | Two sleepers both took themselves for the last one with a limit | Simulation |
 | A call could be muted for good, because a sleeping worker counted as searching | Writing `searching` into the proof. Then Loom and the simulation confirmed it |
+| The watch stayed with a worker that a waker blocked. The proof counted a worker that calls wakers as one that has a limit, and that it comes back was an assumption that nobody had written down | Wakers that block, in the simulation |
 | The first proof was a transcript and differed from the code in two places. The code was right | Reading the production text with the proof |
 
 The fourth one is why the simulation can now [hold up one thread for long](checking.md#a-whole-scheduler-from-one-seed).

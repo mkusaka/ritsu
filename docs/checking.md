@@ -210,7 +210,7 @@ as the fault is gone, and then its places go to the others.
 | The last worker counts as ended before it wakes what waits for the driver. `shutdown` then joins its thread without a limit | 26 | Repaired in the same way |
 | **New:** a worker drops the memory of the last task after it has taken the next one. If somebody joined the last one just when it ended, a waker lies in there | 20 | Repaired |
 | With busy workers, the time to find a waiting task grows by about 1 ms for each worker that has stopped: 3 ms with one, 8 to 10 ms with six | 1 | Known |
-| **New:** the worker that watches the others delivers events before it hands the watch on. A waker that blocks there leaves the others asleep without a limit | 0 | Known |
+| **New:** the worker that watches the others delivers events before it hands the watch on. A waker that blocks there leaves the others asleep without a limit | 0 | Repaired, see [who waits for a worker](task-core-idle.md#code-of-the-program-while-others-wait-for-a-worker) |
 
 **In the present core** workers cannot be simulated, so [hostile_threads.rs](../crates/ritsu-check/tests/hostile_threads.rs) blocks wakers with threads of the system and checks that others go on.
 What stands still by design is in [runtime.md](runtime.md#a-waker-must-not-block).

@@ -246,6 +246,8 @@ struct Own {
     /// When to look again.
     patrol: Instant,
     scratch: Scratch,
+    /// The last sleep has left wakers to call. True if it was one with a wait.
+    kept: Option<bool>,
     /// For `place`, empty between two calls: the tasks for each worker, the lengths of the queues, and the turns of the
     /// others at some delivery before.
     groups: Vec<Vec<Runnable<Header>>>,
@@ -627,6 +629,14 @@ impl Sleeper for Asleep<'_> {
 
     fn has_events(&mut self) -> bool {
         self.shared.driver.has_events(&self.own.scratch)
+    }
+
+    fn keep(&mut self, waited: bool) {
+        self.own.kept = Some(waited);
+    }
+
+    fn kept(&mut self) -> Option<bool> {
+        self.own.kept.take()
     }
 
     fn deliver(&mut self, _: &mut Me, waited: bool) {
@@ -1049,6 +1059,8 @@ impl Shared {
                 if used && (turns >= LOOK_AT_EVENTS || now.duration_since(looked) >= LOOK_AFTER) {
                     (turns, looked) = (0, now);
                     if self.driver.look(place, &mut own.scratch) {
+                        // While this worker searches, nobody else is called for spare work.
+                        self.driver.duty.found(place);
                         // A waker can be code of the program and block. So nothing that others could
                         // run may be in the hand of this worker when it calls one.
                         let holds = again
@@ -1873,6 +1885,7 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
         seen: vec![None; shared.workers.len()],
         patrol: sys::time::now(),
         scratch: Scratch::new(shared.batch),
+        kept: None,
         groups: shared.workers.iter().map(|_| Vec::new()).collect(),
         lengths: vec![0; shared.workers.len()],
         turns: vec![0; shared.workers.len()],
