@@ -14,6 +14,9 @@ on:
         type: choice
         options: [both, x64, arm64]
         default: both
+      commit:
+        description: Full hash of the commit to measure, or nothing for the newest one
+        default: ''
 # One at a time, whatever it does.
 concurrency:
   group: multicore
@@ -27,6 +30,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.commit }}
       - name: State the rules before a paid machine starts
         run: |
           set -o pipefail
@@ -51,6 +55,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.commit }}
           # An older commit is built as an arm of its own.
           fetch-depth: 0
       - run: perf/multicore/setup.sh
@@ -73,6 +78,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.commit }}
       - run: perf/multicore/setup.sh
       - run: python3 perf/multicore/measure.py probe
   measure:
@@ -91,6 +97,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.commit }}
           # An older commit is built as an arm of its own.
           fetch-depth: 0
       - run: perf/multicore/setup.sh
@@ -108,9 +115,9 @@ jobs:
             early) options=(--minutes 46 --early) ;;
             *) options=(--rounds 1 --workers "$WORKERS") ;;
           esac
-          if [[ $WORK == test || $WORK == second ]]; then python3 perf/multicore/second.py run --out "second/${OUT#*/}" --commit "$GITHUB_SHA" ${TEST:+--rounds 1}; fi
+          if [[ $WORK == test || $WORK == second ]]; then python3 perf/multicore/second.py run --out "second/${OUT#*/}" --commit "$(git rev-parse HEAD)" ${TEST:+--rounds 1}; fi
           [[ $WORK != second ]] || exit 0
-          python3 perf/multicore/measure.py run --out "$OUT" --commit "$GITHUB_SHA" "${options[@]}"
+          python3 perf/multicore/measure.py run --out "$OUT" --commit "$(git rev-parse HEAD)" "${options[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -127,6 +134,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.commit }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           merge-multiple: true

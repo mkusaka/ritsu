@@ -27,6 +27,7 @@ gh workflow run multicore.yml -f work=probe   # what the machines offer, a few m
 gh workflow run multicore.yml -f work=test    # one round, says nothing about the runtimes
 gh workflow run multicore.yml -f work=second  # what a second worker costs, see second.py
 gh workflow run multicore.yml -f work=early -f machines=arm64   # fewer cells, 1, 8 and 16 workers
+gh workflow run multicore.yml -f work=early -f commit=HASH   # a commit with green Checks, not the newest
 gh workflow run multicore.yml -f work=set     # three jobs for each architecture
 ```
 
