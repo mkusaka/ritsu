@@ -39,16 +39,17 @@ The shell is needed: the simulated event queue is in `ritsu-check`, which depend
 
 **Without the feature nothing changes, because none of this is compiled.** With it, the present core pays for each operation on a socket:
 
-| Linux, Rust 1.101 | Without | With |
+| Linux, Rust 1.101, [run](https://github.com/mkusaka/ritsu/actions/runs/52311974498) | Without | With |
 | --- | ---: | ---: |
 | System calls | | The same |
-| Instructions outside the kernel: a write and a read that succeed at once | 549 | 637 |
-| The same if the read has to wait | 3,604 | 3,772 |
-| Connect, accept and close | 2,938 | 3,296 |
-| Bytes of a socket / of the future of a read | 56 / 288 | 72 / 320 |
+| Instructions outside the kernel: a write and a read that succeed at once | 521 | 489 |
+| The same if the read has to wait | 3,559 | 3,686 |
+| Connect, accept and close | 2,910 | 3,092 |
+| Bytes of a socket / of the future of a read | 56 / 288 | 72 / 336 |
 
-On macOS, where the count includes the kernel, that is 0.3% for the first two. So all numbers of the present core are taken without the feature,
-and those of the new one with the shell until step 5. The code of the trial is not tuned.
+**An operation tries first and looks at the drivers only if it has to wait.** The first form of the trial looked before each attempt, and then
+the first row took 88 instructions more. All numbers of the present core are still taken without the feature, and those of the new one with
+the shell until step 5.
 
 ## Public behaviour
 
@@ -111,25 +112,29 @@ Tasks, timers and sockets ran on the new core behind the names of `ritsu`, with 
 
 | Tests | Present core, feature on | New core |
 | --- | ---: | ---: |
-| `ritsu`, macOS | 885 of 885 | 852 |
-| http, ws, tls, compat, demo, stress, macOS | 409 of 409 | 406 |
-| `ritsu` with io_uring, http, ws, tls, compat, Linux, [run](https://github.com/mkusaka/ritsu/actions/runs/52299008509) | 1,201 of 1,201 | 1,169 |
+| `ritsu`, macOS | 900 of 900 | 872 |
+| http, ws, tls, compat, demo, stress, macOS, first form | 409 of 409 | 406 |
+| `ritsu` with io_uring, http, ws, tls, compat, Linux | 1,216 of 1,216 | 1,186 |
 
-Without the limit 63 tests of `ritsu` failed on macOS. Linux has the same failures, without one that depends on the time:
+What is left of the 63 failures of the first trial:
 
-| Class | Tests | |
-| --- | ---: | --- |
-| Expect a full runtime | 30 | Pass with the limit |
-| Expect the old core | 28 | They ask for one worker, its own capacity, its threads or its order. See below |
-| Real gap | 3 | Fixed since: a poll after a shutdown had given a worker up, and the names of stuck tasks |
-| All workers blocked | 2 | Open |
+| Class | State |
+| --- | --- |
+| Expect a full runtime, 30 | Pass, since the runtime has a limit |
+| Expect the old core, 28 and later 4 more | Those that check more than the place have a second form that names no worker and passes on both cores. The others say "Present core only" and why |
+| Real gaps, 3 | Fixed: a poll after a shutdown had given a worker up, in two tests. The names of stuck tasks are there, but the trial does not pass them on |
+| All workers blocked, 2 | Open |
 
-Half of the 28 check more than the place. They now have a second form that names no worker, and it passes on both cores. The others say
-"Present core only" and why. In the trial the tasks were wrapped by `ritsu`, so the tests of cleanup, stealing and shutdown also ran straight
-on the prototype. That found three more gaps, all fixed: it reported the panic of a destructor and not that of the poll before it, a shutdown
-with a very long limit panicked, and a handle could not be printed. What fails there now needs a limit, a graceful shutdown or a certain worker.
+**In the trial `ritsu` wraps the tasks, which can hide a fault of the new core.** So the tests of cleanup, stealing and shutdown also ran
+straight on the prototype. That found three more gaps, all fixed: it reported the panic of a destructor and not that of the poll before it, a
+shutdown with a very long limit panicked, and a handle could not be printed. What still fails there needs a graceful shutdown or a certain
+worker.
 
-In the other crates two count the capacity of one worker, and one expects the name of a stuck task.
+Eight runs of all tests showed five that fail only sometimes. Four expect a certain worker. The fifth was a fault of the trial and is a
+rule for step 3: **the runtime refuses new tasks before it cancels the old ones.** Otherwise a spawn that waits can get the place of a
+cancelled task, and does not return its future.
+
+In the other crates two tests count the capacity of one worker, and one expects the name of a stuck task.
 
 | Other question | Answer |
 | --- | --- |

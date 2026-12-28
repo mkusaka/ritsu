@@ -378,6 +378,7 @@ impl Drop for Report {
     }
 }
 
+/// Present core only: a worker has a capacity of its own, and destroys the tasks that it took.
 #[test]
 fn saturated_thief_retries_after_abort_and_shutdown_releases_payloads() {
     let rt = start(2, 2).unwrap();

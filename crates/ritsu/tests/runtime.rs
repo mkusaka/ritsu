@@ -202,6 +202,7 @@ fn blocked_worker_loses_only_movable_jobs_and_regains_capacity() {
     assert_eq!(ex.run_until(other), Err(Cancelled.into()));
 }
 
+/// Present core only: a worker has a capacity of its own, and destroys the tasks that it took.
 #[test]
 fn saturated_thief_rescans_after_release_and_shutdown_cleans_up() {
     let rt = Runtime::with_work_stealing(2, 2).unwrap();

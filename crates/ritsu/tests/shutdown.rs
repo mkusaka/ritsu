@@ -157,25 +157,27 @@ fn an_abandoned_worker_is_reported_and_cleans_up_after_its_poll() {
 
 #[test]
 fn a_blocking_destructor_counts_as_running() {
-    struct Slow(mpsc::Receiver<()>);
+    struct Slow(mpsc::Sender<usize>, mpsc::Receiver<()>);
     impl Drop for Slow {
         fn drop(&mut self) {
-            self.0.recv_timeout(LONG).unwrap();
+            self.0.send(this_worker()).unwrap();
+            self.1.recv_timeout(LONG).unwrap();
         }
     }
     bounded(|| {
         for start in runtimes::both() {
             let rt = start(2, 2).unwrap();
             let (release, gate) = mpsc::channel();
-            let slow = Slow(gate);
+            let (send, blocked) = mpsc::channel();
+            let slow = Slow(send, gate);
             let task = rt
-                .spawner()
-                .spawn_on(0, async move {
+                .spawn(async move {
                     let _slow = slow;
                     pending::<()>().await;
                 })
                 .unwrap();
-            left_behind(rt.shutdown_timeout(SHORT), 0);
+            let result = rt.shutdown_timeout(SHORT);
+            left_behind(result, blocked.recv_timeout(LONG).unwrap());
             release.send(()).unwrap();
             let error = LocalExecutor::new().run_until(task).unwrap_err();
             assert!(error.is_cancelled());
