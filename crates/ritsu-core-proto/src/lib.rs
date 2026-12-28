@@ -24,6 +24,8 @@ pub mod group;
 mod io;
 pub mod local;
 mod marks;
+#[cfg(feature = "counters")]
+pub mod metrics;
 #[cfg(all(unix, not(ritsu_model)))]
 pub mod net;
 mod park;

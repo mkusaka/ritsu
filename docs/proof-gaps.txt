@@ -40,6 +40,10 @@ direct  crates/ritsu-core-proto/src/marks.rs try_uncount
 direct  crates/ritsu-core-proto/src/marks.rs try_watch
 direct  crates/ritsu-core-proto/src/marks.rs uncount
 direct  crates/ritsu-core-proto/src/marks.rs withdraw
+direct  crates/ritsu-core-proto/src/metrics.rs add
+direct  crates/ritsu-core-proto/src/metrics.rs drop
+direct  crates/ritsu-core-proto/src/metrics.rs publish
+direct  crates/ritsu-core-proto/src/metrics.rs register
 direct  crates/ritsu-core-proto/src/park.rs unpark
 direct  crates/ritsu-core-proto/src/probe.rs call_when_idle
 direct  crates/ritsu-core-proto/src/probe.rs gained

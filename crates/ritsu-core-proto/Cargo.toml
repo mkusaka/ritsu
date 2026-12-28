@@ -21,6 +21,7 @@ spread-shortest = []
 spread-home = []
 # Count moves, wakes and sleeps.
 counters = []
+metric-times = ["counters"]
 # Names of futures and counters, as in ritsu.
 diagnostics = ["ritsu/diagnostics"]
 # A clock for tests that can be stopped, as in ritsu.
