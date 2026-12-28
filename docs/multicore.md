@@ -68,6 +68,10 @@ a p99 of milliseconds, and threads of the client woke up 0.5 ms late. So the
 kernel does not see everything that the host takes. Since then a machine is
 judged by its own loops before a set starts, and paced clients never sleep.
 
+With the premium processors turned off, both labels gave Amazon machines that
+passed: m8i.8xlarge again for x64, and m9g.8xlarge with 32 cores of Neoverse-V3
+for arm64. A loop on all CPUs lost 0.01% of the time on the median CPU.
+
 The report keeps processors apart. x64 stops at 8
 workers. With 16 workers on arm64 the client has 13 cores, which is enough for
 paced loads and small tests only.
@@ -111,3 +115,4 @@ the premium processor. The jobs on GitHub's runners are free.
 | --- | --- | ---: | ---: |
 | [52258792791](https://github.com/mkusaka/ritsu/actions/runs/52258792791) | Probe of both machines | 4 | $0.08 |
 | [52260088285](https://github.com/mkusaka/ritsu/actions/runs/52260088285) | Test, one round | 20 | $0.49 |
+| [52272060247](https://github.com/mkusaka/ritsu/actions/runs/52272060247) | Probe of both machines, premium off | 4 | $0.08 |
