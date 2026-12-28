@@ -1,6 +1,6 @@
 # What is known about the idle protocol
 
-The answer to condition 2 of the [report](task-core-report.md#conditions-before-the-core-is-replaced).
+Part of the evidence for the [report](task-core-report.md#proof-tests-and-unsafe-code).
 It is about which workers of the [prototype](task-core-prototype.md) sleep, who is woken, who looks after a long
 turn and who waits for events.
 
