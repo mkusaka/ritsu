@@ -20,6 +20,7 @@ version = "0.0.0"
 edition = "2021"
 [dependencies]
 ritsu = { path = "../repo/crates/ritsu" }
+verus-memory = { path = "../repo/crates/verus-memory" }
 [profile.release]
 codegen-units = 1
 EOF
@@ -73,6 +74,12 @@ fn main() {
             println!("{}", n.unwrap());
         }
     });
+    // Not used by ritsu, but shared through the same proofs.
+    let mut ring = verus_memory::StealDeque::with_capacity(1);
+    for n in 0..std::env::args().count() + 9 {
+        ring.push_back(n.to_string());
+    }
+    println!("{:?} {:?}", ring.pop_front(), ring.steal_matching(|n: &String| n.len() == 1));
 }
 EOF
 build() {

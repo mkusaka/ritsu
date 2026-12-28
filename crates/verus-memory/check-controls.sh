@@ -1319,7 +1319,7 @@ cp -r crates/verus-memory/{src,proofs} "$tmp/"
 sed -i 's/physical(\*head, 1, slots.len())/physical(*head, 0, slots.len())/' "$tmp/src/prefix_steps.rs"
 if "$verus" "$tmp/proofs/steal.rs" --verify-root --verify-function erase_prefix >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
-   ! grep -Fq 'pos(*$head as int,j,cap)' "$tmp/log"; then
+   ! grep -Fq 'pos(*head as int, j, cap)' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi

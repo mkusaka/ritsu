@@ -1383,7 +1383,7 @@ producers or guarantee success before close.
 
 ### B88. Executable victim selection and wrapped stealing
 
-The production reverse scan now has a [shared proof](../crates/verus-memory/proofs/steal.rs).
+The production reverse scan now has a [shared proof](../crates/verus-memory/proofs/support/steal.rs).
 For a total predicate with stable answers it terminates after at most
 the initial length in probes, selects the newest eligible value and
 preserves survivor order through either a front pop or gap closure.

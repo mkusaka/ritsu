@@ -9,7 +9,6 @@ steal_steps!(ring_rust);
 include!("erase_steps.rs");
 erase_steps!(ring_rust);
 include!("prefix_steps.rs");
-prefix_steps!(ring_rust);
 include!("grow_steps.rs");
 grow_steps!(ring_rust);
 

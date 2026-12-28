@@ -1,4 +1,5 @@
-include!("steal.rs");
+#![feature(proc_macro_hygiene)]
+include!("support/steal.rs");
 include!("support/queue_service.rs");
 
 verus! {
