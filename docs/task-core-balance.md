@@ -168,9 +168,9 @@ no other in the 50 ms before, so that a memory of long turns does not help. If i
 | Arm | What it is |
 | --- | --- |
 | tokio, ritsu | References |
-| `proto-lazy+9f616ee3` | The prototype before both rules, with the look before a sleep that takes no locks |
-| `proto-lazy+9f616ee3@h32` | **The same once more.** The option repeats the default. It shows how far two equal arms differ |
-| `proto-lazy+` the commit that brings rule 1 | Rule 1 alone |
+| `proto-lazy+32bd67fa` | The commit directly before rule 1. It has the look before a sleep without locks and the halves of a stream |
+| `proto-lazy+32bd67fa@h32` | **The same once more.** The option repeats the default. It shows how far two equal arms differ |
+| `proto-lazy+2a68a75b` | Rule 1 alone |
 | `proto-lazy` | Rules 1 and 4 |
 | `proto-lazy@w1` | One worker, the lowest that keeping together can reach |
 
