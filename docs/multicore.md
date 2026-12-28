@@ -84,8 +84,9 @@ load more expensive, and both workers share one core there.
 | Clearly more CPU | Rule 1 of the [balance page](task-core-balance.md), which keeps a small load together, pays on real cores and stays |
 | About the same CPU | Most of its gain comes from hardware threads. Its target of 0.90 of Tokio has to change, and p99 decides whether it stays |
 
-Rule 1 landed before this could run. So the core before it (32bd67fa) answers
-the question, and the present core shows in the same rounds what the rule saves.
+Rule 1 landed before this could run. So a commit that only takes it back
+(6fa2a78d) answers the question, and the commit below that one (969bbd0e) shows
+in the same rounds what the rule saves.
 x64 also has the arm with two threads of one core, which shows how much of the
 old result it explains.
 

@@ -22,18 +22,19 @@ from measure import CORE, baseline, defaults
 # ---- Fixed before the first run. Do not adjust it to a result. ----
 
 ROUNDS, COUNTED = 10, 2
-# The core before a small load was kept together, which is the change that waits for this answer.
-BEFORE = f"{CORE}+32bd67fa"
+# Rule 1 keeps a small load together, and waits for this answer. Both commits have the same base, and
+# the first one only takes the rule back.
+BEFORE, AFTER = f"{CORE}+6fa2a78d", f"{CORE}+969bbd0e"
 LOADS = {"20,000/s, 1,000": ("20000", 1000), "5,000/s, 1,000": ("5000", 1000)}
 AGAIN = "1 worker, again"
 ALONE, THREADS, CORES, SHARED = "1 worker", "2 on the threads of a core", "2 on two cores", "2 on one CPU"
 METRICS = {"cpu_us": "CPU per reply, us", "p50_us": "p50, us", "p99_us": "p99, us", "p999_us": "p99.9, us"}
 EVENTS = ("cycles", "instructions", "cache-misses", "context-switches", "cpu-migrations")
-PLAN = f"""- **Arms.** The new core at 32bd67fa, before rule 1, and Tokio with one worker on one CPU, two workers on the two threads of one core, two
+PLAN = f"""- **Arms.** The new core without rule 1 (6fa2a78d) and Tokio with one worker on one CPU, two workers on the two threads of one core, two
   workers on two cores whose other threads stay idle, and two workers on one CPU. The arm with threads needs a
   machine with two of them. The reference is Ritsu with two workers and all connections on one of them.
-  The present core, with rule 1, has two workers on one core and on two.
-  One worker of the core before rule 1 runs twice in each round. If that ratio is {measure.CLEAR}% or more away from 1, the cell cannot
+  The core with rule 1 (969bbd0e) has two workers on one core and on two.
+  One worker of the core without rule 1 runs twice in each round. If that ratio is {measure.CLEAR}% or more away from 1, the cell cannot
   tell the others apart either.
 - **Load.** 64 bytes and {'; '.join(f'{load} connections' for load in LOADS)}. The client has four other cores.
 - **The machine is judged first,** as in measure.py. Another job takes the place of one that is refused.
@@ -61,7 +62,7 @@ def arms(machine):
     found[f"{BEFORE}, {AGAIN}"] = (BEFORE, *places[ALONE])
     for name in (THREADS, CORES):
         if name in places:
-            found[f"{CORE}, {name}"] = (CORE, *places[name])
+            found[f"{AFTER}, {name}"] = (AFTER, *places[name])
             found[f"ritsu, all on one worker, {name}"] = (measure.ONE, *places[name])
     return found, [core["cpus"][0] for core in machine[-4:]]
 
@@ -102,7 +103,7 @@ def run(options):
     if not options.shared and (reasons := measure.doubts(machine)):
         raise SystemExit(f"Not measured, because {' and '.join(reasons)}.")
     measure.build(False)
-    baseline.build_prototypes([BEFORE])
+    baseline.build_prototypes([BEFORE, AFTER])
     failures = 0
     with open(options.out / "samples.csv", "w", newline="") as file:
         writer = csv.writer(file, lineterminator="\n")
@@ -136,7 +137,7 @@ def run(options):
 def result(jobs, load, name, metric):
     """The median ratio to one worker of the same runtime, and whether all jobs agree on a side."""
     base = f"{name.partition(', ')[0]}, {ALONE}"
-    if name.startswith(("ritsu", f"{CORE}, ")):
+    if name.startswith(("ritsu", AFTER)):
         base = f"{BEFORE}, {ALONE}"
     if name == base:
         return ""
@@ -164,7 +165,7 @@ def report_text(folders):
         for load in LOADS:
             names = list(dict.fromkeys(place[2] for table in jobs for place in table if place[0] == load))
             lines += ["", f"### {load} connections", "", "Medians of the jobs, then the ratio to one worker of the same runtime. "
-                      "Ritsu and the present core are compared with one worker of the core before rule 1.", "",
+                      "Ritsu and the core with rule 1 are compared with one worker of the core without it.", "",
                       "| Arm | " + " | ".join(METRICS.values()) + " | " + " | ".join(f"{text.rpartition(',')[0] or text}, ratio" for text in METRICS.values()) + " | Spread of CPU between jobs | Samples that do not count |",
                       "| --- |" + " ---: |" * (2 * len(METRICS) + 2)]
             for name in names:
