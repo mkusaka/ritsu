@@ -1,7 +1,8 @@
 //! The derived checks keep some futures without polling them. A type that wakes only one
 //! waiter is not enough then, unless its specification says so.
 use ritsu_check::{
-    sequences, site, threads, Call, Dropped, Effort, Generate, Kept, Ledger, Rng, Spec, Subject,
+    sequences, shuttle, site, threads, Call, Dropped, Effort, Generate, Kept, Ledger, Rng, Spec,
+    Subject,
 };
 use std::{
     collections::VecDeque,
@@ -112,15 +113,13 @@ fn sequences_keep_futures() {
     sequences::<Units<false>, WakesOne>(site!(sequences_keep_futures), Effort::PUSH);
 }
 
+/// The same runner as for threads of the system. Those rarely stop at the right place, so a test
+/// that has to fail needs Shuttle, whose switches depend on the seed alone.
 #[test]
+#[cfg_attr(miri, ignore = "Shuttle switches stacks")]
 #[should_panic(expected = "whatever the calls take that are only kept")]
 fn threads_keep_futures() {
-    // The threads of the system rarely stop at the right place.
-    let effort = Effort {
-        threads: (2_000, 5),
-        ..Effort::PUSH
-    };
-    threads::<Units<false>, WakesOne>(site!(threads_keep_futures), effort);
+    shuttle::<Units<false>, WakesOne>(site!(threads_keep_futures), Effort::PUSH);
 }
 
 /// So it is only the kept futures that make the two above fail.
