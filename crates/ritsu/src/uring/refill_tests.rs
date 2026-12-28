@@ -119,3 +119,66 @@ fn abandoned_and_cancelled() {
 fn closing_with_live_read() {
     beside_slow(false, false, true);
 }
+
+// Run this exact test binary directly, not through cargo under strace. This
+// probe uses only interfaces available on both sides of the change.
+#[test]
+#[ignore = "release measurement on an idle Linux host"]
+fn refill_measurement() {
+    let width: usize = std::env::var("RITSU_REFILL_DEPTH")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(matches!(width, 1 | 2 | 32));
+    let driver = Driver::new(width).unwrap();
+    let local = crate::LocalExecutor::new();
+    let file = File::open("/proc/self/exe").unwrap();
+    let cached = |buffer| {
+        driver
+            .read_at(file.try_clone().unwrap(), buffer, 0)
+            .unwrap()
+    };
+    let mut buffers = vec![vec![0; 4096]; width];
+    let mut ops = Vec::with_capacity(width);
+    let mut wave = || {
+        ops.extend(buffers.drain(..).map(cached));
+        for op in ops.drain(..) {
+            let done = local.run_until(op).unwrap();
+            assert_eq!(done.result.unwrap(), 4096);
+            assert_eq!(&done.buffer[..4], b"\x7fELF");
+            buffers.push(done.buffer);
+        }
+    };
+    for _ in 0..256 / width {
+        wave();
+    }
+    if width == 2 {
+        let (slow, mut release) = read(&driver);
+        until(|| driver.tx.is_empty());
+        let timer = thread::spawn(move || {
+            thread::sleep(Duration::from_secs(1));
+            release.write_all(&[7]).unwrap();
+        });
+        let fd = file.try_clone().unwrap();
+        let bytes = vec![0; 4096];
+        let start = Instant::now();
+        let fast = driver.read_at(fd, bytes, 0).unwrap();
+        let done = local.run_until(fast).unwrap();
+        let latency = start.elapsed();
+        assert_eq!(done.result.unwrap(), 4096);
+        timer.join().unwrap();
+        assert_eq!(finish(slow).result.unwrap(), 1);
+        println!("cached_beside_slow_ns={}", latency.as_nanos());
+    } else {
+        const READS: usize = 16384;
+        let start = Instant::now();
+        for _ in 0..READS / width {
+            wave();
+        }
+        println!(
+            "depth={width} reads={READS} warmup=256 elapsed_ns={}",
+            start.elapsed().as_nanos()
+        );
+    }
+    driver.shutdown().unwrap();
+}
