@@ -167,7 +167,8 @@ to reduce it later. Ritsu has 453 KB now, smol 470 KB and Tokio 486 KB.
 ## Goals for stages 1 and 2
 
 Set by the owner on 2026-12-28 with the approval of stages 1 and 2 of the [report](task-core-report.md#what-adoption-costs).
-The default core of `ritsu` does not change in them.
+The default core of `ritsu` does not change in them. There is a
+[proposal for stage 2](task-core-stage2.md).
 
 - **The aim is to be better than Tokio in CPU, p99 and throughput, in every scenario.** That includes the load that one
   worker could carry, where the CPU is 1.41 of Ritsu and Tokio is at 1.39.
