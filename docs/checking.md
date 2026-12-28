@@ -468,7 +468,7 @@ once, and GitHub kept no log. In the next run of the same mutations, `==` instea
 **A hang can hide a survivor.** All tests take up to 150 seconds, and the limit was 180. On a
 slow runner eight mutations that no test notices ran into it and counted as noticed. The
 limit is 400 seconds now, and a hang counts only if the log shows a test that did not end.
-Applied to the old runs, this gave two mutations that nobody had looked at, one of which got a test.
+Applied to the old runs, this gave four mutations that nobody had looked at. One of them got a test.
 
 A mutation that makes the tests hang counts as noticed, which are 8 of these. Mutations
 that do not compile are left out. The other six parts follow in the next nights, so these
