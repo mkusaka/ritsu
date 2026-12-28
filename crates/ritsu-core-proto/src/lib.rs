@@ -8,6 +8,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod base;
+pub mod closing;
 #[cfg(all(unix, not(ritsu_model)))]
 #[path = "../../ritsu/src/io/datagram.rs"]
 mod datagram;
