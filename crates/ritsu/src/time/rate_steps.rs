@@ -5,6 +5,9 @@ macro_rules! rate_steps {
             fn uncontended(waiting:usize)->bool {
                 waiting==0
             }
+            fn observed<T>(seen:T,now:T,later:bool)->T {
+                if later { now } else { seen }
+            }
             fn refill(tokens:u32,capacity:u32,periods:u128)->(u32,bool) {
                 if periods>=(capacity-tokens) as u128 {
                     (capacity,true)

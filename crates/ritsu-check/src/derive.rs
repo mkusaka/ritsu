@@ -36,6 +36,8 @@ pub struct Effort {
     pub shuttle: (u64, usize),
     /// Threads and operations per thread for Shuttle and real threads.
     pub size: (usize, usize),
+    /// Seeds that found a fault once. Every check runs them first.
+    pub again: &'static [u64],
 }
 
 impl Effort {
@@ -48,6 +50,7 @@ impl Effort {
         loom_sizes: [(3, 1), (2, 2)],
         shuttle: (400, 25),
         size: (5, 4),
+        again: &[],
     };
 }
 
@@ -129,20 +132,22 @@ fn always_stalls() -> bool {
     number("RITSU_CHECK_STALLS").is_some_and(|value| value != 0)
 }
 
-fn chosen_seeds(count: u64) -> std::ops::Range<u64> {
-    match number("RITSU_CHECK_SEED") {
-        Some(seed) => seed..seed + 1,
+fn chosen_seeds(count: u64, again: &'static [u64]) -> impl Iterator<Item = u64> {
+    let (again, range) = match number("RITSU_CHECK_SEED") {
+        Some(seed) => (&[][..], seed..seed + 1),
         None => {
             let first = number("RITSU_CHECK_FIRST").unwrap_or(0);
-            first..first + count * number("RITSU_CHECK_SCALE").unwrap_or(1)
+            let count = count * number("RITSU_CHECK_SCALE").unwrap_or(1);
+            (again, first..first + count)
         }
-    }
+    };
+    again.iter().copied().chain(range)
 }
 
 // Run every seed. A failing program is made smaller before it is reported.
 fn seeds<S: Generate, T: Clone + Debug>(
     site: Site,
-    count: u64,
+    (count, again): (u64, &'static [u64]),
     generate: impl Fn(&mut Rng, &S) -> Vec<T>,
     run: impl Fn(u64, &S, &[T]) -> Result<(), String>,
 ) {
@@ -152,7 +157,7 @@ fn seeds<S: Generate, T: Clone + Debug>(
         count
     };
     announce_panics();
-    for seed in chosen_seeds(count) {
+    for seed in chosen_seeds(count, again) {
         let mut rng = Rng::new(seed);
         let initial = S::initial(&mut rng);
         let items = generate(&mut rng, &initial);
@@ -226,7 +231,7 @@ pub fn sequences<S: Generate, A: Subject<S>>(site: Site, effort: Effort) {
     let (count, length) = effort.sequences;
     seeds::<S, _>(
         site,
-        count,
+        (count, effort.again),
         |rng, initial| sequence::generate(rng, initial, length),
         |_, initial, steps| sequence::run::<S, A>(initial, steps),
     );
@@ -239,7 +244,7 @@ pub fn threads<S: Generate, A: Subject<S>>(site: Site, effort: Effort) {
     let (workers, tasks) = effort.size;
     seeds::<S, _>(
         site,
-        count,
+        (count, effort.again),
         |rng, initial| program::generate(rng, initial, workers, tasks),
         |_, initial, tasks| {
             (0..repeat).try_for_each(|_| {
@@ -273,7 +278,7 @@ pub fn loom<S: Generate, A: Subject<S>>(site: Site, effort: Effort) {
     let cut = AtomicUsize::new(0);
     seeds::<S, _>(
         site,
-        count,
+        (count, effort.again),
         |rng, initial| {
             let (workers, tasks) = effort.loom_sizes[rng.below(2)];
             program::generate(rng, initial, workers, tasks)
@@ -307,7 +312,7 @@ pub fn shuttle<S: Generate, A: Subject<S>>(site: Site, effort: Effort) {
     let (workers, tasks) = effort.size;
     seeds::<S, _>(
         site,
-        count,
+        (count, effort.again),
         |rng, initial| program::generate(rng, initial, workers, tasks),
         |seed, initial, tasks| {
             let failure = Arc::new(Mutex::new(None));
@@ -363,7 +368,7 @@ pub fn simulate(
 ) {
     announce_panics();
     let test = Arc::new(test);
-    for seed in chosen_seeds(count) {
+    for seed in chosen_seeds(count, &[]) {
         let test = test.clone();
         COMMAND.set(Some(site.command(seed)));
         let run = move || test(World::new(!seed, faults), Rng::new(seed));

@@ -529,8 +529,10 @@ def check_rate(rate):
             "let due=matured(deadline,deadline.is_some_and(|end|now>=end))?;",
             "bucket.tokens=0;bucket.since=due;Ok(())")
     fast = body(rate, "fn try_acquire(")
+    # Each reading of the clock passes through observe under the lock.
     ordered(fast, "if n>self.capacity.get(){return Err(Limited::ExceedsCapacity);}",
-            "let mut bucket=self.bucket.lock().unwrap();",
+            "let now=self.clock.now();",
+            "let mut bucket=self.bucket.lock().unwrap();", "let now=bucket.observe(now);",
             "if !uncontended(bucket.waiting){return Err(Limited::Queued);}",
             "self.take(&mut bucket,n,now,now)")
     wait = body(rate, "fn acquire(")
@@ -538,19 +540,32 @@ def check_rate(rate):
             "crate::coop::checkpoint().await;", "let arrival=self.clock.now();",
             "let mut place=std::pin::pin!(crate::coop::unconstrained(self.turn.lock()));",
             "let mut bucket=self.bucket.lock().unwrap();",
+            "bucket.observe(arrival);",
             "let first=uncontended(bucket.waiting);",
             "if first && self.take(&mut bucket,n,arrival,arrival).is_ok(){return Ok(());}",
             "bucket.waiting+=1;",
             # Under the lock of the count, or a later call can overtake.
             "if let Poll::Ready(guard)=place.as_mut().poll(&mut cx){turn=Some(guard);}}",
-            "let _turn;let _waiting=Waiting(&self.bucket);",
+            "let _turn;let _waiting=Waiting(self);",
             "_turn=match turn{Some(guard)=>guard,None=>place.await,};", "loop{let now=self.clock.now();",
-            "let taken=self.take(&mut self.bucket.lock().unwrap(),n,arrival,now);",
+            "let taken={let mut bucket=self.bucket.lock().unwrap();",
+            "let now=bucket.observe(now);self.take(&mut bucket,n,arrival,now)};",
             "match taken{Ok(())=>return Ok(()),",
             "Err(Some(due))=>drop(self.clock.sleep_until(due).await),",
             "Err(None)=>return std::future::pending().await,")
-    if body(rate, "impl Drop for Waiting<'_>") != compact("""
-        fn drop(&mut self) { self.0.lock().unwrap().waiting-=1; }
+    ordered(body(rate, "fn observe("),
+            "self.seen=observed(self.seen,now,now>self.seen);self.seen")
+    if body(rate, "Drop for Waiting<'_, C>") != compact("""
+        fn drop(&mut self) {
+            let mut leave=Leave(&self.0.bucket,Duration::ZERO);
+            leave.1=self.0.clock.now();
+        }
+    """) or body(rate, "impl Drop for Leave<'_>") != compact("""
+        fn drop(&mut self) {
+            let mut bucket=self.0.lock().unwrap();
+            bucket.observe(self.1);
+            bucket.waiting-=1;
+        }
     """):
         raise ValueError("review rate waiter cancellation")
 
@@ -560,13 +575,17 @@ if __name__ == "__main__":
     check_rate(rate)
     for cut in ("checked_mul", "checked_add", "now>=end", "first&&",
                 "bucket.waiting+=1;", "waiting-=1;", "bucket.tokens=left;",
-                "place.as_mut()"):
+                "place.as_mut()", "letnow=bucket.observe(now);if", "letnow=bucket.observe(now);self",
+                "bucket.observe(arrival);", "bucket.observe(self.1);",
+                "leave.1=self.0.clock.now();", "now>self.seen"):
+        if cut not in rate:
+            raise ValueError(f"no such text: {cut}")
         try:
             check_rate(rate.replace(cut, ""))
         except ValueError:
             continue
         raise ValueError(f"unnoticed rate mutation: {cut}")
-    print("Rate limiter cuts matched, eight mutations rejected")
+    print("Rate limiter cuts matched, 14 mutations rejected")
 
 
 def check_sim(sim, clock):

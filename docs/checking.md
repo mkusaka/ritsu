@@ -78,6 +78,7 @@ A failure prints the seed, the smallest failing program that was found and one c
 RITSU_CHECK_SEED=6 cargo test -p ritsu-check --test channel -- --exact bounded::sequences
 ```
 
+`Effort::again` holds the seeds that found a fault once, and every run begins with them.
 `RITSU_CHECK_SCALE=20` runs 20 times as many seeds, `RITSU_CHECK_FIRST=1000` begins with another one, and
 `RITSU_CHECK_STALLS=1` holds up threads in every simulation.
 
@@ -318,9 +319,11 @@ values. The client asks for the length since then. A specification finds only wh
 calls can observe.
 
 The two marked `found` in the table of the locks ended the process before it could print the seed. The seed is
-printed since then. No client has found a fault in the code on main.
+printed since then.
 
-**Real faults found in the code on main: one**, with 27 rows of the gate checked.
+**Real faults found in the code on main: two**, both in the rate limiter, with 27 rows of
+the gate checked.
+
 `RateLimiter::acquire` counted itself as waiting under one lock and joined the queue under
 another. A later call could get a place in between, take the tokens and so overtake a
 larger request, which the documentation excludes. Loom finds it with seed 4 and Shuttle
@@ -330,9 +333,26 @@ between two steps of a single poll. The limiter had no Loom test, and the proof 
 arithmetic of each step but not the order of two calls. The queue is now joined under the
 lock of the count.
 
-The same check showed that `try_acquire` can report a delay that is too long, if the call is
-held up between reading the clock and taking the lock. Enough tokens do accrue in that
-time, so the promise holds, and the specification accepts it.
+The second one needed 20 times the seeds of a push, Shuttle with seed 1338 and nine calls.
+`try_acquire` reads the clock before it takes the lock. A call that was held up in between
+acted at the time that it had read, after a waiter had been served at a later one. The
+bucket then gained the period in between once more, and the next call got a token that it
+should have waited for. A user could see two tokens at one moment from a bucket of one.
+Each such token needs a call that is held up for a period, and over a longer time the
+limiter never gave out more than its rate. The bucket now remembers the latest time that
+any call has read. The proof had not excluded it, because it covered one refill for a given
+number of periods. Which time a call acts at was an assumption that
+[time.md](time.md#rate-limiter-admission) named. The proof now covers the order of the
+times, and tests/time.rs repeats the case on one thread.
+
+The first repair was not enough. Only calls that ask for tokens passed on their time, and
+seed 1639 has a waiter that gives up instead. So leaving the queue passes it on as well.
+
+**A symptom had been explained away.** The specification accepted that `try_acquire` reports
+a delay that is too long when it is held up, with the reason that enough tokens do accrue
+in that time. That was the same fault. Without this exception, Loom finds it in the
+programs of a push, and only without it seed 1639 fails. So an exception in a specification needs the question what else its
+cause allows.
 
 The other types had proofs, property tests and Loom tests before. That nothing was found
 in them says that those were good. The injected faults show that the checks can fail.

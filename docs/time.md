@@ -273,9 +273,12 @@ a machine.
 
 Verus can check the serialized arithmetic in the limiter directly. The checked
 steps receive whole periods and an optional deadline. The conversion of
-`Duration` to periods, the checked multiplication and addition, and the
-ordering of clock reads relative to locks remain Rust library or wiring
-assumptions. The proof does not assume that every deadline is representable
+`Duration` to periods, and the checked multiplication and addition remain
+Rust library or wiring assumptions. A call reads the clock before it takes
+the lock. `acting_times` proves that it acts neither before its own reading
+nor before an earlier holder of the lock, and never at a time that nobody
+has read. That each call passes its reading through this step is checked by
+the [source check](../scripts/future-cuts.py) and by tests, not by the proof. The proof does not assume that every deadline is representable
 or that every waiting task gets polled again.
 
 For a request within capacity, the fast path requires an empty waiting

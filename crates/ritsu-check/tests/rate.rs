@@ -71,19 +71,6 @@ impl Spec for Bucket {
         })
     }
 
-    // The clock is read before the lock. A call that is held up in between reports a
-    // delay from that earlier time, which is too long and still enough.
-    fn resolve(&mut self, op: &Op, seen: &Ret) -> Option<Ret> {
-        if let (Op::TryAcquire(tokens), Ret::RetryAfter(delay)) = (op, seen) {
-            let due = self.full_at + tokens * self.period;
-            let due = due.saturating_sub(self.capacity * self.period);
-            if (due.saturating_sub(self.now).max(1)..=due).contains(delay) {
-                return Some(*seen);
-            }
-        }
-        self.step(op)
-    }
-
     fn dropped(&self, _: &Op) -> Dropped {
         Dropped::NoEffect
     }
@@ -141,6 +128,9 @@ impl Generate for Bucket {
 // Every order of the clock and the calls is another state, so few calls at once.
 const EFFORT: Effort = Effort {
     size: (4, 3),
+    // A call that was held up went back to the time that it had read, after a waiter
+    // was served, and after one gave up.
+    again: &[1338, 1639],
     ..Effort::PUSH
 };
 

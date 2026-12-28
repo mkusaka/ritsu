@@ -381,3 +381,57 @@ fn overflowed_refill_never_becomes_a_free_token() {
     wide.try_acquire(2).unwrap();
     assert_eq!(wide.try_acquire(2), never);
 }
+
+type Step = Box<dyn FnOnce()>;
+
+/// Runs a step of its own once, after the time is read and before it is used.
+#[derive(Clone, Default)]
+struct HeldUp {
+    clock: ritsu::sim::Clock,
+    meanwhile: Rc<RefCell<Option<Step>>>,
+}
+impl ritsu::time::Clock for HeldUp {
+    type Sleep = ritsu::sim::Sleep;
+    fn now(&self) -> Duration {
+        let now = ritsu::time::Clock::now(&self.clock);
+        let meanwhile = self.meanwhile.borrow_mut().take();
+        if let Some(run) = meanwhile {
+            run();
+        }
+        now
+    }
+    fn sleep_until(&self, deadline: Duration) -> Self::Sleep {
+        ritsu::time::Clock::sleep_until(&self.clock, deadline)
+    }
+}
+
+/// A call that is held up after it read the clock is judged by the time that
+/// others have seen since. Otherwise the bucket gains the period in between
+/// twice. Found by ritsu-check, rate::shuttle, seeds 1338 and 1639.
+#[test]
+fn a_rate_limiter_does_not_go_back_in_time() {
+    for served in [true, false] {
+        let clock = HeldUp::default();
+        let limiter = Rc::new(RateLimiter::with_clock(clock.clone(), count(1), ns(3)));
+        assert_eq!(limiter.try_acquire(1), Ok(()));
+        let waiting = limiter.clone();
+        let mut waiter = Box::pin(async move { waiting.acquire(1).await });
+        assert!(poll(&mut waiter).is_pending());
+        clock.clock.advance(9);
+
+        let (other, time) = (limiter.clone(), clock.clock.clone());
+        *clock.meanwhile.borrow_mut() = Some(Box::new(move || {
+            time.advance(3);
+            if served {
+                assert_eq!(other.try_acquire(1), Err(Limited::Queued));
+                assert!(poll(&mut waiter).is_ready());
+            }
+            // Otherwise it gives up here, and nobody else has read the time.
+            drop(waiter);
+        }));
+        // It read 9, and goes on at 12 after the waiter.
+        assert_eq!(limiter.try_acquire(1), Ok(()));
+        // So the only token of a full bucket is gone at 12.
+        assert_eq!(limiter.try_acquire(1), Err(Limited::RetryAfter(ns(3))));
+    }
+}
