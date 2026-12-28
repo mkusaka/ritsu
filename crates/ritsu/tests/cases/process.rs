@@ -431,7 +431,9 @@ fn an_overflow_kills_the_group() {
 #[test]
 fn a_group_is_signalled_only_until_its_leader_is_reaped() {
     let _guard = shared();
-    let (mut child, grandchild) = family("wait");
+    // If the grandchild receives TERM first, `wait` can return and the
+    // shell can exit normally before TERM reaches the leader.
+    let (mut child, grandchild) = family("exec sleep 1000");
     child.signal_group(SignalKind::TERMINATE).unwrap();
     assert_eq!(within(child.wait()).unwrap().signal(), Some(15));
     until_reaped(grandchild);
