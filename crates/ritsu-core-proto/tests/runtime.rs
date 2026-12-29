@@ -345,6 +345,32 @@ fn local_tasks_stay_on_their_worker() {
     });
 }
 
+/// A cancelled task gives its number to the next one while its own handle still exists.
+#[test]
+fn a_late_handle_leaves_the_next_local_task_alone() {
+    within(|| {
+        let runtime = runtime(1);
+        let (done, result) = mpsc::channel();
+        block_on(runtime.spawn(async move {
+            spawn_local(async move {
+                let old = spawn_local(pending::<i32>());
+                old.abort();
+                yield_now().await;
+                let next = spawn_local(async {
+                    yield_now().await;
+                    7
+                });
+                drop(old);
+                done.send(next.await).unwrap();
+            })
+            .detach();
+        }))
+        .unwrap();
+        assert_eq!(result.recv().unwrap(), Ok(7));
+        runtime.shutdown(LIMIT).unwrap();
+    });
+}
+
 /// The look at the others would hide a lost wake for a millisecond. Here it comes after an
 /// hour, so whatever waits for it hangs. Only a single task behind a blocked one needs it.
 #[test]
