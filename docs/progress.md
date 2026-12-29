@@ -2793,3 +2793,28 @@ place of nested epoll. Neither run proves shutdown.
 - [Client admission](fair-admission.md) recovered 1,000/1,000 probes from
   3/1,000 at 0.27% lower flood goodput in the two-client CPU test.
   HTTP fairness and scaling to more tenants remain unmeasured. The worker reported a separate baseline Clippy warning in `probe.rs`.
+
+## 2026-12-29 — Callback order in the present runtime
+
+The [six remaining partitions](https://github.com/mkusaka/ritsu/actions/runs/52471012593)
+at `a9f3b6de` finished with a failing inventory check. Of 145 viable
+reorderings, the tests detected 37 (including seven timeouts). Of the other
+108, 30 matched existing entries and 78 needed review against the inventory
+at `1e88d860`. These counts predate the new tests. A survivor need not
+change observable behavior. The [feature run](https://github.com/mkusaka/ritsu/actions/runs/52495171096)
+uses inline readiness and the test clock at `cc0b0265`. It also predates
+the tests below and covers overlapping cases. Keep its counts separate.
+
+Four unit tests cover deferred pipe reads, priority-channel budget accounting
+in both directions, readiness failure and worker eviction. Ten
+[public API tests](../crates/ritsu/tests/observer_order.rs) check what a
+callback observes on shutdown, replacement, cancellation and drop. The
+channel tests record whether notification preceded disposal, even if
+the implementation catches a destructor panic. Run
+`cargo +1.101.0 test --locked -p ritsu --lib --test observer_order`.
+Reversing the order locally failed the deferred-read, metered send,
+metered receive, broadcast eviction and priority discard checks.
+These are regression tests, with no change to runtime code or proof coverage.
+Recount on Linux before updating the inventory. The two parity checks in
+the test harness still assign even seeds to random scheduling and even
+clients to sending.

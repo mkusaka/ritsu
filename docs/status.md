@@ -1,6 +1,6 @@
 # Where the work stands
 
-Updated 2026-12-29, 18:12 JST. One page for what is open now. Finished work leaves this page: the reasons are in the
+Updated 2026-12-29, 19:10 JST. One page for what is open now. Finished work leaves this page: the reasons are in the
 [decision log](decisions.md), the order of the work in the [roadmap](plan.md), the evidence on the linked pages.
 
 ## In one minute
@@ -35,7 +35,7 @@ of moving a connection between workers.
 
 **Next**
 
-1. Finish the arm64 ablations and compare with x64. Repeat undecided cells before using them.
+1. Repeat inconclusive comparisons. Only 6/29 arm64 and 8/29 x64 scenario/metric pairs cleared the ablation controls. No intervention shows a repeatable CPU win across both architectures.
 2. The simplest form that meets the limits. Rules that nothing needs go.
 3. One paid run with 8 and 12 workers, only when the CPU has a way to its limit.
 4. The proofs of sleeping, help and shutdown for the new form. Those of the old form do not cover it.
@@ -48,7 +48,7 @@ Everything that is planned, with what it waits for, is in the [roadmap](plan.md#
 | Subject | Question | Where |
 | --- | --- | --- |
 | One event queue for each worker | Record a measurement or a broken guarantee for each rule retained | `measure-shard` and `measure-shard-ablations`, see [results](progress.md#2026-12-29--two-worker-screen-and-outstanding-checks) |
-| Calls of user code in another order | Classify 37 new survivors so far on the older a9f3b6de baseline. Parts 3, 4 and 6 flagged 13, 14 and 10. Recheck against main before counting gaps. Three parts still running | [Run](https://github.com/mkusaka/ritsu/actions/runs/52471012593), [list](mutation-gaps.txt) |
+| Calls of user code in another order | All six default-feature parts finished. Recount after the [14 new tests](progress.md#2026-12-29--callback-order-in-the-present-runtime) before classifying the remaining cases. The old run had 78 unlisted survivors | [Run](https://github.com/mkusaka/ritsu/actions/runs/52471012593), [list](mutation-gaps.txt) |
 
 ## Known problems
 
@@ -56,8 +56,6 @@ Everything that is planned, with what it waits for, is in the [roadmap](plan.md#
 | --- | --- | --- |
 | HTTP/2 | Serial CPU/reply was 1.24–1.25 times Tokio in the [hyper pilot](http2-measure.md). Busy cases hit client limits | Cause open. Separate HPACK review unfinished |
 | The nightly seeds hit the 90-minute limit on 29 December | Coverage incomplete | [Split drafted](progress.md#2026-12-29--two-worker-screen-and-outstanding-checks), workflow and timings pending |
-| Local stable Clippy 1.100.0 | `bash scripts/check.sh` stops at `crates/ritsu-check/src/derive.rs:348` on `manual_is_multiple_of` | Seen at `21b30099`. Landing uses 1.101.0 |
-
 | CI is slow when runners are short | Median 15.9 minutes for a run, before 15.3. A push gets its answer after 18.8 instead of 24.3 | [Causes](ci.md). Other packing brought nothing |
 | Proofs took 18.6 instead of 13.0 minutes with the new Verus | Longer runs, if it stays | Watched. Suites that did not change were slower in the same run |
 | Broken links | [progress.md](progress.md) and two in the pages of the task core | Small, open |
