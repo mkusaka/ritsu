@@ -30,10 +30,7 @@ where
         if let Some(error) = deferred {
             self.deferred = Some(error);
         }
-        match result {
-            Some(result) => Poll::Ready(result),
-            None => Poll::Pending,
-        }
+        result
     }
 }
 
@@ -42,41 +39,31 @@ impl<S: Transport> steps::Source<io::Error>
 where
     S::Reader: PollRead,
 {
-    fn next(&mut self, dst: &mut [u8]) -> Option<io::Result<usize>> {
-        match self.0.poll_more(self.1, self.2, dst) {
-            Poll::Ready(result) => Some(result),
-            Poll::Pending => None,
+    fn checkpoint_and_push(&mut self) -> bool {
+        if poll_checkpoint(self.2).is_pending() {
+            return false;
         }
+        // Also makes a best effort to send the alert for a failure.
+        self.0.shared.push(self.2, Side::Read);
+        true
     }
-}
 
-impl<S: Transport> TlsReadHalf<S>
-where
-    S::Reader: PollRead,
-{
-    /// The next plaintext, up to one batch of ciphertext.
-    fn poll_more(
-        &mut self,
-        state: &mut PollState,
-        cx: &mut Context<'_>,
-        dst: &mut [u8],
-    ) -> Poll<io::Result<usize>> {
-        loop {
-            ready!(poll_checkpoint(cx));
-            // This also makes a best effort to send the alert for a failure.
-            self.shared.push(cx, Side::Read);
-            if let Some(result) = self.shared.session.lock().unwrap().take(dst) {
-                return Poll::Ready(result);
-            }
-            if let Some(error) = self.deferred.take() {
-                return Poll::Ready(Err(error));
-            }
-            let Self {
-                receiver, shared, ..
-            } = self;
-            ready!(shared.poll_input(cx, |cx| receiver.poll_fill(state, cx)))?;
-            self.feed()?;
-        }
+    fn take(&mut self, dst: &mut [u8]) -> Option<io::Result<usize>> {
+        self.0.shared.session.lock().unwrap().take(dst)
+    }
+
+    fn deferred(&mut self) -> Option<io::Error> {
+        self.0.deferred.take()
+    }
+
+    fn process(&mut self) -> Poll<io::Result<()>> {
+        let (read, state, cx) = self;
+        let TlsReadHalf {
+            receiver, shared, ..
+        } = &mut **read;
+        ready!(shared.poll_input(cx, |cx| receiver.poll_fill(state, cx)))?;
+        read.feed()?;
+        Poll::Ready(Ok(()))
     }
 }
 

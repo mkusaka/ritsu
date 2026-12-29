@@ -99,7 +99,7 @@ direct  crates/ritsu-stress/src/probe.rs wake
 direct  crates/ritsu-stress/src/socket.rs new
 direct  crates/ritsu-tls/src/stream.rs collect
 direct  crates/ritsu-tls/src/stream.rs poll_input
-direct  crates/ritsu-tls/src/stream/poll.rs poll_more
+direct  crates/ritsu-tls/src/stream/poll.rs take
 direct  crates/ritsu-tls/src/stream/wakers.rs finish
 direct  crates/ritsu-tls/src/stream/wakers.rs register
 direct  crates/ritsu-tls/src/stream/wakers.rs wake

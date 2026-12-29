@@ -30,16 +30,17 @@ logic or generated code. Inspect safety comments on every change.
 - Miri checks executions and Loom explores bounded models. Neither provides
   exhaustive coverage of compiled production interleavings.
 
-- [TLS transport](tls-proof.md): the poll loop is generic over `Source::next`.
-  Its `poll_more` implementation must remove exactly the returned prefix,
-  remove nothing on Pending/error, and return zero only on authenticated
-  close for a nonempty destination. The poll and stream tests exercise these
+- [TLS transport](tls-proof.md): both poll loops use `Source`. Only `take`
+  may remove plaintext, exactly the returned prefix, and return zero only
+  on authenticated close for a nonempty destination. `process` and `deferred`
+  must report errors faithfully. The poll and stream tests exercise these
   premises; Verus does not check rustls, the mutex guards or the implementation
   of the trait. `Records` and `Writer` similarly describe `Batch` under the
   sender lock. They require FIFO collection, exclusive transfer to the pinned
   send, conservation across short polls up to permanent failure, and the
   rustls vectored prefix contract. Cancellation, duplex and failure tests
-  exercise these premises. The record loop proves safety, not termination.
+  exercise these premises. Fault reporting assumes `io::ErrorKind` survives
+  conversion to `io::Error`. The unbounded loops prove safety, not termination.
 
 ### Recent ownership and service boundaries
 

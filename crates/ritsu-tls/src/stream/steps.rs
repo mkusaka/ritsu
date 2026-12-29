@@ -1,95 +1,124 @@
+use std::task::Poll;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
 verus! {
-// History is the plaintext removed from the session, not ciphertext read ahead.
+// Histories of plaintext and error events handed to the read loop.
 pub(super) uninterp spec fn history<S>(source: S) -> Seq<u8>;
+pub(super) uninterp spec fn errors<S, E>(source: S) -> Seq<E>;
 pub(super) uninterp spec fn clean<S>(source: S) -> bool;
+
+pub(super) open spec fn event<S, E>(before:S, after:S, result: Option<Result<usize,E>>, dst:Seq<u8>) -> bool {
+    match result {
+        Some(Ok(n)) => n <= dst.len()
+            && history(after) == history(before) + dst.take(n as int)
+            && (n == 0 ==> clean(after)) && errors::<S,E>(after) == errors::<S,E>(before),
+        Some(Err(e)) => history(after) == history(before) && errors::<S,E>(after) == errors::<S,E>(before).push(e),
+        None => history(after) == history(before) && errors::<S,E>(after) == errors::<S,E>(before),
+    }
+}
 }
 
-/// The boundary of one call to poll_more. Its implementation also runs
-/// checkpoints and drives the record sender, which may wake the other half.
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) trait Source<E>: Sized {
+    #[cfg_attr(verus_only, verus_spec(out => ensures event::<Self,E>(*old(self), *final(self), None, Seq::empty())))]
+    fn checkpoint_and_push(&mut self) -> bool;
+
     #[cfg_attr(verus_only, verus_spec(out =>
         requires old(dst).len() > 0,
-        ensures final(dst).len() == old(dst).len(),
-            match out {
-                Some(Ok(n)) => n <= old(dst).len()
-                    && history(*final(self)) == history(*old(self)) + final(dst)@.take(n as int)
-                    && (n == 0 ==> clean(*final(self))),
-                _ => history(*final(self)) == history(*old(self)),
-            },
+        ensures final(dst).len() == old(dst).len(), event(*old(self), *final(self), out, final(dst)@),
     ))]
-    fn next(&mut self, dst: &mut [u8]) -> Option<Result<usize, E>>;
+    fn take(&mut self, dst: &mut [u8]) -> Option<Result<usize, E>>;
+
+    #[cfg_attr(verus_only, verus_spec(out => ensures
+        event::<Self,E>(*old(self), *final(self), match out { Some(e) => Some(Err(e)), None => None }, Seq::empty()),
+    ))]
+    fn deferred(&mut self) -> Option<E>;
+
+    #[cfg_attr(verus_only, verus_spec(out => ensures
+        event::<Self,E>(*old(self), *final(self), match out { Poll::Ready(Err(e)) => Some(Err(e)), _ => None }, Seq::empty()),
+    ))]
+    fn process(&mut self) -> Poll<Result<(), E>>;
 }
 
-#[cfg_attr(verus_only, verus_verify)]
-enum ReadStep<E> {
-    More(usize),
-    Return(Result<usize, E>),
-    Wait,
-}
-
-/// None means pending. Only an error following a prefix needs saving:
-/// the next call will see EOF again without our help.
+/// Ciphertext progress is not plaintext progress. A peer need not send data.
+#[cfg_attr(verus_only, verifier::exec_allows_no_decreases_clause)]
 #[cfg_attr(verus_only, verus_spec(out =>
-    requires match next { Some(Ok(n)) => count + n <= usize::MAX, _ => true },
-    ensures
-        match next {
-            None => out.0 == (if count == 0 { ReadStep::Wait } else { ReadStep::Return(Ok(count)) }) && out.1 == None,
-            Some(Err(e)) => if count == 0 {
-                out.0 == ReadStep::Return(Err(e)) && out.1 == None
-            } else { out.0 == ReadStep::Return(Ok(count)) && out.1 == Some(e) },
-            Some(Ok(n)) => out.1 == None && (if n == 0 {
-                out.0 == ReadStep::Return(Ok(count))
-            } else { out.0 == ReadStep::More((count + n) as usize) }),
-        },
-        (out.0 == ReadStep::Return(Ok(0))) == (count == 0 && next == Some(Ok(0))),
+    requires old(dst).len() > 0,
+    ensures final(dst).len() == old(dst).len(),
+        event(*old(source), *final(source), match out { Poll::Ready(r) => Some(r), Poll::Pending => None }, final(dst)@),
 ))]
-fn read_step<E>(count: usize, next: Option<Result<usize, E>>) -> (ReadStep<E>, Option<E>) {
-    match next {
-        Some(Ok(0)) => (ReadStep::Return(Ok(count)), None),
-        Some(Ok(n)) => (ReadStep::More(count + n), None),
-        Some(Err(e)) if count > 0 => (ReadStep::Return(Ok(count)), Some(e)),
-        Some(Err(e)) => (ReadStep::Return(Err(e)), None),
-        None if count > 0 => (ReadStep::Return(Ok(count)), None),
-        None => (ReadStep::Wait, None),
+fn more<E, S: Source<E>>(source: &mut S, dst: &mut [u8]) -> Poll<Result<usize, E>> {
+    #[cfg_attr(verus_only, verus_spec(invariant
+        dst.len() > 0, dst.len() == old(dst).len(), history(*source) == history(*old(source)),
+        errors::<S,E>(*source) == errors::<S,E>(*old(source)),
+    ))]
+    loop {
+        if !source.checkpoint_and_push() {
+            return Poll::Pending;
+        }
+        let next = source.take(dst);
+        if let Some(result) = next {
+            return Poll::Ready(result);
+        }
+        if let Some(error) = source.deferred() {
+            return Poll::Ready(Err(error));
+        }
+        match source.process() {
+            Poll::Ready(Ok(())) => (),
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Pending => return Poll::Pending,
+        }
     }
 }
 
-/// Poll until the destination is full or a source event stops this read.
+/// Only an error after a prefix needs saving. EOF will be seen again.
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures final(dst).len() == old(dst).len(),
         match out.0 {
-            Some(Ok(n)) => n <= old(dst).len()
+            Poll::Ready(Ok(n)) => n <= old(dst).len()
                 && history(*final(source)) == history(*old(source)) + final(dst)@.take(n as int)
                 && (n == 0 && old(dst).len() > 0 ==> clean(*final(source)))
-                && (out.1.is_some() ==> n > 0),
-            _ => history(*final(source)) == history(*old(source)) && out.1.is_none(),
+                && match out.1 {
+                    Some(e) => n > 0 && errors::<S,E>(*final(source)) == errors::<S,E>(*old(source)).push(e),
+                    None => errors::<S,E>(*final(source)) == errors::<S,E>(*old(source)),
+                },
+            Poll::Ready(Err(e)) => out.1.is_none() && event::<S,E>(*old(source), *final(source), Some(Err(e)), final(dst)@),
+            Poll::Pending => out.1.is_none() && event::<S,E>(*old(source), *final(source), None, final(dst)@),
         },
 ))]
 pub(super) fn read<E, S: Source<E>>(
     source: &mut S,
     dst: &mut [u8],
-) -> (Option<Result<usize, E>>, Option<E>) {
+) -> (Poll<Result<usize, E>>, Option<E>) {
     let mut count = 0;
     #[cfg_attr(verus_only, verus_spec(
         invariant count <= dst.len(), dst.len() == old(dst).len(),
             history(*source) == history(*old(source)) + dst@.take(count as int),
+            errors::<S,E>(*source) == errors::<S,E>(*old(source)),
         decreases dst.len() - count,
     ))]
     while count < dst.len() {
-        let next = source.next(&mut dst[count..]);
-        let (step, deferred) = read_step(count, next);
-        match step {
-            ReadStep::More(total) => count = total,
-            ReadStep::Return(result) => return (Some(result), deferred),
-            ReadStep::Wait => return (None, deferred),
+        let next = more(source, &mut dst[count..]);
+        match next {
+            Poll::Ready(Ok(0)) => return (Poll::Ready(Ok(count)), None),
+            Poll::Ready(Ok(n)) => count += n,
+            Poll::Ready(Err(e)) => {
+                if count == 0 {
+                    return (Poll::Ready(Err(e)), None);
+                }
+                return (Poll::Ready(Ok(count)), Some(e));
+            }
+            Poll::Pending => {
+                if count == 0 {
+                    return (Poll::Pending, None);
+                }
+                return (Poll::Ready(Ok(count)), None);
+            }
         }
     }
-    (Some(Ok(count)), None)
+    (Poll::Ready(Ok(count)), None)
 }
 
 #[cfg_attr(verus_only, verus_spec(out => ensures *final(closed), out == !*old(closed)))]

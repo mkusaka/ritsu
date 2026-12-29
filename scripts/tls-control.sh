@@ -18,10 +18,10 @@ reject() {
     fi
     echo "Rejected $4"
 }
-reject 'ReadStep::Return(Err(e))' 'ReadStep::Return(Ok(0))' 'match next' 'error as clean EOF'
-reject 'Some(e)),' 'None),' 'match next' 'lost deferred error'
-reject 'count + n' 'count' 'match next' 'replayed plaintext prefix'
-reject '(Some(Ok(count)), None)' '(Some(Ok(0)), None)' 'match out.0' 'full buffer reported as EOF'
+reject 'Poll::Ready(Err(error)) => return Poll::Ready(Err(error))' 'Poll::Ready(Err(_)) => return Poll::Ready(Ok(0))' 'event(*old(source)' 'error as clean EOF'
+reject 'Some(e));' 'None);' 'match out.0' 'lost deferred error'
+reject 'count += n' 'return (Poll::Ready(Ok(count)), None)' 'match out.0' 'unreported plaintext prefix'
+reject '    (Poll::Ready(Ok(count)), None)' '    (Poll::Ready(Ok(0)), None)' 'match out.0' 'full buffer reported as EOF'
 reject 'let finished = !handshaking;' 'let finished = true;' 'out.0 == !handshaking' 'premature handshake exit'
 reject 'return false;' 'return true;' 'out == !*old(closed)' 'repeated close notification'
 reject 'let _ = records(io);' 'if !records(io) { return None; }' 'match out' 'pending after acceptance' output
