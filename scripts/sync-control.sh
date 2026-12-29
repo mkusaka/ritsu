@@ -748,7 +748,10 @@ plain_control "s/ | (block\[k\] == b'\\\\n')//" 'invariant not satisfied'
 plain_control "s/ && input\[n\] != b'\\\\r'//" 'invariant not satisfied'
 plain_control 's/if input.len() < room {/if true {/' 'final(bytes).len() <= limit'
 plain_control 's/extend_from_slice(&input\[..n\])/extend_from_slice(\&input[..n \/ 2])/' 'postcondition not satisfied'
-echo 'Rejected four bulk copies that skip a line end, pass the limit or lose bytes.'
+plain_control '/found = found/s/==/!=/1' 'invariant not satisfied'
+plain_control '/found = found/s/==/!=/2' 'invariant not satisfied'
+plain_control 's/while n < len/while n > len/' 'postcondition not satisfied'
+echo 'Rejected seven bulk copies that skip a line end, pass the limit or lose bytes.'
 
 # Packed HTTP/1 headers.
 proto=crates/ritsu-http-proto

@@ -498,6 +498,8 @@ mod tests {
             ..Limits::default()
         };
         let mut parser = RequestParser::new(limits);
+        assert_eq!(parser.parse(&[]).unwrap(), (0, None));
+        assert_eq!(parser.0.incoming.target(0).0.capacity(), 0);
         let offered = [b'a'; 4096];
         assert_eq!(
             parser.parse(&offered).unwrap_err(),
