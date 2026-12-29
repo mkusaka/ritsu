@@ -10,6 +10,14 @@ one part of proving that every queued task gets service.
 | Free, stocked, reserved and held units sum to capacity; serve eligible waiters in order | `Room::{try_take,refill,settle}`, `State::serve`, `Take::leave` and drop | `room_check` and `room_loom` tests | Capacity bypass or starvation under cancellation |
 | Each placement charges exactly one destination; no exclusive slot issued twice | `Batch::place`, runtime `place` | `proofs/place.rs` proves choice and saturating update, not reservation | Overcommit if a load estimate is used as a permit |
 
+## Second pass: obligations before implementation
+
+| Property | Production cut | Starting evidence | Failure |
+| --- | --- | --- | --- |
+| A transfer preserves the multiset of all queues, groups and hands, including refusal | `Queue::take`, `Locked::push_woken`, `place`, `hand_or_keep`, `steal`, `pop` | Placement proved, transfers tested; try vstd iterators with a drain contract | Lose a request or run one candidate twice |
+| Unlock of a nonlocal push owes a tell; from an empty observation to take, a sleeping seat is covered through ring selection | `give`, `hand`, `has_work`, `tell`, `Marks::wake`, `find` | SC seat proved, guard and routing tested; try induction across guard and atomic steps | Indefinitely strand queued work |
+| Constant capacity and ordered single service across cancellation, stop and restart | `State::serve`, `Take::leave`, `Room::refill`, `Part::clear`, `go_on` | Tested, not proved; try a minimum-entry contract and separate stock-word steps | Bypass a limit or starve the head |
+
 ## Park: what one seat guarantees
 
 [The SC induction](../crates/ritsu-core-proto/proofs/token.rs) calls the
@@ -63,16 +71,35 @@ one group per length and a valid optional home. The overwrite control in
 This is not a proof about registry slots in the shutdown roll or the later
 transfer of a drained group.
 
-## Open ownership obligations
+## Queue ownership
 
-- **Queues.** `Queue::take` drains a prefix before a thief can lock its own
-  queue. The conservation cut is the multiset of queued tasks plus in-flight
-  groups, including a rejected handoff, `latest` and pinned queues. Verus
-  rejected `VecDeque::drain` and its `Drain` type in the prefix transfer.
-  Next specify ownership of the drain cursor and its unconsumed suffix,
-  then prove `collect` transfers that prefix into the thief's hand and
-  `hand_or_keep` consumes it exactly once. Replacing drain with repeated
-  pops could change allocation and was not used.
+[The checked operations](../crates/ritsu-core-proto/src/runtime/queue.rs)
+count occurrences of the runnable itself, not a task ID or a length hint.
+The invariant is the sum of movable, pinned and latest-slot multisets plus
+all local pinned deques, groups and hands. The roll is a separate set of
+references, unchanged by these operations. An enqueue transfers one from
+hand to queue, including when it displaces the previous latest wake. Pop
+returns one to hand or proves emptiness. Steal and level remove a prefix,
+possibly taking the slot too, and haul consumes that vector. Between locks
+the caller owns the vector; there is no simultaneous two-lock requirement.
+
+[The clients](../crates/ritsu-core-proto/proofs/queue.rs) compose those
+transfers. A refused task remains the same task for the next attempt or
+retirement. Refusal of a group leaves its whole vector untouched; keeping
+it empties the vector into the owner's deque. The surplus path and the
+placement drain partition the old deque. `Batch::scatter` maintains the
+sum of the remaining iterator and all groups across `assign`, including
+when the length estimates saturate. Other queues are an arbitrary frame.
+Thus an initially unique occurrence is never lost or doubled at these
+cuts. An in-hand occurrence cannot be popped again from a queue. This
+is not the separate poll-authority proof, nor a guarantee that a worker
+will eventually run a task. Rust moves, faithful lock and seat selection,
+valid home indices, representable lengths, normal cursor consumption and
+[std operations](tcb.md) are premises. The proof does not check task
+creation, user callbacks or destruction. [Controls](../scripts/queue-proof.py)
+also verify the optional slot build; the default root verifies FIFO.
+
+## Room
 - **Room.** A serve-loop attempt tracked free units and the equality between
   removed entries and wakers accumulated. Verus lacks `BTreeMap::first_entry`,
   `OccupiedEntry::get` and `remove_entry`. Next give the occupied entry a

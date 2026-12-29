@@ -17,22 +17,9 @@ impl Me {
     }
 }
 
-/// A task was added to the queue of this worker, which may not know it. Whoever adds one gets
-/// this under the lock of the queue, and has to use it up.
-#[must_use = "the worker may sleep and has to be told"]
-pub(crate) struct Queued {
-    worker: usize,
-}
-
-impl Queued {
-    /// Only for the place that adds tasks to a queue.
-    pub(crate) fn at(worker: usize) -> Self {
-        Self { worker }
-    }
-
-    /// The worker itself added the task. It looks into its queue before it sleeps.
-    pub(crate) fn by_itself(self) {}
-}
+#[path = "publication.rs"]
+mod publication;
+pub(crate) use publication::Queued;
 
 /// The caller took the bit of this worker, so nobody else will wake it.
 #[must_use = "the worker sleeps, and nobody else will wake it"]

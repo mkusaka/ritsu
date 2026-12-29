@@ -146,7 +146,8 @@ def check_pushes():
     begin = text.index("impl Locked<'_> {")
     end = text.index("\n}\n", begin)
     outside = text[:begin] + text[end:]
-    for adds in ("Queued::at(", "queue.movable.push", "queue.movable.extend", "queue.pinned.push", "queue.latest.replace", "queue.push"):
+    for adds in ("Queued::at(", "queue.movable.push", "queue.movable.extend", "queue.pinned.push", "queue.latest.replace",
+                 "queue.push", "queue.enqueue(", "queue.give(", "queue.keep(", "queue.hand(", "queue.haul("):
         if adds in outside:
             raise SystemExit(f"runtime.rs adds a task outside of Locked: {adds}")
 
