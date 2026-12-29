@@ -6,4 +6,5 @@ mod frame_bytes;
 mod frame_properties;
 #[cfg(test)]
 mod frame_tests;
+pub mod hpack;
 pub mod settings;

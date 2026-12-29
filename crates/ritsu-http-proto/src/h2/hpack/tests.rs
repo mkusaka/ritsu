@@ -1,0 +1,309 @@
+use super::{codes::CODES, encode::prefix, Block::*, Error::*, *};
+
+fn field(name: &[u8], value: &[u8]) -> Field {
+    Field {
+        name: name.into(),
+        value: value.into(),
+        sensitive: false,
+    }
+}
+
+fn rejects(input: &[u8], error: Error) {
+    let mut decoder = Decoder::default();
+    assert!(decoder.decode(Head, input).err() == Some(error));
+    assert!(decoder.decode(Head, &[0x82]).err() == Some(error));
+}
+
+#[test]
+fn integers() {
+    for (mask, value, wire) in [
+        (31, 10, &[10][..]),
+        (31, 1337, &[31, 154, 10]),
+        (255, 42, &[42]),
+    ] {
+        assert_eq!(integer(wire, mask), Some((value, wire.len())));
+        let mut out = Vec::new();
+        prefix(&mut out, 0, mask, value);
+        assert_eq!(out, wire);
+    }
+    let mut wire = [128; 11];
+    wire[0] = 255;
+    wire[10] = 0;
+    assert_eq!(integer(&wire, 127), None);
+    wire[9] = 0;
+    assert_eq!(integer(&wire, 127), Some((127, 10)));
+    assert_eq!(integer(&wire[..9], 127), None);
+    rejects(
+        &[0, 0, 127, 255, 255, 255, 255, 255, 255, 255, 255, 127],
+        Compression,
+    );
+}
+
+#[test]
+fn representations() {
+    for (wire, mut expected, used, never) in [
+        (
+            &b"\x40\x0acustom-key\x0dcustom-header"[..],
+            field(b"custom-key", b"custom-header"),
+            55,
+            false,
+        ),
+        (
+            b"\x04\x0c/sample/path",
+            field(b":path", b"/sample/path"),
+            0,
+            false,
+        ),
+        (
+            b"\x10\x08password\x06secret",
+            field(b"password", b"secret"),
+            0,
+            true,
+        ),
+        (b"\x82", field(b":method", b"GET"), 0, false),
+    ] {
+        expected.sensitive = never;
+        let mut decoder = Decoder::default();
+        let fields = decoder.decode(Head, wire).unwrap();
+        assert!(fields == [expected]);
+        assert_eq!(decoder.used, used);
+        if used == 0 {
+            assert_eq!(encode(Head, &fields).unwrap(), wire);
+        }
+    }
+}
+
+fn corpus(section: usize, i: usize) -> Vec<u8> {
+    std::fs::read(format!("../../fuzz/corpus/hpack/c{section}-{i}")).unwrap()
+}
+
+#[test]
+fn requests() {
+    for section in [3, 4] {
+        let mut decoder = Decoder::default();
+        for i in 1..=3 {
+            let mut expected = vec![
+                field(b":method", b"GET"),
+                field(b":scheme", if i == 3 { b"https" } else { b"http" }),
+                field(b":path", if i == 3 { b"/index.html" } else { b"/" }),
+                field(b":authority", b"www.example.com"),
+            ];
+            if i == 2 {
+                expected.push(field(b"cache-control", b"no-cache"));
+            }
+            if i == 3 {
+                expected.push(field(b"custom-key", b"custom-value"));
+            }
+            assert!(decoder.decode(Head, &corpus(section, i)).unwrap() == expected);
+            assert_eq!(decoder.used, [57, 110, 164][i - 1]);
+        }
+    }
+}
+
+#[test]
+fn responses() {
+    for section in [5, 6] {
+        let mut decoder = Decoder::default();
+        decoder.decode(Head, &[63, 225, 1]).unwrap(); // 256 bytes
+        for i in 1..=3 {
+            let mut expected = vec![
+                field(b":status", [b"302", b"307", b"200"][i - 1]),
+                field(b"cache-control", b"private"),
+                field(
+                    b"date",
+                    if i == 3 {
+                        b"Mon, 21 Oct 2013 20:13:22 GMT"
+                    } else {
+                        b"Mon, 21 Oct 2013 20:13:21 GMT"
+                    },
+                ),
+                field(b"location", b"https://www.example.com"),
+            ];
+            if i == 3 {
+                expected.push(field(b"content-encoding", b"gzip"));
+                expected.push(field(
+                    b"set-cookie",
+                    b"foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1",
+                ));
+            }
+            assert!(decoder.decode(Head, &corpus(section, i)).unwrap() == expected);
+            assert_eq!(decoder.used, [222, 222, 215][i - 1]);
+        }
+    }
+}
+
+fn huffman_bytes(symbols: &[usize]) -> Vec<u8> {
+    let mut bits = Vec::new();
+    for &symbol in symbols {
+        let code = CODES[symbol];
+        for i in (0..31 - code.leading_zeros()).rev() {
+            bits.push(((code >> i) & 1) as u8);
+        }
+    }
+    bits.resize(bits.len().next_multiple_of(8), 1);
+    bits.as_chunks::<8>()
+        .0
+        .iter()
+        .map(|chunk| chunk.iter().fold(0, |n, b| 2 * n + b))
+        .collect()
+}
+
+#[test]
+fn appendix_b_every_code_at_every_bit_offset() {
+    // The five-bit '0' visits all eight offsets. Compare against the RFC
+    // bit column, not the lengths used to construct the production tree.
+    for count in 0..8 {
+        let mut symbols = vec![48; count];
+        symbols.push(0);
+        let mut out = [0; 8];
+        for symbol in 0..=256 {
+            symbols[count] = symbol;
+            let data = huffman_bytes(&symbols);
+            let result = huffman::decode(&data, &mut out);
+            if symbol == 256 {
+                assert_eq!(result, Err(Compression));
+            } else {
+                assert_eq!(result, Ok(count + 1));
+                assert_eq!(&out[..count], &b"0000000"[..count]);
+                assert_eq!(out[count], symbol as u8);
+            }
+        }
+    }
+    for bad in [&[255][..], &[0], &[0xff, 0xff, 0xff, 0xff], &[0x1e]] {
+        assert_eq!(huffman::decode(bad, &mut [0; 8]), Err(Compression));
+    }
+}
+
+#[test]
+fn table_updates_and_eviction() {
+    for bad in [
+        &[0x80][..],
+        &[0xbe],
+        &[0x82, 32],
+        &[32, 32, 32],
+        &[33, 32],
+        &[63, 226, 31],
+        &[0x40],
+        &[0, 1],
+        &[0, 0, 1],
+        &[0, 0x81, 255, 0],
+    ] {
+        rejects(bad, Compression);
+    }
+    let mut decoder = Decoder::default();
+    decoder.decode(Head, &[32, 63, 225, 31]).unwrap();
+    assert_eq!(decoder.limit, 4096);
+    decoder
+        .decode(Head, b"\x40\x01x\x01a\x40\x01y\x01b")
+        .unwrap();
+    assert!(decoder.decode(Head, &[191]).unwrap() == [field(b"x", b"a")]);
+    // Shrink to exactly one field, then replace it using its own name.
+    let fields = decoder.decode(Head, &[63, 3, 126, 1, b'c', 190]).unwrap();
+    assert!(fields == [field(b"y", b"c"), field(b"y", b"c")]);
+    assert_eq!(decoder.used, 34);
+    decoder.decode(Head, &[126, 2, b'a', b'b']).unwrap();
+    assert_eq!(decoder.used, 0);
+    assert!(decoder.decode(Head, &[190]).is_err());
+}
+
+#[test]
+fn budget_boundaries() {
+    let mut decoder = Decoder::default();
+    assert_eq!(decoder.decode(Head, &[130; 100]).unwrap().len(), 100);
+    rejects(&[130; 101], Limit);
+    rejects(&[0; 65537], Limit);
+    for (block, count) in [(Head, 8), (Trailers, 1)] {
+        let mut fields = vec![field(b"x", &vec![0; 8159]); count];
+        let wire = encode(block, &fields).unwrap();
+        assert!(decoder.decode(block, &wire).unwrap() == fields);
+        fields.last_mut().unwrap().value.push(0);
+        assert_eq!(encode(block, &fields), Err(Limit));
+        let wire = encode(Head, &fields[count - 1..]).unwrap();
+        let mut large = encode(block, &fields[..count - 1]).unwrap();
+        large.extend(wire);
+        assert!(Decoder::default().decode(block, &large).err() == Some(Limit));
+    }
+    for n in [8191, 8192] {
+        let data = huffman_bytes(&vec![48; n]);
+        let mut wire = vec![0, 1, b'x'];
+        prefix(&mut wire, 128, 127, data.len());
+        wire.extend(data);
+        if n == 8191 {
+            assert_eq!(decoder.decode(Head, &wire).unwrap()[0].value.len(), n);
+        } else {
+            rejects(&wire, Limit);
+        }
+    }
+    // An exact 4096-byte entry charged sixteen times fills a head.
+    let mut wire = encode(Head, &[field(b"x", &vec![1; 4063])]).unwrap();
+    wire[0] = 64;
+    wire.extend([190; 15]);
+    assert_eq!(decoder.decode(Head, &wire).unwrap().len(), 16);
+    wire.push(190);
+    rejects(&wire, Limit);
+}
+
+#[test]
+fn encoded_block_boundary() {
+    // Four strings of 30-bit symbols, then fill the remaining wire space.
+    let data = huffman_bytes(&[10; 4096]);
+    let mut wire = Vec::new();
+    for _ in 0..4 {
+        wire.extend([0, 0]);
+        prefix(&mut wire, 128, 127, data.len());
+        wire.extend_from_slice(&data);
+    }
+    let tail = 65536 - wire.len() - 5;
+    wire.extend([0, 0]);
+    prefix(&mut wire, 0, 127, tail);
+    wire.extend(vec![0; tail]);
+    assert_eq!(wire.len(), 65536);
+    assert_eq!(Decoder::default().decode(Head, &wire).unwrap().len(), 5);
+    wire.push(0x82);
+    rejects(&wire, Limit);
+}
+
+#[test]
+fn sensitive_even_on_exact_matches() {
+    for name in [
+        "authorization",
+        "Proxy-Authorization",
+        "cookie",
+        "set-cookie",
+        ":method",
+    ] {
+        let mut item = field(name.as_bytes(), b"");
+        if name == ":method" {
+            item.value = b"GET".to_vec();
+            item.sensitive = true;
+        }
+        let wire = encode(Head, std::slice::from_ref(&item)).unwrap();
+        assert_eq!(wire[0] >> 4, 1);
+        item.sensitive = true;
+        assert!(Decoder::default().decode(Head, &wire).unwrap() == [item]);
+    }
+}
+
+#[test]
+fn all_static_and_binary_literals_round_trip() {
+    for (i, (name, value)) in STATIC.into_iter().enumerate() {
+        let mut decoder = Decoder::default();
+        let fields = decoder.decode(Head, &[129 + i as u8]).unwrap();
+        assert!(fields == [field(name, value)]);
+        let wire = encode(Head, &fields).unwrap();
+        let decoded = decoder.decode(Head, &wire).unwrap();
+        assert_eq!(decoded[0].name, name);
+        assert_eq!(decoded[0].value, value);
+        assert_eq!(decoder.used, 0);
+    }
+    let fields = [
+        field(&[0, 255], &(0..=255).collect::<Vec<_>>()),
+        field(b"", b""),
+    ];
+    assert!(
+        Decoder::default()
+            .decode(Head, &encode(Head, &fields).unwrap())
+            .unwrap()
+            == fields
+    );
+}
