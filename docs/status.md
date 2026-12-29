@@ -35,7 +35,7 @@ See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](p
 
 | Problem | Effect | State |
 | --- | --- | --- |
-| HTTP/2 is slower than hyper | With 100 streams 58–74 thousand small replies/s against at least 112 thousand, serial CPU/reply 1.4–2.0 times Tokio (four ARM hosts) | Compiled for tests only. See HTTP/2 output above |
+| HTTP/2 is slower than hyper | With 100 streams 58–74 thousand small replies/s against at least 112 thousand, serial CPU/reply 1.6–2.0 times that of hyper on Tokio (four ARM hosts) | Compiled for tests only. See HTTP/2 output above |
 | Uses that need care, limits still to come | See the page | [Design review](security-design.md) |
 | Inherited descriptors on macOS, permits of forgotten waiters | A child process can keep a socket. `mem::forget` on a waiting acquire loses its permit | Limits, see the [audit](security-runtime.md) |
 
