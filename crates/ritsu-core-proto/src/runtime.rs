@@ -2059,7 +2059,10 @@ impl Runtime {
         let threads = self.threads.drain(..).enumerate();
         let ended = threads.filter(|(one, _)| Some(*one) != own && !stuck.contains(one));
         closing::join(ended.filter_map(|(_, thread)| thread).collect(), deadline);
-        shared.exits.calls(deadline);
+        // One of these calls can have led to the destructor that this thread is in.
+        if !shared.exits.destroys_here() {
+            shared.exits.calls(deadline);
+        }
         stuck
     }
 }

@@ -205,12 +205,17 @@ extent and occupancy below `u32::MAX`. Slot identity, reuse and the actual
      That one is destroyed within, and `Ok` comes after both.
    - **Its destructor ends the runtime.** The task of that destructor is still
      listed and only this thread can end it. `Exits::destroy` notes the
-     thread, so `shutdown` and `shutdown_graceful` wait for the workers
-     only. The same exception holds on a worker of the runtime
+     thread, so `shutdown`, `shutdown_graceful` and Drop wait for the workers
+     only. That includes the thread that tells whoever waited for something of
+     the runtime, for which E4 waits otherwise. The same exception holds on a worker of the runtime
      (`a_task_can_end_its_own_runtime_without_a_grace`), where tasks can be in
      its queue and its hand.
    - **Drop** waits for the workers without a limit, but never for a thread
      outside. The future can then outlive the runtime until that thread goes on.
+
+   **Reviewed only:** an abort reaches `Shared::distribute` by the same
+   `Header::schedule` as a wake. If no thread can be started, the last worker
+   calls those who waited itself, and clears the roll of a task that this ends.
 
    A destructor that waits for another thread that shuts the runtime down
    without a limit still waits forever, as on a worker. That is a cycle in the

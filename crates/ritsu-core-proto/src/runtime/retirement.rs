@@ -8,9 +8,9 @@ use std::{
     future::{pending, poll_fn},
     sync::{
         atomic::{AtomicU32, AtomicUsize, Ordering::SeqCst},
-        mpsc, Arc,
+        mpsc, Arc, Mutex,
     },
-    task::Poll,
+    task::{Poll, Wake, Waker},
     thread,
     time::Duration,
 };
@@ -139,26 +139,31 @@ fn a_task_that_a_thread_outside_keeps_is_an_error_at_the_deadline() {
         |runtime| runtime.shutdown_graceful(Duration::ZERO, SHORT),
     ];
     for end in ends {
-        within(move || {
-            let runtime = runtime();
-            let gone = Arc::new(AtomicUsize::new(0));
-            let count = gone.clone();
-            let (task, handle) = held(&runtime, move || {
-                count.fetch_add(1, SeqCst);
-            });
-            // The workers have to leave within the limit, so this is not always the first try.
-            let error = end(runtime).unwrap_err();
-            assert_eq!(error.tasks, 1);
-            if error.workers.is_empty() {
-                assert_eq!(error.to_string(), "tasks left to threads outside: 1");
-            }
-            assert_eq!(gone.load(SeqCst), 0);
-            let shared = task.header().home.shared.clone();
-            shared.schedule(task);
-            assert_eq!(block_on(handle), Err(JoinError::Cancelled));
-            assert_eq!(gone.load(SeqCst), 1);
-        });
+        // A worker that has not left within the limit is named too. Then try again.
+        within(move || while !is_left_at_the_deadline(end) {});
     }
+}
+
+/// False if a worker was too slow to see it.
+fn is_left_at_the_deadline(end: fn(Runtime) -> Result<(), super::Stuck>) -> bool {
+    let runtime = runtime();
+    let gone = Arc::new(AtomicUsize::new(0));
+    let count = gone.clone();
+    let (task, handle) = held(&runtime, move || {
+        count.fetch_add(1, SeqCst);
+    });
+    let error = end(runtime).unwrap_err();
+    assert_eq!(error.tasks, 1);
+    assert_eq!(gone.load(SeqCst), 0);
+    let shared = task.header().home.shared.clone();
+    shared.schedule(task);
+    assert_eq!(block_on(handle), Err(JoinError::Cancelled));
+    assert_eq!(gone.load(SeqCst), 1);
+    if !error.workers.is_empty() {
+        return false;
+    }
+    assert_eq!(error.to_string(), "tasks left to threads outside: 1");
+    true
 }
 
 #[test]
@@ -206,6 +211,15 @@ fn a_drop_does_not_wait_for_a_thread_outside() {
     });
 }
 
+struct Schedules(Mutex<Option<Runnable<Header>>>);
+impl Wake for Schedules {
+    fn wake(self: Arc<Self>) {
+        let task = self.0.lock().unwrap().take().unwrap();
+        let shared = task.header().home.shared.clone();
+        shared.schedule(task);
+    }
+}
+
 /// A destructor on a thread outside ends the runtime. Its own task is still listed, and waiting for
 /// that would never end.
 #[test]
@@ -218,7 +232,7 @@ fn a_destructor_outside_can_end_the_runtime() {
         },
         drop,
     ];
-    for end in ends {
+    for (end, called) in ends.into_iter().flat_map(|end| [(end, false), (end, true)]) {
         within(move || {
             let runtime = runtime();
             let spawner = runtime.spawner();
@@ -234,8 +248,15 @@ fn a_destructor_outside_can_end_the_runtime() {
                 thread::yield_now();
             }
             give.send(runtime).unwrap();
-            spawner.shared().schedule(task);
-            ended.try_recv().unwrap();
+            if called {
+                // On the thread that tells whoever waited for something of the runtime.
+                let task = Mutex::new(Some(task));
+                let waker = Waker::from(Arc::new(Schedules(task)));
+                spawner.announce([waker].into_iter().collect());
+            } else {
+                spawner.shared().schedule(task);
+            }
+            ended.recv().unwrap();
         });
     }
 }
