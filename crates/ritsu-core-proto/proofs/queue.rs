@@ -13,14 +13,29 @@ fn main() {}
 verus! {
 broadcast use vstd::multiset::group_multiset_axioms;
 
-// Arbitrary other queues and in-flight hands are a frame. The count of
-// any candidate is preserved, in particular when initially exactly one.
-proof fn unique<T>(other: Multiset<T>, before: Multiset<T>, after: Multiset<T>, task: T)
-    requires before == after, other.add(before).count(task) == 1,
-    ensures other.add(after).count(task) == 1,
-        other.count(task) == 1 && after.count(task) == 0
-        || other.count(task) == 0 && after.count(task) == 1,
-{}
+// The owner of a hand is chosen by the pop, not by a premise. Frame all
+// other queues, groups and hands. Until the hand republishes the candidate,
+// no transfer of the remaining bag can make a second pop of it possible.
+fn acquire<T,R>(q:&mut Queue<T,R>, Ghost(rest):Ghost<Multiset<T>>, Ghost(t):Ghost<T>)
+    -> (r:Option<T>)
+    requires old(q).bag().add(rest).count(t) == 1,
+    ensures final(q).bag().add(rest).count(t) == if r == Some(t) { 0nat } else { 1nat },
+        r == Some(t) ==> final(q).bag().count(t) == 0 && rest.count(t) == 0,
+{
+    let r = q.pop();
+    assert(q.bag().count(t) + one(r).count(t) == old(q).bag().count(t));
+    r
+}
+
+fn no_replay<T,R>(q:&mut Queue<T,R>, Ghost(rest):Ghost<Multiset<T>>, Ghost(held):Ghost<T>)
+    -> (r:Option<T>)
+    requires old(q).bag().add(rest).count(held) == 0,
+    ensures r != Some(held), final(q).bag().add(rest).count(held) == 0,
+{
+    let r = q.pop();
+    assert(q.bag().count(held) + one(r).count(held) == old(q).bag().count(held));
+    r
+}
 
 fn transfer<T,R>(from:&mut Queue<T,R>, to:&mut Queue<T,R>, worker:usize, most:usize, half:bool)
     requires old(from).size() <= usize::MAX,
