@@ -113,6 +113,38 @@ fn an_owner_fires_in_order_and_never_early() {
 }
 
 #[test]
+fn eviction_notifies_readers_before_a_timer_can_block() {
+    struct Stop(mpsc::Sender<usize>, std::sync::Mutex<mpsc::Receiver<()>>);
+    impl Wake for Stop {
+        fn wake(self: Arc<Self>) {
+            self.0.send(2).unwrap();
+            self.1.lock().unwrap().recv_timeout(LIMIT).unwrap();
+        }
+    }
+    let (events, seen) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let own = owner();
+        let (socket, _peer) = pair();
+        let mut read = std::pin::pin!(byte(&socket));
+        let mut timer = Timer::after(HOUR);
+        own.run_until(async {
+            let reader = Waker::from(Arc::new(Note(events.clone(), 1)));
+            assert!(read
+                .as_mut()
+                .poll(&mut Context::from_waker(&reader))
+                .is_pending());
+            let stop = Waker::from(Arc::new(Stop(events, std::sync::Mutex::new(gate))));
+            assert!(!poll(&mut timer, &stop));
+        });
+    });
+    let first = seen.recv_timeout(LIMIT).unwrap();
+    release.send(()).unwrap();
+    worker.join().unwrap();
+    assert_eq!((first, seen.try_recv().unwrap()), (1, 2));
+}
+
+#[test]
 fn a_timer_survives_an_owner_that_leaves() {
     for unwind in [false, true] {
         let own = owner();
