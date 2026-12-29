@@ -3,6 +3,11 @@
 For current behavior, start with the specification:
 
 - [Worker placement, admission and shutdown](runtime.md)
+- [Driver and backend defaults](defaults.md)
+- [Worker-driven readiness](driver.md)
+- [Admission storage and JoinSet keys](storage.md)
+- [Checking concurrent operations](checking.md)
+- [Runtime and file soak](soak.md)
 - [Synchronization and channels](primitives.md)
 - [Who can take a channel turn](fair-queue.md)
 - [I/O and cancellation](io.md)
