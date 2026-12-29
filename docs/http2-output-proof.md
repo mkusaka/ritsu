@@ -75,3 +75,33 @@ server contribution after the base release. These are per-owner results
 under the [counter contract](tcb.md#http2-driver-replay), not an atomic
 snapshot or a proof of destructor execution on every path. In particular,
 a handed-off endpoint can outlive an empty driver. It still owns charges.
+
+## Credit and composition
+
+Both the first command and gathered successors run the same
+[selection](../crates/ritsu-http/src/h2/credit.rs). Given a count within the
+active suffix, refusal leaves the cursor and wire alone. Success appends
+exactly one frame and records one matching DATA commitment, including an
+empty end, or a zero debit for terminal HEADERS. Nonterminal HEADERS take
+no credit. A positive coalesced grant produces exactly one WINDOW_UPDATE
+for that key and amount. Short writes do not borrow the stream machine.
+
+`terminal_command` composes reservation, publication, dequeue, selection,
+`settle` and explicit refund for a nonempty terminal command, including a
+chained payload. Success implies the transport accepted precisely the old
+prefix plus this frame and flushed through its end. The client checks a
+single command under the adapter contracts, not general driver execution.
+The [stream proof](http2-proof.md) checks queue and window effects, but
+`writable` promises only the frame cap and zero on stale keys. The driver
+needs a bound by the exact queued suffix and both positive windows to
+prove that its commit cannot fail. A rejected commit still stops at the
+driver's existing invariant check. No proof here covers dispatch fairness,
+clock progress, application callbacks, allocation failure or unwind.
+
+## Replay evidence
+
+`pipeline::` still counts one write and one wait for 64 bytes, 66 writes
+(64 vectored) and 33 waits for 1 MiB, and 10 writes, 61 turns, 100 child
+wakes and 1,300 mailbox locks for 100 replies. These are test observations,
+not timings. The output root runs in `library-proofs`; `io-controls` calls
+[the negative controls](../scripts/h2-output-control.sh) from `sync-control.sh`.

@@ -128,6 +128,13 @@ those assumptions. Rust ownership, final Arc release, non-leaked futures,
 normal destructor calls and the bound on retained header capacity are not
 proved by the ledger.
 
+`Flow` records successful `Streams::commit` and nonzero `grant_coalesced`
+operations with their real keys and counts. Its adapter, command flags and
+`Key::id` mapping must be faithful. The driver must supply a live command,
+an admissible length and room for the frame. The split-window, half-window
+and empty-finish replays check examples; the stream contracts below do not
+establish these driver preconditions.
+
 ### HTTP/2 stream allocation and codec boundaries
 
 The [stream root](../crates/ritsu-http-proto/proofs/h2_streams.rs) supplies the

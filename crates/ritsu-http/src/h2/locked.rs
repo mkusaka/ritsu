@@ -42,6 +42,7 @@ pub(super) fn enqueue<T>(
     ensures packed(*final(q)),
         waiting(*old(q), *old(s)) == one(r) + waiting(*final(q), *final(s)),
         r.is_none() == (waiting(*old(q), *old(s)).len() == 0),
+        old(q)[0].is_none() ==> match *old(s) { Slot::Ready(item) => r == Some(item), _ => r.is_none() },
         *final(s) == if old(q)[0].is_none() && *old(s) is Ready { Slot::Sending } else { *old(s) },
 ))]
 pub(super) fn dequeue<T>(q: &mut [Option<T>; 2], s: &mut Slot<T>) -> Option<T> {

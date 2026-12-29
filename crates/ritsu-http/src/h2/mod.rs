@@ -10,6 +10,7 @@ use std::{
     task::{Context, Poll},
 };
 
+mod credit;
 pub(crate) mod driver;
 mod ledger;
 mod locked;
@@ -25,6 +26,15 @@ const FULL: Error = Error::EnhanceYourCalm;
 impl output::Payload for mail::Command {
     fn data(&self) -> &[u8] {
         &self.bytes
+    }
+}
+
+impl credit::Command for mail::Command {
+    fn headers(&self) -> bool {
+        self.headers
+    }
+    fn end(&self) -> bool {
+        self.end
     }
 }
 
@@ -221,18 +231,6 @@ impl<S: PollRead + PollWrite> Wire<S> {
 
     fn pending(&self) -> usize {
         output::pending(&self.codec, &self.payload)
-    }
-
-    fn data(&mut self, id: u32, cmd: mail::Command, offset: usize) {
-        output::data(
-            &mut self.codec,
-            &mut self.selected,
-            &mut self.payload,
-            id,
-            cmd.end,
-            cmd,
-            offset,
-        );
     }
 
     fn attempt(&mut self, cx: &mut Context<'_>) -> Result<Option<usize>, ()> {

@@ -1,5 +1,7 @@
 #![feature(proc_macro_hygiene)]
 use vstd::prelude::*;
+#[path = "../src/h2/credit.rs"]
+mod credit;
 #[path = "../src/h2/output.rs"]
 mod output;
 #[path = "../src/h2/slot.rs"]
@@ -42,21 +44,27 @@ fn poll<C: Batch, P: Payload, W: Transport>(c: &mut C, p: &mut Option<(P, usize)
 // Arbitrary polls after selection. A close can precede publication under
 // the lock, even after the driver claimed the byte offset. At the final
 // cut force teardown rather than assume a stalled transport makes progress.
-fn settle<T, C: Batch, P: Payload, W: Transport>(mut c: C, mut p: Option<(P, usize)>, io: &mut W,
+fn settle<T, C: Batch, P: Payload, W: Transport>(initial_c: C, initial_p: Option<(P, usize)>, io: &mut W,
     selected: u64, mut flushed: u64, end: u64, initial: Slot<T>, turns: usize,
     close_at: usize, race: bool) -> (success: bool)
-    requires valid(c, p), selected == accepted(*old(io)).len() + remaining(c, p).len(),
+    requires valid(initial_c, initial_p), selected == accepted(*old(io)).len() + remaining(initial_c, initial_p).len(),
         flushed == covered(*old(io)) <= accepted(*old(io)).len(),
         flushed < end <= selected, initial == Slot::Sending || initial == Slot::Closed,
-    ensures success ==> end <= covered(*final(io)),
+    ensures success ==> end <= covered(*final(io)) <= accepted(*final(io)).len(),
+        accepted(*final(io)).is_prefix_of(accepted(*old(io)) + remaining(initial_c, initial_p)),
+        success && end == selected ==> accepted(*final(io)) == accepted(*old(io)) + remaining(initial_c, initial_p),
         initial == Slot::Closed ==> !success,
 {
+    let mut c = initial_c;
+    let mut p = initial_p;
     let mut slot = initial;
+    let ghost wire = accepted(*io) + remaining(c, p);
     let mut receipt = Some(end);
     let mut i = 0;
     while i < turns
         invariant i <= turns, valid(c, p), receipt == Some(end),
-            selected == accepted(*io).len() + remaining(c, p).len(),
+            selected == wire.len(), wire == accepted(*io) + remaining(c, p),
+            wire == accepted(*old(io)) + remaining(initial_c, initial_p),
             flushed == covered(*io) <= accepted(*io).len(),
             slot == initial, slot == Slot::Sending || slot == Slot::Closed,
         decreases turns - i,
@@ -71,16 +79,61 @@ fn settle<T, C: Batch, P: Payload, W: Transport>(mut c: C, mut p: Option<(P, usi
             let r = slot.receipt();
             assert(r != Ok(false));
             assert(initial == Slot::Closed ==> r.is_err());
+            assert(accepted(*io).is_prefix_of(wire));
+            if end == selected { assert(accepted(*io) =~= wire); }
             return r.is_ok();
         }
         if i == close_at { break; }
         i += 1;
     }
+    assert(accepted(*io).is_prefix_of(wire));
     let _ = slot.close();
     slot.flush();
     let r = slot.receipt();
     assert(r.is_err());
     false
+}
+
+// A terminal command through the actual queue, both wire layouts, any
+// number of short polls, and resolution. No credit operation during retry.
+fn terminal_command<C: Batch, P: credit::Command, K: Copy, S: credit::Flow<K>, W: Transport, A: Counter>(
+    mut c: C, item: P, key: K, streams: &mut S, io: &mut W,
+    server: &mut A, used: &mut A, queued: &mut A, limit: usize,
+    mut selected: u64, flushed: u64, turns: usize, close_at: usize, race: bool) -> (success: bool)
+    requires prefix(c).len() == 0, selected == accepted(*old(io)).len(),
+        flushed == covered(*old(io)) <= selected, selected + 9 + bytes(item).len() <= u64::MAX,
+        credit::terminal(item), 0 < bytes(item).len() <= 16384,
+        net(*old(server)) >= 0, net(*old(used)) >= 0, net(*old(queued)) >= 0,
+    ensures net(*final(server)) == net(*old(server)), net(*final(used)) == net(*old(used)),
+        net(*final(queued)) == net(*old(queued)),
+        ({
+            let n = bytes(item).len() as usize;
+            let wire = accepted(*old(io)) + credit::frame(item, 0, key, n);
+            let before = credit::debits::<S,K>(*old(streams));
+            let after = credit::debits::<S,K>(*final(streams));
+            let debit: u32 = if credit::headers(item) { 0 } else { n as u32 };
+            &&& after == before.push((key, debit, true)) || (!success && after == before)
+            &&& accepted(*final(io)).is_prefix_of(wire)
+            &&& success ==> accepted(*final(io)) == wire && covered(*final(io)) == wire.len()
+        }),
+{
+    let n = item.data().len();
+    let Some(mut charge) = ledger::reserve(server, used, queued, limit, n, true) else { return false; };
+    let mut q = [None, None];
+    let mut slot = Slot::Empty;
+    let r = locked::enqueue(&mut q, &mut slot, item, true);
+    assert(r.is_ok());
+    let mut cmd = locked::dequeue(&mut q, &mut slot);
+    assert(cmd == Some(item));
+    let mut payload = None;
+    let mut pos = 0;
+    let choice = credit::select(&mut c, &mut payload, &mut selected, streams, (key,n), &mut cmd, &mut pos);
+    let ok = if choice.is_ok() {
+        assert(choice == Ok(Some(true)) && cmd.is_none());
+        settle(c, payload, io, selected, flushed, selected, slot, turns, close_at, race)
+    } else { false };
+    ledger::shrink(server, used, queued, &mut charge, 0);
+    ok
 }
 
 spec fn sum(q: Seq<Amount>, output: bool) -> int
