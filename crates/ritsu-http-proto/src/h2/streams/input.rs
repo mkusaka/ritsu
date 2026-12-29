@@ -113,7 +113,13 @@ impl Streams {
             Payload::Priority | Payload::StreamError(frame::Error::FrameSize) => {
                 self.rates.pay(Cost::Priority, self.now)?;
                 if matches!(f.payload, Payload::StreamError(_)) {
-                    return self.reject(id, Error::FrameSize);
+                    // §5.4.1 permits escalation: an idle stream cannot carry
+                    // RST_STREAM. On a retired ID perform §5.1 minimal work.
+                    return match self.active(id) {
+                        Err(_) => Err(Error::FrameSize),
+                        Ok(None) => Ok(Action::None),
+                        Ok(Some(_)) => self.reject(id, Error::FrameSize),
+                    };
                 }
             }
             Payload::PriorityUpdate(target, _) => {

@@ -258,6 +258,19 @@ fn continuation_limits_and_deadlines() {
 }
 
 #[test]
+fn malformed_priority_never_resets_an_idle_or_retired_id() {
+    use crate::h2::frame::Error::FrameSize;
+    let bad = || Payload::StreamError(FrameSize);
+    for id in [1, 2] {
+        assert_eq!(Streams::new(0).feed(id, 0, bad()), Err(Error::FrameSize));
+    }
+    let mut s = Streams::new(0);
+    s.open(1, false);
+    assert_eq!(s.feed(1, 0, bad()), Ok(Action::Reset(1, Error::FrameSize)));
+    assert_eq!(s.feed(1, 0, bad()), Ok(Action::None));
+}
+
+#[test]
 fn priority_ids_and_active_bound() {
     let mut s = Streams::new(0);
     for id in (1..200).step_by(2) {
@@ -318,6 +331,35 @@ fn resets_ack_and_control_budgets() {
     s.feed(0, 1, Payload::SettingsAck).unwrap();
     s.settings_written();
     assert_eq!(s.tick(19999), Err(Error::SettingsTimeout));
+}
+
+#[test]
+fn charged_events_share_their_wire_buckets() {
+    for limit in [8, 16, 256, 4096] {
+        for refill in [false, true] {
+            let mut s = Streams::new(0);
+            s.open(1, false);
+            for i in 0..=limit {
+                if i == limit && refill {
+                    s.tick(1000).unwrap();
+                }
+                let a = match (limit, i % 3) {
+                    (8, 0) => s.settings(&[INITIAL]),
+                    (8, _) => s.feed(0, 1, Payload::SettingsAck),
+                    (16, _) => s.feed(0, (i % 2) as u8, Payload::Ping([0; 8])),
+                    (256, 0) => s.feed(1, 0, Payload::Priority),
+                    (256, _) => s.feed(0, 0, Payload::PriorityUpdate(3, &[])),
+                    (_, 0) => s.feed(1, 0, Payload::Data(b"")),
+                    (_, 1) => s.feed(0, 0, Payload::WindowUpdate(255)),
+                    _ => s.feed(1, 0, Payload::Skipped(0xff)),
+                };
+                assert_eq!(
+                    a.err(),
+                    (i == limit && !refill).then_some(Error::EnhanceYourCalm)
+                );
+            }
+        }
+    }
 }
 
 #[test]
