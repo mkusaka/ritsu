@@ -34,6 +34,11 @@ pub type Buffer = Vec<epoll::Event>;
 impl Queue {
     // Only the lookout observes children. Level triggering covers full batches.
     pub fn observe(&self, child: &Self, key: u64, add: bool) {
+        // Miri supports eventfd but not an epoll fd as an event source.
+        // Keep fetching stalled shards on every scan, as in the models.
+        if cfg!(miri) {
+            return;
+        }
         if add {
             epoll::add(
                 &self.epoll,
