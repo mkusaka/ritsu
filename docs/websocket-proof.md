@@ -39,7 +39,7 @@ flush and offset handling. Ordering at load is a separate obligation.
 
 ### Accepted frames and replies
 
-[The session client](../crates/ritsu-ws/proofs/session.rs) runs the
+[The session client](../crates/ritsu-ws/proofs/ws_session.rs) runs the
 [production transitions](../crates/ritsu-ws/src/outgoing.rs), including
 `Encoder::encode`, on arbitrary histories. `receive` checks the input
 premise of `apply` directly with `Decoder::decode`. `history` starts with
