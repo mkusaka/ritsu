@@ -92,7 +92,9 @@ fn alpn_selects_the_version() {
             let server = async {
                 let (stream, _) = listener.accept().await.unwrap();
                 let stream = acceptor(&ca, spoken).accept(stream).await.unwrap();
-                serve(stream, &executor).await.unwrap();
+                // The client leaves as soon as it has the answer, which it checks. The last
+                // write of the server can then fail.
+                let _ = serve(stream, &executor).await;
             };
             let client = async {
                 let stream = TcpStream::connect(addr).await.unwrap();
