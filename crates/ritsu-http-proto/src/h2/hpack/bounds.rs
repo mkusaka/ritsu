@@ -196,10 +196,59 @@ fn accumulate(n: usize, digit: u64, place: u64) -> Option<usize> {
     n.checked_add(part as usize)
 }
 
+#[cfg(verus_only)]
+verus! {
+    // Mathematical place value of the digit at wire offset i (prefix at zero).
+    pub open spec fn weight(i: nat) -> nat
+        decreases i,
+    {
+        if i <= 1 { 1 } else { 128 * weight((i - 1) as nat) }
+    }
+
+    pub open spec fn digits(s: Seq<u8>, i: nat, n: nat) -> Option<(usize, usize)>
+        decreases 10 - i,
+    {
+        if i >= 10 || i >= s.len() {
+            None
+        } else {
+            let b = s[i as int];
+            let sum = n + (b & 127u8) as nat * weight(i);
+            if sum > usize::MAX {
+                None
+            } else if b < 128 {
+                Some((sum as usize, (i + 1) as usize))
+            } else {
+                digits(s, i + 1, sum)
+            }
+        }
+    }
+
+    pub open spec fn parsed(s: Seq<u8>, mask: u8) -> Option<(usize, usize)> {
+        if s.len() == 0 {
+            None
+        } else if s[0] & mask == mask {
+            digits(s, 1, mask as nat)
+        } else {
+            Some(((s[0] & mask) as usize, 1usize))
+        }
+    }
+
+    proof fn weight_fits(i: nat)
+        requires 1 <= i <= 10,
+        ensures weight(i) <= u64::MAX,
+    {
+        assert(weight(10) == 9223372036854775808nat) by (compute);
+        assert(weight(i) <= weight(10)) by {
+            reveal_with_fuel(weight, 11);
+        }
+    }
+}
+
 // At most nine base-128 digits after the prefix. Reject arithmetic that
 // would not fit the host even when the caller subsequently checks a limit.
 #[cfg_attr(verus_only, verus_spec(r =>
-    ensures r.is_some() ==> 1 <= r.unwrap().1 <= 10 && r.unwrap().1 <= input.len(),
+    ensures r == parsed(input@, mask),
+        r.is_some() ==> 1 <= r.unwrap().1 <= 10 && r.unwrap().1 <= input.len(),
 ))]
 pub(super) fn integer(input: &[u8], mask: u8) -> Option<(usize, usize)> {
     if input.is_empty() {
@@ -213,9 +262,16 @@ pub(super) fn integer(input: &[u8], mask: u8) -> Option<(usize, usize)> {
     let mut place = 1u64;
     #[cfg_attr(verus_only, verus_spec(
         invariant 1 <= i <= 10, i <= input.len(),
+            place == weight(i as nat),
+            parsed(input@, mask) == digits(input@, i as nat, n as nat),
         decreases 10 - i,
     ))]
     while i < 10 && i < input.len() {
+        #[cfg(verus_only)]
+        proof! {
+            weight_fits(i as nat + 1);
+            assert(weight(i as nat + 1) == 128 * place);
+        }
         let byte = input[i];
         let digit = (byte & 127) as u64;
         n = accumulate(n, digit, place)?;
