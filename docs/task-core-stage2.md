@@ -1,7 +1,6 @@
 # Plan: the new core replaces the present one
 
-The owner wants the change in one go, without a time in which `ritsu` has two cores. This page is the plan. **Nothing of it is built, and the
-owner is asked once more directly before the [replacement](#the-replacement) itself.** The earlier plan, both cores behind a feature, is in the history of this page.
+The owner wants the change in one go, without a time in which `ritsu` has two cores. This page is the plan. **Preparation has started. The owner is asked once more directly before the [replacement](#the-replacement) itself.** The earlier plan, both cores behind a feature, is in the history of this page.
 What its [trial](#what-the-trial-showed) found still holds.
 
 **No reason was found why it cannot work.** One question is larger than the others: the new core has no driver for a thread without a
@@ -25,8 +24,8 @@ None of these changes what a user of `ritsu` gets. Steps 1 to 4 do not depend on
 
 | Step | What | Done when |
 | --- | --- | --- |
-| 1. Tests that name no worker | `spawn_on`, `outstanding_on` and work stealing go out of every test that asks for something else. The 28 that ask only about the present design [say so](#what-the-trial-showed) already | The rest passes on the prototype through its test shim |
-| 2. Callers use what both cores offer | The demo loses its options for the driver and stealing. **`HyperExecutor::on_worker` and HTTP `serve` keep `spawn_on`,** because without it they would be slower until the replacement. On the new core it is a plain `spawn` | No other caller outside of `ritsu` names a worker or an `IoDriver` |
+| 1. Tests that name no worker | Tests use ordinary submission and total counts unless they check a placement API or the present scheduler or driver. [Present-core cases](#what-the-trial-showed) stay beside portable checks. | Run the portable tests through the prototype shim. It currently includes only selected files, not the whole runtime suite. |
+| 2. Callers use what both cores offer | The demo uses the runtime defaults for I/O and stealing. HTTP `serve` already uses `JoinSet::spawn_wait`. Only `HyperExecutor::on_worker` still needs `spawn_on`; it becomes plain `spawn` at replacement. | No other application caller selects a worker or an `IoDriver`. The stress and duplex tests still exercise both drivers, and measuring programs keep their controls. |
 | 3. Missing features in the prototype | A shutdown that lets tasks finish and one that does not wait. Its sockets get `PollState`, `into_inner` and `SocketBuilder` | The tests of `ritsu` for them pass on it |
 | 4. **`LocalExecutor`, and a foreign `block_on`. Open** | See [below](#open-a-thread-without-a-runtime) | No operation there is slower than on the present core |
 | 5. Move the files | `ritsu-core-proto/src` goes to `ritsu/src/core`, 9,200 lines. `ritsu` does not name them yet. The old crate stays as a [shell](#what-moves) that compiles them for its tests, Loom and Shuttle | Paths only. No proof, count or test changes |
@@ -78,7 +77,7 @@ One range of commits, pushed together, green at its end. `git revert` of the ran
 | Driver on Linux and macOS | kqueue, linux, parked, parker, edge, readiness, worker, deadlines, the thread for timers. 1,021 are unit tests | 4,843 |
 | Proofs | Of 403 files 42 read a deleted one, 9,989 lines. 21 of them read nothing else and go. **The other 21 need a look each,** as some are about buffers, files and permits | 5,787 at least |
 | Scripts | vacancy-proof.py, drive-proof.py, driver-token.py, subscription.py, dispatch-cuts.py, shutdown-proof.py. Parts of temporal.sh, e2e.sh, sync-control.sh, buffer-control.sh, slot-control.sh | |
-| Suites of CI | The second one of a pair that only differs in the driver: stress-worker or stress-thread, demo-worker or demo-reactor. worker-stress and worker-tcp. Together up to 16 minutes of work | |
+| Suites of CI | One of stress-worker or stress-thread, plus worker-stress and worker-tcp. Keep demo-2 and demo-4: they vary server size, not driver | |
 | Features | `inline-readiness` | |
 | Tests | Eight files about drivers and stealing, 38 tests, and all others that say "Present core only" | |
 | Measuring programs in `perf` | Those that compare drivers, stealing or affinity. Their results stay | |
