@@ -118,6 +118,16 @@ buffered data. `owned_data_keeps_the_exact_suffix_through_short_writes_and_reset
 `interrupted_write_and_short_final_goaway_keep_the_exact_suffix` and
 `receipt_trace_matches_flushed_prefix` exercise these boundaries.
 
+The output ledger counts successful additions and subtractions by this
+owner, not simultaneous observations of three atomics. `Counter` relies on
+`try_update` installing just the successful checked total and `fetch_sub`
+subtracting once on the same account. `concurrent_growth_cannot_overbook`,
+`d3_charge_one_hundred_full_heads_and_refuse_at_both_limits` and
+`split_data_moves_the_read_page_and_preserves_the_next_frame` exercise
+those assumptions. Rust ownership, final Arc release, non-leaked futures,
+normal destructor calls and the bound on retained header capacity are not
+proved by the ledger.
+
 ### HTTP/2 stream allocation and codec boundaries
 
 The [stream root](../crates/ritsu-http-proto/proofs/h2_streams.rs) supplies the

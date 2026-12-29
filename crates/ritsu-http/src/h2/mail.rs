@@ -18,7 +18,8 @@ use std::sync::{
     Arc, Mutex,
 };
 
-pub(super) const MIB: usize = 1 << 20;
+use ledger::Counter;
+pub(super) use ledger::MIB;
 // Wire buffers, stream tables, control queue and one bounded HPACK decode.
 pub(super) const BASE: usize = 448 * 1024;
 pub(super) const HEAD: usize = 256 * 1024;
@@ -30,12 +31,16 @@ impl Default for Server {
         Self(AtomicUsize::new(0), 512 * MIB)
     }
 }
-fn claim(counter: &AtomicUsize, n: usize, limit: usize) -> bool {
-    counter
-        .try_update(Relaxed, Relaxed, |used| {
-            used.checked_add(n).filter(|&total| total <= limit)
-        })
-        .is_ok()
+struct Tally<'a>(&'a AtomicUsize);
+impl Counter for Tally<'_> {
+    fn claim(&mut self, n: usize, limit: usize) -> bool {
+        self.0
+            .try_update(Relaxed, Relaxed, |used| ledger::add(used, n, limit))
+            .is_ok()
+    }
+    fn release(&mut self, n: usize) {
+        self.0.fetch_sub(n, Relaxed);
+    }
 }
 pub(crate) struct Budget {
     server: Arc<Server>,
@@ -67,7 +72,7 @@ impl Budget {
         Self::admit(server, bytes)
     }
     fn admit(server: Arc<Server>, bytes: usize) -> Option<Arc<Self>> {
-        if bytes > 16 * MIB || !claim(&server.0, bytes, server.1) {
+        if bytes > 16 * MIB || !Tally(&server.0).claim(bytes, server.1) {
             return None;
         }
         Some(Arc::new(Self {
@@ -87,44 +92,38 @@ impl Budget {
         self.signalled.swap(false, Acquire);
     }
     pub(crate) fn reserve(self: &Arc<Self>, n: usize, output: bool) -> Option<Charge> {
-        if !claim(&self.server.0, n, self.server.1) {
-            return None;
-        }
-        if !claim(&self.used, n, 16 * MIB) {
-            self.server.0.fetch_sub(n, Relaxed);
-            return None;
-        }
-        let mut charge = Charge {
-            budget: self.clone(),
+        let amount = ledger::reserve(
+            &mut Tally(&self.server.0),
+            &mut Tally(&self.used),
+            &mut Tally(&self.output),
+            self.server.1,
             n,
-            output: false,
-        };
-        if output && !claim(&self.output, n, MIB) {
-            return None;
-        }
-        charge.output = output;
-        Some(charge)
+            output,
+        )?;
+        Some(Charge {
+            budget: self.clone(),
+            amount,
+        })
     }
 }
 impl Drop for Budget {
     fn drop(&mut self) {
-        self.server.0.fetch_sub(*self.used.get_mut(), Relaxed);
+        Tally(&self.server.0).release(*self.used.get_mut());
     }
 }
 pub(crate) struct Charge {
     budget: Arc<Budget>,
-    n: usize,
-    output: bool,
+    amount: ledger::Amount,
 }
 impl Charge {
     fn shrink(&mut self, n: usize) {
-        let delta = self.n - n;
-        self.n = n;
-        self.budget.used.fetch_sub(delta, Relaxed);
-        self.budget.server.0.fetch_sub(delta, Relaxed);
-        if self.output {
-            self.budget.output.fetch_sub(delta, Relaxed);
-        }
+        ledger::shrink(
+            &mut Tally(&self.budget.server.0),
+            &mut Tally(&self.budget.used),
+            &mut Tally(&self.budget.output),
+            &mut self.amount,
+            n,
+        );
     }
 }
 impl Drop for Charge {
@@ -212,9 +211,7 @@ impl State {
             self.pages.clear();
             return Err(());
         };
-        let mut page = std::mem::replace(buf, vec![0; PAGE]);
-        page.truncate(len);
-        self.pages.push_back((page, charge));
+        ledger::install(&mut self.pages, buf, vec![0; PAGE], len, charge);
         self.eof = end;
         Ok(())
     }

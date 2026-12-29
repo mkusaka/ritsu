@@ -11,6 +11,7 @@ use std::{
 };
 
 pub(crate) mod driver;
+mod ledger;
 mod locked;
 pub(crate) mod mail;
 mod output;

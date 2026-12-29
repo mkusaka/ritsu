@@ -56,3 +56,22 @@ async driver supplies the right stream's end, calls close on every exit or
 reacquires the same state after a notification. `close_between_last_write_and_flush_never_reports_success`
 checks reset after protocol retirement, connection error, pending send drop
 and driver drop. The Loom test covers one locked race, not the driver loop.
+
+## Budget lifetime
+
+[Ledger](../crates/ritsu-http/src/h2/ledger.rs) checks the actual update
+closure, three-stage reservation and rollback, shrink and page handoff.
+A failed attempt leaves each account untouched or with one matched pair.
+On success each participating account has exactly one new charge. Shrink
+subtracts only the difference on those same accounts, including when the
+new size is zero. A failed output claim now rolls back explicitly through
+that step before constructing the Arc owner. The counter order is unchanged.
+
+`account` runs arbitrary reservation and shrink sequences, maintains the
+sum of live amounts and returns them in reverse order. `handover` follows
+one full charge through page replacement, truncation and removal. `teardown`
+shows zero queued bytes, just the base while the budget exists, and zero
+server contribution after the base release. These are per-owner results
+under the [counter contract](tcb.md#http2-driver-replay), not an atomic
+snapshot or a proof of destructor execution on every path. In particular,
+a handed-off endpoint can outlive an empty driver. It still owns charges.

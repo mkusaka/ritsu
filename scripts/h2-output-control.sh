@@ -9,7 +9,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/proofs" "$tmp/src/h2"
 cp "$root" "$tmp/proofs/"
 src=crates/ritsu-http/src/h2
-cp "$src"/{output,locked,slot}.rs "$tmp/src/h2/"
+cp "$src"/{output,locked,slot,ledger}.rs "$tmp/src/h2/"
 reject() {
     local copy=$tmp/src/h2/$1.rs
     python3 scripts/mutate.py "$src/$1.rs" "$copy" "$2" "$3"
@@ -34,3 +34,10 @@ reject locked 'let mut next = q[1].take();' 'let mut next = None;' 'packed(*fina
 reject slot 'Self::Flushed => Ok(true)' 'Self::Flushed | Self::Sending => Ok(true)' 'r == Ok(true)'
 reject slot 'let mut old = Self::Closed;' 'let mut old = Self::Empty;' '*final(self) == Self::Closed'
 reject slot 'if matches!(self, Self::Sending)' 'if !matches!(self, Self::Empty)' '*final(self) == if *old(self)'
+reject ledger 'if total <= limit' 'if total < limit' 'r.is_some() == (used + n <= limit)'
+reject ledger 'server.release(n);' 'server.release(0);' 'transaction(*old(server)'
+reject ledger '16 * MIB' '17 * MIB' 'transaction(*old(used)'
+reject ledger 'shrink(server, used, queued, &mut amount, 0);' 'amount.n = 0;' 'transaction(*old(server)'
+reject ledger 'queued.release(delta);' 'queued.release(0);' 'refunds(*final(queued))'
+reject ledger 'amount.n = n;' 'amount.n = 0;' 'final(amount).n == n'
+reject ledger 'pages.push_back((replacement, charge));' 'pages.push_front((replacement, charge));' 'final(pages)@.drop_last()'

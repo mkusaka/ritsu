@@ -6,6 +6,9 @@ mod output;
 mod slot;
 #[path = "../src/h2/locked.rs"]
 mod locked;
+#[path = "../src/h2/ledger.rs"]
+mod ledger;
+use ledger::{Amount, Counter, net};
 use slot::Slot;
 use output::*;
 fn main() {}
@@ -78,6 +81,88 @@ fn settle<T, C: Batch, P: Payload, W: Transport>(mut c: C, mut p: Option<(P, usi
     let r = slot.receipt();
     assert(r.is_err());
     false
+}
+
+spec fn sum(q: Seq<Amount>, output: bool) -> int
+    decreases q.len(),
+{
+    if q.len() == 0 { 0 } else {
+        sum(q.drop_last(), output) + if !output || q.last().output { q.last().n as int } else { 0 }
+    }
+}
+
+proof fn nonnegative(q: Seq<Amount>, output: bool)
+    ensures sum(q, output) >= 0,
+    decreases q.len(),
+{
+    if q.len() > 0 { nonnegative(q.drop_last(), output); }
+}
+
+// Execute any number of reservations with optional immediate shrink, then
+// discharge each surviving owner. Failed attempts can occur at any counter.
+fn account<C: Counter>(server: &mut C, used: &mut C, queued: &mut C, limit: usize,
+    requests: &[(usize, bool, usize)])
+    requires net(*old(server)) >= 0, net(*old(used)) >= 0, net(*old(queued)) == 0,
+    ensures net(*final(server)) == net(*old(server)), net(*final(used)) == net(*old(used)), net(*final(queued)) == 0,
+{
+    let mut live: Vec<Amount> = Vec::new();
+    let mut i = 0;
+    while i < requests.len()
+        invariant i <= requests.len(), net(*old(server)) >= 0, net(*old(used)) >= 0,
+            net(*server) == net(*old(server)) + sum(live@, false),
+            net(*used) == net(*old(used)) + sum(live@, false),
+            net(*queued) == sum(live@, true),
+        decreases requests.len() - i,
+    {
+        proof { nonnegative(live@, false); nonnegative(live@, true); }
+        let (n, output, keep) = requests[i];
+        if let Some(mut a) = ledger::reserve(server, used, queued, limit, n, output) {
+            if keep < n { ledger::shrink(server, used, queued, &mut a, keep); }
+            let ghost prior = live@;
+            live.push(a);
+            assert(live@.drop_last() =~= prior);
+        }
+        i += 1;
+    }
+    while live.len() > 0
+        invariant net(*old(server)) >= 0, net(*old(used)) >= 0,
+            net(*server) == net(*old(server)) + sum(live@, false),
+            net(*used) == net(*old(used)) + sum(live@, false),
+            net(*queued) == sum(live@, true),
+        decreases live.len(),
+    {
+        let ghost prior = live@;
+        let mut a = live.pop().unwrap();
+        assert(live@ =~= prior.drop_last());
+        proof { nonnegative(live@, false); nonnegative(live@, true); }
+        ledger::shrink(server, used, queued, &mut a, 0);
+    }
+}
+
+fn handover<C: Counter>(server: &mut C, used: &mut C, queued: &mut C, limit: usize,
+    buf: &mut Vec<u8>, replacement: Vec<u8>, len: usize)
+    requires net(*old(server)) >= 0, net(*old(used)) >= 0, net(*old(queued)) >= 0,
+        len <= old(buf).len() == 16384, replacement.len() == 16384,
+    ensures net(*final(server)) == net(*old(server)), net(*final(used)) == net(*old(used)),
+        net(*final(queued)) == net(*old(queued)),
+{
+    let mut pages = std::collections::VecDeque::new();
+    if let Some(a) = ledger::reserve(server, used, queued, limit, 16384, false) {
+        ledger::install(&mut pages, buf, replacement, len, a);
+        let (page, mut held) = pages.pop_front().unwrap();
+        assert(page@ == old(buf)@.take(len as int) && held.n == 16384);
+        ledger::shrink(server, used, queued, &mut held, 0);
+        assert(pages@.len() == 0);
+    }
+}
+
+fn teardown<C: Counter>(server: &mut C, used: &mut C, queued: &mut C, base: usize, limit: usize,
+    requests: &[(usize, bool, usize)])
+    requires net(*old(server)) == base, net(*old(used)) == base, net(*old(queued)) == 0,
+    ensures net(*final(server)) == 0, net(*final(used)) == base, net(*final(queued)) == 0,
+{
+    account(server, used, queued, limit, requests);
+    server.release(base);
 }
 
 fn abandon<T>(mut q: [Option<T>; 2], mut slot: Slot<T>, item: T)
