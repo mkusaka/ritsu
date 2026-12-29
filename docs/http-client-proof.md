@@ -1,0 +1,28 @@
+# HTTP/1.1 client and pool obligations
+
+The reuse gate is shared by direct sends and pool returns. A clean local
+snapshot does not certify future socket silence. HTTP/1.1 has no response
+identifier: binding also requires a peer that answers in order and sends
+nothing unsolicited after the idle probe.
+
+| Property | Production functions | Evidence and scope | Consequence of failure |
+| --- | --- | --- | --- |
+| One outstanding exchange; close admission before writing and through cancellation or head failure | `transact`, `next_head`, `leave` | Tested: cancellation, timeouts, invalid requests; async ordering open | A prior response can answer a new request |
+| No reuse before final persistent head, complete flushed upload, body end including trailers and empty input | `is_reusable`, `read`, `finish_request`, `ClientResponse::drop` | Tested: multiple framings and early responses; decoder and upload observations assumed | Unread bytes can cross borrowers |
+| Exclude stale input, errors, upgrades and tunnels | `check_idle`, `is_stale`, `exchange`, `leave` | Tested: stray bytes and closed idle sockets; transport and ownership assumed | Protocol bytes can enter the response parser |
+| No Authorization, Cookie, Proxy-Authorization or original body across origins | `follow`, `is_preference`, `describes_content` | Tested: cross-origin redirects; origin and header classification assumed | Another server can read secrets |
+| No unsafe repeat | `exchange`, `transact`, `follow` | Tested: unanswered idempotent retry; redirect policy separate | Duplicate side effects |
+| One borrower, matching origin, live at checkout | `take`, `put`, `update`, `exchange` | Tested: reuse, expiry and replacement; mutex, clock and connector assumed | Wrong-origin delivery or stale connection |
+| Conserve permits, open slots and notify eligible waiters on every exit | `acquire`, `open`, `Opened::drop`, `ClientResponse::drop` | Tested: queued requests, cancellation, timeouts and failures; semaphore and Drop assumed | Resource exhaustion or stranded waiters |
+| Dot-free, idempotent target path and no CR, LF, NUL or space anywhere in target | `Url::parse`, `join`, `normal`, `dots`, `remove_dots` | Tested: URL and reference examples; string operations assumed | Path confusion or malformed request line |
+
+## Open composition obligations
+
+- **Response binding and cancellation.** Verus does not check the suspended futures in `transact`, `receive` and `read_body`. Connect each suspension and drop to a checked exchange step, with a byte consumption contract for the [framing decoder](http-framing.md), including trailer termination, and a completion contract for `Upload` and `Transport`. Track accepted upgrades as ownership transfers, not HTTP returns. Cancellation before writing need not retire a clean idle connection; a cancelled body read can resume, not skip the body.
+- **Redirect isolation.** `Headers::retain` runs closures over names and `Url::join` supplies the next origin. Prove the case-insensitive allowlist excludes all three names, then lift deletion and empty-body replacement over the redirect loop with remaining hops as rank.
+- **No unsafe repeat.** A replayable body is not evidence of an idempotent method. Relate the received-byte flag and close classification to a single fresh retry on the same origin. Establish a separate policy for method-preserving same-origin redirects before claiming no repeat beyond transport retries.
+- **Pool ownership and freshness.** The locked origin map and age-ordered deques have no checked refinement. Index each entry by stream identity, prove removal transfers unique ownership after expiry at the sampled instant, then require the nonblocking probe before use. No probe guarantees a later write will succeed.
+- **Capacity and wake.** Origin and total permits span two awaits; open accounting also spans eviction, connection establishment and destruction outside the lock. Attach a linear permit to each partial acquisition and a separate token to `Opened`, then check cancellation, transfer and release against a semaphore wake contract. Notification is not eventual scheduling.
+- **URL normal form.** The iterator stack, encoded-dot classifier and string join have no byte-sequence contract here. Prove a slash-separated stack invariant (including empty and trailing segments), show a second pass leaves it unchanged and the query untouched, then compose graphic-byte validation with every parse and join exit.
+
+Assume successful allocation, standard collection and string semantics, monotonic time, Rust ownership and destructor execution, correct connector identity, cancellation-safe stream operations and conforming user callbacks. Tests in `tests/client.rs` and `src/url.rs` sample executions, not all schedules or inputs.
