@@ -153,13 +153,17 @@ replace the oldest.
 | `server_close_timeout` | 1 s | A client that waits for the server to close the stream |
 
 `message_timeout` stops a peer that keeps up to 16 MiB of an unfinished message and
-sends a byte now and then. Neither progress nor pings between fragments extend it. Only
-time in which `recv` waits for input counts, over all calls, also dropped ones. So an
-application that pauses takes nothing from the peer. At the default, a message of 16 MiB
+sends a byte now and then. Neither progress nor pings between fragments extend it. It
+counts the time in which `recv` waits for input and in which a blocked `send` reads
+ahead, over all calls, also dropped ones. So an application that pauses takes nothing
+from the peer. If the limit passes during a `send`, that fails with `Error::Closed` and
+the next `recv` reports `Error::MessageTimeout`. With a `read_ahead` of zero a `send` reads
+nothing and the time stands still. At the default, a message of 16 MiB
 needs about 56 KB/s. Raise the limit for larger messages or slower peers, or lower
-`max_message`. Like `idle_timeout` it does not apply during a blocked `send`, which
-has no limit in total as long as the peer takes some bytes. Put `ritsu::time::timeout`
-around `send` if that matters.
+`max_message`.
+
+A blocked `send` has no limit in total as long as the peer takes some bytes within each
+`send_timeout`. Put `ritsu::time::timeout` around `send` if that matters.
 
 The end of the connection for any reason also ends a blocked `Sender`. An error
 of `flush` means that a queued message was not handed over completely.

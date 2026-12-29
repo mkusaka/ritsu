@@ -474,6 +474,7 @@ fn each_message_has_its_own_time() {
         });
     }
 }
+
 #[test]
 fn input_does_not_extend_the_time_of_a_blocked_write() {
     enum Call {
@@ -542,4 +543,57 @@ fn input_does_not_extend_the_time_of_a_blocked_write() {
             }
         }
     }
+}
+
+#[test]
+fn a_blocked_send_does_not_keep_a_message_unfinished() {
+    for patience in [Duration::from_secs(9), Duration::from_millis(5)] {
+        let mut config = quiet();
+        config.message_timeout = Some(SHORT);
+        let (peer, mut socket) = server(SMALL, config);
+        let End { reader, mut writer } = peer;
+        run(async {
+            socket.queue(&BIG[..]).unwrap();
+            let drip = async {
+                Transfer::new(LARGE).write_all(&mut writer).await.unwrap();
+                loop {
+                    sleep(Duration::from_millis(10)).await;
+                    let mut more = Transfer::new(&b"\0"[..]);
+                    more.write_all(&mut writer).await.unwrap();
+                }
+            };
+            let send = async {
+                let sent = loop {
+                    // A dropped flush counts as well.
+                    if let Ok(result) = timeout(patience, socket.flush()).await {
+                        break result;
+                    }
+                };
+                assert!(matches!(sent, Err(Error::Closed)), "{sent:?}");
+                let received = socket.recv().await;
+                let ended = matches!(received, Err(Error::MessageTimeout));
+                assert!(ended, "{received:?}");
+            };
+            let end = timeout(Duration::from_secs(5), race(drip, send)).await;
+            assert!(end.is_ok(), "still waiting");
+        });
+        drop(reader);
+    }
+}
+
+#[test]
+fn a_send_that_does_not_read_takes_no_time_from_a_message() {
+    let mut config = quiet();
+    config.message_timeout = Some(4 * SHORT);
+    config.read_ahead = 0;
+    let (mut peer, mut socket) = server(SMALL, config);
+    run(async {
+        feed(&mut peer, LARGE).await;
+        let first = timeout(Duration::from_millis(5), socket.recv()).await;
+        assert!(first.is_err());
+        socket.queue(&BIG[..]).unwrap();
+        assert!(timeout(5 * SHORT, socket.flush()).await.is_err());
+        let (received, ()) = join(socket.recv(), feed(&mut peer, &BIG)).await;
+        assert_eq!(received.unwrap(), Some(Message::Binary(BIG.to_vec())));
+    });
 }

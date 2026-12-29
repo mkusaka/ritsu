@@ -77,7 +77,10 @@ pub struct Config {
     /// End the connection after waiting this long in total for the rest of a
     /// message that has begun. Neither progress nor control frames between its
     /// fragments extend it. Only the time in which a receive waits for input
-    /// counts, so an application that pauses takes nothing from the peer.
+    /// counts, and that of a blocked send that also reads, see
+    /// [`Self::read_ahead`]. So an application that pauses takes nothing from the
+    /// peer. Such a send then fails with [`Error::Closed`], and the next receive
+    /// reports [`Error::MessageTimeout`].
     /// 5 minutes by default and at least 1 millisecond. A message of 16 MiB, the
     /// default of [`Limits::max_message`], then needs about 56 KB/s. Raise it for
     /// larger messages or slower peers.
@@ -607,7 +610,8 @@ pub(crate) struct Inbound {
     ping_interval: Option<Duration>,
     idle_timeout: Option<Duration>,
     message_timeout: Option<Duration>,
-    /// How long receives waited for the rest of the current frame or message.
+    /// How long receives and blocked sends that read waited for the rest of the
+    /// current frame or message.
     waited: Duration,
     /// The final attempt after an expired deadline was made.
     probed: bool,
@@ -672,6 +676,21 @@ impl Inbound {
         }
     }
 
+    fn unfinished(&self) -> bool {
+        !self.decoder.is_idle()
+    }
+
+    fn reads_ahead(&self) -> bool {
+        self.inbox_bytes < self.read_ahead && self.ended.is_none()
+    }
+
+    /// Count the time of a blocked send for an unfinished message, unless the
+    /// send does not read.
+    pub(crate) fn clock(&mut self) -> Option<Stopwatch<'_>> {
+        let counts = self.unfinished() && self.reads_ahead();
+        counts.then(|| Stopwatch(&mut self.waited, Instant::now()))
+    }
+
     /// Take input on behalf of a blocked send, waiting until `end` for a single
     /// read. Return whether there was any.
     pub(crate) async fn read_ahead<R: AsyncRead>(
@@ -682,10 +701,7 @@ impl Inbound {
     ) -> bool {
         let mut progress = false;
         let mut may_read = true;
-        while self.inbox_bytes < self.read_ahead
-            && self.ended.is_none()
-            && matches!(out.phase(), Phase::Open)
-        {
+        while self.reads_ahead() && matches!(out.phase(), Phase::Open) {
             ritsu::coop::checkpoint().await;
             match self.step(out) {
                 Step::Message(message) => {
@@ -693,11 +709,25 @@ impl Inbound {
                     self.inbox.push_back(message);
                 }
                 Step::Again => {}
-                Step::NeedInput if !may_read => break,
                 Step::NeedInput => {
+                    // As in `advance`, a close has a deadline of its own.
+                    let limit = self.message_timeout.filter(|_| !out.closing);
+                    let expired = self.unfinished() && limit.is_some_and(|l| l <= self.waited);
+                    if expired && self.probed {
+                        self.ended = Some(Outcome::MessageTimeout);
+                        out.halt(Stop::Ended);
+                    }
+                    if !may_read || self.ended.is_some() {
+                        break;
+                    }
                     may_read = false;
-                    let read = self.input.read(reader);
-                    match timeout_at(end, unconstrained(read)).await {
+                    self.probed = expired;
+                    let result = {
+                        let start = self.unfinished().then(Instant::now);
+                        let _clock = start.map(|start| Stopwatch(&mut self.waited, start));
+                        timeout_at(end, unconstrained(self.input.read(reader))).await
+                    };
+                    match result {
                         Err(_) => break,
                         Ok(result) => self.received(result),
                     }
@@ -830,8 +860,8 @@ pub(crate) async fn receive<L: Link>(
     }
 }
 
-/// Adds the time until it is dropped, so that a dropped receive counts as well.
-struct Stopwatch<'a>(&'a mut Duration, Instant);
+/// Adds the time until it is dropped, so that a dropped call counts as well.
+pub(crate) struct Stopwatch<'a>(&'a mut Duration, Instant);
 
 impl Drop for Stopwatch<'_> {
     fn drop(&mut self) {
@@ -859,7 +889,7 @@ async fn advance<L: Link>(link: &mut L, inbound: &mut Inbound) -> Progress {
     let last_received = inbound.last_received;
     let after = |start: Instant, span: Option<Duration>| start.checked_add(span?);
     // What is left for a message that has begun.
-    let unfinished = !inbound.decoder.is_idle();
+    let unfinished = inbound.unfinished();
     let left = inbound.message_timeout.filter(|_| unfinished);
     let rest = after(now, left.map(|span| span.saturating_sub(inbound.waited)));
     // Keepalive ends when a close starts, which has a deadline of its own.

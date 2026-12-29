@@ -275,7 +275,11 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
             match *self.link.turn.get_or_insert(first) {
                 Turn::Output { end, pause } => {
                     let end = deadline.map_or(end, |deadline| deadline.min(end));
-                    if let Ok(result) = timeout_at(end, self.link.step()).await {
+                    let step = {
+                        let _clock = self.inbound.clock();
+                        timeout_at(end, self.link.step()).await
+                    };
+                    if let Ok(result) = step {
                         result?;
                         self.link.turn = None;
                     } else {
