@@ -11,17 +11,17 @@ changelogs that have no advisory, and 2 bug classes found on the way.
 
 | Verdict | Entries | Meaning |
 | --- | --- | --- |
-| not applicable | 72 | Ritsu has no such code, or the bug is in a dependency whose locked version is fixed |
-| covered | 69 | The named test or code prevents it |
+| not applicable | 71 | Ritsu has no such code, or the bug is in a dependency whose locked version is fixed |
+| covered | 70 | The named test or code prevents it |
 | fixed here | 14 | Ritsu had it. The named test failed before the fix |
 | open | 3 | See below |
 
 The entries with the verdict "fixed here" come from four defects. All were in `proto`:
 
 - A late handle of a local task could take the output of the next task
-  ([decision 0199](decisions.md)). Commit "Keep a late handle of a local task
+  ([decision 0201](decisions.md)). Commit "Keep a late handle of a local task
   away from the next task".
-- A time too long for `Instant` caused a panic ([decision 0200](decisions.md)).
+- A time too long for `Instant` caused a panic ([decision 0202](decisions.md)).
   Commit "Accept a time that no Instant can express on the new core".
 - The waker of a forgotten waiter was dropped under the lock of its source.
   Commit "Drop no waker under the lock of a source on the new core".
@@ -137,7 +137,7 @@ crates deny `unsafe_code`; the few exceptions are in
 | [tokio#4624](https://github.com/tokio-rs/tokio/pull/4624), [tokio#5686](https://github.com/tokio-rs/tokio/pull/5686), [tokio#5712](https://github.com/tokio-rs/tokio/pull/5712), [tokio#1905](https://github.com/tokio-rs/tokio/pull/1905) | A task or branch that is always ready starves others | `six_hot_peers_do_not_starve_a_new_task_or_revive_retired_wakers` (ritsu/tests/stealing.rs), `self_waking_root_and_nested_tick_do_not_starve_peers` (ritsu/tests/dispatch.rs), `a_stream_that_is_always_ready_leaves_a_turn_to_the_neighbour` (ritsu-core-proto/tests/budget.rs) | covered |
 | [tokio#8532](https://github.com/tokio-rs/tokio/pull/8532) | A shard of the blocking queue starves | One queue for each class, first in, first out (ritsu/src/blocking/elastic_steps.rs `take_job`) | not applicable |
 | [tokio#8562](https://github.com/tokio-rs/tokio/pull/8562) | A rejected job of the blocking pool is dropped under the lock | The job is dropped after the guard of the state (ritsu/src/blocking/shared.rs `admit`). Read, no test | covered |
-| tokio-rustls [2020-0019](https://rustsec.org/advisories/RUSTSEC-2020-0019.html) | TLS buffers input without a limit | No TLS in the three crates. ritsu-tls needs its own review | not applicable |
+| tokio-rustls [2020-0019](https://rustsec.org/advisories/RUSTSEC-2020-0019.html) | TLS buffers input without a limit | Outside the three crates, read in ritsu-tls: `Session::feed` processes each read of at most 18 KiB, and the stream reads again only after the plaintext is taken (ritsu-tls/src/stream.rs, wire.rs). No test | covered |
 | async-std [2025-0052](https://rustsec.org/advisories/RUSTSEC-2025-0052.html) | Unmaintained | Not a dependency | not applicable |
 
 ### Dependencies and std
