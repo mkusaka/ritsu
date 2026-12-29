@@ -16,7 +16,7 @@ Replay [the scripts](../perf/h2.csv) once each over plain and TLS. Columns are
 workload, connections, foreground streams per connection, requests per stream,
 requests/s (0 means closed loop), simultaneous arrivals per batch. Stream slots
 cycle in connection-major order; scheduled times never slide after a late reply.
-Mixed holds a GiB response unread per connection after headers until all small
+Mixed holds a GiB response per connection after its first data frame until all small
 replies finish. Upload consumes 1 MiB before replying with 64 bytes. Download
 streams one GiB. Other responses are 64 bytes. Require 200 and exact body sizes.
 

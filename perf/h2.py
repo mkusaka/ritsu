@@ -23,8 +23,8 @@ def snapshot(proc):
     return cpu, int(io['syscr']), int(io['syscw'])
 
 
-def delta(proc, before):
-    ticks, reads, writes = snapshot(proc)
+def delta(after, before):
+    ticks, reads, writes = after
     if ticks.keys() != before[0].keys():
         raise RuntimeError('thread population changed')
     times = [(t - before[0][k]) / 1e9 for k, t in ticks.items()]
@@ -44,10 +44,12 @@ def process(binary, cpus, *args):
             proc.wait()
 
 
-def release(proc, label):
+def barrier(proc, label, server, smoke):
     if proc.stdout.readline().strip() != label:
         raise RuntimeError('missing ' + label)
+    counts = None if smoke else (snapshot(server), snapshot(proc))
     print('go', file=proc.stdin, flush=True)
+    return counts
 
 
 def sample(binary, arm, script, tls, smoke):
@@ -56,26 +58,16 @@ def sample(binary, arm, script, tls, smoke):
         with process(binary, None if smoke else '0', arm, cert, '1') as server:
             port = str(int(server.stdout.readline()))
             with process(binary, None if smoke else '1-3', 'client', port, cert, script) as client:
-                if not smoke:
-                    if client.stdout.readline().strip() != 'ready':
-                        raise RuntimeError('warmup failed')
-                    start = snapshot(server)
-                    load = snapshot(client)
-                    print('go', file=client.stdin, flush=True)
-                    if client.stdout.readline().strip() != 'done':
-                        raise RuntimeError('replay failed')
-                    client_cpu, _, _, busiest = delta(client, load)
-                    cpu, reads, writes, _ = delta(server, start)
-                    print('go', file=client.stdin, flush=True)
-                else:
-                    release(client, 'ready')
-                    release(client, 'done')
+                before = barrier(client, 'ready', server, smoke)
+                after = barrier(client, 'done', server, smoke)
                 n, ns, p50, p99, tail, lag = map(int, client.stdout.readline().split(','))
                 _, c, s, r, rate, _ = script.split(',')
                 if client.wait() or server.poll() is not None or n != int(c)*int(s)*int(r):
                     raise RuntimeError('incomplete replay')
                 if smoke:
                     return
+                client_cpu, _, _, busiest = delta(after[1], before[1])
+                cpu, reads, writes, _ = delta(after[0], before[0])
                 seconds = ns / 1e9
                 valid = (client_cpu < 1.6 * seconds and busiest < 0.9 * seconds
                          and (not int(rate) or lag < 5000))
@@ -88,7 +80,9 @@ def timeout(*_):
 
 
 def main():
-    smoke = sys.argv[1:] == ['--smoke']
+    if sys.argv[1:] not in ([], ['--smoke']):
+        sys.exit('usage: python3 perf/h2.py [--smoke]')
+    smoke = bool(sys.argv[1:])
     target = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')).resolve()
     subprocess.run(['cargo', '+stable', 'build', '--manifest-path', ROOT / 'perf/receive/Cargo.toml',
                     '--bin', 'h2bench', '--locked', '--target-dir', target,
@@ -102,6 +96,15 @@ def main():
                     signal.alarm(120)
                     sample(binary, arm, script, tls, True)
                     signal.alarm(0)
+            # A controller that leaves at the warmup barrier must not start a run.
+            signal.alarm(120)
+            with process(binary, None, arm, '-', '1') as server:
+                port = str(int(server.stdout.readline()))
+                aborted = subprocess.run([binary, 'client', port, '-', SCRIPTS[0]],
+                                         input='', capture_output=True, text=True, timeout=30)
+                if not aborted.returncode or 'controller closed' not in aborted.stderr:
+                    raise RuntimeError('unexpected controller shutdown result')
+            signal.alarm(0)
         return
     out = csv.writer(sys.stdout, lineterminator='\n')
     out.writerow('cell tls round arm rps cpu_s_per_req p99_us reads_per_req writes_per_req p50_us p999_us lag99_us client_cores max_client_core valid'.split())
