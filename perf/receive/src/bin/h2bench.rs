@@ -9,8 +9,13 @@ use hyper::{
     Request, Response,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use receive::{Error, Result};
+use receive::Result;
 use ritsu_compat::{Compat, HyperExecutor};
+use ritsu_http::{
+    proto::{Headers, Status},
+    requests::{serve_requests, Protocol, RequestExchange},
+    ServeConfig,
+};
 use std::{
     convert::Infallible,
     future::Future,
@@ -63,15 +68,43 @@ async fn check(mut body: Incoming, expected: usize) -> Result<()> {
     }
     Ok(())
 }
+fn sizes(path: &str) -> Option<(usize, usize)> {
+    match path {
+        "/upload" => Some((MIB, 64)),
+        "/download" => Some((0, GIB)),
+        "/download1m" => Some((0, MIB)),
+        "/small" => Some((0, 64)),
+        _ => None,
+    }
+}
+async fn native_reply(mut x: RequestExchange) -> std::result::Result<(), ritsu_http::Error> {
+    let (mut input, mut output) =
+        sizes(x.request().path()).ok_or(ritsu_http::Error::InvalidState("bad script"))?;
+    x.limit_body(input as u64);
+    if input > 0 {
+        let mut buf = vec![0; 16384];
+        while input > 0 {
+            let n = x.read(&mut buf).await?;
+            if n == 0 {
+                return Err(ritsu_http::Error::InvalidState("short body"));
+            }
+            input -= n;
+        }
+    }
+    x.read(&mut [0]).await?;
+    x.start(Status::OK, Headers::new(), Some(output as u64))
+        .await?;
+    while output > 0 {
+        let n = output.min(CHUNK.len());
+        x.write(&CHUNK[..n]).await?;
+        output -= n;
+    }
+    x.finish().await
+}
 type Reply = Pin<Box<dyn Future<Output = Result<Response<Payload>>> + Send>>;
 fn reply(req: Request<Incoming>) -> Reply {
     Box::pin(async move {
-        let (input, output) = match req.uri().path() {
-            "/upload" => (MIB, 64),
-            "/download" => (0, GIB),
-            "/small" => (0, 64),
-            _ => return Err(Error::from("bad script")),
-        };
+        let (input, output) = sizes(req.uri().path()).ok_or("bad script")?;
         check(req.into_body(), input).await?;
         Ok(Response::new(Payload(output)))
     })
@@ -82,6 +115,7 @@ async fn serve(
     io: impl Socket,
     tls: Option<TlsAcceptor>,
     exec: impl Http2ServerConnExec<Reply, Payload>,
+    matched: bool,
 ) -> Result<()> {
     let io: Box<dyn Socket> = if let Some(tls) = tls {
         let s = tls.accept(io).await?;
@@ -91,8 +125,12 @@ async fn serve(
         Box::new(io)
     };
     hyper::server::conn::http2::Builder::new(exec)
-        .initial_stream_window_size(MIB as u32)
-        .initial_connection_window_size((8 * MIB) as u32)
+        .initial_stream_window_size(if matched { 65535 } else { MIB as u32 })
+        .initial_connection_window_size(if matched {
+            MIB as u32
+        } else {
+            (8 * MIB) as u32
+        })
         .serve_connection(TokioIo::new(io), service_fn(reply))
         .await?;
     Ok(())
@@ -101,7 +139,7 @@ fn signal(text: impl std::fmt::Display) {
     println!("{text}");
     std::io::stdout().flush().unwrap()
 }
-fn server(arm: &str, cert: &str, workers: usize) -> Result<()> {
+fn server(arm: &str, cert: &str, workers: usize, matched: bool) -> Result<()> {
     let tls = if cert != "-" {
         let own = rcgen::generate_simple_self_signed(["localhost".to_owned()])?;
         std::fs::write(cert, own.cert.der())?;
@@ -127,7 +165,7 @@ fn server(arm: &str, cert: &str, workers: usize) -> Result<()> {
                 let (s, tls) = accept()?;
                 rt.spawn(async move {
                     let s = tokio::net::TcpStream::from_std(s).unwrap();
-                    serve(s, tls, TokioExecutor::new()).await.unwrap()
+                    serve(s, tls, TokioExecutor::new(), matched).await.unwrap()
                 });
             }
         }
@@ -140,13 +178,47 @@ fn server(arm: &str, cert: &str, workers: usize) -> Result<()> {
                 let e = exec.clone();
                 sp.spawn(async move {
                     let s = ritsu::io::TcpStream::from_std(s).unwrap();
-                    serve(Compat::new(s), tls, e).await.unwrap()
+                    serve(Compat::new(s), tls, e, matched).await.unwrap()
                 })
                 .map_err(|_| "rejected")?
                 .detach();
             }
         }
-        "native" => Err("native server not implemented".into()),
+        "native" => {
+            let rt = ritsu::Runtime::new(workers, 16384)?;
+            listener.set_nonblocking(true)?;
+            let listener = ritsu::io::TcpListener::from_std(listener)?;
+            let stop = ritsu::sync::CancellationToken::new();
+            let config = ServeConfig::default();
+            if let Some(tls) = tls {
+                let acceptor = ritsu_tls::Acceptor::new(tls.config().clone());
+                rt.block_on(serve_requests(
+                    listener,
+                    rt.spawner(),
+                    config,
+                    stop,
+                    move |s| {
+                        let a = acceptor.clone();
+                        async move {
+                            let io = a.accept(s).await?;
+                            assert_eq!(io.alpn_protocol(), Some(&b"h2"[..]));
+                            Ok((io, Protocol::H2))
+                        }
+                    },
+                    native_reply,
+                ))?;
+            } else {
+                rt.block_on(serve_requests(
+                    listener,
+                    rt.spawner(),
+                    config,
+                    stop,
+                    |s| async move { Ok((s, Protocol::H2)) },
+                    native_reply,
+                ))?;
+            }
+            Err("native server stopped".into())
+        }
         _ => Err("unknown arm".into()),
     }
 }
@@ -208,6 +280,8 @@ impl Script {
         let name = match fields.next() {
             Some("upload") => "upload",
             Some("download") => "download",
+            Some("download1m") => "download1m",
+            Some("idle") => "idle",
             Some("small") => "small",
             Some("mixed") => "mixed",
             _ => return Err("bad workload".into()),
@@ -246,13 +320,21 @@ impl Script {
                 due
             };
             let lag = due.elapsed();
-            let name = if self.name == "mixed" {
+            let name = if matches!(self.name, "mixed" | "idle") {
                 "small"
             } else {
                 self.name
             };
             let body = request(&mut tx, name, tls).await?;
-            check(body, if name == "download" { GIB } else { 64 }).await?;
+            check(
+                body,
+                match name {
+                    "download" => GIB,
+                    "download1m" => MIB,
+                    _ => 64,
+                },
+            )
+            .await?;
             samples.push((due.elapsed().as_micros(), lag.as_micros()));
         }
         Ok(samples)
@@ -277,9 +359,18 @@ async fn client(port: u16, cert: &str, s: Script) -> Result<()> {
         None
     };
     let mut drivers = tokio::task::JoinSet::new();
+    let mut idle = Vec::new();
+    if s.name == "idle" {
+        for _ in 0..s.connections {
+            let mut tx = open(port, connector.as_ref(), &mut drivers).await?;
+            check(request(&mut tx, "small", tls).await?, 64).await?;
+            idle.push(tx);
+        }
+    }
     let mut held = Vec::new();
     let mut senders = Vec::new();
-    for _ in 0..s.connections {
+    let active = if s.name == "idle" { 1 } else { s.connections };
+    for _ in 0..active {
         let mut tx = open(port, connector.as_ref(), &mut drivers).await?;
         check(request(&mut tx, "small", tls).await?, 64).await?;
         if s.name == "mixed" {
@@ -331,12 +422,16 @@ async fn client(port: u16, cert: &str, s: Script) -> Result<()> {
         q(&lat, 999),
         q(&lag, 990)
     ));
+    drop(idle);
     drop(held);
     Ok(())
 }
 #[test]
 fn recorded_schedules() {
-    for line in include_str!("../../../h2.csv").lines() {
+    for line in include_str!("../../../h2.csv")
+        .lines()
+        .chain(include_str!("../../../h2-native.csv").lines())
+    {
         let script = Script::parse(line).unwrap();
         if script.rate != 0 {
             assert_eq!(script.offset(script.batch - 1), Duration::ZERO);
@@ -359,6 +454,11 @@ fn main() -> Result<()> {
         "client" => {
             runtime(2)?.block_on(client(args[2].parse()?, &args[3], Script::parse(&args[4])?))
         }
-        arm => server(arm, &args[2], args[3].parse()?),
+        arm => server(
+            arm,
+            &args[2],
+            args[3].parse()?,
+            args.get(4).is_some_and(|v| v == "matched"),
+        ),
     }
 }

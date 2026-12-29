@@ -1,4 +1,48 @@
-# HTTP/2 server comparison, pilot 1
+# HTTP/2 server comparison
+
+## Native screen: rules fixed before replay
+
+Does `ritsu_http::requests` on Ritsu cost less than **hyper on Tokio**?
+Use hyper on Ritsu as a second reference to separate a stack comparison
+from a change of runtime. Report both, not the better result. This is a
+loopback screen, not the [dedicated-host gate](http2-design.md#is-it-worth-maintaining).
+
+Run `python3 perf/h2.py --native` via `dissect.yml` group `h2-native` on
+four fresh Linux hosts each of x86-64 and ARM64, stable 1.101.0. Keep pilot
+CPU placement, one server worker, one task per request, TCP_NODELAY, warmup,
+client, payload pieces and barriers. Match server receive windows to native
+(65,535 bytes per stream, 1 MiB per connection), leaving the client at
+1 MiB / 8 MiB. Use the same rustls configuration and h2 ALPN; native uses
+ritsu-tls rather than tokio-rustls. Framing, automatic headers and internal
+buffering are stack costs, not isolated scheduler effects.
+
+Replay [these rows](../perf/h2-native.csv) over plain and TLS, closed loop,
+separately: one connection with serial
+64-byte replies (4,096 requests), 100 concurrent streams (64 each), serial
+1 MiB uploads with 64-byte replies and serial 1 MiB downloads (128 each),
+then serial small replies with **1,000 additional warmed connections held
+idle** through the done gate. For `idle` the connection column counts only
+idle peers, plus one active connection. Use `download1m`, not the pilot GiB download.
+Require 200 and exact sizes. Keep idle drivers subject to early-exit checks.
+
+Rotate through all six orders of Tokio, Ritsu and native, then repeat the
+first. Apply every pilot exclusion below to the entire round of three.
+Keep raw rows including voids. For each reference take the median of seven
+within-round native/reference ratios per host for server CPU/request,
+scheduled p99 and replies/s. No ratio with a zero denominator or zero CPU.
+Publish host values and their median separately by architecture, transport
+and workload. Require at least three complete hosts per cell; otherwise
+inconclusive. Flag a ≥10% CPU saving or throughput gain only if neither
+cost nor p99 rises >3% and throughput does not fall >3% against that
+reference. No pooling or substituting cells. Confirm capacity separately.
+
+`python3 perf/h2.py --native --smoke` checks all three arms without timing
+reports. For manual replay append `matched` after the server worker count.
+Each `h2-native-N` artifact contains `host.txt`, `samples.csv` and `report.txt`.
+The `paired` lines list replies/s, CPU/request, p99, reads and writes ratios,
+in that order, for each complete cell on that host.
+
+## Pilot 1
 
 Freeze before timing. This is a loopback feasibility run, not the dedicated-host
 [adoption gate](http2-design.md#is-it-worth-maintaining). No native results yet.
@@ -32,7 +76,7 @@ not epoll or futex calls. They do not by themselves establish causality.
 
 `python3 perf/h2.py --smoke` checks both transports and runtimes without
 printing timing data. To replay one recorded row, start `h2bench tokio CERT 1`
-(or `ritsu`; `native` is reserved). Pass `-` instead of CERT for plain. Read
+(or `ritsu` for the other pilot arm). Pass `-` instead of CERT for plain. Read
 the port, then run `h2bench client PORT CERT ROW`. Send a newline after each
 of `ready` and `done`. Retain the entire row as one argument. A future server
 can substitute at the port boundary; the scripts record application operations,

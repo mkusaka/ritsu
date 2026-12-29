@@ -9,7 +9,7 @@ on:
         description: Regular expression for the scenarios
         default: closed-1000-64
       group:
-        description: dissect, threads for the work of each thread, instructions for the micro tests, profile for the CPU time by function, or prototype-scaling for counts with 4 to 64 workers
+        description: dissect, threads, instructions, profile, prototype-scaling or h2-native (fixed arms, seven rounds, one worker)
         default: dissect
       runner:
         description: ubuntu-24.04, or ubuntu-24.04-arm for four whole cores
@@ -43,13 +43,32 @@ jobs:
           persist-credentials: false
           # An arm can be an older commit.
           fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - if: inputs.group != 'h2-native'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 1.24.3
           cache: false
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
-      - run: sudo apt-get update -q && sudo apt-get install -qy bpftrace strace valgrind "linux-tools-$(uname -r)" && sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
-      - env:
+      - if: inputs.group == 'h2-native'
+        run: |
+          set -eo pipefail
+          sudo prlimit --pid $$ --nofile=65536:65536
+          { git rev-parse HEAD; rustc +"$BASELINE_RUST" -Vv; lscpu; } > host.txt
+          python3 perf/h2.py --native --smoke
+          python3 perf/h2.py --native > samples.csv 2> report.txt
+          tee -a "$GITHUB_STEP_SUMMARY" < report.txt
+      - if: always() && inputs.group == 'h2-native'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: h2-native-${{ matrix.host }}
+          path: |
+            host.txt
+            samples.csv
+            report.txt
+      - if: inputs.group != 'h2-native'
+        run: sudo apt-get update -q && sudo apt-get install -qy bpftrace strace valgrind "linux-tools-$(uname -r)" && sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
+      - if: inputs.group != 'h2-native'
+        env:
           RUNTIMES: ${{ inputs.runtimes }}
           ONLY: ${{ inputs.only }}
           GROUP: ${{ inputs.group }}

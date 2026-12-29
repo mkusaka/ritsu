@@ -251,6 +251,8 @@ row itself only when new evidence confirms or refines it.
 | 0217 | 2026-12-30 | Run the private HTTP/2 driver on loopback with a simulated clock in the compatibility tests | adopted | Sharing 15 cases across TCP and TLS checks real backpressure and close behavior at exact virtual deadlines without adding a server API or dependencies. | [Loopback acceptance](http2-design.md#loopback-acceptance) |
 | 0218 | 2026-12-30 | Try one request exchange beside the typed HTTP/1.1 server | open | One handler serves 3 transports with a shared 512 MiB protocol budget and explicit streaming writes, without a second body trait or changing the existing path. | [API experiment](http2-api.md) |
 | 0219 | 2026-12-30 | Charge the experimental HTTP server for H1 parser limits and H2 pages instead of 5 MiB per connection | adopted | A 448 KiB H2 base and 16 KiB claims before retaining DATA admit 1,024 idle clients within 512 MiB without smaller windows or budget waiters; resetting a starved upload preserves siblings while discard and reset limits bound work. | [Connection memory](http2-api.md#connection-memory) |
+| 0219 | 2026-12-30 | Charge the experimental HTTP server for H1 parser limits and H2 pages instead of 5 MiB per connection | adopted | A 448 KiB H2 base and 16 KiB claims before retaining DATA admit 1,024 idle clients within 512 MiB without smaller windows or budget waiters, at the cost of closing on page exhaustion. | [Connection memory](http2-api.md#connection-memory) |
+| 0220 | 2026-12-30 | Reduce hyper executor registry acquisitions from three to two | rejected | Four ARM hosts gave serial HTTP/2 CPU ratios of 1.021 plain and 1.003 TLS against a ceiling of 0.97 on both. | [Executor repeat](http2-cpu.md#linux-arm-repeats) |
 
 ## Sources that disagree
 
