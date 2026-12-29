@@ -8,3 +8,4 @@ mod frame_properties;
 mod frame_tests;
 pub mod hpack;
 pub mod settings;
+pub mod streams;

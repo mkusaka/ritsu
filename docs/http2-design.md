@@ -163,6 +163,47 @@ the two gathers around a checked header. They do not verify the dispatch
 code, frame semantics, settings or allocation. Test those with `cargo test
 -p ritsu-http-proto --lib h2::frame` and `scripts/fuzz.sh 30 h2_frame`.
 
+## Stream transitions (step 5)
+
+Use `h2::streams::Streams` beside `Codec`. Supply a unique connection epoch,
+advance `tick` in monotone milliseconds before events and on deadlines, and
+call `receive` for every codec event. Drain simultaneous cancellations with
+repeated ticks. Start the settings deadline on a complete write. Report socket
+demand and progress with `written`, including transitions to or from idle.
+Connection errors are terminal; a reset action tells the owner to discard
+queued bytes, cancel the child and send RST_STREAM. Release task permits at
+join, **not** on removal from this table. Never reuse a connection epoch
+while a command can still arrive. No push means neither reserved state is
+reachable. Skipped IDs and all retired IDs receive §5.1 minimal processing.
+
+Decode the complete field block in the callback even after `stop` or refusal;
+only publish it with Open or Trailers. Field errors are stream errors, not a
+reason to stop HPACK halfway. `admit` is the external resource decision at
+END_HEADERS. Reserve a control slot before reading and commit actions in order.
+Use `consume` with cumulative body offsets, not deltas. Padding and discarded
+bytes become pending immediately. `grant` moves pending credit into the wire
+window only at output selection. On terminal closure discard unread content
+and return connection credit only. Reserve the 1 MiB connection capacity before
+selecting the initial grant. Outgoing DATA is unpadded. Call `queue` before
+enqueueing, `writable` to plan, `commit` exactly once at irrevocable selection
+(including empty END_STREAM), never on short writes. Response field order,
+retained storage, tasks, preface/partial-frame and idle timers belong to the
+driver. The 30 s rate test uses the average since continuous demand began.
+
+On arm64 `size_of` reports 328 bytes for Streams and 112 per live entry.
+The flat map reserves 100 entries on first use, the idle list up to 400 bytes,
+and one reusable encoded block up to 65,536 bytes: 77,464 bytes including
+the inline object, excluding allocator rounding, codec (208 inline plus its
+two buffers), HPACK, endpoints and queued payloads. Check actual capacities
+at integration. Run `cargo test -p ritsu-http-proto --lib h2::streams` for
+bounded generated histories, rate boundaries, ordered settings and late frames.
+[Verus](../crates/ritsu-http-proto/proofs/h2_streams.rs) checks the production
+scalar transitions: monotone ID claims and terminal halves, key matching,
+GOAWAY minimum, signed adjustment, paired send debit, receive charge including
+padding, cumulative release and grant. `scripts/sync-control.sh` checks three
+wrong rules. Map operations, calling the transitions in order, codec coupling,
+clock and queue accounting are tested, not proved.
+
 ## Proposed defaults and boundary tests
 
 Use [RFC 9113 §§4–8,10](https://www.rfc-editor.org/rfc/rfc9113) for wire errors.
