@@ -1659,9 +1659,10 @@ where
 pub struct Stuck {
     /// The numbers of the workers that are left. Each is in a poll or a destructor.
     pub workers: Vec<usize>,
-    /// How many tasks were left, without the [local](crate::local) ones. If no worker is, then threads
-    /// outside of the runtime have them: each has just woken or aborted a task and not gone on, or is
-    /// inside of its destructor. They destroy these tasks once they go on, and poll none.
+    /// Sum of the listed tasks, excluding [local](crate::local) ones. The lists are read in turn,
+    /// not as one snapshot. A retired task can still be awaiting removal. Once all workers have
+    /// left, a thread outside can still hold a runnable or be destroying its future; it will not
+    /// poll that future.
     pub tasks: usize,
     /// For each of them the innermost future that it polls or destroys and that was wrapped with
     /// `ritsu::diagnostics::instrument`.

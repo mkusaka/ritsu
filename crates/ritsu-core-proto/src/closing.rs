@@ -442,8 +442,9 @@ impl Wake for Alert {
     }
 }
 
-/// Block this thread until every roll is done or this moment has come. Call [`refuse`] first. It does not
-/// say which it was. `remaining` does.
+/// Block this thread until every roll is done or this moment has come. Call [`refuse`] first.
+/// Returning does not distinguish completion from expiry. An empty list alone is not enough
+/// until the worker has also reported that its pinned tasks are gone.
 pub fn wait(rolls: &impl Rolls, bell: &Bell, deadline: Option<Instant>) {
     let alert = Arc::new(Alert::default());
     let waker = Waker::from(alert.clone());

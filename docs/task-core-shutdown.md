@@ -10,7 +10,7 @@ decision 0226 `Ok` could come while that future was still there. See (4).
 | F1: a task leaves its roll only after it has retired | Proved that the value it needs comes after retirement. Reviewed: its place is that of the same task, and the runtime uses no other way off a roll |
 | W1: told only after the last pinned retirement | A count goes down only for a retired task. The rest is reviewed and tested |
 | Bell: registration cannot miss a ring | Register, take all and scan are proved. Lock scope and paying are reviewed and tested |
-| E4: Ok means that no movable task is listed | The sum over all rolls is proved, for the numbers read. That workers have left, the locks and the wait are reviewed and tested |
+| E4: Ok means that no movable task is listed | The zero test is proved for the numbers read, not the exact nonzero sum. That workers have left, the locks and the wait are reviewed and tested |
 | E4 for a caller on its own worker, or in a destructor of a task that its thread destroys | Exception: Ok means that the other workers have left |
 | D visits every worker | Proved for each poll from its cursor. Reviewed and tested: the cursor starts at zero, and each look reads the roll of that worker |
 | An expired wait is no completion | Reviewed and tested. The wait does not say which it was, so E4 counts again |
@@ -101,9 +101,11 @@ extent and occupancy below `u32::MAX`. Slot identity, reuse and the actual
    actual visits for all masks through four rolls, also after an expired
    deadline.
 
-   **F1: proved that retirement comes first.** `Running::end` in
+   **F1: proved when the token can be made.** `Running::end` in
    [rights.rs](../crates/ritsu-core-proto/src/task/rights.rs) makes a
-   `Retired` and hands it to `Schedule::finished`. The
+   `Retired` and hands it to `Schedule::finished`. Implementations that overrode
+   `finished(&self)` must now implement `finished(&self, retired: Retired)`;
+   the default still returns an empty `Later`. The
    [rights proof](../crates/ritsu-core-proto/proofs/task_rights.rs) accepts it
    only where the stage holds the output in place of the future, and the
    caller still has the one right to run. The word then becomes DONE, from
@@ -172,7 +174,7 @@ extent and occupancy below `u32::MAX`. Slot identity, reuse and the actual
    ended too, so neither can be the change that it waits for. Tests cover neither unbounded histories nor
    progress of wakers and the condvar. `closing_check` exercises the bell with sequences,
    threads, Loom and Shuttle.
-4. **E4: proved sum, reviewed premises.** A runnable can be in the hand of a
+4. **E4: proved zero test, reviewed premises.** A runnable can be in the hand of a
    thread that is not a worker of this runtime: one that wakes, aborts or
    drops a handle, a worker of another runtime, or once the limit is over the
    thread that calls the wakers left at the end. The abort by the roll cannot
@@ -210,8 +212,10 @@ extent and occupancy below `u32::MAX`. Slot identity, reuse and the actual
      the runtime, for which E4 waits otherwise. The same exception holds on a worker of the runtime
      (`a_task_can_end_its_own_runtime_without_a_grace`), where tasks can be in
      its queue and its hand.
-   - **Drop** waits for the workers without a limit, but never for a thread
-     outside. The future can then outlive the runtime until that thread goes on.
+   - **Drop** waits for workers and ordinarily for notification batches, but not
+     for every outside holder of a runnable. A waker that drops the runtime
+     directly cannot wait for its own batch (`an_announced_waker_can_drop_the_runtime_directly`).
+     A future held by another thread can outlive the runtime.
 
    **Reviewed only:** an abort reaches `Shared::distribute` by the same
    `Header::schedule` as a wake. If no thread can be started, the last worker

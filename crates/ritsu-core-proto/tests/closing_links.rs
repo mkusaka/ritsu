@@ -62,6 +62,8 @@ fn every_prefix_and_resume() {
             if let Some(i) = pending.clone().next() {
                 wait(&rolls, &bell, Some(Instant::now()));
                 assert_eq!(rolls.1.take(), (0..=i).collect::<Vec<_>>());
+                // An empty movable list alone says nothing about pinned retirement.
+                assert_eq!(rolls.0.with(i, |roll| roll.left()), 0);
                 assert!(!rolls.0.with(i, |roll| roll.is_done()));
             }
             let mut scan = pin!(done(&rolls, &bell));
