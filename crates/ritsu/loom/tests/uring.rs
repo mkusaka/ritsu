@@ -508,13 +508,9 @@ fn status_reader_sees_backup_and_scan_count_together() {
     });
 }
 
-include!("../../src/exit_steps.rs");
-macro_rules! exit_items {
-    ($item:item) => {
-        $item
-    };
-}
-exit_steps!(exit_items);
+#[path = "../../src/exit_steps.rs"]
+mod exit_steps;
+use exit_steps::{exit_signal, self_wait};
 
 #[test]
 fn owner_exit_detaches_or_bypasses_waiter_before_retirement() {
@@ -544,8 +540,6 @@ fn owner_exit_detaches_or_bypasses_waiter_before_retirement() {
         assert_eq!((*result, *waiting), (Some(7), None));
     });
 }
-
-self_wait_steps!(exit_items);
 
 #[test]
 fn reaper_callback_rejects_only_its_own_live_wait() {
