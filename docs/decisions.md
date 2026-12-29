@@ -282,6 +282,7 @@ row itself only when new evidence confirms or refines it.
 | 0248 | 2026-12-30 | Experimental HTTP/3 borrows one complete frame (1 MiB, 64 KiB for HEADERS, 64 SETTINGS pairs) and grants delivery once at FIN | adopted | Retrying two integers costs at most 16 header bytes per call without a partial state to roll back, and FIN fixes the DATA total before dispatch. | [Framing contract](http3-proof.md) |
 | 0249 | 2026-12-30 | Experimental QPACK uses the 99 static entries, zero dynamic capacity and zero blocked streams | adopted | No field section waits on another stream or retains cross-request entries, and the HPACK limits bound expansion even for one-byte references. | [Scope and checks](qpack-proof.md) |
 | 0250 | 2026-12-30 | One experimental HTTP/3 receiver derives its own length from each initial HEADERS frame | adopted | A caller cannot pair one stream's declared length with another's bytes. Reuse the HTTP/2 head and trailer types, with 64/8 KiB section budgets and one dispatch grant at FIN. | [Adapter contract](http3.md) |
+| 0247 | 2026-12-30 | Verify WebSocket payload consumption separately from the decoder loop against one byte fold | adopted | The monolithic loop exceeded the solver limit even at `--rlimit 20`; the split proves event and first-error equality at the default limit on four seeds without adding a count to errors. | [WebSocket proofs](websocket-proof.md) |
 
 ## Sources that disagree
 
