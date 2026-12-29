@@ -345,7 +345,7 @@ pub fn shuttle<S: Generate, A: Subject<S>>(site: Site, effort: Effort) {
 
 fn random_orders(seed: u64, orders: usize, test: impl Fn() + Send + Sync + 'static) {
     // Few forced switches find other faults than many random ones.
-    if seed % 2 == 0 {
+    if seed.is_multiple_of(2) {
         let order = shuttle::scheduler::RandomScheduler::new_from_seed(seed, orders);
         run_orders(order, test);
     } else {
