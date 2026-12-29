@@ -1,8 +1,10 @@
 //! Socket cases shared with the public runtime, using this core's descriptor table.
 #![cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
 mod shim;
+#[cfg(target_os = "macos")]
+use shim::io::UdpSocket;
 use shim::{
-    io::{SocketBuilder, TcpListener, TcpStream, UdpSocket},
+    io::{SocketBuilder, TcpListener, TcpStream},
     time::timeout,
     LocalExecutor,
 };
