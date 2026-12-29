@@ -25,3 +25,11 @@ if __name__ == "__main__":
         ("reverse result order", "results.0.push(result);", "results.0.insert(0, result);"),
         ("drop all joined results", "std::mem::swap(&mut results.0, &mut out);", ""),
     ])
+    refuse(CORE, "src/scope/places.rs", "proofs/scope_places.rs", [
+        ("offer a refused future to the runtime", "Some(_) => Err(future),", "Some(_) => start(future),"),
+        ("ignore expiry while waiting", "Poll::Ready(error) => Poll::Ready(Err(error)),", "Poll::Ready(_) => Poll::Pending,"),
+        ("lose a granted seat", "ready => ready,", "ready => Poll::Pending,"),
+        ("abandon the scope on refusal", "let seat = seat?;\n    *held = None;", "*held = None;\n    let seat = seat?;"),
+        ("leave two cleanup owners", "*held = None;", ""),
+        ("forget the pair on drop", "pair.take()", "None"),
+    ])

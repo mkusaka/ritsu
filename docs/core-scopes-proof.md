@@ -17,7 +17,7 @@ An open row is not established by its tests. Paths refer to
 | --- | --- | --- | --- |
 | No forgotten child across entry, expiry, panic, abort, drop or shutdown | `Spawner::start`, `Limit::{enter,stop,leave}`, `Term::{enter,end,leave}`, `Rest::stop` | P serialized term maps, open through destruction; M `term_check`, T `scope::tests`, `limit` | Work runs beyond its accounting or escapes cancellation |
 | No premature successful group drain; dropped waits keep children | `TaskGroup::{join_next,join_all}`, `JoinSet::join_next`, `Handle::drop` | P ordered drain on normal return; open on drop; M `group_check` (ready set), T `groups` | Caller reclaims resources still in use or hangs waiting for a lost child |
-| Refusal returns the unpolled future and both places; no limit exceeded or credit stranded | `Scope::{try_spawn,reserve,charge,block}`, `Spawner::spawn_charged`, `Place`, `Permit` and `Charge` drops | Open; T `scopes`, `limit` | One client exhausts another's capacity or bypasses a quota |
+| Refusal returns the unpolled future and both places; no limit exceeded or credit stranded | `Scope::{try_spawn,reserve,charge,block}`, `Spawner::spawn_charged`, `Place`, `Permit` and `Charge` drops | P refusal routing and handoff, open room accounting; T `scopes`, `limit` | One client exhausts another's capacity or bypasses a quota |
 | Inherited work shares the right term; cancellation and waiter delivery happen once in order | `Scope::current`, `Limit::stop`, `Term::portion`, `Over::{poll,drop}`, `Rest::finish` | P waiter transfer and cursor, open through abort delivery; M `term_check`, T `scopes`, `scope_time` | A nested task evades its limit or a waiter never learns of expiry |
 | Supervisor terminates a run before restarting | `supervise::add_spawned`, `watch` | Open; T `supervise` | Two runs act on the same resource |
 | Exactly one result receiver or disposer, including detached and aborted tasks | `Handle::poll_member`, `JoinSet::add`, `TaskGroup::join_next`, `DetachOnDrop::drop` | Open; P separate [task and ready-set steps](proof-coverage.md#children-of-a-joinset), T `groups` | Lost or duplicated completion, payload retained indefinitely |
@@ -73,6 +73,29 @@ conversion, unsupported by Verus. Separate abort-and-await from panic
 conversion in the shared supervisor, then require a retirement witness
 before each restart. The generic conversion probe still needs `dyn Any` and
 unwinding. `supervise` tests that ordering, not all schedules.
+
+## Reservation and refusal
+
+[Reservation proof](../crates/ritsu-core-proto/proofs/scope_places.rs) checks
+[production decisions](../crates/ritsu-core-proto/src/scope/places.rs).
+`attempt` returns the original future on refusal, requiring permission to
+start it only on admission and requiring the runtime to return its input on
+its own refusal. `reservation` composes one arbitrary poll, handoff and both
+consumers of a permit. A granted runtime seat wins even at expiry. While both
+polls are pending the scope guard stays armed. Error leaves that guard alone;
+success disarms it and the pair goes to spawn or drop, never both. Six controls
+include offering a refused future, losing a seat and clearing the guard too soon.
+
+**Open: conservation across rooms and destruction.** Verus rejected the
+`poll_fn` adapter (`PollFn` and mutable closure captures). The proof takes the
+room answer, end poll and matching scope clone as inputs, not evidence of
+available capacity. Next give the two polls a named future with a linear
+receipt per grant; carry receipts through `Take::leave`, `Place::drop`,
+`spawn_charged`/`no_seat`, `Header` retirement and `Charge::drop`. The room
+lock and stock paths must conserve free, reserved and live units, including
+bytes and blocking jobs. The same unproved callback and task-local boundary
+must supply the inherited limit inside nested `block_on` and across runtimes;
+there is no automatic tree of separately constructed scopes.
 
 ## Cases from the pinned implementations
 
