@@ -97,6 +97,14 @@ class Workspace(unittest.TestCase):
             "missing-source  crates/ritsu/proofs/isolated.rs -> ../src/renamed.rs", Coverage(self.root).gaps()
         )
 
+    def test_a_plain_test_clears_no_production_code(self):
+        before = Coverage(self.root).gaps()
+        self.write("crates/ritsu/src/helper.rs", "fn push(n: u64) {}")
+        self.write("crates/ritsu/src/other.rs", "fn bare(s: &Mutex<Vec<u64>>) { push(1); s.lock().unwrap().push(1); }")
+        self.write("crates/ritsu/src/lib.rs", FILES["crates/ritsu/src/lib.rs"] + "mod other;")
+        self.write("crates/ritsu/tests/peer.rs", '#[path = "../src/helper.rs"] mod helper;')
+        self.assertEqual(Coverage(self.root).gaps(), sorted([*before, "direct  crates/ritsu/src/other.rs bare"]))
+
     def test_latest_definition_wins(self):
         self.write("crates/ritsu/src/other/live_steps.rs", STEPS % ("live_steps", "other"))
         self.write("crates/ritsu/proofs/isolated.rs",
