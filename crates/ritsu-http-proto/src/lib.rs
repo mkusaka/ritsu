@@ -17,6 +17,7 @@ mod framing;
 mod body;
 mod date;
 mod encode;
+pub mod h2;
 mod headers;
 mod message;
 mod parse;

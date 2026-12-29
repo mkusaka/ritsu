@@ -20,7 +20,7 @@ needs its own iRC11 or Loom evidence.
 **Why.** A proof with sequentially consistent steps cannot see a stale read.
 
 **What it gave.** Acquire and release in AtomicSlot took 4.50 ns for each pair against
-9.71 before, see [the comparison](../atomic-slot.md#b55-ordering-comparison). No part of
+9.71 before, see [the comparison](../../perf/slot_roundtrip.csv). No part of
 the runtime uses that type.
 
 **Costs.** iRC11 needs a separate build of an experimental verifier. The combined script

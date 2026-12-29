@@ -385,7 +385,7 @@ simulate!(the_driver_hides_no_task, (600, 4), CALM, |world, rng| {
 });
 // Delivery cannot take the lookout away from the other workers.
 simulate!(
-    a_waker_cannot_take_the_watch_along,
+    a_waker_does_not_take_the_watch_along,
     (100, 4),
     CALM,
     |world, _| {

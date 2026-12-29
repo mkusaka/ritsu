@@ -2742,3 +2742,98 @@ recovery workload separate from these user-space proofs.
   separate ready enum or delegating to the fallible initializer increased
   steady-state cost on both hosts. The protected slow path costs more
   on first initialization. Recheck it separately from repeated reads.
+
+## 2026-12-29 — Two-worker screen and outstanding checks
+
+The [per-worker queue experiment](task-core-shards.md) ran on free Linux hosts.
+The x64 screen used `474d7581` and arm64 used `52e5f180`. For each scenario and metric, reject a host
+with fewer than three valid pairs out of five. Exclude closed samples above
+90% client saturation. Require the duplicate shared-core controls to agree
+within 3% on **each** of three hosts. Take the median of within-host median
+paired ratios. The numbers below compare against current Ritsu alone.
+Apply the [replacement rules](task-core.md#conditions-for-replacing-the-present-core)
+separately, including Tokio.
+
+| Run | Scenario/metric pairs passing duplicate check | CPU/reply examples vs current Ritsu |
+| --- | --- | --- |
+| [x64](https://github.com/mkusaka/ritsu/actions/runs/52438932340) | 28/77 | paced-1000 1.057, single-20000 1.076 |
+| [arm64](https://github.com/mkusaka/ritsu/actions/runs/52453911151) | 33/77 | even-paced 1.114, one-worker-paced 1.341 |
+
+To reproduce the tables, download each run with `gh run download RUN -D DIR`,
+using directories named `x64`, `arm`, `abl-x64` and `abl-arm`. Run
+`python3 judge-shard-screen.py DIR` with the [archived worker script](https://github.com/mkusaka/ritsu/blob/7fb5d78e/perf/judge-shard-screen.py).
+The first three regenerated judge.csv files matched the originals byte for byte.
+
+Other pairs remain undecided. The [x64 ablations](https://github.com/mkusaka/ritsu/actions/runs/52470164738)
+at `f42ba488` cleared the duplicate check for 8/29 pairs. Removing the lookout
+and delivery threads together (`c576e947`) took CPU/reply to 0.809 of the
+unchanged candidate on even-paced and 0.817 on single-5000. This diagnostic
+loses blocked-worker support. It cannot identify the cost of either thread
+alone. The [arm64 run](https://github.com/mkusaka/ritsu/actions/runs/52480928237)
+cleared 6/29 pairs. Only single-20000 cleared the CPU check, with a ratio
+of 0.972 for the same intervention. The [final report](https://github.com/mkusaka/ritsu/blob/82ee2b5d/docs/task-core-shards.md)
+records the misses and why the larger run should wait. The Linux blocked-worker test with 1, 2 or 8
+workers reported a worst socket delay of 0.779 ms and timer lateness of
+0.080 ms. These observations do not establish a bound. Miri used scans in
+place of nested epoll. Neither run proves shutdown.
+
+- [HTTP/2 step 5](http2-design.md) through `ae2bea31` passed 39 tests.
+  Verus verified 15 items and rejected three negative controls. This covers
+  scalar transitions. Collections, event order, field validation and timers
+  still rely on tests. The [hyper pilot](http2-measure.md) used the compatibility
+  layer. It did not measure the new protocol code. Repeat the client-limited
+  cases and the multi-connection teardown after the driver fix.
+- `8f828ab9` tests reader notification before a blocking eviction timer.
+  `09ea039a` wakes an accepted sender before retiring the receive waker.
+  The exhausted-budget path already unlocked in the right order. All six
+  rendezvous tests passed. Revisit the remaining [callback orders](mutation-gaps.txt).
+- The 90-minute nightly seeds job stopped during signals, before sim and
+  hostile_shuttle. Meeting took 21m50s, mailboxes 13m02s and endpoints
+  11m22s. The [five-way draft](https://github.com/mkusaka/ritsu/blob/4dc71360/scripts/nightly-seeds.sh)
+  assigns each integration target once. Keep the same first seed and scale
+  across jobs and time all five before adopting it.
+- [Client admission](fair-admission.md) recovered 1,000/1,000 probes from
+  3/1,000 at 0.27% lower flood goodput in the two-client CPU test.
+  HTTP fairness and scaling to more tenants remain unmeasured. The worker reported a separate baseline Clippy warning in `probe.rs`.
+
+## 2026-12-29 — Callback order in the present runtime
+
+The [six remaining partitions](https://github.com/mkusaka/ritsu/actions/runs/52471012593)
+at `a9f3b6de` finished with a failing inventory check. Of 145 viable
+reorderings, the tests detected 37 (including seven timeouts). Of the other
+108, 30 matched existing entries and 78 needed review against the inventory
+at `1e88d860`. These counts predate the new tests. A survivor need not
+change observable behavior. The [feature run](https://github.com/mkusaka/ritsu/actions/runs/52495171096)
+uses inline readiness and the test clock at `cc0b0265`. It also predates
+the tests below and covers overlapping cases. Keep its counts separate.
+
+Four unit tests cover deferred pipe reads, priority-channel budget accounting
+in both directions, readiness failure and worker eviction. Ten
+[public API tests](../crates/ritsu/tests/observer_order.rs) check what a
+callback observes on shutdown, replacement, cancellation and drop. The
+channel tests record whether notification preceded disposal, even if
+the implementation catches a destructor panic. Run
+`cargo +1.101.0 test --locked -p ritsu --lib --test observer_order`.
+Reversing the order locally failed the deferred-read, metered send,
+metered receive, broadcast eviction and priority discard checks.
+These are regression tests, with no change to runtime code or proof coverage.
+Recount on Linux before updating the inventory. The two parity checks in
+the test harness still assign even seeds to random scheduling and even
+clients to sending.
+
+Local macOS validation with `bash scripts/check.sh` passed 1,769 workspace
+tests (three skipped), 53 additional feature tests, two 20-second load runs,
+doc tests, examples and 160/160 proof checks using the repository cache.
+Nextest marked `ritsu-tls::websocket echo_and_close_over_tls` as leaky on
+the workspace run. The test passed without that marker on an isolated rerun.
+Clippy 1.101.0 also passed for `ritsu` on macOS and the Linux and Windows
+cross-targets. No runtime tests ran on those cross-targets locally.
+
+## 2026-12-29 — Experiment records
+
+- The [task core overview](task-core.md) links the original latency gap to the
+  [per-worker comparison](task-core-shards.md) and [decision 0198](decisions.md#decisions).
+  All four regenerated comparison tables matched the worker files byte for byte.
+  The [combined CSV](../perf/task-core-shards.csv) adds run and series labels.
+- The [callback-order results](checking.md#callback-order-results) now include
+  the feature run. Both counts describe revisions before the added tests.

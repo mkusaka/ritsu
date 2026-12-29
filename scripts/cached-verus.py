@@ -124,10 +124,12 @@ def listed(path):
     return {Path(os.path.abspath(f)) for f in files}, variables - {"VERUSDOC"}
 
 
-def write(path, data):
+def write(path, data, *, executable=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
         file.write(data)
+        if executable:
+            os.fchmod(file.fileno(), 0o755)
     os.replace(file.name, path)
 
 
@@ -205,8 +207,7 @@ def install(verifier):
             except FileExistsError:
                 pass
     command = " ".join(shlex.quote(str(p)) for p in (sys.executable, Path(__file__).resolve(), real))
-    write(folder / "verus", f'#!/bin/sh\nexec {command} "$@"\n'.encode())
-    (folder / "verus").chmod(0o755)
+    write(folder / "verus", f'#!/bin/sh\nexec {command} "$@"\n'.encode(), executable=True)
     return str(folder / "verus")
 
 

@@ -237,8 +237,10 @@ impl World {
     }
 }
 
-/// How often the clock moves before a [`Clock`] gives up. The programs here need a few hundred.
-const PATIENCE: usize = 4_000;
+/// Bound clock turns, including turns with no deadline to advance to. Several successive
+/// stalls can leave only the clock running: the_driver_hides_no_task, seed 20816008180,
+/// finished on turn 5,045 in its third order. Keep a finite margin above that replay.
+const PATIENCE: usize = 8_000;
 /// How long a program can last. A timer that is due later does not fire.
 const HORIZON: Duration = Duration::from_secs(60);
 

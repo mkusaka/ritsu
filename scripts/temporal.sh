@@ -441,10 +441,10 @@ echo 'Rejected reopening owner service after handoff to retirement.'
 cp crates/ritsu/proofs/connect.rs "$tmp/clock/proofs/"
 mkdir -p "$tmp/clock/proofs/shared"
 cp crates/ritsu/proofs/shared/attempt.rs "$tmp/clock/proofs/shared/"
-sed 's/result.is_err()/result.is_ok()/' crates/ritsu/src/io/connect_steps.rs >"$tmp/clock/src/io/connect_steps.rs"
+sed 's/if result.is_err() {/if result.is_ok() {/' crates/ritsu/src/io/connect_steps.rs >"$tmp/clock/src/io/connect_steps.rs"
 if "$verus" "$tmp/clock/proofs/connect.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'out==Some($r) && *final($i)==*old($i)' "$tmp/log"; then
+   ! grep -Fq 'result.is_ok() ==> out == Some(result)' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi

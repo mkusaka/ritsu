@@ -1,0 +1,120 @@
+#![feature(proc_macro_hygiene)]
+use vstd::prelude::*;
+#[path = "../src/h2/frame_bytes.rs"]
+mod frame_bytes;
+fn main() {}
+
+verus! {
+// Applies to both the nine byte header and the complete frame, even
+// with a buffered prefix or a second frame in the offered bytes.
+fn split(mut whole: Vec<u8>, mut parts: Vec<u8>, input: &[u8], cut: usize, end: usize)
+    requires whole@ == parts@, whole.len() <= end, cut <= input.len(),
+{
+    let (used, tail) = frame_bytes::gather(&mut whole, input, end);
+    let (a, left) = frame_bytes::gather(&mut parts, &input[..cut], end);
+    let (b, right) = frame_bytes::gather(&mut parts, &input[cut..], end);
+    assert(used == a + b);
+    assert(whole@ =~= parts@);
+    assert(tail@ =~= left@ + right@);
+}
+
+// Compose both production gathers at a checked length. If the first slice
+// already has the header, finish the payload from both parts of the split.
+fn frame(input: &[u8], cut: usize, limit: usize)
+    requires cut <= input.len(), input.len() >= 9,
+{
+    let mut whole = Vec::new();
+    let mut parts = Vec::new();
+    let (_, payload) = frame_bytes::gather(&mut whole, input, 9);
+    let (a, left) = frame_bytes::gather(&mut parts, &input[..cut], 9);
+    let (b, right) = frame_bytes::gather(&mut parts, &input[cut..], 9);
+    assert(a + b == 9);
+    assert(whole@ =~= parts@);
+    let size = frame_bytes::size(&whole, limit);
+    let split_size = frame_bytes::size(&parts, limit);
+    assert(size == split_size);
+    if let Some(n) = size {
+        let end = 9 + n;
+        let (used, tail) = frame_bytes::gather(&mut whole, payload, end);
+        let (x, first) = frame_bytes::gather(&mut parts, left, end);
+        let (y, second) = frame_bytes::gather(&mut parts, right, end);
+        assert(used == x + y);
+        assert(whole@ =~= parts@);
+        assert(tail@ =~= first@ + second@);
+        assert(whole@ =~= input@.take(9 + used));
+        assert(tail@ =~= input@.skip(9 + used));
+        assert(whole.len() <= 9 + limit);
+    }
+}
+
+fn preface(input: &[u8], cut: usize, expected: &[u8])
+    requires cut <= input.len(),
+{
+    let (used, ok, tail) = frame_bytes::magic(input, expected);
+    let prefix = &input[..cut];
+    let (a, valid, left) = frame_bytes::magic(prefix, expected);
+    if !valid {
+        assert(input@[a-1] != expected@[a-1]);
+        if !ok && used < a { assert(prefix@[used-1] == expected@[used-1]); }
+        assert(!ok && used == a);
+        assert(tail@ =~= left@ + input@.skip(cut as int));
+    } else {
+        let suffix = &input[cut..];
+        let (b, good, right) = frame_bytes::magic(suffix, &expected[a..]);
+        if !ok && used <= a { assert(prefix@[used-1] == expected@[used-1]); }
+        if !ok && used > a && (used < a+b || (good && used == a+b)) {
+            assert(suffix@[used-1-a] == expected@.skip(a as int)[used-1-a]);
+        }
+        if !good { assert(input@[a+b-1] != expected@[a+b-1]); }
+        assert(ok == good && used == a+b);
+        assert(tail@ =~= left@ + right@);
+    }
+}
+
+fn skipped(input: &[u8], cut: usize, room: usize)
+    requires cut <= input.len(),
+{
+    let (used, tail) = frame_bytes::take(input, room);
+    let (a, left) = frame_bytes::take(&input[..cut], room);
+    let (b, right) = frame_bytes::take(&input[cut..], room - a);
+    assert(used == a + b);
+    assert(tail@ =~= left@ + right@);
+}
+
+fn write(data: &[u8], mut pos: usize, n: usize)
+    requires pos <= data.len(),
+{
+    let before = frame_bytes::pending(data, pos);
+    let ok = frame_bytes::advance(&mut pos, n, data.len());
+    let after = frame_bytes::pending(data, pos);
+    assert(ok ==> after@ =~= before@.skip(n as int));
+    assert(!ok ==> after@ == before@);
+}
+
+#[cfg(h2_overread)]
+fn overread(input: &[u8]) requires input.len() == 10 {
+    let mut buf = Vec::new();
+    let (n, _) = frame_bytes::gather(&mut buf, input, 9);
+    assert(n == 10);
+}
+
+#[cfg(h2_oversize)]
+fn oversize(header: &[u8]) requires header.len() == 9, header@[0] == 1 {
+    let r = frame_bytes::size(header, 16384);
+    assert(r.is_some());
+}
+
+#[cfg(h2_padding)]
+fn padding(data: &[u8]) requires data.len() == 5 {
+    let body = frame_bytes::fragment(data, 1, 2);
+    assert(body.unwrap().len() == 4);
+}
+
+#[cfg(h2_replay)]
+fn replay(data: &[u8]) requires data.len() == 9 {
+    let mut pos = 0;
+    frame_bytes::advance(&mut pos, 1, data.len());
+    let rest = frame_bytes::pending(data, pos);
+    assert(rest@ == data@);
+}
+}

@@ -758,6 +758,7 @@ impl Shared {
                 if turns >= LOOK_AT_EVENTS || now.duration_since(looked) >= LOOK_AFTER {
                     (turns, looked) = (0, now);
                     if self.driver.look(me, &mut own.scratch) {
+                        self.driver.duty.found(place);
                         // A waker can be code of the program and block. So nothing that others could
                         // run may be in the hand of this worker when it calls one.
                         let holds = again

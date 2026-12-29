@@ -719,6 +719,32 @@ mod lease_tests {
     use super::*;
 
     #[test]
+    fn budget_recheck_tracks_only_credits_taken_from_the_free_pool() {
+        // A release can race the waker clone between the two locks of poll_grant.
+        // Compare the decision at the second lock with the actual credit transfer.
+        for queued in [false, true] {
+            for releases in 0..=2 {
+                let mut pending = std::collections::BTreeMap::new();
+                let (mut next, mut ticket, mut free) = (0, None, 0);
+                if queued {
+                    let _ = poll_credit(&mut pending, &mut next, &mut ticket, &mut free, ());
+                }
+                for _ in 0..releases {
+                    let _ = give(&mut pending, &mut free, false);
+                }
+                let before = free;
+                let charge = needs_budget(ticket, free);
+                let _ = poll_credit(&mut pending, &mut next, &mut ticket, &mut free, ());
+                assert_eq!(
+                    charge,
+                    free < before,
+                    "queued={queued}, releases={releases}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn delivery_drop_returns_a_credit_before_exposing_an_owned_permit() {
         let semaphore = Semaphore::new(1);
         let permit = semaphore.try_acquire().unwrap();

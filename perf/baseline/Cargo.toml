@@ -27,6 +27,11 @@ ritsu-core-proto = { path = "../../crates/ritsu-core-proto", optional = true }
 name = "multicore_client"
 path = "../multicore/client.rs"
 
+[[bin]]
+name = "overload"
+path = "../multicore/overload.rs"
+required-features = ["proto"]
+
 # The prototype of the task core, with one variant for each build. perf/baseline.py
 # builds them into directories of their own.
 [features]

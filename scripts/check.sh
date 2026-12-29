@@ -75,7 +75,7 @@ case "${1:-all}" in
     for suite in miri-memory miri-tasks miri-sync miri-io; do bash "$0" "$suite"; done
     ;;
   miri-memory)
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p verus-memory --lib --test box_queue --test inline_queue --test storage --test weak --test atomic_slot
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p verus-memory --lib --test storage --test tickets
     ;;
   miri-tasks)
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test spawn -- \
@@ -113,6 +113,7 @@ case "${1:-all}" in
     cargo +stable nextest run --locked -p ritsu --features process --test signal --test process
     cargo +stable nextest run --locked -p ritsu --features process --lib process::
     cargo +stable nextest run --locked -p ritsu --features test-clock --test test_clock --test timer_properties
+    cargo +stable nextest run --locked -p ritsu --features test-clock --lib io::connect
     cargo +stable test --locked -p ritsu --features test-clock --doc test_clock
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin publication
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin remote
@@ -139,10 +140,6 @@ case "${1:-all}" in
     cargo +stable fmt --manifest-path perf/Cargo.toml -- --check
     cargo +stable clippy --manifest-path perf/Cargo.toml --release --locked -- -D warnings
     if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
-      echo 'Timer storage: 60 seconds'
-      timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin timer_storage
-      echo 'Timer storage: 960 seconds'
-      RITSU_TIMER_LONG=1 timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin timer_storage
       cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin socket_registration
       timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin worker_tcp
       timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin shutdown

@@ -328,3 +328,20 @@ fn a_receive_that_is_only_kept_does_not_hold_up_another_one() {
         ))
         .unwrap();
 }
+
+/// A full queue of connections makes Linux drop every further attempt.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_silent_address_does_not_hold_up_the_next() {
+    within(async {
+        let silent = SocketBuilder::new().backlog(0).listen(loopback()).unwrap();
+        let address = silent.local_addr().unwrap();
+        let _in_the_queue = TcpStream::connect(address).await.unwrap();
+        let live = TcpListener::bind(loopback()).unwrap();
+        let next = live.local_addr().unwrap();
+        // The time for one attempt is longer than the limit of this test.
+        let addresses = [address, address, next];
+        let stream = TcpStream::connect_any(&addresses, 2 * LIMIT);
+        assert_eq!(stream.await.unwrap().peer_addr().unwrap(), next);
+    });
+}

@@ -1,4 +1,5 @@
-// Ring offsets and Arena transfers use these same bodies in both memory models.
+// The shared storage proof still checks that distinct offsets never alias.
+#[allow(dead_code)]
 #[cfg_attr(verus_only, verus_spec(out =>
     requires head < capacity, offset <= capacity,
     ensures out < capacity, out as int == if head + offset < capacity {

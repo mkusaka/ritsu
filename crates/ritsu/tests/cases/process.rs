@@ -9,13 +9,13 @@ use ritsu::{
 };
 use rustix::process::{test_kill_process, Pid};
 use std::{
-    future::Future,
+    future::{poll_fn, Future},
     io,
     os::unix::process::ExitStatusExt,
     pin::pin,
     process::Stdio,
     sync::{RwLock, RwLockReadGuard},
-    task::{Context, Waker},
+    task::{Context, Poll, Waker},
     thread,
     time::{Duration, Instant},
 };
@@ -151,11 +151,15 @@ fn pipes_implement_the_byte_stream_traits() {
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
     assert_eq!(&within(echo(&mut stdin, &mut stdout)), b"ping");
-    // A cancelled read consumes nothing.
+    // A cancelled read consumes nothing. It runs in a runtime, because the pipe may not be watched
+    // yet: a child that is fast has answered before each read so far.
     let mut byte = [0];
-    assert!(pin!(stdout.read(&mut byte))
-        .poll(&mut Context::from_waker(Waker::noop()))
-        .is_pending());
+    let waits = within(poll_fn(|_| {
+        let read = pin!(stdout.read(&mut byte));
+        let seen = read.poll(&mut Context::from_waker(Waker::noop()));
+        Poll::Ready(seen.is_pending())
+    }));
+    assert!(waits);
     assert_eq!(&within(echo(&mut stdin, &mut stdout)), b"ping");
     drop(stdin);
     assert_eq!(within(stdout.read(&mut byte)).unwrap(), 0);
@@ -427,7 +431,9 @@ fn an_overflow_kills_the_group() {
 #[test]
 fn a_group_is_signalled_only_until_its_leader_is_reaped() {
     let _guard = shared();
-    let (mut child, grandchild) = family("wait");
+    // If the grandchild receives TERM first, `wait` can return and the
+    // shell can exit normally before TERM reaches the leader.
+    let (mut child, grandchild) = family("exec sleep 1000");
     child.signal_group(SignalKind::TERMINATE).unwrap();
     assert_eq!(within(child.wait()).unwrap().signal(), Some(15));
     until_reaped(grandchild);

@@ -324,14 +324,15 @@ impl<W> Readiness<W> {
     }
 
     /// Wait as the only operation of a side, without a ticket. Returns whether it has to. The
-    /// value that `waiter` replaces is dropped without the lock.
+    /// value that `waiter` replaces is dropped without the lock, and so is `waiter` if it does not.
+    /// It is made before the lock, because a copy of a waker can be code of a user.
     #[must_use = "if not, it has to try again"]
-    #[cfg_attr(verus_only, verus_spec(requires self.is_sound(), waiter.requires(())))]
-    pub fn wait_alone(&self, side: Side, waiter: impl FnOnce() -> W) -> bool {
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
+    pub fn wait_alone(&self, side: Side, waiter: W) -> bool {
         let Some(mut table) = self.enter(side) else {
             return false;
         };
-        let old = table.put_alone(side, waiter());
+        let old = table.put_alone(side, waiter);
         #[cfg(verus_only)]
         proof! { table.row_has_changed(side as int); }
         self.unlock(table);
@@ -342,13 +343,8 @@ impl<W> Readiness<W> {
     /// Wait as one of several, at the end of the row, or in place of its own waiter that is still
     /// there. Refused if the side is ready. Then the old ticket stays as it is.
     #[must_use = "if not, it has to try again"]
-    #[cfg_attr(verus_only, verus_spec(requires self.is_sound(), waiter.requires(())))]
-    pub fn wait(
-        &self,
-        side: Side,
-        ticket: &mut Option<Ticket>,
-        waiter: impl FnOnce() -> W,
-    ) -> bool {
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
+    pub fn wait(&self, side: Side, ticket: &mut Option<Ticket>, waiter: W) -> bool {
         let Some(mut table) = self.enter(side) else {
             return false;
         };
@@ -356,7 +352,7 @@ impl<W> Readiness<W> {
             Some(ticket) => Some(ticket.number),
             None => None,
         };
-        let (number, old) = table.put(side, number, waiter());
+        let (number, old) = table.put(side, number, waiter);
         #[cfg(verus_only)]
         proof! { table.row_has_changed(side as int); }
         self.unlock(table);

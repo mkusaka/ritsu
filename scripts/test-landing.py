@@ -55,6 +55,17 @@ class Landing(unittest.TestCase):
         self.assertIn("liveness", heavy)
         self.assertEqual(Changed("docs/progress.md").heavy("1", "1"), [])
 
+    def test_controls_cannot_defer_a_move_or_a_direct_edit(self):
+        suite = 'runtime-controls'
+        for path in ('scripts/slot-control.sh', 'crates/verus-memory/src/transitions.rs'):
+            self.assertTrue(Changed(path).required(suite))
+        branch = Changed('crates/verus-memory/proofs/support/box_steps.rs')
+        self.assertFalse(branch.required(suite))
+        old = 'crates/verus-memory/src/box_steps.rs'
+        branch.old = RULES['Tree']({**branch.old.files, old: 'old'}, branch.old.read)
+        branch.moved.add(old)
+        self.assertTrue(branch.required(suite))
+
     def test_the_changed_package_comes_first(self):
         found = [n for n in names("crates/ritsu/src/lib.rs") if "--no-tests=pass" in n]
         self.assertEqual(found[0].split()[-2:], ["-p", "ritsu"] if "ritsu-core-proto" not in found[0] else ["-p", "ritsu-core-proto"])

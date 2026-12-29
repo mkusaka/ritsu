@@ -4,12 +4,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ $(uname -sm) == 'Darwin arm64' ]]; then
-    name=verus-0.2026.12.20.7c69201-arm64-macos
+    name=verus-0.2026.12.27.fb52791-arm64-macos
     archive=.tools/$name.zip
-    digest=2b4d17369c8e8e19d20455cda8ac057685c0f0735483ea964f99f4c7ba56627c
+    digest=9aa31006c93e010339b03eabcee58125ea1e92fdf31816a2d50788462eb720cd
     mkdir -p .tools
     if ! echo "$digest  $archive" | shasum -a 256 --check --status 2>/dev/null; then
-        curl --retry 3 -fsSL "https://github.com/verus-lang/verus/releases/download/release%2F0.2026.12.20.7c69201/$name.zip" -o "$archive"
+        curl --retry 3 -fsSL "https://github.com/verus-lang/verus/releases/download/release%2F0.2026.12.27.fb52791/$name.zip" -o "$archive"
         echo "$digest  $archive" | shasum -a 256 --check
     fi
     unzip -qo "$archive" -d .tools
@@ -34,8 +34,8 @@ tar -xzf .tools/nextest.tgz -C "${CARGO_HOME:-$HOME/.cargo}/bin" cargo-nextest
 # Suites without proofs start sooner without the verifier.
 if [[ ${WITH_VERUS:-1} == 1 ]]; then
     rustup toolchain install 1.100.1 --profile minimal --no-self-update
-    fetch .tools/verus.zip eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365 \
-        https://github.com/verus-lang/verus/releases/download/release%2F0.2026.12.20.7c69201/verus-0.2026.12.20.7c69201-x86-linux.zip
+    fetch .tools/verus.zip 5ba9497f2f90cf652b3aced4b5cb259cac6345b69f47c4c704c6a8702e78ac75 \
+        https://github.com/verus-lang/verus/releases/download/release%2F0.2026.12.27.fb52791/verus-0.2026.12.27.fb52791-x86-linux.zip
     unzip -qo .tools/verus.zip -d .tools
 fi
 if [[ ${WITH_OHM:-1} == 1 ]]; then

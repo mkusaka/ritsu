@@ -1,9 +1,14 @@
 # Requirements for a task core with tasks that move
 
-Written before the prototype, so that the invariants choose the layout and not the
-other way round. Two reviews contributed. Nothing here is implemented yet. See the
-[direction](plan.md#direction-from-2026-12-27) and the
-[security policy](plan.md#security-policy).
+The goal is to let a started task move when its worker stalls, while keeping
+local futures on their owner. The prototype has to earn its place against
+both current Ritsu and Tokio. **Current Ritsu remains the default.**
+
+- [Goals](#goals-for-stages-1-and-2) and [replacement criteria](#conditions-for-replacing-the-present-core) define success.
+- [Queue model](task-core-queues.md) → [measured p99 gap](task-core-tail.md) → [per-worker experiment](task-core-shards.md) traces the hypothesis and the results.
+- [Next experiments](task-core-shards.md#next-experiments) address CPU per reply. The [roadmap](plan.md#direction-from-2026-12-27) and [replacement plan](task-core-stage2.md) cover integration.
+
+The requirements below predate the prototype. See the [security policy](plan.md#security-policy).
 
 ## Four separate questions
 
@@ -227,7 +232,7 @@ Set by the owner, in this form since 2026-12-29. Making the new core the default
 
 **The measure in each cell is the better one of the present core and Tokio.** Up to 3% counts as equal. All are measured on the same machine in the same rounds.
 
-| | Condition | Present core | Tokio | New core, last measured |
+| | Condition | Present core | Tokio | Shared prototype baseline |
 | --- | --- | ---: | ---: | ---: |
 | 1 | p99 with 8 busy workers, 1,000 connections, 64 bytes: at most the better one | **519 µs** | 946 | 1,778 |
 | | The same with 12 | **353 µs** | 795 | 1,397 |
@@ -240,7 +245,7 @@ Set by the owner, in this form since 2026-12-29. Making the new core the default
 **How the better one is chosen,** fixed before any result is seen: for each cell and each value, take the median of the rounds on each host, then the median over the hosts, for the present core and for
 Tokio only. The better of these two is the measure for that value in that cell, on all hosts. Our own arms are read after that choice.
 
-- The numbers for bursts in the second row are ratios to the present core. Single requests have not been measured beside it yet.
+- The numbers for bursts in the second row are ratios to the present core. The [later two-worker comparison](task-core-shards.md#controlled-comparison-with-two-workers) also measures single requests.
 - **If all connections start on one worker,** the measure is Tokio. In Tokio and in the new core one task accepts all connections in any case, so the usual cell with busy connections already is that
   load. It is measured and judged once for both.
 - p99 with 5,000 busy connections and two workers is reported beside it and not judged.

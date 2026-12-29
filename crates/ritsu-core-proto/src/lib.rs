@@ -14,6 +14,8 @@ pub mod closing;
 mod datagram;
 mod driver;
 mod sleep;
+#[cfg(all(test, not(ritsu_model)))]
+mod sleep_test;
 #[cfg(all(unix, not(ritsu_model)))]
 mod future {
     //! The names that the files of `ritsu` use, see `io`.

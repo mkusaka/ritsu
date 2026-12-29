@@ -3,7 +3,7 @@
 use vstd::prelude::*;
 use vstd::simple_pptr::PPtr;
 use vstd::atomic::PAtomicUsize;
-include!("../src/strong_steps.rs");
+include!("support/strong_steps.rs");
 
 verus! {
 // The pointer permission is linear. Retain and nonfinal release may

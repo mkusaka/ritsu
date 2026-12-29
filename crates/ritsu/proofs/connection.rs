@@ -28,20 +28,20 @@ connection_steps!(verify_connection);
 
 // Finish a timed attempt from the two concrete socket observations.
 verus! {
-fn terminal_candidate(index:&mut usize,len:usize,stream:usize,
+fn terminal_candidate(attempts:&mut Attempts,stream:usize,
     status:Result<Option<u8>,u8>,peer:Result<(),u8>,due:bool,timeout:u8)
     ->(out:Option<Result<usize,u8>>)
-    requires *old(index)<len,
-    ensures *final(index)<len,
+    requires old(attempts).is_sound(), old(attempts).failed<old(attempts).started,
+    ensures
         ({
             let result=match status {
                 Err(e)=>Err::<usize,u8>(e),
                 Ok(Some(e))=>Err::<usize,u8>(e),
                 Ok(None)=>match peer {Ok(())=>Ok(stream),Err(e)=>Err(e)},
             };
-            if result.is_ok() || *old(index)+1==len {
-                out==Some(result) && *final(index)==*old(index)
-            } else {out.is_none() && *final(index)==*old(index)+1}
+            if result.is_ok() || old(attempts).failed+1==old(attempts).addresses {
+                out==Some(result)
+            } else {out.is_none() && final(attempts).is_sound() && final(attempts).failed==old(attempts).failed+1}
         }),
 {
     let probe=|_s:&usize| ->(r:Result<(),u8>) ensures r==peer, {peer};
@@ -49,6 +49,6 @@ fn terminal_candidate(index:&mut usize,len:usize,stream:usize,
     let obs=if cfg!(discard_connection_control) {None} else {Some(attempt)};
     let ready=resolve(obs,due,timeout);
     assert(ready==Some(Ok::<Result<usize,u8>,u8>(attempt)));
-    finish_attempt(index,len,ready.unwrap().unwrap())
+    attempts.finish(ready.unwrap().unwrap())
 }
 }

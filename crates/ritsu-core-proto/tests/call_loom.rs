@@ -49,6 +49,42 @@ impl Sleeper for Worker {
 }
 
 #[test]
+fn others_are_called_while_a_worker_is_in_a_waker() {
+    struct Called<W, D>(W, D);
+    impl<W: FnMut(), D: FnMut()> Sleeper for Called<W, D> {
+        fn ends(&mut self) -> bool {
+            false
+        }
+        fn has_work(&mut self, _: &mut Me) -> bool {
+            false
+        }
+        fn waits_at(&mut self, _: &mut Me, _: usize) -> bool {
+            false
+        }
+        fn wait(&mut self, _: &mut Me) {
+            (self.0)();
+        }
+        fn awake(&mut self) {
+            (self.1)();
+        }
+    }
+    loom::model(|| {
+        let (duty, mut places) = Duty::new(2);
+        let [first, second] = &mut places[..] else {
+            unreachable!()
+        };
+        let mut called = false;
+        let mut worker = Called(
+            || assert!(duty.call(&mut None).is_some()),
+            || called = duty.call(&mut None).is_some(),
+        );
+        let mut other = Called(|| duty.sleep(first, &mut worker, false), || {});
+        duty.sleep(second, &mut other, false);
+        assert!(called, "nobody is called while a waker blocks");
+    });
+}
+
+#[test]
 fn a_worker_that_sleeps_does_not_count_as_searching() {
     loom::model(|| {
         let (duty, mut places) = Duty::new(1);

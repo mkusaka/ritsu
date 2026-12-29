@@ -41,14 +41,105 @@ minutes.
 - On a push the two demo servers share one machine. They then take about half as
   many uploads and downloads. Messages, restarts and all assertions stay the
   same, and the daily run gives each server a machine for itself.
-- Checks waits mostly for itself. In the runs of main from 2026-12-27 20:35 to
-  2026-12-28 16:43 UTC the first job waited 215 minutes for the run before and 44
-  for a runner. So shorter jobs help twice, and measurements need not give way.
+- Before suites took turns separately, the first job waited 215 minutes for
+  the run before and 44 for a runner (2026-12-27 20:35 to 2026-12-28 16:43 UTC).
+  [The next sample](#time-to-a-result) shows more time waiting for runners.
 - Measurements take turns, and each uses at most three jobs at a time.
 - Only [multicore.yml](../.github/workflows/multicore.yml) may use the paid
   runners of Ubicloud, for [measurements with many workers](multicore.md). It
   starts only by hand, one run at a time, with at most 60 minutes for a job and
   no secrets. A quick check fails if another workflow names these runners.
+
+## Time to a result
+
+From d1e98b62 through b0eb1820 (2026-12-28 17:31 to 12-29 03:30 UTC),
+35 pushes to main got a result in a median of 18.8 minutes, down from 24.3.
+Finished runs alone did not speed up. Eight pushes were superseded, all
+among the first 15. The pace of pushes changed as well as the packing.
+
+Minutes from creation to update of Checks, median / p90 / maximum. The p90
+is at index `floor(0.9 * (n - 1))` from zero. Finished includes failures.
+Every push counts the next finished run for a replaced push, even across a
+boundary. Rows start at the named push and stop before the next boundary.
+
+| Start or sample | Pushes | Finished | Finished minutes | Every push |
+| --- | ---: | ---: | --- | --- |
+| Earlier sample above | 133 | 55 | 15.3 / 26.2 / 62.7 | 24.3 / 73.6 / 110.5 |
+| Earlier, Dec 28 12:00–17:31 | 60 | 24 | 16.4 / 24.3 / 29.9 | 21.3 / 30.4 / 33.9 |
+| d1e98b62 | 12 | 6 | 17.4 / 23.6 / 25.4 | 24.5 / 31.4 / 36.9 |
+| 358b9d7a | 19 | 17 | 15.7 / 41.2 / 63.9 | 15.9 / 41.2 / 63.9 |
+| 11c7966c | 4 | 4 | 21.4 / 25.9 / 42.0 | 21.4 / 25.9 / 42.0 |
+| All three | 35 | 27 | 15.9 / 41.2 / 63.9 | 18.8 / 36.9 / 63.9 |
+| Suites requested | 30 | 22 | 18.1 / 41.2 / 63.9 | 22.0 / 41.2 / 63.9 |
+| No work left at decision | 4 | 4 | 13.1 / 14.1 / 15.9 | 13.1 / 14.1 / 15.9 |
+| Page only | 1 | 1 | 1.3 / 1.3 / 1.3 | 1.3 / 1.3 / 1.3 |
+
+The median longest suite job fell from 12.6 to 8.6 minutes with corrected
+packing. The next four runs give 10.3, too few to isolate the proof removal.
+In the 27 finished runs, runner delay accounts for 204.6 minutes, the prior
+turn 92.9, the longest job 221.1 and everything else 27.3. Just three runs
+account for 126.3 minutes of runner delay. In 52413359906 the first job
+alone waited 1,264 seconds. Packing cannot shorten that wait.
+
+**Why not combine counts with features and comparison again?** Replay the
+five separate pairs at the earlier of their two starts, add both durations
+and leave other jobs unchanged. The signed savings in seconds are −47, 12,
+0, 44 and 0. At the counts start instead, the total is a loss of 349 seconds.
+Neither model predicts runner assignments or shared setup. Standalone Ohm
+finished last twice in eight runs. Dropping its simulations would lose a
+compiler check and cannot explain the long waits. Keep the push checks.
+
+### Run breakdown
+
+Use `gh run list --workflow ci.yml --branch main --event push` and the
+Actions jobs API for each ID. Seconds below add to elapsed time, not runner
+minutes. Own is the overlap of the pending decision with the prior turn
+through its last job. Runner includes the remaining queue for first and
+decision, then the time from matrix creation to last completion minus the
+longest matrix duration. This counts only delay not hidden by parallel work;
+it includes dispatch overhead, not a direct measure of slot exhaustion.
+Longest includes first. Rest includes serial work and workflow overhead.
+Replaced runs stop at cancellation here. P is page only, D decision only,
+C replaced, F failure, S successful suites.
+
+```text
+Run          Own Runner Longest Rest
+52348315876 F   0   19 729 63
+52348679430 C 145   37  42  1
+52349025715 S 464   75 903 83
+52350512038 C 168   24  77  1
+52351082538 D 738   18  73 14
+52353236103 S   7  101 757 88
+52354810019 S 306  229 532 62
+52355532328 C 363  154  58  1
+52356939305 S 307  258 782 67
+52357469811 C  16  228  60  0
+52358186023 C 298    6  53  1
+52359073287 C 519    8  49  1
+52360219594 S 111  523 556 87
+52360658337 C 283  157  64  2
+52361589323 C 283  125  61  2
+52362464715 S 339  270 691 64
+52365137566 S 296  167 518 67
+52369377258 S   0    6 453 93
+52373660211 S   0  234 542 66
+52374104468 D 486  153  74 14
+52376754471 S   0   91 783 67
+52380369071 S   0    6 765 65
+52397631637 S   0  577 489 63
+52398225274 D 806   61  81  7
+52402769497 S   0  182 468 79
+52403879457 D 198   31  61 16
+52407789360 S   0    7 501 86
+52411595302 P   0    1  77  2
+52413359906 S   0 3275 484 75
+52418516280 S 1474 556 368 77
+52422667085 F   0 2467 528 66
+52428626291 F  44 1836 574 67
+52438253027 F   0  281 662 73
+52440269932 S   0  105  66 68
+52441498043 S   0  744 751 60
+```
 
 ## Cost of a push
 
@@ -130,8 +221,12 @@ python3 scripts/landing.py --pending       # only name what has not passed
   changed packages first and then for those that build on them, and `models`.
   Each runs only if a file that it reads has changed. The files come from the
   same rules as in CI. The first failure ends the run.
-- **What gets three minutes:** the suites that put wrong rules into proofs, so
-  `liveness`, `runtime-controls`, `io-controls`, `weak-even` and `weak-odd`. A
+- **Controls that must pass even under load:** a change to a suite command,
+  a script it calls or an input named by that script requires the suite.
+  Removing or moving any possible input also requires it, because scripts
+  can build paths from variables. This applies to `liveness`, `runtime-controls`,
+  `io-controls`, `storage-controls`, `weak-even` and `weak-odd`.
+- **What gets three minutes:** other affected control suites. A
   change of ordinary code rarely changes what they refuse, and without stored
   answers they take up to 13 minutes each. What is not finished is left to CI,
   and its answers stay for the next try. One branch at a time runs them, and

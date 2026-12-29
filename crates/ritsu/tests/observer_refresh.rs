@@ -1,6 +1,5 @@
 use ritsu::{
     channel::{self, oneshot, pipe::pipe, rendezvous},
-    internal::AtomicWaker,
     io::AsyncRead,
     sync::{Barrier, Condvar, CountdownLatch, Mutex, RwLock},
 };
@@ -19,23 +18,6 @@ struct Hostile;
 impl Wake for Hostile {
     fn wake(self: Arc<Self>) {
         panic!("hostile wake");
-    }
-}
-
-#[test]
-fn observer_returns_after_publication_and_abandonment() {
-    for publish in [true, false] {
-        let observer = AtomicWaker::new();
-        observer.register(&Waker::from(Arc::new(Hostile)));
-        let (tx, rx) = verus_memory::observed(observer);
-        if publish {
-            assert_eq!(tx.publish(7), Ok(()));
-            assert_eq!(rx.try_take(), Ok(7));
-        } else {
-            drop(tx);
-            assert_eq!(rx.try_take(), Err(verus_memory::TryTakeError::Closed));
-        }
-        assert!(rx.observer().take().is_none());
     }
 }
 

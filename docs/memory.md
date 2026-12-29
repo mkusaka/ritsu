@@ -30,12 +30,7 @@ payload. These obligations remain outside the proof.
 
 Run `bash scripts/memory.sh` with stable Rust, rustfmt, Clippy and nextest.
 The isolated [Loom workspace](../crates/verus-memory/loom) pins dependencies
-in its own lockfile and compiles the actual slot source against Loom's Arc
-and Mutex. It checks publish versus take, two concurrent takes, abandonment versus
-take, and close versus publish with a counted destructor. This covers small executions
-under Loom's model and leaves the behavior of std synchronization trusted.
-
-Two additional tests share a message-passing scenario. The writer stores 42
+in its own lockfile. Two tests share a message-passing scenario. The writer stores 42
 to an initially zero atomic payload with Relaxed ordering and sets a flag
 with Release. The reader tests the flag before joining the writer and loads
 the payload with Relaxed ordering only when the flag is true. Acquire on the
@@ -81,7 +76,8 @@ refinement proof for ownership, abandonment and destruction as well.
 Run `bash scripts/slot-control.sh`. In a temporary copy the script removes
 the assignment that restores Empty after an unsuccessful take. It requires
 the unmodified proof to pass and the modified proof to fail at the take
-postcondition. The temporal CI suite runs this check alongside the wake control.
+postcondition. A second mutation lets a publisher overwrite a full slot and
+must fail at the publish postcondition. Both run in `runtime-controls`.
 
 ### Weak-memory automation
 
@@ -92,27 +88,16 @@ checks. A successful run must execute both scripts/memory.sh and
 crates/verus-memory/check-controls.sh with IRC11_VERUS set. Verify the
 actual revision in each result.
 
-[First weak-memory job on 1df282db](https://github.com/mkusaka/ritsu/actions/runs/51984835065/job/160729405513)
-passed the pinned build, 44 Loom cases, the worker history checks and
-retirement controls through the weak-atomic finalization witness. Later
-gate bounds and worker retry checks require separate runs.
-
 ### Reproducing weak CI
 
 Run `bash scripts/weak-parallel.sh` with IRC11_VERUS set to the
 pinned weak verifier. The default runs visibility, ordinary storage
-and all weak storage guards. CI assigns even zero-based guard indices
-and visibility through worker rollback to one job, odd indices and
-visibility from worker owner onward to the other. The first also runs
-Loom and the second runs ordinary storage. Standalone memory.sh runs
-both visibility partitions by default.
+and all weak storage guards. CI divides the guards by index parity and
+runs one visibility partition in each job. Loom runs in `models` and
+ordinary storage controls run in `storage-controls`.
 Both jobs must pass. Each parses the full guard list before selecting
 its half. Set RITSU_WEAK_SHARD to even or odd to reproduce one job.
 
-The [earlier run](https://github.com/mkusaka/ritsu/actions/runs/52051324463/job/160942953122)
-spent 570 s in the combined script. The sums of individual guard times
-were 561 and 576 seconds for the two halves, measured with overlapping
-workers. They are scheduling estimates, not independent elapsed times.
 Each runner uses two concurrent guard processes unless RITSU_STORAGE_JOBS
 is set. Each needs the same pinned build. A cache miss may build twice.
 RUST_MIN_STACK defaults to 64 MiB for the debug weak storage checks.

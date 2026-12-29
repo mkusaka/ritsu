@@ -96,7 +96,7 @@ harmless edit elsewhere can turn an expected failure into an exceeded limit.
 
 - Keep the chain opaque with `hide`, and take out one step with a small lemma.
   See `closing_step` in
-  [box_progress.rs](../crates/verus-memory/irc11/box_progress.rs).
+  [the retired box queue proof](https://github.com/mkusaka/ritsu/blob/2aa0a1c3d025194f7e2f9ccd527755291a79257124ee01b158900e63e5d9df16/crates/verus-memory/irc11/box_progress.rs).
 - Measure it. `--output-json --time-expanded` prints the use of every function.
   The default limit is 30 million. Stay well under half.
 - Try other seeds with `--smt-option smt.random_seed=N`. A proof that fails with

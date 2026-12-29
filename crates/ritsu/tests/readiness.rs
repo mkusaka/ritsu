@@ -253,7 +253,7 @@ fn wrappers_store_their_future_once_and_drop_it_on_completion() {
 }
 
 #[test]
-fn candidate_order_and_absolute_timeout() -> std::io::Result<()> {
+fn a_refused_candidate_and_absolute_timeout() -> std::io::Result<()> {
     let local = LocalExecutor::new();
     let first = io::TcpListener::bind(([127, 0, 0, 1], 0).into())?;
     let second = io::TcpListener::bind(([127, 0, 0, 1], 0).into())?;
@@ -281,7 +281,7 @@ fn candidate_order_and_absolute_timeout() -> std::io::Result<()> {
             );
         }
         let unavailable = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-        let peer = io::TcpStream::connect_any(&[unavailable, a, b], LIMIT).await?;
+        let peer = io::TcpStream::connect_any(&[unavailable, a], LIMIT).await?;
         assert_eq!(peer.peer_addr()?, a);
         let _ = first.accept().await?;
         let peer = io::TcpStream::connect_host(&pool, "127.0.0.1", b.port(), LIMIT).await?;

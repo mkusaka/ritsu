@@ -675,6 +675,26 @@ for change in timeout_exit route backlog; do
     echo "Rejected changed elastic pool policy: $change"
 done
 
+for rule in no_padding double_release stale; do
+    if "$verus" crates/ritsu-http-proto/proofs/h2_streams.rs --cfg "h2_$rule" \
+        --verify-root --verify-function "$rule" >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected HTTP/2 stream control: $rule"
+done
+
+for rule in overread oversize padding replay; do
+    if "$verus" crates/ritsu-http-proto/proofs/h2_frame.rs --cfg "h2_$rule" \
+        --verify-root --verify-function "$rule" >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected HTTP/2 frame control: $rule"
+done
+
 if "$verus" crates/ritsu-http-proto/proofs/framing.rs --cfg ignore_transfer_control \
     --verify-only-module checked --verify-function declared >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -729,6 +749,27 @@ plain_control "s/ && input\[n\] != b'\\\\r'//" 'invariant not satisfied'
 plain_control 's/if input.len() < room {/if true {/' 'final(bytes).len() <= limit'
 plain_control 's/extend_from_slice(&input\[..n\])/extend_from_slice(\&input[..n \/ 2])/' 'postcondition not satisfied'
 echo 'Rejected four bulk copies that skip a line end, pass the limit or lose bytes.'
+
+# HPACK: apply each wrong rule to the production body, not the contract.
+hpack=crates/ritsu-http-proto
+mkdir -p "$tmp/http/src/h2/hpack"
+cp "$hpack/proofs/hpack.rs" "$tmp/http/proofs/"
+hpack_control() {
+    local source=$hpack/src/h2/hpack/bounds.rs copy=$tmp/http/src/h2/hpack/bounds.rs
+    sed "$1" "$source" >"$copy"
+    if cmp -s "$source" "$copy" ||
+        "$verus" "$tmp/http/proofs/hpack.rs" >"$tmp/log" 2>&1 ||
+        ! grep -Fq "$2" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+}
+hpack_control 's/index - 62 < count/index - 62 <= count/' 'postcondition not satisfied'
+hpack_control 's/while \*used > room/while *used > room \&\& room != 0/' 'postcondition not satisfied'
+hpack_control 's/evict(entries, used, limit - bytes)/evict(entries, used, limit)/' 'postcondition not satisfied'
+hpack_control 's/let bytes = name + value + 32;/let bytes = name + value;/' 'postcondition not satisfied'
+hpack_control 's/n.checked_add(part as usize)/Some(n.wrapping_add(part as usize))/' 'postcondition not satisfied'
+echo 'Rejected a stale HPACK index, two overfull tables, missing overhead and wrapping addition.'
 
 # Swapping the final endpoint roles discards accepted producer payloads.
 sed 's/^    if sending {/    if !sending {/' crates/ritsu/src/channel/group_drop.rs >"$tmp/group_drop.rs"

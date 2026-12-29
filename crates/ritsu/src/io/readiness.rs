@@ -281,6 +281,27 @@ mod tests {
     };
     const LIMIT: Duration = Duration::from_secs(20);
 
+    #[test]
+    fn failure_is_visible_to_reentrant_reader() {
+        struct Check(Arc<Interest>, AtomicBool);
+        impl Wake for Check {
+            fn wake(self: Arc<Self>) {
+                self.1
+                    .store(self.0.failure.get() == Some(&Errno::IO), Ordering::SeqCst);
+            }
+        }
+        let interest = Arc::new(Interest::default());
+        let check = Arc::new(Check(interest.clone(), AtomicBool::new(false)));
+        let waker = Waker::from(check.clone());
+        let mut wait = std::pin::pin!(interest.readers.futures.listen());
+        assert!(wait
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        interest.fail(Errno::IO);
+        assert!(check.1.load(Ordering::SeqCst));
+    }
+
     #[derive(Default)]
     struct Count(AtomicUsize);
     impl Wake for Count {

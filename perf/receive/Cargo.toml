@@ -18,5 +18,5 @@ ritsu = { path = "../../crates/ritsu" }
 ritsu-compat = { path = "../../crates/ritsu-compat", features = ["hyper", "tokio-io"] }
 ritsu-tls = { path = "../../crates/ritsu-tls" }
 stats_alloc = "0.1"
-tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread"] }
+tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }

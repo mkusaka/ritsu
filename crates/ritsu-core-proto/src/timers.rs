@@ -117,18 +117,24 @@ impl<U> Timers<U> {
 
     /// Replace the waker. Returns false if the timer has fired.
     pub(crate) fn renew(&self, alarm: Alarm, waker: &Waker) -> bool {
-        let owned = waker.clone();
-        let mut old = None;
-        let mut waiting = self.stores[alarm.store].waiting.lock().unwrap();
-        let Some(slot) = waiting.timers.get_mut(&alarm.key) else {
-            return false;
-        };
-        if !slot.will_wake(waker) {
-            old = Some(std::mem::replace(slot, owned));
+        let store = &self.stores[alarm.store];
+        match store.waiting.lock().unwrap().timers.get(&alarm.key) {
+            None => return false,
+            Some(present) if present.will_wake(waker) => return true,
+            Some(_) => {}
+        }
+        // A copy of a waker is code of a user, like its destructor. So neither runs under the lock,
+        // which every worker needs that delivers.
+        let mut new = waker.clone();
+        let mut waiting = store.waiting.lock().unwrap();
+        let slot = waiting.timers.get_mut(&alarm.key);
+        let is_there = slot.is_some();
+        if let Some(slot) = slot {
+            std::mem::swap(slot, &mut new);
         }
         drop(waiting);
-        drop(old);
-        true
+        drop(new);
+        is_there
     }
 
     #[must_use = "it stays in the count"]

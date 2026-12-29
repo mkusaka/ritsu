@@ -12,7 +12,7 @@ A Rust async runtime built alongside machine-checked specifications. Experimenta
 **Changing Ritsu**
 
 - [Security policy](SECURITY.md): how to report a vulnerability in private
-- [Design](docs/design.md), [roadmap](docs/plan.md), [decision log](docs/decisions.md) and [engineering log](docs/progress.md)
+- [Status](docs/status.md), [design](docs/design.md), [roadmap](docs/plan.md), [decision log](docs/decisions.md) and [engineering log](docs/progress.md)
 - [Synchronization primitives](docs/primitives.md) and [performance measurements](docs/performance.md)
 
 **Checking the proofs**
@@ -38,6 +38,8 @@ cargo +stable bench --locked -p ritsu --bench spawn_join
 Use `LocalExecutor::spawn_local` for a local future, including a non-Send future. Drive it with `run_until` or `tick`. Dropping an attached task requests cancellation. Call `detach` to let it continue while the executor runs. A blocking poll stalls the owner. Use `Runtime::new(workers, capacity_per_worker)` to submit Send futures across worker threads. The roundtrip example combines a task group, a deadline and TCP over loopback. The counter example uses `Runtime::with_work_stealing` and a bounded queue to process 128 requests.
 
 ## Development and cloud setup
+
+See [Contributing to Ritsu](CONTRIBUTING.md) for how we compare designs, test hypotheses and record decisions.
 
 For a disposable x86_64 Linux environment with rustup, curl, unzip, tar and sha256sum on PATH, run the following from the checkout. Allow downloads during setup. The script updates stable, installs Rust 1.100.1 for Verus, replaces cargo-nextest in Cargo's bin directory and registers a development toolchain named ohm. Keep the checkout path stable for the toolchain link.
 

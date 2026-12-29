@@ -289,11 +289,13 @@ impl<T> Receiver<T> {
                 crate::primitives::retire_observer(turn.retired);
                 return Poll::Pending;
             };
-            retire_committed(turn.retired);
-            Poll::Ready(result.map(|(observer, value)| {
+            // A clone's destructor can wait for the sender to finish.
+            let result = result.map(|(observer, value)| {
                 wake_committed(observer);
                 value
-            }))
+            });
+            retire_committed(turn.retired);
+            Poll::Ready(result)
         })
         .await
     }
@@ -332,6 +334,87 @@ mod budget_tests {
             assert!(future.poll(&mut Context::from_waker(&waker)).is_pending());
             assert_eq!(signal.0.load(Ordering::Relaxed), wakes);
         });
+    }
+
+    // Unlike Arc<Wake>, a raw waker may call back on every clone's drop.
+    #[allow(unsafe_code)]
+    fn blocking_clone(on_drop: impl FnOnce() + 'static) -> Waker {
+        use std::task::{RawWaker, RawWakerVTable};
+        thread_local! {
+            static HOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+        }
+        fn raw(_: *const ()) -> RawWaker {
+            static OPS: RawWakerVTable = RawWakerVTable::new(
+                raw,
+                |_| {},
+                |_| {},
+                |_| {
+                    if let Some(hook) = HOOK.take() {
+                        hook();
+                    }
+                },
+            );
+            RawWaker::new(std::ptr::null(), &OPS)
+        }
+        HOOK.set(Some(Box::new(on_drop)));
+        // SAFETY: static table, no pointer is dereferenced or owned. Each
+        // thread can only take its own hook, once. Both wakes are no-ops.
+        unsafe { Waker::from_raw(raw(std::ptr::null())) }
+    }
+
+    fn retirement(exhaust: bool) {
+        use std::{sync::mpsc, time::Duration};
+        const LIMIT: Duration = Duration::from_secs(60);
+        let (tx, rx) = channel();
+        let mut send = std::pin::pin!(tx.send(7));
+        let signal = Arc::new(Signal::default());
+        let waker = Waker::from(signal.clone());
+        assert!(send
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        let (entered, blocked) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let other = rx.clone();
+        let worker = std::thread::spawn(move || {
+            coop::scoped(|| {
+                if exhaust {
+                    for _ in 0..coop::DEFAULT_BUDGET {
+                        coop::spend();
+                    }
+                }
+                let waker = blocking_clone(move || {
+                    entered.send(()).unwrap();
+                    gate.recv_timeout(LIMIT).unwrap();
+                });
+                std::pin::pin!(other.recv()).poll(&mut Context::from_waker(&waker))
+            })
+        });
+        blocked.recv_timeout(LIMIT).unwrap();
+        let unlocked = rx.0 .0.try_lock().is_ok();
+        let wakes = signal.0.load(Ordering::Relaxed);
+        release.send(()).unwrap();
+        let result = worker.join().unwrap();
+        assert!(unlocked, "receiver retired a clone under the channel lock");
+        assert_eq!(wakes, usize::from(!exhaust));
+        assert_eq!(
+            result,
+            if exhaust {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(7))
+            }
+        );
+    }
+
+    #[test]
+    fn deferred_receive_unlocks_before_retirement() {
+        retirement(true);
+    }
+
+    #[test]
+    fn accepted_send_is_woken_before_retirement() {
+        retirement(false);
     }
 
     #[test]

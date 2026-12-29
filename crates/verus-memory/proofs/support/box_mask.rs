@@ -1,4 +1,4 @@
-include!("../../src/box_steps.rs");
+include!("box_steps.rs");
 
 macro_rules! check_box {
     (fn released($i:ident:u8) -> u8 $bit:block

@@ -1,0 +1,459 @@
+use super::*;
+use crate::h2::{
+    frame::{Codec, PREFACE},
+    settings::Peer,
+};
+use proptest::prelude::*;
+use std::mem::size_of;
+
+fn event(stream: u32, flags: u8, payload: Payload<'_>) -> Frame<'_> {
+    let len = match payload {
+        Payload::Data(b) => b.len(),
+        _ => 0,
+    };
+    Frame {
+        stream,
+        flags,
+        payload,
+        len,
+    }
+}
+
+impl Streams {
+    fn feed<'a>(&mut self, id: u32, flags: u8, payload: Payload<'a>) -> Result<Action<'a>, Error> {
+        self.process(event(id, flags, payload), true, |_, _, _| Ok(None))
+    }
+    fn open(&mut self, id: u32, end: bool) -> Key {
+        let key = self.key(id);
+        assert_eq!(
+            self.feed(id, 4 + u8::from(end), Payload::Headers(&[])),
+            Ok(Action::Open(key, end))
+        );
+        key
+    }
+    fn settings(&mut self, values: &[u32]) -> Result<Action<'static>, Error> {
+        let bytes: Vec<_> = values
+            .iter()
+            .flat_map(|v| [0, 4].into_iter().chain(v.to_be_bytes()))
+            .collect();
+        let change = crate::h2::settings::apply(&mut Peer::default(), &bytes, false).unwrap();
+        assert_eq!(self.feed(0, 0, Payload::Settings(change))?, Action::Ack);
+        self.control_sent();
+        Ok(Action::Ack)
+    }
+}
+
+#[test]
+fn layout() {
+    eprintln!(
+        "stream {} connection {} codec {}",
+        size_of::<Stream>(),
+        size_of::<Streams>(),
+        size_of::<Codec>()
+    );
+    assert!(size_of::<Stream>() <= 144 && size_of::<Streams>() <= 384);
+}
+
+#[test]
+fn server_states_and_late_frames() {
+    for id in [1, 2, 3] {
+        for p in [
+            Payload::Reset(0),
+            Payload::WindowUpdate(3),
+            Payload::Data(&[]),
+        ] {
+            assert_eq!(Streams::new(0).feed(id, 0, p), Err(Error::Protocol));
+        }
+    }
+    let mut s = Streams::new(4);
+    let k = s.open(3, false);
+    assert_eq!(s.feed(1, 4, Payload::Headers(&[])), Ok(Action::None));
+    assert!(s.commit(k, 0, true));
+    assert!(!s.queue(k, 1));
+    assert_eq!(
+        s.feed(3, 1, Payload::Data(b"hi")),
+        Ok(Action::Data(k, b"hi", true))
+    );
+    assert_eq!(s.consume(k, 2), 0);
+    assert_eq!(s.feed(3, 0, Payload::Reset(0)), Ok(Action::None));
+    assert_eq!(s.feed(3, 0, Payload::WindowUpdate(17)), Ok(Action::None));
+    let k = s.open(5, true);
+    assert_eq!(
+        s.feed(5, 0, Payload::Data(b"!")),
+        Ok(Action::Reset(5, Error::StreamClosed))
+    );
+    let next = s.open(7, false);
+    assert!(!s.commit(k, 0, true));
+    assert!(!s.commit(Streams::new(5).key(7), 0, true));
+    assert_eq!(
+        s.feed(7, 0, Payload::Reset(8)),
+        Ok(Action::Cancelled(next, 8))
+    );
+    assert_eq!(s.cancel(next), Ok(Action::None));
+    let last = s.open(LAST, false);
+    assert!(s.commit(last, 0, true));
+    assert_eq!(s.cancel(last), Ok(Action::Reset(LAST, Error::NoError)));
+    assert_eq!(s.feed(LAST, 4, Payload::Headers(&[])), Ok(Action::None));
+    assert!(s.live.is_empty());
+}
+
+#[test]
+fn goaway_refusal_and_decode_order() {
+    let mut s = Streams::new(1);
+    s.open(1, true);
+    let mut decoded = 0;
+    for id in [3, 3, 5, 5] {
+        if id == 5 {
+            assert_eq!(s.stop(), 1);
+        }
+        let a = s.process(event(id, 4, Payload::Headers(b"h")), false, |_, _, _| {
+            decoded += 1;
+            Ok(None)
+        });
+        assert_eq!(
+            a,
+            Ok(if decoded == 1 {
+                Action::Reset(3, Error::Refused)
+            } else {
+                Action::None
+            })
+        );
+    }
+    assert_eq!(decoded, 4);
+    assert_eq!(s.stop(), 1);
+    assert_eq!(s.feed(5, 0, Payload::Data(b"abc")), Ok(Action::None));
+    assert_eq!(s.grant(None), MIB - INITIAL + 3);
+    for last in [LAST, 4, 4, 0] {
+        assert_eq!(
+            s.feed(0, 0, Payload::GoAway(last, 0, &[])),
+            Ok(Action::GoAway(last, 0))
+        );
+    }
+    assert_eq!(
+        s.feed(0, 0, Payload::GoAway(2, 0, &[])),
+        Err(Error::Protocol)
+    );
+    assert_eq!(
+        s.process(event(5, 4, Payload::Headers(&[])), true, |_, _, _| Err(
+            Error::Compression
+        )),
+        Err(Error::Compression)
+    );
+}
+
+#[test]
+fn wire_padding_discard_and_replayed_consumption() {
+    let mut c = Codec::new();
+    let mut s = Streams::new(1);
+    c.receive(PREFACE).1.unwrap();
+    for b in [
+        &[0, 0, 0, 4, 0, 0, 0, 0, 0][..],
+        &[0, 0, 0, 1, 4, 0, 0, 0, 1],
+        &[0, 0, 6, 0, 8, 0, 0, 0, 1, 2, 1, 2, 3, 0, 0],
+    ] {
+        s.process(c.receive(b).1.unwrap().unwrap(), true, |_, _, _| {
+            Ok(Some(5))
+        })
+        .unwrap();
+    }
+    let k = s.key(1);
+    assert_eq!(s.live[0].receive.free, INITIAL - 6);
+    assert_eq!(s.grant(Some(k)), 3);
+    assert_eq!(s.consume(k, 2), 2);
+    assert_eq!(
+        s.feed(1, 0, Payload::Data(b"de")),
+        Ok(Action::Data(k, b"de", false))
+    );
+    assert_eq!(s.consume(k, 2), 0);
+    assert_eq!(s.consume(k, 6), 0);
+    assert_eq!(s.grant(None), MIB - INITIAL + 5);
+    assert_eq!(s.feed(1, 5, Payload::Headers(&[])), Ok(Action::Trailers(k)));
+    assert_eq!(s.grant(Some(k)), 0);
+    assert_eq!(s.cancel(k), Ok(Action::Reset(1, Error::Cancel)));
+    assert_eq!(s.grant(None), 3);
+    assert_eq!(s.grant(None), 0);
+}
+
+#[test]
+fn window_scopes_and_settings_in_order() {
+    let mut s = Streams::new(0);
+    let k = s.open(1, false);
+    assert!(s.queue(k, 4));
+    assert!(s.commit(k, 4, false));
+    s.settings(&[0]).unwrap();
+    assert_eq!(s.live[0].send, -4);
+    assert!(s.commit(k, 0, true));
+    let k = s.open(3, true);
+    assert!(s.queue(k, 4));
+    assert!(!s.commit(k, 4, true));
+    assert_eq!(s.send, INITIAL as i64 - 4);
+    s.settings(&[10]).unwrap();
+    assert_eq!(s.writable(k), 4);
+    assert_eq!(
+        s.feed(3, 0, Payload::WindowUpdate(LAST)),
+        Ok(Action::Reset(3, Error::FlowControl))
+    );
+    s.open(5, false);
+    s.feed(5, 0, Payload::WindowUpdate(1)).unwrap();
+    assert_eq!(s.settings(&[LAST, 0]), Err(Error::FlowControl));
+    let mut s = Streams::new(0);
+    assert_eq!(
+        s.feed(0, 0, Payload::WindowUpdate(LAST)),
+        Err(Error::FlowControl)
+    );
+    for raised in [false, true] {
+        let mut s = Streams::new(0);
+        if raised {
+            s.grant(None);
+        }
+        s.open(1, false);
+        for n in [16384, 16384, 16384, 16383] {
+            s.feed(1, 0, Payload::Data(&vec![1; n])).unwrap();
+        }
+        let a = s.feed(1, 0, Payload::Data(b"a"));
+        if raised {
+            assert_eq!(a, Ok(Action::Reset(1, Error::FlowControl)));
+            assert_eq!(s.grant(None), 65536);
+        } else {
+            assert_eq!(a, Err(Error::FlowControl));
+        }
+    }
+}
+
+#[test]
+fn continuation_limits_and_deadlines() {
+    let mut s = Streams::new(0);
+    for id in [1, 3] {
+        s.feed(id, 0, Payload::Headers(&[0; 16384])).unwrap();
+        for _ in 0..3 {
+            s.feed(id, 0, Payload::Continuation(&[0; 16384])).unwrap();
+        }
+        for _ in 0..12 {
+            s.feed(id, 0, Payload::Continuation(&[])).unwrap();
+        }
+        assert!(matches!(
+            s.feed(id, 4, Payload::Continuation(&[])),
+            Ok(Action::Open(_, false))
+        ));
+    }
+    for (count, bytes, age) in [(17, 0, 0), (16, 1, 0), (16, 0, 10_000)] {
+        let mut s = Streams::new(0);
+        s.feed(1, 0, Payload::Headers(&[0; 16384])).unwrap();
+        for i in 1..count {
+            s.feed(
+                1,
+                0,
+                Payload::Continuation(if i <= 3 { &[0; 16384] } else { &[] }),
+            )
+            .unwrap();
+        }
+        s.tick(9999).unwrap();
+        let a = if age > 0 {
+            s.tick(age)
+        } else {
+            s.feed(1, 4, Payload::Continuation(&[1][..bytes]))
+        };
+        assert_eq!(a, Err(Error::EnhanceYourCalm));
+    }
+}
+
+#[test]
+fn malformed_priority_never_resets_an_idle_or_retired_id() {
+    use crate::h2::frame::Error::FrameSize;
+    let bad = || Payload::StreamError(FrameSize);
+    for id in [1, 2] {
+        assert_eq!(Streams::new(0).feed(id, 0, bad()), Err(Error::FrameSize));
+    }
+    let mut s = Streams::new(0);
+    s.open(1, false);
+    assert_eq!(s.feed(1, 0, bad()), Ok(Action::Reset(1, Error::FrameSize)));
+    assert_eq!(s.feed(1, 0, bad()), Ok(Action::None));
+}
+
+#[test]
+fn priority_ids_and_active_bound() {
+    let mut s = Streams::new(0);
+    for id in (1..200).step_by(2) {
+        s.feed(0, 0, Payload::PriorityUpdate(id, &[])).unwrap();
+    }
+    s.feed(0, 0, Payload::PriorityUpdate(1, &[])).unwrap();
+    s.open(3, false);
+    assert_eq!(s.idle.len(), 98);
+    s.feed(0, 0, Payload::PriorityUpdate(201, &[])).unwrap();
+    assert_eq!(
+        s.feed(0, 0, Payload::PriorityUpdate(203, &[])),
+        Err(Error::Protocol)
+    );
+    let mut s = Streams::new(0);
+    for id in (1..200).step_by(2) {
+        s.open(id, true);
+    }
+    assert_eq!(
+        s.feed(201, 4, Payload::Headers(&[])),
+        Ok(Action::Reset(201, Error::Refused))
+    );
+    assert_eq!(s.live.len(), 100);
+}
+
+#[test]
+fn resets_ack_and_control_budgets() {
+    for local in [false, true] {
+        let mut s = Streams::new(0);
+        for id in (1..130).step_by(2) {
+            let k = s.open(id, false);
+            let a = if local {
+                s.cancel(k)
+            } else {
+                s.feed(id, 0, Payload::Reset(0))
+            };
+            assert_eq!(a.is_ok(), id < 129);
+        }
+    }
+    let mut s = Streams::new(0);
+    for i in 0..8 {
+        s.tick(i * 1000).unwrap();
+        for _ in 0..16 {
+            assert_eq!(
+                s.feed(0, 0, Payload::Ping([1; 8])),
+                Ok(Action::Pong([1; 8]))
+            );
+        }
+    }
+    s.tick(8000).unwrap();
+    assert_eq!(s.feed(0, 1, Payload::Ping([1; 8])), Ok(Action::None));
+    assert_eq!(
+        s.feed(0, 0, Payload::Ping([1; 8])),
+        Err(Error::EnhanceYourCalm)
+    );
+    let mut s = Streams::new(0);
+    s.settings_written();
+    s.tick(9999).unwrap();
+    s.feed(0, 1, Payload::SettingsAck).unwrap();
+    s.settings_written();
+    assert_eq!(s.tick(19999), Err(Error::SettingsTimeout));
+}
+
+#[test]
+fn charged_events_share_their_wire_buckets() {
+    for limit in [8, 16, 256, 4096] {
+        for refill in [false, true] {
+            let mut s = Streams::new(0);
+            s.open(1, false);
+            for i in 0..=limit {
+                if i == limit && refill {
+                    s.tick(1000).unwrap();
+                }
+                let a = match (limit, i % 3) {
+                    (8, 0) => s.settings(&[INITIAL]),
+                    (8, _) => s.feed(0, 1, Payload::SettingsAck),
+                    (16, _) => s.feed(0, (i % 2) as u8, Payload::Ping([0; 8])),
+                    (256, 0) => s.feed(1, 0, Payload::Priority),
+                    (256, _) => s.feed(0, 0, Payload::PriorityUpdate(3, &[])),
+                    (_, 0) => s.feed(1, 0, Payload::Data(b"")),
+                    (_, 1) => s.feed(0, 0, Payload::WindowUpdate(255)),
+                    _ => s.feed(1, 0, Payload::Skipped(0xff)),
+                };
+                assert_eq!(
+                    a.err(),
+                    (i == limit && !refill).then_some(Error::EnhanceYourCalm)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn stalled_stream_sibling_connection_and_socket() {
+    let mut s = Streams::new(0);
+    s.settings(&[0]).unwrap();
+    let a = s.open(1, true);
+    let b = s.open(3, true);
+    assert!(s.queue(a, 65536) && !s.queue(a, 1));
+    assert!(s.queue(b, 1));
+    s.feed(3, 0, Payload::WindowUpdate(1)).unwrap();
+    assert!(s.commit(b, 1, true));
+    s.tick(29999).unwrap();
+    s.feed(1, 0, Payload::WindowUpdate(1)).unwrap();
+    assert!(s.commit(a, 1, false));
+    assert_eq!(s.tick(30000), Ok(Action::Reset(1, Error::Cancel)));
+    assert_eq!(s.queued, 0);
+    s.written(0, true);
+    s.tick(59999).unwrap();
+    s.written(7200, true);
+    s.tick(60000).unwrap();
+    assert_eq!(s.tick(60001), Err(Error::EnhanceYourCalm));
+    let mut s = Streams::new(0);
+    for id in (1..32).step_by(2) {
+        let k = s.open(id, true);
+        assert!(s.queue(k, 65536));
+    }
+    let k = s.open(33, true);
+    assert!(!s.queue(k, 1));
+    for n in [16384, 16384, 16384, 16383] {
+        assert!(s.commit(s.key(1), n, false));
+    }
+    assert_eq!(s.tick(30000), Err(Error::EnhanceYourCalm));
+}
+
+proptest! {
+    #[test]
+    fn history(ops in prop::collection::vec((0u8..9,0usize..10,1u8..100),1..128)) {
+        // Independent dense table, no removal or slot reuse. Direction bits
+        // denote permission, counters are total bytes delivered and consumed.
+        let mut model = [(false,false,0u32,0u32);10];
+        let mut next = 0;
+        let mut s = Streams::new(12);
+        let mut sent = 0;
+        let mut now = 0;
+        for (op,i,n) in ops {
+            now += 20;
+            s.tick(now).unwrap();
+            let id = i as u32 * 2 + 1;
+            let key = s.key(id);
+            let (local,remote,total,done) = &mut model[i];
+            let live = *local || *remote;
+            match op {
+                0 if !live => {
+                    let opened = matches!(s.feed(id,4,Payload::Headers(&[])).unwrap(),Action::Open(..));
+                    prop_assert_eq!(opened,i>=next);
+                    if opened { next=i+1; *local=true; *remote=true; }
+                }
+                1|2 if *remote => {
+                    let b = vec![0;n as usize];
+                    s.feed(id,op-1,Payload::Data(&b)).unwrap();
+                    *total += n as u32;
+                    *remote=op==1;
+                }
+                3 => { prop_assert_eq!(s.commit(key,0,true),*local); *local=false; }
+                4 if live => {
+                    let offset = (n as u32).min(*total);
+                    prop_assert_eq!(s.consume(key,offset),offset.saturating_sub(*done));
+                    *done=(*done).max(offset);
+                }
+                5|6 if i<next => {
+                    if op==5 { s.cancel(key).unwrap(); } else { s.feed(id,0,Payload::Reset(0)).unwrap(); }
+                    *local=false; *remote=false;
+                }
+                7 => { s.grant(None); s.grant(Some(key)); }
+                8 => {
+                    prop_assert_eq!(s.queue(key,n.into()),*local);
+                    if *local { assert!(s.commit(key,n.into(),false)); sent+=n as i64; }
+                }
+                _ => ()
+            }
+            let held:u32 = model.iter().filter(|m|m.0||m.1).map(|m|m.2-m.3).sum();
+            prop_assert_eq!(s.receive.held,held);
+            prop_assert_eq!(s.receive.pending+s.receive.free+held,MIB);
+            prop_assert_eq!(s.send,INITIAL as i64-sent);
+            for (j,m) in model.iter().enumerate() {
+                let found=s.find(s.key(2*j as u32+1));
+                prop_assert_eq!(found.is_some(),m.0||m.1);
+                if let Some(idx)=found {
+                    let entry=&s.live[idx];
+                    prop_assert_eq!((entry.ends.local,entry.ends.remote),(!m.0,!m.1));
+                    prop_assert_eq!(entry.receive.free+entry.receive.pending+m.2-m.3,INITIAL);
+                }
+            }
+        }
+    }
+}

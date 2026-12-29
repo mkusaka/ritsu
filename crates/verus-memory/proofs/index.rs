@@ -1,7 +1,7 @@
 // One word stores every published ID, its steal eligibility and closure.
 // Both the owner and thief acquire a ticket by replacing this entire word.
 include!("partition.rs");
-include!("../src/index_steps.rs");
+include!("support/index_steps.rs");
 verus! {
 spec fn chosen(b:[u8;8], i:usize)->bool {
     !closed(b) && i < len(b) && b[i as int] < 128 &&
