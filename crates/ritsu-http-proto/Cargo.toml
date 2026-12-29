@@ -6,6 +6,10 @@ license = "MIT OR Apache-2.0"
 publish = false
 description = "HTTP/1.1 parser and encoder without I/O, shared by ritsu-http and ritsu-ws"
 
+[features]
+# Experimental sans-I/O HTTP/3, not a QUIC stack.
+unstable-h3 = []
+
 [dev-dependencies]
 # Generated inputs with shrinking, for tests only.
 proptest = { version = "1", default-features = false, features = ["std"] }

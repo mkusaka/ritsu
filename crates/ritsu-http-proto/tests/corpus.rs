@@ -4,6 +4,9 @@
 mod h2_connection;
 #[path = "common/h2_frame.rs"]
 mod h2_frame;
+#[cfg(feature = "unstable-h3")]
+#[path = "common/h3_frame.rs"]
+mod h3_frame;
 #[path = "common/hpack.rs"]
 mod hpack;
 #[path = "common/properties.rs"]
@@ -15,6 +18,8 @@ fn stored_fuzz_inputs_hold_every_property() {
     for (name, run) in properties::TARGETS.into_iter().chain([
         ("h2_connection", h2_connection::exercise as fn(&[u8])),
         ("h2_frame", h2_frame::exercise),
+        #[cfg(feature = "unstable-h3")]
+        ("h3_frame", h3_frame::exercise),
         ("hpack", hpack::exercise),
     ]) {
         let mut count = 0;
