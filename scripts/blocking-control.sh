@@ -20,6 +20,10 @@ reject() {
     echo "Rejected $routine: $before -> $after ($reason)"
     cp "crates/ritsu/src/$source" "$tmp/src/$source"
 }
+reject file_access.rs files file_access access \
+    'Transfer::Cancelled(buffer) => (buffer, Err(interrupted()))' 'Transfer::Cancelled(buffer) => (buffer, Ok(0))' 'postcondition not satisfied'
+reject file_access.rs files file_access access \
+    'read(context, buffer, len)' 'read(context, buffer, 0)' 'Call to non-static function fails to satisfy `callee.requires(args)`'
 reject uring/recovery_steps.rs recovery_window recovery_steps disconnect \
     'abandon(entry.reply.take());' 'abandon(entry.reply.take()); batch[i] = None;' 'invariant not satisfied'
 reject uring/recovery_steps.rs recovery_window recovery_steps reap \

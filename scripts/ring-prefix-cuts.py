@@ -8,7 +8,32 @@ body, compact = helpers["body"], helpers["compact"]
 exact = helpers["exact"]
 
 
-def check(driver, budget, owner, limit, primitives, blocking, refill, wake, count, recovery):
+def check(driver, budget, owner, limit, primitives, blocking, refill, wake, count, recovery, files):
+    exact(files, "fn execute(self)", """
+        let Self {file, buffer, offset, write, reply,} = self;
+        let (buffer, result) = file_access::access(
+            route_buffer(reply.start(), write, buffer),
+            &file,
+            || io::ErrorKind::Interrupted.into(),
+            |file, mut buffer, len| {
+                let result = positional(file, &mut buffer[..len], offset, false);
+                (buffer, result)
+            },
+            |file, mut buffer| {
+                let result = positional(file, &mut buffer, offset, true);
+                (buffer, result)
+            },
+        );
+        let buffer = crate::fs::release_descriptor(file, buffer);
+        let (buffer, result) = checked_buffer(buffer, result, io::ErrorKind::InvalidData.into());
+        reply.complete(Completion { result, buffer });
+    """)
+    exact(files, "pub(crate) fn complete(mut self, value: T)", """
+        assert!(self.retirement.0.take().unwrap().finish());
+        drop(self.permit);
+        let response = self.response.0.take().unwrap();
+        isolate(|| drop(response.send(value)));
+    """)
     exact(driver, "pub async fn drain(", """
             crate::blocking::guarded_drain(
                 || {
@@ -619,7 +644,7 @@ def check(driver, budget, owner, limit, primitives, blocking, refill, wake, coun
 
 def verify():
     src = ROOT / "crates/ritsu/src"
-    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs", "uring/owner.rs", "time/limit.rs", "primitives.rs", "blocking.rs", "uring/refill.rs", "uring/wake.rs", "active_count.rs", "uring/recovery_steps.rs")]
+    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs", "uring/owner.rs", "time/limit.rs", "primitives.rs", "blocking.rs", "uring/refill.rs", "uring/wake.rs", "active_count.rs", "uring/recovery_steps.rs", "files.rs")]
     check(*files)
     for index, old, new in [
         (0, "progress.drainer==Some(me)", "false"),
@@ -691,6 +716,10 @@ def verify():
         (9, "retire_prefix(slots,confirmed,", "retire_prefix(slots,true,"),
         (2, "reap(prefix,armed,", "reap(prefix,true,"),
         (2, "finish_slot(Some(flight),rc)", "finish_slot(None,rc)"),
+        (10, "route_buffer(reply.start(),write,buffer)", "route_buffer(true,write,buffer)"),
+        (10, "&mutbuffer[..len],offset,false", "&mutbuffer[..len],offset,true"),
+        (10, "drop(self.permit);", ""),
+        (10, "response.send(value)", "value"),
     ]:
         changed = files.copy()
         if old not in changed[index]:
