@@ -79,11 +79,17 @@ case "${1:-all}" in
     for suite in miri-memory miri-tasks miri-sync miri-io miri-proto; do bash "$0" "$suite"; done
     ;;
   miri-proto)
-    # Default Stacked Borrows, then Tree Borrows, as in the prototype gate.
+    # Separate Cargo locks for Stacked and Tree Borrows. Both must finish and pass.
+    pids=()
     for model in '' -Zmiri-tree-borrows; do
-      MIRIFLAGS="$model -Zmiri-strict-provenance" timeout 900 cargo +nightly miri test --locked -p ritsu-core-proto \
-        --test task_history --test runtime --test groups --test group_check --test room_check --test scopes --test term_check
+      CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/${model:-stacked}" \
+        MIRIFLAGS="$model -Zmiri-strict-provenance" timeout 900 cargo +nightly miri test --locked -p ritsu-core-proto \
+        --test task_history --test runtime --test groups --test group_check --test room_check --test scopes --test term_check &
+      pids+=("$!")
     done
+    result=0
+    for pid in "${pids[@]}"; do wait "$pid" || result=$?; done
+    exit "$result"
     ;;
   miri-memory)
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p verus-memory --lib --test storage --test tickets

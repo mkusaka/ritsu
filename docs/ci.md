@@ -2,15 +2,16 @@
 
 Every check is a suite of [scripts/check.sh](../scripts/check.sh), so
 `bash scripts/check.sh NAME` repeats it on your machine. The Checks workflow
-decides which suites a commit can affect and packs them into few jobs.
+decides which suites a commit can affect and groups them by setup and duration.
 
 | Job | What it does |
 | --- | --- |
-| `first` | [Decides](../scripts/ci-select.py) and runs the checks that take seconds: the selection itself, proof coverage, the decision log, unused dependencies, copied functions, and advisories if a manifest changed |
+| `first` | [Decides](../scripts/ci-select.py) which checks to start |
+| `quick` | Selection tests, proof coverage, the decision log, unused dependencies, copied functions, and advisories if a manifest changed |
 | One job for several suites | [Runs](../scripts/ci-run.py) them all, even if one fails, and reports each by name |
 | `windows` | Clippy and tests on Windows |
 
-A page in docs ends with the first job. The other jobs wait only for the
+A page in docs normally ends with `quick`. The other jobs wait only for the
 decision. A failure of a quick check does not stop them. They live in
 [suites.yml](../.github/workflows/suites.yml), which only the Checks workflow
 calls.
@@ -21,14 +22,19 @@ including runner selection, permissions and the scripts the jobs execute.
 
 ## The scarce resource
 
-All repositories of the account share 40 jobs, 5 of them on macOS. A snapshot
-on 2026-12-27 showed 41 running and 192 waiting jobs. Only 5 and 12 of them
-belonged to Ritsu. So the time until a result depends on how many jobs have to
-wait for a slot, and on how many wait one after another, more than on runner
-minutes.
+GitHub's pool of 40 jobs (five on macOS) is shared across repositories.
+Instabox jobs don't use those slots. Keep only `counts` on GitHub's Linux
+runner for tracing, except in audit mode. A slow mirror or a queue there
+must not delay the start of stress and duplex tests.
 
-- Suites that share builds or stored answers form a group, and groups fill a
-  job up to seven minutes. The setup of a job takes about half a minute.
+- Groups that share builds or proof answers fill a job up to 4.5 minutes of
+  estimated work for affected Checks or seven for full. A group can exceed
+  the target. These are packing estimates, not timeouts. Inside parallel
+  groups start the longest suite first, assigning the next to the first free
+  worker. This puts fresh I/O controls and liveness ahead of shorter proofs.
+- Full Checks give each demo server a separate job. Both Miri models of the
+  prototype run concurrently in separate Cargo directories. Either can fail
+  the suite. Stress keeps the debug pair together and builds release separately.
 - The first job starts at once for every push. The suites of one push run at a
   time, and only the newest push waits for them. GitHub ends the ones in between
   before they take a slot. The newest one covers them. It decides again when its
@@ -48,22 +54,23 @@ minutes.
 - Before suites took turns separately, the first job waited 215 minutes for
   the run before and 44 for a runner (2026-12-27 20:35 to 2026-12-28 16:43 UTC).
   [The next sample](#time-to-a-result) shows more time waiting for runners.
-- The jobs of Checks on Linux, fuzzing and the deep checks run on Instabox,
-  outside the shared 40 jobs. Two repository variables name the machines:
-  `SHORT_RUNNER` for the first job and the decision (`instabox-medium`, 4 CPUs),
-  `LONG_RUNNER` for the rest (`instabox-large`, 8 CPUs and 16 GiB). Without
-  a variable its jobs use `ubuntu-24.04`. If jobs stay queued, delete both,
+- Two repository variables name the machines: `SHORT_RUNNER` for the
+  decisions, quick checks and standalone `uring` (`instabox-medium`, 4 CPUs),
+  `LONG_RUNNER` for other Linux suites, fuzzing and deep checks
+  (`instabox-large`, 8 CPUs and 16 GiB). The fallback is `ubuntu-24.04`.
+  If jobs stay queued, delete both,
   cancel the run and start it again. These machines cost money by the second.
 - Measurements, Windows and macOS stay on GitHub's runners, so that results
   remain comparable with earlier ones. In [prototype.yml](../.github/workflows/prototype.yml),
-  `checks` (tests and Miri) runs on `LONG_RUNNER` in parallel with `counts`
-  on GitHub's `ubuntu-24.04`. Both must pass before using the timings.
+  five variants and Miri run separately on `LONG_RUNNER` beside `counts`
+  on GitHub's `ubuntu-24.04`. All must pass before using the timings. The
+  four busy variants each repeat both programs 300 times, including the
+  blocking waker every tenth round. The wake-slot job runs both counter builds.
   In [run 52554814218](https://github.com/mkusaka/ritsu/actions/runs/52554814218),
   bpftrace stopped before it counted on the long runner. Keep bpftrace and
-  perf on GitHub's kernel. Packed jobs containing `counts` (strace and
-  Valgrind) and all Linux suite jobs in audit mode (strace) also use
-  `ubuntu-24.04`. The quick checks, deep checks and fuzzing need none of
-  these tools.
+  perf on GitHub's kernel. `counts` installs strace and Valgrind without
+  recommended packages, refreshing the image's package lists only on failure.
+  Linux matrix jobs in audit mode need strace, not Valgrind otherwise.
 - Measurements run beside each other, at most three jobs each. Their arms
   alternate on one host, so another run elsewhere does not disturb them.
 - Only [multicore.yml](../.github/workflows/multicore.yml) may use the paid
@@ -72,6 +79,14 @@ minutes.
   no secrets. A quick check fails if another workflow names these runners.
 
 ## Time to a result
+
+On `ci/faster-results`, compare successful `ci.yml` dispatches with audit off.
+The control at `7d67975c` took 35.13 minutes full (52585749320), and the
+same scheduler with CPU reporting and a placement test took 13.60 affected
+(52590589132). Targets from creation with free runners: 10 and 6 minutes,
+respectively, with no lost checks and at most 15% more Instabox job time.
+
+### Earlier push samples
 
 From d1e98b62 through b0eb1820 (2026-12-28 17:31 to 12-29 03:30 UTC),
 35 pushes to main got a result in a median of 18.8 minutes, down from 24.3.
@@ -201,7 +216,12 @@ proof, they take 23.
 
 Each suite has a key, a hash of its input files, its part of `check.sh`, the
 released compilers and the format of the script. A suite is skipped only if
-exactly the same inputs passed before, on main or on the same pull request.
+exactly the same inputs passed before, on main or the same ref. A push to
+main can also reuse a successful full dispatch of `ci.yml` in this repository
+at the exact pushed SHA. GitHub must report the successful `quick` job with
+the full-run digest of the suite keys, including compiler dates. No cache
+from another ref supplies that evidence. Quick checks marked `always` still
+run, and macOS is not covered. Missing evidence means normal selection.
 
 - A cancelled run records nothing. The next push runs the suite again, however
   many commits later.
@@ -300,7 +320,7 @@ stored answers, and `RITSU_VERUS_LOG=file` notes what happened to each call.
 | [Deep checks](../.github/workflows/deep-checks.yml) | More seeds in [five parts](../scripts/nightly-seeds.sh) that share the first seed, the thread sanitizer and mutations, see [checking](checking.md) |
 | [Long soak](../.github/workflows/core-soak.yml) | By hand only: the [task core](core-soak.md) under mixed load for hours |
 
-If the last daily run of one of them failed, the first job of every push shows
+If the last daily run of one of them failed, the quick job of every push shows
 an error with a link until a later run passes. Endurance runs and measurements
 start only by hand.
 

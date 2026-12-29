@@ -45,7 +45,8 @@ GROUPS = {
     # Apart from stable, which is the longest job of most pushes.
     "variants": (1, "nextest"),
     "demo": (2, ""),
-    "stress": (1, "nextest"),
+    "stress": (1, ""),
+    "release-stress": (1, "nextest"),
     "counts": (1, "go"),
     "uring": (1, "nextest"),
     "fuzz": (1, "fuzz"),
@@ -62,7 +63,7 @@ ALONE_IN_FULL = ("demo",)
 # builds and proves name the packages and proofs that a suite reads. A suite with watches is long and
 # rarely finds anything. Its listed files decide, and the daily complete run covers the rest. minutes are
 # the work without the setup of a job. fresh are the minutes if no answer of the verifier is reused.
-# Storage estimates reflect remaining roots and controls, not new timings.
+# Linux estimates based on Checks 52577215511. See docs/ci.md for parallel suites.
 SUITES = {
     "selection": {"group": "quick", "always": True},
     "coverage": {"group": "quick", "always": True},
@@ -71,27 +72,27 @@ SUITES = {
     "similar": {"group": "quick", "always": True, "scripts": ["scripts/similar.txt"]},
     # The complete run repeats it daily, because new advisories appear without a change here.
     "deny": {"group": "quick", "manifests": True},
-    "stable": {"group": "cargo", "builds": [WORKSPACE], "minutes": 7.3},
-    "features": {"group": "variants", "builds": [WORKSPACE, "perf"], "minutes": 1.4},
-    "comparison": {"group": "variants", "builds": ["perf"], "minutes": 0.9},
-    "runtime-proofs": {"group": "proofs", "proves": True, "minutes": 1.5, "fresh": 4.5},
-    "library-proofs": {"group": "proofs", "proves": True, "minutes": 3, "fresh": 1.2},
-    "models": {"group": "proofs", "builds": ["crates/ritsu/loom", "crates/verus-memory/loom"], "proves": True, "minutes": 0.6},
-    "liveness": {"group": "proofs", "proves": True, "minutes": 0.5, "fresh": 6},
-    "runtime-controls": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1.2},
-    "io-controls": {"group": "proofs", "proves": True, "minutes": 0.8, "fresh": 7.5},
-    "storage-controls": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 2},
-    "weak-even": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1},
-    "weak-odd": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1},
+    "stable": {"group": "cargo", "builds": [WORKSPACE], "minutes": 4.5},
+    "features": {"group": "variants", "builds": [WORKSPACE, "perf"], "minutes": 0.8},
+    "comparison": {"group": "variants", "builds": ["perf"], "minutes": 0.6},
+    "runtime-proofs": {"group": "proofs", "proves": True, "minutes": 1.5, "fresh": 2.6},
+    "library-proofs": {"group": "proofs", "proves": True, "minutes": 3, "fresh": 2.9},
+    "models": {"group": "proofs", "builds": ["crates/ritsu/loom", "crates/verus-memory/loom"], "proves": True, "minutes": 0.8},
+    "liveness": {"group": "proofs", "proves": True, "minutes": 0.5, "fresh": 4.2},
+    "runtime-controls": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 0.5},
+    "io-controls": {"group": "proofs", "proves": True, "minutes": 0.8, "fresh": 5.4},
+    "storage-controls": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1.8},
+    "weak-even": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 0.5},
+    "weak-odd": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 0.9},
     "uring": {"group": "uring", "builds": ["crates/ritsu"], "minutes": 3.6},
-    "miri-proto": {"group": "miri", "builds": ["crates/ritsu-core-proto"], "minutes": 5.0},
-    "miri-memory": {"group": "miri", "builds": ["crates/verus-memory"], "minutes": 0.5},
-    "miri-tasks": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 4.9},
-    "miri-sync": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 3.4},
-    "miri-io": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 3.1},
+    "miri-proto": {"group": "miri", "builds": ["crates/ritsu-core-proto"], "minutes": 4.0},
+    "miri-memory": {"group": "miri", "builds": ["crates/verus-memory"], "minutes": 1.4},
+    "miri-tasks": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 3.8},
+    "miri-sync": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 2.4},
+    "miri-io": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 2.0},
     "stress-thread": {"group": "stress", "builds": ["crates/ritsu-stress"], "minutes": 2.5},
     "stress-worker": {"group": "stress", "builds": ["crates/ritsu-stress"], "minutes": 1.9},
-    "worker-stress": {"group": "stress", "builds": ["crates/ritsu-stress", "crates/ritsu"], "minutes": 3.1},
+    "worker-stress": {"group": "release-stress", "builds": ["crates/ritsu-stress", "crates/ritsu"], "minutes": 3.1},
     "demo-2": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 6.7},
     "demo-4": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 6.7},
     # The new core is an optional dependency there, and this suite does not turn it on.
@@ -101,17 +102,17 @@ SUITES = {
     "autobahn": {"group": "autobahn", "watches": ["crates/ritsu-ws/", "crates/ritsu-http-proto/"], "minutes": 0.8},
     "duplex": {"group": "duplex", "watches": [
         "crates/ritsu-tls/src/transport.rs", "crates/ritsu-tls/src/stream.rs", "crates/ritsu-tls/src/wire.rs",
-        "crates/ritsu-tls/tests/duplex.rs", "crates/ritsu-tls/tests/rhythm.rs"], "minutes": 7.5},
+        "crates/ritsu-tls/tests/duplex.rs", "crates/ritsu-tls/tests/rhythm.rs"], "minutes": 6.5},
     "worker-tcp": {"group": "worker-tcp", "watches": ["perf/src/bin/worker_tcp.rs", "crates/ritsu/src/io/parked.rs"], "minutes": 3.5},
     # A development compiler. New dependencies break it, not new code.
-    "ohm": {"group": "ohm", "manifests": True, "minutes": 9.5},
+    "ohm": {"group": "ohm", "manifests": True, "minutes": 2.5},
     "windows": {"group": "windows", "builds": ["crates/ritsu", "crates/ritsu-core-proto", "crates/verus-async", "crates/verus-memory"], "minutes": 3.5},
     "macos": {"group": "macos", "builds": [WORKSPACE, "perf"], "minutes": 6},
 }
 # Suites whose opened files the complete run compares with their inputs.
 AUDITED = [name for name, rule in SUITES.items() if rule["group"] in ("proofs", "miri", "cargo", "variants", "uring")]
-# A job gets new suites up to this many minutes. The complete run prefers fewer jobs.
-MINUTES, FULL_MINUTES = 7, 20
+# Leave room for dispatch and tool setup in the six and ten minute budgets.
+MINUTES, FULL_MINUTES = 4.5, 7
 # Workflows with a daily run whose failure every summary repeats.
 DAILY = ("Checks", "Fuzzing", "TLS duplex progress", "macOS readiness", "Deep checks")
 # Directories of a crate that only the verifier or a separate Loom crate reads.
@@ -401,6 +402,33 @@ def known_passes(wanted):
     return {suite for suite, value in wanted.items() if (suite, value) in done}
 
 
+def full_label(wanted):
+    # Include the toolchain dates through the suite keys. A SHA alone would outlive a compiler update.
+    digest = hashlib.sha256(json.dumps(wanted, sort_keys=True).encode()).hexdigest()
+    return f"quick (full {digest})"
+
+
+def landed(wanted):
+    """Only GitHub's successful full dispatch of this exact main commit can cross refs."""
+    if os.environ.get("GITHUB_EVENT_NAME") != "push" or os.environ.get("GITHUB_REF") != "refs/heads/main":
+        return False
+    try:
+        sha = os.environ["GITHUB_SHA"]
+        runs = ask("actions/workflows/ci.yml/runs", head_sha=sha, event="workflow_dispatch", status="success", per_page=10)
+        for run in runs["workflow_runs"]:
+            if (run["head_sha"] != sha or run["head_repository"]["full_name"] != os.environ["GITHUB_REPOSITORY"]
+                    or run["path"] != ".github/workflows/ci.yml" or run["event"] != "workflow_dispatch"
+                    or run["conclusion"] != "success"):
+                continue
+            jobs = ask(f"actions/runs/{run['id']}/jobs", per_page=100)["jobs"]
+            if any(j["name"] == full_label(wanted) and j["conclusion"] == "success" for j in jobs):
+                print(f"Full Checks passed for this commit and toolchains in run {run['id']}")
+                return True
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        print(f"No answer about landing: {error}", file=sys.stderr)
+    return False
+
+
 def width(group, full):
     """How many suites of a group run at the same time."""
     return 1 if full and group in ALONE_IN_FULL else GROUPS[group][0]
@@ -411,19 +439,32 @@ def pack(suites, full=False):
     groups = {}
     for suite in suites:
         groups.setdefault(SUITES[suite]["group"], []).append(suite)
-    cost = {}
+
+    def minutes(name):
+        rule = SUITES[name]
+        return rule["fresh"] if full and "fresh" in rule else rule.get("minutes", 0)
+
+    packs = []
     for group, names in groups.items():
-        minutes = [SUITES[n].get("fresh" if full else "minutes", SUITES[n].get("minutes", 0)) for n in names]
-        cost[group] = max(sum(minutes) / width(group, full), max(minutes))
+        if full and group in ALONE_IN_FULL:
+            packs.extend((minutes(name), group, [name]) for name in names)
+            continue
+        lanes = [0] * width(group, full)
+        if len(lanes) > 1:
+            names.sort(key=minutes, reverse=True)
+        for name in names:
+            lanes[lanes.index(min(lanes))] += minutes(name)
+        packs.append((max(lanes), group, names))
     jobs, limit = [], FULL_MINUTES if full else MINUTES
-    for group in sorted(groups, key=lambda g: (-cost[g], g)):
+    for cost, group, names in sorted(packs, key=lambda p: -p[0]):
         for job in jobs:
-            if job["minutes"] + cost[group] <= limit:
+            # Only counts needs GitHub's kernel. Never send other work to that queue.
+            if group != "counts" and "counts" not in job["suites"] and job["minutes"] + cost <= limit:
                 break
         else:
             jobs.append(job := {"minutes": 0, "suites": [], "needs": set()})
-        job["minutes"] += cost[group]
-        job["suites"] += groups[group]
+        job["minutes"] += cost
+        job["suites"] += names
         job["needs"] |= set(GROUPS[group][1].split())
     return [{"suites": " ".join(j["suites"]), "needs": " ".join(sorted(j["needs"])), "minutes": round(j["minutes"], 1)} for j in jobs]
 
@@ -533,6 +574,8 @@ def main(arguments):
         summary = status(wanted["macos"])
     else:
         same = known_passes(wanted)
+        if not options.full and not options.audit and landed(wanted):
+            same.update(wanted.keys() - {"macos"})
         chosen = [s for s, rule in SUITES.items() if options.full or rule.get("always") or s not in same]
         jobs = pack([s for s in chosen if SUITES[s]["group"] not in ("quick", "windows", "macos")], options.full)
         rows = [f"| {s} | {'run' if s in chosen else 'skip'} | {'same inputs passed' if s in same else 'no pass with these inputs'} |"
@@ -540,6 +583,7 @@ def main(arguments):
         summary = "\n".join(["| Suite | Decision | Reason |", "| --- | --- | --- |", *rows, "", f"Jobs: {len(jobs)}"]) + "\n"
         if output := os.environ.get("GITHUB_OUTPUT"):
             with open(output, "a") as file:
+                print("label=" + (full_label(wanted) if options.full else "quick"), file=file)
                 print("jobs=" + json.dumps(jobs), file=file)
                 print("quick=" + " ".join(s for s in chosen if SUITES[s]["group"] == "quick"), file=file)
                 print("windows=" + ("windows" if "windows" in chosen else ""), file=file)
