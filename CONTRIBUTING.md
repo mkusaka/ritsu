@@ -28,6 +28,8 @@ the relevant checks. Keep the evidence proportional to the decision.
    Predict what each alternative changes and what would refute the explanation.
 5. **Set the criteria before measuring.** Choose workloads, references,
    thresholds, validity checks and reasons to call a result inconclusive.
+   Use several hosts even for the first screen. Pair arms within each host
+   before combining hosts: [one host misled us twice](docs/http2-cpu.md).
 6. **Prototype and verify.** Compare like workloads on official stable Rust.
    Record revisions, hosts, samples and uncertainty. Evaluate correctness,
    complexity and proof obligations. Separate measured effects from inferred
