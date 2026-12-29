@@ -1,0 +1,249 @@
+# A native HTTP/2 server after the task core
+
+Proposal, not a change to defaults. Start after the [stage 2 replacement](task-core.md#goals-for-stages-1-and-2).
+Until then use hyper through `ritsu-compat` ([decision 0119](decisions.md)); keep it
+as the fallback and for clients. No scheduler changes, new unsafe or production
+HTTP dependencies. Numbers below are starting budgets, not measurements.
+
+## The unit a handler owns is one request
+
+Today [Exchange<S>](../crates/ritsu-http/src/server.rs) takes a boxed HTTP/1
+core, including the transport, and returns it through `Desk` on drop. Waiting for
+that return before dispatching another request is correct only on HTTP/1.
+Keep `serve`, `serve_with`, `ServerConnection<S>` and typed `upgrade` intact.
+Add `serve_requests` with a protocol selector and `Fn(RequestExchange) -> F`
+where the function is Send + Sync and F is a Send future returning `Result<(), Error>`;
+both are 'static. One function can now be called concurrently on the same connection.
+
+```rust
+use ritsu_http::{Error, RequestExchange, Response, proto::Status};
+
+async fn handle(mut x: RequestExchange) -> Result<(), Error> {
+    if x.request().path() != "/echo" {
+        return x.respond(Response::new(Status::NOT_FOUND)).await;
+    }
+    x.limit_body(8192);
+    let bytes = x.read_to_end(8192).await?;
+    x.respond(Response::new(Status::OK).body(bytes)).await
+}
+```
+
+- `RequestExchange` is a concrete facade. Its private variants are an existing
+  `Exchange<ErasedIo>` or a stream endpoint for H2, later H3. For the new H1
+  entry point wrap a boxed PollRead + PollWrite transport in an AsyncRead +
+  AsyncWrite adapter before parsing; keep the direct H1 path for comparison.
+  This avoids boxing each read future. No raw socket, `close`
+  or 101 upgrade on the facade. H3 would supply its own QUIC credit and QPACK.
+- `request()` returns a view with method, raw target, path/query, scheme,
+  authority, `Headers`, optional declared length and a non-exhaustive protocol
+  tag. Do not extend the exhaustive H1 `Version` or invent `Framing::Chunked`.
+  Derive authority from absolute target or Host on H1; use :authority on H2,
+  falling back to Host. Reject conflicts. Preserve repeated fields, join split
+  Cookie values with `; `, keep paths undecoded and redact as in decisions 0088/0100.
+- Keep `peer`, `shutdown_token`, `limit_body`, `read`, `read_to_end`, `trailers`,
+  `respond`, `start`, `write`, `finish` and `finish_with_trailers`. Validate the
+  response before committing; suppress HEAD data, enforce declared lengths.
+  First read handles Expect: 100-continue. An over-limit read fails before
+  delivery of excess bytes; send 413 if still possible. An early final response
+  drains within H1 limits or closes; on H2 flush END_STREAM before cancelling
+  the unread side with RST_STREAM(NO_ERROR), not before the reply.
+- Dropping a pending read consumes nothing; cancelling `read_to_end` loses the
+  prefix already returned by reads. A cancelled write poisons the exchange;
+  never replay a possible prefix. Close H1, reset only that stream on H2.
+  Ok plus endpoint return finishes a started response; missing response gives
+  500. Error/panic after commit truncates it. Keep the endpoint live if handed
+  off, but bound it by the scope deadline. Reset wakes both halves with error
+  and requests child cancellation; a racing success cannot reopen the stream.
+
+## Two layers, one owner of wire order
+
+**`ritsu-http-proto::h2`** is a deterministic machine. No socket, clock reads,
+wakers or tasks. Feed a byte slice and get consumed length and a bounded batch
+of events, or NeedInput/NeedOutput/error. Other inputs: elapsed ticks, admission
+result, application commands, bytes consumed, transport progress, EOF and stop.
+Outputs: validated heads, body ranges, trailers, cancellations, bytes to write,
+next deadline. Stop before consuming input that needs a full output slot.
+Replay the same inputs in simulation. Use plain Rust functions with contracts.
+
+1. Check the 24-byte preface and first non-ACK SETTINGS, emit server SETTINGS
+   first. Incrementally read the nine-byte header, check length before allocation,
+   stream zero rules, fixed sizes, flags and padding. Skip unknown types by
+   length except inside a field block. No resynchronization after connection error.
+2. One HPACK decoder per connection, in wire order, including refused heads.
+   Decode indexed and literal forms, size updates only at block start, checked
+   prefix integers, static and evicting dynamic tables, Huffman EOS and final
+   padding per [RFC 7541](https://www.rfc-editor.org/rfc/rfc7541). Start the
+   encoder with static references and raw literals only, never-index sensitive
+   fields. No mutable encoder table to roll back on reset. Serialize HEADERS
+   through END_HEADERS without interleaving, even across short writes.
+3. Validate before constructing shared Method/Headers types: lowercase names,
+   legal values, required unique pseudo-fields first, none in trailers, no
+   connection fields or transfer-encoding, TE only `trailers`. Check content-length
+   against unpadded DATA at END_STREAM. Trailers must end the stream. Malformed
+   HTTP is stream PROTOCOL_ERROR; broken HPACK is connection COMPRESSION_ERROR.
+   A valid classic CONNECT gets 501; no extended CONNECT or server push.
+4. Track highest client ID and a bounded map: odd increasing opens, skipped IDs
+   closed, open → either half closed → closed, reset from either side. No per-ID
+   history: minimally process late frames on closed streams (§5.1), updating HPACK
+   and connection credit without dispatch. Key commands by connection and wire ID,
+   never a recycled slot. Separate highest possibly dispatched ID for GOAWAY.
+5. Apply peer SETTINGS in order before ACK. Track local SETTINGS until ACK;
+   allow for frames in flight under old settings. Use signed wide arithmetic
+   for initial-window deltas on active send streams; a negative result stalls
+   DATA, not control. Check 31-bit overflow and zero increments at the right
+   scope (§6.9); overflow from a SETTINGS change is a connection error.
+
+**`ritsu-http`** selects H1 or H2 by TLS ALPN (`h2`) or explicit cleartext
+prior knowledge, never Upgrade or fallback after a bad preface. One movable
+connection task owns both directions of the poll transport, TLS, machine and
+write cursor. Splitting reads and writes would require coordinating SETTINGS,
+resets and two windows on the hottest path. One scoped Send child per admitted
+request keeps user polls out of that task and lets idle workers steal them.
+Compare [hyper's dispatch](https://github.com/hyperium/hyper/blob/d08c097f4f2a386ac2893c9b8c1119b190d332ba/src/proto/h2/server.rs)
+and [h2's shared stream state](https://github.com/hyperium/h2/blob/39a3c7c3fc511db2a402f9c93a4b1877c3cf8933/src/proto/streams/streams.rs).
+
+- Reserve task and byte permits before constructing work. Never wait for a
+  child slot in the driver. REFUSED_STREAM only before any application effect.
+  Keep handles until joined, reap individually. Charges follow the scope, not
+  a worker. Use ordinary worker FIFOs and coalesced wakes, no affinity setting.
+- Cross tasks in batches, not frames. Pack incoming DATA into charged 16 KiB
+  pages per stream; publish even a partial page at turn end. Refill the tail
+  rather than allocating a page for each tiny delivery. Swap ready lists
+  and consumed counts under a short mailbox mutex once per batch. One ready
+  entry per stream; reserve independent flags for cancellation and credit even
+  when data slots are full. Register then recheck; publish before waking. Never
+  poll, wake or destroy user values under a guard. Only the driver touches windows.
+- Rotate reads, commands, timers, joins and writes each poll. Try each even if
+  another is pending. Yield with a recorded wake after 64 frames or 256 KiB of
+  work, whichever comes first; otherwise arm the relevant sources. Bound HPACK
+  work per turn too. Process buffered resets before launching that batch's children.
+  A blocked writer must not prevent reading WINDOW_UPDATE or a deadline firing.
+- Receive credit starts at 65,535 per stream, raise the connection from 65,535
+  to 1 MiB by WINDOW_UPDATE against reserved buffer space. Debit full DATA
+  payload including padding. Return padding immediately and body bytes only
+  on consumption/discard, connection only after stream close. Coalesce at half
+  window or turn end when low; flush smaller releases before stalling. Never
+  wait on a full stream mailbox: its outstanding credit already has storage.
+- Send urgent ACKs first, then round-robin writable streams, one ≤16 KiB DATA
+  each. Alternate control and stream batches under sustained load.
+  Commit only up to both positive windows and peer frame limit; charge once at
+  irrevocable output selection. Empty END_STREAM needs no credit. Retain the
+  exact suffix on short writes; finish any started frame or close. Discard
+  uncommitted reset output. Flush once per turn with sequence receipts: a
+  promised flush completes only when the transport covers it, not on enqueue.
+- Stop admission on shutdown. Send GOAWAY(NO_ERROR) with last possibly handled
+  ID, never increasing it. Continue minimal processing above that cut, drain
+  admitted streams within ServeConfig grace (30 s), then abort, close and reap
+  within cleanup (5 s). Report stuck children, never claim to preempt a poll.
+
+## Proposed defaults and boundary tests
+
+Use [RFC 9113 §§4–8,10](https://www.rfc-editor.org/rfc/rfc9113) for wire errors.
+Policy excess below closes with best-effort GOAWAY(ENHANCE_YOUR_CALM) unless
+specified; never wait for room to signal it. Per-connection token buckets start
+full, refill continuously at capacity per second, debit before expensive work.
+Test exactly at the limit, one beyond, and refill with a virtual clock.
+
+| Pressure | Counter and default | Test and required observation |
+| --- | --- | --- |
+| Rapid reset | Advertise 100 concurrent streams; 64 peer resets/s and separately 64 locally generated error resets/s, independent of live count | Alternate open/reset with one live stream, also reset after dispatch. Stop at 65, no orphan or permit refund before cleanup |
+| CONTINUATION flood | Per block 16 continuations including empty, 64 KiB encoded, absolute 10 s from first header, including rejected streams | Empty 17th, byte trickle and oversized final fragment close; interleaved PING is PROTOCOL_ERROR |
+| HPACK expansion | 4096-byte dynamic table; 100 fields, 8 KiB per name+value, 64 KiB decoded head, 8 KiB trailers, count name+value+32 per occurrence; 10 octets per integer | Repeat one large indexed field, overflow a length, split Huffman padding. Bound before copy; close on budget rather than skip compressed bytes and reuse context |
+| PING | 16 frames/s including ACKs; no reply to ACK | Echo 8 bytes once per request, then flood ACKs; output stays bounded |
+| SETTINGS | 8 frames/s including ACKs, 32 entries/frame including repeats, 10 s for our ACK | Toggle initial window, send unknown duplicates and withhold ACK. Check ordered changes, one ACK per non-ACK, SETTINGS_TIMEOUT |
+| Tiny control bursts | 4096 empty non-final DATA, unknown frames or sub-256-byte window grants/s combined | Flood one-byte grants beside a large download. Bound turns and close on excess without building a queue of DATA frames |
+| Slow windows or TCP | 64 KiB queued response/stream, 1 MiB total, 128 pending control frames. 30 s without write progress or below 240 B/s after 30 s grace | Freeze one stream then trickle single-byte grants; sibling finishes, stalled stream cancels. Freeze connection credit or socket: close within bound |
+| Dependency trees | Zero dependency nodes. 256 priority frames/s; at most 100 active plus idle prioritized IDs combined | Reparent idle IDs, repeat updates, open a previously idle ID. No tree walk; 101st distinct combined ID via update gives PROTOCOL_ERROR |
+
+Send SETTINGS_NO_RFC7540_PRIORITIES=1 in the first SETTINGS, validate its value
+and reject changes. Ignore legacy weights after frame validation. Validate
+PRIORITY_UPDATE on stream zero, reject zero and idle push targets, retain only
+idle request IDs for [RFC 9218 §§2.1,7.1](https://www.rfc-editor.org/rfc/rfc9218#section-7.1)
+accounting. Drop skipped IDs. No scheduling preference from untrusted hints.
+
+Keep H1's 1 MiB default request content limit, 30 s body stall and rate rule,
+60 s idle without requests, 10 s preface/partial frame and 1024 connections.
+Add 5 min absolute stream lifetime and 128 tasks per connection including
+children. Charge actual retained capacities, not slice lengths, against 16 MiB
+protocol storage per connection and 512 MiB per server, with control and receive
+reserves first. Reserve space for partially filled pages and one field block;
+if a head cannot be retained, finish bounded decoding and refuse before dispatch.
+Refuse new work under pressure, never revoke advertised credit.
+These are ceilings, not eager allocations or bounds on application heap, TLS or
+kernel memory. Test reconnect churn at server saturation and a healthy peer
+beside empty-frame floods; count turns, peak charges and releases after close.
+
+## Evidence before enabling
+
+- Follow [H1 framing](http-framing.md): prove production transitions in Verus,
+  not just a parallel model. Start with split-invariant frame consumption and
+  untouched suffix, checked lengths, HPACK index/eviction and expansion bounds.
+  Then prove single dispatch, terminal reset, monotone GOAWAY, conservation of
+  both credits including discard, and one release per charge. Negative controls:
+  omit padding debit, double release, accept a stale command. Keep Huffman table
+  contents, collection glue, TLS, OS delivery and terminating user polls explicit
+  assumptions until checked. No end-to-end claim from these lemmas.
+- Generate event histories against a small independent model. Simulate short
+  I/O, EOF, deadlines, scope refusal, cancellation at every await, migration,
+  panic and shutdown with queues full. Loom-check publication/reset/close races.
+  Require progress for enabled siblings under fair service and writable transport.
+- [Existing fuzz targets](../fuzz/fuzz_targets) `http_request`, `http_response`,
+  `http_body`, `http_url` cover H1/URL, not H2. Keep them for shared regressions.
+  Add `h2_frame` (splits/sentinel), `hpack` (RFC 7541 Appendix C, table reuse,
+  round trips), `h2_connection` (bytes mixed with deterministic app/timer events,
+  bounded work and storage). Store minimized failures and run short/long CI jobs.
+- Run pinned h2spec HTTP/2 and HPACK suites on fresh cleartext connections,
+  then TLS. Record each discrepancy against 9113: it tests older 7540 rules,
+  notably priorities. No blanket exclusions. Replay identical scripted clients
+  against hyper/h2 and native with matching limits and handlers. Compare decoded
+  requests, trailers, response bodies, error scope and retry cut, not frame
+  packing, dynamic indexes or timing. Adjudicate disagreements by RFC and add
+  regressions. Test our stricter limits separately, not by weakening either arm.
+
+## Is it worth maintaining?
+
+Extend [receive](receive.md) with a server comparison: native/Ritsu, hyper on
+Ritsu via Compat, hyper on Tokio. Same locked hyper, release compiler, CPU sets,
+rustls/ALPN, payloads, flush points, fixed windows and concurrency. Also report
+stock hyper separately. Drive from independent unsaturated clients; check bytes,
+status and errors. Use plain and TLS, local and 20 ms RTT, 1/8/12 workers,
+1/64/1000 connections, 1/32/100 streams (select feasible pairs). Include 64 B
+replies, 1 MiB uploads, GiB downloads, mixed small replies beside a stalled
+reader, bursts and spaced arrivals at equal offered load, then saturation.
+
+On dedicated hosts alternate arms for seven paired rounds after warmup. Publish
+raw samples, medians per host and paired 95% intervals: goodput, CPU/reply or
+GiB, p50/p99/p99.9 from scheduled arrival, RSS, allocations, wire bytes, wakes,
+futexes and syscalls. Count dependencies and stripped size. Recheck H1 alone.
+Proposed gate: no safety, soak or shutdown failures; no >3% CPU, throughput or
+p99 regression against the better hyper arm on busy 8/12-worker small and mixed
+loads, nor on H1 versus unchanged H1. Require ≥10% CPU or throughput win on a
+primary load **or** a demonstrated bounded-resource guarantee hyper cannot give
+at parity. Inconclusive intervals mean more runs. Otherwise keep Compat; do not
+buy a second stack just to move a copy or win a microbenchmark.
+
+## Independently landable steps
+
+Rough changed lines including tests, not generated tables. Keep native serving
+opt-in; each step brings its own tests, proof boundary and decision log entries.
+
+| Order | Deliverable | Lines |
+| --- | --- | ---: |
+| 1 | Baseline three-arm harness with two hyper arms working and replay corpus | 700 |
+| 2 | Common request view and H1 facade, existing upgrade and cancellation tests intact | 900 |
+| 3 | Pure frame codec, preface, settings, split proofs and frame fuzzing | 1,400 |
+| 4 | HPACK decoder and literal encoder, vectors, budget proofs and fuzzing | 2,000 |
+| 5 | Stream machine, field checks, limits, credit proofs and trace simulator | 2,500 |
+| 6 | Scoped mailbox and driver on simulated transport, race and cleanup checks | 1,600 |
+| 7 | Opt-in TCP/TLS server, h2spec, differential and soak runs, native benchmark arm | 1,200 |
+
+## Questions for the owner
+
+1. Replace `Exchange<S>` outright? **Add the facade first.** Keep typed upgrades
+   and the measured H1 path until the migration cost and H1 result are known.
+2. Which workloads set the budgets? **Start with bounded web requests.** Make
+   long-lived RPC and bulk-transfer limits explicit profiles after measuring;
+   do not silently grow windows to match a download benchmark.
+3. Is parity enough? **Only with a demonstrated resource guarantee.** Apply the
+   gate above before investing in dynamic response compression, priority policy,
+   a native client or a switch of defaults.
