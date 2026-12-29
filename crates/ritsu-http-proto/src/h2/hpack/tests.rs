@@ -159,7 +159,7 @@ fn appendix_b_every_code_at_every_bit_offset() {
         for symbol in 0..=256 {
             symbols[count] = symbol;
             let data = huffman_bytes(&symbols);
-            let result = huffman::decode(&data, &mut out);
+            let result = bits::decode(&huffman::TREE, &data, &mut out);
             if symbol == 256 {
                 assert_eq!(result, Err(Compression));
             } else {
@@ -170,7 +170,10 @@ fn appendix_b_every_code_at_every_bit_offset() {
         }
     }
     for bad in [&[255][..], &[0], &[0xff, 0xff, 0xff, 0xff], &[0x1e]] {
-        assert_eq!(huffman::decode(bad, &mut [0; 8]), Err(Compression));
+        assert_eq!(
+            bits::decode(&huffman::TREE, bad, &mut [0; 8]),
+            Err(Compression)
+        );
     }
 }
 
@@ -316,6 +319,22 @@ fn sensitive_even_on_exact_matches() {
         item.sensitive = true;
         assert!(Decoder::default().decode(Head, &wire).unwrap() == [item]);
     }
+}
+
+#[test]
+fn round_trip_promotes_unmarked_credentials_without_indexing() {
+    let fields = [field(b"authorization", b""), field(b"authorization", b"x")];
+    let wire = encode(Head, &fields).unwrap();
+    let mut decoder = Decoder::default();
+    let out = decoder.decode(Head, &wire).unwrap();
+    assert!(out != fields);
+    assert_eq!(out.len(), fields.len());
+    for (input, output) in fields.iter().zip(out) {
+        assert_eq!(output.name, input.name);
+        assert_eq!(output.value, input.value);
+        assert!(output.sensitive);
+    }
+    assert_eq!(decoder.used, 0);
 }
 
 #[test]

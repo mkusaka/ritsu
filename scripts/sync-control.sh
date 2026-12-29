@@ -922,9 +922,13 @@ echo 'Rejected incorrect WebSocket headers, budgets, payload consumption and enc
 # HPACK: apply each wrong rule to the production body, not the contract.
 hpack=crates/ritsu-http-proto
 mkdir -p "$tmp/http/src/h2/hpack"
+mkdir -p "$tmp/http/proofs/specs"
+cp "$hpack/proofs/specs/hpack_bits.rs" "$tmp/http/proofs/specs/"
 cp "$hpack/proofs/hpack.rs" "$tmp/http/proofs/"
+cp "$hpack/src/h2/hpack/"{bounds,bits,decode,encode}.rs "$tmp/http/src/h2/hpack/"
 hpack_control() {
-    local source=$hpack/src/h2/hpack/bounds.rs copy=$tmp/http/src/h2/hpack/bounds.rs
+    local file=${3:-bounds}.rs
+    local source=$hpack/src/h2/hpack/$file copy=$tmp/http/src/h2/hpack/$file
     sed "$1" "$source" >"$copy"
     if cmp -s "$source" "$copy" ||
         "$verus" "$tmp/http/proofs/hpack.rs" >"$tmp/log" 2>&1 ||
@@ -932,13 +936,30 @@ hpack_control() {
         cat "$tmp/log" >&2
         exit 1
     fi
+    cp "$source" "$copy"
 }
 hpack_control 's/index - 62 < count/index - 62 <= count/' 'postcondition not satisfied'
 hpack_control 's/while \*used > room/while *used > room \&\& room != 0/' 'postcondition not satisfied'
 hpack_control 's/evict(entries, used, limit - bytes)/evict(entries, used, limit)/' 'postcondition not satisfied'
 hpack_control 's/let bytes = name + value + 32;/let bytes = name + value;/' 'postcondition not satisfied'
 hpack_control 's/n.checked_add(part as usize)/Some(n.wrapping_add(part as usize))/' 'postcondition not satisfied'
-echo 'Rejected a stale HPACK index, two overfull tables, missing overhead and wrapping addition.'
+hpack_control 's/field.value.extend_from_slice(value);/field.value.extend_from_slice(value); field.sensitive = false;/' 'postcondition not satisfied'
+hpack_control 's/evict(entries, used, limit - bytes)/evict(entries, used, 0)/' 'postcondition not satisfied'
+hpack_control 's/if byte < 128 {/if byte <= 128 {/' 'postcondition not satisfied'
+hpack_control 's/count == 1 \&\& n < \*limit/count == 1 \&\& n <= *limit/' 'postcondition not satisfied'
+hpack_control 's/Some(fixed\[i\])/Some(fixed[0])/' 'postcondition not satisfied'
+hpack_control 's/let side = (byte >> bit) \& 1;/let side = (byte >> bit) \& 0;/' 'postcondition not satisfied' bits
+hpack_control 's/pending > 7/pending > 8/' 'postcondition not satisfied' bits
+hpack_control 's/node >= 512/node > 512/' 'invariant not satisfied' bits
+hpack_control 's/self.failure = Some(e)/self.failure = None/' 'postcondition not satisfied' decode
+hpack_control 's/input.len() > 65536/input.len() > 65537/' 'invariant not satisfied' decode
+hpack_control 's/\*input = \&input\[len\.\.\];/*input = \&input[0..];/' 'postcondition not satisfied' decode
+hpack_control 's/if add {$/if !add {/' 'assertion failed' decode
+hpack_control 's/let never = tag \& 0xf0 == 0x10;/let never = false;/' 'assertion failed' decode
+hpack_control 's/field.sensitive || protect/protect/' 'precondition not satisfied' encode
+hpack_control 's/if !never \&\& value/if value/' 'assertion failed' encode
+hpack_control 's/rest >>= 7/rest >>= 6/' 'invariant not satisfied' encode
+echo 'Rejected HPACK index, lookup, accounting, sensitivity, eviction, integer, resize, padding, EOS, failure, block limit, progress, instruction and encoding errors.'
 
 # Swapping the final endpoint roles discards accepted producer payloads.
 sed 's/^    if sending {/    if !sending {/' crates/ritsu/src/channel/group_drop.rs >"$tmp/group_drop.rs"
