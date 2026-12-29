@@ -27,7 +27,8 @@ pub fn accept_key(key: &str) -> String {
 /// The parsed head of a request. The caller has checked that it is HTTP/1.1.
 ///
 /// Debug output hides the query and the values of `Authorization`,
-/// `Proxy-Authorization`, `Cookie` and `Set-Cookie`. The same holds for the other
+/// `Proxy-Authorization`, `Cookie`, `Set-Cookie` and `Sec-WebSocket-Protocol`,
+/// where browser clients put tokens. The same holds for the other
 /// types here that contain header fields.
 #[derive(Clone)]
 pub struct UpgradeRequest<'a> {
@@ -36,12 +37,26 @@ pub struct UpgradeRequest<'a> {
     headers: Vec<(&'a str, &'a [u8])>,
 }
 
+/// For Debug output. Browser clients put tokens into this header.
+fn hide_protocol(mut headers: Headers) -> Headers {
+    headers.mark_sensitive("Sec-WebSocket-Protocol");
+    headers
+}
+
+/// Stands for subprotocols in Debug output.
+pub(crate) fn hidden(protocols: &[String]) -> Vec<&'static str> {
+    vec!["<redacted>"; protocols.len()]
+}
+
 impl fmt::Debug for UpgradeRequest<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UpgradeRequest")
             .field("method", &self.method)
             .field("target", &without_query(self.target))
-            .field("headers", &Headers::from_pairs(self.headers()))
+            .field(
+                "headers",
+                &Headers::from_pairs(self.headers()).map(hide_protocol),
+            )
             .finish()
     }
 }
@@ -232,17 +247,37 @@ pub struct ServerOptions {
 }
 
 /// An accepted upgrade. Send it, then switch to frames.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// It cannot be changed, so nothing unchecked reaches the response head:
+///
+/// ```compile_fail,E0616
+/// fn change(upgrade: &mut ritsu_ws::handshake::Upgrade) {
+///     upgrade.protocol = Some("a\r\nSet-Cookie: b".into());
+/// }
+/// ```
+#[derive(Clone, PartialEq, Eq)]
 pub struct Upgrade {
-    /// The selected subprotocol, if the client offered a supported one.
-    pub protocol: Option<String>,
+    pub(crate) protocol: Option<String>,
     accept: String,
+}
+
+impl fmt::Debug for Upgrade {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Upgrade")
+            .field("protocol", &hidden(self.protocol.as_slice()))
+            .field("accept", &self.accept)
+            .finish()
+    }
 }
 
 impl Upgrade {
     /// Always 101.
     pub fn status(&self) -> u16 {
         101
+    }
+    /// The selected subprotocol, if the client offered a supported one.
+    pub fn protocol(&self) -> Option<&str> {
+        self.protocol.as_deref()
     }
     /// The complete list of response headers.
     pub fn headers(&self) -> Vec<(&'static str, String)> {
@@ -426,8 +461,14 @@ impl ServerOptions {
 }
 
 /// A request head read by [`RequestReader`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RequestHead(proto::RequestHead);
+
+impl fmt::Debug for RequestHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_request().fmt(f)
+    }
+}
 
 impl RequestHead {
     /// The view used by [`ServerOptions::respond`].
@@ -439,8 +480,14 @@ impl RequestHead {
 
 /// Reads one HTTP/1.1 request head for servers that only speak WebSocket, with
 /// the parser of `ritsu-http`. It accepts at most 16 KiB and 100 headers.
-#[derive(Debug)]
 pub struct RequestReader(RequestParser);
+
+/// The parser would show the subprotocols of an unfinished head.
+impl fmt::Debug for RequestReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RequestReader(..)")
+    }
+}
 
 impl Default for RequestReader {
     fn default() -> Self {
@@ -542,7 +589,7 @@ impl fmt::Debug for ClientRequest {
             .field("host", &self.host)
             .field("target", &without_query(&self.target))
             .field("origin", &self.origin)
-            .field("protocols", &self.protocols)
+            .field("protocols", &hidden(&self.protocols))
             .field("headers", &self.headers)
             .finish()
     }
@@ -677,8 +724,7 @@ impl fmt::Debug for ClientHandshake {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientHandshake")
             .field("target", &without_query(&self.target))
-            .field("headers", &self.headers)
-            .field("reader", &self.reader)
+            .field("headers", &hide_protocol(self.headers.clone()))
             .finish_non_exhaustive()
     }
 }
