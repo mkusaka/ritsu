@@ -80,14 +80,25 @@ jobs:
           for model in '' -Zmiri-tree-borrows; do
             MIRIFLAGS="$model -Zmiri-strict-provenance" timeout 900 cargo +nightly miri test --locked -p ritsu-core-proto --test task_history --test runtime --test groups --test group_check --test room_check --test scopes --test term_check
           done
+  counts:
+    if: inputs.checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # An arm can be an older commit.
+          fetch-depth: 0
+      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 1.24.3
           cache: false
+      - run: sudo apt-get update -q && sudo apt-get install -qy strace bpftrace
       - name: Counts that do not depend on the load
         run: |
           set -o pipefail
-          command -v strace || sudo apt-get install -y strace
           python3 perf/baseline.py prototype-counts --runtimes "$RUNTIMES" | tee -a "$GITHUB_STEP_SUMMARY"
           for features in counters counters,lazy-role; do
             echo "Looks at other workers for each second, $features" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -44,7 +44,8 @@ jobs:
     needs: decide
     if: needs.decide.outputs.jobs != '' && needs.decide.outputs.jobs != '[]'
     name: ${{ matrix.suites }}
-    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    # Keep the whole packed job on GitHub when it needs tracing.
+    runs-on: ${{ (contains(matrix.suites, 'counts') || inputs.audit) && 'ubuntu-24.04' || vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
