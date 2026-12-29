@@ -1,5 +1,6 @@
 #![feature(proc_macro_hygiene)]
-use vstd::prelude::*;
+use vstd::{future::*, prelude::*};
+use std::future::Future;
 #[path = "../src/stream/send_slot.rs"]
 mod send_slot;
 #[path = "../src/stream/session_steps.rs"]
@@ -10,6 +11,29 @@ use send_slot::*;
 fn main() {}
 
 verus! {
+// Bytes are the backing buffer on completion. Only the read operation can
+// change them; on a nonempty window that operation is never polled.
+async fn async_feed<C: session_steps::Packets<F>, F, E, R: Future<Output=Result<usize,E>>>(
+    mut conn:C, mut failure:Option<F>, mut window:window::Window, bytes:&[u8], read:R,
+)
+    requires window.start <= window.end <= window::INPUT, bytes.len() == window::INPUT,
+        read.obeys_future_laws(), read@.is_ok() ==> read@->Ok_0 <= window::INPUT,
+{
+    let ghost before = window;
+    match window.fill_window(read).await {
+        Err(e) => { assert(window == before && read@ == Err(e)); },
+        Ok(()) => {
+            let input = window.input(bytes);
+            assert(input@ == if before.start < before.end { window::unread(before,bytes@) }
+                else { bytes@.take(read@->Ok_0 as int) });
+            let (n,failed) = session_steps::feed(&mut conn,&mut failure,input);
+            window.consume(n);
+            assert(input@ =~= input@.take(n as int) + window::unread(window,bytes@));
+            assert(failed == failure.is_some());
+        },
+    }
+}
+
 // One induction step from any previous packet history. A writer can acquire
 // the sender between the session unlock and report, so its state is arbitrary.
 fn packet_and_poll<C:session_steps::Packets<F>,F:session_steps::Error<E>,E,G:Gate>(

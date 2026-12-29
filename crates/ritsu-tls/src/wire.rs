@@ -47,12 +47,9 @@ impl<R: AsyncRead> Receiver<R> {
 
     /// Read once if there is no unprocessed input. Progress is recorded in
     /// the same poll in which the stream reports it.
-    pub(crate) async fn fill(&mut self) -> io::Result<()> {
-        if self.window.empty() {
-            let count = read_some(&mut self.io, &mut self.input).await?;
-            self.window.refill(count);
-        }
-        Ok(())
+    pub(crate) fn fill(&mut self) -> impl Future<Output = io::Result<()>> + '_ {
+        self.window
+            .fill_window(read_some(&mut self.io, &mut self.input))
     }
 
     /// As [`Self::fill`], with the wait in `state`.

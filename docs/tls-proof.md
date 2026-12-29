@@ -9,7 +9,7 @@ accepts a prefix, not a promise of delivery after failure or stream destruction.
 | --- | --- | --- | --- |
 | No clean end on truncation for nonempty reads | `Session::feed`, `take`, `steps::{more,read}`, `read_plaintext` | Poll loops proved given reader contract; async path tested, open A | Truncate a message undetected |
 | No application writes before handshake completion or in clear | `handshake`, `handshake_exit`, `poll_parts`, `perform` | Exit decision proved; publication and routing tested, open B; protection assumed | Obtain confidential bytes |
-| Consume ciphertext once, in order, within 18 KiB | `Receiver::{fill,poll_fill,input,consume}`, `Window` | Poll refill, exact slice and cut proved; async input open A | Desynchronize records or cause panic |
+| Consume ciphertext once, in order, within 18 KiB | `Receiver::{fill,poll_fill,input,consume}`, `Window` | Poll refill, async result, exact slice and cut proved; cancellation open A | Desynchronize records or cause panic |
 | Return plaintext once across short reads and cancellation | `steps::{more,read}`, `read_plaintext`, `read_append` | Poll history proved; cancellation tests, open A | Repeat or suppress application data |
 | Pending write accepts nothing; resume records in order across halves; one batch at a time | `poll_parts`, `output::{write,records,drain}`, `Sender::{start,poll_idle}`, `perform` | Write and drain loops proved under batch contracts; actual suspended send open C | Duplicate a request or exhaust memory |
 | One shutdown request after earlier bytes, including retries | `begin_close`, `poll_shutdown`, `poll_close` | Request history proved; wire order tested, open C | Discard the tail of a response |
@@ -145,16 +145,21 @@ clock fairness or the cryptography. See [trusted boundaries](tcb.md).
 
 ## Open compositions and attempted checks
 
-A–E name the remaining parts of the table, not exceptions to its requirements.
+A–E track the compositions in the table, not exceptions to its requirements.
 The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
 
-- **A — async reads and cancellation at every await.** Checking a call to
-  `read_some` reported that `ritsu::io::transfer::read_some` and `io::Error`
-  are unsupported. An uncontracted `FnMut` read failed `callee.requires(args)`
-  and the count overflow check. The poll implementation now uses checked trait
-  calls instead. Next give the async read future a prefix/retention contract
-  at Pending and Ready, then compose `fill`, `process` and `read_append` with
-  the window proof. A result-only future contract misses cancellation.
+- **A — async reads and cancellation at every await.** `fill_window` now
+  verifies the production await using `vstd::future`: the lawful future's
+  successful count must fit the buffer. `async_feed` composes it with slicing,
+  packet handling and consumption. Nonempty input survives unchanged, a failed
+  refill preserves the window, and the completed input partitions into the
+  consumed prefix and exact remainder. This is conditional on the contents
+  of the backing buffer at completion. It does not verify `read_some` or the
+  `read_append` callback. For `F: Future<Output=usize> + Unpin`, even given
+  `old(f).obeys_future_laws()`, `Pin::new(f).poll(cx)` fails the postcondition
+  `r is Pending ==> consumed(*final(f)) == consumed(*old(f))` for a stream
+  consumption observation. A specification of intermediate effects is needed
+  for cancellation, not just a bound on the eventual result.
 - **B — handshake publication and no cleartext bypass.** `handshake_exit`
   rules out both success flags while handshaking and the ticket shortcut on
   failure. The actual `is_handshaking`, `writer` and `write_tls` calls had no

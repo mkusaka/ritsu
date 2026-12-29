@@ -28,6 +28,7 @@ reject 'conn.notify();' '' 'requests(*final(conn))' 'lost close notification'
 reject 'while conn.wants_write()' 'while false' 'queued(*final(conn)).len() == 0' 'skipping queued records' output
 reject 'let _ = records(io);' 'if !records(io) { return None; }' 'match out' 'pending after acceptance' output
 reject 'if !io.poll_idle()' 'if io.poll_idle()' 'ready == idle' 'busy sender reported idle' output
+reject 'self.refill(count);' 'self.refill(0);' 'if old(self).start < old(self).end' 'ignored async input count' window
 reject 'self.refill(n)' 'self.refill(0)' 'unread(*final(self)' 'lost newly received bytes' window
 reject 'self.start + count' 'self.end' 'final(self).start == old(self).start + count' 'discarded short-read suffix' window
 reject '*fault = Some(Fault::Reported(k));' '*fault = None;' 'final(fault).is_some()' 'cleared reported failure' fault
@@ -46,9 +47,9 @@ slot 'let notify = g.lock().fail();' 'let notify = g.lock().fail(); let notify =
 slot $'g.lock().restore(held);\n    g.unlock();' 'g.lock().restore(held);' 'g.broadcast(n)' 'broadcast under lock' 'precondition not satisfied'
 slot 'g.wake(w);' 'let _ = g.lock(); g.wake(w); g.unlock();' 'g.wake(w)' 'wake under lock' 'precondition not satisfied'
 slot $'g.unlock();\n    if let Some(old) = unused {\n        g.retire(old);\n    }' $'if let Some(old) = unused { g.retire(old); }\n    g.unlock();' 'g.retire(old)' 'drop under lock' 'precondition not satisfied'
+slot 'let waker = g.duplicate(w);' 'let _ = g.lock(); let waker = g.duplicate(w); g.unlock();' 'g.duplicate(w)' 'clone under lock' 'precondition not satisfied'
 slot 'if !failed {' 'if failed {' 'state(*final(g)).notify ==' 'reversed failure forwarding'
 reject 'return (0, true);' 'return (0, false);' 'r.1 == final(failure).is_some()' 'hidden input error' session_steps sender_history
 reject 'if let Some(error) = conn.process()' 'if let Some(error) = None' 'match input::<C,F>' 'ignored packet error' session_steps sender_history
 reject '(None, Some(error))' '(_, Some(error))' 'r == if read.is_some()' 'error before plaintext' session_steps sender_history
 reject 'return Err(error.convert());' 'return Ok(());' 'r == if failure.is_some()' 'write after packet failure' session_steps sender_history
-slot 'let waker = g.duplicate(w);' 'let _ = g.lock(); let waker = g.duplicate(w); g.unlock();' 'g.duplicate(w)' 'clone under lock' 'precondition not satisfied'

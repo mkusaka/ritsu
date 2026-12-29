@@ -1,6 +1,6 @@
-use std::task::Poll;
+use std::{future::Future, task::Poll};
 #[cfg(verus_only)]
-use vstd::prelude::*;
+use vstd::{future::*, prelude::*};
 
 #[cfg(verus_only)]
 verus! {
@@ -34,6 +34,29 @@ pub(crate) struct Window {
 }
 
 impl Window {
+    /// Constructing the read future does not poll it. A nonempty window
+    /// bypasses the read altogether; no await separates success and refill.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires old(self).start <= old(self).end <= INPUT,
+            pending.obeys_future_laws(), pending@.is_ok() ==> pending@->Ok_0 <= INPUT,
+        ensures final(self).start <= final(self).end <= INPUT,
+            if old(self).start < old(self).end { out == Ok(()) && *final(self) == *old(self) }
+            else { match pending@ {
+                Ok(n) => out == Ok(()) && final(self).start == 0 && final(self).end == n,
+                Err(e) => out == Err(e) && *final(self) == *old(self),
+            } },
+    ))]
+    pub(crate) async fn fill_window<E, F: Future<Output = Result<usize, E>>>(
+        &mut self,
+        pending: F,
+    ) -> Result<(), E> {
+        if self.empty() {
+            let count = pending.await?;
+            self.refill(count);
+        }
+        Ok(())
+    }
+
     #[cfg_attr(verus_only, verus_spec(out =>
         requires old(self).start <= old(self).end <= INPUT, old(bytes).len() == INPUT,
         ensures final(bytes).len() == INPUT, final(self).start <= final(self).end <= INPUT,

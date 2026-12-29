@@ -42,7 +42,10 @@ logic or generated code. Inspect safety comments on every change.
   send, conservation across short polls up to permanent failure, and the
   rustls vectored prefix contract. Cancellation, duplex and failure tests
   exercise these premises. `Input` requires a bounded poll read with no
-  consumption on Pending or error. `Queue` assumes a nonempty rustls queue
+  consumption on Pending or error. Async `fill_window` relies on a lawful
+  `read_some` future, inert construction and a bounded result matching the
+  bytes deposited. `one_dropped_read_at_any_cut_loses_nothing` exercises
+  retention across cancellation. `Queue` assumes a nonempty rustls queue
   drains by a positive prefix into a Vec; `Notify` counts requests, not
   delivery. The single-byte transfer and repeated shutdown tests cover those
   calls. Fault reporting assumes `io::ErrorKind` survives conversion to
