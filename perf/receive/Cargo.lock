@@ -611,6 +611,7 @@ dependencies = [
  "rcgen",
  "ritsu",
  "ritsu-compat",
+ "ritsu-http",
  "ritsu-tls",
  "stats_alloc",
  "tokio",
@@ -650,6 +651,18 @@ dependencies = [
  "ritsu",
  "tokio",
 ]
+
+[[package]]
+name = "ritsu-http"
+version = "0.1.0"
+dependencies = [
+ "ritsu",
+ "ritsu-http-proto",
+]
+
+[[package]]
+name = "ritsu-http-proto"
+version = "0.1.0"
 
 [[package]]
 name = "ritsu-tls"

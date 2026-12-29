@@ -16,6 +16,7 @@ hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 ritsu = { path = "../../crates/ritsu" }
 ritsu-compat = { path = "../../crates/ritsu-compat", features = ["hyper", "tokio-io"] }
+ritsu-http = { path = "../../crates/ritsu-http", features = ["unstable-h2"] }
 ritsu-tls = { path = "../../crates/ritsu-tls" }
 stats_alloc = "0.1"
 tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "time"] }

@@ -2956,3 +2956,11 @@ The HTTP library passed 35 tests, the driver 30 including TCP and TLS
 (the h2spec listener runs separately), and requests 2. The accounting tests
 trust the allocator and atomic operations; they are not a proof. Next: measure
 how often page exhaustion interrupts healthy siblings under mixed load.
+
+## 2026-12-30 — Native HTTP/2 comparison ready for Linux
+
+`python3 perf/h2.py --native --smoke` passed on macOS arm64 with stable
+1.101.0 for native and both hyper servers, plain and TLS. This checks replay,
+not performance or full concurrency. The [screen](http2-measure.md) needs
+at least three complete hosts per architecture. Will the client stay below
+the pilot exclusion limits with 100 streams and the 1 MiB transfers?
