@@ -131,6 +131,37 @@ fn others_are_called_while_a_worker_is_in_a_waker() {
 }
 
 #[test]
+fn a_claim_and_an_independent_notice_ring_once_if_parked() {
+    loom::model(|| {
+        let (marks, mut workers) = marks::Marks::new(1);
+        let marks = Arc::new(marks);
+        let me = &mut workers[0];
+        marks.set_asleep(me);
+        let publisher = marks.clone();
+        let call = loom::thread::spawn(move || {
+            let Ok(wake) = publisher.tell(marks::Queued::at(0)) else {
+                panic!("the only publisher missed the bit");
+            };
+            publisher.wake(wake).map(|ring| publisher.find(ring))
+        });
+        let other = marks.clone();
+        let notice = loom::thread::spawn(move || other.notify(0).map(|ring| other.find(ring)));
+        marks.make_bed(me, true);
+        let waited = marks.try_park(me);
+        let rings = [call.join().unwrap(), notice.join().unwrap()];
+        assert_eq!(rings.iter().flatten().count(), usize::from(waited));
+        for ring in rings.into_iter().flatten() {
+            assert_eq!(ring.worker, 0);
+            assert!(ring.in_queue);
+        }
+        assert!(marks.take_token(me));
+        assert!(!marks.sees_bit(me));
+        assert!(marks.try_park(me));
+        assert!(!marks.take_token(me));
+    });
+}
+
+#[test]
 fn a_worker_that_sleeps_does_not_count_as_searching() {
     loom::model(|| {
         let (duty, mut places) = Duty::new(1, false);
