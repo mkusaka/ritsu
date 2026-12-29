@@ -2769,8 +2769,10 @@ at `f42ba488` cleared the duplicate check for 8/29 pairs. Removing the lookout
 and delivery threads together (`c576e947`) took CPU/reply to 0.809 of the
 unchanged candidate on even-paced and 0.817 on single-5000. This diagnostic
 loses blocked-worker support. It cannot identify the cost of either thread
-alone. Check [arm64](https://github.com/mkusaka/ritsu/actions/runs/52480928237)
-before drawing conclusions. The Linux blocked-worker test with 1, 2 or 8
+alone. The [arm64 run](https://github.com/mkusaka/ritsu/actions/runs/52480928237)
+cleared 6/29 pairs. Only single-20000 cleared the CPU check, with a ratio
+of 0.972 for the same intervention. The [final report](https://github.com/mkusaka/ritsu/blob/82ee2b5d/docs/task-core-shards.md)
+records the misses and why the larger run should wait. The Linux blocked-worker test with 1, 2 or 8
 workers reported a worst socket delay of 0.779 ms and timer lateness of
 0.080 ms. These observations do not establish a bound. Miri used scans in
 place of nested epoll. Neither run proves shutdown.

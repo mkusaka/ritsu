@@ -1,13 +1,13 @@
 # Where the work stands
 
-Updated 2026-12-29, 19:10 JST. One page for what is open now. Finished work leaves this page: the reasons are in the
+Updated 2026-12-29, 19:12 JST. One page for what is open now. Finished work leaves this page: the reasons are in the
 [decision log](decisions.md), the order of the work in the [roadmap](plan.md), the evidence on the linked pages.
 
 ## In one minute
 
 - **Goal:** a new task core that is at least as good as the better one of the present core and Tokio in CPU, p99 and throughput, proved, and as simple as possible.
 - **It does not meet its [conditions](task-core.md#conditions-for-replacing-the-present-core) yet.** The present core stays the default.
-- The form changed on 29 December: one event queue for each worker instead of one shared queue. It is built and is being measured. It is not on main.
+- The [per-worker queue experiment](https://github.com/mkusaka/ritsu/blob/82ee2b5d/docs/task-core-shards.md) missed the small-load CPU limit. Defer the larger paid run.
 - Largest open question: CPU for each reply under a small load.
 
 ## The new task core
@@ -22,7 +22,7 @@ Ratios to the better one of the present core and Tokio. At most 1.03 is needed f
 | 4. Sockets and timers while all workers are blocked | Never, before one returns | Within 20 ms in the first tests, on macOS | Current candidate tested on Linux, see results below |
 | 5. Shutdown proved, long soak passed | Neither | Neither | Waits for the form. A [soak](core-soak.md) of an older version found nothing in 5 hours |
 
-The two columns come from different runs, and the trial is not the code that is measured now. Compare each with its own reference, not with each other.
+The two columns come from different runs. The trial predates the latest candidate. Compare each with its own reference, not with each other.
 
 **What the current candidate shows**
 
@@ -47,7 +47,6 @@ Everything that is planned, with what it waits for, is in the [roadmap](plan.md#
 
 | Subject | Question | Where |
 | --- | --- | --- |
-| One event queue for each worker | Record a measurement or a broken guarantee for each rule retained | `measure-shard` and `measure-shard-ablations`, see [results](progress.md#2026-12-29--two-worker-screen-and-outstanding-checks) |
 | Calls of user code in another order | All six default-feature parts finished. Recount after the [14 new tests](progress.md#2026-12-29--callback-order-in-the-present-runtime) before classifying the remaining cases. The old run had 78 unlisted survivors | [Run](https://github.com/mkusaka/ritsu/actions/runs/52471012593), [list](mutation-gaps.txt) |
 
 ## Known problems
