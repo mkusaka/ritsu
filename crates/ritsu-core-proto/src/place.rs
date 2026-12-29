@@ -87,6 +87,50 @@ impl Batch {
         }
     }
 
+    /// Move a drained suffix into the groups without an intermediate allocation.
+    #[cfg_attr(verus_only, verus_spec(
+        requires old(self).fits(old(lengths)@), old(groups).len() == old(lengths).len(),
+            tasks.obeys_prophetic_iter_laws(), tasks.decrease() is Some,
+            forall|x:&T| #[trigger] home.requires((x,)),
+            forall|x:&T,h:Option<usize>| #[trigger] home.ensures((x,),h) && h is Some ==> h->0 < old(lengths).len(),
+        ensures final(self).fits(final(lengths)@), final(groups).len() == old(groups).len(),
+            contents(final(groups)@) == contents(old(groups)@).add(tasks.remaining().to_multiset()),
+    ))]
+    pub(crate) fn scatter<T, I: Iterator<Item = T>, F: Fn(&T) -> Option<usize>>(
+        &mut self,
+        mut tasks: I,
+        lengths: &mut [u32],
+        groups: &mut [Vec<T>],
+        home: F,
+    ) {
+        #[cfg(verus_only)]
+        proof_decl! { let ghost total = contents(groups@).add(tasks.remaining().to_multiset()); }
+        #[cfg_attr(verus_only, verus_spec(invariant
+            self.fits(lengths@), groups.len() == lengths.len() == old(groups).len(),
+            tasks.obeys_prophetic_iter_laws(), tasks.decrease() is Some,
+            contents(groups@).add(tasks.remaining().to_multiset()) == total,
+            forall|x:&T| #[trigger] home.requires((x,)),
+            forall|x:&T,h:Option<usize>| #[trigger] home.ensures((x,),h) && h is Some ==> h->0 < groups.len(),
+            ensures tasks.remaining().len() == 0,
+            decreases tasks.decrease()->0,
+        ))]
+        loop {
+            #[cfg(verus_only)]
+            proof_decl! { let ghost rest = tasks.remaining(); let ghost before = groups@; let ghost b = *self; let ghost sizes = lengths@; }
+            let Some(task) = tasks.next() else { break };
+            let target = home(&task);
+            self.assign(target, lengths, groups, task);
+            #[cfg(verus_only)]
+            proof! {
+                append(before, groups@, chosen(&b, sizes, target), task);
+                assert(rest =~= seq![task] + tasks.remaining());
+                advance(before, groups@, rest, tasks.remaining(), task);
+            }
+        }
+        #[cfg(verus_only)]
+        proof! { finish(groups@,tasks.remaining()); }
+    }
+
     /// Append to exactly one fresh position, even if the length estimate saturates.
     #[cfg_attr(verus_only, verus_spec(
         requires old(self).fits(old(lengths)@), old(groups).len() == old(lengths).len(),

@@ -17,28 +17,13 @@ impl Me {
     }
 }
 
-/// A task was added to the queue of this worker, which may not know it. Whoever adds one gets
-/// this under the lock of the queue, and has to use it up.
-#[must_use = "the worker may sleep and has to be told"]
-pub(crate) struct Queued {
-    worker: usize,
-}
+#[path = "publication.rs"]
+mod publication;
+pub(crate) use publication::Queued;
 
-impl Queued {
-    /// Only for the place that adds tasks to a queue.
-    pub(crate) fn at(worker: usize) -> Self {
-        Self { worker }
-    }
-
-    /// The worker itself added the task. It looks into its queue before it sleeps.
-    pub(crate) fn by_itself(self) {}
-}
-
-/// The caller took the bit of this worker, so nobody else will wake it.
-#[must_use = "the worker sleeps, and nobody else will wake it"]
-pub(crate) struct Wake {
-    worker: usize,
-}
+#[path = "sleep.rs"]
+mod sleep;
+pub(crate) use sleep::{Busy, Ring, RingAt, Wake};
 
 /// This worker counts as searching, and the caller is about to take its bit.
 pub(crate) struct Aim {
@@ -103,23 +88,7 @@ impl<'a> Empty<'a> {
     }
 }
 
-/// The token of a parked worker was set. It may not look at the token before it is rung.
-#[must_use = "the worker does not notice its token"]
-pub(crate) struct Ring {
-    worker: usize,
-}
-
-/// Where to ring.
-#[must_use = "the worker does not notice its token"]
-pub(crate) struct RingAt {
-    pub(crate) worker: usize,
-    /// It waits in the event queue, and not for its bell.
-    pub(crate) in_queue: bool,
-}
-
-/// The worker does not sleep, or somebody else wakes it already. Only the look at its bit
-/// makes this value.
-pub(crate) struct Busy(());
+type Bed<'a> = &'a AtomicBool;
 
 #[path = "token.rs"]
 mod token;
@@ -198,11 +167,7 @@ impl Marks {
     }
     /// By anyone, after a task was added.
     pub(crate) fn tell(&self, queued: Queued) -> Result<Wake, Busy> {
-        self.take_asleep(queued.worker).ok_or(Busy(()))
-    }
-    fn take_asleep(&self, worker: usize) -> Option<Wake> {
-        let was = token::claim(&mut &self.asleep, worker);
-        was.then_some(Wake { worker })
+        sleep::tell(&mut &self.asleep, queued)
     }
     pub(crate) fn asleep(&self) -> u64 {
         self.asleep.load(SeqCst)
@@ -317,7 +282,7 @@ impl Marks {
         Aim { worker }
     }
     pub(crate) fn hit(&self, aim: Aim, by: &mut Option<Attend>) -> Result<Wake, Missed> {
-        let wake = self.take_asleep(aim.worker);
+        let wake = sleep::take_asleep(&mut &self.asleep, aim.worker);
         end_if(wake.is_some(), by);
         wake.ok_or(Missed { worker: aim.worker })
     }
@@ -360,7 +325,7 @@ impl Marks {
     // The token. A waker sets it, and only the one that replaces PARKED has to ring.
 
     pub(crate) fn make_bed(&self, me: &mut Me, in_queue: bool) {
-        self.seats[me.worker].in_queue.store(in_queue, SeqCst);
+        sleep::make_bed(&mut &self.seats[me.worker].in_queue, in_queue);
     }
     /// Fails if the token is set already.
     pub(crate) fn try_park(&self, me: &mut Me) -> bool {
@@ -375,8 +340,7 @@ impl Marks {
         token::take(&mut &self.seats[me.worker].token)
     }
     fn set_token(&self, worker: usize) -> Option<Ring> {
-        let was_parked = token::set(&mut &self.seats[worker].token);
-        was_parked.then_some(Ring { worker })
+        sleep::set_token(&mut &self.seats[worker].token, worker)
     }
     /// By the one who took the bit.
     pub(crate) fn wake(&self, wake: Wake) -> Option<Ring> {
@@ -391,10 +355,7 @@ impl Marks {
         self.set_token(worker)
     }
     pub(crate) fn find(&self, ring: Ring) -> RingAt {
-        RingAt {
-            worker: ring.worker,
-            in_queue: self.seats[ring.worker].in_queue.load(SeqCst),
-        }
+        sleep::find(&self.seats[ring.worker].in_queue, ring)
     }
 
     #[cfg(any(ritsu_model, feature = "diagnostics"))]

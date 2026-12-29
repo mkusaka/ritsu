@@ -48,6 +48,7 @@ use std::{
 };
 
 mod inspect;
+mod queue;
 #[cfg(all(test, not(ritsu_model)))]
 mod retirement;
 pub use inspect::Inventory;
@@ -89,9 +90,6 @@ const HOME: Limits = Limits {
 };
 /// See `Spread::Surplus`. A smaller part is not worth the lock of another queue.
 const SURPLUS: usize = 4;
-/// How often in a row the slot for the latest wake is served first.
-#[cfg(feature = "wake-slot")]
-const STREAK: u8 = 3;
 
 /// What happened, for the measurements. Without the feature `counters` nothing is counted.
 #[derive(Clone, Copy, Debug)]
@@ -192,21 +190,7 @@ struct Left(u32, Retired);
 /// What was in the list, and whether a shutdown has to hear of it.
 type Forgotten = Option<(Option<Reference<Header>>, Toll)>;
 
-#[derive(Default)]
-struct Queue {
-    movable: VecDeque<Runnable<Header>>,
-    pinned: VecDeque<Runnable<Header>>,
-    #[cfg(feature = "wake-slot")]
-    latest: Option<Runnable<Header>>,
-    #[cfg(feature = "wake-slot")]
-    streak: u8,
-    /// Whose turn it is if both queues have tasks.
-    pinned_next: bool,
-    /// Every task spawned here that has not ended, wherever it is.
-    roll: Roll<Reference<Header>>,
-    /// The worker has ended. Nothing can be queued any more.
-    closed: bool,
-}
+type Queue = queue::Queue<Runnable<Header>, Roll<Reference<Header>>>;
 
 // Neighbours on one cache line would slow each other down.
 #[repr(align(128))]
@@ -361,14 +345,14 @@ impl Current {
     /// Queue a pinned task of this worker, on this worker.
     fn push_pinned(&self, task: Runnable<Header>) {
         let mut pinned = self.pinned.borrow_mut();
-        pinned.push_back(task);
+        queue::push_pinned(&mut pinned, task);
         let count = &self.home.shared.workers[self.home.worker].pinned;
         count.store(pinned.len(), Relaxed);
     }
 
     fn pop_pinned(&self) -> Option<Runnable<Header>> {
         let mut pinned = self.pinned.borrow_mut();
-        let task = pinned.pop_front()?;
+        let task = queue::pop_front(&mut pinned)?;
         let count = &self.home.shared.workers[self.home.worker].pinned;
         count.store(pinned.len(), Relaxed);
         Some(task)
@@ -376,55 +360,6 @@ impl Current {
 }
 
 impl Queue {
-    fn len(&self) -> usize {
-        self.movable() + self.pinned.len()
-    }
-
-    fn movable(&self) -> usize {
-        #[cfg(feature = "wake-slot")]
-        return self.movable.len() + usize::from(self.latest.is_some());
-        #[cfg(not(feature = "wake-slot"))]
-        self.movable.len()
-    }
-
-    fn pop(&mut self) -> Option<Runnable<Header>> {
-        #[cfg(feature = "wake-slot")]
-        if self.streak < STREAK || self.movable.is_empty() && self.pinned.is_empty() {
-            if let Some(task) = self.latest.take() {
-                self.streak = self.streak.saturating_add(1);
-                return Some(task);
-            }
-        }
-        #[cfg(feature = "wake-slot")]
-        {
-            self.streak = 0;
-        }
-        let pinned = self.pinned_next;
-        self.pinned_next = !pinned;
-        let (first, second) = if pinned {
-            (&mut self.pinned, &mut self.movable)
-        } else {
-            (&mut self.movable, &mut self.pinned)
-        };
-        first.pop_front().or_else(|| second.pop_front())
-    }
-
-    // The oldest ones, because they have waited longest.
-    fn take_half(&mut self, most: usize) -> Vec<Runnable<Header>> {
-        self.take(self.movable().div_ceil(2).min(most))
-    }
-
-    fn take(&mut self, count: usize) -> Vec<Runnable<Header>> {
-        let from_queue = count.min(self.movable.len());
-        #[allow(unused_mut)]
-        let mut taken: Vec<_> = self.movable.drain(..from_queue).collect();
-        #[cfg(feature = "wake-slot")]
-        if taken.len() < count {
-            taken.extend(self.latest.take());
-        }
-        taken
-    }
-
     /// F1: a task has ended. Ring for the toll after the lock, and drop the reference.
     #[must_use = "a waiting shutdown would not hear of it"]
     fn forget(&mut self, left: Option<Left>) -> Forgotten {
@@ -454,30 +389,31 @@ impl Locked<'_> {
 
     // Tasks are added to a queue only here.
     fn push(&mut self, task: Runnable<Header>) -> Queued {
-        if task.header().pinned {
-            self.queue.pinned.push_back(task);
-        } else {
-            self.queue.movable.push_back(task);
-        }
-        Queued::at(self.worker.number)
+        let pinned = task.header().pinned;
+        self.queue.enqueue(self.worker.number, task, pinned, false)
     }
 
     /// A task that was woken by this worker.
     fn push_woken(&mut self, task: Runnable<Header>) -> Queued {
-        #[cfg(feature = "wake-slot")]
-        if !task.header().pinned {
-            if let Some(before) = self.queue.latest.replace(task) {
-                self.queue.movable.push_back(before);
-            }
-            return Queued::at(self.worker.number);
-        }
-        self.push(task)
+        let pinned = task.header().pinned;
+        self.queue.enqueue(self.worker.number, task, pinned, true)
     }
 
-    /// Several movable tasks.
-    fn extend(&mut self, tasks: impl IntoIterator<Item = Runnable<Header>>) -> Queued {
-        self.queue.movable.extend(tasks);
-        Queued::at(self.worker.number)
+    fn give(&mut self, task: Runnable<Header>) -> Result<Queued, Runnable<Header>> {
+        let pinned = task.header().pinned;
+        self.queue.give(self.worker.number, task, pinned)
+    }
+
+    fn keep(&mut self, group: &mut Vec<Runnable<Header>>) {
+        self.queue.keep(self.worker.number, group).by_itself();
+    }
+
+    fn hand(&mut self, group: &mut Vec<Runnable<Header>>) -> Option<Queued> {
+        self.queue.hand(self.worker.number, group)
+    }
+
+    fn haul(&mut self, taken: Vec<Runnable<Header>>) {
+        self.queue.haul(self.worker.number, taken).by_itself();
     }
 }
 impl Drop for Locked<'_> {
@@ -491,7 +427,7 @@ impl Worker {
     fn new(number: usize) -> Self {
         Self {
             number,
-            queue: Mutex::default(),
+            queue: Mutex::new(Queue::new(Roll::default())),
             turns: AtomicU32::new(0),
             movable: AtomicUsize::new(0),
             queued: AtomicUsize::new(0),
@@ -736,13 +672,9 @@ impl Shared {
     /// Queue a task at a worker that is not the current one.
     fn give(&self, worker: usize, task: Runnable<Header>) -> Result<(), Runnable<Header>> {
         let mut locked = self.workers[worker].lock();
-        if locked.queue.closed {
-            return Err(task);
-        }
-        let queued = locked.push(task);
+        let queued = locked.give(task)?;
         let movable = locked.queue.movable();
-        drop(locked);
-        self.tell(queued, worker, movable);
+        self.tell(queued.after_unlock(locked), movable);
         Ok(())
     }
 
@@ -786,8 +718,8 @@ impl Shared {
         let mut locked = self.workers[me].lock();
         // Others may have taken some, from the front. One from outside may have come behind them, and
         // then it moves in place of one of these.
-        let kept = locked.queue.movable.len().saturating_sub(woken);
-        let moved = locked.queue.movable.len() - kept;
+        let kept = locked.queue.deque_len().saturating_sub(woken);
+        let moved = locked.queue.deque_len() - kept;
         own.lengths[me] = own.lengths[me].saturating_sub(moved as u32);
         let stuck = match self.spread {
             // Then this worker is the only one to choose.
@@ -795,20 +727,24 @@ impl Shared {
             _ => own.stuck,
         };
         let mut choice = Batch::new(me, HOME, asleep, stuck, &own.lengths);
-        for task in locked.queue.movable.drain(kept..) {
-            let home = match self.spread {
-                // Tasks of one listener are listed at one worker, so its number alone would make
-                // that the home of all.
-                Spread::Home => {
-                    let slot = task.header().slot.load(Relaxed) as usize;
-                    Some(slot.wrapping_add(task.header().home.worker) % count)
+        choice.scatter(
+            locked.queue.drain(kept),
+            &mut own.lengths,
+            &mut own.groups,
+            |task| {
+                match self.spread {
+                    // Tasks of one listener are listed at one worker, so its number alone would make
+                    // that the home of all.
+                    Spread::Home => {
+                        let slot = task.header().slot.load(Relaxed) as usize;
+                        Some(slot.wrapping_add(task.header().home.worker) % count)
+                    }
+                    Spread::Own | Spread::Stay | Spread::Surplus | Spread::Shortest => None,
                 }
-                Spread::Own | Spread::Stay | Spread::Surplus | Spread::Shortest => None,
-            };
-            choice.assign(home, &mut own.lengths, &mut own.groups, task);
-        }
+            },
+        );
         // These were offered when they were woken.
-        locked.extend(own.groups[me].drain(..)).by_itself();
+        locked.keep(&mut own.groups[me]);
         locked.has_offer(&self.driver.duty);
         drop(locked);
         // Each group is told before the next is queued, so that no worker waits for all.
@@ -846,8 +782,7 @@ impl Shared {
         }
         let mut group = std::mem::take(&mut own.groups[peer]);
         let mut locked = self.workers[me].lock();
-        let kept = locked.queue.movable.len().saturating_sub(surplus);
-        group.extend(locked.queue.movable.drain(kept..));
+        locked.queue.surplus(&mut group, surplus);
         locked.has_offer(&self.driver.duty);
         drop(locked);
         self.hand_or_keep(me, peer, &mut group);
@@ -862,7 +797,7 @@ impl Shared {
         // This one has not ended, because it still delivers.
         let mut locked = self.workers[me].lock();
         debug_assert!(!locked.queue.closed);
-        locked.extend(group.drain(..)).by_itself();
+        locked.keep(group);
         let pile = locked.pile();
         drop(locked);
         self.offer(pile);
@@ -872,14 +807,13 @@ impl Shared {
     /// returns false.
     fn hand(&self, worker: usize, group: &mut Vec<Runnable<Header>>) -> bool {
         let mut locked = self.workers[worker].lock_for_push();
-        if locked.queue.closed {
+        let moved = group.len();
+        let Some(queued) = locked.hand(group) else {
             return false;
-        }
-        count(Count::Pushed, group.len());
-        let queued = locked.extend(group.drain(..));
+        };
+        count(Count::Pushed, moved);
         let movable = locked.queue.movable();
-        drop(locked);
-        self.tell(queued, worker, movable);
+        self.tell(queued.after_unlock(locked), movable);
         true
     }
 
@@ -926,7 +860,8 @@ impl Shared {
     }
 
     /// Another thread has queued a task at this worker, which has so many movable ones now.
-    fn tell(&self, queued: Queued, worker: usize, movable: usize) {
+    fn tell(&self, queued: Queued, movable: usize) {
+        let worker = queued.worker();
         let pile = match self.driver.duty.tell(queued) {
             Ok(call) => {
                 self.driver.wake(call);
@@ -963,7 +898,7 @@ impl Shared {
         count(Count::Moves, taken.len());
         let mut own = self.workers[thief].lock();
         // Only a worker that still runs steals, so the queue is open.
-        own.extend(taken).by_itself();
+        own.haul(taken);
         let pile = own.pile();
         drop(own);
         self.offer(pile);
@@ -1038,7 +973,7 @@ impl Shared {
             let taken = self.workers[peer].lock().queue.take((theirs - mine) / 2);
             count(Count::Moves, taken.len());
             let mut own = self.workers[me].lock();
-            own.extend(taken).by_itself();
+            own.haul(taken);
             let pile = own.pile();
             drop(own);
             self.offer(pile);
@@ -1577,12 +1512,12 @@ impl Spawner {
         task.header().stamp.publish();
         let queued = locked.push(task);
         let (pile, movable) = (locked.pile(), locked.queue.movable());
-        drop(locked);
+        let queued = queued.after_unlock(locked);
         if here {
             queued.by_itself();
             shared.offer(pile);
         } else {
-            shared.tell(queued, home.worker, movable);
+            shared.tell(queued, movable);
         }
         handle
     }

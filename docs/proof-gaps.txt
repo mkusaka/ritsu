@@ -22,7 +22,6 @@ direct  crates/ritsu-core-proto/src/marks.rs clear_searching
 direct  crates/ritsu-core-proto/src/marks.rs count
 direct  crates/ritsu-core-proto/src/marks.rs end_role
 direct  crates/ritsu-core-proto/src/marks.rs end_watch
-direct  crates/ritsu-core-proto/src/marks.rs make_bed
 direct  crates/ritsu-core-proto/src/marks.rs remove
 direct  crates/ritsu-core-proto/src/marks.rs set_deep
 direct  crates/ritsu-core-proto/src/marks.rs set_resting
@@ -50,13 +49,9 @@ direct  crates/ritsu-core-proto/src/room.rs settle
 direct  crates/ritsu-core-proto/src/room.rs try_take
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
 direct  crates/ritsu-core-proto/src/runtime.rs drop
-direct  crates/ritsu-core-proto/src/runtime.rs give
-direct  crates/ritsu-core-proto/src/runtime.rs hand_or_keep
 direct  crates/ritsu-core-proto/src/runtime.rs list_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs nearest
 direct  crates/ritsu-core-proto/src/runtime.rs next_home
-direct  crates/ritsu-core-proto/src/runtime.rs pop_pinned
-direct  crates/ritsu-core-proto/src/runtime.rs push_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs retire
 direct  crates/ritsu-core-proto/src/scope.rs set_alarm
 direct  crates/ritsu-core-proto/src/source.rs expose

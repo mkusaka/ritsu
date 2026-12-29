@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 refuse = runpy.run_path(str(ROOT / "scripts/wrong_rules.py"))["refuse"]
 
 WRONG = [
+    ("discard a drained candidate", "self.assign(target, lengths, groups, task);", "let _ = task;"),
     ("overwrite a group instead of appending", "groups[self.place(home, lengths)].push(task);", "let i = self.place(home, lengths); groups[i].clear(); groups[i].push(task);"),
     ("a stuck worker gets tasks", "!(asleep | stuck)", "!asleep"),
     ("a sleeping worker gets tasks", "!(asleep | stuck)", "!stuck"),
