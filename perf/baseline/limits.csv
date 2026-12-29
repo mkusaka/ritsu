@@ -59,4 +59,4 @@ websocket_echo/100_bytes/grown,0.1
 websocket_echo/10000_bytes/allocations,1.1
 websocket_echo/10000_bytes/bytes,10051
 websocket_echo/10000_bytes/grown,0.1
-websocket_connection/idle/bytes,2473
+websocket_connection/idle/bytes,2541

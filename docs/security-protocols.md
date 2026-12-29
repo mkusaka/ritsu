@@ -76,6 +76,7 @@ Tests are in [frame.rs](../crates/ritsu-ws/tests/frame.rs),
 | Empty messages that nest calls ([RUSTSEC-2026-0694](https://rustsec.org/advisories/RUSTSEC-2026-0694.html)) | Covered | The receiver is a loop. `many_empty_frames_do_not_nest` |
 | Invalid UTF-8 | Covered | Checked as it arrives. `malformed_corpus` |
 | Ping floods without reading | Covered | Only the latest 16 answers wait. `blocked_output_does_not_stop_input` |
+| An unfinished message kept open with single bytes or pings | Covered | 5 minutes of waiting in receives, not extended by progress. A blocked send does not enforce it. `a_peer_cannot_keep_a_message_unfinished` |
 | Close that never ends, EOF taken for a close | Covered | `close_is_bounded_and_eof_is_not_a_close` |
 | Slow or large handshakes | Covered | 10 s and 16 KiB. `handshakes_are_bounded`, `rules_beyond_those_of_the_parser` |
 | Pages of other sites, DNS rebinding | Covered | The same host is required by default. DNS rebinding needs `hosts`. `origin_policies`, `known_hosts_stop_dns_rebinding` |

@@ -70,6 +70,17 @@ pub struct Config {
     /// finds none. 60 seconds by default and at least 1 millisecond.
     /// Use a multiple of `ping_interval`, so that a live peer has answered.
     pub idle_timeout: Option<Duration>,
+    /// End the connection after waiting this long in total for the rest of a
+    /// message that has begun. Neither progress nor control frames between its
+    /// fragments extend it. Only the time in which a receive waits for input
+    /// counts, so an application that pauses takes nothing from the peer.
+    /// 5 minutes by default and at least 1 millisecond. A message of 16 MiB, the
+    /// default of [`Limits::max_message`], then needs about 56 KB/s. Raise it for
+    /// larger messages or slower peers.
+    ///
+    /// Without it, a peer can keep the memory of an unfinished message for as long
+    /// as it sends a byte within each `idle_timeout`.
+    pub message_timeout: Option<Duration>,
 }
 
 impl Default for Config {
@@ -86,6 +97,7 @@ impl Default for Config {
             server_close_timeout: Duration::from_secs(1),
             ping_interval: Some(Duration::from_secs(20)),
             idle_timeout: Some(Duration::from_secs(60)),
+            message_timeout: Some(Duration::from_secs(300)),
         }
     }
 }
@@ -99,6 +111,9 @@ impl Config {
         }
         if short(self.idle_timeout) {
             return Err(Error::Config("idle_timeout"));
+        }
+        if short(self.message_timeout) {
+            return Err(Error::Config("message_timeout"));
         }
         if self.read_buffer == 0 {
             return Err(Error::Config("read_buffer"));
@@ -196,6 +211,7 @@ pub(crate) enum Outcome {
     Io(io::ErrorKind),
     CloseTimeout,
     IdleTimeout,
+    MessageTimeout,
 }
 
 impl Outcome {
@@ -207,6 +223,7 @@ impl Outcome {
             Self::Io(kind) => io::Error::from(kind).into(),
             Self::CloseTimeout => Error::CloseTimeout,
             Self::IdleTimeout => Error::IdleTimeout,
+            Self::MessageTimeout => Error::MessageTimeout,
         })
     }
 }
@@ -577,6 +594,9 @@ pub(crate) struct Inbound {
     last_received: Instant,
     ping_interval: Option<Duration>,
     idle_timeout: Option<Duration>,
+    message_timeout: Option<Duration>,
+    /// How long receives waited for the rest of the current frame or message.
+    waited: Duration,
     /// The final attempt after an expired deadline was made.
     probed: bool,
     /// Complete messages that a blocked send received.
@@ -611,6 +631,8 @@ impl Inbound {
             last_received: Instant::now(),
             ping_interval: config.ping_interval,
             idle_timeout: config.idle_timeout,
+            message_timeout: config.message_timeout,
+            waited: Duration::ZERO,
             probed: false,
             inbox: VecDeque::new(),
             inbox_bytes: 0,
@@ -682,6 +704,10 @@ impl Inbound {
         match self.decoder.decode(&mut bytes[*start..]) {
             Ok((used, event)) => {
                 *start += used;
+                // The next one may begin in the same input.
+                if self.decoder.is_idle() {
+                    self.waited = Duration::ZERO;
+                }
                 match event.and_then(|event| out.apply(event)) {
                     Some(message) => Step::Message(message),
                     None => Step::Again,
@@ -792,6 +818,15 @@ pub(crate) async fn receive<L: Link>(
     }
 }
 
+/// Adds the time until it is dropped, so that a dropped receive counts as well.
+struct Stopwatch<'a>(&'a mut Duration, Instant);
+
+impl Drop for Stopwatch<'_> {
+    fn drop(&mut self) {
+        *self.0 = self.0.saturating_add(self.1.elapsed());
+    }
+}
+
 enum Progress {
     Message(Message),
     Again,
@@ -811,6 +846,10 @@ async fn advance<L: Link>(link: &mut L, inbound: &mut Inbound) -> Progress {
     let now = Instant::now();
     let last_received = inbound.last_received;
     let after = |start: Instant, span: Option<Duration>| start.checked_add(span?);
+    // What is left for a message that has begun.
+    let unfinished = !inbound.decoder.is_idle();
+    let left = inbound.message_timeout.filter(|_| unfinished);
+    let rest = after(now, left.map(|span| span.saturating_sub(inbound.waited)));
     // Keepalive ends when a close starts, which has a deadline of its own.
     let (limit, ping, expiry) = link.with_out(|out| {
         if out.closing {
@@ -826,7 +865,12 @@ async fn advance<L: Link>(link: &mut L, inbound: &mut Inbound) -> Progress {
             ping = after(now, inbound.ping_interval);
         }
         let idle = after(last_received, inbound.idle_timeout);
-        (idle, ping, Outcome::IdleTimeout)
+        match rest {
+            Some(rest) if idle.is_none_or(|idle| rest < idle) => {
+                (Some(rest), ping, Outcome::MessageTimeout)
+            }
+            _ => (idle, ping, Outcome::IdleTimeout),
+        }
     });
     let expired = limit.is_some_and(|limit| limit <= now);
     if !expired {
@@ -840,7 +884,11 @@ async fn advance<L: Link>(link: &mut L, inbound: &mut Inbound) -> Progress {
         ritsu::coop::yield_now().await;
     }
     let wake = limit.into_iter().chain(ping).min();
-    match link.wait(&mut inbound.input, wake).await {
+    let waited = {
+        let _clock = unfinished.then(|| Stopwatch(&mut inbound.waited, Instant::now()));
+        link.wait(&mut inbound.input, wake).await
+    };
+    match waited {
         Waited::Read(result) => {
             inbound.probed = expired;
             inbound.received(result);

@@ -143,8 +143,18 @@ replace the oldest.
 | `handshake_timeout` | 10 s | The whole opening handshake |
 | `send_timeout` | 60 s | Output of which the peer takes no byte. Slow progress is fine |
 | `idle_timeout` | 60 s | Silence of the peer. A ping goes out every 20 s |
+| `message_timeout` | 5 min | Waiting for the rest of a message that has begun |
 | `close_timeout` | 5 s | The closing handshake, including blocked output |
 | `server_close_timeout` | 1 s | A client that waits for the server to close the stream |
+
+`message_timeout` stops a peer that keeps up to 16 MiB of an unfinished message and
+sends a byte now and then. Neither progress nor pings between fragments extend it. Only
+time in which `recv` waits for input counts, over all calls, also dropped ones. So an
+application that pauses takes nothing from the peer. At the default, a message of 16 MiB
+needs about 56 KB/s. Raise the limit for larger messages or slower peers, or lower
+`max_message`. Like `idle_timeout` it does not apply during a blocked `send`, which
+has no limit in total as long as the peer takes some bytes. Put `ritsu::time::timeout`
+around `send` if that matters.
 
 The end of the connection for any reason also ends a blocked `Sender`. An error
 of `flush` means that a queued message was not handed over completely.

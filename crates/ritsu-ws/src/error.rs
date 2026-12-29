@@ -28,6 +28,8 @@ pub enum Error {
     SendTimeout,
     /// The peer was silent for longer than the configured limit.
     IdleTimeout,
+    /// The peer did not finish a message within the configured limit.
+    MessageTimeout,
     /// The client handshake failed.
     Handshake(HandshakeError),
     /// The server refused the request and sent this answer.
@@ -48,6 +50,7 @@ impl fmt::Display for Error {
             Self::HandshakeTimeout => "WebSocket handshake took too long",
             Self::SendTimeout => "peer stopped reading",
             Self::IdleTimeout => "peer was silent for too long",
+            Self::MessageTimeout => "peer did not finish a message in time",
             Self::Handshake(_) => "WebSocket handshake failed",
             Self::Rejected(_) => "upgrade request refused",
             Self::Request(_) => "malformed upgrade request",
@@ -94,7 +97,8 @@ impl From<Error> for io::Error {
             Error::CloseTimeout
             | Error::HandshakeTimeout
             | Error::SendTimeout
-            | Error::IdleTimeout => io::ErrorKind::TimedOut,
+            | Error::IdleTimeout
+            | Error::MessageTimeout => io::ErrorKind::TimedOut,
         };
         Self::new(kind, error)
     }
