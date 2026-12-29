@@ -66,6 +66,12 @@ impl Shard {
             pending: Mutex::default(),
         })
     }
+    // Only the native epoll and kqueue backends can observe another queue.
+    // A model or a timer-only backend services stalled shards on each scan.
+    fn observe(&self, _outer: &Queue, _key: u64, _add: bool) {
+        #[cfg(all(not(ritsu_model), any(target_os = "linux", target_os = "macos")))]
+        _outer.observe(&self.queue, _key, _add);
+    }
     fn sources(&self) -> MutexGuard<'_, Sources> {
         lock_counted(&self.sources, Count::SourceLocks, Count::SourcesContended)
     }

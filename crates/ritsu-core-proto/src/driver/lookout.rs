@@ -90,16 +90,11 @@ impl Driver {
         }
         true
     }
-    fn subscribe(&self, mut changed: u64, _wanted: u64) {
+    fn subscribe(&self, mut changed: u64, wanted: u64) {
         while changed != 0 {
-            let _i = changed.trailing_zeros() as usize;
+            let i = changed.trailing_zeros() as usize;
             changed &= changed - 1;
-            #[cfg(all(not(ritsu_model), any(target_os = "linux", target_os = "macos")))]
-            self.lookout.outer.observe(
-                &self.shards[_i].queue,
-                _i as u64 + 1,
-                _wanted & (1 << _i) != 0,
-            );
+            self.shards[i].observe(&self.lookout.outer, i as u64 + 1, wanted & (1 << i) != 0);
         }
     }
     pub(crate) fn watch(
