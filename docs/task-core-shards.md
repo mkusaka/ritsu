@@ -2,6 +2,50 @@
 
 Replacement in `ritsu-core-proto` only. Compare the shared queue by commit, not by a switch. The [tail](task-core-tail.md) remained 200 / 175 µs above present even after equalizing runnable queues. Instead distribute registrations once, before delivery.
 
+## Decision after the free runs, 2026-12-29
+
+**Keep the present core. Do not buy a larger run yet.** The sharded candidate repairs the blocked-worker notification gap, but misses the small-load CPU condition against both references. It also loses some tail comparisons against the shared prototype. None of the three diagnostics is a replacement. The 8/12-worker gates, a shutdown proof and a long soak remain open. The next experiment should reduce periodic lookout returns without delaying rescue, not reorder ordinary steals. Qualify the 16 KiB client separately before using that cell to attribute server costs.
+
+### Checks and bounds
+
+- Full Linux and Windows [52423306240](https://github.com/mkusaka/ritsu/actions/runs/52423306240) passed at `fbf94c51`; [macOS 52416810042](https://github.com/mkusaka/ritsu/actions/runs/52416810042) passed at `1040f266`. Earlier failures: a native target check outside the macOS selection paths, then Cargo Shear's unlinked historical `duty.rs`. The worker watcher moved to `proofs/historical`; the unchanged historical proof and its 41 negative controls do not prove the replacement. Placement likewise has no production client.
+- [52417531272](https://github.com/mkusaka/ritsu/actions/runs/52417531272) passed all five Linux test configurations and both counter configurations. The 90-minute limit stopped the busy-CPU repeat after three configurations. [52432197379](https://github.com/mkusaka/ritsu/actions/runs/52432197379) finished `lazy-role,spread-home`: 300 rounds each of net and runtime in **each** of four configurations, with the workflow's existing long-waker cadence. Miri rejected observing epoll from epoll. `f21d6a4d` keeps scan service there without nesting; [52434876890](https://github.com/mkusaka/ritsu/actions/runs/52434876890) passed both Miri modes. No Miri coverage of nested descriptors. The timed-out job's standalone syscall-count step was not repeated.
+- Dedicated Linux job 162197646197: 500 lone-child starts, help p50/p99/max **626/834/861 µs**. For 1/2/8 blocked workers, 200 observations each: socket maxima **696/779/614 µs**, lateness maxima for 5 ms timers **80/49/42 µs**. Measured to the callback, not a resumed poll. Run explicitly with `cargo +1.101.0 test --locked --release -p ritsu-core-proto --test lookout -- --include-ignored --test-threads 1 --nocapture`. The original untimed progress tests still run normally.
+- After measurement, three local macOS tests at `bc344862` distinguished the swaps listed at `a6fb7b86`. Returning before join left the thread-local destructor unfinished (`Err(Empty)`). There is no longer a watcher handoff on retirement; delivering before clearing the sleep bit instead hid the worker while a waker blocked. Finally a failed replacement clone retains the previous waker in the disarmed cell: if the task then finishes, detach owns both destructors. The output observed the old waker already destroyed only with the swap. The test supplies the clone error at `Cells::wait` without a raw waker. All three swaps failed, all three originals passed. These checks are not a proof or a rerun of the OS suites on the reporting commit.
+
+### Equal arms first
+
+The protocol below was committed at `474d7581`. Timing and count windows are separate. Three free hosts per architecture, no paid runs. x64 [52438932340](https://github.com/mkusaka/ritsu/actions/runs/52438932340) returned all three artifacts but its summary importer read `help.csv` as timing data. Reproduced `KeyError: runtime`, skipped that file and regenerated the report locally. Only the importer changed for arm64 [52453911151](https://github.com/mkusaka/ritsu/actions/runs/52453911151). Of 77 scenario/metric combinations, **28 x64 and 33 arm64** passed the duplicate gate. Saturated comparison arms can reduce this further. A missing verdict is not a pass.
+
+All decided screen misses below are candidate/reference, with `cpu` in CPU time per reply. For each reference use the screen's 1.03 ceiling and 0.98 busy throughput floor; no decided throughput miss. For the owner's small-load condition select the lower median-of-host-medians reference before reading candidate ratios, except `one-worker` uses Tokio. For example, at 64 connections the 5k singles miss Tokio on x64 and the 20k bursts miss present Ritsu on arm64. At 1,000 connections x64 single-5000 CPU observed 1.245 vs present and 1.257 vs Tokio, **undecided** (duplicates 1.006/1.037/1.067).
+
+| Architecture and reference | CPU misses by scenario | Latency misses by scenario |
+| --- | --- | --- |
+| x64, present | paced-64 1.0573; paced-1000 1.0568; busy-worker 1.0402; blocked-worker 1.5229; one-worker-paced 1.3514; jumping-load 1.1008; one-long-in-200 1.0658; one-long-in-2000 1.0726; single-20000 1.0760; single-5000-64 1.2487; single-20000-64 1.0835 | single-20000 p99 1.0520 |
+| x64, Tokio | paced-64 1.0566; blocked-worker 1.4384; jumping-load 1.0920; one-long-in-200 1.0354; one-long-in-2000 1.0557; single-20000 1.1142; single-5000-64 1.3164; single-20000-64 1.1409 | busy-worker p50 1.1790; one-long-in-200 p99 1.1399 and p99.9 1.0567 |
+| x64, shared prototype | blocked-worker 1.3852; jumping-load 1.0537 | busy-worker p50 1.1371; blocked-worker p99 1.1399; one-long-in-200 p99 1.1535 and p99.9 1.0461 |
+| arm64, present | paced-64 1.2554; paced-5000 1.0708; even-paced 1.1144; busy-worker 1.0350; one-worker-paced 1.3409; jumping-load 1.0942; one-long-in-200 1.0879; one-long-in-2000 1.1304; single-5000 1.03016 | one-worker-paced p50 1.0312 |
+| arm64, Tokio | paced-64 1.0701; paced-5000 1.0450; even-paced 1.1394; one-worker-paced 1.0511; jumping-load 1.0941; one-long-in-200 1.0345; one-long-in-2000 1.0366; single-5000 1.0770; single-20000 1.0372 | one-worker-paced p99 1.0426; one-long-in-200 p50 1.0347; one-long-in-2000 p99 1.4630; single-20000 p99 1.0765 |
+| arm64, shared prototype | even-paced 1.0343 | blocked-worker p99 1.1734; one-worker-paced p99 1.0795; one-long-in-200 p50 1.0448 and p99 1.1483; one-long-in-2000 p99 1.6633 |
+
+Blocked-worker p99 vs present/Tokio was 0.00190/0.00186 x64 and 0.00180/0.00176 arm64. For 5,000 busy connections (report only), x64 64 B p99 was 0.9582 of present and 0.7700 of shared; arm64 16 KiB observed 1.0491 and 0.8348 respectively but missed the duplicate gate. Other 5,000 p99 comparisons, including Tokio, lacked valid pairs. At 1,000 and 16 KiB, x64 had 5/0/0 valid duplicate rounds, so there is no x64 throughput verdict.
+
+### What costs CPU?
+
+Ablations [x64 52470164738](https://github.com/mkusaka/ritsu/actions/runs/52470164738) and [arm64 52480928237](https://github.com/mkusaka/ritsu/actions/runs/52480928237) passed the duplicate gate for **8/29 and 6/29** metrics. CPU ratios to unchanged below, in order even-paced, paced-1000, single-5000, single-20000. A `?` is descriptive only.
+
+| Revision | x64 | arm64 |
+| --- | --- | --- |
+| `30a9b74c` no ordinary steals | .989 / 1.011 / 1.001 / .993 | .950? / 1.113? / 1.012? / .997 |
+| `3aeb5ac6` local look first | 1.012 / 1.024 / 1.010 / 1.029 | 1.009? / .981? / 1.019? / 1.028 |
+| `c576e947` no lookout or delivery threads | .809 / .926 / .817 / .929 | .927? / .937? / .913? / .972 |
+
+Only removing the auxiliary threads saved substantial CPU on x64. This measures the whole intervention, not CPU in the lookout thread alone. **No cross-architecture cause passed the preregistered rule.** The 16 KiB ablation also lacked valid client pairs. Removing recovery is not viable: the blocked-worker p99 ratios observed without it were 313 and 601 (both undecided). No ordinary steals raised arm64 paced-1000 p99 to 1.114. No evidence supports changing the steal order.
+
+Other decided ablation misses versus unchanged: no ordinary steals raised even-paced p50 to 1.091 x64 and paced-1000 p50 to 1.066 arm64, blocked-worker p50 to 1.037 on both. No lookout raised x64 even-paced/blocked-worker p50 to 1.03042/1.057. Against present, x64 no ordinary steals and local-first respectively missed CPU at even-paced 1.190/1.208, paced-1000 1.065/1.090, single-5000 1.141/1.203 and single-20000 1.052/1.071. No ordinary steals also missed p50 vs present at x64 even-paced 1.067, arm64 paced-1000 1.040 and arm64 blocked-worker 1.045. No other decided intervention misses; no Tokio arm in these diagnostics.
+
+Screen counts summed across 63 windows per architecture: x64 **4,441 requests, 3,058 attempts, 225 already resumed, 1,444 resumed moves out of 907,104 total moves**; arm64 **3,092 / 2,043 / 105 / 902 of 1,035,959**. Coalescing means these are not one-to-one. At 1,000 and 16 KiB, median assisted moves/reply were only .00006/.00002. At 5k singles lookout returns/reply were .485/.493, moves/reply .00016/.00090. The loaded Mac's high assistance counts did not reproduce on Linux.
+
 ## Rights and progress
 
 - First registration takes the next shard in rotation regardless of who accepted. Its key identifies the shard and a never-reused local entry. A moving task does not move the registration. Each worker waits on its own queue including its interrupt, and checks it after 64 turns or 50 µs under load so runnable work cannot starve I/O. Each timer stays in its original store; an earlier remote deadline interrupts its owner.
