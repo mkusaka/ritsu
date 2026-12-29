@@ -39,7 +39,7 @@ pub struct Headers {
 /// Three numbers in front of each entry: its whole length, that of the name
 /// and that of the value. The name follows them and the value comes last. A
 /// received line stays where it was read, so its colon lies between the two.
-const PREFIX: usize = 12;
+use super::packed::PREFIX;
 
 fn prefix(entry: usize, name: usize, value: usize) -> Option<[u8; PREFIX]> {
     // The first one is the largest.
@@ -381,16 +381,6 @@ impl Incoming {
         self.finish();
         std::mem::take(self).headers
     }
-}
-
-/// Room for a head that begins with this input. An incomplete one grows later.
-pub(super) fn head_size(input: &[u8], max_fields: usize) -> usize {
-    let mut lines = input.split(|&b| b == b'\n');
-    let start = lines.next().map_or(0, <[u8]>::len);
-    let fields = lines.take_while(|line| *line != b"\r").take(max_fields);
-    // One more prefix is open when the empty line arrives.
-    let fields = fields.map(|line| PREFIX + line.len()).sum::<usize>() + PREFIX;
-    start.max(fields)
 }
 
 /// Whether this is a token, the grammar of names of fields, methods and

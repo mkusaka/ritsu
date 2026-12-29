@@ -4,6 +4,11 @@
 
 The unit of proof matters: a proved transition does not verify the caller.
 The last column gives the consequence of failure, not a finding.
+For the whole-parser pass, check the packed representation and field folds
+on the same bytes, then maintain the scanner invariants across calls.
+Separate wire debits from prefix storage and reservation. Check serialization
+against the same representation, including index safety at every step.
+Allocator capacity and clock behavior are not Verus claims.
 
 | Property | Production functions | Evidence and open work (obstacle → next step) | Peer impact |
 | --- | --- | --- | --- |

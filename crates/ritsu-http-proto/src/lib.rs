@@ -21,6 +21,7 @@ mod field_line;
 pub mod h2;
 mod headers;
 mod message;
+mod packed;
 mod parse;
 mod plain;
 

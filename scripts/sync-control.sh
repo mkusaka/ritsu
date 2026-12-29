@@ -750,6 +750,20 @@ plain_control 's/if input.len() < room {/if true {/' 'final(bytes).len() <= limi
 plain_control 's/extend_from_slice(&input\[..n\])/extend_from_slice(\&input[..n \/ 2])/' 'postcondition not satisfied'
 echo 'Rejected four bulk copies that skip a line end, pass the limit or lose bytes.'
 
+# Packed HTTP/1 headers.
+proto=crates/ritsu-http-proto
+cp "$proto/proofs/packed.rs" "$tmp/http/proofs/"
+packed_control() {
+    python3 scripts/mutate.py "$proto/src/packed.rs" "$tmp/http/src/packed.rs" "$1" "$2"
+    if "$verus" "$tmp/http/proofs/packed.rs" >"$tmp/log" 2>&1 ||
+        ! grep -Fq "$3" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected HTTP/1 packed mutation: $1"
+}
+packed_control 'let budget = cap - used;' 'let budget = cap;' 'postcondition not satisfied'
+
 # HTTP/1 field structure and serialization.
 cp crates/ritsu-http-proto/proofs/field_line.rs "$tmp/http/proofs/"
 field_control() {

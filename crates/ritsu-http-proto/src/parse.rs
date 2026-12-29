@@ -4,8 +4,9 @@ use super::{
         boundary, coding_step, consistent, head_line, head_part, is_text, line_byte, number,
         Boundary, Coding, HeadPart, LineStep,
     },
-    headers::{head_size, is_token, trim, Incoming},
+    headers::{is_token, trim, Incoming},
     message::{split_absolute, valid_target},
+    packed::head_size,
     Headers, InvalidHeader, Method, RequestHead, ResponseHead, Status, Version,
 };
 use std::{fmt, net::Ipv6Addr};
@@ -258,7 +259,12 @@ impl<T> Head<T> {
         start: fn(&[u8]) -> Result<T, ParseError>,
     ) -> Result<(usize, Option<(T, Headers)>), ParseError> {
         if !input.is_empty() && self.incoming.is_empty() {
-            let size = head_size(input, self.limits.headers);
+            let size = head_size(
+                input,
+                self.limits.headers,
+                self.total,
+                self.limits.head_bytes,
+            );
             self.incoming.reserve(size);
         }
         let mut used = 0;
@@ -526,4 +532,26 @@ fn content_length(headers: &Headers) -> Result<Option<u64>, ParseError> {
         length = Some(value);
     }
     Ok(length)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reservation_respects_head_budget() {
+        let limits = Limits {
+            head_bytes: 64,
+            headers: 2,
+            ..Limits::default()
+        };
+        let mut parser = RequestParser::new(limits);
+        let offered = [b'a'; 4096];
+        assert_eq!(
+            parser.parse(&offered).unwrap_err(),
+            ParseError::HeadTooLarge
+        );
+        let (text, _) = parser.0.incoming.target(0);
+        assert!(text.capacity() <= limits.head_bytes, "{}", text.capacity());
+    }
 }
