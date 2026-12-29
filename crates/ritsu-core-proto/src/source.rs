@@ -249,7 +249,7 @@ impl<S: Watch> Io<S> {
                 ..Signs::default()
             };
             for side in [Side::Read, Side::Write] {
-                readiness.edge(side, signs).wake(Waker::wake);
+                readiness.edge(side, signs).wake(crate::task::call);
             }
             return Err(error);
         }
