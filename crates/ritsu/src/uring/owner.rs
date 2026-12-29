@@ -383,12 +383,6 @@ fn reap_window(
     )
 }
 
-impl<I: Iterator<Item = (u64, i32)>> recovery_steps::Receipts for I {
-    fn receipt(&mut self) -> Option<(u64, i32)> {
-        self.next()
-    }
-}
-
 // Only the disconnected reaper can dispose of a flight without a result.
 fn release_drained(flight: Flight) {
     isolate(|| {

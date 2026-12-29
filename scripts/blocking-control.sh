@@ -26,9 +26,9 @@ reject file_access.rs files file_access access \
     'read(context, buffer, len)' 'read(context, buffer, 0)' 'Call to non-static function fails to satisfy `callee.requires(args)`'
 reject uring/recovery_steps.rs recovery_window recovery_steps disconnect \
     'abandon(entry.reply.take());' 'abandon(entry.reply.take()); batch[i] = None;' 'invariant not satisfied'
-reject uring/recovery_steps.rs recovery_window recovery_steps reap \
+reject uring/recovery_steps.rs recovery_window recovery_steps _VERUS_VERIFIED_reap \
     'retire_prefix(slots, confirmed, release)' 'retire_prefix(slots, true, release)' 'postcondition not satisfied'
-reject uring/recovery_steps.rs recovery_window recovery_steps reap \
+reject uring/recovery_steps.rs recovery_window recovery_steps _VERUS_VERIFIED_reap \
     'claim_batch(slots, tag, token)' 'claim_batch(slots, tag % 256, token)' 'assertion failed'
 reject blocking/locked.rs pool locked 'State::admit' \
     'if self.threads == 0 {' 'if false {' 'postcondition not satisfied'

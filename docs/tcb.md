@@ -12,7 +12,7 @@ logic or generated code. Inspect safety comments on every change.
 | macOS [kqueue owner](../crates/ritsu/src/io/kqueue.rs) | A registered descriptor stays open until its filters are deleted. User data is an integer token. | Native tests cover edges, closure, duplicate numbers and drop. The kernel removes filters of a closed descriptor. Edge delivery and rustix are trusted. No proof covers the filter calls. |
 | Linux [ring owner](uring.md) | Single-shot SQEs reference initialized, immobile storage. Data stays live until a terminal witness. The drain NOP has no user pointers. | Slot proofs and synthetic fixtures rely on io-uring, Linux ABI semantics and correct generation mapping. A lost witness can retain storage indefinitely. |
 
-[The disconnected window](blocking-proof.md#recovery-after-disconnection) assumes `Receipts::receipt` records only the current iterator's observations, starting empty. `None` does not certify an empty kernel queue. The data callback finishes the claimed flight and the drain callback disposes of its pair once. `drain_window_keeps_confirmation_and_dispatches_later_data_first` and `failed_drain_cannot_claim_slot_255_or_recycle_a_new_loan` exercise these Linux adapters.
+[The disconnected window](blocking-proof.md#recovery-after-disconnection) records the current iterator's observations in ghost state. `None` does not certify an empty kernel queue. The data callback finishes the claimed flight and the drain callback disposes of its pair once. `drain_window_keeps_confirmation_and_dispatches_later_data_first` and `failed_drain_cannot_claim_slot_255_or_recycle_a_new_loan` exercise these Linux adapters.
 
 ## External assumptions
 

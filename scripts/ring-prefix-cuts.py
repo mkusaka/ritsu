@@ -507,14 +507,14 @@ def check(driver, budget, owner, limit, primitives, blocking, refill, wake, coun
             let _ = finish_slot(Some(flight), rc);
         }, release_drained,)
     """)
-    exact(owner, "fn receipt(", "self.next()")
     exact(owner, "fn release_drained(", """
         isolate(|| {
             let (file, buffer) = thaw_pair(flight.data);
             drop(crate::fs::release_descriptor(file, buffer));
         });
     """)
-    for rule in ("abandon(entry.reply.take());", "if!observe_marker(&mutconfirmed,armed,tag,rc){",
+    for rule in ("abandon(entry.reply.take());", "letSome((tag,rc))=events.next()else{",
+                 "if!observe_marker(&mutconfirmed,armed,tag,rc){",
                  "ifletSome(flight)=claimed{finish(flight,rc);}", "returnretire_prefix(slots,confirmed,release);"):
         if rule not in recovery:
             raise ValueError("review ring prefix receipt and disposal callbacks")
@@ -703,6 +703,7 @@ def verify():
         (2, "flight.finish(result);", "drop(flight);"),
         (2, "isolate(||drop(buffer));", "drop(buffer);"),
         (9, "entry.reply.take()", "None"),
+        (9, "events.next()", "events.nth(1)"),
         (2, "local(RecoveryOwner::HandoffFailed);", "drop(local);"),
         (2, "work(RecoveryOwner::SpawnFailed(error.kind()));", "drop(work);"),
         (2, "claim_batch(batch,token,", "claim_batch(batch,0,"),

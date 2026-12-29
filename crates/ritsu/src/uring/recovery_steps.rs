@@ -24,8 +24,10 @@ pub(super) open spec fn detached<F,B,R>(v:Option<Loan<F,B,R>>) -> Option<Loan<F,
 }
 
 // Observations of this iterator, not the entire kernel completion queue.
-pub(super) uninterp spec fn tags<S>(s:S) -> Set<u64>;
-pub(super) uninterp spec fn marker<S>(s:S) -> bool;
+pub(super) tracked struct Observed {
+    pub(super) ghost tags: Set<u64>,
+    pub(super) ghost marker: bool,
+}
 
 pub(super) open spec fn survivor<F,B,R>(v:Option<Loan<F,B,R>>, i:int, seen:Set<u64>) -> Option<Loan<F,B,R>> {
     if v.is_some() && v.unwrap().token as int % 256 == i && seen.contains(v.unwrap().token) {
@@ -60,18 +62,6 @@ pub(super) fn disconnect<F, B, R>(
     }
 }
 
-#[cfg_attr(verus_only, verus_verify)]
-pub(super) trait Receipts: Sized {
-    #[cfg_attr(verus_only, verus_spec(out =>
-        ensures match out {
-            Some((tag,rc)) => tags(*final(self)) == tags(*old(self)).insert(tag)
-                && marker(*final(self)) == (marker(*old(self)) || (tag == u64::MAX && rc == 0)),
-            None => tags(*final(self)) == tags(*old(self)) && marker(*final(self)) == marker(*old(self)),
-        },
-    ))]
-    fn receipt(&mut self) -> Option<(u64, i32)>;
-}
-
 #[cfg_attr(verus_only, verus_spec(out => ensures out == loan.token))]
 fn token<F, B, R>(loan: &Loan<F, B, R>) -> u64 {
     loan.token
@@ -81,21 +71,22 @@ fn token<F, B, R>(loan: &Loan<F, B, R>) -> u64 {
 // count as drained, and only after the entire visible window.
 #[cfg_attr(verus_only, verifier::exec_allows_no_decreases_clause)]
 #[cfg_attr(verus_only, verus_spec(count =>
-    requires tags(*old(events)).is_empty(), !marker(*old(events)),
+    with Tracked(log): Tracked<&mut Observed>
+    requires old(log).tags.is_empty(), !old(log).marker,
         forall|j:int| 0 <= j < old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
             ==> old(slots)@[j].unwrap().token < u64::MAX,
         forall|x:Loan<F,B,R>, rc:i32| #[trigger] finish.requires((x,rc)),
         forall|x:Loan<F,B,R>| #[trigger] release.requires((x,)),
     ensures final(slots).len() == old(slots).len(),
         forall|j:int| 0 <= j < old(slots).len() ==> #[trigger] final(slots)@[j] ==
-            if armed && marker(*final(events)) { None }
-            else { survivor(old(slots)@[j], j, tags(*final(events))) },
-        count == if armed && marker(*final(events)) {
+            if armed && final(log).marker { None }
+            else { survivor(old(slots)@[j], j, final(log).tags) },
+        count == if armed && final(log).marker {
             super::remaining(Seq::new(old(slots)@.len(), |j:int|
-                survivor(old(slots)@[j], j, tags(*final(events)))), old(slots)@.len())
+                survivor(old(slots)@[j], j, final(log).tags)), old(slots)@.len())
         } else { 0nat },
 ))]
-pub(super) fn reap<F, B, R, S: Receipts>(
+pub(super) fn reap<F, B, R, S: Iterator<Item = (u64, i32)>>(
     slots: &mut [Option<Loan<F, B, R>>],
     armed: bool,
     events: &mut S,
@@ -104,25 +95,30 @@ pub(super) fn reap<F, B, R, S: Receipts>(
 ) -> usize {
     let mut confirmed = false;
     #[cfg_attr(verus_only, verus_spec(invariant
-        slots.len() == old(slots).len(), confirmed == (armed && marker(*events)),
+        slots.len() == old(slots).len(), confirmed == (armed && log.marker),
         forall|j:int| 0 <= j < old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
             ==> old(slots)@[j].unwrap().token < u64::MAX,
         forall|j:int| 0 <= j < slots.len() ==> #[trigger] slots@[j] ==
-            survivor(old(slots)@[j], j, tags(*events)),
+            survivor(old(slots)@[j], j, log.tags),
         forall|x:Loan<F,B,R>, rc:i32| #[trigger] finish.requires((x,rc)),
         forall|x:Loan<F,B,R>| #[trigger] release.requires((x,)),
     ))]
     loop {
         #[cfg(verus_only)]
-        proof_decl! { let ghost before = slots@; let ghost prior = tags(*events); }
-        let Some((tag, rc)) = events.receipt() else {
+        proof_decl! { let ghost before = slots@; let ghost prior = log.tags; }
+        let Some((tag, rc)) = events.next() else {
             #[cfg(verus_only)]
             proof! {
                 assert(slots@ =~= Seq::new(old(slots)@.len(), |j:int|
-                    survivor(old(slots)@[j], j, tags(*events))));
+                    survivor(old(slots)@[j], j, log.tags)));
             }
             return retire_prefix(slots, confirmed, release);
         };
+        #[cfg(verus_only)]
+        proof! {
+            log.tags = prior.insert(tag);
+            log.marker = log.marker || (tag == u64::MAX && rc == 0);
+        }
         if !observe_marker(&mut confirmed, armed, tag, rc) {
             let claimed = claim_batch(slots, tag, token);
             #[cfg(verus_only)]
@@ -139,7 +135,7 @@ pub(super) fn reap<F, B, R, S: Receipts>(
         #[cfg(verus_only)]
         proof! {
             assert forall|j:int| 0 <= j < slots.len() implies #[trigger] slots@[j] ==
-                survivor(old(slots)@[j], j, tags(*events)) by {
+                survivor(old(slots)@[j], j, log.tags) by {
                 let original = old(slots)@[j];
                 assert(before[j] == survivor(original, j, prior));
                 if original.is_some() && original.unwrap().token == tag {
