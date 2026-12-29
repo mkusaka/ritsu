@@ -37,6 +37,41 @@ not of Rust drop glue, the lock, listener registration or delivery. The
 [controls](../scripts/ws-session-control.sh) also break release, recheck,
 flush and offset handling. Ordering at load is a separate obligation.
 
+### Accepted frames and replies
+
+[The session client](../crates/ritsu-ws/proofs/session.rs) runs the
+[production transitions](../crates/ritsu-ws/src/outgoing.rs), including
+`Encoder::encode`, on arbitrary histories. `receive` checks the input
+premise of `apply` directly with `Decoder::decode`. `history` starts with
+empty frames and a flushed chunk. While output is live, scheduled data
+followed by queued data equals all accepted encoded data. At every cut,
+bytes taken by the stream followed by the exact unsent suffix equal the
+concatenation of loaded batches. `Cancel` changes neither. A batch is
+installed only at a flushed boundary. It contains, in order:
+
+1. Each retained ping payload encoded as a pong, oldest first. While open,
+   a seventeenth ping displaces only the oldest. There are at most 16 pops,
+   2,000 live payload bytes and 2,096 encoded reply bytes per batch, including
+   client masks. A previous batch can still be in flight. This bounds work
+   per ping and per drain, not total work for infinite input, deque capacity,
+   copying unrelated queued data or time until a peer reads.
+2. At most one pending keepalive ping, then the entire accepted data queue.
+   Controls can precede queued data, never a partial frame. `append` proves
+   exact split points, opcode, FIN and masking for arbitrary fragment sizes,
+   including the single frame for empty input. `needed` proves the key count
+   by induction without relying on the unsupported `usize::div_ceil`.
+3. The first close, if any. A peer-first close replies with the same code
+   and empty reason or no status at all. The application retains the original.
+   The encoder latch and admission invariant exclude a second close or data
+   after it. New pings are ignored once closing starts. A stop may discard
+   unscheduled frames. These are safety claims, not guaranteed delivery.
+
+The proof assumes successful allocation, valid application close frames,
+representable reservations and counters, the correct role and fresh client
+keys on successful reservation (no keys on the server). The history supplies
+stream completions and cancellation at synchronous boundaries. It does not
+verify system randomness, generated futures or the mutex adapters.
+
 ## Decoder invariant and scope
 
 [The codec root](../crates/ritsu-ws/proofs/codec.rs) loads [frame.rs](../crates/ritsu-ws/src/frame.rs), the message types, mask, UTF-8 and admission code by path. The production `advance` loop starts each iteration with room for another header byte or a payload with bytes remaining. A successful header consumes at least one byte. A payload completed in that same iteration needs no extra trigger, even at length zero. A nonfinal frame may loop without delivering an event; the remaining input strictly decreases. Every returned event consumes a positive prefix, the suffix is unchanged, and a successful call without an event consumes all input.
@@ -71,8 +106,9 @@ The second term is zero between fragments and during a control frame. The live c
 ## Reproduction
 
 ```
-python3 scripts/run-proofs.py --fresh crates/ritsu-ws/proofs/{websocket,text,codec}.rs
-cargo +stable test --locked -p ritsu-ws --features http --lib --test frame --test properties --test connection --test corpus --test size
+python3 scripts/run-proofs.py --fresh crates/ritsu-ws/proofs/{websocket,text,codec,port,session}.rs
+bash scripts/ws-session-control.sh
+cargo +stable test --locked -p ritsu-ws --features http --lib --test frame --test properties --test connection --test liveness --test corpus --test size
 cargo +stable test --locked --release -p verus-memory --test checked_utf8
 cargo +stable rustc --locked -p ritsu-ws --release --lib -- --emit=obj=target/ws.o
 objdump -d --demangle target/ws.o

@@ -6,7 +6,8 @@ verus=${VERUS:-.tools/verus-x86-linux/verus}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 ws=crates/ritsu-ws
-mkdir -p "$tmp/ws"
+mkdir -p "$tmp/ws" "$tmp/verus-memory/proofs/support"
+cp crates/verus-memory/proofs/support/std_specs.rs "$tmp/verus-memory/proofs/support/"
 cp -R "$ws/src" "$ws/proofs" "$tmp/ws/"
 control() {
     local source=$ws/src/$2.rs dest=$tmp/ws/src/$2.rs
@@ -28,3 +29,14 @@ control port port_steps '*slot = held.take()' '*slot = None'
 control port port_steps 'pending || !finished' 'pending && !finished'
 control port port_steps 's.released();' 's.residue();'
 control port port_steps 'if s.pending()' 'if !s.pending()'
+control session outgoing 'n.saturating_sub(1) / size + 1' 'n / size + 1'
+control session outgoing 'let fin = tail.is_empty()' 'let fin = true'
+control session outgoing 'bytes.append(&mut self.queue)' 'self.queue.clear()'
+control session outgoing 'self.pongs.push_back(payload)' 'self.pongs.push_front(payload)'
+control session outgoing 'self.pongs.len() == MAX_PONGS' 'self.pongs.len() > MAX_PONGS'
+control session outgoing 'Event::Ping(p) => self.answer(p)' 'Event::Ping(p) => ()'
+control session outgoing '                Opcode::Pong,' '                Opcode::Ping,'
+control session outgoing 'if self.closing {' 'if false {'
+control session outgoing 'self.start(reply(&frame), stopped)' 'self.start(None, stopped)'
+control session outgoing '                Opcode::Close,' '                Opcode::Pong,'
+control session message '[(code >> 8) as u8, code as u8]' '[code as u8, (code >> 8) as u8]'

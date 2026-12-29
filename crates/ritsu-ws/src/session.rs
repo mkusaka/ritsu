@@ -3,7 +3,7 @@
 //! All state changes are synchronous. A future may be dropped at any await
 //! point, because what it has read or queued is already recorded here.
 use crate::{
-    frame::{Decoder, Encoder, Event, Limits, Opcode, ProtocolError, Role},
+    frame::{Decoder, Event, Limits, Opcode, ProtocolError, Role},
     CloseFrame, Error, Message, Payload,
 };
 use ritsu::{
@@ -19,9 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Answers kept while output is blocked, about 2 KiB. A peer that waits for
-/// each of a few pings gets them all.
-const MAX_PONGS: usize = 16;
+#[path = "outgoing.rs"]
+mod outgoing;
+use outgoing::Frames;
 
 /// Time to close the stream after an end that was not negotiated. Output may be
 /// blocked then, and the application waits for the error.
@@ -280,24 +280,17 @@ enum Phase {
 
 pub(crate) struct Outbound {
     role: Role,
-    encoder: Encoder,
+    frames: Frames,
     keys: Keys,
     fragment_size: usize,
     write_buffer: usize,
     pub(crate) send_timeout: Option<Duration>,
     close_timeout: Duration,
     server_close_timeout: Duration,
-    /// Complete frames of accepted messages.
-    queue: Vec<u8>,
     /// Bytes of the current chunk that the stream has not taken, wherever that
     /// chunk is.
     in_flight: usize,
-    /// Unsent answers, oldest first, at most [`MAX_PONGS`].
-    pongs: VecDeque<Vec<u8>>,
-    ping: bool,
     last_ping: Option<Instant>,
-    close: Option<Option<CloseFrame>>,
-    closing: bool,
     close_sent: bool,
     close_deadline: Option<Instant>,
     /// End of the wait for the server to close the stream.
@@ -321,20 +314,15 @@ impl Outbound {
     pub(crate) fn new(role: Role, config: &Config) -> Self {
         Self {
             role,
-            encoder: Encoder::new(role),
+            frames: Frames::new(role),
             keys: Keys::default(),
             fragment_size: config.fragment_size.map_or(usize::MAX, NonZeroUsize::get),
             write_buffer: config.write_buffer,
             send_timeout: config.send_timeout,
             close_timeout: config.close_timeout,
             server_close_timeout: config.server_close_timeout,
-            queue: Vec::new(),
             in_flight: 0,
-            pongs: VecDeque::new(),
-            ping: false,
             last_ping: None,
-            close: None,
-            closing: false,
             close_sent: false,
             close_deadline: None,
             eof_deadline: None,
@@ -353,7 +341,7 @@ impl Outbound {
 
     /// Whether frames wait for a chunk.
     pub(crate) fn pending(&self) -> bool {
-        self.ping || !self.pongs.is_empty() || self.close.is_some() || !self.queue.is_empty()
+        self.frames.pending()
     }
 
     pub(crate) fn stopped(&self) -> bool {
@@ -373,35 +361,25 @@ impl Outbound {
     /// Whether a message may be accepted. False asks for a flush first.
     pub(crate) fn has_room(&self) -> Result<bool, Error> {
         self.usable()?;
-        if self.closing {
+        if !self.frames.accepting() {
             return Err(Error::Closed);
         }
-        Ok(self.in_flight + self.queue.len() < self.write_buffer)
+        Ok(self.in_flight + self.frames.queue.len() < self.write_buffer)
     }
 
     /// Accept a whole message or nothing.
     pub(crate) fn queue(&mut self, payload: Payload<'_>) -> Result<(), Error> {
         self.has_room()?;
         let bytes = payload.as_bytes();
-        let frames = bytes.len().div_ceil(self.fragment_size).max(1);
+        let frames = outgoing::needed(bytes.len(), self.fragment_size);
         // The only step that can fail comes before the first change.
         self.reserve_keys(frames)?;
-        let mut opcode = match payload {
+        let opcode = match payload {
             Payload::Text(_) => Opcode::Text,
             Payload::Binary(_) => Opcode::Binary,
         };
-        let mut rest = bytes;
-        loop {
-            let (part, tail) = rest.split_at(rest.len().min(self.fragment_size));
-            let fin = tail.is_empty();
-            let mut queue = std::mem::take(&mut self.queue);
-            self.encode(fin, opcode, part, &mut queue);
-            self.queue = queue;
-            if fin {
-                break;
-            }
-            (rest, opcode) = (tail, Opcode::Continuation);
-        }
+        self.frames
+            .append(&mut self.keys.0, bytes, self.fragment_size, opcode);
         self.accepted += 1;
         Ok(())
     }
@@ -411,16 +389,6 @@ impl Outbound {
             Role::Client => self.keys.reserve(count),
             Role::Server => Ok(()),
         }
-    }
-
-    fn encode(&mut self, fin: bool, opcode: Opcode, payload: &[u8], out: &mut Vec<u8>) {
-        let key = match self.role {
-            Role::Client => self.keys.0.pop(),
-            Role::Server => None,
-        };
-        self.encoder
-            .encode(fin, opcode, payload, key, out)
-            .expect("callers reserve keys and keep frames in order");
     }
 
     /// Prepare the next frames if the chunk is finished. Return whether there is
@@ -440,7 +408,7 @@ impl Outbound {
         if !self.pending() {
             return Ok(false);
         }
-        if let Err(error) = self.reserve_keys(self.pongs.len() + 2) {
+        if let Err(error) = self.reserve_keys(self.frames.pongs.len() + 2) {
             self.halt(Stop::Io(error.kind()));
             return Err(error.into());
         }
@@ -449,25 +417,9 @@ impl Outbound {
         if bytes.capacity() > self.write_buffer.saturating_mul(2) {
             bytes = Vec::new();
         }
-        while let Some(payload) = self.pongs.pop_front() {
-            self.encode(true, Opcode::Pong, &payload, &mut bytes);
-        }
-        if std::mem::take(&mut self.ping) {
-            self.encode(true, Opcode::Ping, b"", &mut bytes);
-        }
-        if bytes.is_empty() {
-            std::mem::swap(&mut bytes, &mut self.queue);
-        } else {
-            bytes.append(&mut self.queue);
-        }
-        let close = self.close.take();
-        let closes = close.is_some();
-        if let Some(close) = close {
-            let payload = close.map(|frame| frame.to_bytes()).unwrap_or_default();
-            self.encode(true, Opcode::Close, &payload, &mut bytes);
-        }
-        self.in_flight = bytes.len();
-        chunk.install(bytes, self.accepted, closes);
+        self.in_flight = self
+            .frames
+            .load(&mut self.keys.0, bytes, chunk, self.accepted);
         Ok(true)
     }
 
@@ -504,11 +456,8 @@ impl Outbound {
     pub(crate) fn halt(&mut self, stop: Stop) {
         if self.stop.is_none() {
             self.stop = Some(stop);
-            self.queue = Vec::new();
+            self.frames.discard_frames();
             self.in_flight = 0;
-            self.pongs = VecDeque::new();
-            self.ping = false;
-            self.close = None;
         }
     }
 
@@ -538,13 +487,13 @@ impl Outbound {
 
     /// Only the first call has an effect.
     pub(crate) fn start_close(&mut self, frame: Option<CloseFrame>) {
-        if !self.closing {
-            self.closing = true;
-            self.close_deadline = Instant::now().checked_add(self.close_timeout);
-            if self.stop.is_none() {
-                self.close = Some(frame);
-            }
+        if self.frames.start(frame, self.stop.is_some()) {
+            self.arm_close();
         }
+    }
+
+    fn arm_close(&mut self) {
+        self.close_deadline = Instant::now().checked_add(self.close_timeout);
     }
 
     fn phase(&self) -> Phase {
@@ -560,24 +509,16 @@ impl Outbound {
     }
 
     fn apply(&mut self, event: Event) -> Option<Message> {
-        match event {
-            Event::Message(message) => return Some(message),
-            Event::Ping(payload) if !self.closing => {
-                // Only the latest ping needs an answer, so a flood may push out
-                // older ones.
-                if self.pongs.len() == MAX_PONGS {
-                    self.pongs.pop_front();
-                }
-                self.pongs.push_back(payload);
-            }
-            Event::Ping(_) | Event::Pong(_) => {}
-            Event::Close(frame) => {
-                self.peer_closed = true;
-                self.start_close(frame.as_ref().map(|frame| frame.code().into()));
-                self.peer_close = frame;
-            }
+        let (message, started) = self.frames.apply(
+            event,
+            self.stop.is_some(),
+            &mut self.peer_closed,
+            &mut self.peer_close,
+        );
+        if started {
+            self.arm_close();
         }
-        None
+        message
     }
 }
 
@@ -713,7 +654,7 @@ impl Inbound {
                 Step::Again => {}
                 Step::NeedInput => {
                     // As in `advance`, a close has a deadline of its own.
-                    let limit = self.message_timeout.filter(|_| !out.closing);
+                    let limit = self.message_timeout.filter(|_| !out.frames.closing);
                     let expired = self.unfinished() && limit.is_some_and(|l| l <= self.waited);
                     if expired && self.probed {
                         self.ended = Some(Outcome::MessageTimeout);
@@ -896,7 +837,7 @@ async fn advance<L: Link>(link: &mut L, inbound: &mut Inbound) -> Progress {
     let rest = after(now, left.map(|span| span.saturating_sub(inbound.waited)));
     // Keepalive ends when a close starts, which has a deadline of its own.
     let (limit, ping, expiry) = link.with_out(|out| {
-        if out.closing {
+        if out.frames.closing {
             return (out.close_deadline, None, Outcome::CloseTimeout);
         }
         let quiet = out
@@ -904,7 +845,7 @@ async fn advance<L: Link>(link: &mut L, inbound: &mut Inbound) -> Progress {
             .map_or(last_received, |t| t.max(last_received));
         let mut ping = after(quiet, inbound.ping_interval);
         if ping.is_some_and(|due| due <= now) {
-            out.ping = true;
+            out.frames.ping = true;
             out.last_ping = Some(now);
             ping = after(now, inbound.ping_interval);
         }
