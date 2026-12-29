@@ -215,12 +215,16 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--install"] and len(sys.argv) == 3:
         print(install(sys.argv[2]))
     elif len(sys.argv) > 2:
+        events = os.getenv("RITSU_VERUS_EVENTS")
         start = time.monotonic()
-        code = run(sys.argv[1], sys.argv[2:])
-        if os.getenv("RITSU_PROOF_FRESH") and (output := os.getenv("RITSU_CI_OUT")):
-            with (Path(output) / "verus-times.tsv").open("a") as log:
+        if events:
+            with open(events, "a") as log:
                 args = ' '.join(Path(arg).name for arg in sys.argv[2:])
-                log.write(f"{time.monotonic() - start:.3f}\t{code}\t{args}\n")
+                log.write(f"{os.getpid()} start {os.environ['RITSU_SUITE']} {args}\n")
+        code = run(sys.argv[1], sys.argv[2:])
+        if events:
+            with open(events, "a") as log:
+                log.write(f"{os.getpid()} end {time.monotonic() - start:.3f} {code}\n")
         sys.exit(code)
     else:
         sys.exit(__doc__)
