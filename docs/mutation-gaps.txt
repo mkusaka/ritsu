@@ -8,8 +8,6 @@ same  crates/ritsu-http-proto/src/parse.rs  replace && with || in Head<T>::read_
 accepted  crates/ritsu/src/channel/oneshot.rs  replace <impl fmt::Debug for Sender<T>>::fmt -> fmt::Result with Ok(Default::default())  f.debug_struct("Sender").finish_non_exhaustive()  Prints only the name of the type, and no value
 accepted  crates/ritsu/src/channel/oneshot.rs  replace <impl fmt::Debug for Receiver<T>>::fmt -> fmt::Result with Ok(Default::default())  f.debug_struct("Receiver").finish_non_exhaustive()  Prints only the name of the type, and no value
 same  crates/ritsu/src/primitives/listener_steps.rs  replace listening -> bool with true  ticket != u128::MAX  Only a short way. A listener that is done then looks for its ticket in the queue, which never has the largest one
-accepted  crates/ritsu/src/primitives/credit_steps.rs  replace needs_budget -> bool with false  ticket.is_none() && free > 0  Matters only if the budget is spent and a permit appears between two locks of one poll. The call then takes one permit more than its budget. The contract in proofs/credit.rs rejects it
-accepted  crates/ritsu/src/primitives/credit_steps.rs  replace > with < in needs_budget  ticket.is_none() && free > 0  As above
 same  crates/ritsu/src/channel/fanout.rs  replace && with || in Publisher<T>::send  if self.0.limit == 1 && state.history.capacity() == 0 {  Changes only for how many values memory is reserved at first
 same  crates/ritsu/src/channel/fanout.rs  replace == with != in Publisher<T>::send  if self.0.limit == 1 && state.history.capacity() == 0 {  As above, for either of the two comparisons
 # Swaps of calls of user code, from scripts/swap-calls.py, on macOS and with a part of the tests
