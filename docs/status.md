@@ -34,7 +34,6 @@ See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](p
 | Inherited descriptors on macOS, permits of forgotten waiters | A child process can keep a socket. `mem::forget` on a waiting acquire loses its permit | Limits, see the [audit](security-runtime.md) |
 | CI is slow when runners are short | Median 15.9 minutes for a run, before 15.3. A push gets its answer after 18.8 instead of 24.3 | [Causes](ci.md). Other packing brought nothing |
 | Proofs took 18.6 instead of 13.0 minutes with the new Verus | Longer runs, if it stays | Watched. Suites that did not change were slower in the same run |
-| Broken links | [progress.md](progress.md) and two in the pages of the task core | Small, open |
 
 ## For the owner to decide
 
