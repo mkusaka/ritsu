@@ -8,6 +8,7 @@ direct  crates/ritsu-check/src/sequence.rs wake
 direct  crates/ritsu-check/src/sim.rs stop
 direct  crates/ritsu-check/src/subject.rs drop
 direct  crates/ritsu-check/src/subject.rs payload
+direct  crates/ritsu-core-proto/src/closing.rs destroy
 direct  crates/ritsu-core-proto/src/closing.rs drop
 direct  crates/ritsu-core-proto/src/closing.rs leave
 direct  crates/ritsu-core-proto/src/closing.rs raise

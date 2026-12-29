@@ -190,7 +190,7 @@ extent and occupancy below `u32::MAX`. Slot identity, reuse and the actual
    occupied slots. The rolls are read one after another. An empty one stays
    empty, because `admit` accepts nothing after `end`. A control breaks each
    of these. **Not proved:** that the numbers come from the roll with that
-   index under its lock, that E3 comes before `Exits::leave`, and that a thread
+   index under its lock, the note of `Exits::destroy`, that E3 comes before `Exits::leave`, and that a thread
    outside ever goes on.
 
    `shutdown_shuttle::a_shutdown_waits_for_a_task_in_the_hand_of_a_waker` was
