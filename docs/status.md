@@ -1,6 +1,6 @@
 # Where the work stands
 
-Updated 2026-12-29, 18:08 JST. One page for what is open now. Finished work leaves this page: the reasons are in the
+Updated 2026-12-29, 18:12 JST. One page for what is open now. Finished work leaves this page: the reasons are in the
 [decision log](decisions.md), the order of the work in the [roadmap](plan.md), the evidence on the linked pages.
 
 ## In one minute
@@ -48,7 +48,7 @@ Everything that is planned, with what it waits for, is in the [roadmap](plan.md#
 | Subject | Question | Where |
 | --- | --- | --- |
 | One event queue for each worker | Record a measurement or a broken guarantee for each rule retained | `measure-shard` and `measure-shard-ablations`, see [results](progress.md#2026-12-29--two-worker-screen-and-outstanding-checks) |
-| Calls of user code in another order | Classify the other six parts for the present core | [Run](https://github.com/mkusaka/ritsu/actions/runs/52471012593), [list](mutation-gaps.txt) |
+| Calls of user code in another order | Classify 37 new survivors so far on the older a9f3b6de baseline. Parts 3, 4 and 6 flagged 13, 14 and 10. Recheck against main before counting gaps. Three parts still running | [Run](https://github.com/mkusaka/ritsu/actions/runs/52471012593), [list](mutation-gaps.txt) |
 
 ## Known problems
 

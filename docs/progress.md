@@ -2759,6 +2759,11 @@ separately, including Tokio.
 | [x64](https://github.com/mkusaka/ritsu/actions/runs/52438932340) | 28/77 | paced-1000 1.057, single-20000 1.076 |
 | [arm64](https://github.com/mkusaka/ritsu/actions/runs/52453911151) | 33/77 | even-paced 1.114, one-worker-paced 1.341 |
 
+To reproduce the tables, download each run with `gh run download RUN -D DIR`,
+using directories named `x64`, `arm`, `abl-x64` and `abl-arm`. Run
+`python3 judge-shard-screen.py DIR` with the [archived worker script](https://github.com/mkusaka/ritsu/blob/7fb5d78e/perf/judge-shard-screen.py).
+The first three regenerated judge.csv files matched the originals byte for byte.
+
 Other pairs remain undecided. The [x64 ablations](https://github.com/mkusaka/ritsu/actions/runs/52470164738)
 at `f42ba488` cleared the duplicate check for 8/29 pairs. Removing the lookout
 and delivery threads together (`c576e947`) took CPU/reply to 0.809 of the
