@@ -27,7 +27,10 @@ use crate::{
     sys::{
         self,
         sync::{
-            atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed},
+            atomic::{
+                AtomicU32, AtomicUsize,
+                Ordering::{Relaxed, SeqCst},
+            },
             Arc, Mutex, MutexGuard,
         },
     },
@@ -59,8 +62,8 @@ const LOOK_AT_EVENTS: u32 = 64;
 /// One bit for each in a word. `Duty` needs the same.
 const MOST_WORKERS: usize = 64;
 const LOOK_AFTER: Duration = Duration::from_micros(50);
-/// Diagnostic control only: no lookout or callback threads.
-const WATCH: Option<Duration> = None;
+/// Diagnostic interval for task help. Shard assistance needs two observations.
+const WATCH: Option<Duration> = Some(Duration::from_micros(2000));
 /// How often in a row the slot for the latest wake is served first.
 #[cfg(feature = "wake-slot")]
 const STREAK: u8 = 3;
@@ -423,7 +426,7 @@ impl Locked<'_> {
 }
 impl Drop for Locked<'_> {
     fn drop(&mut self) {
-        self.worker.movable.store(self.queue.movable(), Relaxed);
+        self.worker.movable.store(self.queue.movable(), SeqCst);
         self.worker.queued.store(self.queue.len(), Relaxed);
     }
 }
@@ -1519,10 +1522,7 @@ impl Builder {
                     if offset == 0 {
                         shared.driver.watch(shared.batch, |i| {
                             let worker = &shared.workers[i];
-                            (
-                                worker.turns.load(Relaxed),
-                                worker.movable.load(Relaxed) != 0,
-                            )
+                            (worker.turns.load(Relaxed), worker.movable.load(SeqCst) != 0)
                         });
                     } else {
                         shared.driver.caller();

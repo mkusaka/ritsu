@@ -1,4 +1,4 @@
-//! One all-asleep sample. The Loom runtime queue ignores deadlines, so record
+//! Inspection, retry and the last all-asleep sample. The Loom runtime queue ignores deadlines, so record
 //! requests that survive wait entry, not elapsed time or kernel delivery.
 #![cfg(not(miri))]
 #![allow(dead_code)]
@@ -71,6 +71,7 @@ impl Queue {
 #[derive(Default)]
 struct Lookout {
     interval: Duration,
+    help: sys::sync::atomic::AtomicU64,
     resting: loom::sync::atomic::AtomicBool,
     rearm: Mutex<()>,
     calls: Mutex<()>,
@@ -81,6 +82,60 @@ impl Lookout {
     fn requests(&self) -> usize {
         *self.outer.requests.lock().unwrap()
     }
+}
+
+// Worker 0 blocks with one child. Worker 1 can consume the hint and
+// block before stealing. Worker 2 remains available for the next scan.
+fn retry_help(retry: bool) {
+    loom::model(move || {
+        let r = Arc::new(Lookout::default());
+        let mut victim = rest::Inspection::default();
+        let now = Instant::now();
+        let mut quiet = now;
+        let (stalled, waiting) = victim.sample(true, (1, true), &mut quiet, now);
+        assert!(!stalled && waiting);
+        r.request(1);
+        let peer = r.clone();
+        let first = thread::spawn(move || peer.take(1));
+        // Another victim's request must not overwrite ours.
+        r.request(1 << 2);
+        let claimed = r.take(2);
+        let taken = first.join().unwrap();
+        assert_eq!((taken | claimed) & 1, 1);
+        assert_eq!(taken & claimed, 0);
+        let later = now + Duration::from_millis(50);
+        let (stalled, waiting) = victim.sample(true, (1, claimed == 0), &mut quiet, later);
+        assert!(stalled && !rest::quiet_enough(later, quiet));
+        if retry && waiting {
+            r.request(1);
+        }
+        assert_eq!(claimed + r.take(2), 1, "lost persistent child");
+    });
+}
+
+#[test]
+fn a_blocked_helper_does_not_spend_the_last_hint() {
+    retry_help(true);
+}
+
+#[test]
+#[should_panic(expected = "lost persistent child")]
+fn a_one_shot_hint_can_be_lost() {
+    retry_help(false);
+}
+
+#[test]
+fn a_turn_between_sleeping_samples_extends_the_finite_wait() {
+    let mut worker = rest::Inspection::default();
+    let mut quiet = Instant::now();
+    let later = quiet + Duration::from_millis(50);
+    assert!(rest::quiet_enough(later, quiet));
+    assert_eq!(
+        worker.sample(false, (1, false), &mut quiet, later),
+        (false, false)
+    );
+    assert!(!rest::quiet_enough(later, quiet));
+    assert!(rest::quiet_enough(later + Duration::from_millis(50), quiet));
 }
 
 fn two_departures(early_clear: bool) {
@@ -166,8 +221,16 @@ fn sample(order: Order, fail: bool) {
         let r = Arc::new(Lookout::default());
         let (watch, mask) = (r.clone(), duty.clone());
         let watcher = thread::spawn(move || {
+            let mut quiet = Instant::now();
+            let now = quiet + Duration::from_millis(50);
             let all = mask.sleepers() == 1;
-            all && watch.rest(|| matches!(order, Order::NoRecheck) || mask.sleepers() == 1)
+            let mut prior = rest::Inspection::default();
+            let (_, waiting) = prior.sample(!all, (0, true), &mut quiet, now);
+            if waiting {
+                watch.request(1);
+            }
+            all && rest::quiet_enough(now, quiet)
+                && watch.rest(|| matches!(order, Order::NoRecheck) || mask.sleepers() == 1)
         });
         let mut worker = Worker {
             lookout: &r,
@@ -188,6 +251,9 @@ fn sample(order: Order, fail: bool) {
             "lost re-arm before user code"
         );
         assert!(r.requests() <= 1);
+        if dropped_deadline {
+            assert_eq!(r.take(1), 0, "rest with an outstanding inspection");
+        }
     });
 }
 
