@@ -77,7 +77,7 @@ enum Call {
     Reject,
     InterruptedWrite,
     Conclude { clean: bool, gone: bool, unflushed: bool },
-    Decode(Option<u64>),
+    Decode(Option<u64>, bool),
 }
 
 // Cuts before and after every handler call, including repeated, rejected
@@ -207,9 +207,12 @@ fn connection(calls: &[Call], budget: u64) -> (counts: (usize, usize))
                 proof { flushed = true; }
                 next = Some(result);
             },
-            (Some(Next::Drain(left)), Call::Decode(data)) => {
+            (Some(Next::Drain(left)), Call::Decode(data, shutdown)) => {
                 let result = drain(left, data);
-                if matches!(result, Next::Close | Next::Stop) { break; }
+                if !matches!(result, Next::Drain(_)) {
+                    if !reuse(matches!(result, Next::Reuse), shutdown) { break; }
+                    assert(!shutdown && data.is_none());
+                }
                 proof {
                     match data { None => ended = true, Some(n) => drained = drained + n as int }
                 }

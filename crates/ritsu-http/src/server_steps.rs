@@ -42,6 +42,11 @@ pub(super) enum Next {
     Reuse,
 }
 
+#[cfg_attr(verus_only, verus_spec(ok => ensures ok == (done && !shutdown)))]
+pub(super) fn reuse(done: bool, shutdown: bool) -> bool {
+    done && !shutdown
+}
+
 // None is the decoder's End, not a request for more input (Some(0)).
 #[cfg_attr(verus_only, verus_spec(out => ensures
     match data {

@@ -494,6 +494,20 @@ fn shutdown_closes_idle_connections_and_finishes_active_ones() {
 }
 
 #[test]
+fn shutdown_after_the_response_head_does_not_admit_a_later_request() {
+    let get = "GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+    let (script, output) = Script::new([Step::Data(get.into()), Step::After("done", get.into())]);
+    let connection = ServerConnection::new(script, config());
+    within(connection.run(&|mut exchange| async move {
+        exchange.start(Status::OK, Headers::new(), Some(4)).await?;
+        exchange.shutdown_token().cancel();
+        exchange.write(b"done").await
+    }))
+    .unwrap();
+    assert_eq!(output.text(), ok("done"));
+}
+
+#[test]
 fn dropping_the_connection_drops_the_handler() {
     struct Count<'a>(&'a AtomicUsize);
     impl Drop for Count<'_> {

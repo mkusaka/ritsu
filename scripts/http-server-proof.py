@@ -8,6 +8,7 @@ SERVER = [
     ("forgive a body counter overflow", "&& added <= max - before &&", "&& *received <= max &&"),
     ("parse again on missing input", "Some(rest) => Next::Drain(rest)", "Some(rest) => Next::Reuse"),
     ("forgive excess drain", "None => Next::Close,", "None => Next::Reuse,"),
+    ("ignore shutdown during the response", "    done && !shutdown\n}", "    done\n}"),
     ("ignore shutdown", "&& !shutdown && young && (streamed || remaining <= budget)\n}",
      "&& young && (streamed || remaining <= budget)\n}"),
     ("ignore age", "!shutdown && young && (streamed || remaining <= budget)\n}",

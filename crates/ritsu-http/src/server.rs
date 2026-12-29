@@ -536,13 +536,14 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         let mut result = Ok(false);
         if let Next::Drain(left) = next {
             match self.drain(left).await {
-                Ok(true) => return Ok(true),
+                // Shutdown can arrive during a streamed response or the drain.
+                Ok(done) if steps::reuse(done, self.shutdown.is_cancelled()) => return Ok(true),
                 Err(error @ Error::Parse(_)) => {
                     self.lost = true;
                     result = Err((Stage::Body, error));
                 }
                 // The response is complete, so the client lost nothing.
-                Ok(false) | Err(_) => (),
+                Ok(_) | Err(_) => (),
             }
         }
         self.close(self.config.drain_timeout).await;
