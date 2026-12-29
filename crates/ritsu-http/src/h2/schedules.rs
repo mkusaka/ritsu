@@ -129,7 +129,9 @@ async fn schedule(seed: u64, spawner: ritsu::runtime::Spawner) {
         let result = run.await;
         if fatal {
             assert_eq!(result, (Err(Error::Protocol), 0));
-            assert_eq!(io.input.len(), 9 + GET.len());
+            // Nothing after the error starts a request, and nothing is left unread at the close.
+            assert!(counts.started.load(Relaxed) <= N);
+            assert!(io.ended && io.input.is_empty());
             let frames = io.frames();
             assert_eq!(frames.last().unwrap().0, 7);
             assert_eq!(frames.iter().filter(|f| f.0 == 7).count(), 1);

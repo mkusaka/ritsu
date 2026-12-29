@@ -11,6 +11,8 @@ struct Socket {
     read: usize,
     write: usize,
     flush: bool,
+    /// The peer closes once it has seen the end of the output.
+    ended: bool,
     reads: usize,
 }
 impl Default for Socket {
@@ -21,6 +23,7 @@ impl Default for Socket {
             read: PAGE,
             write: PAGE + 9,
             flush: true,
+            ended: false,
             reads: 0,
         }
     }
@@ -57,6 +60,9 @@ impl PollRead for Socket {
     ) -> Poll<io::Result<usize>> {
         self.reads += 1;
         let n = self.read.min(dst.len()).min(self.input.len());
+        if self.ended && self.input.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
         if n == 0 {
             return Poll::Pending;
         }
@@ -96,6 +102,7 @@ impl PollWrite for Socket {
         }
     }
     fn poll_close_write(&mut self, _: &mut PollState, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.ended = true;
         Poll::Ready(Ok(()))
     }
 }

@@ -630,3 +630,70 @@ fn d14_consumption_alone_flushes_both_grants_or_stall_cancels() {
         }
     }
 }
+
+#[test]
+fn a_peer_that_never_closes_is_left_after_the_drain_timeout() {
+    let mut io = Socket::default();
+    io.frame(4, 0, 0, &[]);
+    io.frame(0, 0, 0, &[]);
+    // A peer that sends without an end after the error, and never closes.
+    struct Endless(Socket);
+    impl ritsu::io::PollRead for Endless {
+        fn poll_read(
+            &mut self,
+            s: &mut ritsu::io::PollState,
+            cx: &mut std::task::Context<'_>,
+            dst: &mut [u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            if self.0.input.is_empty() {
+                return std::task::Poll::Ready(Ok(dst.len()));
+            }
+            self.0.poll_read(s, cx, dst)
+        }
+    }
+    impl ritsu::io::PollWrite for Endless {
+        fn poll_write(
+            &mut self,
+            s: &mut ritsu::io::PollState,
+            cx: &mut std::task::Context<'_>,
+            src: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            self.0.poll_write(s, cx, src)
+        }
+        fn poll_write_vectored(
+            &mut self,
+            s: &mut ritsu::io::PollState,
+            cx: &mut std::task::Context<'_>,
+            v: &[std::io::IoSlice<'_>],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            self.0.poll_write_vectored(s, cx, v)
+        }
+        fn poll_close_write(
+            &mut self,
+            s: &mut ritsu::io::PollState,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            self.0.poll_close_write(s, cx)
+        }
+    }
+    let rt = Runtime::new(1, 256).unwrap();
+    let d = Driver::new(Endless(io), rt.spawner(), Arc::default(), 1).unwrap();
+    let clock = Clock::default();
+    let run = d.run(
+        clock.clone(),
+        CancellationToken::new(),
+        ServeConfig::default(),
+        Arc::new(hang),
+    );
+    let mut run = std::pin::pin!(run);
+    for _ in 0..100 {
+        assert!(run.as_mut().poll(&mut cx()).is_pending());
+    }
+    clock.advance(999);
+    assert!(run.as_mut().poll(&mut cx()).is_pending());
+    clock.advance(1);
+    let result = rt
+        .block_on(ritsu::time::timeout(Duration::from_secs(5), run))
+        .unwrap();
+    assert_eq!(result, (Err(Error::Protocol), 0));
+}

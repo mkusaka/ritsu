@@ -9,11 +9,7 @@ use ritsu_http_proto::h2::{
     frame::Payload,
     streams::{Fields, Key, Request},
 };
-use std::{
-    future::{poll_fn, Future},
-    pin::pin,
-    sync::Arc,
-};
+use std::{future::Future, pin::pin, sync::Arc};
 
 struct Stream {
     key: Key,
@@ -459,8 +455,22 @@ impl<S: PollRead + PollWrite> Driver<S> {
             }
         };
         self.live.clear();
-        drop(self.wire);
         self.tasks.abort_all();
+        // A peer that has left, or a scope that has run out of time, gets no more of it.
+        if result != Err(Error::Cancel) {
+            let limit = config.connection.drain_timeout.as_millis() as u64;
+            let mut timer = pin!(clock.sleep_until(clock.now().saturating_add(limit)));
+            let mut abort = pin!(config.abort.cancelled());
+            let mut linger = pin!(self.wire.linger());
+            poll_fn(|cx| {
+                if timer.as_mut().poll(cx).is_ready() || abort.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(());
+                }
+                linger.as_mut().poll(cx)
+            })
+            .await;
+        }
+        drop(self.wire);
         let _ = ritsu::time::timeout(config.cleanup, async {
             while self.tasks.join_next().await.is_some() {}
         })

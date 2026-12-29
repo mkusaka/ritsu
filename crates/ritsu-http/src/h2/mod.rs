@@ -6,6 +6,7 @@ use ritsu_http_proto::h2::{
 };
 use std::{
     collections::VecDeque,
+    future::poll_fn,
     task::{Context, Poll},
 };
 
@@ -173,6 +174,23 @@ impl<S: PollRead + PollWrite> Wire<S> {
         bytes[..4].copy_from_slice(&last.to_be_bytes());
         bytes[4..].copy_from_slice(&(e as u32).to_be_bytes());
         self.send(7, 0, 0, &bytes);
+    }
+
+    // Closing with unread input resets the connection, which can destroy output that the
+    // peer has not read yet. Announce the end and discard the rest, past the codec.
+    async fn linger(&mut self) {
+        if poll_fn(|cx| self.io.poll_close_write(&mut self.state, cx))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        while let Ok(1..) =
+            poll_fn(|cx| self.io.poll_read(&mut self.state, cx, &mut self.buf)).await
+        {
+            // The caller looks at its limit in between, however fast the peer sends.
+            ritsu::coop::yield_now().await;
+        }
     }
 
     fn fail(&mut self, cx: &mut Context<'_>, last: u32, e: Error) {

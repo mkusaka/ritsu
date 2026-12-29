@@ -301,7 +301,7 @@ is enabled.
 | D4 | PING, SETTINGS and resets while the client does not read | A control slot is reserved before each read. At most 128 wait, then the connection closes |
 | D5 | The socket accepts nothing or one byte at a time | Reads, `tick` and the deadlines go on. Progress is reported only for bytes written |
 | D6 | Reset of a stream with queued output | The output is dropped at once and its capacity returned |
-| D7 | More bytes after a connection error | Nothing more reaches codec or streams. One GOAWAY is tried, then the connection closes |
+| D7 | More bytes after a connection error | Nothing more reaches codec or streams. One GOAWAY is tried and the output ends. More input is discarded until the peer closes, for at most `drain_timeout`, because closing with unread input resets the connection and can destroy the GOAWAY |
 | D8 | Partial preface, partial frame, or no streams | Closed after 10 s, 10 s and 60 s |
 | D9 | One read full of tiny frames or field blocks | At most 64 frames or 256 KiB per turn. Other connections of the worker go on |
 | D10 | Preface without ALPN `h2`, `Upgrade: h2c`, or HTTP/1.1 bytes after ALPN `h2` | No switch and no fallback. Cleartext needs an explicit setting |
