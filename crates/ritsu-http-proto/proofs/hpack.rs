@@ -1,7 +1,7 @@
 #![feature(proc_macro_hygiene)]
 use vstd::prelude::*;
 #[path = "../src/h2/hpack/bounds.rs"]
-mod bounds;
+pub(crate) mod bounds;
 use bounds::*;
 fn main() {}
 

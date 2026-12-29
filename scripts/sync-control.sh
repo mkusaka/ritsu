@@ -792,6 +792,7 @@ ws_control '0x80 } else { 0 } | opcode.bits()' '0x40 } else { 0 } | opcode.bits(
 echo 'Rejected incorrect WebSocket headers, budgets, payload consumption and encoder transitions.'
 
 VERUS="$verus" bash scripts/h3-control.sh
+VERUS="$verus" bash scripts/qpack-control.sh
 
 # HPACK: apply each wrong rule to the production body, not the contract.
 hpack=crates/ritsu-http-proto

@@ -108,6 +108,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "qpack"
+path = "fuzz_targets/qpack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "hpack"
 path = "fuzz_targets/hpack.rs"
 test = false

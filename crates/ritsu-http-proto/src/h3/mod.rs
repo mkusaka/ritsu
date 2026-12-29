@@ -1,10 +1,12 @@
-//! Experimental HTTP/3 framing without transport or QPACK (`unstable-h3`).
+//! Experimental HTTP/3 framing and static QPACK without transport (`unstable-h3`).
 //! Not a complete HTTP implementation. See `docs/http3-proof.md` for limits.
 
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
 pub mod frame;
+#[cfg(feature = "unstable-h3")]
+pub mod qpack;
 pub mod settings;
 pub mod streams;
 pub mod varint;
