@@ -604,6 +604,21 @@ fn concurrent_growth_cannot_overbook() {
 }
 
 #[test]
+fn built_in_replies_need_no_output_space() {
+    let (rt, mut d) = setup();
+    let h = Arc::new(|_x: Endpoint| async { Ok(()) });
+    let _full = d.budget.reserve(MIB, true).unwrap();
+    d.wire.io.frame(1, 5, 1, b"\x02\x07CONNECT\x01\x05x:443");
+    d.wire.io.frame(1, 5, 3, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let frames = d.wire.io.frames();
+    assert!(frames.contains(&(1, 5, 1, &b"\x08\x03501"[..])));
+    assert!(frames.contains(&(1, 5, 3, &b"\x8e"[..])));
+}
+
+#[test]
 fn discarded_data_after_reset_returns_only_connection_credit() {
     let (_rt, mut d) = setup();
     let h = Arc::new(hang);

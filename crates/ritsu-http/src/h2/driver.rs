@@ -169,14 +169,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         request.as_mut(),
                         matches!(action, Action::Open(_, true)),
                     );
-                    let command = if request.is_none() {
-                        Some(
-                            Command::new(&self.budget, true, true, b"\x08\x03501")
-                                .map_err(|_| FULL)?,
-                        )
-                    } else {
-                        None
-                    };
+                    let command = request.is_none().then(|| Command::fixed(b"\x08\x03501"));
                     self.live.push_back(Stream {
                         key,
                         mail,
@@ -294,8 +287,10 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 matches!(state.slot, Slot::Closed) || now >= s.expires || (returned && s.finished);
             // A queued or selected 100 Continue still needs a final response.
             if !closed && returned && !state.started && matches!(state.slot, Slot::Empty) {
-                let reply = Command::new(&self.budget, true, true, b"\x8e").map_err(|_| FULL)?;
-                state.slot.publish(reply).map_err(|_| FULL)?;
+                state
+                    .slot
+                    .publish(Command::fixed(b"\x8e"))
+                    .map_err(|_| FULL)?;
             }
             let load = !closed && s.command.is_none() && s.receipt.is_none() && !s.finished;
             let next = load.then(|| state.take_command());

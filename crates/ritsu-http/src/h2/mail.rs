@@ -153,6 +153,16 @@ pub(super) struct Command {
     _charge: Option<Charge>,
 }
 impl Command {
+    /// A built-in reply. It retains nothing, so a full budget cannot refuse it.
+    pub fn fixed(bytes: &'static [u8]) -> Self {
+        Self {
+            headers: true,
+            end: true,
+            bytes: Cow::Borrowed(bytes),
+            _charge: None,
+        }
+    }
+    #[cfg(test)]
     pub fn new(b: &Arc<Budget>, headers: bool, end: bool, data: &[u8]) -> Result<Self, ()> {
         Self::piece(b, headers, end, Piece::Copy(data))
     }
