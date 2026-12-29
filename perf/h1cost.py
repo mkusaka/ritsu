@@ -38,18 +38,25 @@ def instructions(binary, case, n, out):
     def total(count):
         sp.check_output(['valgrind', '-q', '--tool=callgrind', f'--callgrind-out-file={out}',
                          binary, case, str(count)])
+        if case == 'chunked' and count == 2*n:
+            text = sp.check_output(['callgrind_annotate', '--threshold=100', '--show-percs=no', out], text=True)
+            for line in text.splitlines():
+                if 'ritsu_http_proto' in line and re.match(r'^\s*[\d,]+\s', line):
+                    print('chunked 2N', line.split(' [')[0][:175])
         return int(re.search(r'^(?:summary|totals): (\d+)', out.read_text(), re.M)[1])
     return (total(2*n) - total(n)) / (n * (8 if case == 'pipeline' else 1))
 
 
-def compare(root, rounds=0):
+def compare(root, rounds, revisions, cases):
+    print('Revisions', revisions, flush=True)
     if rounds and (os.getenv('GITHUB_ACTIONS') != 'true' or os.getenv('RUNNER_ARCH') != 'X64'):
         raise RuntimeError('CPU measurements require x64 Actions')
-    bins = {arm: build(root, rev, not rounds) for arm, rev in REVS.items()}
+    bins = {arm: build(root, rev, not rounds) for arm, rev in revisions.items()}
     bins['copy'] = shutil.copy(bins['before'], root / 'copy')
-    for case, iterations in CASES.items():
+    for case in cases:
+        iterations = CASES[case]
         n = min(1000, iterations // 100)
-        for arm in REVS:
+        for arm in revisions:
             binary = bins[arm]
             if not rounds:
                 values = sp.check_output([binary, case, str(n)], text=True).strip()
@@ -60,7 +67,7 @@ def compare(root, rounds=0):
             continue
         ratios = []
         for i in range(rounds):
-            order = list(REVS) if i % 2 == 0 else list(reversed(REVS))
+            order = list(revisions) if i % 2 == 0 else list(reversed(revisions))
             order.insert(i % 3, 'copy')
             cpu = {a: float(sp.check_output([bins[a], case, str(iterations)])) for a in order}
             print(case, i, 'CPU ns/op', cpu, flush=True)
@@ -68,10 +75,14 @@ def compare(root, rounds=0):
         print(case, 'host medians after/before copy/before', *map(statistics.median, zip(*ratios)), flush=True)
 
 
-def main(rounds=0):
+def main(rounds=0, followup=False):
     Path('target').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=Path('target').resolve()) as tmp:
-        compare(Path(tmp), rounds)
+        if not followup:
+            return compare(Path(tmp), rounds, REVS, CASES)
+        compare(Path(tmp), rounds, dict(REVS, after='HEAD'), ['ws-125', 'ws-4096', 'ws-1048576', 'chunked'])
+        compare(Path(tmp), rounds, {'before': 'a654d9a0aa1d8d97956dd51d4a591664c1b70b26acbd7fd67765e439b95949d8',
+                                    'after': '7b915438eaae6bca82c1ecc8671fcc22d20d06301d6e3fb4c667a20ff4a47717'}, ['chunked'])
 
 
 if __name__ == '__main__':
