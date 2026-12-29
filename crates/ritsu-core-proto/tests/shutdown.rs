@@ -177,6 +177,36 @@ fn the_end_of_the_grace_cancels_and_then_leaves_a_worker_behind() {
     });
 }
 
+/// A worker counts as gone only after it has destroyed what it cancels.
+#[test]
+fn a_worker_inside_the_destructor_of_a_cancelled_task_is_reported() {
+    struct Slow(mpsc::Receiver<()>);
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            let _ = self.0.recv_timeout(LONG);
+        }
+    }
+    within(|| {
+        for local in [false, true] {
+            let runtime = runtime(1);
+            let (release, gate) = mpsc::channel();
+            let slow = Slow(gate);
+            let work = async move {
+                let _slow = slow;
+                pending::<()>().await;
+            };
+            if local {
+                block_on(runtime.spawn(async { spawn_local(work).detach() })).unwrap();
+            } else {
+                runtime.spawn(work).detach();
+            }
+            let error = runtime.shutdown(SHORT * 20).unwrap_err();
+            assert_eq!(error.workers, [0]);
+            release.send(()).unwrap();
+        }
+    });
+}
+
 #[test]
 fn a_task_cannot_end_its_own_runtime_with_a_grace() {
     within(|| {

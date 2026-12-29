@@ -105,9 +105,12 @@ handle, and `JoinSet` passes its calls on.
 
 [The roll proof](../crates/ritsu-core-proto/proofs/closing.rs) includes the
 production admission, recount, retirement accounting, completion and Toll
-steps. [Obligations and limits](task-core-shutdown.md) distinguish these
-from slab refinement, future destruction, worker exit and wake delivery.
-[Negative controls](../scripts/closing-proof.py) run with `library-proofs`.
+steps, the registration of closers, the scan of all rolls and the sum that
+decides about success. The proof of
+[rights.rs](../crates/ritsu-core-proto/src/task/rights.rs) shows that a task
+retires before it can leave its roll. [Obligations and limits](task-core-shutdown.md)
+distinguish these from slab refinement, drop glue, worker exit and wake
+delivery. [Negative controls](../scripts/closing-proof.py) run with `library-proofs`.
 
 ### Receiving several values
 

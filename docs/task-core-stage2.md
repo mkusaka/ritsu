@@ -14,7 +14,7 @@ does not repeat them.
 | The others | State on 2026-12-29 |
 | --- | --- |
 | Sockets and timers are served within 20 ms while all workers are blocked | Built in the prototype, and a Linux sample met the limit. Repeat it on the version that replaces. [Design and limits](task-core-blocked.md) |
-| The shutdown is proved | Open. [Roll decisions, recount and wake obligations](task-core-shutdown.md) verified; not worker retirement or wake delivery |
+| The shutdown is proved | In part. Roll decisions, retirement before leaving a roll, registration, scan and the sum that decides about success are verified. [Worker exit, locks and wake delivery](task-core-shutdown.md) are reviewed and tested only |
 | [Repeat both security audits](#security-at-rehearsal) | Open. No replacement while any row below is open |
 | The [long soak](core-soak.md) has passed | Both 9,000 s runs passed on `5884675d`, before the scheduler changes of 29 December. **It counts for the version that replaces,** so it is repeated after the last change of the scheduler |
 | Windows, macOS and Linux | The prototype runs on all three. Timers on Windows are [later](platforms.md#the-new-core-on-windows) |

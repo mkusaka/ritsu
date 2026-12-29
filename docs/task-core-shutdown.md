@@ -1,5 +1,20 @@
 # Shutdown obligations for the prototype
 
+**The caller waits for the tasks, not only for the workers.** A thread
+outside of the runtime that wakes or aborts a sleeping task holds the only
+right to it until it is queued, and all workers can leave meanwhile. Before
+decision 0219 `Ok` could come while that future was still there. See (4).
+
+| Link | State |
+| --- | --- |
+| F1: a task leaves its roll only after it has retired | Proved that the value it needs comes after retirement. Reviewed: its place is that of the same task, and the runtime uses no other way off a roll |
+| W1: told only after the last pinned retirement | A count goes down only for a retired task. The rest is reviewed and tested |
+| Bell: registration cannot miss a ring | Register, take all and scan are proved. Lock scope and paying are reviewed and tested |
+| E4: Ok means that no movable task is listed | The sum over all rolls is proved, for the numbers read. That workers have left, the locks and the wait are reviewed and tested |
+| E4 for a caller on its own worker, or in a destructor of a task that its thread destroys | Exception: Ok means that the other workers have left |
+| D visits every worker | Proved for each poll from its cursor. Reviewed and tested: the cursor starts at zero, and each look reads the roll of that worker |
+| An expired wait is no completion | Reviewed and tested. The wait does not say which it was, so E4 counts again |
+
 Use the [step names](task-core-prototype.md#shutdown). A submission means one
 user future, not an internal Sweep. Retirement means the task can no longer
 be polled and its future has been destroyed; a retained result or stale wake
@@ -45,8 +60,8 @@ cannot make a pending future ready. Pinned spawn uses a relaxed phase read on
 its owner; the argument after W1 needs same-thread coherence following the
 owner's observation of refusal, not prompt propagation of R1.
 
-Target executable Verus contracts for the serialized roll decisions, count
-and toll. The current verifier does not supply refinement of the worker loop,
+Use executable Verus contracts for the serialized roll decisions, count,
+toll, scan and bell map. The current verifier does not supply refinement of the worker loop,
 Rust destructor unwinding or OS wake delivery. Separate those obligations
 from what the shared functions prove; do not infer API success from D alone.
 
@@ -74,48 +89,151 @@ extent and occupancy below `u32::MAX`. Slot identity, reuse and the actual
    proof cannot see early seat/scope rejection, `Spawner::start` dropping
    the unlisted task after unlocking, the pinned list or the task destructor.
    `shutdown` tests the racing spawn, scope return and local tasks.
-2. **Proved per observation.** `is_done` requires refusal, pinned absence
-   reported and zero occupied slots, and conversely. Refusal and the pinned
-   report persist. Thus even if a later Sweep makes the predicate false,
-   the prefix D passed cannot regain user work, provided W1 is truthful.
-   **Open at return:** F1 must remove only retired tasks, W1 must follow
-   the last pinned retirement, and D must visit every worker. None follows
-   from the roll's inputs. On timeout `closing::wait` returns the same unit
-   value as on readiness; `finish` checks worker exits, not the rolls.
-   Relating those exits to retirement needs the E3 proof in (4).
-   `shutdown` checks grace expiry and stuck workers; `shutdown_shuttle`
-   checks accepted work and concurrent shutdown.
+2. **D: proved scan.** `is_done` requires refusal, pinned absence reported and
+   zero occupied slots, and conversely. Refusal and the pinned report persist.
+   D starts at zero. `advance` proves that each poll passes only rolls that
+   it saw done, stops at the first other one, and returns true only at the
+   worker count. The proof uses arbitrary answers for this poll, not a
+   simultaneous snapshot. It trusts `Shared::count` to give the fixed length
+   and `observed` to read the indexed roll under its lock. By induction
+   across polls, even a later Sweep cannot restore user work to the passed
+   prefix, given F1 and W1. `closing_links::every_prefix_and_resume` checks
+   actual visits for all masks through four rolls, also after an expired
+   deadline.
+
+   **F1: proved that retirement comes first.** `Running::end` in
+   [rights.rs](../crates/ritsu-core-proto/src/task/rights.rs) makes a
+   `Retired` and hands it to `Schedule::finished`. The
+   [rights proof](../crates/ritsu-core-proto/proofs/task_rights.rs) accepts it
+   only where the stage holds the output in place of the future, and the
+   caller still has the one right to run. The word then becomes DONE, from
+   which no run begins. The value has no public constructor and cannot be
+   copied, which `rights::only_an_end_retires_a_task_and_only_once` checks
+   with programs that must not compile. `Queue::forget`, the only caller of
+   `Roll::leave` in the runtime, consumes one. That both have a single place
+   is checked in the text by
+   `rights::one_place_retires_a_task_and_one_takes_it_off_a_roll`. A slot that `Current::ended`
+   holds back is counted too long, never too short.
+   **Open:** that the place beside the value is that of the same task. It is
+   read from the header in `Header::unlist`, and the verifier sees neither
+   the header, the slab, nor drop glue. For a local task the future is in a
+   table of its worker: `Job::poll` clears it when it is ready, otherwise
+   `Number::drop` does.
+   `runtime::retirement::listed_through_destruction` looks at the roll from
+   the last destructor, on completion and cancellation, for both kinds.
+
+   **W1: reviewed.** `Current::unlist_pinned` alone lowers the count of
+   pinned tasks and consumes a `Retired`. `may_tell` and the exit loop need
+   the count to be zero. Nothing follows, because `start_pinned` runs on the
+   same thread after that thread has read a phase that is not open, and one
+   thread never sees an atomic go back. **Open,** because the count is a
+   `Cell` in a thread-local, and the last step is coherence of a SeqCst and
+   a relaxed read. The verifier here models neither. Telling with tasks left
+   fails `listed_through_destruction` and `shutdown`. Leaving with tasks left
+   fails only
+   `shutdown_shuttle::a_worker_waits_for_its_local_task_in_the_hand_of_a_waker`.
+   Pinned spawn without its check fails `shutdown`.
+
+   **An expired wait is not a ready poll.** `closing::wait` returns unit on
+   either path, so nobody can mistake one for the other. After the grace
+   `shutdown_graceful` always goes on to `close` and E4. E4 does not trust
+   the end of its own wait either and reads `closing::remaining`. Tests fail
+   if `Ok` is returned without E4, if it ignores a stuck worker, or if it
+   ignores the tasks that are left.
 3. **Proved notification debt.** R2, W1, `end` and successful F1 each
    return a true Toll exactly when the resulting roll is done. An absent
-   removal cannot make it done. **Lock argument, not a Verus proof:** if
+   removal cannot make it done. **Proved for one hold of the bell lock:** for a
+   valid map and a number that the caller owns or asks for,
+   `Waiting::register` inserts exactly that waker, returns only its
+   predecessor, and preserves every other registration, for any number of
+   closers. `detach` takes the whole map and keeps the last number, so none
+   is given again. Verus treats callbacks as opaque values and trusts the
+   standard map contracts. `Done::drop` removes only its own number by
+   inspection. An old waker is discarded after unlocking.
+
+   **Lock scope, a lock argument and not a proof:** if
    the final change precedes D's roll read, D sees completion. Otherwise
    D still holds the bell lock until its waker is installed. F2 or the
    corresponding ring must take that lock to extract the map, so cannot
    slip between check and insertion. Another ring may already have taken
    the waker; it then owes delivery. Alert records an early call under its
    mutex before notifying, so a wake before sleep survives until consumed.
-   The roll contract cannot enforce paying a Toll, map replacement/drop,
-   wake execution or condvar progress. `closing_check` exercises the bell
-   with sequences, threads, Loom and Shuttle; `shutdown_shuttle` covers two
-   closers and a worker going to sleep.
-4. **False as universal, open off-worker.** `finish` excludes the caller's
-   worker. In `shutdown::a_task_can_end_its_own_runtime_without_a_grace`
-   the calling future continues past `shutdown(...).unwrap()` by design.
-   This is not a new runtime defect. Off-worker success needs a refinement
-   from aborting roll portions, dropping queued bodies and finishing active
-   polls to each worker's `Exits::leave`, including ownership during moves.
-   A count cannot prove uniqueness of destruction. `shutdown` checks live
-   payloads and cancellation behind a stuck poll; `shutdown_compat` checks
-   blocked wakers and the graceful self-call panic.
+   `closing_links::final_ring_races_replacement_with_another_closer` runs
+   Loom on the actual poll and ring with two closers, one replacement and one
+   last W1. Giving up the lock between scan and registration fails it.
+
+   **Paying is open.** `closing::refuse`, `Shared::tell_pinned_gone` and both
+   transitions in `Shared::retire` ring after unlocking; F1 passes the toll
+   through `Home::forget` or `Shared::forgotten`. Rust values can be dropped,
+   so `must_use` warns but cannot force the call, and the contract cannot
+   either. `shutdown_shuttle` fails if W1, the exit loop or either form of F2
+   keeps its toll. No test notices it for R2 and for `end` in E3, and none can:
+   whoever waits in D or E4 has refused all rolls before, and in E4 all have
+   ended too, so neither can be the change that it waits for. Tests cover neither unbounded histories nor
+   progress of wakers and the condvar. `closing_check` exercises the bell with sequences,
+   threads, Loom and Shuttle.
+4. **E4: proved sum, reviewed premises.** A runnable can be in the hand of a
+   thread that is not a worker of this runtime: one that wakes, aborts or
+   drops a handle, a worker of another runtime, or once the limit is over the
+   thread that calls the wakers left at the end. The abort by the roll cannot
+   make a second one, `Shared::retire` sees empty queues, and the workers
+   leave. When the thread goes on, `Shared::distribute` finds every queue
+   closed and destroys the future there. By F1 the task is listed until then.
+
+   So after the workers `Runtime::end` waits with the bell of D until every
+   roll is done, up to the same deadline. **Reviewed:** a worker that has left
+   has ended its roll and told that pinned tasks are gone, so from there on a
+   roll is done exactly when it is empty, and F1 owes the ring for the last
+   removal. It uses no new step on spawn, wake or poll, and does not spin.
+   **Proved:** `closing::remaining` is zero exactly if each number that it
+   read is zero, for any count of rolls, and `Roll::left` is the number of
+   occupied slots. The rolls are read one after another. An empty one stays
+   empty, because `admit` accepts nothing after `end`. A control breaks each
+   of these. **Not proved:** that the numbers come from the roll with that
+   index under its lock, the note of `Exits::destroy`, that E3 comes before `Exits::leave`, and that a thread
+   outside ever goes on.
+
+   `shutdown_shuttle::a_shutdown_waits_for_a_task_in_the_hand_of_a_waker` was
+   the test of the fault, and
+   `an_expired_grace_waits_for_a_task_in_the_hand_of_a_waker` is the same after
+   a grace of zero. The tests in `runtime::retirement` put a runnable into the
+   hand of a thread outside, without chance:
+
+   - **It does not go on.** At the deadline `Stuck` has no worker and one
+     task. The future is destroyed once the thread goes on, and not polled.
+   - **Its destructor wakes or aborts another task** that no worker can take.
+     That one is destroyed within, and `Ok` comes after both.
+   - **Its destructor ends the runtime.** The task of that destructor is still
+     listed and only this thread can end it. `Exits::destroy` notes the
+     thread, so `shutdown`, `shutdown_graceful` and Drop wait for the workers
+     only. That includes the thread that tells whoever waited for something of
+     the runtime, for which E4 waits otherwise. The same exception holds on a worker of the runtime
+     (`a_task_can_end_its_own_runtime_without_a_grace`), where tasks can be in
+     its queue and its hand.
+   - **Drop** waits for the workers without a limit, but never for a thread
+     outside. The future can then outlive the runtime until that thread goes on.
+
+   **Reviewed only:** an abort reaches `Shared::distribute` by the same
+   `Header::schedule` as a wake. If no thread can be started, the last worker
+   calls those who waited itself, and clears the roll of a task that this ends.
+
+   A destructor that waits for another thread that shuts the runtime down
+   without a limit still waits forever, as on a worker. That is a cycle in the
+   program. A local task is safe without E4: its worker waits for the count.
+   `shutdown::a_worker_inside_the_destructor_of_a_cancelled_task_is_reported`
+   fails if a worker counts as gone too early.
 5. **Open.** By inspection `shutdown_background` calls `close` (E1/E2)
    then clears thread handles without E4. The roll proof covers refusal,
    not the ordering of phase publication, unparking, or eventual E3 service.
    `shutdown_shuttle::a_background_end_leaves_nothing` checks eventual
    cleanup on sampled schedules; `shutdown_compat` checks blocking callbacks.
 
-Run `python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/closing.rs scripts/closing-proof.py`
+Run `python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/closing.rs scripts/closing-proof.py crates/ritsu-core-proto/proofs/task_rights.rs scripts/rights-proof.py`
 with Verus configured. The [negative controls](../scripts/closing-proof.py)
-break admission, sweep accounting, recount, both drain conditions and three
-sources of the last wake. Run `cargo +stable test --locked -p ritsu-core-proto --test closing_check --test shutdown --test shutdown_compat --test shutdown_shuttle`
+break admission, sweep accounting, recount, both drain conditions, waiter
+identity, batch transfer, scan coverage, readiness, the sum of E4, work
+after the end and three sources of the last wake. [Those of the rights](../scripts/rights-proof.py) also retire a task
+too early. Run `cargo +stable test --locked -p ritsu-core-proto --lib retirement`
+and `cargo +stable test --locked -p ritsu-core-proto --test rights --test closing_links --test closing_check --test shutdown --test shutdown_compat --test shutdown_shuttle`
 for the checks above. Neither test schedules nor these local contracts close
 the replacement gate.
