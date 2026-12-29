@@ -16,8 +16,9 @@ on:
         options: [all, seeds, channel, sync, primitives, time, http, swaps]
   schedule:
     - cron: '17 3 * * *'
+# A run by hand waits for nobody
 concurrency:
-  group: deep-checks
+  group: deep-checks-${{ github.event_name == 'schedule' || github.run_id }}
   cancel-in-progress: false
 permissions:
   contents: read
