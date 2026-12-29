@@ -772,7 +772,8 @@ hpack_control 's/n.checked_add(part as usize)/Some(n.wrapping_add(part as usize)
 hpack_control 's/field.value.extend_from_slice(value);/field.value.extend_from_slice(value); field.sensitive = false;/' 'postcondition not satisfied'
 hpack_control 's/evict(entries, used, limit - bytes)/evict(entries, used, 0)/' 'postcondition not satisfied'
 hpack_control 's/if byte < 128 {/if byte <= 128 {/' 'postcondition not satisfied'
-echo 'Rejected a stale HPACK index, overfull tables, missing overhead, wrapping addition, lost sensitivity, excess eviction and premature integer termination.'
+hpack_control 's/count == 1 \&\& n < \*limit/count == 1 \&\& n <= *limit/' 'postcondition not satisfied'
+echo 'Rejected HPACK index, accounting, sensitivity, eviction, integer and resize errors.'
 
 # Swapping the final endpoint roles discards accepted producer payloads.
 sed 's/^    if sending {/    if !sending {/' crates/ritsu/src/channel/group_drop.rs >"$tmp/group_drop.rs"

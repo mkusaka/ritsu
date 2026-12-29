@@ -12,7 +12,7 @@ pub use encode::encode;
 mod tables;
 
 pub use bounds::Field;
-use bounds::{append, evict, insert, integer, slot, Slot};
+use bounds::{append, insert, integer, slot, updates, Slot};
 use tables::STATIC;
 
 /// The block's role selects its decoded size budget.
@@ -79,16 +79,8 @@ impl Decoder {
         if input.len() > 65536 {
             return Err(Error::Limit);
         }
-        let mut updates = 0;
-        while input.first().is_some_and(|b| b & 0xe0 == 0x20) {
-            let limit = number(&mut input, 31)?;
-            if limit > 4096 || updates == 2 || (updates == 1 && limit < self.limit) {
-                return Err(Error::Compression);
-            }
-            evict(&mut self.entries, &mut self.used, limit);
-            self.limit = limit;
-            updates += 1;
-        }
+        input = updates(&mut self.entries, &mut self.used, &mut self.limit, input)
+            .ok_or(Error::Compression)?;
         let mut fields = Vec::new();
         let mut used = 0;
         let mut scratch = [0; 8192];

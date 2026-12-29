@@ -118,21 +118,91 @@ pub(super) fn append(
     true
 }
 
+#[cfg(verus_only)]
+verus! {
+    pub open spec fn leading(s: Seq<u8>, cap: usize, count: nat) -> Option<(Seq<u8>, usize)>
+        decreases 2 - count,
+    {
+        if s.len() == 0 || (s[0] & 224u8) != 32 {
+            Some((s, cap))
+        } else if count >= 2 || parsed(s, 31).is_none() {
+            None
+        } else {
+            let (n, len) = parsed(s, 31).unwrap();
+            if n > 4096 || (count == 1 && n < cap) {
+                None
+            } else {
+                leading(s.skip(len as int), n, count + 1)
+            }
+        }
+    }
+
+    pub open spec fn retained(before: Seq<Field>, after: Seq<Field>, room: usize) -> bool {
+        &&& after.len() <= before.len()
+        &&& after == before.take(after.len() as int)
+        &&& size(after) <= room
+        &&& after.len() < before.len() ==> size(before.take(after.len() as int + 1)) > room
+    }
+}
+
+// A second update may grow the limit but cannot restore evicted entries.
+#[cfg_attr(verus_only, verus_spec(r =>
+    requires *old(used) == size(old(entries)@), *old(used) <= *old(limit) <= 4096,
+    ensures
+        *final(used) == size(final(entries)@), *final(used) <= *final(limit) <= 4096,
+        leading(input@, *old(limit), 0) == match r {
+            Some(rest) => Some((rest@, *final(limit))), None => None,
+        },
+        r.is_some() ==> r.unwrap().len() <= input.len(),
+        r.is_some() && r.unwrap().len() == input.len() ==> final(entries)@ == old(entries)@,
+        r.is_some() && r.unwrap().len() < input.len() ==>
+            retained(old(entries)@, final(entries)@, parsed(input@, 31).unwrap().0),
+))]
+pub(super) fn updates<'a>(
+    entries: &mut Vec<Field>,
+    used: &mut usize,
+    limit: &mut usize,
+    input: &'a [u8],
+) -> Option<&'a [u8]> {
+    let mut rest = input;
+    let mut count = 0;
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            0 <= count <= 2, rest.len() <= input.len(),
+            *used == size(entries@), *used <= *limit <= 4096,
+            leading(input@, *old(limit), 0) == leading(rest@, *limit, count as nat),
+            count == 0 ==> rest@ == input@ && entries@ == old(entries)@,
+            count > 0 ==> rest.len() < input.len() && parsed(input@, 31).is_some() &&
+                retained(old(entries)@, entries@, parsed(input@, 31).unwrap().0),
+            count == 1 ==> *limit == parsed(input@, 31).unwrap().0,
+        decreases 2 - count,
+    ))]
+    while !rest.is_empty() && rest[0] & 0xe0 == 0x20 {
+        let (n, len) = integer(rest, 31)?;
+        if n > 4096 || count == 2 || (count == 1 && n < *limit) {
+            return None;
+        }
+        rest = &rest[len..];
+        evict(entries, used, n);
+        *limit = n;
+        count += 1;
+    }
+    Some(rest)
+}
+
 // Pop only the oldest entries. The last pop, if any, was necessary.
 #[cfg_attr(verus_only, verus_spec(
     requires *old(used) == size(old(entries)@),
     ensures
         *final(used) == size(final(entries)@),
-        *final(used) <= room,
-        final(entries)@.len() <= old(entries)@.len(),
-        final(entries)@ == old(entries)@.take(final(entries)@.len() as int),
-        final(entries)@.len() < old(entries)@.len() ==>
-            size(old(entries)@.take(final(entries)@.len() as int + 1)) > room,
+        retained(old(entries)@, final(entries)@, room),
+        *old(used) <= room ==> final(entries)@ == old(entries)@,
 ))]
 pub(super) fn evict(entries: &mut Vec<Field>, used: &mut usize, room: usize) {
     #[cfg_attr(verus_only, verus_spec(
         invariant
             *used == size(entries@),
+            *old(used) <= room ==> entries@ == old(entries)@ && *used == *old(used),
             entries@.len() <= old(entries)@.len(),
             entries@ == old(entries)@.take(entries@.len() as int),
             entries@.len() < old(entries)@.len() ==>
