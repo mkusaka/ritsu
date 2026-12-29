@@ -1,4 +1,6 @@
 //! A client that keeps idle connections for each origin.
+#[path = "idle_steps.rs"]
+mod idle_steps;
 #[path = "pool_steps.rs"]
 mod steps;
 use crate::{
@@ -220,12 +222,9 @@ impl<S: AsyncRead + AsyncWrite> Pool<S> {
         let now = Instant::now();
         // Each queue is ordered by age.
         for queue in idle.values_mut() {
-            while queue
-                .front()
-                .is_some_and(|c| now.duration_since(c.since) >= self.timeout)
-            {
-                removed.extend(queue.pop_front());
-            }
+            idle_steps::expire(queue, &mut removed, |c| {
+                now.duration_since(c.since) >= self.timeout
+            });
         }
         let result = change(&mut idle, &mut removed);
         idle.retain(|_, queue| !queue.is_empty());
@@ -275,7 +274,7 @@ impl<S: AsyncRead + AsyncWrite> Pool<S> {
     /// Prefer the most recently used connection, which is the least likely
     /// to have been closed by the server.
     fn take(&self, origin: &Origin) -> Option<Pooled<S>> {
-        self.update(|idle, _| idle.get_mut(origin)?.pop_back())
+        self.update(|idle, _| idle_steps::checkout(idle.get_mut(origin)?))
             .map(|idle| idle.pooled)
     }
 

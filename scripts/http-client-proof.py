@@ -22,6 +22,12 @@ POOL = [
     ("retry after a response", "if unanswered {\n", "if true {\n"),
 ]
 
+IDLE = [
+    ("keep an expired entry", "if !expired(&queue[0])", "if expired(&queue[0])"),
+    ("evict from the wrong end", "queue.pop_front().unwrap()", "queue.pop_back().unwrap()"),
+    ("return the oldest entry", "queue.pop_back()", "queue.pop_front()"),
+]
+
 URL = [
     ("allow a space in the target", "if !bytes[i].is_ascii_graphic() {",
      "if !bytes[i].is_ascii_graphic() && bytes[i] != 32 {"),
@@ -33,4 +39,5 @@ URL = [
 if __name__ == "__main__":
     refuse("crates/ritsu-http", "src/client_steps.rs", "proofs/client.rs", WRONG)
     refuse("crates/ritsu-http", "src/pool_steps.rs", "proofs/pool.rs", POOL)
+    refuse("crates/ritsu-http", "src/idle_steps.rs", "proofs/idle.rs", IDLE)
     refuse("crates/ritsu-http", "src/url_steps.rs", "proofs/url.rs", URL)
