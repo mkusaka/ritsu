@@ -108,9 +108,28 @@ The cost is an explicit finish and runtime checks for invalid call order.
 - `respond` sends the existing `Response`. For a stream use `start(status,
   headers, length)`, `write` and explicitly `finish`, or for unknown length
   `finish_with_trailers`. HEAD suppresses data. Fixed lengths are checked.
-  H2 waits for a flush receipt per command, at most 8 KiB of DATA at a time;
-  an empty final DATA needs no window credit. Read consumption returns credit.
-  This is backpressure, not a bound on memory a handler allocates itself.
+  `start` and `write` promise acceptance in order, not delivery. After success
+  the caller may reuse its bytes. H1 currently flushes each piece; H2 can
+  still have the whole piece queued. Like yielding a body frame to hyper
+  1.13.1, acceptance does not imply peer consumption. Unlike a returned body,
+  the handler explicitly awaits the final local flush in `finish`,
+  `finish_with_trailers` or `respond`. There is no separate flush method.
+- H2 allows two waiting nonfinal commands (head plus first piece, or two
+  pieces), one active command and one terminal slot. At 8 KiB each this
+  bounds retained payload per stream to 32 KiB even with trailers, and
+  bounds metadata even for tiny writes. The fixed wire buffer is separate.
+  A full queue waits; shared budget exhaustion can instead fail the send.
+  A slow peer sees only an ordered prefix as both windows permit, then
+  more on credit. Empty final DATA needs no credit. Read consumption returns
+  credit. A blocked stream does not block selection of eligible siblings;
+  a blocked transport affects all streams. Progress deadlines and the
+  300 s lifetime still apply. Application allocations are not bounded here.
+- An accepted piece can still fail. Once the driver closes the mailbox the
+  next send or outstanding finish fails, unless the handler is cancelled
+  first. A successful finish is not a peer acknowledgement. Dropping an
+  unpolled send does nothing; dropping a pending send abandons the stream,
+  including queued pieces of a larger write. Committed bytes can still
+  reach the peer. Dropping an unfinished exchange is not a flush.
 - Early H1 replies drain within the existing limits or close. H2 flushes
   END_STREAM before cancelling unread input with NO_ERROR. Never retry a
   cancelled write (including an interim response): a prefix may be visible.
@@ -118,6 +137,14 @@ The cost is an explicit finish and runtime checks for invalid call order.
   that stream's mailbox. A peer reset requests child cancellation. Missing
   replies normally become 500; errors after commitment can truncate. Unlike
   H1, H2 does not implicitly finish an unfinished streaming response on return.
+
+### Acceptance experiment
+
+Against one flush per frame, predict one transport write and one handler
+wait for a serial 64-byte streaming reply and fewer than 130 waits for
+1 MiB with full credit. Count ready writes, dependent waits, payload boxes
+and copies, not syscalls or time. Reject on any ordering, deadline, cleanup
+or limit regression. Keep adoption open pending the [native screen](http2-measure.md).
 
 ## Connection memory
 
