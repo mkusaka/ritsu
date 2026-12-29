@@ -6,13 +6,13 @@ use ritsu::{
     runtime::{RemoteTask, Spawner},
 };
 use std::{
-    collections::HashMap,
+    collections::{hash_map::Entry as Slot, HashMap},
     fmt,
     future::Future,
     io::{self, IoSlice},
     pin::Pin,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, Weak,
     },
     task::{ready, Context, Poll},
@@ -177,8 +177,45 @@ pub struct HyperExecutor {
 struct Shared {
     next: AtomicU64,
     rejected: AtomicU64,
-    // The handle is missing while the task is being submitted.
+    active: AtomicUsize,
+    // First arrival leaves a handle (publisher) or None (early retirement).
     tasks: Mutex<HashMap<u64, Option<RemoteTask<()>>>>,
+    #[cfg(test)]
+    locks: AtomicUsize,
+}
+
+impl Shared {
+    fn tasks(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Option<RemoteTask<()>>>> {
+        let tasks = self.tasks.lock().unwrap();
+        #[cfg(test)]
+        self.locks.fetch_add(1, Ordering::Relaxed);
+        tasks
+    }
+}
+
+// Even if dropping a refused future unwinds, pair its retirement with a
+// publication. The borrow keeps Shared alive until the handle has an owner.
+struct Publication<'a> {
+    shared: &'a Shared,
+    id: u64,
+    task: Option<RemoteTask<()>>,
+}
+
+impl Drop for Publication<'_> {
+    fn drop(&mut self) {
+        let mut tasks = self.shared.tasks();
+        let slot = match tasks.entry(self.id) {
+            Slot::Vacant(entry) => Some(entry.insert(None)),
+            Slot::Occupied(entry) => {
+                debug_assert!(entry.get().is_none());
+                entry.remove();
+                None
+            }
+        };
+        let finished = self.task.take().and_then(|task| publish_task(slot, task));
+        drop(tasks);
+        drop(finished);
+    }
 }
 
 impl fmt::Debug for HyperExecutor {
@@ -220,7 +257,7 @@ impl HyperExecutor {
 
     /// Number of tasks that have not finished yet.
     pub fn active(&self) -> usize {
-        self.shared.tasks.lock().unwrap().len()
+        self.shared.active.load(Ordering::SeqCst)
     }
 
     /// Number of tasks dropped because the runtime did not admit them.
@@ -252,29 +289,28 @@ where
             self.shared.rejected.fetch_add(1, Ordering::Relaxed);
             return;
         };
-        reserve_task(&mut self.shared.tasks.lock().unwrap(), id);
+        self.shared.active.fetch_add(1, Ordering::SeqCst);
+        let mut publication = Publication {
+            shared: &self.shared,
+            id,
+            task: None,
+        };
         // The task must not own the executor, or it could never be dropped.
         let entry = Entry {
             id,
             shared: Arc::downgrade(&self.shared),
         };
-        let task = self.spawn(async move {
+        publication.task = self.spawn(async move {
             let _entry = entry;
             future.await;
         });
-        let Some(task) = task else {
+        if publication.task.is_none() {
             self.shared.rejected.fetch_add(1, Ordering::Relaxed);
-            return;
-        };
-        // The task may have finished and removed its entry already.
-        let mut tasks = self.shared.tasks.lock().unwrap();
-        let finished = publish_task(tasks.get_mut(&id), task);
-        drop(tasks);
-        drop(finished);
+        }
     }
 }
 
-/// Removes a task from the table when its future is dropped for any reason.
+/// Retire the handle or mark the ID for a publisher that has not arrived yet.
 struct Entry {
     id: u64,
     shared: Weak<Shared>,
@@ -282,7 +318,13 @@ struct Entry {
 impl Drop for Entry {
     fn drop(&mut self) {
         if let Some(shared) = self.shared.upgrade() {
-            let task = retire_task(&mut shared.tasks.lock().unwrap(), self.id);
+            let mut tasks = shared.tasks();
+            let task = retire_task(&mut tasks, self.id);
+            if task.is_none() {
+                reserve_task(&mut tasks, self.id);
+            }
+            shared.active.fetch_sub(1, Ordering::SeqCst);
+            drop(tasks);
             // Dropping the handle can call a waker. Do it without the lock.
             drop(task);
         }
@@ -310,6 +352,79 @@ mod tests {
         assert_eq!(offer.0, Offer::FIRST);
         offer.waited();
         assert_eq!(offer.0, Offer::FIRST);
+    }
+
+    #[test]
+    fn two_table_locks_per_stream_even_on_poll_panic() {
+        let runtime = ritsu::Runtime::new(1, 4).unwrap();
+        let executor = HyperExecutor::new(runtime.spawner());
+        for panic in [false, true] {
+            let (sent, observed) = std::sync::mpsc::channel();
+            let view = executor.clone();
+            executor.execute(async move {
+                sent.send(view.active()).unwrap();
+                assert!(!panic);
+            });
+            // A later job on the same worker runs after the first poll.
+            runtime.block_on(runtime.spawn(async {}).unwrap()).unwrap();
+            assert_eq!(observed.try_recv().unwrap(), 1);
+            assert_eq!((executor.active(), executor.rejected()), (0, 0));
+            assert_eq!(executor.shared.locks.swap(0, Ordering::Relaxed), 2);
+            assert!(executor.shared.tasks.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn retirement_before_publication_returns_the_handle() {
+        let runtime = ritsu::Runtime::new(1, 1).unwrap();
+        let shared = Arc::new(Shared::default());
+        shared.active.store(1, Ordering::SeqCst);
+        let entry = Entry {
+            id: 0,
+            shared: Arc::downgrade(&shared),
+        };
+        let (sent, done) = std::sync::mpsc::channel();
+        let task = runtime
+            .spawn(async move {
+                drop(entry);
+                sent.send(()).unwrap();
+            })
+            .unwrap();
+        done.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(shared.active.load(Ordering::SeqCst), 0);
+        assert!(matches!(shared.tasks.lock().unwrap().get(&0), Some(None)));
+        drop(Publication {
+            shared: &shared,
+            id: 0,
+            task: Some(task),
+        });
+        assert!(shared.tasks.lock().unwrap().is_empty());
+        assert_eq!(shared.locks.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn full_runtime_rejection_unwind_and_shutdown_leave_no_entries() {
+        struct Fail;
+        impl Drop for Fail {
+            fn drop(&mut self) {
+                panic!("rejected future");
+            }
+        }
+        let runtime = ritsu::Runtime::new(1, 1).unwrap();
+        let executor = HyperExecutor::new(runtime.spawner());
+        executor.execute(std::future::pending::<()>());
+        executor.execute(async {});
+        assert_eq!((executor.active(), executor.rejected()), (1, 1));
+        let fail = Fail;
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            executor.execute(async move { drop(fail) });
+        }))
+        .is_err());
+        assert_eq!(executor.active(), 1);
+        assert_eq!(executor.shared.tasks.lock().unwrap().len(), 1);
+        drop(runtime);
+        assert_eq!(executor.active(), 0);
+        assert!(executor.shared.tasks.lock().unwrap().is_empty());
     }
 
     #[test]

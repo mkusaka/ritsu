@@ -35,8 +35,8 @@ macro_rules! check_entry {
 entry_steps!(check_entry);
 fn main() {}
 
-// At the linearization point get_mut grants the unique slot reference
-// or reports an earlier retirement. Either order returns the handle.
+// At publication, a vacant entry grants a fresh slot; an occupied
+// entry records earlier retirement. Either order returns the handle.
 use vstd::simple_pptr::PPtr;
 verus! {
 fn recover<T>(value:T, early:bool)->(out:T)

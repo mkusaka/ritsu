@@ -1,4 +1,4 @@
-// One reservation per ID. Completion can remove it before publication.
+// Early retirement reserves an empty marker until publication.
 macro_rules! entry_steps {
     ($emit:ident) => {
         $emit! {

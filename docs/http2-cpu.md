@@ -80,13 +80,91 @@ bytes for 19 bytes of input, including pending polls. That is logical
 initialization, not measured memory traffic or a steady-state average. Under
 TLS the socket sees already initialized 4,096-byte buffers on both arms.
 
-**Execution.** `server` spawns the driver once. Per stream, hyper-util
+**Execution (control).** `server` spawns the driver once. Per stream, hyper-util
 `src/rt/tokio/executor.rs` calls `tokio::spawn`; [HyperExecutor](../crates/ritsu-compat/src/hyper.rs)
 allocates an ID, reserves and publishes a handle and retires it in `Entry::drop`
 (three task-table lock acquisitions on this path, not three measured futexes).
 Equal poll counts do not imply equal scheduling, allocation or wake costs.
 
-**Headers.** The [lockfile](../perf/receive/Cargo.lock) selects one h2 0.4.21
+### One stream task, from submission to release
+
+Static counts at `ac55d689`, using the one-poll trace above as input. Count
+successful uncontended operations, warm containers, one worker, no stealing,
+no other waiters, publication before completion. Exclude protocol objects,
+allocator internals, mutex internals, driver turns, idle loops and variable
+waker clones inside hyper. These are not syscall or timing measurements.
+
+- `h2bench::server` uses `HyperExecutor::new`. `execute` advances the ID
+  (one successful relaxed update), inserts `None`, downgrades the shared Arc
+  once and wraps the future with `Entry`. After spawn it fills the slot.
+  Retirement upgrades the weak reference once and removes the slot. Three
+  table locks, three map operations, no per-entry box. The temporary strong
+  and weak references are released. `active()` separately locks to read length.
+- [Spawner](../crates/ritsu/src/runtime.rs) `spawn_observed` advances the
+  cursor once; `submit` locks one inbox, loads pending returns (swaps to zero
+  if nonempty), checks closure and capacity, takes a weak reservation and
+  increments live. Allocate one reply Arc shared by two endpoints and one
+  boxed `Submitted`. Push once, take the root waiter and wake it after unlock
+  (one ready lock if present). `drive`/`dispatch` locks the inbox once more,
+  restores the waiter and pops one job. No peer scan or rescan for this job.
+- [LocalExecutor](../crates/ritsu/src/executor.rs) `admit` pins the same box,
+  reserves a local slot and allocates one signal Arc with a weak queue link.
+  Job and ready queue share it. Enqueue and `step` pop each lock ready once;
+  dispatch takes the job by Arc identity under a local borrow. Begin consumes
+  the runnable permission; the signal becomes the poll waker. `Submitted`
+  arms one cloned worker waker under the [reply](../crates/ritsu/src/runtime/reply.rs)
+  lock and catches the payload poll. The observed connection wake targets a
+  different signal; the stream self-wake marks Notified, not another enqueue.
+- On success the wrapper drops the output and `Entry`. Outside the table lock
+  handle drop withdraws the result and wakes the armed worker even here.
+  This second stream wake coalesces. `settle` destroys the payload, upgrades
+  the reservation, adds one pending credit and swaps the parked flag (no
+  wake here), resolves the abandoned result and drops `Freed` (one fence,
+  two vacancy loads). Thus three reply locks: begin, withdraw, resolve.
+  Ready and `Job::drop` retire the signal; five signal locks including Begin
+  and both stream wakes. The lease releases the slot, the box and receipt
+  disappear and outstanding wakers can delay signal reclamation. Total three
+  fixed allocations, not a second local join. Pending polls can rearm;
+  panic, cancellation and never-polled shutdown also destroy the guard.
+- Locked Tokio 1.55.0, hyper-util 0.1.22 `TokioExecutor::execute`:
+  `task/spawn.rs` takes one ID increment; multi-thread `bind_new_task` →
+  `task/list.rs::bind` allocates one task cell (additional future box above
+  16 KiB in release), with owned, notified and join references. Bind checks
+  closed under one owned-list shard lock. Binding and removal increment
+  and decrement the list count once each. `worker.rs::schedule_local` uses
+  the LIFO slot when enabled (displacement can push to the queue). Dropping
+  the join detaches by one fast state CAS, not cancellation. `task/harness.rs`
+  and `state.rs` take Running by CAS, poll with a borrowed waker, coalesce
+  the running self-wake into a notified bit, drop the future and mark complete
+  by one XOR. No interested joiner: discard output, release via a second
+  shard lock and subtract remaining task references together; last reference
+  frees the cell. No separate executor table, reply pair or withdrawal wake.
+  These two list locks are not a count of all scheduler synchronization.
+
+### Two acquisitions instead of three
+
+Keep the same map, unique non-wrapping IDs, weak guard and spawner. Count
+active tasks from before spawn to guard destruction with two sequentially
+consistent updates; table length would miss a task executing before publication.
+The publisher borrows the executor, so the last owner cannot vanish mid-spawn.
+
+| First event | Under the first lock | Under the second lock |
+| --- | --- | --- |
+| Publication | Insert the handle | Retirement removes it |
+| Retirement | Remove misses; insert `None` | Publication removes the marker and keeps the returned handle |
+| Rejection | Future drop records early retirement | Publication guard clears the marker even on unwind; no handle |
+
+Both orders release a returned handle **after** unlocking. Last-owner drop
+still drops all stored handles; a late guard cannot resurrect the table.
+No lock spans submission, which can synchronously drop a refused future.
+Normal completion saves one of three registry locks and one map lookup, not
+one third of total synchronization. Early completion still takes two locks
+but needs the extra miss. The active count and guard ordering are tested,
+not proved by the [entry proof](../crates/ritsu-compat/proofs/entry.rs).
+
+### Header comparison
+
+The [lockfile](../perf/receive/Cargo.lock) selects one h2 0.4.21
 encoder and decoder in the same executable. In each direction stream 3 had one
 HEADERS with END_HEADERS, no continuation or trailers. Request block hex:
 `82 86 be 04 85 61 14 8e 8a 3f` (TLS changes `86` to `87` for the scheme).
@@ -111,15 +189,28 @@ Use unchanged Ritsu as control and unchanged Tokio as reference.
    Do not change generic `poll_read_with`: it promises an attempt on each
    budgeted poll. A production change needs separate checks for replacement
    wakers, deferred polls, descriptor migration, failure, EOF and lost edges.
-2. **Task submission and retirement:** predict another 3–10% on both. Compare
-   a benchmark-only direct detached spawn for this fixed-lifetime server,
-   keeping one task per stream and checking admission and completion. Below
-   3% with equal polls rejects that size. Detaching is not a replacement for
-   executor cancellation on drop.
+2. **Task submission and retirement:** test two table acquisitions rather
+   than three, not detached spawn. Keep one task per stream, admission,
+   executor cancellation and completion accounting. Predict 3–10% lower
+   CPU/reply on both transports; below 3% with equal work rejects that size.
+   Extra counter traffic could erase the saving. See [executor screen](#executor-screen).
 3. **Zeroing:** predict less than 5% plain and no direct TLS saving. Vary only
    the plain read offer with a safe cap above the request size; check actual
    initialization and require unchanged frames, calls and polls. A ≥5% plain
    gain refutes the estimate. This cannot explain the common TLS penalty.
+
+### Executor screen
+
+Use the Linux replay below with `--ref exp/hyper-executor` (candidate)
+and add `-f control=ac55d689` (`exp/empty-reads`). Both builds include
+empty-read reuse. Keep all validity, pairing, latency, goodput and secondary
+CPU guards below; replace only the primary CPU ceiling with **0.97** on
+both transports. Confirm the recorded SHAs, identical workloads, one stream
+submission and one stream poll per serial request, no rejections or leaks
+and 3 → 2 registry acquisitions in separate count checks. A changed poll
+pattern or unconfirmed work equivalence leaves attribution open. No timing
+with counters enabled. The original read screen uses its own candidate ref
+and the default control, not this branch.
 
 ### Free Linux replay for the integrator
 

@@ -2859,3 +2859,21 @@ Generic callbacks and writes still run. The new flag costs space in `PollState`.
   the retry loops, not the new choice of result, OS delivery or scheduling.
 - [Decision 0199](decisions.md#decisions) stays open for the [Linux
   comparison](http2-cpu.md#free-linux-replay-for-the-integrator). No timing claim.
+
+## 2026-12-29 — HyperExecutor submission candidate
+
+[Decision 0200](decisions.md#decisions) stays open. Against `ac55d689`,
+publication and retirement meet in the existing table. The [path count](http2-cpu.md#one-stream-task-from-submission-to-release)
+separates registry work from the worker, reply and signal paths. No timing
+result: does one fewer table acquisition outweigh two atomic updates in the [paired Linux screen](http2-cpu.md#executor-screen)?
+
+- Stable 1.101.0, `cargo +stable test --locked -p ritsu-compat --features hyper`
+  with `--lib hyper::tests` passed 6 tests, including two table acquisitions
+  on success, poll panic and forced early retirement, rejection unwind and
+  shutdown. With `--test hyper --test http2 --test https2`, 15 passed,
+  including last-clone cancellation and full-runtime stream rejection.
+- `cargo +stable test --locked --manifest-path crates/ritsu/loom/Cargo.toml
+  --test remote` passed 12 runtime model checks. Verus on
+  `crates/ritsu-compat/proofs/entry.rs` verified 5 results for ID succession,
+  map steps and handle recovery in either order. Neither verifies the new
+  guard composition, map entry selection, atomic accounting or scheduler.
