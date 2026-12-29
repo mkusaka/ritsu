@@ -22,30 +22,22 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-struct State<T> {
-    /// By a number that is different for all that are there.
-    members: BTreeMap<usize, T>,
-    next: u64,
-    waiting: BTreeMap<u64, Waker>,
-}
+mod steps;
+pub(crate) use steps::advance;
+use steps::State;
 
 /// See the module.
 pub struct Term<T> {
     /// Written under the lock.
     over: AtomicBool,
-    state: Mutex<State<T>>,
+    state: Mutex<State<T, Waker>>,
 }
 
 impl<T> Default for Term<T> {
     fn default() -> Self {
-        let state = State {
-            members: BTreeMap::new(),
-            next: 0,
-            waiting: BTreeMap::new(),
-        };
         Self {
             over: AtomicBool::new(false),
-            state: Mutex::new(state),
+            state: Mutex::new(State::new()),
         }
     }
 }
@@ -54,10 +46,7 @@ impl<T: Clone> Term<T> {
     /// Add a member. After the end it comes back.
     pub fn enter(&self, number: usize, member: T) -> Result<(), T> {
         let mut state = self.state.lock().unwrap();
-        if self.is_over() {
-            return Err(member);
-        }
-        let before = state.members.insert(number, member);
+        let before = state.enter(self.is_over(), number, member)?;
         drop(state);
         debug_assert!(before.is_none(), "one number for two members");
         Ok(())
@@ -65,14 +54,14 @@ impl<T: Clone> Term<T> {
 
     /// A member is gone. Drop the result where that is allowed.
     pub fn leave(&self, number: usize) -> Option<T> {
-        self.state.lock().unwrap().members.remove(&number)
+        self.state.lock().unwrap().leave(number)
     }
 
     /// The time is over. From here on nobody enters. The caller has to wake these.
     pub fn end(&self) -> BTreeMap<u64, Waker> {
         let mut state = self.state.lock().unwrap();
         self.over.store(true, SeqCst);
-        std::mem::take(&mut state.waiting)
+        state.detach()
     }
 
     /// The next members to stop after the end, in the order of their numbers, behind `last`.
@@ -123,15 +112,11 @@ impl<T> Future for Over<T> {
         // Code of a user, so before the lock. The old one is dropped after it.
         let waker = context.waker().clone();
         let mut state = this.term.state.lock().unwrap();
-        if this.term.over.load(SeqCst) {
-            return Poll::Ready(());
-        }
-        let place = *this.place.get_or_insert_with(|| {
-            state.next += 1;
-            state.next
-        });
-        let old = state.waiting.insert(place, waker);
+        let registered = state.register(this.term.over.load(SeqCst), &mut this.place, waker);
         drop(state);
+        let Ok(old) = registered else {
+            return Poll::Ready(());
+        };
         discard(old);
         Poll::Pending
     }
@@ -140,7 +125,7 @@ impl<T> Future for Over<T> {
 impl<T> Drop for Over<T> {
     fn drop(&mut self) {
         if let Some(place) = self.place {
-            let old = self.term.state.lock().unwrap().waiting.remove(&place);
+            let old = self.term.state.lock().unwrap().withdraw(place);
             discard(old);
         }
     }

@@ -102,8 +102,7 @@ impl Rest {
         };
         // The references leave the lock before they are used.
         let tasks = time.term.portion(self.last, PORTION);
-        let more = tasks.len() == PORTION;
-        self.last = tasks.last().map(|task| task.0).or(self.last);
+        let more = crate::term::advance(&mut self.last, &tasks, PORTION);
         tasks.into_iter().for_each(|(_, task)| task.abort());
         more
     }
