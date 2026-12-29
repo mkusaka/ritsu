@@ -23,10 +23,10 @@ See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](p
 | Subject | Question | Where |
 | --- | --- | --- |
 | Callback ordering | All survivors have a reason or a test. Do the two new tests catch their swaps? | [Recount](https://github.com/mkusaka/ritsu/actions/runs/52549651883), [results](checking.md#callback-order-results), [inventory](mutation-gaps.txt) |
-| HTTP/2 driver | Compiled for tests only. Pings of a gRPC-Go client no longer close its connection. Settle the seven accepted h2spec differences before a server can use it | [Design](http2-design.md), [case list](../scripts/h2spec.py) |
+| HTTP/2 driver | Compiled for tests only. The seven h2spec differences stay, each with a reason and a test. Repeat the limits over real sockets and TLS before a server can use it | [Design](http2-design.md), [case list](../scripts/h2spec.py) |
 | HTTP/2 mutations | One of seven parts had ten survivors. Five have a test now and five a reason. Six parts run | [Inventory](mutation-gaps.txt) |
 | Empty reads and executor bookkeeping of the present core | On one host they saved 13–17% and 6–8% CPU/reply of serial HTTP/2, but HTTP/1.1 missed its limits. Do four new hosts agree? | [Reads](https://github.com/mkusaka/ritsu/actions/runs/52556602648), [executor](https://github.com/mkusaka/ritsu/actions/runs/52556797724) |
-| Preparing the replacement | Tests and the demo no longer choose workers. Shutdown and socket parts, and a driver for a thread without a runtime, are in work | [Plan](task-core-stage2.md) |
+| Preparing the replacement | Tests and the demo no longer choose workers. Shutdown and socket parts are there. A driver for a thread without a runtime works, its cost is being counted. The shutdown proof has begun | [Plan](task-core-stage2.md) |
 | Lookout under light load | Does rest as soon as all workers sleep save CPU without a worse p99? | [Rules fixed before the runs](https://github.com/mkusaka/ritsu/blob/exp/lookout-light-load/docs/lookout-light-load.md) |
 
 ## Known problems
