@@ -1,5 +1,6 @@
 """Check that changing a server boundary breaks the production proof."""
-from wrong_rules import refuse
+from proof_inputs import reached
+from wrong_rules import ROOT, refuse
 
 SERVER = [
     ("parse again on missing input", "Some(rest) => Next::Drain(rest)", "Some(rest) => Next::Reuse"),
@@ -22,5 +23,17 @@ SERVER = [
     ("reuse after panic", "else if clean && keep {", "else if keep {"),
 ]
 
+INPUT = [
+    ("repeat a delivered piece", "*start += used;\n    Ok(result)", "*start += 0;\n    Ok(result)"),
+    ("count trailer input as End", "BodyEvent::NeedInput => Some(0)", "BodyEvent::NeedInput => None"),
+    ("discard a pipelined suffix", "*start += used;\n        #[cfg", "*start = input.len();\n        #[cfg"),
+    ("omit the drain debit", "Next::Drain(rest) => *left = rest", "Next::Drain(rest) => *left = 0"),
+]
+
 if __name__ == "__main__":
     refuse("crates/ritsu-http", "src/server_steps.rs", "proofs/server.rs", SERVER)
+    root = "ritsu-http-proto/proofs/framing.rs"
+    crates = ROOT / "crates"
+    files = reached([crates / root], {})
+    refuse("crates", "ritsu-http/src/server_input.rs", root, INPUT,
+           "--verify-module", "server_input", also=[p.relative_to(crates) for p in files])

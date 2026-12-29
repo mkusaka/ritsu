@@ -41,3 +41,21 @@ single successful write of the declared payload followed by finish. A
 connection drop, failed drain or transfer of ownership ends the prefix.
 A refused request or failed handler may get one fallback response via the
 same gate with persistence disabled.
+
+## From bytes to End
+
+[The framing root](../crates/ritsu-http-proto/proofs/framing.rs) also loads
+[the transport's body operations](../crates/ritsu-http/src/server_input.rs).
+`BodyDecoder::consumed` relates the actual before and after cursors to an
+exact wire prefix and a payload length. For chunks this is the byte fold
+including the last trailer blank line, not just a predicate on the final
+state. Its wire debit equals the prefix length, so a fold that stops early
+cannot justify consuming a following head. `join_prefix` composes any two
+successful reads or drains. `take` copies the indicated payload and advances
+exactly that cursor. `drain_buffer` checks the loop up to the next refill,
+including each debit and the distinction between exhausted input and End.
+`drain_history` composes arbitrary buffers starting at any well-formed body
+cursor. Success gives the exact cut in the last buffer, End and total
+payload discarded equal to the initial budget minus the final balance.
+This assumes refill supplies the next bytes in order, without loss on
+cancellation. A decoder or drain error does not certify a boundary.

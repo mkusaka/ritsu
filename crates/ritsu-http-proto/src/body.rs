@@ -158,6 +158,24 @@ proof fn resumed(r:Read, b:Seq<u8>, l:Limits, prefix:Seq<u8>, used:int)
         }
     }
 }
+impl BodyDecoder {
+    pub proof fn empty_prefix(&self)
+        ensures self.consumed(*self, Seq::empty(), 0),
+    { reveal(chunks); }
+    pub proof fn join_prefix(&self, middle: Self, after: Self, a: Seq<u8>, b: Seq<u8>, n: int, m: int)
+        requires self.consumed(middle, a, n), middle.consumed(after, b, m),
+        ensures self.consumed(after, a + b, n + m),
+    {
+        if let (Kind::Chunked(d), Kind::Chunked(e)) = (self.0, middle.0) {
+            let init = Ok((d.cursor(), Seq::<u8>::empty(), 0int));
+            let r = chunks(init, a, d.limits);
+            let second = Ok((e.cursor(), Seq::<u8>::empty(), 0int));
+            split_chunks(init, a, b, d.limits);
+            assert(carry(second, r.unwrap().1, a.len() as int) == r);
+            resumed(second, b, d.limits, r.unwrap().1, a.len() as int);
+        }
+    }
+}
 impl ChunkedDecoder {
     spec fn cursor(&self) -> ChunkState {
         let trailer = self.state == Chunk::Trailers;
@@ -443,6 +461,22 @@ pub struct BodyDecoder(Kind);
 #[cfg(verus_only)]
 verus! {
 impl BodyDecoder {
+    // A successful prefix accounts for exactly these wire and payload bytes.
+    pub closed spec fn consumed(&self, after: Self, wire: Seq<u8>, payload: int) -> bool {
+        &&& 0 <= payload <= wire.len()
+        &&& match (self.0, after.0) {
+            (Kind::Length(n), Kind::Length(m)) => payload == wire.len() && n == m + payload,
+            (Kind::UntilClose { ended: a }, Kind::UntilClose { ended: b }) =>
+                a == b && payload == wire.len() && (!a || payload == 0),
+            (Kind::Chunked(d), Kind::Chunked(e)) => {
+                let r = chunks(Ok((d.cursor(), Seq::empty(), 0int)), wire, d.limits);
+                &&& d.limits == e.limits && d.failed() == e.failed()
+                &&& r.is_ok() && r.unwrap().0 == e.cursor()
+                &&& r.unwrap().1.len() == payload && r.unwrap().2 == wire.len()
+            },
+            _ => false,
+        }
+    }
     pub closed spec fn wf(&self) -> bool { match self.0 { Kind::Chunked(d) => d.failed().is_some() || d.wf(), _ => true } }
     pub closed spec fn chunked(&self) -> bool { self.0 is Chunked }
     pub closed spec fn done(&self) -> bool {
@@ -488,9 +522,10 @@ impl BodyDecoder {
        ensures final(self).wf(), !old(self).chunked() ==> old(self).plain(*final(self), input@, max, out),
          match out {
          Err(_) => old(self).chunked(),
-         Ok((n, event)) => n <= input.len() && match event {
+         Ok((n, event)) => n <= input.len() && old(self).consumed(*final(self),input@.take(n as int),
+            match event { BodyEvent::Data(d) => d.len() as int, _ => 0int }) && match event {
             BodyEvent::Data(d) => 0 < d.len() <= max && d.len() <= n && d@ == input@.subrange(n-d.len(),n as int),
-            BodyEvent::End => old(self).chunked() || n == 0,
+            BodyEvent::End => final(self).done() && (old(self).chunked() || n == 0),
             BodyEvent::NeedInput => n == input.len(),
          }
        },

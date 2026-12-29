@@ -32,12 +32,66 @@ mod outgoing;
 #[path = "support/http_roundtrip.rs"]
 mod http_roundtrip;
 use parse::{Limits, ParseError, Framing};
+
+// Check the server's cursor and drain loop against the actual decoder.
+mod proto {
+    pub(crate) use super::{body::{BodyDecoder, BodyEvent}, parse::ParseError};
+}
+#[path = "../../ritsu-http/src/server_steps.rs"]
+mod server_steps;
+#[path = "../../ritsu-http/src/server_input.rs"]
+mod server_input;
 use checked as framing;
 use headers::{Headers, InvalidHeader};
 use message::{Method, RequestHead, ResponseHead, Status, Version};
 
 use packed::{fields, name, tail, value, valid, word};
 verus! {
+// Refill only after the whole previous buffer was consumed. The first
+// slice can be the suffix of a head or a partial handler read.
+spec fn wire(buffers: Seq<&[u8]>, i: int) -> Seq<u8>
+    decreases i,
+{
+    if i <= 0 { Seq::empty() } else { wire(buffers, i-1) + buffers[i-1]@ }
+}
+
+fn drain_history(body: &mut body::BodyDecoder, buffers: &[&[u8]], budget: u64)
+    -> (result: Option<(usize, usize, u64)>)
+    requires old(body).wf(),
+    ensures match result {
+        None => true,
+        Some((i, start, left)) => i < buffers.len() && start <= buffers@[i as int].len()
+            && left <= budget && final(body).done()
+            && old(body).consumed(*final(body), wire(buffers@, i as int)
+                + buffers@[i as int]@.take(start as int), budget-left),
+    },
+{
+    let mut i = 0usize;
+    let mut left = budget;
+    proof { body.empty_prefix(); }
+    while i < buffers.len()
+        invariant i <= buffers.len(), left <= budget, body.wf(),
+            old(body).consumed(*body, wire(buffers@, i as int), budget-left),
+        decreases buffers.len()-i,
+    {
+        let mut start = 0usize;
+        let input = buffers[i];
+        let ghost before = *body;
+        let ghost prior = left;
+        let result = server_input::drain_buffer(body, input, &mut start, &mut left);
+        if matches!(result, Err(_) | Ok(Some(false))) { return None; }
+        proof {
+            assert(input@.subrange(0, start as int) =~= input@.take(start as int));
+            old(body).join_prefix(before, *body, wire(buffers@, i as int),
+                input@.take(start as int), budget-prior, prior-left);
+        }
+        if let Ok(Some(true)) = result { return Some((i, start, left)); }
+        assert(input@.take(start as int) =~= input@);
+        i += 1;
+    }
+    None
+}
+
 // Run the actual scanner and length fold on the same object. The field
 // list on the right is obtained from raw input, not from packed offsets.
 fn wire_decision<T,F:Fn(&[u8])->Result<T,ParseError>>(h:&mut scan::Head<T>, input:&[u8], start:F, legacy:bool, n:u64)

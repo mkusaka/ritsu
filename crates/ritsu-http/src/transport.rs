@@ -1,8 +1,5 @@
 //! A buffered stream shared by both roles, and small future helpers.
-use crate::{
-    proto::{BodyDecoder, BodyEvent},
-    BodyRate, Error,
-};
+use crate::{proto::BodyDecoder, server_input, BodyRate, Error};
 use ritsu::{
     coop::checkpoint,
     io::{append_some, AsyncRead, AsyncWrite},
@@ -265,17 +262,20 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         body: &mut BodyDecoder,
         dst: &mut [u8],
     ) -> Result<Option<usize>, Error> {
-        let (used, event) = body.decode(&self.input[self.start..], dst.len())?;
-        let result = match event {
-            BodyEvent::Data(data) => {
-                dst[..data.len()].copy_from_slice(data);
-                Some(data.len())
-            }
-            BodyEvent::End => Some(0),
-            BodyEvent::NeedInput => None,
-        };
-        self.consume(used);
-        Ok(result)
+        Ok(server_input::take(body, &self.input, &mut self.start, dst)?)
+    }
+
+    pub fn drain_body(
+        &mut self,
+        body: &mut BodyDecoder,
+        left: &mut u64,
+    ) -> Result<Option<bool>, Error> {
+        Ok(server_input::drain_buffer(
+            body,
+            &self.input,
+            &mut self.start,
+            left,
+        )?)
     }
 
     /// Read a piece of the body. The limit applies to the whole call, so

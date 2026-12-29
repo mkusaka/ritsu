@@ -2,9 +2,9 @@
 use crate::{
     monitor::{Monitor, Stage},
     proto::{
-        encode_chunk, encode_interim, encode_last_chunk, encode_response, BodyDecoder, BodyEvent,
-        BodyLength, Framing, Headers, InvalidHeader, Limits, Method, ParseError, RequestHead,
-        RequestParser, Status, Version,
+        encode_chunk, encode_interim, encode_last_chunk, encode_response, BodyDecoder, BodyLength,
+        Framing, Headers, InvalidHeader, Limits, Method, ParseError, RequestHead, RequestParser,
+        Status, Version,
     },
     transport::{guarded, now, Stopwatch, Transport},
     upgrade::Upgraded,
@@ -213,9 +213,7 @@ impl Response {
     }
 }
 
-#[path = "server_steps.rs"]
-mod steps;
-use steps::{Next, Route, Sending, Write};
+use crate::server_steps::{self as steps, Next, Route, Sending, Write};
 
 /// Connection state lent to the handler for one exchange.
 struct Core<S> {
@@ -562,20 +560,10 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     async fn drain(&mut self, mut left: u64) -> Result<bool, Error> {
         let drained = timeout(self.config.drain_timeout, async {
             loop {
-                let (used, event) = self.body.decode(self.io.buffered(), usize::MAX)?;
-                let size = match event {
-                    BodyEvent::End => None,
-                    BodyEvent::Data(data) => Some(data.len() as u64),
-                    BodyEvent::NeedInput => Some(0),
-                };
-                let more = event == BodyEvent::NeedInput;
-                self.io.consume(used);
-                match steps::drain(left, size) {
-                    Next::Drain(rest) => left = rest,
-                    Next::Reuse => return Ok(true),
-                    Next::Close | Next::Stop => return Ok(false),
+                if let Some(reuse) = self.io.drain_body(&mut self.body, &mut left)? {
+                    return Ok(reuse);
                 }
-                if more && self.io.fill().await? == 0 {
+                if self.io.fill().await? == 0 {
                     return Ok::<_, Error>(false);
                 }
             }
