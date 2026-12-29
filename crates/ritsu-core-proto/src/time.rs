@@ -23,10 +23,48 @@ pub fn now() -> Instant {
     Clock::current().now()
 }
 
-/// An `Instant` cannot be arbitrarily late. A time beyond the last one ends after a century.
+/// A time beyond the range ends after a century, or at the last representable instant.
 pub(crate) fn later(begin: Instant, after: Duration) -> Instant {
+    begin
+        .checked_add(after)
+        .unwrap_or_else(|| far_future(begin))
+}
+
+#[cold]
+fn far_future(begin: Instant) -> Instant {
     const CENTURY: Duration = Duration::from_secs(100 * 365 * 86_400);
-    begin.checked_add(after).unwrap_or_else(|| begin + CENTURY)
+    if let Some(due) = begin.checked_add(CENTURY) {
+        return due;
+    }
+    // Only a clock already near its limit needs the search.
+    let (mut low, mut high) = (Duration::ZERO, CENTURY);
+    let mut last = begin;
+    while high - low > Duration::from_nanos(1) {
+        let mid = low + (high - low) / 2;
+        if let Some(due) = begin.checked_add(mid) {
+            low = mid;
+            last = due;
+        } else {
+            high = mid;
+        }
+    }
+    last
+}
+
+#[cfg(all(test, not(ritsu_model)))]
+#[test]
+fn a_timeout_near_the_last_instant_saturates() {
+    let mut last = Instant::now();
+    for bit in (0..64).rev() {
+        if let Some(next) = last.checked_add(Duration::from_secs(1 << bit)) {
+            last = next;
+        }
+    }
+    let begin = last - Duration::from_secs(1);
+    let due = later(begin, Duration::MAX);
+    assert!(due >= last);
+    assert!(due.checked_add(Duration::from_secs(1)).is_none());
+    assert_eq!(later(begin, Duration::from_secs(1)), last);
 }
 
 /// The clock that a deadline belongs to: the one that was current when it was set.
