@@ -17,6 +17,7 @@ For current behavior, start with the specification:
 - [I/O and cancellation](io.md)
 - [What the vacancy proofs cover](vacancy-proof.md)
 - [Known protocol attacks](security-protocols.md)
+- [Known bugs of other runtimes, checked against Ritsu](security-runtime.md)
 
 A specification says what a caller can rely on, when an operation takes
 effect, and what cancellation, failure or shutdown can still change.
