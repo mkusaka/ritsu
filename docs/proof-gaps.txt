@@ -81,6 +81,7 @@ direct  crates/ritsu-http/src/pool.rs new
 direct  crates/ritsu-http/src/server.rs collect
 direct  crates/ritsu-stress/src/probe.rs wake
 direct  crates/ritsu-tls/src/stream.rs poll_input
+direct  crates/ritsu-tls/src/stream.rs sending
 direct  crates/ritsu-tls/src/stream/loan.rs drop
 direct  crates/ritsu-tls/src/stream/loan.rs drop
 direct  crates/ritsu-tls/src/stream/loan.rs next_read
