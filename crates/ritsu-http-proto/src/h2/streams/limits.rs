@@ -114,7 +114,9 @@ impl Rates {
     #[cfg_attr(verus_only, verus_spec(r =>
         requires forall|i: int| 0 <= i < 6 ==> #[trigger] old(self).0[i].at <= now
             && old(self).0[i].rate <= 4096 && old(self).0[i].tokens <= 1000 * old(self).0[i].rate,
-        ensures cost as int == (match cost {
+        ensures forall|i: int| 0 <= i < 6 ==> #[trigger] final(self).0[i].at <= now
+            && final(self).0[i].rate <= 4096 && final(self).0[i].tokens <= 1000 * final(self).0[i].rate,
+        cost as int == (match cost {
             Cost::Reset => 0int, Cost::Local => 1, Cost::Ping => 2,
             Cost::Settings => 3, Cost::Tiny => 4, Cost::Priority => 5,
         }),
@@ -126,7 +128,15 @@ impl Rates {
         } else { final(self).0[i] == old(self).0[i] }),
     ))]
     pub(super) fn pay(&mut self, cost: Cost, now: u64) -> Result<(), Error> {
-        self.0[cost as usize].take(now)
+        let result = self.0[cost as usize].take(now);
+        #[cfg(verus_only)]
+        proof! {
+            assert forall|i: int| 0 <= i < 6 implies #[trigger] self.0[i].at <= now
+                && self.0[i].rate <= 4096 && self.0[i].tokens <= 1000 * self.0[i].rate by {
+                assert(old(self).0[i].at <= now);
+            }
+        }
+        result
     }
 }
 

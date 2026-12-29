@@ -678,7 +678,8 @@ done
 # Mutate the production transitions, not the history or its contracts.
 mkdir -p "$tmp/streams/proofs" "$tmp/streams/src/h2/streams"
 cp crates/ritsu-http-proto/proofs/h2_streams.rs "$tmp/streams/proofs/"
-for rule in burst refill routing progress deadline padding replay retirement epoch ends cut release grant debit adjust; do
+for rule in burst refill routing progress deadline padding replay retirement epoch ends cut release grant debit adjust \
+    lookup unread queued commit slots stop; do
     file=limits
     case "$rule" in
         burst) old='Bucket::new(16)'; new='Bucket::new(17)'; expected='s.0[2].rate == 16' ;;
@@ -696,8 +697,14 @@ for rule in burst refill routing progress deadline padding replay retirement epo
         grant) file=rules; old='c.pending = 0'; new='c.pending = n'; expected='final(c).pending == 0' ;;
         debit) file=rules; old='*stream -= amount'; new='*stream -= 0'; expected='*final(stream) + n' ;;
         adjust) file=rules; old='0x7fff_ffff..=0x7fff_ffff'; new='0x7fff_ffff..=0x7fff_fffe'; expected='ok == (-2147483647' ;;
+        lookup) file=machine; old='self.live[i].id, key.connection'; new='key.id, key.connection'; expected='r.is_some() ==' ;;
+        unread) file=machine; old='self.receive, s.receive.held'; new='self.receive, 0'; expected='deletion(*old(self)' ;;
+        queued) file=machine; old='self.queued += n'; new='self.queued += 0'; expected='queued(*old(self)' ;;
+        commit) file=machine; old='self.live[i].send, n'; new='self.live[i].send, 0'; expected='committed(*old(self)' ;;
+        slots) file=machine; old='self.controls == 128'; new='self.controls == 129'; expected='quiet(*old(self)' ;;
+        stop) file=machine; old='self.cut = Some(last)'; new='self.cut = Some(LAST)'; expected='cut(*final(self)) == r' ;;
     esac
-    cp crates/ritsu-http-proto/src/h2/streams/{limits,rules}.rs "$tmp/streams/src/h2/streams/"
+    cp crates/ritsu-http-proto/src/h2/streams/{limits,rules,machine}.rs "$tmp/streams/src/h2/streams/"
     python3 scripts/mutate.py "crates/ritsu-http-proto/src/h2/streams/$file.rs" \
         "$tmp/streams/src/h2/streams/$file.rs" "$old" "$new"
     if "$verus" "$tmp/streams/proofs/h2_streams.rs" >"$tmp/log" 2>&1 ||

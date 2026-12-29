@@ -17,6 +17,15 @@ reset does not terminate it. This is **not** yet a proof of `Streams`.
 | Retained header storage bounded | `process`, `receive`, `fields::decode` | Continuation tests; open: the 65,536-byte block and 16 continuations do not bound decoded ownership by themselves. Prove append bounds, then compose HPACK table and decoded field limits with the owner's outstanding deliveries. | Retained memory growth |
 | No panic, overflow or invalid index; codec output satisfies input contracts | All above plus `control`, `control_sent`, `settings_written`, `written`, `tick` | `Progress::begin`, `record`, `slow` and bucket arithmetic proved; controls and deadlines tested. Open: a control retirement needs a reservation and time subtraction needs ordered timestamps. Track outstanding actions (≤128), bound every timestamp by now and connect frame lengths and setting ranges to codec postconditions. | Connection or worker failure |
 
+## Second pass: induction boundary
+
+Check one state predicate on entry and return, including `Err`. Check history
+properties as two-state clauses: admission strictly above the previous high,
+no resurrection below it, exact credit and window deltas, and nonincreasing
+cuts. A terminal SETTINGS failure can leave a prefix adjusted. The frame API
+supplies validated payloads and ordered setting pairs; the field decoder may
+return any length or error. Neither boundary may mutate the live table.
+
 ## What the rate proof covers
 
 For any bucket of rate `r`, any valid starting table and any sequence of
