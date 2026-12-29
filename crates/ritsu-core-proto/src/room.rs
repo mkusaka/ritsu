@@ -221,12 +221,13 @@ impl Room {
         Self::with_batch(most, parts, (most / (8 * parts)).clamp(1, 32))
     }
 
-    /// The same with a fixed number of units that move at once. For tests.
+    /// The same with a fixed batch for tests. The batch is at least one and
+    /// leaves room for the return that triggers settlement at twice the batch.
     pub fn with_batch(most: usize, parts: usize, batch: usize) -> Self {
         Self {
             stock: Some(Stock {
                 parts: (0..parts).map(|_| Part::default()).collect(),
-                batch,
+                batch: batch.clamp(1, (UNITS / 2) as usize),
             }),
             ..Self::new(most)
         }
@@ -525,6 +526,17 @@ impl Drop for Take {
 #[cfg(all(test, not(ritsu_model)))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refill_keeps_the_balance_for_extreme_batches() {
+        for batch in [usize::MAX, 0] {
+            let room = Room::with_batch((STOPPED + 1) as usize, 1, batch);
+            assert!(room.try_take_at(0));
+            assert_eq!(room.used(), 1);
+            room.give_back_at(0).run();
+            assert_eq!(room.used(), 0);
+        }
+    }
 
     /// If a part stayed stopped, everything would still be right, but each call would lock.
     #[test]
