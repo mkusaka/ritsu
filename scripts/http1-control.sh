@@ -137,11 +137,13 @@ packed_control bytes '(n / 256 % 256)' '(n / 512 % 256)' 'postcondition not sati
 
 cp "$proto/src/"{plain,packed}.rs "$tmp/http/src/"
 http_parser_control() {
-    local routine=$1
+    local scope=(--verify-only-module "$2")
+    # Isolating read_head exhausts the solver instead of reporting the postcondition.
+    if [[ $1 != read_head ]]; then scope+=(--verify-function "$1"); fi
     shift
     local src=$1 diagnostic=$4
     python3 scripts/mutate.py "$proto/src/$src.rs" "$tmp/http/src/$src.rs" "$2" "$3"
-    if "$verus" "$tmp/http/proofs/framing.rs" --verify-only-module "$src" --verify-function "$routine" >"$tmp/log" 2>&1 ||
+    if "$verus" "$tmp/http/proofs/framing.rs" "${scope[@]}" >"$tmp/log" 2>&1 ||
         ! grep -Fq "$diagnostic" "$tmp/log" || ! grep -Fq "$src.rs:" "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1

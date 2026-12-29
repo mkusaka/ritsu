@@ -38,8 +38,8 @@ codec_control check 'len / 6 > settings::ENTRIES' 'len / 6 >= settings::ENTRIES'
 codec_control next_block 'self.flags & END_HEADERS == 0' 'self.flags & END_HEADERS != 0'
 codec_control discards_payload 'self.ty == 2 && self.len != 5' 'self.ty == 2 && self.len == 5'
 codec_control content 'data[0] as usize } else' '0usize } else'
-codec_control payload 'self.skipped += n;' 'self.skipped = n;'
-codec_control payload 'self.block = header.next_block();' 'self.block = None;'
+codec_control Input::payload 'self.skipped += n;' 'self.skipped = n;'
+codec_control Input::payload 'self.block = header.next_block();' 'self.block = None;'
 
 codec_control apply 'fixed = true;' 'fixed = false;' settings 'invariant not satisfied at end of loop body'
 codec_control apply 'value > 0x7fff_ffff' 'value >= 0x7fff_ffff' settings
@@ -47,20 +47,20 @@ codec_control apply 'next.header_table_size = value' 'next.header_table_size = 0
 
 codec_control read_header 'stream: word(&bytes[5..]) & MASK' 'stream: word(&bytes[5..])' frame
 codec_control decode '0 if h.stream == 0' '0 if h.stream != 0' frame
-codec_control receive 'return (0, Err(e));' 'return (0, Err(Error::Protocol));' frame
-codec_control receive 'if let Err(e) = result {
+codec_control Codec::receive 'return (0, Err(e));' 'return (0, Err(Error::Protocol));' frame
+codec_control Codec::receive 'if let Err(e) = result {
             self.failed = Some(e);' 'if let Err(_) = result { self.failed = None;' frame
 codec_control send 'self.owed -= 1;' 'self.owed -= 0;' frame
-codec_control advance 'self.local_limit.max(limit)' 'limit' frame
+codec_control Codec::advance 'self.local_limit.max(limit)' 'limit' frame
 codec_control decode '*limit = awaiting.take()' '*limit = (*awaiting)' frame
-codec_control commit 'self.output.extend_from_slice(&[ty, flags]);' 'self.output.extend_from_slice(&[flags, ty]);' frame 'assertion failed'
+codec_control Codec::commit 'self.output.extend_from_slice(&[ty, flags]);' 'self.output.extend_from_slice(&[flags, ty]);' frame 'assertion failed'
 codec_control zero_tail 'if data[i] != 0' 'if data[i] == 0' frame
-codec_control commit 'self.out_block = h.next_block();' 'self.out_block = None;' frame
-codec_control advance 'if !advance(&mut self.written, count,' 'if !advance(&mut self.written, 0,' frame 'assertion failed'
+codec_control Codec::commit 'self.out_block = h.next_block();' 'self.out_block = None;' frame
+codec_control Codec::advance 'if !advance(&mut self.written, count,' 'if !advance(&mut self.written, 0,' frame 'assertion failed'
 
 codec_control collect 'if !valid {' 'if valid {' frame
 codec_control checked_header 'if self.first && (h.ty != 4' 'if self.first && (h.ty == 4' frame
-codec_control receive 'flags: header.flags,' 'flags: 0,' frame
+codec_control Codec::receive 'flags: header.flags,' 'flags: 0,' frame
 codec_control valid_output '0 => 1 | PADDED,' '0 => 1 & PADDED,' frame
 codec_control valid_output '1 => 1 | END_HEADERS' '1 => 1 & END_HEADERS' frame
 codec_control valid_output 'END_HEADERS | PADDED' 'END_HEADERS & PADDED' frame
