@@ -59,8 +59,8 @@ const LOOK_AT_EVENTS: u32 = 64;
 /// One bit for each in a word. `Duty` needs the same.
 const MOST_WORKERS: usize = 64;
 const LOOK_AFTER: Duration = Duration::from_micros(50);
-/// Two observations of the same awake turn trigger help.
-const WATCH: Duration = Duration::from_micros(400);
+/// Diagnostic control only: no lookout or callback threads.
+const WATCH: Option<Duration> = None;
 /// How often in a row the slot for the latest wake is served first.
 #[cfg(feature = "wake-slot")]
 const STREAK: u8 = 3;
@@ -1406,7 +1406,7 @@ impl Builder {
     pub fn new(workers: usize) -> Self {
         Self {
             workers,
-            watch: Some(WATCH),
+            watch: WATCH,
             haul: HAUL,
             batch: BATCH,
             limit: None,
@@ -1421,7 +1421,7 @@ impl Builder {
         self
     }
 
-    /// How often the lookout samples workers, 400 µs by default. Tests use None, so that it
+    /// How often the lookout samples workers. Tests use None, so that it
     /// cannot hide a lost wake.
     pub fn watch(mut self, every: Option<Duration>) -> Self {
         self.watch = every;

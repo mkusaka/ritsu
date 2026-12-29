@@ -235,6 +235,7 @@ row itself only when new evidence confirms or refines it.
 | 0201 | 2026-12-29 | Rest on the first all-asleep scan and re-arm from the first worker out | open | At 5,000 singles/s the prior Linux screen saw 0.485 and 0.493 returns/reply; one movable alarm per rest could cover several turns without extending the 400 µs sampling interval (inferred). | [screen](lookout-light-load.md) |
 | 0202 | 2026-12-29 | Serialize lookout rest with delivery and cap overflowing intervals at 100 years | open | In Loom a second worker saw 0 requests before its callback after an early clear, and adding the maximum duration panicked on the scan path. | [model](lookout-light-load.md#reading-the-screen) |
 | 0203 | 2026-12-29 | Stop delivery after popping the last callback without locking again | open | An isolated reply takes 3 pending queue locks; checking emptiness before unlock saves 1 without hiding the rest of a batch from helpers (inferred). | [screen](light-load-cpu.md) |
+| 0204 | 2026-12-30 | Price rescue with a no-helper control, never for service | open | Removing 3 threads cost 0.817 of an older prototype at 5k; repeat to include changes in worker cost. | [rules](price-of-help.md) |
 
 ## Sources that disagree
 

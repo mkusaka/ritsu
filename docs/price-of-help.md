@@ -1,0 +1,64 @@
+# What does help behind a blocked worker cost?
+
+Diagnostic only. In x64 run 52554834200 the prototype cost 1.50 and 1.48
+Tokios per reply on the two 5k singles. Removing both helper kinds once
+cost [0.817 of unchanged](light-load-cpu.md) on the 1,000-connection cell.
+That was another scheduler. Subtracting watcher CPU assumes unchanged
+worker costs; sleep, migration and network costs could change too.
+
+## Arms
+
+Compare Ritsu, Tokio, unchanged `proto-lazy+9419c860` and its identical
+`@h32` duplicate, then 700, 2000 and 5000 µs and no helpers. Archive each
+build with the same server and probe. No helpers disables the lookout and
+both callback threads via the existing disabled-watch path. Traffic and
+idle only: it can strand work indefinitely. It must never ship.
+
+At each due inspection OR every awake owner's nonempty movable hint into
+help, even on a changed turn. Ring a sleeper and retry each interval;
+the victim lock, not the hint, grants work. Keep two unchanged observations
+for I/O and earlier timer deadlines. No catch-up ticks. Unlike continuous
+polling, stop after all sleep and 50 ms without observed turns: ten of the
+slowest ticks, long enough to bridge 200 µs arrivals and short bursts.
+Sample turns even for sleepers. Only the first departure from rest requests
+an alarm or interrupt; retain the [serialized recheck](lookout-light-load.md).
+Like [Go 1.24 sysmon](https://github.com/golang/go/blob/go1.24.0/src/runtime/proc.go),
+rest needs a wake path; an awake blocked worker here still needs inspection.
+
+## Rules fixed before timing
+
+Official stable 1.101.0, Ubuntu 24.04 x64 and ARM64 separately, three
+hosts each, two server workers on two CPUs, two other CPUs for clients.
+Rotate arms in five paired rounds per host, 500 ms warmup and 10 s windows.
+Record revisions, environment, raw rounds and failures. No local timings.
+
+- `single-5000-64` and `single-5000` are co-primary. Also report
+  `single-20000-64`, `paced-64`, `even-paced`. Record server CPU µs/reply,
+  replies/s and p50/p99/p99.9. Reject failed, incomplete, zero-reply,
+  unequal-load or single-client p99 launch lag >100 µs samples.
+- Idle: keep a socket open after one echo; measure process CPU ms/s after
+  warmup. Require no periodic looks after settling (counter test). Report
+  absolute idle differences when a denominator is zero, not a speedup.
+- Rescue: for each watched prototype use the two-worker `probe rescue`
+  lone child behind a blocking parent, 500 starts per round, untraced p99
+  in µs. Separately require ≥98% looks and ≤2% calls in the counter probe;
+  failed attribution invalidates the cell. No rescue ratio to unlike APIs.
+  Mark p99 >1 ms as missing service. Both slow arms risk the Linux ignored
+  `deadlines::lone_task_help` assertion (2 ms; 2 ms leaves no margin, 5 ms
+  exceeds it). Keep socket/timer callback maxima ≤20 ms. Not OS bounds.
+- Per metric require ≥3 valid matched rounds per host; median paired ratios
+  within host then median of hosts. Show all hosts, both reference ratios
+  and ratios to unchanged. Duplicate/unchanged outside [0.97,1.03] on any
+  host, missing data or failed checks make that comparison inconclusive.
+  For idle use absolute values and require duplicate gap ≤0.1 ms/s.
+
+## Reading the curve
+
+Pair CPU/reply with help p99 at each cadence. Slower scans buying >3% CPU
+per step but worse help on both primary cells and architectures support a
+cadence cost; flat CPU within 3% despite increasing help delay argues
+against it. A >3% drop only without helpers implicates the combined path,
+not watcher CPU alone. If even that arm exceeds 1.03 of the better reference,
+removal alone misses parity. Mixed results stay cell-specific. Flag p99
+above unchanged, CPU or p99 above 1.03 of either reference, or extra idle
+CPU >0.1 ms/s. No adoption decision or change to the service target.
