@@ -4,21 +4,20 @@
 
 The unit of proof matters: a proved transition does not verify the caller.
 The last column gives the consequence of failure, not a finding.
-For the whole-parser pass, check the packed representation and field folds
-on the same bytes, then maintain the scanner invariants across calls.
-Separate wire debits from prefix storage and reservation. Check serialization
-against the same representation, including index safety at every step.
-Allocator capacity and clock behavior are not Verus claims.
+The framing root checks the production loops against folds over raw bytes.
+A split may change the number or size of data events, not their concatenation.
+The start-line callback, application-built headers, allocator and clock have
+explicit boundaries below.
 
 | Property | Production functions | Evidence and open work (obstacle → next step) | Peer impact |
 | --- | --- | --- | --- |
-| Exactly one RFC 9112 §6 length rule; reject CL+TE, unequal lengths, unknown or repeated codings | `request_framing`, `response_framing`, `declared_framing`, `content_length` | Proved on packed entries through `declared`, including normalization and the last raw field in `collected_decision`. Version and method/status selection are source checked. **Open:** full head-to-record correspondence across calls. | Smuggle a second request or misattribute a response |
-| Reject bare CR/LF, obs-fold and whitespace before the colon | `scan_line`, `push_header`, `Incoming::push` | Proved line transitions, first colon and field count, nonempty token alphabet, text validation, trimming and installation of a collected line. `collect::push` preserves every prior entry. | Hide a framing field |
-| Same end and untouched suffix for every split | `Head::read_head`, `ChunkedDecoder::decode`, `step`, `BodyDecoder::decode` | Proved one line, body window and chunk witnesses; tested messages. **Open:** buffer reset and error latching cross calls → induct on consumed bytes with pending CR, remaining data, terminal and failed states. | Consume the next message or replay payload as a head |
-| No chunk overflow; bounded extensions and trailers | `chunk_prefix`, `chunk_size`, `extension_total`, `step` | Proved numeric and checked-add bounds; tested limits. **Open:** quoted escapes and trailer counters live outside those folds → prove extension cursor progress and a debit for every trailer byte including CRLF. | Truncate a body or exhaust resources |
-| No panic; bounded retention | `read_head`, `Incoming::target`, `head_size`, `Incoming::push`, `step` | Tested; scanner preconditions assumed. **Open:** packed offsets include metadata and reservation estimates precede parsing → relate offsets to wire totals at each open/truncate and bound reservation separately from accepted bytes. | Stop service or force excessive allocation |
-| No injected line or second message | `fields`, `write_head`, `encode_last_chunk` | Proved `is_text`, `write_field` and length/chunk writes; tested full heads. **Open:** packed iteration and generated fields lack contracts → preserve the single-line invariant through `raw`, start, Date and Connection writes. | Split a response |
-| Parse back the same fields and framing | `encode_request`, `encode_response`, both head parsers | Proved numeral round trip; tested heads. **Open:** parsing trims OWS and checks authority, limits and method context → specify normalized fields and admissible inputs, then compose field decoding with the length decision. | Change routing or body boundaries |
+| Exactly one RFC 9112 §6 length rule; reject CL+TE, unequal lengths, unknown or repeated codings | `request_framing`, `response_framing`, `declared_framing`, `content_length` | `wire_decision` proves the acceptance conditions from the raw scan through ordered records and `declared`. Version, request default and response exceptions are source checked. | Smuggle a second request or misattribute a response |
+| Reject bare CR/LF, obs-fold and whitespace before the colon | `scan_line`, `push_header`, `Incoming::commit_field` | Proved exact line and field decisions, including error order, token alphabet, trimming, count and preservation of prior entries. | Hide a framing field |
+| Same end and untouched suffix for every split | `Head::read_head`, `ChunkedDecoder::decode`, `step`, `BodyDecoder::decode` | `scanned` and `split_head` prove head prefix, result or error. `split_chunks`, `payload` and `resumed` prove the chunk stream including trailers. `plain_split` compares fixed and EOF reads. Errors latch; the head result assumes a deterministic start callback. | Consume the next message or replay payload as a head |
+| No chunk overflow; bounded extensions and trailers | `chunk_prefix`, `chunk_size`, `extension_total`, `step` | Proved checked sizes, exact extension grammar including quoted pairs, cumulative extension quota, per-byte trailer quota including CRLF, field limits and forbidden names. | Truncate a body or exhaust resources |
+| No panic; bounded retention | `read_head`, `Incoming::target`, `head_size`, `Incoming::commit_field`, `step` | Proved index, progress and logical storage bounds under the representation invariants, positive body quota and successful allocation. Reservation is bounded separately; allocator capacity is not. | Stop service or force excessive allocation |
+| No injected line or second message | `fields`, `write_head`, `encode_last_chunk` | Proved exact output or unchanged buffer on rejection, no application CL/TE, and one final blank under the start, field and Date contracts. The outer trailer adapter is tested. | Split a response |
+| Parse back the same fields and framing | `encode_request`, `encode_response`, both head parsers | The wire round trip checks normalized records and the selected HTTP/1.1 length rule. **Open:** concrete method, target, Host and status conversions use unsupported UTF-8, split and slice-pattern operations. Public API round trips are tested. | Change routing or body boundaries |
 | Bulk and scalar paths agree | `copy_plain`, `scan_line` | Proved by `bulk` and scanner refinement; controls in `sync-control.sh`. | Split-dependent line boundaries |
 
 Responses to HEAD, 1xx/204/304 and successful CONNECT take precedence over
@@ -31,19 +30,37 @@ streams. No claim here covers their behavior.
 
 ## Feasibility and trust boundary
 
-The current Verus toolchain can check the byte decision used by the line
-reader, equivalence across arbitrary input splits for that decision sequence,
-bounded body consumption, checked numeric accumulation and the decision
-between a declared length and transfer coding. These are pure transitions.
-The proof uses code executed by the protocol implementation. The encoder
-shares the byte classifier used for validated header values.
+The head invariant starts with an empty buffer or a state returned by a
+successful partial call. It tracks the pending CR, start result, bytes debited,
+complete fields, current line and offset of the open slot. A completed head
+stops the fold. The decoder invariant tracks size, payload remainder, both
+delimiter states, extension and trailer totals, trailer records and failure.
+Each production call refines the fold on its consumed prefix. The split lemmas
+compose those prefixes, so a terminal or failed stream cannot resume scanning.
+Only a successful head is reusable.
 
-The parser also uses UTF-8 conversion, header iteration, tokenization,
-mutable collection management and formatting from the standard library.
-End-to-end equivalence of the entire client and server, including these
-operations, is outside the initial proof. Exercise actual parser and encoder
-paths with split-point, invalid input, sentinel suffix and round-trip tests.
-A proof of a single line must not be reported as a proof of complete HTTP.
+The scanner assumes a total start-line function with the same result for
+equal bytes. It does not assume that the line succeeds. For the reverse
+direction, the start bytes must be nonempty and free of line breaks before
+their CRLF, and accepted in the intended method, status and authority context.
+The [round-trip client](../crates/ritsu-http-proto/proofs/support/http_roundtrip.rs)
+requires a valid packed list of token names and text values, a Date callback
+that only appends text, and room for the emitted head, field widths and counts,
+including generated fields and 12-byte prefixes. It compares fields in order
+with outer whitespace removed. An omitted length stays omitted before request,
+response and tunnel policy. This is not a proof of Host validation or of
+application header editing, the system clock or the transport.
+
+The proof bounds live bytes of the scanner buffer, not spare capacity or
+caller-owned input. A head uses at most its wire debit plus 12 bytes per
+committed field and one open slot. Trailers satisfy the analogous bound;
+the size line has its own limit. Initial sizing examines at most the remaining
+head budget and requests at most that budget plus 12 times the field limit
+plus one slot, capped at `isize::MAX`. Previously, offering 4,096 bytes
+against a 64-byte budget reserved 4,096 bytes before the first rejection.
+`reservation_respects_head_budget` also checks empty input. The standard
+`reserve_exact` call has no contract on this pin; allocation success and
+preservation of vector contents remain assumptions, as do empty defaults.
 
 ## Shared code and evidence
 
@@ -61,7 +78,8 @@ and bounded body consumer call these functions directly.
   would do the same, so the contract of the loop did not change.
   A received line is collected behind the fields before it. The caller adds
   the start of the line to its limit, so the scanner sees a longer line with
-  an equally larger limit. That step is not part of the proof.
+  an equally larger limit. `scanned` projects the absolute scan back to the
+  open line, including saturation of the adjusted limit.
   The total head budget limits that scan. A blank line after the start
   terminates the head, including when its CR arrived separately. The
   witness checks the exact one- or two-byte suffix consumption.
@@ -151,7 +169,7 @@ check and transfer-presence flag.
 
 ### From a collected line to the decision
 
-`collect::push` starts with any valid packed prefix, a 12-byte open slot and
+`collect::commit_field` starts with any valid packed prefix, a 12-byte open slot and
 one complete line. On success the old sequence gains exactly its token name
 and trimmed value, in order. `record` checks the three stored lengths and
 `append_fields` proves by induction that adding an entry does not change
@@ -198,7 +216,8 @@ digits. The prefix contract bounds the consumed index and checks
 the mathematical value of the scanned bytes. For an emitted size,
 encoded_size requires that the whole line is scanned. Separate tests
 exercise overflow, leading zeros, quoted semicolons and permanent
-error precedence. Quoted extension grammar remains outside the fold.
+error precedence. The [extension parser](../crates/ritsu-http-proto/src/extensions.rs)
+checks the remainder against a terminating token and quoted-pair grammar.
 No throughput claim follows from eliminating the preliminary scan.
 
 The delimited_size client takes the first semicolon index or the end

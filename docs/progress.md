@@ -2954,3 +2954,22 @@ Stable 1.101.0 on macOS arm64, `cargo +stable test --locked`:
 
 Next: can a generation check [replace the subscription retry](http2-cpu.md#next-experiment-not-implemented)
 without adding more work than one receive costs?
+
+## 2026-12-30 — HTTP/1 wire boundaries across calls
+
+The [HTTP/1 obligations](http-framing.md#http1-obligations) now distinguish
+production scanner proofs from the outer protocol adapters. `head_size`
+used the offered slice to reserve 4,096 bytes despite a 64-byte head limit.
+It now sizes from the remaining budget plus bounded field prefixes. The
+one-buffer test for a complete head still passes.
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/{framing,packed,field_line}.rs`
+checks the shared code. Head and chunk folds preserve the wire debit across
+splits; the encoder client reads back the normalized fields and framing with
+an arbitrary suffix. This assumes a deterministic start-line callback,
+validated application fields, a text-only Date and successful allocation.
+`cargo +stable test --locked -p ritsu-http-proto --test proto --test chunk_boundary --test corpus --test properties`
+passed 28 tests, including the public API paths and stored fuzz inputs.
+
+Next: can the concrete start-line and Host checks be verified without
+replacing the standard UTF-8 and IPv6 parsers?
