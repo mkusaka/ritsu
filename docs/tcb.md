@@ -35,6 +35,14 @@ logic or generated code. Inspect safety comments on every change.
 [Shared specifications](../crates/verus-memory/proofs/support/std_specs.rs)
 supplement vstd, not the runtime. The assumptions are restricted to std:
 
+- Checked `str::from_utf8` accepts exactly `vstd::utf8::valid_utf8` and
+  preserves the bytes. `Utf8Error::valid_up_to` gives the longest complete
+  prefix. `error_len().is_some()` means no suffix repairs the input; otherwise
+  at most three bytes remain. The value of a present error length is unused.
+  `cargo +stable test --release --locked -p verus-memory --test checked_utf8`
+  compares all 4,311,810,305 strings of zero to four bytes against RFC 3629
+  byte ranges (debug checks through two). This tests std, not the equivalence
+  of the recognizer to vstd or the contract on longer inputs.
 - Normal consumption or drop of `VecDeque::drain` and `Vec::drain` removes
   exactly the range. The deque iterator is finite: each yielded item
   decreases its remaining length. `Extend` appends in iterator order for vectors and
