@@ -23,6 +23,31 @@ pub(super) fn account(received: &mut u64, added: u64, remaining: u64, limit: Opt
     }
 }
 
+/// The handler either returns its one connection or takes it out of HTTP.
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) enum Slot<T> {
+    Lent,
+    Returned(T),
+    Taken,
+}
+
+impl<T> Slot<T> {
+    #[cfg_attr(verus_only, verus_spec(
+        requires *old(self) == Slot::Lent, value != Slot::Lent,
+        ensures *final(self) == value,
+    ))]
+    pub(super) fn settle(&mut self, value: Self) {
+        *self = value;
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == *old(self), *final(self) == Slot::Lent))]
+    pub(super) fn collect(&mut self) -> Self {
+        let mut slot = Self::Lent;
+        std::mem::swap(self, &mut slot);
+        slot
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) enum Sending {

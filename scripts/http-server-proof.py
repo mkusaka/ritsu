@@ -3,6 +3,8 @@ from proof_inputs import reached
 from wrong_rules import ROOT, refuse
 
 SERVER = [
+    ("lose the returned connection", "*self = value;", "*self = Self::Taken;"),
+    ("report a transfer twice", "let mut slot = Self::Lent;", "let mut slot = Self::Taken;"),
     ("reset rate credit on overflow", "before.saturating_add(added)", "before.wrapping_add(added)"),
     ("ignore announced length", "&& remaining <= max - *received,", ","),
     ("forgive a body counter overflow", "&& added <= max - before &&", "&& *received <= max &&"),

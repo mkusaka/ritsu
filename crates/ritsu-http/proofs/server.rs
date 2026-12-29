@@ -63,6 +63,28 @@ fn output(mut head: Vec<u8>, mut sent: usize, tail: &[u8], counts: &[usize], flu
     true
 }
 
+// Each Exchange owns one settlement. Any number of checks can precede
+// it; after collection even a late notification cannot duplicate a core.
+fn handoff<T>(value: Slot<T>, mut checks: usize) -> (out: Slot<T>)
+    requires value != Slot::Lent,
+    ensures out == value,
+{
+    let mut slot = Slot::Lent;
+    while checks != 0
+        invariant slot == Slot::Lent,
+        decreases checks,
+    {
+        let early = slot.collect();
+        assert(early == Slot::Lent);
+        checks -= 1;
+    }
+    slot.settle(value);
+    let result = slot.collect();
+    let late = slot.collect();
+    assert(late == Slot::Lent);
+    result
+}
+
 // Inputs to successive synchronous calls. A cancelled connection, failed
 // decoder or taken stream ends the prefix. A dropped read may resume.
 #[derive(Clone, Copy)]

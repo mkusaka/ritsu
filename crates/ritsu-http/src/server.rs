@@ -213,7 +213,7 @@ impl Response {
     }
 }
 
-use crate::server_steps::{self as steps, Next, Route, Sending, Write};
+use crate::server_steps::{self as steps, Next, Route, Sending, Slot, Write};
 
 /// Connection state lent to the handler for one exchange.
 struct Core<S> {
@@ -634,28 +634,21 @@ fn a_chunk_across_the_counter_limit_cannot_reopen_the_body_budget() {
     assert!(!core.keep_alive);
 }
 
-enum Slot<S> {
-    Lent,
-    Returned(Box<Core<S>>),
-    /// The stream left HTTP and will not come back.
-    Taken,
-}
-
 /// Where a finished exchange leaves the connection state.
 struct Desk<S> {
-    core: Mutex<Slot<S>>,
+    core: Mutex<Slot<Box<Core<S>>>>,
     returned: Notify,
 }
 impl<S> Desk<S> {
-    fn settle(&self, slot: Slot<S>) {
-        *self.core.lock().unwrap() = slot;
+    fn settle(&self, slot: Slot<Box<Core<S>>>) {
+        self.core.lock().unwrap().settle(slot);
         self.returned.notify_one();
     }
 
     /// Wait for the exchange to end. None if it took the stream.
     async fn collect(&self) -> Option<Box<Core<S>>> {
         loop {
-            let slot = std::mem::replace(&mut *self.core.lock().unwrap(), Slot::Lent);
+            let slot = self.core.lock().unwrap().collect();
             match slot {
                 Slot::Returned(core) => return Some(core),
                 Slot::Taken => return None,
