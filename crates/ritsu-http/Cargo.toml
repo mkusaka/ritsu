@@ -6,6 +6,9 @@ license = "MIT OR Apache-2.0"
 publish = false
 description = "HTTP/1.1 server and client over Ritsu byte streams"
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
+
 [dependencies]
 ritsu = { path = "../ritsu" }
 # The parser and encoder, shared with ritsu-ws.
