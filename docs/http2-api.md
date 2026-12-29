@@ -113,7 +113,9 @@ The cost is an explicit finish and runtime checks for invalid call order.
   still have the whole piece queued. Like yielding a body frame to hyper
   1.13.1, acceptance does not imply peer consumption. Unlike a returned body,
   the handler explicitly awaits the final local flush in `finish`,
-  `finish_with_trailers` or `respond`. There is no separate flush method.
+  `finish_with_trailers` or `respond`. A successful flush through the end
+  of this stream's final frame suffices even when the next stream's frame
+  is blocked. There is no separate flush method.
 - H2 allows two waiting nonfinal commands (head plus first piece, or two
   pieces), one active command and one terminal slot. At 8 KiB each this
   bounds retained payload per stream to 32 KiB even with trailers, and
@@ -157,6 +159,79 @@ turns, direct child polls, wakes, mailbox locks, payload boxes and transport
 writes. Aim for one write per output turn and one wake per waiting child;
 reject any loss of a receipt, reset, budget, deadline or turn bound. A cohort
 is not the closed-loop benchmark; use the native screen for performance.
+
+`cargo +stable test --locked -p ritsu-http --features unstable-h2 --lib
+hundred_ready_replies -- --nocapture` compares the single-stream batch
+(`86147cc6`) with sharing the batch across streams. For the original control,
+the same cohort drove the `9456fa1d` production driver, mailbox, slot and
+wire sources with the current frame crate through its original `send` API.
+All 300 frames were checked in every arm. For 100 replies, the original
+needed **300 writes, 400 child polls and 300 child wakes**; gathering takes
+**10 writes, 200 child polls and 100 child wakes**. Both used 61 driver
+turns and 200 payload boxes. This is an in-memory transport, not a TCP trace.
+The incremental change from `86147cc6`, per reply:
+
+| Operation | Before | Shared |
+| --- | ---: | ---: |
+| Transport writes | 1.09 | 0.10 |
+| Driver polls (explicit turns) | 0.61 | 0.61 |
+| Response future polls | 2.98 | 2.00 |
+| Child waker calls | 1.98 | 1.00 |
+| Driver waker calls on initial publication | 0.01 | 0.01 |
+| Calls to notify the driver, including retirement | 6.00 | 0.11 |
+| Mailbox mutex acquisitions | 72.49 | 13.00 |
+| Nonempty command allocations | 2 | 2 |
+
+One read, 50 admission turns (two blocks each), ten output turns (32 frames
+at most) and one cleanup turn. The harness joins the tasks handing off the
+endpoints, registers one driver waiter for the burst and polls the response
+futures again only on wake. It checks all 300 frames and both ledgers. The
+old frame cap split nine replies; their last DATA needed another write.
+Now a turn encodes ready siblings directly into the same bounded buffer.
+No waiting to fill it and no second copy for gathering. The original body
+copy into an owned command and one into the codec remain. The driver still
+scans live records but locks only changed
+mailboxes or expired streams. Each producer marks its mailbox before a
+release swap on the connection flag. Clearing it with acquire before the
+scan observes those publications; a later publisher owes a new notification.
+Only a waiting producer needs a space wake. A finish waiter needs just its
+receipt or cancellation. These are replay counts, not task scheduling,
+allocator or syscall traces. Excluded: runtime and Notify internals, setup,
+HPACK scratch, wire buffer growth and TLS records. The inline queue adds no
+allocation; the retained wire buffer grows geometrically up to its allowance.
+
+**Reject a shared receipt.** It held up nine completed replies when the
+transport blocked on the tenth. Keep each terminal byte offset on its
+existing stream record (at most 32 ends in one batch). Count all bytes,
+including the initial settings and frame headers. The committed frontier
+advances at selection, but the flushed frontier advances only on successful
+flush, to committed bytes minus the immutable unwritten suffix. Never append
+after partial progress. Release only ends at or below this frontier. A reset
+invalidates its own unflushed receipt even if the protocol has retired its ID;
+it must not splice out bytes or refund committed credit. The tests stop one
+byte before and exactly at ends one and nine, hold the next write pending,
+reset a middle stream and fail a flush. These are not proofs of the mapping.
+
+**Prior art.** [h2 0.4.21](https://docs.rs/crate/h2/0.4.21/source/src/codec/framed_write.rs)
+and [tokio-util 0.7.20](https://docs.rs/crate/tokio-util/0.7.20/source/src/codec/framed_impl.rs)
+buffer small frames before flushing. Keep that idea but not chained large
+payloads: partial writes and rustls 0.23.49 record buffering still need an
+owned suffix. [hyper 1.13.1](https://docs.rs/crate/hyper/1.13.1/source/src/proto/h2/mod.rs)
+waits for actual data before reserving credit (issue 4003); likewise debit
+only on selection. Tokio 1.55.0 Notify and smol's async-executor 1.14.1
+coalesce signals; as in async-task 4.8.0, even a redundant publication must
+synchronize. Keep our single waiter and mailbox lock rather than adding a
+channel. The h2 reset and missed-wake fixes, Tokio's waker replacement test
+and async-channel 2.5.0's close-wakes-sender test motivate checking reset,
+changed waiters and timeout with accepted bytes. No scheduler or I/O changes.
+
+**Broken pipe attribution.** In `9456fa1d`, `perf/receive/src/bin/h2bench.rs:168`
+unwraps the **Tokio server** result. The hyper-on-Ritsu call is at 181 and
+native enters `serve_requests` at 195 or 211. The client checks every body,
+waits at `done`, then aborts connection drivers before dropping senders. A
+late server write can therefore race teardown; a client driver that already
+finished fails the sample. The reported line excludes native, but without
+barrier-correlated logs it cannot date the three failures within that arm.
 
 ## Connection memory
 

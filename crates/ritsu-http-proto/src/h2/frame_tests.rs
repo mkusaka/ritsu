@@ -321,18 +321,19 @@ fn output_requires_zero_reserved_bits_and_padding() {
 #[test]
 fn batch_respects_settings_size_and_partial_writes() {
     let mut c = Codec::new();
-    assert_eq!(c.append_data(1, true, &[]), Err(SendError::Busy));
+    assert_eq!(c.append(0, 1, 1, &[]), Err(SendError::Busy));
     assert!(c.advance(c.pending().len()));
     c.send(1, 4, 1, b"x").unwrap();
-    assert_eq!(c.append_data(0, false, b"a"), Err(SendError::Invalid));
+    assert_eq!(c.append(4, 1, 0, &[]), Err(SendError::Invalid));
+    assert_eq!(c.append(0, 0, 0, b"a"), Err(SendError::Invalid));
     assert_eq!(c.pending(), wire(1, 4, 1, b"x"));
-    c.append_data(1, false, &[7; 16384 - 10]).unwrap();
+    c.append(0, 0, 1, &[7; 16384 - 10]).unwrap();
     assert_eq!(c.pending().len(), 16384 + 9);
-    assert_eq!(c.append_data(1, true, &[]), Err(SendError::Busy));
+    assert_eq!(c.append(0, 1, 1, &[]), Err(SendError::Busy));
     assert!(c.advance(c.pending().len()));
     c.send(1, 4, 3, b"y").unwrap();
     assert!(c.advance(1));
-    assert_eq!(c.append_data(3, true, &[]), Err(SendError::Busy));
+    assert_eq!(c.append(0, 1, 3, &[]), Err(SendError::Busy));
     assert_eq!(c.pending(), &wire(1, 4, 3, b"y")[1..]);
 }
 

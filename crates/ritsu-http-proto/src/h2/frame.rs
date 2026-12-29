@@ -421,7 +421,10 @@ impl Codec {
             return Err(SendError::Invalid);
         }
         let [a, b, c, d] = (limit as u32).to_be_bytes();
-        self.commit(4, 0, 0, &[0, 5, a, b, c, d])?;
+        if !self.pending().is_empty() {
+            return Err(SendError::Busy);
+        }
+        self.encode_frame(4, 0, 0, &[0, 5, a, b, c, d])?;
         self.sending = Some(limit);
         Ok(())
     }
@@ -431,33 +434,33 @@ impl Codec {
     /// stream legality, flow control and the order of ACKs after applying changes.
     /// A failed call does not replace the pending bytes.
     pub fn send(&mut self, ty: u8, flags: u8, stream: u32, data: &[u8]) -> Result<(), SendError> {
-        if ty == 4 && (flags != ACK || self.owed == 0) {
-            return Err(SendError::Invalid);
+        if !self.pending().is_empty() {
+            return Err(SendError::Busy);
         }
-        self.commit(ty, flags, stream, data)?;
-        if ty == 4 {
-            self.owed -= 1;
-        }
-        Ok(())
+        self.commit(ty, flags, stream, data)
     }
 
-    /// Add DATA to an unstarted batch, never to a partial write or local SETTINGS.
+    /// Add a frame to an unstarted batch, never to a partial write or local SETTINGS.
     /// As for `send`, the caller owns stream order and flow control.
-    pub fn append_data(&mut self, stream: u32, end: bool, data: &[u8]) -> Result<(), SendError> {
+    pub fn append(&mut self, ty: u8, flags: u8, stream: u32, data: &[u8]) -> Result<(), SendError> {
         if self.written != 0
             || self.sending.is_some()
             || self.output.len() + data.len() > settings::INITIAL
         {
             return Err(SendError::Busy);
         }
-        self.encode_frame(0, u8::from(end), stream, data)
+        self.commit(ty, flags, stream, data)
     }
 
     fn commit(&mut self, ty: u8, flags: u8, stream: u32, data: &[u8]) -> Result<(), SendError> {
-        if !self.pending().is_empty() {
-            return Err(SendError::Busy);
+        if ty == 4 && (flags != ACK || self.owed == 0) {
+            return Err(SendError::Invalid);
         }
-        self.encode_frame(ty, flags, stream, data)
+        self.encode_frame(ty, flags, stream, data)?;
+        if ty == 4 {
+            self.owed -= 1;
+        }
+        Ok(())
     }
 
     fn encode_frame(
@@ -484,7 +487,15 @@ impl Codec {
         if self.pending().is_empty() {
             self.output.clear();
         }
-        self.output.reserve_exact(HEADER + len);
+        // Grow small batches geometrically without doubling past the wire allowance.
+        let needed = self.output.len() + HEADER + len;
+        if needed > self.output.capacity() {
+            let target = needed
+                .next_power_of_two()
+                .min(settings::INITIAL + HEADER)
+                .max(needed);
+            self.output.reserve_exact(target - self.output.len());
+        }
         self.output
             .extend_from_slice(&(len as u32).to_be_bytes()[1..]);
         self.output.extend_from_slice(&[ty, flags]);

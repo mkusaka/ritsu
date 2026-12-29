@@ -3019,3 +3019,15 @@ progress, deadlines and charge release. The slot model checks only terminal
 publication and close, not queue progress or transport delivery. Next: run
 the [native screen](http2-measure.md) on both architectures and review the
 [acceptance contract](http2-api.md#handler-contract) before adoption.
+
+## 2026-12-30 — Share one HTTP/2 write across ready streams
+
+In the [100-stream replay](http2-api.md#one-hundred-ready-replies), 61 turns
+still cover admission, output and retirement. Compared with `86147cc6`,
+mailbox locks fell from 7,249 to 1,300, child wakes from 198 to 100 and
+transport writes from 109 to 10. A shared receipt withheld covered ends
+on short writes (0226); each stream now keeps its own terminal byte offset.
+The native cell 2 smoke completed 6,400 replies
+plain and over TLS with the client driver checks enabled. These tests do
+not establish a CPU saving or prove concurrent wake delivery. Decision
+0225 awaits a repeat without client saturation.

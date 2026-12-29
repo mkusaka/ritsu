@@ -160,8 +160,14 @@ fn full_stream_waits_while_sibling_finishes_then_expires() {
     });
     join(&rt, &mut d);
     d.turn(&mut cx(), 29999, &h).unwrap();
-    assert!(blocked.as_mut().poll(&mut cx()).is_pending());
+    let wake = Arc::new(Wakes::default());
+    let waker = wake.clone().into();
+    assert!(blocked
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(&waker))
+        .is_pending());
     d.turn(&mut cx(), 30000, &h).unwrap();
+    assert_eq!(wake.0.load(Relaxed), 1);
     assert_eq!(blocked.as_mut().poll(&mut cx()), Poll::Ready(Err(())));
     assert!(d
         .wire
@@ -184,6 +190,17 @@ impl std::task::Wake for Wakes {
 
 #[test]
 fn hundred_ready_replies() {
+    cohort(0);
+}
+
+#[test]
+fn short_batch_releases_only_covered_receipts() {
+    for ends in [1, 9] {
+        cohort(ends);
+    }
+}
+
+fn cohort(ends: usize) {
     let rt = Runtime::new(1, 128).unwrap();
     let server = Arc::new(Server::default());
     let mut io = Socket::default();
@@ -239,6 +256,29 @@ fn hundred_ready_replies() {
     assert_eq!(children.len(), 100);
     assert_eq!(driver.0.load(Relaxed), 1);
     assert!(ready.as_mut().poll(&mut cx()).is_ready());
+    if ends != 0 {
+        let notified = || {
+            children
+                .iter()
+                .map(|(_, w)| w.0.load(Relaxed))
+                .sum::<usize>()
+        };
+        d.wire.io.write = ends * (head.len() + 64 + 3 * 9) - 1;
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(notified(), ends - 1);
+        d.wire.io.write = 1;
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(d.wire.io.frames().len(), ends * 3);
+        assert_eq!(notified(), ends);
+        d.wire.io.write = 0;
+        let suffix = d.wire.codec.pending().to_vec();
+        assert!(!suffix.is_empty());
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(d.wire.codec.pending(), suffix);
+        assert_eq!(notified(), ends);
+        d.wire.io.write = PAGE + 9;
+        turns += 3;
+    }
     let mut wakes = 0;
     while !children.is_empty() {
         d.turn(&mut cx(), 0, &h).unwrap();
@@ -279,11 +319,98 @@ fn hundred_ready_replies() {
             ]
         );
     }
-    eprintln!("100 replies: writes={} driver_turns={turns} child_polls={polls} child_wakes={wakes} driver_wakes={} driver_signals={} mailbox_locks={} payload_boxes=200", d.wire.io.writes, driver.0.load(Relaxed), d.budget.signals.load(Relaxed), d.budget.locks.load(Relaxed));
+    assert_eq!((polls, wakes), (200, 100));
+    if ends == 0 {
+        let signals = d.budget.signals.load(Relaxed);
+        let locks = d.budget.locks.load(Relaxed);
+        eprintln!("100 replies: writes={} driver_turns={turns} child_polls={polls} child_wakes={wakes} driver_wakes={} driver_signals={signals} mailbox_locks={locks} payload_boxes=200", d.wire.io.writes, driver.0.load(Relaxed));
+        assert_eq!((d.wire.io.writes, turns), (10, 61));
+        assert!(signals <= 11 && locks <= 1300);
+    }
     assert_eq!(d.budget.output.load(Relaxed), 0);
     assert_eq!(d.budget.used.load(Relaxed), BASE);
     drop(d);
     assert_eq!(server.0.load(Relaxed), 0);
+}
+
+#[test]
+fn reset_middle_or_fail_flush_preserves_first_receipt() {
+    for fail in [false, true] {
+        let (rt, mut d, first, server) = replay(5);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = Arc::new(move |x| {
+            tx.send(x).unwrap();
+            async { Ok(()) }
+        });
+        let mut owners = vec![first];
+        for id in [3, 5] {
+            d.wire.io.frame(1, 5, id, GET);
+            d.turn(&mut cx(), 0, &h).unwrap();
+            join(&rt, &mut d);
+            owners.push(rx.try_recv().unwrap());
+        }
+        owners.iter_mut().for_each(accept);
+        let mut receipts: Vec<_> = owners
+            .iter()
+            .map(|x| Box::pin(x.send(false, true, &[])))
+            .collect();
+        for r in &mut receipts {
+            assert!(r.as_mut().poll(&mut cx()).is_pending());
+        }
+        d.wire.io.write = 3 * 9 + 1 + 5;
+        d.turn(&mut cx(), 0, &h).unwrap();
+        let first = d.wire.io.frames()[0].2;
+        let suffix = d.wire.codec.pending().to_vec();
+        assert_eq!(suffix.len(), 2 * d.wire.io.write);
+        let middle = u32::from_be_bytes(suffix[5..9].try_into().unwrap());
+        assert_ne!(first, middle);
+        for (id, r) in [1, 3, 5].into_iter().zip(&mut receipts) {
+            assert_eq!(
+                r.as_mut().poll(&mut cx()),
+                if id == first {
+                    Poll::Ready(Ok(()))
+                } else {
+                    Poll::Pending
+                }
+            );
+        }
+        d.wire.io.write = 0;
+        if !fail {
+            d.wire.io.frame(3, 0, middle, &8u32.to_be_bytes());
+        }
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(d.wire.codec.pending(), suffix);
+        d.wire.io.write = PAGE;
+        d.wire.io.fail_flush = fail;
+        let result = d.turn(&mut cx(), 0, &h);
+        assert_eq!(&d.wire.io.out[33..], suffix);
+        let budget = d.budget.clone();
+        let driver = if fail {
+            assert_eq!(result, Err(Error::Cancel));
+            assert!(d.wire.flushed < d.wire.selected);
+            drop(d);
+            None
+        } else {
+            result.unwrap();
+            Some(d)
+        };
+        for (id, mut r) in [1, 3, 5].into_iter().zip(receipts) {
+            if id != first {
+                assert_eq!(
+                    r.as_mut().poll(&mut cx()),
+                    Poll::Ready(if fail || id == middle {
+                        Err(())
+                    } else {
+                        Ok(())
+                    })
+                );
+            }
+        }
+        drop(owners);
+        assert_eq!(budget.output.load(Relaxed), 0);
+        drop((driver, budget));
+        assert_eq!(server.0.load(Relaxed), 0);
+    }
 }
 
 #[test]

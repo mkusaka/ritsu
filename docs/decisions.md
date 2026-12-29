@@ -256,6 +256,8 @@ row itself only when new evidence confirms or refines it.
 | 0222 | 2026-12-30 | Count concurrent HTTP/2 streams in the protocol, not by driver records | adopted | A flushed reply may still await join, so counting its receipt refused a replacement at 100 streams; reap up to two ready children per turn to match admission without exceeding 127 children. | [Regression](../crates/ritsu-http/src/h2/acceptance.rs) |
 | 0223 | 2026-12-30 | Skip the payload charge for empty HTTP/2 commands | adopted | The streaming finish retains zero bytes, so it needs the same receipt but none of the six budget counter updates or two reference count updates. | [Command](../crates/ritsu-http/src/h2/mail.rs) |
 | 0224 | 2026-12-30 | Accept bounded HTTP/2 writes before flush and batch ready DATA | open | Two waiting commands cut 64-byte replay waits from 3 to 1 and 1 MiB waits from 130 to 65. Keep the terminal receipt, 8 KiB DATA and bounded wire buffer; review CPU and p99 before adoption. | [Contract](http2-api.md#acceptance-experiment) |
+| 0225 | 2026-12-30 | Share HTTP/2 response batches and collect only changed mailboxes | open | At 100 ready streams, writes fell from 109 to 10 and mailbox locks from 7,249 to 1,300. Keep individual terminal byte offsets within the 32-frame cap; review saturation and tail latency. | [Cohort](http2-api.md#one-hundred-ready-replies) |
+| 0226 | 2026-12-30 | Use one flush receipt for a whole HTTP/2 batch | rejected | A partial flush can cover nine replies and stall on the tenth. Compare each terminal offset with the flushed prefix instead. | [Short flushes](http2-api.md#one-hundred-ready-replies) |
 
 ## Sources that disagree
 
