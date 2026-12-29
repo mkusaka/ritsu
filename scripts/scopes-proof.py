@@ -33,3 +33,11 @@ if __name__ == "__main__":
         ("leave two cleanup owners", "*held = None;", ""),
         ("forget the pair on drop", "pair.take()", "None"),
     ])
+    refuse(CORE, "src/slab.rs", "proofs/slab.rs", [
+        ("grow past the last place", "self.places() < limit", "self.places() <= limit"),
+        ("issue index zero on growth", 'return u32::try_from(self.entries.len() - 1).expect("too many entries");', 'return 0;'),
+        ("offer the live slot again", "self.free = next;", "self.free = Some(slot);"),
+        ("forget the rest of the free stack", "self.free = next;", "self.free = None;"),
+        ("free a different slot", "self.free = Some(slot);", "self.free = Some(0);"),
+        ("borrow the wrong payload", "match self.entries.get_mut(slot as usize)", "match self.entries.get_mut(0)"),
+    ])

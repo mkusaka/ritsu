@@ -21,7 +21,7 @@ An open row is not established by its tests. Paths refer to
 | Inherited work shares the right term; cancellation and waiter delivery happen once in order | `Scope::current`, `Limit::stop`, `Term::portion`, `Over::{poll,drop}`, `Rest::finish` | P waiter transfer and cursor, open through abort delivery; M `term_check`, T `scopes`, `scope_time` | A nested task evades its limit or a waiter never learns of expiry |
 | Supervisor terminates a run before restarting | `supervise::add_spawned`, `watch` | Open; T `supervise` | Two runs act on the same resource |
 | Exactly one result receiver or disposer, including detached and aborted tasks | `Handle::poll_member`, `JoinSet::add`, `TaskGroup::join_next`, `DetachOnDrop::drop` | Open; P separate [task and ready-set steps](proof-coverage.md#children-of-a-joinset), T `groups` | Lost or duplicated completion, payload retained indefinitely |
-| A slab never issues a live index twice | `Slab::{insert,remove,get,has_room}` | Open; T indirect `closing_check` | A stale removal or a new admission displaces another live task |
+| A slab never issues a live index twice | `Slab::{insert,remove,get,has_room}` | P insert/remove and mutable borrow under index bound; M `closing_check` indirectly | A stale removal or a new admission displaces another live task |
 
 ## Proof boundary
 
@@ -96,6 +96,24 @@ lock and stock paths must conserve free, reserved and live units, including
 bytes and blocking jobs. The same unproved callback and task-local boundary
 must supply the inherited limit inside nested `block_on` and across runtimes;
 there is no automatic tree of separately constructed scopes.
+
+## Slab: no live slot issued twice
+
+[Slab proof](../crates/ritsu-core-proto/proofs/slab.rs) checks the
+[actual vector and links](../crates/ritsu-core-proto/src/slab.rs). A ghost
+sequence lists exactly the free slots without duplicates, in push order.
+Every link points to the preceding slot and the head names the last one.
+Empty establishes it. Growth, reuse, removal (including misses) and mutable
+payload access preserve it. `insert` returns an index previously unoccupied,
+installs the supplied value and preserves every other lookup. `distinct`
+composes that operation with removal and replay while another slot stays live.
+Six controls include reissuing the head and losing the rest of the free list.
+
+The caller must keep the vector length representable as `u32` and have a
+hole or room to grow before inserting. A positive `has_room` suffices. The
+proof does not check that every caller does so, or that a caller cannot use
+a stale index **after** removal and reuse. `iter` and the separate shutdown
+proof's cardinality adapter are not part of this theorem.
 
 ## Cases from the pinned implementations
 
