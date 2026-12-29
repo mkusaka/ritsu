@@ -1105,7 +1105,7 @@ def report(options):
 def main():
     global WORKERS, PACED_WINDOW
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("group", choices=["counts", "micro", *SOCKETS, "plan", "report", "tighten",
+    parser.add_argument("group", choices=["counts", "micro", "overload", *SOCKETS, "plan", "report", "tighten",
                                           "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
@@ -1122,6 +1122,12 @@ def main():
     if unknown:
         parser.error(f"unknown runtimes: {', '.join(sorted(unknown))}")
     WORKERS, PACED_WINDOW = options.workers, options.window
+    if options.group == "overload":
+        from multicore.overload import rehearse
+        return rehearse(options, RUST)
+    if options.group == "compare" and options.root and list(options.root.rglob('overload.jsonl')):
+        from multicore.overload import compare_runs
+        return compare_runs(options.root)
     if options.group == "prototype-scaling":
         return prototype_scaling(options)
     if options.group == "prototype-counts":
