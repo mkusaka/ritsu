@@ -150,6 +150,40 @@ fn a_nested_block_on_keeps_the_tasks_going() {
 }
 
 #[test]
+fn a_waker_can_fire_while_and_after_its_executor_is_dropped() {
+    within(|| {
+        for _ in 0..if cfg!(miri) { 2 } else { 16 } {
+            let runtime = runtime(1);
+            let (tx, rx) = mpsc::channel();
+            let drops = Arc::new(AtomicUsize::new(0));
+            let guard = Count(drops.clone());
+            let task = runtime.spawn(async move {
+                spawn_local(poll_fn(move |cx| {
+                    let _ = &guard;
+                    tx.send(cx.waker().clone()).unwrap();
+                    Poll::<()>::Pending
+                }))
+                .detach();
+                pending::<()>().await
+            });
+            let waker = rx.recv_timeout(LIMIT).unwrap();
+            let start = std::sync::Barrier::new(2);
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    waker.wake_by_ref();
+                });
+                start.wait();
+                drop(runtime);
+            });
+            assert_eq!(drops.load(SeqCst), 1);
+            waker.wake();
+            assert_eq!(block_on(task), Err(JoinError::Cancelled));
+        }
+    });
+}
+
+#[test]
 fn dropping_the_runtime_destroys_every_future_once() {
     within(|| {
         for workers in [1, 3] {
