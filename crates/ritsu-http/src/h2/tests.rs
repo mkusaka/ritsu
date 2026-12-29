@@ -14,6 +14,9 @@ pub(super) struct Socket {
     /// The peer closes once it has seen the end of the output.
     ended: bool,
     reads: usize,
+    writes: usize,
+    fail_write: bool,
+    fail_flush: bool,
 }
 impl Default for Socket {
     fn default() -> Self {
@@ -25,6 +28,9 @@ impl Default for Socket {
             flush: true,
             ended: false,
             reads: 0,
+            writes: 0,
+            fail_write: false,
+            fail_flush: false,
         }
     }
 }
@@ -79,6 +85,10 @@ impl PollWrite for Socket {
         _: &mut Context<'_>,
         src: &[u8],
     ) -> Poll<io::Result<usize>> {
+        self.writes += 1;
+        if self.fail_write {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
         if self.write == 0 {
             return Poll::Pending;
         }
@@ -95,7 +105,9 @@ impl PollWrite for Socket {
         self.poll_write(s, c, &v[0])
     }
     fn poll_flush(&mut self, _: &mut PollState, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.flush {
+        if self.fail_flush {
+            Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+        } else if self.flush {
             Poll::Ready(Ok(()))
         } else {
             Poll::Pending

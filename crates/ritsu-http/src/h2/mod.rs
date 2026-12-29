@@ -31,6 +31,7 @@ struct Wire<S> {
     controls: VecDeque<Action<'static>>,
     initial: bool,
     dirty: bool,
+    // Absolute byte frontiers, including the server preface and frame headers.
     selected: u64,
     flushed: u64,
     terminal: bool,
@@ -38,10 +39,12 @@ struct Wire<S> {
 
 impl<S: PollRead + PollWrite> Wire<S> {
     fn new(io: S) -> Self {
+        let codec = Codec::new();
         Self {
             io,
             state: PollState::new(),
-            codec: Codec::new(),
+            selected: codec.pending().len() as u64,
+            codec,
             buf: vec![0; PAGE].into_boxed_slice(),
             pos: 0,
             end: 0,
@@ -50,7 +53,6 @@ impl<S: PollRead + PollWrite> Wire<S> {
             controls: VecDeque::with_capacity(128),
             initial: true,
             dirty: false,
-            selected: 1,
             flushed: 0,
             terminal: false,
         }
@@ -106,10 +108,16 @@ impl<S: PollRead + PollWrite> Wire<S> {
     }
 
     fn send(&mut self, ty: u8, flags: u8, id: u32, data: &[u8]) {
-        self.codec
-            .send(ty, flags, id, data)
-            .expect("reserved output");
-        self.selected += 1;
+        if self.codec.pending().is_empty() {
+            self.codec
+                .send(ty, flags, id, data)
+                .expect("reserved output");
+        } else {
+            self.codec
+                .append(ty, flags, id, data)
+                .expect("reserved batch");
+        }
+        self.selected += 9 + data.len() as u64;
     }
 
     fn control(&mut self, streams: &mut Streams) -> bool {
@@ -161,7 +169,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
                 Poll::Pending => return Ok(()),
                 Poll::Ready(Err(_)) => return Err(Error::Cancel),
                 Poll::Ready(Ok(())) => {
-                    self.flushed = self.selected - u64::from(partial);
+                    self.flushed = self.selected - self.codec.pending().len() as u64;
                     self.dirty = false;
                 }
             }

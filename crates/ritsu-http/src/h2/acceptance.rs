@@ -73,6 +73,9 @@ fn handed_off_endpoint_keeps_its_receipt_after_handler_join() {
     );
 }
 
+#[path = "pipeline.rs"]
+mod pipeline;
+
 #[test]
 fn d2_reset_in_same_read_even_across_a_turn() {
     let (_rt, mut d) = setup();

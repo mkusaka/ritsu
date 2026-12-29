@@ -41,10 +41,28 @@ struct Stream {
     child: Option<AbortHandle>,
     command: Option<Command>,
     offset: usize,
-    receipt: Option<(u64, bool)>,
+    receipt: Option<u64>,
     started: bool,
     finished: bool,
     expires: u64,
+}
+impl Stream {
+    fn load(
+        &mut self,
+        streams: &mut Streams,
+        (command, waiting): (Option<Command>, bool),
+    ) -> Result<(), Error> {
+        if let Some(cmd) = command {
+            if !cmd.headers && !streams.queue(self.key, cmd.bytes.len() as u32) {
+                return Err(FULL);
+            }
+            if waiting {
+                self.mail.changed.notify_one();
+            }
+            self.command = Some(cmd);
+        }
+        Ok(())
+    }
 }
 impl Drop for Stream {
     fn drop(&mut self) {
@@ -124,8 +142,14 @@ impl<S: PollRead + PollWrite> Driver<S> {
             } else {
                 None
             };
+            let reset = matches!(f.payload, Payload::Reset(_)).then_some(f.stream);
             let (action, fields) = self.streams.receive(f, charge.is_some())?;
             match action {
+                Action::None if reset.is_some() => {
+                    // The protocol can retire the ID at selection, before the terminal flush.
+                    self.live
+                        .retain(|s| Some(s.key.id()) != reset || s.receipt.is_none());
+                }
                 Action::None | Action::GoAway(..) => (),
                 Action::Pong(b) => self.wire.controls.push_back(Action::Pong(b)),
                 Action::Ack => self.wire.controls.push_back(Action::Ack),
@@ -163,7 +187,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 }
                 Action::Data(key, _, _) | Action::Trailers(key) => {
                     let s = self.live.iter().find(|s| s.key == key).unwrap();
-                    let mut state = s.mail.state.lock().unwrap();
+                    let mut state = s.mail.lock();
                     if let Action::Data(_, b, end) = action {
                         if state.push(&self.budget, b, end).is_err() {
                             drop(state);
@@ -205,8 +229,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
             };
             let task = self.tasks.spawn(async move {
                 if guarded(|| async move { handler(endpoint).await }).await != Some(Ok(())) {
-                    mail.state.lock().unwrap().returned = true;
-                    mail.budget.ready.notify_one();
+                    mail.lock().returned = true;
+                    mail.signal();
                 }
                 key
             });
@@ -215,6 +239,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 Err(_) => {
                     refused = true;
                     s.mail.close();
+                    s.mail.revisit();
                     if let Action::Reset(id, _) = self.streams.cancel(key)? {
                         self.wire
                             .controls
@@ -231,15 +256,21 @@ impl<S: PollRead + PollWrite> Driver<S> {
     pub(super) fn joined(&mut self, key: Key) {
         if let Some(s) = self.live.iter_mut().find(|s| s.key == key) {
             s.child = None;
+            s.mail.revisit();
         }
     }
-    // One slot per stream. Consumption and close remain visible when the slot is full.
+    // Consumption and close remain visible even with a full response queue.
     fn collect(&mut self, now: u64) -> Result<(), Error> {
+        self.budget.begin_collect();
         let mut i = 0;
         while i < self.live.len() {
             let s = &mut self.live[i];
+            if now < s.expires && !s.mail.take_dirty() {
+                i += 1;
+                continue;
+            }
             let key = s.key;
-            let mut state = s.mail.state.lock().unwrap();
+            let mut state = s.mail.lock();
             self.streams.consume(key, state.through);
             let returned = s.child.is_none() && state.returned;
             let closed = matches!(state.slot, Slot::Closed)
@@ -247,18 +278,16 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 || (returned
                     && (s.finished || (s.started && s.receipt.is_none() && s.command.is_none())));
             let missing = returned && !s.started && s.command.is_none();
-            if !closed && s.command.is_none() {
-                if let Some(command) = state.slot.take() {
-                    if !command.headers && !self.streams.queue(key, command.bytes.len() as u32) {
-                        return Err(FULL);
-                    }
-                    s.command = Some(command);
-                } else if missing {
+            let load = !closed && s.command.is_none() && s.receipt.is_none() && !s.finished;
+            let next = load.then(|| state.take_command());
+            drop(state);
+            if let Some(next) = next {
+                s.load(&mut self.streams, next)?;
+                if missing && s.command.is_none() {
                     s.command =
                         Some(Command::new(&self.budget, true, true, b"\x8e").map_err(|_| FULL)?);
                 }
             }
-            drop(state);
             if closed {
                 if let Action::Reset(id, e) = self.streams.cancel(key)? {
                     self.wire.controls.push_back(Action::Reset(id, e));
@@ -270,20 +299,21 @@ impl<S: PollRead + PollWrite> Driver<S> {
         }
         Ok(())
     }
-    fn select(&mut self) -> bool {
+    fn select(&mut self, remaining: &mut usize) -> Result<bool, Error> {
+        *remaining -= 1;
         if let Some(last) = self.goaway.take() {
             self.wire.goaway(last, Error::NoError);
-            return true;
+            return Ok(true);
         }
         if !self.alternate && self.wire.control(&mut self.streams) {
             self.alternate = true;
-            return true;
+            return Ok(true);
         }
         self.alternate = false;
         let n = self.streams.grant(None);
         if n != 0 {
             self.wire.send(8, 0, 0, &n.to_be_bytes());
-            return true;
+            return Ok(true);
         }
         for _ in 0..self.live.len() {
             self.live.rotate_left(1);
@@ -292,7 +322,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             let grant = self.streams.grant(Some(key));
             if grant != 0 {
                 self.wire.send(8, 0, key.id(), &grant.to_be_bytes());
-                return true;
+                return Ok(true);
             }
             let Some(cmd) = &s.command else { continue };
             let n = if cmd.headers {
@@ -322,34 +352,59 @@ impl<S: PollRead + PollWrite> Driver<S> {
             if done {
                 s.command = None;
                 s.offset = 0;
-                s.receipt = Some((self.wire.selected, end));
+                let mut terminal = end;
+                // Rotate after at most head, piece and finish even if a producer refills.
+                let stop = remaining.saturating_sub(2);
+                while !terminal {
+                    let next = s.mail.lock().take_command();
+                    s.load(&mut self.streams, next)?;
+                    let Some(next) = &s.command else { break };
+                    let len = next.bytes.len() as u32;
+                    if *remaining == stop
+                        || next.headers
+                        || len > self.streams.writable(key)
+                        || self.wire.codec.pending().len() + next.bytes.len() > PAGE
+                    {
+                        break;
+                    }
+                    terminal = next.end;
+                    assert!(self.streams.commit(key, len, terminal));
+                    self.wire.send(0, u8::from(terminal), key.id(), &next.bytes);
+                    *remaining -= 1;
+                    s.command = None;
+                }
+                if terminal {
+                    s.receipt = Some(self.wire.selected);
+                }
             }
-            return true;
+            return Ok(true);
         }
-        self.wire.control(&mut self.streams)
+        Ok(self.wire.control(&mut self.streams))
     }
     fn receipts(&mut self) -> Result<(), Error> {
         let mut i = 0;
         while i < self.live.len() {
             let s = &mut self.live[i];
-            if let Some((seq, end)) = s.receipt {
-                if seq <= self.wire.flushed {
+            if let Some(end) = s.receipt {
+                if end <= self.wire.flushed {
                     s.receipt = None;
-                    s.mail.state.lock().unwrap().slot.flush();
+                    let returned = {
+                        let mut state = s.mail.lock();
+                        state.slot.flush();
+                        state.discard();
+                        state.returned
+                    };
                     s.mail.changed.notify_one();
-                    if end {
-                        if let Action::Reset(id, e) = self.streams.cancel(s.key)? {
-                            self.wire.controls.push_back(Action::Reset(id, e));
-                        }
-                        // Built-in replies (including CONNECT's 501) have no child to wake us.
-                        if s.child.is_none() && s.mail.state.lock().unwrap().returned {
-                            self.live.remove(i);
-                            continue;
-                        }
-                        // Keep the abort right and the receipt until return and join.
-                        s.finished = true;
-                        s.mail.state.lock().unwrap().discard();
+                    if let Action::Reset(id, e) = self.streams.cancel(s.key)? {
+                        self.wire.controls.push_back(Action::Reset(id, e));
                     }
+                    // Built-in replies (including CONNECT's 501) have no child to wake us.
+                    if s.child.is_none() && returned {
+                        self.live.remove(i);
+                        continue;
+                    }
+                    // Keep the abort right and the receipt until return and join.
+                    s.finished = true;
                 }
             }
             i += 1;
@@ -377,15 +432,30 @@ impl<S: PollRead + PollWrite> Driver<S> {
         // A successful read did not register a waiter, even if it ended mid-frame.
         let mut again = self.wire.end != 0;
         let mut bytes = 0;
-        for i in 0..32 {
-            if self.wire.codec.pending().is_empty() && !self.select() {
-                break;
+        let mut remaining = 32;
+        while remaining != 0 {
+            if self.wire.codec.pending().is_empty() {
+                if !self.select(&mut remaining)? {
+                    break;
+                }
+                // Reserve the largest next payload before selection debits its window.
+                while remaining != 0
+                    && self.live.len() > 1
+                    && self.wire.controls.is_empty()
+                    && self.wire.codec.pending().len() <= PAGE - CHUNK
+                {
+                    if !self.select(&mut remaining)? {
+                        break;
+                    }
+                }
+            } else {
+                remaining -= 1;
             }
             bytes += self.wire.codec.pending().len();
             if !self.wire.write(cx, &mut self.streams)? {
                 break;
             }
-            if bytes >= 80 * 1024 || i == 31 || !self.wire.codec.pending().is_empty() {
+            if bytes >= 80 * 1024 || remaining == 0 || !self.wire.codec.pending().is_empty() {
                 again = true;
                 break;
             }

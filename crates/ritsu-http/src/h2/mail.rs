@@ -10,7 +10,10 @@ use ritsu_http_proto::{
     BodyLength, Headers, Method, Status,
 };
 use std::sync::{
-    atomic::{AtomicUsize, Ordering::Relaxed},
+    atomic::{
+        AtomicBool, AtomicUsize,
+        Ordering::{Acquire, Relaxed, Release},
+    },
     Arc, Mutex,
 };
 
@@ -38,6 +41,11 @@ pub(crate) struct Budget {
     pub used: AtomicUsize,
     pub output: AtomicUsize,
     pub ready: Notify,
+    signalled: AtomicBool,
+    #[cfg(test)]
+    pub locks: AtomicUsize,
+    #[cfg(test)]
+    pub signals: AtomicUsize,
 }
 impl Budget {
     pub fn new(server: Arc<Server>) -> Option<Arc<Self>> {
@@ -66,7 +74,16 @@ impl Budget {
             used: AtomicUsize::new(bytes),
             output: AtomicUsize::new(0),
             ready: Notify::new(),
+            signalled: AtomicBool::new(false),
+            #[cfg(test)]
+            locks: AtomicUsize::new(0),
+            #[cfg(test)]
+            signals: AtomicUsize::new(0),
         }))
+    }
+    pub fn begin_collect(&self) {
+        // A producer either published before this swap or owes a new signal.
+        self.signalled.swap(false, Acquire);
     }
     pub(crate) fn reserve(self: &Arc<Self>, n: usize, output: bool) -> Option<Charge> {
         if !claim(&self.server.0, n, self.server.1) {
@@ -143,10 +160,24 @@ pub(super) struct State {
     pub through: u32,
     pub eof: bool,
     pub trailers: Option<Headers>,
+    // Keep tiny writes bounded too. Only the terminal command needs a receipt.
+    queue: [Option<Command>; 2],
+    waiting: bool,
     pub slot: Slot<Command>,
     pub returned: bool,
 }
 impl State {
+    pub fn take_command(&mut self) -> (Option<Command>, bool) {
+        if self.queue[0].is_some() {
+            let next = self.queue[1].take();
+            (
+                std::mem::replace(&mut self.queue[0], next),
+                std::mem::take(&mut self.waiting),
+            )
+        } else {
+            (self.slot.take(), false)
+        }
+    }
     pub fn discard(&mut self) {
         self.pages.clear();
         self.eof = true;
@@ -191,7 +222,8 @@ impl State {
     }
 }
 pub(crate) struct Mail {
-    pub(super) state: Mutex<State>,
+    state: Mutex<State>,
+    dirty: AtomicBool,
     pub changed: Notify,
     pub budget: Arc<Budget>,
     _charge: Charge,
@@ -218,27 +250,49 @@ impl Mail {
             budget: charge.budget.clone(),
             _charge: charge,
             changed: Notify::new(),
+            dirty: AtomicBool::new(false),
             state: Mutex::new(State {
                 pages: VecDeque::new(),
                 offset: 0,
                 through: 0,
                 eof: end,
                 trailers: None,
+                queue: [None, None],
+                waiting: false,
                 slot: Slot::Empty,
                 returned,
             }),
         })
     }
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        #[cfg(test)]
+        self.budget.locks.fetch_add(1, Relaxed);
+        self.state.lock().unwrap()
+    }
+    pub fn revisit(&self) {
+        self.dirty.store(true, Release);
+    }
+    pub fn take_dirty(&self) -> bool {
+        self.dirty.load(Acquire) && self.dirty.swap(false, Acquire)
+    }
+    pub fn signal(&self) {
+        self.revisit();
+        if self.budget.signalled.swap(true, Release) {
+            return;
+        }
+        #[cfg(test)]
+        self.budget.signals.fetch_add(1, Relaxed);
+        self.budget.ready.notify_one();
+    }
     pub fn close(&self) {
         let old = {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.lock();
             s.pages.clear();
             s.trailers = None;
-            s.slot.close()
+            (s.slot.close(), std::mem::take(&mut s.queue))
         };
         drop(old);
         self.changed.notify_one();
-        self.budget.ready.notify_one();
     }
 }
 
@@ -249,39 +303,68 @@ pub(crate) struct Endpoint {
 }
 impl Drop for Endpoint {
     fn drop(&mut self) {
-        self.mail.state.lock().unwrap().returned = true;
-        self.mail.budget.ready.notify_one();
+        let mut state = self.mail.lock();
+        state.returned = true;
+        let abandoned = self.started && matches!(state.slot, Slot::Empty);
+        drop(state);
+        if abandoned {
+            self.mail.close();
+        }
+        self.mail.signal();
     }
 }
 struct Pending<'a>(&'a Mail);
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
-        self.0.close()
+        self.0.close();
+        self.0.signal();
     }
 }
 impl Endpoint {
     pub async fn read(&mut self, dst: &mut [u8]) -> Result<usize, ()> {
         loop {
-            let n = self.mail.state.lock().unwrap().read(dst)?;
+            let n = self.mail.lock().read(dst)?;
             if let Some(n) = n {
-                self.mail.budget.ready.notify_one();
+                if n != 0 {
+                    self.mail.signal();
+                }
                 return Ok(n);
             }
             self.mail.changed.notified().await;
         }
     }
     pub fn trailers(&self) -> Option<Headers> {
-        self.mail.state.lock().unwrap().trailers.clone()
+        self.mail.lock().trailers.clone()
     }
     pub(crate) async fn send(&self, headers: bool, end: bool, data: &[u8]) -> Result<(), ()> {
         // Failure after a previous chunk is just as terminal as cancellation.
         let pending = Pending(&self.mail);
-        let command = Command::new(&self.mail.budget, headers, end, data)?;
-        let published = self.mail.state.lock().unwrap().slot.publish(command);
-        published.map_err(|_| ())?;
-        self.mail.budget.ready.notify_one();
         loop {
-            if self.mail.state.lock().unwrap().slot.receipt()? {
+            {
+                let mut state = self.mail.lock();
+                if !matches!(state.slot, Slot::Empty) {
+                    return Err(());
+                }
+                if end {
+                    let command = Command::new(&self.mail.budget, headers, true, data)?;
+                    state.slot.publish(command).map_err(|_| ())?;
+                    break;
+                }
+                if let Some(space) = state.queue.iter_mut().find(|c| c.is_none()) {
+                    *space = Some(Command::new(&self.mail.budget, headers, false, data)?);
+                    break;
+                }
+                state.waiting = true;
+            }
+            self.mail.changed.notified().await;
+        }
+        self.mail.signal();
+        if !end {
+            std::mem::forget(pending);
+            return Ok(());
+        }
+        loop {
+            if self.mail.lock().slot.receipt()? {
                 std::mem::forget(pending);
                 return Ok(());
             }
