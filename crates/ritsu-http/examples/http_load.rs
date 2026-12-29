@@ -81,16 +81,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             address
         }
     };
-    let client = Client::new(
-        TcpConnector::new(),
-        ClientConfig {
-            max_connections_per_origin: concurrency as usize,
-            max_connections: concurrency as usize,
-            max_idle_per_origin: concurrency as usize,
-            max_idle: concurrency as usize,
-            ..ClientConfig::default()
-        },
-    );
+    let client = Client::new(TcpConnector::new(), {
+        let mut config = ClientConfig::default();
+        config.max_connections_per_origin = concurrency as usize;
+        config.max_connections = concurrency as usize;
+        config.max_idle_per_origin = concurrency as usize;
+        config.max_idle = concurrency as usize;
+        config
+    });
     let mut workers = runtime.group();
     let start = Instant::now();
     for worker in 0..concurrency {

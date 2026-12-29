@@ -13,6 +13,7 @@ use std::{fmt, net::Ipv6Addr};
 /// Bounds on everything a peer can make a parser retain or skip. A line
 /// excludes its CRLF. Totals include every byte on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Limits {
     /// Longest request or status line.
     pub start_line: usize,

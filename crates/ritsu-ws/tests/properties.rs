@@ -5,7 +5,7 @@
 #[path = "common/properties.rs"]
 mod properties;
 
-use properties::{frames, handshake, sequence, OPCODES, TIGHT};
+use properties::{frames, handshake, sequence, tight, OPCODES};
 use proptest::{
     collection::vec,
     prelude::*,
@@ -14,10 +14,12 @@ use proptest::{
 };
 use ritsu_ws::frame::{Encoder, Limits, Opcode, Role};
 
-const LIMITS: Limits = Limits {
-    max_frame: 70_000,
-    max_message: 100_000,
-};
+fn limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_frame = 70_000;
+    limits.max_message = 100_000;
+    limits
+}
 
 fn config() -> Config {
     Config {
@@ -121,7 +123,7 @@ proptest! {
     ) {
         let peer = if role == Role::Client { Role::Server } else { Role::Client };
         let bytes = encode(peer, &messages, close, key);
-        let (events, error, idle) = frames(role, LIMITS, &bytes, &sizes);
+        let (events, error, idle) = frames(role, limits(), &bytes, &sizes);
         prop_assert_eq!((error, idle), (None, true));
         let controls: usize = messages.iter().map(|message| message.cuts.len()).sum();
         prop_assert_eq!(events.len(), messages.len() + controls + usize::from(close.is_some()));
@@ -130,7 +132,7 @@ proptest! {
     #[test]
     fn damaged_streams_agree_with_the_reference(
         role in role(),
-        limits in select(vec![LIMITS, TIGHT]),
+        limits in select(vec![limits(), tight()]),
         messages in vec(message(), 0..4),
         key in any::<[u8; 4]>(),
         flips in vec((any::<Index>(), 0..8u8), 0..4),
@@ -158,7 +160,7 @@ proptest! {
         bytes in vec(prop_oneof![any::<u8>(), select(vec![0, 1, 0x80, 0x81, 0x82, 0x88])], 0..50),
         sizes in sizes(),
     ) {
-        frames(role, TIGHT, &bytes, &sizes);
+        frames(role, tight(), &bytes, &sizes);
     }
 
     #[test]

@@ -95,10 +95,8 @@ async fn round(runtime: &Runtime, steps: u64) -> ServeReport {
     let serving = serve(listener, runtime.spawner(), config, stop.clone(), handler);
     server.spawn(serving).ok().unwrap();
 
-    let limits = ClientConfig {
-        max_connections_per_origin: 8,
-        ..ClientConfig::default()
-    };
+    let mut limits = ClientConfig::default();
+    limits.max_connections_per_origin = 8;
     let client = Client::new(TcpConnector::new(), limits);
     let mut group = runtime.group();
     for id in 0..CLIENTS {

@@ -56,6 +56,7 @@ pub struct RestartLimit {
 
 /// The restart policy of one child.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ChildSpec {
     /// When to restart.
     pub restart: Restart,
@@ -152,6 +153,7 @@ pub enum Reason {
 
 /// The final state of a supervised child.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Report<E> {
     /// Why supervision ended.
     pub reason: Reason,
@@ -467,6 +469,7 @@ impl std::error::Error for SupervisorClosed {}
 /// A failed or finished run that will be repeated. See
 /// [Supervisor::on_restart].
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Restarting<'a, E> {
     /// How the run ended.
     pub last: &'a Result<(), Failure<E>>,

@@ -365,10 +365,8 @@ macro_rules! conversation {
                 let mut service = Some(serve(door, spawner.clone(), stop, setup, handler));
                 let service = block_on(admit(&spawner, move || service.take().unwrap()));
                 let stops = rng.chance(20);
-                let mut config = ClientConfig {
-                    max_idle_per_origin: rng.below(4),
-                    ..ClientConfig::default()
-                };
+                let mut config = ClientConfig::default();
+                config.max_idle_per_origin = rng.below(4);
                 if stops && tcp {
                     // macOS answers few unexpected resets per second. Beyond
                     // that a client is not told that the server has closed,

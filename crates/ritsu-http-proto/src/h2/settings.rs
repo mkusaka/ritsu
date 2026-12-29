@@ -8,6 +8,7 @@ pub(super) const ENTRIES: usize = 32;
 
 /// Effective client settings. An absent bound means no advertised limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Peer {
     /// HPACK encoder table ceiling, not a request to allocate.
     pub header_table_size: u32,

@@ -173,10 +173,8 @@ fn origin_policies() {
     let run = |policy, origin: Option<&'static str>| {
         let mut headers = valid();
         headers.extend(origin.map(|origin| ("Origin", origin)));
-        let options = ServerOptions {
-            origin: policy,
-            ..Default::default()
-        };
+        let mut options = ServerOptions::default();
+        options.origin = policy;
         respond(&options, "GET", &headers).is_ok()
     };
     assert!(run(OriginPolicy::SameHost, None));
@@ -210,10 +208,8 @@ fn schemes_and_default_ports() {
     let run = |policy, host, origin| {
         let mut headers = with("Host", Some(host));
         headers.push(("Origin", origin));
-        let options = ServerOptions {
-            origin: policy,
-            ..Default::default()
-        };
+        let mut options = ServerOptions::default();
+        options.origin = policy;
         respond(&options, "GET", &headers).is_ok()
     };
     for (host, origin, http, https) in [
@@ -245,10 +241,8 @@ fn known_hosts_stop_dns_rebinding() {
     let run = |hosts: &[&str], host, origin: Option<&'static str>| {
         let mut headers = with("Host", Some(host));
         headers.extend(origin.map(|origin| ("Origin", origin)));
-        let options = ServerOptions {
-            hosts: hosts.iter().map(|host| host.to_string()).collect(),
-            ..Default::default()
-        };
+        let mut options = ServerOptions::default();
+        options.hosts = hosts.iter().map(|host| host.to_string()).collect();
         respond(&options, "GET", &headers).map(|_| ())
     };
     let rebound = Some("http://evil.example:9001");
@@ -274,10 +268,8 @@ fn known_hosts_stop_dns_rebinding() {
 
 #[test]
 fn server_prefers_its_own_protocol_order() {
-    let options = ServerOptions {
-        protocols: vec!["v2".into(), "v1".into()],
-        ..Default::default()
-    };
+    let mut options = ServerOptions::default();
+    options.protocols = vec!["v2".into(), "v1".into()];
     let mut headers = valid();
     headers.push(("Sec-WebSocket-Protocol", "v0, v1"));
     headers.push(("Sec-WebSocket-Protocol", "v2"));
@@ -306,10 +298,8 @@ fn client() -> ClientHandshake {
 fn answer(handshake: &ClientHandshake) -> Vec<u8> {
     let (used, head) = read_request(handshake.request()).unwrap().unwrap();
     assert_eq!(used, handshake.request().len());
-    let options = ServerOptions {
-        protocols: vec!["v2".into()],
-        ..Default::default()
-    };
+    let mut options = ServerOptions::default();
+    options.protocols = vec!["v2".into()];
     options.respond(&head.as_request()).unwrap().to_bytes()
 }
 

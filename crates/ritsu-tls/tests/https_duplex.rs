@@ -54,12 +54,10 @@ async fn exchange(connector: Connector, port: u16, client: usize) {
     let stream = connector.connect(name("localhost"), stream).await.unwrap();
     // Only a hang can exceed these.
     let long = Duration::from_secs(100);
-    let config = ConnectionConfig {
-        response_timeout: long,
-        body_timeout: long,
-        write_timeout: long,
-        ..ConnectionConfig::default()
-    };
+    let mut config = ConnectionConfig::default();
+    config.response_timeout = long;
+    config.body_timeout = long;
+    config.write_timeout = long;
     let mut c = ClientConnection::new(stream, config);
     let headers = Headers::from_pairs([("Host", "localhost")]).unwrap();
     for _ in 0..2 {
@@ -104,10 +102,8 @@ fn large_uploads_echoes_and_early_refusals_do_not_stall() {
         let acceptor = acceptor.clone();
         async move { acceptor.accept(stream).await }
     };
-    let mut config = ServeConfig {
-        setup_timeout: Duration::from_secs(100),
-        ..ServeConfig::default()
-    };
+    let mut config = ServeConfig::default();
+    config.setup_timeout = Duration::from_secs(100);
     config.connection.max_body_bytes = Some(SIZE as u64);
     // Closing early would reset the stream under a client that is still
     // reading the refusal. The client ends this wait by closing.

@@ -119,14 +119,13 @@ fn cancel_chunks() {
 }
 
 fn policy() -> ChildSpec {
-    ChildSpec {
-        restart: Restart::OnFailure,
-        limit: None,
-        backoff: Backoff::constant(Duration::ZERO),
-        healthy_after: Duration::ZERO,
-        grace: None,
-        cleanup: None,
-    }
+    let mut spec = ChildSpec::new(Restart::OnFailure);
+    spec.limit = None;
+    spec.backoff = Backoff::constant(Duration::ZERO);
+    spec.healthy_after = Duration::ZERO;
+    spec.grace = None;
+    spec.cleanup = None;
+    spec
 }
 
 #[test]
@@ -175,9 +174,10 @@ fn cancel_running_child() {
 fn destructor_failure_keeps_precedence_over_child_error() {
     let log = Log::default();
     let report = LocalExecutor::new().run_until(supervise(
-        ChildSpec {
-            restart: Restart::Never,
-            ..policy()
+        {
+            let mut spec = policy();
+            spec.restart = Restart::Never;
+            spec
         },
         Clock::default(),
         CancellationToken::new(),
@@ -191,10 +191,8 @@ fn destructor_failure_keeps_precedence_over_child_error() {
 fn cancel_supervisor_reports() {
     let log = Log::default();
     let supervisor = Supervisor::new(CancellationToken::new());
-    let policy = ChildSpec {
-        restart: Restart::Never,
-        ..policy()
-    };
+    let mut policy = policy();
+    policy.restart = Restart::Never;
     for i in 0..=N {
         let log = log.clone();
         supervisor.add(policy, move |_| {

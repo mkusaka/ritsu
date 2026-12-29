@@ -5,6 +5,12 @@ Start with the [design](docs/design.md), [roadmap](docs/plan.md) and latest
 already in flight. See the [README](README.md#development-and-cloud-setup)
 for setup and [AGENTS.md](AGENTS.md) for integration checks.
 
+## TLS compatibility at release time
+
+Use `ritsu_tls::rustls` in consumer examples. Its types appear in public
+signatures, so an incompatible rustls upgrade is a breaking change for
+`ritsu-tls`, even if the signatures look unchanged.
+
 ## How we make design decisions
 
 Use this process for architecture changes and performance work. For a small

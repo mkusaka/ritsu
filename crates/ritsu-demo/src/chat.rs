@@ -19,10 +19,7 @@ use ritsu::{
 };
 use ritsu_http::{proto::Status, Error, Exchange};
 use ritsu_tls::Transport;
-use ritsu_ws::{
-    frame::Limits as FrameLimits, handshake::ServerOptions, http, CloseCode, CloseFrame, Config,
-    Message, WebSocket,
-};
+use ritsu_ws::{handshake::ServerOptions, http, CloseCode, CloseFrame, Config, Message, WebSocket};
 use std::{collections::BTreeMap, net::IpAddr, sync::Mutex, time::Duration};
 
 /// Longest message of a client.
@@ -72,9 +69,10 @@ impl Room {
             next: Mutex::new(1),
             messages: broadcast::channel(HISTORY).0,
             members: watch::channel(Members::new()).0,
-            options: ServerOptions {
-                hosts,
-                ..Default::default()
+            options: {
+                let mut options = ServerOptions::default();
+                options.hosts = hosts;
+                options
             },
             limits,
         }
@@ -117,15 +115,11 @@ impl Room {
     {
         let shutdown = exchange.shutdown_token();
         let ip = exchange.peer().map(|peer| peer.ip());
-        let config = Config {
-            limits: FrameLimits {
-                max_frame: MAX_TEXT,
-                max_message: MAX_TEXT,
-            },
-            send_timeout: Some(Duration::from_secs(10)),
-            close_timeout: Duration::from_secs(2),
-            ..Config::default()
-        };
+        let mut config = Config::default();
+        config.limits.max_frame = MAX_TEXT;
+        config.limits.max_message = MAX_TEXT;
+        config.send_timeout = Some(Duration::from_secs(10));
+        config.close_timeout = Duration::from_secs(2);
         match http::accept(exchange, &self.options, config).await? {
             Ok(socket) => {
                 self.talk((metrics, id, name, ip), socket, shutdown).await?;

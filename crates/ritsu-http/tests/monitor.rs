@@ -43,10 +43,8 @@ async fn answer(mut exchange: Exchange<TcpStream>, release: Notify) -> Result<()
 fn start(capacity: usize, change: impl FnOnce(&mut ServeConfig)) -> Server {
     let runtime = Runtime::new(2, 64).unwrap();
     let (monitor, events) = Monitor::with_events(capacity);
-    let mut config = ServeConfig {
-        monitor: monitor.clone(),
-        ..ServeConfig::default()
-    };
+    let mut config = ServeConfig::default();
+    config.monitor = monitor.clone();
     change(&mut config);
     let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();

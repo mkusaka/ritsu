@@ -2,6 +2,8 @@
 
 TLS clients and servers over Ritsu byte streams. [rustls](https://docs.rs/rustls)
 does all protocol and cryptographic work. This crate contains no unsafe code.
+Use the `ritsu_tls::rustls` re-export below so your configuration types match
+those accepted by `Connector` and `Acceptor`.
 
 ```rust,no_run
 use ritsu::io::{TcpListener, TcpStream};

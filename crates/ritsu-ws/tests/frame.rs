@@ -6,24 +6,26 @@ use ritsu_ws::{
     CloseCode, CloseFrame, Message,
 };
 
-const LIMITS: Limits = Limits {
-    max_frame: 70_000,
-    max_message: 100_000,
-};
+fn limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_frame = 70_000;
+    limits.max_message = 100_000;
+    limits
+}
 const KEY: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d];
 
 /// Compare the reference with every single split and with single bytes.
 fn check_all_splits(role: Role, bytes: &[u8]) -> Outcome {
-    let expected = reference(role, LIMITS, bytes);
+    let expected = reference(role, limits(), bytes);
     for cut in 0..=bytes.len() {
         assert_eq!(
-            incremental(role, LIMITS, bytes, &[cut]),
+            incremental(role, limits(), bytes, &[cut]),
             expected,
             "split at {cut}"
         );
     }
     let every: Vec<usize> = (1..bytes.len()).collect();
-    assert_eq!(incremental(role, LIMITS, bytes, &every), expected);
+    assert_eq!(incremental(role, limits(), bytes, &every), expected);
     expected
 }
 
@@ -116,7 +118,7 @@ fn lengths_use_the_shortest_form() {
         assert_eq!(bytes.len(), header + length);
         for cut in 0..=header + 1 {
             let (events, error, _) =
-                incremental(Role::Client, LIMITS, &bytes, &[cut.min(bytes.len())]);
+                incremental(Role::Client, limits(), &bytes, &[cut.min(bytes.len())]);
             assert_eq!(error, None);
             assert_eq!(events, [Event::Message(Message::Binary(payload.clone()))]);
         }
@@ -184,10 +186,9 @@ fn malformed_corpus() {
 
 #[test]
 fn limits_apply_to_headers_and_across_fragments() {
-    let limits = Limits {
-        max_frame: 4,
-        max_message: 6,
-    };
+    let mut limits = Limits::default();
+    limits.max_frame = 4;
+    limits.max_message = 6;
     let run = |bytes: &[u8]| incremental(Role::Client, limits, bytes, &[]);
     assert_eq!(run(b"\x82\x04abcd").1, None);
     assert_eq!(run(b"\x82\x05").1, Some(E::FrameTooBig));

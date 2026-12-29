@@ -16,7 +16,7 @@ use ritsu::{
 };
 use ritsu_http::{
     proto::{InvalidHeader, Method, Status},
-    serve, BodyRate, Error, Exchange, Response, ServeConfig, ServerConfig,
+    serve, BodyRate, Error, Exchange, Response, ServeConfig,
 };
 use std::{
     collections::BTreeMap,
@@ -117,19 +117,17 @@ fn put(store: &Store, key: String, value: Arc<Vec<u8>>) -> Response {
 
 /// Limits suitable for untrusted clients.
 pub fn config() -> ServeConfig {
-    ServeConfig {
-        max_connections: 512,
-        grace: Duration::from_secs(10),
-        connection: ServerConfig {
-            body_total_timeout: Duration::from_secs(60),
-            min_body_rate: Some(BodyRate {
-                bytes_per_second: 1024,
-                grace: Duration::from_secs(5),
-            }),
-            ..ServerConfig::default()
-        },
-        ..ServeConfig::default()
-    }
+    let mut config = ServeConfig::default();
+    config.max_connections = 512;
+    config.grace = Duration::from_secs(10);
+    config.connection.body_total_timeout = Duration::from_secs(60);
+    config.connection.min_body_rate = Some({
+        let mut rate = BodyRate::default();
+        rate.bytes_per_second = 1024;
+        rate.grace = Duration::from_secs(5);
+        rate
+    });
+    config
 }
 
 /// Cancel the token on the first signal. Elsewhere, run until killed.

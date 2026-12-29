@@ -45,8 +45,7 @@ impl From<ParseError> for HeadError {
 
 /// A handshake needs less than other requests, which carry larger cookies.
 pub(crate) fn limits() -> Limits {
-    Limits {
-        head_bytes: 16 * 1024,
-        ..Limits::default()
-    }
+    let mut limits = Limits::default();
+    limits.head_bytes = 16 * 1024;
+    limits
 }

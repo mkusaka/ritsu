@@ -1,14 +1,18 @@
 # Public API review before 1.0
 
-**Settle admission and worker placement before freezing signatures.** A caller can recover a rejected future today, and a caller can pin work to a worker. Neither promise can disappear in a compatible update. Keep the [stage 2 switch](task-core-stage2.md) signature-preserving; make any breaking changes separately after the comparison. These are recommendations, not changes to the API.
+**Settle admission and worker placement before freezing signatures.** A caller can recover a rejected future today, and a caller can pin work to a worker. Neither promise can disappear in a compatible update. Keep the [stage 2 switch](task-core-stage2.md) signature-preserving; make any breaking changes separately after the comparison. The owner accepted all five recommendations on 2026-12-29.
 
-## Questions for the owner
+## Decisions
+
+Items 1–3 are scheduled **after** replacement of the task core. Items 4 and 5 are in effect (0205 and 0206). The findings below describe the pre-change API.
 
 1. What replaces fallible `spawn`? Keep an explicit fallible submission path that returns the future, even if ordinary `spawn` returns only a handle.
 2. Should applications choose workers? Retire the worker-specific calls together across the runtime and the hyper adapter after the switch. Never silently ignore a pin.
 3. Which cancellation handle survives? Keep `abort_handle` alone on the new core.
 4. May configuration grow in a minor release? Yes. Reserve that right now and show how to customize defaults without struct literals.
 5. Is rustls part of the TLS contract? Yes. Keep the re-export and treat incompatible public type changes as breaking.
+
+For item 4, start with `let mut cfg = ritsu_http::ClientConfig::default();` and assign fields such as `cfg.max_connections = 32;`. Use `..` when matching reports. In addition to the eight types below, the same rule covers HTTP `BodyRate`, HTTP/2 `settings::Peer`, WebSocket `ServerOptions`, runtime `ChildSpec` (start with `ChildSpec::new(restart)`), `Report`, `Restarting`, diagnostics `Snapshot` and the three ring reports `RecoveryStatus`, `RecoveryDetails` and `Retirement`. These are policy settings or observations that can gain independent fields. Fixed values such as `RestartLimit` (count and window) and `Backoff` (a capped geometric sequence) keep their literal form.
 
 ## Findings by cost of leaving the API unchanged
 

@@ -29,6 +29,7 @@ const LEAVE: Duration = Duration::from_millis(100);
 
 /// Limits and timing of a connection.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Config {
     /// Bounds on received frames and messages.
     pub limits: Limits,

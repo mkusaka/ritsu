@@ -331,6 +331,7 @@ impl Drop for ExitGuard {
 /// Last observed recovery boundary. Counts describe only the frozen
 /// batch. Completed storage may still be held by the caller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct RecoveryStatus {
     /// Initial batch size, or occupied slots at failure after a refill.
     pub batch: usize,
@@ -360,6 +361,7 @@ pub enum RecoveryOwner {
 
 /// One coherent observation. None of these counters authorizes reclamation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct RecoveryDetails {
     /// The counts of the same observation.
     pub status: RecoveryStatus,
@@ -378,6 +380,7 @@ pub struct RecoveryDetails {
 
 /// Mutually exclusive retirement witnesses for one frozen batch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct Retirement {
     /// Requests the kernel never took.
     pub unsubmitted: usize,

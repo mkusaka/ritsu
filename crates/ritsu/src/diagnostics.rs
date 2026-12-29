@@ -15,6 +15,7 @@ pub(crate) static EXPLICIT_YIELDS: AtomicUsize = AtomicUsize::new(0);
 
 /// Process totals, wrapping at the platform's pointer width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Snapshot {
     /// Entries to cooperative poll scopes, including driver and root polls.
     pub polls: usize,

@@ -21,13 +21,12 @@ const SHORT: Duration = Duration::from_millis(50);
 const BIG: [u8; 1000] = [0; 1000];
 
 fn quiet() -> Config {
-    Config {
-        close_timeout: SHORT,
-        ping_interval: None,
-        idle_timeout: None,
-        send_timeout: None,
-        ..Default::default()
-    }
+    let mut config = Config::default();
+    config.close_timeout = SHORT;
+    config.ping_interval = None;
+    config.idle_timeout = None;
+    config.send_timeout = None;
+    config
 }
 fn server(shape: Shape, config: Config) -> (End, WebSocket<End>) {
     let (peer, end) = pipe(shape);
@@ -106,10 +105,8 @@ fn a_blocked_sender_learns_how_the_connection_ended() {
             How::Idle,
             How::Drop,
         ] {
-            let config = Config {
-                idle_timeout: matches!(end, How::Idle).then_some(SHORT),
-                ..quiet()
-            };
+            let mut config = quiet();
+            config.idle_timeout = matches!(end, How::Idle).then_some(SHORT);
             let (mut peer, (mut rx, mut tx)) = divided(SMALL, config);
             run(async {
                 let send = async {
@@ -151,10 +148,8 @@ fn a_blocked_sender_learns_how_the_connection_ended() {
 fn constant_output_neither_hides_nor_starves_input() {
     // L1. Input arrived in time, but the limit passed before the receive.
     for idle in [Some(Duration::from_millis(2)), None] {
-        let config = Config {
-            idle_timeout: idle,
-            ..quiet()
-        };
+        let mut config = quiet();
+        config.idle_timeout = idle;
         let (mut peer, (mut rx, mut tx)) = divided(WIDE, config);
         let mut drain = std::mem::replace(&mut peer.reader, pipe(WIDE).0.split().0);
         run(async {
@@ -195,10 +190,8 @@ fn a_late_close_still_reads_and_writes_once() {
     // L2. The application was busy for longer than the close timeout.
     for split in [false, true] {
         for reply in [false, true] {
-            let config = Config {
-                close_timeout: Duration::from_millis(5),
-                ..quiet()
-            };
+            let mut config = quiet();
+            config.close_timeout = Duration::from_millis(5);
             let (mut peer, mut socket) = server(WIDE, config);
             run(async {
                 feed(&mut peer, TEXT).await;
@@ -262,10 +255,8 @@ fn a_delivered_message_is_not_reported_as_failed() {
 #[test]
 fn admission_counts_the_chunk_that_the_receiver_writes() {
     // L4. Two messages of 94 encoded bytes pass a mark of 100, not three.
-    let config = Config {
-        write_buffer: 100,
-        ..quiet()
-    };
+    let mut config = quiet();
+    config.write_buffer = 100;
     let shape = Shape {
         capacity: 1,
         ..SMALL
@@ -330,30 +321,34 @@ fn unusable_configurations_are_refused() {
     let zero = Some(Duration::ZERO);
     for (config, field) in [
         (
-            Config {
-                ping_interval: zero,
-                ..base()
+            {
+                let mut config = base();
+                config.ping_interval = zero;
+                config
             },
             "ping_interval",
         ),
         (
-            Config {
-                idle_timeout: zero,
-                ..base()
+            {
+                let mut config = base();
+                config.idle_timeout = zero;
+                config
             },
             "idle_timeout",
         ),
         (
-            Config {
-                read_buffer: 0,
-                ..base()
+            {
+                let mut config = base();
+                config.read_buffer = 0;
+                config
             },
             "read_buffer",
         ),
         (
-            Config {
-                write_buffer: 0,
-                ..base()
+            {
+                let mut config = base();
+                config.write_buffer = 0;
+                config
             },
             "write_buffer",
         ),

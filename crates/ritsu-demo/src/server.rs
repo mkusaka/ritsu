@@ -20,9 +20,7 @@ use ritsu::{
     sync::{CancellationToken, WaitGroup},
     time::{timeout_at, Backoff, Timer},
 };
-use ritsu_http::{
-    serve_with, BodyRate, Event, Monitor, ServeConfig, ServeReport, ServerConfig, Stage,
-};
+use ritsu_http::{serve_with, BodyRate, Event, Monitor, ServeConfig, ServeReport, Stage};
 use ritsu_tls::{
     rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
     Acceptor, Transport,
@@ -112,23 +110,21 @@ fn acceptor(cert: &Path, key: &Path) -> Result<Acceptor, Box<dyn Error>> {
 
 fn limits(app: &App) -> ServeConfig {
     let config = &app.config;
-    ServeConfig {
-        monitor: app.metrics.http.clone(),
-        max_connections: config.max_connections,
-        // The rest of the time belongs to commands and to the runtime.
-        grace: config.drain * 7 / 10,
-        cleanup: config.drain / 10,
-        connection: ServerConfig {
-            // Pastes are the only bodies that the service reads.
-            max_body_bytes: Some(config.max_paste),
-            min_body_rate: Some(BodyRate {
-                bytes_per_second: 1024,
-                grace: Duration::from_secs(10),
-            }),
-            ..ServerConfig::default()
-        },
-        ..ServeConfig::default()
-    }
+    let mut serve = ServeConfig::default();
+    serve.monitor = app.metrics.http.clone();
+    serve.max_connections = config.max_connections;
+    // The rest of the time belongs to commands and to the runtime.
+    serve.grace = config.drain * 7 / 10;
+    serve.cleanup = config.drain / 10;
+    // Pastes are the only bodies that the service reads.
+    serve.connection.max_body_bytes = Some(config.max_paste);
+    serve.connection.min_body_rate = Some({
+        let mut rate = BodyRate::default();
+        rate.bytes_per_second = 1024;
+        rate.grace = Duration::from_secs(10);
+        rate
+    });
+    serve
 }
 
 async fn serve(
@@ -333,11 +329,9 @@ async fn background(
     jobs: channel::Receiver<Job>,
     stop: CancellationToken,
 ) {
-    let spec = ChildSpec {
-        backoff: Backoff::exponential(Duration::from_millis(50), Duration::from_secs(10)),
-        grace: Some(Duration::from_secs(1)),
-        ..ChildSpec::new(Restart::OnFailure)
-    };
+    let mut spec = ChildSpec::new(Restart::OnFailure);
+    spec.backoff = Backoff::exponential(Duration::from_millis(50), Duration::from_secs(10));
+    spec.grace = Some(Duration::from_secs(1));
     let supervisor = Supervisor::<io::Error>::new(stop).on_restart(|id, event| {
         let fields: [(&str, &dyn Display); 3] = [
             ("child", &format!("{id:?}")),

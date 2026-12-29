@@ -236,6 +236,8 @@ row itself only when new evidence confirms or refines it.
 | 0202 | 2026-12-29 | On the new core a wait too long for an `Instant` ends after a century | adopted | `sleep(Duration::MAX)` and a scope with that time panicked, and the look interval ended the process. The clock of the supervisor already had this rule. | [code](../crates/ritsu-core-proto/src/time.rs), test `a_time_without_an_end_is_no_failure` |
 | 0203 | 2026-12-29 | Reuse one hot client frame per thread for full exchanges | open | With 5, 0 and 0 valid x64 control pairs, test whether reuse across 1,000 connections leaves at least 10% headroom without reducing the 16 KiB payload. | [Client qualification](task-core-shards.md#client-qualification-before-another-throughput-comparison) |
 | 0204 | 2026-12-29 | After HTTP/2, consider an opt-in Quinn adapter for HTTP/3 | open | One loopback POST carried 1 MiB each way and drained on Ritsu without a Tokio runtime, but Quinn cannot report driver admission failure through its spawn trait. | [trial](http3-feasibility.md) |
+| 0205 | 2026-12-29 | Reserve room for new configuration fields and report counters | adopted | The owner accepted non-exhaustive structs for 18 types in 4 crates. Assignment keeps defaults usable without freezing field lists at 1.0. | [API review](api-review.md) |
+| 0206 | 2026-12-29 | Treat incompatible rustls upgrades as breaking for ritsu-tls | adopted | The owner accepted the re-export as public API: both ClientConfig and ClientHello cross the boundary and incompatible versions are distinct types. | [API review](api-review.md) |
 
 ## Sources that disagree
 

@@ -13,11 +13,10 @@ use std::{
 };
 
 fn config() -> ServerConfig {
-    ServerConfig {
-        max_drain_bytes: 8,
-        drain_timeout: Duration::from_millis(20),
-        ..ServerConfig::default()
-    }
+    let mut config = ServerConfig::default();
+    config.max_drain_bytes = 8;
+    config.drain_timeout = Duration::from_millis(20);
+    config
 }
 
 fn run<F: Future<Output = Result<(), Error>>>(
@@ -589,18 +588,16 @@ fn slow_but_steady_bodies_hit_the_total_and_rate_limits() {
             Step::Drip(Duration::from_millis(5), vec![b'x'; 200]),
         ])
     };
-    let total = ServerConfig {
-        body_total_timeout: Duration::from_millis(100),
-        ..config()
-    };
-    let rate = ServerConfig {
-        // The client manages at most 200 bytes per second.
-        min_body_rate: Some(BodyRate {
-            bytes_per_second: 10_000,
-            grace: Duration::from_millis(100),
-        }),
-        ..config()
-    };
+    let mut total = config();
+    total.body_total_timeout = Duration::from_millis(100);
+    let mut rate = config();
+    // The client manages at most 200 bytes per second.
+    rate.min_body_rate = Some({
+        let mut rate = BodyRate::default();
+        rate.bytes_per_second = 10_000;
+        rate.grace = Duration::from_millis(100);
+        rate
+    });
     for limited in [total, rate] {
         let (text, result) = run(drip(), limited.clone(), echo);
         assert!(text.starts_with("HTTP/1.1 408 "), "{text}");
@@ -624,14 +621,14 @@ fn slow_but_steady_bodies_hit_the_total_and_rate_limits() {
 
 #[test]
 fn time_spent_by_the_handler_is_not_charged_to_the_client() {
-    let limited = ServerConfig {
-        body_total_timeout: Duration::from_secs(1),
-        min_body_rate: Some(BodyRate {
-            bytes_per_second: 1,
-            grace: Duration::from_secs(1),
-        }),
-        ..config()
-    };
+    let mut limited = config();
+    limited.body_total_timeout = Duration::from_secs(1);
+    limited.min_body_rate = Some({
+        let mut rate = BodyRate::default();
+        rate.bytes_per_second = 1;
+        rate.grace = Duration::from_secs(1);
+        rate
+    });
     let input = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\nab";
     let (text, result) = run(Script::text(input), limited, |mut exchange| async move {
         let mut byte = [0];
@@ -666,15 +663,15 @@ fn a_reader_that_trickles_loses_its_response() {
         io::{AsyncRead, AsyncWrite},
         time::sleep,
     };
-    let limited = |rate| ServerConfig {
-        min_response_rate: rate,
-        ..config()
+    let limited = |rate| {
+        let mut config = config();
+        config.min_response_rate = rate;
+        config
     };
     // Every write makes progress, far below the required rate.
-    let rate = BodyRate {
-        bytes_per_second: 100_000,
-        grace: Duration::from_millis(100),
-    };
+    let mut rate = BodyRate::default();
+    rate.bytes_per_second = 100_000;
+    rate.grace = Duration::from_millis(100);
     for (rate, complete) in [(Some(rate), false), (None, true)] {
         let (mut near, far) = common::pipe(50);
         let executor = ritsu::LocalExecutor::new();
@@ -773,9 +770,10 @@ async fn count(mut exchange: Exchange<Script>) -> Result<(), Error> {
 fn every_body_has_a_limit_by_default() {
     let usual = ServerConfig::default().max_body_bytes.unwrap();
     assert_eq!(usual, 1 << 20);
-    let small = |limit| ServerConfig {
-        max_body_bytes: limit,
-        ..config()
+    let small = |limit| {
+        let mut config = config();
+        config.max_body_bytes = limit;
+        config
     };
     let sized = |path: &str, n: u64| {
         let body = "x".repeat(n as usize);

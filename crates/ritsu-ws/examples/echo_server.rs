@@ -20,17 +20,13 @@ use std::{
 
 async fn serve(stream: TcpStream) -> Result<(), Error> {
     stream.set_nodelay(true)?;
-    let options = ServerOptions {
-        // An echo has nothing to protect. Keep the default for real services.
-        origin: OriginPolicy::Any,
-        ..Default::default()
-    };
-    let config = Config {
-        ping_interval: Some(Duration::from_secs(20)),
-        idle_timeout: Some(Duration::from_secs(60)),
-        send_timeout: Some(Duration::from_secs(60)),
-        ..Default::default()
-    };
+    let mut options = ServerOptions::default();
+    // An echo has nothing to protect. Keep the default for real services.
+    options.origin = OriginPolicy::Any;
+    let mut config = Config::default();
+    config.ping_interval = Some(Duration::from_secs(20));
+    config.idle_timeout = Some(Duration::from_secs(60));
+    config.send_timeout = Some(Duration::from_secs(60));
     let mut socket = accept(stream, &options, config).await?;
     let result = loop {
         match socket.recv().await {
