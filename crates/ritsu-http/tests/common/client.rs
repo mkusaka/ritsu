@@ -233,13 +233,11 @@ fn body(method: &Method) -> &'static [u8] {
     }
 }
 
+/// The head and body of a response. The URL is known only to a pool.
+type Response = (ResponseHead, Option<Url>, Result<Vec<u8>, Error>);
+
 /// Compare the outcome of one call with the exchanges that it caused.
-fn check(
-    world: &World,
-    before: usize,
-    start: &Origin,
-    result: Result<(ResponseHead, Option<Url>, Result<Vec<u8>, Error>), Error>,
-) {
+fn check(world: &World, before: usize, start: &Origin, result: Result<Response, Error>) {
     let exchanges = &world.log[before..];
     for exchange in exchanges.iter().filter(|e| e.origin != *start) {
         for name in SECRETS {
