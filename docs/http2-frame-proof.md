@@ -21,6 +21,24 @@ and an invariant of receive, advance, advertise and send.
 | One ACK per successful peer SETTINGS | `receive`, `decode`, `send` | `owed` starts at zero, increases once per accepted non-ACK SETTINGS, decreases only on committed empty ACK, never underflows or wraps. `sent` checks eligibility in both directions. Eventual sending requires driver service. | Missing or unsolicited acknowledgements. |
 | Local limit synchronized with ACK | `advertise`, `advance`, `decode`, `receive` | Proved one outstanding change. A literal ACK-only change is false for increases: the final write enables the larger limit; ACK installs the exact value. Peer limits constrain output immediately. | Early tightening rejects in-flight frames; late tightening permits excess buffering. |
 
+## Open requirement: change the receive limit only at ACK
+
+**Obstacle: the literal statement contradicts the production transition.**
+Start at 16,384 with no local settings outstanding. `advertise(16385)`
+queues 15 bytes. `advance(15)` makes `awaiting` equal to `Some(16385)` and
+sets `local_limit` to 16,385 before the peer ACK. The existing
+`old_limit_survives_until_ack` test accepts a 16,385-byte frame then. On a
+decrease the old larger value survives until ACK. Requiring
+`final(self).local_limit == old(self).local_limit` on `advance` would rule
+out this reachable increase. This is not a solver or library limitation.
+
+**Next step:** the protocol owner should confirm the proved two-phase rule
+(`max(old, advertised)` after complete write, exact value on ACK). If strict
+ACK-only activation is required, first decide how to handle a peer using the
+increase before its ACK and approve a behavior change. Then change `advance`,
+the pre-ACK acceptance test and the `advanced` contract together. Do not
+silently change wire behavior to satisfy the stronger statement.
+
 ## Invariants and controls
 
 `ready` distinguishes partial preface, short header and `collecting`. The
@@ -47,6 +65,25 @@ from the staged peer. [Controls](../scripts/sync-control.sh) change production
 text, not contracts: lose a priorities setting or earlier discard count, drop
 a lock, change a size bound, ignore padding, swap wire fields, lose a failure,
 miscount an ACK or tighten a limit early. Each checks a proof diagnostic.
+
+Each row below names a production edit rejected by `proofs/h2_frame.rs`.
+The `codec_control` calls in `scripts/sync-control.sh` apply one edit at a
+time with `scripts/mutate.py` and require the expected assertion, invariant
+or postcondition diagnostic, not just a failed build.
+
+| Obligation | Rejected production change | Contract or assertion |
+| --- | --- | --- |
+| Receive safety and bounds | Replace `self.skipped += n` by `self.skipped = n` on a resumed discard | `payload` remaining length and `collecting` |
+| Partition equivalence | Invert the magic check or return zero flags regardless of the header | `collect` scan and `receive` refinement to `turn` |
+| RFC shape and error scope | Keep the reserved stream bit, ignore pad count or invert the zero-window stream test | `parsed`, `content`, `decoded` |
+| CONTINUATION | Invert block admission or END_HEADERS, or clear the input or output lock unconditionally | `decision`, `successor`, `payload`, `committed` |
+| Sticky error | Lose the decode failure or replace a previously latched error by Protocol | `received` |
+| Whole legal output | Swap type and flags, intersect permitted flag bits, remove PRIORITY size check or reject zero padding | `wire`, `outgoing`, `zero_tail` |
+| Pending suffix | Advance the cursor by zero instead of the reported count | `advance` suffix assertion |
+| Control bound | Reject SETTINGS at entry 32 rather than above it | `decision` exact budget threshold |
+| Ordered SETTINGS | Lose fixed priorities, reject the largest legal window or zero the table size | `ordered` loop invariant and `apply` result |
+| ACK accounting | Subtract zero on committed SETTINGS ACK | `sent` debt equation |
+| Limit transition | Install a lower limit at final write or retain `awaiting` after ACK | `advanced` and `decode` |
 
 Trust Rust, allocation success, standard collections and slices, Verus, vstd
 and the solver. The [ledger](tcb.md#http2-vector-reservation) records the
