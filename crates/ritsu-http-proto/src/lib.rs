@@ -18,6 +18,8 @@ mod body;
 mod date;
 mod encode;
 pub mod h2;
+#[cfg(feature = "unstable-h3")]
+pub mod h3;
 mod headers;
 mod message;
 mod parse;
