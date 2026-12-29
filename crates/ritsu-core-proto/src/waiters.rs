@@ -7,8 +7,11 @@ use std::{
     collections::VecDeque,
     num::{NonZeroU32, NonZeroU64},
 };
+#[cfg(verus_only)]
+use vstd::prelude::*;
 
 /// The name of a waiter among those of its side. Never given again.
+#[cfg_attr(verus_only, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Number(NonZeroU64);
 
@@ -24,6 +27,7 @@ impl From<NonZeroU32> for Number {
     }
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 pub struct Line<W> {
     last: Number,
     waiting: VecDeque<(Number, W)>,
@@ -34,7 +38,8 @@ pub struct Line<W> {
 /// Short numbers keep a source small. The last short one is for those that wait alone, who have
 /// no ticket, so it can come again. Before anybody else would get it, the table changes its form
 /// for good, and numbers go on with 64 bits.
-pub(crate) enum Table<W> {
+#[cfg_attr(verus_only, verus_verify)]
+pub enum Table<W> {
     Few {
         waiting: [Option<W>; 2],
         last: [NonZeroU32; 2],
@@ -42,14 +47,27 @@ pub(crate) enum Table<W> {
     Many(Box<[Line<W>; 2]>),
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl<W> Table<W> {
-    pub(crate) fn is_empty(&self, side: Side) -> bool {
-        match self {
-            Self::Few { waiting, .. } => waiting[side as usize].is_none(),
-            Self::Many(lines) => lines[side as usize].waiting.is_empty(),
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.values(0).len() == 0, out.values(1).len() == 0))]
+    pub(crate) fn empty(initial: NonZeroU32) -> Self {
+        Self::Few {
+            waiting: [None, None],
+            last: [initial; 2],
         }
     }
 
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == (self.values(side as int).len() == 0)))]
+    #[allow(clippy::len_zero)] // vstd specifies VecDeque::len, not is_empty.
+    pub(crate) fn is_empty(&self, side: Side) -> bool {
+        match self {
+            Self::Few { waiting, .. } => waiting[side as usize].is_none(),
+            Self::Many(lines) => lines[side as usize].waiting.len() == 0,
+        }
+    }
+}
+
+impl<W> Table<W> {
     fn lines(&mut self) -> &mut [Line<W>; 2] {
         if let Self::Few { waiting, last } = self {
             let mut line = |side: usize| {
@@ -135,29 +153,43 @@ impl<W> Table<W> {
             }
         }
     }
+}
 
+#[cfg_attr(verus_only, verus_verify)]
+impl<W> Table<W> {
+    #[cfg_attr(verus_only, verus_spec(out => ensures
+        out.values() == old(self).values(side as int),
+        final(self).drained(old(self), side as int, out),
+        final(self).values(side as int).len() == 0,
+        final(self).values(1 - side as int) == old(self).values(1 - side as int),
+    ))]
     pub(crate) fn take_all(&mut self, side: Side) -> Woken<W> {
         match self {
             Self::Few { waiting, .. } => {
                 let only = waiting[side as usize].take();
-                only.map_or(Woken::Nobody, Woken::One)
+                match only {
+                    None => Woken::Nobody,
+                    Some(waiter) => Woken::One(waiter),
+                }
             }
-            Self::Many(lines) => Woken::All(std::mem::take(&mut lines[side as usize].waiting)),
+            Self::Many(lines) => {
+                let mut all = VecDeque::new();
+                std::mem::swap(&mut all, &mut lines[side as usize].waiting);
+                Woken::All(all)
+            }
         }
     }
 }
 
 impl<W> Default for Table<W> {
     fn default() -> Self {
-        Self::Few {
-            waiting: [None, None],
-            last: [NonZeroU32::MIN; 2],
-        }
+        Self::empty(NonZeroU32::MIN)
     }
 }
 
 /// Waiters that an edge took out of the table. Nobody else will wake them.
 #[must_use = "nobody else wakes them"]
+#[cfg_attr(verus_only, verus_verify)]
 pub enum Woken<W> {
     /// Nobody waited.
     Nobody,
@@ -169,6 +201,39 @@ pub enum Woken<W> {
 
 /// Waiters in the order of their numbers.
 pub type Row<W> = VecDeque<(Number, W)>;
+
+#[cfg(verus_only)]
+verus! {
+impl<W> Table<W> {
+    pub closed spec fn drained(&self, before: &Self, side: int, batch: Woken<W>) -> bool {
+        match (before, self) {
+            (Self::Few { last: a, .. }, Self::Few { last: b, .. }) => a == b,
+            (Self::Many(a), Self::Many(b)) => {
+                &&& b[side].last == a[side].last
+                &&& b[1 - side] == a[1 - side]
+                &&& batch == Woken::All(a[side].waiting)
+            },
+            _ => false,
+        }
+    }
+    pub closed spec fn values(&self, side: int) -> Seq<W> {
+        match self {
+            Self::Few { waiting, .. } => match waiting[side] {
+                Some(w) => seq![w], None => Seq::empty(),
+            },
+            Self::Many(lines) => lines[side].waiting@.map_values(|entry: (Number, W)| entry.1),
+        }
+    }
+}
+impl<W> Woken<W> {
+    pub closed spec fn values(&self) -> Seq<W> {
+        match self {
+            Self::Nobody => Seq::empty(), Self::One(w) => seq![*w],
+            Self::All(row) => row@.map_values(|entry: (Number, W)| entry.1),
+        }
+    }
+}
+}
 
 impl<W> Woken<W> {
     /// Without the lock.

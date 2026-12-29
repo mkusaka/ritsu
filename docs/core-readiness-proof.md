@@ -10,10 +10,10 @@ schedules, native tests and assumptions.
 | --- | --- | --- | --- |
 | No lost readiness after a failed attempt: retry or a covering wake, including replacement, cancellation and migration | `Readiness::{may_try,nothing_left,wait,wait_alone,edge,leave}`, `Io::{attempt,place_after,poll_registered}`, `Operation::poll` | Proved: SC report and clear history, registration gate and lock invariant for row counts. `readiness_check` exercises production steps. Open: retry loop and current waker across places. | Leave a request asleep with data queued. |
 | A short transfer cannot hide a terminal event | `Seen::trusts_short`, `is_short`, `split::{poll_read,poll_write,read_append}` | Tested on sockets and halves. Open: syscall and stream preconditions. | Delay EOF or strand a partial transfer. |
-| A stale ticket cannot remove or replace another waiter; both rows refine numbered sequences through promotion | `Table::{lines,put,put_alone,remove,take_all}`, `Registration::drop`, `Operation::leave` | Tested by `a_table_is_two_plain_rows` and `an_old_number_never_names_a_later_waiter`. Open: concrete storage, freshness and table identity. | Cancel an unrelated wait or divert a wake. |
+| A stale ticket cannot remove or replace another waiter; both rows refine numbered sequences through promotion | `Table::{lines,put,put_alone,remove,take_all}`, `Registration::drop`, `Operation::leave` | Proved: emptiness and whole-row removal in both representations. Tested by `a_table_is_two_plain_rows` and `an_old_number_never_names_a_later_waiter`. Open: concrete storage, freshness and table identity. | Cancel an unrelated wait or divert a wake. |
 | A stale key cannot wake, read for or remove a replacement source | `Driver::{add_with_limit,deliver,remove_with}`, `Io::unregister` | Generation boundary tested. Open: key reuse, slab ownership and lookup through delivery. | Interfere with another connection after slot reuse. |
 | Refusal or driver close wakes every live waiter on both sides | `Io::enter`, `Driver::close`, `Readiness::{set,edge}`, `Woken::wake` | Tested by `a_waker_that_panics_at_a_refused_source_harms_nobody_else` and `sockets_outlive_their_runtimes`. Open: both batches and deferred delivery. | Keep tasks and their resources alive after failure. |
-| At most one call per registration, never under a lock | `Readiness::{edge,wait,wait_alone,leave}`, `Table::take_all`, `Woken::wake` | Proved: settled counts at explicit unlock. Tested: order, replacement and panicking drop. Open: individual callback ownership and lock scope. | Amplify wakes or block the driver by reentry. |
+| At most one call per registration, never under a lock | `Readiness::{edge,wait,wait_alone,leave}`, `Table::take_all`, `Woken::wake` | Proved: settled counts at explicit unlock and no repeat detachment without reinsertion. Tested: order, replacement and panicking drop. Open: individual callback ownership and lock scope. | Amplify wakes or block the driver by reentry. |
 
 ## Which reports can a clear consume?
 
@@ -32,3 +32,21 @@ cannot successfully announce either. This is a safety result, not a promise
 that a particular operation runs: a competing reader can drain the socket.
 [Controls](../scripts/readiness-proof.py) include passing today's word instead
 of the attempt's snapshot into the clear and omitting the report increment.
+
+## What leaves the table?
+
+The guard holds the actual [Table](../crates/ritsu-core-proto/src/waiters.rs).
+Its counts are lengths of sequences of values, not independent counters.
+`take_all` returns the exact sequence, empties just that row and preserves both
+last numbers. In `Many` it moves the entire numbered deque, not a copy.
+`detach_both` composes two opposite-side takes and a repeat without an
+intervening registration. This checks the batches at a fixed cut, **not** an
+atomic two-sided runtime close. Controls discard the inline or promoted
+batch, swap the wrong deque or report a singleton as empty.
+
+The existing count contracts for `put`, `put_alone` and `remove` are still
+assumptions. Direct verification rejected `NonZero::saturating_add`, the
+`Option::IntoIter` used by promotion and `VecDeque::iter_mut` in replacement.
+The terminal iterator in `Woken::wake` also lacks a Verus specification.
+The sequence comparison test includes short-number exhaustion; it cannot
+establish freshness at `u64::MAX`, where `Number::next` saturates.

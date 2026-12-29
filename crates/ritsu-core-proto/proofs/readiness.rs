@@ -13,8 +13,8 @@
 // - The atomic integer. Each exchange is proved to be a step of the rules below.
 // - The mutex. That only one thread has the lock is assumed, and that it finds what the last one
 //   left behind. `unlock` requires that this is in order.
-// - src/waiters.rs. Here a row is only the number of its waiters. A test compares the real
-//   one with plain sequences.
+// - Insertion and withdrawal use count contracts. Emptiness and detachment use the real
+//   Table; the guard also carries the ghost views of both words.
 //
 // Assumed: sequential consistency, which production asks for with SeqCst. Fewer than 2^27 edges
 // during one operation, because the count starts again then. That whoever gets a `Woken` wakes it: the
@@ -183,9 +183,8 @@ impl Hand {
 pub mod waiters {
 use super::*;
 use super::sys::sync::atomic::{Kept, Shared};
+pub use super::storage::{Number, Woken};
 verus! {
-#[derive(Clone, Copy, Debug)]
-pub struct Number(pub u32);
 // Who has the lock has the views of both sides, and may take one step that changes no word.
 pub tracked struct Hands {
     pub first: Option<GhostVar<View>>,
@@ -265,9 +264,9 @@ impl Hands {
     }
 }
 // The rows, together with the lock.
-pub struct Table<W> { pub rows: Ghost<(nat, nat)>, pub hands: Tracked<Hands>, pub what: core::marker::PhantomData<W> }
+pub struct Table<W> { pub rows: storage::Table<W>, pub hands: Tracked<Hands> }
 impl<W> Table<W> {
-    pub open spec fn row(&self, side: int) -> nat { if side == 0 { self.rows@.0 } else { self.rows@.1 } }
+    pub open spec fn row(&self, side: int) -> nat { self.rows.values(side).len() }
     pub open spec fn view(&self, side: int) -> View { self.hands@.of(side)->0@ }
     pub open spec fn is_whole(&self, a: Ids, b: Ids) -> bool {
         self.hands@.first is Some && self.hands@.first->0.id() == a.view && self.hands@.second is Some && self.hands@.second->0.id() == b.view
@@ -304,10 +303,14 @@ impl<W> Table<W> {
     }
     pub open spec fn same_but(&self, before: &Self, side: int) -> bool { self.hands@ == before.hands@ && self.row(1 - side) == before.row(1 - side) }
     pub open spec fn has_stored(&self, before: &Self, side: int) -> bool { self.same_but(before, side) && self.row(side) > 0 }
-    #[verifier::external_body]
-    pub fn is_empty(&self, side: super::readiness::Side) -> (out: bool) ensures out == (self.row(side as int) == 0) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn take_all(&mut self, side: super::readiness::Side) -> Woken<W> ensures final(self).same_but(old(self), side as int), final(self).row(side as int) == 0 { unimplemented!() }
+    pub fn is_empty(&self, side: super::readiness::Side) -> (out: bool)
+        ensures out == (self.row(side as int) == 0),
+    { self.rows.is_empty(side) }
+    pub fn take_all(&mut self, side: super::readiness::Side) -> (out: Woken<W>)
+        ensures final(self).same_but(old(self), side as int), final(self).row(side as int) == 0,
+            out.values() == old(self).rows.values(side as int),
+            final(self).rows.values(1 - side as int) == old(self).rows.values(1 - side as int),
+    { self.rows.take_all(side) }
     #[verifier::external_body]
     pub fn remove(&mut self, side: super::readiness::Side, number: Number) -> Option<W>
         ensures final(self).same_but(old(self), side as int), final(self).row(side as int) <= old(self).row(side as int) { unimplemented!() }
@@ -316,7 +319,6 @@ impl<W> Table<W> {
     #[verifier::external_body]
     pub fn put(&mut self, side: super::readiness::Side, number: Option<Number>, waiter: W) -> (Number, Option<W>) ensures final(self).has_stored(old(self), side as int) { unimplemented!() }
 }
-pub enum Woken<W> { Nobody, One(W), All(Vec<W>) }
 }
 }
 
@@ -444,21 +446,37 @@ impl AtomicU32 {
 }}
 
 verus! {
+// At a fixed registration cut both batches partition the rows. A repeated detach
+// without an intervening registration cannot return any of those entries again.
+fn detach_both<W>(table: &mut storage::Table<W>, first: readiness::Side, second: readiness::Side)
+    requires first != second,
+    ensures final(table).values(0).len() == 0, final(table).values(1).len() == 0,
+{
+    let a = table.take_all(first);
+    let b = table.take_all(second);
+    assert(a.values() == old(table).values(first as int));
+    assert(b.values() == old(table).values(second as int));
+    let again = table.take_all(first);
+    assert(again.values().len() == 0);
+}
+
 // A source at the start. So what the functions of readiness.rs require can be had.
-fn start<W>() -> (out: ([sys::sync::atomic::AtomicU32; 2], sys::sync::Mutex<waiters::Table<W>>))
+fn start<W>(initial: std::num::NonZeroU32) -> (out: ([sys::sync::atomic::AtomicU32; 2], sys::sync::Mutex<waiters::Table<W>>))
     ensures out.0[0].is_sound(), out.0[1].is_sound(), out.1.guards(out.0[0].k(), out.0[1].k()),
 {
     let (read, Tracked(first), Tracked(for_read)) = sys::sync::atomic::AtomicU32::make();
     let (write, Tracked(second), Tracked(for_write)) = sys::sync::atomic::AtomicU32::make();
     let table = waiters::Table {
-        rows: Ghost((0, 0)),
+        rows: storage::Table::empty(initial),
         hands: Tracked(waiters::Hands { first: Some(first), second: Some(second), read: for_read, write: for_write, credit: None }),
-        what: core::marker::PhantomData,
     };
     let table = sys::sync::Mutex::new(table, Ghost(read.k()), Ghost(write.k()));
     ([read, write], table)
 }
 }
+
+#[path = "../src/waiters.rs"]
+mod storage;
 
 #[path = "../src/readiness.rs"]
 mod readiness;

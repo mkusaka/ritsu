@@ -50,6 +50,14 @@ WRONG = [
 ]
 
 
+STORAGE = [
+    ("the inline batch loses its waiter", "Some(waiter) => Woken::One(waiter)", "Some(_) => Woken::Nobody"),
+    ("the promoted batch drains the wrong side", "&mut all, &mut lines[side as usize].waiting", "&mut all, &mut lines[1 - side as usize].waiting"),
+    ("the promoted batch returns empty", "Woken::All(all)", "Woken::Nobody"),
+    ("a promoted singleton looks empty", "waiting.len() == 0", "waiting.len() <= 1"),
+]
+
+
 def check_locks(text):
     """The proof says what holds at `unlock`. So a guard may not end in another way."""
     for body in text[text.index("    fn unlock("):].split(" fn ")[1:]:
@@ -64,7 +72,8 @@ def check_locks(text):
 
 def main():
     check_locks((CRATE / "src/readiness.rs").read_text())
-    refuse("crates/ritsu-core-proto", "src/readiness.rs", "proofs/readiness.rs", WRONG)
+    refuse("crates/ritsu-core-proto", "src/readiness.rs", "proofs/readiness.rs", WRONG, also=("src/waiters.rs",))
+    refuse("crates/ritsu-core-proto", "src/waiters.rs", "proofs/readiness.rs", STORAGE, also=("src/readiness.rs",))
 
 
 if __name__ == "__main__":
