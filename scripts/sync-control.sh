@@ -750,6 +750,8 @@ plain_control 's/if input.len() < room {/if true {/' 'final(bytes).len() <= limi
 plain_control 's/extend_from_slice(&input\[..n\])/extend_from_slice(\&input[..n \/ 2])/' 'postcondition not satisfied'
 echo 'Rejected four bulk copies that skip a line end, pass the limit or lose bytes.'
 
+bash scripts/qpack-control.sh
+
 # HPACK: apply each wrong rule to the production body, not the contract.
 hpack=crates/ritsu-http-proto
 mkdir -p "$tmp/http/src/h2/hpack"
