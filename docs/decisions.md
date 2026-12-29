@@ -255,7 +255,7 @@ row itself only when new evidence confirms or refines it.
 | 0221 | 2026-12-30 | Reduce hyper executor registry acquisitions from three to two | rejected | Four ARM hosts gave serial HTTP/2 CPU ratios of 1.021 plain and 1.003 TLS against a ceiling of 0.97 on both. | [Executor repeat](http2-serial-trace.md#linux-arm-repeats) |
 | 0222 | 2026-12-30 | Count concurrent HTTP/2 streams in the protocol, not by driver records | adopted | A flushed reply may still await join, so counting its receipt refused a replacement at 100 streams; reap up to two ready children per turn to match admission without exceeding 127 children. | [Regression](../crates/ritsu-http/src/h2/acceptance.rs) |
 | 0223 | 2026-12-30 | Skip the payload charge for empty HTTP/2 commands | adopted | The streaming finish retains zero bytes, so it needs the same receipt but none of the six budget counter updates or two reference count updates. | [Command](../crates/ritsu-http/src/h2/mail.rs) |
-| 0224 | 2026-12-30 | Accept bounded HTTP/2 writes before flush and batch ready DATA | open | A head, 64 bytes and finish can share one 16 KiB plus framing buffer and one flush instead of three. Keep the 8 KiB DATA limit and test backpressure before adoption. | [Contract](http2-api.md#acceptance-experiment) |
+| 0224 | 2026-12-30 | Accept bounded HTTP/2 writes before flush and batch ready DATA | open | Two waiting commands cut 64-byte replay waits from 3 to 1 and 1 MiB waits from 130 to 65. Keep the terminal receipt, 8 KiB DATA and bounded wire buffer; review CPU and p99 before adoption. | [Contract](http2-api.md#acceptance-experiment) |
 
 ## Sources that disagree
 

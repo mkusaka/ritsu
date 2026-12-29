@@ -243,7 +243,7 @@ impl RequestExchange {
             Side::Two(x) => x.respond(response, Headers::new()).await.map_err(failed),
         }
     }
-    /// Start a streaming response. Call `finish` or `finish_with_trailers` explicitly.
+    /// Accept the response head. H2 can return before transmission. Finish explicitly.
     pub async fn start(
         &mut self,
         status: Status,
@@ -274,7 +274,8 @@ impl RequestExchange {
         self.left = length;
         Ok(())
     }
-    /// Send a piece, waiting for transport and stream credit. HEAD discards data.
+    /// Accept a piece in order, waiting for bounded output space. HEAD discards data.
+    /// H2 can report a later failure on another send or finish. Never retry a cancelled write.
     pub async fn write(&mut self, data: &[u8]) -> Result<(), Error> {
         if !self.streaming {
             return Err(Error::InvalidState("not streaming"));
@@ -295,7 +296,7 @@ impl RequestExchange {
         }
         Ok(())
     }
-    /// End a streaming response.
+    /// End a streaming response and wait for the local flush, not peer acknowledgement.
     pub async fn finish(&mut self) -> Result<(), Error> {
         self.finish_with_trailers(&Headers::new()).await
     }

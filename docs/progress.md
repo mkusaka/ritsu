@@ -3003,3 +3003,19 @@ Stable `cargo +stable test --locked -p ritsu-http --features unstable-h2 --lib h
 passed 28 tests, and `-p ritsu-http-proto --lib h2::` passed 41. Native smoke
 and cell 2 completed plain and TLS in debug mode. These are tests, not proofs
 or timings. Next: repeat all seven pairs on four Linux ARM hosts.
+
+## 2026-12-30 — Accept HTTP/2 response pieces before flush
+
+Decision 0224 stays open. Run `cargo +stable test --locked -p ritsu-http
+--features unstable-h2 --lib pipeline:: -- --nocapture`. With ready writes
+and full credit, a 64-byte reply took one transport write and one handler
+wait instead of three each at `9456fa1d`. A 1 MiB download took 128 writes
+and 65 waits instead of 130 each. Two full DATA frames plus framing exceed
+the existing wire buffer. The two body copies remain. Counts assume a driver
+turn after each pending handler poll, not a scheduler trace or timing.
+
+The replay checks short writes, errors, cancellation, peer reset, sibling
+progress, deadlines and charge release. The slot model checks only terminal
+publication and close, not queue progress or transport delivery. Next: run
+the [native screen](http2-measure.md) on both architectures and review the
+[acceptance contract](http2-api.md#handler-contract) before adoption.

@@ -143,10 +143,20 @@ pub(super) struct State {
     pub through: u32,
     pub eof: bool,
     pub trailers: Option<Headers>,
+    // Keep tiny writes bounded too. Only the terminal command needs a receipt.
+    queue: [Option<Command>; 2],
     pub slot: Slot<Command>,
     pub returned: bool,
 }
 impl State {
+    pub fn take_command(&mut self) -> Option<Command> {
+        if self.queue[0].is_some() {
+            let next = self.queue[1].take();
+            std::mem::replace(&mut self.queue[0], next)
+        } else {
+            self.slot.take()
+        }
+    }
     pub fn discard(&mut self) {
         self.pages.clear();
         self.eof = true;
@@ -224,6 +234,7 @@ impl Mail {
                 through: 0,
                 eof: end,
                 trailers: None,
+                queue: [None, None],
                 slot: Slot::Empty,
                 returned,
             }),
@@ -234,7 +245,7 @@ impl Mail {
             let mut s = self.state.lock().unwrap();
             s.pages.clear();
             s.trailers = None;
-            s.slot.close()
+            (s.slot.close(), std::mem::take(&mut s.queue))
         };
         drop(old);
         self.changed.notify_one();
@@ -249,7 +260,14 @@ pub(crate) struct Endpoint {
 }
 impl Drop for Endpoint {
     fn drop(&mut self) {
-        self.mail.state.lock().unwrap().returned = true;
+        let mut state = self.mail.state.lock().unwrap();
+        state.returned = true;
+        let abandoned = self.started && matches!(state.slot, Slot::Empty);
+        drop(state);
+        if abandoned {
+            self.mail.close();
+            return;
+        }
         self.mail.budget.ready.notify_one();
     }
 }
@@ -276,10 +294,29 @@ impl Endpoint {
     pub(crate) async fn send(&self, headers: bool, end: bool, data: &[u8]) -> Result<(), ()> {
         // Failure after a previous chunk is just as terminal as cancellation.
         let pending = Pending(&self.mail);
-        let command = Command::new(&self.mail.budget, headers, end, data)?;
-        let published = self.mail.state.lock().unwrap().slot.publish(command);
-        published.map_err(|_| ())?;
+        loop {
+            {
+                let mut state = self.mail.state.lock().unwrap();
+                if !matches!(state.slot, Slot::Empty) {
+                    return Err(());
+                }
+                if end {
+                    let command = Command::new(&self.mail.budget, headers, true, data)?;
+                    state.slot.publish(command).map_err(|_| ())?;
+                    break;
+                }
+                if let Some(space) = state.queue.iter_mut().find(|c| c.is_none()) {
+                    *space = Some(Command::new(&self.mail.budget, headers, false, data)?);
+                    break;
+                }
+            }
+            self.mail.changed.notified().await;
+        }
         self.mail.budget.ready.notify_one();
+        if !end {
+            std::mem::forget(pending);
+            return Ok(());
+        }
         loop {
             if self.mail.state.lock().unwrap().slot.receipt()? {
                 std::mem::forget(pending);

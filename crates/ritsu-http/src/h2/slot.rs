@@ -29,13 +29,11 @@ impl<T> Slot<T> {
             *self = Self::Flushed
         }
     }
-    pub(super) fn receipt(&mut self) -> Result<bool, ()> {
+    // Only END_STREAM uses this slot. Keep success distinct from abandonment on drop.
+    pub(super) fn receipt(&self) -> Result<bool, ()> {
         match self {
             Self::Closed => Err(()),
-            Self::Flushed => {
-                *self = Self::Empty;
-                Ok(true)
-            }
+            Self::Flushed => Ok(true),
             _ => Ok(false),
         }
     }
