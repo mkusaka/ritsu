@@ -88,6 +88,86 @@ fn exhaustive(check: impl Fn() + Send + Sync + 'static) {
     eprintln!("{} complete executions", count.load(SeqCst));
 }
 
+#[test]
+fn refill_stop_and_cancel_leave_a_fitting_head_awake() {
+    exhaustive(|| {
+        let room = Arc::new(Room::with_batch(3, 2, 2));
+        assert!(room.try_take(1));
+        let other = room.clone();
+        let refill = thread::spawn(move || {
+            // Part zero starts empty. A successful refill stocks one extra unit.
+            if other.try_take_at(0) {
+                other.give_back_at(1).run();
+            }
+        });
+
+        // Keep the last unit until both tickets have registered. Cancellation
+        // can then remove the head either before or after it is served.
+        let mut head = room.take(3);
+        let mut next = room.take(3);
+        let calls = Arc::new(Calls(AtomicUsize::new(0)));
+        let waker = Waker::from(calls.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(Pin::new(&mut head)
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        assert!(Pin::new(&mut next).poll(&mut cx).is_pending());
+        let cancel = thread::spawn(move || drop(head));
+        room.give_back_at(0).run();
+        cancel.join().unwrap();
+        refill.join().unwrap();
+
+        // No settle or wake is still in flight. Never rescue a lost wake by polling.
+        assert_eq!(calls.0.load(SeqCst), 1);
+        assert_eq!(room.used(), 3);
+        assert_eq!(Pin::new(&mut next).poll(&mut cx), Poll::Ready(Ok(())));
+        assert!(!room.try_take(1));
+        room.give_back(3).run();
+        assert_eq!(room.used(), 0);
+        assert!(room.try_take(3));
+        assert!(!room.try_take(1));
+    });
+}
+
+#[test]
+fn close_tells_the_whole_line_during_refund_and_cancellation() {
+    exhaustive(|| {
+        let room = Arc::new(Room::with_batch(2, 2, 2));
+        assert!(room.try_take_at(0));
+        assert!(room.try_take_at(0));
+        let mut cancelled = room.take(2);
+        assert!(Pin::new(&mut cancelled)
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        let mut pending = [room.take(2), room.take(1)].map(|mut ticket| {
+            let calls = Arc::new(Calls(AtomicUsize::new(0)));
+            let waker = Waker::from(calls.clone());
+            assert!(Pin::new(&mut ticket)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            (ticket, calls, waker)
+        });
+        // One unit stays out, so the first surviving ticket cannot be served.
+        let other = room.clone();
+        let refund = thread::spawn(move || other.give_back_at(1).run());
+        let cancel = thread::spawn(move || drop(cancelled));
+        room.close().run();
+        cancel.join().unwrap();
+        refund.join().unwrap();
+        for (ticket, calls, waker) in &mut pending {
+            assert_eq!(calls.0.load(SeqCst), 1);
+            assert_eq!(
+                Pin::new(ticket).poll(&mut Context::from_waker(waker)),
+                Poll::Ready(Err(NoRoom::Closed))
+            );
+        }
+        assert_eq!(room.used(), 1);
+        room.give_back_at(0).run();
+        assert_eq!(room.used(), 0);
+        assert!(!room.try_take_at(0) && !room.try_take_at(1));
+    });
+}
+
 /// One unit is always free, but it moves: the other thread gives its own back at one part and takes
 /// the one at the other part. Three moves keep it ahead of somebody who looks at both parts twice.
 #[test]

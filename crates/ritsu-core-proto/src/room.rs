@@ -522,8 +522,46 @@ impl Drop for Take {
 }
 
 #[cfg(all(test, not(ritsu_model)))]
+#[path = "room/model.rs"]
+mod model;
+
+#[cfg(all(test, not(ritsu_model)))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_includes_both_the_line_and_observers() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        struct Calls(AtomicUsize);
+        impl std::task::Wake for Calls {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Relaxed);
+            }
+        }
+        let room = Arc::new(Room::with_batch(2, 2, 2));
+        assert!(room.try_take_at(0));
+        let mut take = room.take(2);
+        let mut close = room.closed();
+        let line = Arc::new(Calls(AtomicUsize::new(0)));
+        let watch = Arc::new(Calls(AtomicUsize::new(0)));
+        let first = Waker::from(line.clone());
+        let second = Waker::from(watch.clone());
+        let mut a = Context::from_waker(&first);
+        let mut b = Context::from_waker(&second);
+        assert!(Pin::new(&mut take).poll(&mut a).is_pending());
+        assert!(Pin::new(&mut close).poll(&mut b).is_pending());
+        room.close().run();
+        room.close().run();
+        assert_eq!(line.0.load(Relaxed), 1);
+        assert_eq!(watch.0.load(Relaxed), 1);
+        assert_eq!(
+            Pin::new(&mut take).poll(&mut a),
+            Poll::Ready(Err(NoRoom::Closed))
+        );
+        assert!(Pin::new(&mut close).poll(&mut b).is_ready());
+        room.give_back_at(1).run();
+        assert_eq!(room.used(), 0);
+    }
 
     #[test]
     fn a_refill_keeps_the_balance_for_extreme_batches() {
