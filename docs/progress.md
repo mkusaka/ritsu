@@ -2837,3 +2837,25 @@ cross-targets. No runtime tests ran on those cross-targets locally.
   The [combined CSV](../perf/task-core-shards.csv) adds run and series labels.
 - The [callback-order results](checking.md#callback-order-results) now include
   the feature run. Both counts describe revisions before the added tests.
+
+## 2026-12-29 — Native stream read candidate
+
+Only TCP and Unix stream `PollRead` on epoll and kqueue reuse a confirmed
+empty result, once per poll. This runs through the existing budget, home,
+failure and listener checks. A selected ticket is retired before retrying
+(with another checkpoint). An interrupted retry is not evidence of emptiness.
+Generic callbacks and writes still run. The new flag costs space in `PollState`.
+
+- `cargo +stable test --locked -p ritsu --lib io::readiness::tests` on macOS:
+  16 passed. Both stream and async counting tests made two initial attempts
+  and zero over three idle polls. The latter already awaits its listener;
+  saving the second initial receive would require a different race closure.
+  `--test split --test readiness --test driver_shutdown` passed 22 tests;
+  the focused worker migration and fatal driver checks also passed.
+- `cargo +stable test --locked --manifest-path crates/ritsu/loom/Cargo.toml
+  --test readiness` passed ten model checks including missed recheck and stale
+  waker controls. `python3 scripts/subscription.py` verified 96 obligations
+  per projection with Verus and rejected the mutations. The projections cover
+  the retry loops, not the new choice of result, OS delivery or scheduling.
+- [Decision 0199](decisions.md#decisions) stays open for the [Linux
+  comparison](http2-cpu.md#free-linux-replay-for-the-integrator). No timing claim.

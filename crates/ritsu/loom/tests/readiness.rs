@@ -53,6 +53,53 @@ fn missing_recheck_can_strand_reader() {
     race(false)
 }
 
+// A confirmed empty retry left observer 1 installed. An unrelated wake
+// polls with observer 2 while the driver detaches the queue for delivery.
+fn idle_repoll(refresh: bool) {
+    loom::model(move || {
+        let queue = Arc::new(Mutex::new(Some(1)));
+        let remote = queue.clone();
+        let notify = thread::spawn(move || remote.lock().unwrap().take());
+        let mut slot = Some(1);
+        let mut reuse = true;
+        let mut reads = 0;
+        loop {
+            if !std::mem::take(&mut reuse) {
+                reads += 1;
+                break;
+            }
+            let ticket = retry_interest(&mut slot, None::<()>).unwrap().unwrap();
+            let mut entry = queue.lock().unwrap();
+            if entry.is_some() {
+                if refresh {
+                    *entry = Some(2);
+                }
+                slot = Some(ticket);
+                break;
+            }
+        }
+        let delivered = notify.join().unwrap();
+        if slot.is_some() {
+            assert_eq!(reads, 0);
+            assert_eq!(delivered, Some(2), "stranded replacement");
+        } else {
+            assert_eq!(reads, 1);
+            assert_eq!(delivered, Some(1));
+        }
+    });
+}
+
+#[test]
+fn idle_skip_refreshes_or_consumes_the_edge() {
+    idle_repoll(true);
+}
+
+#[test]
+#[should_panic(expected = "stranded replacement")]
+fn idle_skip_without_refresh_can_strand_the_new_task() {
+    idle_repoll(false);
+}
+
 #[test]
 fn failure_before_or_after_listener_install_is_observable() {
     use loom::sync::atomic::{AtomicBool, Ordering};

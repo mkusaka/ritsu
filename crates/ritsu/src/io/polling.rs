@@ -20,6 +20,9 @@ use std::{
 #[derive(Default)]
 pub struct PollState {
     pub(super) read: Option<Listener>,
+    // A retained ticket alone need not have passed the post-subscribe retry.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) stream_blocked: bool,
     pub(super) write: Option<Listener>,
 }
 

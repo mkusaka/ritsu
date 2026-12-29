@@ -230,6 +230,7 @@ row itself only when new evidence confirms or refines it.
 | 0196 | 2026-12-29 | Keep the request HPACK context inside the HTTP/2 stream machine | adopted | An extra 48 inline bytes per connection on arm64 keeps even refused and late heads in wire order. Only admitted, validated heads reach dispatch. | [request fields](http2-design.md#stream-transitions-step-5) |
 | 0197 | 2026-12-29 | Notify an accepted rendezvous sender before retiring the receiver clone | adopted | With the clone destructor stopped, the sender saw 0 wakes instead of 1. Reorder the two callbacks after unlocking without adding another clone or lock. | [Blocking wakers](checking.md#code-of-the-user-that-stops) |
 | 0198 | 2026-12-29 | Replace the current runtime with the measured per-worker queue candidate | rejected | At 5,000 requests/s on 64 connections, x64 CPU/reply reached 1.249× Ritsu and 1.316× Tokio, above the 1.03 limit. | [Two-worker comparison](task-core-shards.md#controlled-comparison-with-two-workers) |
+| 0199 | 2026-12-29 | Reuse confirmed WouldBlock on native stream read polls | open | Three idle re-polls add zero receives after two initial attempts, but the 5% HTTP/2 CPU prediction and latency guards need Linux pairs. | [Read screen](http2-cpu.md#free-linux-replay-for-the-integrator) |
 
 ## Sources that disagree
 

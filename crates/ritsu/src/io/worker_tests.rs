@@ -112,6 +112,28 @@ fn a_socket_follows_its_task_once_and_then_stays_with_the_thread() {
 }
 
 #[test]
+fn idle_stream_ticket_follows_a_foreign_poll() {
+    let (a, _peer) = pair();
+    let first = owner();
+    let second = owner();
+    let mut state = PollState::new();
+    let mut cx = Context::from_waker(Waker::noop());
+    drive(&first, async {
+        assert!(a
+            .poll_stream_read(&mut state, &mut cx, |mut fd| fd.read(&mut [0]))
+            .is_pending());
+        assert!(place(&a) > SETTLED);
+        // Exiting the first owner would notify its listeners.
+        drive(&second, async {
+            let result: Poll<io::Result<()>> =
+                a.poll_stream_read(&mut state, &mut cx, |_| panic!("idle read"));
+            assert!(result.is_pending());
+            assert_eq!(place(&a), SETTLED);
+        });
+    });
+}
+
+#[test]
 fn sockets_created_by_an_owner_leave_with_the_first_foreign_wait() {
     let own = owner();
     let (a, mut b) = drive(&own, async { pair() });
