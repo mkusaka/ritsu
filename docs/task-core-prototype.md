@@ -463,7 +463,8 @@ Both got shorter because rare branches are now calls of their own. A task still 
 
 Not covered:
 
-- **There is no proof yet.** The steps were agreed with its author, so that it can take them as they are.
+- **`Ok` can come while a movable future is still there,** if a thread outside of the runtime wakes or aborts its task just then.
+  [What is proved, and this known fault](task-core-shutdown.md).
 - A poll that a worker has decided on before E2 can still begin after the caller was told that this worker is left behind.
 - A supervisor tries to start a failed child again as its policy says, until the grace is over. Stop it first.
 - While the workers begin to refuse, one can refuse a spawn and another one still accept the next.
