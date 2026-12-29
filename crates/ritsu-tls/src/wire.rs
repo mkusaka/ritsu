@@ -1,5 +1,5 @@
 //! Ciphertext transport. Independent of the TLS state machine.
-use crate::stream::window::{Window, INPUT};
+use crate::stream::window::{Input, Window, INPUT};
 use ritsu::{
     coop::unconstrained,
     io::{read_some, AsyncRead, AsyncWrite, PollRead, PollState, Transfer},
@@ -20,6 +20,12 @@ pub(crate) struct Receiver<R> {
     io: R,
     input: Vec<u8>,
     window: Window,
+}
+
+impl<R: PollRead> Input<io::Error> for (&mut R, &mut PollState, &mut Context<'_>) {
+    fn read(&mut self, bytes: &mut [u8]) -> Poll<io::Result<usize>> {
+        self.0.poll_read(self.1, self.2, bytes)
+    }
 }
 
 impl<R: AsyncRead> Receiver<R> {
@@ -58,11 +64,8 @@ impl<R: AsyncRead> Receiver<R> {
     where
         R: PollRead,
     {
-        if self.window.empty() {
-            let count = ready!(self.io.poll_read(state, cx, &mut self.input))?;
-            self.window.refill(count);
-        }
-        Poll::Ready(Ok(()))
+        self.window
+            .poll_fill(&mut (&mut self.io, state, cx), &mut self.input)
     }
 
     /// Empty after a fill means EOF.

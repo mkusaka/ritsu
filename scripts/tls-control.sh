@@ -28,6 +28,7 @@ reject 'conn.notify();' '' 'requests(*final(conn))' 'lost close notification'
 reject 'while conn.wants_write()' 'while false' 'queued(*final(conn)).len() == 0' 'skipping queued records' output
 reject 'let _ = records(io);' 'if !records(io) { return None; }' 'match out' 'pending after acceptance' output
 reject 'if !io.poll_idle()' 'if io.poll_idle()' 'ready == idle' 'busy sender reported idle' output
+reject 'self.refill(n)' 'self.refill(0)' 'unread(*final(self)' 'lost newly received bytes' window
 reject 'self.start + count' 'self.end' 'final(self).start == old(self).start + count' 'discarded short-read suffix' window
 reject '*fault = Some(Fault::Reported(k));' '*fault = None;' 'final(fault).is_some()' 'cleared reported failure' fault
 reject 'self.start = 0;' 'self.start = count;' 'final(self).start == 0' 'skipped input on refill' window

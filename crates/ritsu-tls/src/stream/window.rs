@@ -1,5 +1,27 @@
+use std::task::Poll;
 #[cfg(verus_only)]
 use vstd::prelude::*;
+
+#[cfg(verus_only)]
+verus! {
+pub(crate) uninterp spec fn received<S>(reader:S) -> Seq<u8>;
+pub(crate) open spec fn unread(w: Window, bytes: Seq<u8>) -> Seq<u8> {
+    bytes.subrange(w.start as int, w.end as int)
+}
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) trait Input<E>: Sized {
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires old(bytes).len() == INPUT,
+        ensures final(bytes).len() == INPUT,
+            match out {
+                Poll::Ready(Ok(n)) => n <= INPUT && received(*final(self)) == received(*old(self)) + final(bytes)@.take(n as int),
+                _ => received(*final(self)) == received(*old(self)),
+            },
+    ))]
+    fn read(&mut self, bytes: &mut [u8]) -> Poll<Result<usize, E>>;
+}
 
 /// Room for one record of maximum size with its header and expansion.
 #[cfg_attr(verus_only, verus_verify)]
@@ -12,6 +34,30 @@ pub(crate) struct Window {
 }
 
 impl Window {
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires old(self).start <= old(self).end <= INPUT, old(bytes).len() == INPUT,
+        ensures final(bytes).len() == INPUT, final(self).start <= final(self).end <= INPUT,
+            unread(*final(self), final(bytes)@) == unread(*old(self), old(bytes)@)
+                + received(*final(reader)).skip(received(*old(reader)).len() as int),
+            received(*old(reader)).is_prefix_of(received(*final(reader))),
+            old(self).start < old(self).end ==> *final(self) == *old(self) && final(bytes)@ == old(bytes)@ && out == Poll::Ready(Ok(())),
+            out != Poll::Ready(Ok(())) ==> *final(self) == *old(self) && received(*final(reader)) == received(*old(reader)),
+    ))]
+    pub(crate) fn poll_fill<E, S: Input<E>>(
+        &mut self,
+        reader: &mut S,
+        bytes: &mut [u8],
+    ) -> Poll<Result<(), E>> {
+        if self.empty() {
+            match reader.read(bytes) {
+                Poll::Ready(Ok(n)) => self.refill(n),
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+
     #[cfg_attr(verus_only, verus_spec(out =>
         requires self.start <= self.end,
         ensures out == (self.start == self.end),
