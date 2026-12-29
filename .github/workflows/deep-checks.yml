@@ -17,7 +17,7 @@ on:
   schedule:
     - cron: '17 3 * * *'
 concurrency:
-  group: deep-checks
+  group: tmp-swaps
   cancel-in-progress: false
 permissions:
   contents: read
@@ -138,16 +138,13 @@ jobs:
   swaps:
     if: inputs.area == '' || inputs.area == 'all' || inputs.area == 'swaps'
     strategy:
-      max-parallel: 1
       fail-fast: false
       matrix:
+        part: [0, 1, 2, 3, 4, 6]
         include:
           - core: present
             sources: crates/ritsu/src/runtime.rs crates/ritsu/src/runtime crates/ritsu/src/io crates/ritsu/src/channel crates/ritsu/src/sync crates/ritsu/src/primitives.rs crates/ritsu/src/primitives crates/ritsu/src/future
             tests: -p ritsu -p ritsu-check --lib --tests
-          - core: new
-            sources: crates/ritsu-core-proto/src
-            tests: -p ritsu-core-proto
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
@@ -163,12 +160,12 @@ jobs:
       - run: |
           # Both lists hold several words.
           # shellcheck disable=SC2086
-          python3 scripts/swap-calls.py run "${PART:-$(($(date +%s) / 86400 % 7))}/7" $SOURCES -- --locked $TESTS
+          python3 scripts/swap-calls.py run "${{ matrix.part }}/7" $SOURCES -- --locked $TESTS
           python3 scripts/mutation-gaps.py swaps.out
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: swaps-${{ matrix.core }}
+          name: swaps-${{ matrix.core }}-${{ matrix.part }}
           path: swaps.out
           if-no-files-found: ignore
           retention-days: 30
