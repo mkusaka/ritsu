@@ -426,11 +426,12 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 // Keep all registrations alive across Pending. Any wake (including I/O) starts a turn.
                 let mut armed = false;
                 poll_fn(|cx| {
-                    if let Poll::Ready(Some((_, result))) = join.as_mut().poll(cx) {
-                        return Poll::Ready(result.ok());
-                    }
+                    // An empty set already returned Ready(None) on the first poll.
                     if armed {
                         return Poll::Ready(None);
+                    }
+                    if let Poll::Ready(Some((_, result))) = join.as_mut().poll(cx) {
+                        return Poll::Ready(Some(result));
                     }
                     armed = true;
                     if again
@@ -445,8 +446,10 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 })
                 .await
             };
-            if let Some(key) = joined {
-                self.joined(key);
+            if let Some(result) = joined {
+                if let Ok(key) = result {
+                    self.joined(key);
+                }
                 ritsu::coop::yield_now().await;
             }
         };

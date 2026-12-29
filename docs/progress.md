@@ -2861,3 +2861,32 @@ cross-targets. No runtime tests ran on those cross-targets locally.
 
 The next question is whether the scheduled run stays below the limit of 90 minutes
 for each job. One dispatched run cannot show the spread between hosts.
+
+## 2026-12-29 — HTTP/2 step 6 on a simulated transport
+
+The [driver](../crates/ritsu-http/src/h2/driver.rs) is private and compiled only
+for tests. No public server, protocol selection or default changed. One owner
+polls both directions. It processes at most 32 input frames, two field blocks
+and 32 output frames per turn. A read split across turns delays launch until
+its last reset. A join, not a reset, returns a child slot. An empty join set
+completed immediately; polling that wait again panicked in the one-worker
+short-I/O test. The driver now replaces the wait on wake.
+
+- **Tests:** `cargo +stable test -p ritsu-http --lib h2::` exercises D1–D9 and
+  D11–D14 plus cancellation, panic and shutdown, including 100 full response
+  slots. `cargo +stable test -p ritsu-http-proto --test h2_clients` replays
+  eight client event sequences. These are not interoperability results.
+- **Model:** `cargo +stable test -p ritsu-check --test h2_mailbox` uses the
+  same slot transitions under a Loom mutex. It checks conservation of one
+  command across publication, selection, reset and close. It does not model
+  transport delivery, the notifier or the executor. No new proof.
+- **Limits:** The experiment reserves 5 MiB per connection before receiving,
+  covering credit, page slack and scratch. It charges compacted heads, trailer
+  reserves, encoded blocks and one outstanding command per stream. This is
+  conservative admission accounting, not measured RSS. The response path uses
+  at most 8 KiB per command and waits for flush before the next one. It uses
+  bounded scans, not an optimized ready list. Cleanup assumes terminating
+  polls and reports how many children remain after the wait.
+
+Next: recheck on the replacement task core. D10 and real transport, differential,
+soak and performance gates remain [step 7 work](http2-design.md#independently-landable-steps).

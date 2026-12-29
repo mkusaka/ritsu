@@ -1,4 +1,4 @@
-use super::{cx, driver::Driver, mail::*, Socket, FULL, PAGE};
+use super::{cx, driver::Driver, mail::*, Error, Socket, FULL, PAGE};
 use crate::{Response, ServeConfig};
 use ritsu::{sim::Clock, sync::CancellationToken, Runtime};
 use ritsu_http_proto::{Headers, Status};
@@ -115,6 +115,36 @@ fn d11_validate_before_commit_and_keep_trailers_separate() {
 }
 
 #[test]
+fn connection_task_wakes_for_mail_and_drains_after_the_last_receipt() {
+    let (rt, mut d) = setup();
+    d.wire.io.read = 3;
+    d.wire.io.write = 2;
+    d.wire.io.frame(1, 4, 1, GET);
+    d.wire.io.frame(0, 1, 1, b"z");
+    let stop = CancellationToken::new();
+    let finished = stop.clone();
+    let h = Arc::new(move |mut x: Endpoint| {
+        let finished = finished.clone();
+        async move {
+            let mut b = [0];
+            assert_eq!(x.read(&mut b).await?, 1);
+            assert_eq!(b, [b'z']);
+            reply(x).await?;
+            finished.cancel();
+            Ok(())
+        }
+    });
+    let task = rt
+        .spawn(d.run(Clock::default(), stop, ServeConfig::default(), h))
+        .unwrap();
+    let result = rt
+        .block_on(ritsu::time::timeout(Duration::from_secs(5), task))
+        .unwrap()
+        .unwrap();
+    assert_eq!(result, (Ok(()), 0));
+}
+
+#[test]
 fn shutdown_stops_admission_and_joins() {
     let (rt, d) = setup();
     let stop = CancellationToken::new();
@@ -131,6 +161,99 @@ fn shutdown_stops_admission_and_joins() {
         .unwrap();
     assert_eq!(result, (Ok(()), 0));
     assert_eq!(server.output.load(Relaxed), 0);
+}
+
+#[test]
+fn shutdown_with_every_response_slot_full_aborts_and_reaps_at_grace() {
+    let (rt, mut d) = setup();
+    let h = Arc::new(reply);
+    d.wire.io.frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]);
+    for i in 0..100 {
+        d.wire.io.frame(1, 5, 2 * i + 1, GET);
+    }
+    pump(&mut d, &h, |d| d.queued_data() == 100 * CHUNK);
+    assert_eq!(d.tasks.len(), 100);
+    // Isolate grace from the 10 s SETTINGS receipt timeout.
+    d.wire.io.frame(4, 1, 0, &[]);
+    let budget = d.budget.clone();
+    let stop = CancellationToken::new();
+    stop.cancel();
+    let clock = Clock::default();
+    let mut run = std::pin::pin!(d.run(clock.clone(), stop, ServeConfig::default(), h));
+    assert!(run.as_mut().poll(&mut cx()).is_pending());
+    clock.advance(29999);
+    assert!(run.as_mut().poll(&mut cx()).is_pending());
+    assert_eq!(budget.output.load(Relaxed), 100 * CHUNK);
+    clock.advance(1);
+    let result = rt
+        .block_on(ritsu::time::timeout(Duration::from_secs(6), run))
+        .unwrap();
+    assert_eq!(result, (Err(Error::Cancel), 0));
+    assert_eq!(budget.output.load(Relaxed), 0);
+}
+
+#[test]
+fn panic_before_response_gets_500_and_sibling_completes() {
+    let (rt, mut d) = setup();
+    let h = Arc::new(|x: Endpoint| async move {
+        if x.request.target == "/" {
+            panic!("handler failed")
+        }
+        ok(x).await
+    });
+    d.wire.io.frame(1, 5, 1, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    d.wire.io.frame(1, 5, 3, b"\x82\x86\x85\x01\x01x");
+    pump(&mut d, &h, |d| {
+        d.wire.io.frames().iter().filter(|f| f.0 == 1).count() == 2
+    });
+    assert!(d.wire.io.frames().contains(&(1, 5, 1, &[0x8e][..])));
+    assert!(d
+        .wire
+        .io
+        .frames()
+        .iter()
+        .any(|f| f.2 == 3 && f.3.first() == Some(&0x88)));
+    join(&rt, &mut d);
+}
+
+#[test]
+fn cancelled_read_preserves_bytes_and_cancelled_write_resets_only_its_stream() {
+    let (rt, mut d) = setup();
+    let ready = Arc::new(AtomicUsize::new(0));
+    let started = ready.clone();
+    let h = Arc::new(move |mut x: Endpoint| {
+        let started = started.clone();
+        async move {
+            if x.request.target != "/" {
+                return ok(x).await;
+            }
+            let mut b = [0; 1];
+            assert!(crate::transport::now(|| x.read(&mut b)).await.is_none());
+            started.store(1, Relaxed);
+            assert_eq!(x.read(&mut b).await?, 1);
+            assert_eq!(b, [42]);
+            assert!(crate::transport::now(
+                || x.respond(Response::new(Status::OK).body(vec![1]), Headers::new())
+            )
+            .await
+            .is_none());
+            hang(x).await
+        }
+    });
+    d.wire.io.frame(1, 4, 1, GET);
+    pump(&mut d, &h, |_| ready.load(Relaxed) == 1);
+    d.wire.io.frame(0, 1, 1, &[42]);
+    d.wire.io.frame(1, 5, 3, b"\x82\x86\x85\x01\x01x");
+    pump(&mut d, &h, |d| {
+        let frames = d.wire.io.frames();
+        frames.contains(&(3, 0, 1, &[0, 0, 0, 8][..]))
+            && frames.iter().any(|f| f.0 == 1 && f.2 == 3)
+    });
+    join(&rt, &mut d);
+    join(&rt, &mut d);
+    assert_eq!(d.budget.output.load(Relaxed), 0);
 }
 
 fn join(rt: &Runtime, d: &mut Driver<Socket>) {

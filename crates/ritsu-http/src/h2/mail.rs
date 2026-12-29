@@ -239,10 +239,11 @@ impl Endpoint {
         self.mail.state.lock().unwrap().trailers.clone()
     }
     async fn send(&self, headers: bool, end: bool, data: &[u8]) -> Result<(), ()> {
+        // Failure after a previous chunk is just as terminal as cancellation.
+        let pending = Pending(&self.mail);
         let command = Command::new(&self.mail.budget, headers, end, data)?;
         let published = self.mail.state.lock().unwrap().slot.publish(command);
         published.map_err(|_| ())?;
-        let pending = Pending(&self.mail);
         self.mail.budget.ready.notify_one();
         loop {
             if self.mail.state.lock().unwrap().slot.receipt()? {
@@ -263,8 +264,11 @@ impl Endpoint {
         if (head || r.status.is_bodiless()) && !trailers.is_empty() {
             return Err(());
         }
+        // Both encoded blocks can survive an await. Count capacity, not payload length.
+        let mut encoded = self.mail.budget.reserve(4 * CHUNK, false).ok_or(())?;
         let first = block(Some((r.status, r.body.len())), &r.headers)?;
         let last = block(None, &trailers)?;
+        encoded.shrink(first.capacity() + last.capacity());
         let body = if head { &[][..] } else { &r.body[..] };
         self.started = true;
         self.send(true, body.is_empty() && last.is_empty(), &first)
