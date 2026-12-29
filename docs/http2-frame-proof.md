@@ -1,0 +1,28 @@
+# HTTP/2 frame codec: proof obligations
+
+The [Verus root](../crates/ritsu-http-proto/proofs/h2_frame.rs) checks
+[production byte operations](../crates/ritsu-http-proto/src/h2/frame_bytes.rs).
+It does not yet establish a theorem for arbitrary calls to `Codec`.
+The table distinguishes those contracts from examples in `frame_tests` and
+generated traces in `frame_properties`. Each open row gives the missing link
+and the next proof step.
+
+| Property | Production functions | Evidence and open work | Consequence of failure |
+| --- | --- | --- | --- |
+| No panic or out-of-range read; at most 9 + receive limit bytes of frame data | `Codec::receive`, `Input::collect`, `decode` | Open. `size`, `gather`, `take` proved given their bounds; capacity tested. The caller must distinguish partial header, stored payload, discard and delivered buffer. Prove a phase invariant bounding `skipped`, `buf.len()` and `used`, then discharge every decode slice and conversion. | A peer can stop a worker or exhaust memory. |
+| Identical frames, errors, consumed prefix and untouched suffix for every partition | `receive`, `collect`, `finish` | Open. Two-way splits proved for magic, header plus stored payload and skip separately. The clients do not relate `current` and `delivered` across calls. Prove one cut preserves the residual state and event, then induct over cuts with identical intervening output actions. | A transport split can change message boundaries. |
+| Exact RFC 9113 §6 framing decisions, including length, flags, stream ID, padding and error scope | `Header::read`, `check`, `content`, `decode` | Open. Length and fragment arithmetic proved; error cases tested. Relate the header decision to wire octets, then specify payload branches including zero window increments and the stream error for wrong PRIORITY length. | Malformed input can reach a stream or close an unrelated stream. |
+| Only same-stream CONTINUATION until END_HEADERS | `Header::check`, `next_block`, `collect`, `commit` | Open. Block lock tested. Prove the admission and successor rules, then show partial input and rejected output preserve each direction’s lock. | Field blocks can mix streams. |
+| First connection error repeats without consumption | `receive`, `finish` | Open. Collection and decode fail on separate paths; prove both store the returned error and every later call preserves it, unlike `Payload::StreamError`. | Parsing can resume on an ambiguous suffix. |
+| Legal output, one frame at a time, in order | `new`, `send`, `advertise`, `commit`, `valid_output` | Open. Short writes and shape tested. Prove the busy guard preserves pending bytes and the four appends encode exactly the checked header and payload, including zero padding. | A peer can receive mixed frames or invalid control fields. |
+| Pending suffix conserved | `pending`, `advance` | Byte cursor and exact suffix proved, including no change on over-report. Codec composition open: establish `written <= output.len()` initially and after replacement, then lift the cursor contract through SETTINGS bookkeeping. | Replay or loss on short writes. |
+| Bounded control work | `check`, `collect`, `decode`, `send` | Open. Discard storage tested. Prove the 32-entry SETTINGS cap and checked ACK debt transition; a rate bound needs the caller’s event budget, not just a per-frame bound. | A peer can monopolize a worker. |
+| SETTINGS values validated and applied in wire order | `Changes::entries`, `settings::apply` | Open. Duplicates and fixed priorities tested. The chunk iterator lacks a fold contract here. Relate each six-byte record to the next state, then prove publication only after the last valid entry. | Invalid limits or missed intermediate window changes. |
+| One ACK per successful peer SETTINGS | `decode`, `send` | Open. Receipts tested. Prove `owed` equals accepted frames minus committed ACKs on live connections, including failed commits and overflow. Eventual sending needs driver service. | Missing or unsolicited acknowledgements. |
+| Local limit synchronized with ACK | `advertise`, `advance`, `decode` | Open. Decrease tested. A literal ACK-only change is false for increases: final write enables the larger limit; ACK installs the exact value. Prove the `sending` to `awaiting` transition and rejection of unsolicited ACKs. Peer limits constrain output immediately. | Early tightening rejects in-flight frames; late tightening permits excess buffering. |
+
+The storage bound is logical length, not allocator capacity. Trust Rust,
+allocation success, standard collection and slice semantics, Verus, vstd and
+the solver as in [the trust ledger](tcb.md). No clock or user callback runs
+inside the codec. Transport progress, reporting actual writes, stream state,
+window replay and scheduling control work belong to callers.
