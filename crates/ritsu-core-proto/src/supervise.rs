@@ -79,8 +79,6 @@ impl Clock for Monotonic {
         now().saturating_duration_since(self.0)
     }
     fn sleep_until(&self, deadline: Duration) -> Sleep {
-        /// An `Instant` cannot be arbitrarily late.
-        const CENTURY: Duration = Duration::from_secs(100 * 365 * 86_400);
-        sleep(deadline.saturating_sub(self.now()).min(CENTURY))
+        sleep(deadline.saturating_sub(self.now()))
     }
 }

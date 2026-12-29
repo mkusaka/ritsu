@@ -29,7 +29,7 @@ use crate::{
     sys::sync::Mutex,
     task::{discard, Handle, JoinError, Later, Reference, Runnable},
     term::Term,
-    time::{Clock, Set},
+    time::{later, Clock, Set},
 };
 use std::{
     future::{poll_fn, Future},
@@ -285,7 +285,7 @@ impl Scope {
             time: limits.time.map(|time| Time {
                 term: Arc::default(),
                 begin,
-                due: begin + time,
+                due: later(begin, time),
                 spawner: spawner.clone(),
                 clock,
                 alarm: Mutex::new(None),

@@ -24,6 +24,7 @@ use crate::{
     readiness::{self, Signs, Ticket},
     runtime::{self, Home},
     sys::{events::Queue, sync::Arc as Shared, time, Event},
+    time::later,
 };
 use std::{
     future::Future,
@@ -485,7 +486,7 @@ enum Test {
 /// Wait at least this long.
 pub fn sleep(duration: Duration) -> Sleep {
     Sleep {
-        due: time::now() + duration,
+        due: later(time::now(), duration),
         alarm: None,
         #[cfg(feature = "test-clock")]
         test: match crate::base::current_test_clock() {

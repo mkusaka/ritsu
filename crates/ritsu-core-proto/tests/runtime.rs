@@ -371,6 +371,27 @@ fn a_late_handle_leaves_the_next_local_task_alone() {
     });
 }
 
+/// Not even an `Instant` can be that late.
+#[test]
+fn a_time_without_an_end_is_no_failure() {
+    use ritsu_core_proto::source::sleep;
+    within(|| {
+        for watch in [None, Some(Duration::MAX)] {
+            let runtime = Builder::new(1).watch(watch).build().unwrap();
+            let nap = runtime.spawn(sleep(Duration::MAX));
+            let limits = Limits {
+                time: Some(Duration::MAX),
+                ..Limits::default()
+            };
+            let scope = Scope::new(runtime.spawner(), limits);
+            assert_eq!(block_on(scope.try_spawn(async { 7 }).unwrap()), Ok(7));
+            assert!(!nap.is_finished());
+            runtime.shutdown(LIMIT).unwrap();
+            assert_eq!(block_on(nap), Err(JoinError::Cancelled));
+        }
+    });
+}
+
 /// The look at the others would hide a lost wake for a millisecond. Here it comes after an
 /// hour, so whatever waits for it hangs. Only a single task behind a blocked one needs it.
 #[test]
