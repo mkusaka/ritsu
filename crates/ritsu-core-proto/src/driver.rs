@@ -99,11 +99,15 @@ impl Bell {
 
 struct Sources {
     live: Slab<(u64, Arc<Readiness>, Use)>,
-    /// Numbers are never repeated, so a stale key cannot reach a new source.
+    /// The number of the last one. A number comes again after [`NUMBERS`] others. So a stale key
+    /// reaches a new source only if a worker kept its event for that long. That costs operations
+    /// a try for nothing.
     next: u64,
 }
 
 const SLOT_BITS: u32 = 24;
+/// Without the last one, which would make the key of the bell in the last slot.
+const NUMBERS: u64 = (1 << (64 - SLOT_BITS)) - 1;
 
 /// Neighbours on one cache line would slow each other down.
 #[repr(align(128))]
@@ -350,10 +354,7 @@ impl Driver {
         if self.closed.load(SeqCst) {
             return Err(io::Error::other("the runtime has ended"));
         }
-        let number = sources.next + 1;
-        if number >= 1 << (64 - SLOT_BITS) {
-            return Err(io::Error::other("source numbers are used up"));
-        }
+        let number = (sources.next + 1) % NUMBERS;
         if !sources.live.has_room(limit) {
             return Err(io::Error::other("too many sources"));
         }
@@ -490,15 +491,19 @@ mod tests {
     }
 
     #[test]
-    fn a_source_without_a_number_is_an_error() {
+    fn sources_can_be_added_after_the_last_number() {
         let driver = Driver::new(1, Duty::new(1, true).0).unwrap();
-        driver.sources().next = (1 << (64 - SLOT_BITS)) - 2;
-        let add = || driver.add(Arc::default(), |_, _| Ok(()));
-        let last = add().unwrap();
-        for _ in 0..2 {
-            assert!(add().is_err());
+        driver.sources().next = (1 << (64 - SLOT_BITS)) - 4;
+        let mut numbers = Vec::new();
+        for _ in 0..8 {
+            let key = driver.add(Arc::default(), |_, _| Ok(())).unwrap();
+            driver.remove(key);
+            let number = key >> SLOT_BITS;
+            assert!(!numbers.contains(&number));
+            numbers.push(number);
         }
-        driver.remove(last);
+        // With the last slot it would be the key of the bell.
+        assert!(!numbers.contains(&(u64::MAX >> SLOT_BITS)));
         assert_eq!(driver.count_sources(), 0);
     }
 }

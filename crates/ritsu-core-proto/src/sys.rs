@@ -58,11 +58,33 @@ fn limit(look: bool, deadline: Option<std::time::Instant>) -> Option<std::time::
     deadline.map(|due| due.saturating_duration_since(time::now()).min(DAY))
 }
 
-/// The queue of the kernel is private and open, so only a signal can end a wait early.
+/// The queue of the kernel is private and open, so only a signal or a lack of memory can end a
+/// wait early. Whoever waits then looks again at once, so without memory it is busy until the
+/// kernel has some.
 #[cfg(all(not(ritsu_model), any(target_os = "linux", target_os = "macos")))]
 fn waited<T>(result: rustix::io::Result<T>) {
+    use rustix::io::Errno;
     match result {
-        Ok(_) | Err(rustix::io::Errno::INTR) => {}
+        Ok(_) | Err(Errno::INTR | Errno::NOMEM) => {}
         Err(error) => panic!("waiting for events failed: {error}"),
+    }
+}
+
+#[cfg(all(test, not(ritsu_model), any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::waited;
+    use rustix::io::Errno;
+
+    #[test]
+    fn a_wait_can_end_early_for_a_signal_or_without_memory() {
+        waited(Ok(()));
+        waited::<()>(Err(Errno::INTR));
+        waited::<()>(Err(Errno::NOMEM));
+    }
+
+    #[test]
+    #[should_panic(expected = "waiting for events failed")]
+    fn a_queue_that_is_gone_is_a_bug() {
+        waited::<()>(Err(Errno::BADF));
     }
 }
