@@ -21,7 +21,7 @@ direct  crates/ritsu-core-proto/src/driver/lookout.rs awake
 direct  crates/ritsu-core-proto/src/driver/lookout.rs help
 direct  crates/ritsu-core-proto/src/metrics.rs add
 direct  crates/ritsu-core-proto/src/metrics.rs publish
-direct  crates/ritsu-core-proto/src/metrics.rs turns
+direct  crates/ritsu-core-proto/src/metrics.rs turns_in
 direct  crates/ritsu-core-proto/src/park.rs unpark
 direct  crates/ritsu-core-proto/src/probe.rs call_when_idle
 direct  crates/ritsu-core-proto/src/probe.rs gained
