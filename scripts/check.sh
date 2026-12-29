@@ -128,6 +128,8 @@ case "${1:-all}" in
     ;;
   features)
     bash scripts/dependencies.sh
+    # Dev dependencies enable internals, hiding unused test-clock accessors.
+    cargo +stable clippy --locked -p ritsu --lib --features test-clock,signal -- -D warnings
     cargo +stable clippy --locked --workspace --all-features --all-targets -- -D warnings
     # Links in the documentation of the crates for users
     RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo +stable doc --locked --no-deps --all-features \
