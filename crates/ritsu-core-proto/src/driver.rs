@@ -493,18 +493,25 @@ mod tests {
     #[test]
     fn a_closed_driver_leaves_no_waker_in_a_source() {
         use crate::readiness::Side::{Read, Write};
-        struct Quiet;
-        impl std::task::Wake for Quiet {
-            fn wake(self: Arc<Self>) {}
+        use std::sync::atomic::AtomicUsize;
+        struct Calls(AtomicUsize);
+        impl std::task::Wake for Calls {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, SeqCst);
+            }
         }
         let driver = Driver::new(1, Duty::new(1, true).0).unwrap();
-        let (source, waiter) = (Arc::<Readiness>::default(), Arc::new(Quiet));
+        let (source, waiter) = (
+            Arc::<Readiness>::default(),
+            Arc::new(Calls(AtomicUsize::new(0))),
+        );
         driver.add(source.clone(), |_, _| Ok(())).unwrap();
         for side in [Read, Write] {
             assert!(source.wait_alone(side, waiter.clone().into()));
             assert!(source.wait(side, &mut None, waiter.clone().into()));
         }
-        drop(driver.close());
+        driver.close().run();
+        assert_eq!(waiter.0.load(SeqCst), 4);
         for side in [Read, Write] {
             let seen = source.may_try(side).unwrap();
             assert!(
