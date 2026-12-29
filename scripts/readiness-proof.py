@@ -58,6 +58,14 @@ STORAGE = [
 ]
 
 
+KEYS = [
+    ("issue a number twice", "(last + 1) % NUMBERS", "last % NUMBERS"),
+    ("pack a smaller generation", "number << SLOT_BITS | u64::from(slot)", "(number & 0xffff) << SLOT_BITS | u64::from(slot)"),
+    ("truncate the slot", "(key & ((1 << SLOT_BITS) - 1)) as u32", "(key & 0xffff) as u32"),
+    ("accept a stale event", "number == key >> SLOT_BITS", "number <= key >> SLOT_BITS"),
+]
+
+
 def check_locks(text):
     """The proof says what holds at `unlock`. So a guard may not end in another way."""
     for body in text[text.index("    fn unlock("):].split(" fn ")[1:]:
@@ -72,8 +80,9 @@ def check_locks(text):
 
 def main():
     check_locks((CRATE / "src/readiness.rs").read_text())
-    refuse("crates/ritsu-core-proto", "src/readiness.rs", "proofs/readiness.rs", WRONG, also=("src/waiters.rs",))
-    refuse("crates/ritsu-core-proto", "src/waiters.rs", "proofs/readiness.rs", STORAGE, also=("src/readiness.rs",))
+    checks = {"src/readiness.rs": WRONG, "src/waiters.rs": STORAGE, "src/source/key.rs": KEYS}
+    for path, controls in checks.items():
+        refuse("crates/ritsu-core-proto", path, "proofs/readiness.rs", controls, also=checks.keys() - {path})
 
 
 if __name__ == "__main__":

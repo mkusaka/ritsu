@@ -422,6 +422,7 @@ impl<S: Watch> Io<S> {
     }
 }
 
+pub(crate) mod key;
 mod polling;
 pub use polling::PollState;
 

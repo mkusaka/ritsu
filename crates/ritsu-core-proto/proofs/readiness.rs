@@ -475,6 +475,34 @@ fn start<W>(initial: std::num::NonZeroU32) -> (out: ([sys::sync::atomic::AtomicU
 }
 }
 
+#[path = "../src/source/key.rs"]
+mod key;
+
+verus! {
+// A worker can hold an event over arbitrary slot reuse. Even if the slot is
+// the same, no later registration within one generation period matches.
+fn delayed_event(number: u64, slot: u32, distance: u64)
+    requires number < key::NUMBERS, slot < 0x100_0000, 0 < distance < key::NUMBERS,
+{
+    let event = key::encode(number, slot);
+    let decoded = key::slot(event);
+    let current = key::matches(event, number);
+    assert(decoded == slot && current && event != u64::MAX);
+    let mut live = number;
+    let mut i = 0u64;
+    while i < distance
+        invariant i <= distance < key::NUMBERS, number < key::NUMBERS, live < key::NUMBERS,
+            live == (if number + i < key::NUMBERS { number + i } else { number + i - key::NUMBERS }),
+        decreases distance - i,
+    {
+        live = key::next(live);
+        i += 1;
+    }
+    let accepted = key::matches(event, live);
+    assert(!accepted);
+}
+}
+
 #[path = "../src/waiters.rs"]
 mod storage;
 
