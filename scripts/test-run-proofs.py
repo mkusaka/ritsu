@@ -111,6 +111,12 @@ class Runner(unittest.TestCase):
                 self.assertIn('Failed: reject.sh', text)
             self.write('mutant.rs', 'correct')
 
+    def test_a_root_can_leave_included_roots_to_their_own_check(self):
+        name = "crates/a/proofs/one.rs"
+        self.assertEqual(self.checks.command(name)[1:], [name])
+        self.write(name, "// verify-module: a\n// verify-module: b\nmod a;")
+        self.assertEqual(self.checks.command(name)[1:], [name, "--verify-module", "a", "--verify-module", "b"])
+
     def test_missing_verifier_is_not_a_pass(self):
         (self.root / "tools/version.json").unlink()
         with self.assertRaises(SystemExit):

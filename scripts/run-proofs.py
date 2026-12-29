@@ -215,7 +215,10 @@ class Checks:
             return [sys.executable, str(Path(__file__).resolve()), "--trace", str(self.trace(name)), name]
         if kind == "weak":
             return [self.weak, name]
-        return [self.verus, *(self.temporal() if kind == "temporal" else []), name]
+        # A root can include another root for its specifications. That one is checked on its own.
+        own = re.findall(r"^// verify-module: (\S+)$", (self.root / name).read_text(), re.M)
+        only = [word for module in own for word in ("--verify-module", module)]
+        return [self.verus, *(self.temporal() if kind == "temporal" else []), name, *only]
 
 
 def edits(path, commit):
