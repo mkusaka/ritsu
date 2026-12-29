@@ -223,7 +223,7 @@ mod on_proto {
     }
 
     async fn accept() {
-        let mut listener = TcpListener::bind(any_port()).unwrap();
+        let listener = TcpListener::bind(any_port()).unwrap();
         println!("{}", listener.local_addr().unwrap());
         let spawner = Spawner::current().unwrap();
         loop {
@@ -232,19 +232,27 @@ mod on_proto {
         }
     }
 
-    /// How long a task waits that is queued during a turn that never ends without it. The
-    /// peer is idle and had time to fall asleep. Prints microseconds. With counters also in how
-    /// many rounds a limit of a sleep ended, and in how many a sleeper was called. The rules
-    /// call nobody for a single task, so each round has to wait for the look.
+    #[cfg(feature = "proto-counters")]
+    fn rescue_marks(all: &[(&str, u64)]) -> [u64; 3] {
+        ["looks", "calls", "moves"].map(|name| all.iter().find(|part| part.0 == name).unwrap().1)
+    }
+
+    #[cfg(all(test, feature = "proto-counters"))]
+    #[test]
+    fn a_patrol_after_a_handover_counts_without_a_sleep_limit() {
+        let marks = [("limits", 0), ("looks", 1), ("calls", 0), ("moves", 1)];
+        assert_eq!(rescue_marks(&marks), [1, 0, 1]);
+    }
+
+    /// How long a task queued behind a blocked turn waits, in microseconds. Count rounds
+    /// with a patrol and rounds with a call. The timer's eager handover can already have
+    /// woken the peer, so a patrol after leaving sleep need not count as a sleep limit.
     async fn rescue(count: usize) {
         #[cfg(feature = "proto-counters")]
-        let marks = || {
-            let all = ritsu_core_proto::runtime::counts();
-            ["limits", "calls"].map(|name| all.iter().find(|part| part.0 == name).unwrap().1)
-        };
+        let marks = || rescue_marks(&ritsu_core_proto::runtime::counts());
         #[cfg(not(feature = "proto-counters"))]
-        let marks = || [0u64; 2];
-        let mut rounds = [0; 2];
+        let marks = || [0u64; 3];
+        let (mut looks, mut calls) = (0usize, 0usize);
         let mut waits = Vec::with_capacity(count);
         for round in 0..count {
             sleep(Duration::from_millis(round as u64 % 7)).await;
@@ -254,15 +262,16 @@ mod on_proto {
             let child = async move { done.send(start.elapsed()).unwrap() };
             Spawner::current().unwrap().spawn(child).detach();
             waits.push(wait.recv().unwrap());
-            for (round, (now, before)) in rounds.iter_mut().zip(marks().iter().zip(before)) {
-                *round += usize::from(*now > before);
-            }
+            let after = marks();
+            #[cfg(feature = "proto-counters")]
+            assert_eq!(after[2] - before[2], 1, "moves in round {round}");
+            looks += usize::from(after[0] > before[0]);
+            calls += usize::from(after[1] > before[1]);
         }
         waits.sort_unstable();
         let at = |share: f64| waits[(count as f64 * share) as usize].as_secs_f64() * 1e6;
-        let [limits, calls] = rounds;
         println!(
-            "{:.0},{:.0},{:.0},{limits},{calls}",
+            "{:.0},{:.0},{:.0},{looks},{calls}",
             at(0.5),
             at(0.99),
             at(0.999)
