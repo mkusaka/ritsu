@@ -17,7 +17,7 @@ on:
   schedule:
     - cron: '17 3 * * *'
 concurrency:
-  group: deep-checks
+  group: swap-recount
   cancel-in-progress: false
 permissions:
   contents: read
@@ -138,23 +138,28 @@ jobs:
   swaps:
     if: inputs.area == '' || inputs.area == 'all' || inputs.area == 'swaps'
     strategy:
-      max-parallel: 1
       fail-fast: false
       matrix:
         include:
-          - core: present
-            sources: crates/ritsu/src/runtime.rs crates/ritsu/src/runtime crates/ritsu/src/io crates/ritsu/src/channel crates/ritsu/src/sync crates/ritsu/src/primitives.rs crates/ritsu/src/primitives crates/ritsu/src/future
-            tests: -p ritsu -p ritsu-check --lib --tests
-          - core: new
-            sources: crates/ritsu-core-proto/src
-            tests: -p ritsu-core-proto
+          - { name: default-0, part: 0/7 }
+          - { name: default-1, part: 1/7 }
+          - { name: default-2, part: 2/7 }
+          - { name: default-3, part: 3/7 }
+          - { name: default-4, part: 4/7 }
+          - { name: default-5, part: 5/7 }
+          - { name: default-6, part: 6/7 }
+          # The two files that only these features compile.
+          - name: features
+            part: 0/1
+            features: --features ritsu/inline-readiness,ritsu/test-clock
+            sources: crates/ritsu/src/io/edge.rs crates/ritsu/src/io/test_clock.rs
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
       CARGO_INCREMENTAL: '0'
-      SOURCES: ${{ matrix.sources }}
-      TESTS: ${{ matrix.tests }}
-      PART: ${{ inputs.part }}
+      SOURCES: ${{ matrix.sources || 'crates/ritsu/src/runtime.rs crates/ritsu/src/runtime crates/ritsu/src/io crates/ritsu/src/channel crates/ritsu/src/sync crates/ritsu/src/primitives.rs crates/ritsu/src/primitives crates/ritsu/src/future' }}
+      TESTS: ${{ matrix.features }} -p ritsu -p ritsu-check --lib --tests
+      PART: ${{ matrix.part }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -163,12 +168,12 @@ jobs:
       - run: |
           # Both lists hold several words.
           # shellcheck disable=SC2086
-          python3 scripts/swap-calls.py run "${PART:-$(($(date +%s) / 86400 % 7))}/7" $SOURCES -- --locked $TESTS
+          python3 scripts/swap-calls.py run "$PART" $SOURCES -- --locked $TESTS
           python3 scripts/mutation-gaps.py swaps.out
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: swaps-${{ matrix.core }}
+          name: swaps-${{ matrix.name }}
           path: swaps.out
           if-no-files-found: ignore
           retention-days: 30
