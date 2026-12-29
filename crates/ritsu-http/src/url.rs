@@ -96,6 +96,10 @@ impl fmt::Debug for Url {
 impl Url {
     /// Parse an absolute URL. User information is rejected, since sending
     /// it would leak credentials and ignoring it would hide a mistake.
+    ///
+    /// The segments `.` and `..` of the path are resolved, also if their dots
+    /// are written as `%2e`. Nothing else is decoded, so a server may still read
+    /// `..%2f` or a backslash as a way up.
     pub fn parse(text: &str) -> Result<Self, InvalidUrl> {
         let text = text.split('#').next().unwrap_or_default();
         let (scheme, rest) = text.split_once("://").ok_or(InvalidUrl)?;
@@ -120,9 +124,10 @@ impl Url {
             true => target.to_owned(),
             false => format!("/{target}"),
         };
-        if host.is_empty() || port == 0 || !target.bytes().all(|b| b.is_ascii_graphic()) {
+        if host.is_empty() || port == 0 {
             return Err(InvalidUrl);
         }
+        let target = normal(target)?;
         let origin = Origin {
             scheme,
             host: host.to_ascii_lowercase(),
@@ -151,21 +156,9 @@ impl Url {
                 format!("{directory}{reference}")
             }
         };
-        let (path, query) = match merged.split_once('?') {
-            Some((path, query)) => (path, Some(query)),
-            None => (&*merged, None),
-        };
-        let mut target = remove_dots(path);
-        if let Some(query) = query {
-            target.push('?');
-            target.push_str(query);
-        }
-        if !target.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(InvalidUrl);
-        }
         Ok(Self {
             origin: self.origin.clone(),
-            target,
+            target: normal(merged)?,
         })
     }
 
@@ -174,9 +167,34 @@ impl Url {
         &self.origin
     }
 
-    /// Path and query as sent in a request line.
+    /// Path without dot segments, and query, as sent in a request line.
     pub fn target(&self) -> &str {
         &self.target
+    }
+}
+
+/// Check a target and remove the dot segments of its path. The query stays as it is.
+fn normal(target: String) -> Result<String, InvalidUrl> {
+    if !target.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(InvalidUrl);
+    }
+    let (path, query) = target.split_at(target.find('?').unwrap_or(target.len()));
+    if path.split('/').all(|segment| dots(segment) == 0) {
+        return Ok(target);
+    }
+    Ok(remove_dots(path) + query)
+}
+
+/// 1 for a segment that means `.`, 2 for `..` and 0 for any other. An encoded
+/// dot is the same as a plain one (RFC 3986, section 6.2.2.2).
+fn dots(segment: &str) -> usize {
+    let is = |form: &&str| segment.eq_ignore_ascii_case(form);
+    if [".", "%2e"].iter().any(is) {
+        1
+    } else if ["..", ".%2e", "%2e.", "%2e%2e"].iter().any(is) {
+        2
+    } else {
+        0
     }
 }
 
@@ -185,16 +203,16 @@ fn remove_dots(path: &str) -> String {
     let mut segments = path.split('/').skip(1).peekable();
     while let Some(segment) = segments.next() {
         let last = segments.peek().is_none();
-        match segment {
-            "." | ".." => {
-                if segment == ".." {
+        match dots(segment) {
+            0 => kept.push(segment),
+            count => {
+                if count == 2 {
                     kept.pop();
                 }
                 if last {
                     kept.push("");
                 }
             }
-            other => kept.push(other),
         }
     }
     format!("/{}", kept.join("/"))
@@ -213,6 +231,17 @@ mod tests {
             ("http://[::1]:8080/", "[::1]:8080", "/"),
             ("https://[::1]", "[::1]", "/"),
             ("http://a:/", "a", "/"),
+            ("http://a/public/../admin", "a", "/admin"),
+            ("http://a/b/./c/..", "a", "/b/"),
+            ("http://a/../../b//c", "a", "/b//c"),
+            ("http://a/b/%2e%2E/c/.%2e/%2E./%2e/d", "a", "/d"),
+            (
+                "http://a/b/..%2fc/%2e%2e%2e/..d/.e",
+                "a",
+                "/b/..%2fc/%2e%2e%2e/..d/.e",
+            ),
+            ("http://a/b/../c?x/../%2e%2e/y", "a", "/c?x/../%2e%2e/y"),
+            ("http://a?x/../y", "a", "/?x/../y"),
         ] {
             let url = Url::parse(text).unwrap();
             assert_eq!(
@@ -236,6 +265,7 @@ mod tests {
             "http://a:b/",
             "http://a b/",
             "http://a/ b",
+            "http://a/ b/../c",
             "http://a/\r\nX: y",
             "http://a\r\n/",
             "http://a/\u{e9}",
@@ -261,6 +291,9 @@ mod tests {
             ("../../../g", "http://a:81/g"),
             ("/a//b/./c", "http://a:81/a//b/c"),
             ("https://A/", "https://a/"),
+            ("https://A/b/../c", "https://a/c"),
+            ("//g/b/../c", "http://g/c"),
+            ("%2E%2e/g", "http://a:81/b/g"),
         ] {
             let joined = base.join(reference).unwrap();
             assert_eq!(joined.to_string(), expected, "{reference:?}");
@@ -271,6 +304,7 @@ mod tests {
             "//u@g/",
             "/\r\nX: y",
             "g h",
+            "g h/../x",
         ] {
             assert_eq!(base.join(reference), Err(InvalidUrl), "{reference:?}");
         }

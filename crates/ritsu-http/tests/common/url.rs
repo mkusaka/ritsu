@@ -9,6 +9,9 @@ pub fn url(text: &str, reference: &str) {
         assert_eq!(Url::parse(&url.to_string()).as_ref(), Ok(url));
         assert!(url.target().starts_with('/'));
         assert!(url.target().bytes().all(|b| b.is_ascii_graphic()));
+        let path = url.target().split('?').next().unwrap().to_ascii_lowercase();
+        let mut segments = path.split('/').map(|segment| segment.replace("%2e", "."));
+        assert!(!segments.any(|segment| segment == "." || segment == ".."));
         assert_ne!(url.origin().port(), 0);
         // Whatever a URL contains can be sent.
         let host = Headers::from_pairs([("Host", url.origin().authority())]).unwrap();
