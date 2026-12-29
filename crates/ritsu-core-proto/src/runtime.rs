@@ -716,7 +716,9 @@ impl Shared {
         self.offer(pile);
     }
 
-    /// Give a task from outside to the workers in turn.
+    /// Give a task from outside to the workers in turn. Not inline, so that a wake on a worker stays as
+    /// short as it is.
+    #[inline(never)]
     fn distribute(&self, mut task: Runnable<Header>) {
         let count = self.workers.len();
         let start = self.turn.fetch_add(1, Relaxed);
