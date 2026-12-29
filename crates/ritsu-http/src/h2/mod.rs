@@ -16,7 +16,7 @@ mod slot;
 #[cfg(test)]
 mod tests;
 
-const PAGE: usize = 16384;
+pub(crate) const PAGE: usize = 16384;
 const FULL: Error = Error::EnhanceYourCalm;
 
 struct Wire<S> {

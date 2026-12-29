@@ -273,6 +273,7 @@ row itself only when new evidence confirms or refines it.
 | 0239 | 2026-12-30 | Accept bounded HTTP/2 writes before flush and batch ready DATA | open | Two waiting commands cut 64-byte replay waits from 3 to 1 and 1 MiB waits from 130 to 65. Keep the terminal receipt, 8 KiB DATA and bounded wire buffer; review CPU and p99 before adoption. | [Contract](http2-api.md#acceptance-experiment) |
 | 0240 | 2026-12-30 | Share HTTP/2 response batches and collect only changed mailboxes | open | At 100 ready streams, writes fell from 109 to 10 and mailbox locks from 7,249 to 1,300. Keep individual terminal byte offsets within the 32-frame cap; review saturation and tail latency. | [Cohort](http2-api.md#one-hundred-ready-replies) |
 | 0241 | 2026-12-30 | Use one flush receipt for a whole HTTP/2 batch | rejected | A partial flush can cover nine replies and stall on the tenth. Compare each terminal offset with the flushed prefix instead. | [Short flushes](http2-api.md#one-hundred-ready-replies) |
+| 0242 | 2026-12-30 | Size HTTP/2 DATA independently of headers | open | A full-credit MiB needs 64 rather than 128 payload frames at 16 KiB; gate all four command positions together at 32 KiB instead of doubling retention or the 8 KiB header limit. | [Replay](../crates/ritsu-http/src/h2/pipeline.rs) |
 
 ## Sources that disagree
 

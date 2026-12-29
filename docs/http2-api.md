@@ -117,9 +117,10 @@ The cost is an explicit finish and runtime checks for invalid call order.
   of this stream's final frame suffices even when the next stream's frame
   is blocked. There is no separate flush method.
 - H2 allows two waiting nonfinal commands (head plus first piece, or two
-  pieces), one active command and one terminal slot. At 8 KiB each this
-  bounds retained payload per stream to 32 KiB even with trailers, and
-  bounds metadata even for tiny writes. The fixed wire buffer is separate.
+  pieces), one active command and one terminal slot. They share 32 KiB
+  per stream even with trailers. DATA can use 16 KiB, encoded field blocks
+  still at most 8 KiB. Tiny writes cannot grow the slot count. The bounded
+  wire batch is separate.
   A full queue waits; shared budget exhaustion can instead fail the send.
   A slow peer sees only an ordered prefix as both windows permit, then
   more on credit. Empty final DATA needs no credit. Read consumption returns

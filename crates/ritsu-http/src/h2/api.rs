@@ -288,7 +288,7 @@ impl RequestExchange {
                         .checked_sub(data.len() as u64)
                         .ok_or(Error::InvalidState("response too long"))?;
                 }
-                for piece in data.chunks(CHUNK) {
+                for piece in data.chunks(crate::h2::PAGE) {
                     x.send(false, false, piece).await.map_err(failed)?;
                 }
             }

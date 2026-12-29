@@ -163,20 +163,20 @@ pub(super) struct State {
     // Keep tiny writes bounded too. Only the terminal command needs a receipt.
     queue: [Option<Command>; 2],
     waiting: bool,
+    active: usize,
     pub slot: Slot<Command>,
     pub returned: bool,
 }
 impl State {
     pub fn take_command(&mut self) -> (Option<Command>, bool) {
-        if self.queue[0].is_some() {
+        let next = if self.queue[0].is_some() {
             let next = self.queue[1].take();
-            (
-                std::mem::replace(&mut self.queue[0], next),
-                std::mem::take(&mut self.waiting),
-            )
+            std::mem::replace(&mut self.queue[0], next)
         } else {
-            (self.slot.take(), false)
-        }
+            self.slot.take()
+        };
+        self.active = next.as_ref().map_or(0, |c| c.bytes.len());
+        (next, std::mem::take(&mut self.waiting))
     }
     pub fn discard(&mut self) {
         self.pages.clear();
@@ -259,6 +259,7 @@ impl Mail {
                 trailers: None,
                 queue: [None, None],
                 waiting: false,
+                active: 0,
                 slot: Slot::Empty,
                 returned,
             }),
@@ -345,14 +346,18 @@ impl Endpoint {
                 if !matches!(state.slot, Slot::Empty) {
                     return Err(());
                 }
-                if end {
-                    let command = Command::new(&self.mail.budget, headers, true, data)?;
-                    state.slot.publish(command).map_err(|_| ())?;
-                    break;
-                }
-                if let Some(space) = state.queue.iter_mut().find(|c| c.is_none()) {
-                    *space = Some(Command::new(&self.mail.budget, headers, false, data)?);
-                    break;
+                // Include the driver's active piece and the terminal slot in the old 32 KiB cap.
+                let queued: usize = state.queue.iter().flatten().map(|c| c.bytes.len()).sum();
+                if state.active + queued + data.len() <= 2 * PAGE {
+                    if end {
+                        let command = Command::new(&self.mail.budget, headers, true, data)?;
+                        state.slot.publish(command).map_err(|_| ())?;
+                        break;
+                    }
+                    if let Some(space) = state.queue.iter_mut().find(|c| c.is_none()) {
+                        *space = Some(Command::new(&self.mail.budget, headers, false, data)?);
+                        break;
+                    }
                 }
                 state.waiting = true;
             }
@@ -391,10 +396,10 @@ impl Endpoint {
         self.started = true;
         self.send(true, body.is_empty() && last.is_empty(), &first)
             .await?;
-        for (i, chunk) in body.chunks(CHUNK).enumerate() {
+        for (i, chunk) in body.chunks(PAGE).enumerate() {
             self.send(
                 false,
-                (i + 1) * CHUNK >= body.len() && last.is_empty(),
+                (i + 1) * PAGE >= body.len() && last.is_empty(),
                 chunk,
             )
             .await?;

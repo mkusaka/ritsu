@@ -414,6 +414,31 @@ fn reset_middle_or_fail_flush_preserves_first_receipt() {
 }
 
 #[test]
+fn active_and_terminal_pieces_share_the_same_32k_limit() {
+    let (_rt, mut d, mut x, _) = replay(0);
+    x.started = true;
+    let data = [1; PAGE];
+    let h = Arc::new(hang);
+    for _ in 0..2 {
+        assert_eq!(
+            std::pin::pin!(x.send(false, false, &data)).poll(&mut cx()),
+            Poll::Ready(Ok(()))
+        );
+    }
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let mut last = Box::pin(x.send(false, true, &data));
+    assert!(last.as_mut().poll(&mut cx()).is_pending());
+    assert_eq!(d.budget.output.load(Relaxed), 32768);
+    d.wire.io.frame(8, 0, 1, &(PAGE as u32).to_be_bytes());
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert!(last.as_mut().poll(&mut cx()).is_pending());
+    assert_eq!(d.budget.output.load(Relaxed), 32768);
+    drop(last);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert_eq!(d.budget.output.load(Relaxed), 0);
+}
+
+#[test]
 fn serial_response_counts() {
     for size in [64, MIB] {
         let (_rt, mut d, mut x, server) = replay(MIB as u32);
@@ -423,7 +448,7 @@ fn serial_response_counts() {
         x.started = true;
         let mut response = Box::pin(async {
             x.send(true, false, &head).await?;
-            for piece in data.chunks(CHUNK) {
+            for piece in data.chunks(PAGE) {
                 x.send(false, false, piece).await?;
             }
             x.send(false, true, &[]).await
@@ -442,11 +467,11 @@ fn serial_response_counts() {
         let frames = d.wire.io.frames();
         assert_eq!(
             (d.wire.io.writes, waits),
-            if size == 64 { (1, 1) } else { (128, 65) }
+            if size == 64 { (1, 1) } else { (66, 33) }
         );
         assert_eq!(frames[0], (1, 4, 1, head.as_slice()));
-        assert_eq!(frames.len(), size.div_ceil(CHUNK) + 2);
-        for (frame, bytes) in frames[1..].iter().zip(data.chunks(CHUNK)) {
+        assert_eq!(frames.len(), size.div_ceil(PAGE) + 2);
+        for (frame, bytes) in frames[1..].iter().zip(data.chunks(PAGE)) {
             assert_eq!(*frame, (0, 0, 1, bytes));
         }
         assert_eq!(*frames.last().unwrap(), (0, 1, 1, &[][..]));

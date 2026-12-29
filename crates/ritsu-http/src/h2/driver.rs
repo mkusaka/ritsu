@@ -331,7 +331,9 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 self.streams.writable(key) as usize
             };
             // Streaming responses can finish with empty DATA even at zero credit.
-            if n == 0 && !(cmd.end && cmd.bytes.is_empty()) {
+            if (n == 0 && !(cmd.end && cmd.bytes.is_empty()))
+                || self.wire.codec.pending().len() + n > PAGE
+            {
                 continue;
             }
             let done = s.offset + n == cmd.bytes.len();
@@ -438,7 +440,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 if !self.select(&mut remaining)? {
                     break;
                 }
-                // Reserve the largest next payload before selection debits its window.
+                // Leave space for a head; select checks each DATA size before debit.
                 while remaining != 0
                     && self.live.len() > 1
                     && self.wire.controls.is_empty()
