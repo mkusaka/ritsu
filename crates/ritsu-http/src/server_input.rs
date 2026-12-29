@@ -1,5 +1,5 @@
 //! Consume only the wire prefix certified by the HTTP/1 decoder.
-use crate::{
+use super::{
     proto::{BodyDecoder, BodyEvent, ParseError},
     server_steps::{drain, Next},
 };
