@@ -1,0 +1,140 @@
+# TLS transport obligations
+
+The adapter has **conditional proofs**, not an end-to-end TLS proof. Verus
+checks production loops against contracts on their operations. It does not
+check that the concrete implementations satisfy all those contracts. A write
+accepts a prefix, not a promise of delivery after failure or stream destruction.
+
+| Property | Production path | Evidence today | If wrong, a peer could |
+| --- | --- | --- | --- |
+| No clean end on truncation for nonempty reads | `Session::feed`, `take`, `steps::{more,read}`, `read_plaintext` | Poll loops proved given reader contract; async path tested, open A | Truncate a message undetected |
+| No application writes before handshake completion or in clear | `handshake`, `handshake_exit`, `poll_parts`, `perform` | Exit decision proved; publication and routing tested, open B; protection assumed | Obtain confidential bytes |
+| Consume ciphertext once, in order, within 18 KiB | `Receiver::{fill,poll_fill,input,consume}`, `Window` | Poll refill, exact slice and cut proved; async input open A | Desynchronize records or cause panic |
+| Return plaintext once across short reads and cancellation | `steps::{more,read}`, `read_plaintext`, `read_append` | Poll history proved; cancellation tests, open A | Repeat or suppress application data |
+| Pending write accepts nothing; resume records in order across halves; one batch at a time | `poll_parts`, `output::{write,records,drain}`, `Sender::{start,poll_idle}`, `perform` | Write and drain loops proved under batch contracts; actual suspended send open C | Duplicate a request or exhaust memory |
+| One shutdown request after earlier bytes, including retries | `begin_close`, `poll_shutdown`, `poll_close` | Request history proved; wire order tested, open C | Discard the tail of a response |
+| Terminal failures persist for both halves | `fault::check`, `Session::{feed,writable}`, `poll_input` | Send latch proved; split session propagation tested, open D | Continue a failed exchange |
+| No lost wake between halves | `Wakers`, `poll_idle`, `Turn`, `Loan`, `next_read`, `read_done` | Production steps in bounded Loom runs, open E | Stall both directions |
+
+## What the verifier checks
+
+[The root](../crates/ritsu-tls/proofs/transport.rs) imports ordinary Rust from
+[the stream directory](../crates/ritsu-tls/src/stream/). Ghost histories have no
+runtime storage. Their interpretation is a premise on the concrete operations,
+not a second implementation. No new allocation, syscall or public API is needed.
+
+- **Receive.** `Window::poll_fill` preserves unread bytes and appends exactly
+  the reported input. A nonempty window is untouched. Pending/error cannot
+  advance the input history. An arbitrary `consume` cut, including zero and the
+  full length, partitions the old slice into consumed prefix and exact suffix.
+  The proof needs the input length and rustls count bounds, not a guessed
+  record size. The empty result of a refill signals transport EOF, not TLS EOF.
+- **Read.** `more` loops over checkpoints, queued sends, plaintext, a deferred
+  error and more ciphertext. Only `take` may advance plaintext history. The
+  outer `read` invariant equates the history increment to `dst[..count]` and
+  preserves the error history until exit. Pending removes nothing. An error
+  after progress accompanies the successful prefix as a deferred event; it
+  cannot become a zero-length success. Only authenticated close permits zero
+  for a nonempty destination. An empty destination says nothing about EOF.
+- **Send.** Under the session lock `buffer + queued` is constant and the
+  queue strictly shrinks. Under the sender lock, until terminal failure,
+  `collected = sent + remaining`, including progress hidden by a suspended
+  inner write. Collection starts only when idle, staging ends before return,
+  and `sent` only grows by a suffix. `collected` counts records for transmission,
+  not alerts discarded after the inner write side closes. Control traffic can
+  arrive between collections. `write` checks permission and drives prior work
+  before accepting one vectored prefix. Its only Pending exit precedes
+  acceptance. An immediate send error can mask acceptance, but leaves the
+  sender failed. `closed` in this contract is the writer's admission state,
+  not a claim that a reader prevents the other half from initiating shutdown.
+  `records` and `more` prove safety, not that a peer eventually cooperates.
+- **Close and failure.** `begin_close` preserves every earlier request and
+  appends one close request on the first transition only. Two calls compose
+  to one request. `fault::check` returns the original error once and leaves
+  its kind installed for every later check. Empty operations, ordinary input
+  errors and `Unsupported` from inner close are not sticky send failures.
+  A reader can still return earlier plaintext before surfacing a failure.
+  A dropped single `write` differs from a dropped `write_all`: the latter
+  can have completed calls already. Keep `Transfer` to resume a whole slice.
+
+## Narrow external contracts and witnesses
+
+These tests in [ritsu-tls](../crates/ritsu-tls/tests/) exercise the boundary;
+they do not establish cryptographic security or prove a dependency correct.
+
+| Assumed operation | Required behavior | Test |
+| --- | --- | --- |
+| rustls `is_handshaking` and configuration | Completion reflects the negotiated session; no early data path | `early_data_configurations_are_refused`, `eof_during_a_handshake_is_unexpected`, `accept_does_not_wait_until_tickets_are_taken` |
+| `read_tls`, `process_new_packets` | Consume the counted prefix only, record raw EOF, reject bad records and expose earlier plaintext first | `single_byte_progress_completes_handshake_transfer_and_shutdown`, `a_corrupt_record_fails_both_peers`, `an_oversized_client_hello_is_answered_with_an_alert` |
+| `reader().read` | FIFO plaintext; when drained, WouldBlock for more input, zero for authenticated close, UnexpectedEof for bare EOF | `eof_without_close_notify_is_an_error_after_the_plaintext`, `an_end_without_close_notify_is_an_error`, `single_bytes_and_hesitation_lose_nothing` |
+| `writer().write_vectored` | Accept only the reported concatenated prefix; no acceptance on writer error; default 64 KiB batch bound | `several_buffers_share_a_record`, `write_returns_before_a_blocked_peer_and_flush_drains`, `exhausted_tls12_keys_end_the_stream_cleanly` |
+| `wants_write`, `write_tls` to Vec | Report queued output, append a nonempty FIFO prefix when available; application payload is protected | `application_bytes_do_not_reach_the_wire_in_clear`, `single_byte_progress_completes_handshake_transfer_and_shutdown` |
+| `send_close_notify` | Queue after earlier data; suppress a redundant alert after a close or fatal alert | `shutdown_ends_only_one_direction`, `exhausted_tls12_keys_end_the_stream_cleanly` |
+| Transport and `Transfer` | Bounded counts, no hidden consumption on Pending read; a retained send resumes from its actual progress; `Unsplit` also needs drop-safe inner writes | `a_dropped_write_accepts_nothing_at_any_cut`, `one_dropped_read_at_any_cut_loses_nothing`, `every_operation_can_be_dropped_after_every_poll`, `an_unsplit_stream_is_full_duplex` |
+| Locks, error conversion and wake delivery | Exclusive sender, sender before session when nested, kind survives conversion, registered callbacks run | `a_failed_send_is_permanent_but_received_data_stays_readable`, `a_protocol_failure_releases_a_blocked_writer`, `large_bodies_cross_between_four_tasks_on_several_workers` |
+
+The batch bound is **not** a 64 KiB limit on encrypted bytes, allocation capacity,
+handshake state or total memory. Record expansion, tickets and alerts are extra.
+Trust successful allocation, standard slice/Vec operations, pinning, normal drop,
+non-panicking user code, conforming I/O and wakers, monotonic timers and eventual
+executor service. No claim covers unwinding, malicious trait implementations,
+clock fairness or the cryptography. See [trusted boundaries](tcb.md).
+
+## Open compositions and attempted checks
+
+A–E name the remaining parts of the table, not exceptions to its requirements.
+The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
+
+- **A — async reads and cancellation at every await.** Checking a call to
+  `read_some` reported that `ritsu::io::transfer::read_some` and `io::Error`
+  are unsupported. An uncontracted `FnMut` read failed `callee.requires(args)`
+  and the count overflow check. The poll implementation now uses checked trait
+  calls instead. Next give the async read future a prefix/retention contract
+  at Pending and Ready, then compose `fill`, `process` and `read_append` with
+  the window proof. A result-only future contract misses cancellation.
+- **B — handshake publication and no cleartext bypass.** `handshake_exit`
+  rules out both success flags while handshaking and the ticket shortcut on
+  failure. The actual `is_handshaking`, `writer` and `write_tls` calls had no
+  specifications. A generic handshake loop with async `flush` and `process`
+  was rejected: `Verus does not currently support impl Trait types in trait
+  definitions`. Next expose the resume decisions as ordinary poll operations,
+  carry completion evidence to construction, and bind accepted bytes to the
+  rustls record queue. The wire marker test is a regression check, not secrecy.
+- **C — cancellation of the concrete send, limits and shutdown on the wire.**
+  `Pin<Box<dyn Future<Output=T> + Send>>` failed with `Verus does not currently
+  support dyn with more than one trait`. `Transfer::new` and `write_all` also
+  lack imported contracts. The pinned vstd Future specification relates a
+  lawful future's eventual result across polls, not its partial I/O. Next
+  verify a generic slot before type erasure with a retained byte cursor and
+  relate it to the actual `Transfer` and close/flush sequence. Do not remove
+  `Send` or replace the retained future with a fresh write on each poll.
+- **D — session failure visibility.** The actual `process_new_packets` error
+  assignment hit unsupported `rustls::Error`, `IoState` and the method itself.
+  The send latch alone does not establish when `feed` wakes a writer or how
+  the next `take` prioritizes plaintext. Next give packet processing a typed
+  success/error event and compose both session checks under the guard. A read
+  error deferred by `poll_read` is consumed once, not a permanent protocol error.
+- **E — unbounded wake delivery.** The register/replace probe lacked `Waker`,
+  `Mutex::lock` and guard specifications. A guard contract alone cannot prove
+  delivery. [Loom](../crates/ritsu/loom/tests/tls.rs) runs the production
+  registration, finish, wake, loan return, cancelled turn and paused-writer
+  code with Loom synchronization. Moving registration after the readiness check
+  strands a reader in the control. Next link a tracked wake obligation to
+  removal under the lock and discharge it at callback delivery, including
+  replacement and cancellation. The models do not explore the executor,
+  arbitrary user futures, all timer races or an unbounded number of turns.
+
+## Reproduce
+
+```sh
+python3 scripts/run-proofs.py --fresh crates/ritsu-tls/proofs/transport.rs
+bash scripts/tls-control.sh
+cargo +stable test --locked --manifest-path crates/ritsu/loom/Cargo.toml --test tls
+cargo +stable test --locked -p ritsu-tls --features test-clock,ritsu/internals \
+  --test cancellation --test duplex --test failures --test negotiation --test poll --test rhythm --test stream
+bash scripts/check.sh affected
+```
+
+`library-proofs` discovers the root, `io-controls` runs the production mutations,
+`models` includes Loom, and `duplex` watches the extracted stream modules.
+The controls require the specific failed postcondition, not a compile error.

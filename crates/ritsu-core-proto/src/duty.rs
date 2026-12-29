@@ -134,7 +134,8 @@ impl Duty {
     pub closed spec fn workers(&self) -> nat { self.marks.workers() }
     // Outside of the rules. Without a watcher the last step is not taken.
     pub closed spec fn is_awake(&self, me: &Me) -> bool { (me.pc() is Awake || me.pc() is Exit3 && !self.watched) && !me.seen().bit && !me.seen().queue }
-    pub closed spec fn must_tell(&self, queued: &Queued) -> bool { self.marks.is_owed(queued.worker, queued.debt@, Owed::Tell(queued.worker as nat)) }
+    pub closed spec fn records(&self) -> &Marks { &self.marks }
+    pub open spec fn must_tell(&self, queued: &Queued) -> bool { self.records().is_owed(queued.worker, queued.debt@, Owed::Tell(queued.worker as nat)) }
     pub closed spec fn is_use(&self, one: &Use) -> bool { self.marks.is_use(one) }
     pub closed spec fn attends(&self, by: Option<Attend>) -> bool { self.marks.attends(by) }
     pub closed spec fn knows(&self, me: &Me) -> bool { self.is_sound() && self.marks.knows(me) }
@@ -143,6 +144,7 @@ impl Duty {
     pub closed spec fn needs(&self, by: Option<Attend>) -> bool { self.marks.needs(by) }
     pub closed spec fn must_offer(&self, pile: &Pile) -> bool { self.marks.is_piled(pile) }
     pub closed spec fn must_wake(&self, wake: &Wake) -> bool { self.marks.is_owed(wake.worker, wake.debt@, Owed::Wake(wake.worker as nat)) }
+    pub open spec fn must_ring(&self, ring: &RingAt) -> bool { self.records().is_owed(ring.worker, ring.debt@, Owed::RingAt(ring.worker as nat, ring.in_queue)) }
 }
 }
 
@@ -478,7 +480,10 @@ impl Duty {
     }
 
     /// Wake a worker whose bit was taken. The caller has to ring if this says where.
-    #[cfg_attr(verus_only, verus_spec(requires self.is_sound(), self.must_wake(&wake)))]
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires self.is_sound(), self.must_wake(&wake),
+        ensures out is Some ==> out->0.worker == wake.worker && self.must_ring(&out->0),
+    ))]
     #[allow(clippy::manual_map, reason = "the proof does not look into closures")]
     pub(crate) fn wake(&self, wake: Wake) -> Option<RingAt> {
         match self.marks.wake(wake) {

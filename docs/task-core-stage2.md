@@ -14,14 +14,14 @@ does not repeat them.
 | The others | State on 2026-12-29 |
 | --- | --- |
 | Sockets and timers are served within 20 ms while all workers are blocked | Built in the prototype, and a Linux sample met the limit. Repeat it on the version that replaces. [Design and limits](task-core-blocked.md) |
-| The shutdown is proved | In part. Roll decisions, retirement before leaving a roll, registration, scan and the sum that decides about success are verified. [Worker exit, locks and wake delivery](task-core-shutdown.md) are reviewed and tested only |
+| The shutdown is proved | In part. Roll decisions, creation of the retirement token after output installation, registration, scan and the zero test for the listed counts are verified. Matching tokens to slots is reviewed. [Worker exit, locks and wake delivery](task-core-shutdown.md) are reviewed and tested only |
 | [Repeat both security audits](#security-at-rehearsal) | Open. No replacement while any row below is open |
 | The [long soak](core-soak.md) has passed | Both 9,000 s runs passed on `5884675d`, before the scheduler changes of 29 December. **It counts for the version that replaces,** so it is repeated after the last change of the scheduler |
 | Windows, macOS and Linux | The prototype runs on all three. Timers on Windows are [later](platforms.md#the-new-core-on-windows) |
 
 ### Security at rehearsal
 
-Repeat the [runtime](security-runtime.md) and [protocol](security-protocols.md) audits on the replacement candidate. Record the evidence in each row before deleting tests, including those marked “Present core only”.
+Repeat the [runtime](security-runtime.md) and [protocol](security-protocols.md) audits on the replacement candidate. Record the evidence in each row before deleting tests, including those marked “Present core only”. The [design review](security-design.md#replacement-of-the-task-core) adds three points.
 
 | Required evidence | State |
 | --- | --- |
@@ -31,7 +31,7 @@ Repeat the [runtime](security-runtime.md) and [protocol](security-protocols.md) 
 | Miri passes on the new core itself, including its unsafe task paths | Open |
 | Settle the [shutdown obligations](task-core-shutdown.md) and the source, waiter and event counter findings. Record regression tests for exhaustion and reuse | Open |
 
-`python3 scripts/audit-tests.py` checks runtime test names against their files. It counts same-name tests in `ritsu-core-proto` and tests included through its shim, not just another test in the same audit row. This is a source check, not evidence of execution or equivalence. Review the diff after `python3 scripts/audit-tests.py --write`. At the move, point the check at the moved core and update citations to the tests that remain.
+`python3 scripts/audit-tests.py` checks runtime test names against their files. It counts same-name tests in `ritsu-core-proto`, shared tests (including `#[path]` modules) and individually named [rehearsal commands and reasons](audit-rehearsal.md), not just another test in the same audit row. An empty gap list means all cases have a disposition; the execution gate above stays open until rehearsal. This is a source check, not evidence of execution or equivalence. Review the diff after `python3 scripts/audit-tests.py --write`. At the move, point the check at the moved core and update citations to the tests that remain.
 
 ## Before it, each step green on main
 

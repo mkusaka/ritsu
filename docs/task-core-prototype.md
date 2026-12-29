@@ -472,7 +472,7 @@ Not covered:
 
 A waker is code of a user, and so are its clone and every destructor. A review on 2026-12-29 found two places where something else waited for a
 waker: `shutdown(5 ms)` took 1.5 s, and a result came 1.5 s late, each as long as an unrelated waker blocked. A search for more of the kind
-and [programs with hostile code](checking.md) found the last five rows.
+and [programs with hostile code](checking.md) found the five rows after it. The last row came from an experiment with another driver.
 
 | Place | Before | Now |
 | --- | --- | --- |
@@ -484,6 +484,7 @@ and [programs with hostile code](checking.md) found the last five rows.
 | Memory of an ended task | If a handle was polled just when the task ended, its waker was dropped with the memory. A worker did that with the next task in its hand | The handle gets its waker back, and nothing of a user is left there |
 | A cancelled wait for a place or bytes | It dropped its own waker and then told whoever fits now | The other way round |
 | Test clock | A waker was cloned under a lock that every turn takes | Cloned before |
+| A socket that goes while its event is delivered | The worker had a reference of its own. If that was the last one, the waker of the other side was dropped before the wakes of the batch, and a panic there ended the worker | The worker takes the wakers under the lock of the table and has no reference. Whoever removes the socket drops the waker |
 
 The functions that give something back return these calls as a [`Later`](../crates/ritsu-core-proto/src/task.rs), which the compiler does not
 let the caller forget.

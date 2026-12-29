@@ -41,8 +41,16 @@ jobs:
   checks:
     if: inputs.checks
     # No time counts for a version that fails here.
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ['', wake-slot, lazy-role, 'lazy-role spread-shortest', 'lazy-role spread-home']
     runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 180
+    env:
+      VARIANT: ${{ matrix.variant }}
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,35 +58,47 @@ jobs:
           # An arm can be an older commit.
           fetch-depth: 0
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
-      - name: Histories, Loom, simulation and sockets of every variant
+      - name: Histories, Loom, simulation and sockets
         run: |
-          for variant in '' wake-slot lazy-role 'lazy-role spread-shortest' 'lazy-role spread-home'; do
-            features=''
-            for one in $variant; do features+="$one,ritsu-core-loom/$one,ritsu-core-shuttle/$one,"; done
-            cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$features"
-          done
+          features=''
+          for one in $VARIANT; do features+="$one,ritsu-core-loom/$one,ritsu-core-shuttle/$one,"; done
+          cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$features"
+      - name: Counters with and without lazy roles
+        if: matrix.variant == 'wake-slot'
+        run: |
           for variant in counters counters,lazy-role; do
             cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$variant" --test net --test counters -- --test-threads 1
           done
       - name: Repeat the tests with real threads and sockets on busy CPUs
+        if: matrix.variant != 'wake-slot'
+        shell: bash
         run: |
-          for variant in '' lazy-role lazy-role,spread-shortest lazy-role,spread-home; do
-            cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$variant" --test net --test runtime --no-run --message-format json |
-              jq -r 'select(.executable and .profile.test) | .executable' >programs
-            for cpu in $(seq "$(nproc)"); do (while :; do :; done) & done
-            while read -r program; do
-              for round in $(seq 300); do
-                # Most of that test is waiting, more than a second.
-                skip=(--skip a_waker_that_blocks)
-                [ $((round % 10)) != 0 ] || skip=()
-                "$program" "${skip[@]}" >log 2>&1 || { echo "round $round of $program"; cat log; exit 1; }
-              done
-              echo "300 rounds of $program with '$variant'"
-            done <programs
-            kill $(jobs -p)
-          done
+          cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "${VARIANT// /,}" --test net --test runtime --no-run --message-format json |
+            jq -r 'select(.executable and .profile.test) | .executable' >programs
+          test "$(wc -l <programs)" -eq 2
+          burners=()
+          for _ in $(seq "$(nproc)"); do (while :; do :; done) & burners+=("$!"); done
+          trap 'kill "${burners[@]}"' EXIT
+          while read -r program; do
+            for round in $(seq 300); do
+              # Most of that test is waiting, more than a second.
+              skip=(--skip a_waker_that_blocks)
+              [ $((round % 10)) != 0 ] || skip=()
+              "$program" "${skip[@]}" >log 2>&1 || { echo "round $round of $program"; cat log; exit 1; }
+            done
+            echo "300 rounds of $program with '$VARIANT'"
+          done <programs
+  miri:
+    if: inputs.checks
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: |
-          rustup toolchain install nightly --profile minimal --component miri
+          rustup toolchain install nightly --profile minimal --component miri,rust-src
+          cargo +nightly miri setup
           bash scripts/check.sh miri-proto
   counts:
     if: inputs.checks
@@ -107,7 +127,7 @@ jobs:
           python3 perf/baseline.py prototype-work --runtimes "$RUNTIMES" --only 'closed-64-64|closed-1000-64|paced-64|even-paced|busy-worker|blocked-worker' | tee -a "$GITHUB_STEP_SUMMARY"
   measure:
     if: inputs.groups != '[]'
-    runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
     timeout-minutes: 180
     strategy:
       fail-fast: false

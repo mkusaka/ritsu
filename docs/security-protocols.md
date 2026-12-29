@@ -4,15 +4,15 @@ Do known attacks on HTTP/1.1, HTTP/2, HPACK, WebSocket and TLS work against Rits
 Checked on 2026-12-29 against public advisories and the security sections of RFC 9112,
 9113, 7541 and 6455.
 
-**No known attack that needs a fix was found in HTTP/1.1, WebSocket or TLS.** The HTTP/2
+**The audit found no known attack that needs a fix in HTTP/1.1, WebSocket or TLS.** The HTTP/2
 state machine had three gaps, now fixed. No shipped server uses it yet, because
-`ritsu-http-proto::h2` has no driver. A later review found two gaps in the time limits
-of WebSocket connections, now fixed.
+`ritsu-http-proto::h2` has no driver. The later [design review](security-design.md) led to two gaps
+in the time limits of WebSocket connections and one in those of HTTP/1.1 connections, now fixed.
 
 | Verdict | Rows | Meaning |
 | --- | ---: | --- |
 | Covered | 57 | The code refuses or bounds it. The code was read, and a test is named unless the row says otherwise |
-| Fixed | 5 | Fixed with this audit or a later one. The regression test failed before the fix |
+| Fixed | 6 | Fixed with this audit or a later one. The regression test failed before the fix |
 | Not applicable | 7 | The feature does not exist here |
 | Open | 7 | Left to the application or to the future HTTP/2 driver |
 
@@ -46,7 +46,8 @@ of `every_split_point_gives_the_same_result` run at every split.
 | Trailers that change framing or credentials ([RUSTSEC-2026-0446](https://rustsec.org/advisories/RUSTSEC-2026-0446.html), [RUSTSEC-2026-0552](https://rustsec.org/advisories/RUSTSEC-2026-0552.html)) | Covered | Refused names, 8 KiB, never merged with the headers. Same corpus, `bodies_and_trailers_have_exact_contents` |
 | Large heads, many fields, repeated scans ([RUSTSEC-2023-0065](https://rustsec.org/advisories/RUSTSEC-2023-0065.html), [CVE-2023-24534](https://pkg.go.dev/vuln/GO-2023-1704)) | Covered | 64 KiB, 100 fields, 8 KiB per line, each byte scanned once. `each_limit_holds_at_its_boundary` |
 | Slow heads, also of a later request ([RUSTSEC-2026-0554](https://rustsec.org/advisories/RUSTSEC-2026-0554.html)) | Covered | 10 s for the whole head. `each_wait_has_its_own_timeout` |
-| Slow bodies and slow readers | Covered | 30 s without progress and 240 B/s. `the_default_configuration_rejects_a_trickled_body`, `a_reader_that_trickles_loses_its_response` |
+| Slow bodies and slow readers | Covered | 30 s without progress, 240 B/s, and 10 minutes for a whole request body. `the_default_configuration_bounds_the_whole_time_of_a_body`, `the_default_configuration_rejects_a_trickled_body`, `a_reader_that_trickles_loses_its_response` |
+| A connection held for ever with a request now and then | Fixed | The response after one hour announces the end. The client can connect again. `a_connection_that_is_never_idle_ends_with_an_announced_close` in [age.rs](../crates/ritsu-http/tests/age.rs) |
 | Unread body taken for the next request ([RUSTSEC-2025-0037](https://rustsec.org/advisories/RUSTSEC-2025-0037.html)) | Covered | Drained within 64 KiB and 1 s, or closed. `unread_bodies_are_drained_or_close_the_connection` |
 | Pipelining: work in parallel, service after an error | Covered | One request at a time, one error, then close. `pipelined_requests_answer_in_order_for_every_split`, `malformed_requests_get_one_error_and_no_further_service` |
 | Expect: a body that the server refused or never invited | Covered | `continue_is_sent_only_when_the_body_is_wanted` |
@@ -187,6 +188,9 @@ and 0338 to 0343, 0523, 0524) ask for these in a design:
 - hyper and rustls were not attacked. For them the versions and defaults were checked
 - Chunk sizes may have leading zeros, up to 256 bytes per line. They cost bandwidth, and the
   body timeouts count decoded bytes only
+
+The [design review](security-design.md) lists what a program has to do itself, and what to
+settle before HTTP/2 and HTTP/3 are served.
 
 Sources, all read on 2026-12-29:
 

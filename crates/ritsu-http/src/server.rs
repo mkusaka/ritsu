@@ -31,7 +31,8 @@ use std::{
 /// The defaults suit a server that faces untrusted clients. No wait for a
 /// client is unlimited, and a request body cannot arrive arbitrarily slowly.
 /// A service whose clients pause inside a body must relax
-/// [min_body_rate](Self::min_body_rate).
+/// [min_body_rate](Self::min_body_rate), and one that accepts large uploads
+/// [body_total_timeout](Self::body_total_timeout).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ServerConfig {
@@ -39,6 +40,16 @@ pub struct ServerConfig {
     pub limits: Limits,
     /// Longest wait for the first byte of a request.
     pub idle_timeout: Duration,
+    /// Age from which the next response is the last, against clients that hold
+    /// a place for ever with a request now and then. The default is one hour.
+    /// The first response whose head is written after that carries
+    /// `Connection: close`, and the connection ends once it is complete.
+    ///
+    /// The age never cuts anything off. A response in progress continues for
+    /// as long as it needs, and so does a stream taken by an upgrade. An idle
+    /// connection waits for its next request until
+    /// [idle_timeout](Self::idle_timeout) as before.
+    pub max_connection_age: Duration,
     /// Longest time from the first byte of a request to the end of its head.
     pub header_timeout: Duration,
     /// Largest request body, counted in decoded bytes, so without the sizes
@@ -54,9 +65,13 @@ pub struct ServerConfig {
     /// Longest wait for each piece of a request body.
     pub body_timeout: Duration,
     /// Longest total time spent waiting for one request body. Time between
-    /// reads belongs to the handler and does not count. The default sets no
-    /// limit, because the right one depends on the size of legitimate bodies.
-    /// The size limit and the minimum rate together already bound it.
+    /// reads belongs to the handler and does not count. The default is 10
+    /// minutes, enough for the default of
+    /// [max_body_bytes](Self::max_body_bytes) at 14 kbit/s.
+    ///
+    /// Raise it together with the size limit. 1 GiB within 10 minutes needs
+    /// 14 Mbit/s. With [Duration::MAX] only the size limit and
+    /// [min_body_rate](Self::min_body_rate) bound the time.
     pub body_total_timeout: Duration,
     /// Slowest acceptable request body, against clients that send just
     /// enough to avoid the other timeouts. The default is
@@ -120,10 +135,11 @@ impl Default for ServerConfig {
         Self {
             limits: Limits::default(),
             idle_timeout: Duration::from_secs(60),
+            max_connection_age: Duration::from_secs(60 * 60),
             header_timeout: Duration::from_secs(10),
             max_body_bytes: Some(1 << 20),
             body_timeout: Duration::from_secs(30),
-            body_total_timeout: Duration::MAX,
+            body_total_timeout: Duration::from_secs(10 * 60),
             min_body_rate: Some(BodyRate::default()),
             write_timeout: Duration::from_secs(30),
             min_response_rate: Some(BodyRate::default()),
@@ -213,6 +229,7 @@ struct Core<S> {
     io: Transport<S>,
     config: Arc<ServerConfig>,
     shutdown: CancellationToken,
+    opened: Instant,
     body: BodyDecoder,
     /// Body bytes delivered, and time spent waiting for them.
     received: u64,
@@ -246,6 +263,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             body: BodyDecoder::new(Framing::Length(0), config.limits),
             config,
             shutdown,
+            opened: ritsu::time::now(),
             received: 0,
             waited: Duration::ZERO,
             limit: None,
@@ -395,11 +413,13 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     /// response head is written. A handler that starts a streamed response
     /// may still read the request, however long it is.
     fn may_continue(&self, streamed: bool) -> bool {
+        let age = ritsu::time::now().saturating_duration_since(self.opened);
         // Nobody knows whether a client still waiting for permission will
         // send its body after seeing a final response.
         self.keep_alive
             && !self.expect
             && !self.shutdown.is_cancelled()
+            && age < self.config.max_connection_age
             && (streamed || self.body.remaining().unwrap_or(0) <= self.config.max_drain_bytes)
     }
 
@@ -722,7 +742,8 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
     /// [ServerConfig::max_body_bytes]. This can lower or raise the limit, and
     /// applies to this request only. A read that finds a longer body fails with
     /// [Error::BodyTooLarge], before any byte if the length is announced. If
-    /// the handler then gives up, the client gets 413.
+    /// the handler then gives up, the client gets 413. The time for the body
+    /// stays [ServerConfig::body_total_timeout].
     pub fn limit_body(&mut self, bytes: u64) {
         self.core().limit = Some(bytes);
     }

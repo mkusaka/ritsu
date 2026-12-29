@@ -74,7 +74,7 @@ class Capacity(unittest.TestCase):
                 self.assertEqual(row['per_second'], 100)
 
     def test_capacity_diagnostics(self):
-        options = argparse.Namespace(only='capacity-reuse', runtimes=('tokio',), rounds=1)
+        options = argparse.Namespace(only='capacity-reuse', runtimes=('proto-lazy@w3:c1', 'tokio'), rounds=1)
         normal = list(baseline.diagnostic_cases('lone', baseline.LONE))
         self.assertEqual(normal, [(*baseline.LONE[0], baseline.WINDOW)])
         with (patch.object(baseline, 'build'), patch.object(baseline, 'build_prototypes'),
@@ -89,6 +89,8 @@ class Capacity(unittest.TestCase):
             for group in (baseline.threads, baseline.profile):
                 child.reset_mock()
                 group(options)
+                child.assert_any_call([0], *baseline.program('server', options.runtimes[0]), 3, 16384, 'plain')
+                child.assert_any_call([0, 1], *baseline.program('server', 'tokio'), baseline.WORKERS, 16384, 'plain')
                 child.assert_called_with([2, 3], measure.CLIENT, 'addr', 1000, 16384, 'capacity-reuse', 1500, 10000, 2)
             self.assertIn('interval:ms:2500', trace.call_args.args[0][-1])
             self.assertIn('recv_eagain 1.000', output.getvalue())

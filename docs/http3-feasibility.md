@@ -63,7 +63,8 @@ path support. Only macOS was run; no offload or ECN negotiation was verified.
 
 ## Limits a server still needs
 
-These are protocol and pinned-source observations, not attacks tested here.
+These are protocol and pinned-source observations, not attacks tested here. The
+[design review](security-design.md#http3-through-quinn) lists what else to settle.
 
 | Pressure | Library boundary | Server responsibility |
 | --- | --- | --- |

@@ -1,0 +1,5 @@
+@HTTP/1.1 302 
+Location: http://b:1/x
+Content-Length: 0
+
+ÿ

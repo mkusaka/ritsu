@@ -1,4 +1,5 @@
 //! Ciphertext transport. Independent of the TLS state machine.
+use crate::stream::window::{Input, Window, INPUT};
 use ritsu::{
     coop::unconstrained,
     io::{read_some, AsyncRead, AsyncWrite, PollRead, PollState, Transfer},
@@ -11,18 +12,20 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    task::{ready, Context, Poll, Wake, Waker},
+    task::{ready, Context, Poll, Waker},
 };
-
-/// Room for one record of maximum size with its header and expansion.
-const INPUT: usize = 18 * 1024;
 
 /// Unprocessed input and its source.
 pub(crate) struct Receiver<R> {
     io: R,
     input: Vec<u8>,
-    start: usize,
-    end: usize,
+    window: Window,
+}
+
+impl<R: PollRead> Input<io::Error> for (&mut R, &mut PollState, &mut Context<'_>) {
+    fn read(&mut self, bytes: &mut [u8]) -> Poll<io::Result<usize>> {
+        self.0.poll_read(self.1, self.2, bytes)
+    }
 }
 
 impl<R: AsyncRead> Receiver<R> {
@@ -30,8 +33,7 @@ impl<R: AsyncRead> Receiver<R> {
         Self {
             io,
             input: vec![0; INPUT],
-            start: 0,
-            end: 0,
+            window: Window { start: 0, end: 0 },
         }
     }
 
@@ -46,11 +48,10 @@ impl<R: AsyncRead> Receiver<R> {
     /// Read once if there is no unprocessed input. Progress is recorded in
     /// the same poll in which the stream reports it.
     pub(crate) async fn fill(&mut self) -> io::Result<()> {
-        if self.start < self.end {
-            return Ok(());
+        if self.window.empty() {
+            let count = read_some(&mut self.io, &mut self.input).await?;
+            self.window.refill(count);
         }
-        self.end = read_some(&mut self.io, &mut self.input).await?;
-        self.start = 0;
         Ok(())
     }
 
@@ -63,20 +64,17 @@ impl<R: AsyncRead> Receiver<R> {
     where
         R: PollRead,
     {
-        if self.start == self.end {
-            self.end = ready!(self.io.poll_read(state, cx, &mut self.input))?;
-            self.start = 0;
-        }
-        Poll::Ready(Ok(()))
+        self.window
+            .poll_fill(&mut (&mut self.io, state, cx), &mut self.input)
     }
 
     /// Empty after a fill means EOF.
     pub(crate) fn input(&self) -> &[u8] {
-        &self.input[self.start..self.end]
+        self.window.input(&self.input)
     }
 
     pub(crate) fn consume(&mut self, count: usize) {
-        self.start = self.end.min(self.start + count);
+        self.window.consume(count);
     }
 }
 
@@ -107,47 +105,10 @@ async fn perform<W: AsyncWrite>(mut io: W, buffer: Vec<u8>, task: Task) -> Done<
     Done { io, buffer, result }
 }
 
-/// Which half polls. Both may wait for the same send.
-#[derive(Clone, Copy)]
-pub(crate) enum Side {
-    Read,
-    Write,
-}
-
-/// The wakers of both halves. Waking one half is not enough, since it may
-/// have stopped polling.
-#[derive(Default)]
-struct Wakers {
-    sides: Mutex<[Option<Waker>; 2]>,
-    /// The operation was woken since it was last polled.
-    woken: AtomicBool,
-}
-
-impl Wakers {
-    fn register(&self, side: Side, waker: &Waker) {
-        let waker = waker.clone();
-        let old = self.sides.lock().unwrap()[side as usize].replace(waker);
-        drop(old);
-    }
-    /// The operation is over. This side is running and needs no waker, but
-    /// the other one may wait for it too.
-    fn finish(&self, side: Side) {
-        let own = self.sides.lock().unwrap()[side as usize].take();
-        drop(own);
-        self.wake_all();
-    }
-    fn wake_all(&self) {
-        let wakers = std::mem::take(&mut *self.sides.lock().unwrap());
-        wakers.into_iter().flatten().for_each(Waker::wake);
-    }
-}
-
-impl Wake for Wakers {
-    fn wake(self: Arc<Self>) {
-        self.woken.store(true, Ordering::Release);
-        self.wake_all();
-    }
-}
+#[path = "stream/wakers.rs"]
+mod wakers;
+pub(crate) use wakers::Side;
+use wakers::Wakers;
 
 enum Slot<W> {
     Idle(W),
@@ -156,9 +117,18 @@ enum Slot<W> {
     Moving,
 }
 
-enum Fault {
-    Fresh(io::Error),
-    Reported(io::ErrorKind),
+#[path = "stream/fault.rs"]
+mod fault;
+use fault::Fault;
+
+impl fault::Error<io::ErrorKind> for io::Error {
+    fn kind(&self) -> io::ErrorKind {
+        io::Error::kind(self)
+    }
+
+    fn from_kind(k: io::ErrorKind) -> Self {
+        k.into()
+    }
 }
 
 /// The writer and at most one operation in progress.
@@ -166,7 +136,7 @@ pub(crate) struct Sender<W> {
     slot: Slot<W>,
     /// Output for the next send. Keeps its allocation.
     pub(crate) buffer: Vec<u8>,
-    fault: Option<Fault>,
+    fault: Option<Fault<io::Error, io::ErrorKind>>,
     wakers: Arc<Wakers>,
     unflushed: bool,
     closed: bool,
@@ -191,7 +161,7 @@ impl<W: AsyncWrite + 'static> Sender<W> {
 
     /// The operation in progress wants to be polled.
     pub(crate) fn is_woken(&self) -> bool {
-        self.wakers.woken.load(Ordering::Acquire)
+        self.wakers.is_woken()
     }
 
     /// Finish the operation in progress, if any. A failure is kept for
@@ -199,7 +169,6 @@ impl<W: AsyncWrite + 'static> Sender<W> {
     pub(crate) fn poll_idle(&mut self, cx: &mut Context<'_>, side: Side) -> Poll<()> {
         if let Slot::Busy(operation) = &mut self.slot {
             self.wakers.register(side, cx.waker());
-            self.wakers.woken.store(false, Ordering::Release);
             let waker = Waker::from(self.wakers.clone());
             let mut done = ready!(operation.as_mut().poll(&mut Context::from_waker(&waker)));
             self.slot = Slot::Idle(done.io);
@@ -237,17 +206,7 @@ impl<W: AsyncWrite + 'static> Sender<W> {
     /// A failed send may have torn a record, so the failure is permanent.
     /// The original error is returned once and its kind afterwards.
     pub(crate) fn check(&mut self) -> io::Result<()> {
-        match self.fault.take() {
-            None => Ok(()),
-            Some(Fault::Fresh(error)) => {
-                self.fault = Some(Fault::Reported(error.kind()));
-                Err(error)
-            }
-            Some(Fault::Reported(kind)) => {
-                self.fault = Some(Fault::Reported(kind));
-                Err(kind.into())
-            }
-        }
+        fault::check(&mut self.fault)
     }
 
     /// Begin an operation. The sender must be idle. Poll it to make progress.

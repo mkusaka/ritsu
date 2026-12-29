@@ -1,9 +1,9 @@
-use super::{tables::LENGTHS, Error};
+use super::tables::LENGTHS;
 
 // RFC 7541 Appendix B is canonical: within each length, codes are in
 // symbol order. The full binary tree has 256 branches and 257 leaves.
 const LEAF: u16 = 256;
-static TREE: [[u16; 2]; 256] = tree();
+pub(super) static TREE: [[u16; 2]; 256] = tree();
 
 const fn tree() -> [[u16; 2]; 256] {
     let mut branches = [[0; 2]; 256];
@@ -40,32 +40,16 @@ const fn tree() -> [[u16; 2]; 256] {
     branches
 }
 
-// Output is a window into a single field's remaining allowance. Its size
-// does not depend on the length prefix supplied by the peer.
-pub(super) fn decode(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
-    let mut node = 0;
-    let mut pending = 0;
-    let mut ones = true;
-    let mut written = 0;
-    for byte in input {
-        for bit in (0..8).rev() {
-            let side = (byte >> bit) & 1;
-            pending += 1;
-            ones &= side == 1;
-            node = TREE[node as usize][side as usize];
-            if node >= LEAF {
-                let octet = u8::try_from(node - LEAF).map_err(|_| Error::Compression)?;
-                *output.get_mut(written).ok_or(Error::Limit)? = octet;
-                written += 1;
-                node = 0;
-                pending = 0;
-                ones = true;
-            }
+#[test]
+fn appendix_b_paths_are_prefix_free() {
+    // The leading sentinel preserves zero bits. No proper prefix may be a leaf.
+    for (symbol, &code) in super::codes::CODES.iter().enumerate() {
+        let mut node = 0;
+        for bit in (0..31 - code.leading_zeros()).rev() {
+            assert!(node < LEAF);
+            node = TREE[node as usize][((code >> bit) & 1) as usize];
         }
+        assert_eq!(node, LEAF + symbol as u16);
     }
-    // Padding must be a prefix of EOS; a whole EOS was rejected above.
-    if pending > 7 || !ones {
-        return Err(Error::Compression);
-    }
-    Ok(written)
+    assert_eq!(super::codes::CODES[256], 0x7fff_ffff);
 }

@@ -173,7 +173,8 @@ if "$verus" "$tmp/proofs/owned_cursor.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected a cursor result larger than its owned buffer'
 
-cp crates/ritsu/src/scan_steps.rs "$tmp/src/"
+operation_control retirement_delivery scan_steps 'n.saturating_add(1)' 'n.saturating_add(0)' 'out.0 == if scan.is_some()' .
+operation_control retirement_delivery scan_steps 'seen || queued' 'queued' 'out.1 == (seen || scan == Some(true))' .
 sed 's/unresolved==0/unresolved==1/' crates/ritsu/src/report_steps.rs >"$tmp/src/report_steps.rs"
 if "$verus" "$tmp/proofs/retirement_wait.rs" >"$tmp/log" 2>&1 ||
     ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -341,8 +342,10 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     rustc +stable --edition 2021 -O perf/src/bin/chunk_prefix.rs -o "$tmp/chunk-prefix"
     "$tmp/chunk-prefix"
 fi
+mkdir -p "$tmp/http/proofs/support"
+cp crates/ritsu-http-proto/proofs/support/http_roundtrip.rs "$tmp/http/proofs/support/"
 cp crates/ritsu-http-proto/proofs/framing.rs "$tmp/http/proofs/"
-cp crates/ritsu-http-proto/src/plain.rs "$tmp/http/src/"
+cp crates/ritsu-http-proto/src/{plain,packed,collect,declared,headers,incoming,field_line,message,parse,scan,body,extensions,outgoing}.rs "$tmp/http/src/"
 http_control() {
     local name=$1 change=$2 expected=$3
     sed "$change" crates/ritsu-http-proto/src/framing.rs >"$tmp/http/src/framing.rs"
@@ -685,6 +688,56 @@ for rule in no_padding double_release stale; do
     echo "Rejected HTTP/2 stream control: $rule"
 done
 
+mkdir -p "$tmp/codec/proofs" "$tmp/codec/src/h2"
+cp crates/ritsu-http-proto/proofs/h2_frame.rs "$tmp/codec/proofs/"
+cp crates/ritsu-http-proto/src/h2/{frame,frame_bytes,settings}.rs "$tmp/codec/src/h2/"
+codec_control() {
+    local file=${3:-frame_bytes}.rs expected=${4:-postcondition not satisfied}
+    python3 scripts/mutate.py "crates/ritsu-http-proto/src/h2/$file" \
+        "$tmp/codec/src/h2/$file" "$1" "$2"
+    if "$verus" "$tmp/codec/proofs/h2_frame.rs" --verify-only-module "${file%.rs}" >"$tmp/log" 2>&1 ||
+       ! grep -Fq "$expected" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp "crates/ritsu-http-proto/src/h2/$file" "$tmp/codec/src/h2/"
+    echo "Rejected HTTP/2 production change: $1 -> $2"
+}
+codec_control 'block != (ty == 9)' 'block == (ty == 9)'
+codec_control 'len / 6 > settings::ENTRIES' 'len / 6 >= settings::ENTRIES'
+codec_control 'self.flags & END_HEADERS == 0' 'self.flags & END_HEADERS != 0'
+codec_control 'self.ty == 2 && self.len != 5' 'self.ty == 2 && self.len == 5'
+codec_control 'data[0] as usize } else' '0usize } else'
+codec_control 'self.skipped += n;' 'self.skipped = n;'
+codec_control 'self.block = header.next_block();' 'self.block = None;'
+
+codec_control 'fixed = true;' 'fixed = false;' settings 'invariant not satisfied at end of loop body'
+codec_control 'value > 0x7fff_ffff' 'value >= 0x7fff_ffff' settings
+codec_control 'next.header_table_size = value' 'next.header_table_size = 0' settings 'invariant not satisfied at end of loop body'
+
+codec_control 'stream: word(&bytes[5..]) & MASK' 'stream: word(&bytes[5..])' frame
+codec_control '0 if h.stream == 0' '0 if h.stream != 0' frame
+codec_control 'return (0, Err(e));' 'return (0, Err(Error::Protocol));' frame
+codec_control 'if let Err(e) = result {
+            self.failed = Some(e);' 'if let Err(_) = result { self.failed = None;' frame
+codec_control 'self.owed -= 1;' 'self.owed -= 0;' frame
+codec_control 'self.local_limit.max(limit)' 'limit' frame
+codec_control '*limit = awaiting.take()' '*limit = (*awaiting)' frame
+codec_control 'self.output.extend_from_slice(&[ty, flags]);' 'self.output.extend_from_slice(&[flags, ty]);' frame 'assertion failed'
+codec_control 'if data[i] != 0' 'if data[i] == 0' frame
+codec_control 'self.out_block = h.next_block();' 'self.out_block = None;' frame
+codec_control 'if !advance(&mut self.written, count,' 'if !advance(&mut self.written, 0,' frame 'assertion failed'
+
+codec_control 'if !valid {' 'if valid {' frame
+codec_control 'if self.first && (h.ty != 4' 'if self.first && (h.ty == 4' frame
+codec_control 'flags: header.flags,' 'flags: 0,' frame
+codec_control '0 => 1 | PADDED,' '0 => 1 & PADDED,' frame
+codec_control '1 => 1 | END_HEADERS' '1 => 1 & END_HEADERS' frame
+codec_control 'END_HEADERS | PADDED' 'END_HEADERS & PADDED' frame
+codec_control 'PADDED | PRIORITY,' 'PADDED & PRIORITY,' frame
+codec_control '2 => self.len == 5,' '' frame
+codec_control '2 => self.len == 5,' '2 => self.len != 5,' frame
+
 for rule in overread oversize padding replay; do
     if "$verus" crates/ritsu-http-proto/proofs/h2_frame.rs --cfg "h2_$rule" \
         --verify-root --verify-function "$rule" >"$tmp/log" 2>&1 ||
@@ -748,14 +801,173 @@ plain_control "s/ | (block\[k\] == b'\\\\n')//" 'invariant not satisfied'
 plain_control "s/ && input\[n\] != b'\\\\r'//" 'invariant not satisfied'
 plain_control 's/if input.len() < room {/if true {/' 'final(bytes).len() <= limit'
 plain_control 's/extend_from_slice(&input\[..n\])/extend_from_slice(\&input[..n \/ 2])/' 'postcondition not satisfied'
-echo 'Rejected four bulk copies that skip a line end, pass the limit or lose bytes.'
+plain_control '/found = found/s/==/!=/1' 'invariant not satisfied'
+plain_control '/found = found/s/==/!=/2' 'invariant not satisfied'
+plain_control 's/while n < len/while n > len/' 'postcondition not satisfied'
+plain_control 's/let room = limit - bytes.len();/return 0; let room = limit - bytes.len();/' 'postcondition not satisfied'
+echo 'Rejected eight bulk copies that skip a line end, give up early, pass the limit or lose bytes.'
+
+# Packed HTTP/1 headers.
+proto=crates/ritsu-http-proto
+cp "$proto/proofs/packed.rs" "$tmp/http/proofs/"
+packed_control() {
+    python3 scripts/mutate.py "$proto/src/packed.rs" "$tmp/http/src/packed.rs" "$1" "$2"
+    if "$verus" "$tmp/http/proofs/packed.rs" >"$tmp/log" 2>&1 ||
+        ! grep -Fq "$3" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected HTTP/1 packed mutation: $1 -> $2 ($3)"
+}
+packed_control 'let budget = cap - used;' 'let budget = cap;' 'postcondition not satisfied'
+packed_control 'number(input, 8)' 'number(input, 4)' 'postcondition not satisfied'
+packed_control 'number(input, 8)' 'number(input, 9)' 'precondition not satisfied'
+packed_control 'self.0 = &input[n..]' 'self.0 = input' 'postcondition not satisfied'
+packed_control "b'~'" "b':'" 'postcondition not satisfied'
+packed_control 'fold(a[i]) != fold(b[i])' 'a[i] != b[i]' 'postcondition not satisfied'
+packed_control '(n / 256 % 256)' '(n / 512 % 256)' 'postcondition not satisfied'
+
+cp "$proto/src/"{plain,packed}.rs "$tmp/http/src/"
+http_parser_control() {
+    local src=$1 diagnostic=$4
+    python3 scripts/mutate.py "$proto/src/$src.rs" "$tmp/http/src/$src.rs" "$2" "$3"
+    if "$verus" "$tmp/http/proofs/framing.rs" --verify-only-module "$src" >"$tmp/log" 2>&1 ||
+        ! grep -Fq "$diagnostic" "$tmp/log" || ! grep -Fq "$src.rs:" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp "$proto/src/$src.rs" "$tmp/http/src/"
+    echo "Rejected HTTP/1 $src mutation: $2"
+}
+http_parser_control declared 'number(item, 10)' 'number(item, 16)' 'postcondition not satisfied'
+http_parser_control declared '!consistent(length, value)' 'false' 'assertion failed'
+http_parser_control declared 'chunked || is_token(item)' 'true' 'postcondition not satisfied'
+http_parser_control declared 'boundary(length, next.is_some(), legacy)' 'boundary(length, false, legacy)' 'postcondition not satisfied'
+http_parser_control declared "s[i] != b','" "s[i] != b';'" 'assertion failed'
+http_parser_control collect '!is_token(key)' 'false' 'assertion failed'
+http_parser_control collect '*count += 1' '*count += 0' 'postcondition not satisfied'
+
+http_parser_control scan 'line.is_empty(),' 'false,' 'postcondition not satisfied'
+http_parser_control scan 'used += n;' 'used += 0;' 'assertion failed'
+http_parser_control scan 'self.failure = Some(error)' 'self.failure = None' 'postcondition not satisfied'
+http_parser_control body 'if is_forbidden_trailer(name)' 'if false' 'postcondition not satisfied'
+http_parser_control body 'self.trailer_bytes += 1' 'self.trailer_bytes += 0' 'postcondition not satisfied'
+http_parser_control body 'self.failure = Some(error)' 'self.failure = None' 'postcondition not satisfied'
+http_parser_control body 'take(input, left, max)' 'take(input, left, 0)' 'postcondition not satisfied'
+http_parser_control body 'used + data.len()' 'used' 'postcondition not satisfied'
+http_parser_control extensions 'rest[i + 1..]' 'rest[1..]' 'invariant not satisfied'
+http_parser_control extensions 'quoted(&rest[2..])' 'quoted(&rest[1..])' 'postcondition not satisfied'
+http_parser_control outgoing 'extend_from_slice(start[4])' 'extend_from_slice(start[3])' 'assertion failed'
+http_parser_control outgoing '!valid_value(v)' 'false' 'postcondition not satisfied'
+http_parser_control outgoing 'matches_name(name, "content-length".as_bytes())' 'false' 'postcondition not satisfied'
+http_parser_control outgoing 'write_length(out, length);' 'write_length(out, BodyLength::None);' 'postcondition not satisfied'
+
+# HTTP/1 field structure and serialization.
+cp crates/ritsu-http-proto/proofs/field_line.rs "$tmp/http/proofs/"
+field_control() {
+    python3 scripts/mutate.py crates/ritsu-http-proto/src/field_line.rs \
+        "$tmp/http/src/field_line.rs" "$1" "$2"
+    if "$verus" "$tmp/http/proofs/field_line.rs" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+}
+field_control '!line.is_empty()' 'line.len() > 1'
+field_control 'i > 0 && matches!' 'i > 2 && matches!'
+field_control 'fields >= limit' 'fields > limit'
+field_control '[13u8, 10]' '[10u8, 10]'
+field_control 'extend_from_slice(value)' 'extend_from_slice(name)'
+echo 'Rejected five HTTP/1 field mutations.'
+
+# WebSocket: change production rules only, retaining the full parser contract.
+mkdir -p "$tmp/ws/src/frame" "$tmp/ws/proofs/support"
+cp crates/ritsu-ws/proofs/support/ws_header.rs "$tmp/ws/proofs/support/"
+cp crates/ritsu-ws/proofs/websocket.rs "$tmp/ws/proofs/"
+cp crates/ritsu-ws/src/frame/mask.rs "$tmp/ws/src/frame/"
+ws_control() {
+    python3 scripts/mutate.py crates/ritsu-ws/src/frame/rules.rs "$tmp/ws/src/frame/rules.rs" "$1" "$2"
+    if "$verus" "$tmp/ws/proofs/websocket.rs" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+}
+ws_control 'Self::Ping => 0x9' 'Self::Ping => 0xa'
+ws_control 'Self::Close | Self::Ping | Self::Pong' 'Self::Close | Self::Ping'
+ws_control 'first & 0x70' 'first & 0x60'
+ws_control '0x2 => Opcode::Binary' '0x3 => Opcode::Binary'
+ws_control 'Opcode::Continuation, false' 'Opcode::Continuation, true'
+ws_control 'opcode.is_control() && !fin' 'opcode.is_control() && fin'
+ws_control 'Role::Server, false' 'Role::Server, true'
+ws_control 'short as usize > MAX_CONTROL_PAYLOAD' 'short as usize > 126'
+ws_control 'length <= 0xffff' 'length < 0xffff'
+ws_control 'length >= 0x8000_0000_0000_0000' 'length > 0x8000_0000_0000_0000'
+ws_control 'length > max_frame' 'length >= max_frame'
+ws_control 'max_message.saturating_sub(used)' 'max_message'
+ws_control 'h[key_at + 3]' 'h[key_at + 2]'
+ws_control '*size += length' '*size = length'
+ws_control '*received += count' '*received += count / 2'
+ws_control 'while n < input.len()' 'while n < input.len() && n < 1'
+ws_control 'header(h, *filled, role, open,' 'header(h, *filled, role, !open,'
+ws_control '1000..=1003' '1000..=1005'
+ws_control 'payload[0] as u16 * 256' 'payload[0] as u16 * 255'
+ws_control 'payload.split_at(2)' 'payload.split_at(1)'
+ws_control 'closed: false' 'closed: true'
+ws_control 'if self.closed {' 'if false {'
+ws_control 'masked != matches!' 'masked == matches!'
+ws_control 'length > MAX_CONTROL_PAYLOAD' 'length > 126'
+ws_control 'self.closed = matches!(opcode, Opcode::Close)' 'self.closed = false'
+ws_control 'self.open = !fin' 'self.open = fin'
+ws_control '0x80 } else { 0 } | opcode.bits()' '0x40 } else { 0 } | opcode.bits()'
+cp crates/ritsu-ws/src/frame/rules.rs "$tmp/ws/src/frame/"
+ws_mask_control() {
+    python3 scripts/mutate.py crates/ritsu-ws/src/frame/mask.rs "$tmp/ws/src/frame/mask.rs" "$1" "$2"
+    if "$verus" "$tmp/ws/proofs/websocket.rs" --verify-only-module mask >"$tmp/log" 2>&1 ||
+        ! grep -Eq 'invariant not satisfied|assertion failed|postcondition not satisfied' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+}
+ws_mask_control 'offset % 4' 'offset % 3'
+ws_mask_control 'bytes[i] ^= key[i % 4]' 'bytes[i] ^= key[i % 3]'
+ws_mask_control 'xor(tail, key)' 'xor(tail, [0; 4])'
+# The codec root also needs the ordinary message types and checked UTF-8 contracts.
+mkdir -p "$tmp/ws/proofs/support" "$tmp/verus-memory/proofs/support"
+cp crates/verus-memory/proofs/support/std_specs.rs "$tmp/verus-memory/proofs/support/"
+cp crates/ritsu-ws/proofs/codec.rs "$tmp/ws/proofs/"
+cp crates/ritsu-ws/proofs/support/{text,trace}.rs "$tmp/ws/proofs/support/"
+cp crates/ritsu-ws/src/frame/mask.rs "$tmp/ws/src/frame/"
+cp crates/ritsu-ws/src/{frame,message,utf8}.rs "$tmp/ws/src/"
+ws_codec_control() {
+    local source=crates/ritsu-ws/src/$1.rs dest=$tmp/ws/src/$1.rs
+    python3 scripts/mutate.py "$source" "$dest" "$2" "$3"
+    if "$verus" "$tmp/ws/proofs/codec.rs" --verify-only-module "$1" >"$tmp/log" 2>&1 ||
+        ! grep -Eq 'invariant not satisfied|assertion failed|postcondition not satisfied' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp "$source" "$dest"
+}
+ws_codec_control utf8 'self.len == 0' 'self.len == 1'
+ws_codec_control utf8 'self.len = tail.len()' 'self.len = 0'
+ws_codec_control frame 'self.failure = Some(error)' 'self.failure = None'
+ws_codec_control frame 'self.closed = true' 'self.closed = false'
+ws_codec_control frame 'Some(Event::Message(Message::Binary(data)))' 'Some(Event::Message(Message::Binary(Vec::new())))'
+ws_codec_control frame 'out.push(mask | 126)' 'out.push(mask | 127)'
+ws_codec_control frame '                (n >> 56) as u8' '                (n >> 48) as u8'
+echo 'Rejected incorrect WebSocket headers, budgets, consumption, masks, text, terminal states and output.'
 
 # HPACK: apply each wrong rule to the production body, not the contract.
 hpack=crates/ritsu-http-proto
 mkdir -p "$tmp/http/src/h2/hpack"
+mkdir -p "$tmp/http/proofs/specs"
+cp "$hpack/proofs/specs/hpack_bits.rs" "$tmp/http/proofs/specs/"
 cp "$hpack/proofs/hpack.rs" "$tmp/http/proofs/"
+cp "$hpack/src/h2/hpack/"{bounds,bits,decode,encode}.rs "$tmp/http/src/h2/hpack/"
 hpack_control() {
-    local source=$hpack/src/h2/hpack/bounds.rs copy=$tmp/http/src/h2/hpack/bounds.rs
+    local file=${3:-bounds}.rs
+    local source=$hpack/src/h2/hpack/$file copy=$tmp/http/src/h2/hpack/$file
     sed "$1" "$source" >"$copy"
     if cmp -s "$source" "$copy" ||
         "$verus" "$tmp/http/proofs/hpack.rs" >"$tmp/log" 2>&1 ||
@@ -763,13 +975,30 @@ hpack_control() {
         cat "$tmp/log" >&2
         exit 1
     fi
+    cp "$source" "$copy"
 }
 hpack_control 's/index - 62 < count/index - 62 <= count/' 'postcondition not satisfied'
 hpack_control 's/while \*used > room/while *used > room \&\& room != 0/' 'postcondition not satisfied'
 hpack_control 's/evict(entries, used, limit - bytes)/evict(entries, used, limit)/' 'postcondition not satisfied'
 hpack_control 's/let bytes = name + value + 32;/let bytes = name + value;/' 'postcondition not satisfied'
 hpack_control 's/n.checked_add(part as usize)/Some(n.wrapping_add(part as usize))/' 'postcondition not satisfied'
-echo 'Rejected a stale HPACK index, two overfull tables, missing overhead and wrapping addition.'
+hpack_control 's/field.value.extend_from_slice(value);/field.value.extend_from_slice(value); field.sensitive = false;/' 'postcondition not satisfied'
+hpack_control 's/evict(entries, used, limit - bytes)/evict(entries, used, 0)/' 'postcondition not satisfied'
+hpack_control 's/if byte < 128 {/if byte <= 128 {/' 'postcondition not satisfied'
+hpack_control 's/count == 1 \&\& n < \*limit/count == 1 \&\& n <= *limit/' 'postcondition not satisfied'
+hpack_control 's/Some(fixed\[i\])/Some(fixed[0])/' 'postcondition not satisfied'
+hpack_control 's/let side = (byte >> bit) \& 1;/let side = (byte >> bit) \& 0;/' 'postcondition not satisfied' bits
+hpack_control 's/pending > 7/pending > 8/' 'postcondition not satisfied' bits
+hpack_control 's/node >= 512/node > 512/' 'invariant not satisfied' bits
+hpack_control 's/self.failure = Some(e)/self.failure = None/' 'postcondition not satisfied' decode
+hpack_control 's/input.len() > 65536/input.len() > 65537/' 'invariant not satisfied' decode
+hpack_control 's/\*input = \&input\[len\.\.\];/*input = \&input[0..];/' 'postcondition not satisfied' decode
+hpack_control 's/if add {$/if !add {/' 'assertion failed' decode
+hpack_control 's/let never = tag \& 0xf0 == 0x10;/let never = false;/' 'assertion failed' decode
+hpack_control 's/field.sensitive || protect/protect/' 'precondition not satisfied' encode
+hpack_control 's/if !never \&\& value/if value/' 'assertion failed' encode
+hpack_control 's/rest >>= 7/rest >>= 6/' 'invariant not satisfied' encode
+echo 'Rejected HPACK index, lookup, accounting, sensitivity, eviction, integer, resize, padding, EOS, failure, block limit, progress, instruction and encoding errors.'
 
 # Swapping the final endpoint roles discards accepted producer payloads.
 sed 's/^    if sending {/    if !sending {/' crates/ritsu/src/channel/group_drop.rs >"$tmp/group_drop.rs"

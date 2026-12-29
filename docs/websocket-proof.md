@@ -1,0 +1,49 @@
+# WebSocket proof obligations
+
+| Property | Production path | Evidence | If it fails |
+| --- | --- | --- | --- |
+| Respect both data limits and account for the entire live partial message | `Decoder::new`, `decode`, `advance`, `finish` | Inductive invariant for successful calls, including incomplete text and intervening controls | A peer can exhaust memory |
+| Reject RSV, unknown opcodes, wrong mask side, fragmented or long control, nonminimal or overflowing length and wrong continuation order | `read_header`, `header` | Admission and charge proved; malformed traces tested | Peers disagree about boundaries |
+| Same events, first error and consumption for every cut | `decode`, `advance` | Progress, untouched suffix, success counts and latching proved. Event and first-error equivalence open; `Err` has no count | A peer splices, duplicates or suppresses events |
+| XOR at every offset, ordered append and inverse | `turned`, `apply_mask`, `extend_masked` | Proved on both bulk and tail paths | Payload changes across a split |
+| Exactly complete UTF-8 at FIN, reject impossible prefixes immediately | `Utf8::push`, `is_complete`, `Partial::append`, `finish`, `parse_close` | Proved transitions under checked std conversion; valid messages proved end to end. Arbitrary fragmented traces tested | Invalid text reaches an application |
+| No further frames after close | `Decoder::decode`, `Encoder::encode` | Proved for the codec. Session queues and close reply outside this claim | Data crosses shutdown |
+| Opposite roles recover legal messages in all three length forms | `Encoder::encode`, `Decoder::decode` | Proved for one final text or binary frame. Fragmented round trips tested | Peer receives different data |
+
+## Decoder invariant and scope
+
+[The codec root](../crates/ritsu-ws/proofs/codec.rs) loads [frame.rs](../crates/ritsu-ws/src/frame.rs), the message types, mask, UTF-8 and admission code by path. The production `advance` loop starts each iteration with room for another header byte or a payload with bytes remaining. A successful header consumes at least one byte. A payload completed in that same iteration needs no extra trigger, even at length zero. A nonfinal frame may loop without delivering an event; the remaining input strictly decreases. Every returned event consumes a positive prefix, the suffix is unchanged, and a successful call without an event consumes all input.
+
+The size field charges announced bytes, not allocated bytes. While data is in flight,
+
+```
+size = binary bytes or (encoded text bytes + pending UTF-8 bytes)
+       + frame.length - frame.received
+```
+
+The second term is zero between fragments and during a control frame. The live charge never exceeds the message limit, and each data frame fits the frame limit. A control has a separate buffer of at most 125 bytes. After delivery `partial` is empty; `size` may still describe the previous message and is replaced, not accumulated, on a new data header. For example `82 03` charges three and holds zero. Neither capacity nor memory after failure is characterized by that equation. Errors latch: later calls return that same error. After a peer close, calls discard all input and deliver nothing. The sender rejects all later attempts without changing output. This says nothing about previously queued writes or a required close reply in `session.rs`.
+
+[The trace client](../crates/ritsu-ws/proofs/support/trace.rs) repeatedly calls production `decode` and bounds event count by bytes consumed, with close last. It compares total consumption when both runs succeed. Summing successful counts on failed runs is **not** split invariant: as a client, `81 01 ff` fails with `InvalidUtf8` without a count, but the first two bytes alone return `Ok((2, None))` before the same failure. See `an_error_has_no_consumption_count`. Do not treat `Err` as a zero-byte step.
+
+**Open:** a coupled induction also needs the same first event or error and equivalent successor on both sides of each cut. In particular, starting from the same partial header, if reading `a` is pending then reading `b` from that successor must agree with reading `a + b` on the stopping byte, exact error or frame, and updated charge. The header contracts give admission, prefix conservation and a converse for complete legal data frames, not this first-stop rule on arbitrary malformed prefixes. The payload window proof alone cannot establish the trace theorem. The independent reference, generated tests and split corpus remain evidence, not a proof of that equivalence.
+
+## Wire and text
+
+`round_trip` runs the actual encoder into an empty vector, then the opposite decoder on the result. It requires a fresh codec pair, one final text or binary message within both peer limits, valid UTF-8 for text, the correct key presence, a 63-bit length and room for the 14-byte reservation in `usize`. The output contract also covers an existing prefix and unchanged output on rejection. `recover` identifies the 7-, 16- or 64-bit length, FIN, opcode and key. `same_network` connects the input to the incremental header buffer. `message_input` implies one delivery of exactly the original message bytes and consumption of the entire frame. This does not validate arbitrary raw text passed to `encode` or establish key unpredictability.
+
+[The mask client](../crates/ritsu-ws/proofs/websocket.rs) checks two in-place applications and append after in-place masking. The specification indexes the four-byte key with mathematical `(offset + i) % 4`; the code reduces the offset before adding. It assumes no slice alignment. Explicit 16-byte blocks replace unsupported chunk, array and iterator adapters. A simple indexed byte loop gave scalar XOR only. In the stable arm64 release object, `objdump -d --demangle` shows `eor.16b` in both production loops before and after, not a timing or cost-equivalence result. The new append loop still has a capacity check per block.
+
+[The text client](../crates/ritsu-ws/proofs/text.rs) checks an arbitrary split. `push` preserves the ordered concatenation of text and pending bytes on every successful call. The pending part has at most three bytes, can be completed, and has no nonempty complete prefix. An error means no suffix can repair the input. Cancellation of a valid prefix follows from vstd, not a decoder axiom. `finish` rejects a pending scalar at data FIN, including continuation FIN. Close payloads require zero bytes or a legal code followed by complete UTF-8. The [trusted std contracts](tcb.md#standard-collections-and-guards) and their differential test cover checked conversion and its two error accessors. No production logic is assumed. Allocation success, Rust, Verus, vstd, transport, clocks and caller behavior remain outside the proof.
+
+## Reproduction
+
+```
+python3 scripts/run-proofs.py --fresh crates/ritsu-ws/proofs/{websocket,text,codec}.rs
+cargo +stable test --locked -p ritsu-ws --features http --lib --test frame --test properties --test connection --test corpus --test size
+cargo +stable test --locked --release -p verus-memory --test checked_utf8
+cargo +stable rustc --locked -p ritsu-ws --release --lib -- --emit=obj=target/ws.o
+objdump -d --demangle target/ws.o
+bash scripts/check.sh affected
+```
+
+The library proof glob runs the roots. The WebSocket section of `scripts/sync-control.sh` mutates production decisions, not contracts, and requires verification diagnostics. It covers admission, charge, progress, masks, tail retention, terminal calls, length serialization and message delivery.

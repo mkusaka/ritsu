@@ -26,56 +26,44 @@ where
         cx: &mut Context<'_>,
         dst: &mut [u8],
     ) -> Poll<io::Result<usize>> {
-        if dst.is_empty() {
-            return Poll::Ready(Ok(0));
+        let (result, deferred) = steps::read(&mut (&mut *self, state, cx), dst);
+        if let Some(error) = deferred {
+            self.deferred = Some(error);
         }
-        // Whatever ends this after some plaintext is found again by the next
-        // read, except an error of the inner stream.
-        let mut count = 0;
-        while count < dst.len() {
-            match self.poll_more(state, cx, &mut dst[count..]) {
-                // The next read finds the end of the input again.
-                Poll::Ready(Ok(0)) => break,
-                Poll::Ready(Ok(more)) => count += more,
-                Poll::Ready(Err(error)) if count > 0 => {
-                    self.deferred = Some(error);
-                    break;
-                }
-                Poll::Pending if count > 0 => break,
-                other => return other,
-            }
-        }
-        Poll::Ready(Ok(count))
+        result
     }
 }
 
-impl<S: Transport> TlsReadHalf<S>
+impl<S: Transport> steps::Source<io::Error>
+    for (&mut TlsReadHalf<S>, &mut PollState, &mut Context<'_>)
 where
     S::Reader: PollRead,
 {
-    /// The next plaintext, up to one batch of ciphertext.
-    fn poll_more(
-        &mut self,
-        state: &mut PollState,
-        cx: &mut Context<'_>,
-        dst: &mut [u8],
-    ) -> Poll<io::Result<usize>> {
-        loop {
-            ready!(poll_checkpoint(cx));
-            // This also makes a best effort to send the alert for a failure.
-            self.shared.push(cx, Side::Read);
-            if let Some(result) = self.shared.session.lock().unwrap().take(dst) {
-                return Poll::Ready(result);
-            }
-            if let Some(error) = self.deferred.take() {
-                return Poll::Ready(Err(error));
-            }
-            let Self {
-                receiver, shared, ..
-            } = self;
-            ready!(shared.poll_input(cx, |cx| receiver.poll_fill(state, cx)))?;
-            self.feed()?;
+    fn checkpoint_and_push(&mut self) -> bool {
+        if poll_checkpoint(self.2).is_pending() {
+            return false;
         }
+        // Also makes a best effort to send the alert for a failure.
+        self.0.shared.push(self.2, Side::Read);
+        true
+    }
+
+    fn take(&mut self, dst: &mut [u8]) -> Option<io::Result<usize>> {
+        self.0.shared.session.lock().unwrap().take(dst)
+    }
+
+    fn deferred(&mut self) -> Option<io::Error> {
+        self.0.deferred.take()
+    }
+
+    fn process(&mut self) -> Poll<io::Result<()>> {
+        let (read, state, cx) = self;
+        let TlsReadHalf {
+            receiver, shared, ..
+        } = &mut **read;
+        ready!(shared.poll_input(cx, |cx| receiver.poll_fill(state, cx)))?;
+        read.feed()?;
+        Poll::Ready(Ok(()))
     }
 }
 

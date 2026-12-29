@@ -5,53 +5,8 @@ use super::{
     Status,
 };
 
-use super::framing::{write_chunk, write_length, write_terminator, BodyLength};
-
-/// Fields derived from the connection state. Applications cannot set them.
-pub(crate) fn is_managed(name: &[u8]) -> bool {
-    [
-        "connection",
-        "content-length",
-        "keep-alive",
-        "proxy-connection",
-        "te",
-        "trailer",
-        "transfer-encoding",
-        "upgrade",
-    ]
-    .iter()
-    .any(|managed| name.eq_ignore_ascii_case(managed.as_bytes()))
-}
-
-/// Fields that lose their meaning or become dangerous after the body.
-pub(super) fn is_forbidden_trailer(name: &[u8]) -> bool {
-    is_managed(name)
-        || [
-            "authorization",
-            "cache-control",
-            "content-encoding",
-            "content-range",
-            "content-type",
-            "cookie",
-            "expect",
-            "host",
-            "location",
-            "proxy-authorization",
-            "range",
-            "set-cookie",
-        ]
-        .iter()
-        .any(|other| name.eq_ignore_ascii_case(other.as_bytes()))
-}
-
-fn fields(out: &mut Vec<u8>, headers: &Headers) {
-    for (name, value) in headers.raw() {
-        out.extend_from_slice(name);
-        out.extend_from_slice(b": ");
-        out.extend_from_slice(value);
-        out.extend_from_slice(b"\r\n");
-    }
-}
+use super::framing::{write_chunk, write_terminator, BodyLength};
+pub(super) use super::outgoing::is_forbidden_trailer;
 
 /// The reused output buffer receives each part directly. Checks before writing
 /// anything.
@@ -63,31 +18,15 @@ fn write_head(
     length: BodyLength,
     connection: Option<&'static str>,
 ) -> Result<(), InvalidHeader> {
-    let switching = connection == Some("Upgrade");
-    let allowed =
-        |name: &[u8]| !is_managed(name) || (switching && name.eq_ignore_ascii_case(b"upgrade"));
-    if !headers.raw().all(|(name, _)| allowed(name)) {
-        return Err(InvalidHeader::Name);
-    }
-    if connection.is_some_and(|value| !value.bytes().all(super::framing::is_text)) {
-        return Err(InvalidHeader::Value);
-    }
-    for part in start {
-        out.extend_from_slice(part);
-    }
-    fields(out, headers);
-    if dated && !headers.contains("date") {
-        out.extend_from_slice(b"Date: ");
-        write_date(out);
-        out.extend_from_slice(b"\r\n");
-    }
-    if let Some(value) = connection {
-        out.extend_from_slice(b"Connection: ");
-        out.extend_from_slice(value.as_bytes());
-        out.extend_from_slice(b"\r\n");
-    }
-    write_length(out, length);
-    Ok(())
+    super::outgoing::write_head(
+        out,
+        start,
+        headers.raw(),
+        length,
+        connection.map(str::as_bytes),
+        connection == Some("Upgrade"),
+        (dated && !headers.contains("date")).then_some(write_date),
+    )
 }
 
 /// Append a response head. Connection and framing fields come only from the
@@ -171,7 +110,7 @@ pub fn encode_last_chunk(out: &mut Vec<u8>, trailers: &Headers) -> Result<(), In
         return Err(InvalidHeader::Name);
     }
     out.extend_from_slice(b"0\r\n");
-    fields(out, trailers);
+    super::outgoing::fields(out, trailers.raw());
     out.extend_from_slice(b"\r\n");
     Ok(())
 }

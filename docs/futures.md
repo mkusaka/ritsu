@@ -178,8 +178,9 @@ period. The supervisor then waits for the run for at most ChildSpec::cleanup, 5
 seconds by default. A shutdown leaves a run behind that has not ended by then,
 which should only happen to a task that blocks its worker. A group restart keeps
 waiting for it. Without a hook the run is dropped, which
-ends inline work but not work it spawned. Without a grace period a child that
-ignores its token delays the end without a limit. Dropping run cancels the
+ends inline work but not work it spawned. The grace period is one minute by
+default. With None a child that ignores its token delays the end without a limit.
+A supervisor does not limit the number of its children. Dropping run cancels the
 tokens and drops the children without waiting or calling hooks.
 
 The [supervised example](../crates/ritsu/examples/supervised.rs) restarts a

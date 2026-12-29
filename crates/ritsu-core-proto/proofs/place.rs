@@ -12,13 +12,50 @@
 //    shortest one plus one. That is for one batch and for the lengths that it was given. Several
 //    workers that place at the same time do not see each other.
 //
-// Not covered: runtime.rs, which reads the lengths, adds the tasks and tells the workers. A queue can
+// 5. assign appends at a fresh (group, index), preserving all earlier slots in this batch.
+// 6. scatter consumes the complete drain into the group multiset.
+// Not covered here: runtime.rs reading the lengths and telling the workers. A queue can
 // be closed or its worker asleep by then. Lengths of 2^32 - 1 do not grow any more.
 // scripts/place-proof.py changes place.rs to wrong rules.
 #![feature(proc_macro_hygiene)]
 #![allow(unused_imports, dead_code)]
 use vstd::prelude::*;
+use vstd::multiset::Multiset;
+use vstd::std_specs::iter::IteratorSpec;
 verus! {
+spec fn contents<T>(g:Seq<Vec<T>>) -> Multiset<T>
+    decreases g.len(),
+{
+    if g.len() == 0 { Multiset::empty() } else { contents(g.drop_last()).add(g.last()@.to_multiset()) }
+}
+proof fn append<T>(a:Seq<Vec<T>>, b:Seq<Vec<T>>, k:int, t:T)
+    requires a.len() == b.len(), 0 <= k < a.len(), b[k]@ == a[k]@.push(t),
+        forall|j:int| 0 <= j < a.len() && j != k ==> #[trigger] b[j] == a[j],
+    ensures contents(b) =~= contents(a).insert(t),
+    decreases a.len(),
+{
+    broadcast use {vstd::multiset::group_multiset_axioms, vstd::seq_lib::to_multiset_build};
+    if k == a.len()-1 { assert(a.drop_last() =~= b.drop_last()); }
+    else {
+        assert(b.last() == a.last());
+        append(a.drop_last(),b.drop_last(),k,t);
+    }
+}
+proof fn advance<T>(a:Seq<Vec<T>>, b:Seq<Vec<T>>, s:Seq<T>, rest:Seq<T>, t:T)
+    requires contents(b) == contents(a).insert(t), s == seq![t] + rest,
+    ensures contents(b).add(rest.to_multiset()) =~= contents(a).add(s.to_multiset()),
+{
+    broadcast use {vstd::multiset::group_multiset_axioms, vstd::seq_lib::group_to_multiset_ensures};
+    vstd::seq_lib::lemma_multiset_commutative(seq![t],rest);
+}
+proof fn finish<T>(a:Seq<Vec<T>>, rest:Seq<T>)
+    requires rest.len() == 0,
+    ensures contents(a).add(rest.to_multiset()) =~= contents(a),
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    rest.to_multiset_ensures();
+}
+
 pub open spec fn bit(set: u64, w: int) -> bool { 0 <= w < 64 && set & (1u64 << w as u64) != 0 }
 // How far a worker is from `me`, counted upwards.
 pub open spec fn steps(me: int, w: int, n: int) -> int { if w >= me { w - me } else { w - me + n } }
@@ -75,6 +112,26 @@ proof fn candidate_bits(asleep: u64, stuck: u64, me: u64)
 }
 }
 verus! {
+// Induct on assignments, tracking any earlier occupied position. Its index is
+// relative to the group, not to the saturating estimate used to choose a queue.
+fn preserves_slot<T>(b: &mut Batch, home: Option<usize>, lengths: &mut [u32],
+    groups: &mut [Vec<T>], task: T, Ghost(q): Ghost<int>, Ghost(k): Ghost<int>)
+    requires old(b).fits(old(lengths)@), old(groups).len() == old(lengths).len(),
+        home is Some ==> home->0 < old(lengths).len(),
+        0 <= q < old(groups).len(), 0 <= k < old(groups)@[q].len(),
+    ensures final(b).fits(final(lengths)@), final(groups).len() == final(lengths).len(),
+        q < final(groups).len(), k < final(groups)@[q].len(),
+        final(groups)@[q]@[k] == old(groups)@[q]@[k],
+        ({ let i = chosen(old(b), old(lengths)@, home);
+           let n = old(groups)@[i].len() as int;
+           &&& 0 <= i < final(groups).len() && n < final(groups)@[i].len()
+           &&& (q, k) != (i, n)
+           &&& final(groups)@[i]@[n] == task
+        }),
+{
+    b.assign(home, lengths, groups, task);
+}
+
 // What follows for a whole batch. `homes` has the homes in order.
 pub fn place_all(batch: &mut Batch, homes: &Vec<Option<usize>>, lengths: &mut [u32]) -> (out: Vec<usize>)
     requires old(batch).fits(old(lengths)@), forall|i: int| 0 <= i < homes.len() && #[trigger] homes[i] is Some ==> homes[i]->0 < old(lengths).len(),

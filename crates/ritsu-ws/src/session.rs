@@ -59,8 +59,9 @@ pub struct Config {
     pub handshake_timeout: Option<Duration>,
     /// Fail when the stream takes no byte of pending output for this long. A
     /// slow peer that still reads is not affected. The time also counts between
-    /// calls, but a call always tries to write before it gives up. 60 seconds by
-    /// default. Without it, [`send`](crate::WebSocket::send) may wait forever.
+    /// calls. Once the limit expires, a caller that may have returned late gets
+    /// one last 10 ms retry window. Interruptions do not count as progress.
+    /// 60 seconds by default. Without it, [`send`](crate::WebSocket::send) may wait forever.
     pub send_timeout: Option<Duration>,
     /// How long a client waits for the server to close the stream after the
     /// closing handshake, as RFC 6455 section 7.1.1 recommends. This leaves the
@@ -79,8 +80,8 @@ pub struct Config {
     /// fragments extend it. Only the time in which a receive waits for input
     /// counts, and that of a blocked send that also reads, see
     /// [`Self::read_ahead`]. So an application that pauses takes nothing from the
-    /// peer. Such a send then fails with [`Error::Closed`], and the next receive
-    /// reports [`Error::MessageTimeout`].
+    /// peer. A send that detects expiry fails with [`Error::Closed`]. Receives
+    /// deliver complete queued messages before reporting [`Error::MessageTimeout`].
     /// 5 minutes by default and at least 1 millisecond. A message of 16 MiB, the
     /// default of [`Limits::max_message`], then needs about 56 KB/s. Raise it for
     /// larger messages or slower peers.
@@ -181,9 +182,16 @@ impl Chunk {
     // so an expired deadline is not mistaken for a silent peer. The loops
     // around them have checkpoints.
     async fn step<W: AsyncWrite>(&self, writer: &mut W) -> io::Result<Sent> {
-        match &self.bytes[self.sent..] {
-            [] => unconstrained(writer.flush()).await.map(|()| Sent::Flushed),
-            rest => unconstrained(writer.write(rest)).await.map(Sent::Bytes),
+        loop {
+            let result = match &self.bytes[self.sent..] {
+                [] => unconstrained(writer.flush()).await.map(|()| Sent::Flushed),
+                rest => unconstrained(writer.write(rest)).await.map(Sent::Bytes),
+            };
+            if !matches!(&result, Err(error) if error.kind() == io::ErrorKind::Interrupted) {
+                return result;
+            }
+            // Retry inside the same timeout, even for an immediately ready error.
+            ritsu::coop::yield_now().await;
         }
     }
 
@@ -215,6 +223,32 @@ impl Chunk {
             self.deadline = Instant::now().checked_add(CHANCE);
         }
     }
+}
+
+#[test]
+fn interruption_does_not_renew_a_stalled_write_or_flush() {
+    struct Interrupted;
+    impl AsyncWrite for Interrupted {
+        async fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::Interrupted.into())
+        }
+        async fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::Interrupted.into())
+        }
+    }
+    ritsu::LocalExecutor::new().run_until(async {
+        for sent in [0, 1] {
+            let mut chunk = Chunk {
+                bytes: vec![1],
+                sent,
+                unflushed: sent != 0,
+                deadline: Some(Instant::now()),
+                late: true,
+                ..Chunk::default()
+            };
+            assert!(chunk.send(&mut Interrupted, Some(CHANCE)).await.is_none());
+        }
+    });
 }
 
 /// How a connection ended. Every later receive reports it again.
@@ -485,7 +519,6 @@ impl Outbound {
                 self.written += count as u64;
                 return Ok(());
             }
-            Some(Err(error)) if error.kind() == io::ErrorKind::Interrupted => return Ok(()),
             Some(Err(error)) => {
                 self.halt(Stop::Io(error.kind()));
                 return Err(error.into());

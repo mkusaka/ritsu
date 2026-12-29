@@ -1,0 +1,8 @@
+PHTTP/1.1 302 
+Location: http://a/
+Content-Length: 0
+
+ÿþHTTP/1.1 200 OK
+Content-Length: 2
+
+ok
