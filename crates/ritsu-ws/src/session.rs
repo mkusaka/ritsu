@@ -466,7 +466,7 @@ impl Outbound {
         let mut bytes = std::mem::take(&mut chunk.bytes);
         bytes.clear();
         // Do not keep the memory of an unusually large message.
-        if bytes.capacity() > 2 * self.write_buffer {
+        if bytes.capacity() > self.write_buffer.saturating_mul(2) {
             bytes = Vec::new();
         }
         while let Some(payload) = self.pongs.pop_front() {
