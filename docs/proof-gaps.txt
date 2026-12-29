@@ -63,7 +63,9 @@ direct  crates/ritsu-core-proto/src/runtime.rs next_home
 direct  crates/ritsu-core-proto/src/runtime.rs pop_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs push_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs retire
+direct  crates/ritsu-core-proto/src/runtime/caller.rs tick
 direct  crates/ritsu-core-proto/src/scope.rs set_alarm
+direct  crates/ritsu-core-proto/src/source.rs place_after
 direct  crates/ritsu-core-proto/src/task.rs join
 direct  crates/ritsu-core-proto/src/term.rs drop
 direct  crates/ritsu-core-proto/src/term.rs enter

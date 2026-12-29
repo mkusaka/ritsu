@@ -23,7 +23,7 @@ pub(super) fn install(next: Option<Arc<Inbox>>) -> impl Drop {
 
 // Only foreign waits and shared registrations need an independently serviced queue.
 static FALLBACK: OnceLock<Arc<Home>> = OnceLock::new();
-pub(crate) fn fallback() -> io::Result<Arc<Home>> {
+pub(crate) fn helper_home() -> io::Result<Arc<Home>> {
     if FALLBACK.get().is_none() {
         static START: Mutex<()> = Mutex::new(());
         let _start = START.lock().unwrap();

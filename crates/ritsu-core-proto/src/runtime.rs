@@ -339,7 +339,7 @@ pub(crate) fn nearest() -> io::Result<(Arc<Home>, Option<usize>)> {
     let homes = homes.ok().flatten();
     #[cfg(not(ritsu_model))]
     if homes.is_none() {
-        return Ok((caller::fallback()?, None));
+        return Ok((caller::helper_home()?, None));
     }
     let homes = homes.ok_or_else(|| io::Error::other("there is no runtime on this thread"))?;
     let next = homes[0].shared.turn.fetch_add(1, Relaxed) % homes.len();
@@ -347,7 +347,7 @@ pub(crate) fn nearest() -> io::Result<(Arc<Home>, Option<usize>)> {
 }
 
 #[cfg(not(ritsu_model))]
-pub(crate) use caller::{fallback, serves};
+pub(crate) use caller::{helper_home, serves};
 
 #[cfg(all(unix, not(ritsu_model)))]
 pub(crate) fn has_context() -> bool {

@@ -167,7 +167,7 @@ impl<S: Watch> Io<S> {
         }
         let mut next = None;
         #[cfg(not(ritsu_model))]
-        let home = runtime::fallback()?;
+        let home = runtime::helper_home()?;
         #[cfg(ritsu_model)]
         let home = runtime::nearest()?.0;
         self.enter(home, |place| {
