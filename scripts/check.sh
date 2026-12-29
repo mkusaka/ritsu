@@ -171,7 +171,7 @@ case "${1:-all}" in
     cargo +stable nextest run --locked --release -p ritsu-stress --test-threads 2
     cargo +stable nextest run --locked --release -p ritsu --test io_driver --test io_driver_shutdown
     ;;
-  demo-reactor|demo-worker)
+  demo-2|demo-4)
     bash scripts/demo.sh "${1#demo-}"
     ;;
   weak-even|weak-odd)

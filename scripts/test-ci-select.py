@@ -49,7 +49,7 @@ def selected(edit=(), add=(), remove=(), texts=None):
 VERIFIED = {"runtime-proofs", "library-proofs", "models", "liveness", "runtime-controls", "io-controls",
             "storage-controls", "weak-even", "weak-odd"}
 WEAK = {"weak-even", "weak-odd"}
-DEMO = {"demo-reactor", "demo-worker"}
+DEMO = {"demo-2", "demo-4"}
 # The files of a suite with watches decide. An unknown file does not start it.
 WATCHING = {s for s in SUITES if "watches" in select["SUITES"][s]}
 WHOLE = {"stable", "features", "macos"}

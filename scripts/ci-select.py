@@ -91,8 +91,8 @@ SUITES = {
     "stress-thread": {"group": "stress", "builds": ["crates/ritsu-stress"], "minutes": 2.5},
     "stress-worker": {"group": "stress", "builds": ["crates/ritsu-stress"], "minutes": 1.9},
     "worker-stress": {"group": "stress", "builds": ["crates/ritsu-stress", "crates/ritsu"], "minutes": 3.1},
-    "demo-reactor": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 6.7},
-    "demo-worker": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 6.7},
+    "demo-2": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 6.7},
+    "demo-4": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 6.7},
     # The new core is an optional dependency there, and this suite does not turn it on.
     "counts": {"group": "counts", "builds": ["perf/baseline"], "without": ["crates/ritsu-core-proto"], "minutes": 4.8,
                "scripts": ["perf/baseline.py", "perf/multicore/client.rs", "perf/multicore/measure.py", "perf/multicore/second.py", "perf/multicore/spread.py", "perf/multicore/test_measure.py"]},
