@@ -250,6 +250,43 @@ These are ceilings, not eager allocations or bounds on application heap, TLS or
 kernel memory. Test reconnect churn at server saturation and a healthy peer
 beside empty-frame floods; count turns, peak charges and releases after close.
 
+## Client replays
+
+[`h2_clients`](../crates/ritsu-http-proto/tests/h2_clients.rs) feeds the public
+stream machine, not a network driver. The sources below establish event shapes.
+Burst sizes, timing and window deltas are test inputs, not observed frequencies.
+
+- **Drain.** Chromium 131.0.6778.85 can add a
+  [Priority field](https://github.com/chromium/chromium/blob/131.0.6778.85/net/spdy/spdy_http_utils.cc#L227-L240).
+  It is not the [legacy dependency flag](https://github.com/chromium/chromium/blob/131.0.6778.85/net/spdy/spdy_session.cc#L1039-L1077).
+  After `stop`, 100 such heads plus one PRIORITY_UPDATE each cost 200 of 256
+  tokens. The last admitted response completes. Sending both on every request
+  was not confirmed. Do not infer a fresh budget at GOAWAY.
+- **Before SETTINGS.** [Chromium](https://github.com/chromium/chromium/blob/131.0.6778.85/net/spdy/spdy_session.h#L79-L81),
+  [Go x/net v0.33.0](https://github.com/golang/net/blob/v0.33.0/http2/transport.go#L52-L55)
+  and [hyper 1.13.1](https://github.com/hyperium/hyper/blob/v1.13.1/src/proto/h2/client.rs#L61-L109)
+  start at 100. [h2 0.4.21 alone](https://github.com/hyperium/h2/blob/v0.4.21/src/client.rs#L667)
+  starts at `usize::MAX`; that does not establish a 165-request burst. Without
+  driver action, 100 open and 64 refusals exhaust the local reset budget.
+- **Download credit.** [curl 8.11.1](https://github.com/curl/curl/blob/curl-8_11_1/lib/http2.c#L278-L309)
+  can submit a stream window delta through nghttp2. A one-byte delta is a
+  boundary case, not a claimed default. [gRPC-Go v1.67.1](https://github.com/grpc/grpc-go/blob/v1.67.1/internal/transport/http2_client.go#L1141-L1195)
+  can grow the connection window then change INITIAL_WINDOW_SIZE. The replay
+  isolates those events: only the second unblocks a stream short of credit.
+- **BDP probes.** The same client can flush connection credit before a PING.
+  Its [estimator](https://github.com/grpc/grpc-go/blob/v1.67.1/internal/transport/bdp_estimator.go#L81-L138)
+  can sample again after an ACK. With 100-byte chunks and each ACK back before
+  the next chunk, 19 probes 63 ms apart pass; at 10 ms the 19th closes the
+  connection (16 + 2.88 tokens). This is a compatibility risk, not a measured
+  client trace. The payload and a preceding grant are not authentication.
+- **Upload end.** [Go](https://github.com/golang/net/blob/v0.33.0/http2/transport.go#L2015-L2023)
+  and [hyper](https://github.com/hyperium/hyper/blob/v1.13.1/src/proto/h2/mod.rs#L283-L289)
+  can end with empty DATA. It delivers one end and permits the reply.
+- **Cancellation.** Firefox 133.0 [closes a transaction with CANCEL](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_133_0_RELEASE/netwerk/protocol/http/Http2Session.cpp#L3911-L3934)
+  and [conditionally emits a reset](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_133_0_RELEASE/netwerk/protocol/http/Http2Session.cpp#L1325-L1337).
+  A navigation cancelling 65 live requests without refill was not confirmed.
+  The first 64 cancel only their streams; the 65th closes the connection.
+
 ## Driver acceptance tests
 
 The state machine cannot enforce these alone. They come from the
@@ -270,6 +307,8 @@ is enabled.
 | D10 | Preface without ALPN `h2`, `Upgrade: h2c`, or HTTP/1.1 bytes after ALPN `h2` | No switch and no fallback. Cleartext needs an explicit setting |
 | D11 | A handler answers with connection fields, line breaks or forbidden trailers | Refused as in HTTP/1.1. Request trailers stay apart from the headers |
 | D12 | A complete response before the end of the upload, 65 times in a second | RST_STREAM(NO_ERROR) does not count as an error of the peer |
+| D13 | 165 optimistic requests before the peer ACKs our first SETTINGS | On the first capacity refusal before ACK, call `stop` before the next frame and send GOAWAY with the returned cut. Finish the 100 admitted requests. Keep decoding later heads under the discard budget, not one reset per request |
+| D14 | A handler holds 65,535 upload bytes and the stream has no credit | Report consumption promptly, reserve output and flush both grants without waiting for more input. Bound handler waits separately. A stall while we withhold credit is local backpressure, not evidence of a slow peer. Keep ticking: at 30 s the machine cancels even this stream; do not extend the 5 min lifetime |
 
 ## HPACK implementation boundary
 
