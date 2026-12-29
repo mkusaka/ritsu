@@ -678,7 +678,70 @@ for change in timeout_exit route backlog; do
     echo "Rejected changed elastic pool policy: $change"
 done
 
-for rule in no_padding double_release stale; do
+# Mutate the production transitions, not the history or its contracts.
+mkdir -p "$tmp/streams/proofs" "$tmp/streams/src/h2/streams"
+cp crates/ritsu-http-proto/proofs/h2_streams.rs "$tmp/streams/proofs/"
+for rule in burst refill routing progress deadline padding replay retirement epoch ends cut release grant debit adjust \
+    exhausted threshold scope force defer remote capacity terminal \
+    lookup unread queued commit slots stop dispatch late settings payment probe index peer wire underflow; do
+    file=limits
+    diagnostic='postcondition not satisfied'
+    case "$rule" in
+        burst) old='Bucket::new(16)'; new='Bucket::new(17)'; expected='s.0[2].rate == 16' ;;
+        refill) old='self.tokens -= 1000'; new='self.tokens -= 999'; expected='final(self).tokens +' ;;
+        routing) old='self.0[cost as usize]'; new='self.0[0]'; expected='0 <= i < 6 ==> (if i == cost as int' ;;
+        progress) old='if n != 0 {'; new='if n == 0 {'; expected='final(self).last ==' ;;
+        deadline) old='now - self.last >= 30_000'; new='now - self.last > 30_000'; expected='now - self.last >= 30000' ;;
+        padding) file=rules; old='c.pending += wire - body'; new='c.pending += 0'; expected='final(c).pending + body' ;;
+        replay) file=rules; old='through - released'; new='through - through'; expected='received - held + r == through' ;;
+        retirement) file=rules; old='if id <= *high'; new='if id < *high'; expected='open == (id > *old(high)' ;;
+        epoch) file=rules; old='    owner == connection && live'; new='    live'; expected='ok == (owner == connection' ;;
+        ends) file=rules; old='remote: was.remote || remote'; new='remote: remote'; expected='r.remote == (was.remote || remote)' ;;
+        cut) file=rules; old='if last < old_cut'; new='if last > old_cut'; expected='r <= old_cut' ;;
+        release) file=rules; old='c.pending += n'; new='c.pending += 0'; expected='final(c).pending == old(c).pending + n' ;;
+        grant) file=rules; old='c.pending = 0'; new='c.pending = n'; expected='final(c).pending == 0' ;;
+        exhausted) file=rules; old='c.free == 0 || 2 * c.pending as u64'; new='2 * c.pending as u64'; expected='due == (c.free == 0' ;;
+        threshold) file=rules; old='>= window as u64'; new='> window as u64'; expected='due == (c.free == 0' ;;
+        scope) file=machine; old='(&self.live[i].receive, INITIAL)'; new='(&self.live[i].receive, MIB)'; expected='due(*self, key, r)' ;;
+        force) file=machine; old='if force || self.grant_due(key)'; new='if self.grant_due(key)'; expected='coalesced(*old(self)' ;;
+        defer) file=machine; old='if force || self.grant_due(key)'; new='if force'; expected='coalesced(*old(self)' ;;
+        remote) file=machine; old='if self.live[i].ends.remote {'; new='if true {'; expected='granted(*old(self)' ;;
+        capacity) file=machine; old='n > 65_536 - s.queued'; new='n >= 65_536 - s.queued'; expected='queued(*old(self)' ;;
+        terminal) file=machine; old='(end && n != s.queued)'; new='(end && n <= s.queued)'; expected='accepted(*old(self)' ;;
+        debit) file=rules; old='*stream -= amount'; new='*stream -= 0'; expected='*final(stream) + n' ;;
+        adjust) file=rules; old='0x7fff_ffff..=0x7fff_ffff'; new='0x7fff_ffff..=0x7fff_fffe'; expected='ok == (-2147483647' ;;
+        lookup) file=machine; old='self.live[i].id, key.connection'; new='key.id, key.connection'; expected='r.is_some() ==' ;;
+        unread) file=machine; old='self.receive, s.receive.held'; new='self.receive, 0'; expected='deletion(*old(self)' ;;
+        queued) file=machine; old='self.queued += n'; new='self.queued += 0'; expected='queued(*old(self)' ;;
+        commit) file=machine; old='self.live[i].send, n'; new='self.live[i].send, 0'; expected='committed(*old(self)' ;;
+        slots) file=machine; old='self.controls == 128'; new='self.controls == 129'; expected='quiet(*old(self)' ;;
+        stop) file=machine; old='self.cut = Some(last)'; new='self.cut = Some(LAST)'; expected='cut(*final(self)) == r' ;;
+        dispatch) file=input; old='return Ok(Action::Trailers(key))'; new='return Ok(Action::Open(key, end))'; expected='header(*old(self)' ;;
+        late) file=input; old=$'let Some(i) = index else {\n            return Ok(Action::None)'; new='let Some(i) = index else { return Ok(Action::Data(self.key(id), body, end))'; expected='payload(*old(self)' ;;
+        settings) file=input; old='self.initial = value'; new='self.initial = 0'; expected='adjusted(*old(self)' ;;
+        payment) file=input; old=$'Payload::SettingsAck => {\n                self.pay(Cost::Settings)'; new=${old/Cost::Settings/Cost::Tiny}; diagnostic='assertion failed'; expected='paid(*old(self), *self, 3)' ;;
+        probe) file=input; old='if !ack && self.probe'; new='if !ack || self.probe'; expected='bucket(cost) ==' ;;
+        index) file=machine; old='self.live[i].id, key.connection'; new='self.live[i + 1].id, key.connection'; diagnostic='precondition not satisfied'; expected='self.live[i + 1]' ;;
+        peer) file=input; old='self.peer_cut = rules::lower(self.peer_cut, last)'; new='self.peer_cut = LAST'; diagnostic='precondition not satisfied'; expected='b.peer_cut <= a.peer_cut' ;;
+        wire) file=input; old='self.receive, wire, keep'; new='self.receive, keep, keep'; expected='payload(*old(self)' ;;
+        underflow) file=machine; old='self.controls -= 1'; new='self.controls -= 2'; diagnostic='possible arithmetic underflow/overflow'; expected='self.controls -= 2' ;;
+    esac
+    cp crates/ritsu-http-proto/src/h2/streams/{limits,rules,machine,input}.rs "$tmp/streams/src/h2/streams/"
+    python3 scripts/mutate.py "crates/ritsu-http-proto/src/h2/streams/$file.rs" \
+        "$tmp/streams/src/h2/streams/$file.rs" "$old" "$new"
+    # Check the module containing the mutation, not all unrelated histories.
+    scope=(--verify-only-module "$file")
+    if [[ $file == machine ]]; then scope=(--verify-root); fi
+    if "$verus" "$tmp/streams/proofs/h2_streams.rs" "${scope[@]}" >"$tmp/log" 2>&1 ||
+        ! grep -Fq "$diagnostic" "$tmp/log" ||
+        ! grep -Fq "$expected" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected HTTP/2 production rule: $rule"
+done
+
+for rule in no_padding double_release stale withhold lost_credit; do
     if "$verus" crates/ritsu-http-proto/proofs/h2_streams.rs --cfg "h2_$rule" \
         --verify-root --verify-function "$rule" >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log"; then
@@ -728,6 +791,9 @@ codec_control 'if data[i] != 0' 'if data[i] == 0' frame
 codec_control 'self.out_block = h.next_block();' 'self.out_block = None;' frame
 codec_control 'if !advance(&mut self.written, count,' 'if !advance(&mut self.written, 0,' frame 'assertion failed'
 
+codec_control 'h.ty != 0 || h.padded() ||' 'h.ty != 0 ||' frame
+codec_control 'self.output[2] = c;' 'self.output[2] = b;' frame 'assertion failed'
+codec_control 'self.output.len() > settings::INITIAL - data.len()' 'self.output.len() >= settings::INITIAL - data.len()' frame
 codec_control 'if !valid {' 'if valid {' frame
 codec_control 'if self.first && (h.ty != 4' 'if self.first && (h.ty == 4' frame
 codec_control 'flags: header.flags,' 'flags: 0,' frame

@@ -225,8 +225,10 @@ Release to pending credit as before. Normally select WINDOW_UPDATE at 32,768
 stream bytes or 524,288 connection bytes. Never wait for that threshold at
 zero credit. Flush both releases when draining a stalled stream until the
 peer resumes (D14), and return connection credit promptly after a failed
-page reservation or discarded DATA on a closed stream. These checks precede `grant`, which still owns all credit
-movement and suppresses stream grants after remote end.
+page reservation or discarded DATA on a closed stream. The [verified
+selection](http2-proof.md#from-single-calls-to-histories) in `grant_coalesced`
+leaves all credit intact on deferral. Only `grant` moves pending credit to
+free, and it suppresses stream grants after remote end.
 
 ### Acceptance experiment
 

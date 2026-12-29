@@ -2993,6 +2993,28 @@ Stable 1.101.0 on macOS arm64, `cargo +stable test --locked`:
 Next: can a generation check [replace the subscription retry](http2-cpu.md#next-experiment-not-implemented)
 without adding more work than one receive costs?
 
+## 2026-12-30 — HTTP/2 stream rate bounds
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/h2_streams.rs`
+verified 35 obligations, including the production rate table over arbitrary
+payment histories with monotone time. The stream section of `scripts/sync-control.sh`
+rejected 15 production mutations and three false claims. `cargo +stable test
+--locked -p ritsu-http-proto --lib h2::streams` passed 22 tests. These do not
+prove every event pays the right bucket. Next: connect lookup and removal to
+[the live table invariant](http2-proof.md) before composing frame processing.
+
+## 2026-12-30 — HTTP/2 stream histories
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/h2_streams.rs`
+verified 111 obligations on the production table, frame processing and history
+clients, including cumulative wire credit conservation at every prefix. The
+stream section of `scripts/sync-control.sh` rejected 30 production
+mutations and three false assertions. `cargo +stable test --locked -p
+ritsu-http-proto --lib h2::streams` passed 23 tests, including cancellation
+between fragments with unread padded DATA. See [scope and assumptions](http2-proof.md).
+Next: connect the frame and field adapters to the codec proofs. No driver
+scheduling or performance claim follows.
+
 ## 2026-12-30 — Runnable ownership and wake obligations
 
 [The queue and seat proofs](core-park-proof.md) cover the runnable multiset
@@ -3117,7 +3139,7 @@ DATA in 5.1/8 and 5.1/11. Immediate release restored the seven documented
 differences without changing the check.
 
 `python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/{h2_frame,h2_streams,hpack}.rs`
-checks the frame paths, scalar stream rules and HPACK. The driver must still
+checks the frame paths, [stream machine](http2-proof.md) and HPACK. The driver must still
 supply the exact DATA suffix, report real writes and enforce deadlines.
 Can the [serial reply](http2-api.md#serial-reply-cost) transfer a charge
 without double accounting or retaining uncharged bytes?
@@ -3136,3 +3158,14 @@ the century fallback saturates near the end of the clock. No timing claim.
 Next: connect the per-store observations to the concurrent waiter handshake.
 The proof assumes clock arithmetic, fresh serials, correct lock and cursor
 behavior and eventual driver and callback service.
+
+## 2026-12-30 — HTTP/2 grant selection
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/h2_streams.rs`
+verified 114 obligations including coalescing, queue admission and terminal
+commits. `cargo +stable test --locked -p ritsu-http-proto --lib h2::streams`
+passed 24 tests. The `h2_withhold` and `h2_lost_credit` negative clients
+failed their assertions as intended. These are not production mutation runs.
+The [proof](http2-proof.md) accounts for logical bytes, not storage lifetime.
+Next: can the driver connect each page reservation to its final release
+through cancellation and a short write?

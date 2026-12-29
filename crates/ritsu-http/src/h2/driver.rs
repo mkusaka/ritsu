@@ -329,23 +329,21 @@ impl<S: PollRead + PollWrite> Driver<S> {
             return Ok(true);
         }
         self.alternate = false;
-        if std::mem::take(&mut self.return_credit) || self.streams.grant_due(None) {
-            let n = self.streams.grant(None);
-            if n != 0 {
-                self.wire.send(8, 0, 0, &n.to_be_bytes());
-                return Ok(true);
-            }
+        let n = self
+            .streams
+            .grant_coalesced(None, std::mem::take(&mut self.return_credit));
+        if n != 0 {
+            self.wire.send(8, 0, 0, &n.to_be_bytes());
+            return Ok(true);
         }
         for _ in 0..self.live.len() {
             self.live.rotate_left(1);
             let s = self.live.front_mut().unwrap();
             let key = s.key;
-            if s.draining || self.streams.grant_due(Some(key)) {
-                let grant = self.streams.grant(Some(key));
-                if grant != 0 {
-                    self.wire.send(8, 0, key.id(), &grant.to_be_bytes());
-                    return Ok(true);
-                }
+            let grant = self.streams.grant_coalesced(Some(key), s.draining);
+            if grant != 0 {
+                self.wire.send(8, 0, key.id(), &grant.to_be_bytes());
+                return Ok(true);
             }
             let Some(cmd) = &s.command else { continue };
             let n = if cmd.headers {

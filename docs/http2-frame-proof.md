@@ -69,6 +69,10 @@ text, not contracts: lose a priorities setting or earlier discard count, drop
 a lock, change a size bound, ignore padding, swap wire fields, lose a failure,
 miscount an ACK or tighten a limit early. Each checks a proof diagnostic.
 
+The additional direct-path controls admit padded DATA, corrupt the low
+length byte or reject an exactly full batch. They target `direct`, the
+prefix wire assertion and `appended`, respectively.
+
 Each row below names a production edit rejected by `proofs/h2_frame.rs`.
 The `codec_control` calls in `scripts/sync-control.sh` apply one edit at a
 time with `scripts/mutate.py` and require the expected assertion, invariant
