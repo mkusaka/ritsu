@@ -55,37 +55,45 @@ impl Drop for Count {
 
 #[test]
 fn many_tasks_from_inside_and_outside() {
-    within(|| {
-        for workers in [1, 2, 4] {
-            let runtime = runtime(workers);
-            let handles: Vec<_> = (0..if cfg!(miri) { 5 } else { 100usize })
-                .map(|id| {
-                    runtime.spawn(async move {
-                        let spawner = Spawner::current().unwrap();
-                        let children: Vec<_> = (0..20)
-                            .map(|child| {
-                                spawner.spawn(async move {
-                                    yield_now().await;
-                                    child
-                                })
+    fn check(workers: usize) {
+        let runtime = runtime(workers);
+        let handles: Vec<_> = (0..if cfg!(miri) { 5 } else { 100usize })
+            .map(|id| {
+                runtime.spawn(async move {
+                    let spawner = Spawner::current().unwrap();
+                    let children: Vec<_> = (0..20)
+                        .map(|child| {
+                            spawner.spawn(async move {
+                                yield_now().await;
+                                child
                             })
-                            .collect();
-                        let mut sum = 0;
-                        for child in children {
-                            sum += child.await.unwrap();
-                        }
-                        (id, sum)
-                    })
+                        })
+                        .collect();
+                    let mut sum = 0;
+                    for child in children {
+                        sum += child.await.unwrap();
+                    }
+                    (id, sum)
                 })
-                .collect();
-            block_on(async {
-                for (id, handle) in handles.into_iter().enumerate() {
-                    assert_eq!(handle.await.unwrap(), (id, 190));
-                }
-            });
-            runtime.shutdown(LIMIT).unwrap();
+            })
+            .collect();
+        block_on(async {
+            for (id, handle) in handles.into_iter().enumerate() {
+                assert_eq!(handle.await.unwrap(), (id, 190));
+            }
+        });
+        runtime.shutdown(LIMIT).unwrap();
+    }
+
+    let counts = [1, 2, 4];
+    if cfg!(miri) {
+        // The three runs together exceed 30 virtual seconds even with all workers advancing.
+        for workers in counts {
+            within(move || check(workers));
         }
-    });
+    } else {
+        within(move || counts.into_iter().for_each(check));
+    }
 }
 
 #[test]
