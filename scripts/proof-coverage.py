@@ -315,6 +315,9 @@ class Coverage:
             names |= {f[0] for f in source.functions if f[4] or source.macros == {}}
         # Arc::strong_count and Arc::downgrade must not count as a call to a shared weak owner.
         names -= {"strong_count", "downgrade", "new", "drop", "poll", "get", "clone", "wake", "next", "len", "is_empty"}
+        # WebSocket proof roots also expose From::from, Utf8::push and a readiness predicate.
+        # Unrelated conversions, queue pushes and future::ready are not proof links.
+        names -= {"from", "push", "ready"}
         call = re.compile(r"(?<![.\w])(\w+)(?:::<[^>]*>)?\s*\(")
         found = {}
         for path in sorted(set(self.production) - self.proved()):

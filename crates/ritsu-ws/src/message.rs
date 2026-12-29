@@ -1,7 +1,11 @@
 pub use crate::frame::rules::CloseCode;
 use crate::frame::EncodeError;
 
+#[cfg(verus_only)]
+use vstd::{prelude::*, utf8::encode_utf8};
+
 /// A complete data message.
+#[cfg_attr(verus_only, verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     /// UTF-8 text.
@@ -48,21 +52,43 @@ impl<'a> From<&'a [u8]> for Payload<'a> {
 }
 
 /// The content of a close frame that carries a status.
+#[cfg_attr(verus_only, verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloseFrame {
     code: CloseCode,
     reason: String,
 }
 
+#[cfg(verus_only)]
+verus! {
+impl CloseFrame {
+    pub closed spec fn status(&self) -> CloseCode { self.code }
+    pub closed spec fn bytes(&self) -> Seq<u8> { encode_utf8(self.reason@) }
+}
+}
+
 impl CloseFrame {
     /// The reason is limited to 123 bytes of UTF-8.
     pub fn new(code: CloseCode, reason: impl Into<String>) -> Result<Self, EncodeError> {
-        let reason = reason.into();
-        if reason.len() > 123 {
+        Self::from_string(code, reason.into())
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl CloseFrame {
+    #[cfg_attr(verus_only, verus_spec(r => ensures
+        encode_utf8(reason@).len() <= 123 ==> r.is_ok(),
+        r.is_ok() ==> r.unwrap().status() == code && r.unwrap().bytes() == encode_utf8(reason@)
+    ))]
+    pub(crate) fn from_string(code: CloseCode, reason: String) -> Result<Self, EncodeError> {
+        if reason.as_str().len() > 123 {
             return Err(EncodeError::ControlTooLong);
         }
         Ok(Self { code, reason })
     }
+}
+
+impl CloseFrame {
     /// The status code.
     pub fn code(&self) -> CloseCode {
         self.code

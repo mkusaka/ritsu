@@ -277,6 +277,7 @@ row itself only when new evidence confirms or refines it.
 | 0243 | 2026-12-30 | `h2` of ritsu-http-proto needs the feature `unstable-h2`, which is off by default | adopted | Nothing shipped uses it, and its state machine leaves rules to a driver that is not public, so a server built on it would lack them. | [design review](security-design.md#http2-server) |
 | 0244 | 2026-12-30 | Retry interrupted WebSocket writes and flushes within the current deadline | adopted | An interrupted operation transfers zero bytes but restarted the whole timeout, even after the final 10 ms retry window. | [test and code](../crates/ritsu-ws/src/session.rs) |
 | 0245 | 2026-12-30 | Track the thread of each shutdown notification batch instead of just counting batches | adopted | A waker dropping the runtime waited for its own return; one slot per batch lets the wait omit its own thread without overlooking batches that have not started. | [regression](../crates/ritsu-core-proto/src/runtime/retirement.rs) |
+| 0238 | 2026-12-30 | Keep 16-byte WebSocket mask blocks with explicit slice bounds | adopted | A byte loop emitted scalar XOR. Fixed blocks retain vector XOR in both loops on arm64 and expose every index to Verus without iterator assumptions. No timing comparison. | [WebSocket proofs](websocket-proof.md) |
 
 ## Sources that disagree
 
