@@ -3,10 +3,14 @@ use super::*;
 
 impl Lookout {
     pub(super) fn next(&self, now: Instant) -> Instant {
-        now + self.interval
+        const CENTURY: Duration = Duration::from_secs(100 * 365 * 86_400);
+        now.checked_add(self.interval)
+            .unwrap_or_else(|| now + CENTURY)
     }
 
     pub(super) fn rest(&self, still_asleep: impl FnOnce() -> bool) -> bool {
+        // An old re-arm must not clear a new rest.
+        let _gate = self.rearm.lock().unwrap();
         self.resting.store(true, SeqCst);
         if still_asleep() {
             true
@@ -17,13 +21,19 @@ impl Lookout {
     }
 
     pub(super) fn awake(&self) {
-        if self.resting.load(SeqCst) && self.resting.swap(false, SeqCst) {
+        if !self.resting.load(SeqCst) {
+            return;
+        }
+        let _gate = self.rearm.lock().unwrap();
+        if self.resting.load(SeqCst) {
             #[cfg(feature = "counters")]
             crate::metrics::add(76, 1);
             let due = self.next(sys::time::now());
             if !self.outer.set_alarm(|| Some(due)) {
                 self.outer.notify();
             }
+            // A second worker can enter user code as soon as it sees false.
+            self.resting.store(false, SeqCst);
         }
     }
 

@@ -2851,3 +2851,14 @@ cross-targets. No runtime tests ran on those cross-targets locally.
   targets passed; neither proves the kernel handshake. The historical duty
   proof is not a proof of the sharded scheduler. Can fewer returns offset
   the extra re-arms without delaying help or increasing p99 on Linux?
+
+## 2026-12-29 — Lookout handoff at callback entry
+
+- `cargo +stable test --locked -p ritsu-core-proto --test lookout_loom -- --nocapture`
+  reproduced a second worker entering user code before delivery and a
+  `Duration::MAX` overflow at `7092bdd5`. With serialized delivery and
+  checked addition, eight tests pass, including controls for early clear,
+  late re-arm and missing mask recheck. The model uses the production
+  sleep and rest methods, SC mask observations and a persistent queue
+  request. It checks one or two samples, not OS delivery or fairness.
+  Does the slow-path lock affect p99 or rescue latency on Linux?

@@ -10,6 +10,7 @@ pub(super) struct Lookout {
     outer: Queue,
     interval: Duration,
     resting: AtomicBool,
+    rearm: Mutex<()>,
     help: AtomicU64,
     #[cfg(feature = "counters")]
     requested: [crate::sys::sync::atomic::AtomicU32; 64],
@@ -22,6 +23,7 @@ impl Lookout {
             interval,
             outer: Queue::new()?,
             resting: AtomicBool::new(false),
+            rearm: Mutex::new(()),
             help: AtomicU64::new(0),
             #[cfg(feature = "counters")]
             requested: std::array::from_fn(|_| crate::sys::sync::atomic::AtomicU32::new(0)),
