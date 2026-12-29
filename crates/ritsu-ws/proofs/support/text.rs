@@ -3,6 +3,17 @@ use vstd::prelude::*;
 use vstd::utf8::*;
 
 verus! {
+// Keep the recursive scalar decoder out of the frame loop's solver context.
+pub closed spec fn complete(b: Seq<u8>) -> bool { valid_utf8(b) }
+pub closed spec fn possible(b: Seq<u8>) -> bool { repairable(b) }
+
+pub proof fn classify(b: Seq<u8>)
+    ensures complete(b) == valid_utf8(b), possible(b) == repairable(b), complete(b) ==> possible(b),
+{
+    assert(b + Seq::empty() =~= b);
+    if valid_utf8(b) { assert(valid_utf8(b + Seq::empty())); }
+}
+
 // A complete prefix can neither repair nor invalidate the remaining bytes.
 pub proof fn cancel(a: Seq<u8>, b: Seq<u8>)
     requires valid_utf8(a),

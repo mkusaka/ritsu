@@ -1,6 +1,8 @@
 #![feature(proc_macro_hygiene)]
 #[path = "../src/frame/rules.rs"]
 mod rules;
+#[path = "support/wire.rs"]
+mod wire_lemma;
 #[path = "../src/frame/mask.rs"]
 mod mask;
 use vstd::prelude::*;

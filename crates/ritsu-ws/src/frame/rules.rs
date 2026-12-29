@@ -413,10 +413,34 @@ pub(super) fn consume(
 
 #[cfg(verus_only)]
 verus! {
-    pub(super) open spec fn network(h: &[u8; 14], end: int) -> u64
+    pub open spec fn network(h: Seq<u8>, end: int) -> u64
         decreases end when end >= 2
     {
-        if end <= 2 { 0 } else { (network(h, end - 1) << 8) | h@[end - 1] as u64 }
+        if end <= 2 { 0 } else { (network(h, end - 1) << 8) | h[end - 1] as u64 }
+    }
+    pub open spec fn at(w: Seq<u8>) -> int {
+        let s = w[1] & 127u8;
+        if s == 126 { 4 } else if s == 127 { 10 } else { 2 }
+    }
+    pub open spec fn end(w: Seq<u8>, role: Role) -> int {
+        at(w) + if role == Role::Server { 4int } else { 0int }
+    }
+    pub open spec fn length(w: Seq<u8>) -> u64 {
+        if at(w) == 2 { (w[1] & 127u8) as u64 } else { network(w, at(w)) }
+    }
+    pub open spec fn data_prefix(w: Seq<u8>, n: int, role: Role, limits: (usize, usize)) -> bool {
+        &&& w[0] == 129 || w[0] == 130
+        &&& n >= 2 ==> ((w[1] & 128u8 != 0) == (role == Role::Server))
+        &&& n >= at(w) ==> length(w) <= limits.0 && length(w) <= limits.1 && length(w) < 9223372036854775808 &&
+            (at(w) != 4 || length(w) >= 126) && (at(w) != 10 || length(w) >= 65536)
+    }
+    pub open spec fn ready(w: Seq<u8>, role: Role, limits: (usize, usize)) -> bool {
+        &&& w.len() >= 2
+        &&& data_prefix(w, w.len() as int, role, limits)
+        &&& w.len() == end(w, role) + length(w)
+    }
+    pub open spec fn key_bytes(w: Seq<u8>, role: Role) -> Seq<u8> {
+        if role == Role::Server { w.subrange(at(w), at(w) + 4) } else { seq![0u8, 0, 0, 0] }
     }
 }
 
@@ -424,6 +448,8 @@ verus! {
     requires 1 <= filled <= 14, *old(size) <= max_message,
     ensures
         *final(size) <= max_message,
+        !open && data_prefix(h@, filled as int, role, (max_frame, max_message)) ==> (
+            r.is_ok() && (r.unwrap().is_some() == (filled >= end(h@, role)))) ,
         r == Ok(None::<Frame>) ==> filled < 14,
         r.is_err() || r == Ok(None::<Frame>) ==> *final(size) == *old(size),
         r.is_ok() && r.unwrap().is_some() ==> ({
@@ -442,7 +468,7 @@ verus! {
             &&& filled >= at + (if f.key.is_some() { 4int } else { 0int })
             &&& f.key.is_some() ==> forall|i: int| 0 <= i < 4 ==> #[trigger] f.key.unwrap()@[i] == h@[at + i]
             &&& f.received == 0
-            &&& f.length == (if at == 2 { short as u64 } else { network(h, at) })
+            &&& f.length == (if at == 2 { short as u64 } else { network(h@, at) })
             &&& f.length < 9223372036854775808
             &&& short == 126 ==> f.length >= 126
             &&& short == 127 ==> f.length >= 65536
@@ -466,6 +492,8 @@ fn header(
     max_frame: usize,
     max_message: usize,
 ) -> Result<Option<Frame>, ProtocolError> {
+    #[cfg(verus_only)]
+    proof! { if h@[0] == 129 || h@[0] == 130 { crate::wire_lemma::data_bits(h@[0]); } }
     let (fin, opcode) = match start(h[0], open) {
         Ok(value) => value,
         Err(error) => return Err(error),
@@ -485,7 +513,7 @@ fn header(
         length = 0;
         let mut i = 2;
         #[cfg_attr(verus_only, verus_spec(
-            invariant 2 <= i <= key_at <= 10, length == network(h, i as int),
+            invariant 2 <= i <= key_at <= 10, length == network(h@, i as int),
             decreases key_at - i,
         ))]
         while i < key_at {
@@ -525,6 +553,13 @@ fn header(
 #[cfg_attr(verus_only, verus_spec(r =>
     requires *old(filled) < 14, *old(size) <= limits.1,
     ensures *final(size) <= limits.1, *old(filled) <= *final(filled) <= 14,
+        *old(filled) == 0 && !open && ready(input@, role, limits) ==> ({
+            let f = r.unwrap().1.unwrap();
+            &&& r.is_ok() && r.unwrap().1.is_some() && r.unwrap().0 == end(input@, role)
+            &&& f.fin && f.opcode == (if input@[0] == 129 { Opcode::Text } else { Opcode::Binary })
+            &&& f.length == length(input@)
+            &&& f.key.is_some() ==> f.key.unwrap()@ == key_bytes(input@, role)
+        }),
         r.is_ok() ==> ({
             let (n, frame) = r.unwrap();
             &&& n <= input.len()
@@ -556,6 +591,7 @@ pub(super) fn read_header(
     #[cfg_attr(verus_only, verus_spec(
         invariant n <= input.len(), *filled == *old(filled) + n, *filled < 14,
             *size == *old(size) <= limits.1,
+            *old(filled) == 0 && !open && ready(input@, role, limits) ==> n < end(input@, role),
             h@.take(*filled as int) == old(h)@.take(*old(filled) as int) + input@.take(n as int),
         decreases input.len() - n,
     ))]
@@ -571,8 +607,34 @@ pub(super) fn read_header(
             assert(input@.take(n as int) =~= input@.take(n - 1).push(input@[n - 1]));
             assert(prefix.push(input@[n - 1]) =~= old(h)@.take(*old(filled) as int) + input@.take(n as int));
         }
+        #[cfg(verus_only)]
+        proof! {
+            if *old(filled) == 0 && !open && ready(input@, role, limits) {
+                assert(h@.take(n as int) =~= input@.take(n as int));
+                assert forall|j: int| 0 <= j < n implies #[trigger] h@[j] == input@[j] by {
+                    assert(h@.take(n as int)[j] == input@.take(n as int)[j]);
+                }
+                crate::wire_lemma::data_bits(h@[0]);
+                if n >= 2 {
+                    assert(h@[1] == input@[1]);
+                    if n >= at(input@) {
+                        assert(h@.take(at(input@)) =~= input@.take(at(input@)));
+                        crate::wire_lemma::same_network(h@, input@, at(input@));
+                    }
+                }
+                assert(data_prefix(h@, n as int, role, limits));
+            }
+        }
         match header(h, *filled, role, open, size, limits.0, limits.1) {
-            Ok(Some(frame)) => return Ok((n, Some(frame))),
+            Ok(Some(frame)) => {
+                #[cfg(verus_only)]
+                proof! {
+                    if *old(filled) == 0 && !open && ready(input@, role, limits) && frame.key.is_some() {
+                        assert(frame.key.unwrap()@ =~= key_bytes(input@, role));
+                    }
+                }
+                return Ok((n, Some(frame)));
+            }
             Ok(None) => {}
             Err(error) => return Err(error),
         }

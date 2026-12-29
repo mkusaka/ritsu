@@ -94,6 +94,42 @@ enum Partial {
     Binary(Vec<u8>),
 }
 
+#[cfg_attr(verus_only, verus_verify)]
+impl Partial {
+    #[cfg_attr(verus_only, verus_spec(r =>
+        requires match *old(self) { Partial::Text(_, u) => u.wf(), _ => true },
+        ensures ({
+            let b = mask::masked(old(bytes)@, key, 0);
+            match (*old(self), *final(self)) {
+                (Partial::Binary(x), Partial::Binary(y)) => r.is_ok() && y@ == x@ + b,
+                (Partial::Text(s, u), Partial::Text(t, v)) => {
+                    let all = u.held(&s) + b;
+                    &&& r.is_ok() == crate::text::possible(all)
+                    &&& r.is_err() ==> r.unwrap_err() == ProtocolError::InvalidUtf8
+                    &&& crate::text::complete(all) ==> r.is_ok() && v.pending().len() == 0 && encode_utf8(t@) == all
+                    &&& r.is_ok() ==> v.wf() && v.held(&t) == all
+                },
+                _ => false,
+            }
+        })
+    ))]
+    fn append(&mut self, key: [u8; 4], bytes: &mut [u8]) -> Result<(), ProtocolError> {
+        match self {
+            Partial::Text(text, state) => {
+                // The check needs the plain bytes in one place.
+                apply_mask(key, 0, bytes);
+                #[cfg(verus_only)]
+                proof! { crate::text::classify(state.held(text) + bytes@); }
+                if state.push(bytes, text).is_err() {
+                    return Err(ProtocolError::InvalidUtf8);
+                }
+            }
+            Partial::Binary(data) => extend_masked(data, key, bytes),
+        }
+        Ok(())
+    }
+}
+
 /// An incremental decoder for one direction of a connection.
 ///
 /// Memory grows with received payload, never with an announced length. Debug
@@ -130,6 +166,12 @@ impl fmt::Debug for Decoder {
 verus! {
 impl Decoder {
     pub closed spec fn failed(&self) -> Option<ProtocolError> { self.failure }
+    pub closed spec fn side(&self) -> Role { self.role }
+    pub open spec fn message_input(&self, w: Seq<u8>) -> bool {
+        &&& self.idle() && !self.stopped() && self.failed().is_none()
+        &&& rules::ready(w, self.side(), (self.bounds().max_frame, self.bounds().max_message))
+        &&& w[0] == 129 ==> crate::text::complete(plain(w, self.side()))
+    }
     pub closed spec fn stopped(&self) -> bool { self.closed }
     pub closed spec fn idle(&self) -> bool { self.filled == 0 && self.frame.is_none() && self.partial.is_none() }
     pub closed spec fn bounds(&self) -> Limits { self.limits }
@@ -157,6 +199,18 @@ impl Decoder {
         }
     }
 }
+pub open spec fn plain(w: Seq<u8>, role: Role) -> Seq<u8> {
+    let payload = w.skip(rules::end(w, role));
+    Seq::new(payload.len(), |i: int| payload[i] ^ rules::key_bytes(w, role)[i % 4])
+}
+pub open spec fn delivered(r: Result<(usize, Option<Event>), ProtocolError>, w: Seq<u8>, role: Role) -> bool {
+    &&& r.is_ok() && r.unwrap().0 == w.len()
+    &&& match r.unwrap().1 {
+        Some(Event::Message(Message::Binary(b))) => w[0] == 130 && b@ == plain(w, role),
+        Some(Event::Message(Message::Text(s))) => w[0] == 129 && encode_utf8(s@) == plain(w, role),
+        _ => false,
+    }
+}
 impl Event {
     pub open spec fn bounded(&self, max: usize) -> bool {
         match self {
@@ -172,7 +226,7 @@ impl Event {
 #[cfg_attr(verus_only, verus_verify)]
 impl Decoder {
     /// `role` is the local side, so a server expects masked frames.
-    #[cfg_attr(verus_only, verus_spec(r => ensures r.wf(), !r.stopped(), r.failed().is_none(), r.bounds() == limits, r.held() == 0))]
+    #[cfg_attr(verus_only, verus_spec(r => ensures r.wf(), r.idle(), r.side() == role, !r.stopped(), r.failed().is_none(), r.bounds() == limits, r.held() == 0))]
     pub fn new(role: Role, limits: Limits) -> Self {
         Self {
             role,
@@ -197,6 +251,7 @@ impl Decoder {
     #[cfg_attr(verus_only, verus_spec(r =>
         requires old(self).failed().is_some() || old(self).wf(),
         ensures final(self).bounds() == old(self).bounds(),
+            old(self).message_input(old(input)@) ==> delivered(r, old(input)@, old(self).side()),
             old(self).failed().is_some() ==> r.is_err() && r.unwrap_err() == old(self).failed().unwrap() && *final(self) == *old(self),
             r.is_err() ==> final(self).failed() == Some(r.unwrap_err()),
             old(self).stopped() && old(self).failed().is_none() ==> r == Ok((old(input).len(), None::<Event>)) && final(self).stopped(),
@@ -230,6 +285,7 @@ impl Decoder {
     #[cfg_attr(verus_only, verus_spec(r => requires old(self).wf(),
         ensures final(self).limits == old(self).limits, final(self).failure == old(self).failure,
             old(self).closed ==> r == Ok((old(input).len(), None::<Event>)) && final(self).closed,
+            old(self).message_input(old(input)@) ==> delivered(r, old(input)@, old(self).side()),
             r.is_ok() ==> ({
                 let (n, event) = r.unwrap();
                 &&& final(self).wf() && n <= old(input).len()
@@ -240,10 +296,14 @@ impl Decoder {
             })
     ))]
     fn advance(&mut self, input: &mut [u8]) -> Result<(usize, Option<Event>), ProtocolError> {
+        #[cfg(verus_only)]
+        proof_decl! { let ghost w = input@; let ghost peer = self.role; let ghost single = self.message_input(w); }
         let mut used = 0;
         #[cfg_attr(verus_only, verus_spec(
             invariant self.wf(), self.limits == old(self).limits, self.failure == old(self).failure,
                 self.closed == old(self).closed, used <= input.len() == old(input).len(),
+                w == old(input)@, peer == old(self).role, single == old(self).message_input(w),
+                single ==> used == 0 && *self == *old(self) && input@ == w,
                 forall|j: int| used <= j < input.len() ==> #[trigger] input@[j] == old(input)@[j],
             decreases input.len() - used,
         ))]
@@ -252,6 +312,8 @@ impl Decoder {
                 return Ok((input.len(), None));
             }
             if self.frame.is_none() {
+                #[cfg(verus_only)]
+                proof! { if single { assert(input@.skip(used as int) =~= w); } }
                 let (n, frame) = rules::read_header(
                     &input[used..],
                     &mut self.header,
@@ -281,32 +343,55 @@ impl Decoder {
                 let count =
                     rules::consume(&mut frame.received, frame.length, &mut used, input.len());
                 let bytes = &mut input[used - count..used];
+                #[cfg(verus_only)]
+                proof! {
+                    if single {
+                        assert(frame.fin && frame.received == frame.length);
+                        assert(used == w.len());
+                        assert(bytes@ =~= w.skip(rules::end(w, peer)));
+                        assert(key@ =~= rules::key_bytes(w, peer));
+                        assert(mask::masked(bytes@, key, 0) =~= plain(w, peer));
+                    }
+                }
                 let done = frame.received == frame.length;
                 let (fin, opcode) = (frame.fin, frame.opcode);
                 if opcode.is_control() {
                     extend_masked(&mut self.control, key, bytes);
                 } else {
-                    match &mut self.partial {
-                        Some(Partial::Text(text, state)) => {
-                            // The check needs the plain bytes in one place.
-                            apply_mask(key, 0, bytes);
-                            if state.push(bytes, text).is_err() {
-                                return Err(ProtocolError::InvalidUtf8);
-                            }
+                    #[cfg(verus_only)]
+                    proof! {
+                        if single {
+                            assert(fin && (opcode == Opcode::Text || opcode == Opcode::Binary));
+                            assert(match self.partial {
+                                Some(Partial::Binary(b)) => w[0] == 130 && b@ + mask::masked(bytes@, key, 0) == plain(w, peer),
+                                Some(Partial::Text(s,u)) => w[0] == 129 && u.held(&s) + mask::masked(bytes@, key, 0) == plain(w, peer),
+                                None => false,
+                            });
                         }
-                        Some(Partial::Binary(data)) => extend_masked(data, key, bytes),
+                    }
+                    match &mut self.partial {
+                        Some(partial) => partial.append(key, bytes)?,
                         None => return Err(ProtocolError::UnexpectedContinuation),
                     }
                 }
                 #[cfg(verus_only)]
                 proof! {
                     assert(input@.skip(used as int) =~= old(input)@.skip(used as int));
+                    if single {
+                        assert(match self.partial {
+                            Some(Partial::Binary(b)) => w[0] == 130 && b@ == plain(w, peer),
+                            Some(Partial::Text(s, u)) => w[0] == 129 && u.pending().len() == 0 && encode_utf8(s@) == plain(w, peer),
+                            None => false,
+                        });
+                    }
                 }
                 if !done {
                     return Ok((used, None));
                 }
                 self.frame = None;
                 self.filled = 0;
+                #[cfg(verus_only)]
+                proof! { assert(self.wf()); }
                 if let Some(event) = self.finish(fin, opcode)? {
                     return Ok((used, Some(event)));
                 }
@@ -319,7 +404,13 @@ impl Decoder {
             r.is_ok() ==> final(self).wf() && final(self).closed == (opcode == Opcode::Close),
             r.is_ok() && r.unwrap().is_some() ==> r.unwrap().unwrap().bounded(old(self).limits.max_message) &&
                 ((r.unwrap().unwrap() is Close) == (opcode == Opcode::Close)),
-            r.is_ok() && opcode == Opcode::Close ==> r.unwrap().is_some()
+            r.is_ok() && opcode == Opcode::Close ==> r.unwrap().is_some(),
+            fin && (opcode == Opcode::Binary || opcode == Opcode::Text || opcode == Opcode::Continuation) ==> match old(self).partial {
+                Some(Partial::Binary(b)) => r == Ok(Some(Event::Message(Message::Binary(b)))),
+                Some(Partial::Text(s, u)) => if u.pending().len() == 0 { r == Ok(Some(Event::Message(Message::Text(s)))) }
+                    else { r == Err::<Option<Event>, ProtocolError>(ProtocolError::InvalidUtf8) },
+                None => true,
+            }
     ))]
     fn finish(&mut self, fin: bool, opcode: Opcode) -> Result<Option<Event>, ProtocolError> {
         Ok(match opcode {

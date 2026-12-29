@@ -752,7 +752,8 @@ plain_control 's/extend_from_slice(&input\[..n\])/extend_from_slice(\&input[..n 
 echo 'Rejected four bulk copies that skip a line end, pass the limit or lose bytes.'
 
 # WebSocket: change production rules only, retaining the full parser contract.
-mkdir -p "$tmp/ws/src/frame" "$tmp/ws/proofs"
+mkdir -p "$tmp/ws/src/frame" "$tmp/ws/proofs/support"
+cp crates/ritsu-ws/proofs/support/wire.rs "$tmp/ws/proofs/support/"
 cp crates/ritsu-ws/proofs/websocket.rs "$tmp/ws/proofs/"
 cp crates/ritsu-ws/src/frame/mask.rs "$tmp/ws/src/frame/"
 ws_control() {
@@ -806,7 +807,7 @@ ws_mask_control 'xor(tail, key)' 'xor(tail, [0; 4])'
 mkdir -p "$tmp/ws/proofs/support" "$tmp/verus-memory/proofs/support"
 cp crates/verus-memory/proofs/support/std_specs.rs "$tmp/verus-memory/proofs/support/"
 cp crates/ritsu-ws/proofs/codec.rs "$tmp/ws/proofs/"
-cp crates/ritsu-ws/proofs/support/text.rs "$tmp/ws/proofs/support/"
+cp crates/ritsu-ws/proofs/support/{text,trace}.rs "$tmp/ws/proofs/support/"
 cp crates/ritsu-ws/src/frame/mask.rs "$tmp/ws/src/frame/"
 cp crates/ritsu-ws/src/{frame,message,utf8}.rs "$tmp/ws/src/"
 ws_codec_control() {
@@ -823,6 +824,7 @@ ws_codec_control utf8 'self.len == 0' 'self.len == 1'
 ws_codec_control utf8 'self.len = tail.len()' 'self.len = 0'
 ws_codec_control frame 'self.failure = Some(error)' 'self.failure = None'
 ws_codec_control frame 'self.closed = true' 'self.closed = false'
+ws_codec_control frame 'Some(Event::Message(Message::Binary(data)))' 'Some(Event::Message(Message::Binary(Vec::new())))'
 ws_codec_control frame 'out.push(mask | 126)' 'out.push(mask | 127)'
 ws_codec_control frame '                (n >> 56) as u8' '                (n >> 48) as u8'
 echo 'Rejected incorrect WebSocket headers, budgets, consumption, masks, text, terminal states and output.'
