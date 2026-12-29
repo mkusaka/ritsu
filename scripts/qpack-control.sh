@@ -23,7 +23,9 @@ control() {
     echo "Rejected QPACK $1: $3 ($4)"
 }
 control number '128 + (rest % 128)' '127 + (rest % 128)' 'assertion failed'
+control line 'if written > room' 'if false' 'precondition not satisfied'
 control line 'if n > w.len() - k' 'if n > w.len()' 'precondition not satisfied'
+control line '(copy(name), rest, never)' '(copy(name), rest, false)' 'postcondition not satisfied'
 control line 'Ok((t[i], &w[k..]))' 'Ok((t[0], &w[k..]))' 'postcondition not satisfied'
 control stream 'w[0] != 0' 'w[0] > 1' 'postcondition not satisfied'
 control decode 'used = total;' 'used = total - 1;' 'invariant not satisfied'

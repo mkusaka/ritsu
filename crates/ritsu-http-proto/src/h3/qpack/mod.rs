@@ -22,14 +22,11 @@ pub fn decode(kind: Block, input: &[u8]) -> Result<Vec<Field>, Error> {
     decode::decode(&table::STATIC, kind.limit(), input, &expand)
 }
 
-fn expand(data: &[u8], room: usize) -> Result<Vec<u8>, Error> {
-    let mut scratch = [0; 8192];
-    let output = scratch.get_mut(..room).ok_or(Error::Limit)?;
-    let n = hpack::huffman::decode(data, output).map_err(|e| match e {
+fn expand(data: &[u8], output: &mut [u8]) -> Result<usize, Error> {
+    hpack::huffman::decode(data, output).map_err(|e| match e {
         hpack::Error::Compression => Error::DecompressionFailed,
         hpack::Error::Limit => Error::Limit,
-    })?;
-    Ok(output.get(..n).ok_or(Error::Limit)?.to_vec())
+    })
 }
 
 /// Encode a complete field section. Only exact, unmarked pairs use an

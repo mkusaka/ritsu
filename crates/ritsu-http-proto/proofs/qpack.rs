@@ -22,11 +22,11 @@ mod decode;
 fn main() {}
 
 verus! {
-fn round_trip<F: Fn(&[u8], usize) -> Result<Vec<u8>, Error>>(
+fn round_trip<F: Fn(&[u8], &mut [u8]) -> Result<usize, Error>>(
     t: &[line::Entry], limit: usize, fields: &[bounds::Field], expand: &F,
 )
     requires t.len() == 99, limit <= 65536,
-        forall|d: &[u8], n: usize| n <= 8192 ==> #[trigger] expand.requires((d,n)),
+        forall|d: &[u8], buf: &mut [u8]| buf.len() <= 8192 ==> #[trigger] expand.requires((d,buf)),
 {
     let result = encode::encode(t, limit, fields);
     assert(spec::bounded(fields@,limit) ==> result.is_ok());

@@ -65,12 +65,13 @@ collections and the verifier are trusted as in [the ledger](tcb.md).
 ## Open obligations and assumptions
 
 The proof quantifies over any 99-entry table, limit up to 65536 and callable
-expander. It checks the returned length even for arbitrary expander results.
+expander. `string` passes a slice of at most 8192 stack bytes and checks
+its returned length against the remaining allowance before copying, even
+for an arbitrary result. A test substitutes a claim of `usize::MAX`.
 The public wrappers select the RFC table, HPACK budget and `expand` by review
 and tests. Verus rejects a direct call to HPACK `huffman::decode` as ignored:
 this version has no Verus contract on it. No assumed specification replaces
-it. The concrete adapter gives it at most 8192 bytes of stack scratch and
-checks the returned range. Termination, one pass over the input bits, panic
+it. Termination, one pass over the input bits, panic
 freedom, code tree, padding and exact error mapping inside that boundary
 remain review and test obligations until the shared proof is connected.
 Tests include compressed names and values, EOS, padding and output exhaustion.

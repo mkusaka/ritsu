@@ -113,6 +113,16 @@ fn malformed_prefixes_dynamic_references_and_huffman_fail_closed() {
 }
 
 #[test]
+fn huffman_cannot_claim_more_than_the_remaining_budget() {
+    // A one-byte name leaves 8191 bytes of per-field room for the value.
+    let result = decode::decode(&table::STATIC, Head.limit(), b"\0\0\x21x\x80", &|_, out| {
+        assert_eq!(out.len(), 8191);
+        Ok(usize::MAX)
+    });
+    assert_eq!(result.err(), Some(Error::Limit));
+}
+
+#[test]
 fn limits_include_every_occurrence() {
     let mut wire = vec![0, 0];
     wire.extend([192; 100]);

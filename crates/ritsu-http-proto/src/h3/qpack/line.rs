@@ -65,7 +65,7 @@ fn copy(data: &[u8]) -> Vec<u8> {
 
 #[cfg_attr(verus_only, verus_spec(r =>
     requires tag + 2*mask + 1 <= 255, room <= 8192,
-        forall|d: &[u8], n: usize| n <= 8192 ==> #[trigger] expand.requires((d, n)),
+        forall|d: &[u8], buf: &mut [u8]| buf.len() <= 8192 ==> #[trigger] expand.requires((d, buf)),
     ensures
         r.is_ok() ==> r.unwrap().0.len() <= room && r.unwrap().1.len() < w.len()
             && tag <= w[0] <= tag + 2*mask + 1
@@ -73,7 +73,7 @@ fn copy(data: &[u8]) -> Vec<u8> {
         plain(w@, tag, mask).is_some() && plain(w@, tag, mask).unwrap().0.len() <= room ==>
             r.is_ok() && (r.unwrap().0@, r.unwrap().1@) == plain(w@, tag, mask).unwrap(),
 ))]
-fn string<'a, F: Fn(&[u8], usize) -> Result<Vec<u8>, Error>>(
+fn string<'a, F: Fn(&[u8], &mut [u8]) -> Result<usize, Error>>(
     w: &'a [u8],
     tag: u8,
     mask: u8,
@@ -88,11 +88,12 @@ fn string<'a, F: Fn(&[u8], usize) -> Result<Vec<u8>, Error>>(
     }
     let bytes = &w[k..k + n];
     let data = if compressed {
-        let data = expand(bytes, room)?;
-        if data.len() > room {
+        let mut scratch = [0; 8192];
+        let written = expand(bytes, &mut scratch[..room])?;
+        if written > room {
             return Err(Limit);
         }
-        data
+        copy(&scratch[..written])
     } else {
         if n > room {
             return Err(Limit);
@@ -125,7 +126,7 @@ fn lookup<'a>(t: &[Entry], w: &'a [u8], tag: u8, mask: u8) -> Result<(Entry, &'a
 
 #[cfg_attr(verus_only, verus_spec(r =>
     requires t.len() == 99, room <= 8192, w.len() > 0,
-        forall|d: &[u8], n: usize| n <= 8192 ==> #[trigger] expand.requires((d, n)),
+        forall|d: &[u8], buf: &mut [u8]| buf.len() <= 8192 ==> #[trigger] expand.requires((d, buf)),
     ensures
         r.is_ok() ==> r.unwrap().1.len() < w.len() && len(item(r.unwrap().0)) <= room,
         r.is_ok() ==> resolves(t@,w@,item(r.unwrap().0))
@@ -133,7 +134,7 @@ fn lookup<'a>(t: &[Entry], w: &'a [u8], tag: u8, mask: u8) -> Result<(Entry, &'a
         raw(t@, w@).is_some() && len(raw(t@, w@).unwrap().0) <= room ==>
             r.is_ok() && (item(r.unwrap().0), r.unwrap().1@) == raw(t@, w@).unwrap(),
 ))]
-pub(super) fn line<'a, F: Fn(&[u8], usize) -> Result<Vec<u8>, Error>>(
+pub(super) fn line<'a, F: Fn(&[u8], &mut [u8]) -> Result<usize, Error>>(
     t: &[Entry],
     w: &'a [u8],
     room: usize,

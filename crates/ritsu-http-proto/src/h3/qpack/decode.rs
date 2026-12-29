@@ -9,7 +9,7 @@ use vstd::prelude::*;
 
 #[cfg_attr(verus_only, verus_spec(r =>
     requires t.len() == 99, limit <= 65536,
-        forall|d: &[u8], n: usize| n <= 8192 ==> #[trigger] expand.requires((d, n)),
+        forall|d: &[u8], buf: &mut [u8]| buf.len() <= 8192 ==> #[trigger] expand.requires((d, buf)),
     ensures
         r.is_ok() ==> input.len() <= 65536 && input.len() >= 2 && input[0] == 0 && input[1] < 128
             && traced(t@,input@,r.unwrap()@,input.len() as int)
@@ -18,7 +18,7 @@ use vstd::prelude::*;
         forall|fs: Seq<Field>| #[trigger] certificate(t@,input@,fs,limit) ==>
             r.is_ok() && same(r.unwrap()@,fs),
 ))]
-pub(super) fn decode<F: Fn(&[u8], usize) -> Result<Vec<u8>, Error>>(
+pub(super) fn decode<F: Fn(&[u8], &mut [u8]) -> Result<usize, Error>>(
     t: &[Entry],
     limit: usize,
     input: &[u8],
@@ -47,7 +47,7 @@ pub(super) fn decode<F: Fn(&[u8], usize) -> Result<Vec<u8>, Error>>(
             w@ == input@.skip(input.len()-w.len()),
             traced(t@,input@,fields@,input.len()-w.len()),
             forall|i:int| 0 <= i < fields.len() ==> len(item(#[trigger] fields@[i])) <= 8192,
-            forall|d: &[u8], n: usize| n <= 8192 ==> #[trigger] expand.requires((d, n)),
+            forall|d: &[u8], buf: &mut [u8]| buf.len() <= 8192 ==> #[trigger] expand.requires((d, buf)),
             forall|fs: Seq<Field>| #[trigger] certificate(t@,input@,fs,limit) ==>
                 progress(t@,fields@,fs,w@,limit-used),
         decreases w.len(),
