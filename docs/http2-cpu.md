@@ -212,6 +212,24 @@ pattern or unconfirmed work equivalence leaves attribution open. No timing
 with counters enabled. The original read screen uses its own candidate ref
 and the default control, not this branch.
 
+[First screen](https://github.com/mkusaka/ritsu/actions/runs/52554819829), one ARM
+host, seven valid pairs in all cells but 10. Medians of candidate/control:
+
+| Cell | Goodput | CPU/reply | p99 |
+| --- | ---: | ---: | ---: |
+| HTTP/2 serial, plain / TLS | 1.028 / 1.014 | 0.943 / 0.919 | 1.023 / 0.966 |
+| HTTP/2 cell 9, plain / TLS | 1.000 / 1.000 | 0.904 / 0.920 | 0.985 / 0.997 |
+| HTTP/1.1 | 0.995 | 0.995 | **1.052** |
+| Echo | 1.028 | 0.931 | 0.977 |
+
+**Inconclusive.** The primary limit is met, but the p99 guard of HTTP/1.1 is
+missed and cell 10 has no valid pair, because its client ran 10 ms late.
+
+Rule for the repeat, fixed before it runs: four new hosts. Take the median of
+the valid pairs on each host, then the median of the hosts. All limits hold as
+before. A cell needs seven valid pairs on at least three hosts. The first host
+is reported and not counted.
+
 ### Free Linux replay for the integrator
 
 Predeclared screen: `reads` in `dissect.yml`, one job on one free ARM
