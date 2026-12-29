@@ -27,10 +27,7 @@ use crate::{
     sys::{
         self,
         sync::{
-            atomic::{
-                AtomicU32, AtomicUsize,
-                Ordering::{Relaxed, SeqCst},
-            },
+            atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed},
             Arc, Mutex, MutexGuard,
         },
     },
@@ -62,8 +59,8 @@ const LOOK_AT_EVENTS: u32 = 64;
 /// One bit for each in a word. `Duty` needs the same.
 const MOST_WORKERS: usize = 64;
 const LOOK_AFTER: Duration = Duration::from_micros(50);
-/// Diagnostic interval for task help. Shard assistance needs two observations.
-const WATCH: Option<Duration> = Some(Duration::from_micros(700));
+/// Two observations of the same awake turn trigger help.
+const WATCH: Duration = Duration::from_micros(400);
 /// How often in a row the slot for the latest wake is served first.
 #[cfg(feature = "wake-slot")]
 const STREAK: u8 = 3;
@@ -426,7 +423,7 @@ impl Locked<'_> {
 }
 impl Drop for Locked<'_> {
     fn drop(&mut self) {
-        self.worker.movable.store(self.queue.movable(), SeqCst);
+        self.worker.movable.store(self.queue.movable(), Relaxed);
         self.worker.queued.store(self.queue.len(), Relaxed);
     }
 }
@@ -1409,7 +1406,7 @@ impl Builder {
     pub fn new(workers: usize) -> Self {
         Self {
             workers,
-            watch: WATCH,
+            watch: Some(WATCH),
             haul: HAUL,
             batch: BATCH,
             limit: None,
@@ -1424,7 +1421,7 @@ impl Builder {
         self
     }
 
-    /// How often the lookout samples workers. Tests use None, so that it
+    /// How often the lookout samples workers, 400 µs by default. Tests use None, so that it
     /// cannot hide a lost wake.
     pub fn watch(mut self, every: Option<Duration>) -> Self {
         self.watch = every;
@@ -1522,7 +1519,10 @@ impl Builder {
                     if offset == 0 {
                         shared.driver.watch(shared.batch, |i| {
                             let worker = &shared.workers[i];
-                            (worker.turns.load(Relaxed), worker.movable.load(SeqCst) != 0)
+                            (
+                                worker.turns.load(Relaxed),
+                                worker.movable.load(Relaxed) != 0,
+                            )
                         });
                     } else {
                         shared.driver.caller();

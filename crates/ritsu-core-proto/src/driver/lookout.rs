@@ -37,7 +37,12 @@ impl Driver {
         self.lookout.awake();
     }
     pub(crate) fn help(&self, me: usize) -> u64 {
-        self.lookout.take(me)
+        let help = &self.lookout.help;
+        let others = !(1 << me);
+        if help.load(Relaxed) & others == 0 {
+            return 0;
+        }
+        help.fetch_and(!others, SeqCst) & others
     }
     // A later scan can refresh a hint. Compare with the latest request,
     // not a later observation of progress that did not request a steal.
@@ -102,17 +107,12 @@ impl Driver {
         #[cfg(feature = "counters")]
         let _metrics = crate::metrics::register(usize::MAX);
         let r = &self.lookout;
-        let mut prior: Vec<_> = self
-            .shards
-            .iter()
-            .map(|_| rest::Inspection::default())
-            .collect();
+        let mut prior = vec![None; self.shards.len()];
         let all = u64::MAX >> (64 - prior.len());
         let mut active = 0;
         let mut scratch = Scratch::new(batch);
         let mut outer = Scratch::new(batch);
         let mut scan = sys::time::now();
-        let mut quiet = scan;
         while !self.is_closed() {
             let now = sys::time::now();
             let asleep = self.duty.sleepers();
@@ -123,25 +123,27 @@ impl Driver {
                 let mut stalled = 0;
                 let mut work = 0;
                 for (i, last) in prior.iter_mut().enumerate() {
-                    let current = progress(i);
-                    let (stuck, waiting) =
-                        last.sample(asleep & (1 << i) == 0, current, &mut quiet, now);
-                    if stuck {
-                        stalled |= 1 << i;
+                    if asleep & (1 << i) != 0 {
+                        *last = None;
+                        continue;
                     }
-                    if waiting {
-                        #[cfg(feature = "counters")]
-                        {
-                            r.requested[i].store(current.0, Relaxed);
-                            crate::metrics::requested();
+                    let (turn, waiting) = progress(i);
+                    if last.replace(turn) == Some(turn) {
+                        stalled |= 1 << i;
+                        if waiting {
+                            #[cfg(feature = "counters")]
+                            {
+                                r.requested[i].store(turn, Relaxed);
+                                crate::metrics::requested();
+                            }
+                            work |= 1 << i;
                         }
-                        work |= 1 << i;
                     }
                 }
                 self.subscribe(active ^ stalled, stalled);
                 active = stalled;
                 if work != 0 {
-                    r.request(work);
+                    r.help.store(work, SeqCst);
                     if asleep != 0 {
                         self.unpark(asleep.trailing_zeros() as usize);
                         #[cfg(feature = "counters")]
@@ -150,17 +152,10 @@ impl Driver {
                 }
             }
             let mut due = Some(scan);
-            if sample && asleep == all && rest::quiet_enough(now, quiet) {
+            if sample && asleep == all {
                 // The worker clears its bit then tests resting. One of us
                 // sees the other even if it never reached the kernel wait.
-                // A short turn may already have set its sleep bit again.
-                if r.rest(|| {
-                    self.duty.sleepers() == all
-                        && prior
-                            .iter()
-                            .enumerate()
-                            .all(|(i, last)| progress(i).0 == last.turn)
-                }) {
+                if r.rest(|| self.duty.sleepers() == all) {
                     #[cfg(feature = "counters")]
                     crate::metrics::add(75, 1);
                     due = None;
