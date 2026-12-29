@@ -2,16 +2,20 @@
 //! limit constrains our output, never our input.
 use super::frame::Error;
 
-pub(super) const INITIAL: usize = 16_384;
-pub(super) const MAX: usize = 0xff_ffff;
 #[cfg(verus_only)]
 use vstd::prelude::*;
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) const INITIAL: usize = 16_384;
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) const MAX: usize = 0xff_ffff;
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) const ENTRIES: usize = 32;
 
 /// Effective client settings. An absent bound means no advertised limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(verus_only, verus_verify)]
 pub struct Peer {
     /// HPACK encoder table ceiling, not a request to allocate.
     pub header_table_size: u32,
@@ -47,32 +51,61 @@ impl Default for Peer {
 /// before scheduling its ACK. In particular, apply each change to active
 /// stream windows, checking for overflow at every intermediate value.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
 pub struct Changes<'a> {
     /// State immediately before this frame.
     pub before: Peer,
-    raw: &'a [u8],
+    pub(super) raw: &'a [u8],
 }
 
 impl Changes<'_> {
     /// Identifier and value pairs in wire order. Ignore unrecognized IDs.
     pub fn entries(&self) -> impl Iterator<Item = (u16, u32)> + '_ {
-        self.raw.as_chunks::<6>().0.iter().map(|b| {
-            (
-                u16::from_be_bytes([b[0], b[1]]),
-                u32::from_be_bytes([b[2], b[3], b[4], b[5]]),
-            )
-        })
+        self.raw.as_chunks::<6>().0.iter().map(|b| entry(b))
     }
 }
 
+#[cfg_attr(verus_only, verus_spec(r =>
+    requires b.len() >= 6,
+    ensures r == crate::pair(b@),
+))]
+fn entry(b: &[u8]) -> (u16, u32) {
+    (
+        b[0] as u16 * 256 + b[1] as u16,
+        b[2] as u32 * 16777216 + b[3] as u32 * 65536 + b[4] as u32 * 256 + b[5] as u32,
+    )
+}
+
+#[cfg_attr(verus_only, verus_spec(r =>
+    requires raw.len() % 6 == 0,
+    ensures 16384 <= old(peer).max_frame_size <= 16777215 ==> 16384 <= final(peer).max_frame_size <= 16777215,
+    ({
+        let result = crate::ordered(*old(peer), !first, raw@);
+        &&& r.is_ok() == result.is_ok()
+        &&& r.is_ok() ==> *final(peer) == result.unwrap() && r.unwrap().before == *old(peer) && r.unwrap().raw@ == raw@
+        &&& r.is_err() ==> *final(peer) == *old(peer) && r.unwrap_err() == result.unwrap_err()
+    }),
+))]
 pub(super) fn apply<'a>(peer: &mut Peer, raw: &'a [u8], first: bool) -> Result<Changes<'a>, Error> {
     let changes = Changes { before: *peer, raw };
     let mut next = *peer;
     let mut fixed = !first;
-    for (id, value) in changes.entries() {
+    let mut rest = raw;
+    #[cfg_attr(verus_only, verus_spec(
+        invariant rest.len() % 6 == 0,
+            16384 <= old(peer).max_frame_size <= 16777215 ==> 16384 <= next.max_frame_size <= 16777215,
+            *peer == *old(peer), changes.before == *old(peer), changes.raw@ == raw@,
+            crate::ordered(*old(peer), !first, raw@) == crate::ordered(next, fixed, rest@),
+        decreases rest.len(),
+    ))]
+    while rest.len() >= 6 {
+        #[cfg(verus_only)]
+        proof! { reveal_with_fuel(crate::ordered, 2); }
+        let (id, value) = entry(rest);
+        rest = &rest[6..];
         match id {
             1 => next.header_table_size = value,
-            2 | 9 if value > 1 => return Err(Error::Protocol),
+            _ if matches!(id, 2 | 9) && value > 1 => return Err(Error::Protocol),
             2 => next.enable_push = value == 1,
             3 => next.max_concurrent_streams = Some(value),
             4 if value > 0x7fff_ffff => return Err(Error::FlowControl),

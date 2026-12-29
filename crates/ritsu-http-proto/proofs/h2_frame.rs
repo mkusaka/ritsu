@@ -10,6 +10,37 @@ fn main() {}
 
 verus! {
 use frame::{Error, Header, Input};
+use settings::Peer;
+
+spec fn pair(b: Seq<u8>) -> (u16, u32) {
+    ((b[0] * 256 + b[1]) as u16,
+     (((b[2] * 256 + b[3]) * 256 + b[4]) * 256 + b[5]) as u32)
+}
+
+spec fn ordered(p: Peer, fixed: bool, raw: Seq<u8>) -> Result<Peer, Error>
+    decreases raw.len(),
+{
+    if raw.len() < 6 { Ok(p) } else {
+        let (id, v) = pair(raw);
+        if id == 4 && v >= 2147483648 { Err(Error::FlowControl) }
+        else if ((id == 2 || id == 9) && v >= 2)
+            || (id == 5 && !(16384 <= v <= 16777215))
+            || (id == 9 && fixed && (v == 1) != p.no_rfc7540_priorities) {
+            Err(Error::Protocol)
+        } else {
+            let q = Peer {
+                header_table_size: if id == 1 { v } else { p.header_table_size },
+                enable_push: if id == 2 { v == 1 } else { p.enable_push },
+                max_concurrent_streams: if id == 3 { Some(v) } else { p.max_concurrent_streams },
+                initial_window_size: if id == 4 { v } else { p.initial_window_size },
+                max_frame_size: if id == 5 { v as usize } else { p.max_frame_size },
+                max_header_list_size: if id == 6 { Some(v) } else { p.max_header_list_size },
+                no_rfc7540_priorities: if id == 9 { v == 1 } else { p.no_rfc7540_priorities },
+            };
+            ordered(q, fixed || id == 9, raw.skip(6))
+        }
+    }
+}
 
 impl Input {
     spec fn collecting(&self, h: Header) -> bool {

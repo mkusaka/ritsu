@@ -687,15 +687,17 @@ done
 
 mkdir -p "$tmp/codec/proofs" "$tmp/codec/src/h2"
 cp crates/ritsu-http-proto/proofs/h2_frame.rs "$tmp/codec/proofs/"
-cp crates/ritsu-http-proto/src/h2/{frame,settings}.rs "$tmp/codec/src/h2/"
+cp crates/ritsu-http-proto/src/h2/{frame,frame_bytes,settings}.rs "$tmp/codec/src/h2/"
 codec_control() {
-    python3 scripts/mutate.py crates/ritsu-http-proto/src/h2/frame_bytes.rs \
-        "$tmp/codec/src/h2/frame_bytes.rs" "$1" "$2"
+    local file=${3:-frame_bytes}.rs expected=${4:-postcondition not satisfied}
+    python3 scripts/mutate.py "crates/ritsu-http-proto/src/h2/$file" \
+        "$tmp/codec/src/h2/$file" "$1" "$2"
     if "$verus" "$tmp/codec/proofs/h2_frame.rs" >"$tmp/log" 2>&1 ||
-       ! grep -Fq 'postcondition not satisfied' "$tmp/log"; then
+       ! grep -Fq "$expected" "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
     fi
+    cp "crates/ritsu-http-proto/src/h2/$file" "$tmp/codec/src/h2/"
     echo "Rejected HTTP/2 production change: $1 -> $2"
 }
 codec_control 'block != (ty == 9)' 'block == (ty == 9)'
@@ -705,6 +707,10 @@ codec_control 'self.ty == 2 && self.len != 5' 'self.ty == 2 && self.len == 5'
 codec_control 'data[0] as usize } else' '0usize } else'
 codec_control 'self.skipped += n;' 'self.skipped = n;'
 codec_control 'self.block = header.next_block();' 'self.block = None;'
+
+codec_control 'fixed = true;' 'fixed = false;' settings 'invariant not satisfied at end of loop body'
+codec_control 'value > 0x7fff_ffff' 'value >= 0x7fff_ffff' settings
+codec_control 'next.header_table_size = value' 'next.header_table_size = 0' settings 'invariant not satisfied at end of loop body'
 
 for rule in overread oversize padding replay; do
     if "$verus" crates/ritsu-http-proto/proofs/h2_frame.rs --cfg "h2_$rule" \

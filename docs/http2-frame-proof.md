@@ -17,7 +17,7 @@ and the next proof step.
 | Legal output, one frame at a time, in order | `new`, `send`, `advertise`, `commit`, `valid_output` | Open. Short writes and shape tested. Prove the busy guard preserves pending bytes and the four appends encode exactly the checked header and payload, including zero padding. | A peer can receive mixed frames or invalid control fields. |
 | Pending suffix conserved | `pending`, `advance` | Byte cursor and exact suffix proved, including no change on over-report. Codec composition open: establish `written <= output.len()` initially and after replacement, then lift the cursor contract through SETTINGS bookkeeping. | Replay or loss on short writes. |
 | Bounded control work | `check`, `collect`, `decode`, `send` | Open. Discard storage tested. The 32-entry SETTINGS cap and discard decision are proved. Prove the checked ACK debt transition; a rate bound needs the caller’s event budget, not just a per-frame bound. | A peer can monopolize a worker. |
-| SETTINGS values validated and applied in wire order | `Changes::entries`, `settings::apply` | Open. Duplicates and fixed priorities tested. The chunk iterator lacks a fold contract here. Relate each six-byte record to the next state, then prove publication only after the last valid entry. | Invalid limits or missed intermediate window changes. |
+| SETTINGS values validated and applied in wire order | `Changes::entries`, `settings::apply` | `apply` proved for aligned input against `ordered`: six-byte records in wire order, first error and no publication on failure, original bytes and prior peer on success. `entries` uses the same proved record decoder, but external replay through `as_chunks` lacks a Verus specification. Test that iterator against the original records. | Invalid limits or missed intermediate window changes. |
 | One ACK per successful peer SETTINGS | `decode`, `send` | Open. Receipts tested. Prove `owed` equals accepted frames minus committed ACKs on live connections, including failed commits and overflow. Eventual sending needs driver service. | Missing or unsolicited acknowledgements. |
 | Local limit synchronized with ACK | `advertise`, `advance`, `decode` | Open. Decrease tested. A literal ACK-only change is false for increases: final write enables the larger limit; ACK installs the exact value. Prove the `sending` to `awaiting` transition and rejection of unsolicited ACKs. Peer limits constrain output immediately. | Early tightening rejects in-flight frames; late tightening permits excess buffering. |
 
@@ -28,6 +28,11 @@ outbound mask is a separate check. [Negative controls](../scripts/sync-control.s
 change production code, not specifications: invert admission or END_HEADERS,
 reject entry 32, discard valid PRIORITY, ignore the pad count, forget earlier
 skipped bytes or drop the new lock. Each must fail a postcondition.
+
+`apply` maintains equality between the full ordered fold and the fold of the
+remaining suffix from the staged peer. Controls change the window bound,
+lose the first priorities setting or replace a table size with zero. Verus
+must reject the changed result or loop invariant.
 
 ## What the payload proof starts with
 
