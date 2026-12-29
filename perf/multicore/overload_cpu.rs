@@ -15,6 +15,51 @@ use std::{
 const LIMIT: usize = 64;
 const PROBE: usize = 50;
 
+fn clients(sp: ritsu_core_proto::runtime::Spawner) -> [ritsu_core_proto::scope::Scope; 2] {
+    use ritsu_core_proto::scope::{Limits, Scope};
+    std::array::from_fn(|_| {
+        Scope::new(
+            sp.clone(),
+            Limits {
+                tasks: Some(LIMIT / 2),
+                ..Limits::default()
+            },
+        )
+    })
+}
+
+#[cfg(test)]
+#[global_allocator]
+static GLOBAL: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::INSTRUMENTED_SYSTEM;
+
+#[test]
+fn client_places() {
+    let rt = ritsu_core_proto::runtime::Builder::new(1)
+        .limit(LIMIT)
+        .build()
+        .unwrap();
+    let sp = rt.spawner();
+    drop(clients(sp.clone())); // Warm thread-local state.
+    let region = stats_alloc::Region::new(GLOBAL);
+    let [flood, probe] = clients(sp.clone());
+    eprintln!(
+        "two scopes: {:?}, inline bytes each: {}",
+        region.change(),
+        size_of_val(&probe)
+    );
+    let pending = std::future::pending::<()>;
+    for _ in 0..LIMIT / 2 {
+        flood.try_spawn(pending()).unwrap().detach();
+    }
+    assert!(flood.try_spawn(pending()).is_err());
+    for _ in 0..LIMIT / 2 {
+        probe.try_spawn(pending()).unwrap().detach();
+    }
+    assert_eq!(sp.inventory().places, LIMIT);
+    rt.shutdown(Duration::from_secs(5)).unwrap();
+    assert_eq!(sp.inventory().places, 0);
+}
+
 #[cfg(test)]
 #[test]
 fn unpolled_and_completed_jobs_have_distinct_outcomes() {
@@ -167,7 +212,7 @@ fn report(samples: &[Sample], results: &[ResultSlot], probe: bool) {
     );
 }
 
-fn offer(phases: &[(usize, usize)], iterations: usize, submit: &impl Fn(Job)) {
+fn offer(phases: &[(usize, usize)], iterations: usize, submit: &impl Fn(bool, Job)) {
     let count = phases
         .iter()
         .map(|(rate, seconds)| (rate + PROBE) * seconds)
@@ -198,12 +243,15 @@ fn offer(phases: &[(usize, usize)], iterations: usize, submit: &impl Fn(Job)) {
                 thread::sleep(due.duration_since(Instant::now()) + Duration::from_micros(80));
             }
             let now = Instant::now();
-            submit(Job {
-                results: results.clone(),
-                index,
-                due,
-                iterations,
-            });
+            submit(
+                probe,
+                Job {
+                    results: results.clone(),
+                    index,
+                    due,
+                    iterations,
+                },
+            );
             samples.push(Sample {
                 probe,
                 lag: (now - due).as_nanos() as u64,
@@ -220,6 +268,27 @@ fn offer(phases: &[(usize, usize)], iterations: usize, submit: &impl Fn(Job)) {
         thread::sleep(Duration::from_millis(1));
     }
     let results = Arc::into_inner(results).unwrap();
+    // Reconstruct dispatch order only after drain. No additional clock reads.
+    if let Some((range, _, _)) = windows.get(1) {
+        let high = &samples[range.clone()];
+        let first = high.iter().position(|s| s.probe).unwrap();
+        let rate = phases[1].0 as u64;
+        let mut trace = String::new();
+        for i in first.saturating_sub(32)..=first {
+            let due = if i == first {
+                7_130_000
+            } else {
+                i as u64 * SECOND / rate
+            };
+            let ok = results[range.start + i].end.load(Relaxed) != u64::MAX;
+            trace.push_str(&format!(
+                " {}{}",
+                due + high[i].lag,
+                if ok { '+' } else { '-' }
+            ));
+        }
+        eprintln!("{rate}/s submit ns (+ ok, - busy), last is first probe:{trace}");
+    }
     for (range, client, worker) in windows {
         println!("{client} {worker}");
         for probe in [false, true] {
@@ -228,7 +297,7 @@ fn offer(phases: &[(usize, usize)], iterations: usize, submit: &impl Fn(Job)) {
     }
 }
 
-fn dispatch(client: &str, iterations: usize, submit: impl Fn(Job)) {
+fn dispatch(client: &str, iterations: usize, submit: impl Fn(bool, Job)) {
     assert!(Command::new("taskset")
         .args(["-pc", client, &std::process::id().to_string()])
         .output()
@@ -267,12 +336,26 @@ pub(super) fn run(arm: &str, client: &str, mut iterations: usize) {
                 .build()
                 .unwrap();
             let sp = rt.spawner();
-            dispatch(client, iterations, |job| sp.spawn(job.execute()).detach());
+            dispatch(client, iterations, |_, job| {
+                sp.spawn(job.execute()).detach()
+            });
+        }
+        "scoped" => {
+            let rt = ritsu_core_proto::runtime::Builder::new(1)
+                .limit(LIMIT)
+                .build()
+                .unwrap();
+            let scopes = clients(rt.spawner());
+            dispatch(client, iterations, |probe, job| {
+                if let Ok(task) = scopes[usize::from(probe)].try_spawn(job.execute()) {
+                    task.detach();
+                }
+            });
         }
         "present" => {
             let rt = ritsu::runtime::Runtime::new(1, LIMIT).unwrap();
             let sp = rt.spawner();
-            dispatch(client, iterations, |job| {
+            dispatch(client, iterations, |_, job| {
                 if let Ok(task) = sp.spawn(job.execute()) {
                     task.detach();
                 }
@@ -284,7 +367,7 @@ pub(super) fn run(arm: &str, client: &str, mut iterations: usize) {
                 .build()
                 .unwrap();
             let slots = Arc::new(tokio::sync::Semaphore::new(LIMIT));
-            dispatch(client, iterations, |job| {
+            dispatch(client, iterations, |_, job| {
                 if let Ok(permit) = slots.clone().try_acquire_owned() {
                     rt.spawn(async move {
                         let _permit = permit;

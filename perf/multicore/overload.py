@@ -13,6 +13,7 @@ import subprocess
 import time
 
 ARMS = ['new', 'present', 'tokio']
+FAIR = ARMS + ['scoped']
 LOADS = [1.2, 2, 10]
 
 
@@ -263,11 +264,11 @@ async def run(args):
     clients = cpus[workers:workers * 2] if args.full else cpus[workers:workers + 1]
     with open(args.out, 'x') as out, ProcessPoolExecutor(
             len(clients), mp_context=multiprocessing.get_context('spawn')) as executor:
-        if args.cpu:
+        if args.cpu or args.fair:
             if workers != 1 or args.full:
                 raise ValueError('CPU rehearsal needs one worker and one round')
             iterations = 0
-            for arm in ARMS:
+            for arm in FAIR if args.fair else ARMS:
                 row = await cpu_arm(args.binary, arm, cpus, iterations)
                 iterations = row['iterations']
                 print(json.dumps(dict(row, cpus=cpus)), file=out, flush=True)
@@ -306,13 +307,14 @@ def rehearse(options, rust):
     options.out = options.out / 'overload.jsonl'
     options.full = False
     options.cpu = options.only == 'cpu'
+    options.fair = options.only == 'fair'
     asyncio.run(run(options))
 
 
 def compare_runs(root):
     for path in sorted(root.rglob('overload.jsonl')):
         rows = [json.loads(line) for line in path.read_text().splitlines()]
-        if [row['arm'] for row in rows] != ARMS:
+        if [row['arm'] for row in rows] not in (ARMS, FAIR):
             raise ValueError(f'incomplete rehearsal: {path}')
         print('```')
         for row in rows:
@@ -327,4 +329,5 @@ if __name__ == '__main__':
     parser.add_argument('--out', default='overload.jsonl')
     parser.add_argument('--full', action='store_true')
     parser.add_argument('--cpu', action='store_true')
+    parser.add_argument('--fair', action='store_true', help='CPU rehearsal with a fourth, scoped arm')
     asyncio.run(run(parser.parse_args()))
