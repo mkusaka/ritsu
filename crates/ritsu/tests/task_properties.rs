@@ -498,7 +498,7 @@ impl Drop for WorkerReceipt {
 }
 
 fn close_workers(workers: usize, actions: Vec<(Control, bool)>) {
-    let runtime = ritsu::Runtime::with_work_stealing(workers, actions.len()).unwrap();
+    let runtime = ritsu::Runtime::new(workers, actions.len()).unwrap();
     let spawner = runtime.spawner();
     let mut live = Vec::new();
     let mut joins = Vec::new();
@@ -635,7 +635,7 @@ fn close_unstarted(schedule: Vec<(Control, bool, bool, bool)>) {
     // event that can resolve this extra admission before the gate opens.
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            let request = spawner.spawn_on_wait(0, std::future::pending::<()>());
+            let request = spawner.spawn_wait(std::future::pending::<()>());
             let error = LocalExecutor::new().run_until(request).unwrap_err();
             assert!(error.is_closed());
             release.send(()).unwrap();

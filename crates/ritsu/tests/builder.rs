@@ -194,6 +194,7 @@ fn tasks_and_their_destructors_find_their_own_runtime() {
     }
 }
 
+/// Present core only: check which threads drive socket readiness by default.
 #[test]
 fn workers_wait_for_their_own_sockets_where_that_exists() {
     let runtime = Runtime::builder().workers(2).build().unwrap();

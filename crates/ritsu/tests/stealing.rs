@@ -18,7 +18,7 @@ const LIMIT: Duration = Duration::from_secs(5);
 
 #[test]
 fn capacity_is_exact_and_one_worker_starts_tasks_in_order() {
-    let rt = start(1, 17).unwrap();
+    let rt = runtimes::new(1, 17).unwrap();
     let ex = LocalExecutor::new();
     let pool = rt.spawner();
     let gate = Arc::new(Barrier::new(2));
@@ -43,7 +43,7 @@ fn capacity_is_exact_and_one_worker_starts_tasks_in_order() {
     let results = ex.run_until(jobs.join_all());
     assert_eq!(results, (0..16).map(Ok).collect::<Vec<_>>());
     let pending: Vec<_> = (0..17)
-        .map(|_| pool.spawn_on(0, pending::<()>()).unwrap())
+        .map(|_| pool.spawn(pending::<()>()).unwrap())
         .collect();
     assert!(rt.spawn(async {}).unwrap_err().is_full());
     rt.shutdown();
@@ -60,6 +60,7 @@ impl Drop for Probe {
     }
 }
 
+/// Present core only: race transfers from a single queue against closure.
 #[test]
 fn racing_submit_close_and_steal_destroy_every_payload_once() {
     for capacity in [9, 200] {
@@ -104,24 +105,24 @@ fn racing_submit_close_and_steal_destroy_every_payload_once() {
 
 #[test]
 fn concurrent_producers_reuse_capacity_under_contention() {
-    let rt = start(4, 15).unwrap();
+    let rt = runtimes::new(4, 15).unwrap();
     let n = if cfg!(miri) { 2 } else { 64 };
     thread::scope(|scope| {
-        for worker in 0..4 {
+        for producer in 0..4 {
             let pool = rt.spawner();
             scope.spawn(move || {
                 let ex = LocalExecutor::new();
                 for round in 0..n {
                     let mut jobs = Vec::new();
                     for id in 0..24 {
-                        match pool.spawn_preferred(worker, async move { (worker, round, id) }) {
+                        match pool.spawn(async move { (producer, round, id) }) {
                             Ok(job) => jobs.push((id, job)),
                             Err(e) if e.kind() == SpawnErrorKind::Full => (),
                             Err(e) => panic!("{e:?}"),
                         }
                     }
                     for (id, job) in jobs {
-                        assert_eq!(ex.run_until(job), Ok((worker, round, id)));
+                        assert_eq!(ex.run_until(job), Ok((producer, round, id)));
                     }
                 }
             });
@@ -132,7 +133,7 @@ fn concurrent_producers_reuse_capacity_under_contention() {
 
 #[test]
 fn six_hot_peers_do_not_starve_a_new_task_or_revive_retired_wakers() {
-    let rt = start(1, 7).unwrap();
+    let rt = runtimes::new(1, 7).unwrap();
     let ex = LocalExecutor::new();
     let (start, ready) = mpsc::channel();
     let timeout = Duration::from_secs(5);
@@ -263,7 +264,7 @@ fn a_saturated_worker_does_not_steal() {
 #[test]
 fn a_final_wake_does_not_keep_a_full_worker_busy() {
     let ex = LocalExecutor::new();
-    let rt = start(1, 1).unwrap();
+    let rt = runtimes::new(1, 1).unwrap();
     for i in 0..256 {
         let job = rt
             .spawn(poll_fn(move |cx| {
@@ -281,7 +282,7 @@ fn a_final_wake_does_not_keep_a_full_worker_busy() {
 
 #[test]
 fn racing_wakes_resume_a_task_once_and_later_ones_do_nothing() {
-    let rt = start(2, 2).unwrap();
+    let rt = runtimes::new(2, 2).unwrap();
     let pool = rt.spawner();
     let ex = LocalExecutor::new();
     let (wakes, wake_rx) = mpsc::channel();
@@ -417,6 +418,7 @@ fn saturated_thief_retries_after_abort_and_shutdown_releases_payloads() {
     assert_eq!(ex.run_until(second), Err(Cancelled.into()));
 }
 
+/// Present core only: a steal can hide the last free slot during submission.
 #[test]
 fn a_full_group_returns_results_in_submission_order() {
     let rt = start(4, 64).unwrap();

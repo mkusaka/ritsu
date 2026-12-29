@@ -50,6 +50,7 @@ impl Drop for Pinned {
     }
 }
 
+/// Present core only: a stolen task resumes and drops on the thief.
 #[test]
 fn stolen_pinned_payload_survives_remote_wake_and_abort() {
     for abort in [false, true] {
@@ -113,7 +114,7 @@ impl Drop for Probe {
 
 #[test]
 fn never_started_and_withdrawn_release_once_without_polling() {
-    let rt = runtimes::with_work_stealing(1, 2).unwrap();
+    let rt = runtimes::new(1, 2).unwrap();
     let ex = LocalExecutor::new();
     let (unlock, gate) = mpsc::channel();
     let (tx, rx) = mpsc::channel();
@@ -168,7 +169,7 @@ fn poll_or_payload_drop_panic_releases_capacity_once() {
             Poll::Ready(7)
         }
     }
-    let rt = runtimes::with_work_stealing(1, 1).unwrap();
+    let rt = runtimes::new(1, 1).unwrap();
     let ex = LocalExecutor::new();
     let task = rt.spawn(async { panic!("poll failed") }).unwrap();
     assert!(ex.run_until(task).unwrap_err().is_panic());
@@ -179,7 +180,7 @@ fn poll_or_payload_drop_panic_releases_capacity_once() {
 
 #[test]
 fn abort_during_poll_can_lose_to_ready_and_weak_does_not_retain_result() {
-    let rt = runtimes::with_work_stealing(1, 1).unwrap();
+    let rt = runtimes::new(1, 1).unwrap();
     let ex = LocalExecutor::new();
     let (unlock, gate) = mpsc::channel();
     let (tx, rx) = mpsc::channel();
@@ -207,7 +208,7 @@ fn abort_during_poll_can_lose_to_ready_and_weak_does_not_retain_result() {
 fn cancellation_upgrades_race_strong_release_then_stay_stale_across_reuse() {
     use std::sync::Barrier;
     for compact in [false, true] {
-        let rt = runtimes::with_work_stealing(1, 1).unwrap();
+        let rt = runtimes::new(1, 1).unwrap();
         let count = Arc::new(AtomicUsize::new(0));
         let result = Probe(count.clone());
         let sync = Arc::new(Barrier::new(4));

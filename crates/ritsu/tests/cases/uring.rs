@@ -107,7 +107,7 @@ fn native_sharded_file() -> io::Result<()> {
         return Ok(());
     };
     let file = temporary_file("sharded")?;
-    let runtime = Runtime::with_work_stealing(4, 16)?;
+    let runtime = Runtime::new(4, 16)?;
     let mut group = runtime.group();
     for shard in 0..8u8 {
         let handle = driver.handle();

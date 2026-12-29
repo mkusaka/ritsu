@@ -1,3 +1,4 @@
+//! Present core only: a pinned submission must reach the worker in the callback.
 //! A wakeup supplied by the user runs on worker threads. It may block, and
 //! blocking primitives consume the park token the worker sleeps on.
 #[path = "support/runtimes.rs"]

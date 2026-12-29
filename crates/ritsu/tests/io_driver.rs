@@ -1,4 +1,4 @@
-//! Workers and local executors that wait for their own sockets.
+//! Present core only: workers and local executors that wait for their own sockets.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 use ritsu::{
     channel::{self, oneshot},

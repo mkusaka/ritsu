@@ -246,16 +246,16 @@ fn saturated_thief_rescans_after_release_and_shutdown_cleans_up() {
 
 #[test]
 fn cancellation_before_claim_skips_user_poll() {
-    let rt = Runtime::with_work_stealing(2, 2).unwrap();
+    let rt = Runtime::new(2, 2).unwrap();
     let s = rt.spawner();
     let ex = LocalExecutor::new();
     let (tx, rx) = mpsc::channel();
     let mut blockers = Vec::new();
-    for i in 0..2 {
+    for _ in 0..2 {
         let (release, gate) = mpsc::channel();
         let signal = tx.clone();
         let task = s
-            .spawn_on(i, async move {
+            .spawn(async move {
                 signal.send(()).unwrap();
                 gate.recv_timeout(LIMIT).unwrap();
             })
@@ -264,7 +264,7 @@ fn cancellation_before_claim_skips_user_poll() {
         rx.recv_timeout(LIMIT).unwrap();
     }
     let task = s
-        .spawn_preferred(0, async move {
+        .spawn(async move {
             tx.send(()).unwrap();
         })
         .unwrap();
@@ -289,7 +289,12 @@ fn concurrent_movable_submissions_stay_where_they_start() {
 }
 
 fn submit_from_four_threads(stays: bool) {
-    let rt = Runtime::with_work_stealing(4, 64).unwrap();
+    let rt = if stays {
+        Runtime::with_work_stealing(4, 64)
+    } else {
+        Runtime::new(4, 64)
+    }
+    .unwrap();
     let producers: Vec<_> = (0..4)
         .map(|producer| {
             let s = rt.spawner();
@@ -328,6 +333,7 @@ fn submit_from_four_threads(stays: bool) {
     }
 }
 
+/// Present core only: every thief must find work queued at the same source.
 #[test]
 fn concentrated_work_recruits_every_available_peer() {
     let rt = Runtime::with_work_stealing(4, 4).unwrap();

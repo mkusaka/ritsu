@@ -673,7 +673,7 @@ impl ritsu::time::Clock for OneGrace {
 fn runtime_children_restart_and_drain() {
     let _timer = REAL_TIME.lock().unwrap();
     const CHILDREN: usize = 4;
-    let rt = runtimes::with_work_stealing(2, 16).unwrap();
+    let rt = runtimes::new(2, 16).unwrap();
     let stop = CancellationToken::new();
     let starts = Arc::new(AtomicUsize::new(0));
     let live = Arc::new(AtomicUsize::new(0));

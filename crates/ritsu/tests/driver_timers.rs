@@ -1,4 +1,4 @@
-//! Timers on workers and local executors that sleep until their own deadlines.
+//! Present core only: timers on workers and local executors that sleep until their own deadlines.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 use ritsu::{
     coop::yield_now,

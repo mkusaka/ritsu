@@ -37,7 +37,7 @@ fn stolen_poll(finish: Finish) {
 
 /// A task on whatever worker is free beside a blocked one.
 fn any_poll(finish: Finish) {
-    controlled_transfer(runtimes::with_work_stealing(2, 4).unwrap(), finish, false);
+    controlled_transfer(runtimes::BESIDE_BLOCKED(2, 4).unwrap(), finish, false);
 }
 
 fn controlled_transfer(rt: Runtime, finish: Finish, stolen: bool) {
@@ -776,7 +776,7 @@ fn poll_and_drop_in_place(stolen: bool) {
     }
 
     for ready in [false, true] {
-        let rt = runtimes::with_work_stealing(2, 2).unwrap();
+        let rt = runtimes::BESIDE_BLOCKED(2, 2).unwrap();
         let spawner = rt.spawner();
         let block = |id| {
             let (entered, started) = mpsc::channel();

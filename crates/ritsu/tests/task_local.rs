@@ -87,8 +87,8 @@ fn values_move_with_the_future() {
 }
 
 #[test]
-fn stealing_runtime_keeps_values_apart() {
-    let rt = runtimes::with_work_stealing(4, 64).unwrap();
+fn parallel_runtime_keeps_values_apart() {
+    let rt = runtimes::new(4, 64).unwrap();
     let (tasks, yields) = if cfg!(miri) { (8, 5) } else { (64, 50) };
     let tasks: Vec<_> = (0..tasks)
         .map(|id| {

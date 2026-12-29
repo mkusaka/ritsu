@@ -22,6 +22,9 @@ pub fn both() -> impl Iterator<Item = &'static Start> {
     ALL.iter().chain(polling)
 }
 
+/// Exercise both admission paths with the default driver (reactor under Miri).
+pub const DEFAULT_DRIVER: &[Start] = &[new, with_work_stealing];
+
 /// Runtime::new, except under Miri. See [`both`].
 pub fn new(workers: usize, capacity: usize) -> io::Result<Runtime> {
     if cfg!(miri) {
@@ -29,6 +32,10 @@ pub fn new(workers: usize, capacity: usize) -> io::Result<Runtime> {
     }
     Runtime::new(workers, capacity)
 }
+// On the present core a free peer can run a job queued behind a blocked poll
+// only with stealing enabled. The next core provides that progress by default.
+pub const BESIDE_BLOCKED: Start = with_work_stealing;
+
 /// Runtime::with_work_stealing, except under Miri. See [`both`].
 pub fn with_work_stealing(workers: usize, capacity: usize) -> io::Result<Runtime> {
     if cfg!(miri) {
