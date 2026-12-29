@@ -18,7 +18,7 @@ use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 #[cfg(verus_only)]
 verus! {
 pub(super) open spec fn framing_name(k: Seq<u8>) -> bool {
-    same(k, b"content-length"@) || same(k, b"transfer-encoding"@)
+    same(k, super::declared::cl_key()) || same(k, super::declared::te_key())
 }
 pub(super) open spec fn managed(k: Seq<u8>) -> bool {
     framing_name(k) || same(k,b"connection"@) || same(k,b"keep-alive"@)
@@ -53,12 +53,12 @@ pub(super) open spec fn connection_line(c: Option<&[u8]>) -> Seq<u8> {
 #[cfg_attr(verus_only, verus_spec(out => ensures out == managed(name@)))]
 pub(super) fn is_managed(name: &[u8]) -> bool {
     matches_name(name, b"connection")
-        || matches_name(name, b"content-length")
+        || matches_name(name, "content-length".as_bytes())
         || matches_name(name, b"keep-alive")
         || matches_name(name, b"proxy-connection")
         || matches_name(name, b"te")
         || matches_name(name, b"trailer")
-        || matches_name(name, b"transfer-encoding")
+        || matches_name(name, "transfer-encoding".as_bytes())
         || matches_name(name, b"upgrade")
 }
 
@@ -130,6 +130,7 @@ fn check(entries: Entries<'_>, switching: bool) -> bool {
             assert(i < r.len());
             assert(r[i] == r.skip(i)[0]);
             assert(r[i].0 == name@);
+            super::declared::key_sizes();
             assert(!framing_name(name@));
             assert(records(rest.0@) =~= r.skip(i).skip(1));
             assert(records(rest.0@) =~= r.skip(i+1));

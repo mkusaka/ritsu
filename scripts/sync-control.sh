@@ -753,7 +753,8 @@ plain_control 's/extend_from_slice(&input\[..n\])/extend_from_slice(\&input[..n 
 plain_control '/found = found/s/==/!=/1' 'invariant not satisfied'
 plain_control '/found = found/s/==/!=/2' 'invariant not satisfied'
 plain_control 's/while n < len/while n > len/' 'postcondition not satisfied'
-echo 'Rejected seven bulk copies that skip a line end, pass the limit or lose bytes.'
+plain_control 's/let room = limit - bytes.len();/return 0; let room = limit - bytes.len();/' 'postcondition not satisfied'
+echo 'Rejected eight bulk copies that skip a line end, give up early, pass the limit or lose bytes.'
 
 # Packed HTTP/1 headers.
 proto=crates/ritsu-http-proto
@@ -794,8 +795,10 @@ http_parser_control declared "s[i] != b','" "s[i] != b';'" 'assertion failed'
 http_parser_control collect '!is_token(key)' 'false' 'assertion failed'
 http_parser_control collect '*count += 1' '*count += 0' 'assertion failed'
 
+http_parser_control scan 'line.is_empty(),' 'false,' 'postcondition not satisfied'
 http_parser_control scan 'used += n;' 'used += 0;' 'invariant not satisfied'
 http_parser_control scan 'self.failure = Some(error)' 'self.failure = None' 'postcondition not satisfied'
+http_parser_control body 'if is_forbidden_trailer(name)' 'if false' 'postcondition not satisfied'
 http_parser_control body 'self.trailer_bytes += 1' 'self.trailer_bytes += 0' 'postcondition not satisfied'
 http_parser_control body 'self.failure = Some(error)' 'self.failure = None' 'postcondition not satisfied'
 http_parser_control body 'take(input, left, max)' 'take(input, left, 0)' 'postcondition not satisfied'
@@ -804,7 +807,7 @@ http_parser_control extensions 'rest[i + 1..]' 'rest[1..]' 'invariant not satisf
 http_parser_control extensions 'quoted(&rest[2..])' 'quoted(&rest[1..])' 'postcondition not satisfied'
 http_parser_control outgoing 'extend_from_slice(start[4])' 'extend_from_slice(start[3])' 'assertion failed'
 http_parser_control outgoing '!valid_value(v)' 'false' 'postcondition not satisfied'
-http_parser_control outgoing 'matches_name(name, b"content-length")' 'false' 'postcondition not satisfied'
+http_parser_control outgoing 'matches_name(name, "content-length".as_bytes())' 'false' 'postcondition not satisfied'
 http_parser_control outgoing 'write_length(out, length);' 'write_length(out, BodyLength::None);' 'postcondition not satisfied'
 
 # HTTP/1 field structure and serialization.

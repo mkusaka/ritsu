@@ -10,7 +10,7 @@ use super::{
     parse::{Framing, ParseError},
 };
 #[cfg(verus_only)]
-use vstd::prelude::*;
+use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
 #[cfg(verus_only)]
 verus! {
@@ -37,9 +37,18 @@ pub(super) open spec fn fixed(out:Result<Option<Framing>, ParseError>, n:u64) ->
 pub(super) open spec fn unanimous(xs: Seq<Seq<u8>>, n: u64) -> bool {
     xs.len() > 0 && forall|i:int| 0 <= i < xs.len() ==> field_number(#[trigger] xs[i]) == Some(n)
 }
-pub open spec fn cl(s: Seq<u8>) -> Seq<Seq<u8>> { list(fields(s), b"content-length"@) }
-pub open spec fn te(s: Seq<u8>) -> Seq<Seq<u8>> { list(fields(s), b"transfer-encoding"@) }
-pub open spec fn chunked(xs: Seq<Seq<u8>>) -> bool { xs.len() == 1 && same(xs[0], b"chunked"@) }
+pub open spec fn cl_key() -> Seq<u8> { "content-length".spec_bytes() }
+pub open spec fn te_key() -> Seq<u8> { "transfer-encoding".spec_bytes() }
+pub(super) proof fn key_sizes()
+    ensures cl_key().len() == 14, te_key().len() == 17,
+{
+    reveal_strlit("content-length"); reveal_strlit("transfer-encoding");
+    broadcast use vstd::string::is_ascii_spec_bytes;
+    assert("content-length".is_ascii() && "transfer-encoding".is_ascii());
+}
+pub open spec fn cl(s: Seq<u8>) -> Seq<Seq<u8>> { list(fields(s), cl_key()) }
+pub open spec fn te(s: Seq<u8>) -> Seq<Seq<u8>> { list(fields(s), te_key()) }
+pub open spec fn chunked(xs: Seq<Seq<u8>>) -> bool { xs.len() == 1 && same(xs[0], "chunked".spec_bytes()) }
 }
 
 #[cfg_attr(verus_only, verus_verify)]
@@ -122,15 +131,15 @@ fn content_length(entries: Entries<'_>) -> Result<Option<u64>, ParseError> {
     #[cfg(verus_only)]
     proof_decl! { let ghost xs = cl(entries.0@); let ghost mut i = 0int; }
     #[cfg(verus_only)]
-    proof! { assert(items.remaining(b"content-length"@) =~= xs.skip(0)); }
+    proof! { assert(items.remaining(cl_key()) =~= xs.skip(0)); }
     #[cfg_attr(verus_only, verus_spec(
         invariant valid(items.entries.0@), xs == cl(entries.0@), 0 <= i <= xs.len(), length.is_some() == (i > 0),
-            items.remaining(b"content-length"@) == xs.skip(i),
+            items.remaining(cl_key()) == xs.skip(i),
             forall|j:int| 0 <= j < i ==> field_number(#[trigger] xs[j]) == length,
         decreases xs.len() - i,
     ))]
     loop {
-        let item = match items.next(b"content-length") {
+        let item = match items.next("content-length".as_bytes()) {
             Some(item) => item,
             None => {
                 return Ok(length);
@@ -138,10 +147,10 @@ fn content_length(entries: Entries<'_>) -> Result<Option<u64>, ParseError> {
         };
         #[cfg(verus_only)]
         proof! {
-            assert(xs.skip(i) == seq![item@] + items.remaining(b"content-length"@));
+            assert(xs.skip(i) == seq![item@] + items.remaining(cl_key()));
             assert(xs.skip(i)[0] == item@);
             assert(i < xs.len() && xs[i] == item@);
-            assert(items.remaining(b"content-length"@) =~= xs.skip(i).skip(1));
+            assert(items.remaining(cl_key()) =~= xs.skip(i).skip(1));
             assert(xs.skip(i).skip(1) =~= xs.skip(i+1));
         }
         let value = number(item, 10).ok_or(ParseError::InvalidContentLength)?;
@@ -162,7 +171,7 @@ fn content_length(entries: Entries<'_>) -> Result<Option<u64>, ParseError> {
 }
 
 #[cfg_attr(verus_only, verus_spec(out =>
-    ensures ({ let chunk = same(item@, b"chunked"@);
+    ensures ({ let chunk = same(item@, "chunked".spec_bytes());
         &&& out != Coding::Start
         &&& (out == Coding::Chunked) == (state == Coding::Start && chunk)
         &&& (out == Coding::Unsupported) == (state == Coding::Other && chunk)
@@ -170,7 +179,7 @@ fn content_length(entries: Entries<'_>) -> Result<Option<u64>, ParseError> {
     }),
 ))]
 fn coding(state: Coding, item: &[u8]) -> Coding {
-    let chunked = matches_name(item, b"chunked");
+    let chunked = matches_name(item, "chunked".as_bytes());
     coding_step(state, chunked || is_token(item), chunked)
 }
 
@@ -190,8 +199,8 @@ pub(super) fn declared(entries: Entries<'_>, legacy: bool) -> Result<Option<Fram
     #[cfg(verus_only)]
     proof_decl! { let ghost xs = te(entries.0@); }
     #[cfg(verus_only)]
-    proof! { assert(items.remaining(b"transfer-encoding"@) =~= xs); }
-    let mut next = items.next(b"transfer-encoding");
+    proof! { assert(items.remaining(te_key()) =~= xs); }
+    let mut next = items.next("transfer-encoding".as_bytes());
     match boundary(length, next.is_some(), legacy) {
         Boundary::Plain => {
             return match length {
@@ -210,9 +219,9 @@ pub(super) fn declared(entries: Entries<'_>, legacy: bool) -> Result<Option<Fram
         invariant valid(items.entries.0@), xs == te(entries.0@), cl(entries.0@).len() == 0, !legacy,
             0 <= i <= xs.len(), xs.len() > 0,
             (state == Coding::Start) == (i == 0),
-            (state == Coding::Chunked) == (i == 1 && same(xs[0], b"chunked"@)),
+            (state == Coding::Chunked) == (i == 1 && same(xs[0], "chunked".spec_bytes())),
             match next { None => i == xs.len(), Some(t) => i < xs.len() && t@ == xs[i]
-                && items.remaining(b"transfer-encoding"@) == xs.skip(i+1) },
+                && items.remaining(te_key()) == xs.skip(i+1) },
         decreases xs.len() - i,
     ))]
     while next.is_some() {
@@ -221,15 +230,15 @@ pub(super) fn declared(entries: Entries<'_>, legacy: bool) -> Result<Option<Fram
         if matches!(state, Coding::Invalid) {
             return Err(ParseError::InvalidTransferEncoding);
         }
-        next = items.next(b"transfer-encoding");
+        next = items.next("transfer-encoding".as_bytes());
         #[cfg(verus_only)]
         proof! {
             i = i + 1;
             if let Some(t) = next {
-                assert(xs.skip(i) == seq![t@] + items.remaining(b"transfer-encoding"@));
+                assert(xs.skip(i) == seq![t@] + items.remaining(te_key()));
                 assert(xs.skip(i)[0] == t@);
                 assert(xs[i] == t@);
-                assert(items.remaining(b"transfer-encoding"@) =~= xs.skip(i).skip(1));
+                assert(items.remaining(te_key()) =~= xs.skip(i).skip(1));
                 assert(xs.skip(i).skip(1) =~= xs.skip(i+1));
             }
         }

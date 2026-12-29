@@ -38,6 +38,29 @@ use message::{Method, RequestHead, ResponseHead, Status, Version};
 
 use packed::{fields, name, tail, value, valid, word};
 verus! {
+// Run the actual scanner and length fold on the same object. The field
+// list on the right is obtained from raw input, not from packed offsets.
+fn wire_decision<T,F:Fn(&[u8])->Result<T,ParseError>>(h:&mut scan::Head<T>, input:&[u8], start:F, legacy:bool, n:u64)
+    requires old(h).wf(), old(h).failure.is_none(),
+        forall|s:&[u8]| call_requires(start,(s,)),
+        forall|s:&[u8],r:Result<T,ParseError>| call_ensures(start,(s,),r) ==> scan::action(start)(s@)==r,
+{
+    let ghost state = h.cursor(false);
+    let ghost run = scan::walk(Ok(state),input@,h.limits,h.skip_blank,scan::action(start));
+    if let Ok((used,true)) = h.feed(input,start) {
+        assert(run.is_ok() && run.unwrap().total == state.total + used);
+        let ghost fs = run.unwrap().entries;
+        let entries = h.incoming.headers().raw();
+        assert(fields(entries.0@)==fs);
+        let decision = declared::declared(entries,legacy);
+        let ghost lengths = declared::list(fs, declared::cl_key());
+        let ghost transfer = declared::list(fs, declared::te_key());
+        assert((decision == Ok(None)) == (lengths.len()==0 && transfer.len()==0));
+        assert((decision == Ok(Some(Framing::Chunked))) == (lengths.len()==0 && !legacy && declared::chunked(transfer)));
+        assert(declared::fixed(decision,n) == (transfer.len()==0 && declared::unanimous(lengths,n)));
+    }
+}
+
 // One more raw field after any valid prefix. The decision sees precisely
 // the old field sequence plus the normalized bytes of this line.
 fn collected_decision(text: &mut Vec<u8>, mut end: usize, mut count: usize, limit: usize, legacy: bool, n:u64)
@@ -57,8 +80,8 @@ fn collected_decision(text: &mut Vec<u8>, mut end: usize, mut count: usize, limi
         let decision = declared::declared(entries, legacy);
         assert(declared::fixed(decision, n) ==
             (declared::te(entries.0@).len() == 0 && declared::unanimous(declared::cl(entries.0@), n)));
-        let ghost lengths = declared::list(fs, b"content-length"@);
-        let ghost transfer = declared::list(fs, b"transfer-encoding"@);
+        let ghost lengths = declared::list(fs, declared::cl_key());
+        let ghost transfer = declared::list(fs, declared::te_key());
         assert((decision == Ok(None)) == (lengths.len() == 0 && transfer.len() == 0));
         assert((decision == Ok(Some(parse::Framing::Chunked))) ==
             (lengths.len() == 0 && !legacy && declared::chunked(transfer)));
