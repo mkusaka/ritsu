@@ -128,6 +128,12 @@ pub(crate) fn oversized() -> rustls::Error {
     rustls::Error::InvalidMessage(InvalidMessage::HandshakePayloadTooLarge)
 }
 
+impl steps::Notify for Connection {
+    fn notify(&mut self) {
+        self.send_close_notify();
+    }
+}
+
 impl Session {
     /// Plaintext, the end of it, or a failure after it. None needs more input.
     fn take(&mut self, dst: &mut [u8]) -> Option<io::Result<usize>> {
@@ -303,9 +309,8 @@ impl<W: AsyncWrite + 'static> Shared<W> {
     fn poll_shutdown(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         {
             let mut session = self.session.lock().unwrap();
-            if steps::begin_close(&mut session.closed) {
-                session.conn.send_close_notify();
-            }
+            let Session { closed, conn, .. } = &mut *session;
+            steps::begin_close(closed, conn);
         }
         self.poll_flush(cx, Side::Write)
     }

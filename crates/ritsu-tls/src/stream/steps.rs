@@ -121,13 +121,27 @@ pub(super) fn read<E, S: Source<E>>(
     (Poll::Ready(Ok(count)), None)
 }
 
-#[cfg_attr(verus_only, verus_spec(out => ensures *final(closed), out == !*old(closed)))]
-pub(super) fn begin_close(closed: &mut bool) -> bool {
-    if *closed {
-        return false;
+#[cfg(verus_only)]
+verus! {
+// Input to rustls: Some(byte) for accepted data, None for a close request.
+pub(super) uninterp spec fn requests<C>(conn: C) -> Seq<Option<u8>>;
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) trait Notify: Sized {
+    #[cfg_attr(verus_only, verus_spec(ensures requests(*final(self)) == requests(*old(self)).push(None)))]
+    fn notify(&mut self);
+}
+
+#[cfg_attr(verus_only, verus_spec(ensures
+    *final(closed),
+    requests(*final(conn)) == if *old(closed) { requests(*old(conn)) } else { requests(*old(conn)).push(None) },
+))]
+pub(super) fn begin_close<C: Notify>(closed: &mut bool, conn: &mut C) {
+    if !*closed {
+        *closed = true;
+        conn.notify();
     }
-    *closed = true;
-    true
 }
 
 #[cfg_attr(verus_only, verus_spec(out => ensures

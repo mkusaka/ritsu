@@ -23,7 +23,8 @@ reject 'Some(e));' 'None);' 'match out.0' 'lost deferred error'
 reject 'count += n' 'return (Poll::Ready(Ok(count)), None)' 'match out.0' 'unreported plaintext prefix'
 reject '    (Poll::Ready(Ok(count)), None)' '    (Poll::Ready(Ok(0)), None)' 'match out.0' 'full buffer reported as EOF'
 reject 'let finished = !handshaking;' 'let finished = true;' 'out.0 == !handshaking' 'premature handshake exit'
-reject 'return false;' 'return true;' 'out == !*old(closed)' 'repeated close notification'
+reject 'if !*closed {' 'if true {' 'requests(*final(conn))' 'repeated close notification'
+reject 'conn.notify();' '' 'requests(*final(conn))' 'lost close notification'
 reject 'let _ = records(io);' 'if !records(io) { return None; }' 'match out' 'pending after acceptance' output
 reject 'if !io.poll_idle()' 'if io.poll_idle()' 'ready == idle' 'busy sender reported idle' output
 reject 'self.start + count' 'self.end' 'final(self).start == old(self).start + count' 'discarded short-read suffix' window

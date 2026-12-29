@@ -45,9 +45,12 @@ fn both_halves<E: fault::Error<K>, K: Copy>(error: E) {
     assert(slot.is_some());
 }
 
-fn retry_shutdown(mut closed: bool) {
-    let first = steps::begin_close(&mut closed);
-    let again = steps::begin_close(&mut closed);
-    assert(!again);
+fn retry_shutdown<C: steps::Notify>(mut conn: C) {
+    let ghost earlier = steps::requests(conn);
+    let mut closed = false;
+    steps::begin_close(&mut closed, &mut conn);
+    steps::begin_close(&mut closed, &mut conn);
+    assert(steps::requests(conn) == earlier.push(None));
+    assert(steps::requests(conn).drop_last() == earlier);
 }
 }

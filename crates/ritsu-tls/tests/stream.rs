@@ -191,8 +191,12 @@ fn a_corrupt_record_fails_both_peers() {
 fn shutdown_ends_only_one_direction() {
     run(async {
         let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
+        let tap = client.get_ref().outgoing();
         client.shutdown().await.unwrap();
+        let once = tap.buffered();
+        assert!(once > 0);
         client.shutdown().await.unwrap();
+        assert_eq!(tap.buffered(), once);
         let error = client.write(b"x").await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
         assert_eq!(server.read(&mut [0; 8]).await.unwrap(), 0);
