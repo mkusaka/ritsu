@@ -222,7 +222,11 @@ exactly the same inputs passed before, on main or on the same pull request.
 - Markdown pages, measurements and licenses are inputs only if a source
   includes or a script names them. The README files of the HTTP, TLS and
   WebSocket crates are doc tests, so they count.
-- Fuzzing, Autobahn, TLS duplex and the TCP comparison are long and rarely
+- The short fuzz run follows the `fuzz` manifest, including transitive path
+  dependencies, shared test code and stored inputs. `miri-proto` follows
+  `ritsu-core-proto` and runs the prototype test list with Stacked Borrows
+  and Tree Borrows. Other Miri suites use Tree Borrows only.
+- Autobahn, TLS duplex and the TCP comparison are long and rarely
   find anything. Only the files that they are about start them on a push, for
   example `crates/ritsu-ws` for Autobahn. The daily runs cover the rest.
 - Without an answer from GitHub about earlier results, every suite runs.
