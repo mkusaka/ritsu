@@ -149,7 +149,8 @@ impl Driver {
                         work |= 1 << i;
                     }
                 }
-                if retry {
+                // A lone poll can block with an empty queue. Confirm it before the slow scan.
+                if retry || (asleep | stalled) != all {
                     r.shorten(now);
                 }
                 self.subscribe(active ^ stalled, stalled);

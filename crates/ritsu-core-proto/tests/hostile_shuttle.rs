@@ -530,6 +530,37 @@ mod handoff {
     });
 }
 
+// The blocker has consumed its runnable. No other enqueue shortens the next scan.
+simulate!(
+    confirm_a_possible_stall_promptly,
+    (20, 4),
+    CALM,
+    |world, _| {
+        let runtime = Builder::new(1).build().unwrap();
+        world.until_waiting(2); // worker and lookout
+        let gate = Gate::simulated();
+        let block = gate.clone();
+        let task = runtime.spawn(async move { block.pass(Stops) });
+        while gate.inside().is_empty() {
+            thread::yield_now();
+        }
+        // Expire even the slow deadline and let the lookout sample the empty queue.
+        world.advance(Duration::from_millis(4));
+        world.until_expired();
+        world.until_waiting(1);
+        let first = world.now();
+        let armed = world.advance_to_next();
+        let gap = world.now() - first;
+        gate.open();
+        block_on(task).unwrap();
+        drop(runtime);
+        assert!(
+            armed && gap <= Duration::from_micros(700),
+            "second scan after {gap:?}"
+        );
+    }
+);
+
 // Delivery cannot take the lookout away from the other workers.
 simulate!(
     a_waker_does_not_take_the_watch_along,

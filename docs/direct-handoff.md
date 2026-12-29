@@ -1,5 +1,124 @@
 # Can a single readiness wake skip the queue?
 
+**Inconclusive. Keep the control.** Handoff saved an apparent 7–13% CPU
+on the 5k singles but delayed replies beside a blocked worker on all six
+hosts. Deadlines alone missed the CPU goal. Both checks jobs failed and
+the identical control missed its tolerance on both architectures. Neither
+arm qualifies for adoption. The [follow-up](#confirming-a-stall) changes
+only the prototype and has no Linux timing result yet.
+
+## Results at 875df8a6
+
+[Linux x64](https://github.com/mkusaka/ritsu/actions/runs/52601357229)
+and [ARM64](https://github.com/mkusaka/ritsu/actions/runs/52601365019),
+stable 1.101.0. C = 700 µs (`d65a1fdb`), U = its `@h32` duplicate,
+D = deadlines (`c88214fe`), H = deadlines and handoff (`a52aaa0b`).
+Five paired rounds in each `baseline-lookout-N/lookout.csv`. Ratios are
+medians within host, then across hosts, not ratios of medians. The 5k
+singles all returned 5,000 replies/s. Keep even the noisy hosts.
+
+| Host | CPU/reply U/D/H over C, 64 sockets | Same, 1,000 | Blocked p99 µs C/D/H | Lone child p99 µs C/D/H |
+| --- | --- | --- | --- | --- |
+| x64 1 | 1.005/.976/.873 | .996/.986/.871 | 96.1/120.2/840 | 705/732/732 |
+| x64 2 | **1.087**/1.011/.893 | .994/1.009/.918 | 87.1/107.3/644.6 | 712/739/739 |
+| x64 3 | .995/.962/.850 | 1.003/.980/.865 | 126.2/146.9/874.7 | 709/740/741 |
+| ARM 1 (N1) | **.948**/1.005/.903 | 1.006/.910/.938 | 314.3/484.8/1073 | 752/871/860 |
+| ARM 2 (V3) | 1.004/1.038/.912 | .996/1.039/.925 | 34.1/34.2/1455.4 | 702/708/709 |
+| ARM 3 (V3) | 1.000/1.046/.918 | .998/1.015/.933 | 31.9/36/1290.4 | 702/709/709 |
+
+The ARM models are from `environment.txt`. The **bold** duplicates alone
+break the rule. H also cost 1.044 and 1.039 times Tokio on the 64-socket
+singles. Blocked-worker p99 was 96.1 → 840 µs on x64 and 34.1 → 1,290.4 µs
+on ARM, still below both references (48–49 ms). This is not the lone-child
+probe. In `lookout-counts.md` every watched arm had 499–500 looks and zero
+calls in 500 starts. Idle host medians were zero ms/s for C, U, D and H.
+The largest socket/timer observations in `rescue.txt` were 4.693/3.320 ms
+(rounded up, H only).
+
+<details>
+<summary>Traffic medians and paired ratios (descriptive only)</summary>
+
+CPU in µs/reply, latencies in µs. Each ratio triple is to C/Ritsu/Tokio.
+5k/64 and 5k/1k are the two singles, 20k is `single-20000-64`. Rates
+rounded to the nearest ten replies/s: 20,000 for 20k and `paced-64`,
+5,000 otherwise (paired rate ratios round to 1.000).
+
+| Group, load | Arm | CPU | CPU ratios | p50/p99/p99.9 | p99 ratios |
+| --- | --- | ---: | --- | --- | --- |
+| x64 5k/64 | D | 13.56 | .976/1.113/1.159 | 20.9/31.4/54.7 | .805/.969/.953 |
+| x64 5k/64 | H | 12.04 | .873/.996/1.044 | 20.7/32.4/55.2 | .916/1.056/1.044 |
+| x64 5k/1k | D | 14.84 | .986/1.119/1.182 | 25/35.2/67.3 | .925/1.000/1.035 |
+| x64 5k/1k | H | 13.13 | .871/.989/1.042 | 24.5/36.5/59 | .920/.922/1.048 |
+| x64 20k | D | 12.06 | 1.064/1.062/1.109 | 19.4/35.7/53.6 | 1.147/1.026/1.227 |
+| x64 20k | H | 10.93 | .955/.972/1.002 | 18.9/32.3/52.4 | .942/.956/1.072 |
+| x64 paced-64 | D | 11.28 | .987/1.048/1.030 | 58.8/148.9/234.4 | 1.010/1.012/1.016 |
+| x64 paced-64 | H | 11.20 | .980/1.057/1.026 | 59.3/156.8/313.1 | 1.002/1.018/1.020 |
+| x64 even-paced | D | 16.41 | .980/1.131/1.083 | 35.7/62/91.8 | 1.036/1.081/.926 |
+| x64 even-paced | H | 16.28 | .974/1.129/1.076 | 35.6/62.1/131.1 | 1.018/1.092/.924 |
+| x64 blocked | D | 19.23 | .975/1.530/1.492 | 38.6/120.2/1893 | 1.170/.002/.003 |
+| x64 blocked | H | 18.76 | .947/1.496/1.445 | 40.6/840/3684 | 6.969/.017/.018 |
+| ARM 5k/64 | D | 5.809 | 1.038/1.096/1.183 | 8.4/9.9/11.8 | 1.043/1.054/1.089 |
+| ARM 5k/64 | H | 5.058 | .912/.969/1.039 | 8/9.2/11.2 | 1.000/1.000/1.022 |
+| ARM 5k/1k | D | 6.394 | 1.015/1.066/1.104 | 10/11.7/13.9 | 1.027/1.018/.911 |
+| ARM 5k/1k | H | 5.702 | .933/.945/1.027 | 9.7/11.1/13.9 | .982/.982/.928 |
+| ARM 20k | D | 5.316 | 1.079/1.043/1.115 | 8.1/11.5/25.7 | 1.307/1.058/1.299 |
+| ARM 20k | H | 4.884 | .984/.952/1.013 | 7.9/12.2/13.2 | 1.023/.989/1.023 |
+| ARM paced-64 | D | 4.886 | 1.015/1.090/1.052 | 23.1/61.1/66.6 | 1.020/1.005/1.014 |
+| ARM paced-64 | H | 4.819 | .997/1.028/1.024 | 23.4/57.3/65.7 | .975/.951/1.025 |
+| ARM even-paced | D | 5.918 | .998/1.074/1.098 | 12/20.5/29.1 | 1.050/1.124/.954 |
+| ARM even-paced | H | 5.826 | .996/1.048/1.057 | 11.4/19.2/29.8 | 1.038/1.028/.939 |
+| ARM blocked | D | 7.165 | .999/1.399/1.500 | 12.6/36/1806 | 1.137/.001/.001 |
+| ARM blocked | H | 7.087 | .988/1.391/1.481 | 12.4/1290.4/3979 | 44.806/.027/.026 |
+
+</details>
+
+## Confirming a stall
+
+The [blocker](../perf/baseline/src/bin/server.rs) alternates a 50 ms
+blocking poll with a 50 ms timer. The timer is **queued**, not handed off.
+Its enqueue requests a scan within 700 µs. Once the worker takes it, the
+queue can be empty. The first awake sample alone cannot authorize shard
+assistance. Without another publication the second sample waits **4 ms**.
+D's other worker shortens that wait when it queues socket wakes. H can
+serve a lone edge directly, without publishing. For example, with the
+first scan at 700 µs and a lone peer edge at 1 ms, D can confirm at 1.7 ms,
+H at 4.7 ms. Pending edges on the blocked shard cannot shorten their own
+wait. This is a delay before observation, not loss of the runnable.
+
+The counts support this explanation, not attribution of every slow reply.
+On blocked traffic, H selected .418/.394 direct wakes per reply (x64/ARM).
+D → H publisher locks fell from 2.392 → 1.549 and 2.381 → 1.665; scans
+fell from .177 → .156 and .187 → .175. Assisted event batches stayed
+near .18/.22 per reply and both arms had at most .0002 help moves per
+reply in host medians. On 5k/64, D scanned .250 times per reply on both
+architectures, H about .050.
+
+**Follow-up, not in those runs.** Request a 700 µs confirmation whenever
+an awake worker is not yet classified as stalled. Keep both samples and
+the old movable-work retry. No extra lock or alarm on direct delivery;
+the lookout can take one extra deadline lock per scan and scan more often
+when workers keep moving. A poll with no publication may still wait up to
+the slow interval for its **first** sample, before scheduling delays.
+`RITSU_CHECK_SEED=188 cargo +stable test --locked -p ritsu-core-proto --test hostile_shuttle -- --exact confirm_a_possible_stall_promptly`
+reported `second scan after 4ms` before the change. It now checks ≤700 µs
+on the simulated clock. This tests the arming decision, not OS latency.
+Repeat the paired screen with the new tip before judging p99 or CPU.
+
+## Why checks failed
+
+Both checks jobs used Linux x64. With nightly `543beefeb`, strict provenance,
+seed 0, `--test runtime -- --exact many_tasks_from_inside_and_outside`,
+`09c6cba2` and C passed. D was first to exhaust the shared 30 virtual seconds;
+H and the tip did too. The tip timed out on seeds 0–15. In a diagnostic
+replay at timeout the sleep mask was zero, all four queues held work, no
+application timers existed and the scan was due. Turns advanced from
+44/37/47/43 to 55/50/55/53; all joins and shutdown finished at 34.42 s.
+No socket handoff occurs in this test. Each Miri worker count now gets
+its own watchdog, with the same workload and assertions. This is evidence
+of progress in that execution, not a liveness proof or a retroactive pass.
+
+## Original experiment
+
 Stage 1 only. Compare the [700 µs socket-fix policy](price-of-help.md)
 with deadlines alone and with deadlines plus direct handoff. No shipped change.
 A queue round trip should cost one more worker lock; slower empty scans should
@@ -91,6 +210,16 @@ one original clone per poll. Direct is selections per reply.
 | Busy | C | 1.1719 | 4.0392 / 0 | .0130 | 0 | .8634 / .0130 | .7183 | 0 |
 | Busy | D | 1.1614 | 4.0211 / 2.2028 | .0127 | .0075 | .8314 / .0202 | .7334 | 0 |
 | Busy | H | .8978 | 3.8302 / 1.6491 | .0108 | .0058 | .8911 / .0166 | .8244 | .2677 |
+
+Separate count-only replay of H with confirmation, same commands and
+columns (not paired with the earlier counts):
+
+| Load | Arm | Push | Locks | Scans | Alarm | Wakes | Switches | Direct |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 5k | H + confirmation | .0006 | 4.9769 / .0013 | .0434 | .0003 | 1.9881 / .0441 | 2.3169 | .9995 |
+| 20k | H + confirmation | .0041 | 4.9670 / .0081 | .0150 | .0020 | 1.9814 / .0180 | 2.2250 | .9964 |
+| Five | H + confirmation | .7303 | 4.5900 / 1.4581 | .1380 | .1172 | 1.3139 / .2533 | 1.4595 | .3595 |
+| Busy | H + confirmation | 1.0222 | 3.0741 / 1.8522 | .0120 | .0056 | .4886 / .0177 | .4537 | .1469 |
 
 D did not remove fast scans on singles. H skipped every single enqueue but
 only 30% of burst callbacks. Its extra locks and interrupts could cost more.

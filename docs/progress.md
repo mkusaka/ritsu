@@ -2874,3 +2874,14 @@ cross-targets. No runtime tests ran on those cross-targets locally.
   sleep and rest methods, SC mask observations and a persistent queue
   request. It checks one or two samples, not OS delivery or fairness.
   Does the slow-path lock affect p99 or rescue latency on Linux?
+
+## 2026-12-30 — Direct handoff and the second inspection
+
+- The [six-host screen](direct-handoff.md) is inconclusive. Miri seed 0
+  first exceeded the nested-spawn watchdog at `c88214fe` while workers
+  were advancing. At `18b05bd1` the same workload passed seeds 0–15 with
+  a watchdog per worker count. This tests progress, not fairness.
+- `RITSU_CHECK_SEED=188 cargo +stable test --locked -p ritsu-core-proto --test hostile_shuttle -- --exact confirm_a_possible_stall_promptly`
+  exposed a 4 ms gap after the first awake sample with no queued task.
+  The simulated confirmation now takes at most 700 µs. Will that restore
+  blocked-worker p99 without losing the CPU savings on Linux?
