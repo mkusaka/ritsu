@@ -5,6 +5,7 @@ behavior, use the [specifications](../README.md).
 
 - [Progress, in full](../progress.md). Every entry is historical. The log
   keeps its original path so dated citations and links within it still work.
+- [Worker placement, shutdown and blocking work](runtime.md)
 - [Native waiters, permits and channels](primitives.md)
 - [Retry reservations and conditional service](fair-queue.md)
 - [I/O drivers, transfers and cancellation](io.md)

@@ -2,6 +2,7 @@
 
 For current behavior, start with the specification:
 
+- [Worker placement, admission and shutdown](runtime.md)
 - [Synchronization and channels](primitives.md)
 - [Who can take a channel turn](fair-queue.md)
 - [I/O and cancellation](io.md)
