@@ -1,5 +1,7 @@
 # Ritsu roadmap
 
+What is open today is on the [status page](status.md).
+
 See the [P0 ledger](p0.md) for per-component gaps, dependencies and promotion gates.
 
 Updated 2026-12-26. This plan expands the original five implementation passes
@@ -26,33 +28,30 @@ memory.
 | 2 | One [performance baseline](baseline.md) against Tokio, smol and Go | Done, and CI guards the counts. The HTTP rows of the [optimization list](optimization.md) are done as well, except the accept path |
 | 3 | Prototype started tasks that can move between workers, outside the runtime. A task normally resumes where it was woken, and an idle worker can take it. `spawn_local` serves futures that are not Send | Built, see the [report](task-core-report.md). Its missed limits are measured again, and its conditions are worked on |
 | 3a | [One specification, every check](checking.md): a development crate that derives model, linearizability, Loom, Shuttle, simulation and mutation tests | On main. Types without a specification remain in the list of its gate |
-| 4 | Stage 1: close the gaps of the new core in its own crate, to the [goals of the owner](task-core.md#goals-for-stages-1-and-2). How workers sleep, wake and look after each other comes first, then the proof of shutdown | In progress |
-| 5 | Stage 2: offer it as a second backend behind a feature of `ritsu`, and run all tests and the soak test with both. The default stays | After stage 1 |
-| 6 | Make it the default, or drop it. Then delete the storage types that neither design uses | Owner decides on a new report |
+| 4 | Stage 1: close the gaps of the new core in its own crate, to the [goals of the owner](task-core.md#goals-for-stages-1-and-2). How workers sleep, wake and look after each other comes first, then the proof of shutdown | In progress, with one event queue for each worker. See [status](status.md) |
+| 5 | Stage 2: replace the present core directly, in one range of commits that can be reverted, see the [plan](task-core-stage2.md). No second backend beside it | After the [conditions](task-core.md#conditions-for-replacing-the-present-core) are met. The owner decides |
+| 6 | Delete what only the present core used | With step 5 |
 
-**Storage types for step 6.** No runtime, example or stress program uses these parts of
-[verus-memory](../crates/verus-memory/src/lib.rs), checked at `aa3920a1`. Until the task core is decided, nobody deletes them
-or converts their macros. Each has tests and proofs in its crate, and this user outside it:
+The storage types that no program used are deleted, see the [decision log](decisions.md) and [storage](storage.md). AdmissionDeque serves the
+present core only and goes with it. Arena stays, because JoinSet uses it with both.
 
-| Part | Program in perf |
-| --- | --- |
-| Ring | storage |
-| StealDeque | steal_distance, and a line in [same-code.sh](../scripts/same-code.sh) |
-| BoxQueue | queue |
-| IndexQueue | affinity, affinity_contended, reservation |
-| AtomicSlot | slot_roundtrip |
-| InlineQueue | queue, slot_roundtrip |
-| ConcurrentSlab | storage. ShardedSlab is built on it |
-| ShardedSlab | shards |
-| TimingWheel | wheel, and timer_storage, which [check.sh](../scripts/check.sh) runs |
-| StrongWithWeak | weak |
-| Strong, Weak | None. ConcurrentSlab and StrongWithWeak are built on Strong |
-| `oneshot`, `observed` and their endpoints | None. Tests only, one of them in `ritsu` |
+### Planned and not started
 
-- AdmissionDeque serves the present core only. If the new one becomes the default, it joins this list. Arena stays,
-  because JoinSet uses it with both.
-- Do not delete by file name. `tickets`, which the mailbox uses, shares queue_orders.rs and packed_steps.rs with BoxQueue.
-  Proofs of `ritsu` include proofs/strong.rs, proofs/links.rs and proofs/support/raw_box.rs of this crate.
+What is in work now is on the [status page](status.md). Each row starts when what it waits for is there.
+
+| Work | Waits for | Done when |
+| --- | --- | --- |
+| Single rules of the scheduler taken out, one at a time | The comparison of the new form with two workers | Each rule left has a number or a promise that breaks without it |
+| Paid run with 8 and 12 workers, about $1 | A way to the limit for CPU under a small load | Conditions 1 to 3 are judged by rules fixed before |
+| Proofs of the new form: sleeping, help for a blocked worker, single delivery of events, shutdown | Its rules are settled | On the production code, with wrong rules that are refused. What stays assumed is written down |
+| [Local executor](local-executor-new-core.md) on the new core | The new form on main | A caller can drive its own queue, a blocked poll does not strand its sockets |
+| Time of a task without unsafe code | The same | Within 3% on servers and 10% for spawn and join, or it is dropped with its numbers |
+| Names and features as in `ritsu` | The same | The tests of `ritsu` run on the new core without changes to them |
+| Long [soak](core-soak.md) and [overload](overload.md) with 32 cores, about $0.66 | The version that will replace | No leak, no hang, recovery reported |
+| Replacement of the present core | All of the above, and the owner | See the [plan](task-core-stage2.md) |
+| Limits for tasks, bytes, jobs and time for each connection by default | The replacement, and the result on fair admission | One client cannot use up the server. The owner decides on the defaults |
+| HTTP/2: streams, driver, server that is switched on by hand | Frames and HPACK. The driver also for the replacement | Steps 5 to 7 of the [design](http2-design.md), then its gate against hyper |
+| Soak for 24 hours and more | The replacement | Place and cost are agreed with the owner first |
 
 ### After the task core
 

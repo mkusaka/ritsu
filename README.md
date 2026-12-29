@@ -12,7 +12,7 @@ A Rust async runtime built alongside machine-checked specifications. Experimenta
 **Changing Ritsu**
 
 - [Security policy](SECURITY.md): how to report a vulnerability in private
-- [Design](docs/design.md), [roadmap](docs/plan.md), [decision log](docs/decisions.md) and [engineering log](docs/progress.md)
+- [Status](docs/status.md), [design](docs/design.md), [roadmap](docs/plan.md), [decision log](docs/decisions.md) and [engineering log](docs/progress.md)
 - [Synchronization primitives](docs/primitives.md) and [performance measurements](docs/performance.md)
 
 **Checking the proofs**

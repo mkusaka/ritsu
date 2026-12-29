@@ -1,5 +1,7 @@
 # Reading the Ritsu docs
 
+What is being worked on, open problems and progress: [status](status.md).
+
 For current behavior, start with the specification:
 
 - [Worker placement, admission and shutdown](runtime.md)
