@@ -18,6 +18,7 @@ pub(super) struct Socket {
     writes: usize,
     vectors: usize,
     fail_write: bool,
+    interrupt: bool,
     fail_flush: bool,
 }
 impl Default for Socket {
@@ -34,6 +35,7 @@ impl Default for Socket {
             writes: 0,
             vectors: 0,
             fail_write: false,
+            interrupt: false,
             fail_flush: false,
         }
     }
@@ -90,6 +92,9 @@ impl PollWrite for Socket {
         src: &[u8],
     ) -> Poll<io::Result<usize>> {
         self.writes += 1;
+        if self.interrupt {
+            return Poll::Ready(Err(io::ErrorKind::Interrupted.into()));
+        }
         if self.fail_write {
             return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
         }
@@ -190,6 +195,31 @@ fn d7_fatal_input_keeps_suffix_and_tries_goaway_once() {
     assert_eq!(w.io.reads, 1);
     assert_eq!(w.io.frames().len(), 2);
     assert_eq!(w.io.frames()[1].0, 7);
+}
+
+#[test]
+fn interrupted_write_and_short_final_goaway_keep_the_exact_suffix() {
+    let mut w = Wire::new(Socket::default());
+    let mut s = Streams::new(1);
+    let initial = w.codec.pending().to_vec();
+    w.io.write = 3;
+    assert!(w.write(&mut cx(), &mut s).unwrap());
+    w.io.interrupt = true;
+    assert_eq!(w.write(&mut cx(), &mut s), Err(Error::Cancel));
+    assert_eq!(w.codec.pending(), &initial[3..]);
+    assert_eq!(w.io.out, &initial[..3]);
+    assert_eq!(w.flushed, 0);
+
+    let mut w = Wire::new(Socket::default());
+    assert!(w.write(&mut cx(), &mut s).unwrap());
+    w.io.write = 4;
+    w.fail(&mut cx(), 0, Error::Protocol);
+    let mut expected = initial;
+    expected.extend([0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    assert_eq!([w.io.out.as_slice(), w.codec.pending()].concat(), expected);
+    assert_eq!(w.pending(), 13);
+    w.fail(&mut cx(), 0, Error::Protocol);
+    assert_eq!(w.io.writes, 2);
 }
 
 #[test]

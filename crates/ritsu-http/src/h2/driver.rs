@@ -34,6 +34,18 @@ impl Millis for ritsu::sim::Clock {
     }
 }
 
+impl credit::Flow<Key> for Streams {
+    fn stream(key: Key) -> u32 {
+        key.id()
+    }
+    fn commit(&mut self, key: Key, n: u32, end: bool) -> bool {
+        self.commit(key, n, end)
+    }
+    fn grant(&mut self, key: Option<Key>, force: bool) -> u32 {
+        self.grant_coalesced(key, force)
+    }
+}
+
 struct Stream {
     key: Key,
     mail: Arc<Mail>,
@@ -48,6 +60,19 @@ struct Stream {
     expires: u64,
 }
 impl Stream {
+    fn select<S>(&mut self, wire: &mut Wire<S>, streams: &mut Streams, n: usize) -> Option<bool> {
+        credit::select(
+            &mut wire.codec,
+            &mut wire.payload,
+            &mut wire.selected,
+            streams,
+            (self.key, n),
+            &mut self.command,
+            &mut self.offset,
+        )
+        .expect("reserved stream credit")
+    }
+
     fn load(
         &mut self,
         streams: &mut Streams,
@@ -329,20 +354,26 @@ impl<S: PollRead + PollWrite> Driver<S> {
             return Ok(true);
         }
         self.alternate = false;
-        let n = self
-            .streams
-            .grant_coalesced(None, std::mem::take(&mut self.return_credit));
-        if n != 0 {
-            self.wire.send(8, 0, 0, &n.to_be_bytes());
+        if credit::grant(
+            &mut self.wire.codec,
+            &mut self.wire.selected,
+            &mut self.streams,
+            None,
+            std::mem::take(&mut self.return_credit),
+        ) {
             return Ok(true);
         }
         for _ in 0..self.live.len() {
             self.live.rotate_left(1);
             let s = self.live.front_mut().unwrap();
             let key = s.key;
-            let grant = self.streams.grant_coalesced(Some(key), s.draining);
-            if grant != 0 {
-                self.wire.send(8, 0, key.id(), &grant.to_be_bytes());
+            if credit::grant(
+                &mut self.wire.codec,
+                &mut self.wire.selected,
+                &mut self.streams,
+                Some(key),
+                s.draining,
+            ) {
                 return Ok(true);
             }
             let Some(cmd) = &s.command else { continue };
@@ -351,39 +382,11 @@ impl<S: PollRead + PollWrite> Driver<S> {
             } else {
                 self.streams.writable(key) as usize
             };
-            // Streaming responses can finish with empty DATA even at zero credit.
-            let done = s.offset + n == cmd.bytes.len();
-            let chain = done && !cmd.headers && n >= 256;
-            if (n == 0 && !(cmd.end && cmd.bytes.is_empty()))
-                || (chain && self.wire.pending() != 0)
-                || self.wire.pending() + n > PAGE
-            {
+            let Some(mut terminal) = s.select(&mut self.wire, &mut self.streams, n) else {
                 continue;
-            }
-            let end = done && cmd.end;
-            if !cmd.headers || end {
-                assert!(self
-                    .streams
-                    .commit(key, if cmd.headers { 0 } else { n as u32 }, end));
-            }
-            // Only a complete suffix can move: a window split still needs its owner.
-            if chain {
-                self.wire
-                    .data(key.id(), s.command.take().unwrap(), s.offset);
-            } else {
-                self.wire.send(
-                    u8::from(cmd.headers),
-                    4 * u8::from(cmd.headers) + u8::from(end),
-                    key.id(),
-                    &cmd.bytes[s.offset..s.offset + n],
-                );
-            }
+            };
             s.started = true;
-            s.offset += n;
-            if done {
-                s.command = None;
-                s.offset = 0;
-                let mut terminal = end;
+            if s.command.is_none() {
                 // Rotate after at most head, piece and finish even if a producer refills.
                 let stop = remaining.saturating_sub(2);
                 while !terminal {
@@ -396,15 +399,15 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         || len >= 256
                         || len > self.streams.writable(key)
                         || self.wire.payload.is_some()
-                        || self.wire.pending() + next.bytes.len() > PAGE
                     {
                         break;
                     }
-                    terminal = next.end;
-                    assert!(self.streams.commit(key, len, terminal));
-                    self.wire.send(0, u8::from(terminal), key.id(), &next.bytes);
+                    let Some(end) = s.select(&mut self.wire, &mut self.streams, len as usize)
+                    else {
+                        break;
+                    };
+                    terminal = end;
                     *remaining -= 1;
-                    s.command = None;
                 }
                 if terminal {
                     s.receipt = Some(self.wire.selected);
@@ -418,27 +421,24 @@ impl<S: PollRead + PollWrite> Driver<S> {
         let mut i = 0;
         while i < self.live.len() {
             let s = &mut self.live[i];
-            if let Some(end) = s.receipt {
-                if end <= self.wire.flushed {
-                    s.receipt = None;
-                    let returned = {
-                        let mut state = s.mail.lock();
-                        state.slot.flush();
-                        state.discard();
-                        state.returned
-                    };
-                    s.mail.changed.notify_one();
-                    if let Action::Reset(id, e) = self.streams.cancel(s.key)? {
-                        self.wire.controls.push_back(Action::Reset(id, e));
-                    }
-                    // Built-in replies (including CONNECT's 501) have no child to wake us.
-                    if s.child.is_none() && returned {
-                        self.live.remove(i);
-                        continue;
-                    }
-                    // Keep the abort right and the receipt until return and join.
-                    s.finished = true;
+            if locked::take_covered(&mut s.receipt, self.wire.flushed) {
+                let returned = {
+                    let mut state = s.mail.lock();
+                    state.slot.flush();
+                    state.discard();
+                    state.returned
+                };
+                s.mail.changed.notify_one();
+                if let Action::Reset(id, e) = self.streams.cancel(s.key)? {
+                    self.wire.controls.push_back(Action::Reset(id, e));
                 }
+                // Built-in replies (including CONNECT's 501) have no child to wake us.
+                if s.child.is_none() && returned {
+                    self.live.remove(i);
+                    continue;
+                }
+                // Keep the abort right and the receipt until return and join.
+                s.finished = true;
             }
             i += 1;
         }
