@@ -22,6 +22,15 @@ POOL = [
     ("retry after a response", "if unanswered {\n", "if true {\n"),
 ]
 
+URL = [
+    ("allow a space in the target", "if !bytes[i].is_ascii_graphic() {",
+     "if !bytes[i].is_ascii_graphic() && bytes[i] != 32 {"),
+    ("leave a parent segment on the stack", "if count == 2 {", "if count == 1 {"),
+    ("lose a trailing slash", "if last {\n", "if false {\n"),
+    ("discard an ordinary segment", "0 => kept.push(segment),", "0 => (),"),
+]
+
 if __name__ == "__main__":
     refuse("crates/ritsu-http", "src/client_steps.rs", "proofs/client.rs", WRONG)
     refuse("crates/ritsu-http", "src/pool_steps.rs", "proofs/pool.rs", POOL)
+    refuse("crates/ritsu-http", "src/url_steps.rs", "proofs/url.rs", URL)
