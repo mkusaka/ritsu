@@ -9,6 +9,7 @@ use ritsu_http_proto::{
     },
     BodyLength, Headers, Method, Status,
 };
+use std::borrow::Cow;
 use std::sync::{
     atomic::{
         AtomicBool, AtomicUsize,
@@ -132,24 +133,44 @@ impl Drop for Charge {
     }
 }
 
+pub(crate) enum Piece<'a> {
+    Copy(&'a [u8]),
+    Keep(Cow<'static, [u8]>),
+}
+impl AsRef<[u8]> for Piece<'_> {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::Copy(b) => b,
+            Self::Keep(b) => b,
+        }
+    }
+}
+
 pub(super) struct Command {
     pub headers: bool,
     pub end: bool,
-    pub bytes: Box<[u8]>,
+    pub bytes: Cow<'static, [u8]>,
     _charge: Option<Charge>,
 }
 impl Command {
     pub fn new(b: &Arc<Budget>, headers: bool, end: bool, data: &[u8]) -> Result<Self, ()> {
+        Self::piece(b, headers, end, Piece::Copy(data))
+    }
+    fn piece(b: &Arc<Budget>, headers: bool, end: bool, data: Piece<'_>) -> Result<Self, ()> {
+        let len = data.as_ref().len();
         // An empty END_STREAM still needs a receipt but retains no payload.
-        let charge = if data.is_empty() {
+        let charge = if len == 0 {
             None
         } else {
-            Some(b.reserve(data.len(), true).ok_or(())?)
+            Some(b.reserve(len, true).ok_or(())?)
         };
         Ok(Self {
             headers,
             end,
-            bytes: data.into(),
+            bytes: match data {
+                Piece::Copy(b) => Cow::Owned(b.to_vec()),
+                Piece::Keep(b) => b,
+            },
             _charge: charge,
         })
     }
@@ -338,6 +359,37 @@ impl Endpoint {
         self.mail.lock().trailers.clone()
     }
     pub(crate) async fn send(&self, headers: bool, end: bool, data: &[u8]) -> Result<(), ()> {
+        self.send_piece(headers, end, Piece::Copy(data)).await
+    }
+    pub(crate) async fn body(&self, data: Piece<'_>, end: bool) -> Result<(), ()> {
+        let len = data.as_ref().len();
+        if let Piece::Keep(Cow::Borrowed(bytes)) = data {
+            for (i, chunk) in bytes.chunks(PAGE).enumerate() {
+                self.send_piece(
+                    false,
+                    end && (i + 1) * PAGE >= len,
+                    Piece::Keep(Cow::Borrowed(chunk)),
+                )
+                .await?;
+            }
+        } else if len > PAGE {
+            // A single pending suffix must not pin an unbounded application allocation.
+            for (i, chunk) in data.as_ref().chunks(PAGE).enumerate() {
+                self.send(false, end && (i + 1) * PAGE >= len, chunk)
+                    .await?;
+            }
+        } else if len != 0 {
+            let piece = match data {
+                Piece::Keep(Cow::Owned(v)) if v.capacity() != len => {
+                    Piece::Keep(Cow::Owned(v.into_boxed_slice().into_vec()))
+                }
+                other => other,
+            };
+            self.send_piece(false, end, piece).await?;
+        }
+        Ok(())
+    }
+    async fn send_piece(&self, headers: bool, end: bool, data: Piece<'_>) -> Result<(), ()> {
         // Failure after a previous chunk is just as terminal as cancellation.
         let pending = Pending(&self.mail);
         loop {
@@ -348,16 +400,17 @@ impl Endpoint {
                 }
                 // Include the driver's active piece and the terminal slot in the old 32 KiB cap.
                 let queued: usize = state.queue.iter().flatten().map(|c| c.bytes.len()).sum();
-                if state.active + queued + data.len() <= 2 * PAGE {
+                if state.active + queued + data.as_ref().len() <= 2 * PAGE
+                    && (end || state.queue[1].is_none())
+                {
+                    let command = Command::piece(&self.mail.budget, headers, end, data)?;
                     if end {
-                        let command = Command::new(&self.mail.budget, headers, true, data)?;
                         state.slot.publish(command).map_err(|_| ())?;
-                        break;
+                    } else {
+                        let index = usize::from(state.queue[0].is_some());
+                        state.queue[index] = Some(command);
                     }
-                    if let Some(space) = state.queue.iter_mut().find(|c| c.is_none()) {
-                        *space = Some(Command::new(&self.mail.budget, headers, false, data)?);
-                        break;
-                    }
+                    break;
                 }
                 state.waiting = true;
             }
@@ -392,18 +445,12 @@ impl Endpoint {
         let first = block(Some((r.status, Some(r.body.len() as u64))), &r.headers)?;
         let last = block(None, &trailers)?;
         encoded.shrink(first.capacity() + last.capacity());
-        let body = if head { &[][..] } else { &r.body[..] };
+        let body = if head { Vec::new() } else { r.body };
         self.started = true;
         self.send(true, body.is_empty() && last.is_empty(), &first)
             .await?;
-        for (i, chunk) in body.chunks(PAGE).enumerate() {
-            self.send(
-                false,
-                (i + 1) * PAGE >= body.len() && last.is_empty(),
-                chunk,
-            )
+        self.body(Piece::Keep(Cow::Owned(body)), last.is_empty())
             .await?;
-        }
         if !last.is_empty() {
             self.send(true, true, &last).await?;
         }

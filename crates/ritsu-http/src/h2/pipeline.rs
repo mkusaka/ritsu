@@ -439,6 +439,49 @@ fn active_and_terminal_pieces_share_the_same_32k_limit() {
 }
 
 #[test]
+fn owned_data_keeps_the_exact_suffix_through_short_writes_and_reset() {
+    for reset in [false, true] {
+        let (_rt, mut d, mut x, _) = replay(PAGE as u32);
+        x.started = true;
+        let bytes: Vec<_> = (0..PAGE).map(|n| n as u8).collect();
+        let ptr = bytes.as_ptr();
+        let mut end = Box::pin(x.body(Piece::Keep(bytes.into()), true));
+        assert!(end.as_mut().poll(&mut cx()).is_pending());
+        let h = Arc::new(hang);
+        let mut sent = 0;
+        for n in [0, 4, 0, 137, 0, 8192] {
+            d.wire.io.write = n;
+            d.turn(&mut cx(), 0, &h).unwrap();
+            sent += n;
+            let (cmd, pos) = d.wire.payload.as_ref().unwrap();
+            assert_eq!(cmd.bytes.as_ptr(), ptr);
+            assert_eq!(*pos, sent.saturating_sub(9));
+            assert_eq!(d.wire.pending(), PAGE + 9 - sent);
+            assert_eq!(d.budget.output.load(Relaxed), PAGE);
+            assert!(end.as_mut().poll(&mut cx()).is_pending());
+        }
+        if reset {
+            d.wire.io.frame(3, 0, 1, &8u32.to_be_bytes());
+        }
+        d.wire.io.write = PAGE;
+        d.wire.io.flush = false;
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(d.budget.output.load(Relaxed), 0);
+        let expected: Vec<_> = (0..PAGE).map(|n| n as u8).collect();
+        assert_eq!(d.wire.io.frames(), [(0, 1, 1, &expected[..])]);
+        if !reset {
+            assert!(end.as_mut().poll(&mut cx()).is_pending());
+            d.wire.io.flush = true;
+            d.turn(&mut cx(), 0, &h).unwrap();
+        }
+        assert_eq!(
+            end.as_mut().poll(&mut cx()),
+            Poll::Ready(if reset { Err(()) } else { Ok(()) })
+        );
+    }
+}
+
+#[test]
 fn serial_response_counts() {
     for size in [64, MIB] {
         let (_rt, mut d, mut x, server) = replay(MIB as u32);
@@ -475,11 +518,11 @@ fn serial_response_counts() {
             assert_eq!(*frame, (0, 0, 1, bytes));
         }
         assert_eq!(*frames.last().unwrap(), (0, 1, 1, &[][..]));
+        let vectors = d.wire.io.vectors;
+        assert_eq!(vectors, size / PAGE);
         eprintln!(
-            "size={size} writes={} waits={waits} payload_boxes={} body_copy_bytes={}",
-            d.wire.io.writes,
-            frames.len() - 1,
-            2 * size
+            "size={size} writes={} waits={waits} vectors={vectors}",
+            d.wire.io.writes
         );
         assert_eq!(d.budget.output.load(Relaxed), 0);
         drop((x, d));

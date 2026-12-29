@@ -3,7 +3,7 @@
 use crate::{
     h2::{
         driver::Driver,
-        mail::{block, Budget, Endpoint, Server, CHUNK},
+        mail::{block, Budget, Endpoint, Piece, Server, CHUNK},
     },
     proto::{Framing, Headers, Method, Status, Version},
     serve::accept_loop,
@@ -277,20 +277,29 @@ impl RequestExchange {
     /// Accept a piece in order, waiting for bounded output space. HEAD discards data.
     /// H2 can report a later failure on another send or finish. Never retry a cancelled write.
     pub async fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.write_piece(Piece::Copy(data)).await
+    }
+    /// Like `write`, but H2 can retain static slices and owned vectors up to
+    /// 16 KiB without copying. Larger vectors are copied in bounded pieces.
+    pub async fn write_owned(
+        &mut self,
+        data: std::borrow::Cow<'static, [u8]>,
+    ) -> Result<(), Error> {
+        self.write_piece(Piece::Keep(data)).await
+    }
+    async fn write_piece(&mut self, data: Piece<'_>) -> Result<(), Error> {
         if !self.streaming {
             return Err(Error::InvalidState("not streaming"));
         }
         match &mut self.side {
-            Side::One(x) => x.write(data).await?,
+            Side::One(x) => x.write(data.as_ref()).await?,
             Side::Two(x) if x.request.method != Method::Head => {
                 if let Some(left) = &mut self.left {
                     *left = left
-                        .checked_sub(data.len() as u64)
+                        .checked_sub(data.as_ref().len() as u64)
                         .ok_or(Error::InvalidState("response too long"))?;
                 }
-                for piece in data.chunks(crate::h2::PAGE) {
-                    x.send(false, false, piece).await.map_err(failed)?;
-                }
+                x.body(data, false).await.map_err(failed)?;
             }
             _ => (),
         }

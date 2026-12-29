@@ -16,13 +16,14 @@ mod slot;
 #[cfg(test)]
 mod tests;
 
-pub(crate) const PAGE: usize = 16384;
+const PAGE: usize = 16384;
 const FULL: Error = Error::EnhanceYourCalm;
 
 struct Wire<S> {
     io: S,
     state: PollState,
     codec: Codec,
+    payload: Option<(mail::Command, usize)>,
     buf: Box<[u8]>,
     pos: usize,
     end: usize,
@@ -45,6 +46,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
             state: PollState::new(),
             selected: codec.pending().len() as u64,
             codec,
+            payload: None,
             buf: vec![0; PAGE].into_boxed_slice(),
             pos: 0,
             end: 0,
@@ -134,21 +136,68 @@ impl<S: PollRead + PollWrite> Wire<S> {
         true
     }
 
+    fn pending(&self) -> usize {
+        self.codec.pending().len()
+            + self
+                .payload
+                .as_ref()
+                .map_or(0, |(c, pos)| c.bytes.len() - pos)
+    }
+
+    fn data(&mut self, id: u32, cmd: mail::Command, offset: usize) {
+        let len = cmd.bytes.len() - offset;
+        self.codec
+            .data_prefix(id, cmd.end, len)
+            .expect("reserved DATA");
+        self.selected += 9 + len as u64;
+        self.payload = Some((cmd, offset));
+    }
+
+    fn attempt(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<usize>> {
+        use std::io::IoSlice;
+        let prefix = self.codec.pending();
+        let result = if let Some((cmd, offset)) = &self.payload {
+            let data = &cmd.bytes[*offset..];
+            if prefix.is_empty() {
+                self.io.poll_write(&mut self.state, cx, data)
+            } else {
+                self.io.poll_write_vectored(
+                    &mut self.state,
+                    cx,
+                    &[IoSlice::new(prefix), IoSlice::new(data)],
+                )
+            }
+        } else {
+            self.io.poll_write(&mut self.state, cx, prefix)
+        };
+        if let Poll::Ready(Ok(n)) = result {
+            let header = n.min(prefix.len());
+            assert!(self.codec.advance(header));
+            if n > header {
+                let (cmd, pos) = self.payload.as_mut().expect("over-reported write");
+                assert!(n - header <= cmd.bytes.len() - *pos);
+                *pos += n - header;
+                if *pos == cmd.bytes.len() {
+                    self.payload = None;
+                }
+            }
+        }
+        result
+    }
+
     // One transport attempt. Never retry Pending in a loop or infer progress from readiness.
     fn write(&mut self, cx: &mut Context<'_>, streams: &mut Streams) -> Result<bool, Error> {
-        let pending = self.codec.pending();
-        if pending.is_empty() {
+        if self.pending() == 0 {
             return Ok(false);
         }
         streams.written(0, true);
-        match self.io.poll_write(&mut self.state, cx, pending) {
+        match self.attempt(cx) {
             Poll::Pending => Ok(false),
             Poll::Ready(Ok(0) | Err(_)) => Err(Error::Cancel),
             Poll::Ready(Ok(n)) => {
-                assert!(self.codec.advance(n));
                 self.dirty = true;
                 streams.written(n as u32, true);
-                if self.initial && self.codec.pending().is_empty() {
+                if self.initial && self.pending() == 0 {
                     self.initial = false;
                     streams.settings_written();
                 }
@@ -163,13 +212,13 @@ impl<S: PollRead + PollWrite> Wire<S> {
         streams: &mut Streams,
         more: bool,
     ) -> Result<(), Error> {
-        let partial = !self.codec.pending().is_empty();
+        let partial = self.pending() != 0;
         if self.dirty {
             match self.io.poll_flush(&mut self.state, cx) {
                 Poll::Pending => return Ok(()),
                 Poll::Ready(Err(_)) => return Err(Error::Cancel),
                 Poll::Ready(Ok(())) => {
-                    self.flushed = self.selected - self.codec.pending().len() as u64;
+                    self.flushed = self.selected - self.pending() as u64;
                     self.dirty = false;
                 }
             }
@@ -210,15 +259,10 @@ impl<S: PollRead + PollWrite> Wire<S> {
             return;
         }
         // Give the committed suffix one chance. Never splice GOAWAY into it.
-        if !self.codec.pending().is_empty() {
-            if let Poll::Ready(Ok(n)) =
-                self.io
-                    .poll_write(&mut self.state, cx, self.codec.pending())
-            {
-                assert!(self.codec.advance(n));
-            }
+        if self.pending() != 0 {
+            let _ = self.attempt(cx);
         }
-        if self.codec.pending().is_empty() {
+        if self.pending() == 0 {
             self.goaway(last, e);
             let _ = self
                 .io

@@ -10,7 +10,7 @@ description = "HTTP/1.1 server and client over Ritsu byte streams"
 # Only for this crate's tests with exact timing.
 test-clock = ["ritsu/test-clock"]
 # Experimental server API, not covered by compatibility guarantees.
-unstable-h2 = []
+unstable-h2 = ["ritsu-http-proto/unstable-h2"]
 
 [[example]]
 name = "requests"
@@ -22,6 +22,7 @@ ritsu = { path = "../ritsu" }
 ritsu-http-proto = { path = "../ritsu-http-proto" }
 
 [dev-dependencies]
+ritsu-http-proto = { path = "../ritsu-http-proto", features = ["unstable-h2"] }
 # Generated inputs with shrinking, for tests only.
 proptest = { version = "1", default-features = false, features = ["std"] }
 

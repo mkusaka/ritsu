@@ -96,7 +96,7 @@ async fn native_reply(mut x: RequestExchange) -> std::result::Result<(), ritsu_h
         .await?;
     while output > 0 {
         let n = output.min(CHUNK.len());
-        x.write(&CHUNK[..n]).await?;
+        x.write_owned(std::borrow::Cow::Borrowed(&CHUNK[..n])).await?;
         output -= n;
     }
     x.finish().await

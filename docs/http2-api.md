@@ -141,6 +141,23 @@ The cost is an explicit finish and runtime checks for invalid call order.
   replies normally become 500; errors after commitment can truncate. Unlike
   H1, H2 does not implicitly finish an unfinished streaming response on return.
 
+### Bulk bodies
+
+Proposal under `unstable-h2`: `write_owned(Cow<'static, [u8]>)` has the same
+length checks, cancellation and flush contract as `write`. A static slice
+can be split without copying. An owned vector of at most 16 KiB (including
+one supplied to `respond`) can move as a unit. Spare capacity is trimmed.
+Larger vectors and ordinary borrows are copied into bounded commands, not
+shared by reference: cancellation must not leave a large allocation behind
+one pending byte. H1 still uses its existing writer.
+
+Keep small DATA in the gathered batch. For a complete suffix of at least
+256 bytes the wire owns the command until accepted, including across a reset.
+Submit the header and body together, advancing by the reported count even if
+it stops inside either slice. A partial window grant can still copy a prefix;
+the stream keeps the original until the remainder is selected. Only a flush
+through the terminal offset completes the receipt.
+
 ### Acceptance experiment
 
 Against one flush per frame, predict one transport write and one handler

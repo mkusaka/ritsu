@@ -6,6 +6,9 @@ license = "MIT OR Apache-2.0"
 publish = false
 description = "HTTP/1.1 parser and encoder without I/O, shared by ritsu-http and ritsu-ws"
 
+[features]
+unstable-h2 = []
+
 [dev-dependencies]
 # Generated inputs with shrinking, for tests only.
 proptest = { version = "1", default-features = false, features = ["std"] }

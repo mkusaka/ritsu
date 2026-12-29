@@ -440,6 +440,18 @@ impl Codec {
         self.commit(ty, flags, stream, data)
     }
 
+    /// Commit just the header of unpadded DATA. The caller must finish the
+    /// exact payload after this prefix before selecting any further output.
+    #[cfg(feature = "unstable-h2")]
+    pub fn data_prefix(&mut self, stream: u32, end: bool, len: usize) -> Result<(), SendError> {
+        if len > self.peer.max_frame_size {
+            return Err(SendError::Invalid);
+        }
+        self.send(0, u8::from(end), stream, &[])?;
+        self.output[..3].copy_from_slice(&(len as u32).to_be_bytes()[1..]);
+        Ok(())
+    }
+
     /// Add a frame to an unstarted batch, never to a partial write or local SETTINGS.
     /// As for `send`, the caller owns stream order and flow control.
     pub fn append(&mut self, ty: u8, flags: u8, stream: u32, data: &[u8]) -> Result<(), SendError> {

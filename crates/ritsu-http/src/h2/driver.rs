@@ -331,24 +331,32 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 self.streams.writable(key) as usize
             };
             // Streaming responses can finish with empty DATA even at zero credit.
+            let done = s.offset + n == cmd.bytes.len();
+            let chain = done && !cmd.headers && n >= 256;
             if (n == 0 && !(cmd.end && cmd.bytes.is_empty()))
-                || self.wire.codec.pending().len() + n > PAGE
+                || (chain && self.wire.pending() != 0)
+                || self.wire.pending() + n > PAGE
             {
                 continue;
             }
-            let done = s.offset + n == cmd.bytes.len();
             let end = done && cmd.end;
             if !cmd.headers || end {
                 assert!(self
                     .streams
                     .commit(key, if cmd.headers { 0 } else { n as u32 }, end));
             }
-            self.wire.send(
-                u8::from(cmd.headers),
-                4 * u8::from(cmd.headers) + u8::from(end),
-                key.id(),
-                &cmd.bytes[s.offset..s.offset + n],
-            );
+            // Only a complete suffix can move: a window split still needs its owner.
+            if chain {
+                self.wire
+                    .data(key.id(), s.command.take().unwrap(), s.offset);
+            } else {
+                self.wire.send(
+                    u8::from(cmd.headers),
+                    4 * u8::from(cmd.headers) + u8::from(end),
+                    key.id(),
+                    &cmd.bytes[s.offset..s.offset + n],
+                );
+            }
             s.started = true;
             s.offset += n;
             if done {
@@ -364,8 +372,10 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     let len = next.bytes.len() as u32;
                     if *remaining == stop
                         || next.headers
+                        || len >= 256
                         || len > self.streams.writable(key)
-                        || self.wire.codec.pending().len() + next.bytes.len() > PAGE
+                        || self.wire.payload.is_some()
+                        || self.wire.pending() + next.bytes.len() > PAGE
                     {
                         break;
                     }
@@ -436,7 +446,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         let mut bytes = 0;
         let mut remaining = 32;
         while remaining != 0 {
-            if self.wire.codec.pending().is_empty() {
+            if self.wire.pending() == 0 {
                 if !self.select(&mut remaining)? {
                     break;
                 }
@@ -444,7 +454,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 while remaining != 0
                     && self.live.len() > 1
                     && self.wire.controls.is_empty()
-                    && self.wire.codec.pending().len() <= PAGE - CHUNK
+                    && self.wire.payload.is_none()
+                    && self.wire.pending() <= PAGE - CHUNK
                 {
                     if !self.select(&mut remaining)? {
                         break;
@@ -453,11 +464,11 @@ impl<S: PollRead + PollWrite> Driver<S> {
             } else {
                 remaining -= 1;
             }
-            bytes += self.wire.codec.pending().len();
+            bytes += self.wire.pending();
             if !self.wire.write(cx, &mut self.streams)? {
                 break;
             }
-            if bytes >= 80 * 1024 || remaining == 0 || !self.wire.codec.pending().is_empty() {
+            if bytes >= 80 * 1024 || remaining == 0 || self.wire.pending() != 0 {
                 again = true;
                 break;
             }
@@ -514,7 +525,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 && self.goaway.is_none()
                 && self.wire.controls.is_empty()
                 && !self.wire.dirty
-                && self.wire.codec.pending().is_empty()
+                && self.wire.pending() == 0
             {
                 break Ok(());
             }
