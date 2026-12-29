@@ -6,7 +6,7 @@
 use crate::{utf8::Utf8, CloseCode, CloseFrame, Message};
 use std::fmt;
 
-mod rules;
+pub(crate) mod rules;
 use rules::Frame;
 pub use rules::{EncodeError, Encoder, Opcode, ProtocolError, Role, MAX_CONTROL_PAYLOAD};
 
@@ -241,12 +241,9 @@ impl Decoder {
 }
 
 fn parse_close(payload: &[u8]) -> Result<Option<CloseFrame>, ProtocolError> {
-    let (code, reason) = match payload {
-        [] => return Ok(None),
-        [_] => return Err(ProtocolError::TruncatedCloseCode),
-        [a, b, reason @ ..] => (u16::from_be_bytes([*a, *b]), reason),
+    let Some((known, reason)) = rules::close_prefix(payload)? else {
+        return Ok(None);
     };
-    let known = CloseCode::new(code).ok_or(ProtocolError::InvalidCloseCode(code))?;
     let reason = std::str::from_utf8(reason).map_err(|_| ProtocolError::InvalidUtf8)?;
     CloseFrame::new(known, reason)
         .map(Some)

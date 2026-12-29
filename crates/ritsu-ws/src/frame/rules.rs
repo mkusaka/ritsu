@@ -34,7 +34,7 @@ impl Opcode {
     #[cfg_attr(verus_only, verus_spec(r => ensures r == match self {
         Self::Continuation => 0u8, Self::Text => 1u8, Self::Binary => 2u8,
         Self::Close => 8u8, Self::Ping => 9u8, Self::Pong => 10u8,
-    }))]
+    }, no_unwind))]
     pub(super) fn bits(self) -> u8 {
         match self {
             Self::Continuation => 0x0,
@@ -47,9 +47,91 @@ impl Opcode {
     }
 
     /// Whether this is a close, ping or pong.
-    #[cfg_attr(verus_only, verus_spec(r => ensures r == (self == Self::Close || self == Self::Ping || self == Self::Pong)))]
+    #[cfg_attr(verus_only, verus_spec(r => ensures r == (self == Self::Close || self == Self::Ping || self == Self::Pong), no_unwind))]
     pub fn is_control(self) -> bool {
         matches!(self, Self::Close | Self::Ping | Self::Pong)
+    }
+}
+
+/// A close status code that may appear on the wire.
+#[cfg_attr(verus_only, verus_verify)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CloseCode(u16);
+
+#[cfg(verus_only)]
+verus! {
+impl CloseCode {
+    pub closed spec fn wire(self) -> u16 { self.0 }
+}
+}
+
+impl CloseCode {
+    /// The purpose of the connection is fulfilled.
+    pub const NORMAL: Self = Self(1000);
+    /// The endpoint goes away, for example a server that shuts down.
+    pub const GOING_AWAY: Self = Self(1001);
+    /// A violation of the protocol.
+    pub const PROTOCOL: Self = Self(1002);
+    /// A kind of data that the endpoint cannot accept.
+    pub const UNSUPPORTED: Self = Self(1003);
+    /// Data that does not match its type, such as text that is not UTF-8.
+    pub const INVALID_DATA: Self = Self(1007);
+    /// A violation of the policy of the endpoint.
+    pub const POLICY: Self = Self(1008);
+    /// A message beyond the limit of the endpoint.
+    pub const TOO_BIG: Self = Self(1009);
+    /// The server hit an unexpected condition.
+    pub const INTERNAL: Self = Self(1011);
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl CloseCode {
+    /// Accept registered codes (1000 to 1003 and 1007 to 1014) and the ranges
+    /// for libraries and applications (3000 to 4999). Codes that only report a
+    /// local condition, such as 1005 and 1006, are refused.
+    #[cfg_attr(verus_only, verus_spec(r => ensures
+        r.is_some() == (1000 <= code <= 1003 || 1007 <= code <= 1014 || 3000 <= code <= 4999),
+        r.is_some() ==> r.unwrap().wire() == code,
+        no_unwind
+    ))]
+    pub fn new(code: u16) -> Option<Self> {
+        if matches!(code, 1000..=1003 | 1007..=1014 | 3000..=4999) {
+            Some(Self(code))
+        } else {
+            None
+        }
+    }
+
+    /// The number on the wire.
+    #[cfg_attr(verus_only, verus_spec(r => ensures r == self.wire()))]
+    pub fn get(self) -> u16 {
+        self.0
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(r => ensures
+    (r == Ok(None::<(CloseCode, &[u8])>)) == (payload.len() == 0),
+    payload.len() == 1 ==> r == Err::<Option<(CloseCode, &[u8])>, ProtocolError>(ProtocolError::TruncatedCloseCode),
+    payload.len() >= 2 ==> ({
+        let n = payload@[0] * 256 + payload@[1];
+        &&& r.is_ok() == (1000 <= n <= 1003 || 1007 <= n <= 1014 || 3000 <= n <= 4999)
+        &&& r.is_ok() ==> r.unwrap().is_some() && r.unwrap().unwrap().0.wire() == n &&
+            r.unwrap().unwrap().1@ == payload@.skip(2)
+        &&& r.is_err() ==> r.unwrap_err() == ProtocolError::InvalidCloseCode(n as u16)
+    }),
+    no_unwind
+))]
+pub(super) fn close_prefix(payload: &[u8]) -> Result<Option<(CloseCode, &[u8])>, ProtocolError> {
+    if payload.is_empty() {
+        return Ok(None);
+    }
+    if payload.len() == 1 {
+        return Err(ProtocolError::TruncatedCloseCode);
+    }
+    let code = payload[0] as u16 * 256 + payload[1] as u16;
+    match CloseCode::new(code) {
+        Some(known) => Ok(Some((known, payload.split_at(2).1))),
+        None => Err(ProtocolError::InvalidCloseCode(code)),
     }
 }
 
@@ -119,6 +201,7 @@ impl Encoder {
                 Opcode::Close => 8u8, Opcode::Ping => 9u8, Opcode::Pong => 10u8,
             })
         }),
+        no_unwind
     ))]
     pub(super) fn begin(
         &mut self,
@@ -199,7 +282,7 @@ pub enum ProtocolError {
         0 => Opcode::Continuation, 1 => Opcode::Text, 2 => Opcode::Binary,
         8 => Opcode::Close, 9 => Opcode::Ping, _ => Opcode::Pong,
     }
-})))]
+}), no_unwind))]
 pub(super) fn start(first: u8, open: bool) -> Result<(bool, Opcode), ProtocolError> {
     let fin = first & 0x80 != 0;
     if first & 0x70 != 0 {
@@ -228,7 +311,7 @@ pub(super) fn start(first: u8, open: bool) -> Result<(bool, Opcode), ProtocolErr
     &&& r.is_ok() == ((second & 128u8 != 0) == (role == Role::Server) && (!control || n <= 125))
     &&& r.is_ok() ==> r.unwrap().0 == (role == Role::Server) && r.unwrap().1 == n &&
         r.unwrap().2 == (if n == 126 { 4usize } else if n == 127 { 10 } else { 2 })
-})))]
+}), no_unwind))]
 fn layout(second: u8, role: Role, opcode: Opcode) -> Result<(bool, u8, usize), ProtocolError> {
     let masked = second & 0x80 != 0;
     match (role, masked) {
@@ -258,6 +341,7 @@ fn layout(second: u8, role: Role, opcode: Opcode) -> Result<(bool, u8, usize), P
             (control || (length <= max_frame && total <= max_message)))
         &&& r.is_ok() ==> r.unwrap() == length
     }),
+    no_unwind
 ))]
 fn admit(
     short: u8,
@@ -307,6 +391,7 @@ pub(super) struct Frame {
     ensures *final(received) == *old(received) + count, *final(received) <= length,
         *final(used) == *old(used) + count, *final(used) <= available,
         *final(received) == length || *final(used) == available,
+    no_unwind
 ))]
 pub(super) fn consume(
     received: &mut usize,
@@ -314,7 +399,13 @@ pub(super) fn consume(
     used: &mut usize,
     available: usize,
 ) -> usize {
-    let count = (length - *received).min(available - *used);
+    let remaining = length - *received;
+    let offered = available - *used;
+    let count = if remaining < offered {
+        remaining
+    } else {
+        offered
+    };
     *received += count;
     *used += count;
     count
@@ -360,7 +451,12 @@ verus! {
             &&& code == 1 || code == 2 ==> *final(size) == f.length
             &&& control ==> *final(size) == *old(size)
         }),
+    no_unwind
 ))]
+#[expect(
+    clippy::question_mark,
+    reason = "FromResidual lacks the no_unwind guarantee checked here"
+)]
 fn header(
     h: &[u8; 14],
     filled: usize,
@@ -370,11 +466,17 @@ fn header(
     max_frame: usize,
     max_message: usize,
 ) -> Result<Option<Frame>, ProtocolError> {
-    let (fin, opcode) = start(h[0], open)?;
+    let (fin, opcode) = match start(h[0], open) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
     if filled == 1 {
         return Ok(None);
     }
-    let (masked, short, key_at) = layout(h[1], role, opcode)?;
+    let (masked, short, key_at) = match layout(h[1], role, opcode) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
     if filled < key_at {
         return Ok(None);
     }
@@ -391,7 +493,10 @@ fn header(
             i += 1;
         }
     }
-    let length = admit(short, length, opcode, *size, max_frame, max_message)?;
+    let length = match admit(short, length, opcode, *size, max_frame, max_message) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
     let end = key_at + if masked { 4 } else { 0 };
     if filled < end {
         return Ok(None);
@@ -436,6 +541,7 @@ fn header(
                     f.fin && f.length <= 125 && *final(size) == *old(size)
             })
         }),
+    no_unwind
 ))]
 pub(super) fn read_header(
     input: &[u8],
@@ -465,8 +571,10 @@ pub(super) fn read_header(
             assert(input@.take(n as int) =~= input@.take(n - 1).push(input@[n - 1]));
             assert(prefix.push(input@[n - 1]) =~= old(h)@.take(*old(filled) as int) + input@.take(n as int));
         }
-        if let Some(frame) = header(h, *filled, role, open, size, limits.0, limits.1)? {
-            return Ok((n, Some(frame)));
+        match header(h, *filled, role, open, size, limits.0, limits.1) {
+            Ok(Some(frame)) => return Ok((n, Some(frame))),
+            Ok(None) => {}
+            Err(error) => return Err(error),
         }
     }
     Ok((n, None))
