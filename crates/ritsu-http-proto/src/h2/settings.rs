@@ -1,0 +1,87 @@
+//! RFC 9113 §6.5. The sender's constraints are directional: a peer frame
+//! limit constrains our output, never our input.
+use super::frame::Error;
+
+pub(super) const INITIAL: usize = 16_384;
+pub(super) const MAX: usize = 0xff_ffff;
+pub(super) const ENTRIES: usize = 32;
+
+/// Effective client settings. An absent bound means no advertised limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Peer {
+    /// HPACK encoder table ceiling, not a request to allocate.
+    pub header_table_size: u32,
+    /// Whether pushes are permitted (this server never pushes).
+    pub enable_push: bool,
+    /// Concurrent server-initiated streams.
+    pub max_concurrent_streams: Option<u32>,
+    /// Initial send credit for each stream.
+    pub initial_window_size: u32,
+    /// Maximum outgoing payload in bytes.
+    pub max_frame_size: usize,
+    /// Advisory limit on uncompressed fields.
+    pub max_header_list_size: Option<u32>,
+    /// RFC 9218 §2.1, fixed after the initial settings.
+    pub no_rfc7540_priorities: bool,
+}
+
+impl Default for Peer {
+    fn default() -> Self {
+        Self {
+            header_table_size: 4096,
+            enable_push: true,
+            max_concurrent_streams: None,
+            initial_window_size: 65535,
+            max_frame_size: INITIAL,
+            max_header_list_size: None,
+            no_rfc7540_priorities: false,
+        }
+    }
+}
+
+/// One validated SETTINGS payload. Replay every entry, including duplicates,
+/// before scheduling its ACK. In particular, apply each change to active
+/// stream windows, checking for overflow at every intermediate value.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Changes<'a> {
+    /// State immediately before this frame.
+    pub before: Peer,
+    raw: &'a [u8],
+}
+
+impl Changes<'_> {
+    /// Identifier and value pairs in wire order. Ignore unrecognized IDs.
+    pub fn entries(&self) -> impl Iterator<Item = (u16, u32)> + '_ {
+        self.raw.as_chunks::<6>().0.iter().map(|b| {
+            (
+                u16::from_be_bytes([b[0], b[1]]),
+                u32::from_be_bytes([b[2], b[3], b[4], b[5]]),
+            )
+        })
+    }
+}
+
+pub(super) fn apply<'a>(peer: &mut Peer, raw: &'a [u8], first: bool) -> Result<Changes<'a>, Error> {
+    let changes = Changes { before: *peer, raw };
+    let mut next = *peer;
+    for (id, value) in changes.entries() {
+        match id {
+            1 => next.header_table_size = value,
+            2 | 9 if value > 1 => return Err(Error::Protocol),
+            2 => next.enable_push = value == 1,
+            3 => next.max_concurrent_streams = Some(value),
+            4 if value > 0x7fff_ffff => return Err(Error::FlowControl),
+            4 => next.initial_window_size = value,
+            5 if !(INITIAL..=MAX).contains(&(value as usize)) => return Err(Error::Protocol),
+            5 => next.max_frame_size = value as usize,
+            6 => next.max_header_list_size = Some(value),
+            9 if !first && next.no_rfc7540_priorities != (value == 1) => {
+                return Err(Error::Protocol)
+            }
+            9 => next.no_rfc7540_priorities = value == 1,
+            _ => (),
+        }
+    }
+    *peer = next;
+    Ok(changes)
+}

@@ -136,6 +136,33 @@ and [h2's shared stream state](https://github.com/hyperium/h2/blob/39a3c7c3fc511
   admitted streams within ServeConfig grace (30 s), then abort, close and reap
   within cleanup (5 s). Report stuck children, never claim to preempt a poll.
 
+## Frame codec (step 3)
+
+`ritsu_http_proto::h2::frame::Codec` starts with server SETTINGS in `pending()`.
+Pass only reported write progress to `advance`. A busy output slot cannot be
+replaced. Commit one frame with `send`; after HEADERS without END_HEADERS
+only CONTINUATION on the same stream can follow, in either direction.
+`advertise` allows one local change to the receive frame ceiling at a time.
+Start its ACK timer after the last byte is written. A smaller ceiling takes
+full effect on the ACK, not at commitment.
+
+Call `receive` with room for one event and keep the suffix after its count.
+On a connection error close; on `Payload::StreamError` the next boundary is
+known. A frame borrows the reusable input buffer. Account for each event
+before reading again, including `Skipped` and ACKs. Replay `Changes::entries`
+from `before`, checking active windows at each step, before committing the
+empty SETTINGS ACK. Only the peer snapshot and number of owed receipts are
+kept by the codec. Step 5 owns that replay, rate limits, idle priority IDs,
+flow control, retained-capacity accounting and timers.
+
+[Verus](../crates/ritsu-http-proto/proofs/h2_frame.rs) checks the production
+byte functions for magic (including the first mismatch), 24-bit lengths,
+padding bounds, exact gathered and skipped prefixes, and short writes. The
+split lemmas compare consumed counts, bytes and untouched tails, including
+the two gathers around a checked header. They do not verify the dispatch
+code, frame semantics, settings or allocation. Test those with `cargo test
+-p ritsu-http-proto --lib h2::frame` and `scripts/fuzz.sh 30 h2_frame`.
+
 ## Proposed defaults and boundary tests
 
 Use [RFC 9113 §§4–8,10](https://www.rfc-editor.org/rfc/rfc9113) for wire errors.
