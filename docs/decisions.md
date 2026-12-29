@@ -237,7 +237,7 @@ row itself only when new evidence confirms or refines it.
 | 0203 | 2026-12-29 | Stop delivery after popping the last callback without locking again | open | An isolated reply takes 3 pending queue locks; checking emptiness before unlock saves 1 without hiding the rest of a batch from helpers (inferred). | [screen](light-load-cpu.md) |
 | 0204 | 2026-12-30 | Price rescue with a no-helper control, never for service | open | Removing 3 threads cost 0.817 of an older prototype at 5k; repeat to include changes in worker cost. | [rules](price-of-help.md) |
 | 0205 | 2026-12-30 | Inspect movable work once per 700, 2000 or 5000 µs and wait 50 ms before rest | open | At 5k/s the older policy returned 0.40 times per reply. Test fewer alarms without dropping retries or idle rest. | [curve](price-of-help.md) |
-| 0206 | 2026-12-30 | Borrow readiness through edge collection instead of cloning it | adopted | Seed 188 left one self-wake private for 32,000 clock turns when the last source reference dropped under the fetch gate. | [replay](price-of-help.md#socket-removal-during-inspection), base policy: 36/36, no helpers: 28/36, 2 ms: 36/36, 5 ms: 32/36 |
+| 0206 | 2026-12-30 | Borrow readiness through edge collection instead of cloning it | adopted | Seed 188 left one self-wake private for 32,000 clock turns when the last source reference dropped under the fetch gate. | [replay](price-of-help.md#socket-removal-during-inspection) |
 
 ## Sources that disagree
 

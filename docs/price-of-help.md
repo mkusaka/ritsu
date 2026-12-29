@@ -8,9 +8,11 @@ worker costs; sleep, migration and network costs could change too.
 
 ## Arms
 
-Compare Ritsu, Tokio, unchanged `proto-lazy+9419c860` and its identical
-`@h32` duplicate, then 700 (`6ae26ab2`), 2000 (`4c0b1357`) and 5000 µs
-(`618b45e3`) and no helpers (`a431f999`). Use the same server and probe. No helpers disables the lookout and
+Compare Ritsu, Tokio, the base policy `proto-lazy+0f7a85ce` and its identical
+`@h32` duplicate, then 700 (`e8fc567f`), 2000 (`52090275`) and 5000 µs
+(`6c245ec3`) and no helpers (`0a580979`). All include the socket fix below;
+unchanged refers to the help policy. Use the same server and probe.
+No helpers disables the lookout and
 both callback threads via the existing disabled-watch path. Traffic and
 idle only: it can strand work indefinitely. It must never ship.
 
@@ -53,7 +55,7 @@ Record revisions, environment, raw rounds and failures. No local timings.
   For idle use absolute values and require duplicate gap ≤0.1 ms/s.
 
 Use `prototype.yml`, group `lookout`, with `traffic_control` set to
-`proto-lazy+a431f999` outside `runtimes`. Read paired `lookout.csv` rows,
+`proto-lazy+0a580979` outside `runtimes`. Read paired `lookout.csv` rows,
 not the descriptive summary. `lookout-counts.md` records a separate 500
 starts per watched arm and host. `rescue.txt` tests only the 700 µs tip.
 The [Loom model](../crates/ritsu-core-proto/tests/lookout_loom.rs) shares
@@ -78,6 +80,15 @@ before dropping replaced wakers. Collection moves wakers into scratch, never
 calls them. The original and fixed-order tests pass without changing the
 clock. This is a schedule test, not a proof. The base shares this path;
 repeat all arms because the sources lock now spans edge collection.
+
+With `--test hostile_shuttle -- --test-threads 1` and `RITSU_CHECK_SEED`
+set separately to 188, 189, 724 and 20816008180, the original base
+`9419c860` passed 32/32 tests. The original 700, 2000 and 5000 µs arms
+all failed the driver test on 188. After the fix all five arms passed the
+driver test and replay on all four seeds. Base, 700 and 2000 passed 36/36.
+The 5000 µs arm still exceeded the simulated 5 ms help limit on all four
+seeds. Without helpers both the blocked watcher and help tests still fail
+on all four. Neither is a service candidate.
 
 ## Reading the curve
 
