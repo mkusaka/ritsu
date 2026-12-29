@@ -324,11 +324,34 @@ async fn write_once<S: AsyncWrite>(
                 Err(io::Error::from(io::ErrorKind::InvalidData).into())
             }
             Ok(Ok(count)) => {
-                pace.sent += count as u64;
+                pace.sent = crate::server_steps::credit(pace.sent, count as u64);
                 Ok(count)
             }
         };
     }
+}
+
+#[test]
+fn rate_credit_does_not_wrap_after_a_long_stream() {
+    struct Sink;
+    impl AsyncWrite for Sink {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+            Ok(src.len())
+        }
+    }
+    let mut pace = Pace {
+        sent: u64::MAX,
+        ..Pace::default()
+    };
+    ritsu::LocalExecutor::new()
+        .run_until(write_once(
+            &mut Sink,
+            &mut pace,
+            &[IoSlice::new(b"a")],
+            Duration::from_secs(1),
+        ))
+        .unwrap();
+    assert_eq!(pace.sent, u64::MAX);
 }
 
 mod futures;

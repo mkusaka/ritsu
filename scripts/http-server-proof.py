@@ -3,6 +3,9 @@ from proof_inputs import reached
 from wrong_rules import ROOT, refuse
 
 SERVER = [
+    ("reset rate credit on overflow", "before.saturating_add(added)", "before.wrapping_add(added)"),
+    ("ignore announced length", "&& remaining <= max - *received,", ","),
+    ("forgive a body counter overflow", "&& added <= max - before &&", "&& *received <= max &&"),
     ("parse again on missing input", "Some(rest) => Next::Drain(rest)", "Some(rest) => Next::Reuse"),
     ("forgive excess drain", "None => Next::Close,", "None => Next::Reuse,"),
     ("ignore shutdown", "&& !shutdown && young && (streamed || remaining <= budget)\n}",

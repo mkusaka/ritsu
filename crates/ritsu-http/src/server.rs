@@ -333,7 +333,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         if dst.is_empty() {
             return Ok(0);
         }
-        self.check_limit()?;
+        self.check_limit(0)?;
         if self
             .sending
             .permission(&mut self.expect, self.io.buffered().is_empty())
@@ -350,7 +350,6 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             let _clock = Stopwatch::start(&mut self.waited);
             self.io.read_body(&mut self.body, dst, limit).await
         };
-        self.received += *result.as_ref().unwrap_or(&0) as u64;
         if let Err(error) = &result {
             match error {
                 Error::Parse(error) => self.reject(error.status()),
@@ -359,16 +358,18 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             }
             self.keep_alive = false;
         }
-        self.check_limit()?;
+        self.check_limit(*result.as_ref().unwrap_or(&0) as u64)?;
         result
     }
 
     /// Fail if more than the accepted length has arrived or is announced.
-    fn check_limit(&mut self) -> Result<(), Error> {
-        let length = self
-            .received
-            .saturating_add(self.body.remaining().unwrap_or(0));
-        if self.limit.is_some_and(|limit| length > limit) {
+    fn check_limit(&mut self, added: u64) -> Result<(), Error> {
+        if !steps::account(
+            &mut self.received,
+            added,
+            self.body.remaining().unwrap_or(0),
+            self.limit,
+        ) {
             self.reject(Status::CONTENT_TOO_LARGE);
             return Err(Error::BodyTooLarge);
         }
@@ -605,6 +606,31 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         });
         self.close(linger).await;
     }
+}
+
+#[test]
+fn a_chunk_across_the_counter_limit_cannot_reopen_the_body_budget() {
+    struct Chunk;
+    impl AsyncRead for Chunk {
+        async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> std::io::Result<usize> {
+            let chunk = b"2\r\nab\r\n0\r\n\r\n";
+            dst[..chunk.len()].copy_from_slice(chunk);
+            Ok(chunk.len())
+        }
+    }
+    impl AsyncWrite for Chunk {
+        async fn write<'a>(&'a mut self, _: &'a [u8]) -> std::io::Result<usize> {
+            unreachable!()
+        }
+    }
+    let mut core = Core::new(Chunk, Arc::default(), CancellationToken::new());
+    core.body = BodyDecoder::new(Framing::Chunked, core.config.limits);
+    core.limit = Some(u64::MAX);
+    core.received = u64::MAX - 1;
+    core.keep_alive = true;
+    let result = ritsu::LocalExecutor::new().run_until(core.read(&mut [0; 2]));
+    assert!(matches!(result, Err(Error::BodyTooLarge)));
+    assert!(!core.keep_alive);
 }
 
 enum Slot<S> {

@@ -55,6 +55,82 @@ spec fn wire(buffers: Seq<&[u8]>, i: int) -> Seq<u8>
     if i <= 0 { Seq::empty() } else { wire(buffers, i-1) + buffers[i-1]@ }
 }
 
+// At any cut the handler can stop reading and leave the remainder to
+// drain. Limits may change between calls. Only positive successful reads
+// deliver bytes, including after a previously unlimited prefix.
+fn read_then_drain(body: &mut body::BodyDecoder, buffers: &[&[u8]], dst: &mut [u8],
+    limits: &[Option<u64>], budget: u64)
+    requires old(body).wf(), old(dst).len() > 0,
+{
+    let mut received = 0u64;
+    let mut i = 0usize;
+    let mut j = 0usize;
+    let mut start = 0usize;
+    let ghost mut delivered = 0int;
+    proof { body.empty_prefix(); }
+    while i < buffers.len()
+        invariant i <= buffers.len(), j <= limits.len(), body.wf(), dst.len() > 0,
+            i < buffers.len() ==> start <= buffers@[i as int].len(),
+            received == if delivered <= u64::MAX { delivered } else { u64::MAX as int },
+            i < buffers.len() ==> old(body).consumed(*body,
+                wire(buffers@, i as int) + buffers@[i as int]@.take(start as int), delivered),
+        decreases buffers.len()-i, limits.len()-j,
+    {
+        let input = buffers[i];
+        let ghost prior = *body;
+        let ghost pos = start;
+        let ghost prefix = wire(buffers@, i as int) + input@.take(pos as int);
+        if j == limits.len() {
+            let mut left = budget;
+            let result = server_input::drain_buffer(body, input, &mut start, &mut left);
+            if matches!(result, Err(_) | Ok(Some(false))) { return; }
+            proof {
+                old(body).join_prefix(prior, *body, prefix, input@.subrange(pos as int, start as int),
+                    delivered, budget-left);
+                assert(prefix + input@.subrange(pos as int, start as int) =~=
+                    wire(buffers@, i as int) + input@.take(start as int));
+            }
+            if let Ok(Some(true)) = result {
+                assert(body.done() && left <= budget);
+                return;
+            }
+            let ghost middle = *body;
+            let more = &buffers[i+1..];
+            if let Some((k, cut, balance)) = drain_history(body, more, left) {
+                proof {
+                    let a = wire(buffers@, i as int) + input@;
+                    assert(input@.take(start as int) =~= input@);
+                    let b = wire(more@, k as int) + more@[k as int]@.take(cut as int);
+                    old(body).join_prefix(middle, *body, a, b, delivered+budget-left, left-balance);
+                    assert(body.done() && balance <= budget &&
+                        old(body).consumed(*body, a+b, delivered+budget-balance));
+                }
+            }
+            return;
+        }
+        let limit = limits[j];
+        if !server_steps::account(&mut received, 0, body.remaining().unwrap_or(0), limit) { return; }
+        let Ok(piece) = server_input::take(body, input, &mut start, dst) else { return; };
+        let n = piece.unwrap_or(0) as u64;
+        if !server_steps::account(&mut received, n, body.remaining().unwrap_or(0), limit) { return; }
+        proof {
+            old(body).join_prefix(prior, *body, prefix, input@.subrange(pos as int, start as int),
+                delivered, n as int);
+            assert(prefix + input@.subrange(pos as int, start as int) =~=
+                wire(buffers@, i as int) + input@.take(start as int));
+            delivered = delivered + n;
+            assert(n > 0 && limit.is_some() ==> delivered <= limit.unwrap());
+        }
+        if piece.is_none() {
+            assert(input@.take(start as int) =~= input@);
+            i += 1;
+            start = 0;
+        } else {
+            j += 1;
+        }
+    }
+}
+
 fn drain_history(body: &mut body::BodyDecoder, buffers: &[&[u8]], budget: u64)
     -> (result: Option<(usize, usize, u64)>)
     requires old(body).wf(),

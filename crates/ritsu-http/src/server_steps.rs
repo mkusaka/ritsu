@@ -2,6 +2,27 @@
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+#[cfg_attr(verus_only, verus_spec(total => ensures
+    total == if before + added > u64::MAX { u64::MAX } else { (before + added) as u64 },
+))]
+pub(super) fn credit(before: u64, added: u64) -> u64 {
+    before.saturating_add(added)
+}
+
+// Retain the charge even on rejection: the decoder already consumed it.
+#[cfg_attr(verus_only, verus_spec(ok => ensures
+    *final(received) == if *old(received) + added > u64::MAX { u64::MAX } else { (*old(received) + added) as u64 },
+    ok == match limit { None => true, Some(max) => *old(received) + added + remaining <= max },
+))]
+pub(super) fn account(received: &mut u64, added: u64, remaining: u64, limit: Option<u64>) -> bool {
+    let before = *received;
+    *received = credit(before, added);
+    match limit {
+        None => true,
+        Some(max) => before <= max && added <= max - before && remaining <= max - *received,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) enum Sending {

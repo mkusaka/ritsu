@@ -9,6 +9,7 @@ use vstd::prelude::*;
 #[cfg_attr(verus_only, verus_spec(out =>
     requires old(body).wf(), *old(start) <= input.len(), old(dst).len() > 0,
     ensures final(body).wf(), *old(start) <= *final(start) <= input.len(),
+        final(dst).len() == old(dst).len(),
         match out {
             Err(_) => *final(start) == *old(start),
             Ok(piece) => {

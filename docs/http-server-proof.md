@@ -59,3 +59,12 @@ cursor. Success gives the exact cut in the last buffer, End and total
 payload discarded equal to the initial budget minus the final balance.
 This assumes refill supplies the next bytes in order, without loss on
 cancellation. A decoder or drain error does not certify a boundary.
+
+`read_then_drain` passes the cursor and the rest of the same buffer from
+arbitrarily many reads to the drain, then composes further refills. A
+successful positive read never takes total delivery over the current
+limit, even when the handler changes it. The charge includes already
+consumed bytes, not just an announced remainder. The rate counters
+saturate. An unlimited request has no delivery bound. A rejected call can
+have written into the destination; the limit is on successful delivery,
+not on bytes examined before rejection. Discard has its own budget.
