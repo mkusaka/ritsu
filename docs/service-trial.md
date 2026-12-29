@@ -62,7 +62,7 @@ the snapshot are not one transaction.
 
 These are source comparisons with Tokio 1.55 and hyper 1.13, not measurements.
 “Should fix” means a plausible operational mistake with a workaround; “minor”
-means local boilerplate. Remedies below are proposals, not new APIs.
+means local boilerplate. All five fixes are documentation only.
 
 ### Should fix: capacity includes work inside a request
 
@@ -73,9 +73,8 @@ connection count? [Store](../crates/ritsu-demo/src/store.rs) calls
 [shield](../crates/ritsu/src/runtime/shield.rs) shows that this needs admission.
 If every slot belongs to a parent waiting for a child, waiting for space cannot
 help. Tokio's `spawn` has no such task capacity; an application semaphore there
-can still cause the same problem. Keep bounded admission. The `shield` docs
-already warn about this; link a worked listener budget from that warning and
-`spawn_wait`.
+can still cause the same problem. **Closed:** `shield` and `spawn_wait` now link to a
+[worked listener budget](../crates/ritsu/src/runtime.rs#L294-L301).
 
 ### Should fix: shutdown does not include shared blocking work
 
@@ -86,8 +85,8 @@ runs outside that runtime. Dropping the future after admission does not stop
 the closure, and shutdown does not join it. Tokio normally waits for its own
 blocking jobs on runtime drop, though a timed shutdown can also leave them
 running. This is why the sort owns only a disposable snapshot. For important
-side effects, track completion separately. Link that warning and an example of
-waiting for jobs from `shutdown_graceful`; no new shutdown mode is needed.
+side effects, track completion separately. **Closed:** `shutdown_graceful` links to
+[waiting for shared jobs](../crates/ritsu/src/blocking/shared.rs#L49-L67).
 
 ### Minor: streaming across two different interfaces
 
@@ -95,10 +94,10 @@ waiting for jobs from `shutdown_graceful`; no new shutdown mode is needed.
 `exchange.write(&piece[..n]).await?` look like a copy operation, but
 [Exchange](../crates/ritsu-http/src/server.rs) has its own read, write and
 finish methods, not the byte-stream traits. [File](../crates/ritsu/src/fs.rs)
-has an inherent `write_all(Vec<u8>)` that hides the slice method. Tokio's file
+has an inherent `write_all(Vec<u8>)` that takes ownership, not a slice. Tokio's file
 extension methods take slices. A bare hyper body also needs a frame loop or an
-adapter, so the whole loop is not extra Ritsu cost. Show both slice calls and
-`finish()` in one download/upload recipe before adding another adapter.
+adapter, so the whole loop is not extra Ritsu cost. **Closed:** the [download and upload recipe](../crates/ritsu-http/README.md#streaming-a-file-in-either-direction)
+shows both slice paths and `finish()`.
 
 ### Minor: errors at the boundary
 
@@ -106,9 +105,9 @@ adapter, so the whole loop is not extra Ritsu cost. Show both slice calls and
 for `ritsu_http::Error`. `.await.map_err(Error::other)?` works. A hyper service
 can choose its own error type. More confusing at run time, the [conversion of
 Elapsed](../crates/ritsu-http/src/error.rs) says `timed out: application`, not
-which dependency timed out. The handler logs `quota lookup` separately. Add a
-contextual error example to the handler documentation; avoid blanket conversions
-that would obscure the source.
+which dependency timed out. The handler logs `quota lookup` separately. **Closed:** the
+[handler example](../crates/ritsu-http/README.md#errors-at-the-handler-boundary)
+names the dependency and converts job errors explicitly.
 
 ### Minor: two retry policies and several clocks
 
@@ -119,8 +118,8 @@ inside `Retry::run_if`, where `fetch` also reads the body. The [pool](../crates/
 can independently retry an idempotent request on a stale reused connection.
 A fresh client per summary avoids that ambiguity but gives up cross-request
 reuse. Bare hyper does not supply this pool; explicit end-to-end deadlines are
-needed there too. Add a bounded GET example to the client guide that states
-which attempts count and which bytes are covered.
+needed there too. **Closed:** the [bounded GET](../crates/ritsu-http/README.md#bounded-get)
+counts attempts and covers the body under both deadlines.
 
 ## Evidence and limits
 
