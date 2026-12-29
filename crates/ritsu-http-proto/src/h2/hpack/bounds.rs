@@ -56,6 +56,31 @@ pub(super) fn slot(index: usize, count: usize) -> Option<Slot> {
 
 #[cfg_attr(verus_only, verus_spec(r =>
     ensures match r {
+        None => index == 0 || index > 61 + entries.len(),
+        Some((name, value)) => if index <= 61 {
+            index > 0 && (name, value) == fixed@[index - 1]
+        } else {
+            index < 62 + entries.len() && name@ == entries@[index - 62].name@ &&
+                value@ == entries@[index - 62].value@
+        },
+    },
+))]
+pub(super) fn lookup<'a>(
+    index: usize,
+    entries: &'a [Field],
+    fixed: &[(&'a [u8], &'a [u8]); 61],
+) -> Option<(&'a [u8], &'a [u8])> {
+    match slot(index, entries.len())? {
+        Slot::Static(i) => Some(fixed[i]),
+        Slot::Dynamic(i) => {
+            let field = &entries[i];
+            Some((&field.name, &field.value))
+        }
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(r =>
+    ensures match r {
         Some(n) => n == used + name + value + 32 && n <= limit && name + value <= 8192 && count < 100,
         None => used + name + value + 32 > limit || name + value > 8192 || count >= 100,
     },

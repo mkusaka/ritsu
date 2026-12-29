@@ -12,7 +12,7 @@ pub use encode::encode;
 mod tables;
 
 pub use bounds::Field;
-use bounds::{append, insert, integer, slot, updates, Slot};
+use bounds::{append, insert, integer, lookup, updates};
 use tables::STATIC;
 
 /// The block's role selects its decoded size budget.
@@ -126,13 +126,7 @@ impl Decoder {
     }
 
     fn get(&self, index: usize) -> Result<(&[u8], &[u8]), Error> {
-        match slot(index, self.entries.len()).ok_or(Error::Compression)? {
-            Slot::Static(i) => Ok(STATIC[i]),
-            Slot::Dynamic(i) => {
-                let field = &self.entries[i];
-                Ok((&field.name, &field.value))
-            }
-        }
+        lookup(index, &self.entries, &STATIC).ok_or(Error::Compression)
     }
 }
 
