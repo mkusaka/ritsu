@@ -101,7 +101,7 @@ Predictions below are falsifiable screening thresholds, not measured shares.
 Use unchanged Ritsu as control and unchanged Tokio as reference.
 
 1. **Repeated empty reads:** predict at least 5% lower Ritsu CPU/reply on
-   both transports. First isolate only re-polls: in a benchmark-only TCP read
+   both transports. First isolate only re-polls: in the native TCP and Unix stream `PollRead`
    path, after budget admission and checking driver failure, poll an existing
    read listener with the current waker. If still pending, return pending without a socket attempt. On an edge
    retire the listener and attempt the read. Keep the first subscribe/retry,
@@ -123,16 +123,15 @@ Use unchanged Ritsu as control and unchanged Tokio as reference.
 
 ### Free Linux replay for the integrator
 
-The current `dissect.yml` runs `perf/baseline.py`, **not** this pilot. On a
-measurement ref temporarily replace its final baseline command with
-`python3 perf/h2.py --smoke && python3 perf/h2.py | tee -a "$GITHUB_STEP_SUMMARY"`
-(keep `pipefail`, stable 1.101.0 and the existing concurrency group). Dispatch
-once for the control and again for the isolated variant, substituting each
-prepared ref. The pilot fixes its own arms, rows, workers and rounds.
+Predeclared screen: `reads` in `dissect.yml`, one job on one free ARM
+runner. Build locked release binaries with stable 1.101.0, identical harness,
+control runtime at `4ac30556` and candidate at the dispatch ref. Keep the
+client binary fixed. Alternate control/candidate then candidate/control,
+seven rounds per cell. The unchanged Tokio pilot is context, not a denominator.
 
 ```sh
 gh workflow run dissect.yml --ref "$REF" -f runner=ubuntu-24.04-arm \
-  -f hosts='[1]' -f group=dissect -f runtimes=tokio,ritsu \
+  -f hosts='[1]' -f group=reads -f runtimes=ritsu \
   -f only='.*' -f rounds=7 -f workers=1
 ```
 
@@ -141,9 +140,10 @@ calls separately under `strace -f` on the server, bracketing the serial row
 at the client gates. Never time traced runs. Retain raw CSV and runner metadata.
 Use [pilot exclusions and pairing](http2-measure.md), seven valid alternating
 pairs per transport, cell 1 primary, 9 and 10 as latency and batching checks.
-Compare median paired Ritsu/Tokio CPU ratios (variant/control); require p99
-≤1.03 and goodput ≥0.97 of control on the same normalized basis, no errors
-or new exclusions. Missing pairs, a changed client bottleneck or noisy hosts
-are inconclusive. Separate dispatches can land on different hosts: confirm any
-signal by interleaving both builds on one host before attributing a gain.
-This is a screen, not the native server adoption gate.
+Also guard plain HTTP/1.1 keep-alive and plain TCP echo (one warm connection,
+4,096 serial 64-byte replies each, same stream adapter). Use median of the
+seven within-round candidate/control ratios for each metric separately.
+Require CPU/reply ≤0.95 on both primary cells and ≤1.03 elsewhere, p99
+≤1.03 and goodput ≥0.97 everywhere, no errors or new exclusions. Missing
+pairs, a changed client bottleneck or noisy hosts are inconclusive. Publish
+all rows, not just qualifying cells. This is not the native adoption gate.
