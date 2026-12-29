@@ -611,6 +611,7 @@ dependencies = [
  "rcgen",
  "ritsu",
  "ritsu-compat",
+ "ritsu-http-replay",
  "ritsu-tls",
  "stats_alloc",
  "tokio",
@@ -649,6 +650,18 @@ dependencies = [
  "hyper",
  "ritsu",
  "tokio",
+]
+
+[[package]]
+name = "ritsu-http-proto"
+version = "0.1.0"
+
+[[package]]
+name = "ritsu-http-replay"
+version = "0.1.0"
+dependencies = [
+ "ritsu",
+ "ritsu-http-proto",
 ]
 
 [[package]]

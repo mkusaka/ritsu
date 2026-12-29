@@ -15,7 +15,12 @@ ritsu = { path = "../ritsu" }
 # The parser and encoder, shared with ritsu-ws.
 ritsu-http-proto = { path = "../ritsu-http-proto" }
 
+[lints.rust]
+# Only the replay manifest enables the driver.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("unstable-h2"))'] }
+
 [dev-dependencies]
+ritsu-http-replay = { path = "../../perf/h2-server", features = ["unstable-h2"] }
 # The tests of the HTTP/2 driver, which is not part of the library yet.
 ritsu-http-proto = { path = "../ritsu-http-proto", features = ["unstable-h2"] }
 # Generated inputs with shrinking, for tests only.

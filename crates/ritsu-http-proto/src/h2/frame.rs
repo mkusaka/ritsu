@@ -1,5 +1,5 @@
 //! Server-side HTTP/2 wire framing. One input event and one committed
-//! output frame at a time. No stream table, clocks, HPACK or transport.
+//! output batch at a time. No stream table, clocks, HPACK or transport.
 use super::frame_bytes::{advance, gather, magic, pending, size};
 use super::settings::{self, Changes, Peer};
 #[cfg(verus_only)]
@@ -365,7 +365,11 @@ impl Codec {
     }
 
     spec fn eligible(&self, h: Header, d: Seq<u8>) -> bool {
-        &&& self.suffix().len() == 0 && h.len == d.len() && h.len <= self.peer.max_frame_size
+        self.suffix().len() == 0 && self.legal(h, d)
+    }
+
+    spec fn legal(&self, h: Header, d: Seq<u8>) -> bool {
+        &&& h.len == d.len() && h.len <= self.peer.max_frame_size
         &&& h.stream <= 2147483647 && h.decision(self.out_block).is_ok() && h.outgoing(d)
     }
 
@@ -385,6 +389,47 @@ impl Codec {
         &&& self.committed(a, h, d, ok)
         &&& a.sending == self.sending
         &&& ok && ty == 4 ==> flags == 1 && d.len() == 0 && self.owed > 0
+        &&& self.owed == a.owed + (if ok && ty == 4 { 1int } else { 0 })
+    }
+
+    spec fn batch(&self, a: &Self, h: Header, d: Seq<u8>, ok: bool) -> bool {
+        &&& !ok ==> *a == *self
+        &&& ok ==> ({
+            &&& self.legal(h, d)
+            &&& a.written == 0 && a.output@ == self.suffix() + h.wire(d)
+            &&& a.out_block == h.successor()
+            &&& a.input == self.input && a.delivered == self.delivered && a.failed == self.failed
+            &&& a.peer == self.peer && a.awaiting == self.awaiting && a.local_limit == self.local_limit
+        })
+        &&& a.sending == self.sending
+    }
+
+    pub closed spec fn direct(&self, bytes: Seq<u8>) -> Option<(u32, u8, usize)> {
+        if self.failed.is_some() || self.input.first || (!self.delivered && self.input.buf.len() != 0) || bytes.len() < 9 {
+            None
+        } else {
+            match crate::parsed(bytes.take(9), self.local_limit) {
+                Ok(h) if h.decision(self.input.block).is_ok() && h.ty == 0 && !h.padded_spec() => Some((h.stream, h.flags, h.len)),
+                _ => None,
+            }
+        }
+    }
+
+    pub closed spec fn prefixed(&self, a: &Self, stream: u32, end: bool, len: usize, ok: bool) -> bool {
+        let h = Header { ty: 0, flags: if end { 1 } else { 0 }, stream, len };
+        &&& ok == (self.suffix().len() == 0 && len <= self.peer.max_frame_size &&
+            stream <= 2147483647 && h.decision(self.out_block).is_ok())
+        &&& !ok ==> *a == *self
+        &&& ok ==> a.suffix() == h.wire(Seq::empty()) && a.out_block.is_none()
+        &&& a.rx() == self.rx() && a.sending == self.sending
+        &&& a.input == self.input && a.delivered == self.delivered
+    }
+
+    pub closed spec fn appended(&self, a: &Self, ty: u8, flags: u8, stream: u32, d: Seq<u8>, ok: bool) -> bool {
+        let h = Header { ty, flags, stream, len: d.len() as usize };
+        &&& ok == (self.written == 0 && self.sending.is_none() && self.output.len() + d.len() <= 16384 &&
+            self.legal(h, d) && (ty != 4 || (flags == 1 && self.owed > 0)))
+        &&& self.batch(a, h, d, ok)
         &&& self.owed == a.owed + (if ok && ty == 4 { 1int } else { 0 })
     }
 
@@ -547,6 +592,26 @@ impl Codec {
         )
     }
 
+    /// Recognize unpadded DATA at a frame boundary. The caller must collect
+    /// exactly `len` bytes before dispatch or resuming `receive`.
+    #[cfg_attr(verus_only, verus_spec(r => ensures r == self.direct(bytes@)))]
+    pub fn data_header(&self, bytes: &[u8]) -> Option<(u32, u8, usize)> {
+        if self.failed.is_some()
+            || self.input.first
+            || (!self.delivered && !self.input.buf.is_empty())
+            || bytes.len() < HEADER
+        {
+            return None;
+        }
+        let Ok(h) = read_header(&bytes[..HEADER], self.local_limit) else {
+            return None;
+        };
+        if h.ty != 0 || h.padded() || h.check(self.input.block).is_err() {
+            return None;
+        }
+        Some((h.stream, h.flags, h.len))
+    }
+
     /// Consume the decoder at transport EOF. This checks frame boundaries,
     /// not stream completion or timers for outstanding acknowledgements.
     #[cfg_attr(verus_only, verus_spec(r => ensures r == self.eof()))]
@@ -563,7 +628,7 @@ impl Codec {
         Ok(())
     }
 
-    /// Unwritten suffix of the committed frame. A cancelled transport poll
+    /// Unwritten suffix of the committed batch. A cancelled transport poll
     /// that wrote nothing needs no call to `advance`.
     #[cfg_attr(verus_only, verus_spec(r => requires self.valid(), ensures r@ == self.suffix()))]
     pub fn pending(&self) -> &[u8] {
@@ -625,10 +690,74 @@ impl Codec {
         ensures final(self).valid(), old(self).sent(final(self), ty, flags, stream, data@, r.is_ok()),
     ))]
     pub fn send(&mut self, ty: u8, flags: u8, stream: u32, data: &[u8]) -> Result<(), SendError> {
+        if !self.pending().is_empty() {
+            return Err(SendError::Busy);
+        }
+        self.enqueue(ty, flags, stream, data)
+    }
+
+    /// Commit only an unpadded DATA header. Finish its exact payload before
+    /// selecting any further output, even after a short write.
+    #[cfg_attr(verus_only, verus_spec(r => requires old(self).valid(),
+        ensures final(self).valid(), old(self).prefixed(final(self), stream, end, len, r.is_ok()),
+    ))]
+    pub fn data_prefix(&mut self, stream: u32, end: bool, len: usize) -> Result<(), SendError> {
+        if len > self.peer.max_frame_size {
+            return Err(SendError::Invalid);
+        }
+        let flags = if end { 1 } else { 0 };
+        #[cfg(verus_only)]
+        proof! {
+            assert(flags & !9u8 == 0u8 && flags & 8u8 == 0u8) by(bit_vector) requires flags == 0 || flags == 1;
+            let h = Header { ty: 0, flags, stream, len: 0 };
+            assert(h.outgoing(Seq::empty()));
+            assert(h.decision(self.out_block) == (Header { len, ..h }).decision(self.out_block));
+        }
+        self.send(0, flags, stream, &[])?;
+        let [_, a, b, c] = octets(len as u32);
+        self.output[0] = a;
+        self.output[1] = b;
+        self.output[2] = c;
+        #[cfg(verus_only)]
+        proof! { assert(self.suffix() =~= (Header { ty: 0, flags, stream, len }).wire(Seq::empty())); }
+        Ok(())
+    }
+
+    /// Add to an unstarted batch, never to a partial write or local SETTINGS.
+    #[cfg_attr(verus_only, verus_spec(r => requires old(self).valid(),
+        ensures final(self).valid(), old(self).appended(final(self), ty, flags, stream, data@, r.is_ok()),
+    ))]
+    pub fn append(&mut self, ty: u8, flags: u8, stream: u32, data: &[u8]) -> Result<(), SendError> {
+        if self.written != 0
+            || self.sending.is_some()
+            || data.len() > settings::INITIAL
+            || self.output.len() > settings::INITIAL - data.len()
+        {
+            return Err(SendError::Busy);
+        }
+        self.enqueue(ty, flags, stream, data)
+    }
+
+    #[cfg_attr(verus_only, verus_spec(r => requires old(self).valid(),
+        old(self).suffix().len() == 0 || (old(self).written == 0 && old(self).sending.is_none() && old(self).output.len() + data.len() <= 16384),
+        ensures final(self).valid(), ({
+            let h = Header { ty, flags, stream, len: data.len() };
+            &&& r.is_ok() == (old(self).legal(h, data@) && (ty != 4 || (flags == 1 && old(self).owed > 0)))
+            &&& old(self).batch(final(self), h, data@, r.is_ok())
+            &&& old(self).owed == final(self).owed + (if r.is_ok() && ty == 4 { 1int } else { 0 })
+            &&& old(self).suffix().len() == 0 ==> old(self).sent(final(self), ty, flags, stream, data@, r.is_ok())
+        }),
+    ))]
+    fn enqueue(&mut self, ty: u8, flags: u8, stream: u32, data: &[u8]) -> Result<(), SendError> {
         if ty == 4 && (flags != ACK || self.owed == 0) {
             return Err(SendError::Invalid);
         }
-        self.commit(ty, flags, stream, data)?;
+        self.encode_frame(ty, flags, stream, data)?;
+        #[cfg(verus_only)]
+        proof! {
+            let h = Header { ty, flags, stream, len: data.len() };
+            if old(self).suffix().len() == 0 { assert(self.output@ =~= h.wire(data@)); }
+        }
         if ty == 4 {
             #[cfg(verus_only)]
             proof! {
@@ -649,6 +778,25 @@ impl Codec {
         if !self.pending().is_empty() {
             return Err(SendError::Busy);
         }
+        self.encode_frame(ty, flags, stream, data)?;
+        #[cfg(verus_only)]
+        proof! { assert(self.output@ =~= (Header { ty, flags, stream, len: data.len() }).wire(data@)); }
+        Ok(())
+    }
+
+    #[cfg_attr(verus_only, verus_spec(r => requires old(self).valid(),
+        old(self).suffix().len() == 0 || (old(self).written == 0 && old(self).sending.is_none() && old(self).output.len() + data.len() <= 16384),
+        ensures final(self).valid(), old(self).batch(final(self), Header { ty, flags, stream, len: data.len() }, data@, r.is_ok()),
+            r.is_ok() == old(self).legal(Header { ty, flags, stream, len: data.len() }, data@),
+            final(self).owed == old(self).owed,
+    ))]
+    fn encode_frame(
+        &mut self,
+        ty: u8,
+        flags: u8,
+        stream: u32,
+        data: &[u8],
+    ) -> Result<(), SendError> {
         let len = data.len();
         let h = Header {
             len,
@@ -663,8 +811,23 @@ impl Codec {
         {
             return Err(SendError::Invalid);
         }
-        self.output.clear();
-        self.output.reserve_exact(HEADER + len);
+        if self.pending().is_empty() {
+            self.output.clear();
+        }
+        #[cfg(verus_only)]
+        proof! { assert(self.output@ =~= old(self).suffix()); }
+        // Grow small batches geometrically without doubling past the wire allowance.
+        let needed = self.output.len() + HEADER + len;
+        let mut target = 32usize;
+        #[cfg_attr(verus_only, verus_spec(
+            invariant 32 <= target <= 32768,
+            decreases 32768 - target,
+        ))]
+        while target < needed && target < settings::INITIAL {
+            target *= 2;
+        }
+        self.output
+            .reserve_exact(needed.max(target) - self.output.len());
         self.output.extend_from_slice(&octets(len as u32)[1..]);
         self.output.extend_from_slice(&[ty, flags]);
         self.output.extend_from_slice(&octets(stream));
@@ -672,7 +835,7 @@ impl Codec {
         self.written = 0;
         self.out_block = h.next_block();
         #[cfg(verus_only)]
-        proof! { assert(self.output@ =~= h.wire(data@)); }
+        proof! { assert(self.output@ =~= old(self).suffix() + h.wire(data@)); }
         Ok(())
     }
 }

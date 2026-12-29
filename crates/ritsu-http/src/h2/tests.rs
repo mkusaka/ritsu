@@ -15,6 +15,10 @@ pub(super) struct Socket {
     /// The peer closes once it has seen the end of the output.
     ended: bool,
     reads: usize,
+    writes: usize,
+    vectors: usize,
+    fail_write: bool,
+    fail_flush: bool,
 }
 impl Default for Socket {
     fn default() -> Self {
@@ -27,6 +31,10 @@ impl Default for Socket {
             flushed_bytes: 0,
             ended: false,
             reads: 0,
+            writes: 0,
+            vectors: 0,
+            fail_write: false,
+            fail_flush: false,
         }
     }
 }
@@ -81,6 +89,10 @@ impl PollWrite for Socket {
         _: &mut Context<'_>,
         src: &[u8],
     ) -> Poll<io::Result<usize>> {
+        self.writes += 1;
+        if self.fail_write {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
         if self.write == 0 {
             return Poll::Pending;
         }
@@ -94,10 +106,19 @@ impl PollWrite for Socket {
         c: &mut Context<'_>,
         v: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        self.poll_write(s, c, &v[0])
+        self.vectors += 1;
+        let mut n = std::task::ready!(self.poll_write(s, c, &v[0]))?;
+        for part in &v[1..] {
+            let take = part.len().min(self.write - n);
+            self.out.extend_from_slice(&part[..take]);
+            n += take;
+        }
+        Poll::Ready(Ok(n))
     }
     fn poll_flush(&mut self, _: &mut PollState, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.flush {
+        if self.fail_flush {
+            Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+        } else if self.flush {
             self.flushed_bytes = self.out.len();
             Poll::Ready(Ok(()))
         } else {

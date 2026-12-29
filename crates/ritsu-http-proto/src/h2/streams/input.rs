@@ -158,9 +158,6 @@ impl Streams {
                 }
             }
             Payload::Data(body) => {
-                if body.is_empty() && (!end || self.find(self.key(id)).is_none()) {
-                    self.rates.pay(Cost::Tiny, self.now)?;
-                }
                 return self.data(id, f.len, body, end);
             }
             Payload::Reset(_) | Payload::WindowUpdate(_) | Payload::StreamError(_) => {
@@ -276,6 +273,9 @@ impl Streams {
         }
         let size = body.len() as u32;
         let index = self.active(id)?;
+        if index.is_none() || (body.is_empty() && !end) {
+            self.rates.pay(Cost::Tiny, self.now)?;
+        }
         let mut keep = 0;
         let mut error = None;
         if let Some(i) = index {

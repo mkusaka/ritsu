@@ -272,6 +272,12 @@ impl Streams {
         Ok(Action::Reset(id, error))
     }
 
+    /// Report a DATA delivery that could not acquire storage, before the next frame.
+    pub fn discard_data(&mut self, key: Key) -> Result<Action<'static>, Error> {
+        self.rates.pay(Cost::Tiny, self.now)?;
+        self.cancel(key)
+    }
+
     /// Abort a live stream, or cancel unread input after flushing an early reply.
     /// A stale command is inert.
     pub fn cancel(&mut self, key: Key) -> Result<Action<'static>, Error> {
@@ -299,6 +305,19 @@ impl Streams {
         rules::release(&mut s.receive, n);
         rules::release(&mut self.receive, n);
         n
+    }
+
+    /// Batch releases up to half the receive window. At zero credit even
+    /// a smaller release can unblock the peer. Does not select or debit.
+    pub fn grant_due(&self, key: Option<Key>) -> bool {
+        let (credit, window) = match key {
+            None => (&self.receive, MIB),
+            Some(k) => {
+                let Some(i) = self.find(k) else { return false };
+                (&self.live[i].receive, INITIAL)
+            }
+        };
+        rules::grant_due(credit, window)
     }
 
     /// Irrevocably select a coalesced WINDOW_UPDATE (None for connection).

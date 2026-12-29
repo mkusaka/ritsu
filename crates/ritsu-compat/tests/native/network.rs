@@ -384,8 +384,7 @@ async fn exercise(
                     assert_eq!(d.budget.output.load(Relaxed), count * CHUNK);
                     break;
                 }
-                if case != Queued && !again && (d.wire.dirty || !d.wire.codec.pending().is_empty())
-                {
+                if case != Queued && !again && (d.wire.dirty || d.wire.pending() != 0) {
                     d.wire.io.blocked = true;
                     break;
                 }

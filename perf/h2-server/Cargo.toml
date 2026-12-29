@@ -1,0 +1,19 @@
+# Compile the same sources for peer tests and replay only. The library
+# manifest deliberately does not declare the driver's feature.
+[workspace]
+
+[package]
+name = "ritsu-http-replay"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "../../crates/ritsu-http/src/lib.rs"
+
+[features]
+unstable-h2 = ["ritsu-http-proto/unstable-h2"]
+
+[dependencies]
+ritsu = { path = "../../crates/ritsu" }
+ritsu-http-proto = { path = "../../crates/ritsu-http-proto" }

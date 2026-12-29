@@ -357,6 +357,49 @@ fn output_requires_zero_reserved_bits_and_padding() {
 }
 
 #[test]
+fn direct_data_obeys_the_same_frame_boundaries() {
+    let data = wire(0, 1, 1, &[7; 16384]);
+    assert_eq!(start().data_header(&data), None);
+    let mut c = ready();
+    assert_eq!(c.data_header(&data[..8]), None);
+    assert_eq!(c.data_header(&data[..9]), Some((1, 1, 16384)));
+    assert_eq!(c.data_header(&wire(0, 8, 1, &[0])), None);
+    assert_eq!(c.data_header(&wire(0, 1, 0, &[])), None);
+    assert_eq!(c.data_header(&wire(0, 1, 1, &[0; 16385])), None);
+    one(&mut c, &wire(1, 0, 1, &[]));
+    assert_eq!(c.data_header(&data), None);
+    one(&mut c, &wire(9, 4, 1, &[]));
+    assert_eq!(c.receive(&data[..1]), (1, Ok(None)));
+    assert_eq!(c.data_header(&data), None);
+
+    assert_eq!(c.data_prefix(1, true, 16385), Err(SendError::Invalid));
+    c.data_prefix(1, true, 16384).unwrap();
+    assert_eq!(c.pending(), &data[..9]);
+    assert!(c.advance(1));
+    assert_eq!(c.data_prefix(1, false, 1), Err(SendError::Busy));
+    assert_eq!(c.pending(), &data[1..9]);
+}
+
+#[test]
+fn batch_respects_settings_size_and_partial_writes() {
+    let mut c = Codec::new();
+    assert_eq!(c.append(0, 1, 1, &[]), Err(SendError::Busy));
+    assert!(c.advance(c.pending().len()));
+    c.send(1, 4, 1, b"x").unwrap();
+    assert_eq!(c.append(4, 1, 0, &[]), Err(SendError::Invalid));
+    assert_eq!(c.append(0, 0, 0, b"a"), Err(SendError::Invalid));
+    assert_eq!(c.pending(), wire(1, 4, 1, b"x"));
+    c.append(0, 0, 1, &[7; 16384 - 10]).unwrap();
+    assert_eq!(c.pending().len(), 16384 + 9);
+    assert_eq!(c.append(0, 1, 1, &[]), Err(SendError::Busy));
+    assert!(c.advance(c.pending().len()));
+    c.send(1, 4, 3, b"y").unwrap();
+    assert!(c.advance(1));
+    assert_eq!(c.append(0, 1, 3, &[]), Err(SendError::Busy));
+    assert_eq!(c.pending(), &wire(1, 4, 3, b"y")[1..]);
+}
+
+#[test]
 fn short_writes_cannot_interleave() {
     let mut c = Codec::new();
     let initial = settings(&[(3, 100), (9, 1)]);
