@@ -7,7 +7,9 @@ mod common;
 
 mod native {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    mod network;
+    mod network {
+        include!("native/network.rs");
+    }
     include!("../../ritsu-http/src/h2/mod.rs");
     use super::{Response, ServeConfig};
     use bytes::Bytes;
