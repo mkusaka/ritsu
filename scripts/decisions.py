@@ -211,6 +211,9 @@ def renumber(root, base):
             text = path.read_text()
         except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
             continue
+        # A NUL marks what is done below, and only a binary file has one.
+        if "\0" in text:
+            continue
         # Only what the branch says can mean its own rows by these numbers.
         there = set(git("show", f"{base}:{name}", check=False).splitlines())
         in_log = name == str(INDEX) or name.startswith(f"{PAGES}/")
