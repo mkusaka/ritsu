@@ -1,0 +1,176 @@
+use super::*;
+use std::{io, task::Waker};
+
+struct Socket {
+    input: VecDeque<u8>,
+    out: Vec<u8>,
+    read: usize,
+    write: usize,
+    flush: bool,
+    reads: usize,
+}
+impl Default for Socket {
+    fn default() -> Self {
+        Self {
+            input: frame::PREFACE.iter().copied().collect(),
+            out: vec![],
+            read: PAGE,
+            write: PAGE + 9,
+            flush: true,
+            reads: 0,
+        }
+    }
+}
+impl Socket {
+    fn frame(&mut self, ty: u8, flags: u8, id: u32, b: &[u8]) {
+        self.input.extend(&(b.len() as u32).to_be_bytes()[1..]);
+        self.input.extend([ty, flags]);
+        self.input.extend(id.to_be_bytes());
+        self.input.extend(b);
+    }
+    fn frames(&self) -> Vec<(u8, u8, u32, &[u8])> {
+        let mut b = &self.out[..];
+        let mut frames = vec![];
+        while !b.is_empty() {
+            let n = u32::from_be_bytes([0, b[0], b[1], b[2]]) as usize;
+            frames.push((
+                b[3],
+                b[4],
+                u32::from_be_bytes(b[5..9].try_into().unwrap()),
+                &b[9..9 + n],
+            ));
+            b = &b[9 + n..];
+        }
+        frames
+    }
+}
+impl PollRead for Socket {
+    fn poll_read(
+        &mut self,
+        _: &mut PollState,
+        _: &mut Context<'_>,
+        dst: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        self.reads += 1;
+        let n = self.read.min(dst.len()).min(self.input.len());
+        if n == 0 {
+            return Poll::Pending;
+        }
+        for (d, b) in dst.iter_mut().zip(self.input.drain(..n)) {
+            *d = b
+        }
+        Poll::Ready(Ok(n))
+    }
+}
+impl PollWrite for Socket {
+    fn poll_write(
+        &mut self,
+        _: &mut PollState,
+        _: &mut Context<'_>,
+        src: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.write == 0 {
+            return Poll::Pending;
+        }
+        let n = self.write.min(src.len());
+        self.out.extend(&src[..n]);
+        Poll::Ready(Ok(n))
+    }
+    fn poll_write_vectored(
+        &mut self,
+        s: &mut PollState,
+        c: &mut Context<'_>,
+        v: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        self.poll_write(s, c, &v[0])
+    }
+    fn poll_flush(&mut self, _: &mut PollState, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.flush {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
+    }
+    fn poll_close_write(&mut self, _: &mut PollState, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+fn cx() -> Context<'static> {
+    Context::from_waker(Waker::noop())
+}
+
+#[test]
+fn d5_short_io_and_stalled_writer() {
+    for write in [0, 1] {
+        let mut w = Wire::new(Socket {
+            read: 1,
+            write,
+            ..Socket::default()
+        });
+        let mut s = Streams::new(1);
+        w.io.frame(4, 0, 0, &[]);
+        w.io.frame(6, 0, 0, b"12345678");
+        let expected = w.codec.pending().to_vec();
+        for _ in 0..50 {
+            w.read(&mut cx(), 0).unwrap();
+            if let Some(f) = w.next(0).unwrap() {
+                let (a, _) = s.receive(f, true).unwrap();
+                match a {
+                    Action::Ack => w.controls.push_back(Action::Ack),
+                    Action::Pong(b) => w.controls.push_back(Action::Pong(b)),
+                    _ => panic!(),
+                }
+            }
+            w.write(&mut cx(), &mut s).unwrap();
+            w.flush(&mut cx(), &mut s, false).unwrap();
+        }
+        assert_eq!(w.controls.len(), 2);
+        if write == 0 {
+            assert!(w.io.out.is_empty());
+            assert_eq!(s.tick(30000), Err(FULL));
+        } else {
+            assert_eq!(w.io.out, expected);
+            assert!(w.control(&mut s));
+            assert_eq!(s.tick(10000), Err(Error::SettingsTimeout));
+        }
+    }
+}
+
+#[test]
+fn d7_fatal_input_keeps_suffix_and_tries_goaway_once() {
+    let mut w = Wire::new(Socket::default());
+    let mut s = Streams::new(1);
+    w.write(&mut cx(), &mut s).unwrap();
+    w.io.frame(6, 0, 0, b"12345678");
+    w.io.frame(4, 0, 0, &[]);
+    w.read(&mut cx(), 0).unwrap();
+    let e = w.next(0).unwrap_err();
+    assert_eq!(e, Error::Protocol);
+    for _ in 0..2 {
+        w.fail(&mut cx(), 0, e);
+        assert!(w.read(&mut cx(), 1).is_err());
+        assert!(w.next(1).is_err());
+    }
+    assert_eq!(w.end - w.pos, 17);
+    assert_eq!(w.io.reads, 1);
+    assert_eq!(w.io.frames().len(), 2);
+    assert_eq!(w.io.frames()[1].0, 7);
+}
+
+#[test]
+fn d8_preface_partial_frame_and_idle() {
+    for limit in [3, 34, 33] {
+        let mut w = Wire::new(Socket {
+            read: limit,
+            ..Socket::default()
+        });
+        w.io.frame(4, 0, 0, &[]);
+        w.io.frame(6, 0, 0, b"12345678");
+        w.read(&mut cx(), 0).unwrap();
+        while w.next(0).unwrap().is_some() {}
+        let end = if limit == 33 { 60000 } else { 10000 };
+        w.io.input.clear();
+        w.read(&mut cx(), end - 1).unwrap();
+        assert_eq!(w.read(&mut cx(), end), Err(FULL));
+    }
+}

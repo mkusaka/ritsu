@@ -12,6 +12,8 @@ mod body;
 mod client;
 mod duplex;
 mod error;
+#[cfg(test)]
+mod h2;
 mod monitor;
 mod pool;
 pub mod proto;
