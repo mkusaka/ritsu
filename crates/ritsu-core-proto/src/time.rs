@@ -23,10 +23,24 @@ pub fn now() -> Instant {
     Clock::current().now()
 }
 
-/// An `Instant` cannot be arbitrarily late. A time beyond the last one ends after a century.
-pub(crate) fn later(begin: Instant, after: Duration) -> Instant {
-    const CENTURY: Duration = Duration::from_secs(100 * 365 * 86_400);
-    begin.checked_add(after).unwrap_or_else(|| begin + CENTURY)
+const CENTURY: Duration = Duration::from_secs(100 * 365 * 86_400);
+mod range;
+pub(crate) use range::later;
+
+#[cfg(all(test, not(ritsu_model)))]
+#[test]
+fn a_timeout_near_the_last_instant_saturates() {
+    let mut last = Instant::now();
+    for bit in (0..64).rev() {
+        if let Some(next) = last.checked_add(Duration::from_secs(1 << bit)) {
+            last = next;
+        }
+    }
+    let begin = last - Duration::from_secs(1);
+    let due = later(begin, Duration::MAX);
+    assert!(due >= last);
+    assert!(due.checked_add(Duration::from_secs(1)).is_none());
+    assert_eq!(later(begin, Duration::from_secs(1)), last);
 }
 
 /// The clock that a deadline belongs to: the one that was current when it was set.

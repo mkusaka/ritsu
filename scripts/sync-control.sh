@@ -1094,3 +1094,5 @@ if "$verus" "$tmp/actor_receipt.rs" --verify-only-module actor_steps \
     exit 1
 fi
 echo 'Rejected releasing the reply receiver after failed admission.'
+
+bash scripts/timer-control.sh crates/ritsu-core-proto/proofs/timers.rs
