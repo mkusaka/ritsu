@@ -6,7 +6,7 @@
 | --- | --- |
 | One [socket](../crates/ritsu/src/io.rs) read, write, accept or receive | No transfer. A completed call has already taken effect. A successful write means local acceptance, not peer delivery. |
 | `read_exact` or `write_all` | A prefix may have moved. Repeating the entire write can duplicate bytes. Keep a [Transfer](../crates/ritsu/src/io/transfer.rs) outside the timeout and resume it on the same stream. |
-| `CopyState::copy` | Keep the state: its buffer can hold bytes already read but not yet written. Finishing does not flush or close the sink. |
+| `CopyState::run` | Keep the state: its buffer can hold bytes already read but not yet written. Finishing does not flush or close the sink. |
 | [Blocking work](../crates/ritsu/src/blocking.rs) | Do not infer that a running job stopped. In particular a dropped [file write](files.md) can still take effect. A cursor alone cannot make that retry safe. |
 
 The transfer rules depend on the underlying stream. A custom implementation
