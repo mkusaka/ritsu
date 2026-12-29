@@ -6,15 +6,28 @@ license = "MIT OR Apache-2.0"
 publish = false
 description = "HTTP/1.1 server and client over Ritsu byte streams"
 
+[features]
+# Only for this crate's tests with exact timing.
+test-clock = ["ritsu/test-clock"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
+
 [dependencies]
 ritsu = { path = "../ritsu" }
 # The parser and encoder, shared with ritsu-ws.
 ritsu-http-proto = { path = "../ritsu-http-proto" }
 
 [dev-dependencies]
+# The tests of the HTTP/2 driver, which is not part of the library yet.
+ritsu-http-proto = { path = "../ritsu-http-proto", features = ["unstable-h2"] }
 # Generated inputs with shrinking, for tests only.
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 # Graceful shutdown on Ctrl-C in the example service.
 ritsu = { path = "../ritsu", features = ["signal"] }
+
+[[test]]
+name = "age"
+required-features = ["test-clock"]

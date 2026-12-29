@@ -6,6 +6,9 @@ license = "MIT OR Apache-2.0"
 publish = false
 description = "WebSocket (RFC 6455) for Ritsu byte streams"
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
+
 [features]
 # WebSocket over connections of ritsu-http.
 http = ["dep:ritsu-http"]

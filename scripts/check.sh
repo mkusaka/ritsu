@@ -79,11 +79,22 @@ case "${1:-all}" in
     for suite in miri-memory miri-tasks miri-sync miri-io miri-proto; do bash "$0" "$suite"; done
     ;;
   miri-proto)
-    # Default Stacked Borrows, then Tree Borrows, as in the prototype gate.
+    # room_check takes as long as the other six targets. Give each half its own Cargo lock.
+    pids=()
     for model in '' -Zmiri-tree-borrows; do
-      MIRIFLAGS="$model -Zmiri-strict-provenance" timeout 900 cargo +nightly miri test --locked -p ritsu-core-proto \
-        --test task_history --test runtime --test groups --test group_check --test room_check --test scopes --test term_check
+      for part in room rest; do
+        tests=(--test room_check)
+        if [[ $part == rest ]]; then
+          tests=(--test task_history --test runtime --test groups --test group_check --test scopes --test term_check)
+        fi
+        CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/${model:-stacked}-$part" \
+          MIRIFLAGS="$model -Zmiri-strict-provenance" timeout 900 cargo +nightly miri test --locked -p ritsu-core-proto "${tests[@]}" &
+        pids+=("$!")
+      done
     done
+    result=0
+    for pid in "${pids[@]}"; do wait "$pid" || result=$?; done
+    exit "$result"
     ;;
   miri-memory)
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p verus-memory --lib --test storage --test tickets
@@ -126,6 +137,7 @@ case "${1:-all}" in
     cargo +stable nextest run --locked -p ritsu --features test-clock --test test_clock --test timer_properties
     cargo +stable nextest run --locked -p ritsu --features test-clock --lib io::connect
     cargo +stable test --locked -p ritsu --features test-clock --doc test_clock
+    cargo +stable nextest run --locked -p ritsu-http --features test-clock --test age
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin publication
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin remote
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin retirement
@@ -260,6 +272,7 @@ case "${1:-all}" in
     bash scripts/buffer-control.sh
     bash scripts/ring-control.sh
     bash scripts/sync-control.sh
+    bash scripts/tls-control.sh
     ;;
   storage-controls)
     bash crates/verus-memory/check-controls.sh
@@ -275,7 +288,7 @@ case "${1:-all}" in
       roots+=("$model")
     done
     # Source checks need no build. The runner names the production lines that changed when one fails.
-    if [[ $1 != runtime-proofs ]]; then roots+=(scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue,duty-proof,readiness-proof,children-proof,rights-proof,place-proof,closing-proof}.py); fi
+    if [[ $1 != runtime-proofs ]]; then roots+=(scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue,duty-proof,queue-proof,room-proof,token-proof,readiness-proof,children-proof,rights-proof,place-proof,closing-proof,scopes-proof,http-client-proof}.py); fi
     python3 scripts/run-proofs.py "${roots[@]}"
     ;;
   all)

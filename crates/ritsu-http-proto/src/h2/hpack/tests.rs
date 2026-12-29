@@ -159,7 +159,7 @@ fn appendix_b_every_code_at_every_bit_offset() {
         for symbol in 0..=256 {
             symbols[count] = symbol;
             let data = huffman_bytes(&symbols);
-            let result = huffman::decode(&data, &mut out);
+            let result = bits::decode(&huffman::TREE, &data, &mut out);
             if symbol == 256 {
                 assert_eq!(result, Err(Compression));
             } else {
@@ -170,7 +170,10 @@ fn appendix_b_every_code_at_every_bit_offset() {
         }
     }
     for bad in [&[255][..], &[0], &[0xff, 0xff, 0xff, 0xff], &[0x1e]] {
-        assert_eq!(huffman::decode(bad, &mut [0; 8]), Err(Compression));
+        assert_eq!(
+            bits::decode(&huffman::TREE, bad, &mut [0; 8]),
+            Err(Compression)
+        );
     }
 }
 
@@ -316,6 +319,44 @@ fn sensitive_even_on_exact_matches() {
         item.sensitive = true;
         assert!(Decoder::default().decode(Head, &wire).unwrap() == [item]);
     }
+}
+
+#[test]
+fn round_trip_promotes_unmarked_credentials_without_indexing() {
+    let fields = [field(b"authorization", b""), field(b"authorization", b"x")];
+    let wire = encode(Head, &fields).unwrap();
+    let mut decoder = Decoder::default();
+    let out = decoder.decode(Head, &wire).unwrap();
+    assert!(out != fields);
+    assert_eq!(out.len(), fields.len());
+    for (input, output) in fields.iter().zip(out) {
+        assert_eq!(output.name, input.name);
+        assert_eq!(output.value, input.value);
+        assert!(output.sensitive);
+    }
+    assert_eq!(decoder.used, 0);
+}
+
+#[test]
+fn round_trip_preserves_a_live_table_and_respects_the_receive_budget() {
+    let mut decoder = Decoder::default();
+    decoder.decode(Head, b"\x40\x01x\x01a").unwrap();
+    let mut fields = [
+        field(b":method", b"GET"),
+        field(b"CoOkIe", b""),
+        field(b"x", &[0xff; 255]),
+    ];
+    let wire = encode(Trailers, &fields).unwrap();
+    fields[1].sensitive = true;
+    assert!(decoder.decode(Trailers, &wire).unwrap() == fields);
+    assert!(decoder.decode(Head, &[190]).unwrap() == [field(b"x", b"a")]);
+
+    // Only 8193 decoded bytes, but too many for trailers even though the wire fits.
+    let fields = [field(b"x", &[0; 8160])];
+    let wire = encode(Head, &fields).unwrap();
+    assert!(wire.len() < Trailers.limit());
+    assert!(decoder.decode(Head, &wire).unwrap() == fields);
+    assert_eq!(decoder.decode(Trailers, &wire).err(), Some(Limit));
 }
 
 #[test]

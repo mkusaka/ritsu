@@ -13,6 +13,25 @@ async fn pair(left: Script, right: Script) -> io::Result<(TlsStream<Pipe>, TlsSt
 }
 
 #[test]
+fn application_bytes_do_not_reach_the_wire_in_clear() {
+    run(async {
+        let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
+        server.flush().await.unwrap();
+        let (mut reader, _writer) = server.into_inner().unwrap();
+        let marker = b"application bytes visible only after decryption";
+        client.write_all(marker).await.unwrap();
+        client.flush().await.unwrap();
+        let mut wire = vec![0; client.get_ref().outgoing().buffered()];
+        Transfer::new(&mut wire[..])
+            .read_exact(&mut reader)
+            .await
+            .unwrap();
+        assert!(wire.len() > marker.len());
+        assert!(!wire.windows(marker.len()).any(|part| part == marker));
+    });
+}
+
+#[test]
 fn single_byte_progress_completes_handshake_transfer_and_shutdown() {
     run(async {
         let (mut client, mut server) = pair(HOSTILE, HOSTILE).await.unwrap();
@@ -172,8 +191,12 @@ fn a_corrupt_record_fails_both_peers() {
 fn shutdown_ends_only_one_direction() {
     run(async {
         let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
+        let tap = client.get_ref().outgoing();
         client.shutdown().await.unwrap();
+        let once = tap.buffered();
+        assert!(once > 0);
         client.shutdown().await.unwrap();
+        assert_eq!(tap.buffered(), once);
         let error = client.write(b"x").await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
         assert_eq!(server.read(&mut [0; 8]).await.unwrap(), 0);

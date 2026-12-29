@@ -1,6 +1,6 @@
 use crate::{
     frame::Role,
-    handshake::{ClientRequest, RequestReader, ServerOptions},
+    handshake::{hidden, ClientRequest, RequestReader, ServerOptions},
     session::{receive, Chunk, Config, Inbound, Input, Link, Outbound, Stop, Waited},
     split::{self, Receiver, Sender},
     CloseFrame, Error, Message, Payload,
@@ -93,7 +93,7 @@ enum Turn {
 impl<S> fmt::Debug for WebSocket<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WebSocket")
-            .field("protocol", &self.protocol)
+            .field("protocol", &hidden(self.protocol.as_slice()))
             .field("peer_close", &self.link.out.peer_close)
             .finish_non_exhaustive()
     }
@@ -275,7 +275,11 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
             match *self.link.turn.get_or_insert(first) {
                 Turn::Output { end, pause } => {
                     let end = deadline.map_or(end, |deadline| deadline.min(end));
-                    if let Ok(result) = timeout_at(end, self.link.step()).await {
+                    let step = {
+                        let _clock = self.inbound.clock();
+                        timeout_at(end, self.link.step()).await
+                    };
+                    if let Ok(result) = step {
                         result?;
                         self.link.turn = None;
                     } else {

@@ -20,11 +20,12 @@ macro_rules! report_item {
 }
 report_steps!(report_item);
 partition_steps!(report_item);
-include!("scan_steps.rs");
-scan_steps!(report_item);
-include!("exit_steps.rs");
-exit_steps!(report_item);
-self_wait_steps!(report_item);
+#[path = "scan_steps.rs"]
+mod scan_steps;
+use scan_steps::next_scan;
+#[path = "exit_steps.rs"]
+mod exit_steps;
+use exit_steps::{exit_signal, self_wait};
 mod budget;
 mod operations;
 mod owner;

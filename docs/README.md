@@ -2,6 +2,8 @@
 
 What is being worked on, open problems and progress: [status](status.md).
 
+For 1.0 proof targets, current evidence and the HTTP/3 choice, see the [proof roadmap](proof-roadmap.md).
+
 For the experimental scheduler, start with the [task core goals, criteria and experiments](task-core.md).
 
 For current behavior, start with the specification:
@@ -18,6 +20,7 @@ For current behavior, start with the specification:
 - [What the vacancy proofs cover](vacancy-proof.md)
 - [Known protocol attacks](security-protocols.md)
 - [Known bugs of other runtimes, checked against Ritsu](security-runtime.md)
+- [Security review of the design: what a program has to do itself, and what planned features need](security-design.md)
 
 A specification says what a caller can rely on, when an operation takes
 effect, and what cancellation, failure or shutdown can still change.

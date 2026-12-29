@@ -394,9 +394,9 @@ The end of a runtime is that of a scope around all its tasks. The forms mean wha
 | Form | What it does |
 | --- | --- |
 | `shutdown_graceful(grace, limit)` | Refuses new tasks, lets the others go on for the grace, then as the next one |
-| `shutdown(limit)` | Refuses, cancels all tasks and waits for the workers. A worker inside of a poll at the end of the limit is reported and left alone |
+| `shutdown(limit)` | Refuses, cancels all tasks and waits until the workers have left and no task is listed. A worker inside of a poll at the end of the limit is reported and left alone. So is a task in the hand of a [thread outside](task-core-shutdown.md) |
 | `shutdown_background()` | Refuses, cancels and waits for nothing |
-| Drop of the runtime | As `shutdown` without a limit |
+| Drop of the runtime | As `shutdown` without a limit, but it does not wait for a thread outside that has a task in its hand |
 
 - **Refused** is every spawn after the call has begun, also that of a running task and of a [local](../crates/ritsu-core-proto/src/local.rs)
   task. The handle ends with `JoinError::Closed`. `try_spawn` of a scope gives the future back, except if the shutdown begins during
@@ -416,7 +416,7 @@ under the lock of its queue.
 | D | The caller, up to the grace | Look at one roll after another under the lock of the bell, and wait if one is not done |
 | E1, E2 | The caller | R1 to R3 if nobody did them, then say that all is cancelled, and wake every worker |
 | E3 | Each worker | Close its roll for good, cancel what is on it, 64 at a time, and destroy what is in its queue |
-| E4 | The caller, up to the limit | Wait for the workers, then for their threads, and then until everybody was told |
+| E4 | The caller, up to the limit | Wait for the workers, then for their threads, then until everybody was told, and then until every roll is empty |
 
 - **Once a roll was seen done, no task of a user is listed there any more.** So D needs no lock over all workers. Only work of the runtime
   itself can still come, which stops the tasks of a scope whose time ends during the grace. If D misses that, no task of a user is left either.
@@ -463,7 +463,7 @@ Both got shorter because rare branches are now calls of their own. A task still 
 
 Not covered:
 
-- **There is no proof yet.** The steps were agreed with its author, so that it can take them as they are.
+- [What is proved of the shutdown, and what is not](task-core-shutdown.md).
 - A poll that a worker has decided on before E2 can still begin after the caller was told that this worker is left behind.
 - A supervisor tries to start a failed child again as its policy says, until the grace is over. Stop it first.
 - While the workers begin to refuse, one can refuse a spawn and another one still accept the next.
@@ -472,7 +472,7 @@ Not covered:
 
 A waker is code of a user, and so are its clone and every destructor. A review on 2026-12-29 found two places where something else waited for a
 waker: `shutdown(5 ms)` took 1.5 s, and a result came 1.5 s late, each as long as an unrelated waker blocked. A search for more of the kind
-and [programs with hostile code](checking.md) found the last five rows.
+and [programs with hostile code](checking.md) found the five rows after it. The last row came from an experiment with another driver.
 
 | Place | Before | Now |
 | --- | --- | --- |
@@ -484,6 +484,7 @@ and [programs with hostile code](checking.md) found the last five rows.
 | Memory of an ended task | If a handle was polled just when the task ended, its waker was dropped with the memory. A worker did that with the next task in its hand | The handle gets its waker back, and nothing of a user is left there |
 | A cancelled wait for a place or bytes | It dropped its own waker and then told whoever fits now | The other way round |
 | Test clock | A waker was cloned under a lock that every turn takes | Cloned before |
+| A socket that goes while its event is delivered | The worker had a reference of its own. If that was the last one, the waker of the other side was dropped before the wakes of the batch, and a panic there ended the worker | The worker takes the wakers under the lock of the table and has no reference. Whoever removes the socket drops the waker |
 
 The functions that give something back return these calls as a [`Later`](../crates/ritsu-core-proto/src/task.rs), which the compiler does not
 let the caller forget.

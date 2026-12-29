@@ -25,6 +25,7 @@ fn quiet() -> Config {
     config.close_timeout = SHORT;
     config.ping_interval = None;
     config.idle_timeout = None;
+    config.message_timeout = None;
     config.send_timeout = None;
     config
 }
@@ -339,6 +340,14 @@ fn unusable_configurations_are_refused() {
         (
             {
                 let mut config = base();
+                config.message_timeout = zero;
+                config
+            },
+            "message_timeout",
+        ),
+        (
+            {
+                let mut config = base();
                 config.read_buffer = 0;
                 config
             },
@@ -368,5 +377,233 @@ fn a_blocked_reply_does_not_delay_input() {
             let (received, ()) = join(socket.recv(), feed(&mut peer, TEXT)).await;
             assert!(is_text(received.unwrap()));
         }
+    });
+}
+
+const PING: &[u8] = b"\x89\x80\0\0\0\0";
+/// The header of a binary message of 1000 bytes.
+const LARGE: &[u8] = b"\x82\xfe\x03\xe8\0\0\0\0";
+
+#[test]
+fn a_peer_cannot_keep_a_message_unfinished() {
+    // Every byte ends the silence, but none may extend the time of the message.
+    let frame = (LARGE, &b"\0"[..]);
+    let fragments = (&b"\x02\x81\0\0\0\0x"[..], PING);
+    for (start, more) in [frame, fragments] {
+        for split in [false, true] {
+            // Dropping the receive again and again must not restart the time.
+            for patience in [Duration::from_secs(9), Duration::from_millis(5)] {
+                let mut config = quiet();
+                config.message_timeout = Some(SHORT);
+                let (mut peer, mut socket) = server(WIDE, config);
+                let drip = async {
+                    feed(&mut peer, start).await;
+                    loop {
+                        sleep(Duration::from_millis(2)).await;
+                        feed(&mut peer, more).await;
+                    }
+                };
+                let receive = async {
+                    let result = if split {
+                        let (mut rx, _tx) = socket.into_split(End::split);
+                        loop {
+                            if let Ok(result) = timeout(patience, rx.recv()).await {
+                                break result;
+                            }
+                        }
+                    } else {
+                        loop {
+                            if let Ok(result) = timeout(patience, socket.recv()).await {
+                                break result;
+                            }
+                        }
+                    };
+                    assert!(matches!(result, Err(Error::MessageTimeout)), "{result:?}");
+                };
+                run(async {
+                    let end = timeout(Duration::from_secs(10), race(drip, receive)).await;
+                    assert!(end.is_ok(), "still waiting");
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pause_of_the_application_takes_no_time_from_a_message() {
+    let mut config = quiet();
+    config.message_timeout = Some(4 * SHORT);
+    // The rest takes several reads.
+    config.read_buffer = 100;
+    let (mut peer, mut socket) = server(WIDE, config);
+    run(async {
+        feed(&mut peer, LARGE).await;
+        assert!(timeout(Duration::from_millis(5), socket.recv())
+            .await
+            .is_err());
+        feed(&mut peer, &BIG).await;
+        sleep(5 * SHORT).await;
+        let received = socket.recv().await.unwrap();
+        assert_eq!(received, Some(Message::Binary(BIG.to_vec())));
+    });
+}
+
+#[test]
+fn each_message_has_its_own_time() {
+    // Every read ends inside a frame, so input never pauses between messages.
+    let unit = [TEXT, PING].concat();
+    for cut in [3, TEXT.len() + 3] {
+        let mut config = quiet();
+        config.message_timeout = Some(4 * SHORT);
+        let (mut peer, mut socket) = server(WIDE, config);
+        run(async {
+            feed(&mut peer, &unit[..cut]).await;
+            let next = [&unit[cut..], &unit[..cut]].concat();
+            let send = async {
+                for _ in 0..60 {
+                    sleep(Duration::from_millis(5)).await;
+                    feed(&mut peer, &next).await;
+                }
+            };
+            let receive = async {
+                for _ in 0..60 {
+                    assert!(is_text(socket.recv().await.unwrap()));
+                }
+            };
+            join(send, receive).await;
+        });
+    }
+}
+
+#[test]
+fn input_does_not_extend_the_time_of_a_blocked_write() {
+    enum Call {
+        Flush,
+        Send,
+        Receive,
+    }
+    // The peer reads nothing. It sends with short pauses or without any.
+    for pause in [Some(Duration::from_millis(5)), None] {
+        for call in [Call::Flush, Call::Send, Call::Receive] {
+            for split in [false, true] {
+                let mut config = quiet();
+                config.send_timeout = Some(4 * SHORT);
+                let (mut peer, mut socket) = server(SMALL, config);
+                let input = async {
+                    loop {
+                        feed(&mut peer, PING).await;
+                        match pause {
+                            Some(pause) => sleep(pause).await,
+                            None => ritsu::coop::yield_now().await,
+                        }
+                    }
+                };
+                let output = async {
+                    let result = if split {
+                        let (mut rx, mut tx) = socket.into_split(End::split);
+                        let send = async {
+                            match call {
+                                Call::Flush => {
+                                    tx.queue(&BIG[..]).unwrap();
+                                    tx.flush().await
+                                }
+                                Call::Send => tx.send(&BIG[..]).await,
+                                Call::Receive => {
+                                    tx.queue(&BIG[..]).unwrap();
+                                    sleep(10 * SHORT).await;
+                                    tx.ready().await
+                                }
+                            }
+                        };
+                        let result = std::cell::RefCell::new(Ok(()));
+                        let send = async { *result.borrow_mut() = send.await };
+                        let receive = async { drop(rx.recv().await) };
+                        race(receive, send).await;
+                        result.into_inner()
+                    } else {
+                        match call {
+                            Call::Flush => {
+                                socket.queue(&BIG[..]).unwrap();
+                                socket.flush().await
+                            }
+                            Call::Send => socket.send(&BIG[..]).await,
+                            Call::Receive => {
+                                socket.queue(&BIG[..]).unwrap();
+                                assert!(timeout(10 * SHORT, socket.recv()).await.is_err());
+                                socket.queue("more")
+                            }
+                        }
+                    };
+                    assert!(matches!(result, Err(Error::SendTimeout)), "{result:?}");
+                };
+                run(async {
+                    let end = timeout(Duration::from_secs(5), race(input, output)).await;
+                    assert!(end.is_ok(), "still waiting");
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_blocked_send_does_not_keep_a_message_unfinished() {
+    for (patience, queued) in [
+        (Duration::from_secs(9), false),
+        (Duration::from_millis(5), false),
+        (Duration::from_millis(5), true),
+    ] {
+        let mut config = quiet();
+        config.message_timeout = Some(SHORT);
+        let (peer, mut socket) = server(SMALL, config);
+        let End { reader, mut writer } = peer;
+        run(async {
+            socket.queue(&BIG[..]).unwrap();
+            let drip = async {
+                if queued {
+                    Transfer::new(TEXT).write_all(&mut writer).await.unwrap();
+                }
+                Transfer::new(LARGE).write_all(&mut writer).await.unwrap();
+                loop {
+                    sleep(Duration::from_millis(10)).await;
+                    let mut more = Transfer::new(&b"\0"[..]);
+                    more.write_all(&mut writer).await.unwrap();
+                }
+            };
+            let send = async {
+                let sent = loop {
+                    // A dropped flush counts as well.
+                    if let Ok(result) = timeout(patience, socket.flush()).await {
+                        break result;
+                    }
+                };
+                assert!(matches!(sent, Err(Error::Closed)), "{sent:?}");
+                if queued {
+                    assert!(is_text(socket.recv().await.unwrap()));
+                }
+                let received = socket.recv().await;
+                let ended = matches!(received, Err(Error::MessageTimeout));
+                assert!(ended, "{received:?}");
+            };
+            let end = timeout(Duration::from_secs(5), race(drip, send)).await;
+            assert!(end.is_ok(), "still waiting");
+        });
+        drop(reader);
+    }
+}
+
+#[test]
+fn a_send_that_does_not_read_takes_no_time_from_a_message() {
+    let mut config = quiet();
+    config.message_timeout = Some(4 * SHORT);
+    config.read_ahead = 0;
+    let (mut peer, mut socket) = server(SMALL, config);
+    run(async {
+        feed(&mut peer, LARGE).await;
+        let first = timeout(Duration::from_millis(5), socket.recv()).await;
+        assert!(first.is_err());
+        socket.queue(&BIG[..]).unwrap();
+        assert!(timeout(5 * SHORT, socket.flush()).await.is_err());
+        let (received, ()) = join(socket.recv(), feed(&mut peer, &BIG)).await;
+        assert_eq!(received.unwrap(), Some(Message::Binary(BIG.to_vec())));
     });
 }

@@ -37,13 +37,18 @@ It accepts every path. To serve several endpoints or protect one, compare
 **Changed:** `*`, `admin/x` and other targets without a leading slash used to be
 upgraded, and so were URIs of another host. They now get 400.
 
+**Changed:** `Upgrade::protocol` is a method. As a public field it could be filled with
+line breaks, which `to_bytes` then sent.
+
 `ClientRequest` builds the request with a fresh random key. The response goes
 through the parser of `ritsu-http`, limited to 16 KiB and 100 headers. Redirects and
 authentication are up to the caller, who sees the status code.
 
-Debug output of requests and handshakes hides the query and the values of
-`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and headers passed to
-`ClientRequest::mark_sensitive`.
+Debug output of requests, handshakes and connections hides the query, subprotocols, since
+browser clients put tokens there, and the values of `Authorization`,
+`Proxy-Authorization`, `Cookie`, `Set-Cookie` and headers passed to
+`ClientRequest::mark_sensitive`. A request that `ritsu-http` has parsed still shows its
+`Sec-WebSocket-Protocol`, so do not log that header.
 
 Three small dependencies serve the handshake and masking: `sha1`, `base64` and
 `getrandom`.
@@ -143,8 +148,25 @@ replace the oldest.
 | `handshake_timeout` | 10 s | The whole opening handshake |
 | `send_timeout` | 60 s | Output of which the peer takes no byte. Slow progress is fine |
 | `idle_timeout` | 60 s | Silence of the peer. A ping goes out every 20 s |
+| `message_timeout` | 5 min | Waiting for the rest of a message that has begun |
 | `close_timeout` | 5 s | The closing handshake, including blocked output |
 | `server_close_timeout` | 1 s | A client that waits for the server to close the stream |
+
+`message_timeout` stops a peer that keeps up to 16 MiB of an unfinished message and
+sends a byte now and then. Neither progress nor pings between fragments extend it. It
+counts the time in which `recv` waits for input and in which a blocked `send` reads
+ahead, over all calls, also dropped ones. So an application that pauses takes nothing
+from the peer. If a blocked `send` detects expiry, it fails with `Error::Closed`.
+`recv` delivers any complete messages already queued before reporting
+`Error::MessageTimeout`. With a `read_ahead` of zero a `send` reads
+nothing and the time stands still. At the default, a message of 16 MiB
+needs about 56 KB/s. Raise the limit for larger messages or slower peers, or lower
+`max_message`.
+
+After `send_timeout` expires, the writer gets one last 10 ms retry window in case the
+application resumed late. An interrupted write or flush does not restart either window.
+A blocked `send` has no limit in total as long as the peer makes progress. Put
+`ritsu::time::timeout` around `send` if that matters.
 
 The end of the connection for any reason also ends a blocked `Sender`. An error
 of `flush` means that a queued message was not handed over completely.

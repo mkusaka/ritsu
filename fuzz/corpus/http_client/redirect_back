@@ -1,0 +1,12 @@
+@HTTP/1.1 307 
+Location: //b
+Content-Length: 0
+
+ÿþHTTP/1.1 307 
+Location: http://a:80/3
+Content-Length: 0
+
+ÿþHTTP/1.1 200 OK
+Content-Length: 2
+
+okÿ

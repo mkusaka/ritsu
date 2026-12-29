@@ -3,6 +3,7 @@ import io
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -75,6 +76,28 @@ class Run(unittest.TestCase):
         self.assertIn("target-miri-io", text)
         self.assertIn("target-miri-sync", text)
         self.assertEqual(len(record["results"]), 2)
+
+    def test_both_miri_models_keep_every_target_and_propagate_failure(self):
+        (self.root / "scripts/check.sh").write_text((SCRIPTS / "check.sh").read_text())
+        # Record each invocation without installing Miri. Fail just one background process.
+        stub = '''
+        timeout() {
+            echo "$MIRIFLAGS $*" > "${CARGO_TARGET_DIR##*/}"
+            [[ $MIRIFLAGS == *tree* || $* != *room_check* ]] || return 7
+        }
+        export -f timeout
+        bash scripts/check.sh miri-proto
+        '''
+        result = subprocess.run(["bash", "-c", stub], cwd=self.root)
+        self.assertEqual(result.returncode, 7)
+        calls = [p.read_text() for p in self.root.iterdir() if p.is_file()]
+        self.assertEqual(len(calls), 4)
+        for tree in (False, True):
+            runs = [line for line in calls if ("-Zmiri-tree-borrows" in line) == tree]
+            for line in runs:
+                self.assertIn("-Zmiri-strict-provenance 900 cargo +nightly miri test --locked -p ritsu-core-proto", line)
+            self.assertCountEqual([arg.split()[0] for line in runs for arg in line.split("--test ")[1:]],
+                                  "task_history runtime groups group_check room_check scopes term_check".split())
 
     def test_known_passes(self):
         code, text, record, summary = self.job("stable", "features", known=["features"])

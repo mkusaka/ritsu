@@ -5,6 +5,36 @@ mod capacity { include!("ring_budget.rs"); }
 use capacity::{held,settle};
 
 verus! {
+// Interpret a suffix of status updates starting at any prior counter, including MAX.
+spec fn recorded(n: u64, seen: bool, updates: Seq<Option<bool>>) -> (int, bool) {
+    let count = n + updates.filter(|s: Option<bool>| s.is_some()).len();
+    (if count > u64::MAX { u64::MAX as int } else { count },
+        seen || updates.contains(Some(true)))
+}
+
+fn scan_history(n: u64, seen: bool, updates: &[Option<bool>]) -> (out: (u64, bool))
+    ensures (out.0 as int, out.1) == recorded(n, seen, updates@),
+{
+    let mut state = (n, seen);
+    let mut i = 0usize;
+    while i < updates.len()
+        invariant i <= updates.len(),
+            (state.0 as int, state.1) == recorded(n, seen, updates@.take(i as int)),
+        decreases updates.len() - i,
+    {
+        state = scan_steps::next_scan(state.0, state.1, updates[i]);
+        proof {
+            let prefix = updates@.take(i as int);
+            assert(updates@.take(i + 1) =~= prefix.push(updates@[i as int]));
+            prefix.lemma_filter_len_push(|s: Option<bool>| s.is_some(), updates@[i as int]);
+            vstd::seq_lib::lemma_seq_contains_after_push(prefix, updates@[i as int], Some(true));
+        }
+        i += 1;
+    }
+    assert(updates@.take(i as int) =~= updates@);
+    state
+}
+
 fn deliver_pair<T,W,F:Fn(W,usize)->bool>(slots:&[Option<T>],a:W,b:W,invoke:F)
     ->(out:(bool,bool))
     requires forall|i:int|0<=i<slots.len() ==> (#[trigger] slots@[i]).is_none(),

@@ -1,0 +1,280 @@
+//! Look inside the last destructor, before the worker can report retirement.
+use super::{block_on, current, Builder, Header, Kind, Rolls, Runtime, UNLISTED};
+use crate::{
+    local::spawn_local,
+    task::{self, Handle, JoinError, Runnable},
+};
+use std::{
+    future::{pending, poll_fn},
+    sync::{
+        atomic::{AtomicU32, AtomicUsize, Ordering::SeqCst},
+        mpsc, Arc, Mutex,
+    },
+    task::{Poll, Wake, Waker},
+    thread,
+    time::Duration,
+};
+
+struct Observe(mpsc::Sender<(usize, usize, bool, bool)>);
+
+impl Drop for Observe {
+    fn drop(&mut self) {
+        let owner = current().unwrap();
+        let pinned = owner.pinned_count.get();
+        let seen = owner.home.shared.with(0, |roll| {
+            (
+                roll.iter().count(),
+                pinned,
+                roll.is_done(),
+                owner.told.get(),
+            )
+        });
+        // A panic in Drop can become a task error. Check the observation outside.
+        self.0.send(seen).unwrap();
+    }
+}
+
+#[test]
+fn listed_through_destruction() {
+    for pinned in [false, true] {
+        for cancel in [false, true] {
+            let runtime = Builder::new(1).build().unwrap();
+            let spawner = runtime.spawner();
+            let (send, seen) = mpsc::channel();
+            let guard = Observe(send);
+            let (send, started) = mpsc::channel();
+            let mut first = Some(send);
+            let work = poll_fn(move |cx| {
+                let _ = &guard;
+                if let Some(send) = first.take() {
+                    send.send(cx.waker().clone()).unwrap();
+                    return Poll::Pending;
+                }
+                Poll::Ready(())
+            });
+            if pinned {
+                block_on(runtime.spawn(async move { spawn_local(work).detach() })).unwrap();
+            } else {
+                runtime.spawn(work).detach();
+            }
+            let wake = started.recv().unwrap();
+            spawner.shared().refuse();
+            let limit = Duration::from_secs(5);
+            if cancel {
+                runtime.shutdown(limit).unwrap();
+            } else {
+                wake.wake();
+                runtime.shutdown_graceful(limit, limit).unwrap();
+            }
+            let (listed, local, done, told) = seen.recv().unwrap();
+            assert!(!done);
+            assert_eq!(local, usize::from(pinned));
+            if pinned {
+                // Its parent may still await deferred removal from the roll.
+                assert!(!told);
+            } else {
+                assert_eq!(listed, 1);
+            }
+            assert!(spawner.shared().with(0, |roll| roll.is_done()));
+        }
+    }
+}
+
+const SHORT: Duration = Duration::from_millis(5);
+const LONG: Duration = Duration::from_secs(60);
+
+/// Runs this when it is dropped.
+struct OnDrop<F: FnOnce()>(Option<F>);
+impl<F: FnOnce()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        self.0.take().unwrap()();
+    }
+}
+
+/// An accepted task in the hand of a thread outside that has woken or aborted it and has not gone on.
+/// `Spawner::start` without the queue. `schedule` is how that thread goes on.
+fn held(runtime: &Runtime, end: impl FnOnce() + Send + 'static) -> (Runnable<Header>, Handle<()>) {
+    let end = OnDrop(Some(end));
+    let header = Header {
+        #[cfg(feature = "counters")]
+        stamp: Default::default(),
+        home: runtime.spawner.0[0].clone(),
+        slot: AtomicU32::new(UNLISTED),
+        pinned: false,
+        seated: false,
+        limit: None,
+    };
+    let work = async move {
+        let _end = end;
+        pending().await
+    };
+    let (task, handle) = task::new(work, header);
+    let shared = runtime.spawner.shared();
+    let place = shared.with(0, |roll| roll.admit(task.reference(), Kind::Task));
+    let place = place.unwrap_or_else(|_| panic!("it is open"));
+    task.header().slot.store(place, SeqCst);
+    (task, handle)
+}
+
+fn runtime() -> Runtime {
+    Builder::new(2).build().unwrap()
+}
+
+/// Fails instead of hanging.
+fn within(test: impl FnOnce() + Send + 'static) {
+    let (done, wait) = mpsc::channel();
+    let thread = thread::spawn(move || {
+        test();
+        let _ = done.send(());
+    });
+    let result = wait.recv_timeout(LONG);
+    assert_ne!(result, Err(mpsc::RecvTimeoutError::Timeout), "no progress");
+    thread.join().unwrap();
+}
+
+#[test]
+fn a_task_that_a_thread_outside_keeps_is_an_error_at_the_deadline() {
+    let ends: [fn(Runtime) -> Result<(), super::Stuck>; 2] = [
+        |runtime| runtime.shutdown(SHORT),
+        |runtime| runtime.shutdown_graceful(Duration::ZERO, SHORT),
+    ];
+    for end in ends {
+        // A worker that has not left within the limit is named too. Then try again.
+        within(move || while !is_left_at_the_deadline(end) {});
+    }
+}
+
+/// False if a worker was too slow to see it.
+fn is_left_at_the_deadline(end: fn(Runtime) -> Result<(), super::Stuck>) -> bool {
+    let runtime = runtime();
+    let gone = Arc::new(AtomicUsize::new(0));
+    let count = gone.clone();
+    let (task, handle) = held(&runtime, move || {
+        count.fetch_add(1, SeqCst);
+    });
+    let error = end(runtime).unwrap_err();
+    assert_eq!(error.tasks, 1);
+    assert_eq!(gone.load(SeqCst), 0);
+    let shared = task.header().home.shared.clone();
+    shared.schedule(task);
+    assert_eq!(block_on(handle), Err(JoinError::Cancelled));
+    assert_eq!(gone.load(SeqCst), 1);
+    if !error.workers.is_empty() {
+        return false;
+    }
+    assert_eq!(error.to_string(), "tasks left to threads outside: 1");
+    true
+}
+
+#[test]
+fn a_shutdown_waits_for_the_thread_that_destroys_the_last_task() {
+    within(|| {
+        let runtime = runtime();
+        let spawner = runtime.spawner();
+        let gone = Arc::new(AtomicUsize::new(0));
+        // The destructor of the first one wakes the second, which this thread destroys within it.
+        let count = gone.clone();
+        let (second, _) = held(&runtime, move || {
+            count.fetch_add(1, SeqCst);
+        });
+        let count = gone.clone();
+        let (first, _) = held(&runtime, move || {
+            let shared = second.header().home.shared.clone();
+            shared.schedule(second);
+            count.fetch_add(1, SeqCst);
+        });
+        let outside = thread::spawn(move || {
+            while !spawner.has_ended() {
+                thread::yield_now();
+            }
+            // All workers leave now or have left.
+            thread::sleep(SHORT);
+            spawner.shared().schedule(first);
+        });
+        runtime.shutdown(LONG).unwrap();
+        assert_eq!(gone.load(SeqCst), 2);
+        outside.join().unwrap();
+    });
+}
+
+#[test]
+fn a_drop_does_not_wait_for_a_thread_outside() {
+    within(|| {
+        let runtime = runtime();
+        let (send, gone) = mpsc::channel();
+        let (task, _) = held(&runtime, move || send.send(()).unwrap());
+        drop(runtime);
+        assert!(gone.try_recv().is_err());
+        let shared = task.header().home.shared.clone();
+        shared.schedule(task);
+        gone.try_recv().unwrap();
+    });
+}
+
+#[test]
+fn an_announced_waker_can_drop_the_runtime_directly() {
+    struct Ends(Mutex<Option<Runtime>>, mpsc::Sender<()>);
+    impl Wake for Ends {
+        fn wake(self: Arc<Self>) {
+            let runtime = self.0.lock().unwrap().take().unwrap();
+            drop(runtime);
+            self.1.send(()).unwrap();
+        }
+    }
+    let runtime = runtime();
+    let spawner = runtime.spawner();
+    let (send, ended) = mpsc::channel();
+    let waker = Waker::from(Arc::new(Ends(Mutex::new(Some(runtime)), send)));
+    spawner.announce([waker].into_iter().collect());
+    ended.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+struct Schedules(Mutex<Option<Runnable<Header>>>);
+impl Wake for Schedules {
+    fn wake(self: Arc<Self>) {
+        let task = self.0.lock().unwrap().take().unwrap();
+        let shared = task.header().home.shared.clone();
+        shared.schedule(task);
+    }
+}
+
+/// A destructor on a thread outside ends the runtime. Its own task is still listed, and waiting for
+/// that would never end.
+#[test]
+fn a_destructor_outside_can_end_the_runtime() {
+    let ends: [fn(Runtime); 3] = [
+        |runtime| runtime.shutdown(Duration::MAX).unwrap(),
+        |runtime| {
+            let ever = Duration::MAX;
+            runtime.shutdown_graceful(ever, ever).unwrap();
+        },
+        drop,
+    ];
+    for (end, called) in ends.into_iter().flat_map(|end| [(end, false), (end, true)]) {
+        within(move || {
+            let runtime = runtime();
+            let spawner = runtime.spawner();
+            let (give, take) = mpsc::channel::<Runtime>();
+            let (send, ended) = mpsc::channel();
+            let (task, _) = held(&runtime, move || {
+                end(take.recv().unwrap());
+                send.send(()).unwrap();
+            });
+            spawner.close();
+            // Only then no worker takes it.
+            while !(0..2).all(|at| spawner.shared().workers[at].lock().queue.closed) {
+                thread::yield_now();
+            }
+            give.send(runtime).unwrap();
+            if called {
+                // On the thread that tells whoever waited for something of the runtime.
+                let task = Mutex::new(Some(task));
+                let waker = Waker::from(Arc::new(Schedules(task)));
+                spawner.announce([waker].into_iter().collect());
+            } else {
+                spawner.shared().schedule(task);
+            }
+            ended.recv().unwrap();
+        });
+    }
+}

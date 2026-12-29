@@ -1,19 +1,19 @@
 //! Incremental message heads and the framing rules of RFC 9112 section 6.
 use super::{
-    framing::{
-        boundary, coding_step, consistent, head_line, head_part, is_text, line_byte, number,
-        Boundary, Coding, HeadPart, LineStep,
-    },
-    headers::{head_size, is_token, trim, Incoming},
+    framing::is_text,
     message::{split_absolute, valid_target},
-    Headers, InvalidHeader, Method, RequestHead, ResponseHead, Status, Version,
+    scan::Head,
+    Headers, Method, RequestHead, ResponseHead, Status, Version,
 };
 use std::{fmt, net::Ipv6Addr};
+#[cfg(verus_only)]
+use vstd::prelude::*;
 
 /// Bounds on everything a peer can make a parser retain or skip. A line
 /// excludes its CRLF. Totals include every byte on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(verus_only, verus_verify)]
 pub struct Limits {
     /// Longest request or status line.
     pub start_line: usize,
@@ -48,6 +48,7 @@ impl Default for Limits {
 /// one of these, so the connection must not be reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(verus_only, verus_verify)]
 pub enum ParseError {
     /// CR without a following LF.
     BareCr,
@@ -125,192 +126,6 @@ impl fmt::Display for ParseError {
     }
 }
 impl std::error::Error for ParseError {}
-impl From<InvalidHeader> for ParseError {
-    fn from(error: InvalidHeader) -> Self {
-        match error {
-            InvalidHeader::Name => Self::InvalidHeaderName,
-            InvalidHeader::Value => Self::InvalidHeaderValue,
-        }
-    }
-}
-
-/// Accumulates one CRLF-terminated line. Judging each byte as it arrives
-/// makes the result independent of how the input was split.
-#[derive(Default)]
-pub(super) struct Line {
-    pub bytes: Vec<u8>,
-    cr: bool,
-}
-/// The length only. A partial line can hold a credential.
-impl fmt::Debug for Line {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Line({} bytes)", self.bytes.len())
-    }
-}
-impl Line {
-    /// Return true when the line is complete. The caller then takes it.
-    pub fn push(
-        &mut self,
-        byte: u8,
-        limit: usize,
-        too_long: ParseError,
-    ) -> Result<bool, ParseError> {
-        interpret(
-            line_byte(&mut self.bytes, &mut self.cr, byte, limit),
-            too_long,
-        )
-    }
-}
-
-/// True if the line is complete.
-fn interpret(step: LineStep, too_long: ParseError) -> Result<bool, ParseError> {
-    match step {
-        LineStep::Complete => Ok(true),
-        LineStep::More => Ok(false),
-        LineStep::BareCr => Err(ParseError::BareCr),
-        LineStep::BareLf => Err(ParseError::BareLf),
-        LineStep::TooLong => Err(too_long),
-    }
-}
-
-/// As [Line::push], for a header or trailer line.
-pub(super) fn field_byte(
-    incoming: &mut Incoming,
-    cr: &mut bool,
-    byte: u8,
-    limit: usize,
-) -> Result<bool, ParseError> {
-    let (text, limit) = incoming.target(limit);
-    interpret(line_byte(text, cr, byte, limit), ParseError::HeaderTooLong)
-}
-
-/// Accept the collected header or trailer line and return its name.
-pub(super) fn push_header(incoming: &mut Incoming, limit: usize) -> Result<&[u8], ParseError> {
-    let line = incoming.line();
-    if matches!(line.first(), Some(b' ' | b'\t')) {
-        return Err(ParseError::ObsoleteFold);
-    }
-    let colon = line.iter().position(|&b| b == b':');
-    let colon = colon.ok_or(ParseError::InvalidHeaderName)?;
-    if matches!(line[..colon].last(), Some(b' ' | b'\t')) {
-        return Err(ParseError::WhitespaceBeforeColon);
-    }
-    if incoming.fields() >= limit {
-        return Err(ParseError::TooManyHeaders);
-    }
-    incoming.push(colon).map_err(Into::into)
-}
-
-/// State shared by both message directions. T is the parsed start line.
-struct Head<T> {
-    limits: Limits,
-    /// The start line, then the fields.
-    incoming: Incoming,
-    cr: bool,
-    total: usize,
-    start: Option<T>,
-    // A server tolerates one empty line, which some clients append to a body.
-    skip_blank: bool,
-    failure: Option<ParseError>,
-}
-/// Without the start line, whose target can hold a credential.
-impl<T> fmt::Debug for Head<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Head")
-            .field("incoming", &self.incoming)
-            .field("total", &self.total)
-            .field("started", &self.start.is_some())
-            .field("failure", &self.failure)
-            .finish_non_exhaustive()
-    }
-}
-impl<T> Head<T> {
-    fn new(limits: Limits, skip_blank: bool) -> Self {
-        Self {
-            limits,
-            incoming: Incoming::default(),
-            cr: false,
-            total: 0,
-            start: None,
-            skip_blank,
-            failure: None,
-        }
-    }
-
-    fn is_partial(&self) -> bool {
-        self.start.is_some() || !self.incoming.is_empty()
-    }
-
-    fn parse(
-        &mut self,
-        input: &[u8],
-        start: fn(&[u8]) -> Result<T, ParseError>,
-    ) -> Result<(usize, Option<(T, Headers)>), ParseError> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        let result = self.read_head(input, start);
-        if let Err(error) = result {
-            self.failure = Some(error);
-        }
-        result
-    }
-
-    fn read_head(
-        &mut self,
-        input: &[u8],
-        start: fn(&[u8]) -> Result<T, ParseError>,
-    ) -> Result<(usize, Option<(T, Headers)>), ParseError> {
-        if !input.is_empty() && self.incoming.is_empty() {
-            let size = head_size(input, self.limits.headers);
-            self.incoming.reserve(size);
-        }
-        let mut used = 0;
-        while used < input.len() {
-            let (limit, error) = match self.start {
-                None => (self.limits.start_line, ParseError::StartLineTooLong),
-                Some(_) => (self.limits.header_line, ParseError::HeaderTooLong),
-            };
-            // The scanner counts from the start of the buffer.
-            let (text, limit) = self.incoming.target(limit);
-            let (n, step) = head_line(
-                text,
-                &mut self.cr,
-                &input[used..],
-                limit,
-                &mut self.total,
-                self.limits.head_bytes,
-            )
-            .ok_or(ParseError::HeadTooLarge)?;
-            used += n;
-            if !interpret(step, error)? {
-                continue;
-            }
-            let line = self.incoming.line();
-            match head_part(
-                self.start.is_some(),
-                line.is_empty(),
-                self.skip_blank,
-                self.total,
-            ) {
-                HeadPart::LeadingBlank => (),
-                HeadPart::Start => {
-                    self.start = Some(start(line)?);
-                    self.incoming.begin();
-                }
-                HeadPart::Field => {
-                    push_header(&mut self.incoming, self.limits.headers)?;
-                }
-                HeadPart::End => {
-                    self.total = 0;
-                    let headers = self.incoming.take();
-                    return Ok((used, self.start.take().map(|start| (start, headers))));
-                }
-            }
-        }
-        Ok((used, None))
-    }
-}
 
 /// Incremental request head parser. Reusable for the next request on the
 /// same connection. The first error is permanent.
@@ -463,6 +278,7 @@ fn check_host(target: &str, version: Version, headers: &Headers) -> Result<(), P
 
 /// How the end of a body is found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
 pub enum Framing {
     /// Exactly this many bytes. Zero also means no body.
     Length(u64),
@@ -488,46 +304,29 @@ pub fn response_framing(method: &Method, head: &ResponseHead) -> Result<Framing,
 }
 
 fn declared_framing(version: Version, headers: &Headers) -> Result<Option<Framing>, ParseError> {
-    let length = content_length(headers)?;
-    match boundary(
-        length,
-        headers.contains("transfer-encoding"),
-        version == Version::Http10,
-    ) {
-        Boundary::Plain => return Ok(length.map(Framing::Length)),
-        Boundary::Ambiguous => return Err(ParseError::AmbiguousLength),
-        Boundary::InvalidVersion => return Err(ParseError::InvalidTransferEncoding),
-        Boundary::CheckCoding => (),
-    }
-    let mut state = Coding::Start;
-    for value in headers.get_all("transfer-encoding") {
-        for token in value.split(|&b| b == b',').map(trim) {
-            let chunked = token.eq_ignore_ascii_case(b"chunked");
-            state = coding_step(state, chunked || is_token(token), chunked);
-            if matches!(state, Coding::Invalid) {
-                return Err(ParseError::InvalidTransferEncoding);
-            }
-        }
-    }
-    match state {
-        Coding::Chunked => Ok(Some(Framing::Chunked)),
-        Coding::Unsupported => Err(ParseError::UnsupportedTransferEncoding),
-        _ => Err(ParseError::InvalidTransferEncoding),
-    }
+    super::declared::declared(headers.raw(), version == Version::Http10)
 }
 
-/// Identical repeated values collapse. Any difference is an error.
-fn content_length(headers: &Headers) -> Result<Option<u64>, ParseError> {
-    let mut length = None;
-    for value in headers
-        .get_all("content-length")
-        .flat_map(|value| value.split(|&b| b == b','))
-    {
-        let value = number(trim(value), 10).ok_or(ParseError::InvalidContentLength)?;
-        if !consistent(length, value) {
-            return Err(ParseError::ConflictingContentLength);
-        }
-        length = Some(value);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reservation_respects_head_budget() {
+        let limits = Limits {
+            head_bytes: 64,
+            headers: 2,
+            ..Limits::default()
+        };
+        let mut parser = RequestParser::new(limits);
+        assert_eq!(parser.parse(&[]).unwrap(), (0, None));
+        assert_eq!(parser.0.incoming.target(0).0.capacity(), 0);
+        let offered = [b'a'; 4096];
+        assert_eq!(
+            parser.parse(&offered).unwrap_err(),
+            ParseError::HeadTooLarge
+        );
+        let (text, _) = parser.0.incoming.target(0);
+        assert!(text.capacity() <= limits.head_bytes, "{}", text.capacity());
     }
-    Ok(length)
 }

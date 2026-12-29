@@ -1,6 +1,11 @@
+pub use crate::frame::rules::CloseCode;
 use crate::frame::EncodeError;
 
+#[cfg(verus_only)]
+use vstd::{prelude::*, utf8::encode_utf8};
+
 /// A complete data message.
+#[cfg_attr(verus_only, verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     /// UTF-8 text.
@@ -46,57 +51,44 @@ impl<'a> From<&'a [u8]> for Payload<'a> {
     }
 }
 
-/// A close status code that may appear on the wire.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct CloseCode(u16);
-
-impl CloseCode {
-    /// The purpose of the connection is fulfilled.
-    pub const NORMAL: Self = Self(1000);
-    /// The endpoint goes away, for example a server that shuts down.
-    pub const GOING_AWAY: Self = Self(1001);
-    /// A violation of the protocol.
-    pub const PROTOCOL: Self = Self(1002);
-    /// A kind of data that the endpoint cannot accept.
-    pub const UNSUPPORTED: Self = Self(1003);
-    /// Data that does not match its type, such as text that is not UTF-8.
-    pub const INVALID_DATA: Self = Self(1007);
-    /// A violation of the policy of the endpoint.
-    pub const POLICY: Self = Self(1008);
-    /// A message beyond the limit of the endpoint.
-    pub const TOO_BIG: Self = Self(1009);
-    /// The server hit an unexpected condition.
-    pub const INTERNAL: Self = Self(1011);
-
-    /// Accept registered codes (1000 to 1003 and 1007 to 1014) and the ranges
-    /// for libraries and applications (3000 to 4999). Codes that only report a
-    /// local condition, such as 1005 and 1006, are refused.
-    pub fn new(code: u16) -> Option<Self> {
-        matches!(code, 1000..=1003 | 1007..=1014 | 3000..=4999).then_some(Self(code))
-    }
-
-    /// The number on the wire.
-    pub fn get(self) -> u16 {
-        self.0
-    }
-}
-
 /// The content of a close frame that carries a status.
+#[cfg_attr(verus_only, verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloseFrame {
     code: CloseCode,
     reason: String,
 }
 
+#[cfg(verus_only)]
+verus! {
+impl CloseFrame {
+    pub closed spec fn status(&self) -> CloseCode { self.code }
+    pub closed spec fn bytes(&self) -> Seq<u8> { encode_utf8(self.reason@) }
+}
+}
+
 impl CloseFrame {
     /// The reason is limited to 123 bytes of UTF-8.
     pub fn new(code: CloseCode, reason: impl Into<String>) -> Result<Self, EncodeError> {
-        let reason = reason.into();
-        if reason.len() > 123 {
+        Self::from_string(code, reason.into())
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl CloseFrame {
+    #[cfg_attr(verus_only, verus_spec(r => ensures
+        encode_utf8(reason@).len() <= 123 ==> r.is_ok(),
+        r.is_ok() ==> r.unwrap().status() == code && r.unwrap().bytes() == encode_utf8(reason@)
+    ))]
+    pub(crate) fn from_string(code: CloseCode, reason: String) -> Result<Self, EncodeError> {
+        if reason.as_str().len() > 123 {
             return Err(EncodeError::ControlTooLong);
         }
         Ok(Self { code, reason })
     }
+}
+
+impl CloseFrame {
     /// The status code.
     pub fn code(&self) -> CloseCode {
         self.code
@@ -107,7 +99,7 @@ impl CloseFrame {
     }
     /// The payload of the close frame.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = self.code.0.to_be_bytes().to_vec();
+        let mut bytes = self.code.get().to_be_bytes().to_vec();
         bytes.extend_from_slice(self.reason.as_bytes());
         bytes
     }

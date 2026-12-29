@@ -9,16 +9,19 @@
 use crate::{
     blocking::{self, JobError, Pool},
     files::{Handle, Operation},
+    future::{either, Either},
     io::{AsyncRead, AsyncWrite},
     primitives::Semaphore,
+    time::Timer,
 };
 use std::{
     fs::{self, Metadata, OpenOptions},
     future::Future,
     io::{self, IoSlice, IoSliceMut, Read, Seek, SeekFrom, Write},
-    net::{SocketAddr, ToSocketAddrs},
+    net::{IpAddr, SocketAddr, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 mod cursor;
@@ -38,8 +41,8 @@ position_steps!(rust_items);
 /// is closed or the job panicked.
 ///
 /// Dropping an operation's future while it waits for room prevents the
-/// operation. Once queued, it runs regardless. A write, rename or removal can
-/// then still take effect.
+/// operation. Once queued, it runs regardless, except [`resolve`](Self::resolve). A write,
+/// rename or removal can then still take effect.
 ///
 /// Dropping a private service lets its threads finish the queued operations in the
 /// background. Use [`drain`](Self::drain) or [`shutdown`](Self::shutdown) to wait.
@@ -58,6 +61,10 @@ position_steps!(rust_items);
 /// # Ok::<_, std::io::Error>(())
 /// ```
 pub struct FileSystem(Threads);
+
+/// The resolver of glibc asks up to three servers twice and waits 5 seconds for each answer.
+const LOOKUP: Duration = Duration::from_secs(30);
+
 enum Threads {
     Own(Pool),
     Shared,
@@ -224,15 +231,47 @@ impl FileSystem {
     /// Look up the addresses of a host name with the resolver of the system.
     ///
     /// The shared service uses threads of its own for this. A private one uses its only
-    /// queue, so slow lookups delay file operations. Nothing here limits the time. After
-    /// a [timeout](crate::time::timeout) the lookup keeps its thread until the system gives
-    /// up. The list can be empty.
+    /// queue, so slow lookups delay file operations. The list can be empty. An IP address
+    /// needs no lookup and does not wait.
+    ///
+    /// This fails with `TimedOut` after 30 seconds, which include the wait for a thread. Use
+    /// a [timeout](crate::time::timeout) for less, and `to_socket_addrs` in
+    /// [`blocking::spawn`] for more. A lookup that has not begun by then, or when the
+    /// future is dropped, never does. One that has begun keeps its thread until the system
+    /// gives up, since nothing can interrupt it. The shared service has 8, so 8 names
+    /// with a server that does not answer hold up all others for that long. If clients
+    /// choose the names, limit how many each can look up at a time.
     pub async fn resolve(&self, host: impl Into<String>, port: u16) -> io::Result<Vec<SocketAddr>> {
         let host = host.into();
-        self.job_in(blocking::Class::Resolver, move || {
+        if let Ok(address) = host.parse::<IpAddr>() {
+            return Ok(vec![(address, port).into()]);
+        }
+        self.look_up(LOOKUP, move || {
             Ok((host.as_str(), port).to_socket_addrs()?.collect())
         })
-        .await?
+        .await
+    }
+
+    async fn look_up<R: Send + 'static>(
+        &self,
+        limit: Duration,
+        work: impl FnOnce() -> io::Result<R> + Send + 'static,
+    ) -> io::Result<R> {
+        let caller = Arc::new(());
+        let waiting = Arc::downgrade(&caller);
+        let job = self.job_in(blocking::Class::Resolver, move || {
+            // Nobody wants the answer any more, so leave the thread to the next one.
+            if waiting.strong_count() == 0 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            work()
+        });
+        let result = either(job, Timer::system(limit)).await;
+        drop(caller);
+        match result {
+            Either::Left(result) => result?,
+            Either::Right(_) => Err(io::ErrorKind::TimedOut.into()),
+        }
     }
 }
 
@@ -596,7 +635,6 @@ mod tests {
     use std::{
         sync::mpsc,
         task::{Context, Waker},
-        time::Duration,
     };
 
     impl FileSystem {
@@ -606,6 +644,59 @@ mod tests {
                 Threads::Shared => unreachable!("private service"),
             }
         }
+    }
+
+    #[test]
+    fn a_stuck_lookup_does_not_hold_the_others_and_nobody_repeats_what_they_gave_up() {
+        use crate::{time::timeout, LocalExecutor};
+        const LONG: Duration = Duration::from_secs(60);
+        let (fs, ex) = (FileSystem::new(1, 4).unwrap(), LocalExecutor::new());
+        let mut cx = Context::from_waker(Waker::noop());
+        let (release, gate) = mpsc::channel::<()>();
+        let stuck = fs.look_up(LONG, move || Ok(gate.recv_timeout(LONG).is_ok()));
+        let mut stuck = std::pin::pin!(stuck);
+        assert!(stuck.as_mut().poll(&mut cx).is_pending());
+
+        let (ran, runs) = mpsc::channel();
+        let look_up = |limit| {
+            let ran = ran.clone();
+            fs.look_up(limit, move || {
+                ran.send(()).unwrap();
+                Ok(())
+            })
+        };
+        let late = look_up(Duration::from_millis(10));
+        let late = ex.run_until(timeout(Duration::from_secs(5), late));
+        let error = late.expect("it waits for the stuck one").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        for address in ["127.0.0.1", "::1"] {
+            let literal = ex.run_until(timeout(Duration::from_secs(5), fs.resolve(address, 81)));
+            let found = literal.expect("an address waits for a name").unwrap();
+            assert_eq!(found, [(address.parse::<IpAddr>().unwrap(), 81).into()]);
+        }
+        let mut dropped = Box::pin(look_up(LONG));
+        assert!(dropped.as_mut().poll(&mut cx).is_pending());
+        drop(dropped);
+
+        release.send(()).unwrap();
+        assert!(ex.run_until(stuck).unwrap());
+        // The only thread takes them in order, so it is past the other two after this.
+        ex.run_until(look_up(LONG)).unwrap();
+        assert_eq!(runs.try_iter().count(), 1);
+    }
+
+    /// Waiting for a thread looks idle, and a test clock then jumps to the next deadline.
+    #[cfg(feature = "test-clock")]
+    #[test]
+    fn a_test_clock_does_not_end_a_lookup() {
+        use crate::{time::TestClock, LocalExecutor};
+        let slow = || {
+            std::thread::sleep(Duration::from_millis(20));
+            Ok(7)
+        };
+        let lookup = FileSystem::shared().look_up(LOOKUP, slow);
+        let found = TestClock::new().run_until(&LocalExecutor::new(), lookup);
+        assert_eq!(found.unwrap(), 7);
     }
 
     #[test]

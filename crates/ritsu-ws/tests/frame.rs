@@ -2,7 +2,9 @@
 mod properties;
 use properties::{incremental, reference, Outcome};
 use ritsu_ws::{
-    frame::{apply_mask, EncodeError, Encoder, Event, Limits, Opcode, ProtocolError as E, Role},
+    frame::{
+        apply_mask, Decoder, EncodeError, Encoder, Event, Limits, Opcode, ProtocolError as E, Role,
+    },
     CloseCode, CloseFrame, Message,
 };
 
@@ -114,14 +116,32 @@ fn control_frames_interleave_with_fragments_at_every_split() {
 fn lengths_use_the_shortest_form() {
     for (length, header) in [(0, 2), (125, 2), (126, 4), (65_535, 4), (65_536, 10)] {
         let payload = vec![0x5a; length];
-        let bytes = encode(Role::Server, &[(true, Opcode::Binary, &payload)]);
-        assert_eq!(bytes.len(), header + length);
-        for cut in 0..=header + 1 {
-            let (events, error, _) =
-                incremental(Role::Client, limits(), &bytes, &[cut.min(bytes.len())]);
-            assert_eq!(error, None);
-            assert_eq!(events, [Event::Message(Message::Binary(payload.clone()))]);
+        for (from, to, extra) in [
+            (Role::Server, Role::Client, 0),
+            (Role::Client, Role::Server, 4),
+        ] {
+            let bytes = encode(from, &[(true, Opcode::Binary, &payload)]);
+            assert_eq!(bytes.len(), header + extra + length);
+            for cut in 0..=header + extra + 1 {
+                let (events, error, _) = incremental(to, limits(), &bytes, &[cut.min(bytes.len())]);
+                assert_eq!(error, None);
+                assert_eq!(events, [Event::Message(Message::Binary(payload.clone()))]);
+            }
         }
+    }
+}
+
+#[test]
+fn an_error_has_no_consumption_count() {
+    let mut whole = Decoder::new(Role::Client, limits());
+    let mut parts = Decoder::new(Role::Client, limits());
+    let mut wire = [0x81, 1, 0xff];
+    assert_eq!(whole.decode(&mut wire), Err(E::InvalidUtf8));
+    assert_eq!(parts.decode(&mut wire[..2]), Ok((2, None)));
+    assert_eq!(parts.decode(&mut wire[2..]), Err(E::InvalidUtf8));
+    for decoder in [&mut whole, &mut parts] {
+        assert_eq!(decoder.decode(&mut []), Err(E::InvalidUtf8));
+        assert_eq!(decoder.decode(&mut [0x82, 0]), Err(E::InvalidUtf8));
     }
 }
 
@@ -243,6 +263,26 @@ fn encoder_refuses_invalid_sequences_without_output() {
         Err(EncodeError::MaskMismatch)
     );
     assert!(CloseFrame::new(CloseCode::NORMAL, "x".repeat(124)).is_err());
+}
+
+#[test]
+fn mask_phase_is_independent_of_storage_alignment() {
+    for start in 0..16 {
+        for len in 0..=33 {
+            for offset in [0, 1, 2, usize::MAX] {
+                let plain = std::array::from_fn::<_, 50, _>(|i| i as u8);
+                let mut bytes = plain;
+                let mut expected = plain;
+                for (i, byte) in expected[start..start + len].iter_mut().enumerate() {
+                    *byte ^= KEY[(offset % 4 + i) % 4];
+                }
+                apply_mask(KEY, offset, &mut bytes[start..start + len]);
+                assert_eq!(bytes, expected);
+                apply_mask(KEY, offset, &mut bytes[start..start + len]);
+                assert_eq!(bytes, plain);
+            }
+        }
+    }
 }
 
 #[test]

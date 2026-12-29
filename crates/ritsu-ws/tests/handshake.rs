@@ -43,7 +43,7 @@ fn server_accepts_a_valid_request() {
     headers.push(("Sec-WebSocket-Extensions", "permessage-deflate"));
     headers.push(("Content-Length", "0"));
     let upgrade = respond(&ServerOptions::default(), "GET", &headers).unwrap();
-    assert_eq!((upgrade.status(), &upgrade.protocol), (101, &None));
+    assert_eq!((upgrade.status(), upgrade.protocol()), (101, None));
     assert_eq!(
         String::from_utf8(upgrade.to_bytes()).unwrap(),
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
@@ -274,13 +274,13 @@ fn server_prefers_its_own_protocol_order() {
     headers.push(("Sec-WebSocket-Protocol", "v0, v1"));
     headers.push(("Sec-WebSocket-Protocol", "v2"));
     let upgrade = respond(&options, "GET", &headers).unwrap();
-    assert_eq!(upgrade.protocol.as_deref(), Some("v2"));
+    assert_eq!(upgrade.protocol(), Some("v2"));
     assert!(upgrade
         .headers()
         .contains(&("Sec-WebSocket-Protocol", "v2".into())));
     headers.truncate(5);
     headers.push(("Sec-WebSocket-Protocol", "V2"));
-    assert_eq!(respond(&options, "GET", &headers).unwrap().protocol, None);
+    assert_eq!(respond(&options, "GET", &headers).unwrap().protocol(), None);
 }
 
 fn read_request(bytes: &[u8]) -> Result<Option<(usize, RequestHead)>, HeadError> {

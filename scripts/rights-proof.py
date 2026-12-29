@@ -24,6 +24,7 @@ WRONG = [
     ("the handle waits without a waker", "old = own.waker.replace(Some(new)),", "old = own.waker.replace(None),"),
     ("a waker that is not there will do", "if !own.waker.holds(same) {", "if own.waker.holds(same) {"),
     ("the end does not return the waker", "                let waker = own.replace(None);\n                #[cfg(verus_only)]\n                proof! { assert(waker is Some); }", "                let waker = None::<K>;\n                #[cfg(verus_only)]\n                proof! { assert(waker is Some); }"),
+    ("a task retires before its output has replaced the future", "        self.stage.set(output);\n        let retired = self.retired();\n", "        let retired = self.retired();\n        self.stage.set(output);\n"),
     ("the end does not store the output", "        self.stage.set(output);\n", ""),
     ("who asks whether the task is done hears so too early", "        let done = state::is_done(old);\n        #[cfg(verus_only)]\n        proof_decl! { let tracked ended", "        let done = true;\n        #[cfg(verus_only)]\n        proof_decl! { let tracked ended"),
     ("the handle that knows of the end waits", "        if state::is_done(old) {\n            #[cfg(verus_only)]\n            proof_with! { Tracked(purse.stage.tracked_take()), Tracked(None) }\n            let stage = Owned::new(&self.stage);", "        if false {\n            #[cfg(verus_only)]\n            proof_with! { Tracked(purse.stage.tracked_take()), Tracked(None) }\n            let stage = Owned::new(&self.stage);"),

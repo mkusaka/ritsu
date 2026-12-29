@@ -41,7 +41,7 @@ SCRIPTS = [
     *(f"scripts/{name}.py" for name in (
         "future-cuts", "ordered-set", "shared-driver", "observer-cuts", "fair-queue", "http-fields",
         "dispatch-cuts", "ring-prefix-cuts", "subscription", "driver-token", "drive-proof",
-        "process-proof", "vacancy-proof", "shutdown-proof", "duty-proof", "readiness-proof", "children-proof", "rights-proof", "place-proof", "closing-proof",
+        "process-proof", "vacancy-proof", "shutdown-proof", "duty-proof", "queue-proof", "room-proof", "token-proof", "readiness-proof", "children-proof", "rights-proof", "place-proof", "closing-proof", "scopes-proof", "http-client-proof",
     )),
     "crates/verus-memory/check-arena.py",
 ]
@@ -52,7 +52,7 @@ PROJECTED = {
 SUITES = {
     "liveness": ["scripts/temporal.sh"],
     "runtime-controls": ["scripts/slot-control.sh", "scripts/e2e.sh"],
-    "io-controls": ["scripts/buffer-control.sh", "scripts/ring-control.sh", "scripts/sync-control.sh"],
+    "io-controls": ["scripts/buffer-control.sh", "scripts/ring-control.sh", "scripts/sync-control.sh", "scripts/tls-control.sh"],
     "storage-controls": ["crates/verus-memory/check-controls.sh"],
     "weak-even": ["scripts/memory.sh", "crates/verus-memory/check-controls.sh"],
     "weak-odd": ["scripts/memory.sh", "crates/verus-memory/check-controls.sh"],

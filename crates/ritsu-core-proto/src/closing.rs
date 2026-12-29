@@ -203,7 +203,7 @@ impl Bell {
 
     #[cold]
     fn wake(&self) {
-        let wakers = std::mem::take(&mut self.0.lock().unwrap().wakers);
+        let wakers = self.0.lock().unwrap().detach();
         wakers.into_values().for_each(call);
     }
 }
@@ -228,6 +228,16 @@ pub struct Done<'a, D> {
     number: Option<u64>,
 }
 
+#[inline]
+fn observed<D: Rolls>(rolls: &D, at: usize) -> bool {
+    rolls.with(at, |roll| roll.is_done())
+}
+
+#[inline]
+fn listed<D: Rolls>(rolls: &D, at: usize) -> usize {
+    rolls.with(at, |roll| roll.left())
+}
+
 impl<D: Rolls> Future for Done<'_, D> {
     type Output = ();
 
@@ -236,17 +246,9 @@ impl<D: Rolls> Future for Done<'_, D> {
         // Code of a user, so before the lock. The old one is dropped after it.
         let waker = context.waker().clone();
         let mut waiting = this.bell.0.lock().unwrap();
-        while this.passed < this.rolls.count() {
-            if this.rolls.with(this.passed, |roll| roll.is_done()) {
-                this.passed += 1;
-                continue;
-            }
+        if !advance(this.rolls, &mut this.passed) {
             // A ring for a later change needs this lock.
-            let number = *this.number.get_or_insert_with(|| {
-                waiting.next += 1;
-                waiting.next
-            });
-            let old = waiting.wakers.insert(number, waker);
+            let old = waiting.register(&mut this.number, waker);
             drop(waiting);
             discard(old);
             return Poll::Pending;
@@ -267,8 +269,10 @@ impl<D> Drop for Done<'_, D> {
 #[derive(Default)]
 struct Leaving {
     workers: Vec<usize>,
-    /// Threads that call wakers.
-    calling: usize,
+    /// One entry per batch of wakers. None until its thread starts.
+    calling: Vec<Option<sys::thread::Thread>>,
+    /// Threads outside that destroy a task. One can be here twice, from inside of a destructor.
+    destroying: Vec<sys::thread::Thread>,
 }
 
 /// Which workers have ended, and who is still called at the end.
@@ -290,12 +294,26 @@ impl Exits {
         }
         // In a place of its own, because a thread that cannot be started drops what it was given.
         let later = Arc::new(std::sync::Mutex::new(later));
-        self.leaving.lock().unwrap().calling += 1;
+        self.leaving.lock().unwrap().calling.push(None);
         let run = {
             let (exits, later) = (self.clone(), later.clone());
             move || {
-                std::mem::take(&mut *later.lock().unwrap()).run();
-                exits.leaving.lock().unwrap().calling -= 1;
+                let own = sys::thread::current();
+                let id = own.id();
+                {
+                    let mut leaving = exits.leaving.lock().unwrap();
+                    let slot = leaving.calling.iter_mut().find(|one| one.is_none());
+                    *slot.expect("one reservation per batch") = Some(own);
+                }
+                let batch = std::mem::take(&mut *later.lock().unwrap());
+                batch.run();
+                let mut leaving = exits.leaving.lock().unwrap();
+                let at = leaving
+                    .calling
+                    .iter()
+                    .position(|one| one.as_ref().is_some_and(|one| one.id() == id));
+                leaving.calling.swap_remove(at.expect("registered above"));
+                drop(leaving);
                 exits.changed.notify_all();
             }
         };
@@ -319,6 +337,31 @@ impl Exits {
         self.changed.notify_all();
     }
 
+    /// Drop this on a thread that is no worker. Not under a lock, because it is code of a user.
+    #[cold]
+    pub fn destroy<T>(&self, task: T) {
+        struct Registration<'a>(&'a Exits);
+        impl Drop for Registration<'_> {
+            fn drop(&mut self) {
+                let own = sys::thread::current().id();
+                let threads = &mut self.0.leaving.lock().unwrap().destroying;
+                let at = threads.iter().position(|one| one.id() == own);
+                threads.swap_remove(at.expect("only this thread takes it out"));
+            }
+        }
+        let own = sys::thread::current();
+        self.leaving.lock().unwrap().destroying.push(own);
+        let _registration = Registration(self);
+        drop(task);
+    }
+
+    /// Whether the current thread is inside of [`Self::destroy`].
+    pub fn destroys_here(&self) -> bool {
+        let own = sys::thread::current().id();
+        let leaving = self.leaving.lock().unwrap();
+        leaving.destroying.iter().any(|one| one.id() == own)
+    }
+
     /// Wait until these workers have left. Returns those that are left at the deadline.
     pub fn workers(&self, workers: &[usize], deadline: Option<Instant>) -> Vec<usize> {
         self.wait(deadline, |leaving| {
@@ -328,9 +371,17 @@ impl Exits {
         })
     }
 
-    /// Wait until everybody was called, or for the deadline.
+    /// Wait for the other threads to finish their calls, or for the deadline.
     pub fn calls(&self, deadline: Option<Instant>) {
-        self.wait(deadline, |leaving| (leaving.calling == 0, ()));
+        let own = sys::thread::current().id();
+        self.wait(deadline, |leaving| {
+            // A waker can itself drop the runtime. Its batch cannot finish until it returns.
+            let done = leaving
+                .calling
+                .iter()
+                .all(|one| one.as_ref().is_some_and(|t| t.id() == own));
+            (done, ())
+        });
     }
 
     fn wait<T>(&self, deadline: Option<Instant>, look: impl Fn(&Leaving) -> (bool, T)) -> T {
@@ -392,6 +443,8 @@ impl Wake for Alert {
 }
 
 /// Block this thread until every roll is done or this moment has come. Call [`refuse`] first.
+/// Returning does not distinguish completion from expiry. An empty list alone is not enough
+/// until the worker has also reported that its pinned tasks are gone.
 pub fn wait(rolls: &impl Rolls, bell: &Bell, deadline: Option<Instant>) {
     let alert = Arc::new(Alert::default());
     let waker = Waker::from(alert.clone());

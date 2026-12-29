@@ -24,10 +24,10 @@ http_request/10_fields/allocations,5.1
 http_request/10_fields/bytes,1851
 http_request/10_fields/grown,0.1
 http_connection/open/allocations,10.5
-http_connection/open/bytes,3107
+http_connection/open/bytes,3123
 http_connection/open/grown,0.1
-http_connection/idle_new/bytes,2833
-http_connection/idle_used/bytes,3363
+http_connection/idle_new/bytes,2849
+http_connection/idle_used/bytes,3379
 future/sleep/bytes,80
 future/send/bytes,64
 future/recv/bytes,64
@@ -59,4 +59,4 @@ websocket_echo/100_bytes/grown,0.1
 websocket_echo/10000_bytes/allocations,1.1
 websocket_echo/10000_bytes/bytes,10051
 websocket_echo/10000_bytes/grown,0.1
-websocket_connection/idle/bytes,2473
+websocket_connection/idle/bytes,2509

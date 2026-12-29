@@ -1,9 +1,51 @@
 // One queue lock at a time. See docs/task-core-shutdown.md for the refinement gaps.
 #![feature(proc_macro_hygiene)]
 #![allow(dead_code)]
+use std::collections::BTreeMap;
 use vstd::prelude::*;
+use vstd::std_specs::btree::*;
 
 verus! {
+struct Waker { id: u64 }
+struct Waiting {
+    next: u64,
+    wakers: BTreeMap<u64, Waker>,
+}
+impl Waiting {
+    spec fn valid(&self) -> bool {
+        btree_map_wf(&self.wakers) &&
+            forall|k: u64| #[trigger] self.wakers@.contains_key(k) ==> 0 < k <= self.next
+    }
+}
+
+// One poll reads each index at most once. The vector describes the answers
+// in that poll, not a snapshot across locks or a promise about later polls.
+trait Rolls {
+    spec fn reads(&self) -> Vec<bool>;
+    // The same for the numbers that E4 reads.
+    spec fn sizes(&self) -> Vec<usize>;
+    fn count(&self) -> (n: usize)
+        ensures n == self.reads()@.len(), n == self.sizes()@.len();
+    fn numbers(&self) -> (v: &Vec<usize>)
+        ensures *v == self.sizes();
+    fn answers(&self) -> (v: &Vec<bool>)
+        ensures *v == self.reads();
+}
+
+fn observed<D: Rolls>(rolls: &D, at: usize) -> (done: bool)
+    requires at < rolls.reads()@.len(),
+    ensures done == rolls.reads()@[at as int],
+{
+    rolls.answers()[at]
+}
+
+fn listed<D: Rolls>(rolls: &D, at: usize) -> (left: usize)
+    requires at < rolls.sizes()@.len(),
+    ensures left == rolls.sizes()@[at as int],
+{
+    rolls.numbers()[at]
+}
+
 #[derive(PartialEq, Eq, Structural)]
 pub enum Kind { Task, Sweep }
 pub struct Toll(pub bool);

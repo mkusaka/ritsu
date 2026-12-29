@@ -13,6 +13,7 @@ use vstd::prelude::*;
         count <= input.len(),
         final(bytes)@ == old(bytes)@ + input@.take(count as int),
         final(bytes).len() <= limit,
+        count < input.len() && final(bytes).len() < limit ==> input@[count as int] == 13 || input@[count as int] == 10,
         forall|j: int| 0 <= j < count ==> #[trigger] input@[j] != 13 && input@[j] != 10,
 ))]
 pub(super) fn copy_plain(bytes: &mut Vec<u8>, input: &[u8], limit: usize) -> usize {
@@ -71,6 +72,24 @@ pub(super) fn copy_plain(bytes: &mut Vec<u8>, input: &[u8], limit: usize) -> usi
 #[cfg(test)]
 mod tests {
     use super::copy_plain;
+
+    #[test]
+    fn copy_plain_returns_the_entire_available_prefix() {
+        for len in 0..=17 {
+            for first in 0..=len {
+                for &delimiter in b"\r\n" {
+                    let mut input = [b'a'; 17];
+                    input[first..len].fill(delimiter);
+                    for room in [0, 7, 8, 9, len, len + 1] {
+                        let mut bytes = vec![b'x'];
+                        let n = copy_plain(&mut bytes, &input[..len], 1 + room);
+                        assert_eq!(n, first.min(room));
+                        assert_eq!(&bytes[1..], &input[..n]);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn copy_plain_stops_at_the_first_line_break() {

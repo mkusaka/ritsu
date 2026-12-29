@@ -39,6 +39,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod places;
+
 /// How much a [`Scope`] may have at a time. None is no limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
@@ -102,8 +104,7 @@ impl Rest {
         };
         // The references leave the lock before they are used.
         let tasks = time.term.portion(self.last, PORTION);
-        let more = tasks.len() == PORTION;
-        self.last = tasks.last().map(|task| task.0).or(self.last);
+        let more = crate::term::advance(&mut self.last, &tasks, PORTION);
         tasks.into_iter().for_each(|(_, task)| task.abort());
         more
     }
@@ -314,13 +315,10 @@ impl Scope {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        match self.limit.refuses() {
-            None => self
-                .spawner
-                .spawn_charged(future, self.limit.clone())
-                .map_err(Rejected),
-            Some(_) => Err(Rejected(future)),
-        }
+        places::attempt(future, self.limit.refuses(), |future| {
+            self.spawner.spawn_charged(future, self.limit.clone())
+        })
+        .map_err(Rejected)
     }
 
     /// Wait for the place of one task, before its future is built. Dropping the wait leaves the
@@ -336,11 +334,10 @@ impl Scope {
             seat: None,
         };
         let seat = match self.spawner.try_seat() {
-            Some(seat) => seat,
-            None => self.wait_for_seat(&mut place).await?,
+            Some(seat) => Ok(seat),
+            None => self.wait_for_seat(&mut place).await,
         };
-        place.limit = None;
-        Ok(Permit(Some((self.clone(), seat))))
+        places::handoff(&mut place.limit, seat, || self.clone()).map(Permit)
     }
 
     /// The runtime is full. This also ends if the scope does.
@@ -350,10 +347,8 @@ impl Scope {
         poll_fn(|context| {
             // Without a limit there is a place at once.
             let seat = place.seat.as_mut();
-            match seat.map_or(Poll::Ready(Ok(())), |seat| Pin::new(seat).poll(context)) {
-                Poll::Pending => end.as_mut().poll(context).map(Err),
-                ready => ready,
-            }
+            let polled = seat.map_or(Poll::Ready(Ok(())), |seat| Pin::new(seat).poll(context));
+            places::select(polled, || end.as_mut().poll(context))
         })
         .await?;
         Ok(self.spawner.taken_seat())
@@ -488,14 +483,14 @@ impl Permit {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let (Scope { spawner, limit }, seat) = self.0.take().expect("spawned once");
+        let (Scope { spawner, limit }, seat) = places::take(&mut self.0).expect("spawned once");
         spawner.spawn_seated(future, Some(limit), seat)
     }
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        if let Some((scope, seat)) = self.0.take() {
+        if let Some((scope, seat)) = places::take(&mut self.0) {
             // Both, and then the calls.
             scope.limit.give_back().and(seat.give_back()).run();
         }
@@ -622,6 +617,148 @@ mod tests {
     /// The end of the time, without a wait for it. So no test depends on how fast it is.
     fn end(scope: &Scope) {
         scope.limit.stop(scope.limit.time.as_ref().unwrap());
+    }
+
+    // Test-only connection owner. Clones of the budget must not keep a disconnected peer alive.
+    struct Connection(Scope);
+
+    impl Connection {
+        fn new(runtime: &crate::runtime::Runtime, age: Duration) -> Self {
+            Self(Scope::new(
+                runtime.spawner(),
+                Limits {
+                    tasks: Some(128),
+                    bytes: Some(16 << 20),
+                    jobs: Some(1),
+                    time: Some(age),
+                },
+            ))
+        }
+
+        // The connection does not wait for a job result. Only the pool can release its place.
+        fn try_job(&self, pool: &blocking::Pool, job: impl FnOnce() + Send + 'static) -> bool {
+            let limit = &self.0.limit;
+            let room = limit.jobs.as_ref().unwrap();
+            if limit.is_over() || !room.try_take(1) {
+                return false;
+            }
+            let place = Charge {
+                room: Some(room.clone()),
+                bytes: 1,
+            };
+            let limit = limit.clone();
+            pool.submit(move || {
+                let _place = place;
+                if limit.is_over() {
+                    drop(job);
+                } else {
+                    job();
+                }
+            })
+            .is_ok()
+        }
+    }
+
+    impl Drop for Connection {
+        fn drop(&mut self) {
+            // Reuse the timer's cancellation sweep. This trial reports disconnect as Late.
+            let limit = &self.0.limit;
+            let time = limit.time.as_ref().unwrap();
+            limit.stop(time);
+            // A running job may keep the budget alive long after disconnect.
+            let alarm = time.alarm.lock().unwrap().take();
+            drop(alarm);
+        }
+    }
+
+    #[test]
+    fn connection_disconnect_reaches_detached_children() {
+        let runtime = Builder::new(2).build().unwrap();
+        let owner = Connection::new(&runtime, Duration::from_secs(900));
+        let budget = owner.0.clone();
+        let driver = budget
+            .try_spawn(async {
+                let scope = Scope::current().unwrap();
+                let bytes = scope.try_charge(16 << 20).unwrap();
+                let child = scope
+                    .try_spawn(async move {
+                        let _held = bytes;
+                        std::future::pending::<()>().await;
+                    })
+                    .unwrap();
+                child.detach();
+            })
+            .unwrap();
+        block_on(driver).unwrap();
+        assert!(budget.try_charge(1).is_none());
+        let others: Vec<_> = (1..128)
+            .map(|_| budget.try_spawn(std::future::pending::<()>()).unwrap())
+            .collect();
+        assert!(budget.try_spawn(async {}).is_err());
+        budget.close();
+        let held = budget.used();
+        assert_eq!((held.tasks, held.bytes), (Some(128), Some(16 << 20)));
+        println!("close only: tasks {:?}, bytes {:?}", held.tasks, held.bytes);
+        drop(owner);
+        for task in others {
+            assert_eq!(block_on(task), Err(JoinError::Late));
+        }
+        // No runtime shutdown to clean up a missed child.
+        let start = Instant::now();
+        while budget.used().tasks != Some(0) {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            std::thread::yield_now();
+        }
+        let drained = budget.used();
+        assert_eq!((drained.tasks, drained.bytes), (Some(0), Some(0)));
+        println!(
+            "after drain: tasks {:?}, bytes {:?}",
+            drained.tasks, drained.bytes
+        );
+    }
+
+    #[test]
+    fn connection_refuses_jobs_and_keeps_the_charge_through_disconnect() {
+        let runtime = Builder::new(1).build().unwrap();
+        let pool = blocking::Pool::new(1, 1).unwrap();
+        let expired = Connection::new(&runtime, Duration::ZERO);
+        block_on(expired.0.over());
+        assert!(!expired.try_job(&pool, || ()));
+        assert!(expired.0.try_spawn(async {}).is_err());
+        assert!(expired.0.try_charge(1).is_none());
+        let open = || Connection::new(&runtime, Duration::from_secs(900));
+        let owner = open();
+        let budget = owner.0.clone();
+        let (started, running) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let bytes = budget.try_charge(4096).unwrap();
+        assert!(owner.try_job(&pool, move || {
+            let _held = bytes;
+            started.send(()).unwrap();
+            gate.recv().unwrap();
+        }));
+        running.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert!(!owner.try_job(&pool, || ()));
+        let other = open();
+        let queued = other.0.clone();
+        let (ran, result) = mpsc::channel();
+        assert!(other.try_job(&pool, move || ran.send(()).unwrap()));
+        drop(other);
+        assert_eq!(queued.used().jobs, Some(1));
+        let third = open();
+        assert!(!third.try_job(&pool, || ()));
+        assert_eq!(third.0.used().jobs, Some(0), "pool refusal rolls back");
+        drop(owner);
+        let time = budget.limit.time.as_ref().unwrap();
+        assert!(time.alarm.lock().unwrap().is_none());
+        let held = budget.used();
+        assert_eq!((held.jobs, held.bytes), (Some(1), Some(4096)));
+        release.send(()).unwrap();
+        pool.shutdown();
+        let drained = budget.used();
+        assert_eq!((drained.jobs, drained.bytes), (Some(0), Some(0)));
+        assert_eq!(queued.used().jobs, Some(0));
+        assert_eq!(result.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     // No timer of the driver is early today. If one ever is, the scope still has to end.

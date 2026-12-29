@@ -2,10 +2,173 @@
 // The protocol modules call these same bodies. Check each serialized
 // decision, then compose line scans and body windows across input splits.
 use vstd::prelude::*;
+use vstd::string::StringSliceAdditionalSpecFns;
 fn main() {}
 
 #[path = "../src/plain.rs"]
 mod plain;
+#[path = "../src/packed.rs"]
+mod packed;
+#[path = "../src/collect.rs"]
+mod collect;
+#[path = "../src/declared.rs"]
+mod declared;
+#[path = "../src/field_line.rs"]
+mod field_line;
+#[path = "../src/headers.rs"]
+mod headers;
+#[path = "../src/message.rs"]
+mod message;
+#[path = "../src/parse.rs"]
+mod parse;
+#[path = "../src/scan.rs"]
+mod scan;
+#[path = "../src/extensions.rs"]
+mod extensions;
+#[path = "../src/body.rs"]
+mod body;
+#[path = "../src/outgoing.rs"]
+mod outgoing;
+#[path = "support/http_roundtrip.rs"]
+mod http_roundtrip;
+use parse::{Limits, ParseError, Framing};
+use checked as framing;
+use headers::{Headers, InvalidHeader};
+use message::{Method, RequestHead, ResponseHead, Status, Version};
+
+use packed::{fields, name, tail, value, valid, word};
+verus! {
+// Run the actual scanner and length fold on the same object. The field
+// list on the right is obtained from raw input, not from packed offsets.
+fn wire_decision<T,F:Fn(&[u8])->Result<T,ParseError>>(h:&mut scan::Head<T>, input:&[u8], start:F, legacy:bool, n:u64)
+    requires old(h).wf(), old(h).failure.is_none(),
+        forall|s:&[u8]| call_requires(start,(s,)),
+        forall|s:&[u8],r:Result<T,ParseError>| call_ensures(start,(s,),r) ==> scan::action(start)(s@)==r,
+{
+    let ghost state = h.cursor(false);
+    let ghost run = scan::walk(Ok(state),input@,h.limits,h.skip_blank,scan::action(start));
+    if let Ok((used,true)) = h.feed(input,start) {
+        assert(run.is_ok() && run.unwrap().total == state.total + used);
+        let ghost fs = run.unwrap().entries;
+        let entries = h.incoming.headers().raw();
+        assert(fields(entries.0@)==fs);
+        let decision = declared::declared(entries,legacy);
+        let ghost lengths = declared::list(fs, declared::cl_key());
+        let ghost transfer = declared::list(fs, declared::te_key());
+        assert((decision == Ok(None)) == (lengths.len()==0 && transfer.len()==0));
+        assert((decision == Ok(Some(Framing::Chunked))) == (lengths.len()==0 && !legacy && declared::chunked(transfer)));
+        assert(declared::fixed(decision,n) == (transfer.len()==0 && declared::unanimous(lengths,n)));
+    }
+}
+
+// One more raw field after any valid prefix. The decision sees precisely
+// the old field sequence plus the normalized bytes of this line.
+fn collected_decision(text: &mut Vec<u8>, mut end: usize, mut count: usize, limit: usize, legacy: bool, n:u64)
+    requires end + 12 <= old(text).len(), valid(old(text)@.take(end as int)),
+{
+    let ghost before = fields(text@.take(end as int));
+    let ghost line = text@.skip(end+12);
+    let result = collect::commit_field(text, &mut end, &mut count, limit);
+    if let Ok(key) = result {
+        let ghost v = packed::stripped(line.skip(key.len()+1));
+        let ghost fs = before.push((key@, v));
+        assert(collect::parsed(line, key@, v));
+        let raw = &text[..end];
+        assert(raw@ =~= text@.take(end as int));
+        assert(fields(raw@) == fs);
+        let entries = packed::Entries(raw);
+        let decision = declared::declared(entries, legacy);
+        assert(declared::fixed(decision, n) ==
+            (declared::te(entries.0@).len() == 0 && declared::unanimous(declared::cl(entries.0@), n)));
+        let ghost lengths = declared::list(fs, declared::cl_key());
+        let ghost transfer = declared::list(fs, declared::te_key());
+        assert((decision == Ok(None)) == (lengths.len() == 0 && transfer.len() == 0));
+        assert((decision == Ok(Some(parse::Framing::Chunked))) ==
+            (lengths.len() == 0 && !legacy && declared::chunked(transfer)));
+        assert(lengths == declared::cl(raw@));
+        assert(transfer == declared::te(raw@));
+        assert((decision == Ok(Some(parse::Framing::Length(n)))) ==
+            (transfer.len() == 0 && declared::unanimous(lengths,n)));
+    }
+}
+
+// Compare real calls, ignoring Data event boundaries. A finite length ends
+// before any suffix, while an EOF-delimited stream keeps accepting input.
+fn plain_read<'a>(d: &mut body::BodyDecoder, input: &'a [u8], max: usize) -> (data: &'a [u8])
+    requires max > 0, old(d).wf(), !old(d).chunked(),
+    ensures final(d).wf(), !final(d).chunked(),
+        data.len() == checked::window(input.len() as nat,old(d).available(),max as nat),
+        data.len() <= input.len(), data.len() <= max, data@ == input@.take(data.len() as int),
+        match old(d).left() {
+            Some(n) => final(d).left() == Some((n-data.len()) as u64) && final(d).done() == (n == data.len()),
+            None => final(d).left().is_none() && final(d).done() == old(d).done(),
+        },
+{
+    let (used,event) = d.decode(input,max).unwrap();
+    let bytes = match event { body::BodyEvent::Data(data) => data, _ => &input[..0] };
+    assert(used == bytes.len());
+    bytes
+}
+
+fn plain_split(mut whole: body::BodyDecoder, mut parts: body::BodyDecoder, input: &[u8], cut:usize, max:usize)
+    requires whole == parts, whole.wf(), !whole.chunked(), cut <= input.len(), max > 0,
+        whole.left().is_some() ==> whole.done() == (whole.left() == Some(0u64)),
+{
+    let all = plain_read(&mut whole,input,max);
+    let a = plain_read(&mut parts,&input[..cut],max);
+    if a.len() < max {
+        let b = plain_read(&mut parts,&input[cut..],max-a.len());
+        assert(a.len()+b.len() == all.len());
+        assert(a@ + b@ =~= all@);
+        assert(input@.skip(all.len() as int) =~= input@.skip(a.len()+b.len()));
+    } else { assert(a@ =~= all@); }
+    assert(whole.left() == parts.left() && whole.done() == parts.done());
+}
+
+proof fn record(e: Seq<u8>, p: Seq<u8>, pair: (Seq<u8>, Seq<u8>))
+    requires p.len() == 12, e.take(12) == p, word(p,0) == e.len(),
+        word(p,4) == pair.0.len(), word(p,8) == pair.1.len(),
+        12+pair.0.len()+pair.1.len() <= e.len(),
+        e.subrange(12,12+pair.0.len() as int) == pair.0,
+        e.skip(e.len()-pair.1.len()) == pair.1,
+    ensures valid(e), fields(e) == seq![pair],
+{
+    assert(word(e,0)==e.len());
+    assert(word(e,4)==pair.0.len());
+    assert(word(e,8)==pair.1.len());
+    assert(name(e) =~= pair.0);
+    assert(value(e) =~= pair.1);
+    assert(tail(e) =~= Seq::<u8>::empty());
+    assert(valid(tail(e)));
+    assert(valid(e));
+    assert(fields(tail(e)).len()==0);
+    assert(fields(e) =~= seq![pair]);
+}
+
+// Adding a record after an arbitrary number of already packed records never
+// changes their decoded slices or order.
+proof fn append_fields(a: Seq<u8>, b: Seq<u8>)
+    requires packed::valid(a), packed::valid(b),
+    ensures packed::valid(a+b), packed::fields(a+b) == packed::fields(a) + packed::fields(b),
+    decreases a.len(),
+{
+    if a.len() == 0 {
+        assert(a+b =~= b);
+    } else {
+        let n = word(a, 0);
+        assert(12 <= n <= a.len());
+        assert(word(a+b, 0) == n);
+        assert(word(a+b, 4) == word(a, 4));
+        assert(word(a+b, 8) == word(a, 8));
+        assert(name(a+b) =~= name(a));
+        assert(value(a+b) =~= value(a));
+        assert(tail(a+b) =~= tail(a)+b);
+        append_fields(tail(a), b);
+        assert(valid(a+b));
+        assert(fields(a+b) =~= fields(a) + fields(b));
+    }
+}
+}
 
 mod checked {
 use super::*;
@@ -70,7 +233,7 @@ macro_rules! framing {
             $chunk
             $length
 
-            fn coding_step($prior:Coding,$valid:bool,$chunked:bool)->(out:Coding)
+            pub(super) fn coding_step($prior:Coding,$valid:bool,$chunked:bool)->(out:Coding)
                 ensures (out==Coding::Chunked)==($valid && $chunked && $prior==Coding::Start),
                     (out==Coding::Unsupported)==($valid && $chunked && $prior==Coding::Other),
                     (out==Coding::Other)==($valid && !$chunked &&
@@ -79,7 +242,7 @@ macro_rules! framing {
                         ($prior!=Coding::Start && $prior!=Coding::Other)),
             $code
 
-            fn line_byte($v:&mut Vec<u8>,$cr:&mut bool,$b:u8,$lim:usize)->(out:LineStep)
+            pub(super) fn line_byte($v:&mut Vec<u8>,$cr:&mut bool,$b:u8,$lim:usize)->(out:LineStep)
                 ensures (Line{bytes:final($v)@,cr:*final($cr),step:out})==
                     advance(Line{bytes:old($v)@,cr:*old($cr),step:LineStep::More},$b,$lim),
             $push
@@ -89,6 +252,8 @@ macro_rules! framing {
             fn scan_line($bytes:&mut Vec<u8>,$crflag:&mut bool,$input:&[u8],$limit:usize)->(out:(usize,LineStep))
                 requires old($bytes)@.len()<=$limit,
                 ensures out.0<=$input.len(),final($bytes)@.len()<=$limit,
+                    old($bytes)@.len() <= final($bytes)@.len() <= old($bytes)@.len()+out.0,
+                    final($bytes)@.take(old($bytes)@.len() as int) == old($bytes)@,
                     $input.len()>0 ==> out.0>0,
                     out.1==LineStep::More ==> out.0==$input.len(),
                     scan(Scan{line:Line{bytes:old($bytes)@,cr:*old($crflag),step:LineStep::More},used:0},$input@,$limit)
@@ -98,10 +263,13 @@ macro_rules! framing {
                 let mut $i=$bulk;
                 proof {
                     if !*old($crflag) {bulk(start,$input@.take($i as int),$limit);}
+                    assert($bytes@.take(start.line.bytes.len() as int) =~= start.line.bytes);
                 }
                 let mut $step=LineStep::More;
                 while $index<$src.len() && matches!($current,LineStep::More)
                     invariant $i<=$input.len(),$bytes@.len()<=$limit,
+                        start.line.bytes.len() <= $bytes@.len() <= start.line.bytes.len()+$i,
+                        $bytes@.take(start.line.bytes.len() as int) == start.line.bytes,
                         scan(start,$input@.take($i as int),$limit)==
                             (Scan{line:Line{bytes:$bytes@,cr:*$crflag,step:$step},used:$i as nat}),
                     decreases $input.len()-$i,
@@ -111,7 +279,8 @@ macro_rules! framing {
                         assert(larger.drop_last() =~= $input@.take($i as int));
                         assert(larger.last()==$input@[$i as int]);
                     }
-                    $body
+                    $body;
+                    assert($bytes@.take(start.line.bytes.len() as int) =~= start.line.bytes);
                 }
                 proof {
                     let prefix=$input@.take($i as int);
@@ -123,11 +292,13 @@ macro_rules! framing {
                 $end
             }
 
-            fn head_line($buf:&mut Vec<u8>,$pending:&mut bool,$rest:&[u8],
+            pub(super) fn head_line($buf:&mut Vec<u8>,$pending:&mut bool,$rest:&[u8],
                 $width:usize,$seen:&mut usize,$budget:usize)->(out:Option<(usize,LineStep)>)
                 requires old($buf)@.len()<=$width, *old($seen)<=$budget,
                 ensures out.is_none()==(*old($seen)==$budget),*final($seen)<=$budget,
                     final($buf)@.len()<=$width,
+                    old($buf)@.len() <= final($buf)@.len() <= old($buf)@.len()+*final($seen)-*old($seen),
+                    final($buf)@.take(old($buf)@.len() as int) == old($buf)@,
                     match out {
                         None=>*final($seen)==*old($seen) && final($buf)@==old($buf)@
                             && *final($pending)==*old($pending),
@@ -143,14 +314,14 @@ macro_rules! framing {
                     },
             $head
 
-            fn head_part($started:bool,$empty:bool,$skip:bool,$used:usize)->(out:HeadPart)
+            pub(super) fn head_part($started:bool,$empty:bool,$skip:bool,$used:usize)->(out:HeadPart)
                 ensures (out==HeadPart::End)==($started && $empty),
                     (out==HeadPart::Field)==($started && !$empty),
                     (out==HeadPart::LeadingBlank)==(!$started && $empty && $skip && $used==2),
                     (out==HeadPart::Start)==(!$started && !($empty && $skip && $used==2)),
             $part
 
-            fn extension_total($old:usize,$inc:usize,$max:usize)->(out:Option<usize>)
+            pub(super) fn extension_total($old:usize,$inc:usize,$max:usize)->(out:Option<usize>)
                 ensures out.is_some()==($old+$inc<=$max),
                     out.is_some() ==> out.unwrap()==$old+$inc,
             $ext
@@ -165,7 +336,7 @@ macro_rules! framing {
                 ensures out==bounded(extend(Some($val as nat),$ascii,$r)),
             $digit_step
 
-            fn number($digits:&[u8],$radix:u64)->(out:Option<u64>)
+            pub(super) fn number($digits:&[u8],$radix:u64)->(out:Option<u64>)
                 requires $radix==10 || $radix==16,
                 ensures out==if $digits.len()==0 {None}else{bounded(magnitude($digits@,$radix))},
             {
@@ -190,7 +361,7 @@ macro_rules! framing {
                 $answer
             }
 
-            fn chunk_prefix($hexbytes:&[u8])->(out:(Option<u64>,usize))
+            pub(super) fn chunk_prefix($hexbytes:&[u8])->(out:(Option<u64>,usize))
                 ensures out.1<=$hexbytes.len(),
                     forall|j:int|0<=j<out.1 ==> (#[trigger] $hexbytes@[j])!=59,
                     out.0==if out.1==0 {None} else {bounded(magnitude($hexbytes@.take(out.1 as int),16))},
@@ -226,17 +397,17 @@ macro_rules! framing {
                     used<$avail && used<$cap ==> *final($left)==0,
             $window
 
-            fn take<'a>($data:&'a [u8],$rem:&mut u64,$quota:usize)->(out:&'a [u8])
+            pub(super) fn take<'a>($data:&'a [u8],$rem:&mut u64,$quota:usize)->(out:&'a [u8])
                 ensures out.len()==window($data.len() as nat,*old($rem) as nat,$quota as nat),
                     out@==$data@.take(out.len() as int),out.len()<=$data.len(),
                     out.len()<=$quota,*final($rem)+out.len()==*old($rem),
             $take
 
-            fn chunk_start($size:u64)->(out:Chunk)
+            pub(super) fn chunk_start($size:u64)->(out:Chunk)
                 ensures out==if $size==0 {Chunk::Trailers}else{Chunk::Data($size)},
             $start
 
-            fn chunk_data($payload:&[u8],$tail:u64,$ceiling:usize)->(out:(&[u8],Chunk))
+            pub(super) fn chunk_data($payload:&[u8],$tail:u64,$ceiling:usize)->(out:(&[u8],Chunk))
                 requires $tail>0,
                 ensures out.0.len()==window($payload.len() as nat,$tail as nat,$ceiling as nat),
                     out.0@==$payload@.take(out.0.len() as int),out.0.len()<=$payload.len(),
@@ -246,24 +417,24 @@ macro_rules! framing {
                         else {Chunk::Data(($tail-out.0.len()) as u64)},
             $consume
 
-            fn chunk_delimiter($first:bool,$delim:u8)->(out:Option<Chunk>)
+            pub(super) fn chunk_delimiter($first:bool,$delim:u8)->(out:Option<Chunk>)
                 ensures out==if $first && $delim==10 {Some(Chunk::Size)}
                     else if !$first && $delim==13 {Some(Chunk::DataEnd(true))}
                     else {None},
             $delimiter
 
-            fn consistent($previous:Option<u64>,$value:u64)->(ok:bool)
+            pub(super) fn consistent($previous:Option<u64>,$value:u64)->(ok:bool)
                 ensures ok==($previous.is_none() || $previous==Some($value)),
             $same
 
-            fn boundary($len:Option<u64>,$te:bool,$legacy:bool)->(out:Boundary)
+            pub(super) fn boundary($len:Option<u64>,$te:bool,$legacy:bool)->(out:Boundary)
                 ensures (out==Boundary::Plain)==(!$te),
                     (out==Boundary::Ambiguous)==($te && $len.is_some()),
                     (out==Boundary::InvalidVersion)==($te && $len.is_none() && $legacy),
                     (out==Boundary::CheckCoding)==($te && $len.is_none() && !$legacy),
             $frame
 
-            fn is_text($byte:u8)->(ok:bool)
+            pub(super) fn is_text($byte:u8)->(ok:bool)
                 ensures ok==($byte==9 || (32<=$byte && $byte!=127)),
                     ok ==> $byte!=10 && $byte!=13,
             $text
@@ -308,17 +479,17 @@ macro_rules! framing {
                 $($tail20)*
             }
 
-            fn write_length($output:&mut Vec<u8>,$length_arg:BodyLength)
-                ensures final($output)@==old($output)@+length_line($length_arg)+b"\r\n"@,
+            pub(super) fn write_length($output:&mut Vec<u8>,$length_arg:BodyLength)
+                ensures final($output)@==old($output)@+length_line($length_arg)+seq![13u8,10u8],
             $wire
 
-            fn write_chunk($sink:&mut Vec<u8>,$payload_arg:&[u8])
+            pub(super) fn write_chunk($sink:&mut Vec<u8>,$payload_arg:&[u8])
                 ensures final($sink)@==if $payload_arg.len()==0 {old($sink)@} else {
                     old($sink)@+render($payload_arg.len() as u64,16)+seq![13u8,10u8]+$payload_arg@+seq![13u8,10u8]
                 },
             $chunk_wire
 
-            fn write_terminator($terminator_dst:&mut Vec<u8>)
+            pub(super) fn write_terminator($terminator_dst:&mut Vec<u8>)
                 ensures final($terminator_dst)@==old($terminator_dst)@+seq![48u8,13u8,10u8,13u8,10u8],
             $stop_wire
         }
@@ -327,7 +498,7 @@ macro_rules! framing {
 include!("../src/framing.rs");
 
 verus! {
-spec fn ascii(d:u64)->u8 {
+pub(super) open spec fn ascii(d:u64)->u8 {
     if d<10 {(48+d) as u8} else {(87+d) as u8}
 }
 spec fn room(k:nat)->nat
@@ -335,48 +506,48 @@ spec fn room(k:nat)->nat
 {
     if k==0 {1} else {10*room((k-1) as nat)}
 }
-spec fn render(v:u64,r:u64)->Seq<u8>
+pub(super) open spec fn render(v:u64,r:u64)->Seq<u8>
     decreases v,
 {
     if (r==10 || r==16) && v>=r {
         render(v/r,r).push(ascii(v%r))
     } else {seq![ascii(v)]}
 }
-spec fn length_line(l:BodyLength)->Seq<u8> {
+pub(super) open spec fn length_line(l:BodyLength)->Seq<u8> {
     match l {
         BodyLength::None=>Seq::empty(),
-        BodyLength::Fixed(n)=>b"Content-Length: "@+render(n,10)+b"\r\n"@,
-        BodyLength::Chunked=>b"Transfer-Encoding: chunked\r\n"@,
+        BodyLength::Fixed(n)=>"Content-Length: ".spec_bytes()+render(n,10)+seq![13u8,10u8],
+        BodyLength::Chunked=>"Transfer-Encoding: chunked\r\n".spec_bytes(),
     }
 }
 
 // Unlimited mathematical interpretation. Syntax errors and excessive
 // magnitude are distinct here, but both reject the field on the wire.
-spec fn symbol(b:u8)->nat {
+pub(super) open spec fn symbol(b:u8)->nat {
     if 48<=b<=57 {(b-48) as nat}
     else if 65<=b<=70 {(b-55) as nat}
     else if 97<=b<=102 {(b-87) as nat}
     else {16nat}
 }
 
-spec fn extend(prior:Option<nat>,b:u8,radix:u64)->Option<nat> {
+pub(super) open spec fn extend(prior:Option<nat>,b:u8,radix:u64)->Option<nat> {
     if prior.is_none() || symbol(b)>=radix {None}
     else {Some(prior.unwrap()*(radix as nat)+symbol(b))}
 }
 
-spec fn magnitude(bytes:Seq<u8>,radix:u64)->Option<nat>
+pub(super) open spec fn magnitude(bytes:Seq<u8>,radix:u64)->Option<nat>
     decreases bytes.len(),
 {
     if bytes.len()==0 {Some(0nat)}
     else {extend(magnitude(bytes.drop_last(),radix),bytes.last(),radix)}
 }
 
-spec fn bounded(x:Option<nat>)->Option<u64> {
+pub(super) open spec fn bounded(x:Option<nat>)->Option<u64> {
     if x.is_some() && x.unwrap()<=u64::MAX {Some(x.unwrap() as u64)}
     else {None}
 }
 
-proof fn invalid_suffix(bytes:Seq<u8>,pos:nat,radix:u64)
+pub(super) proof fn invalid_suffix(bytes:Seq<u8>,pos:nat,radix:u64)
     requires pos<=bytes.len(),radix==10 || radix==16,
         bounded(magnitude(bytes.take(pos as int),radix)).is_none(),
     ensures bounded(magnitude(bytes,radix)).is_none(),
@@ -390,9 +561,9 @@ proof fn invalid_suffix(bytes:Seq<u8>,pos:nat,radix:u64)
     }
 }
 
-struct Line { bytes:Seq<u8>, cr:bool, step:LineStep }
+pub(super) struct Line { pub(super) bytes:Seq<u8>, pub(super) cr:bool, pub(super) step:LineStep }
 
-spec fn advance(s:Line,b:u8,limit:usize)->Line {
+pub(super) open spec fn advance(s:Line,b:u8,limit:usize)->Line {
     if s.step!=LineStep::More {s}
     else if s.cr {
         if b==10 {Line{cr:false,step:LineStep::Complete,..s}}
@@ -403,21 +574,21 @@ spec fn advance(s:Line,b:u8,limit:usize)->Line {
     else {Line{bytes:s.bytes.push(b),..s}}
 }
 
-spec fn window(n:nat,left:nat,cap:nat)->nat {
+pub open spec fn window(n:nat,left:nat,cap:nat)->nat {
     if n<=left && n<=cap {n} else if cap<=left {cap} else {left}
 }
 }
 
 verus! {
-struct Scan { line:Line, used:nat }
+pub(super) struct Scan { pub(super) line:Line, pub(super) used:nat }
 
-spec fn feed(s:Scan,byte:u8,limit:usize)->Scan {
+pub(super) open spec fn feed(s:Scan,byte:u8,limit:usize)->Scan {
     if s.line.step==LineStep::More {
         Scan{line:advance(s.line,byte,limit),used:s.used+1}
     } else {s}
 }
 
-spec fn scan(s:Scan,input:Seq<u8>,limit:usize)->Scan
+pub(super) open spec fn scan(s:Scan,input:Seq<u8>,limit:usize)->Scan
     decreases input.len(),
 {
     if input.len()==0 {s}
@@ -463,7 +634,7 @@ proof fn stop(s:Scan,suffix:Seq<u8>,limit:usize)
     if suffix.len()>0 {stop(s,suffix.drop_last(),limit);}
 }
 
-spec fn clean(bytes:Seq<u8>)->bool {
+pub(super) open spec fn clean(bytes:Seq<u8>)->bool {
     forall|i:int|0<=i<bytes.len() ==> #[trigger] bytes[i]!=13 && bytes[i]!=10
 }
 spec fn initial()->Scan {
@@ -596,7 +767,7 @@ fn payload_split(input:&[u8],size:usize,at:usize)->(used:usize)
 }
 
 verus! {
-proof fn roundtrip(v:u64,r:u64)
+pub(super) proof fn roundtrip(v:u64,r:u64)
     requires r==10 || r==16,
     ensures render(v,r).len()>0, magnitude(render(v,r),r)==Some(v as nat),
         clean(render(v,r)),
@@ -674,7 +845,7 @@ fn coding_list(tokens:&[(bool,bool)])->(result:Coding)
     state
 }
 
-spec fn field_number(field:Seq<u8>)->Option<u64> {
+pub(super) open spec fn field_number(field:Seq<u8>)->Option<u64> {
     if field.len()==0 {None} else {bounded(magnitude(field,10))}
 }
 

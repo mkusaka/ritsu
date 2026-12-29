@@ -155,15 +155,5 @@ macro_rules! checked_partition {
 }
 partition_steps!(checked_partition);
 
-macro_rules! checked_scan {
-    (fn next_scan($n:ident:u64,$s:ident:bool,$b:ident:Option<bool>)->(u64,bool) $body:block) => {
-        verus! {
-            fn next_scan($n:u64,$s:bool,$b:Option<bool>)->(out:(u64,bool))
-                ensures out.0==if $b.is_some() && $n<u64::MAX {$n+1} else {$n as int},
-                    out.1==($s || $b==Some(true)),
-            $body
-        }
-    };
-}
-include!("../src/scan_steps.rs");
-scan_steps!(checked_scan);
+#[path = "../src/scan_steps.rs"]
+mod scan_steps;
