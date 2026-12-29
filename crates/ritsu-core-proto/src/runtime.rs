@@ -32,7 +32,7 @@ use crate::{
             Arc, Mutex, MutexGuard,
         },
     },
-    task::{self, Handle, JoinError, Later, Reference, Runnable, Schedule},
+    task::{self, Handle, JoinError, Later, Reference, Retired, Runnable, Schedule},
     time::later,
     timers::Alarm,
 };
@@ -184,6 +184,9 @@ pub(crate) struct Home {
     pub(crate) shared: Arc<Shared>,
 }
 
+/// The place of a task in a list that it may leave now, because it has retired.
+struct Left(u32, Retired);
+
 /// What was in the list, and whether a shutdown has to hear of it.
 type Forgotten = Option<(Option<Reference<Header>>, Toll)>;
 
@@ -277,7 +280,7 @@ struct Current {
     homes: Homes,
     /// A task of this worker that has ended. Its place in the list is cleared with
     /// the next use of the lock.
-    ended: Cell<Option<u32>>,
+    ended: Cell<Option<Left>>,
     /// The scope of the running task.
     limit: RefCell<Option<std::sync::Arc<Limit>>>,
 }
@@ -344,6 +347,13 @@ impl Current {
         let slot = self.pinned_live.borrow_mut().insert(task.reference());
         self.pinned_count.set(self.pinned_count.get() + 1);
         task.header().slot.store(slot, Relaxed);
+    }
+
+    /// The only way down for the count that W1 needs.
+    fn unlist_pinned(&self, Left(place, _retired): Left) -> Option<Reference<Header>> {
+        let reference = self.pinned_live.borrow_mut().remove(place);
+        self.pinned_count.set(self.pinned_count.get() - 1);
+        reference
     }
 
     /// Queue a pinned task of this worker, on this worker.
@@ -415,8 +425,8 @@ impl Queue {
 
     /// F1: a task has ended. Ring for the toll after the lock, and drop the reference.
     #[must_use = "a waiting shutdown would not hear of it"]
-    fn forget(&mut self, slot: Option<u32>) -> Forgotten {
-        slot.map(|slot| self.roll.leave(slot))
+    fn forget(&mut self, left: Option<Left>) -> Forgotten {
+        left.map(|Left(place, _retired)| self.roll.leave(place))
     }
 }
 
@@ -519,7 +529,7 @@ impl Schedule for Header {
         home.shared.schedule(task);
     }
 
-    fn finished(&self) -> Later {
+    fn finished(&self, retired: Retired) -> Later {
         // Before anybody sees the output, so that whoever waited for this task finds the place free.
         // Whoever gets the place hears of it only after that, because a waker can block.
         let mut later = Later::default();
@@ -529,7 +539,7 @@ impl Schedule for Header {
         if self.seated {
             later = later.and(self.home.leave_seat());
         }
-        self.unlist();
+        self.unlist(retired);
         later
     }
 }
@@ -537,29 +547,28 @@ impl Schedule for Header {
 impl Header {
     /// The task leaves the list of its worker, now or with the next use of the lock. This runs no code of
     /// a user, because the output is not there yet: a ring wakes a thread that shuts the runtime down.
-    fn unlist(&self) {
+    fn unlist(&self, retired: Retired) {
         let place = self.slot.load(Relaxed);
         if place == UNLISTED {
             return;
         }
+        let left = Left(place, retired);
         if self.pinned {
             // Only its worker runs and destroys a pinned task.
             let current = current().expect("a pinned task ended elsewhere");
-            let reference = current.pinned_live.borrow_mut().remove(place);
-            current.pinned_count.set(current.pinned_count.get() - 1);
-            drop(reference);
+            drop(current.unlist_pinned(left));
             return;
         }
         if let Some(current) = current() {
             if Arc::ptr_eq(&current.home, &self.home) {
-                let Some(before) = current.ended.replace(Some(place)) else {
+                let Some(before) = current.ended.replace(Some(left)) else {
                     return;
                 };
                 drop(self.home.forget(before));
                 return;
             }
         }
-        drop(self.home.forget(place));
+        drop(self.home.forget(left));
     }
 }
 
@@ -578,9 +587,9 @@ impl Home {
     }
 
     /// Take a task off the list. The caller drops the result without a lock.
-    fn forget(&self, place: u32) -> Option<Reference<Header>> {
+    fn forget(&self, left: Left) -> Option<Reference<Header>> {
         let worker = &self.shared.workers[self.worker];
-        let forgotten = worker.lock().queue.forget(Some(place));
+        let forgotten = worker.lock().queue.forget(Some(left));
         let (reference, toll) = forgotten?;
         self.shared.bell.ring(toll);
         reference

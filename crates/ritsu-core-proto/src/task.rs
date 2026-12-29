@@ -17,6 +17,7 @@ mod rights;
 mod word;
 use crate::base::{panicked, Panic};
 use cell::Owned;
+pub use rights::Retired;
 use rights::{Cells, Finished, Running, Side, Waited};
 use std::{
     any::Any,
@@ -128,10 +129,10 @@ impl From<JoinError> for std::io::Error {
 pub trait Schedule: Send + Sync + Sized + 'static {
     /// Queue a task that became runnable. This runs inside wakers.
     fn schedule(task: Runnable<Self>);
-    /// The future is destroyed. Called once, before the handle is notified.
+    /// The future is destroyed, which the argument proves. Called once, before the handle is notified.
     ///
     /// The result is called when the output is there and its joiner was told.
-    fn finished(&self) -> Later {
+    fn finished(&self, _: Retired) -> Later {
         Later::default()
     }
     /// What the handle gets if the task is aborted. Called once, when its future is about to be
@@ -336,7 +337,7 @@ where
             }
         }
         let mut later = Later::default();
-        let store = || later = self.header.finished();
+        let store = |retired| later = self.header.finished(retired);
         let (waker, stage) = running.end(Stage::Output(result), store);
         // Each of these can block. Whoever waits for this task comes first, then those who wait for
         // its place, and then the output that nobody waits for.

@@ -103,6 +103,24 @@ fn a_paused_task_cannot_be_used() {
     );
 }
 
+/// A list of tasks asks for this value before it forgets one. So it must come from the end of a task,
+/// and one end must not pay for two.
+#[test]
+fn only_an_end_retires_a_task_and_only_once() {
+    refused(
+        "make-retired",
+        "E0423",
+        "fn f() -> Retired { Retired(()) }",
+        "fn f(r: Retired) -> Retired { r }",
+    );
+    refused(
+        "retired-twice",
+        "E0382",
+        "fn leave(_: Retired) {} fn f(r: Retired) { leave(r); leave(r); }",
+        "fn leave(_: Retired) {} fn f(r: Retired) { leave(r); }",
+    );
+}
+
 // The access is in a private field, so nobody can hold it back when the task is paused.
 #[test]
 fn the_access_cannot_be_kept_or_exchanged() {
@@ -255,7 +273,7 @@ fn no_waker_stays_behind_after_the_end() {
             "ends-before-arm",
             "let side = wait(&t, side, Ok(mark.clone()));
              let mut run = Some(t.begin().0);
-             let end = || { drop(run.take().unwrap().end(1, || ())); Ok::<_, ()>(mark.clone()) };
+             let end = || { drop(run.take().unwrap().end(1, |_| ())); Ok::<_, ()>(mark.clone()) };
              let Waited::Ready(..) = t.wait(side, |_| false, end) else { panic!() };",
         ),
         // The same, and the present waker will do.
@@ -263,7 +281,7 @@ fn no_waker_stays_behind_after_the_end() {
             "ends-with-the-same",
             "let side = wait(&t, side, Ok(mark.clone()));
              let mut run = Some(t.begin().0);
-             let end = |_: &Mark| { drop(run.take().unwrap().end(1, || ())); true };
+             let end = |_: &Mark| { drop(run.take().unwrap().end(1, |_| ())); true };
              let Waited::Ready(..) = t.wait(side, end, || Ok::<_, ()>(mark.clone())) else { panic!() };",
         ),
         // The new waker cannot be made. The old one stays, but the end does not know of it.
@@ -271,21 +289,21 @@ fn no_waker_stays_behind_after_the_end() {
             "ends-after-a-failure",
             "let side = wait(&t, side, Ok(mark.clone()));
              let side = wait(&t, side, Err(()));
-             drop(t.begin().0.end(1, || ()));
+             drop(t.begin().0.end(1, |_| ()));
              let Waited::Ready(..) = t.wait(side, |_| false, || Ok::<_, ()>(mark.clone())) else { panic!() };",
         ),
         (
             "ends-after-a-failure-and-forget",
             "let side = wait(&t, side, Ok(mark.clone()));
              let side = wait(&t, side, Err(()));
-             drop(t.begin().0.end(1, || ()));
+             drop(t.begin().0.end(1, |_| ()));
              assert!(t.forget(side).is_err());",
         ),
         // The end takes it.
         (
             "ends-while-it-waits",
             "let side = wait(&t, side, Ok(mark.clone()));
-             assert!(t.begin().0.end(1, || ()).0.is_some());
+             assert!(t.begin().0.end(1, |_| ()).0.is_some());
              let Waited::Ready(..) = t.wait(side, |_| false, || Ok::<_, ()>(mark.clone())) else { panic!() };",
         ),
     ] {

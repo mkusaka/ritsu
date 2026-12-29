@@ -1,6 +1,8 @@
 //! Random histories of one task against a simple model, in one thread. Every step can
 //! also happen inside a poll or a destructor. Miri runs the same file.
-use ritsu_core_proto::task::{self, Handle, JoinError, Later, Reference, Runnable, Schedule};
+use ritsu_core_proto::task::{
+    self, Handle, JoinError, Later, Reference, Retired, Runnable, Schedule,
+};
 use std::{
     collections::VecDeque,
     future::Future,
@@ -103,7 +105,7 @@ impl Schedule for Header {
         assert!(queue.is_empty(), "two rights for one task");
         queue.push_back(task);
     }
-    fn finished(&self) -> Later {
+    fn finished(&self, _: Retired) -> Later {
         self.0.finished.fetch_add(1, Relaxed);
         Later::default()
     }
