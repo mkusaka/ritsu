@@ -4,6 +4,9 @@ use super::frame::Error;
 
 pub(super) const INITIAL: usize = 16_384;
 pub(super) const MAX: usize = 0xff_ffff;
+#[cfg(verus_only)]
+use vstd::prelude::*;
+#[cfg_attr(verus_only, verus_verify)]
 pub(super) const ENTRIES: usize = 32;
 
 /// Effective client settings. An absent bound means no advertised limit.

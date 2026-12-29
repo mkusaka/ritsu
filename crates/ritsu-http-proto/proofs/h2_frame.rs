@@ -1,10 +1,55 @@
 #![feature(proc_macro_hygiene)]
 use vstd::prelude::*;
+#[path = "../src/h2/frame.rs"]
+mod frame;
+#[path = "../src/h2/settings.rs"]
+mod settings;
 #[path = "../src/h2/frame_bytes.rs"]
 mod frame_bytes;
 fn main() {}
 
 verus! {
+use frame::{Error, Header};
+
+
+impl Header {
+    spec fn padded_spec(self) -> bool {
+        (self.ty == 0 || self.ty == 1 || self.ty == 5) && self.flags & 8 != 0
+    }
+
+    spec fn minimum(self) -> int {
+        (if self.padded_spec() { 1int } else { 0 }) +
+        (if self.ty == 5 { 4int } else if self.ty == 1 && self.flags & 32 != 0 { 5 } else { 0 })
+    }
+
+    spec fn decision(self, block: Option<u32>) -> Result<(), Error> {
+        let t = self.ty;
+        let n = self.len;
+        let s = self.stream;
+        let interleaved = match block {
+            Some(id) => t != 9 || s != id,
+            None => t == 9,
+        };
+        let wrong_id = if t == 1 { s % 2 != 1 }
+            else if t <= 3 || t == 5 || t == 9 { s == 0 }
+            else { (t == 4 || t == 6 || t == 7 || t == 16) && s != 0 };
+        let bad_length = match t {
+            0 | 1 | 5 => n < self.minimum(),
+            3 | 8 => n != 4,
+            4 => if self.flags & 1 != 0 { n != 0 } else { n % 6 != 0 },
+            6 => n != 8,
+            7 => n < 8,
+            16 => n < 4,
+            _ => false,
+        };
+        if interleaved || wrong_id { Err(Error::Protocol) }
+        else if bad_length { Err(Error::FrameSize) }
+        else if t == 4 && n > 192 { Err(Error::EnhanceYourCalm) }
+        else if t == 5 { Err(Error::Protocol) }
+        else { Ok(()) }
+    }
+}
+
 // Applies to both the nine byte header and the complete frame, even
 // with a buffered prefix or a second frame in the offered bytes.
 fn split(mut whole: Vec<u8>, mut parts: Vec<u8>, input: &[u8], cut: usize, end: usize)

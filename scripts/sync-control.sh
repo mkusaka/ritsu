@@ -685,6 +685,25 @@ for rule in no_padding double_release stale; do
     echo "Rejected HTTP/2 stream control: $rule"
 done
 
+mkdir -p "$tmp/codec/proofs" "$tmp/codec/src/h2"
+cp crates/ritsu-http-proto/proofs/h2_frame.rs "$tmp/codec/proofs/"
+cp crates/ritsu-http-proto/src/h2/{frame,settings}.rs "$tmp/codec/src/h2/"
+codec_control() {
+    python3 scripts/mutate.py crates/ritsu-http-proto/src/h2/frame_bytes.rs \
+        "$tmp/codec/src/h2/frame_bytes.rs" "$1" "$2"
+    if "$verus" "$tmp/codec/proofs/h2_frame.rs" >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected HTTP/2 production change: $1 -> $2"
+}
+codec_control 'block != (ty == 9)' 'block == (ty == 9)'
+codec_control 'len / 6 > settings::ENTRIES' 'len / 6 >= settings::ENTRIES'
+codec_control 'self.flags & END_HEADERS == 0' 'self.flags & END_HEADERS != 0'
+codec_control 'self.ty == 2 && self.len != 5' 'self.ty == 2 && self.len == 5'
+codec_control 'data[0] as usize } else' '0usize } else'
+
 for rule in overread oversize padding replay; do
     if "$verus" crates/ritsu-http-proto/proofs/h2_frame.rs --cfg "h2_$rule" \
         --verify-root --verify-function "$rule" >"$tmp/log" 2>&1 ||

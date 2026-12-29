@@ -1,19 +1,26 @@
 //! Server-side HTTP/2 wire framing. One input event and one committed
 //! output frame at a time. No stream table, clocks, HPACK or transport.
-use super::frame_bytes::{advance, fragment, gather, magic, pending, size, take};
+use super::frame_bytes::{advance, gather, magic, pending, size, take};
 use super::settings::{self, Changes, Peer};
+#[cfg(verus_only)]
+use vstd::prelude::*;
 
 /// RFC 9113 §3.4 client connection preface, before the first SETTINGS.
 pub const PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 const HEADER: usize = 9;
 const MASK: u32 = 0x7fff_ffff;
-const ACK: u8 = 1;
-const END_HEADERS: u8 = 4;
-const PADDED: u8 = 8;
-const PRIORITY: u8 = 32;
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) const ACK: u8 = 1;
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) const END_HEADERS: u8 = 4;
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) const PADDED: u8 = 8;
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) const PRIORITY: u8 = 32;
 
 /// Connection failures unless wrapped by [`Payload::StreamError`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
 pub enum Error {
     /// Invalid client magic. Close without attempting another protocol.
     Preface,
@@ -80,11 +87,12 @@ fn word(data: &[u8]) -> u32 {
 }
 
 #[derive(Clone, Copy)]
-struct Header {
-    len: usize,
-    ty: u8,
-    flags: u8,
-    stream: u32,
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) struct Header {
+    pub(super) len: usize,
+    pub(super) ty: u8,
+    pub(super) flags: u8,
+    pub(super) stream: u32,
 }
 
 impl Header {
@@ -95,50 +103,6 @@ impl Header {
             flags: bytes[4],
             stream: word(&bytes[5..]) & MASK,
         })
-    }
-
-    fn padded(self) -> bool {
-        matches!(self.ty, 0 | 1 | 5) && self.flags & PADDED != 0
-    }
-
-    fn prefix(self) -> usize {
-        usize::from(self.padded())
-            + match self.ty {
-                1 if self.flags & PRIORITY != 0 => 5,
-                5 => 4,
-                _ => 0,
-            }
-    }
-
-    // Reject impossible lengths before reserving any payload space.
-    fn check(self, block: Option<u32>) -> Result<(), Error> {
-        let Self {
-            len,
-            ty,
-            flags,
-            stream,
-        } = self;
-        if block != (ty == 9).then_some(stream) {
-            return Err(Error::Protocol);
-        }
-        match ty {
-            // Without push, neither direction has HEADERS on an even ID.
-            1 if stream % 2 == 0 => return Err(Error::Protocol),
-            0..=3 | 5 | 9 if stream == 0 => return Err(Error::Protocol),
-            4 | 6 | 7 | 0x10 if stream != 0 => return Err(Error::Protocol),
-            _ => (),
-        }
-        match ty {
-            0 | 1 | 5 if len < self.prefix() => Err(Error::FrameSize),
-            3 | 8 if len != 4 => Err(Error::FrameSize),
-            4 if len % 6 != 0 || (flags & ACK != 0 && len != 0) => Err(Error::FrameSize),
-            4 if len / 6 > settings::ENTRIES => Err(Error::EnhanceYourCalm),
-            5 => Err(Error::Protocol),
-            6 if len != 8 => Err(Error::FrameSize),
-            7 if len < 8 => Err(Error::FrameSize),
-            0x10 if len < 4 => Err(Error::FrameSize),
-            _ => Ok(()),
-        }
     }
 
     // Receivers ignore undefined flag bits; senders must leave them clear.
@@ -164,19 +128,6 @@ impl Header {
             }
             _ => true,
         }
-    }
-
-    fn next_block(self) -> Option<u32> {
-        (matches!(self.ty, 1 | 9) && self.flags & END_HEADERS == 0).then_some(self.stream)
-    }
-
-    fn discard(self) -> bool {
-        !matches!(self.ty, 0..=9 | 0x10) || (self.ty == 2 && self.len != 5)
-    }
-
-    fn content(self, data: &[u8]) -> Result<&[u8], Error> {
-        let pad = if self.padded() { data[0] as usize } else { 0 };
-        fragment(data, self.prefix(), pad).ok_or(Error::Protocol)
     }
 }
 
