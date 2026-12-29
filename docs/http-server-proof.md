@@ -9,9 +9,9 @@
 | Bound head, delivered body and buffered pipeline at each step | `next_head`, `check_limit`, `take_body`, `fill`, `consume` | Scanner proved separately; sizes tested | Unbounded retention or excess delivery |
 | Bound every peer wait; retire for age or count only between requests | `next_head`, `body_limit`, `write_once`, `close`, `may_continue` | Timeout and age tests; clock and polling assumed; no count setting | A stalled peer occupies a slot or a response is cut short |
 
-The synchronous transitions and induction over their calls are candidates for
-Verus. Poll, unwind, stream and clock behavior need separate contracts and
-tests. `duplex::receive` and `body::Body` drive **client** uploads; server
+Verus checks the synchronous decisions and induction over calls, not the
+compiled future. Poll, unwind, stream and clock behavior still need separate
+contracts. `duplex::receive` and `body::Body` drive **client** uploads; server
 reads and writes alternate through `Exchange` on the shared transport.
 
 ## Across requests
@@ -41,6 +41,13 @@ single successful write of the declared payload followed by finish. A
 connection drop, failed drain or transfer of ownership ends the prefix.
 A refused request or failed handler may get one fallback response via the
 same gate with persistence disabled.
+
+`handoff` checks the real `Slot` operations before, during and after one
+settlement. No number of earlier checks takes a core. A later check cannot
+take the same one again. `Taken` and `Returned` stay distinct. This assumes
+one settlement per loan, an unpoisoned lock and execution of `Exchange`'s
+destructor on ordinary return. Notification delivery and application tasks
+that retain an exchange are not covered.
 
 ## From bytes to End
 
@@ -75,8 +82,8 @@ not on bytes examined before rejection. Discard has its own budget.
 pipeline offset, debits its exact count and uses the real refill step.
 Every partial scan consumes its buffer; the head debit stays within the
 configured limit. A complete head leaves precisely the offered suffix.
-Assume a well-formed scanner, deterministic start-line callback and a
-conforming `read_append`: append at most the offered 8,192 bytes to the
+The head and body constructors now establish their initial invariants.
+Assume a deterministic start-line callback and a conforming `read_append`: append at most the offered 8,192 bytes to the
 cleared vector. This bounds live input, not spare capacity.
 
 `output` checks the [write cursor](../crates/ritsu-http/src/transport_steps.rs)
@@ -88,3 +95,39 @@ flush path to release admission. The stream must report the actual prefix
 and the async caller must not clear the poison before success. The wire
 test `head_and_body_leave_in_one_call_and_survive_every_partial_write`
 checks call counts on both copying paths and across vectored writes.
+
+## Wait and shutdown boundaries
+
+`next_head` races idle fill against shutdown, then times the whole scan.
+`read_body` times all framing steps until payload or End. The total and rate
+budgets exclude the handler's own time. A write has one timer across
+interruptions until positive progress. Interim output, including a resumed
+permission, must flush before waiting for the body. The flush loop, drain,
+write close and final discard each have a timeout. Tests exercise these
+paths; the proof does not establish timer registration. The operation wins
+if ready at expiry. A nonreturning poll cannot be interrupted, and durations
+outside the clock's range need not expire.
+
+The age sample at response start can deny persistence but never cuts a
+response short. It is not an idle timer. There is no request-count limit
+in `ServerConfig`. The return gate also samples shutdown after drain. A
+shutdown observed there prevents another admission even for a streamed
+response. In contrast, shutdown during an idle wait deliberately permits
+one already-arrived request, using a single nonblocking probe. That probe
+does not establish a physical arrival time relative to cancellation.
+
+The remaining proof boundary includes the concrete request-line, Host,
+Expect and Upgrade adapters, response serialization around the verified
+[wire operations](http-framing.md), allocation and standard collections,
+stream prefix and flush reports, and the ordering of calls across poll,
+panic and drop. In particular `Instant` arithmetic, duration subtraction,
+`Pin::as_mut` and unwind payloads lack the specifications needed here. No
+proof of end-to-end async service or liveness is claimed.
+
+Recheck the server decisions, scanner composition and negative controls:
+
+```sh
+python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/server.rs crates/ritsu-http-proto/proofs/framing.rs scripts/http-server-proof.py
+cargo +stable test --locked -p ritsu-http --test server --test close --test upgrade --test duplex
+cargo +stable test --locked -p ritsu-http --features test-clock --test age
+```
