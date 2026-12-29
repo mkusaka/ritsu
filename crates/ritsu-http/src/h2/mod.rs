@@ -1,4 +1,4 @@
-//! Step 6: prior knowledge on simulated transports only.
+// Step 6: prior knowledge on simulated transports only.
 use ritsu::io::{PollRead, PollState, PollWrite};
 use ritsu_http_proto::h2::{
     frame::{self, Codec, Frame},
