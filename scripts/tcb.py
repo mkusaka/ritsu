@@ -41,12 +41,15 @@ def unverified(text):
 
     Verus skips such a function without a message unless verified code calls it.
     """
+    contract = re.compile(r"(?m)^#\[cfg_attr\(verus_only,\s*verus_spec\b")
     if not re.search(r"cfg_attr\(verus_only,\s*verus_spec", text):
         return
-    for match in re.finditer(r"(?m)^(?:pub(?:\([^)]*\))? )?(?:const |unsafe )*fn (\w+)", text):
-        # Attributes and comments of an item follow its last blank line.
-        if "verus_spec" not in text[:match.start()].rsplit("\n\n", 1)[-1]:
+    previous = 0
+    for match in re.finditer(r"(?m)^(?:pub(?:\([^)]*\))? )?(?:async |const |unsafe )*fn (\w+)", text):
+        # Adjacent functions need separate contracts even without a blank line.
+        if not contract.search(text[previous:match.start()].rsplit("\n\n", 1)[-1]):
             yield match[1]
+        previous = match.end()
 
 
 if __name__ == "__main__":

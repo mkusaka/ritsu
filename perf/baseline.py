@@ -491,6 +491,9 @@ def on_this_machine(script):
 
 def load_client(cpus, address, conns, payload, load, window):
     """The client of a scenario. A rate after = means single arrivals at exact times."""
+    if load in CAPACITY:
+        from multicore.measure import LONG_WARM
+        return defaults.Child(cpus, RELEASE / "multicore_client", address, conns, payload, load, LONG_WARM, window, 2)
     if load.startswith("="):
         # It spins, so it gets one thread, on CPUs that share nothing with the server.
         return defaults.Child(cpus, RELEASE / "multicore_client", address, conns, payload, load[1:], WARM, window, 1)
@@ -547,13 +550,14 @@ def socket_sample(case, runtime, cpus):
 
 
 CAPACITY = ("capacity-private", "capacity-reuse")
+CAPACITY_WINDOW = 10000
 CAPACITY_ARMS = ("ritsu", "tokio", "proto-lazy", "proto-lazy@w2")
 
 
 def capacity_sample(case, runtime, cpus):
     from multicore.measure import sample
     cell = dict(workers=2, conns=1000, load="closed", mode="plain", noisy=1,
-                payload=LARGE, window=10000, client_load=case[0])
+                payload=LARGE, window=CAPACITY_WINDOW, client_load=case[0])
     return sample(cell, runtime, argparse.Namespace(place=lambda workers: cpus))
 
 
@@ -668,17 +672,17 @@ def prototype_counts(options):
                 calls = sum(twice.values()) - sum(once.values())
                 rows.append((f"system_calls/{metric}", name, calls / n))
     for name in names:
-        # Each round waits for one look at the others, so a rare look gets fewer rounds.
+        # A round can wait until the next patrol, so a rare patrol gets fewer rounds.
         look = next((int(part) for part in name.partition("@")[2].split(":") if part.isdigit()), 1000)
         rounds = min(2000, max(100, 200_000_000 // look))
         found = run(*program("probe", name, counters=True), "rescue", rounds, timeout=300).strip().split(",")
         waits, (looked, called) = found[:3], map(int, found[3:])
-        rows += [("rescue/rounds that waited for a look, %", name, 100 * looked / rounds),
+        rows += [("rescue/rounds with a patrol, %", name, 100 * looked / rounds),
                  ("rescue/rounds with a call, %", name, 100 * called / rounds)]
-        # A few rounds may find the other worker awake or called for something else.
+        # A patrol can start just before the snapshot, or a call can be for other work.
         if looked < 0.98 * rounds or called > 0.02 * rounds:
-            raise SystemExit(f"{name}: of {rounds} single tasks behind a blocked one, {looked} waited for a look "
-                             f"and {called} saw a call. The rules say all and none.")
+            raise SystemExit(f"{name}: of {rounds} single tasks behind a blocked one, {looked} saw a patrol "
+                             f"and {called} saw a call. Expected at least 98% and at most 2% respectively.")
         rows += [(f"rescue/{part}/us", name, float(value)) for part, value in zip(("p50", "p99", "p99.9"), waits)]
         waits = run(*program("probe", name), "gap", 1000, timeout=300).strip().split(",")
         rows += [(f"socket_after_the_waiter_left/{part}/us", name, float(value))
@@ -844,6 +848,15 @@ KINDS = [
 ]
 
 
+def diagnostic_cases(only, cases):
+    for case in cases:
+        if re.fullmatch(only, case[0]):
+            yield (*case, WINDOW)
+    for name in CAPACITY:
+        if re.fullmatch(only, name):
+            yield name, 1000, LARGE, name, "plain", CAPACITY_WINDOW
+
+
 def profile(options):
     """CPU time of a server by function, in us for each reply. Sampled, so only for attribution."""
     build()
@@ -851,8 +864,7 @@ def profile(options):
     run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
     cpus = defaults.cpu_sets()
     print("server CPUs", cpus[0], "client CPUs", cpus[1])
-    for case in [case for case in EVERY if re.fullmatch(options.only, case[0])]:
-        name, conns, payload, load, mode = case
+    for name, conns, payload, load, mode, window in diagnostic_cases(options.only, EVERY):
         for runtime in options.runtimes:
             samples, used, count, stats = Counter(), 0, 0, Counter()
             own, workers = placed(runtime, cpus[0])
@@ -862,7 +874,7 @@ def profile(options):
                     server = defaults.Child(own, *program("server", runtime), workers, payload, mode)
                     children.append(server)
                     address, _ = server.expect("listening")
-                    client = load_client(cpus[1], address[0], conns, payload, load, WINDOW)
+                    client = load_client(cpus[1], address[0], conns, payload, load, window)
                     children.append(client)
                     client.expect("connected")
                     server.send("noise")
@@ -892,7 +904,7 @@ def profile(options):
                                 part = line.split(",")
                                 if len(part) > 2 and re.fullmatch(r"[\d.]+", part[0]):
                                     # 1.5 s out of the window.
-                                    stats[part[2]] += float(part[0]) / (replies * 1500 / WINDOW)
+                                    stats[part[2]] += float(part[0]) / (replies * 1500 / window)
                 finally:
                     for child in children:
                         child.close()
@@ -946,8 +958,7 @@ def threads(options):
     cpus = defaults.cpu_sets()
     print("| Scenario | Runtime | Round | Thread | CPU us | Sleeps | Waits with events | Events of such a wait | Empty waits | Calls |\n|"
           + " --- |" * 2 + " ---: |" * 7 + " --- |")
-    for case in [case for case in EVERY + LONE if re.fullmatch(options.only, case[0])]:
-        name, conns, payload, load, mode = case
+    for name, conns, payload, load, mode, window in diagnostic_cases(options.only, EVERY + LONE):
         for number in range(options.rounds):
             turn = number % len(options.runtimes)
             for runtime in options.runtimes[turn:] + options.runtimes[:turn]:
@@ -956,16 +967,25 @@ def threads(options):
                     server = defaults.Child(cpus[0], *program("server", runtime), WORKERS, payload, mode)
                     children.append(server)
                     address, _ = server.expect("listening")
-                    client = load_client(cpus[1], address[0], conns, payload, load, WINDOW)
+                    client = load_client(cpus[1], address[0], conns, payload, load, window)
                     children.append(client)
                     client.expect("connected")
                     server.send("noise")
                     pid = server.process.pid
                     client.send("go")
-                    # Attaching takes about a second. So it counts for a quarter of the window, in its middle.
-                    trace = subprocess.Popen(["sudo", "bpftrace", "-e", on_this_machine(THREADS) % (pid, pid, pid, WINDOW // 4)],
+                    # The long capacity window leaves time to attach after warm-up.
+                    if load in CAPACITY:
+                        client.expect("begin")
+                    script = on_this_machine(THREADS) % (pid, pid, pid, window // 4)
+                    if load in CAPACITY:
+                        script += f"""
+tracepoint:syscalls:sys_exit_recvfrom /pid == {pid} && args.ret == -11/ {{ @recv_eagain[tid] = count(); }}
+tracepoint:syscalls:sys_exit_sendto /pid == {pid} && args.ret == -11/ {{ @send_eagain[tid] = count(); }}
+"""
+                    trace = subprocess.Popen(["sudo", "bpftrace", "-e", script],
                                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                    client.expect("begin")
+                    if load not in CAPACITY:
+                        client.expect("begin")
                     before = ran(pid)
                     client.expect("end")
                     after = ran(pid)
@@ -981,6 +1001,10 @@ def threads(options):
                 calls = {}
                 for tid, call, value in re.findall(r"@calls\[(\d+), (\d+)\]: (\d+)", text):
                     calls.setdefault(int(tid), {})[CALLS.get(int(call), call)] = int(value) / counted
+                if load in CAPACITY and (trace.returncode or not calls):
+                    raise RuntimeError(f"missing capacity counts: {text}")
+                for key, tid, value in re.findall(r"@(recv_eagain|send_eagain)\[(\d+)\]: (\d+)", text):
+                    calls.setdefault(int(tid), {})[key] = int(value) / counted
                 order = sorted(after, key=lambda tid: before.get(tid, 0) - after[tid])
                 for place, tid in enumerate(order, 1):
                     if tid not in calls:

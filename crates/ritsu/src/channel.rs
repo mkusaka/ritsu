@@ -81,9 +81,16 @@ use suspension::{consume_pending, suspend, Suspended};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecvError;
 
-/// The channel is closed. Carries the value that was not sent.
-#[derive(Debug, PartialEq, Eq)]
+/// The channel is closed. Carries the value that was not sent, which Debug does
+/// not print.
+#[derive(PartialEq, Eq)]
 pub struct SendError<T>(pub T);
+
+impl<T> fmt::Debug for SendError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SendError").finish_non_exhaustive()
+    }
+}
 
 impl<T> TrySendError<T> {
     /// Recover the value that was not sent.

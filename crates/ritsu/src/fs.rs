@@ -166,7 +166,8 @@ impl FileSystem {
             serial: Semaphore::new(1),
         })
     }
-    /// Read a whole file.
+    /// Read a whole file. Its size decides how much memory this takes, so use
+    /// [`open`](Self::open) and read up to a limit if someone else controls it.
     pub async fn read(&self, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
         let p = path.as_ref().to_owned();
         self.run(move || fs::read(p)).await
@@ -187,7 +188,8 @@ impl FileSystem {
         let p = path.as_ref().to_owned();
         self.run(move || fs::create_dir_all(p)).await
     }
-    /// Collect the paths of all entries, in no particular order.
+    /// Collect the paths of all entries, in no particular order. Their number has no
+    /// limit, so whoever can create entries decides how much memory this takes.
     pub async fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<Vec<PathBuf>> {
         let p = path.as_ref().to_owned();
         self.run(move || {
@@ -282,7 +284,7 @@ pub struct File<'a> {
 }
 
 /// A positional operation that was not started. Returns the buffer.
-#[derive(Debug)]
+/// Debug does not print the buffer.
 pub struct PositionError<B = Vec<u8>> {
     /// The reason. `WouldBlock` means the driver is at capacity.
     pub error: io::Error,
@@ -290,6 +292,13 @@ pub struct PositionError<B = Vec<u8>> {
     pub buffer: B,
 }
 
+impl<B> std::fmt::Debug for PositionError<B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PositionError")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
 impl<B> std::fmt::Display for PositionError<B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "positional operation was not started: {}", self.error)

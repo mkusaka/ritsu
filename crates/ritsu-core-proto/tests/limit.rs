@@ -11,7 +11,7 @@ use ritsu_core_proto::{
     task::{Handle, JoinError},
 };
 use std::{
-    future::{pending, Future},
+    future::{pending, poll_fn, Future},
     io,
     pin::{pin, Pin},
     sync::{
@@ -120,6 +120,129 @@ fn there_are_never_more_tasks_than_the_limit_and_no_place_is_lost() {
             assert_eq!(free(runtime), limit);
         });
     }
+}
+
+#[test]
+fn abort_idle_task_drops_payload_on_owner_even_when_full() {
+    struct Report(mpsc::Sender<thread::ThreadId>);
+    impl Drop for Report {
+        fn drop(&mut self) {
+            self.0.send(thread::current().id()).unwrap();
+        }
+    }
+    with(1, 1, |runtime| {
+        let (tx, rx) = mpsc::channel();
+        let guard = Report(tx.clone());
+        let task = runtime.spawn(async move {
+            tx.send(thread::current().id()).unwrap();
+            pending::<()>().await;
+            drop(guard);
+        });
+        let owner = rx.recv_timeout(LONG).unwrap();
+        assert_eq!(
+            runtime.block_on(runtime.spawn(async {})),
+            Err(JoinError::Full)
+        );
+        task.abort();
+        task.abort();
+        assert_eq!(runtime.block_on(task), Err(JoinError::Cancelled));
+        assert_eq!(rx.try_recv(), Ok(owner));
+    });
+}
+
+#[test]
+fn stale_wakes_and_abort_handles_cannot_reclaim_a_reused_seat() {
+    with(1, 1, |runtime| {
+        let (tx, rx) = mpsc::channel();
+        let old = runtime.spawn(poll_fn(move |cx| {
+            tx.send(cx.waker().clone()).unwrap();
+            Poll::<()>::Pending
+        }));
+        let stale = rx.recv_timeout(LONG).unwrap();
+        let abort = old.abort_handle();
+        old.abort();
+        assert_eq!(runtime.block_on(old), Err(JoinError::Cancelled));
+
+        let (tx, rx) = mpsc::channel();
+        let mut first = true;
+        let next = runtime.spawn(poll_fn(move |cx| {
+            if std::mem::take(&mut first) {
+                tx.send(cx.waker().clone()).unwrap();
+                Poll::Pending
+            } else {
+                Poll::Ready(7)
+            }
+        }));
+        let current = rx.recv_timeout(LONG).unwrap();
+        assert!(!stale.will_wake(&current));
+        stale.wake();
+        abort.abort();
+        assert_eq!(
+            runtime.block_on(runtime.spawn(async {})),
+            Err(JoinError::Full)
+        );
+        current.wake();
+        assert_eq!(runtime.block_on(next), Ok(7));
+    });
+}
+
+#[test]
+fn six_hot_peers_do_not_starve_a_new_task_or_revive_retired_wakers() {
+    with(1, 7, |runtime| {
+        let (tx, rx) = mpsc::channel();
+        let mut peers = Vec::new();
+        for _ in 0..6 {
+            let mut once = Some(tx.clone());
+            peers.push(runtime.spawn(poll_fn(move |cx| {
+                if let Some(tx) = once.take() {
+                    tx.send(()).unwrap();
+                }
+                cx.waker().wake_by_ref();
+                Poll::<()>::Pending
+            })));
+        }
+        for _ in 0..6 {
+            rx.recv_timeout(LONG).unwrap();
+        }
+        let mut stale: Option<Waker> = None;
+        for generation in 0..if cfg!(miri) { 4 } else { 64 } {
+            let (tx, rx) = mpsc::channel();
+            let (unlock, gate) = mpsc::channel();
+            let mut first = true;
+            let task = runtime.spawn(poll_fn(move |cx| {
+                if std::mem::take(&mut first) {
+                    tx.send(cx.waker().clone()).unwrap();
+                    gate.recv_timeout(LONG).unwrap();
+                    Poll::Pending
+                } else {
+                    cx.waker().wake_by_ref();
+                    Poll::Ready(generation)
+                }
+            }));
+            let wake = rx.recv_timeout(LONG).unwrap();
+            if let Some(previous) = stale.replace(wake.clone()) {
+                previous.wake();
+            }
+            if generation % 4 != 0 {
+                wake.wake_by_ref();
+            }
+            let expected = if generation % 2 == 0 {
+                task.abort();
+                task.abort();
+                Err(JoinError::Cancelled)
+            } else {
+                wake.wake();
+                Ok(generation)
+            };
+            unlock.send(()).unwrap();
+            assert_eq!(runtime.block_on(task), expected);
+        }
+        stale.unwrap().wake();
+        for peer in peers {
+            peer.abort();
+            assert_eq!(runtime.block_on(peer), Err(JoinError::Cancelled));
+        }
+    });
 }
 
 #[test]

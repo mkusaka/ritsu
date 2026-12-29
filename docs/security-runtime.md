@@ -26,7 +26,8 @@ The entries with the verdict "fixed here" come from four defects. All were in `p
 - The waker of a forgotten waiter was dropped under the lock of its source.
   Commit "Drop no waker under the lock of a source on the new core".
 - Using up all source numbers caused a panic under a lock. Commit "Report used
-  up source numbers as an error on the new core".
+  up source numbers as an error on the new core". The numbers now start again
+  instead ([decision 0219](decisions.md)).
 
 Open:
 
@@ -49,7 +50,7 @@ crates deny `unsafe_code`; the few exceptions are in
 
 | Source | Mechanism | In Ritsu | Verdict |
 | --- | --- | --- | --- |
-| tokio [2021-0072](https://rustsec.org/advisories/RUSTSEC-2021-0072.html) | Abort drops a thread-bound future on the calling thread | `ritsu`: only the owner drops, `abort_idle_task_drops_payload_on_owner_even_when_full` (ritsu/tests/runtime.rs). `proto`: `a_local_future_is_dropped_on_its_worker` (ritsu-core-proto/tests/runtime.rs) for the end of the runtime. `LocalTask` is not `Send`, so no other thread can abort it (ritsu-core-proto/src/local.rs) | covered |
+| tokio [2021-0072](https://rustsec.org/advisories/RUSTSEC-2021-0072.html) | Abort drops a thread-bound future on the calling thread | `ritsu`: only the owner drops, `abort_idle_task_drops_payload_on_owner_even_when_full` (ritsu/tests/runtime.rs). `proto`: `a_local_future_is_dropped_on_its_worker` (ritsu-core-proto/tests/runtime.rs) for the end of the runtime. `LocalTask` is not `Send`, but its abort handle is, and the worker still destroys the future: `a_local_task_aborted_from_another_thread_ends_on_its_worker` (ritsu-core-proto/tests/runtime.rs) | covered |
 | [tokio#3967](https://github.com/tokio-rs/tokio/pull/3967), [tokio#8867](https://github.com/tokio-rs/tokio/pull/8867), [tokio#8868](https://github.com/tokio-rs/tokio/pull/8868), [tokio#8869](https://github.com/tokio-rs/tokio/pull/8869), [tokio#8870](https://github.com/tokio-rs/tokio/pull/8870), [tokio#8880](https://github.com/tokio-rs/tokio/pull/8880), [tokio#8932](https://github.com/tokio-rs/tokio/pull/8932), [async-task#114](https://github.com/smol-rs/async-task/pull/114), [async-task#118](https://github.com/smol-rs/async-task/pull/118), [async-task#119](https://github.com/smol-rs/async-task/pull/119) | A panic in a destructor, a payload or a waker leaves a task half finished | `ritsu`: `notification_and_payload_panics_do_not_kill_worker` (ritsu/tests/blocking.rs), `a_panicking_child_leaves_the_set_usable` (ritsu/tests/future_set.rs). `proto`: ritsu-core-proto/src/task.rs runs user code under `call` and `discard`. See `a_panic_ends_one_task_only`, `the_panic_of_the_poll_is_reported_and_not_that_of_the_destructor` (ritsu-core-proto/tests/runtime.rs) | covered |
 | [async-task#111](https://github.com/smol-rs/async-task/pull/111), [async-task#117](https://github.com/smol-rs/async-task/pull/117), [async-executor#164](https://github.com/smol-rs/async-executor/pull/164) | A task or waker outlives the executor, or a detached task leaks | `a_waker_can_fire_while_and_after_its_executor_is_dropped` (ritsu/tests/executor.rs), `dropping_the_runtime_destroys_every_future_once` (ritsu-core-proto/tests/runtime.rs) | covered |
 | [async-task#108](https://github.com/smol-rs/async-task/pull/108) | A waker is cloned with another vtable, so `will_wake` fails | No hand-written vtable outside of a test. Wakers are `Wake` for `Arc` | not applicable |
@@ -91,7 +92,7 @@ crates deny `unsafe_code`; the few exceptions are in
 | [tokio#8706](https://github.com/tokio-rs/tokio/pull/8706) | A replaced waker is dropped under the lock of the driver | `proto`: so was the waker of a forgotten waiter: `a_forgotten_waiter_that_fails_does_not_poison_the_lock` (ritsu-core-proto/tests/readiness.rs). `ritsu` drops them after unlocking (ritsu/src/io/edge.rs) | fixed here |
 | tokio [2026-0386](https://rustsec.org/advisories/RUSTSEC-2026-0386.html), [async-io#142](https://github.com/smol-rs/async-io/pull/142), [polling#123](https://github.com/smol-rs/polling/pull/123) | Safe constructor takes a raw descriptor; a late drop removes the next one | Constructors ask for `AsFd`. `an_evicted_wrapper_cannot_remove_the_next_owner` (ritsu/src/io/worker_tests.rs), `a_descriptor_that_lives_on_can_be_watched_again` (ritsu-core-proto/tests/sockets.rs) | covered |
 | [tokio#6329](https://github.com/tokio-rs/tokio/pull/6329), [tokio#6134](https://github.com/tokio-rs/tokio/pull/6134) | A failed registration leaves an entry | `ritsu` publishes after the call to the kernel succeeded (ritsu/src/io/linux.rs `insert`), `proto` removes the entry (ritsu-core-proto/src/driver.rs `add`) | covered |
-| used up token numbers | Running out of numbers poisons the driver | `proto`: `a_source_without_a_number_is_an_error` (ritsu-core-proto/src/driver.rs). `ritsu`: `epoll token exhaustion` in ritsu/src/io/linux.rs is an error | fixed here |
+| used up token numbers | Running out of numbers poisons the driver | `proto`: numbers start again, `sources_can_be_added_after_the_last_number` (ritsu-core-proto/src/driver.rs). `ritsu`: `epoll token exhaustion` in ritsu/src/io/linux.rs is an error | fixed here |
 | tokio [2023-0005](https://rustsec.org/advisories/RUSTSEC-2023-0005.html) | `unsplit` joins halves and breaks `Pin` | Halves belong to sockets, nothing is pinned. `reunite` compares with `Arc::ptr_eq` | not applicable |
 | mio [2020-0081](https://rustsec.org/advisories/RUSTSEC-2020-0081.html), miow [2020-0080](https://rustsec.org/advisories/RUSTSEC-2020-0080.html), net2 [2020-0078](https://rustsec.org/advisories/RUSTSEC-2020-0078.html), socket2 [2020-0079](https://rustsec.org/advisories/RUSTSEC-2020-0079.html) | `SocketAddr` is cast to `sockaddr` | Addresses go through std and rustix, no cast in the crates. Locked mio 1.2.6 and socket2 0.6.7 are fixed | not applicable |
 | tokio [2023-0001](https://rustsec.org/advisories/RUSTSEC-2023-0001.html), mio [changelog](https://github.com/tokio-rs/mio/blob/master/CHANGELOG.md), named pipe use after free | Named pipes on Windows: remote clients, use after free | No named pipe API | not applicable |
@@ -166,11 +167,15 @@ crates deny `unsafe_code`; the few exceptions are in
   counter of tasks ends with an error:
   `exhausted_ids_preserve_live_tasks` (ritsu-compat/src/hyper.rs).
 - In `proto`, with 2^24 live sources, adding another returns an I/O error
-  until a slot is freed. A waiter number
-  repeats after 2^32 others, and 2^27 events during one attempt look like none.
+  until a slot is freed. A source number repeats after 2^40 others, so an event
+  that a worker keeps for that long can cause a try for nothing. 2^27 events
+  during one attempt look like none.
 - A program can still choose unbounded memory: `channel::unbounded`,
   `Command::output`, or a timer for each peer. Limits for each client are
   [planned](plan.md).
+
+The [design review](security-design.md) lists the defects of `proto` found after this
+comparison, and what a program has to do itself.
 
 ## Repeat the search
 

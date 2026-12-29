@@ -394,9 +394,9 @@ The end of a runtime is that of a scope around all its tasks. The forms mean wha
 | Form | What it does |
 | --- | --- |
 | `shutdown_graceful(grace, limit)` | Refuses new tasks, lets the others go on for the grace, then as the next one |
-| `shutdown(limit)` | Refuses, cancels all tasks and waits for the workers. A worker inside of a poll at the end of the limit is reported and left alone |
+| `shutdown(limit)` | Refuses, cancels all tasks and waits until the workers have left and no task is listed. A worker inside of a poll at the end of the limit is reported and left alone. So is a task in the hand of a [thread outside](task-core-shutdown.md) |
 | `shutdown_background()` | Refuses, cancels and waits for nothing |
-| Drop of the runtime | As `shutdown` without a limit |
+| Drop of the runtime | As `shutdown` without a limit, but it does not wait for a thread outside that has a task in its hand |
 
 - **Refused** is every spawn after the call has begun, also that of a running task and of a [local](../crates/ritsu-core-proto/src/local.rs)
   task. The handle ends with `JoinError::Closed`. `try_spawn` of a scope gives the future back, except if the shutdown begins during
@@ -416,7 +416,7 @@ under the lock of its queue.
 | D | The caller, up to the grace | Look at one roll after another under the lock of the bell, and wait if one is not done |
 | E1, E2 | The caller | R1 to R3 if nobody did them, then say that all is cancelled, and wake every worker |
 | E3 | Each worker | Close its roll for good, cancel what is on it, 64 at a time, and destroy what is in its queue |
-| E4 | The caller, up to the limit | Wait for the workers, then for their threads, and then until everybody was told |
+| E4 | The caller, up to the limit | Wait for the workers, then for their threads, then until everybody was told, and then until every roll is empty |
 
 - **Once a roll was seen done, no task of a user is listed there any more.** So D needs no lock over all workers. Only work of the runtime
   itself can still come, which stops the tasks of a scope whose time ends during the grace. If D misses that, no task of a user is left either.
@@ -463,7 +463,7 @@ Both got shorter because rare branches are now calls of their own. A task still 
 
 Not covered:
 
-- **There is no proof yet.** The steps were agreed with its author, so that it can take them as they are.
+- [What is proved of the shutdown, and what is not](task-core-shutdown.md).
 - A poll that a worker has decided on before E2 can still begin after the caller was told that this worker is left behind.
 - A supervisor tries to start a failed child again as its policy says, until the grace is over. Stop it first.
 - While the workers begin to refuse, one can refuse a spawn and another one still accept the next.
@@ -1129,7 +1129,7 @@ and no diagnostics, so the difference will shrink.
 | Return handshake, credits and vacancy ([returns](../crates/ritsu/proofs/returns.rs), [vacancy](../crates/ritsu/proofs/vacancy.rs), worker_returns and worker_credits in iRC11) | Lost. There is no limit for each worker, and no task returns to an owner |
 | Fleet, worker, stealing, remote and rights in [verus-async](../crates/verus-async/proofs) | Lost as they are. Their claim, one owner for each task from its first poll on, is replaced by the proof of the word |
 | Token of a sleeping worker ([script](../scripts/driver-token.py), [iRC11](../crates/verus-memory/irc11/driver_token.rs)) | Kept in substance. The token has the same three states and operations. The script reads other files and needs new paths |
-| Registry of descriptors, moves of a registration | Moves are lost, because a source stays where it is. Tokens with numbers that never repeat stay, on a simpler table |
+| Registry of descriptors, moves of a registration | Moves are lost, because a source stays where it is. Tokens with numbers stay, on a simpler table. A number repeats after 2^40 others |
 | Watchdog and announcement | Lost with the watchdog |
 | Shutdown | New. Workers end in another order |
 | Channels, locks, files, ring, HTTP | Not touched |
@@ -1338,5 +1338,10 @@ is more than 1.02 of that before.
 | A spawn from outside | | 0 | 0 | 3.2 ms |
 | A timer | | 1 | 100 | 3.5 ms |
 
-The first case needs the look in every round, and only that one, as the rules say. A test now runs the others with a
-look after an hour.
+Only the first case relies on a patrol. A test runs the others with a look after an hour.
+The 100 sleep limits above are an observation, not a requirement. In `proto` the worker handling
+the timer can call its peer for the event queue before the probe takes its first snapshot.
+If the peer leaves sleep with a patrol due, it can take the child then, without another wait.
+`proto-lazy` skips this handover when the watch is enabled. The probe checks one move per round
+and counts rounds with a patrol (`looks`, not just `limits`) and with a call between snapshots.
+A patrol already in progress can predate the snapshot. These counts do not bound elapsed time.

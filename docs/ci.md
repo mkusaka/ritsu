@@ -15,6 +15,10 @@ decision. A failure of a quick check does not stop them. They live in
 [suites.yml](../.github/workflows/suites.yml), which only the Checks workflow
 calls.
 
+Pull request workflows from outside contributors wait for approval on every
+run. Before approving, review changes under `.github/workflows/` first,
+including runner selection, permissions and the scripts the jobs execute.
+
 ## The scarce resource
 
 All repositories of the account share 40 jobs, 5 of them on macOS. A snapshot
@@ -50,8 +54,13 @@ minutes.
   `LONG_RUNNER` for the rest (`instabox-large`, 8 CPUs and 16 GiB). Without
   a variable its jobs use `ubuntu-24.04`. If jobs stay queued, delete both,
   cancel the run and start it again. These machines cost money by the second.
-- Measurements, Windows and macOS stay on GitHub's runners, so that results
-  remain comparable with earlier ones. In [prototype.yml](../.github/workflows/prototype.yml),
+- Measurements on x64, Windows and macOS stay on GitHub's runners, so that results
+  remain comparable with earlier ones. Those on ARM ([dissect.yml](../.github/workflows/dissect.yml),
+  [prototype.yml](../.github/workflows/prototype.yml)) use the machine named by the
+  variable `ARM_RUNNER`, since 2026-12-30 four virtual CPUs of Ubicloud
+  (`ubicloud-standard-4-arm-ubuntu-2404`), and GitHub's `ubuntu-24.04-arm` without it.
+  The processor is another one, so compare arms only within a run, and never
+  with a run from before. In [prototype.yml](../.github/workflows/prototype.yml),
   `checks` (tests and Miri) runs on `LONG_RUNNER` in parallel with `counts`
   on GitHub's `ubuntu-24.04`. Both must pass before using the timings.
   In [run 52554814218](https://github.com/mkusaka/ritsu/actions/runs/52554814218),
@@ -62,7 +71,7 @@ minutes.
   these tools.
 - Measurements run beside each other, at most three jobs each. Their arms
   alternate on one host, so another run elsewhere does not disturb them.
-- Only [multicore.yml](../.github/workflows/multicore.yml) may use the paid
+- Only [multicore.yml](../.github/workflows/multicore.yml) may use the largest
   runners of Ubicloud, for [measurements with many workers](multicore.md). It
   starts only by hand, one run at a time, with at most 60 minutes for a job and
   no secrets. A quick check fails if another workflow names these runners.
@@ -218,7 +227,11 @@ exactly the same inputs passed before, on main or on the same pull request.
 - Markdown pages, measurements and licenses are inputs only if a source
   includes or a script names them. The README files of the HTTP, TLS and
   WebSocket crates are doc tests, so they count.
-- Fuzzing, Autobahn, TLS duplex and the TCP comparison are long and rarely
+- The short fuzz run follows the `fuzz` manifest, including transitive path
+  dependencies, shared test code and stored inputs. `miri-proto` follows
+  `ritsu-core-proto` and runs the prototype test list with Stacked Borrows
+  and Tree Borrows. Other Miri suites use Tree Borrows only.
+- Autobahn, TLS duplex and the TCP comparison are long and rarely
   find anything. Only the files that they are about start them on a push, for
   example `crates/ritsu-ws` for Autobahn. The daily runs cover the rest.
 - Without an answer from GitHub about earlier results, every suite runs.

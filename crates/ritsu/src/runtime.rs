@@ -1017,6 +1017,9 @@ impl Drop for Runtime {
 
 /// A scope for owned children. Dropping the group requests cancellation.
 /// Await join_all to observe child cleanup.
+///
+/// The group keeps the result of every finished child until it is joined, and
+/// the capacity of the runtime does not limit how many.
 pub struct TaskGroup<T> {
     spawner: Spawner,
     children: VecDeque<RemoteTask<T>>,

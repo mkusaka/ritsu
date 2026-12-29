@@ -72,6 +72,10 @@ impl UnixStream {
     /// Two streams that are connected to each other.
     pub fn pair() -> io::Result<(Self, Self)> {
         let (one, other) = net::UnixStream::pair()?;
+        #[cfg(target_os = "macos")]
+        for stream in [&one, &other] {
+            rustix::net::sockopt::set_socket_nosigpipe(stream, true)?;
+        }
         Ok((Self::own(one)?, Self::own(other)?))
     }
 
@@ -151,6 +155,10 @@ fn stream() -> io::Result<OwnedFd> {
 fn stream() -> io::Result<OwnedFd> {
     let stream = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
     rustix::io::fcntl_setfd(&stream, rustix::io::FdFlags::CLOEXEC)?;
+    // A write after the peer has gone is an error and no signal. std does this for its listeners,
+    // and accepted streams inherit it.
+    #[cfg(target_os = "macos")]
+    rustix::net::sockopt::set_socket_nosigpipe(&stream, true)?;
     rustix::io::ioctl_fionbio(&stream, true)?;
     Ok(stream)
 }

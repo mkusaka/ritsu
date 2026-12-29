@@ -398,14 +398,15 @@ pub trait AsyncRead: Send {
     /// Sockets take memory only once input has arrived, and only for what has
     /// arrived. A connection that waits like this holds no buffer. The default
     /// extends the vector by the limit for the whole wait, which is correct for
-    /// every reader. [append_from] helps to do better.
+    /// every reader, and fails if there is not enough memory for the limit.
+    /// [append_from] helps to do better.
     fn read_append<'a>(
         &'a mut self,
         dst: &'a mut Vec<u8>,
         limit: usize,
     ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
         async move {
-            let mut space = append::Space::new(dst, limit);
+            let mut space = append::Space::new(dst, limit)?;
             let count = self.read(space.bytes()).await?;
             space.keep(count)
         }

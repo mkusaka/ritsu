@@ -17,9 +17,9 @@ use std::{
     pin::Pin,
     sync::{
         atomic::{AtomicUsize, Ordering::SeqCst},
-        mpsc, Arc,
+        mpsc, Arc, OnceLock,
     },
-    task::Poll,
+    task::{Context, Poll, Wake},
     thread,
     time::Duration,
 };
@@ -125,6 +125,37 @@ fn a_connection_to_a_path_works_and_a_missing_one_is_an_error() {
         assert_eq!(server.read(&mut buffer).await.unwrap(), 5);
         drop(client);
         assert_eq!(server.read(&mut buffer).await.unwrap(), 0);
+    });
+}
+
+/// A write after the peer has gone is an error and not a signal, which would end the process of a
+/// host that does not ignore it. Test programs do, so this looks at the option.
+#[cfg(target_os = "macos")]
+#[test]
+fn no_unix_stream_raises_a_signal() {
+    run(|| async {
+        let place = Place::new("signal");
+        let listener = UnixListener::bind(&place.0).unwrap();
+        let connected = UnixStream::connect(&place.0).await.unwrap();
+        let accepted = listener.accept().await.unwrap();
+        // macOS refuses to set the option once the peer has gone.
+        drop(UnixStream::connect(&place.0).await.unwrap());
+        let left = listener.accept().await.unwrap();
+        let (one, other) = UnixStream::pair().unwrap();
+        let loud: Vec<_> = [
+            ("connected", connected),
+            ("accepted", accepted),
+            ("left", left),
+            ("one", one),
+            ("other", other),
+        ]
+        .into_iter()
+        .filter_map(|(name, mut stream)| {
+            let quiet = rustix::net::sockopt::socket_nosigpipe(stream.io().get_ref());
+            (!quiet.unwrap()).then_some(name)
+        })
+        .collect();
+        assert!(loud.is_empty(), "{loud:?}");
     });
 }
 
@@ -297,10 +328,7 @@ fn several_receivers_share_a_socket() {
 /// `select!` with a long branch does. That must not keep a datagram from the second one.
 mod a_receive_that_is_only_kept {
     use super::*;
-    use std::{
-        sync::Mutex,
-        task::{Context, Wake, Waker},
-    };
+    use std::{sync::Mutex, task::Waker};
 
     fn once<T>(future: &mut (impl Future<Output = T> + Unpin), waker: &Waker) -> Poll<T> {
         Pin::new(future).poll(&mut Context::from_waker(waker))
@@ -490,12 +518,69 @@ fn a_descriptor_that_lives_on_can_be_watched_again() {
     });
 }
 
+/// Others can already wait at a source when the kernel refuses it. The panic of a waker ends there:
+/// neither the poll that added the source nor the next waiter notices it.
+#[test]
+fn a_waker_that_panics_at_a_refused_source_harms_nobody_else() {
+    static SOURCE: OnceLock<Io<Refused>> = OnceLock::new();
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    static WOKEN: AtomicUsize = AtomicUsize::new(0);
+
+    struct Hostile;
+    impl Wake for Hostile {
+        fn wake(self: Arc<Self>) {
+            panic!("the waker of a user");
+        }
+    }
+    struct Counts;
+    impl Wake for Counts {
+        fn wake(self: Arc<Self>) {
+            WOKEN.fetch_add(1, SeqCst);
+        }
+    }
+    fn blocks(_: &Refused) -> io::Result<()> {
+        Err(io::ErrorKind::WouldBlock.into())
+    }
+    struct Refused;
+    impl AsFd for Refused {
+        // Called after the source has a place and before the kernel refuses it.
+        fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+            if ASKED.fetch_add(1, SeqCst) == 0 {
+                let source = SOURCE.get().unwrap();
+                let mut read = Box::pin(source.read_with(blocks));
+                let mut write = Box::pin(source.write_with(blocks));
+                let (hostile, counts) = (Arc::new(Hostile).into(), Arc::new(Counts).into());
+                assert!(read
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&hostile))
+                    .is_pending());
+                assert!(write
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&counts))
+                    .is_pending());
+                // They go on waiting.
+                std::mem::forget((read, write));
+            }
+            NOT_WATCHED
+        }
+    }
+    run(|| async {
+        let source = SOURCE.get_or_init(|| Io::new(Refused));
+        let error = source.read_with(blocks).await.unwrap_err();
+        assert_ne!(error.kind(), io::ErrorKind::WouldBlock);
+    });
+    assert_eq!(WOKEN.load(SeqCst), 1);
+}
+
+/// Neither system watches a descriptor of this number.
+// SAFETY: nobody uses it as if it were open.
+const NOT_WATCHED: std::os::fd::BorrowedFd<'static> =
+    unsafe { std::os::fd::BorrowedFd::borrow_raw(1_000_000) };
+
 struct NotWatched;
 impl std::os::fd::AsFd for NotWatched {
     fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
-        // Neither system watches a descriptor of this number.
-        // SAFETY: nobody uses it as if it were open.
-        unsafe { std::os::fd::BorrowedFd::borrow_raw(1_000_000) }
+        NOT_WATCHED
     }
 }
 

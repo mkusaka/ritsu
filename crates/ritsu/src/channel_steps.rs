@@ -5,15 +5,24 @@ use std::collections::VecDeque;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
-/// Why a nonblocking send failed. Both variants return the value.
+/// Why a nonblocking send failed. Both variants return the value, which Debug
+/// does not print.
 #[cfg_attr(verus_only, verus_verify)]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum TrySendError<T> {
     /// There was no room, or it is set aside for a waiting sender. A later call can
     /// succeed.
     Full(T),
     /// The channel is closed. No later call can succeed.
     Closed(T),
+}
+impl<T> std::fmt::Debug for TrySendError<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Full(_) => "Full(..)",
+            Self::Closed(_) => "Closed(..)",
+        })
+    }
 }
 /// Why a nonblocking receive returned nothing.
 #[cfg_attr(verus_only, verus_verify)]

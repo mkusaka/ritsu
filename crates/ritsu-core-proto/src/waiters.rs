@@ -3,17 +3,24 @@
 //! Each row is a sequence of numbers in ascending order, each with a value. The two forms of
 //! [`Table`] only save memory. A test compares it with plain sequences.
 use crate::readiness::Side;
-use std::{collections::VecDeque, num::NonZeroU32};
+use std::{
+    collections::VecDeque,
+    num::{NonZeroU32, NonZeroU64},
+};
 
-/// The name of a waiter among those of its side. Not given again before 2^32 others.
+/// The name of a waiter among those of its side. Never given again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Number(NonZeroU32);
+pub struct Number(NonZeroU64);
 
 impl Number {
-    const FIRST: Self = Self(NonZeroU32::MIN);
-
     fn next(self) -> Self {
-        Self(self.0.checked_add(1).unwrap_or(NonZeroU32::MIN))
+        // Nobody can count to the end.
+        Self(self.0.saturating_add(1))
+    }
+}
+impl From<NonZeroU32> for Number {
+    fn from(short: NonZeroU32) -> Self {
+        Self(short.into())
     }
 }
 
@@ -23,10 +30,14 @@ pub struct Line<W> {
 }
 
 /// One waiter of each side needs no memory. Its number is the last one that was given.
+///
+/// Short numbers keep a source small. The last short one is for those that wait alone, who have
+/// no ticket, so it can come again. Before anybody else would get it, the table changes its form
+/// for good, and numbers go on with 64 bits.
 pub(crate) enum Table<W> {
     Few {
         waiting: [Option<W>; 2],
-        last: [Number; 2],
+        last: [NonZeroU32; 2],
     },
     Many(Box<[Line<W>; 2]>),
 }
@@ -42,9 +53,10 @@ impl<W> Table<W> {
     fn lines(&mut self) -> &mut [Line<W>; 2] {
         if let Self::Few { waiting, last } = self {
             let mut line = |side: usize| {
-                let waiter = waiting[side].take().map(|waiter| (last[side], waiter));
+                let last = Number::from(last[side]);
+                let waiter = waiting[side].take().map(|waiter| (last, waiter));
                 Line {
-                    last: last[side],
+                    last,
                     waiting: waiter.into_iter().collect(),
                 }
             };
@@ -60,7 +72,12 @@ impl<W> Table<W> {
     /// forgotten.
     pub(crate) fn put_alone(&mut self, side: Side, waiter: W) -> Option<W> {
         match self {
-            Self::Few { waiting, .. } => waiting[side as usize].replace(waiter),
+            Self::Few { waiting, last } => {
+                // An old ticket must not name this one.
+                let last = &mut last[side as usize];
+                *last = last.saturating_add(1);
+                waiting[side as usize].replace(waiter)
+            }
             Self::Many(lines) => {
                 let line = &mut lines[side as usize];
                 // Dropping others here would run code of a user under the lock. They stay until
@@ -83,11 +100,13 @@ impl<W> Table<W> {
     ) -> (Number, Option<W>) {
         if let Self::Few { waiting, last } = self {
             let (slot, last) = (&mut waiting[side as usize], &mut last[side as usize]);
-            if slot.is_none() {
-                *last = last.next();
+            let next = last.saturating_add(1);
+            if slot.is_none() && next < NonZeroU32::MAX {
+                *last = next;
+                return (next.into(), slot.replace(waiter));
             }
-            if slot.is_none() || number == Some(*last) {
-                return (*last, slot.replace(waiter));
+            if slot.is_some() && number == Some((*last).into()) {
+                return ((*last).into(), slot.replace(waiter));
             }
         }
         let line = &mut self.lines()[side as usize];
@@ -105,7 +124,7 @@ impl<W> Table<W> {
 
     pub(crate) fn remove(&mut self, side: Side, number: Number) -> Option<W> {
         match self {
-            Self::Few { waiting, last } if last[side as usize] == number => {
+            Self::Few { waiting, last } if Number::from(last[side as usize]) == number => {
                 waiting[side as usize].take()
             }
             Self::Few { .. } => None,
@@ -132,7 +151,7 @@ impl<W> Default for Table<W> {
     fn default() -> Self {
         Self::Few {
             waiting: [None, None],
-            last: [Number::FIRST; 2],
+            last: [NonZeroU32::MIN; 2],
         }
     }
 }
@@ -175,9 +194,15 @@ mod tests {
             seed ^= seed << 5;
             seed % below
         };
-        for _ in 0..if cfg!(miri) { 30 } else { 3000 } {
-            let mut table = Table::default();
-            let mut rows: [Vec<(Number, u32)>; 2] = Default::default();
+        for round in 0..if cfg!(miri) { 30 } else { 3000 } {
+            // Half of them reach the end of the short numbers.
+            let mut table = if round % 2 == 0 {
+                Table::default()
+            } else {
+                after(u32::MAX - random(20))
+            };
+            // Nobody has the number of one that waits alone.
+            let mut rows: [Vec<(Option<Number>, u32)>; 2] = Default::default();
             // All numbers that were given, in or out of the row.
             let mut given: [Vec<Number>; 2] = Default::default();
             for value in 0..random(40) {
@@ -185,17 +210,20 @@ mod tests {
                 let (row, given) = (&mut rows[side as usize], &mut given[side as usize]);
                 let old = (!given.is_empty() && random(2) == 0)
                     .then(|| given[random(given.len() as u32) as usize]);
-                let place = row.iter().position(|(other, _)| Some(*other) == old);
-                match (random(4), old) {
+                let place = old.and_then(|old| {
+                    let mut numbers = row.iter().map(|(number, _)| *number);
+                    numbers.position(|number| number == Some(old))
+                });
+                match (random(5), old) {
                     (0 | 1, _) => {
                         let (number, replaced) = table.put(side, old, value);
                         if let Some(at) = place {
-                            assert_eq!(number, row[at].0);
+                            assert_eq!(Some(number), row[at].0);
                             let before = std::mem::replace(&mut row[at].1, value);
                             assert_eq!(replaced, Some(before));
                         } else {
                             assert!(replaced.is_none() && !given.contains(&number));
-                            row.push((number, value));
+                            row.push((Some(number), value));
                             given.push(number);
                         }
                     }
@@ -211,6 +239,11 @@ mod tests {
                             row.into_iter().map(|(_, value)| value).collect::<Vec<_>>()
                         );
                     }
+                    (4, _) => {
+                        let replaced = row.pop().map(|(_, value)| value);
+                        assert_eq!(table.put_alone(side, value), replaced);
+                        row.push((None, value));
+                    }
                     _ => {}
                 }
                 for side in [Side::Read, Side::Write] {
@@ -220,9 +253,26 @@ mod tests {
         }
     }
 
+    /// A table without waiters that has given this number last.
+    fn after<W>(last: u32) -> Table<W> {
+        Table::Few {
+            waiting: [None, None],
+            last: [NonZeroU32::new(last).unwrap(); 2],
+        }
+    }
+
+    /// Whoever keeps a ticket for 2^32 other waits must not reach the waiter of somebody else.
     #[test]
-    fn numbers_start_again() {
-        let last = Number(NonZeroU32::MAX);
-        assert_eq!(last.next(), Number::FIRST);
+    fn an_old_number_never_names_a_later_waiter() {
+        let (old, _) = Table::default().put(Side::Read, None, 0);
+        let mut table = after(u32::MAX - 1);
+        for value in 1..9 {
+            let (number, _) = table.put(Side::Read, None, value);
+            assert_ne!(number, old, "after {value} more");
+            assert_eq!(table.remove(Side::Read, old), None);
+            table
+                .take_all(Side::Read)
+                .wake(|own| assert_eq!(own, value));
+        }
     }
 }

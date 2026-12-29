@@ -84,6 +84,7 @@ SUITES = {
     "weak-even": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1},
     "weak-odd": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1},
     "uring": {"group": "uring", "builds": ["crates/ritsu"], "minutes": 3.6},
+    "miri-proto": {"group": "miri", "builds": ["crates/ritsu-core-proto"], "minutes": 5.0},
     "miri-memory": {"group": "miri", "builds": ["crates/verus-memory"], "minutes": 0.5},
     "miri-tasks": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 4.9},
     "miri-sync": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 3.4},
@@ -96,7 +97,7 @@ SUITES = {
     # The new core is an optional dependency there, and this suite does not turn it on.
     "counts": {"group": "counts", "builds": ["perf/baseline"], "without": ["crates/ritsu-core-proto"], "minutes": 4.8,
                "scripts": ["perf/baseline.py", "perf/multicore/client.rs", "perf/multicore/measure.py", "perf/multicore/second.py", "perf/multicore/spread.py", "perf/multicore/test_measure.py"]},
-    "fuzz": {"group": "fuzz", "watches": ["fuzz/", "crates/ritsu-http/", "crates/ritsu-http-proto/", "crates/ritsu-ws/"], "minutes": 2.6},
+    "fuzz": {"group": "fuzz", "builds": ["fuzz"], "minutes": 3.6},
     "autobahn": {"group": "autobahn", "watches": ["crates/ritsu-ws/", "crates/ritsu-http-proto/"], "minutes": 0.8},
     "duplex": {"group": "duplex", "watches": [
         "crates/ritsu-tls/src/transport.rs", "crates/ritsu-tls/src/stream.rs", "crates/ritsu-tls/src/wire.rs",

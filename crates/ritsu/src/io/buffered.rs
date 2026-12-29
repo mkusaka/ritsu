@@ -143,6 +143,21 @@ impl<R: AsyncRead> AsyncRead for BufReader<R> {
         self.consume(n)?;
         Ok(n)
     }
+    async fn read_append<'a>(
+        &'a mut self,
+        dst: &'a mut Vec<u8>,
+        limit: usize,
+    ) -> io::Result<usize> {
+        if limit == 0 {
+            return Ok(0);
+        }
+        let bytes = self.fill_buf().await?;
+        let n = bytes.len().min(limit);
+        dst.try_reserve(n).map_err(io::Error::other)?;
+        dst.extend_from_slice(&bytes[..n]);
+        self.consume(n)?;
+        Ok(n)
+    }
 }
 /// Writes go straight to the source, so a duplex stream stays usable while
 /// its reads are buffered. Cancellation follows the source.

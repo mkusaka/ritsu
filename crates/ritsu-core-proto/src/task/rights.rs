@@ -116,6 +116,11 @@ pub(super) struct Running<'a, S, W> {
     stage: Owned<'a, S>,
 }
 
+/// The future of a task is gone, and nobody polls it again. Made only at the end of a task, once, and
+/// it can be neither cloned nor copied. A list that asks for one cannot lose a task that still runs.
+#[cfg_attr(verus_only, verus_verify)]
+pub struct Retired(());
+
 /// What the end of a task leaves to the one who ended it.
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) struct Finished<'a, S, W> {
@@ -464,6 +469,14 @@ impl<'a, S, W> Running<'a, S, W> {
         self.stage.with(access)
     }
 
+    /// The output has replaced the future, and this right keeps others from the stage until the task
+    /// is done for good.
+    #[cfg_attr(verus_only, verus_spec(requires self.is_sound(), has_output(self.value())))]
+    #[inline(always)]
+    fn retired(&self) -> Retired {
+        Retired(())
+    }
+
     /// The poll returned pending. True means that the caller still has the duty to queue
     /// the task. Otherwise somebody else can have it from here on.
     #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
@@ -632,19 +645,20 @@ impl<'a, S, K> Running<'a, S, Option<K>> {
     /// The end, after the future was destroyed. `finished` runs before anybody can see it.
     /// Returns the waker to call, and the output if nobody wants it.
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires self.is_sound(), has_output(output), finished.requires(()),
+        requires self.is_sound(), has_output(output), forall|retired: Retired| #[trigger] finished.requires((retired,)),
         ensures out.1 is Some ==> self.cells().owns_stage(&out.1->0) && has_output(out.1->0.value()),
     ))]
     #[inline(always)]
     pub(super) fn end(
         mut self,
         output: S,
-        finished: impl FnOnce(),
+        finished: impl FnOnce(Retired),
     ) -> (Option<K>, Option<Owned<'a, S>>) {
         #[cfg(verus_only)]
         proof! { broadcast use some_rings; }
         self.stage.set(output);
-        finished();
+        let retired = self.retired();
+        finished(retired);
         let Finished { waker, stage } = self.finish();
         let waker = match waker {
             Some(mut own) => {

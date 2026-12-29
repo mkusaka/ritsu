@@ -566,7 +566,8 @@ impl<S: Transport> TlsStream<S> {
     /// flush, shutdown or `close_write`.
     ///
     /// Data the peer sent after its `close_notify` may be lost, since reads run
-    /// ahead.
+    /// ahead. Read until `Ok(0)` before, or a connection cut by an attacker looks
+    /// like a complete one.
     pub fn into_inner(self) -> Result<(S::Reader, S::Writer), Box<Self>> {
         if !self.write.shared.sender.lock().unwrap().is_idle() {
             return Err(Box::new(self));

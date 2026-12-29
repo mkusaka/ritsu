@@ -103,6 +103,24 @@ fn a_paused_task_cannot_be_used() {
     );
 }
 
+/// A list of tasks asks for this value before it forgets one. So it must come from the end of a task,
+/// and one end must not pay for two.
+#[test]
+fn only_an_end_retires_a_task_and_only_once() {
+    refused(
+        "make-retired",
+        "E0423",
+        "fn f() -> Retired { Retired(()) }",
+        "fn f(r: Retired) -> Retired { r }",
+    );
+    refused(
+        "retired-twice",
+        "E0382",
+        "fn leave(_: Retired) {} fn f(r: Retired) { leave(r); leave(r); }",
+        "fn leave(_: Retired) {} fn f(r: Retired) { leave(r); }",
+    );
+}
+
 // The access is in a private field, so nobody can hold it back when the task is paused.
 #[test]
 fn the_access_cannot_be_kept_or_exchanged() {
@@ -255,7 +273,7 @@ fn no_waker_stays_behind_after_the_end() {
             "ends-before-arm",
             "let side = wait(&t, side, Ok(mark.clone()));
              let mut run = Some(t.begin().0);
-             let end = || { drop(run.take().unwrap().end(1, || ())); Ok::<_, ()>(mark.clone()) };
+             let end = || { drop(run.take().unwrap().end(1, |_| ())); Ok::<_, ()>(mark.clone()) };
              let Waited::Ready(..) = t.wait(side, |_| false, end) else { panic!() };",
         ),
         // The same, and the present waker will do.
@@ -263,7 +281,7 @@ fn no_waker_stays_behind_after_the_end() {
             "ends-with-the-same",
             "let side = wait(&t, side, Ok(mark.clone()));
              let mut run = Some(t.begin().0);
-             let end = |_: &Mark| { drop(run.take().unwrap().end(1, || ())); true };
+             let end = |_: &Mark| { drop(run.take().unwrap().end(1, |_| ())); true };
              let Waited::Ready(..) = t.wait(side, end, || Ok::<_, ()>(mark.clone())) else { panic!() };",
         ),
         // The new waker cannot be made. The old one stays, but the end does not know of it.
@@ -271,21 +289,21 @@ fn no_waker_stays_behind_after_the_end() {
             "ends-after-a-failure",
             "let side = wait(&t, side, Ok(mark.clone()));
              let side = wait(&t, side, Err(()));
-             drop(t.begin().0.end(1, || ()));
+             drop(t.begin().0.end(1, |_| ()));
              let Waited::Ready(..) = t.wait(side, |_| false, || Ok::<_, ()>(mark.clone())) else { panic!() };",
         ),
         (
             "ends-after-a-failure-and-forget",
             "let side = wait(&t, side, Ok(mark.clone()));
              let side = wait(&t, side, Err(()));
-             drop(t.begin().0.end(1, || ()));
+             drop(t.begin().0.end(1, |_| ()));
              assert!(t.forget(side).is_err());",
         ),
         // The end takes it.
         (
             "ends-while-it-waits",
             "let side = wait(&t, side, Ok(mark.clone()));
-             assert!(t.begin().0.end(1, || ()).0.is_some());
+             assert!(t.begin().0.end(1, |_| ()).0.is_some());
              let Waited::Ready(..) = t.wait(side, |_| false, || Ok::<_, ()>(mark.clone())) else { panic!() };",
         ),
     ] {
@@ -311,6 +329,27 @@ fn no_waker_stays_behind_after_the_end() {
         let status = Command::new(directory.join("program")).status().unwrap();
         assert!(status.success(), "{name}");
     }
+}
+
+/// Code beside the rights could make the value at the wrong moment, and any code that has a roll could
+/// take a task off it without one. Each has a single place in its file, which the proof or the type covers.
+#[test]
+fn one_place_retires_a_task_and_one_takes_it_off_a_roll() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let count = |file: &str, text: &str| {
+        let all = fs::read_to_string(source.join(file)).unwrap();
+        all.matches(text).count()
+    };
+    // The declaration and its only use.
+    assert_eq!(count("task/rights.rs", "Retired(())"), 2);
+    assert_eq!(count("runtime.rs", "roll.leave("), 1);
+    assert_eq!(
+        count(
+            "runtime.rs",
+            "|Left(place, _retired)| self.roll.leave(place)"
+        ),
+        1
+    );
 }
 
 /// Any code of the crate could call `Owned::new`, because the file with the access is beside

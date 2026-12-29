@@ -399,7 +399,7 @@ Burst sizes, timing and window deltas are test inputs, not observed frequencies.
 
 The state machine cannot enforce these alone. They come from the
 [audit of known attacks](security-protocols.md). Each needs a test before HTTP/2
-is enabled.
+is enabled. The [design review](security-design.md#http2-server) lists what else to settle.
 
 | Test | Attack | Required result |
 | --- | --- | --- |

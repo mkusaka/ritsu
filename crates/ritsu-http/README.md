@@ -37,7 +37,7 @@ send `GET http://host/admin` instead of `GET /admin`, and both have the path `/a
 | No path, as in `http://host?a` | `path()` is `/` |
 | Spaces, control bytes, bytes above ASCII or `#` | Answers 400 |
 | `%61`, `%2F`, `%2e%2e` | Nothing. The path stays encoded |
-| `/a/../b`, `/./b` | Nothing on the server. `Url::join` in the client removes such segments, but not encoded ones, and `Url::parse` keeps them |
+| `/a/../b`, `/./b` | Nothing on the server. The client removes such segments in `Url::parse` and `Url::join`, also with `%2e` for a dot |
 | `//b`, `/b/`, `/B` | Nothing. They differ from `/b` |
 
 Proxies and file systems may treat these spellings as equal, so ritsu does not guess.
@@ -111,7 +111,24 @@ an idempotent one. `Client` does so.
 Timeouts cover the wait for a request, the whole head, each body read and
 each write. A request body is limited to 1 MiB by `max_body_bytes`. It must
 average 240 bytes per second after 30 seconds of waiting, and a client must take
-a response at the same rate. Only time spent waiting for the client counts.
+a response at the same rate. A whole body may take 10 minutes. Only time spent
+waiting for the client counts.
+
+After an hour, `max_connection_age`, the next response carries
+`Connection: close` and the connection ends after it. Nothing is cut off: a
+download, a long poll or a stream of events continues to its end, and an upgraded
+connection has no greatest age. There is no limit for the number of requests,
+because the age already ends a connection that is never idle.
+
+Defaults of other servers, from their documentation on 2026-12-30:
+
+| Limit | Ritsu | [nginx](https://nginx.org/en/docs/http/ngx_http_core_module.html) | [Go net/http](https://pkg.go.dev/net/http#Server) | [hyper 1.13](https://docs.rs/hyper/1.13.1/hyper/server/conn/http1/struct.Builder.html) |
+| --- | --- | --- | --- | --- |
+| Age of a connection | 1 hour | 1 hour, `keepalive_time` | No setting | No setting |
+| Requests per connection | None | 1000, `keepalive_requests` | No setting | No setting |
+| Wait for the next request | 60 s | 75 s | None, `IdleTimeout` | No setting of its own |
+| Request head | 10 s | 60 s | None, `ReadHeaderTimeout` | 30 s, only with a timer |
+| Whole request body | 10 minutes | None, 60 s between two reads | None, `ReadTimeout` covers head and body | No setting |
 
 When a handler fails before responding, the last failed read of the body
 decides the status: 413 after `Error::BodyTooLarge`, 408 after a timeout, 400
@@ -188,10 +205,14 @@ argument. Chunked bodies are counted by their decoded bytes. To accept more:
 - Or set `max_body_bytes` to another size for the whole server
 - Set it to `None` to have no limit, for example for endless uploads
 
+Raise `body_total_timeout` as well for large uploads. Its 10 minutes need
+14 kbit/s for 1 MiB, but 1.4 Mbit/s for 100 MiB. It holds for the whole server,
+and the smallest rate still applies without it.
+
 The defaults are meant for this case, so there is no separate preset. Set
-`min_body_rate` to `None` for interactive request bodies that pause,
-`min_response_rate` to `None` for clients that pause while receiving, and
-`body_total_timeout` if all legitimate bodies are small. The following remain
+`min_body_rate` to `None` for interactive request bodies that pause, and
+`min_response_rate` to `None` for clients that pause while receiving. The
+following remain
 the responsibility of the application:
 
 - Choose a smaller limit where a route needs less than `max_body_bytes`, as the

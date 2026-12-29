@@ -14,9 +14,25 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+ritsu = { path = "../crates/ritsu" }
+ritsu-tls = { path = "../crates/ritsu-tls" }
 ritsu-http = { path = "../crates/ritsu-http" }
 ritsu-http-proto = { path = "../crates/ritsu-http-proto" }
 ritsu-ws = { path = "../crates/ritsu-ws" }
+
+[[bin]]
+name = "http_server"
+path = "fuzz_targets/http_server.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tls_accept"
+path = "fuzz_targets/tls_accept.rs"
+test = false
+doc = false
+bench = false
 
 [profile.release]
 debug = 1

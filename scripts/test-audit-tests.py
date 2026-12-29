@@ -19,6 +19,14 @@ class AuditTests(unittest.TestCase):
             (new / 'shim.rs').write_text('#[test]\nfn second() {}\ninclude!("../../ritsu/tests/b.rs");')
             audit = '`first`, `second` (ritsu/tests/a.rs), `shared` (ritsu/tests/b.rs)'
             self.assertEqual(check(crates, audit), (3, 'ritsu/tests/a.rs first\n'))
+            row = '| `ritsu/tests/a.rs` | `first` | `-p ritsu --test a` | Same module. |'
+            self.assertEqual(check(crates, audit, row), (3, ''))
+            for bad in (row.replace('first', 'helper'), row.replace('--test a', '--lib'),
+                        row.replace('Same module.', ''), row + '\n' + row):
+                with self.assertRaises(ValueError):
+                    check(crates, audit, bad)
+            (new / 'shim.rs').write_text('#[path = "../../ritsu/tests/b.rs"]\nmod cases;')
+            self.assertEqual(check(crates, audit, row), (3, 'ritsu/tests/a.rs second\n'))
             for wrong in ('missing', 'helper', 'shared'):
                 with self.assertRaisesRegex(ValueError, wrong):
                     check(crates, audit.replace('first', wrong))

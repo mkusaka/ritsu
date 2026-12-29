@@ -178,12 +178,36 @@ cargo +stable build --locked --manifest-path perf/baseline/Cargo.toml -p baselin
 python3 perf/multicore/test_capacity.py -v
 ```
 
+### Client screen result
+
+**Only x64 reuse passes the numerical screen. Qualification is pending checks;
+no server ranking.** At `b9475bd4` (stable 1.101.0), all six measurement jobs
+completed. [x64](https://github.com/mkusaka/ritsu/actions/runs/52554814218)
+failed the required checks job (`bpftrace ended before it counted`);
+[ARM64](https://github.com/mkusaka/ritsu/actions/runs/52554821395) skipped it.
+Repeat with successful checks before using the client for a comparison.
+
+| Client | Common rounds out of five, hosts 1/2/3 | Median control / candidate on those rounds |
+| --- | --- | --- |
+| x64 private | 0 / 3 / 3 | — / 0.953 / 1.023 |
+| x64 reuse | 4 / 4 / 5 | 0.997 / 0.979 / 0.991 |
+| ARM64 private | 0 / 0 / 0 | — / — / — |
+| ARM64 reuse | 0 / 5 / 0 | — / 0.993 / — |
+
+Run `python3 perf/baseline.py compare DIR` on each run's three artifact
+folders together. Using all five rounds instead gives 0.987 / 0.983 / 0.991
+for x64 reuse, including invalid samples. With private frames on x64 host 1,
+the busiest client thread against Tokio used 92.5–93.0% every round; host 2
+also missed the control band. On ARM64 the same thread limit excluded every
+round against Tokio except on host 2 with reuse. Try three client threads
+on three separate CPUs with two more for the server and requalify from scratch.
+
 ## Next experiments
 
 1. Reduce periodic checks during light traffic. Compare single requests and
    bursts on both architectures with the unchanged candidate. Keep help
    within about 1 ms and reject CPU savings that worsen p99.
-2. Verify the client can sustain the 16 KiB workload before judging throughput.
+2. Confirm x64 reuse with checks, then [diagnose 16 KiB replies](bulk-replies.md).
 3. Once the CPU gap has a credible remedy, repeat the 1,000-connection
    comparison with 8 and 12 workers against both references. Report any
    remaining gaps to the owner before switching the default.

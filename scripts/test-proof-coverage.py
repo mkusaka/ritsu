@@ -119,6 +119,12 @@ class Workspace(unittest.TestCase):
 
 
 class Text(unittest.TestCase):
+    def test_adjacent_function_needs_its_own_contract(self):
+        unverified = runpy.run_path(str(pathlib.Path(__file__).with_name("tcb.py")))["unverified"]
+        checked = "#[cfg_attr(verus_only, verus_spec(ensures true))]\nfn checked() {}\n"
+        text = checked + "// verus_spec is missing\npub(crate) fn helper() {}\n" + checked
+        self.assertEqual(list(unverified(text)), ["helper"])
+
     def test_blank_keeps_offsets(self):
         text = "a /* { /* } */ \n */ '{' 'static \"}\\\"\" r#\"{\"# b // }\nc"
         clean = blank(text)

@@ -150,6 +150,40 @@ fn a_nested_block_on_keeps_the_tasks_going() {
 }
 
 #[test]
+fn a_waker_can_fire_while_and_after_its_executor_is_dropped() {
+    within(|| {
+        for _ in 0..if cfg!(miri) { 2 } else { 16 } {
+            let runtime = runtime(1);
+            let (tx, rx) = mpsc::channel();
+            let drops = Arc::new(AtomicUsize::new(0));
+            let guard = Count(drops.clone());
+            let task = runtime.spawn(async move {
+                spawn_local(poll_fn(move |cx| {
+                    let _ = &guard;
+                    tx.send(cx.waker().clone()).unwrap();
+                    Poll::<()>::Pending
+                }))
+                .detach();
+                pending::<()>().await
+            });
+            let waker = rx.recv_timeout(LIMIT).unwrap();
+            let start = std::sync::Barrier::new(2);
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    waker.wake_by_ref();
+                });
+                start.wait();
+                drop(runtime);
+            });
+            assert_eq!(drops.load(SeqCst), 1);
+            waker.wake();
+            assert_eq!(block_on(task), Err(JoinError::Cancelled));
+        }
+    });
+}
+
+#[test]
 fn dropping_the_runtime_destroys_every_future_once() {
     within(|| {
         for workers in [1, 3] {
@@ -306,6 +340,48 @@ fn a_local_future_is_dropped_on_its_worker() {
         // From this thread, which is no worker.
         drop(runtime);
         assert_eq!(ids.recv().unwrap(), worker);
+    });
+}
+
+/// The handle for that can leave the thread, unlike that of the task.
+#[test]
+fn a_local_task_aborted_from_another_thread_ends_on_its_worker() {
+    struct Report(mpsc::Sender<thread::ThreadId>);
+    impl Drop for Report {
+        fn drop(&mut self) {
+            self.0.send(thread::current().id()).unwrap();
+        }
+    }
+    within(|| {
+        let runtime = runtime(2);
+        let (send, dropped) = mpsc::channel();
+        let (begin, begun) = mpsc::channel();
+        let (end, ended) = mpsc::channel();
+        block_on(runtime.spawn(async move {
+            spawn_local(async move {
+                let guard = (Report(send), std::rc::Rc::new(()));
+                let task = spawn_local(async move {
+                    let _guard = guard;
+                    pending::<()>().await
+                });
+                yield_now().await;
+                begin
+                    .send((thread::current().id(), task.abort_handle()))
+                    .unwrap();
+                end.send(task.await).unwrap();
+            })
+            .detach();
+        }))
+        .unwrap();
+        let (worker, abort) = begun.recv().unwrap();
+        assert_ne!(worker, thread::current().id());
+        abort.abort();
+        assert_eq!(ended.recv().unwrap(), Err(JoinError::Cancelled));
+        assert_eq!(dropped.recv().unwrap(), worker);
+        // Too late, so it does nothing.
+        abort.abort();
+        runtime.shutdown(LIMIT).unwrap();
+        assert!(dropped.try_recv().is_err(), "destroyed once");
     });
 }
 

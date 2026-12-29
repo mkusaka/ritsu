@@ -90,10 +90,12 @@ pub(super) struct Space<'a> {
 }
 
 impl<'a> Space<'a> {
-    pub fn new(dst: &'a mut Vec<u8>, limit: usize) -> Self {
+    pub fn new(dst: &'a mut Vec<u8>, limit: usize) -> io::Result<Self> {
         let end = dst.len();
-        dst.resize(end + limit, 0);
-        Self { dst, end }
+        let full = end.checked_add(limit).ok_or(io::ErrorKind::InvalidInput)?;
+        dst.try_reserve(limit).map_err(io::Error::other)?;
+        dst.resize(full, 0);
+        Ok(Self { dst, end })
     }
 
     pub fn bytes(&mut self) -> &mut [u8] {
@@ -201,12 +203,12 @@ mod tests {
     #[test]
     fn dropped_space_restores_the_vector() {
         let mut dst = vec![1];
-        Space::new(&mut dst, 9).bytes().fill(2);
+        Space::new(&mut dst, 9).unwrap().bytes().fill(2);
         assert_eq!(dst, [1]);
-        let mut space = Space::new(&mut dst, 9);
+        let mut space = Space::new(&mut dst, 9).unwrap();
         space.bytes()[0] = 3;
         assert_eq!(space.keep(1).unwrap(), 1);
-        assert!(Space::new(&mut dst, 2).keep(3).is_err());
+        assert!(Space::new(&mut dst, 2).unwrap().keep(3).is_err());
         assert_eq!(dst, [1, 3]);
     }
 }

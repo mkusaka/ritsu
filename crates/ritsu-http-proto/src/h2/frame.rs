@@ -558,3 +558,26 @@ fn decode<'a>(
         ty => Payload::Skipped(ty),
     })
 }
+
+#[test]
+fn frame_storage_and_wire_limits() {
+    let mut c = Codec::new();
+    assert!(c.advance(c.pending().len()));
+    let data = [0; 16_384];
+    assert_eq!(c.send(0, 0, MASK + 1, &data), Err(SendError::Invalid));
+    assert_eq!(c.send(0, 0, MASK, &[0; 16_385]), Err(SendError::Invalid));
+    c.send(0, 0, MASK, &data).unwrap();
+    assert_eq!(c.pending().len(), HEADER + data.len());
+    // Allow allocator rounding, but not a multiple of the payload per header byte.
+    assert!(c.output.capacity() <= 2 * c.pending().len());
+
+    c.receive(PREFACE).1.unwrap();
+    c.receive(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).1.unwrap();
+    let capacity = c.input.buf.capacity();
+    assert_eq!(c.receive(&[0, 64, 0, 2, 0, 0, 0, 0, 1]), (9, Ok(None)));
+    assert_eq!(c.input.buf.capacity(), capacity);
+    assert_eq!(
+        c.receive(&data).1.unwrap().unwrap().payload,
+        Payload::StreamError(Error::FrameSize)
+    );
+}

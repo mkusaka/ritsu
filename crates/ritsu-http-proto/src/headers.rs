@@ -193,7 +193,8 @@ impl Headers {
         self.end = to;
     }
 
-    /// First value of this name.
+    /// First value of this name. Another program can use the last one, so read a
+    /// field that decides about access with [get_only](Self::get_only).
     pub fn get(&self, name: &str) -> Option<&[u8]> {
         self.get_all(name).next()
     }
