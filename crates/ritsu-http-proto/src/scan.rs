@@ -98,14 +98,14 @@ pub(super) fn push_header(incoming: &mut Incoming, limit: usize) -> Result<&[u8]
 /// State shared by both message directions. T is the parsed start line.
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) struct Head<T> {
-    limits: Limits,
+    pub(super) limits: Limits,
     /// The start line, then the fields.
     pub(super) incoming: Incoming,
-    cr: bool,
-    total: usize,
-    start: Option<T>,
+    pub(super) cr: bool,
+    pub(super) total: usize,
+    pub(super) start: Option<T>,
     // A server tolerates one empty line, which some clients append to a body.
-    skip_blank: bool,
+    pub(super) skip_blank: bool,
     pub(super) failure: Option<ParseError>,
 }
 /// Without the start line, whose target can hold a credential.
@@ -249,15 +249,15 @@ spec fn implements<T,F:Fn(&[u8])->Result<T,ParseError>>(f:F, act:spec_fn(Seq<u8>
     forall|s:&[u8], r:Result<T,ParseError>| call_ensures(f,(s,),r) ==> act(s@) == r
 }
 #[verifier::prophetic]
-spec fn action<T,F:Fn(&[u8])->Result<T,ParseError>>(f:F) -> spec_fn(Seq<u8>)->Result<T,ParseError> {
+pub(super) closed spec fn action<T,F:Fn(&[u8])->Result<T,ParseError>>(f:F) -> spec_fn(Seq<u8>)->Result<T,ParseError> {
     choose|act:spec_fn(Seq<u8>)->Result<T,ParseError>| implements(f,act)
 }
 impl<T> Head<T> {
-    spec fn cursor(&self, done:bool) -> Cursor<T> {
+    pub(super) closed spec fn cursor(&self, done:bool) -> Cursor<T> {
         Cursor { total:self.total as int, base:self.incoming.base() as int, start:self.start, entries:self.incoming.entries(),
             line:WireLine { bytes:self.incoming.partial(), cr:self.cr, step:if done { LineStep::Complete } else { LineStep::More } } }
     }
-    spec fn wf(&self) -> bool {
+    pub(super) closed spec fn wf(&self) -> bool {
         let buf = self.incoming;
         &&& self.total <= self.limits.head_bytes && buf.count() <= self.limits.headers
         &&& buf.wf(self.start.is_some()) && buf.content().len() <= self.total + 12*(buf.count()+1)
@@ -288,35 +288,64 @@ impl<T> Head<T> {
         input: &[u8],
         start: impl Fn(&[u8]) -> Result<T, ParseError>,
     ) -> Result<(usize, Option<(T, Headers)>), ParseError> {
-        if self.failure.is_none() && !input.is_empty() && self.incoming.is_empty() {
-            let size = head_size(
-                input,
-                self.limits.headers,
-                self.total,
-                self.limits.head_bytes,
-            );
+        if let Some(size) = self.reservation(input) {
             self.incoming.reserve(size);
         }
         let (used, done) = self.feed(input, start)?;
         if done {
-            self.total = 0;
-            let headers = self.incoming.take();
-            return Ok((used, self.start.take().map(|start| (start, headers))));
+            return Ok((used, self.finish(Incoming::default())));
         }
         Ok((used, None))
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires self.failure.is_some() || self.wf(),
+        ensures out.is_some() == (self.failure.is_none() && input.len()>0 && self.incoming.content().len()==0),
+            out.is_some() ==> out.unwrap() <= self.limits.head_bytes-self.total+12*(self.limits.headers+1) && out.unwrap() <= isize::MAX,
+    ))]
+    fn reservation(&self, input: &[u8]) -> Option<usize> {
+        if self.failure.is_none() && !input.is_empty() && self.incoming.is_empty() {
+            Some(head_size(
+                input,
+                self.limits.headers,
+                self.total,
+                self.limits.head_bytes,
+            ))
+        } else {
+            None
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires old(self).wf(), old(self).failure.is_none(), old(self).start.is_some(), !old(self).cr, empty.empty(),
+        ensures final(self).wf(), final(self).failure.is_none(), final(self).total==0, !final(self).cr,
+            final(self).incoming.empty(), final(self).start.is_none(), final(self).limits==old(self).limits,
+            out.is_some(), out.unwrap().1.wf(), out.unwrap().0 == old(self).start.unwrap(),
+            out.unwrap().1.raw_bytes() == old(self).incoming.records(),
+    ))]
+    pub(super) fn finish(&mut self, empty: Incoming) -> Option<(T, Headers)> {
+        self.total = 0;
+        let headers = self.incoming.take(empty);
+        Some((self.start.take()?, headers))
     }
 
     #[cfg_attr(verus_only, verus_spec(out =>
         requires old(self).failure.is_some() || old(self).wf(), forall|s:&[u8]| call_requires(start, (s,)),
             forall|s:&[u8], r:Result<T,ParseError>| call_ensures(start,(s,),r) ==> action(start)(s@) == r,
         ensures old(self).failure.is_some() ==> out == Err(old(self).failure.unwrap()),
+            old(self).failure.is_none() ==> final(self).wf(),
+            final(self).limits == old(self).limits, final(self).skip_blank == old(self).skip_blank,
             old(self).failure.is_none() ==> walk(Ok(old(self).cursor(false)),input@,old(self).limits,old(self).skip_blank,action(start)) ==
                 match out { Err(e) => Err(e), Ok((_,done)) => Ok(final(self).cursor(done)) },
             match out { Err(e) => final(self).failure == Some(e),
               Ok((n, done)) => final(self).failure.is_none() && final(self).wf() && n <= input.len()
-                && final(self).total == old(self).total + n && (!done ==> n == input.len()) },
+                && (done == (final(self).cursor(done).line.step == LineStep::Complete))
+                && final(self).cursor(done).start == final(self).start
+                && (done ==> final(self).start.is_some() && !final(self).cr)
+                && final(self).incoming.packed() && final(self).incoming.entries() == final(self).cursor(done).entries
+                && final(self).cursor(done).total == old(self).cursor(false).total + n && (!done ==> n == input.len()) },
     ))]
-    fn feed(
+    pub(super) fn feed(
         &mut self,
         input: &[u8],
         start: impl Fn(&[u8]) -> Result<T, ParseError>,
@@ -335,10 +364,11 @@ impl<T> Head<T> {
         requires old(self).wf(), forall|s:&[u8]| call_requires(start, (s,)),
             forall|s:&[u8], r:Result<T,ParseError>| call_ensures(start,(s,),r) ==> action(start)(s@) == r,
         ensures final(self).total <= old(self).limits.head_bytes, final(self).failure == old(self).failure,
+            final(self).limits == old(self).limits, final(self).skip_blank == old(self).skip_blank, final(self).wf(),
             walk(Ok(old(self).cursor(false)),input@,old(self).limits,old(self).skip_blank,action(start)) ==
                 match out { Err(e) => Err(e), Ok((_,done)) => Ok(final(self).cursor(done)) },
             match out { Ok((used, done)) => used <= input.len() && final(self).wf()
-                && final(self).total == old(self).total + used && (done ==> final(self).start.is_some()) && (!done ==> used == input.len()),
+                && final(self).total == old(self).total + used && (done ==> final(self).start.is_some() && !final(self).cr) && (!done ==> used == input.len()),
                 Err(_) => true },
     ))]
     fn read_head(

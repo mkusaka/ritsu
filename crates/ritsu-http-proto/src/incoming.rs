@@ -49,12 +49,13 @@ impl Incoming {
     pub(crate) open spec fn committed(&self, after: Self, limit: usize, out: Result<&[u8], crate::parse::ParseError>) -> bool {
         let d = crate::collect::decision(self.partial(),self.entries().len() as int,limit);
         match out {
-            Err(e) => d == Err(e),
+            Err(e) => d == Err(e) && self.content() == after.content() && self.count() == after.count() && self.base() == after.base(),
             Ok(k) => d.is_ok() && d.unwrap().0 == k@ && after.entries() == self.entries().push(d.unwrap())
                 && after.partial() == Seq::<u8>::empty() && after.base() == self.base()+crate::collect::size(self.partial()),
         }
     }
     pub(crate) closed spec fn count(&self) -> usize { self.fields }
+    pub(crate) open spec fn empty(&self) -> bool { self.wf(false) && self.content().len()==0 && self.count()==0 }
     pub(crate) closed spec fn packed(&self) -> bool { self.headers.wf() }
     pub(crate) closed spec fn end(&self) -> usize { self.headers.end }
     pub(crate) open spec fn wf(&self, started: bool) -> bool {
@@ -131,19 +132,31 @@ impl Incoming {
     }
 
     /// Drop the unused end of the buffer after the last field.
-    #[cfg_attr(verus_only, verus_spec(requires old(self).wf(true), ensures final(self).content() == old(self).records(), final(self).records() == old(self).records(), valid(final(self).records()), final(self).count() == old(self).count(), final(self).content().len() <= old(self).content().len()))]
+    #[cfg_attr(verus_only, verus_spec(requires old(self).wf(true), ensures final(self).packed(), final(self).content() == old(self).records(), final(self).records() == old(self).records(), valid(final(self).records()), final(self).count() == old(self).count(), final(self).content().len() <= old(self).content().len()))]
     pub(crate) fn finish(&mut self) {
         self.headers.text.truncate(self.headers.end);
         self.line = self.headers.end;
+        #[cfg(verus_only)]
+        proof! {
+            assert(self.headers.end == self.headers.text.len());
+            assert(self.records() =~= old(self).records());
+            assert(self.headers.wf());
+        }
     }
 
-    pub fn headers(&self) -> &Headers {
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.wf() == self.packed(), out.raw_bytes() == self.records()))]
+    pub(crate) fn headers(&self) -> &Headers {
         &self.headers
     }
 
     /// Finish and hand over, ready for another head.
-    pub(crate) fn take(&mut self) -> Headers {
+    #[cfg_attr(verus_only, verus_spec(h =>
+        requires old(self).wf(true), empty.empty(),
+        ensures h.wf(), h.raw_bytes()==old(self).records(), final(self).empty(),
+    ))]
+    pub(crate) fn take(&mut self, mut empty: Self) -> Headers {
         self.finish();
-        std::mem::take(self).headers
+        std::mem::swap(self, &mut empty);
+        empty.headers
     }
 }

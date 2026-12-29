@@ -139,6 +139,25 @@ proof fn next_byte(r:Read, input:Seq<u8>, i:int, l:Limits)
     assert(input.take(i+1).drop_last() =~= input.take(i));
     assert(input.take(i+1).last()==input[i]);
 }
+// Data events may be cut by either the caller's quota or the end of a
+// buffer. Carry the previous payload and wire debit through the next call.
+spec fn carry(r:Read, prefix:Seq<u8>, used:int) -> Read {
+    match r { Err(e) => Err(e), Ok((s,b,n)) => Ok((s,prefix+b,used+n)) }
+}
+proof fn resumed(r:Read, b:Seq<u8>, l:Limits, prefix:Seq<u8>, used:int)
+    ensures chunks(carry(r,prefix,used),b,l) == carry(chunks(r,b,l),prefix,used),
+    decreases b.len(),
+{
+    reveal(chunks);
+    if b.len()>0 {
+        resumed(r,b.drop_last(),l,prefix,used);
+        let prev = chunks(r,b.drop_last(),l);
+        if prev.is_ok() {
+            let data = prev.unwrap().1;
+            assert((prefix+data).push(b.last()) =~= prefix+data.push(b.last()));
+        }
+    }
+}
 impl ChunkedDecoder {
     spec fn cursor(&self) -> ChunkState {
         let trailer = self.state == Chunk::Trailers;
@@ -160,6 +179,7 @@ impl ChunkedDecoder {
             },
         }
     }
+    pub closed spec fn limits(&self) -> Limits { self.limits }
     pub closed spec fn failed(&self) -> Option<ParseError> { self.failure }
     pub closed spec fn done(&self) -> bool { self.state == Chunk::Done }
     pub closed spec fn wf(&self) -> bool {
@@ -198,7 +218,8 @@ impl ChunkedDecoder {
         ensures old(self).failed().is_some() ==> out == Err(old(self).failed().unwrap()),
           old(self).failed().is_none() && old(self).done() ==> out == Ok((0, BodyEvent::End)),
           out.is_ok() ==> final(self).failed().is_none(),
-          old(self).failed().is_none() ==> old(self).refines(*final(self),input@,out),
+          final(self).limits() == old(self).limits(),
+          old(self).failed().is_none() ==> final(self).wf() && old(self).refines(*final(self),input@,out),
           match out {
             Err(e) => final(self).failed() == Some(e),
             Ok((n,event)) => n <= input.len() && final(self).wf() && match event {
@@ -293,7 +314,7 @@ impl ChunkedDecoder {
         requires old(self).wf(), old(self).state != Chunk::Done, !(old(self).state is Data),
         ensures final(self).limits == old(self).limits, final(self).failure == old(self).failure,
           metadata(old(self).cursor(),byte,old(self).limits) == match out { Err(e) => Err(e), Ok(()) => Ok(final(self).cursor()) },
-          out.is_ok() ==> final(self).wf() && final(self).trailer_bytes == old(self).trailer_bytes + (if old(self).state == Chunk::Trailers { 1int } else { 0int }),
+          final(self).wf(), out.is_ok() ==> final(self).trailer_bytes == old(self).trailer_bytes + (if old(self).state == Chunk::Trailers { 1int } else { 0int }),
     ))]
     fn step(&mut self, byte: u8) -> Result<(), ParseError> {
         #[cfg(verus_only)]

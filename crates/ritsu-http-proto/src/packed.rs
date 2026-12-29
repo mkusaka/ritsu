@@ -144,7 +144,7 @@ pub(super) fn matches_name(a: &[u8], b: &[u8]) -> bool {
 
 // Private storage, never a wire format. Give the reader and writer the same
 // byte order without relying on a native-endian conversion contract.
-#[cfg_attr(verus_only, verus_spec(out => ensures word(out@, 0) == n))]
+#[cfg_attr(verus_only, verus_spec(out => ensures out@[1] == n / 256 % 256, word(out@, 0) == n))]
 fn bytes(n: u32) -> [u8; 4] {
     [
         (n % 256) as u8,

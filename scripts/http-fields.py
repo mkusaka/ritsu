@@ -11,6 +11,23 @@ proto = ROOT / "crates/ritsu-http-proto/src"
 # version, field source and special responses outside the fold as well.
 EXPECTED = {
     "fn raw(": "Entries(&self.text[..self.end])",
+    "fn reserve(": "self.headers.text.reserve_exact(size);",
+    "pub(super) fn parse(": """
+        if let Some(size) = self.reservation(input) {
+            self.incoming.reserve(size);
+        }
+        let (used, done) = self.feed(input, start)?;
+        if done {
+            return Ok((used, self.finish(Incoming::default())));
+        }
+        Ok((used, None))
+    """,
+    "fn write_head(": """
+        super::outgoing::write_head(
+            out, start, headers.raw(), length, connection.map(str::as_bytes),
+            connection == Some("Upgrade"), (dated && !headers.contains("date")).then_some(write_date),
+        )
+    """,
     "fn declared_framing(": "super::declared::declared(headers.raw(), version == Version::Http10)",
     "fn request_framing(": "Ok(declared_framing(version, headers)?.unwrap_or(Framing::Length(0)))",
     "fn response_framing(": """
@@ -29,11 +46,15 @@ def check(source):
             raise ValueError(f"review HTTP field projection for {name}")
 
 
-source = compact((proto / "parse.rs").read_text() + (proto / "incoming.rs").read_text())
+source = compact("\n".join((proto / name).read_text() for name in ("parse.rs", "incoming.rs", "scan.rs", "encode.rs")))
 check(source)
 for old, new in [
     ('Entries(&self.text[..self.end])', 'Entries(&self.text[..0])'),
     ('headers.raw()', 'Entries(&[])'),
+    ('reserve_exact(size)', 'reserve_exact(size+1)'),
+    ('self.feed(input,start)', 'self.feed(&input[1..],start)'),
+    ('ifdone{', 'if!done{'),
+    ('connection.map(str::as_bytes)', 'None'),
     ('version==Version::Http10', 'false'),
     ('Method::Connect', 'Method::Get'),
     ('Method::Head', 'Method::Get'),
@@ -45,7 +66,7 @@ for old, new in [
     except ValueError:
         continue
     raise ValueError(f"accepted HTTP field mutation at {old}")
-print("Checked HTTP framing calls and rejected seven mutations.")
+print("Checked HTTP framing calls and rejected eleven mutations.")
 
 
 def check_chunk(src):
