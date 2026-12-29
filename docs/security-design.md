@@ -77,7 +77,7 @@ Each test failed before the fix, unless the row says otherwise.
 | The plan for the new core did not repeat the audits | [Security at rehearsal](task-core-stage2.md#security-at-rehearsal), `scripts/audit-tests.py` |
 | No fuzz target for the server connection and the TLS handshake, one input length for all, HTTP/2 corpora not replayed on stable | `a78dfdd5`, `c8037fdf`, `de7e1388` |
 | No fuzz target for `ClientConnection` and redirects. No defect found | [Target](../fuzz/fuzz_targets/http_client.rs) `http_client`, replayed by [client_exchanges](../crates/ritsu-http/tests/client_exchanges.rs) |
-| `ritsu-http-proto` exported the unfinished `h2` to everyone. It now needs the feature `unstable-h2` ([0229](decisions.md)) | No test: the crates that ship build without it |
+| `ritsu-http-proto` exported the unfinished `h2` to everyone. It now needs the feature `unstable-h2` ([0243](decisions.md)) | No test: the crates that ship build without it |
 | The new core ran under Miri only in a workflow started by hand, unlike the review said ("never"). Changes now select it, under both borrow models | `c96adb9f` |
 | CI: two downloads without a digest, one action by tag, free choice of a runner by input | `646b56d5` |
 | CI: a contributor with one merged change could run workflows without approval | Setting changed on 2026-12-30, every outside contributor needs approval for [each run](ci.md) |
