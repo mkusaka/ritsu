@@ -48,9 +48,9 @@ INPUT = [
 ]
 
 if __name__ == "__main__":
-    refuse("crates/ritsu-http", "src/server_steps.rs", "proofs/server.rs", SERVER,
+    refuse("crates/ritsu-http", "src/server_steps.rs", "proofs/http_server.rs", SERVER,
            also=["src/transport_steps.rs"])
-    refuse("crates/ritsu-http", "src/transport_steps.rs", "proofs/server.rs", TRANSPORT,
+    refuse("crates/ritsu-http", "src/transport_steps.rs", "proofs/http_server.rs", TRANSPORT,
            also=["src/server_steps.rs"])
     root = "ritsu-http-proto/proofs/framing.rs"
     crates = ROOT / "crates"

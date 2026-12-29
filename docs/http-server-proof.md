@@ -16,7 +16,7 @@ reads and writes alternate through `Exchange` on the shared transport.
 
 ## Across requests
 
-[The connection client](../crates/ritsu-http/proofs/server.rs) runs the
+[The connection client](../crates/ritsu-http/proofs/http_server.rs) runs the
 [production decisions](../crates/ritsu-http/src/server_steps.rs) over an
 arbitrary slice of calls. Before each new admission the count of accepted
 final heads equals admissions. During handling it trails by one exactly
@@ -127,7 +127,7 @@ proof of end-to-end async service or liveness is claimed.
 Recheck the server decisions, scanner composition and negative controls:
 
 ```sh
-python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/server.rs crates/ritsu-http-proto/proofs/framing.rs scripts/http-server-proof.py
+python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/http_server.rs crates/ritsu-http-proto/proofs/framing.rs scripts/http-server-proof.py
 cargo +stable test --locked -p ritsu-http --test server --test close --test upgrade --test duplex
 cargo +stable test --locked -p ritsu-http --features test-clock --test age
 ```
