@@ -50,3 +50,19 @@ checks. Record SHAs, host/CPU details, raw rounds, valid counts and host ratios.
   5k cell on both architectures to support the prediction. Flat or higher
   returns refute the mechanism there; fewer returns without the CPU drop
   refute the proposed saving. No extrapolation to paid hosts or replacement.
+
+## Reading the screen
+
+Use workflow group `lookout` with `only=.*` and `window=10000`. Each host
+writes `lookout.csv` for timing, `lookout-counts.md` for the subsequent
+instrumented windows and `rescue.txt` for the release tests. Apply the
+rules above to the raw rows, not the workflow's descriptive summary.
+`client_peak` is the busiest closed client thread's CPU fraction. A
+`lookout_rearms` increment means one successful exchange of the rest flag
+and an alarm request or interrupt, not necessarily a timer system call.
+No new per-poll write is needed. An all-asleep sample clears subscriptions
+and turn history before rest. An alarm installed before wait entry survives
+because an empty deadline does not cancel an earlier alarm. On queues with
+no movable alarm the first worker interrupts the wait instead. Two unchanged
+observations still take at most two nominal intervals absent scheduling or
+service delays.

@@ -25,6 +25,7 @@ Report joins the raw samples of all hosts, DIR/baseline-GROUP-HOST/GROUP.csv.
 """
 import argparse
 from collections import Counter
+from contextlib import redirect_stdout
 import csv
 import math
 import os
@@ -401,6 +402,12 @@ BALANCE = [
     ("single-20000-64", 64, SMALL, "=20000", "plain"),
 ]
 EVERY = [case for cases in SOCKETS.values() for case in cases] + BALANCE
+# Keep the historical groups unchanged. =closed uses both client CPUs.
+LOOKOUT = [(name, conns, payload, "=closed" if load == "closed" else load, mode)
+           for name, conns, payload, load, mode in EVERY
+           if name.startswith("single-") or name in ("even-paced", "paced-64", "paced-1000",
+                                                     "blocked-worker", "closed-1000-64", "closed-1000-16384")]
+LOOKOUT.append(("even-paced-1000", 1000, SMALL, "5000", "plain"))
 METRICS = {"ns": "ns per operation", "rss_bytes": "resident bytes per task",
            "per_second": "replies per second", "mean_us": "mean, us", "p50_us": "p50, us", "p90_us": "p90, us", "p99_us": "p99, us",
            "p999_us": "p99.9, us", "cpu_us": "server CPU per reply, us"}
@@ -491,6 +498,8 @@ def on_this_machine(script):
 
 def load_client(cpus, address, conns, payload, load, window):
     """The client of a scenario. A rate after = means single arrivals at exact times."""
+    if load == "=closed":
+        return defaults.Child(cpus, RELEASE / "multicore_client", address, conns, payload, "closed", WARM, window, 2)
     if load.startswith("="):
         # It spins, so it gets one thread, on CPUs that share nothing with the server.
         return defaults.Child(cpus, RELEASE / "multicore_client", address, conns, payload, load[1:], WARM, window, 1)
@@ -528,6 +537,8 @@ def socket_sample(case, runtime, cpus):
             replies = int(line[1])
             row["per_second"] = replies * 1000 / window
             row["cpu_us"] = used / 1000 / max(replies, 1)
+        elif line[0] == "busy" and load == "=closed":
+            row["client_peak"] = max(map(float, line[1:]))
         elif line[0] == "arrivals":
             row["near"] = float(line[2])
         elif line[0] == "average":
@@ -556,7 +567,7 @@ def measure(options):
     else:
         run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
         # Scenarios of several groups on one host, chosen with --only.
-        cases = EVERY if group == "any" else SOCKETS[group]
+        cases = LOOKOUT if group == "lookout" else EVERY if group == "any" else SOCKETS[group]
         take = socket_sample
     cases = [case for case in cases if re.fullmatch(options.only, case[0])]
     cpus = processors()
@@ -582,6 +593,9 @@ def measure(options):
                         writer.writerow((case[0], runtime, number, metric, f"{value:.6g}"))
                     file.flush()
             print(f"{case[0]}: done after {time.monotonic() - start:.0f} s", flush=True)
+    if group == "lookout":
+        with (options.out / "lookout-counts.md").open("w") as counts, redirect_stdout(counts):
+            prototype_work(options, cases, PACED_WINDOW)
     return bool(failures)
 
 
@@ -950,7 +964,7 @@ def threads(options):
                           f"| {sleeps / counted:.3f} | {full / counted:.3f} | {events / max(full, 1):.2f} | {empty / counted:.3f} | {listed} |", flush=True)
 
 
-def prototype_work(options):
+def prototype_work(options, cases=EVERY, window=WINDOW):
     """What a worker did for each reply: moves, calls, handovers, sleeps and looks."""
     run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
     run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "multicore_client", cwd=HOME)
@@ -958,17 +972,17 @@ def prototype_work(options):
     build_prototypes(names, counters=True)
     cpus = processors()
     print("\n| Scenario | Runtime | Replies | Per reply |\n| --- | --- | ---: | --- |")
-    for case in [case for case in EVERY if re.fullmatch(options.only, case[0])]:
+    for case in [case for case in cases if re.fullmatch(options.only, case[0])]:
         name, conns, payload, load, mode = case
         for runtime in names:
             server = defaults.Child(cpus[0], *program("server", runtime, counters=True), WORKERS, payload, mode)
             client = None
             try:
                 address, _ = server.expect("listening")
-                client = load_client(cpus[1], address[0], conns, payload, load, WINDOW)
+                client = load_client(cpus[1], address[0], conns, payload, load, window)
                 client.expect("connected")
                 server.send("noise")
-                trace = LINUX and shutil.which("bpftrace") and subprocess.Popen(
+                trace = options.group != "lookout" and LINUX and shutil.which("bpftrace") and subprocess.Popen(
                     ["sudo", "bpftrace", "-B", "line", "-e",
                      # The counter with its time, on the clock of time.monotonic_ns.
                      "tracepoint:raw_syscalls:sys_enter /pid == %d/ { @calls = count(); } "
@@ -1106,7 +1120,7 @@ def main():
     global WORKERS, PACED_WINDOW
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("group", choices=["counts", "micro", "overload", *SOCKETS, "plan", "report", "tighten",
-                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare"])
+                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "lookout", "dissect", "compare"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
     parser.add_argument("--rounds", type=int, default=5)
