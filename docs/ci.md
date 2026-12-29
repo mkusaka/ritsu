@@ -2,15 +2,16 @@
 
 Every check is a suite of [scripts/check.sh](../scripts/check.sh), so
 `bash scripts/check.sh NAME` repeats it on your machine. The Checks workflow
-decides which suites a commit can affect and packs them into few jobs.
+decides which suites a commit can affect and groups them by setup and duration.
 
 | Job | What it does |
 | --- | --- |
-| `first` | [Decides](../scripts/ci-select.py) and runs the checks that take seconds: the selection itself, proof coverage, the decision log, unused dependencies, copied functions, and advisories if a manifest changed |
+| `first` | [Decides](../scripts/ci-select.py) which checks to start |
+| `quick` | Selection tests, proof coverage, the decision log, unused dependencies, copied functions, and advisories if a manifest changed |
 | One job for several suites | [Runs](../scripts/ci-run.py) them all, even if one fails, and reports each by name |
 | `windows` | Clippy and tests on Windows |
 
-A page in docs ends with the first job. The other jobs wait only for the
+A page in docs normally ends with `quick`. The other jobs wait only for the
 decision. A failure of a quick check does not stop them. They live in
 [suites.yml](../.github/workflows/suites.yml), which only the Checks workflow
 calls.
@@ -21,14 +22,20 @@ including runner selection, permissions and the scripts the jobs execute.
 
 ## The scarce resource
 
-All repositories of the account share 40 jobs, 5 of them on macOS. A snapshot
-on 2026-12-27 showed 41 running and 192 waiting jobs. Only 5 and 12 of them
-belonged to Ritsu. So the time until a result depends on how many jobs have to
-wait for a slot, and on how many wait one after another, more than on runner
-minutes.
+GitHub's pool of 40 jobs (five on macOS) is shared across repositories.
+Instabox jobs don't use those slots. Keep only `counts` on GitHub's Linux
+runner for tracing, except in audit mode. A slow mirror or a queue there
+must not delay the start of stress and duplex tests.
 
-- Suites that share builds or stored answers form a group, and groups fill a
-  job up to seven minutes. The setup of a job takes about half a minute.
+- Groups that share builds or proof answers fill a job up to 4.5 minutes of
+  estimated work for affected Checks or seven for full. A group can exceed
+  the target. These are packing estimates, not timeouts. Inside parallel
+  groups start the longest suite first, assigning the next to the first free
+  worker. This puts fresh I/O controls and liveness ahead of shorter proofs.
+- Full Checks give each demo server a separate job. Both Miri models of the
+  prototype run concurrently. Each runs `room_check` separately from the
+  other six targets, with its own Cargo directory. All four processes must
+  pass. Stress keeps the debug pair together and builds release separately.
 - The first job starts at once for every push. The suites of one push run at a
   time, and only the newest push waits for them. GitHub ends the ones in between
   before they take a slot. The newest one covers them. It decides again when its
@@ -48,27 +55,30 @@ minutes.
 - Before suites took turns separately, the first job waited 215 minutes for
   the run before and 44 for a runner (2026-12-27 20:35 to 2026-12-28 16:43 UTC).
   [The next sample](#time-to-a-result) shows more time waiting for runners.
-- The jobs of Checks on Linux, fuzzing and the deep checks run on Instabox,
-  outside the shared 40 jobs. Two repository variables name the machines:
-  `SHORT_RUNNER` for the first job and the decision (`instabox-medium`, 4 CPUs),
-  `LONG_RUNNER` for the rest (`instabox-large`, 8 CPUs and 16 GiB). Without
-  a variable its jobs use `ubuntu-24.04`. If jobs stay queued, delete both,
-  cancel the run and start it again. These machines cost money by the second.
+- Two repository variables name the machines: `SHORT_RUNNER` for the
+  decisions, quick checks and standalone `uring` (`instabox-medium`, 4 CPUs),
+  `LONG_RUNNER` for other Linux suites, fuzzing and deep checks
+  (`instabox-large`, 8 CPUs and 16 GiB). The fallback is `ubuntu-24.04`.
+  If jobs stay queued, delete both, cancel the run and start it again.
+  These machines cost money by the second.
 - Measurements on x64, Windows and macOS stay on GitHub's runners, so that results
   remain comparable with earlier ones. Those on ARM ([dissect.yml](../.github/workflows/dissect.yml),
   [prototype.yml](../.github/workflows/prototype.yml)) use the machine named by the
   variable `ARM_RUNNER`, since 2026-12-30 four virtual CPUs of Ubicloud
   (`ubicloud-standard-4-arm-ubuntu-2404`), and GitHub's `ubuntu-24.04-arm` without it.
   The processor is another one, so compare arms only within a run, and never
-  with a run from before. In [prototype.yml](../.github/workflows/prototype.yml),
-  `checks` (tests and Miri) runs on `LONG_RUNNER` in parallel with `counts`
-  on GitHub's `ubuntu-24.04`. Both must pass before using the timings.
+  with a run from before.
+- In [prototype.yml](../.github/workflows/prototype.yml), five variants and
+  Miri run separately on `LONG_RUNNER` beside `counts` on GitHub's
+  `ubuntu-24.04`. All must pass before using the timings. The four busy
+  variants each repeat both programs 300 times, including the blocking
+  waker every tenth round. The wake-slot job runs both counter builds.
   In [run 52554814218](https://github.com/mkusaka/ritsu/actions/runs/52554814218),
   bpftrace stopped before it counted on the long runner. Keep bpftrace and
-  perf on GitHub's kernel. Packed jobs containing `counts` (strace and
-  Valgrind) and all Linux suite jobs in audit mode (strace) also use
-  `ubuntu-24.04`. The quick checks, deep checks and fuzzing need none of
-  these tools.
+  perf on GitHub's kernel.
+- In Checks, `counts` installs strace and Valgrind without recommended
+  packages, refreshing the image's package lists only on failure. Other
+  Linux matrix jobs in audit mode install only strace.
 - Measurements run beside each other, at most three jobs each. Their arms
   alternate on one host, so another run elsewhere does not disturb them.
 - Only [multicore.yml](../.github/workflows/multicore.yml) may use the largest
@@ -77,6 +87,60 @@ minutes.
   no secrets. A quick check fails if another workflow names these runners.
 
 ## Time to a result
+
+**Full Checks met the ten-minute target. Affected Checks missed six minutes.**
+The shared demo job alone took 407 seconds, including 381 seconds in the
+longer suite. Each server still gets the entire 300-second load plus builds,
+service tests and restarts. Counts took 362 seconds even with a two-second
+wait for a runner. Cutting the queue alone cannot get this change under six.
+
+Successful `ci.yml` dispatches on `ci/faster-results`, 2026-12-29 UTC,
+`audit=false`, stable Rust 1.101.0. Times in minutes from the Actions run
+and jobs APIs: elapsed is creation to last update, longest is the maximum
+job duration, wait is the maximum from job creation to start (not additive),
+all and paid sum job durations, paid counting only Instabox. These are
+observations, not a price quote or a prediction of queue time.
+
+| Checks | Run | Commit | Elapsed | Longest | Wait | All | Paid |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Full before | [52585749320](https://github.com/mkusaka/ritsu/actions/runs/52585749320) | 7d67975c | 35.13 | 25.00 | 14.65 | 78.92 | 57.35 |
+| Full after | [52601210658](https://github.com/mkusaka/ritsu/actions/runs/52601210658) | 81daabd3 | 9.68 | 8.92 | 0.30 | 72.62 | 64.10 |
+| Affected before | [52590589132](https://github.com/mkusaka/ritsu/actions/runs/52590589132) | a193bc3f | 13.60 | 11.65 | 4.50 | 53.00 | 43.63 |
+| Affected after | [52599776273](https://github.com/mkusaka/ritsu/actions/runs/52599776273) | 81daabd3 | 7.53 | 6.78 | 0.22 | 47.67 | 38.55 |
+
+- Paid job time rose 11.77% full and fell 11.65% affected, within the 15%
+  limit in each pair. Some of the elapsed gain came from shorter waits.
+  Full's longest job changed from demos, Miri and Autobahn to Miri, features
+  and comparison. Affected's changed from Miri to demos.
+- The affected control added CPU reporting and a runner guard, not new
+  scheduling. Both affected revisions changed shared CI inputs. Both ran
+  the same 33 suites, reusing only Autobahn, duplex and worker-tcp. Full
+  ran all 36 once each, including 112 runtime and 50 library proof checks
+  with fresh answers. The nextest totals matched, including 1,895 tests
+  each on stable and Ohm. Both Miri models ran all seven prototype targets.
+  Fuzz kept 12 one-minute targets and duplex six cases with 16 copies each.
+- `time -p` on the affected control gave 284 CPU seconds in 290 elapsed
+  for uring with features and comparison. Standalone uring on four CPUs
+  used 89 in 218 after the split. Stable used 1,035 in 221 on eight CPUs.
+  These ratios include builds, not just the tests.
+
+The first affected trial (52595003096) **failed** after 7.68 minutes.
+`http2/6.3/2` saw DATA instead of the expected frame error. No h2spec
+exception was added. Miri took 412 seconds including setup; `room_check`
+alone took 178 seconds in each model, hence the additional split.
+
+### Prototype checks
+
+[52578156988](https://github.com/mkusaka/ritsu/actions/runs/52578156988)
+spent 62.45 paid minutes in one checks job. In the checks-only dispatch
+[52603151377](https://github.com/mkusaka/ritsu/actions/runs/52603151377)
+at `5eff0205`, the longest paid job took 10.92 minutes, all six paid jobs
+49.07 in total. Counts on GitHub finished last (11.13 minutes); the result
+arrived in 11.25. All five variants, both counter builds, 2,400 busy rounds
+and both Miri models passed. These runs differ in revision and the earlier
+one also ran measurements. Compare checks, not the end of the workflow.
+
+### Earlier push samples
 
 From d1e98b62 through b0eb1820 (2026-12-28 17:31 to 12-29 03:30 UTC),
 35 pushes to main got a result in a median of 18.8 minutes, down from 24.3.
@@ -206,7 +270,12 @@ proof, they take 23.
 
 Each suite has a key, a hash of its input files, its part of `check.sh`, the
 released compilers and the format of the script. A suite is skipped only if
-exactly the same inputs passed before, on main or on the same pull request.
+exactly the same inputs passed before, on main or the same ref. A push to
+main can also reuse a successful full dispatch of `ci.yml` in this repository
+at the exact pushed SHA. GitHub must report the successful `quick` job with
+the full-run digest of the suite keys, including compiler dates. No cache
+from another ref supplies that evidence. Quick checks marked `always` still
+run, and macOS is not covered. Missing evidence means normal selection.
 
 - A cancelled run records nothing. The next push runs the suite again, however
   many commits later.
@@ -305,7 +374,7 @@ stored answers, and `RITSU_VERUS_LOG=file` notes what happened to each call.
 | [Deep checks](../.github/workflows/deep-checks.yml) | More seeds in [five parts](../scripts/nightly-seeds.sh) that share the first seed, the thread sanitizer and mutations, see [checking](checking.md) |
 | [Long soak](../.github/workflows/core-soak.yml) | By hand only: the [task core](core-soak.md) under mixed load for hours |
 
-If the last daily run of one of them failed, the first job of every push shows
+If the last daily run of one of them failed, the quick job of every push shows
 an error with a link until a later run passes. Endurance runs and measurements
 start only by hand.
 
@@ -327,7 +396,7 @@ A new suite needs a part in `check.sh` and a row in `ci-select.py` with its
 group, its inputs and its usual minutes.
 [scripts/test-ci-select.py](../scripts/test-ci-select.py) holds a table of
 example changes and the suites that they must select. Add a line there with
-every new rule. It runs before each push and in the first job. It also fails if
+every new rule. It runs before each push and in `quick`. It also fails if
 a file with code for macOS does not start the macOS workflow.
 
 ### Why not an existing tool
@@ -346,8 +415,13 @@ a file with code for macOS does not start the macOS workflow.
 
 Jobs build without incremental state and debug info. For the tests of the
 workspace this took 183 instead of 316 CPU seconds and 0.8 instead of 3.6 GB
-on 2026-12-27. There is no cache of build results. Third-party crates are only
-59 of the 183 seconds, about 15 seconds of a job before the download.
+on 2026-12-27. There is no cache of Cargo build results. Third-party crates
+were only 59 of the 183 seconds, about 15 seconds of a job before the download.
+Both full runs above restored all five existing caches: similarity, cargo-fuzz,
+the fuzz corpus, weak Verus and proof answers. Full Checks still verify afresh.
+Stable already uses nextest; its entire test build took 35 seconds in the
+control. Keep the workspace together rather than adding another build or a
+linker for a job that was not last.
 
 ## Dependencies
 
