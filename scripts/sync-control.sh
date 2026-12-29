@@ -675,6 +675,40 @@ for change in timeout_exit route backlog; do
     echo "Rejected changed elastic pool policy: $change"
 done
 
+# Mutate the production transitions, not the history or its contracts.
+mkdir -p "$tmp/streams/proofs" "$tmp/streams/src/h2/streams"
+cp crates/ritsu-http-proto/proofs/h2_streams.rs "$tmp/streams/proofs/"
+for rule in burst refill routing progress deadline padding replay retirement epoch ends cut release grant debit adjust; do
+    file=limits
+    case "$rule" in
+        burst) old='Bucket::new(16)'; new='Bucket::new(17)'; expected='s.0[2].rate == 16' ;;
+        refill) old='self.tokens -= 1000'; new='self.tokens -= 999'; expected='final(self).tokens +' ;;
+        routing) old='self.0[cost as usize]'; new='self.0[0]'; expected='forall|i: int| 0 <= i < 6 ==> (if i == cost as int' ;;
+        progress) old='if n != 0 {'; new='if n == 0 {'; expected='final(self).last ==' ;;
+        deadline) old='now - self.last >= 30_000'; new='now - self.last > 30_000'; expected='now - self.last >= 30000' ;;
+        padding) file=rules; old='c.pending += wire - body'; new='c.pending += 0'; expected='final(c).pending + body' ;;
+        replay) file=rules; old='through - released'; new='through - through'; expected='received - held + r == through' ;;
+        retirement) file=rules; old='if id <= *high'; new='if id < *high'; expected='open == (id > *old(high)' ;;
+        epoch) file=rules; old='    owner == connection && live'; new='    live'; expected='ok == (owner == connection' ;;
+        ends) file=rules; old='remote: was.remote || remote'; new='remote: remote'; expected='r.remote == (was.remote || remote)' ;;
+        cut) file=rules; old='if last < old_cut'; new='if last > old_cut'; expected='r <= old_cut' ;;
+        release) file=rules; old='c.pending += n'; new='c.pending += 0'; expected='final(c).pending == old(c).pending + n' ;;
+        grant) file=rules; old='c.pending = 0'; new='c.pending = n'; expected='final(c).pending == 0' ;;
+        debit) file=rules; old='*stream -= amount'; new='*stream -= 0'; expected='*final(stream) + n' ;;
+        adjust) file=rules; old='0x7fff_ffff..=0x7fff_ffff'; new='0x7fff_ffff..=0x7fff_fffe'; expected='ok == (-2147483647' ;;
+    esac
+    cp crates/ritsu-http-proto/src/h2/streams/{limits,rules}.rs "$tmp/streams/src/h2/streams/"
+    python3 scripts/mutate.py "crates/ritsu-http-proto/src/h2/streams/$file.rs" \
+        "$tmp/streams/src/h2/streams/$file.rs" "$old" "$new"
+    if "$verus" "$tmp/streams/proofs/h2_streams.rs" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+        ! grep -Fq "$expected" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected HTTP/2 production rule: $rule"
+done
+
 for rule in no_padding double_release stale; do
     if "$verus" crates/ritsu-http-proto/proofs/h2_streams.rs --cfg "h2_$rule" \
         --verify-root --verify-function "$rule" >"$tmp/log" 2>&1 ||

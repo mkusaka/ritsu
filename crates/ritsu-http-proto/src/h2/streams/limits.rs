@@ -1,13 +1,47 @@
-use super::Error;
+#[cfg(verus_only)]
+use vstd::prelude::*;
 
-// Milli-tokens, so a series of sub-token intervals never loses a refill.
-struct Bucket {
-    rate: u32,
-    tokens: u32,
-    at: u64,
+/// Wire error codes used by the stream layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+#[cfg_attr(verus_only, verus_verify)]
+pub enum Error {
+    /// Early response flushed; stop the unread request.
+    NoError = 0,
+    /// Invalid sequencing, field or identifier.
+    Protocol = 1,
+    /// Window exceeded or overflowed.
+    FlowControl = 3,
+    /// The peer did not confirm our SETTINGS.
+    SettingsTimeout = 4,
+    /// Input after remote END_STREAM.
+    StreamClosed = 5,
+    /// Bad PRIORITY length.
+    FrameSize = 6,
+    /// No application effects; may retry.
+    Refused = 7,
+    /// Aborted or timed out.
+    Cancel = 8,
+    /// Invalid HPACK block.
+    Compression = 9,
+    /// Resource policy exceeded.
+    EnhanceYourCalm = 11,
 }
 
+// Milli-tokens, so a series of sub-token intervals never loses a refill.
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) struct Bucket {
+    pub rate: u32,
+    pub tokens: u32,
+    pub at: u64,
+}
+
+#[cfg_attr(verus_only, verus_verify)]
 impl Bucket {
+    #[cfg_attr(verus_only, verus_spec(b =>
+        requires rate <= 4096,
+        ensures b.rate == rate, b.tokens == rate * 1000, b.at == 0,
+    ))]
     fn new(rate: u32) -> Self {
         Self {
             rate,
@@ -16,19 +50,37 @@ impl Bucket {
         }
     }
 
+    #[cfg_attr(verus_only, verus_spec(r =>
+        requires old(self).at <= now, old(self).rate <= 4096,
+            old(self).tokens <= 1000 * old(self).rate,
+        ensures final(self).at == now, final(self).rate == old(self).rate,
+            final(self).tokens + (if r.is_ok() { 1000int } else { 0int }) <= 1000 * old(self).rate,
+            final(self).tokens + (if r.is_ok() { 1000int } else { 0int })
+                <= old(self).tokens + (now - old(self).at) * old(self).rate,
+            r.is_err() ==> r == Err(Error::EnhanceYourCalm) && final(self).tokens < 1000,
+    ))]
     fn take(&mut self, now: u64) -> Result<(), Error> {
-        let elapsed = (now - self.at).min(1000) as u32;
+        let delta = now - self.at;
+        let elapsed = delta.min(1000) as u32;
+        #[cfg(verus_only)]
+        proof! {
+            assert(elapsed * self.rate <= 1000 * self.rate) by (nonlinear_arith)
+                requires elapsed <= 1000;
+            assert(elapsed * self.rate <= delta * self.rate) by (nonlinear_arith)
+                requires elapsed <= delta;
+        }
         self.at = now;
         self.tokens = (self.tokens + elapsed * self.rate).min(1000 * self.rate);
-        self.tokens = self
-            .tokens
-            .checked_sub(1000)
-            .ok_or(Error::EnhanceYourCalm)?;
+        if self.tokens < 1000 {
+            return Err(Error::EnhanceYourCalm);
+        }
+        self.tokens -= 1000;
         Ok(())
     }
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(verus_only, verus_verify)]
 pub(super) enum Cost {
     Reset,
     Local,
@@ -38,14 +90,42 @@ pub(super) enum Cost {
     Priority,
 }
 
-pub(super) struct Rates([Bucket; 6]);
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) struct Rates(pub [Bucket; 6]);
 
+#[cfg_attr(verus_only, verus_verify)]
 impl Rates {
-    pub fn new() -> Self {
-        Self([64, 64, 16, 8, 4096, 256].map(Bucket::new))
+    #[cfg_attr(verus_only, verus_spec(s =>
+        ensures s.0[0].rate == 64, s.0[1].rate == 64, s.0[2].rate == 16,
+            s.0[3].rate == 8, s.0[4].rate == 4096, s.0[5].rate == 256,
+            forall|i: int| 0 <= i < 6 ==> #[trigger] s.0[i].at == 0 && s.0[i].tokens == 1000 * s.0[i].rate,
+    ))]
+    pub(super) fn new() -> Self {
+        Self([
+            Bucket::new(64),
+            Bucket::new(64),
+            Bucket::new(16),
+            Bucket::new(8),
+            Bucket::new(4096),
+            Bucket::new(256),
+        ])
     }
 
-    pub fn pay(&mut self, cost: Cost, now: u64) -> Result<(), Error> {
+    #[cfg_attr(verus_only, verus_spec(r =>
+        requires forall|i: int| 0 <= i < 6 ==> #[trigger] old(self).0[i].at <= now
+            && old(self).0[i].rate <= 4096 && old(self).0[i].tokens <= 1000 * old(self).0[i].rate,
+        ensures cost as int == (match cost {
+            Cost::Reset => 0int, Cost::Local => 1, Cost::Ping => 2,
+            Cost::Settings => 3, Cost::Tiny => 4, Cost::Priority => 5,
+        }),
+        forall|i: int| 0 <= i < 6 ==> (if i == cost as int {
+            #[trigger] final(self).0[i].at == now && final(self).0[i].rate == old(self).0[i].rate
+            && final(self).0[i].tokens + (if r.is_ok() { 1000int } else { 0int }) <= 1000 * old(self).0[i].rate
+            && final(self).0[i].tokens + (if r.is_ok() { 1000int } else { 0int })
+                <= old(self).0[i].tokens + (now - old(self).0[i].at) * old(self).0[i].rate
+        } else { final(self).0[i] == old(self).0[i] }),
+    ))]
+    pub(super) fn pay(&mut self, cost: Cost, now: u64) -> Result<(), Error> {
         self.0[cost as usize].take(now)
     }
 }
@@ -53,14 +133,17 @@ impl Rates {
 // One continuous interval of demand. Only real progress counts, not wakeups
 // or WINDOW_UPDATEs. Test the rate over the interval after a 30 second grace.
 #[derive(Default)]
+#[cfg_attr(verus_only, verus_verify)]
 pub(super) struct Progress {
-    start: u64,
-    last: u64,
-    bytes: u64,
+    pub start: u64,
+    pub last: u64,
+    pub bytes: u64,
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl Progress {
-    pub fn begin(now: u64) -> Self {
+    #[cfg_attr(verus_only, verus_spec(p => ensures p.start == now, p.last == now, p.bytes == 0))]
+    pub(super) fn begin(now: u64) -> Self {
         Self {
             start: now,
             last: now,
@@ -68,14 +151,24 @@ impl Progress {
         }
     }
 
-    pub fn record(&mut self, now: u64, n: u32) {
+    #[cfg_attr(verus_only, verus_spec(
+        ensures final(self).start == old(self).start,
+            final(self).last == (if n == 0 { old(self).last } else { now }),
+            final(self).bytes == if old(self).bytes + n <= u64::MAX { old(self).bytes + n } else { u64::MAX as int },
+    ))]
+    pub(super) fn record(&mut self, now: u64, n: u32) {
         if n != 0 {
             self.bytes = self.bytes.saturating_add(n as u64);
             self.last = now;
         }
     }
 
-    pub fn slow(&self, now: u64) -> bool {
+    #[cfg_attr(verus_only, verus_spec(r =>
+        requires self.start <= now, self.last <= now,
+        ensures r == (now - self.last >= 30000 || (now - self.start >= 30000
+            && self.bytes * 1000 < (now - self.start) * 240)),
+    ))]
+    pub(super) fn slow(&self, now: u64) -> bool {
         let age = now - self.start;
         now - self.last >= 30_000
             || (age >= 30_000 && self.bytes as u128 * 1000 < age as u128 * 240)

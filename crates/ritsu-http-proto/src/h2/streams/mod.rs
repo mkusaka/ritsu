@@ -35,31 +35,7 @@ impl Key {
     }
 }
 
-/// Wire error codes used by the stream layer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u32)]
-pub enum Error {
-    /// Early response flushed; stop the unread request.
-    NoError = 0,
-    /// Invalid sequencing, field or identifier.
-    Protocol = 1,
-    /// Window exceeded or overflowed.
-    FlowControl = 3,
-    /// The peer did not confirm our SETTINGS.
-    SettingsTimeout = 4,
-    /// Input after remote END_STREAM.
-    StreamClosed = 5,
-    /// Bad PRIORITY length.
-    FrameSize = 6,
-    /// No application effects; may retry.
-    Refused = 7,
-    /// Aborted or timed out.
-    Cancel = 8,
-    /// Invalid HPACK block.
-    Compression = 9,
-    /// Resource policy exceeded.
-    EnhanceYourCalm = 11,
-}
+pub use limits::Error;
 
 /// Exactly one action per input. ACK and reset actions reserve a control slot;
 /// retire it with [`Streams::control_sent`] when selected for output.

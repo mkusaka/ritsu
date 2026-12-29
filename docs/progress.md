@@ -2954,3 +2954,13 @@ Stable 1.101.0 on macOS arm64, `cargo +stable test --locked`:
 
 Next: can a generation check [replace the subscription retry](http2-cpu.md#next-experiment-not-implemented)
 without adding more work than one receive costs?
+
+## 2026-12-30 — HTTP/2 stream rate bounds
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/h2_streams.rs`
+verified 35 obligations, including the production rate table over arbitrary
+payment histories with monotone time. The stream section of `scripts/sync-control.sh`
+rejected 15 production mutations and three false claims. `cargo +stable test
+--locked -p ritsu-http-proto --lib h2::streams` passed 22 tests. These do not
+prove every event pays the right bucket. Next: connect lookup and removal to
+[the live table invariant](http2-proof.md) before composing frame processing.
