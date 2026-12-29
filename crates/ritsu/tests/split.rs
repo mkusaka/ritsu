@@ -158,6 +158,53 @@ fn reunited_stream_supports_bounded_close() {
     });
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn pending_readers_survive_cancellation_peer_drain_and_close() {
+    within(async {
+        for reset in [false, true] {
+            let (mut reader, mut peer) = tcp_pair().await;
+            let mut first = PollState::new();
+            let mut second = PollState::new();
+            let mut cancelled = PollState::new();
+            let mut buf = [0];
+            poll_fn(|cx| {
+                for state in [&mut first, &mut second, &mut cancelled] {
+                    for _ in 0..2 {
+                        assert!(reader.poll_read(state, cx, &mut buf).is_pending());
+                    }
+                }
+                std::task::Poll::Ready(())
+            })
+            .await;
+            drop(cancelled);
+            peer.write_all(b"x").await.unwrap();
+            assert_eq!(
+                poll_fn(|cx| reader.poll_read(&mut first, cx, &mut buf))
+                    .await
+                    .unwrap(),
+                1
+            );
+            assert_eq!(buf, *b"x");
+            poll_fn(|cx| {
+                assert!(reader.poll_read(&mut second, cx, &mut buf).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            if reset {
+                peer.set_linger(Some(Duration::ZERO)).unwrap();
+            }
+            drop(peer);
+            let result = poll_fn(|cx| reader.poll_read(&mut second, cx, &mut buf)).await;
+            if reset {
+                assert_eq!(result.unwrap_err().kind(), ErrorKind::ConnectionReset);
+            } else {
+                assert_eq!(result.unwrap(), 0);
+            }
+        }
+    });
+}
+
 #[test]
 fn poll_traits_drive_streams_and_halves() {
     async fn exchange(read: &mut impl PollRead, write: &mut impl PollWrite) {

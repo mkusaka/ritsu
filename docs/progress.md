@@ -2926,3 +2926,31 @@ switched off and no HTTP/1.1 fallback or h2c upgrade when enabled. These
 are default-suite tests, not proofs or a shipped server. They trust the
 pinned tool and its JUnit ordering. Next: repeat on Linux and test ALPN
 selection when a TLS entry point exists.
+
+## 2026-12-30 — Reuse confirmed empty stream reads
+
+[Decision 0218](decisions.md#decisions) keeps the initial subscription and
+retry but removes later idle receives from native stream polls. The owner
+approved an exception after the [ARM repeat](http2-cpu.md): plain serial
+CPU fell 3.5%, short of 5%; TLS fell 5.3%. The repeat's aggregate guards
+held, but cell 10 TLS had only two complete hosts. No local timing.
+
+Stable 1.101.0 on macOS arm64, `cargo +stable test --locked`:
+
+- `-p ritsu --lib -- io::readiness idle_stream_ticket data_before_idle`:
+  19 passed, 23 with `--features inline-readiness` before `--`. Includes
+  real data before event delivery, migration, changed callbacks and wakers,
+  budget deferral, interruption and driver failure. Two initial attempts,
+  none over three idle polls. `-p ritsu --test split --test readiness`:
+  21 passed including cancellation, competing readers, EOF and reset.
+- `--manifest-path crates/ritsu/loom/Cargo.toml --test readiness`: ten
+  model tests passed. `idle_skip_refreshes_or_consumes_the_edge` races
+  detachment against replacement; removing refresh strands the new observer
+  in the negative control. This models the queue, not kernel delivery or a
+  proof of the flag. Progress assumes driver service and a later poll.
+- `python3 scripts/subscription.py`: Verus verified 96 obligations per
+  projection and the script rejected seven controls. These cover the retry
+  protocol, not the decision to reuse the result.
+
+Next: can a generation check [replace the subscription retry](http2-cpu.md#next-experiment-not-implemented)
+without adding more work than one receive costs?

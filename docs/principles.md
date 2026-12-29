@@ -89,6 +89,8 @@ after two weeks: on some kernels, 5.10 among them, a read that was only partly i
 
 **What stays different:** a task that starts in place delays its parent and does not run beside it. So it is a call of its own, and `spawn` keeps its meaning.
 
+**A repeat is different.** An unrelated wake need not repeat a [stream read](http2-cpu.md) that already blocked after subscription. Refresh the observer instead. This needs a live notification path and the same operation: a caller-supplied callback can change between polls.
+
 **Next places:** metadata of files, and name resolution from a cache (idea).
 
 ## 4. Meet less often, and take more each time
