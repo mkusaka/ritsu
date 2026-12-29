@@ -468,13 +468,22 @@ impl Streams {
         s.queued += n;
         self.queued += n;
         #[cfg(verus_only)]
-        proof! { changed(*old(self), *self, i as int); }
+        proof! {
+            changed(*old(self), *self, i as int);
+            assert(timed(self.download, self.now));
+            assert(valid(*self));
+            assert(rows(*old(self), *self, 0, 0, 0, 0));
+            assert(kept(*old(self), *self, key.id));
+            assert(!stale_key(*old(self), key));
+            assert(self.live@[i as int].queued == old(self).live@[i as int].queued + n);
+            assert(self.live@[i as int].id == key.id && !self.live@[i as int].ends.local);
+        }
         true
     }
 
     /// Largest unpadded DATA selection now, capped at the minimum peer frame limit.
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*self),
-        ensures r <= 16384, stale_key(*self,key) ==> r == 0,
+        ensures r <= 16384, stale_key(*self,key) ==> r == 0, writable_count(*self,key,r as int),
     ))]
     pub fn writable(&self, key: Key) -> u32 {
         let Some(i) = self.find(key) else {
@@ -491,6 +500,7 @@ impl Streams {
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         ensures committed(*old(self), *final(self), key, n, r),
             accepted(*old(self), key, n, end, r),
+            r ==> progress(*old(self), *final(self), key, n, end),
     ))]
     pub fn commit(&mut self, key: Key, n: u32, end: bool) -> bool {
         let Some(i) = self.find(key) else {

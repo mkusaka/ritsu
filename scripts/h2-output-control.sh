@@ -6,14 +6,16 @@ root=${1:-crates/ritsu-http/proofs/h2_output.rs}
 verus=${VERUS:-.tools/verus-x86-linux/verus}
 tmp=$(mktemp -d .tools/h2-output.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/proofs" "$tmp/src/h2"
-cp "$root" "$tmp/proofs/"
+ln -s "$PWD/crates/ritsu-http-proto" "$tmp/ritsu-http-proto"
+work=$tmp/driver
+mkdir -p "$work/proofs" "$work/src/h2"
+cp "$root" "$work/proofs/"
 src=crates/ritsu-http/src/h2
-cp "$src"/{output,locked,slot,ledger,credit}.rs "$tmp/src/h2/"
+cp "$src"/{output,locked,slot,ledger,credit}.rs "$work/src/h2/"
 reject() {
-    local copy=$tmp/src/h2/$1.rs
+    local copy=$work/src/h2/$1.rs
     python3 scripts/mutate.py "$src/$1.rs" "$copy" "$2" "$3"
-    if "$verus" "$tmp/proofs/h2_output.rs" >"$tmp/log" 2>&1 ||
+    if "$verus" "$work/proofs/h2_output.rs" --verify-only-module "$1" --triggers-mode silent >"$tmp/log" 2>&1 ||
        ! grep -Fq "${5:-postcondition not satisfied}" "$tmp/log" ||
        ! grep -Fq "$4" "$tmp/log"; then
         cat "$tmp/log" >&2
@@ -41,9 +43,11 @@ reject ledger 'shrink(server, used, queued, &mut amount, 0);' 'amount.n = 0;' 't
 reject ledger 'queued.release(delta);' 'queued.release(0);' 'refunds(*final(queued))'
 reject ledger 'amount.n = n;' 'amount.n = 0;' 'final(amount).n == n'
 reject ledger 'pages.push_back((replacement, charge));' 'pages.push_front((replacement, charge));' 'final(pages)@.drop_last()'
-reject credit '(!headers || end) &&' '!headers &&' 'debits::<S,K>(*final(s)) == match r'
-reject credit 's.commit(key, if headers { 0 } else { n as u32 }, end)' 's.commit(key, 0, end)' 'debits::<S,K>(*final(s)) == match r'
-reject credit 'let id = S::stream(key);' 'let _ = s.commit(key, 0, true); let id = S::stream(key);' 'debits::<S,K>(*final(s)) == match r'
-reject credit '*pos += n;' '*pos += 0;' '*final(pos) == if final(cmd)'
-reject credit 'if n == 0 {' 'if n <= 1 {' 'let last = grants::<S,K>(*final(s)).last()'
-reject credit 'send(c, selected, 8, 0, stream, &increment);' 'send(c, selected, 8, 0, 0, &increment);' 'let last = grants::<S,K>(*final(s)).last()'
+reject credit 'if !headers || end {' 'if !headers {' 'r.is_some() ==> ({'
+reject credit 's.commit(key, if headers { 0 } else { n as u32 }, end)' 's.commit(key, 0, end)' 'streams::debit(' 'precondition not satisfied'
+reject credit 'let id = key.id();' 'let _ = s.commit(key, 0, true); let id = key.id();' 'r.is_some() ==> ({'
+reject credit '*pos += n;' '*pos += 0;' 'r.is_some() ==> ({'
+reject credit 'if n == 0 {' 'if n <= 1 {' 'if sent {'
+reject credit 'send(c, selected, 8, 0, stream, &increment);' 'send(c, selected, 8, 0, 0, &increment);' 'if sent {'
+reject credit 's.writable(key) as usize' '0usize' 'streams::selection(' 'precondition not satisfied'
+reject credit 'if (gather && !done)' 'if false' 'r.is_some() ==> ({'

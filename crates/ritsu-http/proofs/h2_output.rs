@@ -1,4 +1,7 @@
-#![feature(proc_macro_hygiene)]
+#![feature(proc_macro_hygiene, allocator_ext)]
+#[path = "../../ritsu-http-proto/proofs/h2_streams.rs"]
+mod streams;
+use streams::{h2, Key, Streams};
 use vstd::prelude::*;
 #[path = "../src/h2/credit.rs"]
 mod credit;
@@ -96,23 +99,23 @@ fn settle<T, C: Batch, P: Payload, W: Transport>(initial_c: C, initial_p: Option
 
 // A terminal command through the actual queue, both wire layouts, any
 // number of short polls, and resolution. No credit operation during retry.
-fn terminal_command<C: Batch, P: credit::Command, K: Copy, S: credit::Flow<K>, W: Transport, A: Counter>(
-    mut c: C, item: P, key: K, streams: &mut S, io: &mut W,
+fn terminal_command<C: Batch, P: credit::Command, W: Transport, A: Counter>(
+    mut c: C, item: P, key: Key, streams: &mut Streams, io: &mut W,
     server: &mut A, used: &mut A, queued: &mut A, limit: usize,
     mut selected: u64, flushed: u64, turns: usize, close_at: usize, race: bool) -> (success: bool)
     requires prefix(c).len() == 0, selected == accepted(*old(io)).len(),
         flushed == covered(*old(io)) <= selected, selected + 9 + bytes(item).len() <= u64::MAX,
         credit::terminal(item), 0 < bytes(item).len() <= 16384,
+        streams::valid(*old(streams)), streams::suffix(*old(streams),key,credit::left(item,0)),
+        !credit::headers(item) ==> streams::allowance(*old(streams),key) == bytes(item).len(),
         net(*old(server)) >= 0, net(*old(used)) >= 0, net(*old(queued)) >= 0,
     ensures net(*final(server)) == net(*old(server)), net(*final(used)) == net(*old(used)),
         net(*final(queued)) == net(*old(queued)),
         ({
             let n = bytes(item).len() as usize;
             let wire = accepted(*old(io)) + credit::frame(item, 0, key, n);
-            let before = credit::debits::<S,K>(*old(streams));
-            let after = credit::debits::<S,K>(*final(streams));
             let debit: u32 = if credit::headers(item) { 0 } else { n as u32 };
-            &&& after == before.push((key, debit, true)) || (!success && after == before)
+            &&& streams::committed(*old(streams),*final(streams),key,debit,true) || (!success && *final(streams) == *old(streams))
             &&& accepted(*final(io)).is_prefix_of(wire)
             &&& success ==> accepted(*final(io)) == wire && covered(*final(io)) == wire.len()
         }),
@@ -127,11 +130,9 @@ fn terminal_command<C: Batch, P: credit::Command, K: Copy, S: credit::Flow<K>, W
     assert(cmd == Some(item));
     let mut payload = None;
     let mut pos = 0;
-    let choice = credit::select(&mut c, &mut payload, &mut selected, streams, (key,n), &mut cmd, &mut pos);
-    let ok = if choice.is_ok() {
-        assert(choice == Ok(Some(true)) && cmd.is_none());
-        settle(c, payload, io, selected, flushed, selected, slot, turns, close_at, race)
-    } else { false };
+    let choice = credit::select(&mut c, &mut payload, &mut selected, streams, (key,false), &mut cmd, &mut pos);
+    assert(choice == Some(true) && cmd.is_none());
+    let ok = settle(c, payload, io, selected, flushed, selected, slot, turns, close_at, race);
     ledger::shrink(server, used, queued, &mut charge, 0);
     ok
 }

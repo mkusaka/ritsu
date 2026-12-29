@@ -2,7 +2,7 @@
 use ritsu::io::{PollRead, PollState, PollWrite};
 use ritsu_http_proto::h2::{
     frame::{self, Codec, Frame},
-    streams::{Action, Error, Streams},
+    streams::{Action, Error, Key, Streams},
 };
 use std::{
     collections::VecDeque,

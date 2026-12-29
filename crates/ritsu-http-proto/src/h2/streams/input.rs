@@ -23,6 +23,7 @@ impl Streams {
         })
     }
 
+    #[cfg_attr(verus_only, verus_verify(spinoff_prover))]
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)), codec(f),
         forall|d: &mut hpack::Decoder, bytes: &[u8], t: bool| decode.requires((d,bytes,t)),
         ensures step(*old(self), *final(self), f, r),
@@ -157,8 +158,8 @@ impl Streams {
     }
 
     // One BDP probe per batch of committed DATA, never banked.
-    #[cfg_attr(verus_only, verus_spec(cost =>
-        ensures bucket(cost) == (if !ack && old(self).probe { 4int } else { 2int }),
+    #[cfg_attr(verus_only, verus_spec(cost => requires valid(*old(self)),
+        ensures valid(*final(self)), bucket(cost) == (if !ack && old(self).probe { 4int } else { 2int }),
             *final(self) == (Streams { probe: ack && old(self).probe, ..*old(self) }),
         no_unwind
     ))]
@@ -247,14 +248,13 @@ impl Streams {
                     #[cfg(verus_only)]
                     proof! {
                         assert(self.live@ =~= before.live@);
-                        assert(valid(*self));
+                        adjusted_row(before, *self, i as int);
                     }
                     return self.reject(id, Error::FlowControl);
                 }
                 #[cfg(verus_only)]
                 proof! {
-                    changed(before, *self, i as int);
-                    assert(valid(*self));
+                    adjusted_row(before, *self, i as int);
                     assert(window_result(*old(self), *self, id, n, Ok(Action::None)));
                 }
                 Ok(Action::None)

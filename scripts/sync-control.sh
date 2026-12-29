@@ -683,7 +683,7 @@ mkdir -p "$tmp/streams/proofs" "$tmp/streams/src/h2/streams"
 cp crates/ritsu-http-proto/proofs/h2_streams.rs "$tmp/streams/proofs/"
 for rule in burst refill routing progress deadline padding replay retirement epoch ends cut release grant debit adjust \
     exhausted threshold scope force defer remote capacity terminal \
-    lookup unread queued commit slots stop dispatch late settings payment probe index peer wire underflow; do
+    lookup unread queued commit writable suffix preserve slots stop dispatch late settings payment probe index peer wire underflow; do
     file=limits
     diagnostic='postcondition not satisfied'
     case "$rule" in
@@ -714,6 +714,9 @@ for rule in burst refill routing progress deadline padding replay retirement epo
         unread) file=machine; old='self.receive, s.receive.held'; new='self.receive, 0'; expected='deletion(*old(self)' ;;
         queued) file=machine; old='self.queued += n'; new='self.queued += 0'; expected='queued(*old(self)' ;;
         commit) file=machine; old='self.live[i].send, n'; new='self.live[i].send, 0'; expected='committed(*old(self)' ;;
+        writable) file=machine; old='self.send.min(s.send).max(0)'; new='self.send.max(0)'; expected='writable_count(*self,key' ;;
+        suffix) file=machine; old='s.queued -= n;'; new='s.queued -= 0;'; expected='progress(*old(self)' ;;
+        preserve) file=machine; old='rules::release(&mut s.receive, n);'; new='s.ends.local = true; rules::release(&mut s.receive, n);'; expected='consumed(*old(self)' ;;
         slots) file=machine; old='self.controls == 128'; new='self.controls == 129'; expected='quiet(*old(self)' ;;
         stop) file=machine; old='self.cut = Some(last)'; new='self.cut = Some(LAST)'; expected='cut(*final(self)) == r' ;;
         dispatch) file=input; old='return Ok(Action::Trailers(key))'; new='return Ok(Action::Open(key, end))'; expected='header(*old(self)' ;;

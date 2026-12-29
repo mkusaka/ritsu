@@ -14,6 +14,15 @@ and their composition in Verus. The transport must accept exactly the reported
 prefix and nothing on Pending or error. Test the real async and drop paths;
 do not infer callback delivery or progress from a safety proof.
 
+## Driver link obligations
+
+| Property | Functions | Starting evidence | If wrong |
+| --- | --- | --- | --- |
+| A live queued suffix admits exactly the selected debit | `writable`, `commit`, `credit::select` | Separate proofs; trait assumed | A peer can stall a sibling or trigger a failed assertion |
+| Legal append and bounded positions survive short writes | `Codec`, `Batch`, `attempt` | Adapter tested | A peer can induce duplicate bytes or false receipts |
+| One release per shared reservation | `Counter`, `Charge::drop`, `read_chunk` | Local ledger proved; atomics tested | Shared capacity can be exhausted or overbooked |
+| Closed or covered survives unlocking | `Slot`, `send_piece` | Locked steps proved; race tested | A reset can yield false success or strand a sender |
+
 ## Ordered prefix
 
 [Production steps](../crates/ritsu-http/src/h2/output.rs) and the
@@ -91,11 +100,16 @@ for that key and amount. Short writes do not borrow the stream machine.
 chained payload. Success implies the transport accepted precisely the old
 prefix plus this frame and flushed through its end. The client checks a
 single command under the adapter contracts, not general driver execution.
-The [stream proof](http2-proof.md) checks queue and window effects, but
-`writable` promises only the frame cap and zero on stale keys. The driver
-needs a bound by the exact queued suffix and both positive windows to
-prove that its commit cannot fail. A rejected commit still stops at the
-driver's existing invariant check. No proof here covers dispatch fairness,
+The [stream proof](http2-proof.md) now supplies the actual `Streams` and
+`Key` to this root. `loaded` establishes the queued length from an empty
+row. `suffix_step` preserves it and local openness on surviving keys through
+input (including SETTINGS), time, cancellation, grants and other keys' calls.
+`writable` returns the exact minimum of that suffix, 16,384 and both windows
+clamped at zero. `select` calls it directly; gathering requires the full
+piece. The checked assertion follows from the live command invariant, not
+an assumed successful commit. A partial commit restores that invariant.
+The async caller still has to pair a live key with its own command and
+remove it on retirement. No proof here covers dispatch fairness,
 clock progress, application callbacks, allocation failure or unwind.
 
 ## Replay evidence
