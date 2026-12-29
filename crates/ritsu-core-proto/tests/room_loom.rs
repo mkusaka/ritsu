@@ -1,6 +1,9 @@
 //! Targeted stock and cancellation races beyond the generated room histories.
 #![cfg(not(miri))]
-use loom::thread;
+use loom::{
+    sync::atomic::{AtomicUsize, Ordering::SeqCst},
+    thread,
+};
 use ritsu_core_loom::room::{NoRoom, Room};
 use std::{
     future::Future,
@@ -9,15 +12,15 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
+struct Calls(AtomicUsize);
+impl Wake for Calls {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, SeqCst);
+    }
+}
+
 #[test]
 fn closing_while_a_served_waiter_leaves_conserves_its_unit() {
-    use loom::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-    struct Calls(AtomicUsize);
-    impl Wake for Calls {
-        fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, SeqCst);
-        }
-    }
     loom::model(|| {
         let room = Arc::new(Room::with_batch(1, 1, 1));
         assert!(room.try_take_at(0));
@@ -50,6 +53,39 @@ fn closing_while_a_served_waiter_leaves_conserves_its_unit() {
         assert_eq!(room.used(), 0);
         assert!(!room.try_take_at(0));
     });
+}
+
+#[test]
+fn sampling_a_moving_unit_at_maximum_capacity() {
+    exhaustive(|| {
+        let room = Arc::new(Room::with_batch(usize::MAX, 2, 2));
+        assert!(room.try_take(1));
+        room.give_back_at(0).run();
+        let other = room.clone();
+        let moving = thread::spawn(move || {
+            assert!(other.try_take_at(0));
+            other.give_back_at(1).run();
+        });
+        assert!(room.used() <= 1);
+        moving.join().unwrap();
+        assert_eq!(room.used(), 0);
+    });
+}
+
+// Do not inherit a sampling limit from another Loom run.
+fn exhaustive(check: impl Fn() + Send + Sync + 'static) {
+    let mut model = loom::model::Builder::new();
+    model.preemption_bound = None;
+    model.max_permutations = None;
+    model.max_duration = None;
+    model.checkpoint_file = None;
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let runs = count.clone();
+    model.check(move || {
+        check();
+        runs.fetch_add(1, SeqCst);
+    });
+    eprintln!("{} complete executions", count.load(SeqCst));
 }
 
 /// One unit is always free, but it moves: the other thread gives its own back at one part and takes

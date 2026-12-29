@@ -327,9 +327,10 @@ impl Room {
     pub fn used(&self) -> usize {
         let state = self.state.lock().unwrap();
         let stock = self.stock.iter().flat_map(|stock| &stock.parts);
-        let kept: usize = stock.map(|part| (part.look() & UNITS) as usize).sum();
-        // A unit can come back to a part that this has passed, and be collected.
-        self.most.saturating_sub(state.free + kept)
+        // A moving unit can be counted twice. Even the sum of free units can overflow.
+        stock.fold(self.most.saturating_sub(state.free), |used, part| {
+            used.saturating_sub((part.look() & UNITS) as usize)
+        })
     }
 
     /// Take units without waiting. This also fails after the close, and while a call waits whose
