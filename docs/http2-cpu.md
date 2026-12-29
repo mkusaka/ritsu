@@ -150,3 +150,25 @@ Require CPU/reply ≤0.95 on both primary cells and ≤1.03 elsewhere, p99
 ≤1.03 and goodput ≥0.97 everywhere, no errors or new exclusions. Missing
 pairs, a changed client bottleneck or noisy hosts are inconclusive. Publish
 all rows, not just qualifying cells. This is not the native adoption gate.
+
+#### First screen and the repeat
+
+[One ARM host](https://github.com/mkusaka/ritsu/actions/runs/52554815671), seven
+valid pairs per cell. Medians of candidate/control:
+
+| Cell | Goodput | CPU/reply | p99 |
+| --- | ---: | ---: | ---: |
+| HTTP/2 serial, plain / TLS | 1.106 / 1.087 | 0.827 / 0.866 | 0.929 / 0.925 |
+| HTTP/2 cell 9, plain / TLS | 1.000 / 1.000 | 0.898 / 0.873 | 0.996 / 0.995 |
+| HTTP/2 cell 10, plain / TLS | 1.000 / 1.000 | 0.987 / 0.939 | 0.978 / 0.941 |
+| HTTP/1.1 | 1.005 | **1.157** | **1.039** |
+| Echo | 0.980 | **1.113** | **1.047** |
+
+Empty receives fell from 4 to 2 and from 5 to 2 per reply as predicted. The two
+guards miss their limits, so this is **not adopted**. Their single pairs range
+from 0.90 to 1.27 and from 0.89 to 1.18, too wide for one host to decide.
+
+Rule for the repeat, fixed before it runs: four new hosts, the same command with
+`hosts='[1,2,3,4]'`. Take the median of the pairs on each host, then the median
+of the four hosts. The same limits hold. The first host is reported and not
+counted. A guard above 1.03 again rejects this form.
