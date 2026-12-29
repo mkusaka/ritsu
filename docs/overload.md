@@ -117,6 +117,42 @@ EOF could skip timer registration. Departures count clients, not proven timer
 cancellations. The follow-up polls the timer first and adds striped clients
 for the large run; these changes were not used for the tables.
 
+## CPU rehearsal, 29 December 2026
+
+[Free x64 job](https://github.com/mkusaka/ritsu/actions/runs/52467997242),
+`351e2af9`, EPYC 7763, server CPU 0 and dispatcher CPU 2. All nine valid.
+40,267 iterations took 50.012 / 50.086 / 50.265 µs at startup in arm order.
+Worker utilization was at least 99.98% in every high window. Across windows
+and streams the worst dispatcher CPU was 8.54% (rounded up), p99 launch lag
+3.70 ms and maximum lag 4.10 ms (upper bounds). All scheduled outcomes
+accounted for. The 80 µs sleep allowance batches arrivals; scheduled wait
+includes that delay, not just time inside the runtime.
+
+C and goodput are flood requests/s, refused cost is mean ns, wait and
+successful completion tails are ms, recovery is seconds. Probe shows
+successes out of 1,000 and successful p99 ms. The rest were refused.
+
+| Arm (C) | Load | Goodput | Busy | Refused ns | Wait p99 | End p99 / p99.9 | Probe ok / p99 | Recovery |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| new (19849) | 1.2 | 19807.45 | 80231 | 315 | 3.24 | 3.29 / 4.86 | 397 / 3.47 | 3 |
+| new | 2 | 19867.15 | 396617 | 190 | 3.27 | 3.32 / 3.47 | 347 / 3.31 | 2 |
+| new | 10 | 19870.90 | 3572382 | 125 | 3.31 | 3.36 / 3.55 | 6 / 3.41 | 2 |
+| present (19787) | 1.2 | 19765.40 | 79572 | 145 | 3.25 | 3.30 / 3.43 | 527 / 3.35 | 2 |
+| present | 2 | 19798.55 | 395509 | 95 | 3.28 | 3.33 / 3.49 | 340 / 3.35 | 2 |
+| present | 10 | 19754.75 | 3562305 | 59 | 3.37 | 3.42 / 5.21 | 3 / 5.03 | 4 |
+| Tokio (19825) | 1.2 | 19702.90 | 81742 | 110 | 4.70 | 4.75 / 6.48 | 993 / 4.75 | 2 |
+| Tokio | 2 | 19787.35 | 397253 | 65 | 4.73 | 4.78 / 4.84 | 957 / 4.78 | 3 |
+| Tokio | 10 | 19808.40 | 3568832 | 39 | 4.77 | 4.82 / 4.90 | 1 / 4.59 | 2 |
+
+At 10 C all held goodput (100.11%, 99.84%, 99.92% of C), but almost
+no probe traffic got through. Every pre-load probe succeeded (500/500 per
+trial). Even the best 10 C result was only 6/1000. Probe p99 there is just
+the maximum of one to six replies. Periodic arrivals can align with batching
+and slot release, and both streams share a dispatcher. This shows no reliable
+protection from the flood in this schedule, not relative client fairness or
+starvation probability. Neither refusal timing nor throughput includes TCP.
+Recovery concerns successful latency, not restoration of every client's share.
+
 ## Reproducing the run
 
 On Linux with Python 3.11+, from the repository root:
@@ -127,6 +163,10 @@ cargo +1.101.0 build --locked --manifest-path perf/baseline/Cargo.toml --release
 OVERLOAD_BIN=perf/baseline/target/release/overload python3 perf/multicore/test_overload.py
 python3 perf/multicore/overload.py --workers 1 --out overload.jsonl
 ```
+
+For the CPU load add `--cpu` to the last command (use a fresh output path),
+or set `only=cpu` in the x64 workflow below. CPU JSON rows include `work_ns`,
+`iterations`, per-window `worker` and `probe` instead of storm and memory data.
 
 For the free workflow use `prototype.yml` with `groups=["overload"]`,
 `hosts=[1]`, `checks=false`, `rounds=1`, `workers=1` on `ubuntu-24.04`
