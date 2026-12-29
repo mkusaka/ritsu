@@ -45,3 +45,6 @@ required-features = ["http"]
 [[test]]
 name = "rhythm"
 required-features = ["test-clock"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }

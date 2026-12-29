@@ -101,7 +101,7 @@ SUITES = {
     "fuzz": {"group": "fuzz", "builds": ["fuzz"], "minutes": 3.6},
     "autobahn": {"group": "autobahn", "watches": ["crates/ritsu-ws/", "crates/ritsu-http-proto/"], "minutes": 0.8},
     "duplex": {"group": "duplex", "watches": [
-        "crates/ritsu-tls/src/transport.rs", "crates/ritsu-tls/src/stream.rs", "crates/ritsu-tls/src/wire.rs",
+        "crates/ritsu-tls/src/transport.rs", "crates/ritsu-tls/src/stream.rs", "crates/ritsu-tls/src/stream/", "crates/ritsu-tls/src/wire.rs",
         "crates/ritsu-tls/tests/duplex.rs", "crates/ritsu-tls/tests/rhythm.rs"], "minutes": 6.5},
     "worker-tcp": {"group": "worker-tcp", "watches": ["perf/src/bin/worker_tcp.rs", "crates/ritsu/src/io/parked.rs"], "minutes": 3.5},
     # A development compiler. New dependencies break it, not new code.

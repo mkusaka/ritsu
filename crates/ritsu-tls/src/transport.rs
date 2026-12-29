@@ -9,7 +9,6 @@ use std::{
     future::poll_fn,
     io,
     sync::{Arc, Mutex},
-    task::{Context, Poll, Waker},
     time::Duration,
 };
 
@@ -115,119 +114,9 @@ impl<S> fmt::Debug for UnsplitHalf<S> {
     }
 }
 
-struct Home<S> {
-    /// Absent while one side uses it.
-    stream: Option<S>,
-    /// The side that was waiting when the stream was last returned.
-    next: Option<usize>,
-    waiting: [Option<Waker>; 2],
-    /// Woken when another side begins to wait for the stream in use.
-    holder: Option<Waker>,
-    /// Completed reads. A peer that sends has probably received as well.
-    reads: u64,
-    /// A blocked write waiting for the next completed read.
-    paused: Option<Waker>,
-}
-
-fn wake(waker: Option<Waker>) {
-    if let Some(waker) = waker {
-        waker.wake();
-    }
-}
-
-/// A place in the queue, left on drop.
-struct Turn<'a, S> {
-    home: &'a Mutex<Home<S>>,
-    side: usize,
-}
-
-impl<S> Turn<'_, S> {
-    fn poll(&self, cx: &mut Context<'_>) -> Poll<S> {
-        let mut home = self.home.lock().unwrap();
-        if home.next.is_none_or(|next| next == self.side) {
-            if let Some(stream) = home.stream.take() {
-                home.next = None;
-                let old = home.waiting[self.side].take();
-                drop(home);
-                drop(old);
-                return Poll::Ready(stream);
-            }
-        }
-        let old = home.waiting[self.side].replace(cx.waker().clone());
-        let holder = home.holder.take();
-        drop(home);
-        drop(old);
-        wake(holder);
-        Poll::Pending
-    }
-}
-
-impl<S> Drop for Turn<'_, S> {
-    fn drop(&mut self) {
-        let mut home = self.home.lock().unwrap();
-        let old = home.waiting[self.side].take();
-        // Pass on a turn that will not be used.
-        let other = (home.next == Some(self.side)).then(|| {
-            home.next = None;
-            home.waiting[1 - self.side].take()
-        });
-        drop(home);
-        drop(old);
-        wake(other.flatten());
-    }
-}
-
-/// Exclusive use of the stream, which returns home on drop.
-struct Loan<'a, S> {
-    home: &'a Mutex<Home<S>>,
-    side: usize,
-    stream: Option<S>,
-}
-
-impl<S> Drop for Loan<'_, S> {
-    fn drop(&mut self) {
-        let mut home = self.home.lock().unwrap();
-        home.stream = self.stream.take();
-        let old = home.holder.take();
-        let other = home.waiting[1 - self.side].take();
-        home.next = other.is_some().then_some(1 - self.side);
-        drop(home);
-        drop(old);
-        wake(other);
-    }
-}
-
-/// Wait until a read completes after this many.
-async fn next_read<S>(home: &Mutex<Home<S>>, seen: u64) {
-    poll_fn(|cx| {
-        let mut home = home.lock().unwrap();
-        if home.reads != seen {
-            return Poll::Ready(());
-        }
-        let old = home.paused.replace(cx.waker().clone());
-        drop(home);
-        drop(old);
-        Poll::Pending
-    })
-    .await
-}
-
-impl<S> Loan<'_, S> {
-    /// Wait until the other side waits for the stream.
-    async fn wanted(home: &Mutex<Home<S>>, side: usize) {
-        poll_fn(|cx| {
-            let mut home = home.lock().unwrap();
-            if home.waiting[1 - side].is_some() {
-                return Poll::Ready(());
-            }
-            let old = home.holder.replace(cx.waker().clone());
-            drop(home);
-            drop(old);
-            Poll::Pending
-        })
-        .await
-    }
-}
+#[path = "stream/loan.rs"]
+mod loan;
+use loan::{next_read, read_done, Home, Loan, Turn};
 
 enum Operation<'a> {
     Read(&'a mut [u8]),
@@ -280,11 +169,7 @@ impl<S: AsyncRead + AsyncWrite> UnsplitHalf<S> {
             if let Some(result) = race(attempt, interruption).await {
                 drop(loan);
                 if side == READ {
-                    let mut home = home.lock().unwrap();
-                    home.reads = home.reads.wrapping_add(1);
-                    let paused = home.paused.take();
-                    drop(home);
-                    wake(paused);
+                    read_done(home);
                 }
                 return result;
             }

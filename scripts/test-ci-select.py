@@ -95,7 +95,10 @@ class Table(unittest.TestCase):
         # A proof and a benchmark include this file.
         self.check(http | VERIFIED | {"comparison", "autobahn"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
         self.check(http | {"autobahn"}, edit=["crates/ritsu-ws/src/session.rs"])
-        self.check(WHOLE | STRESS | DEMO | {"duplex", "fuzz"}, edit=["crates/ritsu-tls/src/wire.rs"])
+        tls = WHOLE | STRESS | DEMO | {"duplex", "fuzz"}
+        self.check(tls, edit=["crates/ritsu-tls/src/wire.rs"])
+        self.check(tls | VERIFIED, edit=["crates/ritsu-tls/src/stream/steps.rs"])
+        self.check(tls | {"models"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
 
     def test_runtime(self):
         self.check(RITSU | VERIFIED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
