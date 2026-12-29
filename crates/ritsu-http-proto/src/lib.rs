@@ -15,7 +15,9 @@ macro_rules! framing {
 mod framing;
 
 mod body;
+mod collect;
 mod date;
+mod declared;
 mod encode;
 mod field_line;
 pub mod h2;

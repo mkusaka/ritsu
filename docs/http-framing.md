@@ -12,8 +12,8 @@ Allocator capacity and clock behavior are not Verus claims.
 
 | Property | Production functions | Evidence and open work (obstacle → next step) | Peer impact |
 | --- | --- | --- | --- |
-| Exactly one RFC 9112 §6 length rule; reject CL+TE, unequal lengths, unknown or repeated codings | `request_framing`, `response_framing`, `declared_framing`, `content_length` | Proved `boundary`, `consistent`, `coding_step` and numeric fold; tested from bytes. **Open:** the proof clients receive flattened lists, not packed entries → prove `Entries::split` preserves order and covers each entry, then connect comma splitting and case folding to the folds. | Smuggle a second request or misattribute a response |
-| Reject bare CR/LF, obs-fold and whitespace before the colon | `scan_line`, `push_header`, `Incoming::push` | Proved line transitions and `field_colon` on collected bytes. **Open:** internal name whitespace relies on `is_token` → prove its entire alphabet check and connect the slice to `Incoming::push`. | Hide a framing field |
+| Exactly one RFC 9112 §6 length rule; reject CL+TE, unequal lengths, unknown or repeated codings | `request_framing`, `response_framing`, `declared_framing`, `content_length` | Proved on packed entries through `declared`, including normalization and the last raw field in `collected_decision`. Version and method/status selection are source checked. **Open:** full head-to-record correspondence across calls. | Smuggle a second request or misattribute a response |
+| Reject bare CR/LF, obs-fold and whitespace before the colon | `scan_line`, `push_header`, `Incoming::push` | Proved line transitions, first colon and field count, nonempty token alphabet, text validation, trimming and installation of a collected line. `collect::push` preserves every prior entry. | Hide a framing field |
 | Same end and untouched suffix for every split | `Head::read_head`, `ChunkedDecoder::decode`, `step`, `BodyDecoder::decode` | Proved one line, body window and chunk witnesses; tested messages. **Open:** buffer reset and error latching cross calls → induct on consumed bytes with pending CR, remaining data, terminal and failed states. | Consume the next message or replay payload as a head |
 | No chunk overflow; bounded extensions and trailers | `chunk_prefix`, `chunk_size`, `extension_total`, `step` | Proved numeric and checked-add bounds; tested limits. **Open:** quoted escapes and trailer counters live outside those folds → prove extension cursor progress and a debit for every trailer byte including CRLF. | Truncate a body or exhaust resources |
 | No panic; bounded retention | `read_head`, `Incoming::target`, `head_size`, `Incoming::push`, `step` | Tested; scanner preconditions assumed. **Open:** packed offsets include metadata and reservation estimates precede parsing → relate offsets to wire totals at each open/truncate and bound reservation separately from accepted bytes. | Stop service or force excessive allocation |
@@ -82,8 +82,8 @@ and bounded body consumer call these functions directly.
   The shared transition classifies a valid inner coding followed by
   chunked as unsupported and rejects any token following chunked.
   The list client checks that only one valid plain chunked token can
-  be accepted. Field iteration, trimming, token validity and ASCII
-  case folding remain trusted. Responses that
+  be accepted. The packed cursor, comma iteration, trimming, token validity and ASCII
+  case folding are now checked on production slices. Responses that
   deliberately omit a body bypass these decisions.
 * The field-value byte test excludes CR and LF. It is also applied to
   the encoder's optional Connection value before writing any output.
@@ -139,10 +139,26 @@ length client accepts a nonempty list only when every trimmed field is
 the same bounded decimal. On error it identifies the first malformed
 or conflicting item and proves every earlier item valid and equal.
 The coding client can accept only a single case-insensitive chunked
-token. The [source check](../scripts/http-fields.py) guards the two
-parser loops and rejects changes to field iteration, comparison, version
-handling and numeric radix. The loops assume correct field splitting,
-trimming and token classification. The clients do not parse raw TCP data.
+token. The [source check](../scripts/http-fields.py) guards the calls from
+request and response framing, including the version and response exceptions.
+The [production loops](../crates/ritsu-http-proto/src/declared.rs) now have
+separate executable contracts. `Items::next` removes precisely one trimmed
+item from the remaining list, including leading, adjacent and trailing empty
+items. `content_length` maintains agreement for every processed item.
+`declared` accepts chunked only for one matching item, no lengths and a
+non-legacy version. Controls change the radix, comparison, comma, token
+check and transfer-presence flag.
+
+### From a collected line to the decision
+
+`collect::push` starts with any valid packed prefix, a 12-byte open slot and
+one complete line. On success the old sequence gains exactly its token name
+and trimmed value, in order. `record` checks the three stored lengths and
+`append_fields` proves by induction that adding an entry does not change
+any preceding one. `collected_decision` passes the resulting bytes directly
+to `declared`. The private prefix is three little-endian u32 lengths, not
+part of the protocol. `Entries::split` requires valid storage, not trusted
+peer-supplied offsets. Header editing by applications is not verified here.
 
 ### Composed field decision
 

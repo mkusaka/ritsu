@@ -1,15 +1,14 @@
 //! Incremental message heads and the framing rules of RFC 9112 section 6.
 use super::{
-    framing::{
-        boundary, coding_step, consistent, head_line, head_part, is_text, line_byte, number,
-        Boundary, Coding, HeadPart, LineStep,
-    },
-    headers::{is_token, trim, Incoming},
+    framing::{head_line, head_part, is_text, line_byte, HeadPart, LineStep},
+    headers::Incoming,
     message::{split_absolute, valid_target},
     packed::head_size,
     Headers, InvalidHeader, Method, RequestHead, ResponseHead, Status, Version,
 };
 use std::{fmt, net::Ipv6Addr};
+#[cfg(verus_only)]
+use vstd::prelude::*;
 
 /// Bounds on everything a peer can make a parser retain or skip. A line
 /// excludes its CRLF. Totals include every byte on the wire.
@@ -49,6 +48,7 @@ impl Default for Limits {
 /// one of these, so the connection must not be reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(verus_only, verus_verify)]
 pub enum ParseError {
     /// CR without a following LF.
     BareCr,
@@ -187,15 +187,7 @@ pub(super) fn field_byte(
 
 /// Accept the collected header or trailer line and return its name.
 pub(super) fn push_header(incoming: &mut Incoming, limit: usize) -> Result<&[u8], ParseError> {
-    use super::field_line::{field_colon, FieldError};
-    let colon =
-        field_colon(incoming.line(), incoming.fields(), limit).map_err(|error| match error {
-            FieldError::Fold => ParseError::ObsoleteFold,
-            FieldError::MissingColon => ParseError::InvalidHeaderName,
-            FieldError::Space => ParseError::WhitespaceBeforeColon,
-            FieldError::Limit => ParseError::TooManyHeaders,
-        })?;
-    incoming.push(colon).map_err(Into::into)
+    incoming.push(limit)
 }
 
 /// State shared by both message directions. T is the parsed start line.
@@ -465,6 +457,7 @@ fn check_host(target: &str, version: Version, headers: &Headers) -> Result<(), P
 
 /// How the end of a body is found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
 pub enum Framing {
     /// Exactly this many bytes. Zero also means no body.
     Length(u64),
@@ -490,48 +483,7 @@ pub fn response_framing(method: &Method, head: &ResponseHead) -> Result<Framing,
 }
 
 fn declared_framing(version: Version, headers: &Headers) -> Result<Option<Framing>, ParseError> {
-    let length = content_length(headers)?;
-    match boundary(
-        length,
-        headers.contains("transfer-encoding"),
-        version == Version::Http10,
-    ) {
-        Boundary::Plain => return Ok(length.map(Framing::Length)),
-        Boundary::Ambiguous => return Err(ParseError::AmbiguousLength),
-        Boundary::InvalidVersion => return Err(ParseError::InvalidTransferEncoding),
-        Boundary::CheckCoding => (),
-    }
-    let mut state = Coding::Start;
-    for value in headers.get_all("transfer-encoding") {
-        for token in value.split(|&b| b == b',').map(trim) {
-            let chunked = token.eq_ignore_ascii_case(b"chunked");
-            state = coding_step(state, chunked || is_token(token), chunked);
-            if matches!(state, Coding::Invalid) {
-                return Err(ParseError::InvalidTransferEncoding);
-            }
-        }
-    }
-    match state {
-        Coding::Chunked => Ok(Some(Framing::Chunked)),
-        Coding::Unsupported => Err(ParseError::UnsupportedTransferEncoding),
-        _ => Err(ParseError::InvalidTransferEncoding),
-    }
-}
-
-/// Identical repeated values collapse. Any difference is an error.
-fn content_length(headers: &Headers) -> Result<Option<u64>, ParseError> {
-    let mut length = None;
-    for value in headers
-        .get_all("content-length")
-        .flat_map(|value| value.split(|&b| b == b','))
-    {
-        let value = number(trim(value), 10).ok_or(ParseError::InvalidContentLength)?;
-        if !consistent(length, value) {
-            return Err(ParseError::ConflictingContentLength);
-        }
-        length = Some(value);
-    }
-    Ok(length)
+    super::declared::declared(headers.raw(), version == Version::Http10)
 }
 
 #[cfg(test)]

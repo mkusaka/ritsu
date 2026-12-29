@@ -1,7 +1,7 @@
 //! Ordered header fields that cannot contain a line break.
 pub use super::packed::is_token;
 pub(crate) use super::packed::trim;
-use super::packed::{matches_name, prefix, trimmed, Entries, PREFIX};
+use super::packed::{matches_name, prefix, Entries, PREFIX};
 use std::fmt;
 
 /// Why a header field was refused.
@@ -110,7 +110,7 @@ impl Headers {
             return Err(InvalidHeader::Name);
         }
         let value = trim(value.as_ref());
-        if !value.iter().all(|&b| super::framing::is_text(b)) {
+        if !super::collect::valid_value(value) {
             return Err(InvalidHeader::Value);
         }
         let size = PREFIX + name.len() + value.len();
@@ -307,32 +307,16 @@ impl Incoming {
         self.line = self.headers.text.len();
     }
 
-    /// Turn the current line into a field. Its colon is at this position and
-    /// the limit is the largest number of fields.
-    pub fn push(&mut self, colon: usize) -> Result<&[u8], InvalidHeader> {
-        let line = &self.headers.text[self.line..];
-        let name = &line[..colon];
-        let (value, blank) = trimmed(&line[colon + 1..]);
-        if !is_token(name) {
-            return Err(InvalidHeader::Name);
-        }
-        if !value.iter().all(|&b| super::framing::is_text(b)) {
-            return Err(InvalidHeader::Value);
-        }
-        // Drop the space behind the value, so that it ends the entry.
-        let start = self.headers.end;
-        let size = PREFIX + line.len() - blank;
-        let prefix = prefix(size, colon, value.len()).ok_or(InvalidHeader::Value)?;
-        self.headers.text[start..start + PREFIX].copy_from_slice(&prefix);
-        self.headers.text.truncate(start + size);
-        self.headers.end = start + size;
-        self.fields += 1;
-        self.open();
-        Ok(&self.headers.text[start + PREFIX..start + PREFIX + colon])
-    }
-
-    pub fn fields(&self) -> usize {
-        self.fields
+    /// Turn the current line into a field and begin the next one.
+    pub fn push(&mut self, limit: usize) -> Result<&[u8], super::parse::ParseError> {
+        let name = super::collect::push(
+            &mut self.headers.text,
+            &mut self.headers.end,
+            &mut self.fields,
+            limit,
+        )?;
+        self.line = self.headers.end + PREFIX;
+        Ok(name)
     }
 
     /// Drop the unused end of the buffer after the last field.

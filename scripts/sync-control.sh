@@ -342,7 +342,7 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     "$tmp/chunk-prefix"
 fi
 cp crates/ritsu-http-proto/proofs/framing.rs "$tmp/http/proofs/"
-cp crates/ritsu-http-proto/src/plain.rs "$tmp/http/src/"
+cp crates/ritsu-http-proto/src/{plain,packed,collect,declared,headers,field_line,message,parse}.rs "$tmp/http/src/"
 http_control() {
     local name=$1 change=$2 expected=$3
     sed "$change" crates/ritsu-http-proto/src/framing.rs >"$tmp/http/src/framing.rs"
@@ -768,6 +768,26 @@ packed_control 'self.0 = &input[n..]' 'self.0 = input' 'postcondition not satisf
 packed_control "b'~'" "b':'" 'postcondition not satisfied'
 packed_control 'fold(a[i]) != fold(b[i])' 'a[i] != b[i]' 'postcondition not satisfied'
 packed_control '(n / 256 % 256)' '(n / 512 % 256)' 'postcondition not satisfied'
+
+cp "$proto/src/"{plain,packed}.rs "$tmp/http/src/"
+http_parser_control() {
+    local src=$1 diagnostic=$4
+    python3 scripts/mutate.py "$proto/src/$src.rs" "$tmp/http/src/$src.rs" "$2" "$3"
+    if "$verus" "$tmp/http/proofs/framing.rs" --verify-only-module "$src" >"$tmp/log" 2>&1 ||
+        ! grep -Fq "$diagnostic" "$tmp/log" || ! grep -Fq "$src.rs:" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp "$proto/src/$src.rs" "$tmp/http/src/"
+    echo "Rejected HTTP/1 $src mutation: $2"
+}
+http_parser_control declared 'number(item, 10)' 'number(item, 16)' 'postcondition not satisfied'
+http_parser_control declared '!consistent(length, value)' 'false' 'assertion failed'
+http_parser_control declared 'chunked || is_token(item)' 'true' 'postcondition not satisfied'
+http_parser_control declared 'boundary(length, next.is_some(), legacy)' 'boundary(length, false, legacy)' 'postcondition not satisfied'
+http_parser_control declared "s[i] != b','" "s[i] != b';'" 'assertion failed'
+http_parser_control collect '!is_token(key)' 'false' 'assertion failed'
+http_parser_control collect '*count += 1' '*count += 0' 'assertion failed'
 
 # HTTP/1 field structure and serialization.
 cp crates/ritsu-http-proto/proofs/field_line.rs "$tmp/http/proofs/"
