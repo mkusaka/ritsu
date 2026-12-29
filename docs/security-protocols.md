@@ -99,7 +99,7 @@ Tests are in [streams](../crates/ritsu-http-proto/src/h2/streams/tests.rs),
 | MadeYouReset ([VU#767506](https://kb.cert.org/vuls/id/767506), CVE-2025-8671) | Covered | Resets by the server for errors of the peer have their own 64 per second. Same test. D1, D2 |
 | CONTINUATION flood ([VU#421644](https://kb.cert.org/vuls/id/421644)) | Covered | 16 frames, 64 KiB, 10 s. `continuation_limits_and_deadlines` |
 | Data dribble and zero windows ([CVE-2019-9511](https://kb.cert.org/vuls/id/605641), CVE-2019-9517, [CVE-2023-43622](https://httpd.apache.org/security/vulnerabilities_24.html)) | Covered | 64 KiB queued per stream, 1 MiB in all, 30 s without progress. `stalled_stream_sibling_connection_and_socket`. D5, D6 |
-| Ping flood (CVE-2019-9512) | Covered | 16 per second, 128 waiting control frames. `resets_ack_and_control_budgets`. D4 |
+| Ping flood (CVE-2019-9512) | Covered | 16/s plus one request per nonempty DATA batch charged to the shared 4096/s bucket, 128 waiting controls. `bdp_payload_and_grants_cannot_mint_probes`, D4 |
 | Priority loop (CVE-2019-9513) | Covered | No tree, 256 per second. `priority_ids_and_active_bound` |
 | Reset flood by invalid requests (CVE-2019-9514) | Covered | As MadeYouReset |
 | Settings flood and window churn (CVE-2019-9515, [CVE-2026-78669](https://pkg.go.dev/vuln/GO-2026-6611)) | Covered | 8 per second over at most 100 streams. `charged_events_share_their_wire_buckets` |

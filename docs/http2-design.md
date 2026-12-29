@@ -176,6 +176,29 @@ join, **not** on removal from this table. Never reuse a connection epoch
 while a command can still arrive. No push means neither reserved state is
 reachable. Skipped IDs and all retired IDs receive §5.1 minimal processing.
 
+### Skipped IDs
+
+[RFC 9113 §5.1.1](https://www.rfc-editor.org/rfc/rfc9113#section-5.1.1)
+requires increasing new IDs and a connection PROTOCOL_ERROR for an unexpected
+identifier. But opening 5 immediately closes idle 3. We interpret HEADERS on
+3 as a frame on a known closed stream, not an idle-to-open transition:
+[§5.1](https://www.rfc-editor.org/rfc/rfc9113#section-5.1) explicitly permits
+minimal processing for *all* closed streams. Decode for HPACK, never dispatch
+3. Even IDs remain unexpected. Rejecting every absent lower ID would also
+reject trailers in flight after a local reset, where discard is mandatory.
+
+[h2spec v2.6.0](https://github.com/summerwind/h2spec/blob/v2.6.0/http2/5_1_1_stream_identifiers.go)
+expects the stricter reading. `skipped_id_is_closed_not_a_second_request`
+sends the preface, empty SETTINGS and two END_HEADERS|END_STREAM HEADERS
+(5 then 3, each `82 86 84 01 01 78`). [h2 0.4.21](https://github.com/hyperium/h2/blob/v0.4.21/src/proto/streams/recv.rs#L134-L148)
+and [Go 1.27.3](https://github.com/golang/go/blob/go1.27.3/src/net/http/internal/http2/server.go#L1901)
+returned GOAWAY(5, PROTOCOL_ERROR) on those bytes (Go tested separately with
+`net/http` unencrypted HTTP/2 on loopback). Ritsu replies only on 5, then
+GOAWAY(5, NO_ERROR) on test shutdown. Keep `http2/5.1.1/2` on the exact
+exception list; this is a deliberate difference, not peer agreement.
+
+### Field blocks and stream accounting
+
 `receive` decodes the complete field block with one HPACK decoder even after
 `stop` or refusal. It returns `(action, fields)`; only Open and Trailers carry
 fields. A valid classic CONNECT gives NotImplemented: send 501 and do not
@@ -226,7 +249,7 @@ Test exactly at the limit, one beyond, and refill with a virtual clock.
 | Rapid reset | Advertise 100 concurrent streams; 64 peer resets/s and separately 64 locally generated error resets/s, independent of live count | Alternate open/reset with one live stream, also reset after dispatch. Stop at 65, no orphan or permit refund before cleanup |
 | CONTINUATION flood | Per block 16 continuations including empty, 64 KiB encoded, absolute 10 s from first header, including rejected streams | Empty 17th, byte trickle and oversized final fragment close; interleaved PING is PROTOCOL_ERROR |
 | HPACK expansion | 4096-byte dynamic table; 100 fields, 8 KiB per name+value, 64 KiB decoded head, 8 KiB trailers, count name+value+32 per occurrence; 10 octets per integer | Repeat one large indexed field, overflow a length, split Huffman padding. Bound before copy; close on budget rather than skip compressed bytes and reuse context |
-| PING | 16 frames/s including ACKs; no reply to ACK | Echo 8 bytes once per request, then flood ACKs; output stays bounded |
+| PING | One request after nonempty response DATA uses the shared tiny budget; otherwise 16/s including ACKs; no reply to ACK | Echo 8 bytes once per request, then flood ACKs; output stays bounded |
 | SETTINGS | 8 frames/s including ACKs, 32 entries/frame including repeats, 10 s for our ACK | Toggle initial window, send unknown duplicates and withhold ACK. Check ordered changes, one ACK per non-ACK, SETTINGS_TIMEOUT |
 | Tiny control bursts | 4096 empty non-final DATA, empty DATA on closed streams, GOAWAY, unknown frames or sub-256-byte window grants/s combined | Flood one-byte grants beside a large download. Bound turns and close on excess without building a queue of DATA frames |
 | Slow windows or TCP | 64 KiB queued response/stream, 1 MiB total, 128 pending control frames. 30 s without write progress or below 240 B/s after 30 s grace | Freeze one stream then trickle single-byte grants; sibling finishes, stalled stream cancels. Freeze connection credit or socket: close within bound |
@@ -273,12 +296,28 @@ Burst sizes, timing and window deltas are test inputs, not observed frequencies.
   boundary case, not a claimed default. [gRPC-Go v1.67.1](https://github.com/grpc/grpc-go/blob/v1.67.1/internal/transport/http2_client.go#L1141-L1195)
   can grow the connection window then change INITIAL_WINDOW_SIZE. The replay
   isolates those events: only the second unblocks a stream short of credit.
-- **BDP probes.** The same client can flush connection credit before a PING.
-  Its [estimator](https://github.com/grpc/grpc-go/blob/v1.67.1/internal/transport/bdp_estimator.go#L81-L138)
-  can sample again after an ACK. With 100-byte chunks and each ACK back before
-  the next chunk, 19 probes 63 ms apart pass; at 10 ms the 19th closes the
-  connection (16 + 2.88 tokens). This is a compatibility risk, not a measured
-  client trace. The payload and a preceding grant are not authentication.
+- **BDP probes.** With dynamic windows, [gRPC-Go v1.75.0](https://github.com/grpc/grpc-go/blob/v1.75.0/internal/transport/http2_client.go#L1169-L1202)
+  starts a sample on the first DATA (even empty), returns outstanding connection
+  credit before PING `02 04 10 10 09 0e 07 07`, and adds subsequent DATA lengths
+  until the matching ACK. No minimum interval. The [estimator](https://github.com/grpc/grpc-go/blob/v1.75.0/internal/transport/bdp_estimator.go)
+  starts at 65,535 bytes. At ≥0.66 times the estimate and a tied or new peak
+  bandwidth (sample / 1.5 smoothed RTTs), grow to twice the sample, capped at
+  16 MiB. Growth sends connection credit and INITIAL_WINDOW_SIZE; sampling
+  stops at the cap. [Normal credit](https://github.com/grpc/grpc-go/blob/v1.75.0/internal/transport/flowcontrol.go)
+  returns at a quarter window, on receipt for the connection and read for the stream.
+
+  Replay 100-byte responses in chunks on one stream, read each chunk and return
+  each ACK before the next DATA. No growth; stream grants are 16,400 bytes.
+  At 10 ms spacing the old 16/s bucket closed on probe 19 (16 + 2.88 tokens).
+  Now committing nonempty DATA sets one bit. The next non-ACK PING clears it
+  and pays the shared 4096/s tiny-control bucket instead. No accumulation,
+  payload match or trust in peer grants. At 1, 10 and 63 ms, 2,049 pairs pass.
+  At 1 ms this spends 2,000/s, leaving 2,096/s. With no refill, 2,048 pairs
+  fit and the next 100-byte grant closes: a sufficiently fast correct client
+  can still hit the limit. Without DATA, request 17 still closes even with
+  matching grants; ACKs always cost a regular token. Even with continuous
+  DATA, at most 4,096 extra probes/s (one second of burst) and 128 outstanding
+  controls. These are synthetic schedules, not throughput measurements.
 - **Upload end.** [Go](https://github.com/golang/net/blob/v0.33.0/http2/transport.go#L2015-L2023)
   and [hyper](https://github.com/hyperium/hyper/blob/v1.13.1/src/proto/h2/mod.rs#L283-L289)
   can end with empty DATA. It delivers one end and permits the reply.

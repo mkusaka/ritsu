@@ -129,6 +129,7 @@ pub struct Streams {
     now: u64,
     awaiting: Option<u64>,
     controls: u8,
+    probe: bool,
     queued: u32,
     download: Progress,
     transport: Option<Progress>,
@@ -159,6 +160,7 @@ impl Streams {
             now: 0,
             awaiting: None,
             controls: 0,
+            probe: false,
             queued: 0,
             download: Progress::default(),
             transport: None,
@@ -363,6 +365,7 @@ impl Streams {
         {
             return false;
         }
+        self.probe |= n != 0;
         s.queued -= n;
         self.queued -= n;
         s.download.record(self.now, n);
