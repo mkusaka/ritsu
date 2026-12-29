@@ -12,7 +12,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    task::{ready, Context, Poll, Wake, Waker},
+    task::{ready, Context, Poll, Waker},
 };
 
 /// Unprocessed input and its source.
@@ -102,47 +102,10 @@ async fn perform<W: AsyncWrite>(mut io: W, buffer: Vec<u8>, task: Task) -> Done<
     Done { io, buffer, result }
 }
 
-/// Which half polls. Both may wait for the same send.
-#[derive(Clone, Copy)]
-pub(crate) enum Side {
-    Read,
-    Write,
-}
-
-/// The wakers of both halves. Waking one half is not enough, since it may
-/// have stopped polling.
-#[derive(Default)]
-struct Wakers {
-    sides: Mutex<[Option<Waker>; 2]>,
-    /// The operation was woken since it was last polled.
-    woken: AtomicBool,
-}
-
-impl Wakers {
-    fn register(&self, side: Side, waker: &Waker) {
-        let waker = waker.clone();
-        let old = self.sides.lock().unwrap()[side as usize].replace(waker);
-        drop(old);
-    }
-    /// The operation is over. This side is running and needs no waker, but
-    /// the other one may wait for it too.
-    fn finish(&self, side: Side) {
-        let own = self.sides.lock().unwrap()[side as usize].take();
-        drop(own);
-        self.wake_all();
-    }
-    fn wake_all(&self) {
-        let wakers = std::mem::take(&mut *self.sides.lock().unwrap());
-        wakers.into_iter().flatten().for_each(Waker::wake);
-    }
-}
-
-impl Wake for Wakers {
-    fn wake(self: Arc<Self>) {
-        self.woken.store(true, Ordering::Release);
-        self.wake_all();
-    }
-}
+#[path = "stream/wakers.rs"]
+mod wakers;
+pub(crate) use wakers::Side;
+use wakers::Wakers;
 
 enum Slot<W> {
     Idle(W),
@@ -186,7 +149,7 @@ impl<W: AsyncWrite + 'static> Sender<W> {
 
     /// The operation in progress wants to be polled.
     pub(crate) fn is_woken(&self) -> bool {
-        self.wakers.woken.load(Ordering::Acquire)
+        self.wakers.is_woken()
     }
 
     /// Finish the operation in progress, if any. A failure is kept for
@@ -194,7 +157,6 @@ impl<W: AsyncWrite + 'static> Sender<W> {
     pub(crate) fn poll_idle(&mut self, cx: &mut Context<'_>, side: Side) -> Poll<()> {
         if let Slot::Busy(operation) = &mut self.slot {
             self.wakers.register(side, cx.waker());
-            self.wakers.woken.store(false, Ordering::Release);
             let waker = Waker::from(self.wakers.clone());
             let mut done = ready!(operation.as_mut().poll(&mut Context::from_waker(&waker)));
             self.slot = Slot::Idle(done.io);
