@@ -1180,7 +1180,7 @@ def main():
     global WORKERS, PACED_WINDOW
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("group", choices=["counts", "micro", "overload", "capacity", *SOCKETS, "plan", "report", "tighten",
-                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare"])
+                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare", "h1cost"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
     parser.add_argument("--rounds", type=int, default=5)
@@ -1196,6 +1196,9 @@ def main():
     if unknown:
         parser.error(f"unknown runtimes: {', '.join(sorted(unknown))}")
     WORKERS, PACED_WINDOW = options.workers, options.window
+    if options.group == "h1cost":
+        import h1cost
+        return h1cost.main(options.rounds)
     if options.group == "overload":
         from multicore.overload import rehearse
         return rehearse(options, RUST)
