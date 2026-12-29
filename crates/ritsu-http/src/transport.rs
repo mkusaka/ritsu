@@ -188,9 +188,10 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         // The peer may be waiting for 100 Continue before it sends any body.
         if self.unflushed {
             let limit = self.pace.limit(limit);
-            let start = Instant::now();
+            let start = ritsu::time::now();
             let flushed = timeout(limit, self.flush_stream()).await;
-            self.pace.blocked = self.pace.blocked.saturating_add(start.elapsed());
+            let elapsed = ritsu::time::now().saturating_duration_since(start);
+            self.pace.blocked = self.pace.blocked.saturating_add(elapsed);
             steps::after_flush(&mut self.broken, matches!(flushed, Ok(Ok(()))));
             flushed.map_err(|_| Error::Timeout("write"))??;
         }

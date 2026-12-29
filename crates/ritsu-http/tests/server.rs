@@ -326,6 +326,8 @@ fn each_wait_has_its_own_timeout() {
 #[test]
 fn truncated_or_reset_input_ends_without_a_response() {
     for text in [
+        "\r",
+        "\r\n\r",
         "GET / HTTP/1.1\r\nHost",
         "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nab",
     ] {

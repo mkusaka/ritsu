@@ -1044,15 +1044,21 @@ def check_classes(elastic, fs):
         .await
     """)
     exact(fs, "async fn look_up<R: Send + 'static>(", """
+        let deadline = Instant::now().checked_add(limit);
         let caller = Arc::new(());
         let waiting = Arc::downgrade(&caller);
         let job = self.job_in(blocking::Class::Resolver, move || {
-            if waiting.strong_count() == 0 {
+            let expired = || deadline.is_some_and(|due| Instant::now() >= due);
+            if waiting.strong_count() == 0 || expired() {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            work()
+            let result = work();
+            if expired() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            result
         });
-        let result = either(job, Timer::system(limit)).await;
+        let result = either(job, Timer::system_at(deadline)).await;
         drop(caller);
         match result {
             Either::Left(result) => result?,
@@ -1068,13 +1074,14 @@ if __name__ == "__main__":
                           ("Class::File,", "Class::Resolver,"),
                           ("Class::Resolver,", "Class::General,"),
                           ("spawn_in(class,", "spawn_in(Class::General,"),
-                          ("pool.submit_wait(work)", "blocking::spawn(work)")):
+                          ("pool.submit_wait(work)", "blocking::spawn(work)"),
+                          ("||expired()", ""), ("ifexpired()", "iffalse")):
         try:
             check_classes(elastic.replace(before, after), fs.replace(before, after))
         except Mismatch:
             continue
         raise ValueError(f"unnoticed blocking class mutation: {before}")
-    print("Shared pool slots and private dispatch matched, six mutations rejected")
+    print("Shared pool slots, private dispatch and resolver deadline matched, eight mutations rejected")
 
 
 def check_result_retirement(steps):

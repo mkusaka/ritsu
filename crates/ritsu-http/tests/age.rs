@@ -156,6 +156,38 @@ fn the_default_configuration_bounds_the_whole_time_of_a_body() {
     assert_eq!(text, KEPT);
 }
 
+#[test]
+fn flushes_share_the_response_rate_budget_with_writes() {
+    struct SlowFlush(Script);
+    impl AsyncRead for SlowFlush {
+        async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> std::io::Result<usize> {
+            self.0.read(dst).await
+        }
+    }
+    impl ritsu::io::AsyncWrite for SlowFlush {
+        async fn write<'a>(&'a mut self, data: &'a [u8]) -> std::io::Result<usize> {
+            Ok(data.len())
+        }
+        async fn flush(&mut self) -> std::io::Result<()> {
+            sleep(Duration::from_secs(20)).await;
+            Ok(())
+        }
+    }
+    let stream = SlowFlush(Script::text(GET).0);
+    let connection = ServerConnection::new(stream, ServerConfig::default());
+    let result = TestClock::new().run_until(&LocalExecutor::new(), async {
+        connection
+            .run(&|mut exchange: Exchange<SlowFlush>| async move {
+                exchange.start(Status::OK, Headers::new(), Some(1)).await?;
+                exchange.write(b"a").await?;
+                exchange.finish().await
+            })
+            .await
+    });
+    // Each flush fits 30 seconds, but the two together exceed the grace period.
+    assert!(matches!(result, Err(Error::Timeout("write"))), "{result:?}");
+}
+
 fn data(text: &str) -> Step {
     Step::Data(text.into())
 }
