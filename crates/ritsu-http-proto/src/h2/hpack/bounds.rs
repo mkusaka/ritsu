@@ -113,7 +113,8 @@ pub(super) fn charge(
         ok ==> final(fields)@.drop_last() == old(fields)@ &&
             final(fields)@.last().name@ == name@ && final(fields)@.last().value@ == value@ &&
             final(fields)@.last().sensitive == sensitive,
-        !ok ==> final(fields)@ == old(fields)@,
+        !ok ==> final(fields)@ == old(fields)@ && (old(fields)@.len() >= 100 ||
+            name.len() + value.len() > 8192 || *old(used) + name.len() + value.len() + 32 > limit),
 ))]
 pub(super) fn append(
     fields: &mut Vec<Field>,
