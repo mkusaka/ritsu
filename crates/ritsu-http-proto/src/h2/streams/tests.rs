@@ -21,7 +21,7 @@ fn event(stream: u32, flags: u8, payload: Payload<'_>) -> Frame<'_> {
 
 impl Streams {
     fn feed<'a>(&mut self, id: u32, flags: u8, payload: Payload<'a>) -> Result<Action<'a>, Error> {
-        self.receive(event(id, flags, payload), true, |_, _| Ok(None))
+        self.process(event(id, flags, payload), true, |_, _, _| Ok(None))
     }
     fn open(&mut self, id: u32, end: bool) -> Key {
         let key = self.key(id);
@@ -106,7 +106,7 @@ fn goaway_refusal_and_decode_order() {
         if id == 5 {
             assert_eq!(s.stop(), 1);
         }
-        let a = s.receive(event(id, 4, Payload::Headers(b"h")), false, |_, _| {
+        let a = s.process(event(id, 4, Payload::Headers(b"h")), false, |_, _, _| {
             decoded += 1;
             Ok(None)
         });
@@ -134,7 +134,7 @@ fn goaway_refusal_and_decode_order() {
         Err(Error::Protocol)
     );
     assert_eq!(
-        s.receive(event(5, 4, Payload::Headers(&[])), true, |_, _| Err(
+        s.process(event(5, 4, Payload::Headers(&[])), true, |_, _, _| Err(
             Error::Compression
         )),
         Err(Error::Compression)
@@ -151,8 +151,10 @@ fn wire_padding_discard_and_replayed_consumption() {
         &[0, 0, 0, 1, 4, 0, 0, 0, 1],
         &[0, 0, 6, 0, 8, 0, 0, 0, 1, 2, 1, 2, 3, 0, 0],
     ] {
-        s.receive(c.receive(b).1.unwrap().unwrap(), true, |_, _| Ok(Some(5)))
-            .unwrap();
+        s.process(c.receive(b).1.unwrap().unwrap(), true, |_, _, _| {
+            Ok(Some(5))
+        })
+        .unwrap();
     }
     let k = s.key(1);
     assert_eq!(s.live[0].receive.free, INITIAL - 6);

@@ -1,6 +1,9 @@
 //! Server stream state, driven by validated codec events and monotone milliseconds.
 //! A returned error ends the connection. A Reset action ends just its stream.
 //! Reserve space for the action before calling; never replay a consumed event.
+#[cfg(test)]
+mod field_tests;
+mod fields;
 mod input;
 mod limits;
 mod rules;
@@ -8,6 +11,8 @@ mod rules;
 mod tests;
 
 use super::frame::{Frame, Payload};
+use super::hpack;
+pub use fields::{Fields, Request};
 use limits::{Cost, Progress, Rates};
 use rules::{Credit, Ends};
 
@@ -64,6 +69,8 @@ pub enum Action<'a> {
     None,
     /// First complete head; dispatch once. Boolean is remote END_STREAM.
     Open(Key, bool),
+    /// A valid classic CONNECT: respond with 501, never dispatch a tunnel.
+    NotImplemented(Key),
     /// Unpadded content and remote END_STREAM. Copy before the next codec call.
     Data(Key, &'a [u8], bool),
     /// Final field block.
@@ -117,6 +124,7 @@ pub struct Streams {
     send: i64,
     initial: u32,
     block: Block,
+    decoder: hpack::Decoder,
     rates: Rates,
     now: u64,
     awaiting: Option<u64>,
@@ -146,6 +154,7 @@ impl Streams {
             send: INITIAL.into(),
             initial: INITIAL,
             block: Block::default(),
+            decoder: hpack::Decoder::default(),
             rates: Rates::new(),
             now: 0,
             awaiting: None,

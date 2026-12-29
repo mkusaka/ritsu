@@ -176,9 +176,15 @@ join, **not** on removal from this table. Never reuse a connection epoch
 while a command can still arrive. No push means neither reserved state is
 reachable. Skipped IDs and all retired IDs receive §5.1 minimal processing.
 
-Decode the complete field block in the callback even after `stop` or refusal;
-only publish it with Open or Trailers. Field errors are stream errors, not a
-reason to stop HPACK halfway. `admit` is the external resource decision at
+`receive` decodes the complete field block with one HPACK decoder even after
+`stop` or refusal. It returns `(action, fields)`; only Open and Trailers carry
+fields. A valid classic CONNECT gives NotImplemented: send 501 and do not
+dispatch a tunnel. This origin-server profile requires an authority or Host,
+compares both case-insensitively without normalizing ports, and accepts only
+origin paths or OPTIONS `*`. Repeated lengths must agree, as in H1. Check
+length on unpadded content, including an end on headers or trailers. Field
+errors are stream errors, not a reason to stop HPACK halfway. `admit` is the
+external resource decision at
 END_HEADERS. Reserve a control slot before reading and commit actions in order.
 Use `consume` with cumulative body offsets, not deltas. Padding and discarded
 bytes become pending immediately. `grant` moves pending credit into the wire
@@ -190,11 +196,11 @@ enqueueing, `writable` to plan, `commit` exactly once at irrevocable selection
 retained storage, tasks, preface/partial-frame and idle timers belong to the
 driver. The 30 s rate test uses the average since continuous demand began.
 
-On arm64 `size_of` reports 328 bytes for Streams and 112 per live entry.
+On arm64 `size_of` reports 376 bytes for Streams and 112 per live entry.
 The flat map reserves 100 entries on first use, the idle list up to 400 bytes,
-and one reusable encoded block up to 65,536 bytes: 77,464 bytes including
+and one reusable encoded block up to 65,536 bytes: 77,512 bytes including
 the inline object, excluding allocator rounding, codec (208 inline plus its
-two buffers), HPACK, endpoints and queued payloads. Check actual capacities
+two buffers), HPACK heap storage, decoded fields, endpoints and queued payloads. Check actual capacities
 at integration. Run `cargo test -p ritsu-http-proto --lib h2::streams` for
 bounded generated histories, rate boundaries, ordered settings and late frames.
 [Verus](../crates/ritsu-http-proto/proofs/h2_streams.rs) checks the production
@@ -202,7 +208,10 @@ scalar transitions: monotone ID claims and terminal halves, key matching,
 GOAWAY minimum, signed adjustment, paired send debit, receive charge including
 padding, cumulative release and grant. `scripts/sync-control.sh` checks three
 wrong rules. Map operations, calling the transitions in order, codec coupling,
-clock and queue accounting are tested, not proved.
+clock, field validation and queue accounting are tested, not proved.
+The [instrumented frame split comparison](https://github.com/mkusaka/ritsu/actions/runs/52475036502)
+completed 20,173,136 executions in 1,201 seconds, adding 1,347 corpus units.
+This checks split equivalence, not RFC conformance or a coverage percentage.
 
 ## Proposed defaults and boundary tests
 

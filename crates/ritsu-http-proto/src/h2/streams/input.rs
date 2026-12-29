@@ -2,16 +2,32 @@ use super::*;
 use crate::h2::frame;
 
 impl Streams {
-    /// Process one event from this connection's codec. `decode` must use the
-    /// same HPACK context even for refused or late blocks. It receives the
-    /// complete block and a trailers flag. Return the validated content length,
-    /// Protocol for malformed HTTP (after decoding), or a connection error.
-    /// Publish fields only on Open or Trailers. Pass false to refuse new work.
+    /// Process one event from this connection's codec in wire order. Pass
+    /// false at END_HEADERS to refuse new work. Only Open and Trailers yield
+    /// fields. Even refused and closed streams advance the same HPACK table.
     pub fn receive<'a>(
         &mut self,
         f: Frame<'a>,
         admit: bool,
-        decode: impl FnOnce(&[u8], bool) -> Result<Option<u64>, Error>,
+    ) -> Result<(Action<'a>, Option<Fields>), Error> {
+        let mut fields = None;
+        let action = self.process(f, admit, |decoder, bytes, trailers| {
+            let (decoded, length) = fields::decode(decoder, bytes, trailers)?;
+            fields = decoded;
+            Ok(length)
+        })?;
+        Ok(match action {
+            Action::Open(key, _) if fields.is_none() => (Action::NotImplemented(key), None),
+            Action::Open(..) | Action::Trailers(_) => (action, fields),
+            _ => (action, None),
+        })
+    }
+
+    pub(super) fn process<'a>(
+        &mut self,
+        f: Frame<'a>,
+        admit: bool,
+        decode: impl FnOnce(&mut hpack::Decoder, &[u8], bool) -> Result<Option<u64>, Error>,
     ) -> Result<Action<'a>, Error> {
         let id = f.stream;
         let end = f.flags & 1 != 0;
@@ -52,7 +68,7 @@ impl Streams {
                 self.block.bytes.extend_from_slice(bytes);
                 if f.flags & 4 != 0 {
                     self.block.id = 0;
-                    let fields = decode(&self.block.bytes, self.block.trailers);
+                    let fields = decode(&mut self.decoder, &self.block.bytes, self.block.trailers);
                     if let Err(e) = fields {
                         if e != Error::Protocol {
                             return Err(e);
