@@ -8,7 +8,7 @@ use loom::{
     thread,
 };
 use std::{
-    task::Waker,
+    task::{Wake, Waker},
     time::{Duration, Instant},
 };
 
@@ -123,6 +123,124 @@ fn cancellation_or_expiration_owns_the_observer_once() {
         assert_eq!(fired.len() + usize::from(cancel.join().unwrap()), 1);
         assert!(fired.iter().all(|w| w.will_wake(&observer)));
         assert!(timers.first().is_none());
+    });
+}
+
+#[derive(Default)]
+struct Observer(AtomicUsize);
+impl Wake for Observer {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.0.fetch_add(1, SeqCst);
+    }
+}
+
+fn observer() -> Waker {
+    Waker::from(std::sync::Arc::new(Observer::default()))
+}
+
+#[test]
+fn dropping_a_waker_can_cancel_another_timer() {
+    struct Cancel(Arc<Counted>, timers::Alarm);
+    impl Wake for Cancel {
+        fn wake(self: std::sync::Arc<Self>) {
+            panic!("the timer was cancelled");
+        }
+    }
+    impl Drop for Cancel {
+        fn drop(&mut self) {
+            self.0.cancel(self.1);
+        }
+    }
+    loom::model(|| {
+        let shared = Counted::new();
+        let waker = Waker::from(std::sync::Arc::new(Cancel(shared.clone(), shared.add(2))));
+        let (alarm, _) = shared.0.add(Some(0), after(1), waker, || unreachable!());
+        shared.cancel(alarm);
+        assert_eq!(shared.used(), 0);
+        assert_eq!(shared.0.len(), 0);
+    });
+}
+
+#[test]
+fn saturated_hint_and_equal_deadlines() {
+    loom::model(|| {
+        let shared = Counted::new();
+        let far = shared.add(u64::MAX / 1_000_000_000 + 1);
+        assert_eq!(
+            shared.0.first(),
+            Some(after(0) + Duration::from_nanos(u64::MAX - 1))
+        );
+        let mut batch = Vec::new();
+        let observers = [observer(), observer()];
+        for waker in &observers {
+            shared
+                .0
+                .add(Some(0), after(0), waker.clone(), || unreachable!());
+        }
+        shared.0.take_due(&mut batch, |one| shared.end(one));
+        assert_eq!(batch.len(), 2);
+        assert!(batch[0].will_wake(&observers[0]));
+        assert!(batch[1].will_wake(&observers[1]));
+        assert_eq!(shared.0.len(), 1);
+        shared.cancel(far);
+        assert_eq!(shared.used(), 0);
+    });
+}
+
+/// An old alarm may already be in the wake batch. Neither its cancellation
+/// nor a delayed renewal may reach the new observer, even at the same time.
+#[test]
+fn reset_while_firing() {
+    for store in [Some(0), None] {
+        loom::model(move || {
+            let shared = Counted::new();
+            let old = shared.add(0);
+            let other = shared.clone();
+            let firing = thread::spawn(move || {
+                let mut batch = Vec::new();
+                other.0.take_due(&mut batch, |one| other.end(one));
+                batch
+            });
+            shared.cancel(old);
+            let calls = std::sync::Arc::new(Observer::default());
+            let new = Waker::from(calls.clone());
+            shared.0.add(store, after(0), new.clone(), || {
+                shared.1.fetch_add(1, SeqCst);
+                One
+            });
+            assert!(!shared.0.renew(old, &observer()));
+            shared.cancel(old);
+            let mut batch = firing.join().unwrap();
+            shared.0.take_due(&mut batch, |one| shared.end(one));
+            assert_eq!(batch.iter().filter(|w| w.will_wake(&new)).count(), 1);
+            assert!(batch.len() <= 2);
+            for waker in batch {
+                waker.wake();
+            }
+            assert_eq!(calls.0.load(SeqCst), 1);
+            assert_eq!(shared.0.len(), 0);
+            assert_eq!(shared.used(), 0);
+        });
+    }
+}
+
+#[test]
+fn renewal_races_the_due_batch() {
+    loom::model(|| {
+        let shared = Counted::new();
+        let alarm = shared.add(0);
+        let other = shared.clone();
+        let firing = thread::spawn(move || {
+            let mut batch = Vec::new();
+            other.0.take_due(&mut batch, |one| other.end(one));
+            batch
+        });
+        let new = observer();
+        let renewed = shared.0.renew(alarm, &new);
+        let batch = firing.join().unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].will_wake(&new), renewed);
+        assert_eq!(shared.used(), 0);
     });
 }
 

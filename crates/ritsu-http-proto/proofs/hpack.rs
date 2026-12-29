@@ -12,13 +12,17 @@ use bits::Error;
 use decode::Block;
 #[path = "specs/hpack_bits.rs"]
 mod hpack_bits;
+#[path = "../src/packed.rs"]
+mod packed;
+#[path = "specs/hpack_round_trip.rs"]
+mod round_trip;
 use bounds::*;
 fn main() {}
 
 verus! {
 proof fn sent_step(t: decode::Fixed, fs: Seq<Field>, prior: Seq<u8>, bytes: Seq<u8>, never: bool)
     requires fs.len() > 0, prior.len() < bytes.len(), encode::sent(t, fs.drop_last(), prior),
-        bytes.take(prior.len() as int) == prior,
+        bytes.take(prior.len() as int) == prior, never == encode::promoted(fs.last()),
         encode::representation(t, fs.last(), never, bytes.skip(prior.len() as int)),
     ensures encode::sent(t, fs, bytes),
 {

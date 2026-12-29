@@ -10,6 +10,9 @@ description = "HTTP/1.1 server and client over Ritsu byte streams"
 # Only for this crate's tests with exact timing.
 test-clock = ["ritsu/test-clock"]
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
+
 [dependencies]
 ritsu = { path = "../ritsu" }
 # The parser and encoder, shared with ritsu-ws.

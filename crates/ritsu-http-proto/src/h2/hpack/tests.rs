@@ -338,6 +338,28 @@ fn round_trip_promotes_unmarked_credentials_without_indexing() {
 }
 
 #[test]
+fn round_trip_preserves_a_live_table_and_respects_the_receive_budget() {
+    let mut decoder = Decoder::default();
+    decoder.decode(Head, b"\x40\x01x\x01a").unwrap();
+    let mut fields = [
+        field(b":method", b"GET"),
+        field(b"CoOkIe", b""),
+        field(b"x", &[0xff; 255]),
+    ];
+    let wire = encode(Trailers, &fields).unwrap();
+    fields[1].sensitive = true;
+    assert!(decoder.decode(Trailers, &wire).unwrap() == fields);
+    assert!(decoder.decode(Head, &[190]).unwrap() == [field(b"x", b"a")]);
+
+    // Only 8193 decoded bytes, but too many for trailers even though the wire fits.
+    let fields = [field(b"x", &[0; 8160])];
+    let wire = encode(Head, &fields).unwrap();
+    assert!(wire.len() < Trailers.limit());
+    assert!(decoder.decode(Head, &wire).unwrap() == fields);
+    assert_eq!(decoder.decode(Trailers, &wire).err(), Some(Limit));
+}
+
+#[test]
 fn all_static_and_binary_literals_round_trip() {
     for (i, (name, value)) in STATIC.into_iter().enumerate() {
         let mut decoder = Decoder::default();

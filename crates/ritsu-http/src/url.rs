@@ -1,4 +1,6 @@
 //! The part of URL syntax an HTTP client needs.
+#[path = "url_steps.rs"]
+mod steps;
 use ritsu_http_proto::{valid_host, without_query};
 use std::fmt;
 
@@ -175,7 +177,7 @@ impl Url {
 
 /// Check a target and remove the dot segments of its path. The query stays as it is.
 fn normal(target: String) -> Result<String, InvalidUrl> {
-    if !target.bytes().all(|b| b.is_ascii_graphic()) {
+    if !steps::graphic(target.as_bytes()) {
         return Err(InvalidUrl);
     }
     let (path, query) = target.split_at(target.find('?').unwrap_or(target.len()));
@@ -203,17 +205,7 @@ fn remove_dots(path: &str) -> String {
     let mut segments = path.split('/').skip(1).peekable();
     while let Some(segment) = segments.next() {
         let last = segments.peek().is_none();
-        match dots(segment) {
-            0 => kept.push(segment),
-            count => {
-                if count == 2 {
-                    kept.pop();
-                }
-                if last {
-                    kept.push("");
-                }
-            }
-        }
+        steps::push_segment(&mut kept, segment, dots(segment), last);
     }
     format!("/{}", kept.join("/"))
 }

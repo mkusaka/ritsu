@@ -9,7 +9,8 @@ http=crates/ritsu-http-proto
 src=src/h3/qpack
 mkdir -p "$tmp/proofs/specs" "$tmp/$src" "$tmp/src/h2/hpack"
 cp "$http/proofs/"{qpack,hpack}.rs "$tmp/proofs/"
-cp "$http/proofs/specs/"{qpack,hpack_bits}.rs "$tmp/proofs/specs/"
+cp "$http/proofs/specs/"{qpack,hpack_bits,hpack_round_trip}.rs "$tmp/proofs/specs/"
+cp "$http/src/packed.rs" "$tmp/src/"
 cp "$http/src/h2/hpack/"{bits,bounds,decode,encode}.rs "$tmp/src/h2/hpack/"
 cp "$http/$src/"*.rs "$tmp/$src/"
 control() {

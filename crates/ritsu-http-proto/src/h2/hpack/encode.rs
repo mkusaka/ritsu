@@ -2,13 +2,24 @@ use super::{bounds::charge, decode::Fixed, Block, Error, Field};
 #[cfg(verus_only)]
 use super::{
     bounds::{cost, size},
-    decode::budget,
+    decode::{bounded, budget},
 };
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
 verus! {
+    #[verifier::opaque]
+    pub(super) open spec fn protected(name: Seq<u8>) -> bool {
+        use super::packed::same;
+        same(name, b"authorization"@) || same(name, b"proxy-authorization"@) ||
+            same(name, b"cookie"@) || same(name, b"set-cookie"@)
+    }
+
+    pub(super) open spec fn promoted(f: Field) -> bool {
+        f.sensitive || protected(f.name@)
+    }
+
     pub(super) open spec fn header(tag: u8, mask: u8, n: usize) -> Seq<u8> {
         let r = (n - mask) as usize;
         if n < mask { seq![tag | n as u8] }
@@ -42,23 +53,29 @@ verus! {
     {
         if fs.len() == 0 { bytes.len() == 0 }
         else {
-            exists|prior: Seq<u8>, b: Seq<u8>, never: bool|
+            exists|prior: Seq<u8>, b: Seq<u8>|
                 bytes == #[trigger] (prior + b) && sent(t, fs.drop_last(), prior) &&
-                #[trigger] representation(t, fs.last(), never, b)
+                representation(t, fs.last(), promoted(fs.last()), b)
         }
     }
 }
 
+#[cfg_attr(verus_only, verus_spec(r => ensures r == protected(name@)))]
+fn protect(name: &[u8]) -> bool {
+    use super::packed::matches_name;
+    #[cfg(verus_only)]
+    proof! { reveal(protected); }
+    matches_name(name, b"authorization")
+        || matches_name(name, b"proxy-authorization")
+        || matches_name(name, b"cookie")
+        || matches_name(name, b"set-cookie")
+}
+
 #[cfg_attr(verus_only, verus_spec(r =>
-    requires forall|s: &[u8]| protect.requires((s,)),
-    ensures r.is_ok() ==> r.unwrap().len() <= budget(block) && sent(*fixed, fields@, r.unwrap()@),
+    ensures r.is_ok() == bounded(fields@, block),
+        r.is_ok() ==> r.unwrap().len() <= size(fields@) && sent(*fixed, fields@, r.unwrap()@),
 ))]
-pub(super) fn encode(
-    block: Block,
-    fields: &[Field],
-    fixed: &Fixed,
-    protect: impl Fn(&[u8]) -> bool,
-) -> Result<Vec<u8>, Error> {
+pub(super) fn encode(block: Block, fields: &[Field], fixed: &Fixed) -> Result<Vec<u8>, Error> {
     // Preflight the entire list. At most seven extra wire bytes per field,
     // less than the 32 charged for each occurrence.
     let mut used = 0;
@@ -70,14 +87,10 @@ pub(super) fn encode(
     ))]
     while i < fields.len() {
         let field = &fields[i];
+        #[cfg(verus_only)]
+        proof! { super::round_trip::next_cost(fields@, i as int); }
         used = charge(used, i, field.name.len(), field.value.len(), block.limit())
             .ok_or(Error::Limit)?;
-        #[cfg(verus_only)]
-        proof! {
-            assert(fields@.take(i + 1).drop_last() =~= fields@.take(i as int));
-            assert(fields@.take(i + 1).last() == *field);
-            reveal_with_fuel(size, 2);
-        }
         i += 1;
     }
     #[cfg(verus_only)]
@@ -89,7 +102,6 @@ pub(super) fn encode(
         out.len() <= size(fields@.take(i as int)),
         sent(*fixed, fields@.take(i as int), out@),
         forall|j: int| 0 <= j < fields.len() ==> cost(#[trigger] fields@[j]) <= 8224,
-        forall|s: &[u8]| protect.requires((s,)),
         decreases fields.len() - i,
     ))]
     while i < fields.len() {
