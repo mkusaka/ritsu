@@ -508,7 +508,7 @@ the atomic park token. The following changes extend that baseline.
 - A. The temporal permit client checks eventual service with finite
   barging and continued polling. Capacity-one channels still lag the
   comparison implementation. See [channel data](../perf/channels.csv).
-- B. The typed SC [lifetime witness](../crates/verus-memory/proofs/index_lifetime.rs)
+- B. The typed SC [lifetime witness](https://github.com/mkusaka/ritsu/blob/2aa0a1c3d025194f7e2f9ccd527755291a79257124ee01b158900e63e5d9df16/crates/verus-memory/proofs/index_lifetime.rs)
   covers publication or rejection, claim and exactly one final release.
   Its single-slot result does not establish a full execution history.
 - C. The opt-in atomic stealing backend connects lane admission, affinity,
@@ -561,7 +561,7 @@ The strict Linux suite also exercises atomic admission with native files.
   registration mutant failed. [CPU samples](../perf/channel-cpu.csv)
   show lower CPU time on the multicore host. Single-CPU tail latency
   remains a tuning item.
-- B. After close and the last reservation, the [SC progress proof](../crates/verus-memory/proofs/index_progress.rs)
+- B. After close and the last reservation, the [SC progress proof](https://github.com/mkusaka/ritsu/blob/2aa0a1c3d025194f7e2f9ccd527755291a79257124ee01b158900e63e5d9df16/crates/verus-memory/proofs/index_progress.rs)
   bounds productive steps by 28 for seven cells. It assumes outstanding
   rights receive service. Arbitrary stalls have no wall-clock bound.
 - C. The new [borrowed combinators](futures.md) cover left-biased races,
@@ -755,7 +755,7 @@ proving eventual reaper service remain open.
 - B. Scoped slab access borrows the arena. Identifier issue and final
   release have separate iRC11 obligations. Logical removal can precede
   physical destruction.
-- C. [Atomic slots](atomic-slot.md) remain opt-in. Measured worker
+- C. [Atomic slots](https://github.com/mkusaka/ritsu/blob/2aa0a1c3d025194f7e2f9ccd527755291a79257124ee01b158900e63e5d9df16/docs/atomic-slot.md) remain opt-in. Measured worker
   performance varies by CPU placement. Review the new UnsafeCell contract
   in the [TCB ledger](tcb.md).
 - D. A queued drain marker survives interrupted submission. The strict
@@ -2281,7 +2281,7 @@ cross-platform checks are separate gates.
 
 ## 2026-12-27 — Timer decision, ownership and reentry
 
-- The [timer comparison](time.md#jump-and-overflow-measurement) retains
+- The [timer comparison](https://github.com/mkusaka/ritsu/blob/2ee2e8b072c226d3f795db7c83ce0eb56cc0a764e6c1f901e690402aded13b3f/docs/time.md#jump-and-overflow-measurement) retains
   the tree. Faster short-range insertion does not offset the long sweep
   regression or the memory cost. The empty-word proof needs a separate
   bit-vector case. Check it alongside the randomized wheel test.

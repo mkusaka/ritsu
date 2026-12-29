@@ -6,7 +6,7 @@ help within about 1 ms, and no gain in CPU paid with p99. Rules and rounds are w
 **Which load.** Until run 2, every load with a fixed rate comes from a client whose timer has steps of 1 ms. So it consists of bursts: about 20
 requests at once at 20,000/s and 5 at 5,000/s. That holds for run 1, for the samples and for run 2. The second worker then gets a
 part of each burst. With requests that arrive one by one there is nothing to share, and the results differ, see
-[run 3](#run-3-both-kinds-of-load).
+[run 3](#run-3-both-kinds-of-load-not-started).
 
 ## What a second worker costs
 
