@@ -753,7 +753,7 @@ echo 'Rejected four bulk copies that skip a line end, pass the limit or lose byt
 
 # WebSocket: change production rules only, retaining the full parser contract.
 mkdir -p "$tmp/ws/src/frame" "$tmp/ws/proofs/support"
-cp crates/ritsu-ws/proofs/support/wire.rs "$tmp/ws/proofs/support/"
+cp crates/ritsu-ws/proofs/support/ws_header.rs "$tmp/ws/proofs/support/"
 cp crates/ritsu-ws/proofs/websocket.rs "$tmp/ws/proofs/"
 cp crates/ritsu-ws/src/frame/mask.rs "$tmp/ws/src/frame/"
 ws_control() {

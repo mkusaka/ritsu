@@ -11,7 +11,7 @@ use message::{CloseCode, CloseFrame, Message};
 #[path = "../src/frame.rs"]
 mod frame;
 use frame::*;
-#[path = "support/wire.rs"]
+#[path = "support/ws_header.rs"]
 mod wire_lemma;
 #[path = "support/trace.rs"]
 mod trace;
