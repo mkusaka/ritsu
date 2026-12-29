@@ -103,7 +103,9 @@ framing! {
         let mut value = Some(0u64);
         let mut i = 0usize;
         while i < input.len() && value.is_some() {
-            value = append_digit(value.unwrap(), input[i], radix);
+            if let Some(n) = value {
+                value = append_digit(n, input[i], radix);
+            }
             i += 1;
         }
         if input.is_empty() { None } else { value }
