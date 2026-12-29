@@ -23,33 +23,9 @@ pub fn now() -> Instant {
     Clock::current().now()
 }
 
-/// A time beyond the range ends after a century, or at the last representable instant.
-pub(crate) fn later(begin: Instant, after: Duration) -> Instant {
-    begin
-        .checked_add(after)
-        .unwrap_or_else(|| far_future(begin))
-}
-
-#[cold]
-fn far_future(begin: Instant) -> Instant {
-    const CENTURY: Duration = Duration::from_secs(100 * 365 * 86_400);
-    if let Some(due) = begin.checked_add(CENTURY) {
-        return due;
-    }
-    // Only a clock already near its limit needs the search.
-    let (mut low, mut high) = (Duration::ZERO, CENTURY);
-    let mut last = begin;
-    while high - low > Duration::from_nanos(1) {
-        let mid = low + (high - low) / 2;
-        if let Some(due) = begin.checked_add(mid) {
-            low = mid;
-            last = due;
-        } else {
-            high = mid;
-        }
-    }
-    last
-}
+const CENTURY: Duration = Duration::from_secs(100 * 365 * 86_400);
+mod range;
+pub(crate) use range::later;
 
 #[cfg(all(test, not(ritsu_model)))]
 #[test]

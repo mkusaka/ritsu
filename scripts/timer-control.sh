@@ -6,9 +6,12 @@ root=${1:-crates/ritsu-core-proto/proofs/timers.rs}
 verus=${VERUS:-.tools/verus-x86-linux/verus}
 tmp=$(mktemp -d .tools/timers.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/proofs" "$tmp/src/timers"
+mkdir -p "$tmp/proofs" "$tmp/src/sys"
 cp "$root" "$tmp/proofs/"
-source_file=crates/ritsu-core-proto/src/timers/queue.rs
+src=crates/ritsu-core-proto/src
+cp -R "$src/timers" "$src/time" "$tmp/src/"
+cp -R "$src/sys/alarm" "$tmp/src/sys/"
+source_file=$src/timers/queue.rs
 reject() {
     local copy=$tmp/${source_file#*/ritsu-core-proto/}
     python3 scripts/mutate.py "$source_file" "$copy" "$1" "$2"
@@ -28,4 +31,18 @@ reject 'self.last += 1;' 'self.last += 0;' 'final(self).last == old(self).last +
 reject 'std::mem::swap(slot, new);' 'let _ = slot;' 'final(self).timers@ == old(self).timers@.insert(key'
 reject 'self.timers.remove(&key)' 'self.timers.remove(&(key.0, 0))' 'old(self).timers@.dom().remove(key)' 'assertion failed'
 reject 'self.one.take()' 'None' 'final(self).one.is_none()'
-reject 'publish(Some(k.0));' 'publish(None);' 'published(final(self).timers@, publish)'
+reject 'publish(p, Some(k.0));' 'publish(p, None);' 'final(p).published(old(p), final(self).timers@)'
+reject 'Some(same(present))' 'Some(true)' 'same.ensures'
+source_file=$src/timers/deadline.rs
+reject 'if first != p.read()' 'if first == p.read()' 'final(p).value() == offset'
+reject 'first.min(stores[i].read_first())' 'first.max(stores[i].read_first())' 'first <= #[trigger]' 'invariant not satisfied'
+reject 'first <= after_begin' 'first < after_begin' 'out == (first <= offset'
+reject 'nanos.min((NEVER - 1)' 'nanos.min(NEVER' 'out == offset(begin, time)'
+source_file=$src/sys/alarm/arm.rs
+reject 'now < at && at <= due' 'now < at' 'final(current).unwrap() <= due'
+reject 'now < at && at <= due' 'now <= at && at <= due' 'final(current).unwrap() == if due'
+reject 'now + DAY' 'due' 'final(current).unwrap() == if due'
+reject 'Duration::from_nanos(1)' 'Duration::from_nanos(0)' 'set.ensures'
+source_file=$src/time/range.rs
+reject 'None => far_future(begin)' 'None => begin' 'out == if begin + after'
+reject 'last = due;' 'last = begin;' 'last == begin + low' 'invariant not satisfied'

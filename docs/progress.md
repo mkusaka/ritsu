@@ -2954,3 +2954,18 @@ Stable 1.101.0 on macOS arm64, `cargo +stable test --locked`:
 
 Next: can a generation check [replace the subscription retry](http2-cpu.md#next-experiment-not-implemented)
 without adding more work than one receive costs?
+
+## 2026-12-30 — Timer delivery in the prototype
+
+The [timer proof](core-timers-proof.md) checks the locked tree through a
+whole due batch and the published minimum through alarm selection. Run
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/timers.rs`
+(41 verified) and `bash scripts/timer-control.sh` (19 rejected rules).
+`cargo +stable test --locked -p ritsu-core-proto --test timers_loom --test alarm_loom`
+checks eleven bounded cases including reentrant cancellation and an earlier
+reset across stores. A wait longer than a day now rearms after the cap, and
+the century fallback saturates near the end of the clock. No timing claim.
+
+Next: connect the per-store observations to the concurrent waiter handshake.
+The proof assumes clock arithmetic, fresh serials, correct lock and cursor
+behavior and eventual driver and callback service.

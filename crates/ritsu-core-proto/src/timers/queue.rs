@@ -1,7 +1,7 @@
 //! Transitions under one store lock. The caller owns the detached wakers.
+use super::{deadline::publish, first_entry, head, Instant, Key, Publication};
 #[cfg(verus_only)]
-use super::{extend, minimum, prefix, published};
-use super::{first_entry, head, Instant, Key};
+use super::{extend, minimum, prefix};
 use std::collections::BTreeMap;
 #[cfg(verus_only)]
 use vstd::{prelude::*, std_specs::btree::*};
@@ -45,13 +45,13 @@ impl<U, W> Waiting<U, W> {
 
     #[cfg_attr(verus_only, verus_spec(out =>
         requires old(self).valid(), old(self).last < u64::MAX, take.requires(()),
-            forall|d: Option<Instant>| #[trigger] publish.requires((d,)),
+            old(p).valid(),
         ensures final(self).valid(), final(self).last == old(self).last + 1,
             out.0 == (due, final(self).last), !old(self).timers@.contains_key(out.0),
             final(self).timers@ == old(self).timers@.insert(out.0, waker),
             final(self).timers@.dom().len() == old(self).timers@.dom().len() + 1,
             out.1 == minimum(final(self).timers@, out.0),
-            published(final(self).timers@, publish), final(self).one.is_some(),
+            final(p).published(old(p), final(self).timers@), final(self).one.is_some(),
             if old(self).one.is_none() { take.ensures((), final(self).one.unwrap()) }
             else { final(self).one == old(self).one },
     ))]
@@ -60,7 +60,7 @@ impl<U, W> Waiting<U, W> {
         due: Instant,
         waker: W,
         take: impl FnOnce() -> U,
-        publish: impl FnOnce(Option<Instant>),
+        p: &mut Publication<'_>,
     ) -> (Key, bool) {
         self.last += 1;
         let key = (due, self.last);
@@ -77,8 +77,18 @@ impl<U, W> Waiting<U, W> {
             if minimum(self.timers@, key) { assert(key == first.unwrap()); }
         }
         let first = first.expect("just inserted a timer");
-        publish(Some(first.0));
+        publish(p, Some(first.0));
         (key, first == key)
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires self.valid(), forall|w: &W| #[trigger] same.requires((w,)),
+        ensures out.is_some() == self.timers@.contains_key(key),
+            out.is_some() ==> same.ensures((&self.timers@[key],), out.unwrap()),
+    ))]
+    pub(super) fn observer(&self, key: Key, same: impl FnOnce(&W) -> bool) -> Option<bool> {
+        let present = self.timers.get(&key)?;
+        Some(same(present))
     }
 
     /// The new waker was cloned without the lock. Search again under the lock.
@@ -101,49 +111,44 @@ impl<U, W> Waiting<U, W> {
     }
 
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires btree_map_wf(&old(self).timers),
-            forall|d: Option<Instant>| #[trigger] publish.requires((d,)),
+        requires btree_map_wf(&old(self).timers), old(p).valid(),
         ensures final(self).timers == old(self).timers, final(self).last == old(self).last,
-            published(final(self).timers@, publish),
+            final(p).published(old(p), final(self).timers@),
             if final(self).timers@.dom().is_empty() { final(self).one.is_none() && out == old(self).one }
             else { final(self).one == old(self).one && out.is_none() },
     ))]
-    fn finish(&mut self, publish: impl FnOnce(Option<Instant>)) -> Option<U> {
+    fn finish(&mut self, p: &mut Publication<'_>) -> Option<U> {
         let first = head(&self.timers);
         match first {
             Some(k) => {
-                publish(Some(k.0));
+                publish(p, Some(k.0));
                 None
             }
             None => {
-                publish(None);
+                publish(p, None);
                 self.one.take()
             }
         }
     }
 
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires old(self).valid(), forall|d: Option<Instant>| #[trigger] publish.requires((d,)),
-        ensures final(self).released(old(self), out.1), published(final(self).timers@, publish),
+        requires old(self).valid(), old(p).valid(),
+        ensures final(self).released(old(self), out.1), final(p).published(old(p), final(self).timers@),
             final(self).timers@ == old(self).timers@.remove(key),
             out.0 == if old(self).timers@.contains_key(key) { Some(old(self).timers@[key]) } else { None },
             final(self).timers@.dom().len() + (if out.0.is_some() { 1nat } else { 0nat })
                 == old(self).timers@.dom().len(),
     ))]
-    pub(super) fn cancel(
-        &mut self,
-        key: Key,
-        publish: impl FnOnce(Option<Instant>),
-    ) -> (Option<W>, Option<U>) {
+    pub(super) fn cancel(&mut self, key: Key, p: &mut Publication<'_>) -> (Option<W>, Option<U>) {
         let removed = self.timers.remove(&key);
         #[cfg(verus_only)]
         proof! { assert(self.timers@.dom() =~= old(self).timers@.dom().remove(key)); }
-        (removed, self.finish(publish))
+        (removed, self.finish(p))
     }
 
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires old(self).valid(), forall|d: Option<Instant>| #[trigger] publish.requires((d,)),
-        ensures final(self).released(old(self), out), published(final(self).timers@, publish),
+        requires old(self).valid(), old(p).valid(),
+        ensures final(self).released(old(self), out), final(p).published(old(p), final(self).timers@),
             forall|k: Key| #[trigger] final(self).timers@.contains_key(k) <==>
                 old(self).timers@.contains_key(k) && k.0 > now,
             exists|keys: Seq<Key>| prefix(old(self).timers@, final(self).timers@, keys, now, old(batch)@, final(batch)@),
@@ -152,7 +157,7 @@ impl<U, W> Waiting<U, W> {
         &mut self,
         now: Instant,
         batch: &mut Vec<W>,
-        publish: impl FnOnce(Option<Instant>),
+        p: &mut Publication<'_>,
     ) -> Option<U> {
         #[cfg(verus_only)]
         proof_decl! { let ghost mut keys = Seq::<Key>::empty(); }
@@ -191,6 +196,6 @@ impl<U, W> Waiting<U, W> {
                 }
             }
         }
-        self.finish(publish)
+        self.finish(p)
     }
 }

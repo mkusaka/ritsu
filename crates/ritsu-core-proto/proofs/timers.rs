@@ -1,15 +1,51 @@
 #![feature(proc_macro_hygiene)]
 use std::collections::BTreeMap;
+use vstd::atomic::{PAtomicU64, PermissionU64};
 use vstd::{laws_cmp::obeys_cmp, prelude::*, std_specs::btree::*, std_specs::iter::IteratorSpec};
 
-// Only the order of Instant matters under the store lock.
+// The queue uses only the order. The alarm uses nanosecond arithmetic too.
 type Instant = u128;
+type Duration = u128;
 type Key = (Instant, u64);
+#[path = "../src/time/range.rs"]
+mod range;
+#[path = "../src/timers/deadline.rs"]
+mod deadline;
+#[path = "../src/sys/alarm/arm.rs"]
+mod arm;
 #[path = "../src/timers/queue.rs"]
 mod queue;
 fn main() {}
 
 verus! {
+const DAY: Duration = 86_400_000_000_000;
+const CENTURY: Duration = 100 * 365 * DAY;
+
+// Translate the origin so the last representable instant is u128::MAX.
+trait ClockOps: Sized {
+    spec fn nanos(&self) -> int;
+    fn saturating_duration_since(self, begin: Instant) -> (out: Duration)
+        ensures out == if self.nanos() > begin { self.nanos() - begin } else { 0int };
+    fn as_nanos(&self) -> (out: u128) ensures out == self.nanos();
+    fn from_nanos(n: u64) -> (out: Duration) ensures out == n;
+}
+impl ClockOps for u128 {
+    spec fn nanos(&self) -> int { *self as int }
+    fn saturating_duration_since(self, begin: Instant) -> Duration { self.saturating_sub(begin) }
+    fn as_nanos(&self) -> u128 { *self }
+    fn from_nanos(n: u64) -> Duration { n as u128 }
+}
+
+// Each index is read once. These are observations, not a simultaneous snapshot.
+struct Store<U> { sample: u64, unused: U }
+impl<U> Store<U> {
+    fn read_first(&self) -> (out: u64) ensures out == self.sample { self.sample }
+}
+
+spec fn offset(begin: Instant, time: Instant) -> int {
+    if time <= begin { 0 } else if time - begin >= u64::MAX { u64::MAX - 1 } else { time - begin }
+}
+
 spec fn before(k: Key, j: Key) -> bool {
     k.0 < j.0 || (k.0 == j.0 && k.1 < j.1)
 }
@@ -32,10 +68,143 @@ impl<U, W> queue::Waiting<U, W> {
     }
 }
 
-#[verifier::prophetic]
-spec fn published<W, F: FnOnce(Option<Instant>)>(q: Map<Key, W>, publish: F) -> bool {
-    if q.dom().is_empty() { publish.ensures((None,), ()) }
-    else { exists|k: Key| #[trigger] minimum(q, k) && publish.ensures((Some(k.0),), ()) }
+struct Publication<'a> {
+    begin: Instant,
+    slot: &'a PAtomicU64,
+    perm: Tracked<PermissionU64>,
+}
+
+impl<'a> Publication<'a> {
+    spec fn value(&self) -> u64 { self.perm@.view().value }
+    spec fn valid(&self) -> bool { self.perm@.view().patomic == self.slot.id() }
+    spec fn same(&self, p: &Self) -> bool {
+        self.valid() && self.slot == p.slot && self.begin == p.begin
+    }
+    spec fn published<W>(&self, p: &Self, q: Map<Key, W>) -> bool {
+        self.same(p) && represents(self.begin, self.value(), q)
+    }
+    fn read(&self) -> (out: u64) requires self.valid(), ensures out == self.value() {
+        self.slot.load(Tracked(self.perm.borrow()))
+    }
+    fn write(&mut self, value: u64)
+        requires old(self).valid(),
+        ensures final(self).same(old(self)), final(self).value() == value,
+    {
+        self.slot.store(Tracked(self.perm.borrow_mut()), value);
+    }
+}
+
+spec fn represents<W>(begin: Instant, value: u64, q: Map<Key, W>) -> bool {
+    if q.dom().is_empty() { value == u64::MAX }
+    else { exists|k: Key| #[trigger] minimum(q, k) && value == offset(begin, k.0) }
+}
+
+proof fn lower_bound<W>(begin: Instant, word: u64, q: Map<Key, W>)
+    requires represents(begin, word, q),
+    ensures word < u64::MAX ==> begin + word <= u128::MAX,
+        forall|k: Key| #[trigger] q.contains_key(k) ==> word < u64::MAX && word <= offset(begin, k.0),
+{
+    if !q.dom().is_empty() {
+        let first = choose|k: Key| #[trigger] minimum(q, k) && word == offset(begin, k.0);
+        assert forall|k: Key| #[trigger] q.contains_key(k) implies word < u64::MAX && word <= offset(begin, k.0) by {
+            assert(first.0 <= k.0);
+        }
+    }
+}
+
+// The induction base and one arbitrary locked transition. Once an issued
+// key is absent, no later transition can put it back, even at the same time.
+fn empty<U, W>(begin: Instant) {
+    let s = queue::Waiting::<U, W>::new();
+    let (slot, perm) = PAtomicU64::new(deadline::NEVER);
+    let p = Publication { begin, slot: &slot, perm };
+    assert(p.valid() && s.valid() && represents(begin, p.value(), s.timers@));
+}
+
+enum Change<W> { Add(Instant, W), Renew(Key, W), Cancel(Key), Fire(Instant) }
+
+fn step<U, W>(s: &mut queue::Waiting<U, W>, p: &mut Publication, change: Change<W>,
+              take: impl FnOnce() -> U, batch: &mut Vec<W>) -> (released: Option<U>)
+    requires old(p).valid(), old(s).valid(), represents(old(p).begin, old(p).value(), old(s).timers@),
+        change is Add ==> old(s).last < u64::MAX && take.requires(()),
+    ensures final(s).valid(), final(p).published(old(p), final(s).timers@),
+        final(s).last >= old(s).last,
+        forall|k: Key| k.1 <= old(s).last && !old(s).timers@.contains_key(k) ==>
+            !#[trigger] final(s).timers@.contains_key(k),
+        released.is_some() == (old(s).one.is_some() && final(s).one.is_none()),
+        released.is_some() ==> released == old(s).one,
+        old(s).one.is_some() && final(s).one.is_some() ==> final(s).one == old(s).one,
+        old(s).one.is_none() && final(s).one.is_some() ==> change is Add && take.ensures((), final(s).one.unwrap()),
+{
+    match change {
+        Change::Add(due, w) => {
+            s.add(due, w, take, p);
+            None
+        },
+        Change::Renew(k, mut w) => {
+            s.renew(k, &mut w);
+            assert(s.timers@.dom() =~= old(s).timers@.dom());
+            proof {
+                if !s.timers@.dom().is_empty() {
+                    let first = choose|j: Key| #[trigger] minimum(old(s).timers@, j)
+                        && p.value() == offset(p.begin, j.0);
+                    assert(minimum(s.timers@, first));
+                }
+            }
+            None
+        },
+        Change::Cancel(k) => s.cancel(k, p).1,
+        Change::Fire(now) => s.fire(now, batch, p),
+    }
+}
+
+// An arbitrary vector of observations from any number of stores. In
+// particular this covers every key still present since its store was read.
+fn cover<U, W>(begin: Instant, stores: &[Store<U>], Ghost(trees): Ghost<Seq<Map<Key, W>>>,
+               now: Instant, current: &mut Option<Instant>, set: impl FnOnce(Instant, Duration))
+    requires trees.len() == stores.len(), begin <= now,
+        forall|j: int| 0 <= j < stores.len() ==> represents(begin, #[trigger] stores@[j].sample, trees[j]),
+        forall|at: Instant, left: Duration| #[trigger] set.requires((at, left)),
+    ensures forall|j: int, k: Key| 0 <= j < trees.len() && #[trigger] trees[j].contains_key(k) ==>
+        final(current).is_some() && final(current).unwrap() <= if k.0 < begin { begin } else { k.0 },
+{
+    assert forall|j: int| 0 <= j < stores.len() && #[trigger] stores@[j].sample < u64::MAX
+        implies begin + stores@[j].sample <= u128::MAX by {
+        lower_bound(begin, stores@[j].sample, trees[j]);
+    }
+    let first = deadline::first(begin, stores);
+    if let Some(due) = first {
+        arm::update(current, due, now, set);
+    }
+    assert forall|j: int, k: Key| 0 <= j < trees.len() && #[trigger] trees[j].contains_key(k) implies
+        current.is_some() && current.unwrap() <= (if k.0 < begin { begin } else { k.0 }) by {
+        lower_bound(begin, stores@[j].sample, trees[j]);
+        assert(stores@[j].sample <= offset(begin, k.0));
+        assert(first.is_some() && first.unwrap() <= begin + stores@[j].sample);
+    }
+}
+
+// A key present at the sample cannot be skipped once due. Between that
+// sample and the lock, arbitrary operations may change all the other keys.
+fn service<U, W>(s: &mut queue::Waiting<U, W>, p: &mut Publication, now: Instant,
+                 Ghost(sample): Ghost<Map<Key, W>>, first: u64, target: Key, batch: &mut Vec<W>)
+    requires old(p).valid(), old(s).valid(), represents(old(p).begin, first, sample),
+        sample.contains_key(target), target.0 <= now, old(s).timers@.contains_key(target),
+    ensures !final(s).timers@.contains_key(target), final(s).valid(),
+        final(p).published(old(p), final(s).timers@),
+        exists|i: int| old(batch)@.len() <= i < final(batch)@.len() &&
+            #[trigger] final(batch)@[i] == old(s).timers@[target],
+{
+    proof { lower_bound(p.begin, first, sample); }
+    let ready = deadline::possibly_due(p.begin, first, now);
+    assert(first != u64::MAX && ready);
+    let _released = s.fire(now, batch, p);
+    proof {
+        let keys = choose|keys: Seq<Key>| prefix(old(s).timers@, s.timers@, keys, now, old(batch)@, batch@);
+        delivered(old(s).timers@, s.timers@, keys, now, old(batch)@, batch@, target);
+        let i = choose|i: int| 0 <= i < keys.len() && keys[i] == target;
+        assert(batch@[old(batch)@.len() + i] == old(s).timers@[target]);
+    }
 }
 
 // keys is a ghost log so equal wakers do not obscure which registration fired.
@@ -76,6 +245,23 @@ proof fn extend<W>(q: Map<Key, W>, r: Map<Key, W>, keys: Seq<Key>, now: Instant,
     assert forall|i: int| 0 <= i < keys.len() implies before(#[trigger] keys[i], k) by {}
 }
 
+// Even when two different far deadlines saturate to the same published
+// value, the full key, not the hint, decides whether a registration fires.
+fn far<U, W>(s: &mut queue::Waiting<U, W>, p: &mut Publication, after: Duration,
+             now: Instant, w: W, take: impl FnOnce() -> U, batch: &mut Vec<W>)
+    requires old(s).valid(), old(s).last < u64::MAX, old(p).valid(), take.requires(()),
+        now < u128::MAX, now < old(p).begin + after,
+        old(p).begin + after > u128::MAX ==> now < old(p).begin + CENTURY,
+{
+    let due = range::later(p.begin, after);
+    assert(now < due);
+    let (key, _) = s.add(due, w, take, p);
+    let _released = s.fire(now, batch, p);
+    assert(s.timers@.contains_key(key));
+    let (removed, _) = s.cancel(key, p);
+    assert(removed == Some(w));
+}
+
 // A target due at this cut is detached at a unique position, including
 // when several registrations have identical wakers or equal deadlines.
 proof fn delivered<W>(q: Map<Key, W>, r: Map<Key, W>, keys: Seq<Key>, now: Instant,
@@ -94,28 +280,28 @@ proof fn delivered<W>(q: Map<Key, W>, r: Map<Key, W>, keys: Seq<Key>, now: Insta
 // Either order of fire and cancellation, followed by a reset at an arbitrary
 // deadline and delayed operations on the old registration.
 fn race<W>(s: &mut queue::Waiting<(), W>, k: Key, now: Instant, cancel_first: bool,
-           due: Instant, replacement: W, mut stale: W, batch: &mut Vec<W>)
-    requires old(s).valid(), old(s).last < u64::MAX, old(s).timers@.contains_key(k), k.0 <= now,
+           due: Instant, replacement: W, mut stale: W, batch: &mut Vec<W>, p: &mut Publication)
+    requires old(p).valid(), old(s).valid(), old(s).last < u64::MAX, old(s).timers@.contains_key(k), k.0 <= now,
     ensures final(s).valid(), final(s).timers@.contains_key((due, final(s).last)),
         final(s).timers@[(due, final(s).last)] == replacement, !final(s).timers@.contains_key(k),
 {
     if cancel_first {
-        let (removed, _) = s.cancel(k, |_| {});
+        let (removed, _) = s.cancel(k, p);
         assert(removed == Some(old(s).timers@[k]));
     }
     let ghost q = s.timers@;
-    s.fire(now, batch, |_| {});
+    s.fire(now, batch, p);
     let ghost keys = choose|keys: Seq<Key>| prefix(q, s.timers@, keys, now, old(batch)@, batch@);
     if cancel_first {
         assert forall|i: int| 0 <= i < keys.len() implies #[trigger] keys[i] != k by {}
     } else {
         proof { delivered(q, s.timers@, keys, now, old(batch)@, batch@, k); }
     }
-    let (new, _) = s.add(due, replacement, || (), |_| {});
+    let (new, _) = s.add(due, replacement, || (), p);
     assert(new != k);
     let renewed = s.renew(k, &mut stale);
     assert(!renewed);
-    let (removed, released) = s.cancel(k, |_| {});
+    let (removed, released) = s.cancel(k, p);
     assert(removed.is_none() && released.is_none());
 }
 

@@ -13,10 +13,10 @@ cannot recall an already detached waker; the receiving task must recheck time.
 | --- | --- | --- | --- |
 | Each live due key is delivered once unless cancelled | `take_due`, `cancel`, driver wake batch | Proved to batch insertion under the lock; Loom races fire, renew and reset; callback service assumed | A peer can strand a timeout or amplify work |
 | Stale cancellation or renewal cannot affect a replacement | `add`, `renew`, `cancel`, `Sleep::drop` | Proved for issued keys before serial exhaustion; Loom also moves stores | One request can suppress another's wake |
-| The alarm covers the earliest live deadline through additions, moves, resets and removals | `publish`, `first`, `Alarm::update`, `Driver::hasten` | Open; `alarm_loom` models the kernel | An earlier timeout can sleep through a later wait |
+| The alarm covers the earliest live deadline through additions, moves, resets and removals | `publish`, `first`, `Alarm::update`, `Driver::hasten` | Proved for the sampled stores and requested alarm; Loom races an earlier move with a scan. Concurrent driver service and physical expiry remain open | An earlier timeout can sleep through a later wait |
 | Fire in deadline order, then serial order within a store | `take_due` | Proved for the complete locked drain, not between stores | Earlier work can starve behind newer work |
 | Count occupied stores, retain no cancelled registrations | `add`, `publish`, `cancel`, `take_due` | Proved for store tokens and logical entries; Loom checks count visibility | Repeated cancellation can exhaust memory or prevent sleep |
-| A deadline beyond the clock range neither panics nor fires early | `time::later`, `after_begin`, `take_due` | Tested at normal and near-limit origins; unrepresentable times use a finite fallback | A huge timeout can panic a worker or expire prematurely |
+| A deadline beyond the clock range neither panics nor fires early | `time::later`, `after_begin`, `take_due` | Proved for checked nanosecond arithmetic and the finite fallback; tested at normal and near-limit origins | A huge timeout can panic a worker or expire prematurely |
 
 ## One store
 
@@ -48,7 +48,71 @@ correspondence, valid store routing, successful allocation and the mutex
 contract are trusted. `timers_loom` runs the real cursors, atomics and both
 locks of renew with a fixed clock and distinguishable observers.
 
-Clock
-arithmetic, kernel behavior, mutex and atomic visibility, callback delivery
-and eventual service need separate evidence. Shutdown `take_all` deliberately
-detaches even future registrations and stops maintaining the count.
+## From the tree to the alarm
+
+`empty` and `step` establish and preserve the tree, count, retirement and
+publication invariants for an arbitrary sequence of successful store operations.
+The [publication and scan](../crates/ritsu-core-proto/src/timers/deadline.rs)
+use `u64::MAX` only for empty. The largest finite offset is one less. `service`
+shows that a registration present at the sample and still live and due at the
+lock cannot be skipped, even if other registrations changed in between. The
+batch uses the waker at the lock, not one observed before renewal.
+
+`cover` composes the scan loop with the [alarm transition](../crates/ritsu-core-proto/src/sys/alarm/arm.rs).
+Every observed live key bounds the cached target from above (times before
+runtime start count as start). The code keeps a future alarm no later than the
+minimum, or requests a new one. A new relative wait is at least 1 ns, even
+for an overdue key, and at most one day. The cache records the capped target.
+The long-wait test requests 86,400, 86,400 and 1 seconds; the cancellation
+test still needs one call for three successive deadlines. Cancellation may
+leave an unnecessarily early alarm. The tree, not that alarm, decides expiry.
+
+The proof interprets the writer's SeqCst accesses with vstd's `PAtomicU64`
+and a tracked permission belonging to that slot. The scan reads each index
+once. Its inputs are the answers of those loads, **not** an atomic snapshot.
+An addition to an already sampled store can require another scan. `alarm_loom`
+checks the real scan, alarm lock and earlier cross-store reset together.
+
+## Range and limits
+
+[Deadline construction](../crates/ritsu-core-proto/src/time/range.rs) preserves
+every representable sum. On overflow it uses the existing 100-year fallback;
+if that also overflows, the search maintains a representable lower endpoint
+and an unrepresentable upper endpoint until they are 1 ns apart. `far`
+composes construction, registration, drain and cancellation. Before the chosen
+time, not even a saturated hint can fire the key. This is **not** an infinite
+sleep: at the last representable instant a later finite instant is impossible.
+The clock adapter assumes exact nanosecond differences, checked addition and
+monotonic time. The machine tests use real `Instant` arithmetic.
+
+## Open connections and next checks
+
+- **End-to-end delivery and counts.** The outer loop, driver batch, destruction
+  of a detached waker and release of a returned token are not verified.
+  vstd has no `Waker::wake` contract. Connect each batch position to a
+  consumed callback obligation and each returned token to `Duty::remove`,
+  including reentrancy and unwinding. Progress requires advancing time, queue
+  service, fair scheduling and terminating callbacks. Shutdown `take_all`
+  deliberately detaches future registrations and stops maintaining the count.
+- **Concurrent alarm coverage.** Native atomic specifications do not relate a
+  load to a prior store. Connect the writer permission and per-index samples
+  to an atomic invariant shared with the driver's waiter publication and
+  `hasten` retry. A request is not a wall-clock guarantee: the Linux call uses
+  a relative duration after sampling time; other backends can unpark instead.
+  Kernel scheduling and delivery remain assumptions. Store order does not
+  give a globally sorted batch.
+- **Exhaustion.** Without `last < u64::MAX` the increment fails overflow
+  verification. There is no error return from `Timers::add`; supporting
+  longer histories needs a policy for refusing admission or changing identity,
+  not a proof that wrapping is fresh. The bound on retained entries does not
+  cap user-created live timers, simultaneous calls in flight or allocator bytes.
+
+## Reproduction
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/timers.rs`
+checks the root in `library-proofs`. `bash scripts/timer-control.sh` runs the
+19 production-text controls also reached by `io-controls`. They require the
+specific failed clause, including skipped ties, lost pushes, stale renewals,
+wrong removals, leaked counts, late or disarmed alarms and range truncation.
+Run `cargo +stable test --locked -p ritsu-core-proto --test timers_loom --test alarm_loom`
+for bounded schedules. Neither Loom nor these proofs measure speed.

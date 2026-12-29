@@ -19,8 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// No timer. Later than any other deadline.
-const NEVER: u64 = u64::MAX;
+#[path = "timers/deadline.rs"]
+mod deadline;
+use deadline::NEVER;
 
 #[path = "timers/queue.rs"]
 mod queue;
@@ -44,6 +45,28 @@ struct Store<U> {
     /// The first deadline in nanoseconds after the start. Written under the lock.
     first: AtomicU64,
     waiting: Mutex<Waiting<U, Waker>>,
+}
+
+impl<U> Store<U> {
+    fn read_first(&self) -> u64 {
+        self.first.load(SeqCst)
+    }
+}
+
+/// Only the holder of the store lock publishes a deadline.
+struct Publication<'a> {
+    begin: Instant,
+    slot: &'a AtomicU64,
+}
+
+impl Publication<'_> {
+    fn read(&self) -> u64 {
+        self.slot.load(SeqCst)
+    }
+
+    fn write(&mut self, value: u64) {
+        self.slot.store(value, SeqCst);
+    }
 }
 
 /// `U` stands for a place in the count of what needs the event queue.
@@ -75,16 +98,10 @@ impl<U> Timers<U> {
         }
     }
 
-    fn after_begin(&self, time: Instant) -> u64 {
-        let nanos = time.saturating_duration_since(self.begin).as_nanos();
-        u64::try_from(nanos).unwrap_or(NEVER - 1).min(NEVER - 1)
-    }
-
-    /// Always under the store lock, before returning its last count.
-    fn publish(&self, store: &Store<U>, due: Option<Instant>) {
-        let first = due.map_or(NEVER, |time| self.after_begin(time));
-        if first != store.first.load(SeqCst) {
-            store.first.store(first, SeqCst);
+    fn publication<'a>(&self, store: &'a Store<U>) -> Publication<'a> {
+        Publication {
+            begin: self.begin,
+            slot: &store.first,
         }
     }
 
@@ -103,17 +120,18 @@ impl<U> Timers<U> {
         };
         let store = &self.stores[index];
         let mut waiting = store.waiting.lock().unwrap();
-        let (key, is_first) = waiting.add(due, waker, take, |first| self.publish(store, first));
+        let (key, is_first) = waiting.add(due, waker, take, &mut self.publication(store));
         (Alarm { key, store: index }, is_first)
     }
 
     /// Replace the waker. Returns false if the timer has fired.
     pub(crate) fn renew(&self, alarm: Alarm, waker: &Waker) -> bool {
         let store = &self.stores[alarm.store];
-        match store.waiting.lock().unwrap().timers.get(&alarm.key) {
+        let same = |present: &Waker| present.will_wake(waker);
+        match store.waiting.lock().unwrap().observer(alarm.key, same) {
             None => return false,
-            Some(present) if present.will_wake(waker) => return true,
-            Some(_) => {}
+            Some(true) => return true,
+            Some(false) => {}
         }
         // A copy of a waker is code of a user, like its destructor. So neither runs under the lock,
         // which every worker needs that delivers.
@@ -129,7 +147,7 @@ impl<U> Timers<U> {
     pub(crate) fn cancel(&self, alarm: Alarm) -> Option<U> {
         let store = &self.stores[alarm.store];
         let mut waiting = store.waiting.lock().unwrap();
-        let (removed, one) = waiting.cancel(alarm.key, |first| self.publish(store, first));
+        let (removed, one) = waiting.cancel(alarm.key, &mut self.publication(store));
         drop(waiting);
         // The waker is code of a user.
         drop(removed);
@@ -138,9 +156,7 @@ impl<U> Timers<U> {
 
     /// The first deadline of all.
     pub(crate) fn first(&self) -> Option<Instant> {
-        let firsts = self.stores.iter().map(|store| store.first.load(SeqCst));
-        let first = firsts.min().filter(|&first| first != NEVER)?;
-        self.begin.checked_add(Duration::from_nanos(first))
+        deadline::first(self.begin, &self.stores)
     }
 
     /// Take the wakers of all timers that are due. Reads the clock if there is a timer. Each
@@ -148,16 +164,16 @@ impl<U> Timers<U> {
     pub(crate) fn take_due(&self, wakers: &mut Vec<Waker>, mut end: impl FnMut(U)) {
         let mut now = None;
         for store in &self.stores {
-            let first = store.first.load(SeqCst);
+            let first = store.read_first();
             if first == NEVER {
                 continue;
             }
             let now = *now.get_or_insert_with(sys::time::now);
-            if first > self.after_begin(now) {
+            if !deadline::possibly_due(self.begin, first, now) {
                 continue;
             }
             let mut waiting = store.waiting.lock().unwrap();
-            let one = waiting.fire(now, wakers, |first| self.publish(store, first));
+            let one = waiting.fire(now, wakers, &mut self.publication(store));
             drop(waiting);
             one.map(&mut end);
         }

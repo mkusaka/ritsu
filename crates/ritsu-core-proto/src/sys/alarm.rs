@@ -8,6 +8,9 @@ use super::DAY;
 #[cfg(ritsu_model)]
 const DAY: Duration = Duration::from_secs(86_400);
 
+#[path = "alarm/arm.rs"]
+mod arm;
+
 /// The time for which the alarm of a queue is set.
 ///
 /// It only gets earlier until it has gone off. An alarm that was set for a cancelled timer
@@ -33,16 +36,6 @@ impl Alarm {
         let Some(due) = first() else {
             return;
         };
-        let now = time::now();
-        // One that has passed has gone off, and nobody has to report that here.
-        if current.is_some_and(|at| now < at && at <= due) {
-            return;
-        }
-        // Zero would switch a timerfd off.
-        let left = due.saturating_duration_since(now);
-        // Cache the actual timerfd horizon so the next wait rearms after a capped wait.
-        let at = if left > DAY { now + DAY } else { due };
-        set(at, left.clamp(Duration::from_nanos(1), DAY));
-        *current = Some(at);
+        arm::update(&mut current, due, time::now(), set);
     }
 }
