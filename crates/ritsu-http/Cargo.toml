@@ -12,6 +12,8 @@ ritsu = { path = "../ritsu" }
 ritsu-http-proto = { path = "../ritsu-http-proto" }
 
 [dev-dependencies]
+# The tests of the HTTP/2 driver, which is not part of the library yet.
+ritsu-http-proto = { path = "../ritsu-http-proto", features = ["unstable-h2"] }
 # Generated inputs with shrinking, for tests only.
 proptest = { version = "1", default-features = false, features = ["std"] }
 

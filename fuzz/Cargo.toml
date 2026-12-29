@@ -17,7 +17,7 @@ libfuzzer-sys = "0.4"
 ritsu = { path = "../crates/ritsu" }
 ritsu-tls = { path = "../crates/ritsu-tls" }
 ritsu-http = { path = "../crates/ritsu-http" }
-ritsu-http-proto = { path = "../crates/ritsu-http-proto" }
+ritsu-http-proto = { path = "../crates/ritsu-http-proto", features = ["unstable-h2"] }
 ritsu-ws = { path = "../crates/ritsu-ws" }
 
 [[bin]]
