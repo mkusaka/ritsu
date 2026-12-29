@@ -65,13 +65,15 @@ pub(crate) type Readiness = readiness::Readiness<Waker>;
 /// tells it to stop when this is dropped, which costs a system call. That is so for every
 /// source that comes from a user.
 ///
-/// It can outlive its runtime. The next operation that would block then adds it to the runtime
-/// where it is polled.
+/// It can outlive its runtime. A wait outside the original driver uses a second,
+/// independently serviced watch without evicting the original reader or writer.
 pub struct Io<S: Watch> {
     source: S,
     place: OnceLock<Place>,
     /// Whether the file can live on after this, or the descriptor.
     shared: bool,
+    // Only a migrated source needs the driver's secondary table on drop.
+    moved: std::sync::atomic::AtomicBool,
 }
 
 pub(crate) struct Place {
@@ -118,6 +120,7 @@ impl<S: Watch> Io<S> {
             source,
             place: OnceLock::new(),
             shared: true,
+            moved: false.into(),
         }
     }
 
@@ -145,7 +148,7 @@ impl<S: Watch> Io<S> {
         match self.place.get() {
             Some(place) => Ok(place),
             None => {
-                self.enter(|place| self.place.set(place).is_ok())?;
+                self.enter(runtime::nearest()?.0, |place| self.place.set(place).is_ok())?;
                 // Without a place the runtime has ended before the closure ran.
                 let place = self.place.get();
                 place.ok_or_else(|| io::Error::other("the runtime has ended"))
@@ -153,8 +156,8 @@ impl<S: Watch> Io<S> {
         }
     }
 
-    /// The place after one whose runtime has ended. Operations can still use the old one, so it
-    /// stays, and the ended driver knows the next one. Then a source needs no memory for this.
+    /// A second place for a wait the original driver cannot serve. Keep the first
+    /// for concurrent users and key the second by the full original generation.
     #[cold]
     fn place_after(&self, old: &Place) -> io::Result<Arc<Place>> {
         // Held while the source is added, so there is only one. The next driver never locks this.
@@ -163,12 +166,17 @@ impl<S: Watch> Io<S> {
             return Ok(place.clone());
         }
         let mut next = None;
-        self.enter(|place| {
+        #[cfg(not(ritsu_model))]
+        let home = runtime::fallback()?;
+        #[cfg(ritsu_model)]
+        let home = runtime::nearest()?.0;
+        self.enter(home, |place| {
             next = Some(Arc::new(place));
             true
         })?;
         let next = next.ok_or_else(|| io::Error::other("the runtime has ended"))?;
         moved.insert(old.key, next.clone());
+        self.moved.store(true, std::sync::atomic::Ordering::Relaxed);
         Ok(next)
     }
 
@@ -199,7 +207,7 @@ impl<S: Watch> Io<S> {
     /// Watch the source now if this runs inside of a runtime.
     #[cfg(all(unix, not(ritsu_model)))]
     pub(crate) fn watch_if_possible(&self) -> io::Result<()> {
-        if runtime::nearest().is_ok() {
+        if runtime::has_context() {
             self.place()?;
         }
         Ok(())
@@ -208,8 +216,7 @@ impl<S: Watch> Io<S> {
     /// Several first uses can come at once. The one that stores its place tells the kernel, and
     /// the others use that place.
     #[cold]
-    fn enter(&self, set: impl FnOnce(Place) -> bool) -> io::Result<()> {
-        let (home, _) = runtime::nearest()?;
+    fn enter(&self, home: Shared<Home>, set: impl FnOnce(Place) -> bool) -> io::Result<()> {
         let readiness = Arc::<Readiness>::default();
         // A new stream can nearly always be written. If not, the first try says so.
         readiness
@@ -350,6 +357,11 @@ impl<S: Watch> Io<S> {
             let place = moved.as_deref().unwrap_or(first);
             let readiness = &place.readiness;
             let Some(seen) = readiness.may_try(side) else {
+                #[cfg(not(ritsu_model))]
+                if moved.is_none() && !runtime::serves(&place.home) {
+                    moved = Some(self.place_after(place)?);
+                    continue;
+                }
                 if wait(readiness, waker) {
                     return Poll::Pending;
                 }
@@ -367,6 +379,10 @@ impl<S: Watch> Io<S> {
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     if place.home.shared.driver.is_closed() {
+                        #[cfg(not(ritsu_model))]
+                        if runtime::serves(&place.home) {
+                            return Poll::Ready(Err(io::Error::other("the runtime has ended")));
+                        }
                         // It counts as ready for good, so every later poll comes here too.
                         let next = self.place_after(place)?;
                         moved = Some(next);
@@ -393,7 +409,7 @@ impl<S: Watch> Drop for Io<S> {
             return;
         };
         self.leave(&first);
-        if first.home.shared.driver.is_closed() {
+        if *self.moved.get_mut() {
             self.leave_later_ones(&first);
         }
     }
@@ -499,8 +515,7 @@ pub fn sleep(duration: Duration) -> Sleep {
 impl Future for Sleep {
     type Output = ();
 
-    /// # Panics
-    /// Panics without a runtime, because nothing would wake it.
+    /// A foreign executor uses the independent driver when no runtime is active.
     fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
         #[cfg(feature = "test-clock")]
         {
@@ -519,11 +534,16 @@ impl Future for Sleep {
             return Poll::Ready(());
         }
         if let Some((home, alarm)) = &self.alarm {
-            if home.shared.driver.renew(*alarm, context.waker()) {
+            #[cfg(not(ritsu_model))]
+            let here = runtime::serves(home);
+            #[cfg(ritsu_model)]
+            let here = true;
+            if here && home.shared.driver.renew(*alarm, context.waker()) {
                 return Poll::Pending;
             }
         }
-        let (home, current) = runtime::nearest().expect("sleep needs a runtime");
+        self.cancel();
+        let (home, current) = runtime::nearest().expect("cannot start timer driver");
         let waker = context.waker().clone();
         let alarm = home.shared.driver.alarm(current, self.due, waker);
         self.alarm = Some((home, alarm));

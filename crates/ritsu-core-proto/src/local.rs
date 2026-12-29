@@ -72,7 +72,7 @@ std::thread_local! {
 }
 
 /// Stands for the future in the task. It can be sent, but its task is pinned.
-struct Number(u32);
+pub(crate) struct Number(u32);
 
 impl Future for Number {
     type Output = ();
@@ -133,6 +133,17 @@ where
     F: Future + 'static,
     F::Output: 'static,
 {
+    start(future, start_pinned)
+}
+
+pub(crate) fn start<F>(
+    future: F,
+    schedule: impl FnOnce(Number) -> Handle<()>,
+) -> LocalTask<F::Output>
+where
+    F: Future + 'static,
+    F::Output: 'static,
+{
     let job = Box::pin(Job {
         future: Some(future),
         output: None,
@@ -147,7 +158,7 @@ where
     };
     let number = JOBS.with_borrow_mut(|all| all.insert(entry));
     LocalTask {
-        handle: Some(start_pinned(Number(number))),
+        handle: Some(schedule(Number(number))),
         number,
         id,
         output: PhantomData,

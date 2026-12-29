@@ -67,6 +67,7 @@ core/group.rs  JoinSet  check group_check::join_set
 core/group.rs  TaskGroup, DetachOnDrop  none 2026-12-28 Each belongs to one task. tests/groups.rs runs them, and tests/task_loom.rs an abandoned wait
 core/readiness.rs  Readiness, Seen, Signs, Ticket  check readiness_check::receivers
 core/runtime.rs  Spawner, Stuck, Builder, Runtime  none 2026-12-28 Its promises are about service and not about the results of calls. Simulation, Loom and a proof check them
+core/runtime/caller.rs  LocalExecutor  none 2026-12-30 Only the owner drives it. local_driver tests service and local_driver_loom models wake publication, not a concurrent call history
 core/room.rs  Room, Take  check room_check::room_with_stock
 core/metrics.rs  Sample  none 2026-12-29 A copied snapshot with no shared state. Worker aggregation is tested in metrics::observations
 core/scope.rs  Limits, Scope, Rejected, Permit, Charge  none 2026-12-28 They count with room.rs and end with term.rs. tests/scopes.rs and tests/scope_time.rs run them

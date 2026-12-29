@@ -1,6 +1,6 @@
 # Let the caller wait for local I/O
 
-**Use one private event queue per running local executor, not a one-thread pool.** Keep the local FIFO, borrowing root, budget and owner-only destruction. Share the new driver's event and timer code, not its scheduler. **Do not switch yet:** moving a registered socket failed in the trial, and without help a blocked poll can delay someone else's wake indefinitely.
+**Keep the experiment in the prototype.** A registered socket can now move while the first caller is idle. The caller drives its FIFO, borrowed root, event queue and deadlines without a worker thread. A blocked poll can still delay work that has not moved, and the no-regression gate is open.
 
 ## Who waits today (paths under `crates/`, ee8c8aa9)
 
@@ -14,6 +14,21 @@
 * Publish Parked under the existing ready lock after checking root and FIFO. Foreign publishers enqueue first, then interrupt that queue (sticky EVFILT_USER/eventfd); an earlier foreign deadline must also interrupt or rearm. Wait until the first deadline, mark running before calling wakers outside locks. Check events nonblocking on entry and periodically during busy turns. Between runs leave work queued, not a sleeping seat owed a ring.
 * Stack I/O contexts separately from spawn context, restoring on unwind. Each executor or plain `block_on`, even nested on a runtime worker, waits independently of suspended outer loops. Joining work on the blocked sole worker can still deadlock. Windows keeps async-io socket wakes and `sys/plain.rs:35–63` for notification and deadlines.
 * Bind on **poll**. When owners differ, even if both live, move timers and promote shared sockets once to a lazy process fallback. Use it also for foreign polls without a driving loop. Subscribe before retry, invalidate old keys and wake both sides. On drop/thread exit close the driver, wake and allow rebinding. A blocked owner delays unpromoted registrations, including foreign wakers. A 20 ms service guarantee there requires help.
+
+## Step 4 experiment: contract and gates
+
+At `c56d5aad`, `local_driver` failed twice with the first queue deliberately unserviced (one occupied worker, watch off). Cancelling removes a ticket, not `Io.place`. `attempt` can subscribe there before it checks for closure; a live but idle driver never delivers the edge. The old closed-driver path alone cannot repair it.
+
+* A borrowed root and local FIFO run on their caller. Only the owner polls or destroys local jobs. Wait in the caller's queue, check it periodically under load, publish before ringing and recheck work before sleep. Restore nested contexts even on unwind. Progress assumes returning polls and wakers, not a 20 ms rescue of blocked user code.
+* Keep the original registration. Before sleeping elsewhere use one independent, lazily serviced registration per source, also for foreign executors. Like the process reactor in `ritsu/src/io/worker.rs` at `c56d5aad`, this needs no cooperation from the old loop. A new watch observes existing readiness; a ticket belongs to exactly one readiness table. Keep both keys valid until removal; never reuse a generation. Closing wakes both sides of that driver. Rehome a moved timer at its original deadline.
+* Reject stealing the registration (strands a split peer), reopening on every poll (extra kernel calls), and sending every local wait to a helper (two crossings in the trial). A root that never uses I/O should not open a queue.
+* Before adoption compare paired release builds on stable Linux, same host, against present default and Worker separately. Per operation for one-byte TCP echo and 1 ms sleep, report process calls and retired instructions, subtract matching zero-work startup, median of five pairs of 1,000; reject any increase against the corresponding control. Count immediate root, spawn/join and foreign waits separately. Missing counters, failed assertions, inconsistent runs or noisy differences are inconclusive. Counts are screens, not speed evidence: also require no slower operation in paired CI timings including cold start and moves. No switch on incomplete evidence.
+
+### What ran
+
+`ritsu_core_proto::runtime::LocalExecutor` drives `run_until`, `spawn_local` and `tick`. Free `block_on` on a plain thread uses it. `Runtime::block_on` retains pool service. A caller reuses single-seat driver initialization but starts no worker, has no private bell and waits without duty arbitration. It looks on entry and every 64 busy turns. The driver context stacks independently of spawn context. A foreign poll without a driver starts a process-lifetime helper on demand. The same helper owns secondary watches, so even a third caller needs no further registration. The first watch stays live; the helper does not drain it. Dropping the source removes both, including when the first driver is live. Timer moves cancel the old alarm before rearming.
+
+On macOS arm64, stable 1.101.0, `cargo +stable test --locked -p ritsu-core-proto --test local_driver --test local_driver_loom --test net --test sockets` passes. The live idle and closed cases use two actual callers; the original reproducer freezes a pool queue. Loom exercises production readiness tables with modeled delivery, cancellation, peer close and first-driver shutdown, plus a model of park versus publish. It rejects waiting on the idle queue and cancelling the same ticket number in the wrong table. These are not proofs: the models do not run the caller loop, kernel or helper. They assume fresh watches observe existing readiness and notifications stick. Shutdown assumes eventual completion of an in-flight enqueue. No guarantee for a blocking waker on the helper, no general blocked-owner rescue, no Linux or Windows result here.
 
 ## Throwaway trial (Apple Silicon, release)
 

@@ -47,6 +47,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(not(ritsu_model))]
+mod caller;
+#[cfg(not(ritsu_model))]
+pub use caller::LocalExecutor;
 mod inspect;
 pub use inspect::Inventory;
 
@@ -324,14 +328,32 @@ fn limit_of(current: Option<&Current>) -> Option<std::sync::Arc<Limit>> {
 /// The worker whose driver serves the current thread, and the number of the thread if it
 /// is a worker itself.
 pub(crate) fn nearest() -> io::Result<(Arc<Home>, Option<usize>)> {
+    #[cfg(not(ritsu_model))]
+    if let Some(caller) = caller::active() {
+        return Ok((caller.home()?, Some(0)));
+    }
     if let Some(current) = current() {
         return Ok((current.home.clone(), Some(current.home.worker)));
     }
     let homes = OUTSIDE.try_with(|homes| homes.borrow().clone());
     let homes = homes.ok().flatten();
+    #[cfg(not(ritsu_model))]
+    if homes.is_none() {
+        return Ok((caller::fallback()?, None));
+    }
     let homes = homes.ok_or_else(|| io::Error::other("there is no runtime on this thread"))?;
     let next = homes[0].shared.turn.fetch_add(1, Relaxed) % homes.len();
     Ok((homes[next].clone(), None))
+}
+
+#[cfg(not(ritsu_model))]
+pub(crate) use caller::{fallback, serves};
+
+#[cfg(all(unix, not(ritsu_model)))]
+pub(crate) fn has_context() -> bool {
+    caller::active().is_some()
+        || current().is_some()
+        || OUTSIDE.with(|slot| slot.borrow().is_some())
 }
 
 impl Current {
@@ -1804,10 +1826,33 @@ impl Builder {
         if let Some(problem) = problem {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, problem));
         }
+        let (homes, places) = self.prepare(false)?;
+        let mut runtime = Runtime {
+            spawner: Spawner(homes.clone()),
+            threads: Vec::new(),
+        };
+        for (home, me) in homes.iter().zip(places) {
+            // Each worker has a list of its own, which begins with its own home. `Spawner::current`
+            // counts a reference to it for each spawn, and with one list for all of them four
+            // workers together spawned no more than one. See docs/multicore.md.
+            let (before, from) = homes.split_at(home.worker);
+            let own: Homes = from.iter().chain(before).cloned().collect();
+            let current = (home.clone(), own, me);
+            let name = format!("{}-{}", self.name, home.worker);
+            let thread = sys::thread::Builder::new()
+                .name(name)
+                .spawn(move || run_worker(current.0, current.1, current.2));
+            // An error drops the runtime, which ends the threads before this one.
+            runtime.threads.push(Some(thread?));
+        }
+        Ok(runtime)
+    }
+
+    fn prepare(&self, caller: bool) -> io::Result<(Homes, Vec<Me>)> {
         let (duty, places) = Duty::new(self.workers, self.watch.is_some());
         let shared = Arc::new(Shared {
             workers: (0..self.workers).map(Worker::new).collect(),
-            driver: Driver::new(self.workers, duty)?,
+            driver: Driver::new(self.workers, duty, !caller)?,
             turn: AtomicUsize::new(0),
             phase: Phase::default(),
             bell: Bell::default(),
@@ -1830,26 +1875,7 @@ impl Builder {
                 })
             })
             .collect();
-        let homes: Homes = homes.into();
-        let mut runtime = Runtime {
-            spawner: Spawner(homes.clone()),
-            threads: Vec::new(),
-        };
-        for (home, me) in homes.iter().zip(places) {
-            // Each worker has a list of its own, which begins with its own home. `Spawner::current`
-            // counts a reference to it for each spawn, and with one list for all of them four
-            // workers together spawned no more than one. See docs/multicore.md.
-            let (before, from) = homes.split_at(home.worker);
-            let own: Homes = from.iter().chain(before).cloned().collect();
-            let current = (home.clone(), own, me);
-            let name = format!("{}-{}", self.name, home.worker);
-            let thread = sys::thread::Builder::new()
-                .name(name)
-                .spawn(move || run_worker(current.0, current.1, current.2));
-            // An error drops the runtime, which ends the threads before this one.
-            runtime.threads.push(Some(thread?));
-        }
-        Ok(runtime)
+        Ok((homes.into(), places))
     }
 }
 
@@ -2043,6 +2069,11 @@ impl Wake for Signal {
 /// that what the future starts goes to all workers in turn, and others take the tasks
 /// of the blocked worker. A runtime with a single worker would wait forever for them.
 pub fn block_on<F: Future>(future: F) -> F::Output {
+    #[cfg(not(ritsu_model))]
+    if caller::active().is_some() || (current().is_none() && OUTSIDE.with(|h| h.borrow().is_none()))
+    {
+        return LocalExecutor::new().run_until(future);
+    }
     let homes = OUTSIDE.with(|homes| homes.borrow().clone());
     enter(homes, future)
 }
@@ -2068,6 +2099,8 @@ fn enter<F: Future>(homes: Option<Homes>, future: F) -> F::Output {
     let before = OUTSIDE.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), homes));
     let scope = BLOCKED.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), limit));
     let _outside = Outside(current, before, scope);
+    #[cfg(not(ritsu_model))]
+    let _caller = caller::install(None);
     let signal = std::sync::Arc::new(Signal(Parker::default()));
     let waker = Waker::from(signal.clone());
     let mut context = Context::from_waker(&waker);

@@ -117,7 +117,7 @@ pub(crate) struct Driver {
     timers: Timers<Use>,
     bells: Box<[OwnLine<Bell>]>,
     closed: AtomicBool,
-    /// Where sources went on after this was closed, by their keys here.
+    /// Secondary registrations by original key, including moves off an idle caller.
     moved: Mutex<BTreeMap<u64, Arc<Place>>>,
 }
 
@@ -144,7 +144,7 @@ impl Scratch {
 }
 
 impl Driver {
-    pub(crate) fn new(workers: usize, duty: Duty) -> io::Result<Self> {
+    pub(crate) fn new(workers: usize, duty: Duty, bells: bool) -> io::Result<Self> {
         Ok(Self {
             duty,
             queue: Queue::new()?,
@@ -153,7 +153,7 @@ impl Driver {
                 next: 0,
             }),
             timers: Timers::new(workers),
-            bells: (0..workers)
+            bells: (0..if bells { workers } else { 0 })
                 .map(|_| Bell::new().map(OwnLine))
                 .collect::<io::Result<_>>()?,
             closed: AtomicBool::new(false),
@@ -299,6 +299,13 @@ impl Driver {
         }
     }
 
+    #[cfg(not(ritsu_model))]
+    pub(crate) fn check_local(&self, scratch: &mut Scratch) {
+        self.queue
+            .wait(&mut scratch.raw, &mut scratch.events, true, || None, None);
+        self.deliver(scratch);
+    }
+
     /// Deliver what is there without waiting, unless somebody waits for it already.
     /// Returns whether it did. Then the caller delivers what came.
     #[must_use]
@@ -319,6 +326,14 @@ impl Driver {
     /// Whoever waits in the queue has to notice a new first timer. `current` is the worker
     /// that calls this.
     fn hasten(&self, current: Option<usize>) {
+        // A dedicated queue has no duty handover. Only a foreign timer can
+        // arrive while its sole waiter sleeps.
+        if self.bells.is_empty() {
+            if current.is_none() && !self.queue.set_alarm(|| self.timers.first()) {
+                self.queue.notify();
+            }
+            return;
+        }
         // Whoever takes the role later sees the timer.
         let Some(waiter) = self.duty.waiter() else {
             return;
@@ -475,7 +490,7 @@ mod tests {
 
     #[test]
     fn a_source_without_a_slot_is_an_error() {
-        let driver = Driver::new(1, Duty::new(1, true).0).unwrap();
+        let driver = Driver::new(1, Duty::new(1, true).0, true).unwrap();
         let add = || driver.add_with_limit(Arc::default(), |_, _| Ok(()), 1);
         let first = add().unwrap();
         assert!(driver
@@ -491,7 +506,7 @@ mod tests {
 
     #[test]
     fn a_source_without_a_number_is_an_error() {
-        let driver = Driver::new(1, Duty::new(1, true).0).unwrap();
+        let driver = Driver::new(1, Duty::new(1, true).0, true).unwrap();
         driver.sources().next = (1 << (64 - SLOT_BITS)) - 2;
         let add = || driver.add(Arc::default(), |_, _| Ok(()));
         let last = add().unwrap();
