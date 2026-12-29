@@ -174,7 +174,7 @@ impl Decoder {
                 };
                 match frame.opcode {
                     Opcode::Text => {
-                        self.partial = Some(Partial::Text(String::new(), Utf8::default()));
+                        self.partial = Some(Partial::Text(String::new(), Utf8::new()));
                     }
                     Opcode::Binary => self.partial = Some(Partial::Binary(Vec::new())),
                     Opcode::Continuation => {}
