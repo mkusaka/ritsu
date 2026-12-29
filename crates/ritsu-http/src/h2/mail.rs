@@ -167,6 +167,8 @@ impl Mail {
     pub fn new(mut charge: Charge, request: Option<&mut Request>, end: bool) -> Arc<Self> {
         // Compact the header arena. Include the 12-byte entry prefix and allow every
         // name to have a separately owned sensitivity mark. Reserve trailers up front.
+        // A built-in 501 never creates an Endpoint to drop.
+        let returned = request.is_none();
         let mut retained = 32 * 1024;
         if let Some(r) = request {
             r.headers = r.headers.clone();
@@ -190,7 +192,7 @@ impl Mail {
                 eof: end,
                 trailers: None,
                 slot: Slot::Empty,
-                returned: false,
+                returned,
             }),
         })
     }

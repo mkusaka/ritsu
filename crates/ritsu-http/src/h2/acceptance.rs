@@ -53,6 +53,27 @@ fn connect_releases_its_head_after_the_501_flushes_without_a_child() {
 }
 
 #[test]
+fn handed_off_endpoint_keeps_its_receipt_after_handler_join() {
+    let (rt, mut d) = setup();
+    d.wire.io.frame(1, 5, 1, GET);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    let mut x = rx.try_recv().unwrap();
+    let mut response = std::pin::pin!(x.respond(Response::new(Status::OK), Headers::new()));
+    assert!(response.as_mut().poll(&mut cx()).is_pending());
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert_eq!(
+        response.as_mut().poll(&mut cx()),
+        std::task::Poll::Ready(Ok(()))
+    );
+}
+
+#[test]
 fn d2_reset_in_same_read_even_across_a_turn() {
     let (_rt, mut d) = setup();
     let h = Arc::new(hang);

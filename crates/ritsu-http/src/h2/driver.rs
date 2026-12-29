@@ -315,7 +315,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                             self.wire.controls.push_back(Action::Reset(id, e));
                         }
                         // Built-in replies (including CONNECT's 501) have no child to wake us.
-                        if s.child.is_none() {
+                        if s.child.is_none() && s.mail.state.lock().unwrap().returned {
                             self.live.remove(i);
                             continue;
                         }
