@@ -85,6 +85,9 @@ pub(super) fn charge(
         *final(used) == size(final(fields)@), *final(used) <= limit, final(fields)@.len() <= 100,
         ok ==> final(fields)@.len() == old(fields)@.len() + 1 &&
             *final(used) == *old(used) + name.len() + value.len() + 32 && name.len() + value.len() <= 8192,
+        ok ==> final(fields)@.drop_last() == old(fields)@ &&
+            final(fields)@.last().name@ == name@ && final(fields)@.last().value@ == value@ &&
+            final(fields)@.last().sensitive == sensitive,
         !ok ==> final(fields)@ == old(fields)@,
 ))]
 pub(super) fn append(
@@ -156,6 +159,8 @@ pub(super) fn evict(entries: &mut Vec<Field>, used: &mut usize, room: usize) {
         cost(*field) <= limit ==> final(entries)@.len() > 0 && final(entries)@[0].name@ == field.name@ &&
             final(entries)@[0].value@ == field.value@ && final(entries)@[0].sensitive == field.sensitive &&
             final(entries)@.drop_first() == old(entries)@.take(final(entries)@.len() - 1),
+        cost(*field) <= limit && final(entries)@.len() <= old(entries)@.len() ==>
+            size(old(entries)@.take(final(entries)@.len() as int)) + cost(*field) > limit,
 ))]
 pub(super) fn insert(entries: &mut Vec<Field>, used: &mut usize, limit: usize, field: &Field) {
     let bytes = field.name.len() + field.value.len() + 32;

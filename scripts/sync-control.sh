@@ -769,7 +769,9 @@ hpack_control 's/while \*used > room/while *used > room \&\& room != 0/' 'postco
 hpack_control 's/evict(entries, used, limit - bytes)/evict(entries, used, limit)/' 'postcondition not satisfied'
 hpack_control 's/let bytes = name + value + 32;/let bytes = name + value;/' 'postcondition not satisfied'
 hpack_control 's/n.checked_add(part as usize)/Some(n.wrapping_add(part as usize))/' 'postcondition not satisfied'
-echo 'Rejected a stale HPACK index, two overfull tables, missing overhead and wrapping addition.'
+hpack_control 's/field.value.extend_from_slice(value);/field.value.extend_from_slice(value); field.sensitive = false;/' 'postcondition not satisfied'
+hpack_control 's/evict(entries, used, limit - bytes)/evict(entries, used, 0)/' 'postcondition not satisfied'
+echo 'Rejected a stale HPACK index, overfull tables, missing overhead, wrapping addition, lost sensitivity and excess eviction.'
 
 # Swapping the final endpoint roles discards accepted producer payloads.
 sed 's/^    if sending {/    if !sending {/' crates/ritsu/src/channel/group_drop.rs >"$tmp/group_drop.rs"
