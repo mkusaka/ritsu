@@ -58,7 +58,8 @@ mod native {
         }
     }
 
-    const SIZE: usize = 192 * 1024;
+    // Two uploads cross the 1 MiB connection grant without exceeding the per-body cap.
+    const SIZE: usize = 640 * 1024;
     async fn serve(mut x: Endpoint) -> Result<(), ()> {
         let mut body = Vec::new();
         let mut trailers = Headers::new();
@@ -266,7 +267,7 @@ mod native {
             for i in 0..32 {
                 tx = tx.ready().await.unwrap();
                 let path = match i {
-                    0 | 1 => "echo",
+                    0 | 1 | 4 => "echo",
                     2 => "head",
                     3 => "early",
                     _ => "empty",
@@ -288,41 +289,54 @@ mod native {
                     pending.push((response, send));
                 }
             }
-            for (_, send) in &mut pending[3..] {
+            for (_, send) in &mut pending[4..] {
                 send.send_data(Bytes::new(), true).unwrap();
             }
-            let payload = Bytes::from((0..SIZE).map(|i| i as u8).collect::<Vec<_>>());
-            pending[0].1.send_data(payload.clone(), false).unwrap();
-            let mut trailers = HeaderMap::new();
-            trailers.insert("x-end", "yes".parse().unwrap());
-            pending[0].1.send_trailers(trailers.clone()).unwrap();
+            let mut readers = rt.spawner().join_set();
             for (i, (response, mut send)) in pending.into_iter().enumerate() {
-                let response = response.await.unwrap();
-                assert_eq!(response.status(), 200);
-                if i == 1 {
-                    assert_eq!(response.headers()["content-length"], "4");
+                let echo = i == 0 || i == 3;
+                let mut trailers = HeaderMap::new();
+                let mut payload = Bytes::new();
+                if echo {
+                    payload = Bytes::from((0..SIZE).map(|n| (n + i) as u8).collect::<Vec<_>>());
+                    send.send_data(payload.clone(), false).unwrap();
+                    trailers.insert("x-end", "yes".parse().unwrap());
+                    send.send_trailers(trailers.clone()).unwrap();
                 }
-                let mut recv = response.into_body();
-                let mut got = vec![];
-                while let Some(data) = recv.data().await {
-                    let data = data.unwrap();
-                    got.extend_from_slice(&data);
-                    recv.flow_control().release_capacity(data.len()).unwrap();
-                }
-                if i == 0 {
-                    assert_eq!(got, payload);
-                    assert_eq!(recv.trailers().await.unwrap().unwrap(), trailers);
-                } else {
-                    assert!(got.is_empty());
-                }
-                if i == 2 {
-                    assert_eq!(
-                        std::future::poll_fn(|cx| send.poll_reset(cx))
-                            .await
-                            .unwrap(),
-                        h2::Reason::NO_ERROR
-                    );
-                }
+                // A sibling may hold the entire downstream connection window.
+                readers
+                    .spawn(async move {
+                        let response = response.await.unwrap();
+                        assert_eq!(response.status(), 200);
+                        if i == 1 {
+                            assert_eq!(response.headers()["content-length"], "4");
+                        }
+                        let mut recv = response.into_body();
+                        let mut got = vec![];
+                        while let Some(data) = recv.data().await {
+                            let data = data.unwrap();
+                            got.extend_from_slice(&data);
+                            recv.flow_control().release_capacity(data.len()).unwrap();
+                        }
+                        if echo {
+                            assert_eq!(got, payload);
+                            assert_eq!(recv.trailers().await.unwrap().unwrap(), trailers);
+                        } else {
+                            assert!(got.is_empty());
+                        }
+                        if i == 2 {
+                            assert_eq!(
+                                std::future::poll_fn(|cx| send.poll_reset(cx))
+                                    .await
+                                    .unwrap(),
+                                h2::Reason::NO_ERROR
+                            );
+                        }
+                    })
+                    .unwrap();
+            }
+            while let Some((_, result)) = readers.join_next().await {
+                result.unwrap();
             }
             stop.cancel();
             assert_eq!(task.await.unwrap(), (Ok(()), 0));
