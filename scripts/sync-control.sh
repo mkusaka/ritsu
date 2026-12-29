@@ -793,6 +793,7 @@ echo 'Rejected incorrect WebSocket headers, budgets, payload consumption and enc
 
 VERUS="$verus" bash scripts/h3-control.sh
 VERUS="$verus" bash scripts/qpack-control.sh
+VERUS="$verus" bash scripts/h3-fields-control.sh
 
 # HPACK: apply each wrong rule to the production body, not the contract.
 hpack=crates/ritsu-http-proto

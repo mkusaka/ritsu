@@ -42,8 +42,9 @@ HEADERS alone. Discard the affected state on error. Do not log field bytes.
 The QPACK boundary is `qpack::decode(kind, &[u8]) -> Result<Vec<Field>, Error>`
 and `qpack::encode(kind, &[Field]) -> Result<Vec<u8>, Error>`. Use the HPACK
 field type and block budgets (64 KiB head, 8 KiB trailers, 100 fields) where
-possible. The adapter must validate fields and supply the agreed Content-Length
-from the initial section only. Compressed bytes are opaque here.
+possible. The [field receiver](http3.md) now validates fields and supplies the
+agreed Content-Length from the initial section only. Compressed bytes are opaque
+at this lower layer.
 
 ## Using the receiver
 
@@ -112,10 +113,10 @@ These are premises outside the framing layer, not verifier exceptions:
 1. Bind one state to each actual QUIC stream, open the local critical streams,
    enforce peer control-stream presence, route resets and connection errors,
    bound connection resources and prove scheduling and shutdown of the adapter.
-2. Connect static QPACK, validate pseudo-fields and field semantics (including
-   conflicting repeated lengths) and show that the length metadata used by
-   the receiver is derived from those exact bytes. Respect the peer's field
-   section size when sending. No sender sequence or client machine is claimed.
+2. Use `fields::Receiver` for the verified field transition and `fields::response`
+   with the peer's actual limit. The allocating QPACK and HTTP projection
+   boundaries are described [separately](http3.md). No sender sequence or
+   client machine is claimed.
 3. Show one real handler invocation per grant, including cancellation and
    failure of user code. No clock, collection of streams, callback or transport
    implementation is in this layer. No `assume`, external body or admission

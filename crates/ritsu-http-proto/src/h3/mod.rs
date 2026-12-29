@@ -4,6 +4,8 @@
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+#[cfg(feature = "unstable-h3")]
+pub mod fields;
 pub mod frame;
 #[cfg(feature = "unstable-h3")]
 pub mod qpack;
@@ -37,6 +39,8 @@ pub enum Error {
     Incomplete = 0x10d,
     /// Malformed request, including a Content-Length mismatch.
     Message = 0x10e,
+    /// QPACK field section cannot be decompressed (RFC 9204 §6).
+    DecompressionFailed = 0x200,
 }
 
 #[cfg_attr(verus_only, verus_verify)]

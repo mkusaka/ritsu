@@ -261,13 +261,30 @@ impl Request {
         }
     }
 
+    #[cfg_attr(verus_only, verus_spec(r => ensures match r {
+        Ok(stage) => match request(*self) { State::Request(s,_,_) => s == stage, _ => false },
+        Err(e) => request(*self) == State::Failed(e),
+    }, no_unwind))]
+    pub(crate) fn status(&self) -> Result<Stage, Error> {
+        match self.failure {
+            Some(e) => Err(e),
+            None => Ok(self.stage),
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(r => ensures request(*final(self)) == State::Failed(e), r == e, no_unwind))]
+    pub(crate) fn reject(&mut self, e: Error) -> Error {
+        self.failure = Some(e);
+        e
+    }
+
     #[cfg_attr(verus_only, verus_spec(r =>
-        requires old(self).failure.is_none(),
+        requires !(request(*old(self)) is Failed),
         ensures request(*final(self)) == advance(request(*old(self)),kind,n as int,None,length),
             r == match request(*final(self)) { State::Failed(e) => Err(e), _ => Ok(()) },
         no_unwind
     ))]
-    fn apply(&mut self, kind: u64, n: u64, length: Option<u64>) -> Result<(), Error> {
+    pub(crate) fn apply(&mut self, kind: u64, n: u64, length: Option<u64>) -> Result<(), Error> {
         let error = match (self.stage, kind) {
             (Stage::Delivered, _) => Error::Unexpected,
             (Stage::Initial, 1) => {

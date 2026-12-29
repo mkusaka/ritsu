@@ -23,7 +23,7 @@ pub open spec fn value(s: Seq<u8>) -> int { fold(s.take(span(s))) }
 pub open spec fn cap(k: int) -> int decreases k {
     if k <= 1 { 64 } else { 256 * cap(k-1) }
 }
-proof fn cap_bound(i: int) requires 1 <= i <= 8 ensures cap(i) <= 4611686018427387904 {
+pub(crate) proof fn cap_bound(i: int) requires 1 <= i <= 8 ensures cap(i) <= 4611686018427387904 {
     reveal_with_fuel(cap, 8);
     assert(i == 1 || i == 2 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7 || i == 8);
 }
