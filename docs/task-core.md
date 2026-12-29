@@ -241,6 +241,7 @@ Set by the owner, in this form since 2026-12-29. Making the new core the default
 | | The same if all connections start on one worker | 0.23 million | As in the row above | As in the row above |
 | 4 | Sockets and timers within 20 ms while all workers are blocked | 10 to 20 ms by design | | Never, before one returns. A [trial](task-core-blocked.md) repairs it |
 | 5 | The shutdown is proved, and the long soak has passed | | | No, and not started |
+| 6 | Close every [security row](task-core-stage2.md#security-at-rehearsal): repeat both audits, recheck present-core verdicts, pass each runtime test or its named successor, verify default limits and deadlines, pass Miri and settle shutdown and counter findings | | | Open |
 
 **How the better one is chosen,** fixed before any result is seen: for each cell and each value, take the median of the rounds on each host, then the median over the hosts, for the present core and for
 Tokio only. The better of these two is the measure for that value in that cell, on all hosts. Our own arms are read after that choice.
