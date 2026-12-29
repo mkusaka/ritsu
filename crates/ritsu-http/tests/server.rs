@@ -276,8 +276,14 @@ fn each_wait_has_its_own_timeout() {
 
     let mut header = config();
     header.header_timeout = short;
-    let (text, result) = run(stalled("GET / HTTP/1.1\r\nHost"), header, echo);
+    let (text, result) = run(stalled("GET / HTTP/1.1\r\nHost"), header.clone(), echo);
     assert!(text.starts_with("HTTP/1.1 408 "));
+    assert!(matches!(result, Err(Error::Timeout(_))));
+    // The start of a later request does not wait for the idle timeout.
+    let second = stalled("GET /1 HTTP/1.1\r\nHost: a\r\n\r\nGET");
+    let (text, result) = run(second, header, echo);
+    let rest = text.strip_prefix(&ok("/1:")).unwrap();
+    assert!(rest.starts_with("HTTP/1.1 408 "));
     assert!(matches!(result, Err(Error::Timeout(_))));
 
     let mut body = config();

@@ -270,6 +270,10 @@ fn malformed() -> Vec<(Vec<u8>, ParseError)> {
         (chunked("0\r\nhost: x\r\n\r\n"), ForbiddenTrailer),
         (chunked("0\r\nA : x\r\n\r\n"), WhitespaceBeforeColon),
         (chunked("0\r\n x\r\n\r\n"), ObsoleteFold),
+        (chunked("0\r\nA: x\nB: y\r\n\r\n"), BareLf),
+        (chunked("0\r\nA: x\r\n\n"), BareLf),
+        (chunked("1;a=\"b\rc\"\r\n"), BareCr),
+        (chunked("1;a=\"b\nc\"\r\n"), BareLf),
     ]
 }
 
