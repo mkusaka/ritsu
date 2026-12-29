@@ -1,0 +1,39 @@
+# HTTP/2 output: what a flush covers
+
+| Obligation | Production functions | Before this work | If it fails |
+| --- | --- | --- | --- |
+| Preserve the ordered byte suffix across every short write, stall, error and cancellation | `Wire::{send,data,attempt,write,flush,fail}` | Codec steps proved; scalar and vectored driver replays tested | A peer can see duplicated data or another stream's bytes under the wrong frame header |
+| Only a covering flush permits terminal success; close, reset, expiry, shutdown and drop settle pending work once | `Driver::{select,receipts,input,run}`, `Slot`, `Endpoint::send_piece`, `Mail::close`, `Stream::drop` | Receipt trace and bounded slot race tested | A reset or stalled peer can induce false success or strand a handler |
+| Conserve server, connection and output reservations through rollback, shrink, page transfer and destruction | `Budget::reserve`, `Charge::shrink`, `State::{install,push,read}`, `Command::piece`, `Drop` | Pressure, concurrent growth and teardown tested | A peer can exhaust shared capacity or evade a limit |
+| Debit exactly the selected DATA once, never on retry | `Driver::select`, `Stream::load`, `Streams::{queue,writable,commit}` | Scalar debit proved; split-window replay tested | A peer can stall siblings or receive more than granted |
+
+The [handler contract](http2-api.md#handler-contract) distinguishes nonfinal
+acceptance from a terminal receipt. The latter requires a successful local
+flush, not a peer acknowledgement. Try the synchronous production transitions
+and their composition in Verus. The transport must accept exactly the reported
+prefix and nothing on Pending or error. Test the real async and drop paths;
+do not infer callback delivery or progress from a safety proof.
+
+## Ordered prefix
+
+[Production steps](../crates/ritsu-http/src/h2/output.rs) and the
+[proof root](../crates/ritsu-http/proofs/h2_output.rs) use the invariant
+`selection = accepted ++ codec.pending ++ owned[offset..]` on byte sequences.
+Each selection extends the right side and the absolute count by the same
+amount. `attempt` offers the two slices in order and proves that the new suffix
+is the old suffix minus exactly the returned prefix, including zero progress.
+It retains the owned command until the last payload byte. `poll` composes this
+with `flush`: the successful frontier is monotone and never above accepted.
+The final best-effort GOAWAY now also advances by its actual short count;
+there is still one write attempt and no retry on terminal error.
+
+This is conditional on the [adapter contracts](tcb.md#http2-driver-replay),
+room in the u64 lifetime count and legal selections. The driver loop's
+admission of each batch, exclusion of appends after partial progress and the
+codec adapter are not proved by `poll`. The replay manifest compiles these
+same sources, but the coverage scanner treats `cfg(any(test, feature = ...))`
+as test-only; `no-production` records that distinction.
+
+Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/h2_output.rs`,
+`bash scripts/h2-output-control.sh` and `cargo +stable test --locked -p
+ritsu-http --lib h2::`. The control script changes production bodies only.

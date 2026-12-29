@@ -88,6 +88,20 @@ stored header across reservation; `frame_storage_and_wire_limits` checks
 outgoing size and `discard_and_rejection_do_not_reserve_payload` checks
 that skipped and rejected frames do not grow storage.
 
+### HTTP/2 driver replay
+
+[Output](http2-output-proof.md) uses the public codec operations on normal
+return: `Batch` must expose the exact pending prefix, advance by the stated
+count and append the nine-byte header and indicated body (header alone for
+chained DATA). See the [codec proof](http2-frame-proof.md); its adapter and
+reservation preconditions are not verified here. `Payload` borrows immutable
+command bytes. `Transport` accepts exactly the reported prefix of the two
+slices, none on Pending or error, and reports successful local flushes
+truthfully. A terminal transport error precludes replay even if a lower layer
+buffered data. `owned_data_keeps_the_exact_suffix_through_short_writes_and_reset`,
+`interrupted_write_and_short_final_goaway_keep_the_exact_suffix` and
+`receipt_trace_matches_flushed_prefix` exercise these boundaries.
+
 ### Recent ownership and service boundaries
 
 - Optional inline readiness relies on a descriptor-local mutex and

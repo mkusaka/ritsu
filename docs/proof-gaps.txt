@@ -120,6 +120,7 @@ model-only  crates/verus-memory/proofs/partition.rs
 model-only  crates/verus-memory/proofs/strong.rs
 model-only  crates/verus-memory/proofs/tickets.rs
 no-production  crates/ritsu-http/src/h2/mod.rs
+no-production  crates/ritsu-http/src/h2/output.rs
 no-production  crates/ritsu-http/src/h2/slot.rs
 no-production  crates/ritsu/src/io/descriptor_tests.rs
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
