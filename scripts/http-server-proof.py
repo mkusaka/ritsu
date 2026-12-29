@@ -56,3 +56,10 @@ if __name__ == "__main__":
     files = reached([crates / root], {})
     refuse("crates", "ritsu-http/src/server_input.rs", root, INPUT,
            "--verify-module", "server_input", also=[p.relative_to(crates) for p in files])
+    for module, wrong in [
+        ("body", [("start at the trailers", "state: Chunk::Size,", "state: Chunk::Trailers,"),
+                  ("forget fixed framing", "=> Kind::Length(length),", "=> Kind::Length(0),")]),
+        ("scan", [("charge a phantom head byte", "total: 0,", "total: 1,")]),
+    ]:
+        refuse("crates", f"ritsu-http-proto/src/{module}.rs", root, wrong,
+               "--verify-module", module, also=[p.relative_to(crates) for p in files])

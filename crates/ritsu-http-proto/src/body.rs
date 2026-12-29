@@ -197,6 +197,11 @@ impl ChunkedDecoder {
             },
         }
     }
+    pub closed spec fn initial(&self, limits: Limits) -> bool {
+        self.limits == limits && self.state == Chunk::Size && self.failure.is_none()
+            && self.extensions == 0 && self.trailer_bytes == 0 && self.trailers.empty()
+            && self.line.bytes.len() == 0 && !self.line.cr
+    }
     pub closed spec fn limits(&self) -> Limits { self.limits }
     pub closed spec fn failed(&self) -> Option<ParseError> { self.failure }
     pub closed spec fn done(&self) -> bool { self.state == Chunk::Done }
@@ -214,21 +219,29 @@ impl ChunkedDecoder {
     }
 }
 }
+#[cfg_attr(verus_only, verus_verify)]
 impl ChunkedDecoder {
     /// Create a decoder at the first chunk size line.
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.wf(), out.initial(limits), out.limits() == limits,
+        out.failed().is_none(), !out.done(),
+    ))]
     pub fn new(limits: Limits) -> Self {
         Self {
             limits,
             state: Chunk::Size,
-            line: Line::default(),
+            line: Line {
+                bytes: Vec::new(),
+                cr: false,
+            },
             extensions: 0,
             trailer_bytes: 0,
-            trailers: Incoming::default(),
+            trailers: Incoming::new(),
             trailer_cr: false,
             failure: None,
         }
     }
-
+}
+impl ChunkedDecoder {
     /// Return the number of consumed bytes and what they completed. A data
     /// event has at most max bytes, which must not be zero.
     #[cfg_attr(verus_only, verus_spec(out =>
@@ -479,6 +492,9 @@ impl BodyDecoder {
     }
     pub closed spec fn wf(&self) -> bool { match self.0 { Kind::Chunked(d) => d.failed().is_some() || d.wf(), _ => true } }
     pub closed spec fn chunked(&self) -> bool { self.0 is Chunked }
+    pub closed spec fn initial_chunks(&self, limits: Limits) -> bool {
+        match self.0 { Kind::Chunked(d) => d.initial(limits), _ => false }
+    }
     pub closed spec fn done(&self) -> bool {
         match self.0 { Kind::Chunked(d) => d.done(), Kind::Length(n) => n == 0, Kind::UntilClose { ended } => ended }
     }
@@ -505,8 +521,16 @@ impl BodyDecoder {
     }
 }
 }
+#[cfg_attr(verus_only, verus_verify)]
 impl BodyDecoder {
     /// Start decoding right after a message head.
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.wf(),
+        out.done() == (framing == Framing::Length(0)),
+        out.chunked() == (framing == Framing::Chunked),
+        out.chunked() ==> out.initial_chunks(limits),
+        out.eof_body() == (framing == Framing::UntilClose),
+        out.left() == match framing { Framing::Length(n) => Some(n), _ => None },
+    ))]
     pub fn new(framing: Framing, limits: Limits) -> Self {
         Self(match framing {
             Framing::Length(length) => Kind::Length(length),
@@ -514,7 +538,8 @@ impl BodyDecoder {
             Framing::UntilClose => Kind::UntilClose { ended: false },
         })
     }
-
+}
+impl BodyDecoder {
     /// Return the number of consumed bytes and what they completed. A data
     /// event has at most max bytes, which must not be zero.
     #[cfg_attr(verus_only, verus_spec(out =>
