@@ -547,7 +547,11 @@ fn input_does_not_extend_the_time_of_a_blocked_write() {
 
 #[test]
 fn a_blocked_send_does_not_keep_a_message_unfinished() {
-    for patience in [Duration::from_secs(9), Duration::from_millis(5)] {
+    for (patience, queued) in [
+        (Duration::from_secs(9), false),
+        (Duration::from_millis(5), false),
+        (Duration::from_millis(5), true),
+    ] {
         let mut config = quiet();
         config.message_timeout = Some(SHORT);
         let (peer, mut socket) = server(SMALL, config);
@@ -555,6 +559,9 @@ fn a_blocked_send_does_not_keep_a_message_unfinished() {
         run(async {
             socket.queue(&BIG[..]).unwrap();
             let drip = async {
+                if queued {
+                    Transfer::new(TEXT).write_all(&mut writer).await.unwrap();
+                }
                 Transfer::new(LARGE).write_all(&mut writer).await.unwrap();
                 loop {
                     sleep(Duration::from_millis(10)).await;
@@ -570,6 +577,9 @@ fn a_blocked_send_does_not_keep_a_message_unfinished() {
                     }
                 };
                 assert!(matches!(sent, Err(Error::Closed)), "{sent:?}");
+                if queued {
+                    assert!(is_text(socket.recv().await.unwrap()));
+                }
                 let received = socket.recv().await;
                 let ended = matches!(received, Err(Error::MessageTimeout));
                 assert!(ended, "{received:?}");

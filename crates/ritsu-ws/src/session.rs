@@ -80,8 +80,8 @@ pub struct Config {
     /// fragments extend it. Only the time in which a receive waits for input
     /// counts, and that of a blocked send that also reads, see
     /// [`Self::read_ahead`]. So an application that pauses takes nothing from the
-    /// peer. Such a send then fails with [`Error::Closed`], and the next receive
-    /// reports [`Error::MessageTimeout`].
+    /// peer. A send that detects expiry fails with [`Error::Closed`]. Receives
+    /// deliver complete queued messages before reporting [`Error::MessageTimeout`].
     /// 5 minutes by default and at least 1 millisecond. A message of 16 MiB, the
     /// default of [`Limits::max_message`], then needs about 56 KB/s. Raise it for
     /// larger messages or slower peers.

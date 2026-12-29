@@ -156,8 +156,9 @@ replace the oldest.
 sends a byte now and then. Neither progress nor pings between fragments extend it. It
 counts the time in which `recv` waits for input and in which a blocked `send` reads
 ahead, over all calls, also dropped ones. So an application that pauses takes nothing
-from the peer. If the limit passes during a `send`, that fails with `Error::Closed` and
-the next `recv` reports `Error::MessageTimeout`. With a `read_ahead` of zero a `send` reads
+from the peer. If a blocked `send` detects expiry, it fails with `Error::Closed`.
+`recv` delivers any complete messages already queued before reporting
+`Error::MessageTimeout`. With a `read_ahead` of zero a `send` reads
 nothing and the time stands still. At the default, a message of 16 MiB
 needs about 56 KB/s. Raise the limit for larger messages or slower peers, or lower
 `max_message`.
