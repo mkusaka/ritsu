@@ -223,6 +223,7 @@ row itself only when new evidence confirms or refines it.
 | 0189 | 2026-12-29 | Remove Ring and StealDeque | adopted | Neither core uses the scanning deque or its fixed ring; the current inbox uses linked admission order (0030). | [storage](storage.md) |
 | 0190 | 2026-12-29 | Retire the experimental payload queues, slots, slabs and counted owners now | adopted | Neither task core uses this ownership stack, so keeping its unsafe code and proof clients until the core decision buys no runtime coverage. | [storage](storage.md) |
 | 0191 | 2026-12-29 | Pack counts with features and comparison again on pushes | rejected | Replaying five pairs saves a median of zero seconds even at the earlier start. Keeping the counts start loses 349 seconds in total. | [CI](ci.md#time-to-a-result) |
+| 0192 | 2026-12-29 | Allow 8,000 turns of the simulated clock | adopted | With stalls, order 3 of seed 20816008180 completed in 5,045 turns, beyond the old limit of 4,000. | [replay](checking.md#a-whole-scheduler-from-one-seed) |
 
 ## Sources that disagree
 

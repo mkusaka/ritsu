@@ -52,6 +52,12 @@ in-memory sockets and a clock moved by the test. A seed controls scheduling,
 events and faults. Optional [stalls](../crates/ritsu-check/src/stall.rs)
 hold back one thread while others advance. This is not a latency test.
 
+`Clock` counts turns even without a deadline to advance to. In [the 29 December run](https://github.com/mkusaka/ritsu/actions/runs/52441039174),
+`RITSU_CHECK_STALLS=1 RITSU_CHECK_SEED=20816008180 cargo test -p ritsu-core-proto --test hostile_shuttle -- --exact the_driver_hides_no_task`
+failed at 4,000 turns. Counting turns until `Clock::stop` with the job's features
+`lazy-role,ritsu-core-shuttle/lazy-role` gave 442, 1,189, 5,045 and 462. The check now stops at
+8,000. Reaching that bound calls for a longer replay, not a conclusion about deadlock.
+
 ### Code of the user that stops
 
 A waker or its destructor can block. [Native thread tests](../crates/ritsu-check/tests/hostile_threads.rs)
