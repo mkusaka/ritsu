@@ -675,6 +675,16 @@ for change in timeout_exit route backlog; do
     echo "Rejected changed elastic pool policy: $change"
 done
 
+for rule in overread oversize padding replay; do
+    if "$verus" crates/ritsu-http-proto/proofs/h2_frame.rs --cfg "h2_$rule" \
+        --verify-root --verify-function "$rule" >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected HTTP/2 frame control: $rule"
+done
+
 if "$verus" crates/ritsu-http-proto/proofs/framing.rs --cfg ignore_transfer_control \
     --verify-only-module checked --verify-function declared >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
