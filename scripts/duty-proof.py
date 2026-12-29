@@ -1,4 +1,4 @@
-"""Change src/duty.rs of the prototype to wrong rules. The proof has to refuse each one."""
+"""Change the historical duty.rs of the prototype to wrong rules. The proof has to refuse each one."""
 from pathlib import Path
 import runpy
 
@@ -137,7 +137,7 @@ def check_pushes():
 def main():
     check_pushes()
     # The rules and the shared memory do not change, and proofs/watch.rs is checked on its own.
-    refuse("crates/ritsu-core-proto", "src/duty.rs", "proofs/watch.rs", WRONG, "--verify-only-module", "duty")
+    refuse("crates/ritsu-core-proto", "proofs/historical/duty.rs", "proofs/watch.rs", WRONG, "--verify-only-module", "duty")
 
 
 if __name__ == "__main__":

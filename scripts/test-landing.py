@@ -145,7 +145,8 @@ class Landing(unittest.TestCase):
             return {name: key for name, _, key in Changed(*paths).checks()}
         one = keys("crates/ritsu-core-proto/src/runtime.rs")
         self.assertEqual(one, keys("crates/ritsu-core-proto/src/runtime.rs", "docs/progress.md"))
-        both = keys("crates/ritsu-core-proto/src/runtime.rs", "crates/ritsu-core-proto/src/duty.rs")
+        # Like the former worker watcher, readiness is also a proof input.
+        both = keys("crates/ritsu-core-proto/src/runtime.rs", "crates/ritsu-core-proto/src/readiness.rs")
         self.assertTrue(one.keys() <= both.keys() and all(one[n] != both[n] for n in one))
 
 

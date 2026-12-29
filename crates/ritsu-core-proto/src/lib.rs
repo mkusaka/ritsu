@@ -29,7 +29,7 @@ pub mod metrics;
 #[cfg(all(unix, not(ritsu_model)))]
 pub mod net;
 mod park;
-// place.rs and duty.rs remain inputs to the historical Verus clients only.
+// place.rs remains an input to the historical placement proof and replay test.
 mod probe;
 #[cfg(all(unix, not(ritsu_model)))]
 #[path = "../../ritsu/src/process.rs"]

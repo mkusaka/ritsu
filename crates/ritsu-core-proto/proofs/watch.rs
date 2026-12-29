@@ -1,4 +1,4 @@
-// Who sleeps, and who looks after a long turn. Verus reads src/duty.rs as it is compiled.
+// Historical worker watcher. This client does not cover the sharded core.
 //
 // Proved for any number of workers and every interleaving:
 //
@@ -3123,7 +3123,7 @@ fn push(marks: &Marks, worker: usize) -> (out: Queued)
 }
 }
 
-#[path = "../src/duty.rs"]
+#[path = "historical/duty.rs"]
 mod duty;
 
 fn main() {}

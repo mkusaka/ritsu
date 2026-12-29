@@ -116,7 +116,6 @@ direct  crates/ritsu/src/uring/wake.rs arm
 direct  crates/ritsu/src/uring/wake.rs take
 model-only  crates/verus-async/temporal/connect.rs
 model-only  crates/verus-memory/irc11/queue.rs
-no-production  crates/ritsu-core-proto/src/duty.rs
 no-production  crates/ritsu-core-proto/src/place.rs
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
 no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
@@ -136,6 +135,7 @@ no-proof  crates/verus-memory/src/slot.rs
 no-proof  crates/verus-memory/src/strong.rs
 no-proof  crates/verus-memory/src/tickets.rs
 no-proof  crates/verus-memory/src/weak.rs
+no-source  crates/ritsu-core-proto/proofs/watch.rs
 no-source  crates/ritsu/proofs/process.rs
 no-source  crates/ritsu/proofs/shutdown.rs
 no-source  crates/verus-memory/irc11/message_passing.rs
