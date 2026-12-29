@@ -250,6 +250,7 @@ row itself only when new evidence confirms or refines it.
 | 0216 | 2026-12-30 | Keep all seven h2spec exceptions, including 0214 | adopted | RFC 9113 §5.1 permits minimal processing for all closed streams without retaining ID history (5 cases). The two legacy self-dependencies cannot form cycles without a tree; an idle reset would itself be invalid. | [Case analysis](http2-design.md#h2spec-differences) |
 | 0217 | 2026-12-30 | Run the private HTTP/2 driver on loopback with a simulated clock in the compatibility tests | adopted | Sharing 15 cases across TCP and TLS checks real backpressure and close behavior at exact virtual deadlines without adding a server API or dependencies. | [Loopback acceptance](http2-design.md#loopback-acceptance) |
 | 0218 | 2026-12-30 | A WebSocket message that has begun may take 5 minutes of waiting in receives, by default | adopted | Any byte renews the idle time, so a peer could keep 16 MiB for as long as it liked. A total limit lets 16 MiB arrive at 56 KB/s. As for HTTP bodies, time between receives does not count. An idle connection grows by 68 bytes (macOS arm64). | [README](../crates/ritsu-ws/README.md#connection), [tests](../crates/ritsu-ws/tests/liveness.rs) |
+| 0219 | 2026-12-30 | `Upgrade::protocol` of ritsu-ws is a method instead of a public field | adopted | A program could write an unchecked string into the field, and CR and LF reached the response head. No release has the field yet. | [code](../crates/ritsu-ws/src/handshake.rs) |
 
 ## Sources that disagree
 

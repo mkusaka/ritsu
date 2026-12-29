@@ -37,6 +37,9 @@ It accepts every path. To serve several endpoints or protect one, compare
 **Changed:** `*`, `admin/x` and other targets without a leading slash used to be
 upgraded, and so were URIs of another host. They now get 400.
 
+**Changed:** `Upgrade::protocol` is a method. As a public field it could be filled with
+line breaks, which `to_bytes` then sent.
+
 `ClientRequest` builds the request with a fresh random key. The response goes
 through the parser of `ritsu-http`, limited to 16 KiB and 100 headers. Redirects and
 authentication are up to the caller, who sees the status code.

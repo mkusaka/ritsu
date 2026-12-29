@@ -232,10 +232,17 @@ pub struct ServerOptions {
 }
 
 /// An accepted upgrade. Send it, then switch to frames.
+///
+/// It cannot be changed, so nothing unchecked reaches the response head:
+///
+/// ```compile_fail,E0616
+/// fn change(upgrade: &mut ritsu_ws::handshake::Upgrade) {
+///     upgrade.protocol = Some("a\r\nSet-Cookie: b".into());
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Upgrade {
-    /// The selected subprotocol, if the client offered a supported one.
-    pub protocol: Option<String>,
+    pub(crate) protocol: Option<String>,
     accept: String,
 }
 
@@ -243,6 +250,10 @@ impl Upgrade {
     /// Always 101.
     pub fn status(&self) -> u16 {
         101
+    }
+    /// The selected subprotocol, if the client offered a supported one.
+    pub fn protocol(&self) -> Option<&str> {
+        self.protocol.as_deref()
     }
     /// The complete list of response headers.
     pub fn headers(&self) -> Vec<(&'static str, String)> {
