@@ -9,7 +9,7 @@ on:
         description: Regular expression for the scenarios
         default: closed-1000-64
       group:
-        description: dissect, threads for the work of each thread, instructions for the micro tests, profile for the CPU time by function, or prototype-scaling for counts with 4 to 64 workers
+        description: dissect, threads, instructions, profile, prototype-scaling, or reads (fixed seven pairs, one worker)
         default: dissect
       runner:
         description: ubuntu-24.04, or ubuntu-24.04-arm for four whole cores
@@ -52,8 +52,40 @@ jobs:
           go-version: 1.24.3
           cache: false
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
-      - run: sudo apt-get update -q && sudo apt-get install -qy bpftrace strace valgrind "linux-tools-$(uname -r)" && sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
-      - env:
+      - if: inputs.group == 'reads'
+        run: |
+          set -eo pipefail
+          sudo apt-get update -q && sudo apt-get install -qy strace
+          base=4ac30556a5d5b99ace3be67a193d9a3f5b79629ca094b038ce3d3eed770bcd7f
+          control="$RUNNER_TEMP/control"
+          mkdir "$control" reads
+          git archive "$base" | tar -x -C "$control"
+          cp perf/receive/src/bin/h2bench.rs "$control/perf/receive/src/bin/"
+          {
+            echo "control=$base candidate=$GITHUB_SHA arch=$RUNNER_ARCH image=$ImageVersion"
+            rustc +"$BASELINE_RUST" -Vv
+            uname -sr
+            lscpu
+          } > reads/host.txt
+          for tree in "$control" "$PWD"; do
+            cargo +"$BASELINE_RUST" build --locked --release --bin h2bench \
+              --manifest-path "$tree/perf/receive/Cargo.toml" --target-dir "$tree/target"
+          done
+          candidate="$PWD/target/release/h2bench"
+          cd reads
+          python3 ../perf/h2.py --reads "$control/target/release/h2bench" "$candidate" \
+            > samples.csv 2> report.txt
+          cat report.txt >> "$GITHUB_STEP_SUMMARY"
+      - if: always() && inputs.group == 'reads'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reads-${{ matrix.host }}
+          path: reads/
+          if-no-files-found: error
+      - if: inputs.group != 'reads'
+        run: sudo apt-get update -q && sudo apt-get install -qy bpftrace strace valgrind "linux-tools-$(uname -r)" && sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
+      - if: inputs.group != 'reads'
+        env:
           RUNTIMES: ${{ inputs.runtimes }}
           ONLY: ${{ inputs.only }}
           GROUP: ${{ inputs.group }}

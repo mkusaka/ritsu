@@ -20,7 +20,7 @@ use std::{
     task::{Context, Poll},
     time::{Duration, Instant},
 };
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_rustls::{
     rustls::{
         pki_types::{CertificateDer, PrivatePkcs8KeyDer},
@@ -131,7 +131,9 @@ fn server(arm: &str, cert: &str, workers: usize) -> Result<()> {
                 });
             }
         }
-        "ritsu" => {
+        "ritsu" | "http1" | "echo" => {
+            let http1 = arm == "http1";
+            let echo = arm == "echo";
             let rt = ritsu::Runtime::new(workers, 16384)?;
             let sp = rt.spawner();
             let exec = HyperExecutor::new(sp.clone());
@@ -140,7 +142,20 @@ fn server(arm: &str, cert: &str, workers: usize) -> Result<()> {
                 let e = exec.clone();
                 sp.spawn(async move {
                     let s = ritsu::io::TcpStream::from_std(s).unwrap();
-                    serve(Compat::new(s), tls, e).await.unwrap()
+                    let mut io = Compat::new(s);
+                    if http1 {
+                        hyper::server::conn::http1::Builder::new()
+                            .serve_connection(TokioIo::new(io), service_fn(reply))
+                            .await
+                            .unwrap();
+                    } else if echo {
+                        let mut frame = [0; 64];
+                        while io.read_exact(&mut frame).await.is_ok() {
+                            io.write_all(&frame).await.unwrap();
+                        }
+                    } else {
+                        serve(io, tls, e).await.unwrap()
+                    }
                 })
                 .map_err(|_| "rejected")?
                 .detach();
@@ -210,6 +225,8 @@ impl Script {
             Some("download") => "download",
             Some("small") => "small",
             Some("mixed") => "mixed",
+            Some("http1") => "http1",
+            Some("echo") => "echo",
             _ => return Err("bad workload".into()),
         };
         let mut number = || -> Result<usize> { Ok(fields.next().ok_or("short script")?.parse()?) };
@@ -265,7 +282,65 @@ fn gate(label: &str) -> Result<()> {
     }
     Ok(())
 }
+async fn guard(port: u16, s: Script) -> Result<()> {
+    enum Guard {
+        Http(hyper::client::conn::http1::SendRequest<Payload>),
+        Echo(tokio::net::TcpStream),
+    }
+    let socket = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+    socket.set_nodelay(true)?;
+    let mut lat = Vec::with_capacity(s.repeats);
+    let mut transport = if s.name == "http1" {
+        let (tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(socket)).await?;
+        tokio::spawn(conn);
+        Guard::Http(tx)
+    } else {
+        Guard::Echo(socket)
+    };
+    let mut start = Instant::now();
+    // The first exchange warms the connection before the controller gate.
+    for i in 0..=s.repeats {
+        if i == 1 {
+            gate("ready")?;
+            start = Instant::now();
+        }
+        let sent = Instant::now();
+        match &mut transport {
+            Guard::Http(tx) => {
+                tx.ready().await?;
+                let request = Request::builder()
+                    .uri("/small")
+                    .header("host", "localhost")
+                    .body(Payload(0))?;
+                let response = tx.send_request(request).await?;
+                if response.status() != 200 {
+                    return Err("not 200".into());
+                }
+                check(response.into_body(), 64).await?;
+            }
+            Guard::Echo(socket) => {
+                socket.write_all(&CHUNK[..64]).await?;
+                let mut frame = [0; 64];
+                socket.read_exact(&mut frame).await?;
+                if frame != CHUNK[..64] {
+                    return Err("bad echo".into());
+                }
+            }
+        }
+        if i != 0 {
+            lat.push(sent.elapsed().as_micros());
+        }
+    }
+    let elapsed = start.elapsed();
+    gate("done")?;
+    report(lat, vec![0], elapsed);
+    Ok(())
+}
+
 async fn client(port: u16, cert: &str, s: Script) -> Result<()> {
+    if matches!(s.name, "http1" | "echo") {
+        return guard(port, s).await;
+    }
     let tls = cert != "-";
     let connector = if tls {
         let mut roots = RootCertStore::empty();
@@ -319,6 +394,12 @@ async fn client(port: u16, cert: &str, s: Script) -> Result<()> {
             Ok(Ok(())) => return Err("early connection shutdown".into()),
         }
     }
+    report(lat, lag, elapsed);
+    drop(held);
+    Ok(())
+}
+
+fn report(mut lat: Vec<u128>, mut lag: Vec<u128>, elapsed: Duration) {
     lat.sort_unstable();
     lag.sort_unstable();
     let q = |v: &[u128], p: usize| v[(v.len() * p).div_ceil(1000) - 1];
@@ -331,8 +412,6 @@ async fn client(port: u16, cert: &str, s: Script) -> Result<()> {
         q(&lat, 999),
         q(&lag, 990)
     ));
-    drop(held);
-    Ok(())
 }
 #[test]
 fn recorded_schedules() {

@@ -135,9 +135,12 @@ gh workflow run dissect.yml --ref "$REF" -f runner=ubuntu-24.04-arm \
   -f only='.*' -f rounds=7 -f workers=1
 ```
 
-First count socket `recvfrom`/`recvmsg`, `read`, `writev`, epoll and futex
-calls separately under `strace -f` on the server, bracketing the serial row
-at the client gates. Never time traced runs. Retain raw CSV and runner metadata.
+The `reads-1` artifact contains both builds' server traces and `report.txt`
+with the client gate timestamps, syscall counts and EAGAIN counts. Inspect
+`recvfrom`/`recvmsg`, `read`, `writev`, epoll and futex separately. Traces
+are diagnostic only; `samples.csv` comes from fresh untraced processes.
+`host.txt` records revisions, compiler and runner details. Each `paired` line
+lists goodput, CPU/reply, p99, reads and writes ratios in that order.
 Use [pilot exclusions and pairing](http2-measure.md), seven valid alternating
 pairs per transport, cell 1 primary, 9 and 10 as latency and batching checks.
 Also guard plain HTTP/1.1 keep-alive and plain TCP echo (one warm connection,
