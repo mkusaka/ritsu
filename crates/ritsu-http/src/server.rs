@@ -213,16 +213,9 @@ impl Response {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sending {
-    NotStarted,
-    Fixed(u64),
-    Chunked,
-    UntilClose,
-    /// The head is sent and the body is not allowed on the wire.
-    Discard,
-    Complete,
-}
+#[path = "server_steps.rs"]
+mod steps;
+use steps::{Next, Route, Sending, Write};
 
 /// Connection state lent to the handler for one exchange.
 struct Core<S> {
@@ -343,17 +336,12 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             return Ok(0);
         }
         self.check_limit()?;
-        if self.expect {
-            if self.sending != Sending::NotStarted {
-                return Err(Error::InvalidState(
-                    "the response started before the client could send its body",
-                ));
-            }
-            self.expect = false;
-            // A client that already began does not need permission.
-            if self.io.buffered().is_empty() {
-                encode_interim(&mut self.io.out, Status::CONTINUE);
-            }
+        if self
+            .sending
+            .permission(&mut self.expect, self.io.buffered().is_empty())
+            .map_err(Error::InvalidState)?
+        {
+            encode_interim(&mut self.io.out, Status::CONTINUE);
         }
         // An earlier read may have been dropped while sending permission.
         if self.sending == Sending::NotStarted {
@@ -416,11 +404,15 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         let age = ritsu::time::now().saturating_duration_since(self.opened);
         // Nobody knows whether a client still waiting for permission will
         // send its body after seeing a final response.
-        self.keep_alive
-            && !self.expect
-            && !self.shutdown.is_cancelled()
-            && age < self.config.max_connection_age
-            && (streamed || self.body.remaining().unwrap_or(0) <= self.config.max_drain_bytes)
+        steps::eligible(
+            self.keep_alive,
+            self.expect,
+            self.shutdown.is_cancelled(),
+            age < self.config.max_connection_age,
+            streamed,
+            self.body.remaining().unwrap_or(0),
+            self.config.max_drain_bytes,
+        )
     }
 
     /// Queue the response head. No length means a streamed body.
@@ -431,25 +423,15 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         length: Option<u64>,
         streamed: bool,
     ) -> Result<(), Error> {
-        if self.sending != Sending::NotStarted {
-            return Err(Error::InvalidState("the response has already started"));
-        }
-        if status.is_informational() {
-            return Err(Error::InvalidState("a response needs a final status"));
-        }
-        let empty = status.is_bodiless() || status == Status::RESET_CONTENT;
-        if empty && length != Some(0) {
-            return Err(Error::InvalidState("this status does not allow a body"));
-        }
-        let mut keep_alive = self.may_continue(streamed);
-        let (framing, sending) = match length {
-            _ if status.is_bodiless() => (BodyLength::None, Sending::Discard),
-            Some(length) => (BodyLength::Fixed(length), Sending::Fixed(length)),
-            None if self.version == Version::Http11 => (BodyLength::Chunked, Sending::Chunked),
-            None => {
-                keep_alive = false;
-                (BodyLength::None, Sending::UntilClose)
-            }
+        let sending = self
+            .sending
+            .plan(status.code(), length, self.version == Version::Http11)
+            .map_err(Error::InvalidState)?;
+        let keep_alive = self.may_continue(streamed) && sending != Sending::UntilClose;
+        let framing = match sending {
+            Sending::Fixed(n) => BodyLength::Fixed(n),
+            Sending::Chunked => BodyLength::Chunked,
+            _ => BodyLength::None,
         };
         let connection = match (keep_alive, self.version) {
             (false, _) => Some("close"),
@@ -459,10 +441,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         encode_dated_response(&mut self.io.out, status, &headers, framing, connection)?;
         self.keep_alive = keep_alive;
         self.until_close = sending == Sending::UntilClose;
-        self.sending = match self.head_only {
-            true => Sending::Discard,
-            false => sending,
-        };
+        self.sending = sending.payload(self.head_only);
         Ok(())
     }
 
@@ -483,21 +462,20 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     }
 
     async fn switch(&mut self, mut headers: Headers, offered: bool) -> Result<(), Error> {
-        if self.sending != Sending::NotStarted {
-            return Err(Error::InvalidState("the response has already started"));
-        }
-        if !offered || !self.body.is_done() {
-            self.reject(Status::BAD_REQUEST);
-            return Err(Error::InvalidState(match offered {
-                false => "the client did not offer this protocol",
-                true => "the request body has not been read",
-            }));
-        }
+        let sending = self
+            .sending
+            .switch(offered, self.body.is_done())
+            .map_err(|reason| {
+                if self.sending == Sending::NotStarted {
+                    self.reject(Status::BAD_REQUEST);
+                }
+                Error::InvalidState(reason)
+            })?;
         headers.remove("connection");
         let status = Status::SWITCHING_PROTOCOLS;
         let out = &mut self.io.out;
         encode_response(out, status, &headers, BodyLength::None, Some("Upgrade"))?;
-        self.sending = Sending::UntilClose;
+        self.sending = sending;
         self.until_close = true;
         self.keep_alive = false;
         self.io.flush(self.config.write_timeout).await
@@ -505,37 +483,24 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
 
     async fn write(&mut self, data: &[u8]) -> Result<(), Error> {
         let limit = self.config.write_timeout;
-        match &mut self.sending {
-            Sending::NotStarted => Err(Error::InvalidState("the response has not started")),
-            Sending::Complete => Err(Error::InvalidState("the response is complete")),
-            Sending::Discard => Ok(()),
-            Sending::UntilClose => self.io.send(data, limit).await,
-            Sending::Chunked => {
+        match self
+            .sending
+            .debit(data.len() as u64)
+            .map_err(Error::InvalidState)?
+        {
+            Write::Skip => Ok(()),
+            Write::Raw => self.io.send(data, limit).await,
+            Write::Chunk => {
                 encode_chunk(&mut self.io.out, data);
                 self.io.flush(limit).await
-            }
-            Sending::Fixed(left) => {
-                *left = left
-                    .checked_sub(data.len() as u64)
-                    .ok_or(Error::InvalidState("the body exceeds its length"))?;
-                self.io.send(data, limit).await
             }
         }
     }
 
     async fn finish(&mut self, trailers: &Headers) -> Result<(), Error> {
-        match self.sending {
-            Sending::NotStarted => {
-                return Err(Error::InvalidState("the response has not started"));
-            }
-            Sending::Fixed(1..) => {
-                return Err(Error::InvalidState("the body is shorter than its length"));
-            }
-            Sending::Chunked => {
-                encode_last_chunk(&mut self.io.out, trailers)?;
-                self.io.flush(self.config.write_timeout).await?;
-            }
-            Sending::Fixed(0) | Sending::UntilClose | Sending::Discard | Sending::Complete => (),
+        if self.sending.finish().map_err(Error::InvalidState)? {
+            encode_last_chunk(&mut self.io.out, trailers)?;
+            self.io.flush(self.config.write_timeout).await?;
         }
         self.sending = Sending::Complete;
         Ok(())
@@ -557,13 +522,21 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                 return Err((stage, error));
             }
         }
-        if self.gone || self.io.is_broken() || self.sending != Sending::Complete {
+        let next = self.sending.conclude(
+            self.gone,
+            self.io.is_broken(),
+            self.io.is_unflushed(),
+            clean,
+            self.keep_alive,
+            self.config.max_drain_bytes,
+        );
+        if matches!(next, Next::Stop) {
             return Ok(false);
         }
         self.answered = Some(Instant::now());
         let mut result = Ok(false);
-        if clean && self.keep_alive {
-            match self.drain().await {
+        if let Next::Drain(left) = next {
+            match self.drain(left).await {
                 Ok(true) => return Ok(true),
                 Err(error @ Error::Parse(_)) => {
                     self.lost = true;
@@ -586,24 +559,21 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     }
 
     /// Discard the rest of the request body within the configured bounds.
-    async fn drain(&mut self) -> Result<bool, Error> {
-        let mut left = self.config.max_drain_bytes;
+    async fn drain(&mut self, mut left: u64) -> Result<bool, Error> {
         let drained = timeout(self.config.drain_timeout, async {
             loop {
                 let (used, event) = self.body.decode(self.io.buffered(), usize::MAX)?;
                 let size = match event {
-                    BodyEvent::End => {
-                        self.io.consume(used);
-                        return Ok(true);
-                    }
-                    BodyEvent::Data(data) => data.len() as u64,
-                    BodyEvent::NeedInput => 0,
+                    BodyEvent::End => None,
+                    BodyEvent::Data(data) => Some(data.len() as u64),
+                    BodyEvent::NeedInput => Some(0),
                 };
                 let more = event == BodyEvent::NeedInput;
                 self.io.consume(used);
-                match left.checked_sub(size) {
-                    Some(rest) => left = rest,
-                    None => return Ok(false),
+                match steps::drain(left, size) {
+                    Next::Drain(rest) => left = rest,
+                    Next::Reuse => return Ok(true),
+                    Next::Close | Next::Stop => return Ok(false),
                 }
                 if more && self.io.fill().await? == 0 {
                     return Ok::<_, Error>(false);
@@ -953,14 +923,16 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             };
             core.prepare(&head);
             let unknown = |value: &[u8]| !value.eq_ignore_ascii_case(b"100-continue");
-            let refusal = if head.method == Method::Connect {
-                // Bytes after CONNECT could be tunnel data.
-                core.lost = true;
-                Some((Status::NOT_IMPLEMENTED, "CONNECT"))
-            } else if core.expect && head.headers.get_all("expect").any(unknown) {
-                Some((Status::EXPECTATION_FAILED, "expectation"))
-            } else {
-                None
+            let connect = head.method == Method::Connect;
+            let unknown = !connect && core.expect && head.headers.get_all("expect").any(unknown);
+            let refusal = match steps::route(connect, unknown) {
+                Route::Connect => {
+                    // Bytes after CONNECT could be tunnel data.
+                    core.lost = true;
+                    Some((Status::NOT_IMPLEMENTED, "CONNECT"))
+                }
+                Route::Unsupported => Some((Status::EXPECTATION_FAILED, "expectation")),
+                Route::Handle => None,
             };
             if let Some((status, what)) = refusal {
                 core.failure = Some(status);

@@ -95,6 +95,28 @@ fn unread_bodies_are_drained_or_close_the_connection() {
 }
 
 #[test]
+fn drain_at_the_limit_waits_for_the_last_trailer_at_every_split() {
+    let prefix = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n\
+                  3\r\nabc\r\n5\r\ndefgh\r\n0\r\nX-End: yes\r\n";
+    let next = "GET /next HTTP/1.1\r\nHost: a\r\n\r\n";
+    for separator in ["\r\n", ""] {
+        let input = format!("{prefix}{separator}{next}");
+        for at in 1..input.len() {
+            let (a, b) = input.split_at(at);
+            let stream = Script::new([Step::Data(a.into()), Step::Data(b.into())]);
+            let (text, result) = run(stream, config(), ignore);
+            if separator.is_empty() {
+                assert!(matches!(result, Err(Error::Parse(_))), "{at}");
+                assert_eq!(text, ok("ok"));
+            } else {
+                result.unwrap();
+                assert_eq!(text, ok("ok").repeat(2));
+            }
+        }
+    }
+}
+
+#[test]
 fn continue_is_sent_only_when_the_body_is_wanted() {
     let head = "POST /a HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n";
     let interim = "HTTP/1.1 100 Continue\r\n\r\n";

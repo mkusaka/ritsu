@@ -1,0 +1,43 @@
+# HTTP/1.1 server connection obligations
+
+| Property | Production path | Before this work | If wrong |
+| --- | --- | --- | --- |
+| Reuse only after a complete flushed response and bounded drain through trailers | `Core::conclude`, `drain`, `Transport::send`, `resume` | Decoder steps proved separately; pipeline and short writes tested | Payload becomes another request or responses run together |
+| One final response per admitted request, in order | `run_staged`, `prepare`, `begin`, `write`, `finish` | Split pipeline and handler misuse tested | Responses can be attributed to the wrong request |
+| No interim after final, no payload for HEAD, 204 or 304, no HTTP return from a switch or CONNECT | `read`, `begin`, `switch`, `upgrade`, `run_staged` | Wire and upgrade tests | Protocol data can cross a message boundary |
+| Stop after cancellation, panic, shutdown or failed output | `guarded`, `Desk::collect`, `send`, `may_continue`, `conclude` | Tested; stream cancellation and destruction assumed | Further service on a failed connection |
+| Bound head, delivered body and buffered pipeline at each step | `next_head`, `check_limit`, `take_body`, `fill`, `consume` | Scanner proved separately; sizes tested | Unbounded retention or excess delivery |
+| Bound every peer wait; retire for age or count only between requests | `next_head`, `body_limit`, `write_once`, `close`, `may_continue` | Timeout and age tests; clock and polling assumed; no count setting | A stalled peer occupies a slot or a response is cut short |
+
+The synchronous transitions and induction over their calls are candidates for
+Verus. Poll, unwind, stream and clock behavior need separate contracts and
+tests. `duplex::receive` and `body::Body` drive **client** uploads; server
+reads and writes alternate through `Exchange` on the shared transport.
+
+## Across requests
+
+[The connection client](../crates/ritsu-http/proofs/server.rs) runs the
+[production decisions](../crates/ritsu-http/src/server_steps.rs) over an
+arbitrary slice of calls. Before each new admission the count of accepted
+final heads equals admissions. During handling it trails by one exactly
+until a valid, successfully encoded head. An invalid attempt can be retried.
+Interim permission is consumed once, never after a final. HEAD, 204 and
+304 suppress both data and chunk termination. Fixed writes conserve the
+advertised length. A successful switch requires an offer and body end;
+CONNECT and unsupported expectations do not reach the handler.
+
+A failed write stays broken even if later handler calls succeed. Only clean,
+persistent, completed and flushed exchanges enter drain. Its invariant is
+`discarded + left = max_drain_bytes`; only End permits another admission.
+Zero progress is not End. The split test `drain_at_the_limit_waits_for_the_last_trailer_at_every_split`
+checks the adapter with both a complete and a missing final blank line.
+[Controls](../scripts/http-server-proof.py) run in `library-proofs`.
+
+This is safety at call boundaries, not verification of `run_staged`'s
+future. The client counts accepted heads, not bytes observed by the peer.
+The encoder, stream and decoder must report their outcomes truthfully;
+a failed encoding leaves the state unchanged. In-memory completion is the
+single successful write of the declared payload followed by finish. A
+connection drop, failed drain or transfer of ownership ends the prefix.
+A refused request or failed handler may get one fallback response via the
+same gate with persistence disabled.
