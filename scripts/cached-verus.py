@@ -215,6 +215,12 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--install"] and len(sys.argv) == 3:
         print(install(sys.argv[2]))
     elif len(sys.argv) > 2:
-        sys.exit(run(sys.argv[1], sys.argv[2:]))
+        start = time.monotonic()
+        code = run(sys.argv[1], sys.argv[2:])
+        if os.getenv("RITSU_PROOF_FRESH") and (output := os.getenv("RITSU_CI_OUT")):
+            with (Path(output) / "verus-times.tsv").open("a") as log:
+                args = ' '.join(Path(arg).name for arg in sys.argv[2:])
+                log.write(f"{time.monotonic() - start:.3f}\t{code}\t{args}\n")
+        sys.exit(code)
     else:
         sys.exit(__doc__)
