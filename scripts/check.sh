@@ -35,6 +35,8 @@ case "${1:-all}" in
     ;;
   decisions)
     # Reads links in every page
+    python3 scripts/test-audit-tests.py
+    python3 scripts/audit-tests.py
     python3 scripts/test-decisions.py
     python3 scripts/decisions.py
     ;;
@@ -159,6 +161,8 @@ case "${1:-all}" in
     cargo +stable fmt --all -- --check
     python3 scripts/tcb.py
     python3 scripts/proof-coverage.py --check
+    python3 scripts/test-audit-tests.py
+    python3 scripts/audit-tests.py
     python3 scripts/decisions.py
     python3 scripts/run-proofs.py --changed "${@:2}"
     ;;
