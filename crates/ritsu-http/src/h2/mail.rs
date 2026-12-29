@@ -15,20 +15,23 @@ use std::sync::{
 };
 
 pub(super) const MIB: usize = 1 << 20;
-// One connection window, two partial pages per stream, plus codec, decode and control scratch.
-const BASE: usize = 5 * MIB;
+// Wire buffers, stream tables, control queue and one bounded HPACK decode.
+pub(super) const BASE: usize = 448 * 1024;
 pub(super) const HEAD: usize = 256 * 1024;
 pub(crate) const CHUNK: usize = 8192;
-#[derive(Default)]
-pub(crate) struct Server(pub AtomicUsize);
-impl Server {
-    fn reserve(&self, n: usize) -> bool {
-        self.0
-            .try_update(Relaxed, Relaxed, |used| {
-                (used + n <= 512 * MIB).then_some(used + n)
-            })
-            .is_ok()
+pub(crate) struct Server(pub AtomicUsize, pub usize);
+#[cfg(test)]
+impl Default for Server {
+    fn default() -> Self {
+        Self(AtomicUsize::new(0), 512 * MIB)
     }
+}
+fn claim(counter: &AtomicUsize, n: usize, limit: usize) -> bool {
+    counter
+        .try_update(Relaxed, Relaxed, |used| {
+            used.checked_add(n).filter(|&total| total <= limit)
+        })
+        .is_ok()
 }
 pub(crate) struct Budget {
     server: Arc<Server>,
@@ -38,37 +41,56 @@ pub(crate) struct Budget {
 }
 impl Budget {
     pub fn new(server: Arc<Server>) -> Option<Arc<Self>> {
-        if !server.reserve(BASE) {
+        Self::admit(server, BASE)
+    }
+    pub fn http1(server: Arc<Server>, limits: ritsu_http_proto::Limits) -> Option<Arc<Self>> {
+        // Both field arenas can double, including a 12-byte prefix per entry.
+        let fields = limits.headers.checked_add(1)?.checked_mul(24)?;
+        let buffers = limits
+            .head_bytes
+            .checked_add(limits.trailer_bytes)?
+            .checked_add(limits.chunk_line)?
+            .checked_add(fields)?;
+        let bytes = buffers
+            .checked_mul(2)?
+            .checked_add(limits.start_line)?
+            .checked_add(64 * 1024)?;
+        Self::admit(server, bytes)
+    }
+    fn admit(server: Arc<Server>, bytes: usize) -> Option<Arc<Self>> {
+        if bytes > 16 * MIB || !claim(&server.0, bytes, server.1) {
             return None;
         }
         Some(Arc::new(Self {
             server,
-            used: AtomicUsize::new(BASE),
+            used: AtomicUsize::new(bytes),
             output: AtomicUsize::new(0),
             ready: Notify::new(),
         }))
     }
     pub(crate) fn reserve(self: &Arc<Self>, n: usize, output: bool) -> Option<Charge> {
-        if !self.server.reserve(n) {
+        if !claim(&self.server.0, n, self.server.1) {
             return None;
         }
-        let used = self.used.fetch_add(n, Relaxed);
-        let queued = if output {
-            self.output.fetch_add(n, Relaxed)
-        } else {
-            0
-        };
-        let charge = Charge {
+        if !claim(&self.used, n, 16 * MIB) {
+            self.server.0.fetch_sub(n, Relaxed);
+            return None;
+        }
+        let mut charge = Charge {
             budget: self.clone(),
             n,
-            output,
+            output: false,
         };
-        (used + n <= 16 * MIB && (!output || queued + n <= MIB)).then_some(charge)
+        if output && !claim(&self.output, n, MIB) {
+            return None;
+        }
+        charge.output = output;
+        Some(charge)
     }
 }
 impl Drop for Budget {
     fn drop(&mut self) {
-        self.server.0.fetch_sub(BASE, Relaxed);
+        self.server.0.fetch_sub(*self.used.get_mut(), Relaxed);
     }
 }
 pub(crate) struct Charge {
@@ -111,7 +133,7 @@ impl Command {
     }
 }
 pub(super) struct State {
-    pages: VecDeque<Vec<u8>>,
+    pages: VecDeque<(Vec<u8>, Charge)>,
     offset: usize,
     pub through: u32,
     pub eof: bool,
@@ -124,17 +146,19 @@ impl State {
         self.pages.clear();
         self.eof = true;
     }
-    pub fn push(&mut self, mut bytes: &[u8], end: bool) {
+    pub fn push(&mut self, budget: &Arc<Budget>, mut bytes: &[u8], end: bool) -> Result<(), Error> {
         while !bytes.is_empty() {
-            if self.pages.back().is_none_or(|p| p.len() == PAGE) {
-                self.pages.push_back(Vec::with_capacity(PAGE));
+            if self.pages.back().is_none_or(|(p, _)| p.len() == PAGE) {
+                let charge = budget.reserve(PAGE, false).ok_or(FULL)?;
+                self.pages.push_back((Vec::with_capacity(PAGE), charge));
             }
-            let tail = self.pages.back_mut().unwrap();
+            let (tail, _) = self.pages.back_mut().unwrap();
             let n = bytes.len().min(PAGE - tail.len());
             tail.extend(&bytes[..n]);
             bytes = &bytes[n..];
         }
         self.eof = end;
+        Ok(())
     }
     fn read(&mut self, dst: &mut [u8]) -> Result<Option<usize>, ()> {
         if matches!(self.slot, Slot::Closed) {
@@ -143,7 +167,7 @@ impl State {
         if dst.is_empty() {
             return Ok(Some(0));
         }
-        let Some(page) = self.pages.front() else {
+        let Some((page, _)) = self.pages.front() else {
             return Ok(self.eof.then_some(0));
         };
         let n = dst.len().min(page.len() - self.offset);

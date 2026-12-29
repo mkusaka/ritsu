@@ -418,10 +418,14 @@ fn d3_charge_one_hundred_full_heads_and_refuse_at_both_limits() {
     d.wire.io.frame(1, 4, 203, GET);
     d.turn(&mut cx(), 0, &h).unwrap();
     drop(hold);
-    let others: Vec<_> = (0..99)
-        .map(|_| Budget::new(server.clone()).unwrap())
+    let others: Vec<_> = (0..32)
+        .map(|_| {
+            let b = Budget::new(server.clone()).unwrap();
+            b.reserve(15 * MIB, false).unwrap()
+        })
         .collect();
-    let last = others[0]
+    let last = Budget::new(server.clone())
+        .unwrap()
         .reserve(512 * MIB - server.0.load(Relaxed), false)
         .unwrap();
     assert_eq!(server.0.load(Relaxed), 512 * MIB);
@@ -432,6 +436,104 @@ fn d3_charge_one_hundred_full_heads_and_refuse_at_both_limits() {
     }
     drop((last, others, d, rt));
     assert_eq!(server.0.load(Relaxed), 0);
+}
+
+#[test]
+fn idle_admission_for_each_protocol() {
+    let config = ServeConfig::default();
+    assert!(config.max_connections >= 1024);
+    let mut cases = vec![(1024, 512 * MIB)];
+    if let Some(limit) = MIB.checked_mul(5120) {
+        cases.push((10000, limit));
+    }
+    for (n, limit) in cases {
+        for h2 in [false, true] {
+            let server = Arc::new(Server(Default::default(), limit));
+            let connections: Vec<_> = (0..n)
+                .map(|_| {
+                    if h2 {
+                        Budget::new(server.clone())
+                    } else {
+                        Budget::http1(server.clone(), config.connection.limits)
+                    }
+                    .unwrap()
+                })
+                .collect();
+            let charge = connections[0].used.load(Relaxed);
+            // Match the allocation ceilings in tests/idle_memory.rs.
+            assert_eq!(charge, if h2 { 458752 } else { 226544 });
+            assert_eq!(server.0.load(Relaxed), n * charge);
+            eprintln!("h2={h2}: admitted {n}, charge {charge} bytes each");
+            drop(connections);
+            assert_eq!(server.0.load(Relaxed), 0);
+        }
+    }
+    let mut limits = config.connection.limits;
+    limits.headers = usize::MAX;
+    assert!(Budget::http1(Arc::default(), limits).is_none());
+}
+
+#[test]
+fn concurrent_growth_cannot_overbook() {
+    use std::sync::Barrier;
+    let server = Arc::new(Server::default());
+    let barrier = Barrier::new(40);
+    std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for _ in 0..40 {
+            let b = Budget::new(server.clone()).unwrap();
+            let gate = &barrier;
+            workers.push(scope.spawn(move || {
+                gate.wait();
+                let mut held = Vec::new();
+                // Stop short of the local limit so only the shared cap can reject a page.
+                for _ in 0..15 * MIB / PAGE {
+                    let Some(charge) = b.reserve(PAGE, false) else {
+                        break;
+                    };
+                    held.push(charge);
+                    assert!(b.used.load(Relaxed) <= 16 * MIB);
+                }
+                (b, held)
+            }));
+        }
+        let held: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+        // No successful allocation was returned, so the final sum is the peak.
+        let pages: usize = held.iter().map(|(_, pages)| pages.len()).sum();
+        assert_eq!(40 * BASE + pages * PAGE, 512 * MIB);
+        assert_eq!(server.0.load(Relaxed), 512 * MIB);
+        eprintln!(
+            "40 connections: peak {} bytes, limit {}",
+            server.0.load(Relaxed),
+            server.1
+        );
+    });
+    assert_eq!(server.0.load(Relaxed), 0);
+}
+
+#[test]
+fn data_pages_expire_or_fail_without_waiting() {
+    for full in [false, true] {
+        let (rt, mut d) = setup();
+        let h = Arc::new(hang);
+        d.wire.io.frame(1, 4, 1, GET);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        d.wire.io.frame(4, 1, 0, &[]);
+        let before = d.budget.used.load(Relaxed);
+        let _hold = full.then(|| d.budget.reserve(16 * MIB - before, false).unwrap());
+        d.wire.io.frame(0, 0, 1, b"x");
+        let result = d.turn(&mut cx(), 1, &h);
+        if full {
+            assert_eq!(result, Err(FULL));
+            assert_eq!(d.budget.used.load(Relaxed), 16 * MIB);
+        } else {
+            result.unwrap();
+            assert_eq!(d.budget.used.load(Relaxed), before + PAGE);
+            d.turn(&mut cx(), 30001, &h).unwrap();
+            join(&rt, &mut d);
+            assert_eq!(d.budget.used.load(Relaxed), BASE);
+        }
+    }
 }
 
 #[test]

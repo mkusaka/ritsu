@@ -352,7 +352,7 @@ where
         handler,
         config.clone(),
         spawner.clone(),
-        Arc::new(Server::default()),
+        Arc::new(Server(Default::default(), config.protocol_budget)),
     ));
     let connect = move |socket: TcpStream, peer, closing: CancellationToken| {
         let shared = shared.clone();
@@ -376,7 +376,8 @@ where
                 Protocol::Http11 => {
                     let transport = Transport {
                         io: Box::new(io),
-                        _budget: Budget::new(server.clone()).ok_or(full)?,
+                        _budget: Budget::http1(server.clone(), config.connection.limits)
+                            .ok_or(full)?,
                     };
                     ServerConnection::new(transport, config.connection.clone())
                         .peer(peer)

@@ -119,7 +119,8 @@ and [h2's shared stream state](https://github.com/hyperium/h2/blob/39a3c7c3fc511
   work per turn too. Process buffered resets before launching that batch's children.
   A blocked writer must not prevent reading WINDOW_UPDATE or a deadline firing.
 - Receive credit starts at 65,535 per stream, raise the connection from 65,535
-  to 1 MiB by WINDOW_UPDATE against reserved buffer space. Debit full DATA
+  to 1 MiB by WINDOW_UPDATE. Reserve before retaining DATA or end the
+  connection under [memory pressure](http2-api.md#connection-memory). Debit full DATA
   payload including padding. Return padding immediately and body bytes only
   on consumption/discard, connection only after stream close. Coalesce at half
   window or turn end when low; flush smaller releases before stalling. Never
@@ -272,8 +273,9 @@ END_HEADERS. Reserve a control slot before reading and commit actions in order.
 Use `consume` with cumulative body offsets, not deltas. Padding and discarded
 bytes become pending immediately. `grant` moves pending credit into the wire
 window only at output selection. On terminal closure discard unread content
-and return connection credit only. Reserve the 1 MiB connection capacity before
-selecting the initial grant. Outgoing DATA is unpadded. Call `queue` before
+and return connection credit only. The experimental driver keeps the 1 MiB
+window but charges each page before allocation; exhaustion is a connection
+error, not a retroactive window reduction. Outgoing DATA is unpadded. Call `queue` before
 enqueueing, `writable` to plan, `commit` exactly once at irrevocable selection
 (including empty END_STREAM), never on short writes. Response field order,
 retained storage, tasks, preface/partial-frame and idle timers belong to the
@@ -325,8 +327,8 @@ Keep H1's 1 MiB default request content limit, 30 s body stall and rate rule,
 60 s idle without requests, 10 s preface/partial frame and 1024 connections.
 Add 5 min absolute stream lifetime and 128 tasks per connection including
 children. Charge actual retained capacities, not slice lengths, against 16 MiB
-protocol storage per connection and 512 MiB per server, with control and receive
-reserves first. Reserve space for partially filled pages and one field block;
+protocol storage per connection and by default 512 MiB per server, with control
+and decode reserves first. Charge partially filled pages at full capacity;
 if a head cannot be retained, finish bounded decoding and refuse before dispatch.
 Refuse new work under pressure, never revoke advertised credit.
 These are ceilings, not eager allocations or bounds on application heap, TLS or

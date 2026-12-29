@@ -39,6 +39,10 @@ pub struct ServeConfig {
     /// backlog before accept fails for lack of a descriptor, so such clients
     /// are lost instead of waiting.
     pub max_connections: usize,
+    /// Shared protocol storage in bytes for `requests::serve_requests` only.
+    /// Defaults to 512 MiB. Excludes handlers, tasks, sockets and TLS.
+    #[cfg(feature = "unstable-h2")]
+    pub protocol_budget: usize,
     /// Longest time for the setup function of [serve_with].
     pub setup_timeout: Duration,
     /// Time for active requests to finish after shutdown begins. Handlers
@@ -86,6 +90,8 @@ impl Default for ServeConfig {
         Self {
             connection: ServerConfig::default(),
             max_connections: 1024,
+            #[cfg(feature = "unstable-h2")]
+            protocol_budget: 512 << 20,
             setup_timeout: Duration::from_secs(10),
             grace: Duration::from_secs(30),
             cleanup: Duration::from_secs(5),

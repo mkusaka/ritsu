@@ -2940,3 +2940,19 @@ features. The existing `ritsu-compat --features hyper --test h2_driver` passed
 27 with the h2spec listener ignored. These tests trust the loopback clients,
 TLS configuration and runtime. They are not proofs or performance results.
 Next: review the API and per-connection reservation before the adoption gate.
+
+## 2026-12-30 — Idle admission on the experimental HTTP server
+
+The [connection budget](http2-api.md#connection-memory) tests held 1,024
+admission records per protocol separately at 512 MiB and 10,000 at 5 GiB.
+Forty concurrent growers retained exactly 536,870,912 charged bytes before
+release. The `idle_memory` test on stable 1.101.0, macOS arm64, counted
+14,503 bytes per H1 connection and 40,121 per H2 connection in one run
+(16 TCP connections each), below charges of 226,544 and 458,752 bytes.
+These are allocator observations, not RSS bounds or timings.
+
+Run the commands in the [proposal](http2-api.md#evidence-and-owner-decisions).
+The HTTP library passed 35 tests, the driver 30 including TCP and TLS
+(the h2spec listener runs separately), and requests 2. The accounting tests
+trust the allocator and atomic operations; they are not a proof. Next: measure
+how often page exhaustion interrupts healthy siblings under mixed load.

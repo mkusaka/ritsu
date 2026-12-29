@@ -57,7 +57,6 @@ impl Drop for Stream {
 
 pub(crate) struct Driver<S> {
     pub(super) wire: Wire<S>,
-    pub(super) budget: Arc<Budget>,
     streams: Streams,
     live: VecDeque<Stream>,
     pub tasks: JoinSet<Key>,
@@ -65,6 +64,7 @@ pub(crate) struct Driver<S> {
     stopped: bool,
     alternate: bool,
     pub frames: usize,
+    pub(super) budget: Arc<Budget>,
 }
 impl<S: PollRead + PollWrite> Driver<S> {
     pub fn new(io: S, spawner: Spawner, server: Arc<Server>, epoch: u64) -> Option<Self> {
@@ -165,7 +165,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     let s = self.live.iter().find(|s| s.key == key).unwrap();
                     let mut state = s.mail.state.lock().unwrap();
                     if let Action::Data(_, b, end) = action {
-                        state.push(b, end)
+                        state.push(&self.budget, b, end)?
                     } else if let Some(Fields::Trailers(t)) = fields {
                         state.trailers = Some(t);
                         state.eof = true;

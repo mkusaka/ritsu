@@ -119,6 +119,63 @@ The cost is an explicit finish and runtime checks for invalid call order.
   replies normally become 500; errors after commitment can truncate. Unlike
   H1, H2 does not implicitly finish an unfinished streaming response on return.
 
+## Connection memory
+
+Criteria before measuring: admit 1,024 simultaneous idle connections of either
+protocol within 512 MiB and make 10,000 configurable. Count live allocation
+bytes at idle, not RSS. Reject a design if those exceed the charge, concurrent
+growth crosses the ledger limit, a waiter needs another waiter's reservation,
+or stalls, cancellation or reuse defeat the existing limits or cleanup.
+
+1. Control: reserve 5 MiB even for H1. A peer can tie up a full H2 receive
+   window and two partial pages per stream without sending anything. Only
+   102 idle connections fit.
+2. Smaller windows still allow the initial 65,535 connection bytes and do
+   not bound HEADERS. Credit already granted cannot be recalled on idle;
+   keeping it reserved after a burst penalizes reuse.
+3. Charge parser storage and reserve H2 DATA pages before retaining them. A peer
+   can fill granted credit only while pages fit; otherwise terminate with
+   GOAWAY. Keep head admission independent of flow control. This preserves
+   window sizes without a queue of connections holding partial reservations.
+
+[hyper 1.13.1](https://docs.rs/crate/hyper/1.13.1/source/src/proto/h2/server.rs)
+configures h2 for 200 streams, a 16 KiB header list and 1 MiB connection
+and stream windows, up from the [h2 0.4.21](https://docs.rs/crate/h2/0.4.21/source/src/frame/settings.rs)
+initial window of 65,535 bytes. Go 1.27.3 defaults to [1 MiB for both receive
+buffers](https://github.com/golang/go/blob/go1.27.3/src/net/http/internal/http2/config.go),
+[250 streams and a header limit derived from 1 MiB](https://github.com/golang/go/blob/go1.27.3/src/net/http/internal/http2/server.go).
+These per-connection settings alone do not bound aggregate retention.
+
+**Choose 3.** H2 reserves 448 KiB: allow 48 KiB for read and frame buffers
+(plus framing), 64 KiB for a fragmented block, 256 KiB for decode scratch
+and the remainder for HPACK state, bounded stream tables and controls.
+These are conservative allowances, not separate allocations. A new stream
+needs another 256 KiB before admission, reduced to retained fields plus a
+32 KiB mailbox and trailer allowance. Failure means bounded HPACK processing
+and REFUSED_STREAM, with the existing pre-ACK GOAWAY rule. Advertised credit
+is unchanged. Every retained DATA page, even one byte in a new page, needs
+16 KiB **before** allocation. If that fails, end the connection with a
+best-effort ENHANCE_YOUR_CALM GOAWAY, never silently discard credited DATA
+and continue. This can interrupt siblings under pressure. A read that empties
+a page, discard or cancellation drops its charge. A stalled body still times
+out at 30 s. When streams and their owners are gone only the base remains.
+
+H1 reserves 226,544 bytes by default: 64 KiB for transport, read-ahead and
+fixed state, one start line, and twice the sum of head, trailer and chunk-line
+limits plus two sets of 12-byte field prefixes (one spare entry per set).
+The factor of two allows vector growth. Body reads stream; a handler's
+collection and application-generated responses are not parser storage.
+Overflow or a reservation over 16 MiB rejects setup, even for custom limits.
+
+Each claim uses checked atomic addition conditional on the resulting total,
+server first, then connection, then queued output. Failure rolls back earlier
+claims. No connection waits for memory or holds a lock across an await.
+Concurrent attempts can conservatively fail, not overbook. At 1,024 idle H2
+connections the default leaves 64 MiB for growth. For 10,000 idle connections
+on a 64-bit host, set `config.max_connections = 10_000` and
+`config.protocol_budget = 5usize << 30` (5 GiB); provision descriptors and
+runtime seats separately. Neither setting guarantees 10,000 busy clients.
+
 ## Limits, clock and shutdown
 
 One call to `serve_requests` owns one accept loop and one protocol budget.
@@ -127,14 +184,10 @@ capacity, handshake deadline (10 s), monitor, abort and shutdown tokens. A
 seat is held from acceptance through destruction. The budget is charged after
 setup, before parsing. It is not shared across separate calls/listeners.
 
-- Reserve 5 MiB per connection on either path, **not** an eager allocation.
-  The 512 MiB server budget therefore admits at most 102 otherwise idle
-  protocol connections, fewer when streams retain bytes. H1 conservatively
-  holds its reservation with the transport. H2 charges additional heads,
-  buffers and commands against the same ledger and a 16 MiB connection cap.
-  Exhaustion rejects a connection or refuses new streams before dispatch.
-  This is protocol accounting, not an RSS guarantee: custom H1 limits, TLS,
-  kernel buffers, tasks and application allocations need independent sizing.
+- Both paths draw from `ServeConfig::protocol_budget` (512 MiB by default)
+  with a 16 MiB connection cap. This bounds protocol charges, not RSS. TLS,
+  kernel buffers, allocator overhead, tasks and application allocations need
+  independent sizing.
 - Keep the [driver limits](http2-design.md#proposed-defaults-and-boundary-tests),
   including 100 streams, 127 child slots, 1 MiB queued output, 10 s for
   preface/partial frames, 60 s idle and 300 s absolute stream lifetime.
@@ -167,17 +220,28 @@ absent ALPN and two simultaneous TLS handlers finishing on shutdown.
 cargo +stable test --locked -p ritsu-compat --features unstable-h2 --test requests
 cargo +stable test --locked -p ritsu-compat --features hyper --test h2_driver
 cargo +stable test --locked -p ritsu-http --lib
+cargo +stable test --locked -p ritsu-http --features unstable-h2 --test idle_memory -- --nocapture
 ```
 
+`idle_admission_for_each_protocol` holds admission records, not sockets.
+`concurrent_growth_cannot_overbook` keeps every successful page reservation
+until all 40 threads finish, so the final sum is the peak. `idle_memory`
+counts live allocator requests across 16 real keep-alive connections after
+one response each, including runtime overhead. This sample checks headroom,
+not a worst-case proof. For a future smaller-window trial, add the native
+server to the [CI upload comparison](http2-measure.md) first: one connection,
+one stream, 128 serial 1 MiB uploads over TCP and TLS. Compare unchanged
+and smaller windows for completion p99, CPU and throughput. The existing
+hyper-only arms cannot measure this driver.
+
 These are tests, not proofs or timings. The [seven h2spec differences](http2-design.md#h2spec-differences)
-remain. No new dependency, client, HTTP/3 support or default change.
+remain. No new dependency, client, HTTP/3 support or change to the stable server.
 
 1. Replace typed exchanges? **No.** Keep this facade experimental until
    migration, error reporting and H1 overhead are reviewed.
 2. Allow absent ALPN? **Yes for mixed HTTP endpoints only.** Require explicit
    h2 for HTTP/2. Keep cleartext prior knowledge on a dedicated listener.
-3. Raise capacity or add RPC profiles? **Not yet.** Start with bounded web
-   requests. Measure retained H1 memory before relaxing its conservative
-   reservation, and test saturation and idle timer cost in CI.
+3. Add RPC profiles? **Not yet.** Start with bounded web requests and test
+   saturation and idle timer cost in CI.
 4. Is parity enough? **Only for a demonstrated resource guarantee.** Apply
    the linked gate against both hyper arms and unchanged H1 before shipping.
