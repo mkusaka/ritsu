@@ -418,7 +418,9 @@ fn chunk_size(line: &[u8]) -> Result<(u64, usize), ParseError> {
     proof! { prefix_end(line@,end as int,number); }
     let size = number.ok_or(ParseError::InvalidChunkSize)?;
     let extension = &line[end..];
-    if !valid_extensions(extension) {
+    #[cfg(verus_only)]
+    proof! { if extension.len() == 0 { super::extensions::empty(extension@); } }
+    if !extension.is_empty() && !valid_extensions(extension) {
         return Err(ParseError::InvalidChunkExtension);
     }
     Ok((size, extension.len()))

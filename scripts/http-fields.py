@@ -76,7 +76,9 @@ def check_chunk(src):
         proof! { prefix_end(line@,end as int,number); }
         let size = number.ok_or(ParseError::InvalidChunkSize)?;
         let extension = &line[end..];
-        if !valid_extensions(extension) {
+        #[cfg(verus_only)]
+        proof! { if extension.len() == 0 { super::extensions::empty(extension@); } }
+        if !extension.is_empty() && !valid_extensions(extension) {
             return Err(ParseError::InvalidChunkExtension);
         }
         Ok((size, extension.len()))
@@ -90,6 +92,7 @@ check_chunk(chunk)
 for old, new in [
     ("chunk_prefix(line)", "chunk_prefix(&line[1..])"),
     ("&line[end..]", "&line[end+1..]"),
+    ("!extension.is_empty()", "extension.is_empty()"),
     ("!valid_extensions(extension)", "false"),
     ("Ok((size,extension.len()))", "Ok((size,0))"),
 ]:
@@ -98,4 +101,4 @@ for old, new in [
     except ValueError:
         continue
     raise ValueError(f"accepted HTTP chunk mutation at {old}")
-print("Checked the extension boundary and rejected four mutations.")
+print("Checked the extension boundary and rejected five mutations.")

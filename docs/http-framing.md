@@ -337,3 +337,36 @@ and mask its suffix in place under the same contract. This adds a memory pass;
 vector XOR alone does not establish cost equivalence. For chunked, test the
 head and body loop change `7b915438` against its parent separately: the 33
 additional instructions alone do not explain the host split.
+
+#### Follow-up: isolate the regressions
+
+[Run 52638551740](https://github.com/mkusaka/ritsu/actions/runs/52638551740)
+at `cce7294f`, same settings plus `only=followup`. Hosts 1 and 3 were Xeon
+6975P-C, 2 Xeon Platinum 8573C and 4 EPYC 9V74. The first four rows compare
+that commit with `25b88bb1`; the last compares only `7b915438` with its parent
+`a654d9a0`. Same CPU rule, duplicate control and column order as above.
+
+| Case | 1 | 2 | 3 | 4 | Median | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| WS 125 B | 1.0007/0.9976 | 0.9803/1.0015 | 1.0081/1.0021 | 1.1623/0.9969 | 1.0044/0.9995 | accept |
+| WS 4 KiB | 1.3233/1.0019 | 1.1813/0.9946 | 1.3184/0.9982 | 1.6632/0.9937 | 1.3209/0.9964 | reject |
+| WS 1 MiB | 1.3986/0.9975 | 1.3800/0.9912 | 1.3633/0.9849 | 1.6349/1.0058 | 1.3893/0.9943 | reject |
+| Chunked repeat | 1.0197/0.9990 | 1.0342/0.9994 | 1.0167/0.9991 | 0.9556/1.0140 | 1.0182/0.9993 | accept |
+| Chunked loop change alone | 1.0552/0.9980 | 1.0283/1.0041 | 1.0519/1.0020 | 0.9897/0.9761 | 1.0401/1.0000 | reject |
+
+One append followed by in-place masking reduces host 1 instruction counts to
+1094, 3679 and 608764 with the same allocations and message sizes. Keep it as
+a partial mitigation, not a pass for large messages. The two runs used
+different machines, not a direct pairing of the two verified implementations.
+Next test a verified single-pass append without a capacity check per block.
+
+The repeat does not erase the original chunked rejection. With only the loop
+change, instructions rose from 7057 to 7142 per upload. In 2000 operations on
+host 1 `ChunkedDecoder::decode` accounted for 3008000 → 3082000 exclusive
+instructions and `valid_extensions` appeared separately with 50000 despite
+all five size lines having no extension. Function boundaries can change with
+inlining. This identifies avoidable work, not a complete CPU attribution.
+After both runs, skip the validator only on an empty suffix, proving that the
+grammar accepts it and rejecting the inverted guard. **Inconclusive** for
+this guard's CPU effect until the paired test is repeated against the original
+control. Neither change relaxes the parser or mask contract.

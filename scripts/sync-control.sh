@@ -904,6 +904,7 @@ http_parser_control collect '*count += 1' '*count += 0' 'postcondition not satis
 http_parser_control scan 'line.is_empty(),' 'false,' 'postcondition not satisfied'
 http_parser_control scan 'used += n;' 'used += 0;' 'assertion failed'
 http_parser_control scan 'self.failure = Some(error)' 'self.failure = None' 'postcondition not satisfied'
+http_parser_control body '!extension.is_empty()' 'extension.is_empty()' 'postcondition not satisfied'
 http_parser_control body 'if is_forbidden_trailer(name)' 'if false' 'postcondition not satisfied'
 http_parser_control body 'self.trailer_bytes += 1' 'self.trailer_bytes += 0' 'postcondition not satisfied'
 http_parser_control body 'self.failure = Some(error)' 'self.failure = None' 'postcondition not satisfied'
