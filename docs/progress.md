@@ -2962,7 +2962,7 @@ and delivery obligations from publication under the lock to the chosen ring
 endpoint. They do not prove when the system delivers a signal. With Verus
 0.2026.12.27.fb52791, `python3 scripts/run-proofs.py --fresh` on
 `crates/ritsu-core-proto/proofs/{queue,place,token,watch,room}.rs` verified
-25, 28, 61, 197 and 7 obligations respectively, with no errors. The duty
+26, 28, 63, 197 and 7 obligations respectively, with no errors. The duty
 proof uses tracked marks; the seat proof checks the shared Rust steps on
 SC words. Source checks pin the calls between them. `bash scripts/check.sh
 affected` passed all ten selected checks. Controls rejected 8 wrong queue

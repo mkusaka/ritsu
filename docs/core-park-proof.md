@@ -56,10 +56,15 @@ under the guard. Rejection issues none. `after_unlock` consumes the guard
 and returns the same destination. The length fits at construction and is
 checked again before release, given space for the incoming work.
 
-`token.rs` counts issued and outstanding publications. Once any tell
-completes, the bit is clear and a call or token covers all publications
-in that window. A sleeper after a push therefore has an outstanding tell,
-a wake in flight, or a ring requested. The [production routing steps](../crates/ritsu-core-proto/src/sleep.rs)
+`token.rs` counts issued and outstanding publications. `begin` establishes
+`Flight::valid` at an empty observation. `advance` preserves it across an
+arbitrary push, batch, tell, park, call or ring before take. Its hands are
+the actual `Queued`, `Wake`, `Ring` and `RingAt` results of the checked
+steps; the proof client's vector collects outstanding returns, not copies
+of the queue or additional runtime storage. Once any tell completes, the
+bit is clear and a call or token covers all publications in that window.
+A sleeper after a push therefore has an outstanding tell, a wake in flight,
+or a ring requested. The [production routing steps](../crates/ritsu-core-proto/src/sleep.rs)
 carry the worker through claim, set and the bed read. Seven more controls
 break the unlock destination or one of these steps.
 
@@ -111,8 +116,12 @@ it empties the vector into the owner's deque. The surplus path and the
 placement drain partition the old deque. `Batch::scatter` maintains the
 sum of the remaining iterator and all groups across `assign`, including
 when the length estimates saturate. Other queues are an arbitrary frame.
-Thus an initially unique occurrence is never lost or doubled at these
-cuts. An in-hand occurrence cannot be popped again from a queue. This
+`lifetime` takes an arbitrary next operation on any two queues, a pinned
+deque, group and hand. The result preserves the entire inventory, including
+any occurrence handed off to poll or retirement. That last occurrence
+joins the immutable part of the frame. Induction from a unique occurrence
+rules out both disappearance and a second such handoff before a new wake.
+An in-hand occurrence cannot be popped again from a queue. This
 is not the separate poll-authority proof, nor a guarantee that a worker
 will eventually run a task. Rust moves, faithful lock and seat selection,
 valid home indices, representable lengths, normal cursor consumption and

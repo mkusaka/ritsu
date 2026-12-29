@@ -224,7 +224,8 @@ proof fn sleeping_after_push(bits:Mask,w:usize,issued:nat,left:nat,call:bool,pen
 
 fn park_at(bed:&mut Location, word:&mut Sc, in_queue:bool) -> (wait:bool)
     requires old(word).value == 0 || old(word).value == 2,
-    ensures wait ==> final(word).value == 1 && final(bed).value == in_queue,
+    ensures wait == (old(word).value == 0),
+        wait ==> final(word).value == 1 && final(bed).value == in_queue,
         !wait ==> final(word).value == 2,
 {
     sleep::make_bed(bed,in_queue);
@@ -252,6 +253,120 @@ fn route(bed:Location, ring:sleep::Ring, w:usize, in_queue:bool, same_wait:bool)
     ensures at.worker == w, same_wait ==> at.in_queue == in_queue,
 {
     sleep::find(bed,ring)
+}
+
+// A proof client holds the actual return values of outstanding publishers.
+// The vector is the set of their hands, not a queue added to the runtime.
+// All its marks have the same destination, so their order is immaterial.
+struct Flight {
+    bits: Mask, word: Sc, bed: Location, waiting: bool, destination: bool,
+    issued: Ghost<nat>, hands: Vec<Queued>, call: Option<sleep::Wake>,
+    ring: Option<sleep::Ring>, endpoint: Option<sleep::RingAt>,
+}
+impl Flight {
+    spec fn requested(&self) -> bool { self.ring is Some || self.endpoint is Some }
+    spec fn valid(&self, w:usize) -> bool {
+        &&& window(self.bits,w,self.issued@,self.hands@.len(),self.call is Some,self.word.value == 2)
+        &&& safe(self.word.value,self.waiting,self.word.value == 2,self.requested())
+        &&& forall|i:int| 0 <= i < self.hands@.len() ==> #[trigger] self.hands@[i].target() == w
+        &&& self.call is Some ==> self.call->0.worker == w
+        &&& self.waiting ==> self.bed.value == self.destination
+        &&& self.ring is Some ==> self.ring->0.worker == w && self.endpoint is None
+        &&& self.endpoint is Some ==> self.endpoint->0.worker == w && self.endpoint->0.in_queue == self.destination
+    }
+}
+
+fn begin<T,R>(m:&Mutex<Queue<T,R>>, bits:Mask, word:Sc, bed:Location, w:usize) -> (r:Option<Flight>)
+    requires w < 64, word.value == 0 || word.value == 2,
+        forall|q:&Queue<T,R>| #[trigger] std_specs::protects(m,q) ==> fits(q),
+    ensures r is Some ==> r->0.valid(w) && r->0.issued@ == 0 && !r->0.waiting,
+{
+    if !observe(m,bits,w,Ghost(word.value == 2)) { return None; }
+    Some(Flight { bits, word, bed, waiting:false, destination:false, issued:Ghost(0nat),
+        hands:Vec::new(), call:None, ring:None, endpoint:None })
+}
+
+enum Action<T> { Push(T,bool), Batch, Tell, Park(bool), Call, Ring }
+
+// Any number of these steps, in any order, until take ends this wait.
+// The induction records concrete obligations, not just a Boolean that a
+// notification ought to exist. Unrelated seats are framed by cleared().
+fn advance<T,R>(m:&Mutex<Queue<T,R>>, w:usize, f:&mut Flight, tasks:&mut Vec<T>, action:Action<T>)
+    -> (back:Option<T>)
+    requires w < 64, old(f).valid(w),
+        action is Park ==> !old(f).waiting,
+        action is Push ==> forall|q:&Queue<T,R>| #[trigger] std_specs::protects(m,q) ==> q.size() < usize::MAX,
+        action is Batch ==> forall|q:&Queue<T,R>| #[trigger] std_specs::protects(m,q) ==> q.size()+old(tasks)@.len() <= usize::MAX,
+    ensures final(f).valid(w), final(f).issued@ >= old(f).issued@,
+        action is Push && back is None ==> final(f).issued@ == old(f).issued@ + 1,
+        action is Batch && old(tasks)@.len() > 0 && final(tasks)@.len() == 0 ==> final(f).issued@ == old(f).issued@ + 1,
+        action is Tell && old(f).hands@.len() > 0 ==> final(f).hands@.len() + 1 == old(f).hands@.len(),
+        action is Call && old(f).call is Some && old(f).waiting ==> final(f).requested(),
+        action is Ring && old(f).ring is Some ==> final(f).endpoint is Some && final(f).ring is None,
+        old(f).waiting ==> final(f).waiting && final(f).destination == old(f).destination,
+        final(f).waiting && final(f).issued@ > 0 ==> final(f).hands@.len() > 0 || final(f).call is Some
+            || final(f).ring is Some || (final(f).endpoint is Some && final(f).endpoint->0.worker == w
+                && final(f).endpoint->0.in_queue == final(f).destination),
+{
+    let ghost n = f.issued@;
+    let ghost left = f.hands@.len();
+    let ghost pending = f.word.value == 2;
+    let ghost called = f.call is Some;
+    let ghost requested = f.requested();
+    let mut back = None;
+    match action {
+        Action::Push(task,pinned) => match publish(m,w,task,pinned,f.bits,Ghost(n),Ghost(left),Ghost(called),Ghost(pending)) {
+            Err(task) => back = Some(task),
+            Ok(mark) => { f.hands.push(mark); f.issued = Ghost(n+1); },
+        },
+        Action::Batch => {
+            if let Some(mark) = batch(m,w,tasks,f.bits,Ghost(n),Ghost(left),Ghost(called),Ghost(pending)) {
+                f.hands.push(mark);
+                f.issued = Ghost(n+1);
+            }
+        },
+        Action::Tell => {
+            if let Some(mark) = f.hands.pop() {
+                assert(mark.target() == w);
+                if let Ok(call) = settle(&mut f.bits,mark,w,Ghost(n),Ghost(left),Ghost(called),Ghost(pending)) {
+                    f.call = Some(call);
+                }
+            }
+        },
+        Action::Park(dest) => {
+            f.destination = dest;
+            f.waiting = park_at(&mut f.bed,&mut f.word,dest);
+        },
+        Action::Call => {
+            if let Some(call) = f.call.take() {
+                if let Some(ring) = dispatch(&mut f.word,call,w,Ghost(f.waiting),Ghost(pending),
+                        Ghost(requested),f.bits,Ghost(n),Ghost(left)) {
+                    f.ring = Some(ring);
+                }
+            }
+        },
+        Action::Ring => {
+            if let Some(ring) = f.ring.take() {
+                f.endpoint = Some(route(f.bed,ring,w,f.destination,true));
+            }
+        },
+    }
+    assert forall|i:int| 0 <= i < f.hands@.len() implies #[trigger] f.hands@[i].target() == w by {
+        if i < left {
+            assert(old(f).hands@[i].target() == w);
+            assert(f.hands@[i] == old(f).hands@[i]);
+        }
+    }
+    assert(window(f.bits,w,f.issued@,f.hands@.len(),f.call is Some,f.word.value == 2));
+    assert(safe(f.word.value,f.waiting,f.word.value == 2,f.requested()));
+    assert(f.valid(w));
+    proof {
+        if f.waiting && f.issued@ > 0 {
+            sleeping_after_push(f.bits,w,f.issued@,f.hands@.len(),f.call is Some,f.word.value == 2,
+                f.word.value,f.requested());
+        }
+    }
+    back
 }
 
 enum Step { Park, Publish, Take }
