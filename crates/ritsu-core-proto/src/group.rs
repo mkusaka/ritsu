@@ -96,6 +96,31 @@ impl<T: Send + 'static> JoinSet<T> {
     }
 }
 
+mod ordered;
+
+trait Unregister {
+    fn unregister(&mut self);
+}
+
+impl<T: Send + 'static> Unregister for Handle<T> {
+    fn unregister(&mut self) {
+        Handle::unregister(self);
+    }
+}
+
+impl<H: Unregister> Drop for ordered::Wait<'_, H> {
+    fn drop(&mut self) {
+        // Only the waker of an abandoned wait leaves. The child stays.
+        self.0.unregister();
+    }
+}
+
+impl<T> Drop for ordered::Results<T> {
+    fn drop(&mut self) {
+        self.0.drain(..).for_each(discard);
+    }
+}
+
 /// Children that are joined in the order in which they were added. Dropping the group aborts
 /// the remaining ones.
 pub struct TaskGroup<T> {
@@ -132,13 +157,13 @@ impl<T: Send + 'static> TaskGroup<T> {
     {
         async move {
             let task = self.spawner.spawn_wait(future).await;
-            self.children.push_back(task);
+            self.add(task);
         }
     }
 
     /// Put a task into the group that was started in another way.
     pub fn add(&mut self, task: Handle<T>) {
-        self.children.push_back(task);
+        ordered::add(&mut self.children, task);
     }
 
     /// Ask for the end of every child without waiting.
@@ -149,38 +174,13 @@ impl<T: Send + 'static> TaskGroup<T> {
     /// Wait for the oldest child, also if a later one has finished. Dropping the wait loses
     /// neither a child nor a result.
     pub async fn join_next(&mut self) -> Option<Result<T, JoinError>> {
-        /// Only the waker of an abandoned wait leaves. The child stays.
-        struct Wait<'a, T: Send + 'static>(&'a mut Handle<T>);
-        impl<T: Send + 'static> Drop for Wait<'_, T> {
-            fn drop(&mut self) {
-                self.0.unregister();
-            }
-        }
-        let child = self.children.front_mut()?;
-        checkpoint().await;
-        let result = {
-            let wait = Wait(child);
-            (&mut *wait.0).await
-        };
-        // There is no await between the end of the child and its removal.
-        self.children.pop_front();
-        Some(result)
+        ordered::join_next(&mut self.children).await
     }
 
     /// Wait for all children. Dropping the wait aborts those that remain and drops each result
     /// that was there, also if the destructor of another one panics.
     pub async fn join_all(mut self) -> Vec<Result<T, JoinError>> {
-        struct Results<T>(Vec<T>);
-        impl<T> Drop for Results<T> {
-            fn drop(&mut self) {
-                self.0.drain(..).for_each(discard);
-            }
-        }
-        let mut results = Results(Vec::with_capacity(self.len()));
-        while let Some(result) = self.join_next().await {
-            results.0.push(result);
-        }
-        std::mem::take(&mut results.0)
+        ordered::join_all(&mut self.children).await
     }
 }
 

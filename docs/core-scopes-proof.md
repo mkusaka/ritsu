@@ -16,7 +16,7 @@ An open row is not established by its tests. Paths refer to
 | Property | Production functions | Evidence today | What a hostile workload could cause if it fails |
 | --- | --- | --- | --- |
 | No forgotten child across entry, expiry, panic, abort, drop or shutdown | `Spawner::start`, `Limit::{enter,stop,leave}`, `Term::{enter,end,leave}`, `Rest::stop` | P serialized term maps, open through destruction; M `term_check`, T `scope::tests`, `limit` | Work runs beyond its accounting or escapes cancellation |
-| No premature successful group drain; dropped waits keep children | `TaskGroup::{join_next,join_all}`, `JoinSet::join_next`, `Handle::drop` | Open; M `group_check` (ready set), T `groups` | Caller reclaims resources still in use or hangs waiting for a lost child |
+| No premature successful group drain; dropped waits keep children | `TaskGroup::{join_next,join_all}`, `JoinSet::join_next`, `Handle::drop` | P ordered drain on normal return; open on drop; M `group_check` (ready set), T `groups` | Caller reclaims resources still in use or hangs waiting for a lost child |
 | Refusal returns the unpolled future and both places; no limit exceeded or credit stranded | `Scope::{try_spawn,reserve,charge,block}`, `Spawner::spawn_charged`, `Place`, `Permit` and `Charge` drops | Open; T `scopes`, `limit` | One client exhausts another's capacity or bypasses a quota |
 | Inherited work shares the right term; cancellation and waiter delivery happen once in order | `Scope::current`, `Limit::stop`, `Term::portion`, `Over::{poll,drop}`, `Rest::finish` | P waiter transfer and cursor, open through abort delivery; M `term_check`, T `scopes`, `scope_time` | A nested task evades its limit or a waiter never learns of expiry |
 | Supervisor terminates a run before restarting | `supervise::add_spawned`, `watch` | Open; T `supervise` | Two runs act on the same resource |
@@ -48,3 +48,25 @@ retirement in `Header`. A scan assumes a single timer initiates it. An
 aborted task may already be polling. Neither abort nor shutdown is a proof
 of termination. Clock, allocation, library contracts, callbacks, unwind and
 service remain [trusted boundaries](tcb.md).
+
+## Ordered groups
+
+[Ordered proof](../crates/ritsu-core-proto/proofs/ordered_group.rs) checks the
+[production async loops](../crates/ritsu-core-proto/src/group/ordered.rs) for
+arbitrary child futures. Append preserves the prefix. A returning `join_next`
+reports None exactly on empty, otherwise removing just the head. The `join_all`
+invariant equates the deque to the original suffix and the vector to the
+sequence of received outputs. Their lengths sum to the initial count. The
+last return leaves no handle and returns those outputs in order. Six controls
+break insertion, emptiness, retirement, counting, order or final handoff.
+
+**Open: cancellation and result identity.** Checkpoint is a stutter on the
+deque; the proof does not execute guard drop or prove that `Handle` returns
+the right task's output. The concrete poll adapter needs specs for `Waker`,
+`Context::waker` and `Poll::is_ready`. Next connect the task's linear side
+right to the ready-set callback and carry it through `unregister` (including
+its saved `Ended` result), detach and drop. The ready set is not the FIFO.
+**Open: supervisor restart.** `watch` uses a function pointer for panic
+conversion, unsupported by Verus. Separate abort-and-await from panic
+conversion in the shared supervisor, then require a retirement witness
+before each restart. `supervise` tests that ordering, not all schedules.

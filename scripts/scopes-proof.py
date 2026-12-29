@@ -17,3 +17,11 @@ if __name__ == "__main__":
         ("skip the next batch", "tasks.len() == most\n}", "tasks.len() > most\n}"),
         ("visit a batch twice", "*last = Some(task.0);", "*last = None;"),
     ])
+    refuse(CORE, "src/group/ordered.rs", "proofs/ordered_group.rs", [
+        ("prepend a new child", "children.push_back(task);", "children.push_front(task);"),
+        ("pass a nonempty group", "if children.len() == 0", "if children.len() <= 1"),
+        ("remove the newest child", "children.pop_front();", "children.pop_back();"),
+        ("lose a joined result", "results.0.push(result);", ""),
+        ("reverse result order", "results.0.push(result);", "results.0.insert(0, result);"),
+        ("drop all joined results", "std::mem::swap(&mut results.0, &mut out);", ""),
+    ])
