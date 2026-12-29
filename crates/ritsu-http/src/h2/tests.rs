@@ -1,6 +1,8 @@
 use super::*;
 #[path = "acceptance.rs"]
 mod acceptance;
+#[path = "schedules.rs"]
+mod schedules;
 use std::{io, task::Waker};
 
 struct Socket {
