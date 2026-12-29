@@ -712,6 +712,19 @@ codec_control 'fixed = true;' 'fixed = false;' settings 'invariant not satisfied
 codec_control 'value > 0x7fff_ffff' 'value >= 0x7fff_ffff' settings
 codec_control 'next.header_table_size = value' 'next.header_table_size = 0' settings 'invariant not satisfied at end of loop body'
 
+codec_control 'stream: word(&bytes[5..]) & MASK' 'stream: word(&bytes[5..])' frame
+codec_control '0 if h.stream == 0' '0 if h.stream != 0' frame
+codec_control 'return (0, Err(e));' 'return (0, Err(Error::Protocol));' frame
+codec_control 'if let Err(e) = result {
+            self.failed = Some(e);' 'if let Err(_) = result { self.failed = None;' frame
+codec_control 'self.owed -= 1;' 'self.owed -= 0;' frame
+codec_control 'self.local_limit.max(limit)' 'limit' frame
+codec_control '*limit = awaiting.take()' '*limit = (*awaiting)' frame
+codec_control 'self.output.extend_from_slice(&[ty, flags]);' 'self.output.extend_from_slice(&[flags, ty]);' frame 'assertion failed'
+codec_control 'if data[i] != 0' 'if data[i] == 0' frame
+codec_control 'self.out_block = h.next_block();' 'self.out_block = None;' frame
+codec_control 'if !advance(&mut self.written, count,' 'if !advance(&mut self.written, 0,' frame 'assertion failed'
+
 for rule in overread oversize padding replay; do
     if "$verus" crates/ritsu-http-proto/proofs/h2_frame.rs --cfg "h2_$rule" \
         --verify-root --verify-function "$rule" >"$tmp/log" 2>&1 ||

@@ -35,15 +35,23 @@ pub struct Peer {
 
 impl Default for Peer {
     fn default() -> Self {
-        Self {
-            header_table_size: 4096,
-            enable_push: true,
-            max_concurrent_streams: None,
-            initial_window_size: 65535,
-            max_frame_size: INITIAL,
-            max_header_list_size: None,
-            no_rfc7540_priorities: false,
-        }
+        initial_peer()
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(p => ensures p.max_frame_size == 16384,
+    p.initial_window_size == 65535, p.header_table_size == 4096, p.enable_push,
+    !p.no_rfc7540_priorities, p.max_concurrent_streams.is_none(), p.max_header_list_size.is_none(),
+))]
+pub(super) fn initial_peer() -> Peer {
+    Peer {
+        header_table_size: 4096,
+        enable_push: true,
+        max_concurrent_streams: None,
+        initial_window_size: 65535,
+        max_frame_size: INITIAL,
+        max_header_list_size: None,
+        no_rfc7540_priorities: false,
     }
 }
 

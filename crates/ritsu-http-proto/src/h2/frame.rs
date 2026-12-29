@@ -6,9 +6,11 @@ use super::settings::{self, Changes, Peer};
 use vstd::prelude::*;
 
 /// RFC 9113 §3.4 client connection preface, before the first SETTINGS.
+#[cfg_attr(verus_only, verus_verify)]
 pub const PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) const HEADER: usize = 9;
+#[cfg_attr(verus_only, verus_verify)]
 const MASK: u32 = 0x7fff_ffff;
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) const ACK: u8 = 1;
@@ -40,6 +42,7 @@ pub enum Error {
 /// One complete frame. Charge control budgets here, including skipped
 /// extensions, ACKs, stream errors, tiny grants and empty non-final DATA.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
 pub struct Frame<'a> {
     /// Stream identifier without the reserved bit, or zero for the connection.
     pub stream: u32,
@@ -54,6 +57,7 @@ pub struct Frame<'a> {
 /// Frame contents after checking sizes and removing padding. Clients may
 /// never send PUSH_PROMISE, so it yields a connection error instead.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
 pub enum Payload<'a> {
     /// Application bytes (flag 1 ends the stream).
     Data(&'a [u8]),
@@ -83,8 +87,9 @@ pub enum Payload<'a> {
     StreamError(Error),
 }
 
+#[cfg_attr(verus_only, verus_spec(r => requires data.len() >= 4, ensures r == crate::be(data@)))]
 fn word(data: &[u8]) -> u32 {
-    u32::from_be_bytes(data[..4].try_into().unwrap())
+    data[0] as u32 * 16777216 + data[1] as u32 * 65536 + data[2] as u32 * 256 + data[3] as u32
 }
 
 #[derive(Clone, Copy)]
@@ -96,18 +101,57 @@ pub(super) struct Header {
     pub(super) stream: u32,
 }
 
-impl Header {
-    fn read(bytes: &[u8], limit: usize) -> Result<Self, Error> {
-        Ok(Self {
-            len: size(bytes, limit).ok_or(Error::FrameSize)?,
-            ty: bytes[3],
-            flags: bytes[4],
-            stream: word(&bytes[5..]) & MASK,
-        })
-    }
+#[cfg_attr(verus_only, verus_spec(r =>
+        requires bytes.len() == 9,
+        ensures r == crate::parsed(bytes@, limit),
+            r.is_ok() ==> r.unwrap().len <= limit && r.unwrap().len <= 16777215,
+    ))]
+fn read_header(bytes: &[u8], limit: usize) -> Result<Header, Error> {
+    Ok(Header {
+        len: size(bytes, limit).ok_or(Error::FrameSize)?,
+        ty: bytes[3],
+        flags: bytes[4],
+        stream: word(&bytes[5..]) & MASK,
+    })
+}
 
+#[cfg_attr(verus_only, verus_spec(r => ensures r@ == crate::octets(w)))]
+fn octets(w: u32) -> [u8; 4] {
+    [(w >> 24) as u8, (w >> 16) as u8, (w >> 8) as u8, w as u8]
+}
+
+#[cfg_attr(verus_only, verus_spec(r =>
+    requires start <= data.len(),
+    ensures r == (forall|i: int| start <= i < data.len() ==> #[trigger] data@[i] == 0),
+))]
+fn zero_tail(data: &[u8], start: usize) -> bool {
+    let mut i = start;
+    #[cfg_attr(verus_only, verus_spec(
+        invariant start <= i <= data.len(),
+            forall|j: int| start <= j < i ==> #[trigger] data@[j] == 0,
+        decreases data.len() - i,
+    ))]
+    while i < data.len() {
+        if data[i] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+impl Header {
     // Receivers ignore undefined flag bits; senders must leave them clear.
+    #[cfg_attr(verus_only, verus_spec(r =>
+        requires self.len == data.len(), self.decision(if self.ty == 9 { Some(self.stream) } else { None }).is_ok(),
+        ensures r == self.outgoing(data@),
+    ))]
     fn valid_output(self, data: &[u8]) -> bool {
+        #[cfg(verus_only)]
+        proof! {
+            assert(1u8 | 8u8 == 9u8) by(bit_vector);
+            assert(1u8 | 4u8 | 8u8 | 32u8 == 45u8) by(bit_vector);
+        }
         let allowed = match self.ty {
             0 => 1 | PADDED,
             1 => 1 | END_HEADERS | PADDED | PRIORITY,
@@ -124,8 +168,7 @@ impl Header {
             7 => word(data) <= MASK,
             8 => (1..=MASK).contains(&word(data)),
             _ if self.padded() => {
-                self.content(data).is_ok()
-                    && data[self.len - data[0] as usize..].iter().all(|&b| b == 0)
+                self.content(data).is_ok() && zero_tail(data, self.len - data[0] as usize)
             }
             _ => true,
         }
@@ -143,6 +186,22 @@ pub(super) struct Input {
 }
 
 impl Input {
+    #[cfg_attr(verus_only, verus_spec(r =>
+        requires old(self).ready(limit), *old(used) == 0, limit <= 16777215,
+        ensures *final(used) <= input.len(), final(self).buf.len() <= 9 + limit,
+            final(self).first == old(self).first,
+            r == Ok(None) ==> final(self).ready(limit) && *final(used) == input.len() && final(self).block == old(self).block,
+            r.is_err() ==> final(self).block == old(self).block,
+            r.is_ok() && r.unwrap().is_some() ==> ({
+                let h = r.unwrap().unwrap();
+                &&& h.decision(old(self).block).is_ok()
+                &&& final(self).block == h.successor()
+                &&& final(self).magic == 24 && final(self).skipped == 0 && final(self).current.is_none()
+                &&& final(self).buf.len() == (if h.skips() { 9int } else { 9 + h.len })
+                &&& h.len <= limit
+                &&& old(self).first ==> h.ty == 4 && h.flags & 1 == 0
+            }),
+    ))]
     fn collect(
         &mut self,
         mut input: &[u8],
@@ -169,7 +228,7 @@ impl Input {
             if self.buf.len() < HEADER {
                 return Ok(None);
             }
-            let h = Header::read(&self.buf, limit)?;
+            let h = read_header(&self.buf, limit)?;
             if self.first && (h.ty != 4 || h.flags & ACK != 0) {
                 return Err(Error::Protocol);
             }
@@ -185,27 +244,33 @@ impl Input {
     }
 }
 
-#[test]
-fn discard_and_rejection_do_not_reserve_payload() {
-    let mut c = Codec::new();
-    assert_eq!(c.receive(PREFACE), (24, Ok(None)));
-    assert_eq!(c.receive(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).0, HEADER);
-    let capacity = c.input.buf.capacity();
-    assert_eq!(c.receive(&[0, 64, 0, 99, 0, 0, 0, 0, 0]), (9, Ok(None)));
-    assert_eq!(c.receive(&[0; 16383]), (16383, Ok(None)));
-    assert_eq!(c.input.buf.capacity(), capacity);
-    let (used, event) = c.receive(&[0, 1]);
-    assert_eq!(used, 1);
-    assert_eq!(event.unwrap().unwrap().payload, Payload::Skipped(99));
-    assert_eq!(
-        c.receive(&[0, 64, 1, 0, 0, 0, 0, 0, 1]),
-        (9, Err(Error::FrameSize))
-    );
-    assert_eq!(c.input.buf.capacity(), capacity);
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+
+    #[test]
+    fn discard_and_rejection_do_not_reserve_payload() {
+        let mut c = Codec::new();
+        assert_eq!(c.receive(PREFACE), (24, Ok(None)));
+        assert_eq!(c.receive(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).0, HEADER);
+        let capacity = c.input.buf.capacity();
+        assert_eq!(c.receive(&[0, 64, 0, 99, 0, 0, 0, 0, 0]), (9, Ok(None)));
+        assert_eq!(c.receive(&[0; 16383]), (16383, Ok(None)));
+        assert_eq!(c.input.buf.capacity(), capacity);
+        let (used, event) = c.receive(&[0, 1]);
+        assert_eq!(used, 1);
+        assert_eq!(event.unwrap().unwrap().payload, Payload::Skipped(99));
+        assert_eq!(
+            c.receive(&[0, 64, 1, 0, 0, 0, 0, 0, 1]),
+            (9, Err(Error::FrameSize))
+        );
+        assert_eq!(c.input.buf.capacity(), capacity);
+    }
 }
 
 /// Wire order state for one server connection. Dropping it discards any
 /// incomplete input and output; never resume that connection with a new codec.
+#[cfg_attr(verus_only, verus_verify)]
 pub struct Codec {
     input: Input,
     delivered: bool,
@@ -220,6 +285,87 @@ pub struct Codec {
     out_block: Option<u32>,
 }
 
+#[cfg(verus_only)]
+verus! {
+impl Codec {
+    pub closed spec fn valid(&self) -> bool {
+        &&& 16384 <= self.peer.max_frame_size <= 16777215
+        &&& 16384 <= self.local_limit <= 16777215
+        &&& self.sending.is_some() ==> self.awaiting.is_none() && 16384 <= self.sending.unwrap() <= 16777215
+        &&& self.awaiting.is_some() ==> 16384 <= self.awaiting.unwrap() <= self.local_limit
+        &&& self.written <= self.output.len() <= 9 + 16777215
+        &&& self.input.buf.len() <= 9 + self.local_limit
+        &&& self.failed.is_none() ==> if self.delivered {
+            self.input.current.is_none() && self.input.skipped == 0 && self.input.magic == 24
+        } else { self.input.ready(self.local_limit) }
+    }
+
+    pub closed spec fn has_ack(&self) -> bool { self.awaiting.is_some() }
+
+    pub closed spec fn suffix(&self) -> Seq<u8> { self.output@.skip(self.written as int) }
+
+    pub closed spec fn advanced(&self, a: &Self, n: usize, ok: bool) -> bool {
+        let done = ok && n == self.suffix().len() && self.sending.is_some();
+        &&& ok == (n <= self.suffix().len())
+        &&& !ok ==> *a == *self
+        &&& ok ==> a.suffix() == self.suffix().skip(n as int)
+        &&& a.input == self.input && a.delivered == self.delivered && a.failed == self.failed
+        &&& a.owed == self.owed && a.peer == self.peer && a.out_block == self.out_block
+        &&& if done {
+            &&& a.sending.is_none() && a.awaiting == self.sending
+            &&& a.local_limit == if self.sending.unwrap() > self.local_limit { self.sending.unwrap() } else { self.local_limit }
+        } else { a.sending == self.sending && a.awaiting == self.awaiting && a.local_limit == self.local_limit }
+    }
+
+    spec fn committed(&self, a: &Self, h: Header, d: Seq<u8>, ok: bool) -> bool {
+        &&& !ok ==> *a == *self
+        &&& ok ==> ({
+            &&& self.suffix().len() == 0 && h.len == d.len() && h.len <= self.peer.max_frame_size
+            &&& h.stream <= 2147483647 && h.decision(self.out_block).is_ok() && h.outgoing(d)
+            &&& a.written == 0 && a.output@ == h.wire(d) && a.out_block == h.successor()
+            &&& a.input == self.input && a.delivered == self.delivered && a.failed == self.failed
+            &&& a.peer == self.peer && a.awaiting == self.awaiting && a.local_limit == self.local_limit
+        })
+    }
+
+    pub closed spec fn sent(&self, a: &Self, ty: u8, flags: u8, stream: u32, d: Seq<u8>, ok: bool) -> bool {
+        &&& self.committed(a, Header { ty, flags, stream, len: d.len() as usize }, d, ok)
+        &&& a.sending == self.sending
+        &&& ok && ty == 4 ==> flags == 1 && d.len() == 0 && self.owed > 0
+        &&& self.owed == a.owed + (if ok && ty == 4 { 1int } else { 0 })
+    }
+
+    pub closed spec fn advertised(&self, a: &Self, limit: usize, ok: bool) -> bool {
+        &&& self.committed(a, Header { ty: 4, flags: 0, stream: 0, len: 6 }, seq![0u8, 5u8] + crate::octets(limit as u32), ok)
+        &&& a.owed == self.owed
+        &&& ok ==> self.awaiting.is_none() && self.sending.is_none() && a.sending == Some(limit)
+    }
+
+    pub closed spec fn eof(&self) -> Result<(), Error> {
+        if self.failed.is_some() { Err(self.failed.unwrap()) }
+        else if !self.input.first && self.input.block.is_none() && (self.delivered || self.input.buf.len() == 0) { Ok(()) }
+        else { Err(Error::Truncated) }
+    }
+
+    pub closed spec fn received(&self, after: &Self, r: Result<Option<Frame>, Error>, n: usize) -> bool {
+        &&& self.failed.is_some() ==> n == 0 && r == Err(self.failed.unwrap()) && *after == *self
+        &&& after.failed == (if r.is_err() { Some(r.unwrap_err()) } else { None })
+        &&& after.output@ == self.output@ && after.written == self.written && after.out_block == self.out_block
+        &&& after.sending == self.sending
+        &&& r.is_ok() ==> ({
+            let event = r.unwrap();
+            let settings = event.is_some() && event.unwrap().payload is Settings;
+            let ack = event.is_some() && event.unwrap().payload is SettingsAck;
+            &&& after.owed == self.owed + (if settings { 1int } else { 0 })
+            &&& if ack {
+                self.awaiting.is_some() && after.awaiting.is_none() && after.local_limit == self.awaiting.unwrap()
+            } else { after.awaiting == self.awaiting && after.local_limit == self.local_limit }
+            &&& event.is_none() ==> after.input.block == self.input.block
+        })
+    }
+}
+}
+
 impl Default for Codec {
     fn default() -> Self {
         Self::new()
@@ -230,30 +376,41 @@ impl Codec {
     /// Commit the server preface first: 100 concurrent streams and
     /// SETTINGS_NO_RFC7540_PRIORITIES=1. No input-sized allocation.
     pub fn new() -> Self {
-        Self {
-            input: Input {
-                magic: 0,
-                first: true,
-                block: None,
-                buf: Vec::new(),
-                current: None,
-                skipped: 0,
-            },
-            delivered: false,
-            failed: None,
-            peer: Peer::default(),
-            local_limit: settings::INITIAL,
-            awaiting: None,
-            sending: Some(settings::INITIAL),
-            owed: 0,
-            output: vec![
-                0, 0, 12, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 100, 0, 9, 0, 0, 0, 1,
-            ],
-            written: 0,
-            out_block: None,
-        }
+        initial_codec()
     }
+}
 
+#[cfg_attr(verus_only, verus_spec(c => ensures c.valid(), c.owed == 0, c.failed.is_none(),
+    c.input.first, c.input.magic == 0, c.input.block.is_none(), c.out_block.is_none(),
+    c.local_limit == 16384, c.sending == Some(16384usize),
+    c.suffix() == seq![0u8,0,12,4,0,0,0,0,0,0,3,0,0,0,100,0,9,0,0,0,1],
+))]
+fn initial_codec() -> Codec {
+    Codec {
+        input: Input {
+            magic: 0,
+            first: true,
+            block: None,
+            buf: Vec::new(),
+            current: None,
+            skipped: 0,
+        },
+        delivered: false,
+        failed: None,
+        peer: settings::initial_peer(),
+        local_limit: settings::INITIAL,
+        awaiting: None,
+        sending: Some(settings::INITIAL),
+        owed: 0,
+        output: vec![
+            0, 0, 12, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 100, 0, 9, 0, 0, 0, 1,
+        ],
+        written: 0,
+        out_block: None,
+    }
+}
+
+impl Codec {
     /// Current outgoing constraints.
     pub fn peer(&self) -> Peer {
         self.peer
@@ -262,6 +419,11 @@ impl Codec {
     /// Consume through at most one frame. `None` needs more input. Retain
     /// `input[used..]` unchanged, including on error. An error is terminal.
     /// Call only when the machine has room to dispatch one more event.
+    #[cfg_attr(verus_only, verus_spec(r =>
+        requires old(self).valid(),
+        ensures final(self).valid(), r.0 <= input.len(), old(self).received(final(self), r.1, r.0),
+            r.1 == Ok(None) ==> r.0 == input.len(),
+    ))]
     pub fn receive(&mut self, input: &[u8]) -> (usize, Result<Option<Frame<'_>>, Error>) {
         if let Some(e) = self.failed {
             return (0, Err(e));
@@ -280,7 +442,8 @@ impl Codec {
             }
         };
         self.delivered = true;
-        let first = std::mem::take(&mut self.input.first);
+        let first = self.input.first;
+        self.input.first = false;
         let result = decode(
             header,
             &self.input.buf[HEADER..],
@@ -295,19 +458,21 @@ impl Codec {
         }
         (
             used,
-            result.map(|payload| {
-                Some(Frame {
+            match result {
+                Ok(payload) => Ok(Some(Frame {
                     stream: header.stream,
                     flags: header.flags,
                     len: header.len,
                     payload,
-                })
-            }),
+                })),
+                Err(e) => Err(e),
+            },
         )
     }
 
     /// Consume the decoder at transport EOF. This checks frame boundaries,
     /// not stream completion or timers for outstanding acknowledgements.
+    #[cfg_attr(verus_only, verus_spec(r => ensures r == self.eof()))]
     pub fn finish(self) -> Result<(), Error> {
         if let Some(e) = self.failed {
             return Err(e);
@@ -323,12 +488,16 @@ impl Codec {
 
     /// Unwritten suffix of the committed frame. A cancelled transport poll
     /// that wrote nothing needs no call to `advance`.
+    #[cfg_attr(verus_only, verus_spec(r => requires self.valid(), ensures r@ == self.suffix()))]
     pub fn pending(&self) -> &[u8] {
         pending(&self.output, self.written)
     }
 
     /// Record exactly the accepted bytes. Reject over-reporting without change.
     #[must_use]
+    #[cfg_attr(verus_only, verus_spec(ok => requires old(self).valid(),
+        ensures final(self).valid(), old(self).advanced(final(self), count, ok),
+    ))]
     pub fn advance(&mut self, count: usize) -> bool {
         if !advance(&mut self.written, count, self.output.len()) {
             return false;
@@ -339,16 +508,22 @@ impl Codec {
                 self.local_limit = self.local_limit.max(limit);
             }
         }
+        #[cfg(verus_only)]
+        proof! { assert(self.suffix() =~= old(self).suffix().skip(count as int)); }
         true
     }
 
     /// True from a complete local SETTINGS write through receipt of its ACK.
+    #[cfg_attr(verus_only, verus_spec(r => ensures r == self.has_ack()))]
     pub fn awaiting_ack(&self) -> bool {
         self.awaiting.is_some()
     }
 
     /// Advertise a new receive frame size. Only one local SETTINGS may be
     /// outstanding; accept the larger limit until the peer confirms a decrease.
+    #[cfg_attr(verus_only, verus_spec(r => requires old(self).valid(),
+        ensures final(self).valid(), old(self).advertised(final(self), limit, r.is_ok()),
+    ))]
     pub fn advertise(&mut self, limit: usize) -> Result<(), SendError> {
         if self.awaiting_ack() || self.sending.is_some() {
             return Err(SendError::Busy);
@@ -356,8 +531,11 @@ impl Codec {
         if !(settings::INITIAL..=settings::MAX).contains(&limit) {
             return Err(SendError::Invalid);
         }
-        let [a, b, c, d] = (limit as u32).to_be_bytes();
-        self.commit(4, 0, 0, &[0, 5, a, b, c, d])?;
+        let [a, b, c, d] = octets(limit as u32);
+        let data = [0, 5, a, b, c, d];
+        #[cfg(verus_only)]
+        proof! { assert(data@ =~= seq![0u8, 5u8] + crate::octets(limit as u32)); }
+        self.commit(4, 0, 0, &data)?;
         self.sending = Some(limit);
         Ok(())
     }
@@ -366,17 +544,29 @@ impl Codec {
     /// empty ACKs for received SETTINGS are allowed here. The machine owns
     /// stream legality, flow control and the order of ACKs after applying changes.
     /// A failed call does not replace the pending bytes.
+    #[cfg_attr(verus_only, verus_spec(r => requires old(self).valid(),
+        ensures final(self).valid(), old(self).sent(final(self), ty, flags, stream, data@, r.is_ok()),
+    ))]
     pub fn send(&mut self, ty: u8, flags: u8, stream: u32, data: &[u8]) -> Result<(), SendError> {
         if ty == 4 && (flags != ACK || self.owed == 0) {
             return Err(SendError::Invalid);
         }
         self.commit(ty, flags, stream, data)?;
         if ty == 4 {
+            #[cfg(verus_only)]
+            proof! {
+                assert(1u8 & 1u8 == 1u8) by(bit_vector);
+                assert(data.len() == 0);
+            }
             self.owed -= 1;
         }
         Ok(())
     }
 
+    #[cfg_attr(verus_only, verus_spec(r => requires old(self).valid(),
+        ensures final(self).valid(), old(self).committed(final(self), Header { ty, flags, stream, len: data.len() }, data@, r.is_ok()),
+            final(self).owed == old(self).owed, final(self).sending == old(self).sending,
+    ))]
     fn commit(&mut self, ty: u8, flags: u8, stream: u32, data: &[u8]) -> Result<(), SendError> {
         if !self.pending().is_empty() {
             return Err(SendError::Busy);
@@ -397,19 +587,21 @@ impl Codec {
         }
         self.output.clear();
         self.output.reserve_exact(HEADER + len);
-        self.output
-            .extend_from_slice(&(len as u32).to_be_bytes()[1..]);
+        self.output.extend_from_slice(&octets(len as u32)[1..]);
         self.output.extend_from_slice(&[ty, flags]);
-        self.output.extend_from_slice(&stream.to_be_bytes());
+        self.output.extend_from_slice(&octets(stream));
         self.output.extend_from_slice(data);
         self.written = 0;
         self.out_block = h.next_block();
+        #[cfg(verus_only)]
+        proof! { assert(self.output@ =~= h.wire(data@)); }
         Ok(())
     }
 }
 
 /// Local commitment failed; neither case consumes any bytes.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
 pub enum SendError {
     /// Finish the earlier frame or await the earlier settings receipt.
     Busy,
@@ -417,6 +609,22 @@ pub enum SendError {
     Invalid,
 }
 
+#[cfg_attr(verus_only, verus_spec(r =>
+    requires h.decision(if h.ty == 9 { Some(h.stream) } else { None }).is_ok(),
+        data.len() == (if h.skips() { 0int } else { h.len as int }),
+    ensures ({
+        let ack = h.ty == 4 && h.flags & 1 != 0;
+        &&& crate::decoded(h, data@, first, *old(peer), *old(owed), old(awaiting).is_some()) ==
+            match r { Ok(payload) => Ok(crate::observed(payload)), Err(e) => Err(e) }
+        &&& *final(peer) == crate::peer_after(h, data@, first, *old(peer))
+        &&& r.is_ok() ==> ((r.unwrap() is SettingsAck) == ack && (r.unwrap() is Settings) == (h.ty == 4 && !ack))
+        &&& r.is_err() ==> *final(limit) == *old(limit) && *final(awaiting) == *old(awaiting)
+        &&& r.is_ok() && ack ==> old(awaiting).is_some() && *final(limit) == old(awaiting).unwrap() && final(awaiting).is_none()
+        &&& !ack ==> *final(limit) == *old(limit) && *final(awaiting) == *old(awaiting)
+        &&& *final(owed) == *old(owed) + (if r.is_ok() && h.ty == 4 && !ack { 1int } else { 0 })
+        &&& 16384 <= old(peer).max_frame_size <= 16777215 ==> 16384 <= final(peer).max_frame_size <= 16777215
+    }),
+))]
 fn decode<'a>(
     h: Header,
     data: &'a [u8],
@@ -441,7 +649,14 @@ fn decode<'a>(
             *owed = owed.checked_add(1).ok_or(Error::EnhanceYourCalm)?;
             Payload::Settings(changes)
         }
-        6 => Payload::Ping(data.try_into().unwrap()),
+        6 => {
+            let ping = [
+                data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7],
+            ];
+            #[cfg(verus_only)]
+            proof! { assert(ping@ =~= data@); }
+            Payload::Ping(ping)
+        }
         7 => Payload::GoAway(word(data) & MASK, word(&data[4..]), &data[8..]),
         8 => match word(data) & MASK {
             0 if h.stream == 0 => return Err(Error::Protocol),
@@ -460,25 +675,47 @@ fn decode<'a>(
     })
 }
 
-#[test]
-fn frame_storage_and_wire_limits() {
-    let mut c = Codec::new();
-    assert!(c.advance(c.pending().len()));
-    let data = [0; 16_384];
-    assert_eq!(c.send(0, 0, MASK + 1, &data), Err(SendError::Invalid));
-    assert_eq!(c.send(0, 0, MASK, &[0; 16_385]), Err(SendError::Invalid));
-    c.send(0, 0, MASK, &data).unwrap();
-    assert_eq!(c.pending().len(), HEADER + data.len());
-    // Allow allocator rounding, but not a multiple of the payload per header byte.
-    assert!(c.output.capacity() <= 2 * c.pending().len());
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
 
-    c.receive(PREFACE).1.unwrap();
-    c.receive(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).1.unwrap();
-    let capacity = c.input.buf.capacity();
-    assert_eq!(c.receive(&[0, 64, 0, 2, 0, 0, 0, 0, 1]), (9, Ok(None)));
-    assert_eq!(c.input.buf.capacity(), capacity);
-    assert_eq!(
-        c.receive(&data).1.unwrap().unwrap().payload,
-        Payload::StreamError(Error::FrameSize)
-    );
+    #[test]
+    fn full_padding_survives_payload_reservation_and_split() {
+        let mut c = Codec::new();
+        c.receive(PREFACE).1.unwrap();
+        c.receive(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).1.unwrap();
+        let header = [0, 1, 0, 0, PADDED, 0, 0, 0, 1];
+        assert_eq!(c.receive(&header), (9, Ok(None)));
+        assert_eq!(c.input.buf, header);
+        assert_eq!(c.receive(&[255]), (1, Ok(None)));
+        let (n, event) = c.receive(&[0; 256]);
+        assert_eq!(n, 255);
+        let frame = event.unwrap().unwrap();
+        assert_eq!(frame.len, 256);
+        assert_eq!(frame.payload, Payload::Data(&[]));
+        assert_eq!(&c.input.buf[..HEADER], &header);
+    }
+
+    #[test]
+    fn frame_storage_and_wire_limits() {
+        let mut c = Codec::new();
+        assert!(c.advance(c.pending().len()));
+        let data = [0; 16_384];
+        assert_eq!(c.send(0, 0, MASK + 1, &data), Err(SendError::Invalid));
+        assert_eq!(c.send(0, 0, MASK, &[0; 16_385]), Err(SendError::Invalid));
+        c.send(0, 0, MASK, &data).unwrap();
+        assert_eq!(c.pending().len(), HEADER + data.len());
+        // Allow allocator rounding, but not a multiple of the payload per header byte.
+        assert!(c.output.capacity() <= 2 * c.pending().len());
+
+        c.receive(PREFACE).1.unwrap();
+        c.receive(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).1.unwrap();
+        let capacity = c.input.buf.capacity();
+        assert_eq!(c.receive(&[0, 64, 0, 2, 0, 0, 0, 0, 1]), (9, Ok(None)));
+        assert_eq!(c.input.buf.capacity(), capacity);
+        assert_eq!(
+            c.receive(&data).1.unwrap().unwrap().payload,
+            Payload::StreamError(Error::FrameSize)
+        );
+    }
 }

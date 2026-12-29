@@ -1,4 +1,4 @@
-#![feature(proc_macro_hygiene)]
+#![feature(proc_macro_hygiene, allocator_api)]
 use vstd::prelude::*;
 #[path = "../src/h2/frame.rs"]
 mod frame;
@@ -9,8 +9,14 @@ mod frame_bytes;
 fn main() {}
 
 verus! {
-use frame::{Error, Header, Input};
+use frame::{Error, Header, Input, Payload};
 use settings::Peer;
+
+// Standard library boundary: see docs/tcb.md. No capacity postcondition.
+pub assume_specification<T, A: std::alloc::Allocator>[Vec::<T, A>::reserve_exact]
+    (v: &mut Vec<T, A>, additional: usize)
+    requires std::mem::size_of::<T>() == 1, old(v).len() + additional <= isize::MAX,
+    ensures final(v)@ == old(v)@;
 
 spec fn pair(b: Seq<u8>) -> (u16, u32) {
     ((b[0] * 256 + b[1]) as u16,
@@ -42,7 +48,27 @@ spec fn ordered(p: Peer, fixed: bool, raw: Seq<u8>) -> Result<Peer, Error>
     }
 }
 
+spec fn be(b: Seq<u8>) -> u32 {
+    (((b[0] * 256 + b[1]) * 256 + b[2]) * 256 + b[3]) as u32
+}
+
+spec fn parsed(b: Seq<u8>, limit: usize) -> Result<Header, Error> {
+    let n = b[0] * 65536 + b[1] * 256 + b[2];
+    if n > limit { Err(Error::FrameSize) } else {
+        Ok(Header { len: n as usize, ty: b[3], flags: b[4], stream: be(b.skip(5)) & 0x7fff_ffff })
+    }
+}
+
 impl Input {
+    spec fn ready(&self, limit: usize) -> bool {
+        &&& self.magic <= 24
+        &&& self.magic < 24 ==> self.buf.len() == 0 && self.current.is_none()
+        &&& match self.current {
+            None => self.buf.len() < 9 && self.skipped == 0,
+            Some(h) => self.collecting(h) && h.len <= limit && (!self.first || (h.ty == 4 && h.flags & 1 == 0)),
+        }
+    }
+
     spec fn collecting(&self, h: Header) -> bool {
         &&& self.current == Some(h)
         &&& h.len <= 16777215
@@ -60,7 +86,93 @@ impl Input {
 }
 
 
+enum Event {
+    Data(Seq<u8>), Headers(Seq<u8>), Priority, Reset(u32), Settings(Peer, Seq<u8>), Ack,
+    Ping(Seq<u8>), GoAway(u32, u32, Seq<u8>), Window(u32), More(Seq<u8>),
+    PriorityUpdate(u32, Seq<u8>), Skipped(u8), StreamError(Error),
+}
+
+spec fn observed(p: Payload) -> Event {
+    match p {
+        Payload::Data(d) => Event::Data(d@),
+        Payload::Headers(d) => Event::Headers(d@),
+        Payload::Priority => Event::Priority,
+        Payload::Reset(w) => Event::Reset(w),
+        Payload::Settings(c) => Event::Settings(c.before, c.raw@),
+        Payload::SettingsAck => Event::Ack,
+        Payload::Ping(b) => Event::Ping(b@),
+        Payload::GoAway(id, code, debug) => Event::GoAway(id, code, debug@),
+        Payload::WindowUpdate(w) => Event::Window(w),
+        Payload::Continuation(d) => Event::More(d@),
+        Payload::PriorityUpdate(id, d) => Event::PriorityUpdate(id, d@),
+        Payload::Skipped(t) => Event::Skipped(t),
+        Payload::StreamError(e) => Event::StreamError(e),
+    }
+}
+
+spec fn decoded(h: Header, d: Seq<u8>, first: bool, p: Peer, owed: u32, waiting: bool)
+    -> Result<Event, Error>
+{
+    match h.ty {
+        0 | 1 => {
+            let end = d.len() - (if h.padded_spec() { d[0] as int } else { 0 });
+            let body = d.subrange(h.minimum(), end);
+            if end < h.minimum() { Err(Error::Protocol) }
+            else if h.ty == 0 { Ok(Event::Data(body)) } else { Ok(Event::Headers(body)) }
+        },
+        2 => if h.len == 5 { Ok(Event::Priority) } else { Ok(Event::StreamError(Error::FrameSize)) },
+        3 => Ok(Event::Reset(be(d))),
+        4 => if h.flags & 1 != 0 {
+            if waiting { Ok(Event::Ack) } else { Err(Error::Protocol) }
+        } else {
+            match ordered(p, !first, d) {
+                Err(e) => Err(e),
+                Ok(_) => if owed == u32::MAX { Err(Error::EnhanceYourCalm) } else { Ok(Event::Settings(p, d)) },
+            }
+        },
+        6 => Ok(Event::Ping(d)),
+        7 => Ok(Event::GoAway(be(d) & 0x7fff_ffff, be(d.skip(4)), d.skip(8))),
+        8 => {
+            let n = be(d) & 0x7fff_ffff;
+            if n != 0 { Ok(Event::Window(n)) } else if h.stream == 0 { Err(Error::Protocol) }
+            else { Ok(Event::StreamError(Error::Protocol)) }
+        },
+        9 => Ok(Event::More(d)),
+        16 => {
+            let id = be(d) & 0x7fff_ffff;
+            if id & 1 == 0 { Err(Error::Protocol) } else { Ok(Event::PriorityUpdate(id, d.skip(4))) }
+        },
+        _ => Ok(Event::Skipped(h.ty)),
+    }
+}
+
+spec fn peer_after(h: Header, d: Seq<u8>, first: bool, p: Peer) -> Peer {
+    if h.ty == 4 && h.flags & 1 == 0 && ordered(p, !first, d).is_ok() { ordered(p, !first, d).unwrap() }
+    else { p }
+}
+
+spec fn octets(w: u32) -> Seq<u8> {
+    seq![(w >> 24) as u8, (w >> 16) as u8, (w >> 8) as u8, w as u8]
+}
+
 impl Header {
+    spec fn wire(self, data: Seq<u8>) -> Seq<u8> {
+        octets(self.len as u32).skip(1) + seq![self.ty, self.flags] + octets(self.stream) + data
+    }
+
+    spec fn outgoing(self, d: Seq<u8>) -> bool {
+        let allowed: u8 = match self.ty {
+            0 => 9, 1 => 45, 4 | 6 => 1, 9 => 4, _ => 0,
+        };
+        &&& self.ty <= 9 && self.ty != 5
+        &&& self.flags & !allowed == 0
+        &&& self.ty == 2 ==> self.len == 5
+        &&& self.ty == 7 ==> be(d) <= 2147483647
+        &&& self.ty == 8 ==> 1 <= be(d) <= 2147483647
+        &&& self.padded_spec() ==> self.minimum() + d[0] <= d.len() &&
+            forall|i: int| d.len() - d[0] <= i < d.len() ==> #[trigger] d[i] == 0
+    }
+
     spec fn skips(self) -> bool {
         (self.ty > 9 && self.ty != 16) || (self.ty == 2 && self.len != 5)
     }

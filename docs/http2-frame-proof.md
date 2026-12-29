@@ -1,59 +1,54 @@
 # HTTP/2 frame codec: proof obligations
 
-The [Verus root](../crates/ritsu-http-proto/proofs/h2_frame.rs) checks
-[production byte operations](../crates/ritsu-http-proto/src/h2/frame_bytes.rs).
-It does not yet establish a theorem for arbitrary calls to `Codec`.
-The table distinguishes those contracts from examples in `frame_tests` and
-generated traces in `frame_properties`. Each open row gives the missing link
-and the next proof step.
+[Verus](../crates/ritsu-http-proto/proofs/h2_frame.rs) checks the production
+[codec](../crates/ritsu-http-proto/src/h2/frame.rs), [byte operations](../crates/ritsu-http-proto/src/h2/frame_bytes.rs)
+and [settings fold](../crates/ritsu-http-proto/src/h2/settings.rs). A proved
+step below means a contract on the Rust body, not a parallel implementation.
+`initial_codec` is the body called by `new`. `valid` is its postcondition
+and an invariant of receive, advance, advertise and send.
 
-| Property | Production functions | Evidence and open work | Consequence of failure |
+| Property | Production functions | Evidence and boundary | Consequence of failure |
 | --- | --- | --- | --- |
-| No panic or out-of-range read; at most 9 + receive limit bytes of frame data | `Codec::receive`, `Input::collect`, `decode` | Open. `Input::payload` proved under `collecting`; capacity tested. Prove the header path establishes that invariant and clears delivered buffers before reuse, then discharge each `decode` slice and conversion. | A peer can stop a worker or exhaust memory. |
-| Identical frames, errors, consumed prefix and untouched suffix for every partition | `receive`, `collect`, `finish` | Open. Two-way splits proved for magic, both gathers and the production payload phase (`payload_cut`). No relation yet joins `current` to `delivered` across events. Prove one cut preserves the residual state and event, then induct over cuts with identical intervening output actions. | A transport split can change message boundaries. |
-| Exact RFC 9113 §6 framing decisions, including length, flags, stream ID, padding and error scope | `Header::read`, `check`, `content`, `decode` | Open. `check` proved against `decision` for all parsed fields, including error precedence; `content` proved for a full payload meeting the minimum prefix, including exact padding rejection. Relate `read` to wire octets, then specify payload branches including zero window increments and the stream error for wrong PRIORITY length. | Malformed input can reach a stream or close an unrelated stream. |
-| Only same-stream CONTINUATION until END_HEADERS | `Header::check`, `next_block`, `collect`, `commit` | Open. Admission and successor proved for arbitrary headers and lock values. `payload` preserves the lock until completion. Show the pre-header path and rejected output preserve each direction’s lock. | Field blocks can mix streams. |
-| First connection error repeats without consumption | `receive`, `finish` | Open. Collection and decode fail on separate paths; prove both store the returned error and every later call preserves it, unlike `Payload::StreamError`. | Parsing can resume on an ambiguous suffix. |
-| Legal output, one frame at a time, in order | `new`, `send`, `advertise`, `commit`, `valid_output` | Open. Short writes and shape tested. Prove the busy guard preserves pending bytes and the four appends encode exactly the checked header and payload, including zero padding. | A peer can receive mixed frames or invalid control fields. |
-| Pending suffix conserved | `pending`, `advance` | Byte cursor and exact suffix proved, including no change on over-report. Codec composition open: establish `written <= output.len()` initially and after replacement, then lift the cursor contract through SETTINGS bookkeeping. | Replay or loss on short writes. |
-| Bounded control work | `check`, `collect`, `decode`, `send` | Open. Discard storage tested. The 32-entry SETTINGS cap and discard decision are proved. Prove the checked ACK debt transition; a rate bound needs the caller’s event budget, not just a per-frame bound. | A peer can monopolize a worker. |
-| SETTINGS values validated and applied in wire order | `Changes::entries`, `settings::apply` | `apply` proved for aligned input against `ordered`: six-byte records in wire order, first error and no publication on failure, original bytes and prior peer on success. `entries` uses the same proved record decoder, but external replay through `as_chunks` lacks a Verus specification. Test that iterator against the original records. | Invalid limits or missed intermediate window changes. |
-| One ACK per successful peer SETTINGS | `decode`, `send` | Open. Receipts tested. Prove `owed` equals accepted frames minus committed ACKs on live connections, including failed commits and overflow. Eventual sending needs driver service. | Missing or unsolicited acknowledgements. |
-| Local limit synchronized with ACK | `advertise`, `advance`, `decode` | Open. Decrease tested. A literal ACK-only change is false for increases: final write enables the larger limit; ACK installs the exact value. Prove the `sending` to `awaiting` transition and rejection of unsolicited ACKs. Peer limits constrain output immediately. | Early tightening rejects in-flight frames; late tightening permits excess buffering. |
+| No panic or out-of-range read; logical storage at most 9 + local limit | `receive`, `Input::collect`, `payload`, `decode` | Proved from `valid`, including bounds at each payload read, the capacity request and `used <= input.len()`. Allocation success assumed. | A peer can stop a worker or exhaust memory. |
+| Same events, errors, consumed prefix and untouched suffix for every partition | `receive`, `collect`, `finish` | Two-way splits proved for magic, both gathers and the production payload phase (`payload_cut`). Whole-call composition still needs the partial-input history across header admission and decode. | A transport split can change message boundaries. |
+| RFC 9113 §6 framing decisions, including length, flags, stream ID, padding and error scope | `read_header`, `Header::check`, `content`, `decode` | Proved against `parsed`, `decision` and `decoded`, including stream errors. The server profile rejects push and even HEADERS IDs and caps SETTINGS. Undefined receive flags are ignored. | Malformed input can reach a stream or close an unrelated stream. |
+| Only same-stream CONTINUATION until END_HEADERS | `check`, `next_block`, `collect`, `commit` | Admission and successor proved. Incomplete input retains the lock; accepted output updates it and rejected output preserves it. | Field blocks can mix streams. |
+| Connection error repeats without consumption | `receive`, `finish` | `received` and `eof` proved. Both collection and decoding latch errors; `Payload::StreamError` is an event, not a connection failure. | Parsing can resume on an ambiguous suffix. |
+| Legal output, whole and in order | `initial_codec`, `send`, `advertise`, `commit`, `valid_output` | Initial bytes proved. `committed` requires an empty suffix on success, legal fields and zero padding, and exact header and payload bytes. Failure leaves the state unchanged. Stream and flow-control policy are caller obligations. | A peer can receive mixed frames or invalid control fields. |
+| Pending suffix conserved | `pending`, `advance` | `advanced` proves the exact suffix on success, rejection without change on over-report and no alteration of receive state. | Replay or loss on short writes. |
+| Bounded control work | `check`, `collect`, `decode`, `send` | Proved per call: one event or committed frame, at most 32 SETTINGS entries, no storage of skipped bodies, checked ACK debt. No rate bound without caller budgets. | A peer can monopolize a worker. |
+| SETTINGS values validated and applied in wire order | `settings::apply`, `decode` | Proved for aligned input against `ordered`, including duplicates, first error, no publication on validation failure and exact prior peer and raw bytes for replay. `decode` discharges alignment. External window replay through `Changes::entries` is tested, not proved. | Invalid limits or missed intermediate window changes. |
+| One ACK per successful peer SETTINGS | `receive`, `decode`, `send` | `owed` starts at zero, increases once per accepted non-ACK SETTINGS, decreases only on committed empty ACK, never underflows or wraps. Eventual sending requires driver service. | Missing or unsolicited acknowledgements. |
+| Local limit synchronized with ACK | `advertise`, `advance`, `decode`, `receive` | Proved one outstanding change. A literal ACK-only change is false for increases: the final write enables the larger limit; ACK installs the exact value. Peer limits constrain output immediately. | Early tightening rejects in-flight frames; late tightening permits excess buffering. |
 
-`decision` gives connection errors for interleaving and wrong stream IDs
-before checking lengths. Incorrect PRIORITY length instead goes through
-`discards_payload` to a stream error. Undefined receive flags are ignored; the
-outbound mask is a separate check. [Negative controls](../scripts/sync-control.sh)
-change production code, not specifications: invert admission or END_HEADERS,
-reject entry 32, discard valid PRIORITY, ignore the pad count, forget earlier
-skipped bytes or drop the new lock. Each must fail a postcondition.
+## Invariants and controls
 
-`apply` maintains equality between the full ordered fold and the fold of the
-remaining suffix from the staged peer. Controls change the window bound,
-lose the first priorities setting or replace a table size with zero. Verus
-must reject the changed result or loop invariant.
+`ready` distinguishes partial preface, short header and `collecting`. The
+last requires an admitted header with a bounded length and either nine bytes
+plus a skip counter or a buffer between nine bytes and the declared end.
+`payload` consumes the lesser of bytes left and offered. It preserves the
+invariant on partial input or clears the counters and updates the block lock.
+`valid` distinguishes this state from a delivered buffer cleared on reuse
+and a terminal error. The bound is logical length, not allocator capacity.
 
-## What the payload proof starts with
+`apply` keeps the full ordered fold equal to the fold of the remaining suffix
+from the staged peer. [Controls](../scripts/sync-control.sh) change production
+text, not contracts: lose a priorities setting or earlier discard count, drop
+a lock, change a size bound, ignore padding, swap wire fields, lose a failure,
+miscount an ACK or tighten a limit early. Each checks a proof diagnostic.
 
-`collecting` requires a current header admitted under the current block lock,
-a 24-bit length, and either a nine-byte buffer with a bounded skip count or
-a buffer between nine bytes and the declared end with zero skipped bytes.
-The prior consumption count plus the input length must fit `usize`.
-`payload` consumes exactly the lesser of remaining length and offered bytes.
-It either preserves the invariant with less work left (unless input is empty)
-or returns that header and updates the lock. `payload_cut` compares all input
-state fields, the event and the unconsumed suffix for any cut, including cuts
-after completion. It does not compare decoded payloads or allocator capacity.
+Trust Rust, allocation success, standard collections and slices, Verus, vstd
+and the solver. The [ledger](tcb.md#http2-vector-reservation) records the
+sole additional library specification. No clock or callback runs in the
+codec. Reporting actual writes, deadlines and stream policy belong to callers.
 
-`collect` still calls `Vec::reserve_exact`, unsupported by this Verus build.
-Keep that call and allocation policy intact. Next verify the preface and
-header phase up to the reserve, with an explicit boundary for preservation
-of vector contents across allocation. No replacement allocator contract is
-assumed by the current proof.
+## Implementation references
 
-The storage bound is logical length, not allocator capacity. Trust Rust,
-allocation success, standard collection and slice semantics, Verus, vstd and
-the solver as in [the trust ledger](tcb.md). No clock or user callback runs
-inside the codec. Transport progress, reporting actual writes, stream state,
-window replay and scheduling control work belong to callers.
+The locked hyper 1.13.1 server passes limits to h2 0.4.21. Its `framed_read`
+checks the open stream and separately counts continuations; here the driver
+budgets events. Its changelog records overflow at 255 padding bytes, now a
+split regression here. Its SETTINGS loader retains the latest field value;
+we keep the raw entries too, because intermediate window updates matter.
+As in tokio-util 0.7.20 `length_delimited`, length is checked before reserve;
+a generic length decoder would also reserve for extensions we discard.
+These are design comparisons, not timing measurements.
