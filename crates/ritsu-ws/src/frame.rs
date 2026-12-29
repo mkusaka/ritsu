@@ -125,7 +125,7 @@ impl Partial {
                 proof! {
                     crate::text::classify(state.held(text) + bytes@);
                     if bytes@.len() == 0 {
-                        state.status(text);
+                        crate::text::joined(text@,state.pending());
                         assert(state.held(text) + bytes@ =~= state.held(text));
                     }
                 }
@@ -574,7 +574,8 @@ impl Decoder {
         proof! {
             reveal(stream::finish);
             if let Some(Partial::Text(s,u)) = &self.partial {
-                u.status(s);
+                crate::text::joined(s@,u.pending());
+                crate::text::classify(u.held(s));
                 if u.pending().len() == 0 { assert(u.held(s) =~= encode_utf8(s@)); }
             }
         }
