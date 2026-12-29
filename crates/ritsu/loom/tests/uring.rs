@@ -486,8 +486,9 @@ fn redundant_markers_compete_with_the_late_data_completion() {
     });
 }
 
-include!("../../src/scan_steps.rs");
-scan_steps!(items);
+#[path = "../../src/scan_steps.rs"]
+mod scan_steps;
+use scan_steps::next_scan;
 
 #[test]
 fn status_reader_sees_backup_and_scan_count_together() {
