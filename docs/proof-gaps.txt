@@ -18,7 +18,6 @@ direct  crates/ritsu-core-proto/src/driver.rs close
 direct  crates/ritsu-core-proto/src/driver.rs gather
 direct  crates/ritsu-core-proto/src/driver/lookout.rs assist
 direct  crates/ritsu-core-proto/src/driver/lookout/rest.rs request
-direct  crates/ritsu-core-proto/src/driver/lookout/rest.rs rest
 direct  crates/ritsu-core-proto/src/driver/lookout/rest.rs take
 direct  crates/ritsu-core-proto/src/metrics.rs add
 direct  crates/ritsu-core-proto/src/metrics.rs publish
