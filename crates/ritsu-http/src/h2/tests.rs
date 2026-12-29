@@ -1,13 +1,13 @@
 use super::*;
 #[path = "acceptance.rs"]
-mod acceptance;
+pub(super) mod acceptance;
 #[path = "schedules.rs"]
 mod schedules;
 use std::{io, task::Waker};
 
-struct Socket {
-    input: VecDeque<u8>,
-    out: Vec<u8>,
+pub(super) struct Socket {
+    pub(super) input: VecDeque<u8>,
+    pub(super) out: Vec<u8>,
     read: usize,
     write: usize,
     flush: bool,
@@ -29,13 +29,13 @@ impl Default for Socket {
     }
 }
 impl Socket {
-    fn frame(&mut self, ty: u8, flags: u8, id: u32, b: &[u8]) {
+    pub(super) fn frame(&mut self, ty: u8, flags: u8, id: u32, b: &[u8]) {
         self.input.extend(&(b.len() as u32).to_be_bytes()[1..]);
         self.input.extend([ty, flags]);
         self.input.extend(id.to_be_bytes());
         self.input.extend(b);
     }
-    fn frames(&self) -> Vec<(u8, u8, u32, &[u8])> {
+    pub(super) fn frames(&self) -> Vec<(u8, u8, u32, &[u8])> {
         let mut b = &self.out[..];
         let mut frames = vec![];
         while !b.is_empty() {
