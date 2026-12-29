@@ -265,6 +265,7 @@ impl<W> Readiness<W> {
     #[cfg_attr(verus_only, verus_spec(
         requires self.is_sound(), old(table).is_whole(self.k(Side::Read), self.k(Side::Write)), old(table).may_settle(side as int),
         ensures final(table).is_whole(self.k(Side::Read), self.k(Side::Write)), final(table).is_settled(),
+            final(table).rows == old(table).rows,
     ))]
     fn settle(&self, side: Side, table: &mut MutexGuard<'_, Table<W>>) {
         if table.is_empty(side) {
@@ -279,7 +280,11 @@ impl<W> Readiness<W> {
     }
 
     /// The kernel reported something. Change the word, then take the waiters under the lock.
-    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
+    #[cfg_attr(verus_only, verus_spec(out =>
+        with Tracked(batch): Tracked<&mut Ghost<Batch<W>>>
+        requires self.is_sound(),
+        ensures final(batch)@ == Some((side, signs, out.values())),
+    ))]
     pub fn edge(&self, side: Side, signs: Signs) -> Woken<W> {
         #[cfg(verus_only)]
         proof_decl! { let tracked mut hand = Hand::empty(); }
@@ -289,16 +294,58 @@ impl<W> Readiness<W> {
         if !before.is_ok_and(has_waiters) {
             // Otherwise it owes a look under the lock.
             #[cfg(verus_only)]
-            proof! { assert(hand.edge is None); }
+            proof! { assert(hand.edge is None); *batch = Ghost(Some((side, signs, Seq::empty()))); }
             return Woken::Nobody;
         }
         let mut table = self.lock();
         #[cfg(verus_only)]
-        proof! { table.edge_has_come(side as int, hand); }
+        proof! {
+            *batch = Ghost(Some((side, signs, table.rows.values(side as int))));
+            table.edge_has_come(side as int, hand);
+        }
         let woken = table.take_all(side);
         self.settle(side, &mut table);
         self.unlock(table);
         woken
+    }
+
+    /// Transfer each selected row in order. Under the source lock the sink must only collect.
+    #[cfg_attr(verus_only, verus_spec(
+        with Tracked(read): Tracked<&mut Ghost<Batch<W>>>, Tracked(write): Tracked<&mut Ghost<Batch<W>>>, Tracked(sent): Tracked<&mut Ghost<Seq<W>>>
+        requires self.is_sound(), forall|f: F, w: W| f.requires((w,)),
+        ensures final(sent)@ == old(sent)@ + contents(final(read)@) + contents(final(write)@),
+            final(read)@ == (if readable { Some((Side::Read, signs, contents(final(read)@))) } else { None }),
+            final(write)@ == (if writable { Some((Side::Write, Signs { urgent: false, ..signs }, contents(final(write)@))) } else { None }),
+    ))]
+    pub(crate) fn report<F: FnMut(W)>(
+        &self,
+        readable: bool,
+        writable: bool,
+        signs: Signs,
+        mut wake: F,
+    ) {
+        #[cfg(verus_only)]
+        proof! { *read = Ghost(None); *write = Ghost(None); }
+        if readable {
+            #[cfg(verus_only)]
+            proof_with! { Tracked(read) }
+            let batch = self.edge(Side::Read, signs);
+            #[cfg(verus_only)]
+            proof_with! { Tracked(sent) }
+            batch.wake(&mut wake);
+        }
+        if writable {
+            let signs = Signs {
+                urgent: false,
+                ..signs
+            };
+            #[cfg(verus_only)]
+            proof_with! { Tracked(write) }
+            let batch = self.edge(Side::Write, signs);
+            #[cfg(verus_only)]
+            proof_with! { Tracked(sent) }
+            batch.wake(wake);
+        }
     }
 
     /// Whether an operation may run.

@@ -12,8 +12,8 @@ schedules, native tests and assumptions.
 | A short transfer cannot hide a terminal event | `Seen::trusts_short`, `is_short`, `split::{poll_read,poll_write,read_append}` | Tested on sockets and halves. Open: syscall and stream preconditions. | Delay EOF or strand a partial transfer. |
 | A stale ticket cannot remove or replace another waiter; both rows refine numbered sequences through promotion | `Table::{lines,put,put_alone,remove,take_all}`, `Registration::drop`, `Operation::leave` | Proved: both row representations, promotion and stale-ticket preservation before long-number exhaustion. Tested by `a_table_is_two_plain_rows`. Open: binding tickets to the right source and side across migration. | Cancel an unrelated wait or divert a wake. |
 | A stale key cannot wake, read for or remove a replacement source | `Driver::{add_with_limit,deliver,remove_with}`, `Io::unregister` | Proved: key separation before a full period. Generation boundary tested. Open: slab ownership, lifetime and lookup through delivery. | Interfere with another connection after slot reuse. |
-| Refusal or driver close wakes every live waiter on both sides | `Io::enter`, `Driver::close`, `Readiness::{set,edge}`, `Woken::wake` | Tested by `a_waker_that_panics_at_a_refused_source_harms_nobody_else` and `sockets_outlive_their_runtimes`. Open: both batches and deferred delivery. | Keep tasks and their resources alive after failure. |
-| At most one call per registration, never under a lock | `Readiness::{edge,wait,wait_alone,leave}`, `Table::take_all`, `Woken::wake` | Proved: settled counts at explicit unlock and no repeat detachment without reinsertion. Tested: order, replacement and panicking drop. Open: individual callback ownership and lock scope. | Amplify wakes or block the driver by reentry. |
+| Refusal or driver close wakes every live waiter on both sides | `Io::enter`, `Driver::close`, `Readiness::{set,edge}`, `Woken::wake` | Proved: `report` forwards both selected batches. Tested: hostile refusal, shutdown, migration. Open: enumerating all sources and running deferred callbacks. | Keep tasks and their resources alive after failure. |
+| At most one call per registration, never under a lock | `Readiness::{edge,wait,wait_alone,leave}`, `Table::take_all`, `Woken::wake` | Proved: exact transfer at unlock and ordered sink calls. Tested: order, replacement and panicking drop. Open: actual sink, destructor and callback behavior under driver locks. | Amplify wakes or block the driver by reentry. |
 
 ## Which reports can a clear consume?
 
@@ -66,6 +66,25 @@ immutable deque iterator's `remaining`, but not `NonZero::saturating_add` or
 `VecDeque::iter_mut`. The checked implementation uses those specified forms
 and swaps values in place. Promotion reserves one entry for a populated
 inline row and zero for an empty one, as observed with the previous collect.
+
+## What happens under the source lock?
+
+`edge` records the selected row **before** removal. `settle` preserves the
+entire table, and the returned `Woken` has exactly that snapshot's values in
+order. No lock is taken when the report sees no WAITING; this yields an empty
+batch. `report` distinguishes an unselected side from a selected empty batch.
+The `Woken::wake` loop records the sink arguments: the prefix already sent
+plus the remaining deque equals the input throughout. Each position goes to
+the sink once on normal return, even when two positions hold equal wakers.
+The callback must accept every value. Controls discard the batch after
+unlock, skip writes on close, reverse the order or drop instead of forwarding.
+
+This is a transfer proof, not a proof about arbitrary callback effects or
+unwinding. In `Driver::deliver`, `set` supplies a vector push, **not** a
+waker call. The driver drains it after leaving the source lock. `close`
+collects both directions for later execution; refusal in `Io::enter` uses
+`task::call` directly after `add` returns. Those adapters are reviewed and
+tested. A call here means a sink invocation, not successful task service.
 
 ## How long is a driver key distinct?
 

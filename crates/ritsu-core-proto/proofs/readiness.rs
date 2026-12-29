@@ -32,6 +32,13 @@ verus! {
 // Nothing is promised about it.
 pub assume_specification<T>[ core::mem::drop::<T> ](what: T);
 
+// None means that the event did not select this side. A selected but empty
+// row is a real report with an empty batch, not a skipped report.
+pub type Batch<W> = Option<(readiness::Side, readiness::Signs, Seq<W>)>;
+pub open spec fn contents<W>(batch: Batch<W>) -> Seq<W> {
+    match batch { Some((_, _, row)) => row, None => Seq::empty() }
+}
+
 pub open spec fn ready(w: u32) -> bool { w & 1 != 0 }
 pub open spec fn waits(w: u32) -> bool { w & 8 != 0 }
 

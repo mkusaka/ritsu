@@ -407,7 +407,7 @@ impl<W> Table<W> {
     }
 }
 impl<W> Woken<W> {
-    pub closed spec fn values(&self) -> Seq<W> {
+    pub open spec fn values(&self) -> Seq<W> {
         match self {
             Self::Nobody => Seq::empty(), Self::One(w) => seq![*w],
             Self::All(row) => row@.map_values(|entry: (Number, W)| entry.1),
@@ -416,13 +416,60 @@ impl<W> Woken<W> {
 }
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl<W> Woken<W> {
-    /// Without the lock.
+    /// Outside the waiter lock. Under the source lock the sink only collects.
+    #[cfg_attr(verus_only, verus_spec(
+        with Tracked(sent): Tracked<&mut Ghost<Seq<W>>>
+        requires forall|w: W| wake.requires((w,)),
+        ensures final(sent)@ =~= old(sent)@ + self.values(),
+            forall|i: int| 0 <= i < self.values().len() ==> wake.ensures((#[trigger] self.values()[i],), ()),
+    ))]
+    #[allow(clippy::len_zero)] // vstd specifies VecDeque::len, not is_empty.
     pub fn wake(self, mut wake: impl FnMut(W)) {
         match self {
             Self::Nobody => {}
-            Self::One(waiter) => wake(waiter),
-            Self::All(waiters) => waiters.into_iter().for_each(|(_, waiter)| wake(waiter)),
+            Self::One(waiter) => {
+                wake(waiter);
+                #[cfg(verus_only)]
+                proof! {
+                    assert(wake.ensures((waiter,), ()));
+                    *sent = Ghost(sent@.push(waiter));
+                }
+            }
+            Self::All(mut waiters) => {
+                #[cfg(verus_only)]
+                proof_decl! { let ghost sink = wake; }
+                #[cfg_attr(verus_only, verus_spec(
+                    invariant
+                        wake == sink,
+                        forall|w: W| wake.requires((w,)),
+                        old(sent)@.len() <= sent@.len(),
+                        sent@ + waiters@.map_values(|e: (Number, W)| e.1) == old(sent)@ + self.values(),
+                        forall|j: int| old(sent)@.len() <= j < sent@.len() ==> wake.ensures((#[trigger] sent@[j],), ()),
+                    decreases waiters@.len(),
+                ))]
+                while waiters.len() > 0 {
+                    let (_, waiter) = waiters.pop_front().unwrap();
+                    wake(waiter);
+                    #[cfg(verus_only)]
+                    proof! {
+                        let prefix = sent@.push(waiter);
+                        assert(prefix + waiters@.map_values(|e: (Number, W)| e.1) =~= old(sent)@ + self.values());
+                        *sent = Ghost(prefix);
+                    }
+                }
+                #[cfg(verus_only)]
+                proof! {
+                    assert(waiters@.len() == 0);
+                    assert(waiters@.map_values(|e: (Number, W)| e.1) =~= Seq::<W>::empty());
+                    assert(sent@ =~= old(sent)@ + self.values());
+                    assert forall|i: int| 0 <= i < self.values().len() implies
+                        wake.ensures((#[trigger] self.values()[i],), ()) by {
+                        assert(sent@[old(sent)@.len() + i] == self.values()[i]);
+                    }
+                }
+            }
         }
     }
 }

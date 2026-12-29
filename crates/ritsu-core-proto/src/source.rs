@@ -39,22 +39,13 @@ use std::{
 };
 
 impl Readiness {
-    pub(crate) fn set(&self, event: &Event, mut wake: impl FnMut(Waker)) {
+    pub(crate) fn set(&self, event: &Event, wake: impl FnMut(Waker)) {
         let signs = Signs {
             closed: event.closed,
             urgent: event.urgent,
             broken: false,
         };
-        if event.readable {
-            self.edge(Side::Read, signs).wake(&mut wake);
-        }
-        if event.writable {
-            let signs = Signs {
-                urgent: false,
-                ..signs
-            };
-            self.edge(Side::Write, signs).wake(&mut wake);
-        }
+        self.report(event.readable, event.writable, signs, wake);
     }
 }
 
@@ -248,9 +239,7 @@ impl<S: Watch> Io<S> {
                 broken: true,
                 ..Signs::default()
             };
-            for side in [Side::Read, Side::Write] {
-                readiness.edge(side, signs).wake(crate::task::call);
-            }
+            readiness.report(true, true, signs, crate::task::call);
             return Err(error);
         }
         Ok(())
