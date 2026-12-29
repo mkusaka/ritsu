@@ -60,6 +60,25 @@ The [Loom model](../crates/ritsu-core-proto/tests/lookout_loom.rs) shares
 inspection and hint operations; it models two scans and persistent requests,
 not the kernel, scheduling fairness or an executable proof of queue service.
 
+## Socket removal during inspection
+
+`RITSU_CHECK_SEED=188 cargo +stable test --locked -p ritsu-core-proto --test hostile_shuttle -- --exact the_driver_hides_no_task`
+failed on order 3 at `1d907354`. Worker 2 stopped dropping a timer waker.
+Worker 0 held a self-wake after turn 14, cloned a socket for a write edge
+and released the sources lock. Worker 1 removed the socket. Worker 0 then
+dropped the last reference, blocking in the read waker destructor under
+`fetch`, before delivery could publish the self-wake. Worker 1 slept with
+all queues empty. Even 32,000 simulated clock turns did not free the task.
+The one-hour timer is outside the simulation horizon, not awaited work.
+
+`removing_a_socket_cannot_hide_a_self_wake` pins that order. Borrowing the
+source through `set` keeps the table reference live. The lock order is
+fetch, sources, waiter table; readiness operations release the waiter lock
+before dropping replaced wakers. Collection moves wakers into scratch, never
+calls them. The original and fixed-order tests pass without changing the
+clock. This is a schedule test, not a proof. The base shares this path;
+repeat all arms because the sources lock now spans edge collection.
+
 ## Reading the curve
 
 Pair CPU/reply with help p99 at each cadence. Slower scans buying >3% CPU

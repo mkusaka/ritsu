@@ -87,17 +87,15 @@ impl Shard {
         crate::metrics::fetched(scratch.events.len(), scratch.capacity);
         scratch.received = !scratch.events.is_empty();
         if scratch.received {
+            // Borrow through set: a last Arc dropped here could run a waiter's
+            // destructor under fetch while the worker still holds a self-wake.
             let sources = self.sources();
             for event in scratch.events.drain(..) {
                 if let Some((serial, source)) = sources.live.get((event.key & SLOT_MASK) as u32) {
                     if *serial == event.key >> SLOT_BITS {
-                        scratch.ready.push((event, source.clone()));
+                        source.set(&event, |waker| scratch.wakers.push(waker));
                     }
                 }
-            }
-            drop(sources);
-            for (event, source) in scratch.ready.drain(..) {
-                source.set(&event, |waker| scratch.wakers.push(waker));
             }
         }
         let before = scratch.wakers.len();
@@ -128,7 +126,6 @@ pub(crate) struct Scratch {
     capacity: usize,
     raw: Buffer,
     events: Vec<Event>,
-    ready: Vec<(Event, Arc<Readiness>)>,
     wakers: Vec<Waker>,
     received: bool,
     expired: bool,
@@ -140,7 +137,6 @@ impl Scratch {
             capacity: events,
             raw: Queue::buffer(events),
             events: Vec::new(),
-            ready: Vec::new(),
             wakers: Vec::new(),
             received: false,
             expired: false,

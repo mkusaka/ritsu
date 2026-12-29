@@ -383,6 +383,20 @@ simulate_stalls!(
 simulate!(the_driver_hides_no_task, (600, 4), CALM, |world, rng| {
     program(&world, rng, &[&DRIVER], false)
 });
+// A write edge races removal of a socket whose read waker blocks on drop.
+#[test]
+fn removing_a_socket_cannot_hide_a_self_wake() {
+    shuttle::check_random_with_seed(
+        || {
+            // Match the initial thread in ritsu_check's run_orders (seed 188, order 3).
+            thread::spawn(|| ());
+            program(&World::new(!188, CALM), Rng::new(188), &[&DRIVER], false);
+        },
+        6_454_560_888_749_213_102,
+        1,
+    );
+}
+
 // Delivery cannot take the lookout away from the other workers.
 simulate!(
     a_waker_does_not_take_the_watch_along,
