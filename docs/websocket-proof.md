@@ -46,4 +46,4 @@ objdump -d --demangle target/ws.o
 bash scripts/check.sh affected
 ```
 
-The library proof glob runs the roots. The WebSocket section of `scripts/sync-control.sh` mutates production decisions, not contracts, and requires verification diagnostics. It covers admission, charge, progress, masks, tail retention, terminal calls, length serialization and message delivery.
+The library proof glob runs the roots. `scripts/websocket-control.sh` mutates production decisions, not contracts, and requires verification diagnostics. It covers admission, charge, progress, masks, tail retention, terminal calls, length serialization and message delivery.

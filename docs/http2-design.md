@@ -289,7 +289,7 @@ bounded generated histories, rate boundaries, ordered settings and late frames.
 [Verus](../crates/ritsu-http-proto/proofs/h2_streams.rs) checks the production
 scalar transitions: monotone ID claims and terminal halves, key matching,
 GOAWAY minimum, signed adjustment, paired send debit, receive charge including
-padding, cumulative release and grant. `scripts/sync-control.sh` checks three
+padding, cumulative release and grant. `scripts/http2-control.sh` checks three
 wrong rules. Map operations, calling the transitions in order, codec coupling,
 clock, field validation and queue accounting are tested, not proved.
 The [instrumented frame split comparison](https://github.com/mkusaka/ritsu/actions/runs/52475036502)

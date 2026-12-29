@@ -64,6 +64,9 @@ def run_all(suites, rules, options, environment):
     with tempfile.TemporaryDirectory() as folder:
         def one(suite, shared):
             own, log = dict(environment, RITSU_SUITE=suite), None
+            if rules['SUITES'][suite].get('proves'):
+                # Parallel suites share one machine, not a CPU pool per suite.
+                own['RITSU_PROOF_JOBS'] = str(max(1, (os.cpu_count() or 1) // width))
             if rules["SUITES"][suite]["group"] == "miri":
                 # Cargo lets only one build at a time use a target directory.
                 own["CARGO_TARGET_DIR"] = str(ROOT / ".tools" / f"target-{suite}")

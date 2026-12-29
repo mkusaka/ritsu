@@ -754,7 +754,7 @@ adapter models a normally entered callback that returns or propagates
 the nested panic unchanged. Both private payloads are visited even when
 both destructors fail, and the outer failure cannot replace the earlier
 one. A regression checks the surviving waiter and panic identity. The
-control in `sync-control.sh` suppresses the final result after both
+control in `channel-control.sh` suppresses the final result after both
 visits. Arbitrary user callback bodies, Rust unwinding and lock exclusion
 remain external assumptions.
 

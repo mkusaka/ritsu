@@ -82,6 +82,17 @@ but a stopped reader can delay timers. Neither test assumes parallel callbacks.
 show what particular models and schedules caught. A passing history says
 nothing about schedules that did not run.
 
+### Verifier controls
+
+`bash scripts/check.sh io-controls` runs independent scripts in the proof
+worker pool. Set `RITSU_PROOF_JOBS=1` for serial diagnosis, or pass one
+script to `python3 scripts/run-proofs.py scripts/http1-control.sh --fresh`.
+Each script owns its scratch tree. It edits production text, runs Verus and
+checks the expected diagnostic again even on a cache hit. A successful
+verification of a mutant, a missing diagnostic or a solver resource limit
+fails the suite. The runner prints the failing script's log and waits for
+its siblings. The positive roots still run without the mutation filters.
+
 ### Mutations on a push
 
 The [stable suite](../scripts/check.sh) checks the inventory and mutation

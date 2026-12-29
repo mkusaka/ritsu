@@ -31,7 +31,10 @@ must not delay the start of stress and duplex tests.
   estimated work for affected Checks or seven for full. A group can exceed
   the target. These are packing estimates, not timeouts. Inside parallel
   groups start the longest suite first, assigning the next to the first free
-  worker. This puts fresh I/O controls and liveness ahead of shorter proofs.
+  worker. Full Checks put fresh I/O controls on a separate runner: there
+  are no shared answers to reuse, and liveness can start immediately on the
+  proof runner. Affected Checks keep the shared cache. The dedicated job has
+  its own cache key so the two saves cannot race.
 - Full Checks give each demo server a separate job. Both Miri models of the
   prototype run concurrently. Each runs `room_check` separately from the
   other six targets, with its own Cargo directory. All four processes must

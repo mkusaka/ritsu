@@ -130,9 +130,14 @@ class Table(unittest.TestCase):
         self.check({"storage-controls"} | WEAK, edit=["crates/verus-memory/check-controls.sh"])
         self.check({"runtime-proofs", "library-proofs", "storage-controls"} | WEAK, edit=["crates/verus-memory/check-arena.py"])
         self.check({"uring"}, edit=["scripts/soak-report.py"])
-        # Two suites start the proof runner, and one tests it.
-        self.check({"runtime-proofs", "library-proofs", "stable"}, edit=["scripts/run-proofs.py"])
+        # Three suites start the proof runner, and one tests it.
+        self.check({"runtime-proofs", "library-proofs", "io-controls", "stable"}, edit=["scripts/run-proofs.py"])
         self.check({"runtime-proofs", "library-proofs"}, edit=["scripts/vacancy-proof.py"])
+        controls = runpy.run_path(str(SCRIPT.with_name('run-proofs.py')))['SUITES']['io-controls']
+        source = select['Tree'](FILES, lambda path: (select['ROOT'] / path).read_text(errors='replace'))
+        self.assertCountEqual(controls, re.findall(r'scripts/[\w-]+-control.sh', source.commands('io-controls')))
+        for path in controls:
+            self.check({'io-controls'}, edit=[path])
         # A script that a control starts now, although it did not before.
         self.check({"liveness"}, edit=["scripts/temporal.sh"], add=["scripts/brand-new.py"],
                    texts={"scripts/temporal.sh": "python3 scripts/brand-new.py"})
@@ -294,6 +299,11 @@ class Jobs(unittest.TestCase):
             for job in jobs:
                 for group in {select["SUITES"][s]["group"] for s in job["suites"].split()}:
                     members = {s for s in linux if select["SUITES"][s]["group"] == group}
+                    if full and group == 'proofs':
+                        members -= {'io-controls'}
+                        if 'io-controls' in job['suites'].split():
+                            self.assertEqual(job['suites'], 'io-controls')
+                            continue
                     if full and group == "demo":
                         self.assertEqual(len(members.intersection(job["suites"].split())), 1)
                     else:
@@ -305,8 +315,9 @@ class Jobs(unittest.TestCase):
             for subset in (["counts", "autobahn"], ["features", "counts"], ["counts", "comparison", "ohm"]):
                 jobs = select["pack"](subset, full)
                 self.assertEqual([j["suites"] for j in jobs if "go" in j["needs"]], ["counts"])
-        proofs, = select["pack"](sorted(VERIFIED), True)
-        self.assertEqual(proofs["suites"].split()[:2], ["io-controls", "liveness"])
+        controls, proofs = select["pack"](sorted(VERIFIED), True)
+        self.assertEqual((controls['suites'], controls['needs']), ('io-controls', 'verus'))
+        self.assertEqual(proofs['suites'].split()[0], 'liveness')
         self.assertLessEqual(proofs["minutes"], select["FULL_MINUTES"])
 
     def test_needs(self):

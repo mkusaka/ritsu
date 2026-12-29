@@ -18,7 +18,7 @@ explicit boundaries below.
 | No panic; bounded retention | `read_head`, `Incoming::target`, `head_size`, `Incoming::commit_field`, `step` | Proved index, progress and logical storage bounds under the representation invariants, positive body quota and successful allocation. Reservation is bounded separately; allocator capacity is not. | Stop service or force excessive allocation |
 | No injected line or second message | `fields`, `write_head`, `encode_last_chunk` | Proved exact output or unchanged buffer on rejection, no application CL/TE, and one final blank under the start, field and Date contracts. The outer trailer adapter is tested. | Split a response |
 | Parse back the same fields and framing | `encode_request`, `encode_response`, both head parsers | The wire round trip checks normalized records and the selected HTTP/1.1 length rule. **Open:** concrete method, target, Host and status conversions use unsupported UTF-8, split and slice-pattern operations. Public API round trips are tested. | Change routing or body boundaries |
-| Bulk and scalar paths agree | `copy_plain`, `scan_line` | Proved by `bulk` and scanner refinement; controls in `sync-control.sh`. | Split-dependent line boundaries |
+| Bulk and scalar paths agree | `copy_plain`, `scan_line` | Proved by `bulk` and scanner refinement; controls in `http1-control.sh`. | Split-dependent line boundaries |
 
 Responses to HEAD, 1xx/204/304 and successful CONNECT take precedence over
 length fields; the parser does not promise to reject conflicting fields in
@@ -120,7 +120,7 @@ corpus at each split. Encoded fixed and chunked responses are decoded at
 every split with quotas of 1, 3 and usize::MAX. The payload includes an
 apparent ending and the exact next response must remain unread. The test
 suite also exercises malformed values, permanent errors and refusal to
-modify preexisting output on rejection. The [controls](../scripts/sync-control.sh)
+modify preexisting output on rejection. The [controls](../scripts/http1-control.sh)
 require the verifier to reject mutations of the byte step, body debit,
 framing conflict, extension budget, scan result, numeric fold, final
 blank line, chunk delimiter, length field and chunk output for their
