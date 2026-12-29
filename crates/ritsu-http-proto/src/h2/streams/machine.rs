@@ -458,11 +458,13 @@ impl Streams {
         if s.ends.local || n > 65_536 - s.queued || n > MIB - self.queued {
             return false;
         }
+        // More bytes at the instant of the last commit continue the same demand.
+        // Otherwise a producer of small pieces hides a peer that takes them slowly.
         let s = &mut self.live[i];
-        if s.queued == 0 {
+        if s.queued == 0 && s.download.last != self.now {
             s.download = Progress::begin(self.now);
         }
-        if self.queued == 0 {
+        if self.queued == 0 && self.download.last != self.now {
             self.download = Progress::begin(self.now);
         }
         s.queued += n;

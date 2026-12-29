@@ -106,6 +106,32 @@ fn output_released_before_the_wait_is_not_missed() {
 }
 
 #[test]
+fn trickled_credit_does_not_restart_the_rate_deadline_with_each_piece() {
+    let (_rt, mut d, mut x, _) = replay(0);
+    accept(&mut x);
+    let h = Arc::new(hang);
+    d.wire.io.frame(4, 1, 0, &[]);
+    let mut now = 0;
+    loop {
+        while d.turn(&mut cx(), now, &h).unwrap() {}
+        // Always leave a piece ready, so that only the peer holds the stream up.
+        let sent = std::pin::pin!(x.send(false, false, b"hello")).poll(&mut cx());
+        if sent == Poll::Ready(Err(())) {
+            break;
+        }
+        assert_eq!(sent, Poll::Ready(Ok(())));
+        assert!(now < 58000, "5 bytes in 29 s kept the stream alive");
+        now += 29000;
+        d.wire.io.frame(8, 0, 1, &5u32.to_be_bytes());
+    }
+    assert!(d
+        .wire
+        .io
+        .frames()
+        .contains(&(3, 0, 1, &8u32.to_be_bytes()[..])));
+}
+
+#[test]
 fn accepted_bytes_still_need_a_successful_flush() {
     for fail in [true, false] {
         let (_rt, mut d, mut x, server) = replay(5);

@@ -287,6 +287,7 @@ enqueueing, `writable` to plan, `commit` exactly once at irrevocable selection
 (including empty END_STREAM), never on short writes. Response field order,
 retained storage, tasks, preface/partial-frame and idle timers belong to the
 driver. The 30 s rate test uses the average since continuous demand began.
+A piece queued at the instant of the last commit continues that demand.
 
 On arm64 `size_of` reports 376 bytes for Streams and 112 per live entry.
 The flat map reserves 100 entries on first use, the idle list up to 400 bytes,
