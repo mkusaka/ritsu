@@ -367,16 +367,19 @@ fn discarded_frames_have_a_budget() {
     // A block for no live stream still costs a full HPACK decode.
     for stopped in [false, true] {
         let mut s = Streams::new(0);
-        let live = s.open(3, false);
+        let live = s.open(1, false);
+        // The newest stream is closed.
+        s.open(3, false);
+        s.feed(3, 0, Payload::Reset(0)).unwrap();
         if stopped {
             s.stop();
         }
-        let late = |i: u32| if stopped { 5 + 2 * i } else { 1 };
+        let late = |i: u32| if stopped { 5 + 2 * i } else { 3 };
         for i in 0..256 {
             assert_eq!(s.feed(late(i), 4, Payload::Headers(&[])), Ok(Action::None));
         }
         assert_eq!(
-            s.feed(3, 5, Payload::Headers(&[])),
+            s.feed(1, 5, Payload::Headers(&[])),
             Ok(Action::Trailers(live))
         );
         assert_eq!(

@@ -460,6 +460,22 @@ fn blocked_output_does_not_stop_input() {
     });
 }
 
+#[test]
+fn many_empty_frames_do_not_nest() {
+    let (mut peer, mut server) = raw_peer(WIDE, &Config::default());
+    let mut out = Vec::new();
+    peer.frame(false, Opcode::Text, b"", &mut out);
+    for _ in 0..50_000 {
+        peer.frame(false, Opcode::Continuation, b"", &mut out);
+        peer.frame(true, Opcode::Pong, b"", &mut out);
+    }
+    peer.frame(true, Opcode::Continuation, b"end", &mut out);
+    run(async {
+        peer.raw(&out).await;
+        assert_eq!(server.recv().await.unwrap(), Some(text("end")));
+    });
+}
+
 const NARROW: Shape = Shape {
     capacity: 64,
     step: 64,
