@@ -270,3 +270,103 @@ favored the single pass. Keep the two hosts separate.
 | extension | 5.46 | 2.87 | 1.88 | 1.83–2.03 |
 | wide | 31.01 | 14.54 | 2.15 | 1.29–2.49 |
 | invalid | 8.16 | 3.92 | 2.10 | 1.89–2.30 |
+
+### HTTP/1 proof costs
+
+**Reject cost equivalence for round 16.** The chunked upload cost 5.2% more
+CPU and masked binary receive cost 14–149% more. The other six cases passed.
+These are component measurements, not network latency or proof results.
+
+[Run 52632992290](https://github.com/mkusaka/ritsu/actions/runs/52632992290)
+used `dissect.yml` at `a5a16a53`, group `h1cost`, ubuntu-24.04 x64, stable
+1.101.0, hosts `[1,2,3,4]`, 12 rounds each. `git log --first-parent` on the
+protocol sources after `7d67975c` puts the first WebSocket proof merge at
+`ae206d86`; its first parent `25b88bb1` is before. The earlier connection-age
+change is already in both. After is `b1b7600b` (integrate/round-16 at start).
+This includes concurrent work, not just proof edits.
+
+Rule set before measuring: alternate before and after, rotating a byte-identical
+copy of before through all positions. Divide process CPU ns per operation by
+before in the same round. Take medians within host then across at least three
+hosts. Accept at most 1.03, reject above, inconclusive without three hosts or
+if the copy median falls outside 0.97–1.03. Each cell is after/copy, both
+relative to before. Hosts 1 and 3: Xeon 6975P-C; 2: EPYC 7763; 4: EPYC 9V74.
+
+| Case | 1 | 2 | 3 | 4 | Median | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| GET, eight fields | 0.9736/0.9997 | 0.9935/0.9950 | 0.9702/0.9983 | 0.9945/1.0046 | 0.9836/0.9990 | accept |
+| Eight pipelined GETs | 0.9558/0.9989 | 0.9987/0.9913 | 0.9619/1.0021 | 0.9810/0.9987 | 0.9714/0.9988 | accept |
+| Four 1 KiB chunks | 1.0726/1.0006 | 1.0306/1.0025 | 1.0733/0.9990 | 0.9826/1.0053 | 1.0516/1.0016 | reject |
+| Fixed 1 MiB | 0.9982/0.9996 | 1.0303/0.9978 | 0.9999/1.0018 | 1.0304/1.1615 | 1.0151/1.0007 | accept |
+| Reused client GET | 0.9921/1.0025 | 0.9947/1.0001 | 0.9916/1.0059 | 0.9994/1.0084 | 0.9934/1.0042 | accept |
+| WS 125 B | 1.1527/0.9997 | 1.1176/0.9924 | 1.1471/0.9990 | 1.1411/1.0043 | 1.1441/0.9994 | reject |
+| WS 4 KiB | 2.2001/0.9970 | 2.3658/0.9989 | 2.3145/1.0005 | 2.3993/0.9970 | 2.3402/0.9980 | reject |
+| WS 1 MiB | 2.0066/1.0167 | 3.1394/1.0285 | 2.0372/1.0126 | 2.9457/0.9986 | 2.4914/1.0147 | reject |
+| TLS 125 B | 1.0157/1.0026 | 1.0189/1.0101 | 1.0139/0.9991 | 1.0094/0.9806 | 1.0148/1.0009 | accept |
+| TLS 16 KiB | 1.0036/1.0016 | 0.9978/0.9978 | 1.0038/1.0007 | 0.9996/0.9975 | 1.0016/0.9993 | accept |
+
+Host 4's fixed-body copy is noisy. With only hosts 1–3 that case still passes
+(0.9999). Do not infer a win on every CPU from the median.
+
+Run `python3 perf/h1cost.py` for counts only. The same [driver](../perf/h1cost.rs)
+runs in temporary archives of both revisions. Counts on arm64 macOS below are
+allocations/reallocations and logical bytes copied **per operation** at the
+named boundaries, not allocator moves, internal header storage, compiler
+spills or crypto internals. Callgrind user instructions on host 1 use the
+2N minus N method of `perf/baseline.py`; the timed build has no counting
+allocator. The client and TLS include the in-memory pipe and executor;
+handshake and one warm-up record are outside TLS CPU and allocation counts.
+
+| Operation | Alloc/realloc, before → after if different | Copied, both | Instructions before → after |
+| --- | --- | ---: | ---: |
+| GET, parser and body sink | 2/0 | 0 | 6497 → 6517 |
+| Pipeline per request | 2/0 | 0 | 6504 → 6524 |
+| Chunked to sink | 5/0 | 4096 | 7196 → 7229 |
+| Fixed to sink | 2/0 | 1048576 | 1054861 → 1054880 |
+| Client, both pipe edges | 5.062/2.002 → 5.044/2.002 | 130 | 35907 → 36023 |
+| WS to message, 125 B | 1/0 | 125 | 1238 → 1204 |
+| WS to message, 4 KiB | 1/0 | 4096 | 2980 → 6741 |
+| WS to message, 1 MiB | 1/0 | 1048576 | 362628 → 1377968 |
+| TLS pipe edges and destination, 125 B | 4/0 | 419 | 12556 → 12003 |
+| TLS pipe edges and destination, 16 KiB | 4/4 | 49196 | 443201 → 445913 |
+
+Client counts include startup over 500 requests; do not attribute nine fewer
+calls to the phase change. The large WS instruction increase scales with the
+number of 16-byte appends in `93e4e08b`, not reallocations. Try one append
+and mask its suffix in place under the same contract. This adds a memory pass;
+vector XOR alone does not establish cost equivalence. For chunked, test the
+head and body loop change `7b915438` against its parent separately: the 33
+additional instructions alone do not explain the host split.
+
+#### Follow-up: isolate the regressions
+
+[Run 52638551740](https://github.com/mkusaka/ritsu/actions/runs/52638551740)
+at `cce7294f`, same settings plus `only=followup`. Hosts 1 and 3 were Xeon
+6975P-C, 2 Xeon Platinum 8573C and 4 EPYC 9V74. The first four rows compare
+that commit with `25b88bb1`; the last compares only `7b915438` with its parent
+`a654d9a0`. Same CPU rule, duplicate control and column order as above.
+
+| Case | 1 | 2 | 3 | 4 | Median | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| WS 125 B | 1.0007/0.9976 | 0.9803/1.0015 | 1.0081/1.0021 | 1.1623/0.9969 | 1.0044/0.9995 | accept |
+| WS 4 KiB | 1.3233/1.0019 | 1.1813/0.9946 | 1.3184/0.9982 | 1.6632/0.9937 | 1.3209/0.9964 | reject |
+| WS 1 MiB | 1.3986/0.9975 | 1.3800/0.9912 | 1.3633/0.9849 | 1.6349/1.0058 | 1.3893/0.9943 | reject |
+| Chunked repeat | 1.0197/0.9990 | 1.0342/0.9994 | 1.0167/0.9991 | 0.9556/1.0140 | 1.0182/0.9993 | accept |
+| Chunked loop change alone | 1.0552/0.9980 | 1.0283/1.0041 | 1.0519/1.0020 | 0.9897/0.9761 | 1.0401/1.0000 | reject |
+
+One append followed by in-place masking reduces host 1 instruction counts to
+1094, 3679 and 608764 with the same allocations and message sizes. Keep it as
+a partial mitigation, not a pass for large messages. The two runs used
+different machines, not a direct pairing of the two verified implementations.
+Next test a verified single-pass append without a capacity check per block.
+
+The repeat does not erase the original chunked rejection. With only the loop
+change, instructions rose from 7057 to 7142 per upload. In 2000 operations on
+host 1 `ChunkedDecoder::decode` accounted for 3008000 → 3082000 exclusive
+instructions and `valid_extensions` appeared separately with 50000 despite
+all five size lines having no extension. Function boundaries can change with
+inlining. This identifies avoidable work, not a complete CPU attribution.
+After both runs, skip the validator only on an empty suffix, proving that the
+grammar accepts it and rejecting the inverted guard. **Inconclusive** for
+this guard's CPU effect until the paired test is repeated against the original
+control. Neither change relaxes the parser or mask contract.

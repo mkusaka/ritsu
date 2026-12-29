@@ -920,6 +920,7 @@ http_parser_control scan 'line.is_empty(),' 'false,' 'invariant not satisfied at
 grep -Fq 'answer == walk(Ok(self.cursor(false)),input@.skip(used as int)' "$tmp/log"
 http_parser_control scan 'used += n;' 'used += 0;' 'assertion failed'
 http_parser_control scan 'self.failure = Some(error)' 'self.failure = None' 'postcondition not satisfied'
+http_parser_control body '!extension.is_empty()' 'extension.is_empty()' 'postcondition not satisfied'
 http_parser_control body 'if is_forbidden_trailer(name)' 'if false' 'postcondition not satisfied'
 http_parser_control body 'self.trailer_bytes += 1' 'self.trailer_bytes += 0' 'postcondition not satisfied'
 http_parser_control body 'self.failure = Some(error)' 'self.failure = None' 'postcondition not satisfied'
@@ -1005,7 +1006,8 @@ ws_mask_control() {
 }
 ws_mask_control 'offset % 4' 'offset % 3'
 ws_mask_control 'bytes[i] ^= key[i % 4]' 'bytes[i] ^= key[i % 3]'
-ws_mask_control 'xor(tail, key)' 'xor(tail, [0; 4])'
+ws_mask_control 'xor(&mut bytes[i..], phase)' 'xor(&mut bytes[i..], [0; 4])'
+ws_mask_control 'blocks(key, &mut out' 'blocks([0; 4], &mut out'
 # The codec root also needs the ordinary message types and checked UTF-8 contracts.
 mkdir -p "$tmp/ws/proofs/support" "$tmp/verus-memory/proofs/support"
 cp crates/verus-memory/proofs/support/std_specs.rs "$tmp/verus-memory/proofs/support/"

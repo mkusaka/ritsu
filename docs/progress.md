@@ -3169,3 +3169,19 @@ failed their assertions as intended. These are not production mutation runs.
 The [proof](http2-proof.md) accounts for logical bytes, not storage lifetime.
 Next: can the driver connect each page reservation to its final release
 through cancellation and a short write?
+
+## 2026-12-30 — HTTP/1 proof costs
+
+[Two four-host comparisons](http-framing.md#http1-proof-costs) reject CPU
+cost equivalence for round 16. The one-append mask passes at 125 B but not
+4 KiB or 1 MiB. Chunked upload varied across hosts; the head/body loop change
+alone exceeded the 3% gate. The subsequent empty-extension guard is untimed.
+Run `python3 perf/h1cost.py` for counts, not speed. CPU measurements cover
+in-memory operations, not sockets or end-to-end tail latency.
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/framing.rs
+crates/ritsu-ws/proofs/{websocket,codec}.rs` checks the production paths under
+the existing standard-library and allocation assumptions. Frame properties,
+chunk boundaries and negative controls test those changes separately.
+Next: measure the guard and recover single-pass masking without weakening the
+append proof.

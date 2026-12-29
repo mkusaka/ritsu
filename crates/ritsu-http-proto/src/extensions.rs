@@ -45,6 +45,10 @@ pub(super) closed spec fn accepts(s: Seq<u8>) -> bool
         None => false,
     }
 }
+pub(super) proof fn empty(s: Seq<u8>)
+    requires s.len() == 0,
+    ensures accepts(s),
+{}
 }
 
 #[cfg_attr(verus_only, verus_spec(out =>

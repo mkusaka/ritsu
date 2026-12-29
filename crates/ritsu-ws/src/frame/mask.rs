@@ -83,40 +83,12 @@ fn blocks(phase: [u8; 4], bytes: &mut [u8]) {
     }
 }
 
-/// Keep full blocks at a constant width for vectorization. The tail starts
-/// at the same key phase and never needs a second reservation.
+/// Append once so the vector capacity check stays outside the mask loop.
 #[cfg_attr(verus_only, verus_spec(ensures final(out)@ == old(out)@ + masked(bytes@, key, 0)))]
 pub(super) fn extend_masked(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
-    out.reserve(bytes.len());
-    let mut i = 0;
-    let mut block = [0; 16];
-    #[cfg_attr(verus_only, verus_spec(
-        invariant i <= bytes.len(), i % 4 == 0,
-            out@ == old(out)@ + masked(bytes@, key, 0).take(i as int),
-        decreases bytes.len() - i,
-    ))]
-    while bytes.len() - i >= 16 {
-        block.copy_from_slice(&bytes[i..i + 16]);
-        xor(&mut block, key);
-        #[cfg(verus_only)]
-        proof! {
-            assert(block@ =~= masked(bytes@, key, 0).subrange(i as int, i + 16));
-            assert(masked(bytes@, key, 0).take(i as int) + block@ =~= masked(bytes@, key, 0).take(i + 16));
-        }
-        out.extend_from_slice(&block);
-        i += 16;
-        #[cfg(verus_only)]
-        proof! { assert(out@ =~= old(out)@ + masked(bytes@, key, 0).take(i as int)); }
-    }
-    let tail = &mut block[..bytes.len() - i];
-    tail.copy_from_slice(&bytes[i..]);
-    xor(tail, key);
-    #[cfg(verus_only)]
-    proof! {
-        assert(tail@ =~= masked(bytes@, key, 0).skip(i as int));
-        assert(masked(bytes@, key, 0).take(i as int) + tail@ =~= masked(bytes@, key, 0));
-    }
-    out.extend_from_slice(tail);
+    let start = out.len();
+    out.extend_from_slice(bytes);
+    blocks(key, &mut out.as_mut_slice()[start..]);
     #[cfg(verus_only)]
     proof! { assert(out@ =~= old(out)@ + masked(bytes@, key, 0)); }
 }

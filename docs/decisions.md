@@ -300,6 +300,8 @@ row itself only when new evidence confirms or refines it.
 | 0266 | 2026-12-30 | Count a pending CR as a partial HTTP/1 head | adopted | The scanner holds that 1 byte outside the line buffer. EOF there looked like a clean disconnect. Only a complete 2-byte leading CRLF may be skipped. | [Parser](../crates/ritsu-http-proto/tests/proto.rs), [server](../crates/ritsu-http/tests/server.rs) |
 | 0267 | 2026-12-30 | Lend the TLS sender to one poll outside the mutex | adopted | A synchronous transport wake held the outer lock, blocking reentry from the other half. With 2 halves only 1 waiter is needed. Return the sender before waking that waiter or reporting a concurrent failure. | [Regression](../crates/ritsu-tls/src/stream.rs), [proof boundary](tls-proof.md) |
 | 0268 | 2026-12-30 | Charge HTTP response flushes on the same clock as writes | adopted | Two 20 s flushes on the test clock passed a 30 s grace period because only writes charged virtual time. The system clock remains the default. | [Regression](../crates/ritsu-http/tests/age.rs) |
+| 0269 | 2026-12-30 | Append once before verified in-place masking | adopted | Against the pre-proof control, 4 KiB and 1 MiB ratios fell from 2.34 and 2.49 to 1.32 and 1.39 in separate runs. Only 125 B now passes the 3% gate. | [HTTP/1 proof costs](http-framing.md#http1-proof-costs) |
+| 0270 | 2026-12-30 | Skip chunk extension validation only for the empty suffix | open | The loop change alone cost 4.0% more CPU. Empty extensions accounted for 25 validator instructions per upload. The guard is proved but its CPU benefit is unmeasured. | [Follow-up](http-framing.md#follow-up-isolate-the-regressions) |
 
 ## Sources that disagree
 
