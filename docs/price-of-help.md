@@ -9,8 +9,8 @@ worker costs; sleep, migration and network costs could change too.
 ## Arms
 
 Compare Ritsu, Tokio, unchanged `proto-lazy+9419c860` and its identical
-`@h32` duplicate, then 700, 2000 and 5000 µs and no helpers. Archive each
-build with the same server and probe. No helpers disables the lookout and
+`@h32` duplicate, then 700 (`6ae26ab2`), 2000 (`4c0b1357`) and 5000 µs
+(`618b45e3`) and no helpers (`a431f999`). Use the same server and probe. No helpers disables the lookout and
 both callback threads via the existing disabled-watch path. Traffic and
 idle only: it can strand work indefinitely. It must never ship.
 
@@ -51,6 +51,14 @@ Record revisions, environment, raw rounds and failures. No local timings.
   and ratios to unchanged. Duplicate/unchanged outside [0.97,1.03] on any
   host, missing data or failed checks make that comparison inconclusive.
   For idle use absolute values and require duplicate gap ≤0.1 ms/s.
+
+Use `prototype.yml`, group `lookout`, with `traffic_control` set to
+`proto-lazy+a431f999` outside `runtimes`. Read paired `lookout.csv` rows,
+not the descriptive summary. `lookout-counts.md` records a separate 500
+starts per watched arm and host. `rescue.txt` tests only the 700 µs tip.
+The [Loom model](../crates/ritsu-core-proto/tests/lookout_loom.rs) shares
+inspection and hint operations; it models two scans and persistent requests,
+not the kernel, scheduling fairness or an executable proof of queue service.
 
 ## Reading the curve
 

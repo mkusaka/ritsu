@@ -557,6 +557,39 @@ def socket_sample(case, runtime, cpus):
     return row
 
 
+def price_sample(case, runtime, cpus):
+    if case[0] == "rescue":
+        return rescue_probe(runtime, cpus[0], False)
+    if case[0] != "idle":
+        return socket_sample(case, runtime, cpus)
+    server = defaults.Child(cpus[0], *program("server", runtime), WORKERS, SMALL, "plain")
+    try:
+        address, _ = server.expect("listening")
+        host, port = address[0].rsplit(":", 1)
+        with socket.create_connection((host, int(port)), timeout=10) as peer:
+            peer.sendall(FRAME)
+            with peer.makefile("rb") as stream:
+                if stream.read(len(FRAME)) != FRAME:
+                    raise defaults.Failure("incomplete idle echo")
+            time.sleep(WARM / 1000)
+            before = cpu_time(server.process.pid)
+            start = time.monotonic()
+            time.sleep(PACED_WINDOW / 1000)
+            used = cpu_time(server.process.pid) - before
+            return {"idle_ms_per_s": used / 1e6 / (time.monotonic() - start)}
+    finally:
+        server.close()
+
+
+def rescue_probe(runtime, cpus, counters):
+    prefix = ["taskset", "-c", ",".join(map(str, cpus))] if cpus else []
+    values = run(*prefix, *program("probe", runtime, counters=counters), "rescue", 500, timeout=60)
+    p50, p99, tail, looked, called = map(int, values.split(","))
+    if counters:
+        return {"looked": looked, "called": called}
+    return {"p50_us": p50, "p99_us": p99, "p999_us": tail}
+
+
 def measure(options):
     build()
     build_prototypes(options.runtimes)
@@ -570,6 +603,10 @@ def measure(options):
         cases = LOOKOUT if group == "lookout" else EVERY if group == "any" else SOCKETS[group]
         take = socket_sample
     cases = [case for case in cases if re.fullmatch(options.only, case[0])]
+    traffic = cases
+    if options.traffic_control:
+        cases = cases + [("idle",), ("rescue",)]
+        take = price_sample
     cpus = processors()
     print(f"server CPUs {cpus[0]}, client CPUs {cpus[1]}", flush=True)
     options.out.mkdir(parents=True, exist_ok=True)
@@ -580,6 +617,8 @@ def measure(options):
         for case in cases:
             able = case[4] if group == "micro" else RUNTIMES
             runtimes = tuple(name for name in options.runtimes if name.partition("@")[0] in able or is_prototype(name))
+            if options.traffic_control and case[0] == "rescue":
+                runtimes = tuple(name for name in runtimes if is_prototype(name) and name != options.traffic_control)
             for number in range(options.rounds):
                 turn = (number + options.host) % len(runtimes)
                 for runtime in runtimes[turn:] + runtimes[:turn]:
@@ -595,7 +634,11 @@ def measure(options):
             print(f"{case[0]}: done after {time.monotonic() - start:.0f} s", flush=True)
     if group == "lookout":
         with (options.out / "lookout-counts.md").open("w") as counts, redirect_stdout(counts):
-            prototype_work(options, cases, PACED_WINDOW)
+            prototype_work(options, traffic, PACED_WINDOW)
+            if options.traffic_control:
+                for name in options.runtimes:
+                    if is_prototype(name) and name != options.traffic_control:
+                        print("rescue/500", name, rescue_probe(name, cpus[0], True))
     return bool(failures)
 
 
@@ -1132,6 +1175,12 @@ def main():
     parser.add_argument("--runtimes", type=lambda text: tuple(text.split(",")), default=RUNTIMES,
                         help="runtimes to measure, such as ritsu,tokio,proto-lazy")
     options = parser.parse_args()
+    # The checks job must never run a blocking probe on the no-helper control.
+    options.traffic_control = os.environ.get("TRAFFIC_CONTROL") if options.group in ("lookout", "compare") else None
+    if options.traffic_control:
+        if not re.fullmatch(r"proto-lazy\+[0-9a-f]{8,64}", options.traffic_control):
+            parser.error("expected proto-lazy+COMMIT for the traffic-only control")
+        options.runtimes += (options.traffic_control,)
     unknown = {name for name in options.runtimes if name.partition("@")[0] not in RUNTIMES and not is_prototype(name)}
     if unknown:
         parser.error(f"unknown runtimes: {', '.join(sorted(unknown))}")
