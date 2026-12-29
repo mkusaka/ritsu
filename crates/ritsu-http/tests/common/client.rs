@@ -1,7 +1,7 @@
 //! Two requests of a client against connections with hostile bytes.
 //!
-//! The first byte of an input chooses the methods, the scheme and whether the requests use a
-//! pool or one connection. The rest is what the servers send, one connection after the other.
+//! The first byte of an input chooses the methods, the scheme, whether the requests use a
+//! pool or one connection, and whether flushes stay blocked. The rest is what the servers send, one connection after the other.
 //! Four bytes have a meaning of their own, so a response cannot contain them.
 use super::within;
 use ritsu::io::{AsyncRead, AsyncWrite};
@@ -14,10 +14,9 @@ use ritsu_http::{
 };
 use std::{
     collections::VecDeque,
-    future::poll_fn,
+    future::pending,
     io,
     sync::{Arc, Mutex},
-    task::Poll,
 };
 
 /// The connection fails here.
@@ -110,6 +109,8 @@ struct World {
     opened: usize,
     refused: bool,
     reads: usize,
+    /// No flush ends, although the server answers.
+    blocked: bool,
     log: Vec<Exchange>,
 }
 
@@ -141,16 +142,18 @@ struct Stream {
 impl AsyncRead for Stream {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
         if let Some(Step::Request) = self.steps.front() {
-            // An idle connection is silent. A client that waits for more meets the end.
-            let mut waited = false;
-            poll_fn(|cx| {
-                if std::mem::replace(&mut waited, true) {
-                    return Poll::Ready(());
-                }
-                cx.waker().wake_by_ref();
-                Poll::Pending
-            })
-            .await;
+            let idle = {
+                let world = self.world.lock().unwrap();
+                let mut log = world.log.iter().rev();
+                let last = log.find(|exchange| exchange.connection == self.number);
+                let answer = last.and_then(Exchange::answer);
+                !world.blocked || answer.is_some_and(|answer| answer.reusable)
+            };
+            // An idle connection is silent. A client that waits for more meets the end,
+            // at once behind a blocked flush, where it drops each read after one poll.
+            if idle {
+                ritsu::coop::yield_now().await;
+            }
             self.steps.clear();
         }
         let mut world = self.world.lock().unwrap();
@@ -195,6 +198,7 @@ impl AsyncWrite for Stream {
                 last.answer().is_some_and(|answer| answer.reusable),
                 "a request after a response that did not end cleanly"
             );
+            assert!(!world.blocked, "a request behind a blocked flush");
             assert!(
                 matches!(self.steps.front(), Some(Step::Request)),
                 "bytes from before a request would become its response"
@@ -212,6 +216,12 @@ impl AsyncWrite for Stream {
             ended: false,
         });
         Ok(src.len())
+    }
+    async fn flush(&mut self) -> io::Result<()> {
+        if self.world.lock().unwrap().blocked {
+            pending::<()>().await;
+        }
+        Ok(())
     }
 }
 
@@ -320,6 +330,7 @@ pub fn raw(data: &[u8]) -> Vec<Exchange> {
     };
     let network = Network::default();
     let world = &network.0;
+    world.lock().unwrap().blocked = choice & 128 != 0;
     world.lock().unwrap().ready = data.split(|byte| *byte == NEXT).map(script).collect();
 
     within(async {

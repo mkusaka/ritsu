@@ -85,7 +85,7 @@ pub(super) fn lookup<'a>(
         None => used + name + value + 32 > limit || name + value > 8192 || count >= 100,
     },
 ))]
-pub(super) fn charge(
+pub(crate) fn charge(
     used: usize,
     count: usize,
     name: usize,
@@ -113,7 +113,8 @@ pub(super) fn charge(
         ok ==> final(fields)@.drop_last() == old(fields)@ &&
             final(fields)@.last().name@ == name@ && final(fields)@.last().value@ == value@ &&
             final(fields)@.last().sensitive == sensitive,
-        !ok ==> final(fields)@ == old(fields)@,
+        !ok ==> final(fields)@ == old(fields)@ && (old(fields)@.len() >= 100 ||
+            name.len() + value.len() > 8192 || *old(used) + name.len() + value.len() + 32 > limit),
 ))]
 pub(super) fn append(
     fields: &mut Vec<Field>,
@@ -281,7 +282,7 @@ pub(super) fn insert(entries: &mut Vec<Field>, used: &mut usize, limit: usize, f
         None => n + digit * place > usize::MAX,
     },
 ))]
-fn accumulate(n: usize, digit: u64, place: u64) -> Option<usize> {
+pub(crate) fn accumulate(n: usize, digit: u64, place: u64) -> Option<usize> {
     let part = digit.checked_mul(place)?;
     if part > usize::MAX as u64 {
         return None;

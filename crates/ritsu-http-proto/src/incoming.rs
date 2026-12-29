@@ -15,7 +15,6 @@ impl Headers {
 
 /// Collects a received line behind the complete entries. It becomes an entry
 /// where it is. Before the first field, the buffer holds the start line.
-#[derive(Default)]
 #[cfg_attr(verus_only, verus_verify)]
 pub(crate) struct Incoming {
     headers: Headers,
@@ -64,6 +63,21 @@ impl Incoming {
         &&& if started { self.base() == self.end() + 12 } else { self.base() == 0 && self.end() == 0 }
     }
 }
+}
+#[cfg_attr(verus_only, verus_verify)]
+impl Incoming {
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.empty()))]
+    pub(crate) fn new() -> Self {
+        Self {
+            headers: Headers {
+                text: Vec::new(),
+                end: 0,
+                sensitive: Box::default(),
+            },
+            line: 0,
+            fields: 0,
+        }
+    }
 }
 impl Incoming {
     /// The buffer for a scanner, and the limit that keeps this line within

@@ -42,7 +42,7 @@ SCRIPTS = [
     *(f"scripts/{name}.py" for name in (
         "future-cuts", "ordered-set", "shared-driver", "observer-cuts", "fair-queue", "http-fields",
         "dispatch-cuts", "ring-prefix-cuts", "subscription", "driver-token", "drive-proof",
-        "process-proof", "vacancy-proof", "shutdown-proof", "duty-proof", "queue-proof", "room-proof", "token-proof", "readiness-proof", "children-proof", "rights-proof", "place-proof", "closing-proof", "scopes-proof",
+        "process-proof", "vacancy-proof", "shutdown-proof", "duty-proof", "queue-proof", "room-proof", "token-proof", "readiness-proof", "children-proof", "rights-proof", "place-proof", "closing-proof", "scopes-proof", "http-client-proof", "http-server-proof",
     )),
     "crates/verus-memory/check-arena.py",
 ]
@@ -56,7 +56,10 @@ SUITES = {
     "io-controls": [
         "scripts/ring-control.sh", "scripts/http1-control.sh", "scripts/websocket-control.sh",
         "scripts/buffer-control.sh", "scripts/sync-control.sh", "scripts/http2-control.sh",
-        "scripts/channel-control.sh", "scripts/hpack-control.sh", "scripts/tls-control.sh",
+        "scripts/streams-control.sh", "scripts/channel-control.sh", "scripts/hpack-control.sh",
+        "scripts/h3-control.sh", "scripts/qpack-control.sh", "scripts/h3-fields-control.sh",
+        "scripts/timer-control.sh", "scripts/h2-output-control.sh", "scripts/blocking-control.sh",
+        "scripts/tls-control.sh",
     ],
     "storage-controls": ["crates/verus-memory/check-controls.sh"],
     "weak-even": ["scripts/memory.sh", "crates/verus-memory/check-controls.sh"],

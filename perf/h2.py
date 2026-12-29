@@ -1,5 +1,7 @@
 """Paired Linux HTTP/2 pilot; --smoke checks replay without reporting times."""
+import argparse
 import contextlib
+import itertools
 import csv
 import os
 from pathlib import Path
@@ -52,16 +54,18 @@ def barrier(proc, label, server, smoke):
     return counts
 
 
-def sample(binary, arm, script, tls, smoke):
+def sample(binary, arm, script, tls, smoke, native=False):
     with tempfile.TemporaryDirectory(dir=binary.parent) as folder:
         cert = str(Path(folder) / 'cert') if tls else '-'
-        with process(binary, None if smoke else '0', arm, cert, '1') as server:
+        with process(binary, None if smoke else '0', arm, cert, '1', *(['matched'] if native else [])) as server:
             port = str(int(server.stdout.readline()))
             with process(binary, None if smoke else '1-3', 'client', port, cert, script) as client:
                 before = barrier(client, 'ready', server, smoke)
                 after = barrier(client, 'done', server, smoke)
                 n, ns, p50, p99, tail, lag = map(int, client.stdout.readline().split(','))
-                _, c, s, r, rate, _ = script.split(',')
+                name, c, s, r, rate, _ = script.split(',')
+                if name == 'idle':
+                    c = 1  # The connection column counts only idle peers here.
                 if client.wait() or server.poll() is not None or n != int(c)*int(s)*int(r):
                     raise RuntimeError('incomplete replay')
                 if smoke:
@@ -80,21 +84,28 @@ def timeout(*_):
 
 
 def main():
-    if sys.argv[1:] not in ([], ['--smoke']):
-        sys.exit('usage: python3 perf/h2.py [--smoke]')
-    smoke = bool(sys.argv[1:])
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--smoke', action='store_true')
+    parser.add_argument('--native', action='store_true')
+    args = parser.parse_args()
+    smoke = args.smoke
+    arms = (*ARMS, 'native') if args.native else ARMS
+    scripts = (ROOT / 'perf/h2-native.csv').read_text().splitlines() if args.native else SCRIPTS
     target = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')).resolve()
-    subprocess.run(['cargo', '+stable', 'build', '--manifest-path', ROOT / 'perf/receive/Cargo.toml',
+    toolchain = os.environ.get('BASELINE_RUST', 'stable')
+    subprocess.run(['cargo', '+' + toolchain, 'build', '--manifest-path', ROOT / 'perf/receive/Cargo.toml',
                     '--bin', 'h2bench', '--locked', '--target-dir', target,
                     *([] if smoke else ['--release'])], check=True)
     binary = target / ('debug' if smoke else 'release') / 'h2bench'
     signal.signal(signal.SIGALRM, timeout)
     if smoke:
-        for arm in ARMS:
+        checks = ['small,2,2,2,0,1', 'upload,1,1,1,0,1']
+        checks += ['download1m,1,1,1,0,1', 'idle,2,1,2,0,1'] if args.native else ['mixed,1,2,2,100,2']
+        for arm in arms:
             for tls in (False, True):
-                for script in ['small,2,2,2,0,1', 'upload,1,1,1,0,1', 'mixed,1,2,2,100,2']:
+                for script in checks:
                     signal.alarm(120)
-                    sample(binary, arm, script, tls, True)
+                    sample(binary, arm, script, tls, True, args.native)
                     signal.alarm(0)
             # A controller that leaves at the warmup barrier must not start a run.
             signal.alarm(120)
@@ -105,18 +116,20 @@ def main():
                 if not aborted.returncode or 'controller closed' not in aborted.stderr:
                     raise RuntimeError('unexpected controller shutdown result')
             signal.alarm(0)
+            print('smoke passed:', arm, 'plain + TLS, controller shutdown', file=sys.stderr)
         return
     out = csv.writer(sys.stdout, lineterminator='\n')
     out.writerow('cell tls round arm rps cpu_s_per_req p99_us reads_per_req writes_per_req p50_us p999_us lag99_us client_cores max_client_core valid'.split())
-    for cell, script in enumerate(SCRIPTS, 1):
+    orders = list(itertools.permutations(arms))
+    for cell, script in enumerate(scripts, 1):
         for tls in (0, 1):
             pairs = []
             for i in range(1, 8):
                 rows = {}
-                for arm in ARMS if i % 2 else ARMS[::-1]:
+                for arm in orders[(i - 1) % len(orders)]:
                     signal.alarm(120)
                     try:
-                        row = sample(binary, arm, script, tls, False)
+                        row = sample(binary, arm, script, tls, False, args.native)
                     except (RuntimeError, ValueError, OSError) as e:
                         print('void', cell, tls, i, arm, e, file=sys.stderr)
                         row = [0] * 11
@@ -126,11 +139,14 @@ def main():
                     out.writerow([cell, tls, i, arm, *row])
                     sys.stdout.flush()
                 if all(row[-1] for row in rows.values()):
-                    pairs.append(list(zip(rows['ritsu'], rows['tokio'])))
+                    pairs.append(rows)
             if len(pairs) == 7:
-                ratios = [statistics.median(a/b for a, b in col) if all(a and b for a, b in col)
-                          else None for col in zip(*pairs)]
-                print('paired', cell, tls, ratios[:5], file=sys.stderr)
+                for ref in arms[:-1]:
+                    columns = zip(*(zip(row[arms[-1]], row[ref]) for row in pairs))
+                    ratios = [statistics.median(a/b for a, b in col) if all(a and b for a, b in col)
+                              else None for col in columns]
+                    label = [f'native/{ref}'] if args.native else []
+                    print('paired', cell, tls, *label, ratios[:5], file=sys.stderr)
 
 
 if __name__ == '__main__':

@@ -5,6 +5,9 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
+
 [features]
 futures-io = ["dep:futures-io", "dep:ritsu"]
 tokio-io = ["dep:tokio", "dep:ritsu"]
@@ -29,6 +32,7 @@ pem = "4"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 ritsu-core-proto = { path = "../ritsu-core-proto" }
 ritsu-http = { path = "../ritsu-http" }
+ritsu-http-replay = { path = "../../perf/h2-server", features = ["unstable-h2"] }
 ritsu-http-proto = { path = "../ritsu-http-proto", features = ["unstable-h2"] }
 ritsu-tls = { path = "../ritsu-tls", features = ["platform-verifier"] }
 ritsu-ws = { path = "../ritsu-ws" }
@@ -46,6 +50,10 @@ required-features = ["tokio-io"]
 
 [[test]]
 name = "hyper"
+required-features = ["hyper"]
+
+[[test]]
+name = "requests"
 required-features = ["hyper"]
 
 [[test]]

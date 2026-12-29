@@ -13,6 +13,8 @@ mod frame;
 use frame::*;
 #[path = "support/ws_header.rs"]
 mod wire_lemma;
+#[path = "support/ws_stream.rs"]
+mod stream;
 #[path = "support/trace.rs"]
 mod trace;
 use vstd::prelude::*;
@@ -44,21 +46,35 @@ proof fn big_endian(n: u64, w: Seq<u8>)
             e == (n >> 24) as u8, f == (n >> 16) as u8, g == (n >> 8) as u8, h == n as u8;
 }
 
-proof fn recover(op: Opcode, b: Seq<u8>, k: Option<[u8; 4]>, role: Role, limits: Limits)
-    requires op == Opcode::Text || op == Opcode::Binary,
-        k.is_some() == (role == Role::Server), b.len() < 9223372036854775808,
-        b.len() <= limits.max_frame, b.len() <= limits.max_message,
+proof fn recover(fin: bool, op: Opcode, b: Seq<u8>, k: Option<[u8; 4]>, role: Role, limits: Limits)
+    requires k.is_some() == (role == Role::Server), b.len() < 9223372036854775808,
     ensures ({
-        let w = wire(true, op, b, k);
-        &&& rules::ready(w, role, (limits.max_frame, limits.max_message))
-        &&& (w[0] == 129) == (op == Opcode::Text)
+        let w = wire(fin, op, b, k);
+        &&& fin && (op == Opcode::Text || op == Opcode::Binary) && b.len() <= limits.max_frame && b.len() <= limits.max_message
+            ==> rules::ready(w, role, (limits.max_frame, limits.max_message)) && (w[0] == 129) == (op == Opcode::Text)
+        &&& (w[0] & 128u8 != 0) == fin && w[0] & 112u8 == 0
+        &&& w[0] & 15u8 == match op {
+            Opcode::Continuation => 0u8, Opcode::Text => 1u8, Opcode::Binary => 2u8,
+            Opcode::Close => 8u8, Opcode::Ping => 9u8, Opcode::Pong => 10u8,
+        }
+        &&& w.len() == rules::end(w,role) + b.len()
+        &&& rules::length(w) == b.len() && (w[1] & 128u8 != 0) == k.is_some()
+        &&& w[1] & 127u8 == (if b.len() < 126 { b.len() as u8 } else if b.len() <= 65535 { 126u8 } else { 127u8 })
+        &&& k.is_some() ==> rules::key_bytes(w,role) == k.unwrap()@
         &&& plain(w, role) == b
     }),
 {
     reveal(rules::ready);
     let n = b.len() as u64;
-    let w = wire(true, op, b, k);
-    let header = head(true, op, n, k);
+    let w = wire(fin, op, b, k);
+    let header = head(fin, op, n, k);
+    let code = match op {
+        Opcode::Continuation => 0u8, Opcode::Text => 1u8, Opcode::Binary => 2u8,
+        Opcode::Close => 8u8, Opcode::Ping => 9u8, Opcode::Pong => 10u8,
+    };
+    let first = w[0];
+    assert(first & 15u8 == code && first & 112u8 == 0 && (first & 128u8 != 0) == fin) by(bit_vector)
+        requires code <= 10, first == (if fin { 128u8 } else { 0u8 }) | code;
     let m = if k.is_some() { 128u8 } else { 0u8 };
     assert(((m | 126u8) & 127u8) == 126 && ((m | 127u8) & 127u8) == 127 &&
         ((m | 126u8) & 128u8) == m && ((m | 127u8) & 128u8) == m) by(bit_vector)
@@ -102,7 +118,7 @@ fn round_trip(role: Role, op: Opcode, b: &[u8], k: Option<[u8; 4]>, limits: Limi
     let written = encoder.encode(true, op, b, k, &mut w);
     assert(written.is_ok());
     assert(w@ =~= wire(true, op, b@, k));
-    proof { recover(op, b@, k, peer, limits); text::classify(b@); }
+    proof { recover(true, op, b@, k, peer, limits); text::classify(b@); }
     assert(decoder.message_input(w@));
     let n = w.len();
     let result = decoder.decode(w.as_mut_slice());

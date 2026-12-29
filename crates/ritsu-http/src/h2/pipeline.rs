@@ -1,0 +1,572 @@
+use super::*;
+use std::task::Poll;
+
+// Hand the exchange back to the test so every poll and driver turn is explicit.
+fn replay(window: u32) -> (Runtime, Driver<Socket>, Endpoint, Arc<Server>) {
+    let rt = Runtime::new(1, 16).unwrap();
+    let server = Arc::new(Server::default());
+    let mut io = Socket::default();
+    io.frame(4, 0, 0, &[&[0, 4][..], &window.to_be_bytes()].concat());
+    io.frame(8, 0, 0, &(MIB as u32).to_be_bytes());
+    io.frame(1, 5, 1, GET);
+    let mut d = Driver::new(io, rt.spawner(), server.clone(), 1).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    d.wire.io.writes = 0;
+    d.wire.io.out.clear();
+    (rt, d, rx.try_recv().unwrap(), server)
+}
+
+fn accept(x: &mut Endpoint) {
+    x.started = true;
+    for (headers, data) in [(true, &b"\x88"[..]), (false, &b"hello"[..])] {
+        assert_eq!(
+            std::pin::pin!(x.send(headers, false, data)).poll(&mut cx()),
+            Poll::Ready(Ok(()))
+        );
+    }
+}
+
+#[test]
+fn accepted_bytes_still_need_a_successful_flush() {
+    for fail in [true, false] {
+        let (_rt, mut d, mut x, server) = replay(5);
+        accept(&mut x);
+        let budget = d.budget.clone();
+        let mut finish = Box::pin(x.send(false, true, &[]));
+        assert!(finish.as_mut().poll(&mut cx()).is_pending());
+        d.wire.io.write = 10;
+        let h = Arc::new(hang);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert!(finish.as_mut().poll(&mut cx()).is_pending());
+        d.wire.io.write = PAGE;
+        d.wire.io.fail_write = fail;
+        d.wire.io.flush = false;
+        if fail {
+            assert_eq!(d.turn(&mut cx(), 0, &h), Err(Error::Cancel));
+            drop(d);
+            assert_eq!(finish.as_mut().poll(&mut cx()), Poll::Ready(Err(())));
+        } else {
+            d.turn(&mut cx(), 0, &h).unwrap();
+            assert!(finish.as_mut().poll(&mut cx()).is_pending());
+            d.wire.io.flush = true;
+            d.turn(&mut cx(), 0, &h).unwrap();
+            assert_eq!(finish.as_mut().poll(&mut cx()), Poll::Ready(Ok(())));
+            assert_eq!(
+                d.wire.io.frames(),
+                [(1, 4, 1, &b"\x88"[..]), (0, 0, 1, b"hello"), (0, 1, 1, b"")]
+            );
+            drop(d);
+        }
+        drop(finish);
+        drop(x);
+        assert_eq!(budget.output.load(Relaxed), 0);
+        drop(budget);
+        assert_eq!(server.0.load(Relaxed), 0);
+    }
+}
+
+#[test]
+fn close_between_last_write_and_flush_never_reports_success() {
+    for cause in ["peer", "connection", "cancel", "drop"] {
+        let (_rt, mut d, mut x, server) = replay(5);
+        accept(&mut x);
+        let mut finish = Box::pin(x.send(false, true, &[]));
+        assert!(finish.as_mut().poll(&mut cx()).is_pending());
+        d.wire.io.flush = false;
+        let h = Arc::new(hang);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(d.wire.pending(), 0);
+        assert_eq!(d.wire.io.frames().last(), Some(&(0, 1, 1, &b""[..])));
+        assert!(finish.as_mut().poll(&mut cx()).is_pending());
+        d.wire.io.flush = true;
+        if cause == "cancel" {
+            drop(finish);
+            d.turn(&mut cx(), 0, &h).unwrap();
+            assert_eq!(x.mail.lock().slot.receipt(), Err(()));
+            drop(d);
+        } else {
+            if cause == "peer" {
+                d.wire.io.frame(3, 0, 1, &8u32.to_be_bytes());
+                d.turn(&mut cx(), 0, &h).unwrap();
+                assert_eq!(x.mail.lock().slot.receipt(), Err(()));
+            } else if cause == "connection" {
+                d.wire.io.frame(0, 0, 0, b"x");
+                assert_eq!(d.turn(&mut cx(), 0, &h), Err(Error::Protocol));
+            }
+            drop(d);
+            assert_eq!(finish.as_mut().poll(&mut cx()), Poll::Ready(Err(())));
+            drop(finish);
+        }
+        drop(x);
+        assert_eq!(server.0.load(Relaxed), 0);
+    }
+}
+
+#[test]
+fn abandon_or_reset_before_selection_reclaims_accepted_bytes() {
+    for cause in ["write", "handler", "peer"] {
+        let (_rt, mut d, mut x, server) = replay(0);
+        accept(&mut x);
+        assert_eq!(d.budget.output.load(Relaxed), 6);
+        if cause == "write" {
+            let mut blocked = Box::pin(x.send(false, false, b"more"));
+            assert!(blocked.as_mut().poll(&mut cx()).is_pending());
+            drop(blocked);
+            assert_eq!(d.budget.output.load(Relaxed), 0);
+        }
+        let mut owner = Some(x);
+        if cause == "handler" {
+            drop(owner.take());
+        } else if cause == "peer" {
+            d.wire.io.frame(3, 0, 1, &8u32.to_be_bytes());
+        }
+        d.turn(&mut cx(), 0, &Arc::new(hang)).unwrap();
+        assert_eq!(d.budget.output.load(Relaxed), 0);
+        assert!(d.wire.io.frames().iter().all(|f| f.0 == 3));
+        assert_eq!(d.wire.io.frames().len(), usize::from(cause != "peer"));
+        if let Some(x) = owner {
+            assert_eq!(
+                std::pin::pin!(x.send(false, true, &[])).poll(&mut cx()),
+                Poll::Ready(Err(()))
+            );
+        }
+        drop(d);
+        assert_eq!(server.0.load(Relaxed), 0);
+    }
+}
+
+#[test]
+fn dropping_finished_exchange_does_not_abort_handler() {
+    let rt = Runtime::new(1, 16).unwrap();
+    let server = Arc::new(Server::default());
+    let mut io = Socket::default();
+    io.frame(4, 0, 0, &[]);
+    let mut d = Driver::new(io, rt.spawner(), server.clone(), 1).unwrap();
+    let gate = Arc::new(ritsu::sync::Notify::new());
+    let release = gate.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        let gate = gate.clone();
+        let tx = tx.clone();
+        async move {
+            ok(x).await?;
+            tx.send(()).unwrap();
+            gate.notified().await;
+            Ok(())
+        }
+    });
+    d.wire.io.frame(1, 5, 1, GET);
+    pump(&mut d, &h, |_| rx.try_recv().is_ok());
+    d.turn(&mut cx(), 0, &h).unwrap();
+    release.notify_one();
+    let (_, result) = rt.block_on(d.tasks.join_next()).unwrap();
+    d.joined(result.unwrap());
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert_eq!(d.budget.output.load(Relaxed), 0);
+    assert_eq!(d.budget.used.load(Relaxed), BASE);
+    drop(d);
+    assert_eq!(server.0.load(Relaxed), 0);
+}
+
+#[test]
+fn full_stream_waits_while_sibling_finishes_then_expires() {
+    let (rt, mut d, mut x, server) = replay(0);
+    accept(&mut x);
+    let h = Arc::new(ok);
+    d.wire.io.frame(4, 1, 0, &[]);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let piece = [7; CHUNK];
+    for _ in 0..2 {
+        assert_eq!(
+            std::pin::pin!(x.send(false, false, &piece)).poll(&mut cx()),
+            Poll::Ready(Ok(()))
+        );
+    }
+    let mut blocked = Box::pin(x.send(false, false, &piece));
+    assert!(blocked.as_mut().poll(&mut cx()).is_pending());
+    assert_eq!(d.budget.output.load(Relaxed), 5 + 2 * CHUNK);
+    d.wire.io.frame(1, 5, 3, GET);
+    pump(&mut d, &h, |d| {
+        d.wire.io.frames().iter().any(|f| f.2 == 3 && f.1 & 1 != 0)
+    });
+    join(&rt, &mut d);
+    d.turn(&mut cx(), 29999, &h).unwrap();
+    let wake = Arc::new(Wakes::default());
+    let waker = wake.clone().into();
+    assert!(blocked
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(&waker))
+        .is_pending());
+    d.turn(&mut cx(), 30000, &h).unwrap();
+    assert_eq!(wake.0.load(Relaxed), 1);
+    assert_eq!(blocked.as_mut().poll(&mut cx()), Poll::Ready(Err(())));
+    assert!(d
+        .wire
+        .io
+        .frames()
+        .contains(&(3, 0, 1, &8u32.to_be_bytes()[..])));
+    assert_eq!(d.budget.output.load(Relaxed), 0);
+    drop(blocked);
+    drop((x, d));
+    assert_eq!(server.0.load(Relaxed), 0);
+}
+
+#[derive(Default)]
+struct Wakes(AtomicUsize);
+impl std::task::Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Relaxed);
+    }
+}
+
+#[test]
+fn hundred_ready_replies() {
+    cohort(0);
+}
+
+#[test]
+fn short_batch_releases_only_covered_receipts() {
+    for ends in [1, 9] {
+        cohort(ends);
+    }
+}
+
+fn cohort(ends: usize) {
+    let rt = Runtime::new(1, 128).unwrap();
+    let server = Arc::new(Server::default());
+    let mut io = Socket::default();
+    io.frame(4, 0, 0, &[]);
+    for id in (1..200).step_by(2) {
+        io.frame(1, 5, id, GET);
+    }
+    let mut d = Driver::new(io, rt.spawner(), server.clone(), 1).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    let mut turns = 0;
+    while d.tasks.len() < 100 {
+        d.turn(&mut cx(), 0, &h).unwrap();
+        turns += 1;
+        assert!(turns <= 50);
+    }
+    for _ in 0..100 {
+        join(&rt, &mut d);
+    }
+    d.wire.io.writes = 0;
+    d.wire.io.out.clear();
+    let driver = Arc::new(Wakes::default());
+    let driver_waker = driver.clone().into();
+    let mut ready = std::pin::pin!(d.budget.ready.notified());
+    assert!(ready
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(&driver_waker))
+        .is_pending());
+    let head = block(Some((Status::OK, Some(64))), &Headers::new()).unwrap();
+    let mut children = Vec::new();
+    let mut polls = 0;
+    for mut x in rx.try_iter() {
+        let wake = Arc::new(Wakes::default());
+        let waker = wake.clone().into();
+        let head = &head;
+        let mut reply = Box::pin(async move {
+            assert_eq!(x.read(&mut [0]).await?, 0);
+            x.started = true;
+            x.send(true, false, head).await?;
+            x.send(false, false, &[7; 64]).await?;
+            x.send(false, true, &[]).await
+        });
+        assert!(reply
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(&waker))
+            .is_pending());
+        polls += 1;
+        children.push((reply, wake));
+    }
+    assert_eq!(children.len(), 100);
+    assert_eq!(driver.0.load(Relaxed), 1);
+    assert!(ready.as_mut().poll(&mut cx()).is_ready());
+    if ends != 0 {
+        let notified = || {
+            children
+                .iter()
+                .map(|(_, w)| w.0.load(Relaxed))
+                .sum::<usize>()
+        };
+        d.wire.io.write = ends * (head.len() + 64 + 3 * 9) - 1;
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(notified(), ends - 1);
+        d.wire.io.write = 1;
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(d.wire.io.frames().len(), ends * 3);
+        assert_eq!(notified(), ends);
+        d.wire.io.write = 0;
+        let suffix = d.wire.codec.pending().to_vec();
+        assert!(!suffix.is_empty());
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(d.wire.codec.pending(), suffix);
+        assert_eq!(notified(), ends);
+        d.wire.io.write = PAGE + 9;
+        turns += 3;
+    }
+    let mut wakes = 0;
+    while !children.is_empty() {
+        d.turn(&mut cx(), 0, &h).unwrap();
+        turns += 1;
+        assert!(turns < 100);
+        children.retain_mut(|(reply, wake)| {
+            let count = wake.0.swap(0, Relaxed);
+            if count == 0 {
+                return true;
+            }
+            wakes += count;
+            polls += 1;
+            let waker = wake.clone().into();
+            match reply
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(&waker))
+            {
+                Poll::Pending => true,
+                Poll::Ready(result) => {
+                    result.unwrap();
+                    false
+                }
+            }
+        });
+    }
+    d.turn(&mut cx(), 0, &h).unwrap();
+    turns += 1;
+    let frames = d.wire.io.frames();
+    assert_eq!(frames.len(), 300);
+    for id in (1..200).step_by(2) {
+        let reply: Vec<_> = frames.iter().copied().filter(|f| f.2 == id).collect();
+        assert_eq!(
+            reply,
+            [
+                (1, 4, id, head.as_slice()),
+                (0, 0, id, &[7; 64]),
+                (0, 1, id, &[])
+            ]
+        );
+    }
+    assert_eq!((polls, wakes), (200, 100));
+    if ends == 0 {
+        let signals = d.budget.signals.load(Relaxed);
+        let locks = d.budget.locks.load(Relaxed);
+        eprintln!("100 replies: writes={} driver_turns={turns} child_polls={polls} child_wakes={wakes} driver_wakes={} driver_signals={signals} mailbox_locks={locks} payload_boxes=200", d.wire.io.writes, driver.0.load(Relaxed));
+        assert_eq!((d.wire.io.writes, turns), (10, 61));
+        assert!(signals <= 11 && locks <= 1300);
+    }
+    assert_eq!(d.budget.output.load(Relaxed), 0);
+    assert_eq!(d.budget.used.load(Relaxed), BASE);
+    drop(d);
+    assert_eq!(server.0.load(Relaxed), 0);
+}
+
+#[test]
+fn reset_middle_or_fail_flush_preserves_first_receipt() {
+    for fail in [false, true] {
+        let (rt, mut d, first, server) = replay(5);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = Arc::new(move |x| {
+            tx.send(x).unwrap();
+            async { Ok(()) }
+        });
+        let mut owners = vec![first];
+        for id in [3, 5] {
+            d.wire.io.frame(1, 5, id, GET);
+            d.turn(&mut cx(), 0, &h).unwrap();
+            join(&rt, &mut d);
+            owners.push(rx.try_recv().unwrap());
+        }
+        owners.iter_mut().for_each(accept);
+        let mut receipts: Vec<_> = owners
+            .iter()
+            .map(|x| Box::pin(x.send(false, true, &[])))
+            .collect();
+        for r in &mut receipts {
+            assert!(r.as_mut().poll(&mut cx()).is_pending());
+        }
+        d.wire.io.write = 3 * 9 + 1 + 5;
+        d.turn(&mut cx(), 0, &h).unwrap();
+        let first = d.wire.io.frames()[0].2;
+        let suffix = d.wire.codec.pending().to_vec();
+        assert_eq!(suffix.len(), 2 * d.wire.io.write);
+        let middle = u32::from_be_bytes(suffix[5..9].try_into().unwrap());
+        assert_ne!(first, middle);
+        for (id, r) in [1, 3, 5].into_iter().zip(&mut receipts) {
+            assert_eq!(
+                r.as_mut().poll(&mut cx()),
+                if id == first {
+                    Poll::Ready(Ok(()))
+                } else {
+                    Poll::Pending
+                }
+            );
+        }
+        d.wire.io.write = 0;
+        if !fail {
+            d.wire.io.frame(3, 0, middle, &8u32.to_be_bytes());
+        }
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(d.wire.codec.pending(), suffix);
+        d.wire.io.write = PAGE;
+        d.wire.io.fail_flush = fail;
+        let result = d.turn(&mut cx(), 0, &h);
+        assert_eq!(&d.wire.io.out[33..], suffix);
+        let budget = d.budget.clone();
+        let driver = if fail {
+            assert_eq!(result, Err(Error::Cancel));
+            assert!(d.wire.flushed < d.wire.selected);
+            drop(d);
+            None
+        } else {
+            result.unwrap();
+            Some(d)
+        };
+        for (id, mut r) in [1, 3, 5].into_iter().zip(receipts) {
+            if id != first {
+                assert_eq!(
+                    r.as_mut().poll(&mut cx()),
+                    Poll::Ready(if fail || id == middle {
+                        Err(())
+                    } else {
+                        Ok(())
+                    })
+                );
+            }
+        }
+        drop(owners);
+        assert_eq!(budget.output.load(Relaxed), 0);
+        drop((driver, budget));
+        assert_eq!(server.0.load(Relaxed), 0);
+    }
+}
+
+#[test]
+fn active_and_terminal_pieces_share_the_same_32k_limit() {
+    let (_rt, mut d, mut x, _) = replay(0);
+    x.started = true;
+    let data = [1; PAGE];
+    let h = Arc::new(hang);
+    for _ in 0..2 {
+        assert_eq!(
+            std::pin::pin!(x.send(false, false, &data)).poll(&mut cx()),
+            Poll::Ready(Ok(()))
+        );
+    }
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let mut last = Box::pin(x.send(false, true, &data));
+    assert!(last.as_mut().poll(&mut cx()).is_pending());
+    assert_eq!(d.budget.output.load(Relaxed), 32768);
+    d.wire.io.frame(8, 0, 1, &(PAGE as u32).to_be_bytes());
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert!(last.as_mut().poll(&mut cx()).is_pending());
+    assert_eq!(d.budget.output.load(Relaxed), 32768);
+    drop(last);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert_eq!(d.budget.output.load(Relaxed), 0);
+}
+
+#[test]
+fn owned_data_keeps_the_exact_suffix_through_short_writes_and_reset() {
+    for reset in [false, true] {
+        let (_rt, mut d, mut x, _) = replay(PAGE as u32);
+        x.started = true;
+        let bytes: Vec<_> = (0..PAGE).map(|n| n as u8).collect();
+        let ptr = bytes.as_ptr();
+        let mut end = std::pin::pin!(x.body(Piece::Keep(bytes.into()), true));
+        assert!(end.as_mut().poll(&mut cx()).is_pending());
+        let h = Arc::new(hang);
+        let mut sent = 0;
+        for n in [0, 4, 0, 137, 0, 8192] {
+            d.wire.io.write = n;
+            d.turn(&mut cx(), 0, &h).unwrap();
+            sent += n;
+            let (cmd, pos) = d.wire.payload.as_ref().unwrap();
+            assert_eq!(cmd.bytes.as_ptr(), ptr);
+            assert_eq!(*pos, sent.saturating_sub(9));
+            assert_eq!(d.wire.pending(), PAGE + 9 - sent);
+            assert_eq!(d.budget.output.load(Relaxed), PAGE);
+            assert!(end.as_mut().poll(&mut cx()).is_pending());
+        }
+        if reset {
+            d.wire.io.frame(3, 0, 1, &8u32.to_be_bytes());
+        }
+        d.wire.io.write = PAGE;
+        d.wire.io.flush = false;
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(d.budget.output.load(Relaxed), 0);
+        let expected: Vec<_> = (0..PAGE).map(|n| n as u8).collect();
+        assert_eq!(d.wire.io.frames(), [(0, 1, 1, &expected[..])]);
+        if !reset {
+            assert!(end.as_mut().poll(&mut cx()).is_pending());
+            d.wire.io.flush = true;
+            d.turn(&mut cx(), 0, &h).unwrap();
+        }
+        assert_eq!(
+            end.as_mut().poll(&mut cx()),
+            Poll::Ready(if reset { Err(()) } else { Ok(()) })
+        );
+    }
+}
+
+#[test]
+fn serial_response_counts() {
+    for size in [64, MIB] {
+        let (_rt, mut d, mut x, server) = replay(MIB as u32);
+        let data: Vec<_> = (0..size).map(|i| (i % 251) as u8).collect();
+        let head = block(Some((Status::OK, Some(size as u64))), &Headers::new()).unwrap();
+        // Count only response publication through receipt, not setup or retirement.
+        let before = d.budget.locks.load(Relaxed);
+        let signals = d.budget.signals.load(Relaxed);
+        x.started = true;
+        let mut response = Box::pin(async {
+            x.send(true, false, &head).await?;
+            for piece in data.chunks(PAGE) {
+                x.send(false, false, piece).await?;
+            }
+            x.send(false, true, &[]).await
+        });
+        let mut waits = 0;
+        loop {
+            if let Poll::Ready(result) = response.as_mut().poll(&mut cx()) {
+                result.unwrap();
+                break;
+            }
+            waits += 1;
+            assert!(waits <= 130);
+            d.turn(&mut cx(), 0, &Arc::new(hang)).unwrap();
+        }
+        drop(response);
+        let frames = d.wire.io.frames();
+        assert_eq!(
+            (d.wire.io.writes, waits),
+            if size == 64 { (1, 1) } else { (66, 33) }
+        );
+        assert_eq!(frames[0], (1, 4, 1, head.as_slice()));
+        assert_eq!(frames.len(), size.div_ceil(PAGE) + 2);
+        for (frame, bytes) in frames[1..].iter().zip(data.chunks(PAGE)) {
+            assert_eq!(*frame, (0, 0, 1, bytes));
+        }
+        assert_eq!(*frames.last().unwrap(), (0, 1, 1, &[][..]));
+        let vectors = d.wire.io.vectors;
+        assert_eq!(vectors, size / PAGE);
+        let locks = d.budget.locks.load(Relaxed) - before;
+        let signals = d.budget.signals.load(Relaxed) - signals;
+        eprintln!(
+            "size={size} writes={} waits={waits} vectors={vectors} mailbox_locks={locks} driver_signals={signals}",
+            d.wire.io.writes
+        );
+        assert_eq!(d.budget.output.load(Relaxed), 0);
+        drop((x, d));
+        assert_eq!(server.0.load(Relaxed), 0);
+    }
+}

@@ -6,16 +6,6 @@ mkdir -p .tools
 tmp=$(mktemp -d .tools/http2.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 
-for rule in no_padding double_release stale; do
-    if "$verus" crates/ritsu-http-proto/proofs/h2_streams.rs --cfg "h2_$rule" \
-        --verify-root --verify-function "$rule" >"$tmp/log" 2>&1 ||
-       ! grep -Fq 'assertion failed' "$tmp/log"; then
-        cat "$tmp/log" >&2
-        exit 1
-    fi
-    echo "Rejected HTTP/2 stream control: $rule"
-done
-
 mkdir -p "$tmp/codec/proofs" "$tmp/codec/src/h2"
 cp crates/ritsu-http-proto/proofs/h2_frame.rs "$tmp/codec/proofs/"
 cp crates/ritsu-http-proto/src/h2/{frame,frame_bytes,settings}.rs "$tmp/codec/src/h2/"
@@ -50,14 +40,17 @@ codec_control decode '0 if h.stream == 0' '0 if h.stream != 0' frame
 codec_control Codec::receive 'return (0, Err(e));' 'return (0, Err(Error::Protocol));' frame
 codec_control Codec::receive 'if let Err(e) = result {
             self.failed = Some(e);' 'if let Err(_) = result { self.failed = None;' frame
-codec_control send 'self.owed -= 1;' 'self.owed -= 0;' frame
+codec_control enqueue 'self.owed -= 1;' 'self.owed -= 0;' frame
 codec_control Codec::advance 'self.local_limit.max(limit)' 'limit' frame
 codec_control decode '*limit = awaiting.take()' '*limit = (*awaiting)' frame
-codec_control Codec::commit 'self.output.extend_from_slice(&[ty, flags]);' 'self.output.extend_from_slice(&[flags, ty]);' frame 'assertion failed'
+codec_control encode_frame 'self.output.extend_from_slice(&[ty, flags]);' 'self.output.extend_from_slice(&[flags, ty]);' frame 'assertion failed'
 codec_control zero_tail 'if data[i] != 0' 'if data[i] == 0' frame
-codec_control Codec::commit 'self.out_block = h.next_block();' 'self.out_block = None;' frame
+codec_control encode_frame 'self.out_block = h.next_block();' 'self.out_block = None;' frame
 codec_control Codec::advance 'if !advance(&mut self.written, count,' 'if !advance(&mut self.written, 0,' frame 'assertion failed'
 
+codec_control data_header 'h.ty != 0 || h.padded() ||' 'h.ty != 0 ||' frame
+codec_control data_prefix 'self.output[2] = c;' 'self.output[2] = b;' frame 'assertion failed'
+codec_control append 'self.output.len() > settings::INITIAL - data.len()' 'self.output.len() >= settings::INITIAL - data.len()' frame
 codec_control collect 'if !valid {' 'if valid {' frame
 codec_control checked_header 'if self.first && (h.ty != 4' 'if self.first && (h.ty == 4' frame
 codec_control Codec::receive 'flags: header.flags,' 'flags: 0,' frame

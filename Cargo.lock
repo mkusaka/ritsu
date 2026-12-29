@@ -1086,6 +1086,7 @@ dependencies = [
  "ritsu-core-proto",
  "ritsu-http",
  "ritsu-http-proto",
+ "ritsu-http-replay",
  "ritsu-tls",
  "ritsu-ws",
  "tokio",
@@ -1144,6 +1145,7 @@ dependencies = [
  "proptest",
  "ritsu",
  "ritsu-http-proto",
+ "ritsu-http-replay",
 ]
 
 [[package]]
@@ -1151,6 +1153,14 @@ name = "ritsu-http-proto"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "ritsu",
+ "ritsu-http-proto",
+]
+
+[[package]]
+name = "ritsu-http-replay"
+version = "0.1.0"
+dependencies = [
  "ritsu",
  "ritsu-http-proto",
 ]

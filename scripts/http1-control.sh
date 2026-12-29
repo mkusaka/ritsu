@@ -19,6 +19,8 @@ fi
 mkdir -p "$tmp/http/proofs/support"
 cp crates/ritsu-http-proto/proofs/support/http_roundtrip.rs "$tmp/http/proofs/support/"
 cp crates/ritsu-http-proto/proofs/framing.rs "$tmp/http/proofs/"
+mkdir -p "$tmp/ritsu-http/src"
+cp crates/ritsu-http/src/{server_steps,server_input,transport_steps}.rs "$tmp/ritsu-http/src/"
 cp crates/ritsu-http-proto/src/{plain,packed,collect,declared,headers,incoming,field_line,message,parse,scan,body,extensions,outgoing}.rs "$tmp/http/src/"
 http_control() {
     local name=$1 change=$2 expected=$3
@@ -139,7 +141,7 @@ cp "$proto/src/"{plain,packed}.rs "$tmp/http/src/"
 http_parser_control() {
     local scope=(--verify-only-module "$2")
     # read_head needs the scan context. The blank-line case also exhausts the
-    # default budget searching for further errors after the required postcondition.
+    # default budget searching for further errors after the suffix invariant.
     if [[ $1 != read_head ]]; then
         scope+=(--verify-function "$1")
     elif [[ $3 == 'line.is_empty(),' ]]; then
@@ -164,7 +166,9 @@ http_parser_control next declared "s[i] != b','" "s[i] != b';'" 'assertion faile
 http_parser_control inspect collect '!is_token(key)' 'false' 'assertion failed'
 http_parser_control count_field collect '*count += 1' '*count += 0' 'postcondition not satisfied'
 
-http_parser_control read_head scan 'line.is_empty(),' 'false,' 'postcondition not satisfied'
+# Missing the blank line breaks the suffix invariant before the final postcondition.
+http_parser_control read_head scan 'line.is_empty(),' 'false,' 'invariant not satisfied at end of loop body'
+grep -Fq 'answer == walk(Ok(self.cursor(false)),input@.skip(used as int)' "$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
 http_parser_control read_head scan 'used += n;' 'used += 0;' 'assertion failed'
 http_parser_control feed scan 'self.failure = Some(error)' 'self.failure = None' 'postcondition not satisfied'
 http_parser_control step body 'if is_forbidden_trailer(name)' 'if false' 'postcondition not satisfied'

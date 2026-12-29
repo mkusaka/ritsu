@@ -7,7 +7,6 @@ use crate::{
     JoinError,
 };
 use std::{
-    collections::VecDeque,
     fmt, io,
     num::NonZeroUsize,
     sync::{Arc, Condvar, Mutex, OnceLock},
@@ -15,10 +14,13 @@ use std::{
     time::Duration,
 };
 
+#[path = "locked.rs"]
+mod locked;
 #[path = "elastic_steps.rs"]
 mod steps;
+use locked::{Next, State};
+use steps::route;
 pub(crate) use steps::Class;
-use steps::*;
 
 const MAX_THREADS: usize = 512;
 const QUEUE: usize = 1024;
@@ -167,34 +169,18 @@ struct Elastic {
     // One permit per place in the queue. A job gives its place up when a
     // thread takes it.
     places: Semaphore,
-    state: Mutex<State>,
+    state: Mutex<State<(Job, OwnedPermit)>>,
     work: Condvar,
     keep_alive: Duration,
     #[cfg(test)]
     refuse: std::sync::atomic::AtomicBool,
 }
 
-// No user code runs under this lock.
-struct State {
-    queue: VecDeque<(Job, OwnedPermit)>,
-    // Threads without a job, including those still starting.
-    idle: usize,
-    threads: usize,
-    limit: usize,
-    started: usize,
-}
-
 impl Elastic {
     fn new(limit: usize, queue: usize, keep_alive: Duration) -> Arc<Self> {
         Arc::new(Self {
             places: Semaphore::new(queue),
-            state: Mutex::new(State {
-                queue: VecDeque::new(),
-                idle: 0,
-                threads: 0,
-                limit,
-                started: 0,
-            }),
+            state: Mutex::new(State::new(limit)),
             work: Condvar::new(),
             keep_alive,
             #[cfg(test)]
@@ -223,22 +209,18 @@ impl Elastic {
 
     fn admit(self: &Arc<Self>, job: Job, place: OwnedPermit) -> io::Result<()> {
         let mut state = self.state.lock().unwrap();
-        // Every idle thread will take one of the jobs already waiting.
-        if needs_worker(state.queue.len(), state.idle, state.threads, state.limit) {
-            if let Err(error) = self.start(&mut state) {
-                // Any existing thread gets to the job eventually.
-                if state.threads == 0 {
-                    return Err(error);
-                }
-            }
-        }
-        offer_job(&mut state.queue, (job, place));
+        let result = state.admit((job, place), |id| self.start(id));
         drop(state);
+        if let Err((error, (job, place))) = result {
+            drop(place);
+            drop(job);
+            return Err(error);
+        }
         self.work.notify_one();
         Ok(())
     }
 
-    fn start(self: &Arc<Self>, state: &mut State) -> io::Result<()> {
+    fn start(self: &Arc<Self>, id: usize) -> io::Result<()> {
         #[cfg(test)]
         if self.refuse.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -246,51 +228,39 @@ impl Elastic {
         let pool = self.clone();
         // Detached. The process does not wait for it.
         thread::Builder::new()
-            .name(format!("ritsu-shared-{}", state.started))
+            .name(format!("ritsu-shared-{id}"))
             .spawn(move || pool.serve())?;
-        state.started = state.started.wrapping_add(1);
-        (state.threads, state.idle) = started_counts(state.threads, state.idle);
         Ok(())
     }
 
     fn serve(&self) {
         let mut state = self.state.lock().unwrap();
+        let mut expired = false;
         loop {
-            if let Some((job, place)) = take_job(&mut state.queue) {
-                state.idle -= 1;
-                drop(state);
-                // This can wake a submitter, through a waker of the user.
-                let _ = isolated(|| drop(place));
-                job();
-                state = self.state.lock().unwrap();
-                state.idle += 1;
-                continue;
-            }
-            if state.threads > state.limit {
-                break;
-            }
-            // Nobody notices if an idle thread leaves a little later, and many
-            // threads wait here.
-            let (next, wait) = self.work.wait_timeout(state, self.keep_alive).unwrap();
-            state = next;
-            // A job can arrive just as the wait ends. Its submitter counted on
-            // this thread.
-            if timeout_exit(wait.timed_out(), state.queue.is_empty()) {
-                break;
+            match state.next(expired) {
+                Next::Run((job, place)) => {
+                    drop(state);
+                    // Returning the place may call a submitter's waker.
+                    let _ = isolated(|| drop(place));
+                    job();
+                    state = self.state.lock().unwrap();
+                    state.returned();
+                    expired = false;
+                }
+                Next::Wait => {
+                    let (next, wait) = self.work.wait_timeout(state, self.keep_alive).unwrap();
+                    state = next;
+                    // Recheck the queue under the lock even on timeout.
+                    expired = wait.timed_out();
+                }
+                Next::Exit => return,
             }
         }
-        (state.threads, state.idle) = retired_counts(state.threads, state.idle);
     }
 
     fn limit(self: &Arc<Self>, limit: usize) {
         let mut state = self.state.lock().unwrap();
-        state.limit = limit;
-        let count = backlog(state.queue.len(), state.idle, state.threads, limit);
-        for _ in 0..count {
-            if self.start(&mut state).is_err() {
-                break;
-            }
-        }
+        state.resize(limit, |id| self.start(id));
         drop(state);
         self.work.notify_all();
     }

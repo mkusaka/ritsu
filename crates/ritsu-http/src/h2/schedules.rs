@@ -92,7 +92,7 @@ async fn schedule(seed: u64, spawner: ritsu::runtime::Spawner) {
         assert!(d.frames <= 32 && d.wire.controls.len() <= 128);
         assert!(d.tasks.len() <= N && d.queued_data() <= N * CHUNK);
         assert!(budget.output.load(Relaxed) <= MIB && budget.used.load(Relaxed) <= 16 * MIB);
-        assert!(d.wire.codec.pending().len() <= PAGE + 9);
+        assert!(d.wire.pending() <= PAGE + 9);
         if rng.chance(50) {
             yield_now().await;
         }

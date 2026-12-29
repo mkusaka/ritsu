@@ -8,9 +8,9 @@ fn main() {}
 #[path = "../src/plain.rs"]
 mod plain;
 #[path = "../src/packed.rs"]
-mod packed;
+pub(crate) mod packed;
 #[path = "../src/collect.rs"]
-mod collect;
+pub(crate) mod collect;
 #[path = "../src/declared.rs"]
 mod declared;
 #[path = "../src/field_line.rs"]
@@ -20,7 +20,7 @@ mod headers;
 #[path = "../src/message.rs"]
 mod message;
 #[path = "../src/parse.rs"]
-mod parse;
+pub(crate) mod parse;
 #[path = "../src/scan.rs"]
 mod scan;
 #[path = "../src/extensions.rs"]
@@ -32,12 +32,187 @@ mod outgoing;
 #[path = "support/http_roundtrip.rs"]
 mod http_roundtrip;
 use parse::{Limits, ParseError, Framing};
+
+// Check the server's cursor and drain loop against the actual decoder.
+mod proto {
+    pub(crate) use super::{body::{BodyDecoder, BodyEvent}, parse::ParseError};
+}
+#[path = "../../ritsu-http/src/server_steps.rs"]
+mod server_steps;
+#[path = "../../ritsu-http/src/server_input.rs"]
+mod server_input;
+#[path = "../../ritsu-http/src/transport_steps.rs"]
+mod transport_steps;
 use checked as framing;
 use headers::{Headers, InvalidHeader};
 use message::{Method, RequestHead, ResponseHead, Status, Version};
 
 use packed::{fields, name, tail, value, valid, word};
 verus! {
+// Refill only after the whole previous buffer was consumed. The first
+// slice can be the suffix of a head or a partial handler read.
+spec fn wire(buffers: Seq<&[u8]>, i: int) -> Seq<u8>
+    decreases i,
+{
+    if i <= 0 { Seq::empty() } else { wire(buffers, i-1) + buffers[i-1]@ }
+}
+
+// At any cut the handler can stop reading and leave the remainder to
+// drain. Limits may change between calls. Only positive successful reads
+// deliver bytes, including after a previously unlimited prefix.
+fn read_then_drain(body: &mut body::BodyDecoder, buffers: &[&[u8]], dst: &mut [u8],
+    limits: &[Option<u64>], budget: u64)
+    requires old(body).wf(), old(dst).len() > 0,
+{
+    let mut received = 0u64;
+    let mut i = 0usize;
+    let mut j = 0usize;
+    let mut start = 0usize;
+    let ghost mut delivered = 0int;
+    proof { body.empty_prefix(); }
+    while i < buffers.len()
+        invariant i <= buffers.len(), j <= limits.len(), body.wf(), dst.len() > 0,
+            i < buffers.len() ==> start <= buffers@[i as int].len(),
+            received == if delivered <= u64::MAX { delivered } else { u64::MAX as int },
+            i < buffers.len() ==> old(body).consumed(*body,
+                wire(buffers@, i as int) + buffers@[i as int]@.take(start as int), delivered),
+        decreases buffers.len()-i, limits.len()-j,
+    {
+        let input = buffers[i];
+        let ghost prior = *body;
+        let ghost pos = start;
+        let ghost prefix = wire(buffers@, i as int) + input@.take(pos as int);
+        if j == limits.len() {
+            let mut left = budget;
+            let result = server_input::drain_buffer(body, input, &mut start, &mut left);
+            if matches!(result, Err(_) | Ok(Some(false))) { return; }
+            proof {
+                old(body).join_prefix(prior, *body, prefix, input@.subrange(pos as int, start as int),
+                    delivered, budget-left);
+                assert(prefix + input@.subrange(pos as int, start as int) =~=
+                    wire(buffers@, i as int) + input@.take(start as int));
+            }
+            if let Ok(Some(true)) = result {
+                assert(body.done() && left <= budget);
+                return;
+            }
+            let ghost middle = *body;
+            let more = &buffers[i+1..];
+            if let Some((k, cut, balance)) = drain_history(body, more, left) {
+                proof {
+                    let a = wire(buffers@, i as int) + input@;
+                    assert(input@.take(start as int) =~= input@);
+                    let b = wire(more@, k as int) + more@[k as int]@.take(cut as int);
+                    old(body).join_prefix(middle, *body, a, b, delivered+budget-left, left-balance);
+                    assert(body.done() && balance <= budget &&
+                        old(body).consumed(*body, a+b, delivered+budget-balance));
+                }
+            }
+            return;
+        }
+        let limit = limits[j];
+        if !server_steps::account(&mut received, 0, body.remaining().unwrap_or(0), limit) { return; }
+        let Ok(piece) = server_input::take(body, input, &mut start, dst) else { return; };
+        let n = piece.unwrap_or(0) as u64;
+        if !server_steps::account(&mut received, n, body.remaining().unwrap_or(0), limit) { return; }
+        proof {
+            old(body).join_prefix(prior, *body, prefix, input@.subrange(pos as int, start as int),
+                delivered, n as int);
+            assert(prefix + input@.subrange(pos as int, start as int) =~=
+                wire(buffers@, i as int) + input@.take(start as int));
+            delivered = delivered + n;
+            assert(n > 0 && limit.is_some() ==> delivered <= limit.unwrap());
+        }
+        if piece.is_none() {
+            assert(input@.take(start as int) =~= input@);
+            i += 1;
+            start = 0;
+        } else {
+            j += 1;
+        }
+    }
+}
+
+fn drain_history(body: &mut body::BodyDecoder, buffers: &[&[u8]], budget: u64)
+    -> (result: Option<(usize, usize, u64)>)
+    requires old(body).wf(),
+    ensures match result {
+        None => true,
+        Some((i, start, left)) => i < buffers.len() && start <= buffers@[i as int].len()
+            && left <= budget && final(body).done()
+            && old(body).consumed(*final(body), wire(buffers@, i as int)
+                + buffers@[i as int]@.take(start as int), budget-left),
+    },
+{
+    let mut i = 0usize;
+    let mut left = budget;
+    proof { body.empty_prefix(); }
+    while i < buffers.len()
+        invariant i <= buffers.len(), left <= budget, body.wf(),
+            old(body).consumed(*body, wire(buffers@, i as int), budget-left),
+        decreases buffers.len()-i,
+    {
+        let mut start = 0usize;
+        let input = buffers[i];
+        let ghost before = *body;
+        let ghost prior = left;
+        let result = server_input::drain_buffer(body, input, &mut start, &mut left);
+        if matches!(result, Err(_) | Ok(Some(false))) { return None; }
+        proof {
+            assert(input@.subrange(0, start as int) =~= input@.take(start as int));
+            old(body).join_prefix(before, *body, wire(buffers@, i as int),
+                input@.take(start as int), budget-prior, prior-left);
+        }
+        if let Ok(Some(true)) = result { return Some((i, start, left)); }
+        assert(input@.take(start as int) =~= input@);
+        i += 1;
+    }
+    None
+}
+
+// Start at an arbitrary pipeline offset and rearm storage only after a
+// partial scan has used the entire suffix. The callback is deterministic.
+fn head_history<T,F:Fn(&[u8])->Result<T,ParseError> + Copy>(h: &mut scan::Head<T>,
+    mut input: Vec<u8>, mut pos: usize, fills: &[&[u8]], start: F)
+    requires old(h).wf(), old(h).failure.is_none(), pos <= input.len() <= 8192,
+        forall|s:&[u8]| call_requires(start,(s,)),
+        forall|s:&[u8],r:Result<T,ParseError>| call_ensures(start,(s,),r) ==> scan::action(start)(s@)==r,
+{
+    let ghost init = Ok(h.cursor(false));
+    let ghost mut previous = Seq::<u8>::empty();
+    let mut i = 0usize;
+    proof { reveal(scan::walk); }
+    loop
+        invariant i <= fills.len(), pos <= input.len() <= 8192, h.wf(), h.failure.is_none(),
+            h.limits == old(h).limits, h.skip_blank == old(h).skip_blank,
+            h.cursor(false).total == old(h).cursor(false).total + previous.len(),
+            scan::walk(init,previous,h.limits,h.skip_blank,scan::action(start)) == Ok(h.cursor(false)),
+            forall|s:&[u8]| call_requires(start,(s,)),
+            forall|s:&[u8],r:Result<T,ParseError>| call_ensures(start,(s,),r) ==> scan::action(start)(s@)==r,
+        decreases fills.len()-i,
+    {
+        let offered = &input[pos..];
+        let result = h.feed(offered, start);
+        assert(h.total <= old(h).limits.head_bytes);
+        let Ok((used, done)) = result else { return; };
+        proof { scan::split_head(init,previous,offered@,h.limits,h.skip_blank,scan::action(start)); }
+        transport_steps::consume(&mut pos, used, input.len());
+        if done {
+            assert(input@.skip(pos as int) =~= offered@.skip(used as int));
+            assert(h.cursor(true).total == old(h).cursor(false).total + previous.len() + used);
+            assert(scan::walk(init,previous+offered@,h.limits,h.skip_blank,scan::action(start)) == Ok(h.cursor(true)));
+            return;
+        }
+        if i == fills.len() { return; }
+        proof { previous = previous + offered@; }
+        let limit = transport_steps::refill(&mut pos, &mut input);
+        let more = fills[i];
+        if more.len() == 0 || more.len() > limit { return; }
+        input.extend_from_slice(more);
+        i += 1;
+    }
+}
+
 // Run the actual scanner and length fold on the same object. The field
 // list on the right is obtained from raw input, not from packed offsets.
 fn wire_decision<T,F:Fn(&[u8])->Result<T,ParseError>>(h:&mut scan::Head<T>, input:&[u8], start:F, legacy:bool, n:u64)
@@ -170,7 +345,7 @@ proof fn append_fields(a: Seq<u8>, b: Seq<u8>)
 }
 }
 
-mod checked {
+pub(crate) mod checked {
 use super::*;
 
 macro_rules! framing {
@@ -329,16 +504,19 @@ macro_rules! framing {
             fn accumulate($total:u64,$base:u64,$digit:u64)->(out:Option<u64>)
                 ensures out.is_some()==($total*$base+$digit<=u64::MAX),
                     out.is_some() ==> out.unwrap()==$total*$base+$digit,
+                no_unwind
             $number
 
             fn append_digit($val:u64,$ascii:u8,$r:u64)->(out:Option<u64>)
                 requires $r==10 || $r==16,
                 ensures out==bounded(extend(Some($val as nat),$ascii,$r)),
+                no_unwind
             $digit_step
 
-            pub(super) fn number($digits:&[u8],$radix:u64)->(out:Option<u64>)
+            pub(crate) fn number($digits:&[u8],$radix:u64)->(out:Option<u64>)
                 requires $radix==10 || $radix==16,
                 ensures out==if $digits.len()==0 {None}else{bounded(magnitude($digits@,$radix))},
+                no_unwind
             {
                 let mut $sum=Some(0u64);
                 let mut $pos=0usize;
@@ -423,8 +601,9 @@ macro_rules! framing {
                     else {None},
             $delimiter
 
-            pub(super) fn consistent($previous:Option<u64>,$value:u64)->(ok:bool)
+            pub(crate) fn consistent($previous:Option<u64>,$value:u64)->(ok:bool)
                 ensures ok==($previous.is_none() || $previous==Some($value)),
+                no_unwind
             $same
 
             pub(super) fn boundary($len:Option<u64>,$te:bool,$legacy:bool)->(out:Boundary)
@@ -434,9 +613,10 @@ macro_rules! framing {
                     (out==Boundary::CheckCoding)==($te && $len.is_none() && !$legacy),
             $frame
 
-            pub(super) fn is_text($byte:u8)->(ok:bool)
+            pub(crate) fn is_text($byte:u8)->(ok:bool)
                 ensures ok==($byte==9 || (32<=$byte && $byte!=127)),
                     ok ==> $byte!=10 && $byte!=13,
+                no_unwind
             $text
 
             fn digit_byte($sym:u64)->(c:u8)
@@ -523,26 +703,26 @@ pub(super) open spec fn length_line(l:BodyLength)->Seq<u8> {
 
 // Unlimited mathematical interpretation. Syntax errors and excessive
 // magnitude are distinct here, but both reject the field on the wire.
-pub(super) open spec fn symbol(b:u8)->nat {
+pub(crate) open spec fn symbol(b:u8)->nat {
     if 48<=b<=57 {(b-48) as nat}
     else if 65<=b<=70 {(b-55) as nat}
     else if 97<=b<=102 {(b-87) as nat}
     else {16nat}
 }
 
-pub(super) open spec fn extend(prior:Option<nat>,b:u8,radix:u64)->Option<nat> {
+pub(crate) open spec fn extend(prior:Option<nat>,b:u8,radix:u64)->Option<nat> {
     if prior.is_none() || symbol(b)>=radix {None}
     else {Some(prior.unwrap()*(radix as nat)+symbol(b))}
 }
 
-pub(super) open spec fn magnitude(bytes:Seq<u8>,radix:u64)->Option<nat>
+pub(crate) open spec fn magnitude(bytes:Seq<u8>,radix:u64)->Option<nat>
     decreases bytes.len(),
 {
     if bytes.len()==0 {Some(0nat)}
     else {extend(magnitude(bytes.drop_last(),radix),bytes.last(),radix)}
 }
 
-pub(super) open spec fn bounded(x:Option<nat>)->Option<u64> {
+pub(crate) open spec fn bounded(x:Option<nat>)->Option<u64> {
     if x.is_some() && x.unwrap()<=u64::MAX {Some(x.unwrap() as u64)}
     else {None}
 }
@@ -845,7 +1025,7 @@ fn coding_list(tokens:&[(bool,bool)])->(result:Coding)
     state
 }
 
-pub(super) open spec fn field_number(field:Seq<u8>)->Option<u64> {
+pub(crate) open spec fn field_number(field:Seq<u8>)->Option<u64> {
     if field.len()==0 {None} else {bounded(magnitude(field,10))}
 }
 

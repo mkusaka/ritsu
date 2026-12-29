@@ -22,7 +22,8 @@ pub(crate) struct Utf8 {
 verus! {
 impl Utf8 {
     pub closed spec fn pending(&self) -> Seq<u8> { self.tail@.take(self.len as int) }
-    pub closed spec fn wf(&self) -> bool { self.len <= 3 && lemma::tail(self.pending()) }
+    pub closed spec fn fits(&self) -> bool { self.len <= 3 }
+    pub open spec fn wf(&self) -> bool { self.fits() && lemma::tail(self.pending()) }
     pub open spec fn held(&self, s: &String) -> Seq<u8> { encode_utf8(s@) + self.pending() }
 }
 }

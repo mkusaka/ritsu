@@ -119,7 +119,8 @@ and [h2's shared stream state](https://github.com/hyperium/h2/blob/39a3c7c3fc511
   work per turn too. Process buffered resets before launching that batch's children.
   A blocked writer must not prevent reading WINDOW_UPDATE or a deadline firing.
 - Receive credit starts at 65,535 per stream, raise the connection from 65,535
-  to 1 MiB by WINDOW_UPDATE against reserved buffer space. Debit full DATA
+  to 1 MiB by WINDOW_UPDATE. Reserve before retaining DATA or end the
+  connection under [memory pressure](http2-api.md#connection-memory). Debit full DATA
   payload including padding. Return padding immediately and body bytes only
   on consumption/discard, connection only after stream close. Coalesce at half
   window or turn end when low; flush smaller releases before stalling. Never
@@ -272,8 +273,16 @@ END_HEADERS. Reserve a control slot before reading and commit actions in order.
 Use `consume` with cumulative body offsets, not deltas. Padding and discarded
 bytes become pending immediately. `grant` moves pending credit into the wire
 window only at output selection. On terminal closure discard unread content
-and return connection credit only. Reserve the 1 MiB connection capacity before
-selecting the initial grant. Outgoing DATA is unpadded. Call `queue` before
+and return connection credit only. The experimental driver keeps the 1 MiB
+window but charges each page before allocation. If a charge fails, discard
+that delivery and reset the stream. CANCEL ([RFC 9113 §7](https://www.rfc-editor.org/rfc/rfc9113#section-7))
+means the stream is no longer needed; REFUSED_STREAM would wrongly promise
+that processing never started. Charge the discard and later DATA on the
+retired ID to the tiny-frame budget. The reset also needs a local reset token
+(64/s) and one of 128 control slots. Exhausting any limit is a connection
+error. This does not reduce windows retroactively.
+
+Outgoing DATA is unpadded. Call `queue` before
 enqueueing, `writable` to plan, `commit` exactly once at irrevocable selection
 (including empty END_STREAM), never on short writes. Response field order,
 retained storage, tasks, preface/partial-frame and idle timers belong to the
@@ -287,11 +296,11 @@ two buffers), HPACK heap storage, decoded fields, endpoints and queued payloads.
 at integration. Run `cargo test -p ritsu-http-proto --lib h2::streams` for
 bounded generated histories, rate boundaries, ordered settings and late frames.
 [Verus](../crates/ritsu-http-proto/proofs/h2_streams.rs) checks the production
-scalar transitions: monotone ID claims and terminal halves, key matching,
-GOAWAY minimum, signed adjustment, paired send debit, receive charge including
-padding, cumulative release and grant. `scripts/http2-control.sh` checks three
-wrong rules. Map operations, calling the transitions in order, codec coupling,
-clock, field validation and queue accounting are tested, not proved.
+stream table, commands and frame dispatcher. The [stream proof](http2-proof.md)
+links retirement, credit and window accounting, GOAWAY cuts and frame costs to
+those calls. `scripts/streams-control.sh` rejects 38 production mutations and five
+false claims. The codec and field contracts, monotone clock and owner discipline
+remain boundaries.
 The [instrumented frame split comparison](https://github.com/mkusaka/ritsu/actions/runs/52475036502)
 completed 20,173,136 executions in 1,201 seconds, adding 1,347 corpus units.
 This checks split equivalence, not RFC conformance or a coverage percentage.
@@ -311,7 +320,7 @@ Test exactly at the limit, one beyond, and refill with a virtual clock.
 | HPACK expansion | 4096-byte dynamic table; 100 fields, 8 KiB per name+value, 64 KiB decoded head, 8 KiB trailers, count name+value+32 per occurrence; 10 octets per integer | Repeat one large indexed field, overflow a length, split Huffman padding. Bound before copy; close on budget rather than skip compressed bytes and reuse context |
 | PING | One request after nonempty response DATA uses the shared tiny budget; otherwise 16/s including ACKs; no reply to ACK | Echo 8 bytes once per request, then flood ACKs; output stays bounded |
 | SETTINGS | 8 frames/s including ACKs, 32 entries/frame including repeats, 10 s for our ACK | Toggle initial window, send unknown duplicates and withhold ACK. Check ordered changes, one ACK per non-ACK, SETTINGS_TIMEOUT |
-| Tiny control bursts | 4096 empty non-final DATA, empty DATA on closed streams, GOAWAY, unknown frames or sub-256-byte window grants/s combined | Flood one-byte grants beside a large download. Bound turns and close on excess without building a queue of DATA frames |
+| Tiny control bursts | 4096 empty non-final DATA, storage failures, any DATA on closed streams, GOAWAY, unknown frames or sub-256-byte window grants/s combined | Flood one-byte grants beside a large download. Bound turns and close on excess without building a queue of DATA frames |
 | Slow windows or TCP | 64 KiB queued response/stream, 1 MiB total, 128 pending control frames. 30 s without write progress or below 240 B/s after 30 s grace | Freeze one stream then trickle single-byte grants; sibling finishes, stalled stream cancels. Freeze connection credit or socket: close within bound |
 | Dependency trees | Zero dependency nodes. 256 priority frames/s, counting each field block for a closed stream or after `stop` as one; at most 100 active plus idle prioritized IDs combined | Reparent idle IDs, repeat updates, open a previously idle ID. No tree walk; 101st distinct combined ID via update gives PROTOCOL_ERROR |
 
@@ -325,8 +334,8 @@ Keep H1's 1 MiB default request content limit, 30 s body stall and rate rule,
 60 s idle without requests, 10 s preface/partial frame and 1024 connections.
 Add 5 min absolute stream lifetime and 128 tasks per connection including
 children. Charge actual retained capacities, not slice lengths, against 16 MiB
-protocol storage per connection and 512 MiB per server, with control and receive
-reserves first. Reserve space for partially filled pages and one field block;
+protocol storage per connection and by default 512 MiB per server, with control
+and decode reserves first. Charge partially filled pages at full capacity;
 if a head cannot be retained, finish bounded decoding and refuse before dispatch.
 Refuse new work under pressure, never revoke advertised credit.
 These are ceilings, not eager allocations or bounds on application heap, TLS or
@@ -417,6 +426,9 @@ passed on macOS arm64 (27 passed, one ignored listener for h2spec). The
 on both loopback TCP and ritsu-tls with ALPN `h2`, plus two TLS-only cases.
 It drives the private driver with a simulated clock on Linux and macOS. The
 30 s wall timeout guards each case; it is not a performance assertion.
+For D4 and D5 the fixture holds writes and flushes pending after the first
+stall. A small socket buffer alone can drain while the peer sends more input.
+Reads still go through TCP or TLS.
 
 | Cases | Observed result |
 | --- | --- |

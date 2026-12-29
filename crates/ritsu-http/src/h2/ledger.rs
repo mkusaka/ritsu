@@ -1,0 +1,144 @@
+//! One reservation's contributions. Do not read three shared counters as
+//! one snapshot: other connections and streams can reserve between steps.
+use std::collections::VecDeque;
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) const MIB: usize = 1_048_576;
+
+#[cfg_attr(verus_only, verus_spec(r => ensures
+    r.is_some() == (used + n <= limit), r.is_some() ==> r.unwrap() == used + n,
+))]
+pub(super) fn add(used: usize, n: usize, limit: usize) -> Option<usize> {
+    let total = used.checked_add(n)?;
+    if total <= limit {
+        Some(total)
+    } else {
+        None
+    }
+}
+
+#[cfg(verus_only)]
+verus! {
+// Net contribution of this caller's successful atomic operations, not a load.
+pub(super) uninterp spec fn net<C>(c: C) -> int;
+pub(super) uninterp spec fn charges<C>(c: C) -> Seq<(usize, usize)>;
+pub(super) uninterp spec fn refunds<C>(c: C) -> Seq<usize>;
+pub(super) open spec fn transaction<C>(a: C, b: C, limit: usize, n: usize, held: bool) -> bool {
+    if held {
+        charges(b) == charges(a).push((limit, n)) && refunds(b) == refunds(a)
+    } else {
+        (charges(b) == charges(a) && refunds(b) == refunds(a)) ||
+        (charges(b) == charges(a).push((limit, n)) && refunds(b) == refunds(a).push(n))
+    }
+}
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) trait Counter: Sized {
+    #[cfg_attr(verus_only, verus_spec(ok => ensures
+        net(*final(self)) == net(*old(self)) + if ok { n as int } else { 0 },
+        charges(*final(self)) == if ok { charges(*old(self)).push((limit, n)) } else { charges(*old(self)) },
+        refunds(*final(self)) == refunds(*old(self)),
+    ))]
+    fn claim(&mut self, n: usize, limit: usize) -> bool;
+
+    #[cfg_attr(verus_only, verus_spec(requires n <= net(*old(self)), ensures
+        net(*final(self)) == net(*old(self)) - n,
+        charges(*final(self)) == charges(*old(self)), refunds(*final(self)) == refunds(*old(self)).push(n),
+    ))]
+    fn release(&mut self, n: usize);
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) struct Amount {
+    pub(super) n: usize,
+    pub(super) output: bool,
+}
+
+#[cfg_attr(verus_only, verus_spec(r =>
+    requires 0 <= net(*old(server)), 0 <= net(*old(used)), 0 <= net(*old(queued)),
+    ensures r.is_some() ==> r.unwrap() == (Amount { n, output }),
+    transaction(*old(server), *final(server), limit, n, r.is_some()),
+    transaction(*old(used), *final(used), 16777216, n, r.is_some()),
+    transaction(*old(queued), *final(queued), 1048576, n, r.is_some() && output),
+    net(*final(server)) == net(*old(server)) + if r.is_some() { n as int } else { 0 },
+    net(*final(used)) == net(*old(used)) + if r.is_some() { n as int } else { 0 },
+    net(*final(queued)) == net(*old(queued)) + if r.is_some() && output { n as int } else { 0 },
+))]
+pub(super) fn reserve<C: Counter>(
+    server: &mut C,
+    used: &mut C,
+    queued: &mut C,
+    limit: usize,
+    n: usize,
+    output: bool,
+) -> Option<Amount> {
+    if !server.claim(n, limit) {
+        return None;
+    }
+    if !used.claim(n, 16 * MIB) {
+        server.release(n);
+        return None;
+    }
+    let mut amount = Amount { n, output: false };
+    if output && !queued.claim(n, MIB) {
+        shrink(server, used, queued, &mut amount, 0);
+        return None;
+    }
+    amount.output = output;
+    Some(amount)
+}
+
+#[cfg_attr(verus_only, verus_spec(
+    requires n <= old(amount).n,
+        old(amount).n <= net(*old(server)), old(amount).n <= net(*old(used)),
+        old(amount).output ==> old(amount).n <= net(*old(queued)),
+    ensures final(amount).n == n, final(amount).output == old(amount).output,
+        charges(*final(server)) == charges(*old(server)), charges(*final(used)) == charges(*old(used)),
+        charges(*final(queued)) == charges(*old(queued)),
+        refunds(*final(server)) == refunds(*old(server)).push((old(amount).n - n) as usize),
+        refunds(*final(used)) == refunds(*old(used)).push((old(amount).n - n) as usize),
+        refunds(*final(queued)) == if old(amount).output {
+            refunds(*old(queued)).push((old(amount).n - n) as usize)
+        } else { refunds(*old(queued)) },
+        net(*final(server)) + old(amount).n == net(*old(server)) + n,
+        net(*final(used)) + old(amount).n == net(*old(used)) + n,
+        net(*final(queued)) == net(*old(queued)) - if old(amount).output { old(amount).n - n } else { 0 },
+))]
+pub(super) fn shrink<C: Counter>(
+    server: &mut C,
+    used: &mut C,
+    queued: &mut C,
+    amount: &mut Amount,
+    n: usize,
+) {
+    let delta = amount.n - n;
+    amount.n = n;
+    used.release(delta);
+    server.release(delta);
+    if amount.output {
+        queued.release(delta);
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(
+    requires len <= old(buf).len(),
+    ensures final(buf)@ == replacement@,
+        final(pages)@.len() == old(pages)@.len() + 1,
+        final(pages)@.drop_last() == old(pages)@,
+        final(pages)@.last().0@ == old(buf)@.take(len as int),
+        final(pages)@.last().1 == charge,
+))]
+pub(super) fn install<T>(
+    pages: &mut VecDeque<(Vec<u8>, T)>,
+    buf: &mut Vec<u8>,
+    mut replacement: Vec<u8>,
+    len: usize,
+    charge: T,
+) {
+    std::mem::swap(buf, &mut replacement);
+    replacement.truncate(len);
+    pages.push_back((replacement, charge));
+}

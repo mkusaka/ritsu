@@ -10,7 +10,8 @@ trap 'rm -rf "$tmp"' EXIT
 hpack=crates/ritsu-http-proto
 mkdir -p "$tmp/http/src/h2/hpack"
 mkdir -p "$tmp/http/proofs/specs"
-cp "$hpack/proofs/specs/hpack_bits.rs" "$tmp/http/proofs/specs/"
+cp "$hpack/proofs/specs/"{hpack_bits,hpack_round_trip}.rs "$tmp/http/proofs/specs/"
+cp "$hpack/src/packed.rs" "$tmp/http/src/"
 cp "$hpack/proofs/hpack.rs" "$tmp/http/proofs/"
 cp "$hpack/src/h2/hpack/"{bounds,bits,decode,encode}.rs "$tmp/http/src/h2/hpack/"
 hpack_control() {
@@ -48,4 +49,12 @@ hpack_control fields 's/let never = tag \& 0xf0 == 0x10;/let never = false;/' 'a
 hpack_control encode 's/field.sensitive || protect/protect/' 'precondition not satisfied' encode
 hpack_control emit 's/if !never \&\& value/if value/' 'assertion failed' encode
 hpack_control prefix 's/rest >>= 7/rest >>= 6/' 'invariant not satisfied' encode
-echo 'Rejected HPACK index, lookup, accounting, sensitivity, eviction, integer, resize, padding, EOS, failure, block limit, progress, instruction and encoding errors.'
+# A successful history alone would still allow these spurious failures.
+hpack_control block 's/let result = self.fields(block, input, fixed, tree);/let result = if self.used != 0 { Err(Error::Limit) } else { self.fields(block, input, fixed, tree) };/' 'postcondition not satisfied' decode
+hpack_control fields 's/if fields.len() >= 100 || left < 32/if fields.len() >= 99 || left < 32/' 'postcondition not satisfied' decode
+hpack_control string 's/let len = number(input, 127)?;/let len = number(input, 127)?; if len == 127 { return Err(Error::Limit); }/' 'postcondition not satisfied' decode
+hpack_control encode 's/let mut out = Vec::new();/if used == 8192 { return Err(Error::Limit); } let mut out = Vec::new();/' 'postcondition not satisfied' encode
+hpack_control protect 's/matches_name(name, b"cookie")/false/' 'postcondition not satisfied' encode
+hpack_control encode 's/field.sensitive || protect(\&field.name)/field.sensitive/' 'precondition not satisfied' encode
+hpack_control prefix 's/out.push(tag | mask);/out.push(mask);/' 'invariant not satisfied' encode
+echo 'Rejected HPACK index, lookup, accounting, sensitivity, eviction, integer, resize, padding, EOS, failure, block limit, progress, instruction, encoding and round-trip errors.'

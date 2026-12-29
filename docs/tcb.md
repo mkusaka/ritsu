@@ -12,6 +12,8 @@ logic or generated code. Inspect safety comments on every change.
 | macOS [kqueue owner](../crates/ritsu/src/io/kqueue.rs) | A registered descriptor stays open until its filters are deleted. User data is an integer token. | Native tests cover edges, closure, duplicate numbers and drop. The kernel removes filters of a closed descriptor. Edge delivery and rustix are trusted. No proof covers the filter calls. |
 | Linux [ring owner](uring.md) | Single-shot SQEs reference initialized, immobile storage. Data stays live until a terminal witness. The drain NOP has no user pointers. | Slot proofs and synthetic fixtures rely on io-uring, Linux ABI semantics and correct generation mapping. A lost witness can retain storage indefinitely. |
 
+[The disconnected window](blocking-proof.md#recovery-after-disconnection) records the current iterator's observations in ghost state. `None` does not certify an empty kernel queue. The data callback finishes the claimed flight and the drain callback disposes of its pair once. `drain_window_keeps_confirmation_and_dispatches_later_data_first` and `failed_drain_cannot_claim_slot_255_or_recycle_a_new_loan` exercise these Linux adapters.
+
 ## External assumptions
 
 - Rust type checking, standard library synchronization, panic behavior,
@@ -76,6 +78,22 @@ randomized traces against slices and a table of optional values, including
 partial drains and reacquisition. This samples the assumptions; it cannot
 establish std's implementation or the soundness of the verifier.
 
+### Experimental HTTP/3 field sections
+
+The [receiver proof](../crates/ritsu-http-proto/proofs/h3_fields.rs) is generic
+in two synchronous, deterministic, non-unwinding operations (`Sections`).
+Their results are uninterpreted, not assumed to be successful. The concrete
+`Wire` implementation is checked by review and [tests](../crates/ritsu-http-proto/tests/h3_fields.rs),
+not by the trait contract. `decode` selects the head or trailer budget and
+calls [static QPACK](qpack-proof.md). Its Huffman reader is the verified
+[HPACK bit loop](hpack-proof.md); the concrete tree, wrapper selection and
+error translation are tested. `project` uses the shared token, method, host, target,
+trailer and header checks and constructs the HTTP types, including joining
+Cookie and preserving the declared length and sensitivity. These conversions,
+std collection growth and drops are outside the non-unwinding proof. The
+`h3_request` corpus compares the result to the HTTP/2 receiver on the same
+lists. No clock, transport or user callback runs in the field layer.
+
 ### HTTP/2 vector reservation
 
 [The frame proof](http2-frame-proof.md) supplies a standard-library
@@ -87,6 +105,48 @@ about capacity, allocation success or timing. The codec uses it only for
 stored header across reservation; `frame_storage_and_wire_limits` checks
 outgoing size and `discard_and_rejection_do_not_reserve_payload` checks
 that skipped and rejected frames do not grow storage.
+
+### HTTP/2 driver replay
+
+[Output](http2-output-proof.md) uses the public codec operations on normal
+return: `Batch` must expose the exact pending prefix, advance by the stated
+count and append the nine-byte header and indicated body (header alone for
+chained DATA). See the [codec proof](http2-frame-proof.md); its adapter and
+reservation preconditions are not verified here. `Payload` borrows immutable
+command bytes. `Transport` accepts exactly the reported prefix of the two
+slices, none on Pending or error, and reports successful local flushes
+truthfully. A terminal transport error precludes replay even if a lower layer
+buffered data. `owned_data_keeps_the_exact_suffix_through_short_writes_and_reset`,
+`interrupted_write_and_short_final_goaway_keep_the_exact_suffix` and
+`receipt_trace_matches_flushed_prefix` exercise these boundaries.
+
+The output ledger counts successful additions and subtractions by this
+owner, not simultaneous observations of three atomics. `Counter` relies on
+`try_update` installing just the successful checked total and `fetch_sub`
+subtracting once on the same account. `concurrent_growth_cannot_overbook`,
+`d3_charge_one_hundred_full_heads_and_refuse_at_both_limits` and
+`split_data_moves_the_read_page_and_preserves_the_next_frame` exercise
+those assumptions. Rust ownership, final Arc release, non-leaked futures,
+normal destructor calls and the bound on retained header capacity are not
+proved by the ledger.
+
+`Flow` records successful `Streams::commit` and nonzero `grant_coalesced`
+operations with their real keys and counts. Its adapter, command flags and
+`Key::id` mapping must be faithful. The driver must supply a live command,
+an admissible length and room for the frame. The split-window, half-window
+and empty-finish replays check examples; the stream contracts below do not
+establish these driver preconditions.
+
+### HTTP/2 stream allocation and codec boundaries
+
+The [stream root](../crates/ritsu-http-proto/proofs/h2_streams.rs) supplies the
+missing std specification for `Vec::reserve_exact`: for the bounded requests
+here (length plus additional at most 65,536), successful allocation preserves
+the element sequence. No capacity or allocator behavior is inferred. See
+`cancel_during_trailers_releases_padded_data_once` (fragment growth and live
+entries) and `priority_ids_and_active_bound` (idle reservation). The frame
+and field adapters supply values, not verified implementations of those
+codecs. See [stream contracts](http2-proof.md).
 
 ### Recent ownership and service boundaries
 

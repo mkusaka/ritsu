@@ -3,7 +3,10 @@ use super::bounds::{append, insert, integer, lookup, updates, Field};
 #[cfg(verus_only)]
 use super::bounds::{cost, parsed, size};
 #[cfg(verus_only)]
-use super::{change, history, instruction};
+use super::{
+    change, history, instruction,
+    round_trip::{advance, needed, ready, start, track},
+};
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
@@ -22,7 +25,7 @@ pub enum Block {
 #[cfg_attr(verus_only, verus_verify)]
 impl Block {
     #[cfg_attr(verus_only, verus_spec(n => ensures n == budget(self)))]
-    pub(super) fn limit(self) -> usize {
+    pub(crate) fn limit(self) -> usize {
         match self {
             Self::Head => 65536,
             Self::Trailers => 8192,
@@ -48,6 +51,11 @@ verus! {
 
     pub(super) open spec fn valid(d: Decoder) -> bool {
         d.used == size(d.entries@) && d.used <= d.limit <= 4096
+    }
+
+    pub(super) open spec fn unchanged(d: Decoder, before: Decoder) -> bool {
+        d.entries@ == before.entries@ && d.used == before.used && d.limit == before.limit &&
+            d.failure == before.failure
     }
 
     #[verifier::opaque]
@@ -90,6 +98,8 @@ impl Decoder {
         requires valid(*old(self)),
         ensures valid(*final(self)),
             old(self).failure.is_some() ==> *final(self) == *old(self) && r == Err(old(self).failure.unwrap()),
+            old(self).failure.is_none() && needed(*fixed, block, input@) ==>
+                r.is_ok() && unchanged(*final(self), *old(self)) && track(*fixed, block, input@, r.unwrap()@, Seq::empty()),
             match r {
                 Ok(v) => final(self).failure.is_none() && input.len() <= 65536 && bounded(v@, block) &&
                     history(*old(self), input@, *fixed, *tree, block, v@, Seq::empty(), final(self).entries@, final(self).limit),
@@ -116,6 +126,8 @@ impl Decoder {
     #[cfg_attr(verus_only, verus_spec(r =>
         requires valid(*old(self)),
         ensures valid(*final(self)), final(self).failure == old(self).failure,
+            needed(*fixed, block, input@) ==> r.is_ok() && unchanged(*final(self), *old(self)) &&
+                track(*fixed, block, input@, r.unwrap()@, Seq::empty()),
             r.is_ok() ==> input.len() <= 65536 && bounded(r.unwrap()@, block) &&
                 history(*old(self), input@, *fixed, *tree, block, r.unwrap()@, Seq::empty(), final(self).entries@, final(self).limit),
     ))]
@@ -126,6 +138,8 @@ impl Decoder {
         fixed: &Fixed,
         tree: &Tree,
     ) -> Result<Vec<Field>, Error> {
+        #[cfg(verus_only)]
+        proof! { start(*fixed, *tree, block, input@, self.limit); }
         if input.len() > 65536 {
             return Err(Error::Limit);
         }
@@ -137,6 +151,8 @@ impl Decoder {
         #[cfg_attr(verus_only, verus_spec(
             invariant valid(*self), self.failure == old(self).failure, wire.len() <= input.len() <= 65536,
                 used == size(fields@), bounded(fields@, block),
+                needed(*fixed, block, input@) ==>
+                    unchanged(*self, *old(self)) && track(*fixed, block, input@, fields@, wire@),
                 history(*old(self), input@, *fixed, *tree, block, fields@, wire@, self.entries@, self.limit),
             decreases wire.len(),
         ))]
@@ -147,6 +163,13 @@ impl Decoder {
                 let ghost before = self.entries@;
             }
             let tag = wire[0];
+            #[cfg(verus_only)]
+            proof! {
+                if needed(*fixed, block, input@) {
+                    ready(*fixed, *tree, block, input@, fields@, s);
+                }
+                assert((tag & 0xe0u8 == 0x20) == (32 <= tag < 64)) by (bit_vector);
+            }
             if tag & 0xe0 == 0x20 {
                 return Err(Error::Compression);
             }
@@ -162,7 +185,7 @@ impl Decoder {
             proof! {
                 assert((tag & 0xc0u8 == 0x40) == (64 <= tag < 128)) by (bit_vector);
                 assert((tag & 0xf0u8 == 0x10) == (16 <= tag < 32)) by (bit_vector);
-                assert((tag & 0xe0u8 == 0x20) == (32 <= tag < 64)) by (bit_vector);
+                assert(room == super::allowance(block, fields@));
             }
             let (name, value) = if indexed {
                 lookup(number(&mut wire, 127)?, &self.entries, fixed).ok_or(Error::Compression)?
@@ -185,6 +208,9 @@ impl Decoder {
             #[cfg(verus_only)]
             proof! {
                 assert(instruction(*fixed, *tree, before, s, room as nat, fields@.last(), wire@));
+                if needed(*fixed, block, input@) {
+                    advance(*fixed, *tree, block, input@, fields@, before, s, wire@);
+                }
                 assert forall|j: int| 0 <= j < fields.len() implies cost(#[trigger] fields@[j]) <= 8224 by {
                     if j < fields.len() - 1 {
                         assert(fields@[j] == fields@.drop_last()[j]);
@@ -217,7 +243,8 @@ impl Decoder {
 }
 
 #[cfg_attr(verus_only, verus_spec(r =>
-    ensures r.is_ok() ==> final(input).len() < old(input).len() &&
+    ensures r.is_ok() == parsed((*old(input))@, mask).is_some(),
+        r.is_ok() ==> final(input).len() < old(input).len() &&
         (*final(input))@ == (*old(input))@.skip(old(input).len() - final(input).len()) &&
         parsed((*old(input))@, mask) == Some((r.unwrap(), (old(input).len() - final(input).len()) as usize)),
 ))]
@@ -231,7 +258,8 @@ fn number(input: &mut &[u8], mask: u8) -> Result<usize, Error> {
 // proceeding to the next string, without allocating for an untrusted length.
 #[cfg_attr(verus_only, verus_spec(r =>
     requires old(input).len() <= 65536,
-    ensures r.is_ok() ==> final(input).len() < old(input).len() &&
+    ensures r.is_ok() == text(*tree, (*old(input))@, old(room)@.len()).is_some(),
+        r.is_ok() ==> final(input).len() < old(input).len() &&
         r.unwrap().0.len() + r.unwrap().1.len() == old(room).len() &&
         text(*tree, (*old(input))@, old(room)@.len()) == Some((r.unwrap().0@, (*final(input))@)),
 ))]

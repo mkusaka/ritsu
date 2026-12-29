@@ -64,6 +64,7 @@ case "${1:-all}" in
     cargo +stable nextest run --locked -p ritsu --features diagnostics --test diagnostics --test diagnostics_hooks
     cargo +stable nextest run --locked -p ritsu-core-proto --features counters,diagnostics,test-clock --test counters --test diagnostics --test test_clock
     cargo +stable nextest run --locked -p ritsu-compat --all-features
+    cargo +stable nextest run --locked -p ritsu-http-proto --features unstable-h3 --test h3_frame --test h3_fields --test corpus
     python3 scripts/h2spec.py
     # Mixed load on the new core. It ends itself if something hangs. See docs/core-soak.md.
     for spread in shortest home; do
@@ -132,6 +133,7 @@ case "${1:-all}" in
     # Links in the documentation of the crates for users
     RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo +stable doc --locked --no-deps --all-features \
         -p ritsu -p ritsu-macros -p ritsu-http-proto -p ritsu-http -p ritsu-ws -p ritsu-tls -p ritsu-compat
+    cargo +stable nextest run --locked -p ritsu-http-proto --lib --features unstable-h3 h3::qpack
     cargo +stable nextest run --locked -p ritsu --features process --test signal --test process
     cargo +stable nextest run --locked -p ritsu --features process --lib process::
     cargo +stable nextest run --locked -p ritsu --features test-clock --test test_clock --test timer_properties
@@ -272,7 +274,10 @@ case "${1:-all}" in
     python3 scripts/run-proofs.py \
       scripts/ring-control.sh scripts/http1-control.sh scripts/websocket-control.sh \
       scripts/buffer-control.sh scripts/sync-control.sh scripts/http2-control.sh \
-      scripts/channel-control.sh scripts/hpack-control.sh scripts/tls-control.sh
+      scripts/streams-control.sh scripts/channel-control.sh scripts/hpack-control.sh \
+      scripts/h3-control.sh scripts/qpack-control.sh scripts/h3-fields-control.sh \
+      scripts/timer-control.sh scripts/h2-output-control.sh scripts/blocking-control.sh \
+      scripts/tls-control.sh
     ;;
   storage-controls)
     bash crates/verus-memory/check-controls.sh
@@ -288,7 +293,7 @@ case "${1:-all}" in
       roots+=("$model")
     done
     # Source checks need no build. The runner names the production lines that changed when one fails.
-    if [[ $1 != runtime-proofs ]]; then roots+=(scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue,duty-proof,queue-proof,room-proof,token-proof,readiness-proof,children-proof,rights-proof,place-proof,closing-proof,scopes-proof}.py); fi
+    if [[ $1 != runtime-proofs ]]; then roots+=(scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue,duty-proof,queue-proof,room-proof,token-proof,readiness-proof,children-proof,rights-proof,place-proof,closing-proof,scopes-proof,http-client-proof,http-server-proof}.py); fi
     python3 scripts/run-proofs.py "${roots[@]}"
     ;;
   all)

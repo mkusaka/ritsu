@@ -9,82 +9,121 @@ use ritsu_http_proto::{
     },
     BodyLength, Headers, Method, Status,
 };
+use std::borrow::Cow;
 use std::sync::{
-    atomic::{AtomicUsize, Ordering::Relaxed},
+    atomic::{
+        AtomicBool, AtomicUsize,
+        Ordering::{Acquire, Relaxed, Release},
+    },
     Arc, Mutex,
 };
 
-pub(super) const MIB: usize = 1 << 20;
-// One connection window, two partial pages per stream, plus codec, decode and control scratch.
-const BASE: usize = 5 * MIB;
+use ledger::Counter;
+pub(super) use ledger::MIB;
+// Wire buffers, stream tables, control queue and one bounded HPACK decode.
+pub(super) const BASE: usize = 448 * 1024;
 pub(super) const HEAD: usize = 256 * 1024;
-pub(super) const CHUNK: usize = 8192;
-#[derive(Default)]
-pub(super) struct Server(pub AtomicUsize);
-impl Server {
-    fn reserve(&self, n: usize) -> bool {
-        self.0
-            .try_update(Relaxed, Relaxed, |used| {
-                (used + n <= 512 * MIB).then_some(used + n)
-            })
-            .is_ok()
+pub(crate) const CHUNK: usize = 8192;
+pub(crate) struct Server(pub AtomicUsize, pub usize);
+#[cfg(test)]
+impl Default for Server {
+    fn default() -> Self {
+        Self(AtomicUsize::new(0), 512 * MIB)
     }
 }
-pub(super) struct Budget {
+struct Tally<'a>(&'a AtomicUsize);
+impl Counter for Tally<'_> {
+    fn claim(&mut self, n: usize, limit: usize) -> bool {
+        self.0
+            .try_update(Relaxed, Relaxed, |used| ledger::add(used, n, limit))
+            .is_ok()
+    }
+    fn release(&mut self, n: usize) {
+        self.0.fetch_sub(n, Relaxed);
+    }
+}
+pub(crate) struct Budget {
     server: Arc<Server>,
     pub used: AtomicUsize,
     pub output: AtomicUsize,
     pub ready: Notify,
+    signalled: AtomicBool,
+    #[cfg(test)]
+    pub locks: AtomicUsize,
+    #[cfg(test)]
+    pub signals: AtomicUsize,
 }
 impl Budget {
     pub fn new(server: Arc<Server>) -> Option<Arc<Self>> {
-        if !server.reserve(BASE) {
+        Self::admit(server, BASE)
+    }
+    pub fn http1(server: Arc<Server>, limits: ritsu_http_proto::Limits) -> Option<Arc<Self>> {
+        // Both field arenas can double, including a 12-byte prefix per entry.
+        let fields = limits.headers.checked_add(1)?.checked_mul(24)?;
+        let buffers = limits
+            .head_bytes
+            .checked_add(limits.trailer_bytes)?
+            .checked_add(limits.chunk_line)?
+            .checked_add(fields)?;
+        let bytes = buffers
+            .checked_mul(2)?
+            .checked_add(limits.start_line)?
+            .checked_add(64 * 1024)?;
+        Self::admit(server, bytes)
+    }
+    fn admit(server: Arc<Server>, bytes: usize) -> Option<Arc<Self>> {
+        if bytes > 16 * MIB || !Tally(&server.0).claim(bytes, server.1) {
             return None;
         }
         Some(Arc::new(Self {
             server,
-            used: AtomicUsize::new(BASE),
+            used: AtomicUsize::new(bytes),
             output: AtomicUsize::new(0),
             ready: Notify::new(),
+            signalled: AtomicBool::new(false),
+            #[cfg(test)]
+            locks: AtomicUsize::new(0),
+            #[cfg(test)]
+            signals: AtomicUsize::new(0),
         }))
     }
-    pub fn reserve(self: &Arc<Self>, n: usize, output: bool) -> Option<Charge> {
-        if !self.server.reserve(n) {
-            return None;
-        }
-        let used = self.used.fetch_add(n, Relaxed);
-        let queued = if output {
-            self.output.fetch_add(n, Relaxed)
-        } else {
-            0
-        };
-        let charge = Charge {
-            budget: self.clone(),
+    pub fn begin_collect(&self) {
+        // A producer either published before this swap or owes a new signal.
+        self.signalled.swap(false, Acquire);
+    }
+    pub(crate) fn reserve(self: &Arc<Self>, n: usize, output: bool) -> Option<Charge> {
+        let amount = ledger::reserve(
+            &mut Tally(&self.server.0),
+            &mut Tally(&self.used),
+            &mut Tally(&self.output),
+            self.server.1,
             n,
             output,
-        };
-        (used + n <= 16 * MIB && (!output || queued + n <= MIB)).then_some(charge)
+        )?;
+        Some(Charge {
+            budget: self.clone(),
+            amount,
+        })
     }
 }
 impl Drop for Budget {
     fn drop(&mut self) {
-        self.server.0.fetch_sub(BASE, Relaxed);
+        Tally(&self.server.0).release(*self.used.get_mut());
     }
 }
-pub(super) struct Charge {
+pub(crate) struct Charge {
     budget: Arc<Budget>,
-    n: usize,
-    output: bool,
+    amount: ledger::Amount,
 }
 impl Charge {
     fn shrink(&mut self, n: usize) {
-        let delta = self.n - n;
-        self.n = n;
-        self.budget.used.fetch_sub(delta, Relaxed);
-        self.budget.server.0.fetch_sub(delta, Relaxed);
-        if self.output {
-            self.budget.output.fetch_sub(delta, Relaxed);
-        }
+        ledger::shrink(
+            &mut Tally(&self.budget.server.0),
+            &mut Tally(&self.budget.used),
+            &mut Tally(&self.budget.output),
+            &mut self.amount,
+            n,
+        );
     }
 }
 impl Drop for Charge {
@@ -93,48 +132,106 @@ impl Drop for Charge {
     }
 }
 
+pub(crate) enum Piece<'a> {
+    Copy(&'a [u8]),
+    Keep(Cow<'static, [u8]>),
+}
+impl AsRef<[u8]> for Piece<'_> {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::Copy(b) => b,
+            Self::Keep(b) => b,
+        }
+    }
+}
+
 pub(super) struct Command {
     pub headers: bool,
     pub end: bool,
-    pub bytes: Box<[u8]>,
-    _charge: Charge,
+    pub bytes: Cow<'static, [u8]>,
+    _charge: Option<Charge>,
 }
 impl Command {
     pub fn new(b: &Arc<Budget>, headers: bool, end: bool, data: &[u8]) -> Result<Self, ()> {
-        let charge = b.reserve(data.len(), true).ok_or(())?;
+        Self::piece(b, headers, end, Piece::Copy(data))
+    }
+    fn piece(b: &Arc<Budget>, headers: bool, end: bool, data: Piece<'_>) -> Result<Self, ()> {
+        let len = data.as_ref().len();
+        // An empty END_STREAM still needs a receipt but retains no payload.
+        let charge = if len == 0 {
+            None
+        } else {
+            Some(b.reserve(len, true).ok_or(())?)
+        };
         Ok(Self {
             headers,
             end,
-            bytes: data.into(),
+            bytes: match data {
+                Piece::Copy(b) => Cow::Owned(b.to_vec()),
+                Piece::Keep(b) => b,
+            },
             _charge: charge,
         })
     }
 }
 pub(super) struct State {
-    pages: VecDeque<Vec<u8>>,
+    pages: VecDeque<(Vec<u8>, Charge)>,
     offset: usize,
     pub through: u32,
     pub eof: bool,
     pub trailers: Option<Headers>,
+    // Keep tiny writes bounded too. Only the terminal command needs a receipt.
+    queue: [Option<Command>; 2],
+    waiting: bool,
+    active: usize,
     pub slot: Slot<Command>,
     pub returned: bool,
 }
 impl State {
+    pub fn take_command(&mut self) -> (Option<Command>, bool) {
+        let next = locked::dequeue(&mut self.queue, &mut self.slot);
+        self.active = next.as_ref().map_or(0, |c| c.bytes.len());
+        (next, std::mem::take(&mut self.waiting))
+    }
     pub fn discard(&mut self) {
         self.pages.clear();
         self.eof = true;
     }
-    pub fn push(&mut self, mut bytes: &[u8], end: bool) {
+    pub fn needs_page(&self) -> bool {
+        self.pages.back().is_none_or(|(p, _)| p.len() == PAGE)
+    }
+    pub fn install(
+        &mut self,
+        budget: &Arc<Budget>,
+        buf: &mut Vec<u8>,
+        len: usize,
+        end: bool,
+    ) -> Result<(), ()> {
+        let Some(charge) = budget.reserve(PAGE, false) else {
+            self.pages.clear();
+            return Err(());
+        };
+        ledger::install(&mut self.pages, buf, vec![0; PAGE], len, charge);
+        self.eof = end;
+        Ok(())
+    }
+    pub fn push(&mut self, budget: &Arc<Budget>, mut bytes: &[u8], end: bool) -> Result<(), ()> {
         while !bytes.is_empty() {
-            if self.pages.back().is_none_or(|p| p.len() == PAGE) {
-                self.pages.push_back(Vec::with_capacity(PAGE));
+            if self.needs_page() {
+                let Some(charge) = budget.reserve(PAGE, false) else {
+                    // Never publish a prefix copied into the previous tail before reset.
+                    self.pages.clear();
+                    return Err(());
+                };
+                self.pages.push_back((Vec::with_capacity(PAGE), charge));
             }
-            let tail = self.pages.back_mut().unwrap();
+            let (tail, _) = self.pages.back_mut().unwrap();
             let n = bytes.len().min(PAGE - tail.len());
             tail.extend(&bytes[..n]);
             bytes = &bytes[n..];
         }
         self.eof = end;
+        Ok(())
     }
     fn read(&mut self, dst: &mut [u8]) -> Result<Option<usize>, ()> {
         if matches!(self.slot, Slot::Closed) {
@@ -143,7 +240,7 @@ impl State {
         if dst.is_empty() {
             return Ok(Some(0));
         }
-        let Some(page) = self.pages.front() else {
+        let Some((page, _)) = self.pages.front() else {
             return Ok(self.eof.then_some(0));
         };
         let n = dst.len().min(page.len() - self.offset);
@@ -157,8 +254,9 @@ impl State {
         Ok(Some(n))
     }
 }
-pub(super) struct Mail {
-    pub state: Mutex<State>,
+pub(crate) struct Mail {
+    state: Mutex<State>,
+    dirty: AtomicBool,
     pub changed: Notify,
     pub budget: Arc<Budget>,
     _charge: Charge,
@@ -185,70 +283,178 @@ impl Mail {
             budget: charge.budget.clone(),
             _charge: charge,
             changed: Notify::new(),
+            dirty: AtomicBool::new(false),
             state: Mutex::new(State {
                 pages: VecDeque::new(),
                 offset: 0,
                 through: 0,
                 eof: end,
                 trailers: None,
+                queue: [None, None],
+                waiting: false,
+                active: 0,
                 slot: Slot::Empty,
                 returned,
             }),
         })
     }
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        #[cfg(test)]
+        self.budget.locks.fetch_add(1, Relaxed);
+        self.state.lock().unwrap()
+    }
+    pub fn revisit(&self) {
+        self.dirty.store(true, Release);
+    }
+    pub fn take_dirty(&self) -> bool {
+        self.dirty.load(Acquire) && self.dirty.swap(false, Acquire)
+    }
+    pub fn signal(&self) {
+        self.revisit();
+        if self.budget.signalled.swap(true, Release) {
+            return;
+        }
+        #[cfg(test)]
+        self.budget.signals.fetch_add(1, Relaxed);
+        self.budget.ready.notify_one();
+    }
     pub fn close(&self) {
         let old = {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.lock();
             s.pages.clear();
             s.trailers = None;
-            s.slot.close()
+            let State { queue, slot, .. } = &mut *s;
+            locked::close(queue, slot)
         };
         drop(old);
         self.changed.notify_one();
-        self.budget.ready.notify_one();
     }
 }
 
-pub(super) struct Endpoint {
+pub(crate) struct Endpoint {
     pub request: Request,
     pub mail: Arc<Mail>,
     pub started: bool,
 }
 impl Drop for Endpoint {
     fn drop(&mut self) {
-        self.mail.state.lock().unwrap().returned = true;
-        self.mail.budget.ready.notify_one();
+        let mut state = self.mail.lock();
+        state.returned = true;
+        let abandoned = self.started && matches!(state.slot, Slot::Empty);
+        drop(state);
+        if abandoned {
+            self.mail.close();
+        }
+        self.mail.signal();
     }
 }
 struct Pending<'a>(&'a Mail);
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
-        self.0.close()
+        self.0.close();
+        self.0.signal();
     }
 }
 impl Endpoint {
     pub async fn read(&mut self, dst: &mut [u8]) -> Result<usize, ()> {
         loop {
-            let n = self.mail.state.lock().unwrap().read(dst)?;
+            let n = self.mail.lock().read(dst)?;
             if let Some(n) = n {
-                self.mail.budget.ready.notify_one();
+                if n != 0 {
+                    self.mail.signal();
+                }
                 return Ok(n);
             }
             self.mail.changed.notified().await;
         }
     }
-    pub fn trailers(&self) -> Option<Headers> {
-        self.mail.state.lock().unwrap().trailers.clone()
+    pub async fn read_chunk(&mut self) -> Result<Vec<u8>, ()> {
+        loop {
+            {
+                let mut s = self.mail.lock();
+                if matches!(s.slot, Slot::Closed) {
+                    return Err(());
+                }
+                if let Some((mut page, charge)) = s.pages.pop_front() {
+                    let offset = std::mem::take(&mut s.offset);
+                    s.through += (page.len() - offset) as u32;
+                    drop(charge);
+                    drop(s);
+                    self.mail.signal();
+                    page.drain(..offset);
+                    return Ok(page);
+                }
+                if s.eof {
+                    return Ok(Vec::new());
+                }
+            }
+            self.mail.changed.notified().await;
+        }
     }
-    async fn send(&self, headers: bool, end: bool, data: &[u8]) -> Result<(), ()> {
+    pub fn trailers(&self) -> Option<Headers> {
+        self.mail.lock().trailers.clone()
+    }
+    pub(crate) async fn send(&self, headers: bool, end: bool, data: &[u8]) -> Result<(), ()> {
+        self.send_piece(headers, end, Piece::Copy(data)).await
+    }
+    pub(crate) async fn body(&self, data: Piece<'_>, end: bool) -> Result<(), ()> {
+        let len = data.as_ref().len();
+        if let Piece::Keep(Cow::Borrowed(bytes)) = data {
+            for (i, chunk) in bytes.chunks(PAGE).enumerate() {
+                self.send_piece(
+                    false,
+                    end && (i + 1) * PAGE >= len,
+                    Piece::Keep(Cow::Borrowed(chunk)),
+                )
+                .await?;
+            }
+        } else if len > PAGE {
+            // A single pending suffix must not pin an unbounded application allocation.
+            for (i, chunk) in data.as_ref().chunks(PAGE).enumerate() {
+                self.send(false, end && (i + 1) * PAGE >= len, chunk)
+                    .await?;
+            }
+        } else if len != 0 {
+            let piece = match data {
+                Piece::Keep(Cow::Owned(v)) if v.capacity() != len => {
+                    Piece::Keep(Cow::Owned(v.into_boxed_slice().into_vec()))
+                }
+                other => other,
+            };
+            self.send_piece(false, end, piece).await?;
+        }
+        Ok(())
+    }
+    async fn send_piece(&self, headers: bool, end: bool, data: Piece<'_>) -> Result<(), ()> {
         // Failure after a previous chunk is just as terminal as cancellation.
         let pending = Pending(&self.mail);
-        let command = Command::new(&self.mail.budget, headers, end, data)?;
-        let published = self.mail.state.lock().unwrap().slot.publish(command);
-        published.map_err(|_| ())?;
-        self.mail.budget.ready.notify_one();
         loop {
-            if self.mail.state.lock().unwrap().slot.receipt()? {
+            {
+                let mut state = self.mail.lock();
+                if !matches!(state.slot, Slot::Empty) {
+                    return Err(());
+                }
+                // Include the driver's active piece and the terminal slot in the old 32 KiB cap.
+                let queued: usize = state.queue.iter().flatten().map(|c| c.bytes.len()).sum();
+                if state.active + queued + data.as_ref().len() <= 2 * PAGE
+                    && (end || state.queue[1].is_none())
+                {
+                    let command = Command::piece(&self.mail.budget, headers, end, data)?;
+                    let State { queue, slot, .. } = &mut *state;
+                    locked::enqueue(queue, slot, command, end).map_err(|_| ())?;
+                    break;
+                }
+                state.waiting = true;
+            }
+            self.mail.changed.notified().await;
+        }
+        self.mail.signal();
+        if !end {
+            std::mem::forget(pending);
+            return Ok(());
+        }
+        loop {
+            if self.mail.lock().slot.receipt()? {
                 std::mem::forget(pending);
                 return Ok(());
             }
@@ -268,21 +474,15 @@ impl Endpoint {
         }
         // Both encoded blocks can survive an await. Count capacity, not payload length.
         let mut encoded = self.mail.budget.reserve(4 * CHUNK, false).ok_or(())?;
-        let first = block(Some((r.status, r.body.len())), &r.headers)?;
+        let first = block(Some((r.status, Some(r.body.len() as u64))), &r.headers)?;
         let last = block(None, &trailers)?;
         encoded.shrink(first.capacity() + last.capacity());
-        let body = if head { &[][..] } else { &r.body[..] };
+        let body = if head { Vec::new() } else { r.body };
         self.started = true;
         self.send(true, body.is_empty() && last.is_empty(), &first)
             .await?;
-        for (i, chunk) in body.chunks(CHUNK).enumerate() {
-            self.send(
-                false,
-                (i + 1) * CHUNK >= body.len() && last.is_empty(),
-                chunk,
-            )
+        self.body(Piece::Keep(Cow::Owned(body)), last.is_empty())
             .await?;
-        }
         if !last.is_empty() {
             self.send(true, true, &last).await?;
         }
@@ -290,7 +490,10 @@ impl Endpoint {
     }
 }
 
-fn block(status: Option<(Status, usize)>, headers: &Headers) -> Result<Vec<u8>, ()> {
+pub(crate) fn block(
+    status: Option<(Status, Option<u64>)>,
+    headers: &Headers,
+) -> Result<Vec<u8>, ()> {
     let mut fields = vec![];
     let mut left = CHUNK;
     for (name, value) in headers.iter() {
@@ -305,7 +508,7 @@ fn block(status: Option<(Status, usize)>, headers: &Headers) -> Result<Vec<u8>, 
             value: status.code().to_string().into_bytes(),
             sensitive: false,
         });
-        if !status.is_bodiless() {
+        if let Some(len) = len.filter(|_| !status.is_bodiless()) {
             fields.push(Field {
                 name: b"content-length".to_vec(),
                 value: len.to_string().into_bytes(),

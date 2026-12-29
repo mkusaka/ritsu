@@ -12,6 +12,12 @@ use std::time::{Duration, Instant};
 
 #[path = "../src/sys/alarm.rs"]
 mod alarm;
+#[path = "../src/timers.rs"]
+#[allow(dead_code)]
+mod timers;
+mod sys {
+    pub(super) use super::{sync, time};
+}
 // What it takes from its parent.
 use loom::sync;
 mod time {
@@ -20,6 +26,7 @@ mod time {
     }
 }
 
+const DAY: Duration = Duration::from_secs(86_400);
 static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
 loom::lazy_static! {
     /// Seconds since START.
@@ -68,6 +75,62 @@ fn the_alarm_never_ends_later_than_the_first_timer() {
             assert!(kernel.is_some_and(|due| due <= at(earlier)), "{kernel:?}");
         });
     }
+}
+
+/// A waiter may read the destination before the move and the source after it.
+/// The adder's update must cover that split scan.
+#[test]
+fn an_earlier_reset_moves_between_stores_during_the_scan() {
+    use std::task::Waker;
+    loom::model(|| {
+        let timers = Arc::new(timers::Timers::new(1));
+        let alarm = Arc::new(alarm::Alarm::default());
+        let kernel = Arc::new(Mutex::new(None));
+        let (old, _) = timers.add(None, at(8), Waker::noop().clone(), || ());
+        let waiter = {
+            let (timers, alarm, kernel) = (timers.clone(), alarm.clone(), kernel.clone());
+            thread::spawn(move || {
+                alarm.update(
+                    || timers.first(),
+                    |due, _| *kernel.lock().unwrap() = Some(due),
+                );
+            })
+        };
+        assert_eq!(timers.cancel(old), Some(()));
+        let (_, first) = timers.add(Some(0), at(1), Waker::noop().clone(), || ());
+        assert!(first);
+        alarm.update(
+            || timers.first(),
+            |due, _| *kernel.lock().unwrap() = Some(due),
+        );
+        waiter.join().unwrap();
+        assert_eq!(*kernel.lock().unwrap(), Some(at(1)));
+        CLOCK.store(1, SeqCst);
+        let mut batch = Vec::new();
+        timers.take_due(&mut batch, |()| {});
+        assert_eq!(batch.len(), 1);
+        assert_eq!(timers.first(), None);
+    });
+}
+
+#[test]
+fn a_long_wait_rearms_after_the_kernel_limit() {
+    loom::model(|| {
+        let day = DAY.as_secs();
+        let alarm = alarm::Alarm::default();
+        let mut requests = Vec::new();
+        for now in [0, day, 2 * day] {
+            CLOCK.store(now, SeqCst);
+            alarm.update(
+                || Some(at(2 * day + 1)),
+                |due, left| {
+                    assert_eq!(due, at(now) + left);
+                    requests.push(left.as_secs());
+                },
+            );
+        }
+        assert_eq!(requests, [day, day, 1]);
+    });
 }
 
 #[test]

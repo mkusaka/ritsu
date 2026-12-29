@@ -15,6 +15,11 @@ pub(super) struct Socket {
     /// The peer closes once it has seen the end of the output.
     ended: bool,
     reads: usize,
+    writes: usize,
+    vectors: usize,
+    fail_write: bool,
+    interrupt: bool,
+    fail_flush: bool,
 }
 impl Default for Socket {
     fn default() -> Self {
@@ -27,6 +32,11 @@ impl Default for Socket {
             flushed_bytes: 0,
             ended: false,
             reads: 0,
+            writes: 0,
+            vectors: 0,
+            fail_write: false,
+            interrupt: false,
+            fail_flush: false,
         }
     }
 }
@@ -81,6 +91,13 @@ impl PollWrite for Socket {
         _: &mut Context<'_>,
         src: &[u8],
     ) -> Poll<io::Result<usize>> {
+        self.writes += 1;
+        if self.interrupt {
+            return Poll::Ready(Err(io::ErrorKind::Interrupted.into()));
+        }
+        if self.fail_write {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
         if self.write == 0 {
             return Poll::Pending;
         }
@@ -94,10 +111,19 @@ impl PollWrite for Socket {
         c: &mut Context<'_>,
         v: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        self.poll_write(s, c, &v[0])
+        self.vectors += 1;
+        let mut n = std::task::ready!(self.poll_write(s, c, &v[0]))?;
+        for part in &v[1..] {
+            let take = part.len().min(self.write - n);
+            self.out.extend_from_slice(&part[..take]);
+            n += take;
+        }
+        Poll::Ready(Ok(n))
     }
     fn poll_flush(&mut self, _: &mut PollState, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.flush {
+        if self.fail_flush {
+            Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+        } else if self.flush {
             self.flushed_bytes = self.out.len();
             Poll::Ready(Ok(()))
         } else {
@@ -169,6 +195,31 @@ fn d7_fatal_input_keeps_suffix_and_tries_goaway_once() {
     assert_eq!(w.io.reads, 1);
     assert_eq!(w.io.frames().len(), 2);
     assert_eq!(w.io.frames()[1].0, 7);
+}
+
+#[test]
+fn interrupted_write_and_short_final_goaway_keep_the_exact_suffix() {
+    let mut w = Wire::new(Socket::default());
+    let mut s = Streams::new(1);
+    let initial = w.codec.pending().to_vec();
+    w.io.write = 3;
+    assert!(w.write(&mut cx(), &mut s).unwrap());
+    w.io.interrupt = true;
+    assert_eq!(w.write(&mut cx(), &mut s), Err(Error::Cancel));
+    assert_eq!(w.codec.pending(), &initial[3..]);
+    assert_eq!(w.io.out, &initial[..3]);
+    assert_eq!(w.flushed, 0);
+
+    let mut w = Wire::new(Socket::default());
+    assert!(w.write(&mut cx(), &mut s).unwrap());
+    w.io.write = 4;
+    w.fail(&mut cx(), 0, Error::Protocol);
+    let mut expected = initial;
+    expected.extend([0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    assert_eq!([w.io.out.as_slice(), w.codec.pending()].concat(), expected);
+    assert_eq!(w.pending(), 13);
+    w.fail(&mut cx(), 0, Error::Protocol);
+    assert_eq!(w.io.writes, 2);
 }
 
 #[test]

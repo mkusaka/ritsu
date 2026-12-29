@@ -10,12 +10,17 @@ description = "HTTP/1.1 server and client over Ritsu byte streams"
 # Only for this crate's tests with exact timing.
 test-clock = ["ritsu/test-clock"]
 
+[lints.rust]
+# Only the replay manifest enables the driver.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", 'cfg(feature, values("unstable-h2"))'] }
+
 [dependencies]
 ritsu = { path = "../ritsu" }
 # The parser and encoder, shared with ritsu-ws.
 ritsu-http-proto = { path = "../ritsu-http-proto" }
 
 [dev-dependencies]
+ritsu-http-replay = { path = "../../perf/h2-server", features = ["unstable-h2"] }
 # The tests of the HTTP/2 driver, which is not part of the library yet.
 ritsu-http-proto = { path = "../ritsu-http-proto", features = ["unstable-h2"] }
 # Generated inputs with shrinking, for tests only.

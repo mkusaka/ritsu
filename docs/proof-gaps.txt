@@ -58,10 +58,7 @@ direct  crates/ritsu-core-proto/src/source.rs expose
 direct  crates/ritsu-core-proto/src/task.rs join
 direct  crates/ritsu-core-proto/src/term.rs end
 direct  crates/ritsu-core-proto/src/term.rs portion
-direct  crates/ritsu-core-proto/src/timers.rs cancel
-direct  crates/ritsu-core-proto/src/timers.rs publish
-direct  crates/ritsu-core-proto/src/timers.rs renew
-direct  crates/ritsu-core-proto/src/timers.rs take_due
+direct  crates/ritsu-core-proto/src/timers.rs write
 direct  crates/ritsu-demo/src/log.rs event
 direct  crates/ritsu-demo/src/log.rs run
 direct  crates/ritsu-demo/src/metrics.rs add
@@ -81,9 +78,7 @@ direct  crates/ritsu-http/src/monitor.rs request
 direct  crates/ritsu-http/src/pool.rs acquire
 direct  crates/ritsu-http/src/pool.rs drop
 direct  crates/ritsu-http/src/pool.rs new
-direct  crates/ritsu-http/src/server.rs collect
 direct  crates/ritsu-stress/src/probe.rs wake
-direct  crates/ritsu-stress/src/socket.rs new
 direct  crates/ritsu-tls/src/stream.rs poll_input
 direct  crates/ritsu-tls/src/stream/loan.rs drop
 direct  crates/ritsu-tls/src/stream/loan.rs drop
@@ -122,7 +117,13 @@ model-only  crates/verus-memory/proofs/box_queue.rs
 model-only  crates/verus-memory/proofs/partition.rs
 model-only  crates/verus-memory/proofs/strong.rs
 model-only  crates/verus-memory/proofs/tickets.rs
+no-production  crates/ritsu-http-proto/src/h3/qpack/exercise.rs
+no-production  crates/ritsu-http-proto/src/h3/qpack/tests.rs
+no-production  crates/ritsu-http/src/h2/credit.rs
+no-production  crates/ritsu-http/src/h2/ledger.rs
+no-production  crates/ritsu-http/src/h2/locked.rs
 no-production  crates/ritsu-http/src/h2/mod.rs
+no-production  crates/ritsu-http/src/h2/output.rs
 no-production  crates/ritsu-http/src/h2/slot.rs
 no-production  crates/ritsu/src/io/descriptor_tests.rs
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
@@ -131,7 +132,6 @@ no-proof  crates/ritsu-core-proto/src/marks.rs
 no-proof  crates/ritsu-core-proto/src/sys/alarm.rs
 no-proof  crates/ritsu-core-proto/src/timers.rs
 no-proof  crates/ritsu-http/src/h2/mod.rs
-no-proof  crates/ritsu-http/src/h2/slot.rs
 no-proof  crates/ritsu-tls/src/stream/loan.rs
 no-proof  crates/ritsu-tls/src/stream/wakers.rs
 no-proof  crates/ritsu/src/future/shared.rs
