@@ -1,0 +1,66 @@
+"""Check that changing a server boundary breaks the production proof."""
+from proof_inputs import reached
+from wrong_rules import ROOT, refuse
+
+SERVER = [
+    ("lose the returned connection", "*self = value;", "*self = Self::Taken;"),
+    ("report a transfer twice", "let mut slot = Self::Lent;", "let mut slot = Self::Taken;"),
+    ("reset rate credit on overflow", "before.saturating_add(added)", "before.wrapping_add(added)"),
+    ("ignore announced length", "&& remaining <= max - *received,", ","),
+    ("forgive a body counter overflow", "&& added <= max - before &&", "&& *received <= max &&"),
+    ("parse again on missing input", "Some(rest) => Next::Drain(rest)", "Some(rest) => Next::Reuse"),
+    ("forgive excess drain", "None => Next::Close,", "None => Next::Reuse,"),
+    ("ignore shutdown during the response", "    done && !shutdown\n}", "    done\n}"),
+    ("ignore shutdown", "&& !shutdown && young && (streamed || remaining <= budget)\n}",
+     "&& young && (streamed || remaining <= budget)\n}"),
+    ("ignore age", "!shutdown && young && (streamed || remaining <= budget)\n}",
+     "!shutdown && (streamed || remaining <= budget)\n}"),
+    ("handle CONNECT", "if connect {\n", "if false {\n"),
+    ("repeat continue", "*expect = false;", "*expect = true;"),
+    ("switch with unread input", "else if !done {", "else if false {"),
+    ("start twice", 'return Err("the response has already started");', 'return Ok(Self::Chunked);'),
+    ("send 304 data", "matches!(code, 204 | 304)", "matches!(code, 204)"),
+    ("write a HEAD body", "if head {\n", "if false {\n"),
+    ("forget a fixed debit", "*left = rest;", "*left = n;"),
+    ("finish a short body", "Self::Fixed(1..) =>", "Self::Fixed(2..) =>"),
+    ("omit terminal chunk", "Self::Chunked => Ok(true)", "Self::Chunked => Ok(false)"),
+    ("reuse after interrupted write", "if gone || broken || unflushed", "if gone || unflushed"),
+    ("reuse before flush", "if gone || broken || unflushed", "if gone || broken"),
+    ("reuse after panic", "else if clean && keep {", "else if keep {"),
+]
+
+TRANSPORT = [
+    ("ignore interim flush failure", "if !success {", "if false {"),
+    ("leave a pending send reusable", "*broken = true;\n    allowed", "*broken = false;\n    allowed"),
+    ("rearm a broken transport", "let allowed = !*broken;", "let allowed = true;"),
+    ("double count the head", "count - first\n}", "count\n}"),
+    ("keep the sent head", "out.clear();", "*sent = 0;"),
+    ("skip pipelined bytes", "*start += count;", "*start = len;"),
+    ("retain the old input", "input.clear();", "*start = 0;"),
+    ("raise the fill bound", "8 * 1024", "9 * 1024"),
+]
+
+INPUT = [
+    ("repeat a delivered piece", "*start += used;\n    Ok(result)", "*start += 0;\n    Ok(result)"),
+    ("count trailer input as End", "BodyEvent::NeedInput => Some(0)", "BodyEvent::NeedInput => None"),
+    ("discard a pipelined suffix", "*start += used;\n        #[cfg", "*start = input.len();\n        #[cfg"),
+    ("omit the drain debit", "Next::Drain(rest) => *left = rest", "Next::Drain(rest) => *left = 0"),
+]
+
+if __name__ == "__main__":
+    refuse("crates/ritsu-http", "src/server_steps.rs", "proofs/server.rs", SERVER,
+           also=["src/transport_steps.rs"])
+    refuse("crates/ritsu-http", "src/transport_steps.rs", "proofs/server.rs", TRANSPORT,
+           also=["src/server_steps.rs"])
+    root = "ritsu-http-proto/proofs/framing.rs"
+    crates = ROOT / "crates"
+    files = reached([crates / root], {})
+    refuse("crates", "ritsu-http/src/server_input.rs", root, INPUT,
+           "--verify-module", "server_input", also=[p.relative_to(crates) for p in files])
+    for module, wrong in [
+        ("body", [("start at the trailers", "state: Chunk::Size,", "state: Chunk::Trailers,"),
+                  ("forget fixed framing", "=> Kind::Length(length),", "=> Kind::Length(0),")]),
+        ("scan", [("charge a phantom head byte", "total: 0,", "total: 1,")]),
+    ]:
+        refuse("crates", f"ritsu-http-proto/src/{module}.rs", root, wrong,
+               "--verify-module", module, also=[p.relative_to(crates) for p in files])
