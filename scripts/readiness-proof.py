@@ -44,6 +44,7 @@ WRONG = [
         None
     }
 """, "    Some(word & !READY)\n"),
+    ("the CAS uses the current generation instead of the attempt's", "after_nothing_left(word, seen),", "after_nothing_left(word, Seen(word)),"),
     ("nothing left clears the sign of the waiters", "        Some(word & !READY)\n", "        Some(word & !(READY | WAITING))\n"),
     ("without waiters the side is not ready either", "    word & !WAITING\n", "    word & !(WAITING | READY)\n"),
 ]

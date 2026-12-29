@@ -110,7 +110,7 @@ fn after_edge(word: u32, signs: Signs) -> u32 {
     word.wrapping_add(EDGE) | READY | closed | urgent | broken
 }
 
-/// None if an edge came after `seen`. A waiter that came or went does not matter.
+/// None if an edge came after `seen` (fewer than 2^27 edges). Waiter changes do not matter.
 #[cfg_attr(verus_only, verus_spec(out => ensures out == if word / 32 == seen.0 / 32 { Some(word & !1) } else { None::<u32> }))]
 fn after_nothing_left(word: u32, seen: Seen) -> Option<u32> {
     if word / EDGE == seen.0 / EDGE {
@@ -173,7 +173,7 @@ impl Step {
     spec fn kind(self) -> Kind {
         match self {
             Step::Edge(_) => Kind::Edge,
-            Step::NothingLeft(_) => Kind::NothingLeft,
+            Step::NothingLeft(seen) => Kind::NothingLeft(seen.0),
             Step::Waiter => Kind::Waiter,
             Step::NoWaiter => Kind::NoWaiter,
         }
@@ -313,7 +313,8 @@ impl<W> Readiness<W> {
     }
 
     /// An operation that would block, or a short transfer, has shown that nothing is left. An
-    /// edge that came after `seen` is kept.
+    /// edge that came after `seen` is kept, provided the snapshot belongs to this side of this
+    /// source and fewer than 2^27 reports separate the snapshot and the clear.
     #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
     pub fn nothing_left(&self, side: Side, seen: Seen) {
         #[cfg(verus_only)]

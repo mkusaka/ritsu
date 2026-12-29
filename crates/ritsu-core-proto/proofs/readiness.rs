@@ -5,7 +5,8 @@
 // 1. Whenever the lock is free, a side with a waiter is not ready, unless an edge has changed the
 //    word and has yet to take the lock. That edge takes the lock, and then all waiters.
 // 2. Whenever the lock is free, WAITING is set exactly if the side has a waiter.
-// 3. "Nothing left" clears READY only if no edge came since the operation began.
+// 3. READY means the latest report has not been cleared. A successful clear must name
+//    its generation; a same-side snapshot less than one counter period old cannot alias.
 // 4. Each path that takes the lock leaves both sides like this when it ends the lock.
 //
 // Replaced here:
@@ -47,21 +48,29 @@ pub ghost enum Work {
 pub ghost struct View { pub row: nat, pub work: Work }
 
 // One side. `edges` has the edges that saw WAITING and have yet to take the lock.
-pub ghost struct Half { pub word: u32, pub view: View, pub edges: Set<nat>, pub made: nat }
+pub ghost struct Half {
+    pub word: u32, pub view: View, pub edges: Set<nat>, pub made: nat,
+    // Unlike made, the serial counts reports even when nobody was waiting.
+    pub laps: nat, pub drained: nat,
+}
 
-pub ghost enum Kind { Edge, NothingLeft, Waiter, NoWaiter }
+pub ghost enum Kind { Edge, NothingLeft(u32), Waiter, NoWaiter }
 // What an exchange does to the word.
 pub open spec fn acts(kind: Kind, word: u32, next: u32) -> bool {
     match kind {
-        Kind::Edge => ready(next) && waits(next) == waits(word),
-        Kind::NothingLeft => next == word & !1,
+        Kind::Edge => ready(next) && waits(next) == waits(word)
+            && next / 32 == (if word / 32 == 0x7ff_ffff { 0 } else { word / 32 + 1 }),
+        Kind::NothingLeft(seen) => seen / 32 == word / 32 && next == word & !1,
         Kind::Waiter => !ready(word) && next == word | 8,
         Kind::NoWaiter => next == word & !8,
     }
 }
 
 impl Half {
+    pub open spec fn serial(self) -> nat { self.laps * 0x800_0000 + (self.word / 32) as nat }
     pub open spec fn inv(self) -> bool {
+        &&& self.drained <= self.serial()
+        &&& ready(self.word) == (self.drained < self.serial())
         &&& self.view.work is Settled ==> (waits(self.word) <==> self.view.row > 0)
         &&& !(self.view.work is Settled) ==> waits(self.word)
         &&& self.view.work is Taken ==> self.view.row == 0
@@ -71,15 +80,20 @@ impl Half {
     // The steps on the word.
     pub open spec fn can(self, kind: Kind) -> bool {
         match kind {
-            Kind::Edge | Kind::NothingLeft => true,
+            Kind::Edge | Kind::NothingLeft(_) => true,
             Kind::Waiter => self.view.work is Settled,
             Kind::NoWaiter => self.view.row == 0,
         }
     }
     pub open spec fn next(self, kind: Kind, word: u32) -> Half {
         match kind {
-            Kind::Edge => if waits(self.word) { Half { word, edges: self.edges.insert(self.made), made: self.made + 1, ..self } } else { Half { word, ..self } },
-            Kind::NothingLeft => Half { word, ..self },
+            Kind::Edge => {
+                let laps = if self.word / 32 == 0x7ff_ffff { self.laps + 1 } else { self.laps };
+                if waits(self.word) {
+                    Half { word, laps, edges: self.edges.insert(self.made), made: self.made + 1, ..self }
+                } else { Half { word, laps, ..self } }
+            },
+            Kind::NothingLeft(_) => Half { word, drained: self.serial(), ..self },
             Kind::Waiter => Half { word, view: View { work: Work::Open, ..self.view }, ..self },
             Kind::NoWaiter => Half { word, view: View { row: 0, work: Work::Settled }, ..self },
         }
@@ -99,15 +113,30 @@ pub proof fn no_waiter_misses_an_edge(h: Half)
     ensures waits(h.word), ready(h.word) ==> exists|e: nat| h.edges.contains(e),
 {
 }
-proof fn word_bits(w: u32)
-    ensures waits(w | 8), ready(w | 8) == ready(w), !ready(w & !1), waits(w & !1) == waits(w), !waits(w & !8), ready(w & !8) == ready(w),
+// At the CAS, a newer report excludes a clear from this snapshot even across zero.
+// If nobody has drained since the snapshot, registration cannot succeed either.
+pub proof fn newer_report(snapshot: Half, now: Half, next: u32)
+    requires now.inv(), snapshot.serial() < now.serial() < snapshot.serial() + 0x800_0000,
+    ensures !acts(Kind::NothingLeft(snapshot.word), now.word, next),
+        now.drained <= snapshot.serial() ==> ready(now.word) && !acts(Kind::Waiter, now.word, next),
 {
+    if snapshot.word / 32 == now.word / 32 { assert(now.laps > snapshot.laps); }
+}
+
+proof fn word_bits(w: u32)
+    ensures (w | 8) / 32 == w / 32, (w & !1) / 32 == w / 32, (w & !8) / 32 == w / 32,
+        waits(w | 8), ready(w | 8) == ready(w), !ready(w & !1), waits(w & !1) == waits(w), !waits(w & !8), ready(w & !8) == ready(w),
+{
+    assert((w | 8) / 32 == w / 32 && (w & !1) / 32 == w / 32 && (w & !8) / 32 == w / 32) by(bit_vector);
     assert((w | 8) & 8 != 0 && ((w | 8) & 1 != 0) == (w & 1 != 0) && (w & !1) & 1 == 0 && ((w & !1) & 8 != 0) == (w & 8 != 0)
         && (w & !8) & 8 == 0 && ((w & !8) & 1 != 0) == (w & 1 != 0)) by(bit_vector);
 }
 proof fn kept(h: Half, kind: Kind, word: u32)
     requires h.inv(), h.can(kind), acts(kind, h.word, word),
     ensures h.next(kind, word).inv(),
+        h.next(kind, word).serial() == (if kind is Edge { h.serial() + 1 } else { h.serial() }),
+        h.next(kind, word).drained == (if kind is NothingLeft { h.serial() } else { h.drained }),
+        h.edges.subset_of(h.next(kind, word).edges),
 {
     word_bits(h.word);
     if kind is Edge && waits(h.word) { assert(h.next(kind, word).edges.contains(h.made)); }
@@ -135,7 +164,7 @@ impl Hand {
     pub open spec fn has(self, k: Ids) -> bool { self.view is Some && self.view->0.id() == k.view }
     pub open spec fn may(self, kind: Kind, k: Ids) -> bool {
         match kind {
-            Kind::Edge | Kind::NothingLeft => true,
+            Kind::Edge | Kind::NothingLeft(_) => true,
             Kind::Waiter => self.has(k) && self.view->0@.work is Settled,
             Kind::NoWaiter => self.has(k) && self.view->0@.row == 0,
         }
@@ -143,7 +172,7 @@ impl Hand {
     pub open spec fn did(self, kind: Kind, k: Ids, before: Hand, word: u32) -> bool {
         match kind {
             Kind::Edge => self.view == before.view && if waits(word) { self.edge is Some && self.edge->0.id() == k.edges } else { self.edge == before.edge },
-            Kind::NothingLeft => self == before,
+            Kind::NothingLeft(_) => self == before,
             Kind::Waiter => self.edge == before.edge && self.has(k) && self.view->0@ == (View { row: before.view->0@.row, work: Work::Open }),
             Kind::NoWaiter => self.edge == before.edge && self.has(k) && self.view->0@ == (View { row: 0, work: Work::Settled }),
         }
@@ -344,7 +373,7 @@ impl AtomicU32 {
         let ghost view = View { row: 0, work: Work::Settled };
         let tracked (auth, mine) = GhostVarAuth::new(view);
         let tracked (edges, none) = GhostMapAuth::new(Map::<nat, ()>::empty());
-        let ghost half = Half { word: 0, view, edges: Set::empty(), made: 0 };
+        let ghost half = Half { word: 0, view, edges: Set::empty(), made: 0, laps: 0, drained: 0 };
         let ghost ids = Ids { word: bits.id(), view: auth.id(), edges: edges.id() };
         proof {
             assert(0u32 & 1 == 0 && 0u32 & 8 == 0) by(bit_vector);
