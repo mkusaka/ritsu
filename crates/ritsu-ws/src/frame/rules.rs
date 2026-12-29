@@ -1,5 +1,7 @@
 //! Frame admission, before payload allocation.
 #[cfg(verus_only)]
+use crate::wire_lemma as spec;
+#[cfg(verus_only)]
 use vstd::prelude::*;
 
 /// The largest payload of a control frame.
@@ -275,6 +277,8 @@ pub enum ProtocolError {
 #[cfg_attr(verus_only, verus_spec(r => ensures ({
     let code = first & 15u8;
     let fin = first & 128u8 != 0;
+    &&& r.is_err() ==> spec::first_error(first, open) == Some(r.unwrap_err())
+    &&& r.is_ok() ==> spec::first_error(first, open).is_none()
     &&& r.is_ok() == (first & 112u8 == 0 &&
         ((code == 0 && open) || ((code == 1 || code == 2) && !open) ||
          ((code == 8 || code == 9 || code == 10) && fin)))
@@ -308,6 +312,8 @@ pub(super) fn start(first: u8, open: bool) -> Result<(bool, Opcode), ProtocolErr
 #[cfg_attr(verus_only, verus_spec(r => ensures ({
     let n = second & 127u8;
     let control = opcode == Opcode::Close || opcode == Opcode::Ping || opcode == Opcode::Pong;
+    &&& r.is_err() ==> spec::second_error(second, role, opcode) == Some(r.unwrap_err())
+    &&& r.is_ok() ==> spec::second_error(second, role, opcode).is_none()
     &&& r.is_ok() == ((second & 128u8 != 0) == (role == Role::Server) && (!control || n <= 125))
     &&& r.is_ok() ==> r.unwrap().0 == (role == Role::Server) && r.unwrap().1 == n &&
         r.unwrap().2 == (if n == 126 { 4usize } else if n == 127 { 10 } else { 2 })
@@ -336,6 +342,8 @@ fn layout(second: u8, role: Role, opcode: Opcode) -> Result<(bool, u8, usize), P
     ensures ({
         let control = opcode == Opcode::Close || opcode == Opcode::Ping || opcode == Opcode::Pong;
         let total = if opcode == Opcode::Continuation { before + length } else { length as int };
+        &&& r.is_err() ==> spec::length_error(short, length, opcode, before, (max_frame, max_message)) == Some(r.unwrap_err())
+        &&& r.is_ok() ==> spec::length_error(short, length, opcode, before, (max_frame, max_message)).is_none()
         &&& r.is_ok() == (length < 9223372036854775808 && (short != 126 || length >= 126) &&
             (short != 127 || length >= 65536) && length <= usize::MAX &&
             (control || (length <= max_frame && total <= max_message)))
@@ -378,12 +386,12 @@ fn admit(
 
 #[cfg_attr(verus_only, verus_verify)]
 #[derive(Debug)]
-pub(super) struct Frame {
-    pub(super) fin: bool,
-    pub(super) opcode: Opcode,
-    pub(super) key: Option<[u8; 4]>,
-    pub(super) length: usize,
-    pub(super) received: usize,
+pub(crate) struct Frame {
+    pub(crate) fin: bool,
+    pub(crate) opcode: Opcode,
+    pub(crate) key: Option<[u8; 4]>,
+    pub(crate) length: usize,
+    pub(crate) received: usize,
 }
 
 #[cfg_attr(verus_only, verus_spec(count =>
@@ -448,6 +456,8 @@ verus! {
 #[cfg_attr(verus_only, verus_spec(r =>
     requires 1 <= filled <= 14, *old(size) <= max_message,
     ensures
+        r == spec::decide(h@.take(filled as int), role, open, *old(size), (max_frame, max_message)),
+        *final(size) == spec::charged(r, *old(size)),
         *final(size) <= max_message,
         !open && data_prefix(h@, filled as int, role, (max_frame, max_message)) ==> (
             r.is_ok() && (r.unwrap().is_some() == (filled >= end(h@, role)))) ,
@@ -494,7 +504,15 @@ fn header(
     max_message: usize,
 ) -> Result<Option<Frame>, ProtocolError> {
     #[cfg(verus_only)]
-    proof! { if h@[0] == 129 || h@[0] == 130 { crate::wire_lemma::data_bits(h@[0]); } }
+    proof! {
+        reveal(spec::decide);
+        let p = h@.take(filled as int);
+        if h@[0] == 129 || h@[0] == 130 { spec::data_bits(h@[0]); }
+        if filled >= at(h@) {
+            assert forall|j: int| 0 <= j < at(h@) implies #[trigger] p[j] == h@[j] by {}
+            spec::same_network(p, h@, at(h@));
+        }
+    }
     let (fin, opcode) = match start(h[0], open) {
         Ok(value) => value,
         Err(error) => return Err(error),
@@ -554,6 +572,13 @@ fn header(
 #[cfg_attr(verus_only, verus_spec(r =>
     requires *old(filled) < 14, *old(size) <= limits.1,
     ensures *final(size) <= limits.1, *old(filled) <= *final(filled) <= 14,
+        ({
+            let (n,d) = spec::scan(old(h)@.take(*old(filled) as int), input@, role, open, *old(size), limits);
+            &&& *final(filled) == *old(filled) + n && 0 <= n <= input.len()
+            &&& final(h)@.take(*final(filled) as int) == old(h)@.take(*old(filled) as int) + input@.take(n)
+            &&& *final(size) == spec::charged(d, *old(size))
+            &&& d == match r { Ok((_, f)) => Ok(f), Err(e) => Err(e) }
+        }),
         *old(filled) == 0 && !open && ready(input@, role, limits) ==> ({
             let f = r.unwrap().1.unwrap();
             &&& r.is_ok() && r.unwrap().1.is_some() && r.unwrap().0 == end(input@, role)
@@ -590,11 +615,12 @@ pub(super) fn read_header(
     limits: (usize, usize),
 ) -> Result<(usize, Option<Frame>), ProtocolError> {
     #[cfg(verus_only)]
-    proof! { reveal(ready); }
+    proof! { reveal(ready); reveal(spec::scan); assert(input@.take(0) =~= Seq::<u8>::empty()); }
     let mut n = 0;
     #[cfg_attr(verus_only, verus_spec(
         invariant n <= input.len(), *filled == *old(filled) + n, *filled < 14,
             *size == *old(size) <= limits.1,
+            spec::scan(old(h)@.take(*old(filled) as int), input@.take(n as int), role, open, *size, limits) == (n as int, Ok(None::<Frame>)),
             *old(filled) == 0 && !open && ready(input@, role, limits) ==> n < end(input@, role),
             h@.take(*filled as int) == old(h)@.take(*old(filled) as int) + input@.take(n as int),
         decreases input.len() - n,
@@ -630,6 +656,12 @@ pub(super) fn read_header(
                 assert(data_prefix(h@, n as int, role, limits));
             }
         }
+        #[cfg(verus_only)]
+        proof! {
+            let p = old(h)@.take(*old(filled) as int);
+            assert(input@.take(n as int).drop_last() =~= input@.take(n - 1));
+            spec::next(p, input@, n as int, role, open, *size, limits);
+        }
         match header(h, *filled, role, open, size, limits.0, limits.1) {
             Ok(Some(frame)) => {
                 #[cfg(verus_only)]
@@ -644,5 +676,7 @@ pub(super) fn read_header(
             Err(error) => return Err(error),
         }
     }
+    #[cfg(verus_only)]
+    proof! { assert(input@.take(n as int) =~= input@); }
     Ok((n, None))
 }
