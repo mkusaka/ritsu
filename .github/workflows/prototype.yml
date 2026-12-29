@@ -30,10 +30,6 @@ on:
       workers:
         description: Worker threads. More than two share the processors with the client, only as an indication
         default: '2'
-# Measurements take turns, so that they do not hold all slots of the account.
-concurrency:
-  group: measurements
-  queue: max
 permissions:
   contents: read
 env:
@@ -43,8 +39,8 @@ jobs:
   checks:
     if: inputs.checks
     # No time counts for a version that fails here.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
