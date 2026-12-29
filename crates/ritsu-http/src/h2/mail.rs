@@ -63,7 +63,7 @@ impl Budget {
             n,
             output,
         };
-        (used + n <= 16 * MIB && queued + n <= MIB).then_some(charge)
+        (used + n <= 16 * MIB && (!output || queued + n <= MIB)).then_some(charge)
     }
 }
 impl Drop for Budget {

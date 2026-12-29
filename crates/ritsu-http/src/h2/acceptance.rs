@@ -1,4 +1,4 @@
-use super::{cx, driver::Driver, mail::*, Socket};
+use super::{cx, driver::Driver, mail::*, Socket, FULL, PAGE};
 use crate::{Response, ServeConfig};
 use ritsu::{sim::Clock, sync::CancellationToken, Runtime};
 use ritsu_http_proto::{Headers, Status};
@@ -131,4 +131,324 @@ fn shutdown_stops_admission_and_joins() {
         .unwrap();
     assert_eq!(result, (Ok(()), 0));
     assert_eq!(server.output.load(Relaxed), 0);
+}
+
+fn join(rt: &Runtime, d: &mut Driver<Socket>) {
+    let (_, result) = rt
+        .block_on(ritsu::time::timeout(
+            Duration::from_secs(5),
+            d.tasks.join_next(),
+        ))
+        .unwrap()
+        .unwrap();
+    if let Ok(k) = result {
+        d.joined(k)
+    }
+}
+
+#[test]
+fn d1_cancel_both_ways_and_hold_permits_until_join() {
+    struct End(Arc<AtomicUsize>);
+    impl Drop for End {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Relaxed);
+        }
+    }
+    let (rt, mut d) = setup();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let ends = Arc::new(AtomicUsize::new(0));
+    let (a, b) = (starts.clone(), ends.clone());
+    let h = Arc::new(move |x: Endpoint| {
+        let (a, b) = (a.clone(), b.clone());
+        async move {
+            let _end = End(b);
+            a.fetch_add(1, Relaxed);
+            hang(x).await
+        }
+    });
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(4, 1, 0, &[]);
+    for n in 0..127 {
+        let id = 2 * n + 1;
+        d.wire.io.frame(1, 4, id, GET);
+        pump(&mut d, &h, |_| starts.load(Relaxed) == n as usize + 1);
+        d.wire.io.frame(if n < 64 { 3 } else { 8 }, 0, id, &[0; 4]);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(d.tasks.len(), n as usize + 1);
+    }
+    d.wire.io.frame(1, 4, 255, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert_eq!(d.tasks.len() + 1, 128);
+    assert!(d.wire.io.frames().contains(&(3, 0, 255, &[0, 0, 0, 7][..])));
+    for n in 1..=127 {
+        join(&rt, &mut d);
+        assert!(ends.load(Relaxed) >= n);
+    }
+    assert!(d.tasks.is_empty());
+    assert_eq!(starts.load(Relaxed), 127);
+}
+
+#[test]
+fn d3_charge_one_hundred_full_heads_and_refuse_at_both_limits() {
+    use ritsu_http_proto::h2::hpack::{encode, Block, Field};
+    let rt = Runtime::new(1, 256).unwrap();
+    let server = Arc::new(Server::default());
+    let mut d = Driver::new(Socket::default(), rt.spawner(), server.clone(), 1).unwrap();
+    let h = Arc::new(hang);
+    d.wire.io.frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(4, 1, 0, &[]);
+    let base = server.0.load(Relaxed);
+    let mut fields: Vec<_> = [
+        (":method", "GET"),
+        (":scheme", "http"),
+        (":path", "/"),
+        (":authority", "x"),
+    ]
+    .into_iter()
+    .map(|(n, v)| Field {
+        name: n.into(),
+        value: v.into(),
+        sensitive: false,
+    })
+    .collect();
+    let mut left = 65536
+        - fields
+            .iter()
+            .map(|f| f.name.len() + f.value.len() + 32)
+            .sum::<usize>();
+    while left > 0 {
+        let size = left.min(8192);
+        fields.push(Field {
+            name: vec![b'x'],
+            value: vec![b'y'; size - 33],
+            sensitive: false,
+        });
+        left -= size;
+    }
+    let bytes = encode(Block::Head, &fields).unwrap();
+    for i in 0..100 {
+        for (j, b) in bytes.chunks(PAGE).enumerate() {
+            d.wire.io.frame(
+                if j == 0 { 1 } else { 9 },
+                if (j + 1) * PAGE >= bytes.len() { 4 } else { 0 },
+                2 * i + 1,
+                b,
+            );
+        }
+        pump(&mut d, &h, |d| d.tasks.len() == i as usize + 1);
+    }
+    let used = d.budget.used.load(Relaxed);
+    assert!(used >= base + 100 * 65536 && used <= 16 * MIB);
+    assert_eq!(server.0.load(Relaxed), used);
+    d.wire.io.frame(1, 4, 201, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert!(d.wire.io.frames().contains(&(3, 0, 201, &[0, 0, 0, 7][..])));
+    d.wire.io.frame(3, 0, 1, &[0; 4]);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    assert!(server.0.load(Relaxed) < used);
+    let hold = d
+        .budget
+        .reserve(16 * MIB - d.budget.used.load(Relaxed), false)
+        .unwrap();
+    assert!(d.budget.reserve(1, false).is_none());
+    d.wire.io.frame(1, 4, 203, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    drop(hold);
+    let others: Vec<_> = (0..99)
+        .map(|_| Budget::new(server.clone()).unwrap())
+        .collect();
+    let last = others[0]
+        .reserve(512 * MIB - server.0.load(Relaxed), false)
+        .unwrap();
+    assert_eq!(server.0.load(Relaxed), 512 * MIB);
+    d.wire.io.frame(1, 4, 205, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    for id in [203, 205] {
+        assert!(d.wire.io.frames().contains(&(3, 0, id, &[0, 0, 0, 7][..])));
+    }
+    drop((last, others, d, rt));
+    assert_eq!(server.0.load(Relaxed), 0);
+}
+
+#[test]
+fn d4_reserve_control_before_read() {
+    let (_rt, mut d) = setup();
+    let h = Arc::new(hang);
+    d.wire.io.write = 0;
+    for i in 0..128 {
+        if i != 0 {
+            match i % 10 {
+                0 => d.wire.io.frame(4, 0, 0, &[]),
+                1 | 2 => d.wire.io.frame(6, 0, 0, &[0; 8]),
+                _ => d.wire.io.frame(1, 5, i * 2 + 1, &[]),
+            }
+        }
+        let result = d.turn(&mut cx(), (i / 50) as u64 * 1000, &h);
+        assert_eq!(d.wire.controls.len(), i as usize + 1);
+        if i != 127 {
+            result.unwrap();
+        }
+    }
+    let reads = d.wire.io.reads;
+    assert_eq!(d.turn(&mut cx(), 3000, &h), Err(FULL));
+    assert_eq!(d.wire.io.reads, reads);
+}
+
+async fn reply(mut x: Endpoint) -> Result<(), ()> {
+    x.respond(
+        Response::new(Status::OK).body(vec![1; CHUNK]),
+        Headers::new(),
+    )
+    .await
+}
+#[test]
+fn d6_reset_returns_queued_capacity_immediately() {
+    let (rt, mut d) = setup();
+    let h = Arc::new(reply);
+    d.wire.io.frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]);
+    d.wire.io.frame(1, 5, 1, GET);
+    pump(&mut d, &h, |d| d.queued_data() == CHUNK);
+    assert_eq!(d.budget.output.load(Relaxed), CHUNK);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(3, 0, 1, &[0; 4]);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert_eq!(d.budget.output.load(Relaxed), 0);
+    join(&rt, &mut d);
+    assert!(d.wire.io.frames().iter().all(|f| f.0 != 0));
+}
+
+#[test]
+fn d9_tiny_frames_yield_to_a_second_connection() {
+    let (rt, mut d) = setup();
+    let h = Arc::new(hang);
+    for _ in 0..1000 {
+        d.wire.io.frame(99, 0, 0, &[]);
+    }
+    let mut peer = Driver::new(Socket::default(), rt.spawner(), Arc::default(), 2).unwrap();
+    peer.wire.io.frame(4, 0, 0, &[]);
+    peer.wire.io.frame(6, 0, 0, &[1; 8]);
+    let mut turns = 0;
+    let mut count = 0;
+    while count < 1001 {
+        let before = d.wire.io.out.len();
+        let old = d.wire.io.frames().len();
+        d.turn(&mut cx(), 0, &h).unwrap();
+        turns += 1;
+        count += d.frames;
+        assert!(d.frames + d.wire.io.frames().len() - old <= 64);
+        assert!(PAGE + d.wire.io.out.len() - before <= 256 * 1024);
+        if turns == 1 {
+            peer.turn(&mut cx(), 0, &h).unwrap();
+            assert!(peer.wire.io.frames().contains(&(6, 1, 0, &[1; 8][..])));
+            assert!(count < 1001);
+        }
+    }
+    assert!(turns >= 16);
+}
+
+async fn ok(mut x: Endpoint) -> Result<(), ()> {
+    x.respond(Response::new(Status::OK), Headers::new()).await
+}
+#[test]
+fn d12_early_success_flushes_before_65_no_error_resets() {
+    let (rt, mut d) = setup();
+    let h = Arc::new(ok);
+    d.wire.io.flush = false;
+    for i in 0..65 {
+        d.wire.io.frame(1, 4, 2 * i + 1, GET);
+    }
+    pump(&mut d, &h, |d| {
+        d.wire.io.frames().iter().filter(|f| f.0 == 1).count() == 65
+    });
+    assert!(!d.wire.io.frames().iter().any(|f| f.0 == 3));
+    d.wire.io.flush = true;
+    pump(&mut d, &h, |d| {
+        d.wire.io.frames().iter().filter(|f| f.0 == 3).count() == 65
+    });
+    for i in 0..65 {
+        assert!(d.wire.io.frames().contains(&(3, 0, 2 * i + 1, &[0; 4][..])));
+        join(&rt, &mut d);
+    }
+}
+
+#[test]
+fn d13_one_goaway_before_settings_ack_and_finish_admitted_requests() {
+    let (rt, mut d) = setup();
+    let h = Arc::new(ok);
+    for i in 0..165 {
+        d.wire.io.frame(1, 5, 2 * i + 1, GET);
+    }
+    pump(&mut d, &h, |d| {
+        d.wire.io.frames().iter().filter(|f| f.0 == 1).count() == 100
+    });
+    let frames = d.wire.io.frames();
+    let cuts: Vec<_> = frames.iter().filter(|f| f.0 == 7).map(|f| f.3).collect();
+    assert_eq!(cuts, [&[0, 0, 0, 199, 0, 0, 0, 0][..]]);
+    assert_eq!(frames.iter().filter(|f| f.0 == 3).count(), 1);
+    assert!(frames
+        .iter()
+        .filter(|f| f.0 == 1)
+        .all(|f| f.2 <= 199 && f.1 == 5));
+    for _ in 0..100 {
+        join(&rt, &mut d);
+    }
+    assert!(d.tasks.is_empty());
+}
+
+#[test]
+fn d14_consumption_alone_flushes_both_grants_or_stall_cancels() {
+    for consume in [true, false] {
+        let (rt, mut d) = setup();
+        let gate = Arc::new(ritsu::sync::Notify::new());
+        let start = gate.clone();
+        let h = Arc::new(move |mut x: Endpoint| {
+            let start = start.clone();
+            async move {
+                start.notified().await;
+                let mut n = 0;
+                let mut page = vec![0; PAGE];
+                while n < 65535 {
+                    n += x.read(&mut page).await?;
+                }
+                hang(x).await
+            }
+        });
+        d.wire.io.frame(1, 4, 1, GET);
+        for b in vec![1; 65535].chunks(PAGE) {
+            d.wire.io.frame(0, 0, 1, b);
+        }
+        pump(&mut d, &h, |d| {
+            d.wire.io.input.is_empty() && d.wire.pos == d.wire.end
+        });
+        d.wire.io.frame(4, 1, 0, &[]);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        let from = d.wire.io.frames().len();
+        if consume {
+            gate.notify_one();
+            rt.block_on(ritsu::time::timeout(
+                Duration::from_secs(5),
+                d.budget.ready.notified(),
+            ))
+            .unwrap();
+            pump(&mut d, &h, |d| {
+                [0, 1].iter().all(|id| {
+                    d.wire.io.frames()[from..]
+                        .iter()
+                        .filter(|f| f.0 == 8 && f.2 == *id)
+                        .map(|f| u32::from_be_bytes(f.3.try_into().unwrap()))
+                        .sum::<u32>()
+                        == 65535
+                })
+            });
+            assert_eq!(d.wire.flushed, d.wire.selected);
+        } else {
+            d.turn(&mut cx(), 29999, &h).unwrap();
+            assert_eq!(d.wire.io.frames().len(), from);
+            d.turn(&mut cx(), 30000, &h).unwrap();
+            assert!(d.wire.io.frames().contains(&(3, 0, 1, &[0, 0, 0, 8][..])));
+            join(&rt, &mut d);
+        }
+    }
 }

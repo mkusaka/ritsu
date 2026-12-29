@@ -43,6 +43,7 @@ pub(super) struct Driver<S> {
     live: VecDeque<Stream>,
     pub tasks: JoinSet<Key>,
     goaway: Option<u32>,
+    stopped: bool,
     alternate: bool,
     pub frames: usize,
 }
@@ -58,17 +59,33 @@ impl<S: PollRead + PollWrite> Driver<S> {
             live: VecDeque::new(),
             tasks: spawner.join_set(),
             goaway: None,
+            stopped: false,
             alternate: false,
             frames: 0,
         })
     }
+    pub(super) fn queued_data(&self) -> usize {
+        self.live
+            .iter()
+            .filter_map(|s| s.command.as_ref().filter(|c| !c.headers))
+            .map(|c| c.bytes.len())
+            .sum()
+    }
+    fn stop(&mut self) {
+        if !self.stopped {
+            self.stopped = true;
+            self.goaway = Some(self.streams.stop());
+        }
+    }
     fn reset(&mut self, id: u32, error: Error) {
+        if error == Error::Refused && (self.wire.initial || self.wire.codec.awaiting_ack()) {
+            self.stop();
+        }
         self.live.retain(|s| s.key.id() != id);
         self.wire.controls.push_back(Action::Reset(id, error));
     }
     fn input(&mut self, cx: &mut Context<'_>, now: u64) -> Result<(), Error> {
         self.wire.read(cx, now)?;
-        let mut pending = self.live.iter().filter(|s| s.request.is_some()).count();
         let mut blocks = 0;
         self.frames = 0;
         // 16 KiB read, two 64 KiB decodes, leaving room for 96 KiB of writes.
@@ -78,12 +95,15 @@ impl<S: PollRead + PollWrite> Driver<S> {
             let complete = matches!(f.payload, Payload::Headers(_) | Payload::Continuation(_))
                 && f.flags & 4 != 0;
             blocks += usize::from(complete);
-            let mut charge =
-                if complete && self.live.len() < 100 && self.tasks.len() + pending < 127 {
-                    self.budget.reserve(HEAD, false)
-                } else {
-                    None
-                };
+            let mut charge = if complete
+                && !self.stopped
+                && self.live.len() < 100
+                && self.tasks.len() + self.live.iter().filter(|s| s.request.is_some()).count() < 127
+            {
+                self.budget.reserve(HEAD, false)
+            } else {
+                None
+            };
             let (action, fields) = self.streams.receive(f, charge.is_some())?;
             match action {
                 Action::None | Action::GoAway(..) => (),
@@ -105,7 +125,6 @@ impl<S: PollRead + PollWrite> Driver<S> {
                                 .map_err(|_| FULL)?,
                         )
                     } else {
-                        pending += 1;
                         None
                     };
                     self.live.push_back(Stream {
@@ -145,6 +164,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         H: Fn(Endpoint) -> F + Send + Sync + 'static,
         F: Future<Output = Result<(), ()>> + Send + 'static,
     {
+        let mut refused = false;
         for s in &mut self.live {
             let Some(request) = s.request.take() else {
                 continue;
@@ -167,6 +187,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             match task {
                 Ok(task) => s.child = self.tasks.abort_handle(task),
                 Err(_) => {
+                    refused = true;
                     s.mail.close();
                     if let Action::Reset(id, _) = self.streams.cancel(key)? {
                         self.wire
@@ -176,9 +197,12 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 }
             }
         }
+        if refused && (self.wire.initial || self.wire.codec.awaiting_ack()) {
+            self.stop();
+        }
         Ok(())
     }
-    fn joined(&mut self, key: Key) {
+    pub(super) fn joined(&mut self, key: Key) {
         if let Some(s) = self.live.iter_mut().find(|s| s.key == key) {
             s.child = None;
         }
@@ -191,10 +215,12 @@ impl<S: PollRead + PollWrite> Driver<S> {
             let key = s.key;
             let mut state = s.mail.state.lock().unwrap();
             self.streams.consume(key, state.through);
+            let returned = s.child.is_none() && state.returned;
             let closed = matches!(state.slot, Slot::Closed)
                 || now >= s.expires
-                || (s.finished && s.child.is_none() && state.returned);
-            let missing = s.child.is_none() && state.returned && !s.started && s.command.is_none();
+                || (returned
+                    && (s.finished || (s.started && s.receipt.is_none() && s.command.is_none())));
+            let missing = returned && !s.started && s.command.is_none();
             if !closed && s.command.is_none() {
                 if let Some(command) = state.slot.take() {
                     if !command.headers && !self.streams.queue(key, command.bytes.len() as u32) {
@@ -316,7 +342,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
             self.launch(handler)?;
         }
         self.collect(now)?;
-        let mut again = self.wire.pos != self.wire.end;
+        // A successful read did not register a waiter, even if it ended mid-frame.
+        let mut again = self.wire.end != 0;
         let mut bytes = 0;
         for i in 0..32 {
             if self.wire.codec.pending().is_empty() && !self.select() {
@@ -359,7 +386,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         let result = loop {
             let now = clock.now();
             if stop.is_cancelled() && grace.is_none() {
-                self.goaway = Some(self.streams.stop());
+                self.stop();
                 grace = Some(now + config.grace.as_millis() as u64);
             }
             if config.abort.is_cancelled() || grace.is_some_and(|t| now >= t) {
@@ -419,7 +446,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 .await
             };
             if let Some(key) = joined {
-                self.joined(key)
+                self.joined(key);
+                ritsu::coop::yield_now().await;
             }
         };
         self.live.clear();

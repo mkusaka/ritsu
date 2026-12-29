@@ -72,7 +72,10 @@ impl<S: PollRead + PollWrite> Wire<S> {
                     self.pos = 0;
                     self.end = n;
                 }
-                Poll::Pending => (),
+                Poll::Pending => {
+                    self.pos = 0;
+                    self.end = 0;
+                }
             }
         }
         Ok(())
@@ -176,8 +179,19 @@ impl<S: PollRead + PollWrite> Wire<S> {
         if std::mem::replace(&mut self.terminal, true) {
             return;
         }
-        // Never splice an error into an unfinished frame.
-        if self.codec.pending().is_empty() && e != Error::Cancel {
+        if e == Error::Cancel {
+            return;
+        }
+        // Give the committed suffix one chance. Never splice GOAWAY into it.
+        if !self.codec.pending().is_empty() {
+            if let Poll::Ready(Ok(n)) =
+                self.io
+                    .poll_write(&mut self.state, cx, self.codec.pending())
+            {
+                assert!(self.codec.advance(n));
+            }
+        }
+        if self.codec.pending().is_empty() {
             self.goaway(last, e);
             let _ = self
                 .io
