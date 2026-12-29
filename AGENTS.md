@@ -2,6 +2,7 @@
 
 - Write code, comments, documentation, and commits in English.
 - Read docs/design.md, docs/plan.md and the latest docs/progress.md entry first.
+- Read and follow [CONTRIBUTING.md](CONTRIBUTING.md) before choosing an approach. For architecture and performance work, define evaluation criteria before measuring and record reusable findings.
 - Split independent tasks by the ownership table in docs/plan.md. Give workers separate checkouts or disjoint paths. Share protocol changes before implementation. Only the integrator updates main. Check the remote head before each push and preserve concurrent work. Never force push.
 - Provision the environment once using README.md. Reuse the Cargo cache. Run targeted tests while editing, use bash scripts/check.sh fast for Ohm iteration, and run bash scripts/check.sh on the integrated change. Use official stable for measurements.
 - Before every push, run bash scripts/check.sh affected. It formats, runs the source checks and verifies only the proofs that the commits since origin/main can affect, reusing passes with identical inputs. Do not push a proof that has not passed there.

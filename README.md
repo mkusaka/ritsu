@@ -39,6 +39,8 @@ Use `LocalExecutor::spawn_local` for a local future, including a non-Send future
 
 ## Development and cloud setup
 
+See [Contributing to Ritsu](CONTRIBUTING.md) for how we compare designs, test hypotheses and record decisions.
+
 For a disposable x86_64 Linux environment with rustup, curl, unzip, tar and sha256sum on PATH, run the following from the checkout. Allow downloads during setup. The script updates stable, installs Rust 1.100.1 for Verus, replaces cargo-nextest in Cargo's bin directory and registers a development toolchain named ohm. Keep the checkout path stable for the toolchain link.
 
 ```sh

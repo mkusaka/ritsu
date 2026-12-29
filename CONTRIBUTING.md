@@ -1,0 +1,39 @@
+# Contributing to Ritsu
+
+Start with the [design](docs/design.md), [roadmap](docs/plan.md) and latest
+[progress entry](docs/progress.md). Check [status](docs/status.md) for work
+already in flight. See the [README](README.md#development-and-cloud-setup)
+for setup and [AGENTS.md](AGENTS.md) for integration checks.
+
+## How we make design decisions
+
+Use this process for architecture changes and performance work. For a small
+fix, reproduce the problem, add a regression test, make the change and run
+the relevant checks. Keep the evidence proportional to the decision.
+
+1. **Define the goal.** Name the workload or user-visible problem, the
+   current baseline and the guarantees that must survive the change.
+2. **Identify the principle.** Explain why the problem might occur. Check
+   [prior observations](docs/principles.md) for cases where the idea fails.
+3. **Study prior art.** Look at comparable runtimes and at other systems
+   facing the same constraint, such as databases, browsers or operating
+   systems. Cite the source and revision. Explain which assumptions carry over.
+4. **Propose alternatives.** Keep the current implementation as a control.
+   Predict what each alternative changes and what would refute the explanation.
+5. **Set the criteria before measuring.** Choose workloads, references,
+   thresholds, validity checks and reasons to call a result inconclusive.
+6. **Prototype and verify.** Compare like workloads on official stable Rust.
+   Record revisions, hosts, samples and uncertainty. Evaluate correctness,
+   complexity and proof obligations. Separate measured effects from inferred
+   causes, tests from proofs, and verified code from trusted assumptions.
+7. **Decide.** Record what was adopted, rejected or left open in the
+   [decision log](docs/decisions.md), including failed trials. Link the
+   evidence and state what would change the decision.
+8. **Return the lesson to the project.** Add reusable findings and their
+   limits to [principles](docs/principles.md). Keep workload-specific
+   results in the experiment report.
+
+For a worked example, follow the [task core goals](docs/task-core.md) to the
+[per-worker queue experiment](docs/task-core-shards.md). Keep next steps
+in the roadmap, active questions in status and dated evidence in progress.
+Link to the report from each place that needs it.
