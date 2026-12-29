@@ -180,6 +180,7 @@ fn table_updates_and_eviction() {
         &[0x80][..],
         &[0xbe],
         &[0x82, 32],
+        &[0x82, 33, 0], // A late update, even if parseable as a literal.
         &[32, 32, 32],
         &[33, 32],
         &[63, 226, 31],
@@ -191,6 +192,8 @@ fn table_updates_and_eviction() {
         rejects(bad, Compression);
     }
     let mut decoder = Decoder::default();
+    decoder.decode(Head, &[33, 33]).unwrap();
+    assert_eq!(decoder.limit, 1);
     decoder.decode(Head, &[32, 63, 225, 31]).unwrap();
     assert_eq!(decoder.limit, 4096);
     decoder
@@ -204,6 +207,37 @@ fn table_updates_and_eviction() {
     decoder.decode(Head, &[126, 2, b'a', b'b']).unwrap();
     assert_eq!(decoder.used, 0);
     assert!(decoder.decode(Head, &[190]).is_err());
+}
+
+#[test]
+fn field_charge_boundaries() {
+    for (count, name, value, expected) in [
+        (99, 8192, 0, Some(8224)),
+        (100, 1, 0, None),
+        (0, 8193, 0, None),
+        (0, 1, 8191, Some(8224)),
+        (0, 1, 8192, None),
+    ] {
+        assert_eq!(
+            bounds::charge(0, count, name, value, Head.limit()),
+            expected
+        );
+    }
+}
+
+#[test]
+fn trailer_overhead_is_reserved_before_reading_the_value() {
+    // Leave exactly 32 bytes. HPACK permits empty strings before HTTP validation.
+    let mut wire = encode(Trailers, &[field(b"x", &vec![0; 8127])]).unwrap();
+    wire.extend([0, 0, 0]);
+    assert_eq!(Decoder::default().decode(Trailers, &wire).unwrap().len(), 2);
+    // A one-byte name exhausts the budget before the missing value is parsed.
+    wire.truncate(wire.len() - 2);
+    wire.extend([1, b'x']);
+    assert_eq!(
+        Decoder::default().decode(Trailers, &wire).err(),
+        Some(Limit)
+    );
 }
 
 #[test]

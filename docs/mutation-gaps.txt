@@ -1,4 +1,6 @@
 # Mutations that no test notices, with a verdict and a reason. Checked by scripts/mutation-gaps.py, see its head for the form.
+same  crates/ritsu-http-proto/src/h2/streams/rules.rs  replace < with <= in lower  if last < old_cut {  Only equality changes the branch, and both branches return the same GOAWAY stream ID then
+same  crates/ritsu-http-proto/src/h2/streams/rules.rs  replace < with <= in release_count  if through > received || through < released {  At through == released the subtraction through - released already returns zero, so replay releases no credit either way
 accepted  crates/ritsu-http-proto/src/h2/hpack/bounds.rs  replace > with == in accumulate  if part > usize::MAX as u64 {  On 64-bit hosts the largest digit contribution is 127 * 128^8, below usize::MAX. On 32-bit hosts hpack_integer_boundaries checks that a table size of 31 + 2^32 cannot wrap to 31
 same  crates/ritsu-http-proto/src/h2/hpack/bounds.rs  replace > with >= in accumulate  if part > usize::MAX as u64 {  A digit contributes at most 127 in the first place and a multiple of 128 thereafter, never the odd usize::MAX
 same  crates/ritsu-http-proto/src/h2/hpack/encode.rs  replace | with ^ in encode  out.push(0x80 | (i + 1) as u8);  Static indices 1 through 61 have bit 7 clear (RFC 7541 Appendix A)
