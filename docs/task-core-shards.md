@@ -161,6 +161,23 @@ not socket copies. If busiest-thread use does not fall at comparable
 reply rates, this explanation lacks support. The archived pair counts
 alone cannot identify a CPU cost.
 
+Use `prototype.yml`, group `capacity` alone, on `ubuntu-24.04` and
+`ubuntu-24.04-arm` separately. Set `runtimes` to
+`ritsu,tokio,proto-lazy,proto-lazy@w2`, `only` to `capacity-.*`,
+`hosts` to `[1,2,3]`, `workers` to `2`, `rounds` to `5` and `checks` to
+`true`. The group fixes its own window. Inspect each `capacity.csv` for
+`client_busiest`, `busy_workers`, `drift`, `steal` and `counts`; the
+workflow summary uses the unrounded per-sample decision. Both modes check
+every sequence and the zero-filled body on the first and every 256th
+exchange thereafter. A partial transfer retains its own frame.
+
+Functional check, without a measurement window:
+
+```sh
+cargo +stable build --locked --manifest-path perf/baseline/Cargo.toml -p baseline --bin multicore_client
+python3 perf/multicore/test_capacity.py -v
+```
+
 ## Next experiments
 
 1. Reduce periodic checks during light traffic. Compare single requests and
