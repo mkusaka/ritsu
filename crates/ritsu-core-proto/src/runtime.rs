@@ -674,8 +674,7 @@ impl Shared {
         let mut locked = self.workers[worker].lock();
         let queued = locked.give(task)?;
         let movable = locked.queue.movable();
-        drop(locked);
-        self.tell(queued, worker, movable);
+        self.tell(queued.after_unlock(locked), movable);
         Ok(())
     }
 
@@ -814,8 +813,7 @@ impl Shared {
         };
         count(Count::Pushed, moved);
         let movable = locked.queue.movable();
-        drop(locked);
-        self.tell(queued, worker, movable);
+        self.tell(queued.after_unlock(locked), movable);
         true
     }
 
@@ -862,7 +860,8 @@ impl Shared {
     }
 
     /// Another thread has queued a task at this worker, which has so many movable ones now.
-    fn tell(&self, queued: Queued, worker: usize, movable: usize) {
+    fn tell(&self, queued: Queued, movable: usize) {
+        let worker = queued.worker();
         let pile = match self.driver.duty.tell(queued) {
             Ok(call) => {
                 self.driver.wake(call);
@@ -1513,12 +1512,12 @@ impl Spawner {
         task.header().stamp.publish();
         let queued = locked.push(task);
         let (pile, movable) = (locked.pile(), locked.queue.movable());
-        drop(locked);
+        let queued = queued.after_unlock(locked);
         if here {
             queued.by_itself();
             shared.offer(pile);
         } else {
-            shared.tell(queued, home.worker, movable);
+            shared.tell(queued, movable);
         }
         handle
     }

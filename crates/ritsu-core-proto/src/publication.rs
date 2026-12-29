@@ -24,6 +24,17 @@ impl Queued {
         Self { worker }
     }
 
+    /// Consume the guard before returning the obligation to the publisher.
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.target() == self.target()))]
+    pub(crate) fn after_unlock<G>(self, _guard: G) -> Self {
+        self
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == self.target()))]
+    pub(crate) fn worker(&self) -> usize {
+        self.worker
+    }
+
     /// The worker itself added the task. It looks into its queue before it sleeps.
     #[cfg_attr(verus_only, verus_spec())]
     pub(crate) fn by_itself(self) {}

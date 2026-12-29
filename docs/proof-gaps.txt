@@ -22,7 +22,6 @@ direct  crates/ritsu-core-proto/src/marks.rs clear_searching
 direct  crates/ritsu-core-proto/src/marks.rs count
 direct  crates/ritsu-core-proto/src/marks.rs end_role
 direct  crates/ritsu-core-proto/src/marks.rs end_watch
-direct  crates/ritsu-core-proto/src/marks.rs make_bed
 direct  crates/ritsu-core-proto/src/marks.rs remove
 direct  crates/ritsu-core-proto/src/marks.rs set_deep
 direct  crates/ritsu-core-proto/src/marks.rs set_resting

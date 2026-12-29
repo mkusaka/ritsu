@@ -46,15 +46,36 @@ this interval. Other seats have distinct bits.
    pinned hint and the room's Acquire/AcqRel stock operations have no
    weak-memory proof here.
 
-**Open: enqueue through physical wake.** A publisher between push and tell
-still owes tell. We rely on a locked empty check, correct seat selection,
-completion of calls, and delivery to the bell or event queue. The existing
-`watch.rs` duty proof supplies its own marks, not these wrappers. A Verus
-attempt at `has_work` stopped on `Mutex::lock`, `MutexGuard` and
-`PoisonError`. Next, give the queue guard an ownership invariant that hands
-one outstanding tell to the publisher on unlock and returns an empty
-observation to the sleeper. Connect those resources to `watch.rs` and track
-`make_bed` through `find` even when an old ring crosses a timeout.
+### From an empty observation to a ring
+
+The owner arms before looking. A negative answer under the lock means
+that the actual queue, including pinned work and the latest slot, is empty.
+A positive hint can only shorten this path. A successful external push or
+batch issues one [publication](../crates/ritsu-core-proto/src/publication.rs)
+under the guard. Rejection issues none. `after_unlock` consumes the guard
+and returns the same destination. The length fits at construction and is
+checked again before release, given space for the incoming work.
+
+`token.rs` counts issued and outstanding publications. Once any tell
+completes, the bit is clear and a call or token covers all publications
+in that window. A sleeper after a push therefore has an outstanding tell,
+a wake in flight, or a ring requested. The [production routing steps](../crates/ritsu-core-proto/src/sleep.rs)
+carry the worker through claim, set and the bed read. Seven more controls
+break the unlock destination or one of these steps.
+
+[The duty proof](../crates/ritsu-core-proto/proofs/watch.rs) connects the
+guarded queue operations to a separate tracked debt per push. `covered_wait`
+combines the wake and ring invariants: while a worker waits with queued
+work, there is a tell, a wake, a ring awaiting its address, a ring for this
+address or a completed ring. A late ring for a different bed does not pay
+this debt. The client calls `Duty::tell` and `Duty::wake`; these use the
+proof's tracked SC marks. The executable seat operations are checked
+separately against SC words, not substituted for compiler atomics at run
+time. [Source checks](../scripts/duty-proof.py) pin the connecting calls,
+including the final branch to the event queue or the worker's bell. They
+are not a proof of the entire driver. The cuts require the corresponding
+worker lock and seat, normal return, and completion of outstanding calls.
+Actual signal delivery and progress of the worker are outside the proof.
 
 ## Placement: a fresh position in a batch
 
@@ -100,6 +121,7 @@ creation, user callbacks or destruction. [Controls](../scripts/queue-proof.py)
 also verify the optional slot build; the default root verifies FIFO.
 
 ## Room
+
 [Locked service](../crates/ritsu-core-proto/src/room/line.rs) declines a
 new request when closed, when anyone waits or when it does not fit. Each
 iteration removes the minimum key, charges the exact request, records its
