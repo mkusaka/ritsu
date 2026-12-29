@@ -1,17 +1,7 @@
 include!("retirement_wait.rs");
-include!("../src/exit_steps.rs");
-macro_rules! checked_exit {
-    (fn exit_signal<R,T>($s:ident:&mut Option<R>,$w:ident:&mut Option<T>,$r:ident:R)->Option<T> $body:block) => {
-        verus! {
-            fn exit_signal<R,T>($s:&mut Option<R>,$w:&mut Option<T>,$r:R)->(out:Option<T>)
-                ensures
-                    old($s).is_some() ==> out.is_none() && *final($s)==*old($s) && *final($w)==*old($w),
-                    old($s).is_none() ==> *final($s)==Some($r) && out==*old($w) && final($w).is_none(),
-            $body
-        }
-    }
-}
-exit_steps!(checked_exit);
+#[path = "../src/exit_steps.rs"]
+mod exit_steps;
+use exit_steps::{exit_signal, self_wait};
 
 verus! {
 // Move the existing event set to the notifier. Only the first publisher
@@ -35,16 +25,3 @@ fn enrolled_exit<W,R>(head:Head<Option<W>>,queue:Tail<Option<W>>,mut next:u128,r
     (result.unwrap(),head,tail,key)
 }
 }
-
-macro_rules! checked_wait {
-    (fn self_wait($w:ident:bool,$r:ident:bool,$n:ident:usize)->bool $body:block) => {
-        verus! {
-            fn self_wait($w:bool,$r:bool,$n:usize)->(blocked:bool)
-                ensures $w ==> blocked,
-                    $r && $n>0 ==> blocked,
-                    !$w && (!$r || $n==0) ==> !blocked,
-            $body
-        }
-    }
-}
-self_wait_steps!(checked_wait);

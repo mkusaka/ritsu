@@ -7,10 +7,10 @@
 //! executor.
 //!
 //! Shutdown is cooperative. Children receive a [CancellationToken] and must
-//! return after it is cancelled. By default a supervisor waits for them
-//! without a limit. Set [ChildSpec::grace] to abort children that take longer.
-//! A shutdown then takes at most that time and [ChildSpec::cleanup], unless a
-//! child blocks the thread of the supervisor itself.
+//! return after it is cancelled. Those that take longer than
+//! [ChildSpec::grace] are aborted, by default after one minute. A shutdown
+//! takes at most that time and [ChildSpec::cleanup], unless a child blocks the
+//! thread of the supervisor itself.
 use crate::{
     blocking::caught,
     channel::mpsc,
@@ -81,8 +81,13 @@ pub struct ChildSpec {
 }
 impl ChildSpec {
     /// Restart without a limit, with delays from 100 ms up to 10 s and a reset
-    /// after a run of one minute. There is no grace period, so no limit on
-    /// shutdown. With one, aborted runs have 5 seconds to end.
+    /// after a run of one minute. The grace period is one minute, and aborted
+    /// runs have 5 seconds to end.
+    ///
+    /// The minute leaves room for a child that has a limit of its own, such as
+    /// an HTTP server, which takes up to 35 seconds. If something else stops
+    /// your program earlier, set a shorter [grace](Self::grace). None there
+    /// lets one child hold up the shutdown and each group restart for ever.
     ///
     /// A child that always fails is thus tried about every 10 seconds, and
     /// its siblings do not notice. Watch it with [Supervisor::on_restart], or
@@ -94,7 +99,7 @@ impl ChildSpec {
             limit: None,
             backoff: Backoff::exponential(Duration::from_millis(100), Duration::from_secs(10)),
             healthy_after: Duration::from_secs(60),
-            grace: None,
+            grace: Some(Duration::from_secs(60)),
             cleanup: Some(Duration::from_secs(5)),
         }
     }
@@ -510,7 +515,8 @@ impl<E: Send + 'static> SupervisorHandle<E> {
     /// Add a child. A running supervisor starts it soon. If a group restart
     /// is in progress, the child starts together with that group.
     ///
-    /// A run that exceeds [ChildSpec::grace] is dropped.
+    /// A run that exceeds [ChildSpec::grace] is dropped. The number of children
+    /// has no limit, so count them if a client can cause one.
     pub fn add<S, F>(&self, spec: ChildSpec, mut start: S) -> Result<ChildId, SupervisorClosed>
     where
         S: FnMut(CancellationToken) -> F + Send + 'static,

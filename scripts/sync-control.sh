@@ -173,7 +173,8 @@ if "$verus" "$tmp/proofs/owned_cursor.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected a cursor result larger than its owned buffer'
 
-cp crates/ritsu/src/scan_steps.rs "$tmp/src/"
+operation_control retirement_delivery scan_steps 'n.saturating_add(1)' 'n.saturating_add(0)' 'out.0 == if scan.is_some()' .
+operation_control retirement_delivery scan_steps 'seen || queued' 'queued' 'out.1 == (seen || scan == Some(true))' .
 sed 's/unresolved==0/unresolved==1/' crates/ritsu/src/report_steps.rs >"$tmp/src/report_steps.rs"
 if "$verus" "$tmp/proofs/retirement_wait.rs" >"$tmp/log" 2>&1 ||
     ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -749,6 +750,46 @@ plain_control "s/ && input\[n\] != b'\\\\r'//" 'invariant not satisfied'
 plain_control 's/if input.len() < room {/if true {/' 'final(bytes).len() <= limit'
 plain_control 's/extend_from_slice(&input\[..n\])/extend_from_slice(\&input[..n \/ 2])/' 'postcondition not satisfied'
 echo 'Rejected four bulk copies that skip a line end, pass the limit or lose bytes.'
+
+# WebSocket: change production rules only, retaining the full parser contract.
+mkdir -p "$tmp/ws/src/frame" "$tmp/ws/proofs"
+cp crates/ritsu-ws/proofs/websocket.rs "$tmp/ws/proofs/"
+ws_control() {
+    python3 scripts/mutate.py crates/ritsu-ws/src/frame/rules.rs "$tmp/ws/src/frame/rules.rs" "$1" "$2"
+    if "$verus" "$tmp/ws/proofs/websocket.rs" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+}
+ws_control 'Self::Ping => 0x9' 'Self::Ping => 0xa'
+ws_control 'Self::Close | Self::Ping | Self::Pong' 'Self::Close | Self::Ping'
+ws_control 'first & 0x70' 'first & 0x60'
+ws_control '0x2 => Opcode::Binary' '0x3 => Opcode::Binary'
+ws_control 'Opcode::Continuation, false' 'Opcode::Continuation, true'
+ws_control 'opcode.is_control() && !fin' 'opcode.is_control() && fin'
+ws_control 'Role::Server, false' 'Role::Server, true'
+ws_control 'short as usize > MAX_CONTROL_PAYLOAD' 'short as usize > 126'
+ws_control 'length <= 0xffff' 'length < 0xffff'
+ws_control 'length >= 0x8000_0000_0000_0000' 'length > 0x8000_0000_0000_0000'
+ws_control 'length > max_frame' 'length >= max_frame'
+ws_control 'max_message.saturating_sub(used)' 'max_message'
+ws_control 'h[key_at + 3]' 'h[key_at + 2]'
+ws_control '*size += length' '*size = length'
+ws_control '*received += count' '*received += count / 2'
+ws_control 'while n < input.len()' 'while n < input.len() && n < 1'
+ws_control 'header(h, *filled, role, open,' 'header(h, *filled, role, !open,'
+ws_control '1000..=1003' '1000..=1005'
+ws_control 'payload[0] as u16 * 256' 'payload[0] as u16 * 255'
+ws_control 'payload.split_at(2)' 'payload.split_at(1)'
+ws_control 'closed: false' 'closed: true'
+ws_control 'if self.closed {' 'if false {'
+ws_control 'masked != matches!' 'masked == matches!'
+ws_control 'length > MAX_CONTROL_PAYLOAD' 'length > 126'
+ws_control 'self.closed = matches!(opcode, Opcode::Close)' 'self.closed = false'
+ws_control 'self.open = !fin' 'self.open = fin'
+ws_control '0x80 } else { 0 } | opcode.bits()' '0x40 } else { 0 } | opcode.bits()'
+echo 'Rejected incorrect WebSocket headers, budgets, payload consumption and encoder transitions.'
 
 # HPACK: apply each wrong rule to the production body, not the contract.
 hpack=crates/ritsu-http-proto

@@ -126,7 +126,7 @@ Defaults of other servers, from their documentation on 2026-12-30:
 | --- | --- | --- | --- | --- |
 | Age of a connection | 1 hour | 1 hour, `keepalive_time` | No setting | No setting |
 | Requests per connection | None | 1000, `keepalive_requests` | No setting | No setting |
-| Wait for the next request | 60 s | 75 s | None, `IdleTimeout` | No setting of its own |
+| Wait for the next request | 60 s | 75 s | None, `IdleTimeout` | Part of the 30 s for the head ([source](https://docs.rs/hyper/1.13.1/src/hyper/proto/h1/conn.rs.html)) |
 | Request head | 10 s | 60 s | None, `ReadHeaderTimeout` | 30 s, only with a timer |
 | Whole request body | 10 minutes | None, 60 s between two reads | None, `ReadTimeout` covers head and body | No setting |
 

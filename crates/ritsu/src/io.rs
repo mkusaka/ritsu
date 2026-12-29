@@ -172,8 +172,9 @@ impl TcpStream {
 
     /// Resolve on the supplied blocking pool, for example
     /// [`FileSystem::shared`](crate::fs::FileSystem::shared), and connect
-    /// to the first that answers, see [`connect_any`](Self::connect_any). The per-attempt duration excludes name resolution. Wrap
-    /// the whole call in [timeout](crate::time::timeout) to also bound the wait for DNS.
+    /// to the first that answers, see [`connect_any`](Self::connect_any). The per-attempt duration excludes name resolution, which has
+    /// [30 seconds](crate::fs::FileSystem::resolve). Wrap the whole call in
+    /// [timeout](crate::time::timeout) for one limit on everything.
     ///
     /// ```no_run
     /// use ritsu::{fs::FileSystem, io::TcpStream, LocalExecutor};

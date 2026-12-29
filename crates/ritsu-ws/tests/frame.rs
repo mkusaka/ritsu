@@ -246,6 +246,26 @@ fn encoder_refuses_invalid_sequences_without_output() {
 }
 
 #[test]
+fn mask_phase_is_independent_of_storage_alignment() {
+    for start in 0..16 {
+        for len in 0..=33 {
+            for offset in [0, 1, 2, usize::MAX] {
+                let plain = std::array::from_fn::<_, 50, _>(|i| i as u8);
+                let mut bytes = plain;
+                let mut expected = plain;
+                for (i, byte) in expected[start..start + len].iter_mut().enumerate() {
+                    *byte ^= KEY[(offset % 4 + i) % 4];
+                }
+                apply_mask(KEY, offset, &mut bytes[start..start + len]);
+                assert_eq!(bytes, expected);
+                apply_mask(KEY, offset, &mut bytes[start..start + len]);
+                assert_eq!(bytes, plain);
+            }
+        }
+    }
+}
+
+#[test]
 fn masking_is_independent_of_the_split() {
     let plain: Vec<u8> = (0..100).collect();
     let mut whole = plain.clone();
