@@ -152,7 +152,8 @@ jobs:
             export IRC11_VERUS=$PWD/.tools/weak/source/target-verus/debug/verus
           fi
           read -ra suites <<< "$SUITES"
-          python3 scripts/ci-run.py --red "$@" "${suites[@]}"
+          # Compare user + system seconds with elapsed time before choosing a runner size.
+          time -p python3 scripts/ci-run.py --red "$@" "${suites[@]}"
       # The name of this entry holds the results. See docs/ci.md.
       - if: always() && steps.run.outputs.record != ''
         run: mkdir -p .tools/record && echo "$GITHUB_SHA" > .tools/record/commit

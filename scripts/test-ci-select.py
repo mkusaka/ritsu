@@ -325,6 +325,14 @@ class Coverage(unittest.TestCase):
                         if part in FILES:
                             self.assertTrue(any(s.match(part) for s in starts), f"{part} is missing in macos.yml, {path} includes it")
 
+    def test_tracing_and_measurements_stay_on_github(self):
+        workflows = select["ROOT"] / ".github/workflows"
+        suites = (workflows / "suites.yml").read_text()
+        self.assertIn("(contains(matrix.suites, 'counts') || inputs.audit) && 'ubuntu-24.04'", suites)
+        prototype = (workflows / "prototype.yml").read_text()
+        self.assertRegex(prototype, r"(?m)^  counts:\n    if: inputs.checks\n    runs-on: ubuntu-24.04$")
+        self.assertEqual(set(select["AUDITED"]), VERIFIED | MIRI | {"stable", "features", "comparison", "uring"})
+
     def test_paid_runners(self):
         """Only multicore.yml may cost money, only a person can start it, and it cannot run for long."""
         root = select["ROOT"]
