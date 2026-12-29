@@ -197,6 +197,7 @@ pub(crate) proof fn read(s: State, w: Seq<u8>)
             Err(e) => bad(e),
             Ok(f) => settle(prepared(s,s.h+w.take(n),f)),
         }
+        &&& n > 0 ==> run(s,w.take(n-1)).out.len() == 0
         &&& d.is_err() ==> run(s,w) == bad(d.unwrap_err())
     }),
     decreases w.len(),
@@ -212,9 +213,11 @@ pub(crate) proof fn read(s: State, w: Seq<u8>)
         read(s,a);
         let (m,p) = scan(s,a);
         assert(w.take(m) =~= a.take(m));
+        if m > 0 { assert(w.take(m-1) =~= a.take(m-1)); }
         if p == Ok(None::<Frame>) {
             header::prefixes(s.h,a,s.role,s.data.is_some(),s.size,limits(s));
             assert(a.take(m) =~= a);
+            assert(w.take(n-1) =~= a);
             assert((s.h+a).push(w.last()) =~= s.h+w);
             let t = byte(State { h: s.h+a, ..s },w.last());
             assert(seq![] + t.out =~= t.out);
@@ -292,12 +295,17 @@ pub(crate) proof fn link(start: State, w: Seq<u8>, i: int, j: int, s: State)
         s.frame.unwrap().received + j-i <= s.frame.unwrap().length,
     ensures run(start,w.take(j)) == window(s,w.subrange(i,j)),
         run(start,w.take(j)).state.is_err() ==> run(start,w) == run(start,w.take(j)),
+        j > i ==> run(start,w.take(j-1)).out.len() == 0,
 {
     reveal(settle); reveal(window);
     if j > i {
         follow(start,w,i,s,j-i);
         assert(w.skip(i).take(j-i) =~= w.subrange(i,j));
         payload(s,w.subrange(i,j));
+        if j > i+1 {
+            follow(start,w,i,s,j-i-1);
+            payload(s,w.skip(i).take(j-i-1));
+        }
     }
     failed(start,w,j);
 }

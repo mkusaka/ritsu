@@ -101,6 +101,96 @@ fn drain(d: &mut Decoder, input: &mut [u8], events: &mut Vec<Event>) -> (r: (usi
     (offset, None)
 }
 
+// An event is returned on its completing byte. An error has no position:
+// compare the absorbing result on the whole offer instead.
+spec fn stop(t: Trace, w: Seq<u8>, s: State, n: int) -> bool {
+    &&& 0 <= n <= w.len() && run(s,w.take(n)) == t
+    &&& t.out.len() == 0 ==> n == w.len()
+    &&& t.out.len() > 0 ==> n > 0 && run(s,w.take(n-1)).out.len() == 0
+}
+
+proof fn earliest(t: Trace, u: Trace, s: State, w: Seq<u8>, n: int, m: int)
+    requires stop(t,w,s,n), stop(u,w,s,m),
+    ensures n >= m,
+{
+    if n < m {
+        let j = if u.out.len() == 0 { m } else { m-1 };
+        assert(w.take(n)+w.subrange(n,j) =~= w.take(j));
+        join(s,w.take(n),w.subrange(n,j));
+        assert(run(s,w.take(j)).out.len() >= t.out.len());
+    }
+}
+
+type Call = Result<(usize,Option<Event>),ProtocolError>;
+
+spec fn comparison(d: &Decoder, w: Seq<u8>, r: Call) -> (Trace,int) {
+    match r {
+        Err(e) => (bad(e),w.len() as int),
+        Ok((n,e)) => (observe(d.state(),e),n as int),
+    }
+}
+
+fn cut_call(d: &mut Decoder, bytes: &mut [u8], cut: usize) -> (r: Call)
+    requires old(d).wf(), old(d).failed().is_none(), cut <= old(bytes).len(),
+    ensures ({
+        let (t,n) = comparison(final(d),old(bytes)@,r);
+        stop(t,old(bytes)@,old(d).state(),n)
+    }),
+{
+    let ghost w = bytes@;
+    let ghost s = d.state();
+    proof { assert(w.take(w.len() as int) =~= w); }
+    let first = d.decode(&mut bytes[..cut]);
+    match first {
+        Ok((_,None)) if cut < bytes.len() => {
+            let ghost mid = d.state();
+            proof {
+                assert(w.take(cut as int).take(cut as int) =~= w.take(cut as int));
+                assert(bytes@.skip(cut as int) =~= w.skip(cut as int));
+                follow(s,w,cut as int,mid,w.len()-cut);
+                assert(w.skip(cut as int).take(w.len()-cut) =~= w.skip(cut as int));
+            }
+            let (k,e) = d.decode(&mut bytes[cut..])?;
+            proof {
+                follow(s,w,cut as int,mid,k as int);
+                if k > 0 { follow(s,w,cut as int,mid,k-1); }
+            }
+            Ok((cut+k,e))
+        },
+        _ => {
+            proof {
+                if let Ok((n,_)) = first {
+                    assert(w.take(cut as int).take(n as int) =~= w.take(n as int));
+                    if n > 0 { assert(w.take(cut as int).take(n-1) =~= w.take(n-1)); }
+                } else { failed(s,w,cut as int); }
+            }
+            first
+        },
+    }
+}
+
+fn two_calls(mut full: Decoder, mut split: Decoder, a: &mut [u8], b: &mut [u8], cut: usize)
+    requires full.wf(), split.wf(), full.failed().is_none(), split.failed().is_none(),
+        full.state() == split.state(), old(a)@ == old(b)@, cut <= old(a).len(),
+{
+    let ghost w = a@;
+    let ghost s = full.state();
+    let all = full.decode(a);
+    let divided = cut_call(&mut split,b,cut);
+    proof {
+        assert(w.take(w.len() as int) =~= w);
+        let (t,n) = comparison(&full,w,all);
+        let (u,m) = comparison(&split,w,divided);
+        earliest(t,u,s,w,n,m);
+        earliest(u,t,s,w,m,n);
+        assert(t == u);
+        assert(all.is_err() == divided.is_err());
+        assert(all.is_err() ==> all.unwrap_err() == divided.unwrap_err());
+        assert(all.is_ok() ==> all.unwrap().0 == divided.unwrap().0 && full.state() == split.state());
+        assert(t.out == u.out);
+    }
+}
+
 fn split_total(role: Role, limits: Limits, a: &mut [u8], b: &mut [u8], cut: usize)
     requires old(a)@ == old(b)@, cut <= old(a).len(),
 {

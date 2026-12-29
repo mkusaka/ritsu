@@ -294,6 +294,7 @@ impl Decoder {
                 &&& n <= old(input).len() && final(input)@.skip(n as int) == old(input)@.skip(n as int)
                 &&& event.is_none() ==> n == old(input).len()
                 &&& event.is_some() ==> n > 0 && event.unwrap().bounded(old(self).bounds().max_message)
+                &&& event.is_some() ==> stream::run(old(self).state(),old(input)@.take(n-1)).out.len() == 0
                 &&& event.is_some() && event.unwrap() is Close ==> final(self).stopped()
             })
     ))]
@@ -318,7 +319,8 @@ impl Decoder {
         ensures final(self).limits == old(self).limits, final(self).failure == old(self).failure,
             final(self).closed == old(self).closed,
             !old(self).closed ==> match r {
-                Ok(n) => stream::run(old(self).state(),input@.take(n as int)) == stream::settle(final(self).state()),
+                Ok(n) => stream::run(old(self).state(),input@.take(n as int)) == stream::settle(final(self).state()) &&
+                    (n > 0 ==> stream::run(old(self).state(),input@.take(n-1)).out.len() == 0),
                 Err(e) => stream::run(old(self).state(),input@) == stream::bad(e),
             },
             r.is_ok() ==> final(self).charged() && r.unwrap() <= input.len() &&
@@ -388,6 +390,7 @@ impl Decoder {
                 &&& final(input)@.skip(n as int) == old(input)@.skip(n as int)
                 &&& event.is_none() ==> n == old(input).len()
                 &&& event.is_some() ==> n > 0 && event.unwrap().bounded(old(self).limits.max_message)
+                &&& event.is_some() ==> stream::run(old(self).state(),old(input)@.take(n-1)).out.len() == 0
                 &&& event.is_some() && event.unwrap() is Close ==> final(self).closed
             })
     ))]
@@ -427,7 +430,10 @@ impl Decoder {
                 proof! { if single { assert(input@.skip(used as int) =~= w); } }
                 used += self.prepare(&input[used..])?;
                 #[cfg(verus_only)]
-                proof! { stream::follow(start,w,pos,prev,used-pos); }
+                proof! {
+                    stream::follow(start,w,pos,prev,used-pos);
+                    if used > pos { stream::follow(start,w,pos,prev,used-pos-1); }
+                }
                 if self.frame.is_none() {
                     return Ok((used, None));
                 }

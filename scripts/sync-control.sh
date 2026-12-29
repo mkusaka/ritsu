@@ -955,6 +955,7 @@ ws_codec_control() {
 }
 ws_codec_control utf8 'self.len == 0' 'self.len == 1'
 ws_codec_control utf8 'self.len = tail.len()' 'self.len = 0'
+ws_codec_control frame 'return Ok((used, event));' 'return Ok((input.len(), event));'
 ws_codec_control frame 'self.failure = Some(error)' 'self.failure = None'
 ws_codec_control frame 'self.closed = true' 'self.closed = false'
 ws_codec_control frame 'Some(Event::Message(Message::Binary(data)))' 'Some(Event::Message(Message::Binary(Vec::new())))'
