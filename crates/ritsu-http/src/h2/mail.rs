@@ -218,6 +218,8 @@ pub(super) struct State {
     offset: usize,
     pub through: u32,
     pub eof: bool,
+    // The reply ended before the body was read. The rest is gone, which is not its end.
+    lost: bool,
     pub trailers: Option<Headers>,
     // Keep tiny writes bounded too. Only the terminal command needs a receipt.
     queue: [Option<Command>; 2],
@@ -239,8 +241,8 @@ impl State {
         (next, std::mem::take(&mut self.waiting))
     }
     pub fn discard(&mut self) {
+        self.lost = !self.eof || !self.pages.is_empty();
         self.pages.clear();
-        self.eof = true;
     }
     pub fn needs_page(&self) -> bool {
         self.pages.back().is_none_or(|(p, _)| p.len() == PAGE)
@@ -281,7 +283,7 @@ impl State {
         Ok(())
     }
     fn read(&mut self, dst: &mut [u8]) -> Result<Option<usize>, ()> {
-        if matches!(self.slot, Slot::Closed) {
+        if self.lost || matches!(self.slot, Slot::Closed) {
             return Err(());
         }
         if dst.is_empty() {
@@ -336,6 +338,7 @@ impl Mail {
                 offset: 0,
                 through: 0,
                 eof: end,
+                lost: false,
                 trailers: None,
                 queue: [None, None],
                 waiting: false,
@@ -419,7 +422,7 @@ impl Endpoint {
         loop {
             {
                 let mut s = self.mail.lock();
-                if matches!(s.slot, Slot::Closed) {
+                if s.lost || matches!(s.slot, Slot::Closed) {
                     return Err(());
                 }
                 if let Some((mut page, charge)) = s.pages.pop_front() {

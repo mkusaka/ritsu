@@ -54,6 +54,42 @@ fn interim_response_still_needs_a_final_reply_on_return() {
 }
 
 #[test]
+fn unread_upload_is_an_error_after_the_response_not_an_end() {
+    for (more, unread) in [(true, false), (false, true), (false, false)] {
+        let (rt, mut d) = setup();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = Arc::new(move |x: Endpoint| {
+            tx.send(x).unwrap();
+            async { Ok(()) }
+        });
+        d.wire.io.frame(1, 4, 1, GET);
+        d.wire.io.frame(0, u8::from(!more), 1, b"body");
+        d.turn(&mut cx(), 0, &h).unwrap();
+        join(&rt, &mut d);
+        let mut x = rx.try_recv().unwrap();
+        if !unread {
+            assert_eq!(rt.block_on(x.read(&mut [0; 8])), Ok(4));
+        }
+        {
+            let mut reply = std::pin::pin!(x.respond(Response::new(Status::OK), Headers::new()));
+            assert!(reply.as_mut().poll(&mut cx()).is_pending());
+            d.turn(&mut cx(), 0, &h).unwrap();
+            assert_eq!(reply.as_mut().poll(&mut cx()), Poll::Ready(Ok(())));
+        }
+        // Only a body that was read to its end has one.
+        let lost = more || unread;
+        assert_eq!(
+            rt.block_on(x.read(&mut [0; 8])),
+            if lost { Err(()) } else { Ok(0) }
+        );
+        assert_eq!(
+            rt.block_on(x.read_chunk()),
+            if lost { Err(()) } else { Ok(vec![]) }
+        );
+    }
+}
+
+#[test]
 fn output_released_before_the_wait_is_not_missed() {
     let (_rt, mut d, mut x, _) = replay(0);
     x.started = true;

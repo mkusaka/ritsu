@@ -298,6 +298,7 @@ row itself only when new evidence confirms or refines it.
 | 0264 | 2026-12-30 | Read the next 9-byte header separately during bulk uploads | open | Reading 16 KiB first moved 1,047,930 bytes per plain MiB to fit frame tails; align the next full page in the same two polls, at the risk of an extra read for a shorter successor. | [Proposal](http2-api.md#bulk-bodies) |
 | 0265 | 2026-12-30 | Verify WebSocket payload consumption separately from the decoder loop against one byte fold | adopted | The monolithic loop exceeded the solver limit even at `--rlimit 20`; the split proves event and first-error equality at the default limit on four seeds without adding a count to errors. | [WebSocket proofs](websocket-proof.md) |
 | 0266 | 2026-12-30 | Let an HTTP/2 stream wait when its connection has 1 MiB of output queued | adopted | At 32 KiB per stream, 33 large replies filled the limit; the other sends failed, and the 65th reset closed the connection of a correct client. hyper also waits for capacity. | [Contract](http2-api.md#handler-contract), [test](../crates/ritsu-http/src/h2/acceptance.rs) |
+| 0267 | 2026-12-30 | Fail reads of an HTTP/2 upload that the finished response discarded | adopted | The read returned zero, so a truncated body looked complete; hyper 1.13.1 also reports such an early end as an error. | [Contract](http2-api.md#handler-contract), [test](../crates/ritsu-http/src/h2/pipeline.rs) |
 
 ## Sources that disagree
 

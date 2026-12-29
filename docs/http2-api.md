@@ -186,7 +186,8 @@ The cost is an explicit finish and runtime checks for invalid call order.
   including queued pieces of a larger write. Committed bytes can still
   reach the peer. Dropping an unfinished exchange is not a flush.
 - Early H1 replies drain within the existing limits or close. H2 flushes
-  END_STREAM before cancelling unread input with NO_ERROR. Never retry a
+  END_STREAM before cancelling unread input with NO_ERROR. A later read of
+  that input fails, it does not report the end of the body. Never retry a
   cancelled write (including an interim response): a prefix may be visible.
   A broken H1 write loses the connection; a dropped pending H2 send closes
   that stream's mailbox. A peer reset requests child cancellation. Missing
