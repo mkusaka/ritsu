@@ -182,9 +182,9 @@ fields. A valid classic CONNECT gives NotImplemented: send 501 and do not
 dispatch a tunnel. This origin-server profile requires an authority or Host,
 compares both case-insensitively without normalizing ports, and accepts only
 origin paths or OPTIONS `*`. Repeated lengths must agree, as in H1. Check
-length on unpadded content, including an end on headers or trailers. Field
-errors are stream errors, not a reason to stop HPACK halfway. `admit` is the
-external resource decision at
+length on unpadded content, including an end on headers or trailers. Trailers
+refuse the same names as H1. Field errors are stream errors, not a reason to
+stop HPACK halfway. `admit` is the external resource decision at
 END_HEADERS. Reserve a control slot before reading and commit actions in order.
 Use `consume` with cumulative body offsets, not deltas. Padding and discarded
 bytes become pending immediately. `grant` moves pending credit into the wire

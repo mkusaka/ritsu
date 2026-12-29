@@ -168,6 +168,8 @@ fn content_length_checked_at_each_possible_end() {
         (5, ("x", "yes"), "1"),
         (5, (":path", "/"), "0"),
         (5, ("content-length", "0"), "0"),
+        (5, ("authorization", "x"), "0"),
+        (5, ("cookie", "a=1"), "0"),
     ] {
         let mut s = Streams::new(0);
         let b = pack(&[HEAD, &[("content-length", len)]].concat());

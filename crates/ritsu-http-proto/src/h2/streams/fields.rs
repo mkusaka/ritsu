@@ -1,6 +1,8 @@
 //! Validate decoded request fields before publishing anything to the owner.
 use super::{hpack, Error};
-use crate::{framing, headers::trim, valid_host, valid_target, Headers, Method};
+use crate::{
+    encode::is_forbidden_trailer, framing, headers::trim, valid_host, valid_target, Headers, Method,
+};
 use Error::Protocol;
 
 /// Validated fields returned only for an admitted request or final trailers.
@@ -85,7 +87,7 @@ pub(super) fn decode(
             "connection" | "proxy-connection" | "keep-alive" | "transfer-encoding" | "upgrade" => {
                 return Err(Protocol)
             }
-            "host" | "content-length" | "te" | "trailer" if trailers => return Err(Protocol),
+            _ if trailers && is_forbidden_trailer(name.as_bytes()) => return Err(Protocol),
             "te" if !value.eq_ignore_ascii_case(b"trailers") => return Err(Protocol),
             "host" => {
                 let text = std::str::from_utf8(&value).map_err(|_| Protocol)?;
