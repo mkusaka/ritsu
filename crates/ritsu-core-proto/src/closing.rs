@@ -120,72 +120,9 @@ impl<T> Default for Roll<T> {
     }
 }
 
+include!("closing_steps.rs");
+
 impl<T: Clone> Roll<T> {
-    /// List it and return its place, or give it back.
-    #[inline]
-    pub fn admit(&mut self, member: T, kind: Kind) -> Result<u32, T> {
-        if self.refusing {
-            if self.ending || kind == Kind::Task {
-                return Err(member);
-            }
-            self.left += 1;
-        }
-        Ok(self.live.insert(member))
-    }
-
-    /// Take it off the list. Drop it after the lock.
-    #[inline]
-    pub fn leave(&mut self, place: u32) -> (Option<T>, Toll) {
-        let member = self.live.remove(place);
-        if self.refusing && member.is_some() {
-            self.left -= 1;
-            return (member, self.toll());
-        }
-        (member, Toll(false))
-    }
-
-    /// Accept no task any more.
-    pub fn refuse(&mut self) -> Toll {
-        if !self.refusing {
-            self.refusing = true;
-            self.left = self.count();
-        }
-        self.toll()
-    }
-
-    /// Accept nothing at all any more. From here on the list only gets shorter.
-    pub fn end(&mut self) -> Toll {
-        let toll = self.refuse();
-        self.ending = true;
-        toll
-    }
-
-    /// The worker refuses pinned tasks and has none.
-    pub fn tell_pinned_gone(&mut self) -> Toll {
-        self.pinned_gone = true;
-        self.toll()
-    }
-
-    fn count(&self) -> usize {
-        let (mut count, mut place) = (0, 0);
-        while place < self.live.places() {
-            if self.live.get(place).is_some() {
-                count += 1;
-            }
-            place += 1;
-        }
-        count
-    }
-
-    /// Nothing is left, and no task of a user comes any more.
-    pub fn is_done(&self) -> bool {
-        self.refusing && self.pinned_gone && self.left == 0
-    }
-
-    fn toll(&self) -> Toll {
-        Toll(self.is_done())
-    }
-
     /// All that are listed.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
         self.live.iter()
