@@ -93,30 +93,30 @@ need a reason in [mutation-gaps.txt](mutation-gaps.txt). See the
 
 ### Callback order results
 
-The [Linux recount](https://github.com/mkusaka/ritsu/actions/runs/52522976348)
-used the runtime sources of `8c8c0c78`, after the [14 regression
-tests](progress.md#2026-12-29--callback-order-in-the-present-runtime).
-All eight swap jobs finished but failed their inventory check. Rechecking the
-artifacts against the updated [inventory](mutation-gaps.txt) leaves no new
-survivors. Only timeouts with an unfinished test count as hangs.
+The [Linux recount](https://github.com/mkusaka/ritsu/actions/runs/52549651883)
+noticed 82 of 181 swaps (45%), 13 by a hang. Of the 99 survivors, 98 were
+[known](mutation-gaps.txt) and one was new. Only timeouts with an unfinished
+test count as hangs.
 
-| Configuration | Viable | Detected | Of which hung | Survived | Newly reviewed outcomes |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Default, all seven parts | 168 | 70 | 10 | 98 | 54 |
-| Inline readiness and test clock, two files | 13 | 7 | 3 | 6 | 6 |
+| Configuration | Viable | Detected | Of which hung | Survived |
+| --- | ---: | ---: | ---: | ---: |
+| Default, all seven parts | 168 | 74 | 10 | 94 |
+| Inline readiness and test clock, two files | 13 | 8 | 3 | 5 |
 
-Do not add the rows. The default scan includes changes in disabled modules;
-a rebuild need not execute the changed code. The feature job exercises
-`edge.rs` and `test_clock.rs` with both enabled. The inventory keys omit line
-numbers, so repeated statements can share a verdict. These results measure
-test sensitivity, not the number of defects.
+These are runs, not distinct defects. The jobs overlap, and repeated source
+lines can share an inventory key. The failure logs confirm that the
+[rendezvous test](../crates/ritsu/src/channel/rendezvous.rs) caught all four
+`send_guarded` swaps. The [clock test](../crates/ritsu/tests/test_clock.rs)
+caught the `resume` swap in both the default-labelled and feature jobs.
+A build without `test-clock` omits that code.
 
-Two regression tests postdate the recount. The [rendezvous test](../crates/ritsu/src/channel/rendezvous.rs)
-checks that a raw waker clone can take the channel lock when a send yields,
-succeeds or observes closure before or after offering. The [clock test](../crates/ritsu/tests/test_clock.rs)
-requires one resume to wake an existing timer without another poll. Recount
-on the integrated revision to check detection; the historical results are
-not evidence that either test caught the swap.
+The new survivor moved `Runtime::drop`'s worker joins before `answer_waiters`.
+A worker can be waiting for an admission callback, and draining the threads
+also makes the subsequent nonempty check false. After the recount, the
+[shutdown test](../crates/ritsu/tests/observer_order.rs) was extended to keep
+the only worker in a poll until the callback releases it. The reversed order
+failed locally at the guard timeout; the original passed. This does not
+change the recount totals.
 
 ### The fault that is none
 
