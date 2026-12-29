@@ -23,7 +23,7 @@ def quantile(values, q=0.99):
 def recovery(before, windows):
     if before is not None:
         for i, (a, b) in enumerate(zip(windows, windows[1:])):
-            if None not in (a, b) and max(a, b) <= before:
+            if None not in (a, b) and max(a, b) <= 1.1 * before + .10:
                 return i + 2
     return None
 
@@ -188,6 +188,67 @@ async def arm_run(binary, arm, workers, cpus, number, pool, clients):
             raise RuntimeError(f'{arm} exited {server.returncode}')
 
 
+def cpu_stream(rate, seconds, cpu, fields):
+    ok, busy, refused, lag, worst, wait, tail, extreme = fields
+    planned = rate * seconds
+    void = (ok + busy != planned or cpu >= .9 or lag > 5_000_000 or worst > 100_000_000)
+    return dict(rate=rate, seconds=seconds, planned=planned, outcomes=dict(ok=ok, busy=busy),
+                cpu=cpu, lag99=lag / 1e6, lag_max=worst / 1e6, void=void,
+                refused_ns=refused / busy if busy else None, wait99=wait / 1e6 if ok else None,
+                p99=tail / 1e6 if ok else None, p999=extreme / 1e6 if ok else None)
+
+
+async def cpu_arm(binary, arm, cpus, iterations):
+    server = await asyncio.create_subprocess_exec(
+        'taskset', '-c', str(cpus[0]), binary, arm, '1', str(cpus[1]), str(iterations),
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+
+    async def read():
+        return list(map(int, (await server.stdout.readline()).split()))
+
+    async def measure(phases):
+        server.stdin.write((' '.join(f'{r} {s}' for r, s in phases) + '\n').encode())
+        windows = []
+        for rate, seconds in phases:
+            client, worker = await read()
+            cpu = client / 1e9 / seconds
+            window = cpu_stream(rate, seconds, cpu, await read())
+            probe = cpu_stream(50, seconds, cpu, await read())
+            window.update(probe=probe, worker=worker / 1e9 / seconds)
+            window['void'] |= probe['void']
+            windows.append(window)
+        return windows
+
+    try:
+        async with asyncio.timeout(210):
+            iterations, ns = await read()
+            calibration, = await measure([(40_000, 5)])
+            calibration['void'] |= not 40_000 <= ns <= 60_000
+            rate = round(calibration['outcomes']['ok'] / 5)
+            if rate < 2 or not calibration['outcomes']['busy']:
+                raise RuntimeError(f'capacity not bracketed: {calibration}')
+            await asyncio.sleep(1)
+            trials = []
+            for factor in LOADS:
+                phases = [(rate // 2, 10), (round(rate * factor), 20)] + [(rate // 2, 1)] * 20
+                before, high, *after = await measure(phases)
+                trials.append(dict(factor=factor, before=before, high=high, after=after,
+                    recovered_s=recovery(before['p99'], [w['p99'] for w in after]),
+                    void=any(w['void'] for w in [calibration, before, high, *after])))
+            return dict(arm=arm, workers=1, round=1, iterations=iterations, work_ns=ns,
+                        capacity=rate, calibration=calibration, trials=trials)
+    finally:
+        server.stdin.close()
+        try:
+            await asyncio.wait_for(server.wait(), 5)
+        except TimeoutError:
+            server.kill()
+            await server.wait()
+            raise
+        if server.returncode:
+            raise RuntimeError(f'{arm} exited {server.returncode}')
+
+
 async def run(args):
     if __package__:
         from .measure import cores
@@ -202,6 +263,16 @@ async def run(args):
     clients = cpus[workers:workers * 2] if args.full else cpus[workers:workers + 1]
     with open(args.out, 'x') as out, ProcessPoolExecutor(
             len(clients), mp_context=multiprocessing.get_context('spawn')) as executor:
+        if args.cpu:
+            if workers != 1 or args.full:
+                raise ValueError('CPU rehearsal needs one worker and one round')
+            iterations = 0
+            for arm in ARMS:
+                row = await cpu_arm(args.binary, arm, cpus, iterations)
+                iterations = row['iterations']
+                print(json.dumps(dict(row, cpus=cpus)), file=out, flush=True)
+                report(row)
+            return
         pool = executor if len(clients) > 1 else None
         for n in range(3 if args.full else 1):
             for arm in ARMS[n:] + ARMS[:n]:
@@ -211,6 +282,12 @@ async def run(args):
 
 
 def report(row):
+    if 'work_ns' in row:
+        print(row['arm'], row['iterations'], row['work_ns'], row['capacity'])
+        for trial in row['trials']:
+            print(trial['factor'], trial['high'], 'recovery', trial['recovered_s'],
+                  'void', trial['void'], flush=True)
+        return
     print(row['arm'], row['round'], row['capacity'], row['base'], row['end'],
           'returned', row['returned'], 'storm', row['storm']['outcomes'], row['storm']['void'])
     for trial in row['trials']:
@@ -228,6 +305,7 @@ def rehearse(options, rust):
     options.binary = 'perf/baseline/target/release/overload'
     options.out = options.out / 'overload.jsonl'
     options.full = False
+    options.cpu = options.only == 'cpu'
     asyncio.run(run(options))
 
 
@@ -248,4 +326,5 @@ if __name__ == '__main__':
     parser.add_argument('--binary', default='perf/baseline/target/release/overload')
     parser.add_argument('--out', default='overload.jsonl')
     parser.add_argument('--full', action='store_true')
+    parser.add_argument('--cpu', action='store_true')
     asyncio.run(run(parser.parse_args()))

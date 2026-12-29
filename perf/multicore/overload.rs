@@ -1,4 +1,5 @@
-//! One request per connection. The accept loop never waits for a task slot.
+//! Open-loop overload, either one request per connection or direct CPU dispatch.
+mod overload_cpu;
 use ritsu_core_proto as proto;
 use std::{
     future::Future,
@@ -131,6 +132,10 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let arm = args.next().unwrap();
     let workers: usize = args.next().unwrap().parse().unwrap();
+    if let Some(client) = args.next() {
+        assert_eq!(workers, 1);
+        return overload_cpu::run(&arm, &client, args.next().unwrap().parse().unwrap());
+    }
     let limit = 8 * workers;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     match arm.as_str() {

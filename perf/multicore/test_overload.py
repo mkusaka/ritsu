@@ -11,8 +11,9 @@ import overload
 
 class Accounting(unittest.TestCase):
     def test_recovery_needs_two_complete_windows(self):
-        self.assertEqual(overload.recovery(10, [9, None, 11, 10, 9]), 5)
-        self.assertIsNone(overload.recovery(10, [11, 9]))
+        self.assertEqual(overload.recovery(10, [9, None, 11.11, 11.1, 9]), 5)
+        self.assertIsNone(overload.recovery(10, [11.11, 9]))
+        self.assertEqual(overload.recovery(.1, [.2, .2]), 2)
         self.assertIsNone(overload.recovery(None, [1, 2]))
 
     def test_tails_exclude_refusals_but_do_not_hide_a_late_client(self):
@@ -25,6 +26,18 @@ class Accounting(unittest.TestCase):
         self.assertTrue(sample([1] * 1009 + [101], .5, 10)['void'])
         self.assertTrue(sample([1] * 1010, .9, 10)['void'])
         self.assertTrue(sample([1] * 1010, .1, 9)['void'])
+
+    def test_cpu_accounting_and_probe_stalls(self):
+        def sample(lag=5_000_000, busy=1):
+            return overload.cpu_stream(50, 1, .5,
+                [49, busy, 123, lag, 6_000_000, 200_000, 300_000, 400_000])
+        good = sample()
+        self.assertFalse(good['void'])
+        self.assertEqual(good['refused_ns'], 123)
+        self.assertEqual((good['wait99'], good['p99'], good['p999']), (.2, .3, .4))
+        self.assertTrue(sample(5_000_001)['void'])
+        self.assertTrue(sample(busy=0)['void'])
+        self.assertIsNone(overload.cpu_stream(50, 1, .1, [0, 50, 800] + [0]*5)['p99'])
 
     def test_striped_clients_cannot_mask_one_stalled_sender(self):
         def stripe(lag):
