@@ -100,6 +100,7 @@ impl State {
 const STOPPED: u64 = 1 << 31;
 const UNITS: u64 = STOPPED - 1;
 const RETURN: u64 = 1 << 32;
+const MAX_BATCH: usize = 32;
 
 /// The free units of one part. Two of them on one cache line would slow each other down.
 #[derive(Default)]
@@ -206,16 +207,23 @@ impl Room {
     /// A room in which this many parts keep units near them.
     pub fn with_stock(most: usize, parts: usize) -> Self {
         // With a small room most calls would find nothing in their part otherwise.
-        Self::with_batch(most, parts, (most / (8 * parts)).clamp(1, 32))
+        Self::with_batch(most, parts, (most / (8 * parts)).min(MAX_BATCH))
     }
 
-    /// The same with a fixed batch for tests. The batch is at least one and
-    /// leaves room for the return that triggers settlement at twice the batch.
+    /// The same with a fixed batch for tests. The batch is at least one.
+    /// Above the 31-bit stock range it has the same ceiling as `with_stock`.
     pub fn with_batch(most: usize, parts: usize, batch: usize) -> Self {
+        // Several callers can miss before the first refill. Their batches add
+        // up in one word, so fitting a single batch is not sufficient.
+        let ceiling = if most > UNITS as usize {
+            MAX_BATCH
+        } else {
+            most.max(1)
+        };
         Self {
             stock: Some(Stock {
                 parts: (0..parts).map(|_| Part::default()).collect(),
-                batch: batch.clamp(1, (UNITS / 2) as usize),
+                batch: batch.clamp(1, ceiling),
             }),
             ..Self::new(most)
         }
@@ -525,6 +533,19 @@ mod tests {
             room.give_back_at(0).run();
             assert_eq!(room.used(), 0);
         }
+    }
+
+    #[test]
+    fn refills_after_concurrent_misses_share_the_same_word() {
+        let room = Room::with_batch(usize::MAX, 1, usize::MAX);
+        // Three callers can all fail the fast path before any takes the lock.
+        for _ in 0..3 {
+            assert!(!room.stock().parts[0].take());
+        }
+        for _ in 0..3 {
+            assert!(room.refill(0));
+        }
+        assert_eq!(room.used(), 3);
     }
 
     /// If a part stayed stopped, everything would still be right, but each call would lock.

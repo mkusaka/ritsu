@@ -135,6 +135,14 @@ the refund. The proof counts wake obligations, not calls into user code.
 [Six controls](../scripts/room-proof.py) include a missing refund and an
 exact-fit refusal.
 
+The low 31 bits of a part hold stock. A test batch large enough to set
+the stop bit broke accounting, even with a single caller. Halving the
+maximum was not enough: three callers can miss before any refill takes
+the lock. `Room::with_batch` now uses the production ceiling of 32 when
+capacity alone does not bound the low field. The automatic batch and the
+room's capacity are unchanged. The tests exercise these two cases, not
+unbounded concurrent refills or returns.
+
 **Open: the combined stock and line invariant.** The required sum is free
 plus stock, transfers, served and held. In the pinned vstd, `std_specs/atomic.rs`
 checks legal orderings but does not relate values of load, fetch-add, fetch-or
