@@ -140,7 +140,9 @@ mod tests {
     fn replacement_and_withdrawal_release_the_waker_outside_the_lock() {
         struct Check(Arc<Term<()>>, Arc<AtomicUsize>);
         impl Wake for Check {
-            fn wake(self: Arc<Self>) {}
+            fn wake(self: Arc<Self>) {
+                panic!("neither replacement nor withdrawal should wake a waiter");
+            }
         }
         impl Drop for Check {
             fn drop(&mut self) {

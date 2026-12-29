@@ -36,8 +36,10 @@ fresh one is needed. `scan` shows a still-listed key crosses the cursor once
 and cannot remain ahead of a short final batch, given an ordered range prefix.
 The nine [wrong rules](../scripts/scopes-proof.py) exercise these contracts.
 
-**Open: expiry through retirement.** The native `Mutex::lock`, guard and
-`BTreeMap::range` iterator have no specs in the pinned verifier. The end bit
+**Open: expiry through retirement.** Stock vstd lacks native `Mutex::lock`,
+guard and `BTreeMap::range` specs. A guard-access contract alone cannot
+relate the map to the atomic: the stock atomic specs check legal orderings,
+not the value observed. The end bit
 must be stored under that lock before detaching; each entry and poll must
 supply its locked observation. The coverage inventory now flags `end`'s
 atomic store; `enter`, `leave`, `poll` and `drop` call checked map operations,
@@ -69,4 +71,21 @@ its saved `Ended` result), detach and drop. The ready set is not the FIFO.
 **Open: supervisor restart.** `watch` uses a function pointer for panic
 conversion, unsupported by Verus. Separate abort-and-await from panic
 conversion in the shared supervisor, then require a retirement witness
-before each restart. `supervise` tests that ordering, not all schedules.
+before each restart. The generic conversion probe still needs `dyn Any` and
+unwinding. `supervise` tests that ordering, not all schedules.
+
+## Cases from the pinned implementations
+
+- Tokio 1.55.0 `task/join_set.rs` keeps a pending child and removes only a
+  ready one. Its `replace_parent_waker_drops_outside_lock` test and changelog
+  #8554 prompted `term::tests::replacement_and_withdrawal_release_the_waker_outside_the_lock`:
+  our waker destructor tries the term lock on both exits. No runtime nesting
+  or timing is needed. Tokio-util 0.7.20 `task_tracker.rs` tests closed **and**
+  empty with one word. A count would not identify overdue members here.
+- Smol's async-executor 1.14.1 `spawn_inner` registers before schedule and
+  removes on destruction. Async-task 4.8.0 `cancel` waits after asking for
+  cancellation; changelog #119 records early return or hangs across panic.
+  Keep the distinction between an abort request and an awaited outcome, not
+  a second cancellation API. Slab 0.4.12 `try_remove` checks occupancy before
+  linking a hole; the same double-removal case matters with our `u32` indices.
+  These are source comparisons, not speed measurements.
