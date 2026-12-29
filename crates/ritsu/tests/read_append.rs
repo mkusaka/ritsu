@@ -103,6 +103,18 @@ fn the_default_leaves_nothing_behind() {
 }
 
 #[test]
+fn a_limit_beyond_the_memory_is_an_error() {
+    for limit in [usize::MAX, isize::MAX as usize + 1] {
+        for before in [vec![], vec![1]] {
+            let mut out = before.clone();
+            let read = poll_once(Fixed(Some(1)).read_append(&mut out, limit));
+            assert!(matches!(read, Poll::Ready(Err(_))));
+            assert_eq!(out, before);
+        }
+    }
+}
+
+#[test]
 fn the_default_writes_from_the_first_buffer_with_data() {
     struct Sink(Vec<u8>);
     impl AsyncWrite for Sink {

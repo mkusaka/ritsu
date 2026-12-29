@@ -78,6 +78,40 @@ fn limit_failure_and_overconsumption_preserve_prefix_and_suffix() {
 }
 
 #[test]
+fn appending_takes_no_memory_for_the_limit() {
+    use std::{future::Future, task::Context};
+    struct Pending;
+    impl AsyncRead for Pending {
+        async fn read<'a>(&'a mut self, _: &'a mut [u8]) -> io::Result<usize> {
+            std::future::pending().await
+        }
+    }
+    let mut out = Vec::new();
+    let mut idle = BufReader::with_capacity(4, Pending).unwrap();
+    {
+        let mut wait = std::pin::pin!(idle.read_append(&mut out, 1 << 20));
+        let cx = &mut Context::from_waker(std::task::Waker::noop());
+        assert!(wait.as_mut().poll(cx).is_pending());
+    }
+    assert_eq!(out.capacity(), 0);
+    LocalExecutor::new().run_until(async {
+        let mut r = BufReader::with_capacity(4, Slice(b"abcdefg")).unwrap();
+        assert_eq!(r.read_append(&mut out, 0).await.unwrap(), 0);
+        for (limit, all) in [
+            (1, &b"a"[..]),
+            (usize::MAX, b"abcd"),
+            (2, b"abcdef"),
+            (usize::MAX, b"abcdefg"),
+            (usize::MAX, b"abcdefg"),
+        ] {
+            let before = out.len();
+            let count = r.read_append(&mut out, limit).await.unwrap();
+            assert_eq!((count, &out[..]), (all.len() - before, all));
+        }
+    });
+}
+
+#[test]
 fn bad_length_report_does_not_publish_bytes() {
     struct Malformed;
     impl AsyncRead for Malformed {

@@ -65,7 +65,7 @@ pub struct Completion<B = Vec<u8>> {
 }
 
 /// Submission did not transfer ownership to the worker.
-#[derive(Debug)]
+/// Debug does not print the buffer.
 pub struct Rejected<B = Vec<u8>> {
     /// `WouldBlock` at capacity, `BrokenPipe` after closing, or `InvalidInput` for
     /// an offset above `i64::MAX` or a buffer longer than `i32::MAX`.
@@ -76,6 +76,14 @@ pub struct Rejected<B = Vec<u8>> {
     pub buffer: B,
 }
 
+impl<B> std::fmt::Debug for Rejected<B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Rejected")
+            .field("error", &self.error)
+            .field("file", &self.file)
+            .finish_non_exhaustive()
+    }
+}
 impl<B> std::fmt::Display for Rejected<B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "file operation was not accepted: {}", self.error)

@@ -18,6 +18,9 @@ impl<T> Member for reply::Handle<T, Completion> {
 
 /// A cancellation-safe collection. Simultaneously ready children have
 /// no ordering guarantee. Dropping the set aborts its remaining children.
+///
+/// The set keeps the result of every finished child until `join_next` returns it,
+/// and the capacity of the runtime does not limit how many.
 pub struct JoinSet<T> {
     spawner: Spawner,
     tasks: ReadySet<reply::Handle<T, Completion>>,
