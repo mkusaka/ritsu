@@ -6,7 +6,7 @@
 #![cfg(all(feature = "counters", not(miri)))]
 use ritsu_core_proto::{
     net::TcpListener,
-    runtime::{counts, Builder},
+    runtime::{counts, Builder, Spawner},
     source::sleep,
     unix::UnixStream,
 };
@@ -63,6 +63,36 @@ fn an_idle_runtime_with_a_socket_rests() {
         let before = looks();
         thread::sleep(Duration::from_millis(300));
         assert_eq!(looks(), before, "nobody looks while all sleep");
+    });
+}
+
+#[test]
+fn the_first_poll_after_rest_can_block_with_a_lone_child() {
+    alone(|| {
+        let rests = count("lookout_rests");
+        let runtime = Builder::new(2).build().unwrap();
+        let limit = Duration::from_secs(5);
+        let start = Instant::now();
+        while count("lookout_rests") == rests {
+            assert!(start.elapsed() < limit, "lookout never rested");
+            thread::yield_now();
+        }
+        let rearms = count("lookout_rearms");
+        let parent = runtime.spawn(async move {
+            assert!(count("lookout_rearms") > rearms, "poll before re-arm");
+            let (done, child) = mpsc::channel();
+            Spawner::current()
+                .unwrap()
+                .spawn(async move {
+                    let _ = done.send(());
+                })
+                .detach();
+            child.recv_timeout(limit)
+        });
+        runtime
+            .block_on(parent)
+            .unwrap()
+            .expect("no help after rest");
     });
 }
 

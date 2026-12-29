@@ -84,6 +84,8 @@ const NAMES: &[&str] = &[
     "resumed_help_locks",
     "resumed_help_moves",
     "help_requests",
+    "lookout_rests",
+    "lookout_rearms",
 ];
 const N: usize = NAMES.len();
 #[repr(align(128))]
@@ -546,7 +548,9 @@ fn observations() {
             ("help_moves", 20),
             ("resumed_help_locks", 4),
             ("resumed_help_moves", 8),
-            ("help_requests", 8)
+            ("help_requests", 8),
+            ("lookout_rests", 0),
+            ("lookout_rearms", 0)
         ]
     );
     #[cfg(all(feature = "metric-times", feature = "test-clock"))]

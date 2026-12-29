@@ -148,12 +148,16 @@ impl Scratch {
     }
 }
 impl Driver {
-    pub(crate) fn new(workers: usize, duty: Duty) -> io::Result<Self> {
+    pub(crate) fn new(
+        workers: usize,
+        duty: Duty,
+        interval: std::time::Duration,
+    ) -> io::Result<Self> {
         Ok(Self {
             duty,
             shards: (0..workers).map(Shard::new).collect::<io::Result<_>>()?,
             next: AtomicUsize::new(0),
-            lookout: Lookout::new()?,
+            lookout: Lookout::new(interval)?,
             closed: AtomicBool::new(false),
             moved: Mutex::default(),
         })
@@ -341,7 +345,7 @@ mod tests {
 
     #[test]
     fn one_producer_rotates_and_stale_keys_cannot_remove_replacements() {
-        let driver = Driver::new(3, Duty::new(3).0).unwrap();
+        let driver = Driver::new(3, Duty::new(3).0, std::time::Duration::ZERO).unwrap();
         let add = |index: usize| {
             driver
                 .add(Arc::default(), |queue, _| {

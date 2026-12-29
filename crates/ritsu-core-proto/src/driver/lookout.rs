@@ -7,6 +7,7 @@ use std::time::Duration;
 
 pub(super) struct Lookout {
     outer: Queue,
+    interval: Duration,
     resting: AtomicBool,
     help: AtomicU64,
     #[cfg(feature = "counters")]
@@ -15,8 +16,9 @@ pub(super) struct Lookout {
     ready: Condvar,
 }
 impl Lookout {
-    pub(super) fn new() -> io::Result<Self> {
+    pub(super) fn new(interval: Duration) -> io::Result<Self> {
         Ok(Self {
+            interval,
             outer: Queue::new()?,
             resting: AtomicBool::new(false),
             help: AtomicU64::new(0),
@@ -37,7 +39,14 @@ impl Driver {
     pub(crate) fn awake(&self) {
         let r = &self.lookout;
         if r.resting.load(SeqCst) && r.resting.swap(false, SeqCst) {
-            r.outer.notify();
+            // One alarm covers all turns until the next sample. Queues without
+            // a movable deadline need an interrupt even before the wait starts.
+            #[cfg(feature = "counters")]
+            crate::metrics::add(76, 1);
+            let due = sys::time::now() + r.interval;
+            if !r.outer.set_alarm(|| Some(due)) {
+                r.outer.notify();
+            }
         }
     }
     pub(crate) fn help(&self, me: usize) -> u64 {
@@ -107,22 +116,12 @@ impl Driver {
             self.shards[i].observe(&self.lookout.outer, i as u64 + 1, wanted & (1 << i) != 0);
         }
     }
-    pub(crate) fn watch(
-        &self,
-        batch: usize,
-        interval: Duration,
-        progress: impl Fn(usize) -> (u32, bool),
-    ) {
+    pub(crate) fn watch(&self, batch: usize, progress: impl Fn(usize) -> (u32, bool)) {
         #[cfg(feature = "counters")]
         let _metrics = crate::metrics::register(usize::MAX);
         let r = &self.lookout;
         let mut prior = vec![None; self.shards.len()];
         let all = u64::MAX >> (64 - prior.len());
-        // A snapshot with all bits set can be the gap between two
-        // requests. Check for intervening turns before disarming.
-        const QUIET_SCANS: usize = 25;
-        let mut last_turns = vec![0; prior.len()];
-        let mut quiet = 0;
         let mut active = 0;
         let mut scratch = Scratch::new(batch);
         let mut outer = Scratch::new(batch);
@@ -130,20 +129,18 @@ impl Driver {
         while !self.is_closed() {
             let now = sys::time::now();
             let asleep = self.duty.sleepers();
-            if now >= scan {
+            let sample = now >= scan;
+            if sample {
                 count(Count::Looks, 1);
-                scan = now + interval;
+                scan = now + r.interval;
                 let mut stalled = 0;
-                let mut unchanged = asleep == all;
                 let mut work = 0;
                 for (i, last) in prior.iter_mut().enumerate() {
-                    let (turn, waiting) = progress(i);
-                    unchanged &= last_turns[i] == turn;
-                    last_turns[i] = turn;
                     if asleep & (1 << i) != 0 {
                         *last = None;
                         continue;
                     }
+                    let (turn, waiting) = progress(i);
                     if last.replace(turn) == Some(turn) {
                         stalled |= 1 << i;
                         if waiting {
@@ -156,7 +153,6 @@ impl Driver {
                         }
                     }
                 }
-                quiet = if unchanged { quiet + 1 } else { 0 };
                 self.subscribe(active ^ stalled, stalled);
                 active = stalled;
                 if work != 0 {
@@ -169,12 +165,13 @@ impl Driver {
                 }
             }
             let mut due = Some(scan);
-            if quiet >= QUIET_SCANS && asleep == all {
-                quiet = 0;
+            if sample && asleep == all {
                 // The worker clears its bit then tests resting. One of us
                 // sees the other even if it never reached the kernel wait.
                 r.resting.store(true, SeqCst);
                 if self.duty.sleepers() == all {
+                    #[cfg(feature = "counters")]
+                    crate::metrics::add(75, 1);
                     due = None;
                 } else {
                     r.resting.store(false, SeqCst);

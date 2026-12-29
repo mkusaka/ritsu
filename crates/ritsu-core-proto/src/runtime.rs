@@ -1470,7 +1470,7 @@ impl Builder {
         let (duty, places) = Duty::new(self.workers);
         let shared = Arc::new(Shared {
             workers: (0..self.workers).map(Worker::new).collect(),
-            driver: Driver::new(self.workers, duty)?,
+            driver: Driver::new(self.workers, duty, self.watch.unwrap_or_default())?,
             turn: AtomicUsize::new(0),
             phase: Phase::default(),
             bell: Bell::default(),
@@ -1510,14 +1510,14 @@ impl Builder {
             // An error drops the runtime, which ends the threads before this one.
             runtime.threads.push(Some(thread?));
         }
-        if let Some(interval) = self.watch {
+        if self.watch.is_some() {
             for offset in 0..3 {
                 let shared = shared.clone();
                 let index = self.workers + offset;
                 let name = format!("{}-helper-{offset}", self.name);
                 let thread = sys::thread::Builder::new().name(name).spawn(move || {
                     if offset == 0 {
-                        shared.driver.watch(shared.batch, interval, |i| {
+                        shared.driver.watch(shared.batch, |i| {
                             let worker = &shared.workers[i];
                             (
                                 worker.turns.load(Relaxed),

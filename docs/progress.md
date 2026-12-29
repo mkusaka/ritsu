@@ -2837,3 +2837,17 @@ cross-targets. No runtime tests ran on those cross-targets locally.
   The [combined CSV](../perf/task-core-shards.csv) adds run and series labels.
 - The [callback-order results](checking.md#callback-order-results) now include
   the feature run. Both counts describe revisions before the added tests.
+
+## 2026-12-29 — Light-load lookout experiment
+
+- The [protocol](lookout-light-load.md) precedes the change. The lookout
+  publishes rest and rechecks the sleep mask. A departing worker clears
+  its bit and checks rest before user code, even after a failed park.
+  With sequential consistency either the lookout sees the awake worker
+  or a worker owes an alarm or interrupt. This assumes that worker runs
+  through the re-arm and the queue honors it across wait entry.
+- `cargo +stable test --locked -p ritsu-core-proto --features counters,lazy-role --test counters`
+  passed the idle and first-poll stall tests. The runtime Loom and Shuttle
+  targets passed; neither proves the kernel handshake. The historical duty
+  proof is not a proof of the sharded scheduler. Can fewer returns offset
+  the extra re-arms without delaying help or increasing p99 on Linux?
