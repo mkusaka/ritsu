@@ -87,13 +87,37 @@ impl Batch {
         }
     }
 
+    /// Append to exactly one fresh position, even if the length estimate saturates.
+    #[cfg_attr(verus_only, verus_spec(
+        requires old(self).fits(old(lengths)@), old(groups).len() == old(lengths).len(),
+            home is Some ==> home->0 < old(lengths).len(),
+        ensures final(self).fits(final(lengths)@), final(self).same(old(self)),
+            final(groups).len() == old(groups).len(),
+            ({ let i = chosen(old(self), old(lengths)@, home);
+                &&& 0 <= i < old(groups).len()
+                &&& final(lengths)@ == old(lengths)@.update(i, counted(old(lengths)@[i]))
+                &&& final(groups)@[i]@ == old(groups)@[i]@.push(task)
+                &&& forall|j: int| 0 <= j < old(groups).len() && j != i ==>
+                    #[trigger] final(groups)@[j] == old(groups)@[j]
+            }),
+    ))]
+    pub(crate) fn assign<T>(
+        &mut self,
+        home: Option<usize>,
+        lengths: &mut [u32],
+        groups: &mut [Vec<T>],
+        task: T,
+    ) {
+        groups[self.place(home, lengths)].push(task);
+    }
+
     /// Choose the queue for one task and count it there. `home` is the worker of its source.
     /// Without one the shortest queue gets it.
     #[cfg_attr(verus_only, verus_spec(out =>
         requires old(self).fits(old(lengths)@), home is Some ==> home->0 < old(lengths).len(),
         ensures
             final(self).fits(final(lengths)@), final(self).same(old(self)),
-            out == chosen(old(self), old(lengths)@, home),
+            out == chosen(old(self), old(lengths)@, home), out < old(lengths).len(),
             final(self).all() == old(self).all(),
             final(lengths)@ == old(lengths)@.update(out as int, counted(old(lengths)@[out as int])),
     ))]

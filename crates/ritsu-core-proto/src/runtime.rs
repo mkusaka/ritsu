@@ -805,7 +805,7 @@ impl Shared {
                 }
                 Spread::Own | Spread::Stay | Spread::Surplus | Spread::Shortest => None,
             };
-            own.groups[choice.place(home, &mut own.lengths)].push(task);
+            choice.assign(home, &mut own.lengths, &mut own.groups, task);
         }
         // These were offered when they were woken.
         locked.extend(own.groups[me].drain(..)).by_itself();

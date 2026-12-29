@@ -121,9 +121,11 @@ pub(crate) struct RingAt {
 /// makes this value.
 pub(crate) struct Busy(());
 
-const EMPTY: u8 = 0;
-const PARKED: u8 = 1;
-const NOTIFIED: u8 = 2;
+#[path = "token.rs"]
+mod token;
+use token::{EMPTY, PARKED};
+type Word<'a> = &'a AtomicU8;
+type Bits<'a> = &'a AtomicU64;
 
 /// The sleep of one worker at a place.
 #[repr(align(128))]
@@ -185,7 +187,7 @@ impl Marks {
     }
 
     pub(crate) fn set_asleep(&self, me: &mut Me) {
-        self.asleep.fetch_or(1 << me.worker, SeqCst);
+        token::arm(&mut &self.asleep, me.worker);
     }
     pub(crate) fn clear_asleep(&self, me: &mut Me) {
         self.asleep.fetch_and(!(1 << me.worker), SeqCst);
@@ -199,7 +201,7 @@ impl Marks {
         self.take_asleep(queued.worker).ok_or(Busy(()))
     }
     fn take_asleep(&self, worker: usize) -> Option<Wake> {
-        let was = self.asleep.fetch_and(!(1 << worker), SeqCst) & (1 << worker) != 0;
+        let was = token::claim(&mut &self.asleep, worker);
         was.then_some(Wake { worker })
     }
     pub(crate) fn asleep(&self) -> u64 {
@@ -207,7 +209,7 @@ impl Marks {
     }
     /// Whether the bit of this worker is still set.
     pub(crate) fn sees_bit(&self, me: &mut Me) -> bool {
-        self.asleep.load(SeqCst) & (1 << me.worker) != 0
+        token::sees(&self.asleep, me.worker)
     }
     pub(crate) fn are_asleep(&self, all: u64, _me: &mut Me) -> bool {
         self.asleep.load(SeqCst) == all
@@ -362,10 +364,7 @@ impl Marks {
     }
     /// Fails if the token is set already.
     pub(crate) fn try_park(&self, me: &mut Me) -> bool {
-        self.seats[me.worker]
-            .token
-            .compare_exchange(EMPTY, PARKED, SeqCst, SeqCst)
-            .is_ok()
+        token::try_park(&mut &self.seats[me.worker].token)
     }
     /// Whether the token is not set yet.
     pub(crate) fn is_parked(&self, worker: usize) -> bool {
@@ -373,10 +372,10 @@ impl Marks {
     }
     /// Returns whether it was set.
     pub(crate) fn take_token(&self, me: &mut Me) -> bool {
-        self.seats[me.worker].token.swap(EMPTY, SeqCst) == NOTIFIED
+        token::take(&mut &self.seats[me.worker].token)
     }
     fn set_token(&self, worker: usize) -> Option<Ring> {
-        let was_parked = self.seats[worker].token.swap(NOTIFIED, SeqCst) == PARKED;
+        let was_parked = token::set(&mut &self.seats[worker].token);
         was_parked.then_some(Ring { worker })
     }
     /// By the one who took the bit.
