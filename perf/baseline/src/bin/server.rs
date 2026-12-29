@@ -274,7 +274,7 @@ mod on_proto {
     use ritsu::coop::yield_now;
     use ritsu_core_proto::{
         net::{TcpListener, TcpStream},
-        runtime::{Builder, Spawner, Spread},
+        runtime::{Builder, Spawner},
         source::sleep,
     };
 
@@ -301,26 +301,22 @@ mod on_proto {
     }
 
     pub fn run(workers: usize, payload: usize, mode: &str) {
-        let every = std::env::var("PROTO_WATCH_US").ok();
-        let every = every.map_or(1000, |text| text.parse().unwrap());
-        let every = Some(Duration::from_micros(every));
+        for removed in ["PROTO_SPREAD", "PROTO_LEVEL"] {
+            assert!(
+                std::env::var_os(removed).is_none(),
+                "{removed} needs a shared-queue revision"
+            );
+        }
+        let mut builder = Builder::new(workers);
+        if let Ok(every) = std::env::var("PROTO_WATCH_US") {
+            builder = builder.watch(Some(Duration::from_micros(every.parse().unwrap())));
+        }
         let size = |name, default| {
             let text = std::env::var(name).ok();
             text.map_or(default, |text| text.parse().unwrap())
         };
-        let runtime = Builder::new(workers)
-            .watch(every)
+        let runtime = builder
             .sizes(size("PROTO_HAUL", 32), size("PROTO_BATCH", 128))
-            .level(size("PROTO_LEVEL", 1) == 1)
-            .spread(
-                [
-                    Spread::Own,
-                    Spread::Shortest,
-                    Spread::Home,
-                    Spread::Stay,
-                    Spread::Surplus,
-                ][size("PROTO_SPREAD", 0)],
-            )
             .build()
             .unwrap();
         runtime.spawn(accept(payload)).detach();

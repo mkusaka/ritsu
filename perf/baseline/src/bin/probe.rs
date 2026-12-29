@@ -223,7 +223,7 @@ mod on_proto {
     }
 
     async fn accept() {
-        let mut listener = TcpListener::bind(any_port()).unwrap();
+        let listener = TcpListener::bind(any_port()).unwrap();
         println!("{}", listener.local_addr().unwrap());
         let spawner = Spawner::current().unwrap();
         loop {
@@ -234,13 +234,13 @@ mod on_proto {
 
     /// How long a task waits that is queued during a turn that never ends without it. The
     /// peer is idle and had time to fall asleep. Prints microseconds. With counters also in how
-    /// many rounds a limit of a sleep ended, and in how many a sleeper was called. The rules
+    /// many rounds the lookout scanned, and in how many spare work called a sleeper. The rules
     /// call nobody for a single task, so each round has to wait for the look.
     async fn rescue(count: usize) {
         #[cfg(feature = "proto-counters")]
         let marks = || {
             let all = ritsu_core_proto::runtime::counts();
-            ["limits", "calls"].map(|name| all.iter().find(|part| part.0 == name).unwrap().1)
+            ["looks", "calls"].map(|name| all.iter().find(|part| part.0 == name).unwrap().1)
         };
         #[cfg(not(feature = "proto-counters"))]
         let marks = || [0u64; 2];
@@ -260,9 +260,9 @@ mod on_proto {
         }
         waits.sort_unstable();
         let at = |share: f64| waits[(count as f64 * share) as usize].as_secs_f64() * 1e6;
-        let [limits, calls] = rounds;
+        let [looks, calls] = rounds;
         println!(
-            "{:.0},{:.0},{:.0},{limits},{calls}",
+            "{:.0},{:.0},{:.0},{looks},{calls}",
             at(0.5),
             at(0.99),
             at(0.999)
@@ -345,10 +345,11 @@ mod on_proto {
     }
 
     pub fn run(work: &str, count: usize) {
-        let every = std::env::var("PROTO_WATCH_US").ok();
-        let every = every.map_or(1000, |text| text.parse().unwrap());
-        let every = Some(Duration::from_micros(every));
-        let runtime = Builder::new(WORKERS).watch(every).build().unwrap();
+        let mut builder = Builder::new(WORKERS);
+        if let Ok(every) = std::env::var("PROTO_WATCH_US") {
+            builder = builder.watch(Some(Duration::from_micros(every.parse().unwrap())));
+        }
+        let runtime = builder.build().unwrap();
         match work {
             "gap" => gap(count, &runtime),
             "rescue" => runtime.block_on(runtime.spawn(rescue(count))).unwrap(),
