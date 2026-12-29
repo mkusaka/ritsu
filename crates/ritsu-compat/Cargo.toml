@@ -6,6 +6,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [features]
+unstable-h2 = ["hyper", "ritsu-http/unstable-h2"]
 futures-io = ["dep:futures-io", "dep:ritsu"]
 tokio-io = ["dep:tokio", "dep:ritsu"]
 hyper = ["dep:hyper", "dep:ritsu"]
@@ -47,6 +48,10 @@ required-features = ["tokio-io"]
 [[test]]
 name = "hyper"
 required-features = ["hyper"]
+
+[[test]]
+name = "requests"
+required-features = ["unstable-h2"]
 
 [[test]]
 name = "h2_driver"

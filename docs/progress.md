@@ -2926,3 +2926,17 @@ switched off and no HTTP/1.1 fallback or h2c upgrade when enabled. These
 are default-suite tests, not proofs or a shipped server. They trust the
 pinned tool and its JUnit ordering. Next: repeat on Linux and test ALPN
 selection when a TLS entry point exists.
+
+## 2026-12-30 — One service on the experimental HTTP server
+
+`cargo +stable test --locked -p ritsu-compat --features unstable-h2 --test requests`
+passed both loopback tests on macOS arm64. One exchange handler returned the
+same 9,000 bytes over HTTP/1.1, h2 with ALPN and prior knowledge on TCP. Two
+active TLS requests on different protocols finished during the same shutdown.
+The [proposal](http2-api.md) keeps typed upgrades and the existing path separate.
+
+`cargo +stable test --locked -p ritsu-http --lib` passed 32 tests with default
+features. The existing `ritsu-compat --features hyper --test h2_driver` passed
+27 with the h2spec listener ignored. These tests trust the loopback clients,
+TLS configuration and runtime. They are not proofs or performance results.
+Next: review the API and per-connection reservation before the adoption gate.
