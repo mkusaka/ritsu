@@ -1,0 +1,196 @@
+//! Transitions under one store lock. The caller owns the detached wakers.
+#[cfg(verus_only)]
+use super::{extend, minimum, prefix, published};
+use super::{first_entry, head, Instant, Key};
+use std::collections::BTreeMap;
+#[cfg(verus_only)]
+use vstd::{prelude::*, std_specs::btree::*};
+
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires btree_map_wf(old(map)),
+    ensures btree_map_wf(final(map)), match out {
+        Some(w) => exists|k: Key| #[trigger] minimum(old(map)@, k) && k.0 <= now
+            && w == old(map)@[k] && final(map)@ == old(map)@.remove(k),
+        None => final(map)@ == old(map)@ &&
+            forall|k: Key| #[trigger] old(map)@.contains_key(k) ==> k.0 > now,
+    },
+))]
+fn pop_due<W>(map: &mut BTreeMap<Key, W>, now: Instant) -> Option<W> {
+    let entry = first_entry(map)?;
+    if entry.key().0 > now {
+        return None;
+    }
+    Some(entry.remove())
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) struct Waiting<U, W> {
+    pub(super) timers: BTreeMap<Key, W>,
+    pub(super) last: u64,
+    pub(super) one: Option<U>,
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl<U, W> Waiting<U, W> {
+    #[cfg_attr(verus_only, verus_spec(out =>
+        ensures out.valid(), out.last == 0, out.timers@ == Map::<Key, W>::empty(),
+    ))]
+    pub(super) fn new() -> Self {
+        Self {
+            timers: BTreeMap::new(),
+            last: 0,
+            one: None,
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires old(self).valid(), old(self).last < u64::MAX, take.requires(()),
+            forall|d: Option<Instant>| #[trigger] publish.requires((d,)),
+        ensures final(self).valid(), final(self).last == old(self).last + 1,
+            out.0 == (due, final(self).last), !old(self).timers@.contains_key(out.0),
+            final(self).timers@ == old(self).timers@.insert(out.0, waker),
+            final(self).timers@.dom().len() == old(self).timers@.dom().len() + 1,
+            out.1 == minimum(final(self).timers@, out.0),
+            published(final(self).timers@, publish), final(self).one.is_some(),
+            if old(self).one.is_none() { take.ensures((), final(self).one.unwrap()) }
+            else { final(self).one == old(self).one },
+    ))]
+    pub(super) fn add(
+        &mut self,
+        due: Instant,
+        waker: W,
+        take: impl FnOnce() -> U,
+        publish: impl FnOnce(Option<Instant>),
+    ) -> (Key, bool) {
+        self.last += 1;
+        let key = (due, self.last);
+        if self.one.is_none() {
+            self.one = Some(take());
+        }
+        self.timers.insert(key, waker);
+        let first = head(&self.timers);
+        #[cfg(verus_only)]
+        proof! {
+            assert(self.timers@.dom() =~= old(self).timers@.dom().insert(key));
+            assert(self.timers@.contains_key(key));
+            assert(minimum(self.timers@, first.unwrap()));
+            if minimum(self.timers@, key) { assert(key == first.unwrap()); }
+        }
+        let first = first.expect("just inserted a timer");
+        publish(Some(first.0));
+        (key, first == key)
+    }
+
+    /// The new waker was cloned without the lock. Search again under the lock.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires old(self).valid(),
+        ensures final(self).valid(), final(self).last == old(self).last,
+            final(self).one == old(self).one, out == old(self).timers@.contains_key(key),
+            if out {
+                final(self).timers@ == old(self).timers@.insert(key, *old(new)) &&
+                *final(new) == old(self).timers@[key]
+            } else { final(self).timers@ == old(self).timers@ && *final(new) == *old(new) },
+    ))]
+    pub(super) fn renew(&mut self, key: Key, new: &mut W) -> bool {
+        if let Some(slot) = self.timers.get_mut(&key) {
+            std::mem::swap(slot, new);
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires btree_map_wf(&old(self).timers),
+            forall|d: Option<Instant>| #[trigger] publish.requires((d,)),
+        ensures final(self).timers == old(self).timers, final(self).last == old(self).last,
+            published(final(self).timers@, publish),
+            if final(self).timers@.dom().is_empty() { final(self).one.is_none() && out == old(self).one }
+            else { final(self).one == old(self).one && out.is_none() },
+    ))]
+    fn finish(&mut self, publish: impl FnOnce(Option<Instant>)) -> Option<U> {
+        let first = head(&self.timers);
+        match first {
+            Some(k) => {
+                publish(Some(k.0));
+                None
+            }
+            None => {
+                publish(None);
+                self.one.take()
+            }
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires old(self).valid(), forall|d: Option<Instant>| #[trigger] publish.requires((d,)),
+        ensures final(self).released(old(self), out.1), published(final(self).timers@, publish),
+            final(self).timers@ == old(self).timers@.remove(key),
+            out.0 == if old(self).timers@.contains_key(key) { Some(old(self).timers@[key]) } else { None },
+            final(self).timers@.dom().len() + (if out.0.is_some() { 1nat } else { 0nat })
+                == old(self).timers@.dom().len(),
+    ))]
+    pub(super) fn cancel(
+        &mut self,
+        key: Key,
+        publish: impl FnOnce(Option<Instant>),
+    ) -> (Option<W>, Option<U>) {
+        let removed = self.timers.remove(&key);
+        #[cfg(verus_only)]
+        proof! { assert(self.timers@.dom() =~= old(self).timers@.dom().remove(key)); }
+        (removed, self.finish(publish))
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires old(self).valid(), forall|d: Option<Instant>| #[trigger] publish.requires((d,)),
+        ensures final(self).released(old(self), out), published(final(self).timers@, publish),
+            forall|k: Key| #[trigger] final(self).timers@.contains_key(k) <==>
+                old(self).timers@.contains_key(k) && k.0 > now,
+            exists|keys: Seq<Key>| prefix(old(self).timers@, final(self).timers@, keys, now, old(batch)@, final(batch)@),
+    ))]
+    pub(super) fn fire(
+        &mut self,
+        now: Instant,
+        batch: &mut Vec<W>,
+        publish: impl FnOnce(Option<Instant>),
+    ) -> Option<U> {
+        #[cfg(verus_only)]
+        proof_decl! { let ghost mut keys = Seq::<Key>::empty(); }
+        #[cfg(verus_only)]
+        proof! { assert(batch@.take(batch@.len() as int) =~= batch@); }
+        #[cfg_attr(verus_only, verus_spec(
+            invariant btree_map_wf(&self.timers), self.one == old(self).one, self.last == old(self).last,
+                prefix(old(self).timers@, self.timers@, keys, now, old(batch)@, batch@),
+            ensures btree_map_wf(&self.timers), self.one == old(self).one, self.last == old(self).last,
+                prefix(old(self).timers@, self.timers@, keys, now, old(batch)@, batch@),
+                forall|k: Key| #[trigger] self.timers@.contains_key(k) ==> k.0 > now,
+            decreases self.timers@.dom().len(),
+        ))]
+        loop {
+            #[cfg(verus_only)]
+            proof_decl! { let ghost prior = self.timers@; }
+            let Some(waker) = pop_due(&mut self.timers, now) else {
+                break;
+            };
+            #[cfg(verus_only)]
+            proof! {
+                let k = choose|k: Key| #[trigger] minimum(prior, k) && k.0 <= now
+                    && waker == prior[k] && self.timers@ == prior.remove(k);
+                extend(old(self).timers@, prior, keys, now, old(batch)@, batch@, k);
+                keys = keys.push(k);
+            }
+            batch.push(waker);
+        }
+        #[cfg(verus_only)]
+        proof! {
+            assert forall|k: Key| old(self).timers@.contains_key(k) && k.0 > now implies
+                #[trigger] self.timers@.contains_key(k) by {
+                if keys.contains(k) {
+                    let i = choose|i: int| 0 <= i < keys.len() && keys[i] == k;
+                    assert(keys[i].0 <= now);
+                }
+            }
+        }
+        self.finish(publish)
+    }
+}

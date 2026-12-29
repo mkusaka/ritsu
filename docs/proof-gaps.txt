@@ -71,10 +71,7 @@ direct  crates/ritsu-core-proto/src/term.rs enter
 direct  crates/ritsu-core-proto/src/term.rs leave
 direct  crates/ritsu-core-proto/src/term.rs poll
 direct  crates/ritsu-core-proto/src/term.rs portion
-direct  crates/ritsu-core-proto/src/timers.rs cancel
 direct  crates/ritsu-core-proto/src/timers.rs publish
-direct  crates/ritsu-core-proto/src/timers.rs renew
-direct  crates/ritsu-core-proto/src/timers.rs take_due
 direct  crates/ritsu-demo/src/log.rs event
 direct  crates/ritsu-demo/src/log.rs run
 direct  crates/ritsu-demo/src/metrics.rs add
