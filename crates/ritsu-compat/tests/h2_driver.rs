@@ -180,7 +180,7 @@ mod native {
         goaway: Vec<(u32, u32)>,
         ends: usize,
     }
-    async fn trace(mut io: DuplexStream, stop: CancellationToken) -> Trace {
+    async fn trace(mut io: DuplexStream, stop: CancellationToken, response_id: u32) -> Trace {
         let mut t = Trace::default();
         let mut decoder = Decoder::default();
         let mut header = [0; 9];
@@ -192,7 +192,7 @@ mod native {
             let id = word(&header[5..]);
             match header[3] {
                 0 | 1 => {
-                    assert_eq!(id, 3);
+                    assert_eq!(id, response_id);
                     if header[3] == 0 {
                         t.body.extend(b);
                     } else {
@@ -257,6 +257,51 @@ mod native {
     }
 
     #[test]
+    fn skipped_id_is_closed_not_a_second_request() {
+        let rt = Runtime::new(1, 32).unwrap();
+        rt.block_on(ritsu::time::timeout(Duration::from_secs(5), async {
+            let mut wire = frame::PREFACE.to_vec();
+            wire.extend([0, 0, 0, 4, 0, 0, 0, 0, 0]);
+            for id in [5, 3] {
+                wire.extend([0, 0, 6, 1, 5, 0, 0, 0, id]);
+                wire.extend(b"\x82\x86\x84\x01\x01x");
+            }
+            let (mut client, server) = duplex(4096);
+            client.write_all(&wire).await.unwrap();
+            let mut peer = h2::server::handshake(server).await.unwrap();
+            let err = peer.accept().await.unwrap().unwrap_err();
+            assert_eq!(err.reason(), Some(h2::Reason::PROTOCOL_ERROR));
+            drop(peer);
+            let stop = CancellationToken::new();
+            assert_eq!(trace(client, stop.clone(), 5).await.goaway, [(5, 1)]);
+
+            let (mut client, server) = duplex(4096);
+            client.write_all(&wire).await.unwrap();
+            let d = Driver::new(Pipe(server), rt.spawner(), Arc::default(), 1).unwrap();
+            let task = rt
+                .spawn(d.run(
+                    Clock::default(),
+                    stop.clone(),
+                    ServeConfig::default(),
+                    Arc::new(reply),
+                ))
+                .unwrap();
+            assert_eq!(
+                trace(client, stop, 5).await,
+                Trace {
+                    status: b"200".to_vec(),
+                    body: b"hello".to_vec(),
+                    ends: 1,
+                    goaway: vec![(5, 0)],
+                    ..Trace::default()
+                }
+            );
+            assert_eq!(task.await.unwrap(), (Ok(()), 0));
+        }))
+        .unwrap();
+    }
+
+    #[test]
     fn same_wire_same_semantics() {
         let rt = Runtime::new(1, 32).unwrap();
         rt.block_on(ritsu::time::timeout(Duration::from_secs(5), async {
@@ -266,7 +311,7 @@ mod native {
                 client.write_all(&wire).await.unwrap();
                 let stop = CancellationToken::new();
                 let task = rt.spawn(reference(server, stop.clone(), fatal)).unwrap();
-                let peer = trace(client, stop).await;
+                let peer = trace(client, stop, 3).await;
                 task.await.unwrap();
                 let (mut client, server) = duplex(4096);
                 client.write_all(&wire).await.unwrap();
@@ -280,7 +325,7 @@ mod native {
                         Arc::new(serve),
                     ))
                     .unwrap();
-                let ours = trace(client, stop).await;
+                let ours = trace(client, stop, 3).await;
                 assert_eq!(
                     task.await.unwrap(),
                     (if fatal { Err(Error::Protocol) } else { Ok(()) }, 0)

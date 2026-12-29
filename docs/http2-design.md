@@ -176,6 +176,29 @@ join, **not** on removal from this table. Never reuse a connection epoch
 while a command can still arrive. No push means neither reserved state is
 reachable. Skipped IDs and all retired IDs receive §5.1 minimal processing.
 
+### Skipped IDs
+
+[RFC 9113 §5.1.1](https://www.rfc-editor.org/rfc/rfc9113#section-5.1.1)
+requires increasing new IDs and a connection PROTOCOL_ERROR for an unexpected
+identifier. But opening 5 immediately closes idle 3. We interpret HEADERS on
+3 as a frame on a known closed stream, not an idle-to-open transition:
+[§5.1](https://www.rfc-editor.org/rfc/rfc9113#section-5.1) explicitly permits
+minimal processing for *all* closed streams. Decode for HPACK, never dispatch
+3. Even IDs remain unexpected. Rejecting every absent lower ID would also
+reject trailers in flight after a local reset, where discard is mandatory.
+
+[h2spec v2.6.0](https://github.com/summerwind/h2spec/blob/v2.6.0/http2/5_1_1_stream_identifiers.go)
+expects the stricter reading. `skipped_id_is_closed_not_a_second_request`
+sends the preface, empty SETTINGS and two END_HEADERS|END_STREAM HEADERS
+(5 then 3, each `82 86 84 01 01 78`). [h2 0.4.21](https://github.com/hyperium/h2/blob/v0.4.21/src/proto/streams/recv.rs#L134-L148)
+and [Go 1.27.3](https://github.com/golang/go/blob/go1.27.3/src/net/http/internal/http2/server.go#L1901)
+returned GOAWAY(5, PROTOCOL_ERROR) on those bytes (Go tested separately with
+`net/http` unencrypted HTTP/2 on loopback). Ritsu replies only on 5, then
+GOAWAY(5, NO_ERROR) on test shutdown. Keep `http2/5.1.1/2` on the exact
+exception list; this is a deliberate difference, not peer agreement.
+
+### Field blocks and stream accounting
+
 `receive` decodes the complete field block with one HPACK decoder even after
 `stop` or refusal. It returns `(action, fields)`; only Open and Trailers carry
 fields. A valid classic CONNECT gives NotImplemented: send 501 and do not
