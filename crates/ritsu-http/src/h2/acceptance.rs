@@ -474,6 +474,18 @@ fn idle_admission_for_each_protocol() {
 }
 
 #[test]
+fn empty_finish_needs_no_budget_reference_at_full_output() {
+    let budget = Budget::new(Arc::default()).unwrap();
+    let _full = budget.reserve(MIB, true).unwrap();
+    let refs = Arc::strong_count(&budget);
+    let finish = Command::new(&budget, false, true, &[]).unwrap();
+    assert_eq!(Arc::strong_count(&budget), refs);
+    assert!(Command::new(&budget, false, true, &[1]).is_err());
+    drop(finish);
+    assert_eq!(budget.output.load(Relaxed), MIB);
+}
+
+#[test]
 fn concurrent_growth_cannot_overbook() {
     use std::sync::Barrier;
     let server = Arc::new(Server::default());
@@ -698,6 +710,30 @@ fn d9_tiny_frames_yield_to_a_second_connection() {
 async fn ok(mut x: Endpoint) -> Result<(), ()> {
     x.respond(Response::new(Status::OK), Headers::new()).await
 }
+#[test]
+fn replace_at_100_concurrent_streams_before_join() {
+    let (rt, mut d) = setup();
+    let h = Arc::new(ok);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(4, 1, 0, &[]);
+    for id in (1..200).step_by(2) {
+        d.wire.io.frame(1, 5, id, GET);
+    }
+    for n in 1..=200 {
+        pump(&mut d, &h, |d| {
+            let frames = d.wire.io.frames();
+            assert!(!frames.iter().any(|f| matches!(f.0, 3 | 7)));
+            frames.iter().filter(|f| f.0 == 1 && f.1 == 5).count() >= n
+        });
+        if n <= 100 {
+            d.wire.io.frame(1, 5, 199 + 2 * n as u32, GET);
+            d.turn(&mut cx(), 0, &h).unwrap();
+            assert_eq!(d.tasks.len(), 101);
+        }
+        join(&rt, &mut d);
+    }
+}
+
 #[test]
 fn d12_early_success_flushes_before_65_no_error_resets() {
     let (rt, mut d) = setup();

@@ -253,6 +253,8 @@ row itself only when new evidence confirms or refines it.
 | 0219 | 2026-12-30 | Try one request exchange beside the typed HTTP/1.1 server | open | One handler serves 3 transports with a shared 512 MiB protocol budget and explicit streaming writes, without a second body trait or changing the existing path. | [API experiment](http2-api.md) |
 | 0220 | 2026-12-30 | Charge the experimental HTTP server for H1 parser limits and H2 pages instead of 5 MiB per connection | adopted | A 448 KiB H2 base and 16 KiB claims before retaining DATA admit 1,024 idle clients within 512 MiB without smaller windows or budget waiters; resetting a starved upload preserves siblings while discard and reset limits bound work. | [Connection memory](http2-api.md#connection-memory) |
 | 0221 | 2026-12-30 | Reduce hyper executor registry acquisitions from three to two | rejected | Four ARM hosts gave serial HTTP/2 CPU ratios of 1.021 plain and 1.003 TLS against a ceiling of 0.97 on both. | [Executor repeat](http2-serial-trace.md#linux-arm-repeats) |
+| 0222 | 2026-12-30 | Count concurrent HTTP/2 streams in the protocol, not by driver records | adopted | A flushed reply may still await join, so counting its receipt refused a replacement at 100 streams; reap up to two ready children per turn to match admission without exceeding 127 children. | [Regression](../crates/ritsu-http/src/h2/acceptance.rs) |
+| 0223 | 2026-12-30 | Skip the payload charge for empty HTTP/2 commands | adopted | The streaming finish retains zero bytes, so it needs the same receipt but none of the six budget counter updates or two reference count updates. | [Command](../crates/ritsu-http/src/h2/mail.rs) |
 
 ## Sources that disagree
 

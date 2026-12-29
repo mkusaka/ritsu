@@ -117,7 +117,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             blocks += usize::from(complete);
             let mut charge = if complete
                 && !self.stopped
-                && self.live.len() < 100
+                // Streams counts open IDs. Driver records also retain receipts until join.
                 && self.tasks.len() + self.live.iter().filter(|s| s.request.is_some()).count() < 127
             {
                 self.budget.reserve(HEAD, false)
@@ -480,6 +480,11 @@ impl<S: PollRead + PollWrite> Driver<S> {
             };
             if let Some(result) = joined {
                 if let Ok(key) = result {
+                    self.joined(key);
+                }
+                // Match the two possible admissions per turn without waiting for a sibling.
+                let next = poll_fn(|cx| Poll::Ready(pin!(self.tasks.join_next()).poll(cx))).await;
+                if let Poll::Ready(Some((_, Ok(key)))) = next {
                     self.joined(key);
                 }
                 ritsu::coop::yield_now().await;
