@@ -71,6 +71,37 @@ fn step(s: State, b: u8) -> State {
     }
 }
 
+// Required Insert Count must be zero, so a negative sign always underflows.
+#[cfg_attr(verus_only, verus_spec(r => ensures
+    r.is_ok() ==> w.len() >= 2 && w[0] == 0 && w[1] < 128 && 2 <= w.len() - r.unwrap().len() <= 11
+        && r.unwrap()@ == w@.skip(w.len()-r.unwrap().len()),
+    w.len() >= 2 && w[0] == 0 && w[1] < 127 ==> r.is_ok() && r.unwrap()@ == w@.skip(2),
+))]
+pub(super) fn section(w: &[u8]) -> Result<&[u8], Error> {
+    if w.len() < 2 || w[0] != 0 || w[1] >= 128 {
+        return Err(Error::DecompressionFailed);
+    }
+    if w[1] < 127 {
+        return Ok(&w[2..]);
+    }
+    let mut state = State::More(127, 0);
+    let mut i = 2;
+    #[cfg_attr(verus_only, verus_spec(
+        invariant 2 <= i <= w.len(), i <= 11, w[0] == 0, w[1] == 127,
+        decreases 11 - i,
+    ))]
+    while i < w.len() && i < 11 {
+        state = step(state, w[i]);
+        i += 1;
+        match state {
+            State::Decoder => return Ok(&w[i..]),
+            State::More(..) => (),
+            _ => return Err(Error::DecompressionFailed),
+        }
+    }
+    Err(Error::DecompressionFailed)
+}
+
 #[cfg_attr(verus_only, verus_verify)]
 impl Instructions {
     /// Only Set Dynamic Table Capacity 0 is legal.

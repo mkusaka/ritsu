@@ -7,18 +7,28 @@ tmp=$(mktemp -d .tools/qpack.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 http=crates/ritsu-http-proto
 src=src/h3/qpack
-mkdir -p "$tmp/proofs" "$tmp/$src"
-cp "$http/proofs/qpack.rs" "$tmp/proofs/"
+mkdir -p "$tmp/proofs/specs" "$tmp/$src" "$tmp/src/h2/hpack"
+cp "$http/proofs/"{qpack,hpack}.rs "$tmp/proofs/"
+cp "$http/proofs/specs/qpack.rs" "$tmp/proofs/specs/"
+cp "$http/src/h2/hpack/bounds.rs" "$tmp/src/h2/hpack/"
 cp "$http/$src/"*.rs "$tmp/$src/"
 control() {
     local file=$src/$1.rs
     python3 scripts/mutate.py "$http/$file" "$tmp/$file" "$2" "$3"
-    if "$verus" "$tmp/proofs/qpack.rs" >"$tmp/log" 2>&1 || ! grep -Fq "$4" "$tmp/log"; then
+    if "$verus" "$tmp/proofs/qpack.rs" --verify-only-module "$1" >"$tmp/log" 2>&1 || ! grep -Fq "$4" "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
     fi
     cp "$http/$file" "$tmp/$file"
     echo "Rejected QPACK $1: $3 ($4)"
 }
+control number '128 + (rest % 128)' '127 + (rest % 128)' 'assertion failed'
+control line 'if n > w.len() - k' 'if n > w.len()' 'precondition not satisfied'
+control line 'Ok((t[i], &w[k..]))' 'Ok((t[0], &w[k..]))' 'postcondition not satisfied'
+control stream 'w[0] != 0' 'w[0] > 1' 'postcondition not satisfied'
+control decode 'used = total;' 'used = total - 1;' 'invariant not satisfied'
+control decode 'w = rest;' 'w = &w[..];' 'decreases not satisfied'
+control encode 'if !f.sensitive {' 'if true {' 'invariant not satisfied'
+control encode 'out.extend_from_slice(&f.value);' 'out.extend_from_slice(&f.name);' 'assertion failed'
 control stream 'b != 0x20' 'b > 0x20' 'postcondition not satisfied'
 control stream 'self.0 = step(self.0, data[i]);' 'self.0 = step(State::Decoder, data[i]);' 'invariant not satisfied'

@@ -42,7 +42,7 @@ const fn tree() -> [[u16; 2]; 256] {
 
 // Output is a window into a single field's remaining allowance. Its size
 // does not depend on the length prefix supplied by the peer.
-pub(super) fn decode(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
+pub(crate) fn decode(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
     let mut node = 0;
     let mut pending = 0;
     let mut ones = true;

@@ -1,10 +1,10 @@
 //! Bounded HPACK for complete field blocks (RFC 7541). No HTTP validation,
 //! framing or I/O. Drive one decoder in wire order, including refused streams.
-mod bounds;
+pub(crate) mod bounds;
 #[cfg(test)]
 mod codes;
 mod encode;
-mod huffman;
+pub(crate) mod huffman;
 #[cfg(test)]
 mod tests;
 
@@ -25,7 +25,7 @@ pub enum Block {
 }
 
 impl Block {
-    fn limit(self) -> usize {
+    pub(crate) fn limit(self) -> usize {
         match self {
             Self::Head => 65536,
             Self::Trailers => 8192,

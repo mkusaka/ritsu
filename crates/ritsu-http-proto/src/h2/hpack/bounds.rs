@@ -60,7 +60,7 @@ pub(super) fn slot(index: usize, count: usize) -> Option<Slot> {
         None => used + name + value + 32 > limit || name + value > 8192 || count >= 100,
     },
 ))]
-pub(super) fn charge(
+pub(crate) fn charge(
     used: usize,
     count: usize,
     name: usize,
@@ -183,7 +183,7 @@ pub(super) fn insert(entries: &mut Vec<Field>, used: &mut usize, limit: usize, f
         None => n + digit * place > usize::MAX,
     },
 ))]
-fn accumulate(n: usize, digit: u64, place: u64) -> Option<usize> {
+pub(crate) fn accumulate(n: usize, digit: u64, place: u64) -> Option<usize> {
     let part = digit.checked_mul(place)?;
     if part > usize::MAX as u64 {
         return None;
