@@ -54,6 +54,7 @@ fn output(mut head: Vec<u8>, mut sent: usize, tail: &[u8], counts: &[usize], flu
     }
     assert(written =~= bytes);
     transport_steps::sent_all(&mut sent, &mut head);
+    transport_steps::after_flush(&mut broken, flushed);
     let gate = Sending::Complete.conclude(false, broken, !flushed, true, true, 0);
     assert(gate == Next::Stop);
     if !flushed { return false; }
@@ -98,6 +99,7 @@ enum Call {
     Switch(bool, bool),
     Reject,
     InterruptedWrite,
+    InterimFlush(bool),
     Conclude { clean: bool, gone: bool, unflushed: bool },
     Decode(Option<u64>, bool),
 }
@@ -217,6 +219,11 @@ fn connection(calls: &[Call], budget: u64) -> (counts: (usize, usize))
                 next = None;
                 keep = false;
                 proof { retired = true; }
+            },
+            (None, Call::InterimFlush(success)) => {
+                next = None;
+                transport_steps::after_flush(&mut broken, success);
+                assert(!success ==> broken);
             },
             (None, Call::InterruptedWrite) => {
                 next = None;

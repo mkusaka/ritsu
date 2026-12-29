@@ -30,7 +30,8 @@ SERVER = [
 ]
 
 TRANSPORT = [
-    ("leave a pending send reusable", "*broken = true;", "*broken = false;"),
+    ("ignore interim flush failure", "if !success {", "if false {"),
+    ("leave a pending send reusable", "*broken = true;\n    allowed", "*broken = false;\n    allowed"),
     ("rearm a broken transport", "let allowed = !*broken;", "let allowed = true;"),
     ("double count the head", "count - first\n}", "count\n}"),
     ("keep the sent head", "out.clear();", "*sent = 0;"),

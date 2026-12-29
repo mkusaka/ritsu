@@ -10,6 +10,14 @@ pub(super) fn begin_send(broken: &mut bool) -> bool {
     allowed
 }
 
+/// Resumable interim output has no enclosing send to latch a failed flush.
+#[cfg_attr(verus_only, verus_spec(ensures *final(broken) == (*old(broken) || !success)))]
+pub(super) fn after_flush(broken: &mut bool, success: bool) {
+    if !success {
+        *broken = true;
+    }
+}
+
 /// Advance through the first slice, returning only the count in the second.
 #[cfg_attr(verus_only, verus_spec(tail =>
     requires *old(sent) + pending <= usize::MAX,

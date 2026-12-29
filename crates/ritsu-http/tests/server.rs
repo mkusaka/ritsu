@@ -558,6 +558,43 @@ fn framing_bytes_do_not_extend_the_body_timeout() {
 }
 
 #[test]
+fn continue_reaches_a_waiting_peer_on_a_buffered_stream() {
+    use ritsu::io::{AsyncRead, AsyncWrite};
+    struct Buffered(Script, Vec<u8>);
+    impl AsyncRead for Buffered {
+        async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> std::io::Result<usize> {
+            self.0.read(dst).await
+        }
+    }
+    impl AsyncWrite for Buffered {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> std::io::Result<usize> {
+            self.1.extend_from_slice(src);
+            Ok(src.len())
+        }
+        async fn flush(&mut self) -> std::io::Result<()> {
+            if !self.1.is_empty() {
+                assert_eq!(self.0.write(&self.1).await?, self.1.len());
+                self.1.clear();
+            }
+            Ok(())
+        }
+    }
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\n";
+    let interim = "HTTP/1.1 100 Continue\r\n\r\n";
+    let (stream, output) =
+        Script::new([Step::Data(head.into()), Step::After(interim, b"a".to_vec())]);
+    let mut config = config();
+    config.body_timeout = Duration::ZERO;
+    let connection = ServerConnection::new(Buffered(stream, Vec::new()), config);
+    within(connection.run(&|mut exchange| async move {
+        let body = exchange.read_to_end(1).await?;
+        exchange.respond(Response::new(Status::OK).body(body)).await
+    }))
+    .unwrap();
+    assert_eq!(output.text(), interim.to_owned() + &ok("a"));
+}
+
+#[test]
 fn a_dropped_read_keeps_the_pending_permission_intact() {
     use ritsu::io::{AsyncRead, AsyncWrite};
     let head = "POST /a HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n";

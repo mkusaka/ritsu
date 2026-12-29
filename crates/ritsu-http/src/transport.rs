@@ -162,13 +162,6 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
             sent += steps::advance(&mut self.sent, head.len(), count);
         }
         self.resume(limit).await?;
-        if self.unflushed {
-            let limit = self.pace.limit(limit);
-            let start = Instant::now();
-            let flushed = timeout(limit, self.flush_stream()).await;
-            self.pace.blocked = self.pace.blocked.saturating_add(start.elapsed());
-            flushed.map_err(|_| Error::Timeout("write"))??;
-        }
         self.broken = false;
         Ok(())
     }
@@ -192,6 +185,15 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         steps::sent_all(&mut self.sent, &mut self.out);
         // Do not keep an allocation inflated by one large message.
         self.out.shrink_to(4 * BUFFER);
+        // The peer may be waiting for 100 Continue before it sends any body.
+        if self.unflushed {
+            let limit = self.pace.limit(limit);
+            let start = Instant::now();
+            let flushed = timeout(limit, self.flush_stream()).await;
+            self.pace.blocked = self.pace.blocked.saturating_add(start.elapsed());
+            steps::after_flush(&mut self.broken, matches!(flushed, Ok(Ok(()))));
+            flushed.map_err(|_| Error::Timeout("write"))??;
+        }
         Ok(())
     }
 
