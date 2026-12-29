@@ -252,7 +252,7 @@ class Records(unittest.TestCase):
 
         def accepted(change=None, marker=None, event="push"):
             replies = [{"workflow_runs": [run | (change or {})]}, {"jobs": [job | (marker or {})]}]
-            with mock.patch.dict(os.environ, push | {"GITHUB_EVENT_NAME": event}), \
+            with mock.patch.dict(os.environ, push | {"GITHUB_EVENT_NAME": event}), mock.patch("sys.stdout", io.StringIO()), \
                     mock.patch.dict(select["landed"].__globals__, ask=mock.Mock(side_effect=replies)):
                 return select["landed"](wanted)
 

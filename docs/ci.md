@@ -33,8 +33,9 @@ must not delay the start of stress and duplex tests.
   groups start the longest suite first, assigning the next to the first free
   worker. This puts fresh I/O controls and liveness ahead of shorter proofs.
 - Full Checks give each demo server a separate job. Both Miri models of the
-  prototype run concurrently in separate Cargo directories. Either can fail
-  the suite. Stress keeps the debug pair together and builds release separately.
+  prototype run concurrently. Each runs `room_check` separately from the
+  other six targets, with its own Cargo directory. All four processes must
+  pass. Stress keeps the debug pair together and builds release separately.
 - The first job starts at once for every push. The suites of one push run at a
   time, and only the newest push waits for them. GitHub ends the ones in between
   before they take a slot. The newest one covers them. It decides again when its
@@ -85,6 +86,11 @@ The control at `7d67975c` took 35.13 minutes full (52585749320), and the
 same scheduler with CPU reporting and a placement test took 13.60 affected
 (52590589132). Targets from creation with free runners: 10 and 6 minutes,
 respectively, with no lost checks and at most 15% more Instabox job time.
+
+The first affected trial (52595003096) **failed** after 7.68 minutes.
+`http2/6.3/2` saw DATA instead of the expected frame error. No h2spec
+exception was added. Miri took 412 seconds including setup; `room_check`
+alone took 178 seconds in each model, hence the additional split.
 
 ### Earlier push samples
 
