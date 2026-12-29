@@ -178,6 +178,35 @@ fn every_channel_and_service_error_is_a_standard_error() {
     );
 }
 
+#[test]
+fn debug_of_an_error_hides_the_returned_value() {
+    use ritsu::{
+        channel::{actor::AskError, SendError, TrySendError},
+        files, fs,
+    };
+    assert_eq!(format!("{:?}", SendError("secret")), "SendError { .. }");
+    assert_eq!(format!("{:?}", TrySendError::Full("secret")), "Full(..)");
+    assert_eq!(
+        format!("{:?}", TrySendError::Closed("secret")),
+        "Closed(..)"
+    );
+    assert_eq!(format!("{:?}", AskError::Closed("secret")), "Closed(..)");
+    assert_eq!(format!("{:?}", AskError::<()>::Abandoned), "Abandoned");
+    let error = || std::io::Error::other("cause");
+    let position = fs::PositionError {
+        error: error(),
+        buffer: "secret",
+    };
+    let rejected = files::Rejected {
+        error: error(),
+        file: std::fs::File::open("Cargo.toml").unwrap(),
+        buffer: "secret",
+    };
+    for text in [format!("{position:?}"), format!("{rejected:?}")] {
+        assert!(text.contains("cause") && !text.contains("secret"), "{text}");
+    }
+}
+
 #[cfg(target_has_atomic = "64")]
 #[test]
 fn the_mailbox_shares_the_channel_error_types() {

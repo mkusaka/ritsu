@@ -282,7 +282,7 @@ pub struct File<'a> {
 }
 
 /// A positional operation that was not started. Returns the buffer.
-#[derive(Debug)]
+/// Debug does not print the buffer.
 pub struct PositionError<B = Vec<u8>> {
     /// The reason. `WouldBlock` means the driver is at capacity.
     pub error: io::Error,
@@ -290,6 +290,13 @@ pub struct PositionError<B = Vec<u8>> {
     pub buffer: B,
 }
 
+impl<B> std::fmt::Debug for PositionError<B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PositionError")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
 impl<B> std::fmt::Display for PositionError<B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "positional operation was not started: {}", self.error)

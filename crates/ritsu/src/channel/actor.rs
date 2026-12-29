@@ -33,14 +33,22 @@ pub struct Envelope<M, R> {
     pub reply: Option<oneshot::Sender<R>>,
 }
 
-/// Why [`Address::ask`] produced no reply.
-#[derive(Debug, PartialEq, Eq)]
+/// Why [`Address::ask`] produced no reply. Debug does not print the message.
+#[derive(PartialEq, Eq)]
 pub enum AskError<M> {
     /// The mailbox was closed. The actor has not seen the message, which is returned.
     Closed(M),
     /// The message was queued, but dropped without a reply. The actor may have acted on
     /// it.
     Abandoned,
+}
+impl<M> fmt::Debug for AskError<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Closed(_) => "Closed(..)",
+            Self::Abandoned => "Abandoned",
+        })
+    }
 }
 impl<M> fmt::Display for AskError<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
