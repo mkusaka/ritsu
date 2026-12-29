@@ -1,0 +1,55 @@
+//! HTTP/1 transport cursors at suspension points.
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+/// No subsequent send can start until the successful flush path disarms this one.
+#[cfg_attr(verus_only, verus_spec(ok => ensures *final(broken), ok == !*old(broken)))]
+pub(super) fn begin_send(broken: &mut bool) -> bool {
+    let allowed = !*broken;
+    *broken = true;
+    allowed
+}
+
+/// Advance through the first slice, returning only the count in the second.
+#[cfg_attr(verus_only, verus_spec(tail =>
+    requires *old(sent) + pending <= usize::MAX,
+    ensures *old(sent) <= *final(sent) <= *old(sent) + pending,
+        *final(sent) + tail == *old(sent) + count,
+        tail > 0 ==> *final(sent) == *old(sent) + pending,
+        count <= pending ==> tail == 0,
+))]
+pub(super) fn advance(sent: &mut usize, pending: usize, count: usize) -> usize {
+    let first = count.min(pending);
+    *sent += first;
+    count - first
+}
+
+#[cfg_attr(verus_only, verus_spec(requires *old(sent) == old(out).len(),
+    ensures *final(sent) == 0, final(out).len() == 0,
+))]
+pub(super) fn sent_all(sent: &mut usize, out: &mut Vec<u8>) {
+    out.clear();
+    *sent = 0;
+}
+
+#[cfg_attr(verus_only, verus_spec(requires *old(start) + count <= len,
+    ensures *final(start) == *old(start) + count, *final(start) <= len,
+))]
+pub(super) fn consume(start: &mut usize, count: usize, len: usize) {
+    *start += count;
+    debug_assert!(*start <= len);
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) const BUFFER: usize = 8 * 1024;
+
+#[cfg_attr(verus_only, verus_spec(limit =>
+    requires *old(start) == old(input).len(),
+    ensures *final(start) == 0, final(input).len() == 0, limit == 8192,
+))]
+pub(super) fn refill(start: &mut usize, input: &mut Vec<u8>) -> usize {
+    debug_assert!(*start == input.len());
+    *start = 0;
+    input.clear();
+    BUFFER
+}

@@ -333,7 +333,7 @@ impl<T> Head<T> {
         requires old(self).failure.is_some() || old(self).wf(), forall|s:&[u8]| call_requires(start, (s,)),
             forall|s:&[u8], r:Result<T,ParseError>| call_ensures(start,(s,),r) ==> action(start)(s@) == r,
         ensures old(self).failure.is_some() ==> out == Err(old(self).failure.unwrap()),
-            old(self).failure.is_none() ==> final(self).wf(),
+            old(self).failure.is_none() ==> final(self).wf() && final(self).total <= old(self).limits.head_bytes,
             final(self).limits == old(self).limits, final(self).skip_blank == old(self).skip_blank,
             old(self).failure.is_none() ==> walk(Ok(old(self).cursor(false)),input@,old(self).limits,old(self).skip_blank,action(start)) ==
                 match out { Err(e) => Err(e), Ok((_,done)) => Ok(final(self).cursor(done)) },

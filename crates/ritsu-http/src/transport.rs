@@ -10,8 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Bytes read at once, and the largest body copied behind its head.
-const BUFFER: usize = 8 * 1024;
+#[path = "transport_steps.rs"]
+mod steps;
+use steps::BUFFER;
 /// Memory that an idle connection keeps for each direction. Enough for most
 /// requests, so that they need no new memory.
 const IDLE: usize = 1024;
@@ -96,8 +97,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
     }
 
     pub fn consume(&mut self, count: usize) {
-        self.start += count;
-        debug_assert!(self.start <= self.input.len());
+        steps::consume(&mut self.start, count, self.input.len());
     }
 
     /// Give back the memory of a large message before a wait for the next one.
@@ -124,10 +124,8 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
     /// Read more input once the buffer is empty. Zero is the end of the
     /// stream. Cancellation loses nothing if the stream's own read does not.
     pub async fn fill(&mut self) -> io::Result<usize> {
-        debug_assert!(self.buffered().is_empty());
-        self.start = 0;
-        self.input.clear();
-        append_some(&mut self.stream, &mut self.input, BUFFER).await
+        let limit = steps::refill(&mut self.start, &mut self.input);
+        append_some(&mut self.stream, &mut self.input, limit).await
     }
 
     /// Send the pending output. The limit applies to each partial write.
@@ -139,7 +137,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
     /// Send the pending output followed by this data. Dropping the future
     /// breaks the stream.
     pub async fn send(&mut self, data: &[u8], limit: Duration) -> Result<(), Error> {
-        if self.broken {
+        if !steps::begin_send(&mut self.broken) {
             return Err(Error::InvalidState("an earlier write was interrupted"));
         }
         // Small data costs less to copy than to pass separately. Without a
@@ -155,16 +153,13 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         } else {
             data
         };
-        self.broken = true;
         let mut sent = 0;
         while sent < rest.len() {
             self.unflushed = true;
             let head = &self.out[self.sent..];
             let parts = [IoSlice::new(head), IoSlice::new(&rest[sent..])];
             let count = write_once(&mut self.stream, &mut self.pace, &parts, limit).await?;
-            let of_head = count.min(head.len());
-            self.sent += of_head;
-            sent += count - of_head;
+            sent += steps::advance(&mut self.sent, head.len(), count);
         }
         self.resume(limit).await?;
         if self.unflushed {
@@ -185,15 +180,16 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
             self.unflushed = true;
             let unsent = [IoSlice::new(&self.out[self.sent..])];
             match write_once(&mut self.stream, &mut self.pace, &unsent, limit).await {
-                Ok(count) => self.sent += count,
+                Ok(count) => {
+                    steps::advance(&mut self.sent, count, count);
+                }
                 Err(error) => {
                     self.broken = true;
                     return Err(error);
                 }
             }
         }
-        self.out.clear();
-        self.sent = 0;
+        steps::sent_all(&mut self.sent, &mut self.out);
         // Do not keep an allocation inflated by one large message.
         self.out.shrink_to(4 * BUFFER);
         Ok(())

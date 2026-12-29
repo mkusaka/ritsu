@@ -26,6 +26,16 @@ SERVER = [
     ("reuse after panic", "else if clean && keep {", "else if keep {"),
 ]
 
+TRANSPORT = [
+    ("leave a pending send reusable", "*broken = true;", "*broken = false;"),
+    ("rearm a broken transport", "let allowed = !*broken;", "let allowed = true;"),
+    ("double count the head", "count - first\n}", "count\n}"),
+    ("keep the sent head", "out.clear();", "*sent = 0;"),
+    ("skip pipelined bytes", "*start += count;", "*start = len;"),
+    ("retain the old input", "input.clear();", "*start = 0;"),
+    ("raise the fill bound", "8 * 1024", "9 * 1024"),
+]
+
 INPUT = [
     ("repeat a delivered piece", "*start += used;\n    Ok(result)", "*start += 0;\n    Ok(result)"),
     ("count trailer input as End", "BodyEvent::NeedInput => Some(0)", "BodyEvent::NeedInput => None"),
@@ -34,7 +44,10 @@ INPUT = [
 ]
 
 if __name__ == "__main__":
-    refuse("crates/ritsu-http", "src/server_steps.rs", "proofs/server.rs", SERVER)
+    refuse("crates/ritsu-http", "src/server_steps.rs", "proofs/server.rs", SERVER,
+           also=["src/transport_steps.rs"])
+    refuse("crates/ritsu-http", "src/transport_steps.rs", "proofs/server.rs", TRANSPORT,
+           also=["src/server_steps.rs"])
     root = "ritsu-http-proto/proofs/framing.rs"
     crates = ROOT / "crates"
     files = reached([crates / root], {})

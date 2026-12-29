@@ -1,10 +1,68 @@
 #[path = "../src/server_steps.rs"]
 mod steps;
+#[path = "../src/transport_steps.rs"]
+mod transport_steps;
 use steps::*;
 use vstd::prelude::*;
 fn main() {}
 
 verus! {
+// Each count is a reported positive prefix of the outstanding slices.
+// Starting with a sent prefix allows a cancelled interim to be resumed.
+// Stopping at any earlier poll or before flush leaves admission poisoned.
+fn output(mut head: Vec<u8>, mut sent: usize, tail: &[u8], counts: &[usize], flushed: bool)
+    -> (complete: bool)
+    requires sent <= head.len(),
+{
+    let ghost initial = sent;
+    let ghost bytes = head@ + tail@;
+    let ghost mut written = head@.take(sent as int);
+    let mut broken = false;
+    let allowed = transport_steps::begin_send(&mut broken);
+    assert(allowed);
+    let mut pos = 0usize;
+    let mut i = 0usize;
+    while sent < head.len() || pos < tail.len()
+        invariant i <= counts.len(), initial <= sent <= head.len(), pos <= tail.len(), broken,
+            bytes == head@ + tail@, pos > 0 ==> sent == head.len(),
+            written == bytes.take(sent + pos), written.len() == sent + pos,
+        decreases counts.len() - i,
+    {
+        if i == counts.len() {
+            let retry = transport_steps::begin_send(&mut broken);
+            assert(!retry);
+            let gate = Sending::Complete.conclude(false, broken, false, true, true, 0);
+            assert(gate == Next::Stop);
+            return false;
+        }
+        let n = counts[i];
+        if n == 0 || n > (head.len()-sent).saturating_add(tail.len()-pos) { return false; }
+        let ghost pending = head@.skip(sent as int) + tail@.skip(pos as int);
+        assert(pending =~= bytes.skip(sent+pos));
+        if pos < tail.len() {
+            let len = head.len() - sent;
+            pos += transport_steps::advance(&mut sent, len, n);
+        } else {
+            let spill = transport_steps::advance(&mut sent, n, n);
+            assert(spill == 0);
+        }
+        proof {
+            written = written + pending.take(n as int);
+            assert(written =~= bytes.take(sent + pos));
+        }
+        i += 1;
+    }
+    assert(written =~= bytes);
+    transport_steps::sent_all(&mut sent, &mut head);
+    let gate = Sending::Complete.conclude(false, broken, !flushed, true, true, 0);
+    assert(gate == Next::Stop);
+    if !flushed { return false; }
+    broken = false;
+    let gate = Sending::Complete.conclude(false, broken, false, true, true, 0);
+    assert(gate == Next::Drain(0) && sent == 0 && head.len() == 0);
+    true
+}
+
 // Inputs to successive synchronous calls. A cancelled connection, failed
 // decoder or taken stream ends the prefix. A dropped read may resume.
 #[derive(Clone, Copy)]
@@ -138,7 +196,10 @@ fn connection(calls: &[Call], budget: u64) -> (counts: (usize, usize))
                 keep = false;
                 proof { retired = true; }
             },
-            (None, Call::InterruptedWrite) => { next = None; broken = true; },
+            (None, Call::InterruptedWrite) => {
+                next = None;
+                transport_steps::begin_send(&mut broken);
+            },
             (None, Call::Conclude { clean, gone, unflushed }) => {
                 let result = sending.conclude(gone, broken, unflushed, clean, keep, budget);
                 if !matches!(result, Next::Drain(_)) { break; }

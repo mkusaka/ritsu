@@ -68,3 +68,23 @@ consumed bytes, not just an announced remainder. The rate counters
 saturate. An unlimited request has no delivery bound. A rejected call can
 have written into the destination; the limit is on successful delivery,
 not on bytes examined before rejection. Discard has its own budget.
+
+## Transport prefixes
+
+`head_history` feeds the [scanner](http-framing.md) from an arbitrary
+pipeline offset, debits its exact count and uses the real refill step.
+Every partial scan consumes its buffer; the head debit stays within the
+configured limit. A complete head leaves precisely the offered suffix.
+Assume a well-formed scanner, deterministic start-line callback and a
+conforming `read_append`: append at most the offered 8,192 bytes to the
+cleared vector. This bounds live input, not spare capacity.
+
+`output` checks the [write cursor](../crates/ritsu-http/src/transport_steps.rs)
+for every sequence of short writes, starting even after part of a pending
+interim. The accepted prefix equals the prefix of the concatenated slices.
+A stopped send denies another send and return to parsing. On completion
+the head has been cleared and the transport still needs the successful
+flush path to release admission. The stream must report the actual prefix
+and the async caller must not clear the poison before success. The wire
+test `head_and_body_leave_in_one_call_and_survive_every_partial_write`
+checks call counts on both copying paths and across vectored writes.

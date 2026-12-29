@@ -41,6 +41,8 @@ mod proto {
 mod server_steps;
 #[path = "../../ritsu-http/src/server_input.rs"]
 mod server_input;
+#[path = "../../ritsu-http/src/transport_steps.rs"]
+mod transport_steps;
 use checked as framing;
 use headers::{Headers, InvalidHeader};
 use message::{Method, RequestHead, ResponseHead, Status, Version};
@@ -166,6 +168,49 @@ fn drain_history(body: &mut body::BodyDecoder, buffers: &[&[u8]], budget: u64)
         i += 1;
     }
     None
+}
+
+// Start at an arbitrary pipeline offset and rearm storage only after a
+// partial scan has used the entire suffix. The callback is deterministic.
+fn head_history<T,F:Fn(&[u8])->Result<T,ParseError> + Copy>(h: &mut scan::Head<T>,
+    mut input: Vec<u8>, mut pos: usize, fills: &[&[u8]], start: F)
+    requires old(h).wf(), old(h).failure.is_none(), pos <= input.len() <= 8192,
+        forall|s:&[u8]| call_requires(start,(s,)),
+        forall|s:&[u8],r:Result<T,ParseError>| call_ensures(start,(s,),r) ==> scan::action(start)(s@)==r,
+{
+    let ghost init = Ok(h.cursor(false));
+    let ghost mut previous = Seq::<u8>::empty();
+    let mut i = 0usize;
+    proof { reveal(scan::walk); }
+    loop
+        invariant i <= fills.len(), pos <= input.len() <= 8192, h.wf(), h.failure.is_none(),
+            h.limits == old(h).limits, h.skip_blank == old(h).skip_blank,
+            h.cursor(false).total == old(h).cursor(false).total + previous.len(),
+            scan::walk(init,previous,h.limits,h.skip_blank,scan::action(start)) == Ok(h.cursor(false)),
+            forall|s:&[u8]| call_requires(start,(s,)),
+            forall|s:&[u8],r:Result<T,ParseError>| call_ensures(start,(s,),r) ==> scan::action(start)(s@)==r,
+        decreases fills.len()-i,
+    {
+        let offered = &input[pos..];
+        let result = h.feed(offered, start);
+        assert(h.total <= old(h).limits.head_bytes);
+        let Ok((used, done)) = result else { return; };
+        proof { scan::split_head(init,previous,offered@,h.limits,h.skip_blank,scan::action(start)); }
+        transport_steps::consume(&mut pos, used, input.len());
+        if done {
+            assert(input@.skip(pos as int) =~= offered@.skip(used as int));
+            assert(h.cursor(true).total == old(h).cursor(false).total + previous.len() + used);
+            assert(scan::walk(init,previous+offered@,h.limits,h.skip_blank,scan::action(start)) == Ok(h.cursor(true)));
+            return;
+        }
+        if i == fills.len() { return; }
+        proof { previous = previous + offered@; }
+        let limit = transport_steps::refill(&mut pos, &mut input);
+        let more = fills[i];
+        if more.len() == 0 || more.len() > limit { return; }
+        input.extend_from_slice(more);
+        i += 1;
+    }
 }
 
 // Run the actual scanner and length fold on the same object. The field
