@@ -19,7 +19,7 @@ fn shared_files_and_resolution_progress_while_general_work_is_saturated() {
     let result = LocalExecutor::new().run_until(timeout(Duration::from_secs(5), async {
         let fs = FileSystem::shared();
         assert!(fs.metadata(std::env::temp_dir()).await.unwrap().is_dir());
-        let addresses = fs.resolve("127.0.0.1", 81).await.unwrap();
+        let addresses = fs.resolve("localhost", 81).await.unwrap();
         assert_eq!(addresses[0].port(), 81);
     }));
     release.send(()).unwrap();
