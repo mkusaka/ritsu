@@ -48,6 +48,8 @@ use std::{
 };
 
 mod inspect;
+#[cfg(all(test, not(ritsu_model)))]
+mod retirement;
 pub use inspect::Inventory;
 
 /// The most tasks taken from another worker at once, half of its queue otherwise. Busy workers
