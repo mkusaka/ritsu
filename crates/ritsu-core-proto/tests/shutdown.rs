@@ -38,6 +38,35 @@ fn within(test: impl FnOnce() + Send + 'static) {
     }
 }
 
+// A worker announces its exit before its thread-local destructors run.
+// A finite deadline must still join the thread while there is time left.
+#[cfg(not(miri))]
+#[test]
+fn shutdown_joins_through_a_blocking_thread_local_destructor() {
+    struct Last(mpsc::Receiver<()>, mpsc::Sender<bool>);
+    impl Drop for Last {
+        fn drop(&mut self) {
+            let blocked = self.0.recv_timeout(Duration::from_millis(100));
+            let _ = self.1.send(blocked == Err(mpsc::RecvTimeoutError::Timeout));
+        }
+    }
+    thread_local! {
+        static LAST: std::cell::OnceCell<Last> = const { std::cell::OnceCell::new() };
+    }
+    within(|| {
+        let runtime = runtime(1);
+        let (release, wait) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        block_on(runtime.spawn(async move {
+            LAST.with(|last| assert!(last.set(Last(wait, finished)).is_ok()));
+        }))
+        .unwrap();
+        runtime.shutdown(LONG).unwrap();
+        drop(release);
+        assert_eq!(done.try_recv(), Ok(true));
+    });
+}
+
 /// Counts what is alive.
 struct Payload(Arc<AtomicUsize>);
 impl Payload {

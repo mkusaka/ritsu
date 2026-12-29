@@ -305,6 +305,58 @@ where
     (Runnable(Some(task)), handle)
 }
 
+#[cfg(all(test, not(ritsu_model)))]
+#[test]
+fn failed_repoll_keeps_the_old_waker_until_the_output_is_destroyed() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    struct Never;
+    impl Schedule for Never {
+        fn schedule(_: Runnable<Self>) {
+            unreachable!()
+        }
+    }
+    struct Old(mpsc::Sender<()>);
+    impl Wake for Old {
+        fn wake(self: Arc<Self>) {
+            panic!("the repoll disarmed the old waker")
+        }
+    }
+    impl Drop for Old {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    struct Output(mpsc::Receiver<()>, mpsc::Sender<bool>);
+    impl Drop for Output {
+        fn drop(&mut self) {
+            let _ = self
+                .1
+                .send(self.0.try_recv() == Err(mpsc::TryRecvError::Empty));
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let (report, order) = mpsc::channel();
+    let future = std::future::ready(Output(rx, report));
+    let (cells, token) = Cells::new(Stage::Future(future), None);
+    let task = Arc::new(Task::<_, Output, _> {
+        header: Never,
+        cells,
+    });
+    let side = task.cells.side(token);
+    let old = Waker::from(Arc::new(Old(tx)));
+    let Waited::Pending(side, None) = task.cells.wait(side, |_| false, || Ok::<_, ()>(old)) else {
+        panic!("first poll did not arm")
+    };
+    // This is the error returned by the clone closure in Join::join. No raw waker needed.
+    let Waited::Failed(side, ()) = task.cells.wait(side, |_| false, || Err(())) else {
+        panic!("failed clone lost the handle")
+    };
+    assert!(Runnable(Some(task.clone())).run().is_none());
+    task.detach(side);
+    assert_eq!(order.recv_timeout(Duration::from_secs(5)), Ok(true));
+}
+
 /// Bytes that a task with this future occupies, without the two counters of its `Arc`.
 pub const fn size_of<F: Future, H>(_: &F) -> usize {
     mem::size_of::<Task<F, F::Output, H>>()
