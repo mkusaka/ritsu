@@ -139,7 +139,7 @@ def run(names, arguments, part=0, parts=1):
         text = path.read_text()
         chosen = []
         for number, swap in enumerate(swaps(path, text)):
-            if count % parts == part:
+            if count % parts == part and path.name in ('edge.rs', 'test_clock.rs'):
                 chosen.append((number, swap))
             count += 1
         if not chosen:

@@ -160,7 +160,7 @@ jobs:
       - run: |
           # Both lists hold several words.
           # shellcheck disable=SC2086
-          python3 scripts/swap-calls.py run "${{ matrix.part }}/7" $SOURCES -- --locked $TESTS
+          python3 scripts/swap-calls.py run "${{ matrix.part }}/7" $SOURCES -- --locked --features ritsu/inline-readiness,ritsu/test-clock $TESTS
           python3 scripts/mutation-gaps.py swaps.out
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
