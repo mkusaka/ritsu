@@ -13,6 +13,7 @@
 //! measured from its real start, and the delay is reported as lag.
 //!
 //! LOW-HIGH are two rates in turn, 50 ms each, starting with the low one.
+//! capacity-private and capacity-reuse are closed loops for the 16 KiB screen.
 //!
 //! `arrivals COUNT SHARE` says how the requests of the window really arrived: the part that was
 //! sent less than 25 us after the one before, over all connections. Single requests are near 0,
@@ -86,6 +87,8 @@ struct Options {
     payload: usize,
     /// None is a closed loop.
     schedule: Option<Schedule>,
+    capacity: bool,
+    reuse: bool,
     warm: Duration,
     window: Duration,
     threads: usize,
@@ -281,6 +284,7 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
             start(peer, &poll, token, Instant::now());
         }
     }
+    let mut hot = options.reuse.then(|| vec![0; options.payload]);
     let mut events = Events::with_capacity(1024);
     let (mut before, mut after) = (None, None);
     loop {
@@ -335,8 +339,22 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
                         .unwrap();
                 }
             }
-            if !peer.waiting || peer.written < peer.frame.len() || !receive(peer) {
+            if !peer.waiting || peer.written < peer.frame.len() {
                 continue;
+            }
+            // A partial read or write keeps its buffer until the next event.
+            if peer.read == 0 {
+                if let Some(frame) = &mut hot {
+                    std::mem::swap(frame, &mut peer.frame);
+                }
+            }
+            if !receive(peer) {
+                continue;
+            }
+            if options.capacity && peer.sequence % 256 == 1 {
+                // Byte zero belongs to the server. receive checked the sequence.
+                assert_eq!(&peer.frame[1..8], &[0; 7]);
+                assert!(peer.frame[16..].iter().all(|&byte| byte == 0));
             }
             peer.waiting = false;
             let done = Instant::now();
@@ -360,6 +378,11 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
                     seen.sent.push(done);
                 }
                 start(peer, &poll, token, from);
+                if peer.written == peer.frame.len() {
+                    if let Some(frame) = &mut hot {
+                        std::mem::swap(frame, &mut peer.frame);
+                    }
+                }
             }
         }
     }
@@ -384,11 +407,14 @@ fn main() {
         panic!("usage: ADDRESS CONNECTIONS PAYLOAD closed|RATE|LOW-HIGH WARM_MS WINDOW_MS THREADS");
     };
     let millis = |text: &String| Duration::from_millis(text.parse().unwrap());
+    let capacity = matches!(load.as_str(), "capacity-private" | "capacity-reuse");
     let options = Options {
         address: address.clone(),
         connections: connections.parse().unwrap(),
         payload: payload.parse().unwrap(),
-        schedule: (load != "closed").then(|| Schedule::parse(load)),
+        schedule: (!capacity && load != "closed").then(|| Schedule::parse(load)),
+        capacity,
+        reuse: load == "capacity-reuse",
         warm: millis(warm),
         window: millis(window),
         threads: threads.parse().unwrap(),
@@ -423,7 +449,11 @@ fn main() {
         sent.extend(seen.sent);
         (halves[0], halves[1]) = (halves[0] + seen.halves[0], halves[1] + seen.halves[1]);
         (fewest, most) = (fewest.min(seen.fewest), most.max(seen.most));
-        busy.push(format!("{:.3}", seen.busy));
+        busy.push(if capacity {
+            seen.busy.to_string()
+        } else {
+            format!("{:.3}", seen.busy)
+        });
     }
     println!("replies {} {fewest} {most}", halves[0] + halves[1]);
     println!("halves {} {}", halves[0], halves[1]);

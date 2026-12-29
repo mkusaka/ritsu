@@ -131,6 +131,53 @@ local events first demonstrated a repeatable fix.
 failed. Keep the prototype separate and defer the paid run. Shutdown proof
 and a long soak on the eventual candidate are still required.
 
+## Client qualification before another throughput comparison
+
+Judge x64 and arm64 separately. On three free Linux hosts each, run five
+rotating rounds with Ritsu, Tokio, `proto-lazy` and an identical
+`proto-lazy@w2` control. Use two server workers on two logical CPUs,
+two client threads on two other CPUs, 1,000 closed connections, 16 KiB,
+1.5 s warm-up and 10 s windows. Compare new scenarios `capacity-private`
+(one frame per peer) and `capacity-reuse` (reuse a hot frame within a
+client thread). Neither extends the published series.
+
+- Require successful checks and complete exchanges. In each counted sample
+  every connection must progress, the busiest client thread must use at
+  most 90% of the window and the server process at least 1.8 CPU equivalents
+  (evidence of server pressure, not proof of the bottleneck). Keep the
+  [multicore](multicore.md) drift and stolen-time checks.
+- Qualify each scenario independently only with at least three of five
+  common valid rounds across all four arms **on each host** and a median
+  paired control / candidate replies/s ratio in [0.97, 1.03] on each host.
+  Missing hosts or failed controls mean no verdict. Prefer private frames
+  if both qualify. No server ranking from this screen.
+
+The [baseline client](../perf/src/bin/defaults_client.rs) and the
+[poll client](../perf/multicore/client.rs) at `09c6cba2` already request
+all remaining bytes and check an eight-byte sequence, not every byte.
+The latter measures thread CPU directly. Both move at least 32 KiB per
+exchange across a 15.625 MiB set of frames. Reuse may reduce cache churn,
+not socket copies. If busiest-thread use does not fall at comparable
+reply rates, this explanation lacks support. The archived pair counts
+alone cannot identify a CPU cost.
+
+Use `prototype.yml`, group `capacity` alone, on `ubuntu-24.04` and
+`ubuntu-24.04-arm` separately. Set `runtimes` to
+`ritsu,tokio,proto-lazy,proto-lazy@w2`, `only` to `capacity-.*`,
+`hosts` to `[1,2,3]`, `workers` to `2`, `rounds` to `5` and `checks` to
+`true`. The group fixes its own window. Inspect each `capacity.csv` for
+`client_busiest`, `busy_workers`, `drift`, `steal` and `counts`; the
+workflow summary uses the unrounded per-sample decision. Both modes check
+every sequence and the zero-filled body on the first and every 256th
+exchange thereafter. A partial transfer retains its own frame.
+
+Functional check, without a measurement window:
+
+```sh
+cargo +stable build --locked --manifest-path perf/baseline/Cargo.toml -p baseline --bin multicore_client
+python3 perf/multicore/test_capacity.py -v
+```
+
 ## Next experiments
 
 1. Reduce periodic checks during light traffic. Compare single requests and

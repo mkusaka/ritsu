@@ -546,6 +546,43 @@ def socket_sample(case, runtime, cpus):
     return row
 
 
+CAPACITY = ("capacity-private", "capacity-reuse")
+CAPACITY_ARMS = ("ritsu", "tokio", "proto-lazy", "proto-lazy@w2")
+
+
+def capacity_sample(case, runtime, cpus):
+    from multicore.measure import sample
+    cell = dict(workers=2, conns=1000, load="closed", mode="plain", noisy=1,
+                payload=LARGE, window=10000, client_load=case[0])
+    return sample(cell, runtime, argparse.Namespace(place=lambda workers: cpus))
+
+
+def capacity_report(root):
+    """Only common rounds count. Never rank servers in a client qualification."""
+    for scenario in CAPACITY:
+        passed = True
+        for host in HOSTS:
+            path = root / f"baseline-capacity-{host}" / "capacity.csv"
+            samples = {}
+            if path.exists():
+                with path.open(newline="") as file:
+                    for row in csv.DictReader(file):
+                        if row["scenario"] == scenario:
+                            key = int(row["round"]), row["runtime"]
+                            samples.setdefault(key, {})[row["metric"]] = float(row["value"])
+            ratios = []
+            for number in range(5):
+                arms = [samples.get((number, name), {}) for name in CAPACITY_ARMS]
+                if not all("counts" in arm and "per_second" in arm for arm in arms):
+                    passed = False
+                elif all(arm["counts"] == 1 and arm["per_second"] > 0 for arm in arms):
+                    ratios.append(arms[3]["per_second"] / arms[2]["per_second"])
+            ratio = statistics.median(ratios) if ratios else None
+            passed &= len(ratios) >= 3 and 0.97 <= ratio <= 1.03
+            print(f"{scenario}, host {host}: {len(ratios)}/5 common rounds, control ratio {ratio}\n")
+        print(f"**{scenario}: {'qualified subject to checks' if passed else 'no verdict'}**\n")
+
+
 def measure(options):
     build()
     build_prototypes(options.runtimes)
@@ -553,6 +590,11 @@ def measure(options):
     if group == "micro":
         cases = MICRO + [(f"memory-{kind}", "memory", kind, WORKERS, RUNTIMES) for kind in ("trivial", "timer")]
         take = micro_sample
+    elif group == "capacity":
+        if options.runtimes != CAPACITY_ARMS or WORKERS != 2 or options.rounds != 5 or not LINUX:
+            raise SystemExit("capacity needs Linux, two workers, five rounds and " + ",".join(CAPACITY_ARMS))
+        cases = [(scenario,) for scenario in CAPACITY]
+        take = capacity_sample
     else:
         run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
         # Scenarios of several groups on one host, chosen with --only.
@@ -579,7 +621,7 @@ def measure(options):
                         print(f"FAILED {case[0]} {runtime} round {number}: {error}", flush=True)
                         continue
                     for metric, value in row.items():
-                        writer.writerow((case[0], runtime, number, metric, f"{value:.6g}"))
+                        writer.writerow((case[0], runtime, number, metric, value if group == "capacity" else f"{value:.6g}"))
                     file.flush()
             print(f"{case[0]}: done after {time.monotonic() - start:.0f} s", flush=True)
     return bool(failures)
@@ -1018,14 +1060,21 @@ def prototype_work(options):
 def compare(options):
     """Each prototype against Ritsu and Tokio: the median of the ratios within a round, for each host."""
     values, order, hosts = {}, {}, {}
+    capacity = any(options.root.glob("baseline-capacity-*"))
+    if capacity:
+        capacity_report(options.root)
     for path in sorted(options.root.glob("baseline-*/*.csv")):
         host = path.parent.name
+        if host.startswith("baseline-capacity-"):
+            continue
         with open(path, newline="") as file:
             for row in csv.DictReader(file):
                 key = row["scenario"], row["metric"]
                 order.setdefault(key, None)
                 hosts.setdefault(key, {})[host] = None
                 values.setdefault((*key, row["runtime"], host), {})[int(row["round"])] = float(row["value"])
+    if capacity and not order:
+        return
     names = [name for name in options.runtimes if is_prototype(name)]
     known = [name for name in options.runtimes if not is_prototype(name)]
     print("Medians of the hosts. In brackets, the ratio to Ritsu and to Tokio, lowest to highest host.\n")
@@ -1105,7 +1154,7 @@ def report(options):
 def main():
     global WORKERS, PACED_WINDOW
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("group", choices=["counts", "micro", "overload", *SOCKETS, "plan", "report", "tighten",
+    parser.add_argument("group", choices=["counts", "micro", "overload", "capacity", *SOCKETS, "plan", "report", "tighten",
                                           "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
