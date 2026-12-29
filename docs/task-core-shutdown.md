@@ -3,7 +3,7 @@
 **The caller waits for the tasks, not only for the workers.** A thread
 outside of the runtime that wakes or aborts a sleeping task holds the only
 right to it until it is queued, and all workers can leave meanwhile. Before
-decision 0219 `Ok` could come while that future was still there. See (4).
+decision 0226 `Ok` could come while that future was still there. See (4).
 
 | Link | State |
 | --- | --- |
