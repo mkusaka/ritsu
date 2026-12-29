@@ -753,6 +753,8 @@ echo 'Rejected four bulk copies that skip a line end, pass the limit or lose byt
 # HPACK: apply each wrong rule to the production body, not the contract.
 hpack=crates/ritsu-http-proto
 mkdir -p "$tmp/http/src/h2/hpack"
+mkdir -p "$tmp/http/proofs/specs"
+cp "$hpack/proofs/specs/hpack_bits.rs" "$tmp/http/proofs/specs/"
 cp "$hpack/proofs/hpack.rs" "$tmp/http/proofs/"
 cp "$hpack/src/h2/hpack/"{bounds,bits,decode}.rs "$tmp/http/src/h2/hpack/"
 hpack_control() {
@@ -777,6 +779,7 @@ hpack_control 's/evict(entries, used, limit - bytes)/evict(entries, used, 0)/' '
 hpack_control 's/if byte < 128 {/if byte <= 128 {/' 'postcondition not satisfied'
 hpack_control 's/count == 1 \&\& n < \*limit/count == 1 \&\& n <= *limit/' 'postcondition not satisfied'
 hpack_control 's/Some(fixed\[i\])/Some(fixed[0])/' 'postcondition not satisfied'
+hpack_control 's/let side = (byte >> bit) \& 1;/let side = (byte >> bit) \& 0;/' 'postcondition not satisfied' bits
 hpack_control 's/pending > 7/pending > 8/' 'postcondition not satisfied' bits
 hpack_control 's/node >= 512/node > 512/' 'invariant not satisfied' bits
 hpack_control 's/self.failure = Some(e)/self.failure = None/' 'postcondition not satisfied' decode

@@ -6,6 +6,8 @@ mod bits;
 mod bounds;
 #[path = "../src/h2/hpack/decode.rs"]
 mod decode;
+#[path = "specs/hpack_bits.rs"]
+mod hpack_bits;
 use bounds::*;
 fn main() {}
 
