@@ -14,6 +14,9 @@ path = "../../crates/ritsu-http/src/lib.rs"
 [features]
 unstable-h2 = ["ritsu-http-proto/unstable-h2"]
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
+
 [dependencies]
 ritsu = { path = "../../crates/ritsu" }
 ritsu-http-proto = { path = "../../crates/ritsu-http-proto" }

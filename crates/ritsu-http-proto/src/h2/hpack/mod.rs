@@ -22,16 +22,7 @@ use tables::STATIC;
 /// Never index marked fields, authorization, proxy-authorization, cookie or
 /// set-cookie. No connection state changes, even if the result is discarded.
 pub fn encode(block: Block, fields: &[Field]) -> Result<Vec<u8>, Error> {
-    encode::encode(block, fields, &STATIC, |name| {
-        [
-            "authorization",
-            "proxy-authorization",
-            "cookie",
-            "set-cookie",
-        ]
-        .iter()
-        .any(|protected| name.eq_ignore_ascii_case(protected.as_bytes()))
-    })
+    encode::encode(block, fields, &STATIC)
 }
 
 impl Default for Decoder {

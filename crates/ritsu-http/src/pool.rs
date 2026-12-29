@@ -1,4 +1,8 @@
 //! A client that keeps idle connections for each origin.
+#[path = "idle_steps.rs"]
+mod idle_steps;
+#[path = "pool_steps.rs"]
+mod steps;
 use crate::{
     body::Body,
     client::{ClientConnection, ConnectionConfig},
@@ -23,6 +27,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use steps::{prepare, redirect, retry_body, Redirect};
 
 /// Limits for a [Client]. Start with the defaults so new limits can be added.
 ///
@@ -217,12 +222,9 @@ impl<S: AsyncRead + AsyncWrite> Pool<S> {
         let now = Instant::now();
         // Each queue is ordered by age.
         for queue in idle.values_mut() {
-            while queue
-                .front()
-                .is_some_and(|c| now.duration_since(c.since) >= self.timeout)
-            {
-                removed.extend(queue.pop_front());
-            }
+            idle_steps::expire(queue, &mut removed, |c| {
+                now.duration_since(c.since) >= self.timeout
+            });
         }
         let result = change(&mut idle, &mut removed);
         idle.retain(|_, queue| !queue.is_empty());
@@ -272,7 +274,7 @@ impl<S: AsyncRead + AsyncWrite> Pool<S> {
     /// Prefer the most recently used connection, which is the least likely
     /// to have been closed by the server.
     fn take(&self, origin: &Origin) -> Option<Pooled<S>> {
-        self.update(|idle, _| idle.get_mut(origin)?.pop_back())
+        self.update(|idle, _| idle_steps::checkout(idle.get_mut(origin)?))
             .map(|idle| idle.pooled)
     }
 
@@ -395,27 +397,29 @@ impl<C: Connect> Client<C> {
             let code = response.head.status.code();
             let location = response.head.headers.get_str("location");
             let next = location.and_then(|location| url.join(location).ok());
-            let (301 | 302 | 303 | 307 | 308, Some(next)) = (code, next) else {
+            let Some(next) = next else {
                 return Ok(response);
-            };
-            let rewrite = match code {
-                303 => method != Method::Head,
-                301 | 302 => method == Method::Post,
-                _ => false,
             };
             let moved = next.origin() != url.origin();
             let downgrade =
                 url.origin().scheme() == Scheme::Https && next.origin().scheme() == Scheme::Http;
-            body = match replay {
-                _ if downgrade => return Ok(response),
-                _ if rewrite => Body::empty(),
-                Some(body) if !moved || body.is_empty() => body,
-                _ => return Ok(response),
+            body = match redirect(
+                code,
+                method == Method::Head,
+                method == Method::Post,
+                downgrade,
+                moved,
+                replay.as_ref().is_some_and(Body::is_empty),
+                replay,
+            ) {
+                Redirect::Stop => return Ok(response),
+                Redirect::Get => {
+                    method = Method::Get;
+                    headers.retain(|name| !describes_content(name));
+                    Body::empty()
+                }
+                Redirect::Keep(body) => body,
             };
-            if rewrite {
-                method = Method::Get;
-                headers.retain(|name| !describes_content(name));
-            }
             if moved {
                 headers.retain(|name| describes_content(name) || is_preference(name));
             }
@@ -454,12 +458,14 @@ impl<C: Connect> Client<C> {
             if connection.is_stale().await {
                 continue;
             }
-            let replay = body.replay().filter(|_| method.is_idempotent());
+            let replay = prepare(body.replay(), method.is_idempotent());
             let result = connection.attempt(method, url.target(), &headers, body);
-            match (result.await, replay) {
-                (Ok(head), _) => return Ok(answered(head, pooled)),
-                (Err(failed), Some(replay)) if failed.unanswered => body = replay,
-                (Err(failed), _) => return Err(failed.error),
+            match result.await {
+                Ok(head) => return Ok(answered(head, pooled)),
+                Err(failed) => match retry_body(replay, failed.unanswered) {
+                    Some(replay) => body = replay,
+                    None => return Err(failed.error),
+                },
             }
             break;
         }
@@ -575,5 +581,55 @@ impl<S: AsyncRead + AsyncWrite> Drop for ClientResponse<S> {
                 self.pool.put(self.url.origin().clone(), pooled);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::{Context, Wake, Waker};
+
+    #[derive(Default)]
+    struct Flag(std::sync::atomic::AtomicBool);
+    impl Wake for Flag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn cancellation_passes_on_both_stages_of_admission() {
+        let client = Client::new(
+            TcpConnector::new(),
+            ClientConfig {
+                max_connections: 1,
+                max_connections_per_origin: 1,
+                ..ClientConfig::default()
+            },
+        );
+        let pool = &client.0.pool;
+        let a = Url::parse("http://a/").unwrap();
+        let b = Url::parse("http://b/").unwrap();
+        let mut noop = Context::from_waker(Waker::noop());
+        let held = std::pin::pin!(pool.acquire(a.origin())).poll(&mut noop);
+        assert!(held.is_ready());
+        let mut partial = Box::pin(pool.acquire(b.origin()));
+        assert!(partial.as_mut().poll(&mut noop).is_pending());
+
+        let flag = Arc::new(Flag::default());
+        let waker = Waker::from(flag.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut next = Box::pin(pool.acquire(b.origin()));
+        assert!(next.as_mut().poll(&mut cx).is_pending());
+        assert!(!flag.0.load(Ordering::Relaxed));
+        drop(partial); // Release B's origin permit while A still holds the total.
+        assert!(flag.0.swap(false, Ordering::Relaxed));
+        assert!(next.as_mut().poll(&mut cx).is_pending());
+        drop(held);
+        assert!(flag.0.swap(false, Ordering::Relaxed));
+        drop(next); // Cancel after the total grant but before consuming it.
+        assert!(std::pin::pin!(pool.acquire(b.origin()))
+            .poll(&mut noop)
+            .is_ready());
     }
 }
