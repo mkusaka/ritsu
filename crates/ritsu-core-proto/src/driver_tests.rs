@@ -1,0 +1,148 @@
+use super::*;
+use crate::readiness::Side::Read;
+use std::{sync::mpsc, task::Wake, time::Duration};
+
+struct Signal(mpsc::Sender<u8>, u8);
+impl Wake for Signal {
+    fn wake(self: Arc<Self>) {
+        self.0.send(self.1).unwrap();
+        assert_ne!(self.1, 0, "panic in timer callback");
+    }
+}
+
+fn signal(tx: &mpsc::Sender<u8>, id: u8) -> Waker {
+    Arc::new(Signal(tx.clone(), id)).into()
+}
+
+#[test]
+fn hostile_wakers_stop_neither_the_owner_nor_other_timers() {
+    let driver = Driver::new(1, Duty::new(1, true).0).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let now = Instant::now();
+    for id in [0, 1] {
+        driver.alarm(Some(0), now, signal(&tx, id));
+    }
+    driver.deliver(&mut Scratch::new(1));
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [0, 1]);
+    struct Drops;
+    impl Wake for Drops {
+        fn wake(self: Arc<Self>) {
+            drop(self);
+        }
+    }
+    impl Drop for Drops {
+        fn drop(&mut self) {
+            panic!("timer observer dropped");
+        }
+    }
+    let alarm = driver.alarm(Some(0), now, Arc::new(Drops).into());
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        driver.renew(alarm, &signal(&tx, 3))
+    }))
+    .is_err());
+    driver.deliver(&mut Scratch::new(1));
+    assert_eq!(rx.try_recv(), Ok(3));
+    for id in [0, 2] {
+        driver.alarm(Some(0), now + Duration::from_secs(3600), signal(&tx, id));
+    }
+    driver.close().run();
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [0, 2]);
+}
+
+#[test]
+fn the_farthest_deadline_neither_fires_nor_delays_others() {
+    let driver = Driver::new(1, Duty::new(1, true).0).unwrap();
+    let now = Instant::now();
+    let mut far = Duration::ZERO;
+    for bit in (0..64).rev() {
+        let next = far + Duration::from_secs(1 << bit);
+        if now.checked_add(next).is_some() {
+            far = next;
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let last = driver.alarm(Some(0), now + far, signal(&tx, 1));
+    let never = driver.alarm(
+        Some(0),
+        crate::time::later(now, Duration::MAX),
+        signal(&tx, 2),
+    );
+    driver.alarm(Some(0), now, signal(&tx, 3));
+    driver.deliver(&mut Scratch::new(1));
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [3]);
+    assert_eq!(driver.count_timers(), 2);
+    driver.cancel(last);
+    driver.cancel(never);
+}
+
+fn readable(key: u64) -> Event {
+    Event {
+        key,
+        readable: true,
+        writable: false,
+        closed: false,
+        urgent: false,
+    }
+}
+
+#[test]
+fn stale_native_batch_cannot_wake_reregistered_readers() {
+    let driver = Driver::new(1, Duty::new(1, true).0).unwrap();
+    let old = driver.add(Arc::default(), |_, _| Ok(())).unwrap();
+    let mut batch = Scratch::new(1);
+    batch.events.push(readable(old));
+    driver.remove(old);
+    let current = Arc::new(Readiness::default());
+    let key = driver.add(current.clone(), |_, _| Ok(())).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut first = None;
+    assert!(current.wait(Read, &mut first, signal(&tx, 1)));
+    assert!(current.wait(Read, &mut first, signal(&tx, 2)));
+    assert!(current.wait(Read, &mut None, signal(&tx, 3)));
+    driver.deliver(&mut batch);
+    assert!(rx.try_recv().is_err());
+    batch.events.push(readable(key));
+    driver.deliver(&mut batch);
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [2, 3]);
+    driver.remove(key);
+}
+
+#[test]
+fn delayed_dispatch_cannot_wake_a_reused_descriptor() {
+    let driver = Driver::new(1, Duty::new(1, true).0).unwrap();
+    let held = Arc::new(Readiness::default());
+    let old = driver.add(held.clone(), |_, _| Ok(())).unwrap();
+    // Dispatch already owns the old route when the slot changes hands.
+    driver.remove(old);
+    let current = Arc::new(Readiness::default());
+    let key = driver.add(current.clone(), |_, _| Ok(())).unwrap();
+    let (tx, rx) = mpsc::channel();
+    assert!(current.wait(Read, &mut None, signal(&tx, 1)));
+    let mut batch = Scratch::new(1);
+    batch.ready.push((readable(old), held.clone()));
+    batch.events.push(readable(old));
+    driver.deliver(&mut batch);
+    assert!(held.may_try(Read).is_some());
+    assert!(rx.try_recv().is_err());
+    batch.events.push(readable(key));
+    driver.deliver(&mut batch);
+    assert_eq!(rx.try_recv(), Ok(1));
+    driver.remove(key);
+}
+
+#[test]
+fn an_evicted_wrapper_cannot_remove_the_next_owner() {
+    let driver = Driver::new(1, Duty::new(1, true).0).unwrap();
+    let add = || {
+        driver
+            .add_with_limit(Arc::default(), |_, _| Ok(()), 1)
+            .unwrap()
+    };
+    let old = add();
+    driver.remove(old);
+    let next = add();
+    driver.remove_with(old, |_| panic!("forgot the replacement"));
+    assert_eq!(driver.count_sources(), 1);
+    driver.remove(next);
+    assert_eq!(driver.count_sources(), 0);
+}
