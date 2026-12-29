@@ -165,7 +165,13 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     let s = self.live.iter().find(|s| s.key == key).unwrap();
                     let mut state = s.mail.state.lock().unwrap();
                     if let Action::Data(_, b, end) = action {
-                        state.push(&self.budget, b, end)?
+                        if state.push(&self.budget, b, end).is_err() {
+                            drop(state);
+                            if let Action::Reset(id, e) = self.streams.discard_data(key)? {
+                                self.reset(id, e);
+                            }
+                            continue;
+                        }
                     } else if let Some(Fields::Trailers(t)) = fields {
                         state.trailers = Some(t);
                         state.eof = true;

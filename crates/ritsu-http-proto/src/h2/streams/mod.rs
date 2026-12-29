@@ -272,6 +272,12 @@ impl Streams {
         Ok(Action::Reset(id, error))
     }
 
+    /// Report a DATA delivery that could not acquire storage, before the next frame.
+    pub fn discard_data(&mut self, key: Key) -> Result<Action<'static>, Error> {
+        self.rates.pay(Cost::Tiny, self.now)?;
+        self.cancel(key)
+    }
+
     /// Abort a live stream, or cancel unread input after flushing an early reply.
     /// A stale command is inert.
     pub fn cancel(&mut self, key: Key) -> Result<Action<'static>, Error> {

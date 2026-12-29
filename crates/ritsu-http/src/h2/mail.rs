@@ -146,10 +146,14 @@ impl State {
         self.pages.clear();
         self.eof = true;
     }
-    pub fn push(&mut self, budget: &Arc<Budget>, mut bytes: &[u8], end: bool) -> Result<(), Error> {
+    pub fn push(&mut self, budget: &Arc<Budget>, mut bytes: &[u8], end: bool) -> Result<(), ()> {
         while !bytes.is_empty() {
             if self.pages.back().is_none_or(|(p, _)| p.len() == PAGE) {
-                let charge = budget.reserve(PAGE, false).ok_or(FULL)?;
+                let Some(charge) = budget.reserve(PAGE, false) else {
+                    // Never publish a prefix copied into the previous tail before reset.
+                    self.pages.clear();
+                    return Err(());
+                };
                 self.pages.push_back((Vec::with_capacity(PAGE), charge));
             }
             let (tail, _) = self.pages.back_mut().unwrap();

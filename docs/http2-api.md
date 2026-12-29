@@ -134,8 +134,8 @@ or stalls, cancellation or reuse defeat the existing limits or cleanup.
    not bound HEADERS. Credit already granted cannot be recalled on idle;
    keeping it reserved after a burst penalizes reuse.
 3. Charge parser storage and reserve H2 DATA pages before retaining them. A peer
-   can fill granted credit only while pages fit; otherwise terminate with
-   GOAWAY. Keep head admission independent of flow control. This preserves
+   can fill granted credit only while pages fit; otherwise reset the upload.
+   Keep head admission independent of flow control. This preserves
    window sizes without a queue of connections holding partial reservations.
 
 [hyper 1.13.1](https://docs.rs/crate/hyper/1.13.1/source/src/proto/h2/server.rs)
@@ -154,10 +154,12 @@ needs another 256 KiB before admission, reduced to retained fields plus a
 32 KiB mailbox and trailer allowance. Failure means bounded HPACK processing
 and REFUSED_STREAM, with the existing pre-ACK GOAWAY rule. Advertised credit
 is unchanged. Every retained DATA page, even one byte in a new page, needs
-16 KiB **before** allocation. If that fails, end the connection with a
-best-effort ENHANCE_YOUR_CALM GOAWAY, never silently discard credited DATA
-and continue. This can interrupt siblings under pressure. A read that empties
-a page, discard or cancellation drops its charge. A stalled body still times
+16 KiB **before** allocation. If that fails, reset the upload with CANCEL,
+close its mailbox (a read fails rather than returning EOF) and return unread
+credit to the connection only. Siblings can continue, but still need budget
+for new allocations. Discards and resets [have limits](http2-design.md#proposed-defaults-and-boundary-tests);
+exceeding them ends the connection with best-effort ENHANCE_YOUR_CALM GOAWAY.
+A read that empties a page, discard or cancellation drops its charge. A stalled body still times
 out at 30 s. When streams and their owners are gone only the base remains.
 
 H1 reserves 226,544 bytes by default: 64 KiB for transport, read-ahead and

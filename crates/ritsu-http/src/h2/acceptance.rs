@@ -524,8 +524,12 @@ fn data_pages_expire_or_fail_without_waiting() {
         d.wire.io.frame(0, 0, 1, b"x");
         let result = d.turn(&mut cx(), 1, &h);
         if full {
-            assert_eq!(result, Err(FULL));
-            assert_eq!(d.budget.used.load(Relaxed), 16 * MIB);
+            result.unwrap();
+            assert!(d.wire.io.frames().contains(&(3, 0, 1, &[0, 0, 0, 8][..])));
+            assert!(d.budget.used.load(Relaxed) <= 16 * MIB);
+            join(&rt, &mut d);
+            drop(_hold);
+            assert_eq!(d.budget.used.load(Relaxed), BASE);
         } else {
             result.unwrap();
             assert_eq!(d.budget.used.load(Relaxed), before + PAGE);
@@ -534,6 +538,65 @@ fn data_pages_expire_or_fail_without_waiting() {
             assert_eq!(d.budget.used.load(Relaxed), BASE);
         }
     }
+}
+
+#[test]
+fn shared_page_pressure_resets_only_the_upload() {
+    let rt = Runtime::new(1, 256).unwrap();
+    let server = Arc::new(Server(AtomicUsize::new(0), 2 * MIB));
+    let other = Budget::new(server.clone()).unwrap();
+    let mut d = Driver::new(Socket::default(), rt.spawner(), server.clone(), 1).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    d.wire.io.frame(4, 0, 0, &[]);
+    d.wire.io.frame(1, 4, 1, GET);
+    d.wire.io.frame(1, 5, 3, b"\x82\x86\x85\x01\x01x");
+    d.wire.io.frame(0, 0, 1, &[1; PAGE - 128]);
+    pump(&mut d, &h, |d| d.tasks.len() == 2);
+    join(&rt, &mut d);
+    join(&rt, &mut d);
+    let (mut upload, mut sibling) = (rx.try_recv().unwrap(), rx.try_recv().unwrap());
+    if upload.request.target != "/" {
+        std::mem::swap(&mut upload, &mut sibling);
+    }
+    let before = server.0.load(Relaxed);
+    let mut response = std::pin::pin!(sibling.respond(Response::new(Status::OK), Headers::new()));
+    assert!(response.as_mut().poll(&mut cx()).is_pending());
+    let hold = other
+        .reserve(server.1 - server.0.load(Relaxed), false)
+        .unwrap();
+    assert_eq!(server.0.load(Relaxed), server.1);
+    d.wire.io.frame(0, 1, 1, &[2; 129]);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert!(server.0.load(Relaxed) <= server.1 - PAGE);
+    drop(hold);
+    assert_eq!(rt.block_on(upload.read(&mut [0])), Err(()));
+    assert_eq!(
+        response.as_mut().poll(&mut cx()),
+        std::task::Poll::Ready(Ok(()))
+    );
+    assert_eq!(server.0.load(Relaxed), before - PAGE);
+    let frames = d.wire.io.frames();
+    assert!(frames.iter().any(|f| f.0 == 1 && f.1 == 5 && f.2 == 3));
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|f| f.0 == 3 || f.0 == 7)
+            .copied()
+            .collect::<Vec<_>>(),
+        [(3, 0, 1, &[0, 0, 0, 8][..])]
+    );
+    assert!(frames.contains(&(8, 0, 0, &(PAGE as u32 + 1).to_be_bytes()[..])));
+    assert!(!frames.iter().any(|f| f.0 == 8 && f.2 == 1));
+    for _ in 1..4096 {
+        d.wire.io.frame(0, 0, 1, b"x");
+        d.turn(&mut cx(), 0, &h).unwrap();
+    }
+    d.wire.io.frame(0, 0, 1, b"x");
+    assert_eq!(d.turn(&mut cx(), 0, &h), Err(FULL));
 }
 
 #[test]

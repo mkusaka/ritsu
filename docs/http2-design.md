@@ -274,8 +274,15 @@ Use `consume` with cumulative body offsets, not deltas. Padding and discarded
 bytes become pending immediately. `grant` moves pending credit into the wire
 window only at output selection. On terminal closure discard unread content
 and return connection credit only. The experimental driver keeps the 1 MiB
-window but charges each page before allocation; exhaustion is a connection
-error, not a retroactive window reduction. Outgoing DATA is unpadded. Call `queue` before
+window but charges each page before allocation. If a charge fails, discard
+that delivery and reset the stream. CANCEL ([RFC 9113 §7](https://www.rfc-editor.org/rfc/rfc9113#section-7))
+means the stream is no longer needed; REFUSED_STREAM would wrongly promise
+that processing never started. Charge the discard and later DATA on the
+retired ID to the tiny-frame budget. The reset also needs a local reset token
+(64/s) and one of 128 control slots. Exhausting any limit is a connection
+error. This does not reduce windows retroactively.
+
+Outgoing DATA is unpadded. Call `queue` before
 enqueueing, `writable` to plan, `commit` exactly once at irrevocable selection
 (including empty END_STREAM), never on short writes. Response field order,
 retained storage, tasks, preface/partial-frame and idle timers belong to the
@@ -313,7 +320,7 @@ Test exactly at the limit, one beyond, and refill with a virtual clock.
 | HPACK expansion | 4096-byte dynamic table; 100 fields, 8 KiB per name+value, 64 KiB decoded head, 8 KiB trailers, count name+value+32 per occurrence; 10 octets per integer | Repeat one large indexed field, overflow a length, split Huffman padding. Bound before copy; close on budget rather than skip compressed bytes and reuse context |
 | PING | One request after nonempty response DATA uses the shared tiny budget; otherwise 16/s including ACKs; no reply to ACK | Echo 8 bytes once per request, then flood ACKs; output stays bounded |
 | SETTINGS | 8 frames/s including ACKs, 32 entries/frame including repeats, 10 s for our ACK | Toggle initial window, send unknown duplicates and withhold ACK. Check ordered changes, one ACK per non-ACK, SETTINGS_TIMEOUT |
-| Tiny control bursts | 4096 empty non-final DATA, empty DATA on closed streams, GOAWAY, unknown frames or sub-256-byte window grants/s combined | Flood one-byte grants beside a large download. Bound turns and close on excess without building a queue of DATA frames |
+| Tiny control bursts | 4096 empty non-final DATA, storage failures, any DATA on closed streams, GOAWAY, unknown frames or sub-256-byte window grants/s combined | Flood one-byte grants beside a large download. Bound turns and close on excess without building a queue of DATA frames |
 | Slow windows or TCP | 64 KiB queued response/stream, 1 MiB total, 128 pending control frames. 30 s without write progress or below 240 B/s after 30 s grace | Freeze one stream then trickle single-byte grants; sibling finishes, stalled stream cancels. Freeze connection credit or socket: close within bound |
 | Dependency trees | Zero dependency nodes. 256 priority frames/s, counting each field block for a closed stream or after `stop` as one; at most 100 active plus idle prioritized IDs combined | Reparent idle IDs, repeat updates, open a previously idle ID. No tree walk; 101st distinct combined ID via update gives PROTOCOL_ERROR |
 
@@ -419,6 +426,9 @@ passed on macOS arm64 (27 passed, one ignored listener for h2spec). The
 on both loopback TCP and ritsu-tls with ALPN `h2`, plus two TLS-only cases.
 It drives the private driver with a simulated clock on Linux and macOS. The
 30 s wall timeout guards each case; it is not a performance assertion.
+For D4 and D5 the fixture holds writes and flushes pending after the first
+stall. A small socket buffer alone can drain while the peer sends more input.
+Reads still go through TCP or TLS.
 
 | Cases | Observed result |
 | --- | --- |
