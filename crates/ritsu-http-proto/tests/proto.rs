@@ -556,7 +556,29 @@ fn encoded_messages_parse_back() {
 }
 
 #[test]
+fn dated_response_supplies_only_a_missing_date() {
+    let date = "Sun, 06 Nov 1994 08:49:37 GMT";
+    for supplied in [false, true] {
+        let mut headers = Headers::new();
+        if supplied {
+            headers.append("dAtE", date).unwrap();
+        }
+        let mut wire = Vec::new();
+        encode_dated_response(&mut wire, Status::OK, &headers, BodyLength::Fixed(0), None).unwrap();
+        let (_, head) = ResponseParser::new(Limits::default()).parse(&wire).unwrap();
+        let head = head.unwrap();
+        let actual = head.headers.get_only("date").unwrap();
+        assert_eq!(actual.len(), date.len());
+        if supplied {
+            assert_eq!(actual, date);
+        }
+    }
+}
+
+#[test]
 fn injection_is_rejected_without_output() {
+    assert_eq!(InvalidHeader::Name.to_string(), "invalid header name");
+    assert_eq!(InvalidHeader::Value.to_string(), "invalid header value");
     let mut headers = Headers::new();
     for value in ["a\r\nX: y", "a\n", "a\r", "a\0b"] {
         assert_eq!(headers.append("A", value), Err(InvalidHeader::Value));
@@ -857,10 +879,12 @@ fn received_fields_can_be_extended() {
     let mut body = BodyDecoder::new(framing, Limits::default());
     let mut rest = &input[used..];
     while !body.is_done() {
+        assert!(body.trailers().is_none());
         let (used, _) = body.decode(rest, 7).unwrap();
         rest = &rest[used..];
     }
     let mut trailers = body.trailers().unwrap().clone();
+    assert_ne!(trailers, Headers::from_pairs([("Sum", "2")]).unwrap());
     // The buffer of a parser ends with the start of a line that never came.
     for (fields, count) in [(&mut head.headers, 2), (&mut trailers, 1)] {
         fields.append("Added", "x").unwrap();

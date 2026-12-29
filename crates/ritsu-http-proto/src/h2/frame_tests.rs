@@ -45,6 +45,10 @@ fn rfc_9113_section_3_4_and_first_frame() {
     for i in 0..24 {
         let mut bad = magic;
         bad[i] ^= 1;
+        assert_eq!(
+            super::frame_bytes::magic(&bad, PREFACE),
+            (i + 1, false, &bad[i + 1..])
+        );
         let mut c = Codec::new();
         assert_eq!(c.receive(&bad), (i + 1, Err(Error::Preface)));
         assert_eq!(c.receive(PREFACE), (0, Err(Error::Preface)));
@@ -276,6 +280,23 @@ fn ordered_settings_and_receipts() {
     assert_eq!(one(&mut c, &ack).payload, Payload::SettingsAck);
     assert!(!c.awaiting_ack());
     assert_eq!(c.receive(&ack).1, Err(Error::Protocol));
+}
+
+#[test]
+fn frame_length_includes_the_high_octet() {
+    for limit in [65_535, 65_536] {
+        let mut c = ready();
+        one(&mut c, &wire(4, 1, 0, &[]));
+        c.advertise(limit).unwrap();
+        assert!(c.advance(c.pending().len()));
+        let header = [1, 0, 0, 0, 0, 0, 0, 0, 1];
+        let expected = if limit == 65_536 {
+            Ok(None)
+        } else {
+            Err(Error::FrameSize)
+        };
+        assert_eq!(c.receive(&header), (9, expected));
+    }
 }
 
 #[test]
