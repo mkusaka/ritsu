@@ -265,7 +265,7 @@ row itself only when new evidence confirms or refines it.
 | 0231 | 2026-12-30 | Select a runnable privately for any singleton driver callback | rejected | A forwarding callback stopped after scheduling hid 1 of 1 runnable tasks from a peer in the replay, against 0 of 1 when only a known runtime wake could bypass publication. | [Scheduler experiment](research-scheduler.md) |
 | 0232 | 2026-12-30 | One flush receipt for all streams in a gathered HTTP/2 write | rejected | A shared receipt delayed up to nine complete replies at 828 of 921 simulated flush cuts in a ten-reply buffer; keep a terminal offset per stream when trying shared writes. | [Output replay](research-http2.md#output-replay-run) |
 | 0233 | 2026-12-30 | Use `Scope::close` alone to end a connection on the new core | rejected | Closing admission left 128 pending tasks and 16 MiB charged in the test, while an owner that also requested cancellation drained both to zero without stopping the runtime. | [connection trial](research-isolation.md#what-ran) |
-| 0234 | 2026-12-30 | Isolate counts, bound Linux packs by measured work and overlap independent checks | open | Against 35.13 minutes full and 13.60 affected, the first affected trial failed at 7.68 minutes with 178 seconds per model in one Miri target, so run it separately. | [Checks](ci.md#time-to-a-result) |
+| 0234 | 2026-12-30 | Isolate counts, schedule long checks first and split Miri, demos and prototype variants | adopted | Full fell from 35.13 to 9.68 minutes and affected from 13.60 to 7.53 with the same 36 and 33 suites and paid time up 11.77% and down 11.65% respectively; the 6.78-minute demo job alone exceeds six. | [Checks](ci.md#time-to-a-result) |
 
 ## Sources that disagree
 
