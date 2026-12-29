@@ -261,8 +261,13 @@ fn cancelled_read_preserves_bytes_and_cancelled_write_resets_only_its_stream() {
     let (rt, mut d) = setup();
     let ready = Arc::new(AtomicUsize::new(0));
     let started = ready.clone();
+    let gate = Arc::new(ritsu::sync::Notify::new());
+    let release = gate.clone();
+    let (tx, cancelled) = std::sync::mpsc::channel();
     let h = Arc::new(move |mut x: Endpoint| {
         let started = started.clone();
+        let release = release.clone();
+        let tx = tx.clone();
         async move {
             if x.request.target != "/" {
                 return ok(x).await;
@@ -272,11 +277,13 @@ fn cancelled_read_preserves_bytes_and_cancelled_write_resets_only_its_stream() {
             started.store(1, Relaxed);
             assert_eq!(x.read(&mut b).await?, 1);
             assert_eq!(b, [42]);
+            release.notified().await;
             assert!(crate::transport::now(
                 || x.respond(Response::new(Status::OK).body(vec![1]), Headers::new())
             )
             .await
             .is_none());
+            tx.send(()).unwrap();
             hang(x).await
         }
     });
@@ -284,6 +291,10 @@ fn cancelled_read_preserves_bytes_and_cancelled_write_resets_only_its_stream() {
     pump(&mut d, &h, |_| ready.load(Relaxed) == 1);
     d.wire.io.frame(0, 1, 1, &[42]);
     d.wire.io.frame(1, 5, 3, b"\x82\x86\x85\x01\x01x");
+    // Cancel before selection: after a terminal commit the stream can already be retired.
+    d.turn(&mut cx(), 0, &h).unwrap();
+    gate.notify_one();
+    cancelled.recv_timeout(Duration::from_secs(5)).unwrap();
     pump(&mut d, &h, |d| {
         let frames = d.wire.io.frames();
         frames.contains(&(3, 0, 1, &[0, 0, 0, 8][..]))
@@ -826,6 +837,48 @@ fn d13_one_goaway_before_settings_ack_and_finish_admitted_requests() {
         join(&rt, &mut d);
     }
     assert!(d.tasks.is_empty());
+}
+
+#[test]
+fn half_window_grants_never_precede_consumption_or_follow_stream_end() {
+    let (rt, mut d) = setup();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    d.wire.io.frame(1, 4, 1, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    let mut x = rx.try_recv().unwrap();
+    assert!(d
+        .wire
+        .io
+        .frames()
+        .contains(&(8, 0, 0, &((MIB - 65535) as u32).to_be_bytes()[..])));
+    for i in 1..=64 {
+        d.wire.io.out.clear();
+        d.wire.io.frame(0, u8::from(i == 64), 1, &[i; PAGE]);
+        for _ in 0..2 {
+            d.turn(&mut cx(), 0, &h).unwrap();
+        }
+        assert!(d.wire.io.out.is_empty());
+        let mut page = [0; PAGE];
+        assert_eq!(rt.block_on(x.read(&mut page)), Ok(PAGE));
+        assert_eq!(page, [i; PAGE]);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        let frames = d.wire.io.frames();
+        let conn = i % 32 == 0;
+        let stream = i % 2 == 0 && i < 64;
+        assert_eq!(frames.len(), usize::from(conn) + usize::from(stream));
+        if conn {
+            assert!(frames.contains(&(8, 0, 0, &524288u32.to_be_bytes()[..])));
+        }
+        if stream {
+            assert!(frames.contains(&(8, 0, 1, &32768u32.to_be_bytes()[..])));
+        }
+    }
+    assert_eq!(rt.block_on(x.read(&mut [0])), Ok(0));
 }
 
 #[test]

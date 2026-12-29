@@ -168,6 +168,13 @@ frames still use the incremental codec. A partial `read` before `read_chunk`
 can require compaction. With less than one page of body allowance left,
 use `read` including its one-byte overflow probe.
 
+Release to pending credit as before. Normally select WINDOW_UPDATE at 32,768
+stream bytes or 524,288 connection bytes. Never wait for that threshold at
+zero credit. Flush both releases when draining a stalled stream until the
+peer resumes (D14), and return connection credit promptly after a failed
+page reservation. These checks precede `grant`, which still owns all credit
+movement and suppresses stream grants after remote end.
+
 ### Acceptance experiment
 
 Against one flush per frame, predict one transport write and one handler

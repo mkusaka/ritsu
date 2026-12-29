@@ -44,6 +44,7 @@ struct Stream {
     receipt: Option<u64>,
     started: bool,
     finished: bool,
+    draining: bool,
     expires: u64,
 }
 impl Stream {
@@ -81,6 +82,7 @@ pub(crate) struct Driver<S> {
     goaway: Option<u32>,
     stopped: bool,
     alternate: bool,
+    return_credit: bool,
     pub frames: usize,
     pub(super) budget: Arc<Budget>,
 }
@@ -98,6 +100,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             goaway: None,
             stopped: false,
             alternate: false,
+            return_credit: false,
             frames: 0,
         })
     }
@@ -182,14 +185,17 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         receipt: None,
                         started: false,
                         finished: false,
+                        draining: false,
                         expires: now + 300000,
                     });
                     self.wire.idle = None;
                 }
                 Action::Data(key, _, _) | Action::Trailers(key) => {
-                    let s = self.live.iter().find(|s| s.key == key).unwrap();
+                    let s = self.live.iter_mut().find(|s| s.key == key).unwrap();
                     let mut state = s.mail.lock();
                     if let Action::Data(_, b, end) = action {
+                        // After a stall, flush both releases until the peer resumes (D14).
+                        s.draining = self.streams.grant_due(Some(key));
                         let len = b.len();
                         let stored = if direct && state.needs_page() {
                             state.install(&self.budget, &mut self.wire.buf, len, end)
@@ -197,6 +203,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                             state.push(&self.budget, b, end)
                         };
                         if stored.is_err() {
+                            self.return_credit = true;
                             drop(state);
                             if let Action::Reset(id, e) = self.streams.discard_data(key)? {
                                 self.reset(id, e);
@@ -278,7 +285,9 @@ impl<S: PollRead + PollWrite> Driver<S> {
             }
             let key = s.key;
             let mut state = s.mail.lock();
-            self.streams.consume(key, state.through);
+            if self.streams.consume(key, state.through) != 0 && s.draining {
+                self.return_credit = true;
+            }
             let returned = s.child.is_none() && state.returned;
             let closed = matches!(state.slot, Slot::Closed)
                 || now >= s.expires
@@ -317,19 +326,23 @@ impl<S: PollRead + PollWrite> Driver<S> {
             return Ok(true);
         }
         self.alternate = false;
-        let n = self.streams.grant(None);
-        if n != 0 {
-            self.wire.send(8, 0, 0, &n.to_be_bytes());
-            return Ok(true);
+        if std::mem::take(&mut self.return_credit) || self.streams.grant_due(None) {
+            let n = self.streams.grant(None);
+            if n != 0 {
+                self.wire.send(8, 0, 0, &n.to_be_bytes());
+                return Ok(true);
+            }
         }
         for _ in 0..self.live.len() {
             self.live.rotate_left(1);
             let s = self.live.front_mut().unwrap();
             let key = s.key;
-            let grant = self.streams.grant(Some(key));
-            if grant != 0 {
-                self.wire.send(8, 0, key.id(), &grant.to_be_bytes());
-                return Ok(true);
+            if s.draining || self.streams.grant_due(Some(key)) {
+                let grant = self.streams.grant(Some(key));
+                if grant != 0 {
+                    self.wire.send(8, 0, key.id(), &grant.to_be_bytes());
+                    return Ok(true);
+                }
             }
             let Some(cmd) = &s.command else { continue };
             let n = if cmd.headers {

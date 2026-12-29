@@ -307,6 +307,20 @@ impl Streams {
         n
     }
 
+    /// Batch releases up to half the receive window. At zero credit even
+    /// a smaller release can unblock the peer. Does not select or debit.
+    #[cfg(feature = "unstable-h2")]
+    pub fn grant_due(&self, key: Option<Key>) -> bool {
+        let (credit, window) = match key {
+            None => (&self.receive, MIB),
+            Some(k) => {
+                let Some(i) = self.find(k) else { return false };
+                (&self.live[i].receive, INITIAL)
+            }
+        };
+        credit.free == 0 || credit.pending >= window.div_ceil(2)
+    }
+
     /// Irrevocably select a coalesced WINDOW_UPDATE (None for connection).
     /// Zero means no frame. Reserve output first; never replay a selection.
     pub fn grant(&mut self, key: Option<Key>) -> u32 {
