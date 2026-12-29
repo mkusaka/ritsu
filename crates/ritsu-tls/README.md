@@ -43,10 +43,10 @@ verification.
 
 Share one configuration between connections. It holds the session cache, so later
 handshakes can resume. `TlsStream::handshake_kind` tells which ones did.
-**Do not clone a server configuration to change its client authentication.** The clone
-shares the sessions, so a client could resume one that the other configuration accepted.
-Build a new one. If the host name selects the client authentication, also compare the
-Host of each request with that name.
+**Do not share `session_storage` or `ticketer` between server configurations with different
+client authentication.** A client could resume in one a session that the other accepted.
+Each configuration from a helper has its own store. If the host name selects the client
+authentication, also compare the Host of each request with that name.
 
 Set `alpn_protocols` on a configuration to negotiate a protocol, then read
 `TlsStream::alpn_protocol`. `Accepting::read` returns the `ClientHello` first, so

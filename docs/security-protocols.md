@@ -1,7 +1,8 @@
 # Known protocol attacks
 
 Do known attacks on HTTP/1.1, HTTP/2, HPACK, WebSocket and TLS work against Ritsu?
-Checked on 2026-12-29 against public advisories and the security sections of the RFCs.
+Checked on 2026-12-29 against public advisories and the security sections of RFC 9112,
+9113, 7541 and 6455.
 
 **No known attack that needs a fix was found in HTTP/1.1, WebSocket or TLS.** The HTTP/2
 state machine had three gaps, now fixed. No shipped server uses it yet, because
@@ -9,7 +10,7 @@ state machine had three gaps, now fixed. No shipped server uses it yet, because
 
 | Verdict | Rows | Meaning |
 | --- | ---: | --- |
-| Covered | 54 | The code refuses or bounds it. The code was read, and a test is named unless the row says otherwise |
+| Covered | 57 | The code refuses or bounds it. The code was read, and a test is named unless the row says otherwise |
 | Fixed | 3 | Fixed with this audit. The regression test failed before the fix |
 | Not applicable | 7 | The feature does not exist here |
 | Open | 6 | Left to the application or to the future HTTP/2 driver |
@@ -37,7 +38,7 @@ of `every_split_point_gives_the_same_result` run at every split.
 | TE.TE: repeated, unknown or disguised codings ([RUSTSEC-2026-0730](https://rustsec.org/advisories/RUSTSEC-2026-0730.html), [CVE-2021-21299](https://github.com/hyperium/hyper/security/advisories/GHSA-6hfq-h8hq-87mf)) | Covered | Only one plain `chunked` is accepted. Same corpus |
 | Transfer-Encoding on HTTP/1.0 ([RUSTSEC-2026-0034](https://rustsec.org/advisories/RUSTSEC-2026-0034.html)) | Covered | Refused. Same corpus |
 | Content-Length with a sign, a list or an overflow ([CVE-2021-32715](https://github.com/hyperium/hyper/security/advisories/GHSA-f3pg-qwvg-p99c)) | Covered | Equal decimals only, checked arithmetic. `wire_numbers_accept_u64_max_and_reject_the_next_integer` |
-| Chunk size overflow or odd digits ([CVE-2021-32714](https://github.com/hyperium/hyper/security/advisories/GHSA-5h46-h7hh-c6x9), [RUSTSEC-2026-0181](https://rustsec.org/advisories/RUSTSEC-2026-0181.html)) | Covered | Same test, and `hexadecimal_prefix_and_extension_errors_are_stable_across_splits` |
+| Chunk size overflow or odd digits ([CVE-2021-32714](https://github.com/hyperium/hyper/security/advisories/GHSA-5h46-h7hh-c6x9), [RUSTSEC-2026-0181](https://rustsec.org/advisories/RUSTSEC-2026-0181.html)) | Covered | Checked arithmetic, no sign or space. `hexadecimal_prefix_and_extension_errors_are_stable_across_splits` and the same corpus |
 | Bare LF or CR, folded lines, space before the colon ([CVE-2025-22871](https://pkg.go.dev/vuln/GO-2025-3563)) | Covered | Refused in head, chunk lines, quoted extensions and trailers. Same corpus |
 | Chunk extensions: bad quotes, or many bytes for little body ([RUSTSEC-2026-0553](https://rustsec.org/advisories/RUSTSEC-2026-0553.html), [CVE-2023-39326](https://pkg.go.dev/vuln/GO-2023-2382)) | Covered | 256 bytes per line and 4 KiB per body. `each_limit_holds_at_its_boundary`, `framing_bytes_do_not_extend_the_body_timeout` |
 | Trailers that change framing or credentials ([RUSTSEC-2026-0446](https://rustsec.org/advisories/RUSTSEC-2026-0446.html), [RUSTSEC-2026-0552](https://rustsec.org/advisories/RUSTSEC-2026-0552.html)) | Covered | Refused names, 8 KiB, never merged with the headers. Same corpus, `bodies_and_trailers_have_exact_contents` |
@@ -48,6 +49,7 @@ of `every_split_point_gives_the_same_result` run at every split.
 | Pipelining: work in parallel, service after an error | Covered | One request at a time, one error, then close. `pipelined_requests_answer_in_order_for_every_split`, `malformed_requests_get_one_error_and_no_further_service` |
 | Expect: a body that the server refused or never invited | Covered | `continue_is_sent_only_when_the_body_is_wanted` |
 | Early bytes after Upgrade or CONNECT read as a request ([RUSTSEC-2026-0033](https://rustsec.org/advisories/RUSTSEC-2026-0033.html), [CVE-2026-94439](https://pkg.go.dev/vuln/GO-2026-6613), [CVE-2026-56866](https://pkg.go.dev/vuln/GO-2026-6605)) | Covered | The server answers CONNECT with 501 and closes. The client sends CONNECT without a body. `a_handler_takes_the_stream_with_early_bytes`, `connect_opens_a_tunnel_or_returns_the_refusal` |
+| A cut message taken as complete ([RFC 9112 section 11.3](https://www.rfc-editor.org/rfc/rfc9112#section-11.3)) | Covered | `UnexpectedEof` with a length or chunks. A body that ends with the connection shows a cut only over TLS. `unusable_connections_are_recognized`, `truncated_or_reset_input_ends_without_a_response` |
 | Response splitting and request injection ([RUSTSEC-2026-0729](https://rustsec.org/advisories/RUSTSEC-2026-0729.html)) | Covered | `injection_is_rejected_without_output` |
 | Two hosts, or a URI that names another ([RUSTSEC-2026-0388](https://rustsec.org/advisories/RUSTSEC-2026-0388.html)) | Covered | Exactly one valid Host, equal to the URI. Same corpus |
 | Client: stray or endless responses, desynchronized reuse | Covered | At most 16 interim responses. `bytes_sent_between_requests_never_answer_the_next_one`, `unusable_connections_are_recognized` |
@@ -71,9 +73,9 @@ Tests are in [frame.rs](../crates/ritsu-ws/tests/frame.rs),
 | Predictable masks ([RFC 6455 section 10.3](https://www.rfc-editor.org/rfc/rfc6455#section-10.3)) | Covered | Keys come from the operating system, read in [session.rs](../crates/ritsu-ws/src/session.rs). No test |
 | Memory for a declared length, length overflow ([RUSTSEC-2022-0035](https://rustsec.org/advisories/RUSTSEC-2022-0035.html), [CVE-2020-27813](https://pkg.go.dev/vuln/GO-2020-0019)) | Covered | 16 MiB per frame and message, checked at the header. `limits_apply_to_headers_and_across_fragments` |
 | Fragmented or large control frames | Covered | `malformed_corpus`, `control_frames_interleave_with_fragments_at_every_split` |
-| Empty messages that nest calls ([RUSTSEC-2026-0694](https://rustsec.org/advisories/RUSTSEC-2026-0694.html)) | Covered | The receiver is a loop, read in session.rs. No test |
+| Empty messages that nest calls ([RUSTSEC-2026-0694](https://rustsec.org/advisories/RUSTSEC-2026-0694.html)) | Covered | The receiver is a loop. `many_empty_frames_do_not_nest` |
 | Invalid UTF-8 | Covered | Checked as it arrives. `malformed_corpus` |
-| Ping floods without reading | Covered | At most 16 waiting answers. `admission_is_bounded_while_the_peer_does_not_read` |
+| Ping floods without reading | Covered | Only the latest 16 answers wait. `blocked_output_does_not_stop_input` |
 | Close that never ends, EOF taken for a close | Covered | `close_is_bounded_and_eof_is_not_a_close` |
 | Slow or large handshakes | Covered | 10 s and 16 KiB. `handshakes_are_bounded`, `rules_beyond_those_of_the_parser` |
 | Pages of other sites, DNS rebinding | Covered | The same host is required by default. DNS rebinding needs `hosts`. `origin_policies`, `known_hosts_stop_dns_rebinding` |
@@ -90,9 +92,9 @@ Tests are in [streams](../crates/ritsu-http-proto/src/h2/streams/tests.rs),
 
 | Attack | Verdict | Evidence |
 | --- | --- | --- |
-| Field blocks for closed streams or after shutdown. A 25-octet frame could cost 64 KiB of decoding | Fixed | 256 per second. `discarded_frames_have_a_budget` |
-| Empty DATA on closed streams and GOAWAY without a budget | Fixed | 4096 per second with other small frames. Same test |
-| Trailers with names that HTTP/1.1 refuses | Fixed | `content_length_checked_at_each_possible_end` |
+| Field blocks for closed streams or after shutdown. A 25-octet frame could cost 64 KiB of decoding | Fixed | 256 per second, [decision 0199](decisions.md#decisions). `discarded_frames_have_a_budget` |
+| Empty DATA on closed streams and GOAWAY without a budget | Fixed | 4096 per second with other small frames, decision 0199. Same test |
+| Trailers with names that HTTP/1.1 refuses | Fixed | One list for both, decision 0200. `content_length_checked_at_each_possible_end` |
 | Rapid Reset ([CVE-2023-44487](https://nvd.nist.gov/vuln/detail/CVE-2023-44487)) | Covered | 64 per second, whatever is live. `resets_ack_and_control_budgets`. D1, D2 |
 | MadeYouReset ([VU#767506](https://kb.cert.org/vuls/id/767506), CVE-2025-8671) | Covered | Resets by the server for errors of the peer have their own 64 per second. Same test. D1, D2 |
 | CONTINUATION flood ([VU#421644](https://kb.cert.org/vuls/id/421644)) | Covered | 16 frames, 64 KiB, 10 s. `continuation_limits_and_deadlines` |
@@ -108,9 +110,11 @@ Tests are in [streams](../crates/ritsu-http-proto/src/h2/streams/tests.rs),
 | Encoder table changed by the peer ([CVE-2026-97032](https://pkg.go.dev/vuln/GO-2026-6617)) | Covered | The encoder has no table. `all_static_and_binary_literals_round_trip` |
 | Window overflow, credit returned twice or lost with padding ([CVE-2026-78663](https://pkg.go.dev/vuln/GO-2026-6612)) | Covered | `window_scopes_and_settings_in_order`, `wire_padding_discard_and_replayed_consumption`, and the [proof](../crates/ritsu-http-proto/proofs/h2_streams.rs) of the arithmetic |
 | Reused IDs, DATA after a reset or GOAWAY, open trailers ([CVE-2026-141404](https://httpd.apache.org/security/vulnerabilities_24.html), [CVE-2026-73513](https://github.com/envoyproxy/envoy/security/advisories/GHSA-jjmm-fw8p-crpw)) | Covered | `server_states_and_late_frames`, `goaway_refusal_and_decode_order` |
-| Bad settings values, unknown frames, PUSH_PROMISE ([CVE-2026-33814](https://pkg.go.dev/vuln/GO-2026-4918), [CVE-2026-27141](https://pkg.go.dev/vuln/GO-2026-4559)) | Covered | `error_scope_and_checked_sizes`, `no_push_headers_before_payload_storage` |
+| Bad settings values, unknown frames, PUSH_PROMISE ([CVE-2026-33814](https://pkg.go.dev/vuln/GO-2026-4918), [CVE-2026-27141](https://pkg.go.dev/vuln/GO-2026-4559)) | Covered | `ordered_settings_and_receipts`, `error_scope_and_checked_sizes`, `charged_events_share_their_wire_buckets` |
 | Missing or repeated pseudo-fields, :authority against Host ([CVE-2026-138782](https://httpd.apache.org/security/vulnerabilities_24.html)) | Covered | `malformed_fields_are_stream_errors` |
-| Fields and line breaks that smuggle after a downgrade ([CVE-2021-33193](https://httpd.apache.org/security/vulnerabilities_24.html), [CVE-2026-78660](https://pkg.go.dev/vuln/GO-2026-6610)) | Covered | Same test |
+| Connection-specific fields, and line breaks that smuggle after a downgrade to HTTP/1.1 ([CVE-2021-33193](https://httpd.apache.org/security/vulnerabilities_24.html), [CVE-2026-78660](https://pkg.go.dev/vuln/GO-2026-6610)) | Covered | Same test |
+| Cookie crumbs that a reader sees only in part | Covered | Joined with `; ` before a handler sees them. `decoded_head_and_trailers` |
+| Secrets guessed from the compressed length ([RFC 7541 section 7.1](https://www.rfc-editor.org/rfc/rfc7541#section-7.1)) | Covered | No dynamic table in the encoder, and bodies are never compressed. `sensitive_even_on_exact_matches` |
 | Content-Length against DATA | Covered | `content_length_checked_at_each_possible_end` |
 | Extended CONNECT for tunnels ([CVE-2026-73548](https://github.com/envoyproxy/envoy/security/advisories/GHSA-3vhp-c83q-jqc2)) | Not applicable | `:protocol` is refused and CONNECT gets 501 |
 | Decoded heads held by stalled streams ([CVE-2026-54340](https://github.com/h2o/h2o/security/advisories/GHSA-qcrr-wrhc-pgq9), [CVE-2026-49975](https://httpd.apache.org/security/vulnerabilities_24.html)) | Open | 100 heads of 64 KiB for up to 300 s per connection. The driver has to charge them. D3 |
@@ -128,7 +132,7 @@ ritsu-tls uses rustls. Tests are in [its test directory](../crates/ritsu-tls/tes
 | Replay of early data | Not applicable | `early_data_configurations_are_refused` |
 | Wrong name, unknown authority | Covered | `a_wrong_host_name_is_refused`, `an_unknown_authority_is_refused`, `the_host_of_the_origin_is_verified` |
 | Silent or oversized handshakes | Covered | 10 s with `serve_with`. A program that calls `accept` itself needs a timeout. `a_silent_client_loses_its_connection_after_the_handshake_timeout`, `an_oversized_client_hello_is_answered_with_an_alert` |
-| Resumption that skips client authentication ([CVE-2025-68121](https://pkg.go.dev/vuln/GO-2026-4337)) | Covered | Each configuration has its own store. A clone shares it, which the [README](../crates/ritsu-tls/README.md#configuration) warns about. `a_resumed_session_keeps_the_client_identity` |
+| Resumption that skips client authentication ([CVE-2025-68121](https://pkg.go.dev/vuln/GO-2026-4337)) | Covered | Each configuration from a helper has its own store, read in rustls. Two that share one are the caller's duty, see the [README](../crates/ritsu-tls/README.md#configuration). No test |
 | Compressed certificates, encrypted ClientHello ([RUSTSEC-2026-0348](https://rustsec.org/advisories/RUSTSEC-2026-0348.html), [RUSTSEC-2026-0347](https://rustsec.org/advisories/RUSTSEC-2026-0347.html)) | Not applicable | Ritsu does not enable these features |
 | Another protocol on the same certificate ([RFC 9325 section 3.8](https://www.rfc-editor.org/rfc/rfc9325#section-3.8)) | Open | With ALPN on both sides a mismatch fails, `a_missing_protocol_in_common_fails_with_an_alert`. `server_config` sets none |
 
@@ -173,6 +177,8 @@ and 0338 to 0343, 0523, 0524) ask for these in a design:
   and h2 only the limits named here
 - The lists of Envoy (newest 100), h2o, Go and Apache were searched for protocol faults.
   Faults of filters, proxies, templates and memory management in C are left out
+- Fingerprinting and the timing of handlers ([RFC 9113 sections 10.8 and 10.9](https://www.rfc-editor.org/rfc/rfc9113#section-10.8))
+  were not examined
 - hyper and rustls were not attacked. For them the versions and defaults were checked
 - Chunk sizes may have leading zeros, up to 256 bytes per line. They cost bandwidth, and the
   body timeouts count decoded bytes only
@@ -188,4 +194,5 @@ curl 'https://api.github.com/repos/<owner>/<repo>/security-advisories?per_page=1
 #   rustls/rustls rustls/webpki seanmonstar/httparse
 curl 'https://api.github.com/advisories?ecosystem=rust&affects=h2'
 curl https://httpd.apache.org/security/vulnerabilities_24.html
+curl https://www.rfc-editor.org/rfc/rfc9112.txt   # also 9113, 7541, 6455 and section 3 of 9325
 ```
