@@ -1,4 +1,44 @@
 //! Experimental HTTP/3 framing without transport or QPACK (`unstable-h3`).
 //! Not a complete HTTP implementation. See `docs/http3-proof.md` for limits.
 
+pub mod frame;
+pub mod settings;
 pub mod varint;
+
+/// RFC 9114 application error codes. Only `Message` and `Incomplete` are
+/// stream errors here; all other errors terminate the connection.
+#[cfg_attr(verus_only, vstd::prelude::verus_verify)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u64)]
+pub enum Error {
+    /// Duplicate critical stream or client push stream.
+    StreamCreation = 0x103,
+    /// Critical stream ended or was reset.
+    ClosedCritical = 0x104,
+    /// Frame type not permitted here.
+    Unexpected = 0x105,
+    /// Malformed or truncated frame.
+    Frame = 0x106,
+    /// Local resource budget exceeded.
+    ExcessiveLoad = 0x107,
+    /// Illegal identifier or direction of change.
+    Id = 0x108,
+    /// Repeated or prohibited setting.
+    Settings = 0x109,
+    /// The first control frame was not SETTINGS.
+    MissingSettings = 0x10a,
+    /// Request ended before the initial field section.
+    Incomplete = 0x10d,
+    /// Malformed request, including a Content-Length mismatch.
+    Message = 0x10e,
+}
+
+impl Error {
+    /// Whether to terminate the connection rather than just the request.
+    #[cfg_attr(verus_only, vstd::prelude::verus_spec(r =>
+        ensures r == (self != Error::Message && self != Error::Incomplete),
+    ))]
+    pub fn connection(self) -> bool {
+        !matches!(self, Self::Message | Self::Incomplete)
+    }
+}

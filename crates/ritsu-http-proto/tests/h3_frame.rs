@@ -1,5 +1,74 @@
 #![cfg(feature = "unstable-h3")]
 use ritsu_http_proto::h3::varint::{decode, encode, MAX};
+use ritsu_http_proto::h3::{frame, settings, Error};
+
+#[test]
+fn frame_wire_boundaries() {
+    for (kind, body, parameter) in [
+        (0, &[0, 1, 2, 3][..], None),
+        (1, &[0, 0], None),
+        (3, &[0x40, 0], Some(0)),
+        (4, &[6, 42, 1, 3], Some(42)),
+        (7, &[63], Some(63)),
+        (13, &[255; 8], Some(MAX)),
+        (0x21, &[], None),
+        (MAX, &[9], None),
+    ] {
+        let mut wire = frame::encode(kind, body).unwrap();
+        for cut in 0..wire.len() {
+            assert!(matches!(frame::decode(&wire[..cut]), Ok(None)));
+        }
+        wire.extend_from_slice(&[4, 0]);
+        let (f, tail) = frame::decode(&wire).unwrap().unwrap();
+        assert_eq!(
+            (f.kind, f.payload, f.parameter, tail),
+            (kind, body, parameter, &[4, 0][..])
+        );
+    }
+    let (f, tail) = frame::decode(&[64, 0, 64, 1, 9, 7]).unwrap().unwrap();
+    assert_eq!((f.kind, f.payload, tail), (0, &[9][..], &[7][..]));
+    for t in [2, 5, 6, 8, 9] {
+        assert_eq!(frame::decode(&[t, 0]).err(), Some(Error::Unexpected));
+        assert_eq!(frame::encode(t as u64, &[]), Err(Error::Unexpected));
+    }
+    for t in [3, 7, 13] {
+        for b in [&[][..], &[64], &[0, 0], &[255; 9]] {
+            let wire = [&[t, b.len() as u8][..], b].concat();
+            assert_eq!(frame::decode(&wire).err(), Some(Error::Frame));
+            assert_eq!(frame::encode(t as u64, b), Err(Error::Frame));
+        }
+    }
+    for (t, max) in [(4, 1024), (1, 65536), (0, 1048576), (99, 1048576)] {
+        let mut wire = vec![];
+        assert!(encode(&mut wire, t) && encode(&mut wire, max + 1));
+        assert_eq!(frame::decode(&wire).err(), Some(Error::ExcessiveLoad));
+        wire.clear();
+        assert!(encode(&mut wire, t) && encode(&mut wire, max));
+        assert!(matches!(frame::decode(&wire), Ok(None)));
+    }
+    assert_eq!(frame::encode(MAX + 1, &[]), Err(Error::Frame));
+}
+
+#[test]
+fn settings_count_unknowns_and_compare_decoded_ids() {
+    assert_eq!(settings::parse(&[]), Ok(None));
+    for id in 2..=5 {
+        assert_eq!(settings::parse(&[id, 0]), Err(Error::Settings));
+    }
+    for id in [1, 6, 7, 0x21] {
+        assert_eq!(settings::parse(&[id, 1, 64, id, 2]), Err(Error::Settings));
+    }
+    for b in [&[64][..], &[6], &[6, 64]] {
+        assert_eq!(settings::parse(b), Err(Error::Frame));
+    }
+    let mut bytes = vec![];
+    for id in 100..164 {
+        assert!(encode(&mut bytes, id) && encode(&mut bytes, MAX));
+    }
+    assert_eq!(settings::parse(&bytes), Ok(None));
+    bytes.extend_from_slice(&[1, 0]);
+    assert_eq!(settings::parse(&bytes), Err(Error::ExcessiveLoad));
+}
 
 #[test]
 fn width_boundaries_and_rfc_9000_vectors() {

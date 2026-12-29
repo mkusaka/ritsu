@@ -21,3 +21,12 @@ reject() {
 }
 reject varint 'Some((n, &input[i..]))' 'Some((n, &input[..]))'
 reject varint 'write(out, n, 4, 2)' 'write(out, n, 4, 1)'
+reject frame 'if rest.len() < n' 'if rest.len() <= n'
+reject frame '&rest[n..]' '&rest[..]'
+reject frame 'len > 1_048_576' 'len > 2_097_152'
+reject frame '2 | 5 | 6 | 8 | 9' '2 | 5 | 6 | 8'
+reject frame 'if !rest.is_empty()' 'if rest.len() > 1'
+reject frame 'bytes.extend_from_slice(body)' 'bytes.extend_from_slice(&[])' 'assertion failed'
+reject settings 'ids[i] == id' 'ids[i] == 0'
+reject settings 'count == 64' 'count == 63'
+reject settings '(2..=5)' '(2..=4)' 'invariant not satisfied at end of loop body'

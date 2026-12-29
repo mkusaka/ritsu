@@ -65,14 +65,18 @@ fn write(out: &mut Vec<u8>, n: u64, width: u8, tag: u8) {
     }
 }
 
-/// Append an integer. Above [`MAX`] return false without changing the output.
+/// Append an integer. Return false without writing above [`MAX`] or if
+/// fewer than eight bytes remain in the vector's addressable length.
 #[cfg_attr(verus_only, verus_spec(ok =>
-    ensures ok == (n <= MAX),
+    ensures ok == (n <= MAX && old(out).len() + 8 <= isize::MAX),
         final(out)@ == if ok { old(out)@ + wire(n) } else { old(out)@ },
 ))]
 pub fn encode(out: &mut Vec<u8>, n: u64) -> bool {
     #[cfg(verus_only)]
     proof! { reveal_with_fuel(cap, 8); }
+    if out.len() > isize::MAX as usize - 8 {
+        return false;
+    }
     if n < 64 {
         write(out, n, 1, 0);
     } else if n < 16_384 {
