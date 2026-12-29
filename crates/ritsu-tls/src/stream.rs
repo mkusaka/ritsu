@@ -16,7 +16,8 @@ use std::{
 };
 
 mod poll;
-pub(crate) mod steps;
+mod steps;
+pub(crate) mod window;
 
 /// An established TLS connection over the byte stream `S`.
 ///

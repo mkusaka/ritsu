@@ -1,4 +1,5 @@
 //! Ciphertext transport. Independent of the TLS state machine.
+use crate::stream::window::{Window, INPUT};
 use ritsu::{
     coop::unconstrained,
     io::{read_some, AsyncRead, AsyncWrite, PollRead, PollState, Transfer},
@@ -14,15 +15,11 @@ use std::{
     task::{ready, Context, Poll, Wake, Waker},
 };
 
-/// Room for one record of maximum size with its header and expansion.
-const INPUT: usize = 18 * 1024;
-
 /// Unprocessed input and its source.
 pub(crate) struct Receiver<R> {
     io: R,
     input: Vec<u8>,
-    start: usize,
-    end: usize,
+    window: Window,
 }
 
 impl<R: AsyncRead> Receiver<R> {
@@ -30,8 +27,7 @@ impl<R: AsyncRead> Receiver<R> {
         Self {
             io,
             input: vec![0; INPUT],
-            start: 0,
-            end: 0,
+            window: Window { start: 0, end: 0 },
         }
     }
 
@@ -46,11 +42,10 @@ impl<R: AsyncRead> Receiver<R> {
     /// Read once if there is no unprocessed input. Progress is recorded in
     /// the same poll in which the stream reports it.
     pub(crate) async fn fill(&mut self) -> io::Result<()> {
-        if self.start < self.end {
-            return Ok(());
+        if self.window.empty() {
+            let count = read_some(&mut self.io, &mut self.input).await?;
+            self.window.refill(count);
         }
-        self.end = read_some(&mut self.io, &mut self.input).await?;
-        self.start = 0;
         Ok(())
     }
 
@@ -63,20 +58,20 @@ impl<R: AsyncRead> Receiver<R> {
     where
         R: PollRead,
     {
-        if self.start == self.end {
-            self.end = ready!(self.io.poll_read(state, cx, &mut self.input))?;
-            self.start = 0;
+        if self.window.empty() {
+            let count = ready!(self.io.poll_read(state, cx, &mut self.input))?;
+            self.window.refill(count);
         }
         Poll::Ready(Ok(()))
     }
 
     /// Empty after a fill means EOF.
     pub(crate) fn input(&self) -> &[u8] {
-        &self.input[self.start..self.end]
+        self.window.input(&self.input)
     }
 
     pub(crate) fn consume(&mut self, count: usize) {
-        self.start = self.end.min(self.start + count);
+        self.window.consume(count);
     }
 }
 

@@ -7,7 +7,9 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/src/stream" "$tmp/proofs"
 cp crates/ritsu-tls/proofs/transport.rs "$tmp/proofs/"
 reject() {
-    python3 scripts/mutate.py crates/ritsu-tls/src/stream/steps.rs "$tmp/src/stream/steps.rs" "$1" "$2"
+    cp crates/ritsu-tls/src/stream/{steps,window}.rs "$tmp/src/stream/"
+    local file=${5:-steps}.rs
+    python3 scripts/mutate.py "crates/ritsu-tls/src/stream/$file" "$tmp/src/stream/$file" "$1" "$2"
     if "$verus" "$tmp/proofs/transport.rs" >"$tmp/log" 2>&1 ||
         ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
         ! grep -Fq "$3" "$tmp/log"; then
@@ -21,3 +23,5 @@ reject 'Some(e)),' 'None),' 'match next' 'lost deferred error'
 reject 'count + n' 'count' 'match next' 'replayed plaintext prefix'
 reject 'let finished = !handshaking;' 'let finished = true;' 'out.0 == !handshaking' 'premature handshake exit'
 reject 'return false;' 'return true;' 'out == !*old(closed)' 'repeated close notification'
+reject 'self.start + count' 'self.end' 'final(self).start == old(self).start + count' 'discarded short-read suffix' window
+reject 'self.start = 0;' 'self.start = count;' 'final(self).start == 0' 'skipped input on refill' window
