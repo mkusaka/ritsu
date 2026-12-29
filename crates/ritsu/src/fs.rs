@@ -41,7 +41,7 @@ position_steps!(rust_items);
 /// is closed or the job panicked.
 ///
 /// Dropping an operation's future while it waits for room prevents the
-/// operation. Once queued, it runs regardless. A write, rename or removal can
+/// operation. Once queued, it runs regardless, except [`resolve`](Self::resolve). A write, rename or removal can
 /// then still take effect.
 ///
 /// Dropping a private service lets its threads finish the queued operations in the
