@@ -280,7 +280,7 @@ impl<T> Head<T> {
     }
 
     pub(super) fn is_partial(&self) -> bool {
-        self.start.is_some() || !self.incoming.is_empty()
+        self.cr || self.start.is_some() || !self.incoming.is_empty()
     }
 
     pub(super) fn parse(
