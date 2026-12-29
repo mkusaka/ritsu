@@ -1,6 +1,6 @@
 use crate::{
     frame::Role,
-    handshake::{ClientRequest, RequestReader, ServerOptions},
+    handshake::{hidden, ClientRequest, RequestReader, ServerOptions},
     session::{receive, Chunk, Config, Inbound, Input, Link, Outbound, Stop, Waited},
     split::{self, Receiver, Sender},
     CloseFrame, Error, Message, Payload,
@@ -93,7 +93,7 @@ enum Turn {
 impl<S> fmt::Debug for WebSocket<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WebSocket")
-            .field("protocol", &self.protocol)
+            .field("protocol", &hidden(self.protocol.as_slice()))
             .field("peer_close", &self.link.out.peer_close)
             .finish_non_exhaustive()
     }

@@ -44,9 +44,11 @@ line breaks, which `to_bytes` then sent.
 through the parser of `ritsu-http`, limited to 16 KiB and 100 headers. Redirects and
 authentication are up to the caller, who sees the status code.
 
-Debug output of requests and handshakes hides the query and the values of
-`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and headers passed to
-`ClientRequest::mark_sensitive`.
+Debug output of requests, handshakes and connections hides the query, subprotocols, since
+browser clients put tokens there, and the values of `Authorization`,
+`Proxy-Authorization`, `Cookie`, `Set-Cookie` and headers passed to
+`ClientRequest::mark_sensitive`. A request that `ritsu-http` has parsed still shows its
+`Sec-WebSocket-Protocol`, so do not log that header.
 
 Three small dependencies serve the handshake and masking: `sha1`, `base64` and
 `getrandom`.
