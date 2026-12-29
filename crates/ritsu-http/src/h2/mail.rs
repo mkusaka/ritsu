@@ -186,6 +186,7 @@ pub(super) struct State {
     waiting: bool,
     active: usize,
     pub slot: Slot<Command>,
+    pub started: bool,
     pub returned: bool,
 }
 impl State {
@@ -302,6 +303,7 @@ impl Mail {
                 waiting: false,
                 active: 0,
                 slot: Slot::Empty,
+                started: returned,
                 returned,
             }),
         })
@@ -447,6 +449,7 @@ impl Endpoint {
                     && (end || state.queue[1].is_none())
                 {
                     let command = Command::piece(&self.mail.budget, headers, end, data)?;
+                    state.started |= self.started;
                     if end {
                         state.slot.publish(command).map_err(|_| ())?;
                     } else {

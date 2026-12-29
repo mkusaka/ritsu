@@ -42,7 +42,6 @@ struct Stream {
     command: Option<Command>,
     offset: usize,
     receipt: Option<u64>,
-    started: bool,
     finished: bool,
     draining: bool,
     expires: u64,
@@ -186,7 +185,6 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         command,
                         offset: 0,
                         receipt: None,
-                        started: false,
                         finished: false,
                         draining: false,
                         expires: now + 300000,
@@ -292,20 +290,18 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 self.return_credit = true;
             }
             let returned = s.child.is_none() && state.returned;
-            let closed = matches!(state.slot, Slot::Closed)
-                || now >= s.expires
-                || (returned
-                    && (s.finished || (s.started && s.receipt.is_none() && s.command.is_none())));
-            let missing = returned && !s.started && s.command.is_none();
+            let closed =
+                matches!(state.slot, Slot::Closed) || now >= s.expires || (returned && s.finished);
+            // A queued or selected 100 Continue still needs a final response.
+            if !closed && returned && !state.started && matches!(state.slot, Slot::Empty) {
+                let reply = Command::new(&self.budget, true, true, b"\x8e").map_err(|_| FULL)?;
+                state.slot.publish(reply).map_err(|_| FULL)?;
+            }
             let load = !closed && s.command.is_none() && s.receipt.is_none() && !s.finished;
             let next = load.then(|| state.take_command());
             drop(state);
             if let Some(next) = next {
                 s.load(&mut self.streams, next)?;
-                if missing && s.command.is_none() {
-                    s.command =
-                        Some(Command::new(&self.budget, true, true, b"\x8e").map_err(|_| FULL)?);
-                }
             }
             if closed {
                 if let Action::Reset(id, e) = self.streams.cancel(key)? {
@@ -378,7 +374,6 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     &cmd.bytes[s.offset..s.offset + n],
                 );
             }
-            s.started = true;
             s.offset += n;
             if done {
                 s.command = None;

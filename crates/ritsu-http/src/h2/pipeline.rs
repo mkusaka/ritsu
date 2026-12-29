@@ -33,6 +33,27 @@ fn accept(x: &mut Endpoint) {
 }
 
 #[test]
+fn interim_response_still_needs_a_final_reply_on_return() {
+    for selected in [false, true] {
+        let (rt, mut d, x, server) = replay(0);
+        let h = Arc::new(hang);
+        rt.block_on(x.send(true, false, b"\x08\x03100")).unwrap();
+        if selected {
+            d.turn(&mut cx(), 0, &h).unwrap();
+        }
+        drop(x);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(
+            d.wire.io.frames(),
+            [(1, 4, 1, &b"\x08\x03100"[..]), (1, 5, 1, b"\x8e")]
+        );
+        assert_eq!(d.budget.used.load(Relaxed), BASE);
+        drop(d);
+        assert_eq!(server.0.load(Relaxed), 0);
+    }
+}
+
+#[test]
 fn accepted_bytes_still_need_a_successful_flush() {
     for fail in [true, false] {
         let (_rt, mut d, mut x, server) = replay(5);
