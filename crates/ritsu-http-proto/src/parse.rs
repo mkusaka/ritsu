@@ -186,18 +186,14 @@ pub(super) fn field_byte(
 
 /// Accept the collected header or trailer line and return its name.
 pub(super) fn push_header(incoming: &mut Incoming, limit: usize) -> Result<&[u8], ParseError> {
-    let line = incoming.line();
-    if matches!(line.first(), Some(b' ' | b'\t')) {
-        return Err(ParseError::ObsoleteFold);
-    }
-    let colon = line.iter().position(|&b| b == b':');
-    let colon = colon.ok_or(ParseError::InvalidHeaderName)?;
-    if matches!(line[..colon].last(), Some(b' ' | b'\t')) {
-        return Err(ParseError::WhitespaceBeforeColon);
-    }
-    if incoming.fields() >= limit {
-        return Err(ParseError::TooManyHeaders);
-    }
+    use super::field_line::{field_colon, FieldError};
+    let colon =
+        field_colon(incoming.line(), incoming.fields(), limit).map_err(|error| match error {
+            FieldError::Fold => ParseError::ObsoleteFold,
+            FieldError::MissingColon => ParseError::InvalidHeaderName,
+            FieldError::Space => ParseError::WhitespaceBeforeColon,
+            FieldError::Limit => ParseError::TooManyHeaders,
+        })?;
     incoming.push(colon).map_err(Into::into)
 }
 

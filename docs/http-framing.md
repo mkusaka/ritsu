@@ -8,11 +8,11 @@ The last column gives the consequence of failure, not a finding.
 | Property | Production functions | Evidence and open work (obstacle → next step) | Peer impact |
 | --- | --- | --- | --- |
 | Exactly one RFC 9112 §6 length rule; reject CL+TE, unequal lengths, unknown or repeated codings | `request_framing`, `response_framing`, `declared_framing`, `content_length` | Proved `boundary`, `consistent`, `coding_step` and numeric fold; tested from bytes. **Open:** the proof clients receive flattened lists, not packed entries → prove `Entries::split` preserves order and covers each entry, then connect comma splitting and case folding to the folds. | Smuggle a second request or misattribute a response |
-| Reject bare CR/LF, obs-fold and whitespace before the colon | `scan_line`, `push_header`, `Incoming::push` | Proved line transitions; tested field syntax. **Open:** the iterator search and token check lack byte contracts → verify first-colon selection and token validation on the collected slice. | Hide a framing field |
+| Reject bare CR/LF, obs-fold and whitespace before the colon | `scan_line`, `push_header`, `Incoming::push` | Proved line transitions and `field_colon` on collected bytes. **Open:** internal name whitespace relies on `is_token` → prove its entire alphabet check and connect the slice to `Incoming::push`. | Hide a framing field |
 | Same end and untouched suffix for every split | `Head::read_head`, `ChunkedDecoder::decode`, `step`, `BodyDecoder::decode` | Proved one line, body window and chunk witnesses; tested messages. **Open:** buffer reset and error latching cross calls → induct on consumed bytes with pending CR, remaining data, terminal and failed states. | Consume the next message or replay payload as a head |
 | No chunk overflow; bounded extensions and trailers | `chunk_prefix`, `chunk_size`, `extension_total`, `step` | Proved numeric and checked-add bounds; tested limits. **Open:** quoted escapes and trailer counters live outside those folds → prove extension cursor progress and a debit for every trailer byte including CRLF. | Truncate a body or exhaust resources |
 | No panic; bounded retention | `read_head`, `Incoming::target`, `head_size`, `Incoming::push`, `step` | Tested; scanner preconditions assumed. **Open:** packed offsets include metadata and reservation estimates precede parsing → relate offsets to wire totals at each open/truncate and bound reservation separately from accepted bytes. | Stop service or force excessive allocation |
-| No injected line or second message | `fields`, `write_head`, `encode_last_chunk` | Proved `is_text` and length/chunk writes; tested full heads. **Open:** packed iteration and generated fields lack contracts → prove field emission, then preserve the invariant through start, Date and Connection writes. | Split a response |
+| No injected line or second message | `fields`, `write_head`, `encode_last_chunk` | Proved `is_text`, `write_field` and length/chunk writes; tested full heads. **Open:** packed iteration and generated fields lack contracts → preserve the single-line invariant through `raw`, start, Date and Connection writes. | Split a response |
 | Parse back the same fields and framing | `encode_request`, `encode_response`, both head parsers | Proved numeral round trip; tested heads. **Open:** parsing trims OWS and checks authority, limits and method context → specify normalized fields and admissible inputs, then compose field decoding with the length decision. | Change routing or body boundaries |
 | Bulk and scalar paths agree | `copy_plain`, `scan_line` | Proved by `bulk` and scanner refinement; controls in `sync-control.sh`. | Split-dependent line boundaries |
 
@@ -110,6 +110,22 @@ Run the checks from the workspace root.
 cargo +ohm nextest run --locked -p ritsu-http
 cargo +stable clippy --locked -p ritsu-http --all-targets -- -D warnings
 ```
+
+### Field lines in heads and trailers
+
+The [field root](../crates/ritsu-http-proto/proofs/field_line.rs) checks
+[production code](../crates/ritsu-http-proto/src/field_line.rs) on arbitrary
+slices. Leading SP or HTAB wins even without a colon. Otherwise the first
+colon determines the whitespace check, then the field count is checked.
+A colon at offset zero still needs the separate empty-name rejection.
+
+`field_roundtrip` calls the actual writer and scans its output without the
+final CRLF. For a nonempty name of bytes above space excluding colon, and a
+value without CR, LF or NUL, it proves no such control occurs before that
+terminator, the first colon is at the name length and the original slices
+survive on either side of `: `. This is before trimming, not a claim that
+all such names are valid tokens. Five controls change fold handling,
+pre-colon whitespace, field quota, terminator and value respectively.
 
 ### Repeated lengths and coding lists
 

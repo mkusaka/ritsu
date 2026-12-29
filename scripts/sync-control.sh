@@ -750,6 +750,24 @@ plain_control 's/if input.len() < room {/if true {/' 'final(bytes).len() <= limi
 plain_control 's/extend_from_slice(&input\[..n\])/extend_from_slice(\&input[..n \/ 2])/' 'postcondition not satisfied'
 echo 'Rejected four bulk copies that skip a line end, pass the limit or lose bytes.'
 
+# HTTP/1 field structure and serialization.
+cp crates/ritsu-http-proto/proofs/field_line.rs "$tmp/http/proofs/"
+field_control() {
+    python3 scripts/mutate.py crates/ritsu-http-proto/src/field_line.rs \
+        "$tmp/http/src/field_line.rs" "$1" "$2"
+    if "$verus" "$tmp/http/proofs/field_line.rs" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+}
+field_control '!line.is_empty()' 'line.len() > 1'
+field_control 'i > 0 && matches!' 'i > 2 && matches!'
+field_control 'fields >= limit' 'fields > limit'
+field_control '[13u8, 10]' '[10u8, 10]'
+field_control 'extend_from_slice(value)' 'extend_from_slice(name)'
+echo 'Rejected five HTTP/1 field mutations.'
+
 # HPACK: apply each wrong rule to the production body, not the contract.
 hpack=crates/ritsu-http-proto
 mkdir -p "$tmp/http/src/h2/hpack"

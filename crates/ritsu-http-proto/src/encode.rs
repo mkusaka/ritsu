@@ -46,10 +46,7 @@ pub(super) fn is_forbidden_trailer(name: &[u8]) -> bool {
 
 fn fields(out: &mut Vec<u8>, headers: &Headers) {
     for (name, value) in headers.raw() {
-        out.extend_from_slice(name);
-        out.extend_from_slice(b": ");
-        out.extend_from_slice(value);
-        out.extend_from_slice(b"\r\n");
+        super::field_line::write_field(out, name, value);
     }
 }
 

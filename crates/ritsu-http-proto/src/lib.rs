@@ -17,6 +17,7 @@ mod framing;
 mod body;
 mod date;
 mod encode;
+mod field_line;
 pub mod h2;
 mod headers;
 mod message;
