@@ -20,6 +20,7 @@ mod time {
     }
 }
 
+const DAY: Duration = Duration::from_secs(86_400);
 static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
 loom::lazy_static! {
     /// Seconds since START.
@@ -68,6 +69,26 @@ fn the_alarm_never_ends_later_than_the_first_timer() {
             assert!(kernel.is_some_and(|due| due <= at(earlier)), "{kernel:?}");
         });
     }
+}
+
+#[test]
+fn a_long_wait_rearms_after_the_kernel_limit() {
+    loom::model(|| {
+        let day = DAY.as_secs();
+        let alarm = alarm::Alarm::default();
+        let mut requests = Vec::new();
+        for now in [0, day, 2 * day] {
+            CLOCK.store(now, SeqCst);
+            alarm.update(
+                || Some(at(2 * day + 1)),
+                |due, left| {
+                    assert_eq!(due, at(now) + left);
+                    requests.push(left.as_secs());
+                },
+            );
+        }
+        assert_eq!(requests, [day, day, 1]);
+    });
 }
 
 #[test]

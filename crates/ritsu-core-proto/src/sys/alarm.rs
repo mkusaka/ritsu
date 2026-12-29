@@ -3,6 +3,11 @@
 use super::{sync::Mutex, time};
 use std::time::{Duration, Instant};
 
+#[cfg(not(ritsu_model))]
+use super::DAY;
+#[cfg(ritsu_model)]
+const DAY: Duration = Duration::from_secs(86_400);
+
 /// The time for which the alarm of a queue is set.
 ///
 /// It only gets earlier until it has gone off. An alarm that was set for a cancelled timer
@@ -35,7 +40,9 @@ impl Alarm {
         }
         // Zero would switch a timerfd off.
         let left = due.saturating_duration_since(now);
-        set(due, left.max(Duration::from_nanos(1)));
-        *current = Some(due);
+        // Cache the actual timerfd horizon so the next wait rearms after a capped wait.
+        let at = if left > DAY { now + DAY } else { due };
+        set(at, left.clamp(Duration::from_nanos(1), DAY));
+        *current = Some(at);
     }
 }
