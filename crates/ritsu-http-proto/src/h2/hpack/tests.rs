@@ -159,7 +159,7 @@ fn appendix_b_every_code_at_every_bit_offset() {
         for symbol in 0..=256 {
             symbols[count] = symbol;
             let data = huffman_bytes(&symbols);
-            let result = huffman::decode(&data, &mut out);
+            let result = bits::decode(&huffman::TREE, &data, &mut out);
             if symbol == 256 {
                 assert_eq!(result, Err(Compression));
             } else {
@@ -170,7 +170,10 @@ fn appendix_b_every_code_at_every_bit_offset() {
         }
     }
     for bad in [&[255][..], &[0], &[0xff, 0xff, 0xff, 0xff], &[0x1e]] {
-        assert_eq!(huffman::decode(bad, &mut [0; 8]), Err(Compression));
+        assert_eq!(
+            bits::decode(&huffman::TREE, bad, &mut [0; 8]),
+            Err(Compression)
+        );
     }
 }
 

@@ -4,6 +4,8 @@ use vstd::prelude::*;
 mod bits;
 #[path = "../src/h2/hpack/bounds.rs"]
 mod bounds;
+#[path = "../src/h2/hpack/decode.rs"]
+mod decode;
 use bounds::*;
 fn main() {}
 

@@ -1,9 +1,9 @@
-use super::{tables::LENGTHS, Error};
+use super::tables::LENGTHS;
 
 // RFC 7541 Appendix B is canonical: within each length, codes are in
 // symbol order. The full binary tree has 256 branches and 257 leaves.
 const LEAF: u16 = 256;
-static TREE: [[u16; 2]; 256] = tree();
+pub(super) static TREE: [[u16; 2]; 256] = tree();
 
 const fn tree() -> [[u16; 2]; 256] {
     let mut branches = [[0; 2]; 256];
@@ -38,12 +38,6 @@ const fn tree() -> [[u16; 2]; 256] {
     }
     assert!(next == LEAF && code == 1 << 30);
     branches
-}
-
-// Output is a window into a single field's remaining allowance. Its size
-// does not depend on the length prefix supplied by the peer.
-pub(super) fn decode(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
-    super::bits::decode(&TREE, input, output)
 }
 
 #[test]
