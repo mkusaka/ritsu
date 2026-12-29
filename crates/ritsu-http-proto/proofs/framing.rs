@@ -29,6 +29,8 @@ mod extensions;
 mod body;
 #[path = "../src/outgoing.rs"]
 mod outgoing;
+#[path = "support/http_roundtrip.rs"]
+mod http_roundtrip;
 use parse::{Limits, ParseError, Framing};
 use checked as framing;
 use headers::{Headers, InvalidHeader};

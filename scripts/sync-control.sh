@@ -341,6 +341,8 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     rustc +stable --edition 2021 -O perf/src/bin/chunk_prefix.rs -o "$tmp/chunk-prefix"
     "$tmp/chunk-prefix"
 fi
+mkdir -p "$tmp/http/proofs/support"
+cp crates/ritsu-http-proto/proofs/support/http_roundtrip.rs "$tmp/http/proofs/support/"
 cp crates/ritsu-http-proto/proofs/framing.rs "$tmp/http/proofs/"
 cp crates/ritsu-http-proto/src/{plain,packed,collect,declared,headers,incoming,field_line,message,parse,scan,body,extensions,outgoing}.rs "$tmp/http/src/"
 http_control() {
