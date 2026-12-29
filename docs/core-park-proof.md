@@ -48,6 +48,21 @@ one outstanding tell to the publisher on unlock and returns an empty
 observation to the sleeper. Connect those resources to `watch.rs` and track
 `make_bed` through `find` even when an old ring crosses a timeout.
 
+## Placement: a fresh position in a batch
+
+`place.rs` does not allocate task IDs. Workers can choose the same queue
+repeatedly. The slot here is `(group, index)` before the batch is drained.
+[Batch::assign](../crates/ritsu-core-proto/src/place.rs) executes the runtime's
+choice and append. It updates one estimate with saturation and appends one
+task at the old group length, leaving every other group unchanged.
+[The induction step](../crates/ritsu-core-proto/proofs/place.rs) preserves any
+previously occupied position and separates it from the new one. This holds
+even at `u32::MAX` because the estimate is not the index. The caller supplies
+one group per length and a valid optional home. The overwrite control in
+[place-proof.py](../scripts/place-proof.py) clears a group before insertion.
+This is not a proof about registry slots in the shutdown roll or the later
+transfer of a drained group.
+
 ## Open ownership obligations
 
 - **Queues.** `Queue::take` drains a prefix before a thief can lock its own
