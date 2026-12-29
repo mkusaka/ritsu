@@ -197,6 +197,66 @@ returned GOAWAY(5, PROTOCOL_ERROR) on those bytes (Go tested separately with
 GOAWAY(5, NO_ERROR) on test shutdown. Keep `http2/5.1.1/2` on the exact
 exception list; this is a deliberate difference, not peer agreement.
 
+### h2spec differences
+
+Keep these seven exceptions in [the gate](../scripts/h2spec.py). The numbers
+are [v2.6.0 HTTP/2 cases](https://github.com/summerwind/h2spec/tree/v2.6.0/http2),
+not RFC 9113 section numbers. In the table, S means a stream error, C a
+connection error, SC is STREAM_CLOSED and P is PROTOCOL_ERROR. The tool's
+[verifier](https://github.com/summerwind/h2spec/blob/v2.6.0/spec/verifier.go)
+also accepts a matching GOAWAY for S and a closed connection for either.
+The last column is a source comparison of both servers, not a wire capture.
+
+| Case | Input and expected error | Ritsu | h2 and Go |
+| --- | --- | --- | --- |
+| 5.1/8 | Open 1, CANCEL it, then final DATA `test`: S/SC | Return four bytes of connection credit | S/SC |
+| 5.1/9 | Same reset, then final request HEADERS on 1: S/SC | Decode and discard | C/P |
+| 5.1/11 | Wait for both END_STREAMs, then final DATA `test`: S/SC | Return four bytes of connection credit | S/SC |
+| 5.1/12 | Same close, repeat the final request HEADERS: C/SC | Decode and discard | C/P |
+| 5.1.1/2 | Final request HEADERS on 5 then 3: C/P | Serve only 5; [why 3 is closed](#skipped-ids) | C/P |
+| 5.3.1/1 | Final HEADERS on 1 depend on 1: S/P | Serve 1 | S/P |
+| 5.3.1/2 | PRIORITY on idle 1 depends on 1: S/P | Leave 1 idle | S/P |
+
+**Closed streams.** [RFC 9113 §6.1](https://www.rfc-editor.org/rfc/rfc9113#section-6.1)
+requires S/SC for DATA outside open or half-closed (local). We read the
+explicit [§5.1 closed-state rule](https://www.rfc-editor.org/rfc/rfc9113#section-5.1)
+as an exception: minimal processing is mandatory for frames in flight after
+our reset and expressly allowed for *all* closed streams. Otherwise even
+mandatory discard would be impossible. After a peer reset §6.4 also forbids
+sending anything on that stream except PRIORITY. After both ends finish,
+§5.1 allows a connection error but does not require one. Distinguishing
+these histories forever would defeat bounded retirement. This exception does
+not cover half-closed (remote): `Streams::data` and `head` still reset it.
+
+`retired_frames_preserve_connection_state_without_delivery` checks both
+closures. `data` charges the entire payload (§§5.2, 6.1), retaining nothing.
+`process` rate-limits discarded heads and decodes before `head` checks the ID
+(§4.3: even discarded blocks affect compression; decoding errors remain fatal).
+The next request uses a dynamic entry inserted only by the late block
+([RFC 7541 §§2.2, 6.2.1](https://www.rfc-editor.org/rfc/rfc7541#section-6.2.1)).
+No second HTTP message reaches application semantics.
+
+**Self-dependency.** [RFC 7540 §5.3.1](https://www.rfc-editor.org/rfc/rfc7540#section-5.3.1)
+required S/P. [RFC 9113 §5.3.2](https://www.rfc-editor.org/rfc/rfc9113#section-5.3.2)
+deprecates that scheme; §§6.2–6.3 retain the wire layout, not the cycle
+rule (see also RFC 9218 §2). `frame` consumes the five bytes, validates
+framing and stream IDs, and `process` charges the priority budget. There is
+no tree to cycle. Rejecting HEADERS would require carrying a dependency error
+through HPACK and any CONTINUATIONs; resetting idle 1 for standalone PRIORITY
+would itself violate §5.1. `legacy_self_dependencies_do_not_change_stream_state`
+passes both encodings through the codec and opens 1 exactly once.
+
+**Reference paths.** For retired IDs (not pending writes or local resets),
+[h2 0.4.21](https://github.com/hyperium/h2/tree/v0.4.21/src) unlinks closed
+streams in `proto/streams/counts.rs::transition_after`. In `streams.rs`,
+`recv_data` accounts forgotten DATA then requests a reset; server
+`recv_headers` goes through `recv.rs::open`, which rejects IDs below the
+next ID. `codec/framed_read.rs` maps both `InvalidDependencyId` cases to
+stream errors. [Go 1.27.3](https://github.com/golang/go/blob/go1.27.3/src/net/http/internal/http2/server.go)
+returns connection credit then a stream error in `processData`, rejects
+absent IDs at or below `maxClientStreamID` in `processHeaders`, and calls
+`checkPriority` from both `processHeaders` and `processPriority`.
+
 ### Field blocks and stream accounting
 
 `receive` decodes the complete field block with one HPACK decoder even after

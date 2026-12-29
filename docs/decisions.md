@@ -246,6 +246,7 @@ row itself only when new evidence confirms or refines it.
 | 0212 | 2026-12-30 | The HTTP/2 driver ends its output and discards input for at most `drain_timeout` before it closes | adopted | On Linux h2spec saw a reset instead of the end after a bad PING: closing with unread input resets the connection and can destroy the GOAWAY. HTTP/1.1 already does this. The timeout bounds a peer that never closes. | [driver](../crates/ritsu-http/src/h2/driver.rs), test `a_peer_that_never_closes_is_left_after_the_drain_timeout` |
 | 0213 | 2026-12-30 | Charge one HTTP/2 PING request after nonempty response DATA to the shared 4096/s bucket | adopted | The 16/s rule closed a valid replay at probe 19; one non-accumulating credit lets 1 ms samples pass without raising the idle flood limit. | [Client replays](http2-design.md#client-replays) |
 | 0214 | 2026-12-30 | Keep minimal processing for skipped HTTP/2 stream IDs | adopted | Opening 5 closes 3 immediately, so §5.1 permits discard after HPACK even though both reference servers send PROTOCOL_ERROR. | [Skipped IDs](http2-design.md#skipped-ids) |
+| 0215 | 2026-12-30 | Keep all seven h2spec exceptions, including 0214 | adopted | RFC 9113 §5.1 permits minimal processing for all closed streams without retaining ID history (5 cases). The two legacy self-dependencies cannot form cycles without a tree; an idle reset would itself be invalid. | [Case analysis](http2-design.md#h2spec-differences) |
 
 ## Sources that disagree
 

@@ -44,6 +44,57 @@ fn open(s: &mut Streams, id: u32, end: bool) -> Key {
 }
 
 #[test]
+fn retired_frames_preserve_connection_state_without_delivery() {
+    for reset in [false, true] {
+        let mut s = Streams::new(1);
+        s.grant(None);
+        let key = open(&mut s, 1, !reset);
+        if reset {
+            assert_eq!(
+                input(&mut s, 1, 0, Payload::Reset(8)),
+                Ok(Action::Cancelled(key, 8))
+            );
+        } else {
+            assert!(s.commit(key, 0, true));
+        }
+        assert_eq!(
+            input(&mut s, 1, 1, Payload::Data(b"test")),
+            Ok(Action::None)
+        );
+        assert_eq!(s.grant(None), 4);
+        assert_eq!(s.grant(Some(key)), 0);
+
+        // Insert :authority=a on the discarded stream; reference entry 62 on 3.
+        let late = Payload::Headers(b"\x82\x87\x84\x41\x01a");
+        assert_eq!(input(&mut s, 1, 5, late), Ok(Action::None));
+        assert!(matches!(
+            input(&mut s, 3, 5, Payload::Headers(b"\x82\x87\x84\xbe")),
+            Ok(Action::Open(_, true))
+        ));
+    }
+}
+
+#[test]
+fn legacy_self_dependencies_do_not_change_stream_state() {
+    let mut s = Streams::new(1);
+    let mut codec = Codec::new();
+    assert!(codec.receive(PREFACE).1.unwrap().is_none());
+    for bytes in [
+        &b"\0\0\0\x04\0\0\0\0\0"[..],
+        b"\0\0\x05\x02\0\0\0\0\x01\0\0\0\x01\xff",
+        b"\0\0\x0b\x01\x25\0\0\0\x01\0\0\0\x01\xff\x82\x87\x84\x01\x01a",
+    ] {
+        let frame = codec.receive(bytes).1.unwrap().unwrap();
+        let action = s.receive(frame, true).unwrap().0;
+        match bytes[3] {
+            4 => assert_eq!(action, Action::Ack),
+            2 => assert_eq!(action, Action::None),
+            _ => assert!(matches!(action, Action::Open(key, true) if key.id() == 1)),
+        }
+    }
+}
+
+#[test]
 fn hpack_integer_boundaries() {
     // RFC 7541 §5.1: a full seven-bit prefix needs a zero remainder.
     let field = Field {
