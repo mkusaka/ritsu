@@ -85,7 +85,8 @@ impl SocketBuilder {
         Async::new(fd.into()).map(TcpListener)
     }
 
-    /// Open a TCP connection. Backlog does not apply. Dropping the future
+    /// Open a TCP connection. Backlog does not apply. The system decides how long it
+    /// tries, often more than a minute, so put a timeout around this. Dropping the future
     /// closes the socket, but the peer may already have seen a connection.
     pub async fn connect(&self, addr: SocketAddr) -> io::Result<TcpStream> {
         let fd = self.socket(addr, SocketType::STREAM, false)?;

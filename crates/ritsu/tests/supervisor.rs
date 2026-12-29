@@ -832,6 +832,52 @@ fn a_child_that_always_fails_leaves_its_siblings_alone_by_default() {
 }
 
 #[test]
+fn a_child_that_ignores_its_token_holds_nothing_up_for_ever_by_default() {
+    const HOUR: u64 = 3_600_000_000_000;
+    // An HTTP server with the default settings needs this long to end.
+    const SERVER: u64 = 35_000_000_000;
+    for shutdown in [false, true] {
+        let (clock, stop) = (Clock::default(), CancellationToken::new());
+        let group =
+            Supervisor::with_clock(stop.clone(), clock.clone()).strategy(Strategy::OneForAll);
+        let starts = Arc::new(AtomicUsize::new(0));
+        let count = starts.clone();
+        group.add(ChildSpec::new(Restart::Always), move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            pending()
+        });
+        let fail = CancellationToken::new();
+        let failing = fail.clone();
+        group.add(ChildSpec::new(Restart::OnFailure), move |token| {
+            let failing = failing.clone();
+            async move {
+                match ritsu::future::either(failing.cancelled(), token.cancelled()).await {
+                    ritsu::future::Either::Left(()) => Err("failed"),
+                    ritsu::future::Either::Right(()) => Ok(()),
+                }
+            }
+        });
+        let mut run = Box::pin(group.run());
+        assert!(settle(&mut run).is_none());
+        if shutdown { &stop } else { &fail }.cancel();
+        assert!(settle(&mut run).is_none());
+        clock.advance(SERVER);
+        assert!(settle(&mut run).is_none());
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "cut off too early");
+        clock.advance(HOUR);
+        let ended = settle(&mut run);
+        if shutdown {
+            let reports = ended.expect("the shutdown still waits");
+            assert!(reports.iter().any(|(_, report)| report.aborted));
+        } else {
+            clock.advance(HOUR);
+            assert!(settle(&mut run).is_none());
+            assert!(starts.load(Ordering::SeqCst) > 1, "the group still waits");
+        }
+    }
+}
+
+#[test]
 fn an_explicit_limit_still_stops_the_group() {
     let clock = Clock::default();
     let group = Supervisor::with_clock(CancellationToken::new(), clock.clone());
