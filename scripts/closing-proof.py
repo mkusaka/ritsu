@@ -1,0 +1,23 @@
+"""Reject wrong admission, drain and last-wake rules in the shared roll bodies."""
+from pathlib import Path
+import runpy
+
+ROOT = Path(__file__).resolve().parents[1]
+refuse = runpy.run_path(str(ROOT / "scripts/wrong_rules.py"))["refuse"]
+
+WRONG = [
+    ("accept a task after refusal", "if self.ending || kind == Kind::Task {", "if self.ending {"),
+    ("forget a sweep during grace", "self.left += 1;", "self.left += 0;"),
+    ("skip a live member in the recount", "count += 1;", "count += 0;"),
+    ("pass a nonempty roll", "&& self.left == 0", "&& self.left <= 1"),
+    ("pass before pinned retirement", "self.refusing && self.pinned_gone &&", "self.refusing &&"),
+    ("lose the refusal wake", "self.left = self.count();\n        }\n        self.toll()",
+     "self.left = self.count();\n        }\n        Toll(false)"),
+    ("lose the last removal wake", "return (member, self.toll());", "return (member, Toll(false));"),
+    ("lose the last pinned wake", "self.pinned_gone = true;\n        self.toll()",
+     "self.pinned_gone = true;\n        Toll(false)"),
+]
+
+
+if __name__ == "__main__":
+    refuse("crates/ritsu-core-proto", "src/closing_steps.rs", "proofs/closing.rs", WRONG)

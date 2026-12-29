@@ -101,6 +101,14 @@ handle, and `JoinSet` passes its calls on.
   lines of `poll_member` that make the waker.
 - **Open:** a proof that joins these steps, or those of the present handle, to the contract above.
 
+### Prototype shutdown
+
+[The roll proof](../crates/ritsu-core-proto/proofs/closing.rs) includes the
+production admission, recount, retirement accounting, completion and Toll
+steps. [Obligations and limits](task-core-shutdown.md) distinguish these
+from slab refinement, future destruction, worker exit and wake delivery.
+[Negative controls](../scripts/closing-proof.py) run with `library-proofs`.
+
 ### Receiving several values
 
 [The fair payload root](../crates/ritsu/proofs/fair_payload.rs) checks the
