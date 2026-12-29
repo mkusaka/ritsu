@@ -18,9 +18,9 @@ pub(super) const MIB: usize = 1 << 20;
 // One connection window, two partial pages per stream, plus codec, decode and control scratch.
 const BASE: usize = 5 * MIB;
 pub(super) const HEAD: usize = 256 * 1024;
-pub(super) const CHUNK: usize = 8192;
+pub(crate) const CHUNK: usize = 8192;
 #[derive(Default)]
-pub(super) struct Server(pub AtomicUsize);
+pub(crate) struct Server(pub AtomicUsize);
 impl Server {
     fn reserve(&self, n: usize) -> bool {
         self.0
@@ -30,7 +30,7 @@ impl Server {
             .is_ok()
     }
 }
-pub(super) struct Budget {
+pub(crate) struct Budget {
     server: Arc<Server>,
     pub used: AtomicUsize,
     pub output: AtomicUsize,
@@ -48,7 +48,7 @@ impl Budget {
             ready: Notify::new(),
         }))
     }
-    pub fn reserve(self: &Arc<Self>, n: usize, output: bool) -> Option<Charge> {
+    pub(crate) fn reserve(self: &Arc<Self>, n: usize, output: bool) -> Option<Charge> {
         if !self.server.reserve(n) {
             return None;
         }
@@ -71,7 +71,7 @@ impl Drop for Budget {
         self.server.0.fetch_sub(BASE, Relaxed);
     }
 }
-pub(super) struct Charge {
+pub(crate) struct Charge {
     budget: Arc<Budget>,
     n: usize,
     output: bool,
@@ -157,8 +157,8 @@ impl State {
         Ok(Some(n))
     }
 }
-pub(super) struct Mail {
-    pub state: Mutex<State>,
+pub(crate) struct Mail {
+    pub(super) state: Mutex<State>,
     pub changed: Notify,
     pub budget: Arc<Budget>,
     _charge: Charge,
@@ -209,7 +209,7 @@ impl Mail {
     }
 }
 
-pub(super) struct Endpoint {
+pub(crate) struct Endpoint {
     pub request: Request,
     pub mail: Arc<Mail>,
     pub started: bool,
@@ -240,7 +240,7 @@ impl Endpoint {
     pub fn trailers(&self) -> Option<Headers> {
         self.mail.state.lock().unwrap().trailers.clone()
     }
-    async fn send(&self, headers: bool, end: bool, data: &[u8]) -> Result<(), ()> {
+    pub(crate) async fn send(&self, headers: bool, end: bool, data: &[u8]) -> Result<(), ()> {
         // Failure after a previous chunk is just as terminal as cancellation.
         let pending = Pending(&self.mail);
         let command = Command::new(&self.mail.budget, headers, end, data)?;
@@ -268,7 +268,7 @@ impl Endpoint {
         }
         // Both encoded blocks can survive an await. Count capacity, not payload length.
         let mut encoded = self.mail.budget.reserve(4 * CHUNK, false).ok_or(())?;
-        let first = block(Some((r.status, r.body.len())), &r.headers)?;
+        let first = block(Some((r.status, Some(r.body.len() as u64))), &r.headers)?;
         let last = block(None, &trailers)?;
         encoded.shrink(first.capacity() + last.capacity());
         let body = if head { &[][..] } else { &r.body[..] };
@@ -290,7 +290,10 @@ impl Endpoint {
     }
 }
 
-fn block(status: Option<(Status, usize)>, headers: &Headers) -> Result<Vec<u8>, ()> {
+pub(crate) fn block(
+    status: Option<(Status, Option<u64>)>,
+    headers: &Headers,
+) -> Result<Vec<u8>, ()> {
     let mut fields = vec![];
     let mut left = CHUNK;
     for (name, value) in headers.iter() {
@@ -305,7 +308,7 @@ fn block(status: Option<(Status, usize)>, headers: &Headers) -> Result<Vec<u8>, 
             value: status.code().to_string().into_bytes(),
             sensitive: false,
         });
-        if !status.is_bodiless() {
+        if let Some(len) = len.filter(|_| !status.is_bodiless()) {
             fields.push(Field {
                 name: b"content-length".to_vec(),
                 value: len.to_string().into_bytes(),

@@ -6,6 +6,14 @@ license = "MIT OR Apache-2.0"
 publish = false
 description = "HTTP/1.1 server and client over Ritsu byte streams"
 
+[features]
+# Experimental server API, not covered by compatibility guarantees.
+unstable-h2 = []
+
+[[example]]
+name = "requests"
+required-features = ["unstable-h2"]
+
 [dependencies]
 ritsu = { path = "../ritsu" }
 # The parser and encoder, shared with ritsu-ws.

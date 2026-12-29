@@ -2,14 +2,37 @@ use super::{mail::*, slot::Slot, *};
 use crate::{transport::guarded, ServeConfig};
 use ritsu::{
     runtime::{AbortHandle, JoinSet, Spawner},
-    sim::Clock,
     sync::CancellationToken,
+    time::{Clock, Monotonic},
 };
 use ritsu_http_proto::h2::{
     frame::Payload,
     streams::{Fields, Key, Request},
 };
 use std::{future::Future, pin::pin, sync::Arc};
+
+// The replay clock counts milliseconds here, not the nanoseconds of time::Clock.
+pub(crate) trait Millis {
+    fn ticks(&self) -> u64;
+    fn until(&self, due: u64) -> impl Future + Send;
+}
+impl Millis for Monotonic {
+    fn ticks(&self) -> u64 {
+        self.now().as_millis() as u64
+    }
+    fn until(&self, due: u64) -> impl Future + Send {
+        self.sleep_until(std::time::Duration::from_millis(due))
+    }
+}
+#[cfg(test)]
+impl Millis for ritsu::sim::Clock {
+    fn ticks(&self) -> u64 {
+        self.now()
+    }
+    fn until(&self, due: u64) -> impl Future + Send {
+        self.sleep_until(due)
+    }
+}
 
 struct Stream {
     key: Key,
@@ -32,9 +55,9 @@ impl Drop for Stream {
     }
 }
 
-pub(super) struct Driver<S> {
-    pub wire: Wire<S>,
-    pub budget: Arc<Budget>,
+pub(crate) struct Driver<S> {
+    pub(super) wire: Wire<S>,
+    pub(super) budget: Arc<Budget>,
     streams: Streams,
     live: VecDeque<Stream>,
     pub tasks: JoinSet<Key>,
@@ -60,6 +83,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             frames: 0,
         })
     }
+    #[cfg(test)]
     pub(super) fn queued_data(&self) -> usize {
         self.live
             .iter()
@@ -270,7 +294,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
             } else {
                 self.streams.writable(key) as usize
             };
-            if n == 0 {
+            // Streaming responses can finish with empty DATA even at zero credit.
+            if n == 0 && !(cmd.end && cmd.bytes.is_empty()) {
                 continue;
             }
             let done = s.offset + n == cmd.bytes.len();
@@ -374,7 +399,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
 
     pub async fn run<H, F>(
         mut self,
-        clock: Clock,
+        clock: impl Millis,
         stop: CancellationToken,
         config: ServeConfig,
         handler: Arc<H>,
@@ -385,10 +410,10 @@ impl<S: PollRead + PollWrite> Driver<S> {
     {
         let mut grace = None;
         let result = loop {
-            let now = clock.now();
+            let now = clock.ticks();
             if stop.is_cancelled() && grace.is_none() {
                 self.stop();
-                grace = Some(now + config.grace.as_millis() as u64);
+                grace = Some(now.saturating_add(config.grace.as_millis() as u64));
             }
             if config.abort.is_cancelled() || grace.is_some_and(|t| now >= t) {
                 break Err(Error::Cancel);
@@ -419,7 +444,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 .min(self.wire.deadline())
                 .min(grace.unwrap_or(u64::MAX));
             let joined = {
-                let mut timer = pin!(clock.sleep_until(due));
+                let mut timer = pin!(clock.until(due));
                 let mut shutdown = pin!(stop.cancelled());
                 let mut abort = pin!(config.abort.cancelled());
                 let mut ready = pin!(self.budget.ready.notified());
@@ -459,7 +484,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         // A peer that has left, or a scope that has run out of time, gets no more of it.
         if result != Err(Error::Cancel) {
             let limit = config.connection.drain_timeout.as_millis() as u64;
-            let mut timer = pin!(clock.sleep_until(clock.now().saturating_add(limit)));
+            let mut timer = pin!(clock.until(clock.ticks().saturating_add(limit)));
             let mut abort = pin!(config.abort.cancelled());
             let mut linger = pin!(self.wire.linger());
             poll_fn(|cx| {

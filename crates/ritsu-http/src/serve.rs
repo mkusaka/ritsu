@@ -205,7 +205,7 @@ where
 }
 
 /// A source of connections, replaced in tests to produce rare errors.
-trait Accept {
+pub(crate) trait Accept {
     type Stream: Send + 'static;
     fn accept(&self) -> impl Future<Output = io::Result<(Self::Stream, SocketAddr)>> + Send;
 }
@@ -232,7 +232,7 @@ impl Drop for Seat {
     }
 }
 
-async fn accept_loop<A: Accept, C, F>(
+pub(crate) async fn accept_loop<A: Accept, C, F>(
     listener: A,
     spawner: Spawner,
     config: ServeConfig,

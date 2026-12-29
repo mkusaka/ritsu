@@ -1,0 +1,34 @@
+//! Run with `--features unstable-h2 --example requests [-- h2c]`.
+use ritsu::{io::TcpListener, sync::CancellationToken, Runtime};
+use ritsu_http::{
+    proto::Status,
+    requests::{serve_requests, Protocol, RequestExchange},
+    Error, Response, ServeConfig,
+};
+
+async fn echo(mut x: RequestExchange) -> Result<(), Error> {
+    if x.request().path() != "/echo" {
+        return x.respond(Response::new(Status::NOT_FOUND)).await;
+    }
+    let body = x.read_to_end(8192).await?;
+    x.respond(Response::new(Status::OK).body(body)).await
+}
+
+fn main() -> std::io::Result<()> {
+    let protocol = match std::env::args().nth(1).as_deref() {
+        None => Protocol::Http11,
+        Some("h2c") => Protocol::H2,
+        _ => return Err(std::io::ErrorKind::InvalidInput.into()),
+    };
+    let runtime = Runtime::new(2, 1024)?;
+    let listener = TcpListener::bind(([127, 0, 0, 1], 8080).into())?;
+    runtime.block_on(serve_requests(
+        listener,
+        runtime.spawner(),
+        ServeConfig::default(),
+        CancellationToken::new(),
+        move |io| async move { Ok((io, protocol)) },
+        echo,
+    ))?;
+    Ok(())
+}

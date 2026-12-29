@@ -1,4 +1,4 @@
-// Step 6: prior knowledge on simulated transports only.
+// Shared by the experimental server and the transport replay tests.
 use ritsu::io::{PollRead, PollState, PollWrite};
 use ritsu_http_proto::h2::{
     frame::{self, Codec, Frame},
@@ -10,9 +10,10 @@ use std::{
     task::{Context, Poll},
 };
 
-mod driver;
-mod mail;
+pub(crate) mod driver;
+pub(crate) mod mail;
 mod slot;
+#[cfg(test)]
 mod tests;
 
 const PAGE: usize = 16384;
