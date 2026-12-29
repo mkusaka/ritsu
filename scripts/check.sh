@@ -154,7 +154,8 @@ case "${1:-all}" in
     fi
     ;;
   affected)
-    # Run this before each push. It takes seconds unless proofs changed.
+    # Run this before each push. Check selection when a workflow or macOS trigger may change.
+    python3 scripts/test-ci-select.py --changed "${2:-}"
     cargo +stable fmt --all -- --check
     python3 scripts/tcb.py
     python3 scripts/proof-coverage.py --check
