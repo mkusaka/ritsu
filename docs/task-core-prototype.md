@@ -1129,7 +1129,7 @@ and no diagnostics, so the difference will shrink.
 | Return handshake, credits and vacancy ([returns](../crates/ritsu/proofs/returns.rs), [vacancy](../crates/ritsu/proofs/vacancy.rs), worker_returns and worker_credits in iRC11) | Lost. There is no limit for each worker, and no task returns to an owner |
 | Fleet, worker, stealing, remote and rights in [verus-async](../crates/verus-async/proofs) | Lost as they are. Their claim, one owner for each task from its first poll on, is replaced by the proof of the word |
 | Token of a sleeping worker ([script](../scripts/driver-token.py), [iRC11](../crates/verus-memory/irc11/driver_token.rs)) | Kept in substance. The token has the same three states and operations. The script reads other files and needs new paths |
-| Registry of descriptors, moves of a registration | Moves are lost, because a source stays where it is. Tokens with numbers that never repeat stay, on a simpler table |
+| Registry of descriptors, moves of a registration | Moves are lost, because a source stays where it is. Tokens with numbers stay, on a simpler table. A number repeats after 2^40 others |
 | Watchdog and announcement | Lost with the watchdog |
 | Shutdown | New. Workers end in another order |
 | Channels, locks, files, ring, HTTP | Not touched |

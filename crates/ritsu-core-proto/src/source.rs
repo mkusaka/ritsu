@@ -190,11 +190,7 @@ impl<S: Watch> Io<S> {
         Ok(next)
     }
 
-    /// The driver has forgotten a source that the kernel refused.
     fn leave(&self, place: &Place) {
-        if place.readiness.is_broken() {
-            return;
-        }
         let driver = &place.home.shared.driver;
         if self.shared.load(Relaxed) {
             driver.remove_with(place.key, |queue| self.get_ref().forget(queue));
@@ -415,6 +411,10 @@ impl<S: Watch> Io<S> {
         let Some(first) = self.place.take() else {
             return;
         };
+        // The driver has forgotten a source that the kernel refused. Its key can be that of another.
+        if first.readiness.is_broken() {
+            return;
+        }
         self.leave(&first);
         if first.home.shared.driver.is_closed() {
             self.leave_later_ones(&first);
