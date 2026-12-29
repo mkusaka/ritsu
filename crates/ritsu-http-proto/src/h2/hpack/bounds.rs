@@ -253,9 +253,7 @@ pub(super) fn evict(entries: &mut Vec<Field>, used: &mut usize, room: usize) {
         cost(*field) > limit ==> final(entries)@.len() == 0,
         cost(*field) <= limit ==> final(entries)@.len() > 0 && final(entries)@[0].name@ == field.name@ &&
             final(entries)@[0].value@ == field.value@ && final(entries)@[0].sensitive == field.sensitive &&
-            final(entries)@.drop_first() == old(entries)@.take(final(entries)@.len() - 1),
-        cost(*field) <= limit && final(entries)@.len() <= old(entries)@.len() ==>
-            size(old(entries)@.take(final(entries)@.len() as int)) + cost(*field) > limit,
+            retained(old(entries)@, final(entries)@.drop_first(), (limit - cost(*field)) as usize),
 ))]
 pub(super) fn insert(entries: &mut Vec<Field>, used: &mut usize, limit: usize, field: &Field) {
     let bytes = field.name.len() + field.value.len() + 32;
@@ -327,16 +325,6 @@ verus! {
             Some(((s[0] & mask) as usize, 1usize))
         }
     }
-
-    proof fn weight_fits(i: nat)
-        requires 1 <= i <= 10,
-        ensures weight(i) <= u64::MAX,
-    {
-        assert(weight(10) == 9223372036854775808nat) by (compute);
-        assert(weight(i) <= weight(10)) by {
-            reveal_with_fuel(weight, 11);
-        }
-    }
 }
 
 // At most nine base-128 digits after the prefix. Reject arithmetic that
@@ -364,7 +352,7 @@ pub(super) fn integer(input: &[u8], mask: u8) -> Option<(usize, usize)> {
     while i < 10 && i < input.len() {
         #[cfg(verus_only)]
         proof! {
-            weight_fits(i as nat + 1);
+            super::weight_fits(i as nat + 1);
             assert(weight(i as nat + 1) == 128 * place);
         }
         let byte = input[i];

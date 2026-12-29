@@ -782,7 +782,9 @@ hpack_control 's/node >= 512/node > 512/' 'invariant not satisfied' bits
 hpack_control 's/self.failure = Some(e)/self.failure = None/' 'postcondition not satisfied' decode
 hpack_control 's/input.len() > 65536/input.len() > 65537/' 'invariant not satisfied' decode
 hpack_control 's/\*input = \&input\[len\.\.\];/*input = \&input[0..];/' 'postcondition not satisfied' decode
-echo 'Rejected HPACK index, lookup, accounting, sensitivity, eviction, integer, resize, padding, EOS, failure, block limit and progress errors.'
+hpack_control 's/if add {$/if !add {/' 'assertion failed' decode
+hpack_control 's/let never = tag \& 0xf0 == 0x10;/let never = false;/' 'assertion failed' decode
+echo 'Rejected HPACK index, lookup, accounting, sensitivity, eviction, integer, resize, padding, EOS, failure, block limit, progress and instruction errors.'
 
 # Swapping the final endpoint roles discards accepted producer payloads.
 sed 's/^    if sending {/    if !sending {/' crates/ritsu/src/channel/group_drop.rs >"$tmp/group_drop.rs"

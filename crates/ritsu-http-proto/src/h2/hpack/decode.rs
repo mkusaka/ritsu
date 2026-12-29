@@ -3,6 +3,8 @@ use super::bounds::{append, insert, integer, lookup, updates, Field};
 #[cfg(verus_only)]
 use super::bounds::{cost, parsed, size};
 #[cfg(verus_only)]
+use super::{change, history, instruction};
+#[cfg(verus_only)]
 use vstd::prelude::*;
 
 pub(super) type Fixed = [(&'static [u8], &'static [u8]); 61];
@@ -48,6 +50,24 @@ verus! {
         d.used == size(d.entries@) && d.used <= d.limit <= 4096
     }
 
+    #[verifier::opaque]
+    pub(super) open spec fn text(tree: Tree, s: Seq<u8>, room: nat) -> Option<(Seq<u8>, Seq<u8>)> {
+        let p = parsed(s, 127);
+        if p.is_none() { None } else {
+            let (len, k) = p.unwrap();
+            let data = s.skip(k as int).take(len as int);
+            let rest = s.skip(k as int).skip(len as int);
+            if k + len > s.len() { None }
+            else if (s[0] & 128u8) == 0 {
+                if len <= room { Some((data, rest)) } else { None }
+            } else {
+                match bits::scan(tree, data, 0, 8, 0, 0, true, Seq::empty(), room) {
+                    Ok(v) => Some((v, rest)), Err(_) => None,
+                }
+            }
+        }
+    }
+
     pub(super) open spec fn bounded(fields: Seq<Field>, b: Block) -> bool {
         fields.len() <= 100 && size(fields) <= budget(b) &&
             forall|i: int| 0 <= i < fields.len() ==> cost(#[trigger] fields[i]) <= 8224
@@ -71,7 +91,8 @@ impl Decoder {
         ensures valid(*final(self)),
             old(self).failure.is_some() ==> *final(self) == *old(self) && r == Err(old(self).failure.unwrap()),
             match r {
-                Ok(v) => final(self).failure.is_none() && input.len() <= 65536 && bounded(v@, block),
+                Ok(v) => final(self).failure.is_none() && input.len() <= 65536 && bounded(v@, block) &&
+                    history(*old(self), input@, *fixed, *tree, block, v@, Seq::empty(), final(self).entries@, final(self).limit),
                 Err(e) => final(self).failure == Some(e),
             },
     ))]
@@ -95,7 +116,8 @@ impl Decoder {
     #[cfg_attr(verus_only, verus_spec(r =>
         requires valid(*old(self)),
         ensures valid(*final(self)), final(self).failure == old(self).failure,
-            r.is_ok() ==> input.len() <= 65536 && bounded(r.unwrap()@, block),
+            r.is_ok() ==> input.len() <= 65536 && bounded(r.unwrap()@, block) &&
+                history(*old(self), input@, *fixed, *tree, block, r.unwrap()@, Seq::empty(), final(self).entries@, final(self).limit),
     ))]
     fn fields(
         &mut self,
@@ -115,9 +137,15 @@ impl Decoder {
         #[cfg_attr(verus_only, verus_spec(
             invariant valid(*self), self.failure == old(self).failure, wire.len() <= input.len() <= 65536,
                 used == size(fields@), bounded(fields@, block),
+                history(*old(self), input@, *fixed, *tree, block, fields@, wire@, self.entries@, self.limit),
             decreases wire.len(),
         ))]
         while !wire.is_empty() {
+            #[cfg(verus_only)]
+            proof_decl! {
+                let ghost s = wire@;
+                let ghost before = self.entries@;
+            }
             let tag = wire[0];
             if tag & 0xe0 == 0x20 {
                 return Err(Error::Compression);
@@ -130,6 +158,12 @@ impl Decoder {
             let indexed = tag >= 128;
             let add = tag & 0xc0 == 0x40;
             let never = tag & 0xf0 == 0x10;
+            #[cfg(verus_only)]
+            proof! {
+                assert((tag & 0xc0u8 == 0x40) == (64 <= tag < 128)) by (bit_vector);
+                assert((tag & 0xf0u8 == 0x10) == (16 <= tag < 32)) by (bit_vector);
+                assert((tag & 0xe0u8 == 0x20) == (32 <= tag < 64)) by (bit_vector);
+            }
             let (name, value) = if indexed {
                 lookup(number(&mut wire, 127)?, &self.entries, fixed).ok_or(Error::Compression)?
             } else {
@@ -150,6 +184,7 @@ impl Decoder {
             }
             #[cfg(verus_only)]
             proof! {
+                assert(instruction(*fixed, *tree, before, s, room as nat, fields@.last(), wire@));
                 assert forall|j: int| 0 <= j < fields.len() implies cost(#[trigger] fields@[j]) <= 8224 by {
                     if j < fields.len() - 1 {
                         assert(fields@[j] == fields@.drop_last()[j]);
@@ -167,13 +202,23 @@ impl Decoder {
                     fields.last().unwrap(),
                 );
             }
+            #[cfg(verus_only)]
+            proof! {
+                assert(change(before, self.entries@, self.limit, tag, fields@.last()));
+                assert(history(*old(self), input@, *fixed, *tree, block, fields@.drop_last(), s, before, self.limit));
+                super::extend(*old(self), input@, *fixed, *tree, block, fields@, wire@, self.entries@, self.limit,
+                    s, before, room as nat);
+            }
         }
+        #[cfg(verus_only)]
+        proof! { assert(wire@ =~= Seq::<u8>::empty()); }
         Ok(fields)
     }
 }
 
 #[cfg_attr(verus_only, verus_spec(r =>
     ensures r.is_ok() ==> final(input).len() < old(input).len() &&
+        (*final(input))@ == (*old(input))@.skip(old(input).len() - final(input).len()) &&
         parsed((*old(input))@, mask) == Some((r.unwrap(), (old(input).len() - final(input).len()) as usize)),
 ))]
 fn number(input: &mut &[u8], mask: u8) -> Result<usize, Error> {
@@ -187,13 +232,16 @@ fn number(input: &mut &[u8], mask: u8) -> Result<usize, Error> {
 #[cfg_attr(verus_only, verus_spec(r =>
     requires old(input).len() <= 65536,
     ensures r.is_ok() ==> final(input).len() < old(input).len() &&
-        r.unwrap().0.len() + r.unwrap().1.len() == old(room).len(),
+        r.unwrap().0.len() + r.unwrap().1.len() == old(room).len() &&
+        text(*tree, (*old(input))@, old(room)@.len()) == Some((r.unwrap().0@, (*final(input))@)),
 ))]
 fn string<'a, 'wire: 'a>(
     input: &mut &'wire [u8],
     room: &'a mut [u8],
     tree: &Tree,
 ) -> Result<(&'a [u8], &'a mut [u8]), Error> {
+    #[cfg(verus_only)]
+    proof! { reveal(text); }
     let compressed = input.first().ok_or(Error::Compression)? & 128 != 0;
     let len = number(input, 127)?;
     let (data, rest) = input.split_at_checked(len).ok_or(Error::Compression)?;
