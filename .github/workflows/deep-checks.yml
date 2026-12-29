@@ -24,7 +24,7 @@ permissions:
 jobs:
   first:
     if: inputs.area == '' || inputs.area == 'all' || inputs.area == 'seeds'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     outputs:
       seed: ${{ steps.day.outputs.seed }}
     steps:
@@ -36,7 +36,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [queues, meeting, futures, remaining, hostile]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 90
     env:
       RITSU_CHECK_FIRST: ${{ needs.first.outputs.seed }}
@@ -53,7 +53,7 @@ jobs:
   # seeds that no night before has used. See docs/task-core-idle.md.
   stalls:
     if: inputs.area == '' || inputs.area == 'all'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 120
     env:
       RITSU_CHECK_SCALE: ${{ inputs.scale || '20' }}
@@ -71,7 +71,7 @@ jobs:
           cargo +stable test --locked -p ritsu-core-proto --features lazy-role,ritsu-core-shuttle/lazy-role --test runtime_shuttle --test hostile_shuttle
   thread-sanitizer:
     if: inputs.area == '' || inputs.area == 'all'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     env:
       # Shuttle and Loom switch stacks, which the sanitizer cannot follow. So
@@ -89,8 +89,6 @@ jobs:
   mutations:
     if: inputs.area != 'seeds'
     strategy:
-      # The account has a limit of jobs, and Checks needs them too.
-      max-parallel: 2
       fail-fast: false
       matrix:
         include:
@@ -109,7 +107,7 @@ jobs:
           - area: http
             sources: crates/ritsu-http-proto/src
             tests: ritsu-http-proto,ritsu-http,ritsu-ws
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 240
     env:
       # A schedule has no inputs. A step cannot leave a job, so each asks.
@@ -147,7 +145,6 @@ jobs:
   swaps:
     if: inputs.area == '' || inputs.area == 'all' || inputs.area == 'swaps'
     strategy:
-      max-parallel: 1
       fail-fast: false
       matrix:
         include:
@@ -157,7 +154,7 @@ jobs:
           - core: new
             sources: crates/ritsu-core-proto/src
             tests: -p ritsu-core-proto
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 300
     env:
       CARGO_INCREMENTAL: '0'

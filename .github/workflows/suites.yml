@@ -44,7 +44,7 @@ jobs:
     needs: decide
     if: needs.decide.outputs.jobs != '' && needs.decide.outputs.jobs != '[]'
     name: ${{ matrix.suites }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
