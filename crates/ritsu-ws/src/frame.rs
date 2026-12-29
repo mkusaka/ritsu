@@ -159,13 +159,28 @@ impl Decoder {
                 return Ok((input.len(), None));
             }
             if self.frame.is_none() {
-                let Some(byte) = input.get(used) else {
+                let (n, frame) = rules::read_header(
+                    &input[used..],
+                    &mut self.header,
+                    &mut self.filled,
+                    self.role,
+                    self.partial.is_some(),
+                    &mut self.size,
+                    (self.limits.max_frame, self.limits.max_message),
+                )?;
+                used += n;
+                let Some(frame) = frame else {
                     return Ok((used, None));
                 };
-                used += 1;
-                self.header[self.filled] = *byte;
-                self.filled += 1;
-                self.frame = self.parse_header()?;
+                match frame.opcode {
+                    Opcode::Text => {
+                        self.partial = Some(Partial::Text(String::new(), Utf8::default()));
+                    }
+                    Opcode::Binary => self.partial = Some(Partial::Binary(Vec::new())),
+                    Opcode::Continuation => {}
+                    _ => self.control.clear(),
+                }
+                self.frame = Some(frame);
             }
             // The payload may be empty, so do not wait for another byte.
             if let Some(frame) = &mut self.frame {
@@ -200,33 +215,6 @@ impl Decoder {
                 }
             }
         }
-    }
-
-    /// Reject each violation at the first byte that proves it.
-    fn parse_header(&mut self) -> Result<Option<Frame>, ProtocolError> {
-        let Some(frame) = rules::header(
-            &self.header,
-            self.filled,
-            self.role,
-            self.partial.is_some(),
-            &mut self.size,
-            self.limits.max_frame,
-            self.limits.max_message,
-        )?
-        else {
-            return Ok(None);
-        };
-        match frame.opcode {
-            Opcode::Text => {
-                self.partial = Some(Partial::Text(String::new(), Utf8::default()));
-            }
-            Opcode::Binary => {
-                self.partial = Some(Partial::Binary(Vec::new()));
-            }
-            Opcode::Continuation => {}
-            _ => self.control.clear(),
-        }
-        Ok(Some(frame))
     }
 
     fn finish(&mut self, fin: bool, opcode: Opcode) -> Result<Option<Event>, ProtocolError> {

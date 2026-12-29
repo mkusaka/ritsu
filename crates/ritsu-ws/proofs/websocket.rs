@@ -21,6 +21,32 @@ fn first_byte(mut sender: rules::Encoder, open: bool, fin: bool, op: rules::Opco
     }
 }
 
+// Compose production header collection and payload consumption. A completed
+// header starts a fresh payload, even if there are no more input bytes.
+fn receive(input: &[u8], mut h: [u8; 14], mut filled: usize, role: rules::Role,
+           open: bool, mut size: usize, limits: (usize, usize))
+    requires filled < 14, size <= limits.1,
+{
+    let old_size = size;
+    if let Ok((mut used, frame)) = rules::read_header(input, &mut h, &mut filled, role, open, &mut size, limits) {
+        if let Some(mut f) = frame {
+            let start = used;
+            let count = rules::consume(&mut f.received, f.length, &mut used, input.len());
+            let bytes = &input[used - count..used];
+            assert(bytes@ == input@.subrange(start as int, used as int));
+            assert(used > 0 && (f.received == f.length || used == input.len()));
+            if f.opcode.is_control() {
+                assert(bytes.len() <= 125 && size == old_size);
+            } else {
+                assert(bytes.len() <= limits.0 && bytes.len() <= size && size <= limits.1);
+                if open { assert(old_size + bytes.len() <= size); }
+            }
+        } else {
+            assert(used == input.len() && filled < 14 && size == old_size);
+        }
+    }
+}
+
 // Only the consumed prefix belongs to this frame, even when a second
 // frame follows it or the first part already finishes the payload.
 fn split(input: &[u8], cut: usize, received: usize, length: usize)

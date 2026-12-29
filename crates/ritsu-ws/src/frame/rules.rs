@@ -361,7 +361,7 @@ verus! {
             &&& control ==> *final(size) == *old(size)
         }),
 ))]
-pub(super) fn header(
+fn header(
     h: &[u8; 14],
     filled: usize,
     role: Role,
@@ -413,4 +413,61 @@ pub(super) fn header(
         length,
         received: 0,
     }))
+}
+
+// Stop at the byte that completes or invalidates the header. In particular,
+// do not look for a payload byte to trigger an empty frame.
+#[cfg_attr(verus_only, verus_spec(r =>
+    requires *old(filled) < 14, *old(size) <= limits.1,
+    ensures *final(size) <= limits.1, *old(filled) <= *final(filled) <= 14,
+        r.is_ok() ==> ({
+            let (n, frame) = r.unwrap();
+            &&& n <= input.len()
+            &&& *final(filled) == *old(filled) + n
+            &&& final(h)@.take(*final(filled) as int) == old(h)@.take(*old(filled) as int) + input@.take(n as int)
+            &&& frame.is_none() ==> n == input.len() && *final(filled) < 14 && *final(size) == *old(size)
+            &&& frame.is_some() ==> ({
+                let f = frame.unwrap();
+                &&& n > 0 && f.received == 0
+                &&& f.key.is_some() == (role == Role::Server)
+                &&& f.opcode == Opcode::Continuation ==> open && *final(size) == *old(size) + f.length && f.length <= limits.0
+                &&& f.opcode == Opcode::Text || f.opcode == Opcode::Binary ==> !open && *final(size) == f.length && f.length <= limits.0
+                &&& f.opcode == Opcode::Close || f.opcode == Opcode::Ping || f.opcode == Opcode::Pong ==>
+                    f.fin && f.length <= 125 && *final(size) == *old(size)
+            })
+        }),
+))]
+pub(super) fn read_header(
+    input: &[u8],
+    h: &mut [u8; 14],
+    filled: &mut usize,
+    role: Role,
+    open: bool,
+    size: &mut usize,
+    limits: (usize, usize),
+) -> Result<(usize, Option<Frame>), ProtocolError> {
+    let mut n = 0;
+    #[cfg_attr(verus_only, verus_spec(
+        invariant n <= input.len(), *filled == *old(filled) + n, *filled < 14,
+            *size == *old(size) <= limits.1,
+            h@.take(*filled as int) == old(h)@.take(*old(filled) as int) + input@.take(n as int),
+        decreases input.len() - n,
+    ))]
+    while n < input.len() {
+        #[cfg(verus_only)]
+        proof_decl! { let ghost prefix = h@.take(*filled as int); }
+        h[*filled] = input[n];
+        *filled += 1;
+        n += 1;
+        #[cfg(verus_only)]
+        proof! {
+            assert(h@.take(*filled as int) =~= prefix.push(input@[n - 1]));
+            assert(input@.take(n as int) =~= input@.take(n - 1).push(input@[n - 1]));
+            assert(prefix.push(input@[n - 1]) =~= old(h)@.take(*old(filled) as int) + input@.take(n as int));
+        }
+        if let Some(frame) = header(h, *filled, role, open, size, limits.0, limits.1)? {
+            return Ok((n, Some(frame)));
+        }
+    }
+    Ok((n, None))
 }
